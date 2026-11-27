@@ -60,11 +60,27 @@ describe('integration: a package imports only packages its manifest declares, so
       "import { createRequire } from 'node:module';\nconst load = createRequire(import.meta.url);\nexport const entry = load.resolve('@stendar/core/logger');",
     ],
     ['an import.meta.resolve', "export const entry = import.meta.resolve('@stendar/core/logger');"],
+    [
+      'a detached resolve of a require made for this file',
+      "import { createRequire } from 'node:module';\nconst resolvePackage = createRequire(import.meta.url).resolve;\nexport const entry = resolvePackage('@stendar/core/logger');",
+    ],
+    [
+      'a require made for the path of this file',
+      "import { createRequire } from 'node:module';\nimport { fileURLToPath } from 'node:url';\nexport const loaded = createRequire(fileURLToPath(import.meta.url))('@stendar/core/logger');",
+    ],
+    [
+      'a dynamic import of a template string with a placeholder',
+      "const part = 'logger';\nexport const loaded = import(`@stendar/core/${part}`);",
+    ],
+    [
+      'a dynamic import of a joined string',
+      "export const loaded = (part: string) => import('@stendar/core/' + part);",
+    ],
   ])('rejects %s of an undeclared workspace package in shipped source', (_name, source) => {
     const result = lintPackage({ dependencies: {} }, { 'src/entry.ts': source });
     expect(result.status, result.output).toBe(1);
     expect(result.output).toContain(ruleName);
-    expect(result.output).toContain("'@stendar/core'");
+    expect(result.output).toContain("Add '@stendar/core' to dependencies");
   });
 
   it('rejects shipped source that loads a development dependency at run time', () => {
@@ -114,13 +130,13 @@ describe('integration: a package imports only packages its manifest declares, so
           "import { Effect } from 'effect';",
           "import { readFileSync } from 'node:fs';",
           "import { join } from 'path';",
-          "import type { Document } from 'yaml';",
+          "export type { Document } from 'yaml';",
           "import type { LoadOptions } from 'js-yaml';",
           "import { helper } from './helper.ts';",
           "import { internal } from '#internal';",
           "import { getCollection } from 'astro:content';",
           "export { own } from '@fixture/subject';",
-          'export type Loaded = [Document, LoadOptions];',
+          'export type Loaded = [LoadOptions];',
           'export const used = [logRedactor, Effect, readFileSync, join, helper, internal, getCollection];',
         ].join('\n'),
         'src/helper.ts': 'export const helper = 1;',

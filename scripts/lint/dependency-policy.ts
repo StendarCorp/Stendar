@@ -3,7 +3,14 @@ import { isBuiltin } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 
 import type { Node, NodeOf, Plugin, SourceCode } from './plugin-api.ts';
-import { binding, globalIdentifier, memberName, staticString, unwrapped } from './scope-binding.ts';
+import {
+  boundTo,
+  globalIdentifier,
+  memberName,
+  moduleName,
+  namedCall,
+  unwrapped,
+} from './scope-binding.ts';
 
 const repositoryRoot = resolve(import.meta.dirname, '../..');
 const shippedSourceDirectory = 'src';
@@ -52,13 +59,14 @@ function owningManifest(directory: string): PackageManifest | undefined {
   return owner;
 }
 
-function packageName(specifier: string): string | undefined {
-  if (specifier.startsWith('.') || specifier.startsWith('/') || specifier.startsWith('#'))
-    return undefined;
-  if (schemePrefix.test(specifier) || isBuiltin(specifier)) return undefined;
-  const [first, second] = specifier.split('/');
-  if (first === undefined) return undefined;
-  return first.startsWith('@') && second !== undefined ? `${first}/${second}` : first;
+function packageName({ text, complete }: Specifier): string | undefined {
+  if (text.startsWith('.') || text.startsWith('/') || text.startsWith('#')) return undefined;
+  if (schemePrefix.test(text) || (complete && isBuiltin(text))) return undefined;
+  const segments = text.split('/');
+  const length = text.startsWith('@') ? 2 : 1;
+  if (segments.length < length || (!complete && segments.length <= length)) return undefined;
+  const name = segments.slice(0, length).join('/');
+  return name.length === 0 || isBuiltin(name) ? undefined : name;
 }
 
 function typesPackage(name: string): string {
@@ -79,42 +87,64 @@ function importMetaMember(node: Node | null | undefined, name: string, sourceCod
   );
 }
 
+function anchoredHere(node: Node | null | undefined, sourceCode: SourceCode): boolean {
+  if (importMetaMember(node, 'url', sourceCode) || importMetaMember(node, 'filename', sourceCode))
+    return true;
+  const converted = namedCall(node, 'fileURLToPath');
+  return converted !== undefined && importMetaMember(converted.arguments[0], 'url', sourceCode);
+}
+
 function ownRequireMaker(node: Node | null | undefined, sourceCode: SourceCode): boolean {
-  const current = unwrapped(node);
-  if (current?.type !== 'CallExpression') return false;
-  const callee = unwrapped(current.callee);
-  const named =
-    (callee?.type === 'Identifier' && callee.name === 'createRequire') ||
-    (callee?.type === 'MemberExpression' && memberName(callee, sourceCode) === 'createRequire');
-  const [anchor] = current.arguments;
-  return (
-    named &&
-    (importMetaMember(anchor, 'url', sourceCode) ||
-      importMetaMember(anchor, 'filename', sourceCode))
-  );
+  const made = namedCall(node, 'createRequire');
+  return made !== undefined && anchoredHere(made.arguments[0], sourceCode);
 }
 
 function ownRequire(node: Node | null | undefined, sourceCode: SourceCode): boolean {
   const current = unwrapped(node);
   if (ownRequireMaker(current, sourceCode)) return true;
   if (current?.type !== 'Identifier') return false;
-  if (globalIdentifier(current, ['require'], sourceCode)) return true;
-  const definition = binding(current, sourceCode)?.defs[0];
   return (
-    definition?.type === 'Variable' &&
-    definition.node.type === 'VariableDeclarator' &&
-    ownRequireMaker(definition.node.init, sourceCode)
+    globalIdentifier(current, ['require'], sourceCode) ||
+    boundTo(current, sourceCode, (value) => ownRequireMaker(value, sourceCode))
+  );
+}
+
+function ownResolve(node: Node | null | undefined, sourceCode: SourceCode): boolean {
+  const current = unwrapped(node);
+  if (current?.type !== 'MemberExpression' || memberName(current, sourceCode) !== 'resolve')
+    return false;
+  return (
+    ownRequire(current.object, sourceCode) || unwrapped(current.object)?.type === 'MetaProperty'
   );
 }
 
 function loadsFromThisFile(node: NodeOf<'CallExpression'>, sourceCode: SourceCode): boolean {
   const callee = unwrapped(node.callee);
-  if (ownRequire(callee, sourceCode)) return true;
+  if (ownRequire(callee, sourceCode) || ownResolve(callee, sourceCode)) return true;
   return (
-    callee?.type === 'MemberExpression' &&
-    memberName(callee, sourceCode) === 'resolve' &&
-    (ownRequire(callee.object, sourceCode) || unwrapped(callee.object)?.type === 'MetaProperty')
+    callee?.type === 'Identifier' &&
+    boundTo(callee, sourceCode, (value) => ownResolve(value, sourceCode))
   );
+}
+
+interface Specifier {
+  readonly text: string;
+  readonly complete: boolean;
+}
+
+function specifierOf(node: Node | null | undefined, sourceCode: SourceCode): Specifier | undefined {
+  const whole = moduleName(node, sourceCode);
+  if (typeof whole === 'string') return { text: whole, complete: true };
+  const current = unwrapped(node);
+  if (current?.type === 'TemplateLiteral') {
+    const head = current.quasis[0]?.value.cooked;
+    return typeof head === 'string' ? { text: head, complete: false } : undefined;
+  }
+  if (current?.type === 'BinaryExpression' && current.operator === '+') {
+    const left = specifierOf(current.left, sourceCode);
+    return left === undefined ? undefined : { text: left.text, complete: false };
+  }
+  return undefined;
 }
 
 function repositoryPath(path: string): string {
@@ -143,8 +173,8 @@ const plugin: Plugin = {
         const sourceCode = context.sourceCode;
         const isShipped = shipped(manifest, context.filename);
         const check = (source: Node | null | undefined, typeOnly: boolean) => {
-          const specifier = staticString(source, sourceCode);
-          if (source === null || source === undefined || typeof specifier !== 'string') return;
+          const specifier = specifierOf(source, sourceCode);
+          if (source === null || source === undefined || specifier === undefined) return;
           const name = packageName(specifier);
           if (name === undefined || name === manifest.name || manifest.runTime.has(name)) return;
           const inDevelopment =
