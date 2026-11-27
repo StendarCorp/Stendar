@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 
-import type { Node, Plugin } from './plugin-api.ts';
+import type { Node, NodeOf, Plugin, SourceCode } from './plugin-api.ts';
+import { binding, globalIdentifier, memberName, staticString, unwrapped } from './scope-binding.ts';
 
 const repositoryRoot = resolve(import.meta.dirname, '../..');
 const shippedSourceDirectory = 'src';
@@ -69,6 +70,53 @@ function shipped(manifest: PackageManifest, filename: string): boolean {
   return top === shippedSourceDirectory;
 }
 
+function importMetaMember(node: Node | null | undefined, name: string, sourceCode: SourceCode) {
+  const current = unwrapped(node);
+  return (
+    current?.type === 'MemberExpression' &&
+    current.object.type === 'MetaProperty' &&
+    memberName(current, sourceCode) === name
+  );
+}
+
+function ownRequireMaker(node: Node | null | undefined, sourceCode: SourceCode): boolean {
+  const current = unwrapped(node);
+  if (current?.type !== 'CallExpression') return false;
+  const callee = unwrapped(current.callee);
+  const named =
+    (callee?.type === 'Identifier' && callee.name === 'createRequire') ||
+    (callee?.type === 'MemberExpression' && memberName(callee, sourceCode) === 'createRequire');
+  const [anchor] = current.arguments;
+  return (
+    named &&
+    (importMetaMember(anchor, 'url', sourceCode) ||
+      importMetaMember(anchor, 'filename', sourceCode))
+  );
+}
+
+function ownRequire(node: Node | null | undefined, sourceCode: SourceCode): boolean {
+  const current = unwrapped(node);
+  if (ownRequireMaker(current, sourceCode)) return true;
+  if (current?.type !== 'Identifier') return false;
+  if (globalIdentifier(current, ['require'], sourceCode)) return true;
+  const definition = binding(current, sourceCode)?.defs[0];
+  return (
+    definition?.type === 'Variable' &&
+    definition.node.type === 'VariableDeclarator' &&
+    ownRequireMaker(definition.node.init, sourceCode)
+  );
+}
+
+function loadsFromThisFile(node: NodeOf<'CallExpression'>, sourceCode: SourceCode): boolean {
+  const callee = unwrapped(node.callee);
+  if (ownRequire(callee, sourceCode)) return true;
+  return (
+    callee?.type === 'MemberExpression' &&
+    memberName(callee, sourceCode) === 'resolve' &&
+    (ownRequire(callee.object, sourceCode) || unwrapped(callee.object)?.type === 'MetaProperty')
+  );
+}
+
 function repositoryPath(path: string): string {
   return relative(repositoryRoot, path).split(sep).join('/');
 }
@@ -82,18 +130,22 @@ const plugin: Plugin = {
         schema: [],
         messages: {
           undeclared:
-            "{{file}} imports '{{name}}', which {{manifest}} does not declare. In the workspace the import resolves through a package that declares it higher up, but a packed or deployed install holds only the package's declared dependencies, so the import fails there. Add '{{name}}' to dependencies in {{manifest}} (with 'workspace:*' for a workspace package) and update the lockfile with pnpm install, or remove the import.",
+            "{{file}} ships in its package and imports '{{name}}', which {{manifest}} does not declare. In the workspace the import resolves through a package that declares it higher up, but a packed or deployed install holds only the package's declared dependencies, so the import fails there. Add '{{name}}' to dependencies in {{manifest}} (with 'workspace:*' for a workspace package) and update the lockfile with pnpm install, or remove the import.",
+          undeclaredDevelopment:
+            "{{file}} imports '{{name}}', which {{manifest}} does not declare. It resolves only through a package that declares it higher up in the workspace, so it breaks when that package drops it or when this package installs on its own. Add '{{name}}' to devDependencies in {{manifest}} (with 'workspace:*' for a workspace package) and update the lockfile with pnpm install, or remove the import.",
           development:
-            "{{file}} ships in its package and loads '{{name}}' at run time, but {{manifest}} lists it only in devDependencies, which a packed or deployed install leaves out. Move '{{name}}' to dependencies in {{manifest}} and update the lockfile with pnpm install, or, when the file uses only its types, make the import type-only with 'import type'.",
+            "{{file}} ships in its package and loads '{{name}}' at run time, but {{manifest}} lists it only in devDependencies, which a packed or deployed install leaves out. Move '{{name}}' to dependencies in {{manifest}} and update the lockfile with pnpm install, or, when the file uses only its types, make the import or re-export type-only with 'import type' or 'export type'.",
         },
       },
       create(context) {
         const manifest = owningManifest(dirname(context.filename));
         if (manifest === undefined) return {};
+        const sourceCode = context.sourceCode;
         const isShipped = shipped(manifest, context.filename);
         const check = (source: Node | null | undefined, typeOnly: boolean) => {
-          if (source?.type !== 'Literal' || typeof source.value !== 'string') return;
-          const name = packageName(source.value);
+          const specifier = staticString(source, sourceCode);
+          if (source === null || source === undefined || typeof specifier !== 'string') return;
+          const name = packageName(specifier);
           if (name === undefined || name === manifest.name || manifest.runTime.has(name)) return;
           const inDevelopment =
             manifest.development.has(name) ||
@@ -101,7 +153,11 @@ const plugin: Plugin = {
           if (inDevelopment && (typeOnly || !isShipped)) return;
           context.report({
             node: source,
-            messageId: inDevelopment ? 'development' : 'undeclared',
+            messageId: inDevelopment
+              ? 'development'
+              : isShipped
+                ? 'undeclared'
+                : 'undeclaredDevelopment',
             data: {
               file: repositoryPath(context.filename),
               name,
@@ -121,6 +177,9 @@ const plugin: Plugin = {
           },
           ImportExpression(node) {
             check(node.source, false);
+          },
+          CallExpression(node) {
+            if (loadsFromThisFile(node, sourceCode)) check(node.arguments[0], false);
           },
         };
       },

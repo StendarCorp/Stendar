@@ -46,6 +46,20 @@ describe('integration: a package imports only packages its manifest declares, so
     ['an export of every binding', "export * from '@stendar/core/logger';"],
     ['a dynamic import', "export const loaded = import('@stendar/core/logger');"],
     ['a side-effect import', "import '@stendar/core/logger';"],
+    [
+      'a dynamic import of a template string',
+      'export const loaded = import(`@stendar/core/logger`);',
+    ],
+    ['a require call', "export const loaded = require('@stendar/core/logger');"],
+    [
+      'a require made for this file',
+      "import { createRequire } from 'node:module';\nexport const loaded = createRequire(import.meta.url)('@stendar/core/logger');",
+    ],
+    [
+      'a resolve through a require made for this file',
+      "import { createRequire } from 'node:module';\nconst load = createRequire(import.meta.url);\nexport const entry = load.resolve('@stendar/core/logger');",
+    ],
+    ['an import.meta.resolve', "export const entry = import.meta.resolve('@stendar/core/logger');"],
   ])('rejects %s of an undeclared workspace package in shipped source', (_name, source) => {
     const result = lintPackage({ dependencies: {} }, { 'src/entry.ts': source });
     expect(result.status, result.output).toBe(1);
@@ -63,16 +77,31 @@ describe('integration: a package imports only packages its manifest declares, so
     expect(result.output).toContain('devDependencies');
   });
 
-  it('rejects a test that imports a package the manifest does not declare at all', () => {
+  it('rejects a test that imports a package the manifest does not declare, and names devDependencies as the fix', () => {
     const result = lintPackage(
       { devDependencies: {} },
       { 'tests/entry.test.ts': "import { parse } from 'yaml';\nexport const used = [parse];" },
     );
     expect(result.status, result.output).toBe(1);
     expect(result.output).toContain(ruleName);
+    expect(result.output).toContain("Add 'yaml' to devDependencies");
   });
 
-  it('accepts shipped source whose run-time imports are declared dependencies, builtins, its own name, or relative paths', () => {
+  it('accepts a require made for another package manifest, which resolves from that package', () => {
+    const result = lintPackage(
+      { dependencies: {} },
+      {
+        'src/entry.ts': [
+          "import { createRequire } from 'node:module';",
+          "import { join } from 'node:path';",
+          "export const entry = (root: string) => createRequire(join(root, 'package.json')).resolve('local-runtime');",
+        ].join('\n'),
+      },
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('accepts shipped source whose run-time imports are declared, built in, its own name, relative, subpath or scheme imports, and whose devDependency imports are type-only', () => {
     const result = lintPackage(
       {
         dependencies: { '@stendar/core': 'workspace:*' },
@@ -88,9 +117,11 @@ describe('integration: a package imports only packages its manifest declares, so
           "import type { Document } from 'yaml';",
           "import type { LoadOptions } from 'js-yaml';",
           "import { helper } from './helper.ts';",
+          "import { internal } from '#internal';",
+          "import { getCollection } from 'astro:content';",
           "export { own } from '@fixture/subject';",
           'export type Loaded = [Document, LoadOptions];',
-          'export const used = [logRedactor, Effect, readFileSync, join, helper];',
+          'export const used = [logRedactor, Effect, readFileSync, join, helper, internal, getCollection];',
         ].join('\n'),
         'src/helper.ts': 'export const helper = 1;',
       },
