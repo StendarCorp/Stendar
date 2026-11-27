@@ -83,6 +83,7 @@ export interface ChangeEvidence {
   lint: string | null;
   typecheck: string | null;
   typeAwareLint: string | null;
+  advisedCommands: string | null;
   integration: string | null;
   staticChecks: string | null;
 }
@@ -117,6 +118,7 @@ export interface VerifyChangeOptions {
   readonly lintRunner?: Step<StepInput, LoggedStepResult> | undefined;
   readonly typecheckRunner?: Step<TypecheckInput, LoggedStepResult> | undefined;
   readonly typeAwareLintRunner?: Step<StepInput, LoggedStepResult> | undefined;
+  readonly advisedCommandsRunner?: Step<StepInput, LoggedStepResult> | undefined;
   readonly integrationRunner?: Step<IntegrationInput, LoggedStepResult> | undefined;
   readonly evidenceParent?: string | undefined;
 }
@@ -355,6 +357,18 @@ export function runTypeAwareLint({
   });
 }
 
+export function runAdvisedCommandsCheck({
+  cwd,
+  evidenceDirectory,
+}: StepInput): StepResult & { readonly log: string } {
+  return runPackageScripts({
+    cwd,
+    evidenceDirectory,
+    name: 'advised-commands',
+    scripts: ['check:advised-commands'],
+  });
+}
+
 export function runTypecheck({
   cwd,
   base,
@@ -490,6 +504,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     lintRunner = runLint,
     typecheckRunner = runTypecheck,
     typeAwareLintRunner = runTypeAwareLint,
+    advisedCommandsRunner = runAdvisedCommandsCheck,
     integrationRunner = runIntegration,
     evidenceParent: requestedEvidenceParent = process.env.STENDAR_VERIFY_EVIDENCE_DIR ??
       join(process.env.XDG_STATE_HOME ?? join(homedir(), '.local/state'), 'stendar/verification'),
@@ -513,6 +528,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       lint: null,
       typecheck: null,
       typeAwareLint: null,
+      advisedCommands: null,
       integration: null,
       staticChecks: null,
     },
@@ -596,7 +612,16 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
         return entry === '' || entry.startsWith('100644 blob ');
       });
     });
+    const checkAdvisedCommands = (tree: string, evidenceDirectory: string): void => {
+      result.reason = 'advised-commands-failed';
+      const advisedCommands = advisedCommandsRunner({ cwd: tree, evidenceDirectory });
+      result.evidence.advisedCommands = advisedCommands.log ?? null;
+      if (advisedCommands.status !== 0 || advisedCommands.error)
+        throw new Error('Advised commands check failed');
+    };
     if (plainDocumentationOnly) {
+      checkAdvisedCommands(cwd, dirname(result.evidence.summary));
+      result.reason = 'checkout-not-clean';
       checkCheckout();
       result.status = 'skipped';
       result.reason = 'plain-documentation-only';
@@ -674,6 +699,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       result.evidence.typeAwareLint = typeAwareLint.log ?? null;
       if (typeAwareLint.status !== 0 || typeAwareLint.error)
         throw new Error('Type-aware lint failed');
+      checkAdvisedCommands(tree, evidenceDirectory);
       result.reason = 'static-checks-failed';
       const staticChecks = staticChecksRunner({
         cwd: tree,

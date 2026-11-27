@@ -60,8 +60,8 @@ const keyCanTransferLine =
   'This key can move funds out of Coinbase. Stendar never uses that permission. A view-and-trade key limits exposure.';
 const keyTransferUnknownLine =
   "Coinbase did not report whether this key can move funds out of Coinbase. Check the key's permissions in your Coinbase Developer Platform settings. A view-and-trade key limits exposure.";
-const transferRefusalLine = (id: string) =>
-  `This key can move funds out of Coinbase, so Stendar did not connect it. The request stays pending. Connect a view-and-trade key with: stendar connections fulfill ${id}. To connect this key anyway, run: stendar connections fulfill ${id} --accept-withdrawal-risk`;
+const transferRefusalLine = (id: string, name: string) =>
+  `This key can move funds out of Coinbase, so Stendar did not connect it. The request stays pending. Connect a view-and-trade key with: stendar connections fulfill ${id} --key-name <key name> ${descriptorAdvice}. To connect this key anyway, run: stendar connections fulfill ${id} --key-name ${name} ${descriptorAdvice} --accept-withdrawal-risk`;
 const settlementUnknownLine =
   'Coinbase showed no USD or USDC account in this portfolio. Run the command again with --settlement-asset USD or --settlement-asset USDC.';
 const settlementNotice = 'Canadian Coinbase accounts settle USD markets in USDC.\n';
@@ -81,6 +81,8 @@ const claimId = `ccl_${'b'.repeat(32)}`;
 const connectionId = `con_${'c'.repeat(32)}`;
 const keyFd = 7;
 const loginFd = 3;
+const descriptorArgs = ['--key-fd', String(keyFd), '--secret-fd', String(loginFd)];
+const descriptorAdvice = '--key-fd <key fd> --secret-fd <passphrase fd>';
 
 const syntheticPem = (): string =>
   generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
@@ -1382,18 +1384,22 @@ describe('stendar connections key input refusals', () => {
   });
 });
 
-const descriptorArgs = ['--key-fd', String(keyFd), '--secret-fd', String(loginFd)];
-
-const runWithDescriptorKey = async (
+const runOnKeyDescriptor = async (
   argv: readonly string[],
   respond: Responder,
   pem: string = syntheticPem(),
 ) => {
   const scene = world(respond);
   const { input, fds } = nonTerminal({ [keyFd]: Buffer.from(pem) });
-  const result = await run({ argv: [...argv, ...descriptorArgs], scene, input });
+  const result = await run({ argv, scene, input });
   return { ...result, scene, fds, pem };
 };
+
+const runWithDescriptorKey = (
+  argv: readonly string[],
+  respond: Responder,
+  pem: string = syntheticPem(),
+) => runOnKeyDescriptor([...argv, ...descriptorArgs], respond, pem);
 
 const replacing =
   (kind: 'new_connection' | 'credential_replacement'): Responder =>
@@ -1482,7 +1488,7 @@ describe('stendar connections fulfill', () => {
     expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(failure));
     expect(printedField(result.stdout, 'result', 'request', 'state')).toBe('pending');
     expect(result.stderr).toBe(
-      `The key was not accepted: credential_rejected. The request stays pending. Retry with: stendar connections fulfill ${requestId}\n`,
+      `The key was not accepted: credential_rejected. The request stays pending. Retry with: stendar connections fulfill ${requestId} --key-name ${keyName} ${descriptorAdvice}\n`,
     );
   });
 
@@ -1499,7 +1505,87 @@ describe('stendar connections fulfill', () => {
     expect(result.exitCode).toBe(2);
     expect(result.scene.calls[2]?.input).not.toHaveProperty('acceptWithdrawalRisk');
     expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(failure));
-    expect(result.stderr).toBe(`${transferRefusalLine(requestId)}\n`);
+    expect(result.stderr).toBe(`${transferRefusalLine(requestId, keyName)}\n`);
+  });
+
+  it('advises an override that fulfills with the same key name and settlement asset, now accepting the withdrawal risk', async () => {
+    const pem = syntheticPem();
+    const refused = await runWithDescriptorKey(
+      ['connections', 'add', 'coinbase', '--key-name', keyName, '--settlement-asset', 'USDC'],
+      (operationId, values) =>
+        operationId === 'connections.enrollment-request.fulfill'
+          ? failedFulfillment('credential_can_transfer')
+          : enrollmentResponses()(operationId, values),
+      pem,
+    );
+    const advised = /To connect this key anyway, run: stendar (.+)$/mu.exec(refused.stderr)?.[1];
+    const retried = await runOnKeyDescriptor(
+      advised
+        ?.replace('<key fd>', String(keyFd))
+        .replace('<passphrase fd>', String(loginFd))
+        .split(' ') ?? [],
+      replacing('new_connection'),
+      pem,
+    );
+
+    expect(retried.exitCode).toBe(0);
+    const {
+      callerRequestId: _refusedCaller,
+      idempotencyKey: _refusedKey,
+      ...refusedFields
+    } = refused.scene.calls.at(-1)?.input ?? {};
+    const {
+      callerRequestId: _retriedCaller,
+      idempotencyKey: _retriedKey,
+      ...retriedFields
+    } = retried.scene.calls.at(-1)?.input ?? {};
+    expect(retriedFields).toEqual({ ...refusedFields, acceptWithdrawalRisk: true });
+  });
+
+  it('advises a placeholder for a key name it cannot print safely', async () => {
+    const result = await runWithDescriptorKey(
+      ['connections', 'fulfill', requestId, '--key-name', 'key one\u001b[2J'],
+      (operationId, values) =>
+        operationId === 'connections.enrollment-request.fulfill'
+          ? failedFulfillment('credential_can_transfer')
+          : replacing('new_connection')(operationId, values),
+    );
+
+    expect(result.stderr).toContain(
+      `run: stendar connections fulfill ${requestId} --key-name <key name> ${descriptorAdvice} --accept-withdrawal-risk`,
+    );
+  });
+
+  it.each([
+    ['a pasted base64 secret', Buffer.from('a pasted Coinbase API secret').toString('base64')],
+    ['a private key line', `MHcCAQEE${'A'.repeat(56)}`],
+  ])('advises a placeholder instead of echoing a key name shaped like %s', async (_shape, name) => {
+    const result = await runWithDescriptorKey(
+      ['connections', 'fulfill', requestId, '--key-name', name],
+      (operationId, values) =>
+        operationId === 'connections.enrollment-request.fulfill'
+          ? failedFulfillment('credential_rejected')
+          : replacing('new_connection')(operationId, values),
+    );
+
+    expect(result.stderr).toContain(
+      `Retry with: stendar connections fulfill ${requestId} --key-name <key name> ${descriptorAdvice}`,
+    );
+    expect(result.stderr).not.toContain(name);
+  });
+
+  it('keeps the settlement asset in the view-and-trade retry of a transfer refusal', async () => {
+    const result = await runWithDescriptorKey(
+      ['connections', 'fulfill', requestId, '--key-name', keyName, '--settlement-asset', 'USDC'],
+      (operationId, values) =>
+        operationId === 'connections.enrollment-request.fulfill'
+          ? failedFulfillment('credential_can_transfer')
+          : replacing('new_connection')(operationId, values),
+    );
+
+    expect(result.stderr).toContain(
+      `Connect a view-and-trade key with: stendar connections fulfill ${requestId} --key-name <key name> --settlement-asset USDC ${descriptorAdvice}.`,
+    );
   });
 
   it('sends acceptWithdrawalRisk true on the fulfillment when --accept-withdrawal-risk is given', async () => {
@@ -1885,6 +1971,7 @@ describe('stendar connections command recognition', () => {
       keyFd: undefined,
       loginFromDescriptor: true,
       acceptWithdrawalRisk: false,
+      inputArguments: ['--secret-fd', '<passphrase fd>'],
     } as const;
     const connectionsCommands: readonly ConnectionsCommand[] = [
       { kind: 'connections-add', label: undefined, rail: 'live_rail', key },
@@ -2243,6 +2330,7 @@ const addOnTerminal = (settlement: 'USD' | undefined): ConnectionsCommand => ({
     keyFd: undefined,
     loginFromDescriptor: false,
     acceptWithdrawalRisk: false,
+    inputArguments: [],
   },
 });
 
@@ -2442,6 +2530,7 @@ describe('stendar connections interrupted piped key read', () => {
             keyFd: undefined,
             loginFromDescriptor: true,
             acceptWithdrawalRisk: false,
+            inputArguments: ['--secret-fd', '<passphrase fd>'],
           },
         },
         {
