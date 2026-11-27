@@ -445,7 +445,7 @@ const connectionParts = (parts: readonly Readonly<Record<string, unknown>>[]) =>
   parts.filter((part) => part.kind === 'connection');
 
 describe('doctor connection parts from the connections owner', () => {
-  it('reports a new active connection as connection_unobserved with the live-observation step and the secret text, labelled only by its venue and rail', async () => {
+  it('reports a new active connection as connection_unobserved with the refresh step and the secret text, labelled only by its venue and rail', async () => {
     await withConnectionOwner(async (owner) => {
       const connectionId = await owner.connect();
 
@@ -457,7 +457,7 @@ describe('doctor connection parts from the connections owner', () => {
           state: 'active',
           cause: 'connection_unobserved',
           needsAction: false,
-          step: `Run \`stendar doctor --live\`. ${secretText}`,
+          step: `Run \`stendar connections refresh ${connectionId}\`, then run \`stendar doctor\` again. ${secretText}`,
         },
       ]);
     });
@@ -483,7 +483,7 @@ describe('doctor connection parts from the connections owner', () => {
     });
   });
 
-  it('reports provider_unreachable as needing action with the network and live-observation step, keeping the age of the last success', async () => {
+  it('reports provider_unreachable as needing action with the network and refresh step, keeping the age of the last success', async () => {
     await withConnectionOwner(async (owner) => {
       const connectionId = await owner.connect();
       await owner.observe(connectionId, snapshot());
@@ -500,7 +500,7 @@ describe('doctor connection parts from the connections owner', () => {
           cause: 'provider_unreachable',
           needsAction: true,
           ageSeconds: 45,
-          step: `Check this machine's network, then run \`stendar doctor --live\`. ${secretText}`,
+          step: `Check this machine's network, then run \`stendar connections refresh ${connectionId}\`, then run \`stendar doctor\` again. ${secretText}`,
         },
       ]);
     });

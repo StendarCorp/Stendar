@@ -122,14 +122,14 @@ stendar books balances --connection <connectionId> --limit 50 --cursor <cursor>
 ## Proposals and financial controls
 
 ```bash
-stendar proposals
-stendar actions
-stendar restart-hold
-stendar standing-authorizations
-stendar policy
-stendar emergency
-stendar approval-settings
-stendar books
+stendar proposals --help
+stendar actions --help
+stendar restart-hold --help
+stendar standing-authorizations --help
+stendar policy --help
+stendar emergency --help
+stendar approval-settings --help
+stendar books --help
 ```
 
 The [financial controls guide](https://stendar-docs.pages.dev/guides/financial-controls/) describes each group, and the sections below list their commands.

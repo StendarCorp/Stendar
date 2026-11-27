@@ -188,6 +188,9 @@ type SystemCommand =
   | 'daemon stop'
   | 'daemon unlock';
 
+const systemInvocation = (command: SystemCommand): string =>
+  command.startsWith('daemon ') ? `stendar ${command}` : `stendar ${command} --system`;
+
 const refuseSystem = (
   runtime: IntegrationRuntime,
   command: SystemCommand,
@@ -214,13 +217,15 @@ const hostRefusal = async (
   if (runtime.platform !== 'linux' || isWsl(runtime.platform, hostFactsOf(runtime))) {
     return {
       reason: 'unsupported-host',
-      message: `stendar ${command} --system runs only on a headless Linux server, not under WSL, macOS or Windows. Use stendar ${command} without --system there.`,
+      message: command.startsWith('daemon ')
+        ? `The system service runs only on a headless Linux server, not under WSL, macOS or Windows. Use stendar ${command} on a user install there.`
+        : `stendar ${command} --system runs only on a headless Linux server, not under WSL, macOS or Windows. Use stendar ${command} without --system there.`,
     };
   }
   if (host.uid() !== host.superuser) {
     return {
       reason: 'not-root',
-      message: `stendar ${command} --system needs root. Run it again with sudo.`,
+      message: `${systemInvocation(command)} needs root on the system service. Run sudo ${systemInvocation(command)}.`,
     };
   }
   if (host.arch !== 'x64' || !host.glibc) {
@@ -399,7 +404,7 @@ const holdSystemLock = async (
     if (!(cause instanceof SystemInstallInProgress)) throw cause;
     refuseSystem(runtime, command, {
       reason: 'in-progress',
-      message: `Another sudo stendar command for the system service is running. Run sudo stendar ${command} again when it finishes.`,
+      message: `Another sudo stendar command for the system service is running. Run sudo ${systemInvocation(command)} again when it finishes.`,
     });
     return undefined;
   }

@@ -145,7 +145,7 @@ const RETIRED_MONEY_COMMANDS = ['quote', 'balance', 'positions'] as const;
 const RETIRED_LEGACY_COMMANDS = ['init', 'migrate-strategy'] as const;
 
 const retiredMoneyCommandMessage = (commandName: string): string =>
-  `stendar ${commandName} was removed. Use \`stendar local\` to talk to the local-runtime control plane.`;
+  `stendar ${commandName} was removed. Read balances with \`stendar books balances\`, and orders and fills with \`stendar books orders\` and \`stendar books fills\`.`;
 
 const acceptRetiredArguments = (command: Command, failClosed: () => never): Command =>
   command.argument('[args...]').allowUnknownOption().allowExcessArguments().action(failClosed);
