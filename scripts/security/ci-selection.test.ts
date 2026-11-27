@@ -1,0 +1,224 @@
+import { describe, expect, it } from 'vitest';
+
+import { selectCiScope, staticCheckArguments, turboArguments } from '../ci/select-scope.ts';
+
+const packages = [
+  { name: '@stendar/core', path: 'sdk/core' },
+  { name: '@stendar/cli', path: 'interfaces/cli' },
+  { name: '@stendar/verify-stendar', path: 'tooling/verify-stendar' },
+  { name: '@stendar/verification-venue', path: 'tooling/verification-venue' },
+  { name: 'local-runtime', path: 'apps/local-runtime' },
+];
+
+const pullRequest = (changed: string[], affectedPackages: string[] = []) =>
+  selectCiScope({ event: 'pull_request', changed, packages, affectedPackages });
+
+const base = 'a'.repeat(40);
+const head = 'b'.repeat(40);
+
+describe('CI selection preserves checks for shared inputs', () => {
+  it('uses the full workspace outside pull requests', () => {
+    expect(selectCiScope({ event: 'push', changed: [], packages })).toEqual({
+      affected: false,
+      runtime: true,
+      packages: [],
+    });
+  });
+
+  it('uses affected packages for a package-owned change', () => {
+    expect(
+      selectCiScope({
+        event: 'pull_request',
+        changed: ['sdk/core/src/index.ts'],
+        packages,
+        affectedPackages: ['@stendar/core', 'local-runtime'],
+      }),
+    ).toEqual({ affected: true, runtime: true, packages: [] });
+  });
+
+  it.each([
+    'package.json',
+    'pnpm-lock.yaml',
+    'pnpm-workspace.yaml',
+    'turbo.json',
+    '.nvmrc',
+    '.npmrc',
+    '.oxlintrc.json',
+    'patches/better-sqlite3-multiple-ciphers@13.0.3.patch',
+    'scripts/lint/test-policy.ts',
+    'tests/applicability.ts',
+    'tests/matchers.ts',
+  ])('runs every package for the shared input %s', (file) => {
+    expect(pullRequest(['sdk/core/src/index.ts', file], ['@stendar/core'])).toEqual({
+      affected: false,
+      runtime: true,
+      packages: [],
+    });
+  });
+
+  it.each(['tsconfig.json', 'vitest.config.ts', 'new-area/data.json', 'scripts/new/tool.mjs'])(
+    'runs every package for %s, a path outside every package that the selection does not know',
+    (file) => {
+      expect(pullRequest([file])).toEqual({ affected: false, runtime: true, packages: [] });
+    },
+  );
+
+  it.each([
+    '.github/workflows/ci.yml',
+    '.agents/skills/poteto-mode/SKILL.md',
+    '.claude/settings.json',
+    'scripts/security/verify-change.test.ts',
+    'tests/integration/workflow-hardening.test.ts',
+    '.oxfmtrc.json',
+    'LICENSE',
+  ])(
+    'checks only the affected packages for %s, which no package build or unit test reads',
+    (file) => {
+      expect(pullRequest([file])).toEqual({ affected: true, runtime: false, packages: [] });
+    },
+  );
+
+  it.each([
+    ['AGENTS.md', []],
+    ['.github/PULL_REQUEST_TEMPLATE.md', []],
+    ['tests/integration/exchange-lifecycle-harness.ts', []],
+    ['.agents/skills/verify-stendar/helpers/verify-stendar.sh', ['@stendar/verify-stendar']],
+    ['scripts/ci/modules.json', ['@stendar/verification-venue', 'local-runtime']],
+    ['scripts/ci/registration-inventory.ts', ['@stendar/verification-venue', 'local-runtime']],
+    ['scripts/ci/select-scope.ts', ['local-runtime']],
+    ['scripts/security/ioc-rules.ts', ['local-runtime']],
+    ['scripts/security/fixtures/tests/helper.mjs', []],
+  ])('adds the packages that read or scan %s', (file, readers) => {
+    expect(pullRequest([file])).toEqual({
+      affected: true,
+      runtime: readers.includes('local-runtime'),
+      packages: readers,
+    });
+  });
+
+  it('adds each reader once, in name order, beside the affected packages', () => {
+    expect(
+      pullRequest(
+        [
+          'scripts/ci/modules.json',
+          '.agents/skills/verify-stendar/helpers/verify-stendar.sh',
+          'scripts/ci/registration-inventory.ts',
+          'sdk/core/src/index.ts',
+        ],
+        ['@stendar/core'],
+      ),
+    ).toEqual({
+      affected: true,
+      runtime: true,
+      packages: ['@stendar/verification-venue', '@stendar/verify-stendar', 'local-runtime'],
+    });
+  });
+
+  it('runs every package when a reader names a package the workspace no longer has', () => {
+    expect(
+      selectCiScope({
+        event: 'pull_request',
+        changed: ['.agents/skills/verify-stendar/helpers/verify-stendar.sh'],
+        packages: packages.filter((pkg) => pkg.name !== '@stendar/verify-stendar'),
+        affectedPackages: [],
+      }),
+    ).toEqual({ affected: false, runtime: true, packages: [] });
+  });
+
+  it('runs a Turbo task across the whole workspace when the selection is not affected', () => {
+    expect(turboArguments('test', ['--concurrency=2'], { affected: false })).toEqual([
+      'pnpm',
+      'turbo',
+      'test',
+      '--concurrency=2',
+    ]);
+  });
+
+  it('filters a Turbo task to the changed range and each reading package', () => {
+    expect(
+      turboArguments('typecheck', [], { affected: true, packages: ['@stendar/core'], base, head }),
+    ).toEqual([
+      'pnpm',
+      'turbo',
+      'typecheck',
+      'typecheck:repository',
+      `--filter=...[${base}...${head}]`,
+      '--filter=@stendar/core',
+    ]);
+  });
+
+  it('typechecks the repository scripts and tests beside every package', () => {
+    expect(turboArguments('typecheck', [], { affected: false })).toEqual([
+      'pnpm',
+      'turbo',
+      'typecheck',
+      'typecheck:repository',
+    ]);
+  });
+
+  it('keeps the filters ahead of the options it passes to each package task', () => {
+    expect(
+      turboArguments('test', ['--concurrency=2', '--', '--shard=1/3'], {
+        affected: true,
+        base,
+        head,
+      }),
+    ).toEqual([
+      'pnpm',
+      'turbo',
+      'test',
+      '--concurrency=2',
+      `--filter=...[${base}...${head}]`,
+      '--',
+      '--shard=1/3',
+    ]);
+  });
+
+  it('runs only the typecheck and test Turbo tasks', () => {
+    expect(() => turboArguments('build', [], { affected: false })).toThrow(
+      'Unsupported Turbo task',
+    );
+  });
+
+  it('refuses an affected Turbo run without exact commit SHAs', () => {
+    expect(() => turboArguments('test', [], { affected: true, base: 'main', head })).toThrow(
+      'exact base and head commit SHAs',
+    );
+  });
+
+  it('refuses a reading package name that is not a plain package name', () => {
+    expect(() =>
+      turboArguments('test', [], { affected: true, packages: ['x --force'], base, head }),
+    ).toThrow('Unexpected package name');
+  });
+
+  it('does not run runtime binaries for an unrelated affected package', () => {
+    expect(
+      selectCiScope({
+        event: 'pull_request',
+        changed: ['sdk/core/src/index.ts'],
+        packages,
+        affectedPackages: ['@stendar/core'],
+      }),
+    ).toEqual({ affected: true, runtime: false, packages: [] });
+  });
+
+  it('passes affected package directories as arguments without shell interpretation', () => {
+    expect(staticCheckArguments('lint', ['sdk/core', 'sdk/package with spaces'])).toEqual([
+      'pnpm',
+      'lint',
+      '--',
+      'sdk/core',
+      'sdk/package with spaces',
+    ]);
+    expect(staticCheckArguments('format', [])).toBeNull();
+    expect(staticCheckArguments('lint:types', null)).toEqual(['pnpm', 'lint:types']);
+    expect(() => staticCheckArguments('publish', null)).toThrow('Unsupported static check');
+  });
+
+  it('rejects incomplete pull-request selection instead of skipping checks', () => {
+    expect(() => selectCiScope({ event: 'pull_request', changed: [], packages })).toThrow(
+      'affected package graph',
+    );
+  });
+});

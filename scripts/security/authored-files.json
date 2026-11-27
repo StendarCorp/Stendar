@@ -1,0 +1,129 @@
+{
+  "generatedRoots": ["apps/local-runtime/.generated/"],
+  "vendoredRoots": [".agents/third-party/", "vendor/"],
+  "patchExtensions": [".patch", ".diff"],
+  "legalNames": [
+    "LICENSE",
+    "LICENSE-ADDITIONAL-PERMISSION",
+    "LICENSE.md",
+    "LICENSE.txt",
+    "NOTICE",
+    "NOTICE.txt",
+    "COPYING"
+  ],
+  "lockfileNames": [
+    "pnpm-lock.yaml",
+    "Cargo.lock",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb"
+  ],
+  "fixtureDirectories": ["fixtures", "__fixtures__"],
+  "negativeInputSuffix": ".input",
+  "negativeInputRule": "Raw .input files inside fixture directories remain authored technical inputs with an unsupported scanner. Prefer negative syntax encoded as strings in scanned JS/TS or JSON containers; fixture directories never exempt executable source.",
+  "nontechnicalExtensions": [
+    ".md",
+    ".mdc",
+    ".txt",
+    ".tsv",
+    ".png",
+    ".ico",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".woff",
+    ".woff2"
+  ],
+  "nontechnicalNames": [".gitkeep", ".claude/skills"],
+  "formats": [
+    {
+      "name": "javascript",
+      "extensions": [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"],
+      "names": [],
+      "scanner": "typescript"
+    },
+    {
+      "name": "json",
+      "extensions": [".json", ".jsonc", ".webmanifest"],
+      "names": [],
+      "scanner": "json"
+    },
+    {
+      "name": "jsonl",
+      "extensions": [".jsonl"],
+      "names": [],
+      "scanner": "jsonl"
+    },
+    {
+      "name": "password-list",
+      "extensions": [".password-list"],
+      "names": [],
+      "scanner": "password-list"
+    },
+    {
+      "name": "shell",
+      "extensions": [".sh", ".bash", ".zsh"],
+      "names": [".githooks/pre-commit", ".githooks/pre-merge-commit"],
+      "scanner": "shell"
+    },
+    { "name": "yaml", "extensions": [".yaml", ".yml"], "names": [], "scanner": "yaml" },
+    { "name": "rust", "extensions": [".rs"], "names": [], "scanner": "unsupported" },
+    { "name": "toml", "extensions": [".toml"], "names": [], "scanner": "toml" },
+    {
+      "name": "css",
+      "extensions": [".css", ".scss", ".sass", ".less"],
+      "names": [],
+      "scanner": "unsupported"
+    },
+    {
+      "name": "markup",
+      "extensions": [".astro", ".html", ".svg", ".xml", ".vue", ".svelte", ".mdx"],
+      "names": [],
+      "scanner": "unsupported"
+    },
+    { "name": "c", "extensions": [".c", ".h"], "names": [], "scanner": "c" },
+    { "name": "python", "extensions": [".py"], "names": [], "scanner": "unsupported" },
+    { "name": "sql", "extensions": [".sql"], "names": [], "scanner": "unsupported" },
+    {
+      "name": "tla-plus",
+      "extensions": [".tla", ".cfg"],
+      "names": [],
+      "scanner": "tla"
+    },
+    {
+      "name": "ignore-list",
+      "extensions": [".dockerignore"],
+      "names": [".gitignore", ".dockerignore", ".gitattributes"],
+      "scanner": "hash-line"
+    },
+    { "name": "dockerfile", "extensions": [], "names": ["Dockerfile"], "scanner": "hash-line" },
+    {
+      "name": "id-list",
+      "extensions": [],
+      "names": [".git-blame-ignore-revs", ".nvmrc"],
+      "scanner": "hash-anywhere"
+    },
+    { "name": "dotenv", "extensions": [".env"], "names": [".env"], "scanner": "dotenv" },
+    { "name": "ini", "extensions": [".ini", ".conf"], "names": [".npmrc"], "scanner": "ini" },
+    { "name": "makefile", "extensions": [], "names": ["Makefile"], "scanner": "unsupported" }
+  ],
+  "markdownPlacement": {
+    "extensions": [".md", ".markdown", ".mdx", ".mdc"],
+    "allowedFiles": [
+      "AGENTS.md",
+      "CLAUDE.md",
+      "README.md",
+      "CONTRIBUTING.md",
+      "SECURITY.md",
+      ".github/PULL_REQUEST_TEMPLATE.md",
+      ".claude/agents/poteto-agent.md",
+      ".claude/agents/comment-sicko.md",
+      ".agents/docs/issue-tracker.md"
+    ],
+    "allowedRoots": ["docs", ".agents/skills"],
+    "packageReadmeName": "README.md"
+  }
+}

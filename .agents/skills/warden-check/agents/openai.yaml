@@ -1,0 +1,3 @@
+interface:
+  display_name: 'Warden Check'
+  short_description: 'Hunt production bugs and vulns in a diff'

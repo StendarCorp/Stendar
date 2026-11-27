@@ -1,0 +1,953 @@
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+
+import { Schema } from 'effect';
+import { load } from 'js-yaml';
+import { assert, describe, expect, it } from 'vitest';
+
+import {
+  enumerateWorkspacePackages,
+  patternToRegExp,
+} from '../../scripts/open-source/check-readiness-classifications.ts';
+import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/repository-facts.ts';
+import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
+import { matching } from '../matchers.js';
+
+const root = process.cwd();
+const releaseBuildWorkflow = 'release-build.yml';
+const nightlyWorkflow = 'nightly.yml';
+const stableWorkflow = 'release.yml';
+const releaseWorkflows = new Set([releaseBuildWorkflow, nightlyWorkflow, stableWorkflow]);
+const workflowDirectory = resolve(root, '.github/workflows');
+
+function workflows(): Map<string, string> {
+  return new Map(
+    readdirSync(workflowDirectory)
+      .filter((file) => /\.ya?ml$/.test(file))
+      .map((file) => [file, readFileSync(join(workflowDirectory, file), 'utf8')]),
+  );
+}
+
+const readJson = <S extends Schema.Top & { readonly DecodingServices: never }>(
+  path: string,
+  schema: S,
+): S['Type'] =>
+  Schema.decodeUnknownSync(schema, { onExcessProperty: 'preserve' })(
+    JSON.parse(readFileSync(resolve(root, path), 'utf8')),
+  );
+
+function workflow(name: string): string {
+  return readFileSync(join(workflowDirectory, name), 'utf8');
+}
+
+function job(content: string, name: string): string {
+  const lines = content.split('\n');
+  const start = lines.findIndex((line) => line === `  ${name}:`);
+  if (start < 0) throw new Error(`.github/workflows must define job ${name}`);
+  const remaining = lines.slice(start + 1);
+  const end = remaining.findIndex((line) => /^  [\w-]+:/.test(line));
+  return remaining.slice(0, end < 0 ? undefined : end).join('\n');
+}
+
+interface WorkflowStep {
+  id?: string;
+  name?: string;
+  if?: string;
+  run?: string;
+  uses?: string;
+  env?: Record<string, string>;
+  'timeout-minutes'?: number;
+}
+
+function securitySuiteFiles(): string[] {
+  const { scripts } = readJson(
+    'package.json',
+    Schema.Struct({ scripts: Schema.Record(Schema.String, Schema.String) }),
+  );
+  const [runner, mode, flag, config, ...patterns] = scripts['test:security']!.split(/\s+/);
+  if (
+    [runner, mode, flag, config].join(' ') !==
+      'vitest run --config tests/integration/vitest.config.ts' ||
+    patterns.some((pattern) => pattern.startsWith('-'))
+  ) {
+    throw new Error(
+      'test:security must stay a vitest run of the integration config and file patterns',
+    );
+  }
+  return patterns.flatMap((pattern) => {
+    const matcher = patternToRegExp(basename(pattern));
+    return readdirSync(resolve(root, dirname(pattern)))
+      .filter((file) => matcher.test(file))
+      .map((file) => `${dirname(pattern)}/${file}`);
+  });
+}
+
+function workspacePackageImports(entries: readonly string[]): string[] {
+  const workspacePackages = new Set(deriveWorkspacePackages(root).map(({ name }) => name));
+  const resolver = createTypeScriptImportResolver({ repoRoot: root });
+  const found: string[] = [];
+  const visited = new Set<string>();
+  const pending = [...entries];
+  while (pending.length > 0) {
+    const file = pending.pop()!;
+    if (visited.has(file)) continue;
+    visited.add(file);
+    for (const edge of resolver.resolve(file)) {
+      if (
+        edge.kind === 'path-literal' ||
+        edge.kind === 'loader-escape' ||
+        edge.kind === 'nonliteral-dynamic'
+      ) {
+        continue;
+      }
+      if (edge.typeOnly || !edge.specifier) continue;
+      pending.push(...(edge.kind === 'unprovable-base' ? [] : (edge.reExportChain ?? [])));
+      if (edge.kind === 'external') continue;
+      const packageName = edge.specifier
+        .split('/')
+        .slice(0, edge.specifier.startsWith('@') ? 2 : 1)
+        .join('/');
+      if (edge.kind === 'unresolved' || workspacePackages.has(packageName)) {
+        found.push(`${file} imports ${edge.specifier}`);
+      } else if (edge.kind === 'repository' && edge.resolvedFile) {
+        pending.push(edge.resolvedFile);
+      }
+    }
+  }
+  return found.sort();
+}
+
+function jobSteps(name: string): WorkflowStep[] {
+  const parsed = load(workflow('ci.yml')) as { jobs: Record<string, { steps: WorkflowStep[] }> };
+  return parsed.jobs[name]!.steps;
+}
+
+const githubStandardRunners = new Set(['ubuntu-latest', 'ubuntu-slim', 'ubuntu-24.04']);
+
+type CiWorkflow = ReturnType<typeof deriveCiWorkflows>[number];
+
+function stringMatching(pattern: RegExp): unknown {
+  return matching.stringMatching(pattern);
+}
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null;
+}
+
+function runnerLabels({ runsOn, matrix }: CiWorkflow['jobs'][number]): unknown[] {
+  const matrixKey =
+    typeof runsOn === 'string' ? /^\$\{\{\s*matrix\.([\w-]+)\s*\}\}$/.exec(runsOn)?.[1] : undefined;
+  if (matrixKey === undefined || !isRecord(matrix) || 'include' in matrix) return [runsOn];
+  const labels = matrix[matrixKey];
+  return Array.isArray(labels) ? labels : [runsOn];
+}
+
+function jobsOffStandardRunners(workflows: readonly CiWorkflow[]): string[] {
+  const checkedWorkflows = new Set(workflows.map(({ path }) => `./${path}`));
+  return workflows.flatMap(({ path, jobs }) =>
+    jobs.flatMap((job) =>
+      (job.uses !== null && checkedWorkflows.has(job.uses) ? [] : runnerLabels(job))
+        .filter((label) => typeof label !== 'string' || !githubStandardRunners.has(label))
+        .map((label) => `${path} ${job.id}: ${JSON.stringify(label)}`),
+    ),
+  );
+}
+
+const installedRunOrder = (steps: readonly WorkflowStep[]) => ({
+  build: steps.findIndex((step) =>
+    /\bnode scripts\/ci\/release-tarball\.ts\b/.test(step.run ?? ''),
+  ),
+  install: steps.findIndex((step) =>
+    /^\s*HOME="\$RUNNER_TEMP\/release-installed-home" PATH=\/usr\/bin:\/bin "\$RUNNER_TEMP\/release-unpacked\/stendar-0\.1\.0-beta\.\$\{RELEASE_BETA\}\/bin\/stendar" install$/m.test(
+      step.run ?? '',
+    ),
+  ),
+  verify: steps.findIndex(
+    (step) =>
+      step.run === 'bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --gate' &&
+      step.env?.STENDAR_VERIFY_BUILD === 'installed' &&
+      step.env.STENDAR_VERIFY_INSTALLED_BIN ===
+        '${{ runner.temp }}/release-installed-home/.local/bin',
+  ),
+});
+
+describe('workflow security and required CI contracts', () => {
+  it('turns OIDC off at the top of every workflow', () => {
+    for (const [file, content] of workflows()) {
+      expect(content, file).toMatch(/^permissions:\n(?:  [^\n]+\n)*  id-token: none$/m);
+    }
+  });
+
+  it('runs every workflow job on a standard GitHub-hosted runner', () => {
+    expect(jobsOffStandardRunners(deriveCiWorkflows(root))).toEqual([]);
+  });
+
+  it('reports a third-party, self-hosted, runner-group, larger or unresolved matrix runner, or a workflow called from outside the repository, as off the standard GitHub-hosted runners', () => {
+    const job = (
+      id: string,
+      runsOn: unknown,
+      matrix: unknown = null,
+      uses: string | null = null,
+    ) => ({
+      id,
+      name: null,
+      runsOn,
+      uses,
+      matrix,
+      steps: [],
+    });
+
+    expect(
+      jobsOffStandardRunners([
+        {
+          path: 'outside.yml',
+          name: null,
+          jobs: [
+            job('standard', 'ubuntu-latest'),
+            job('standard-matrix', '${{ matrix.os }}', { os: ['ubuntu-latest', 'ubuntu-slim'] }),
+            job('third-party', 'blacksmith-4vcpu-ubuntu-2404'),
+            job('self-hosted', ['self-hosted', 'linux']),
+            job('group', { group: 'larger-runners' }),
+            job('larger-matrix', '${{ matrix.os }}', { os: ['ubuntu-latest-4-cores'] }),
+            job('include', '${{ matrix.os }}', { os: ['ubuntu-latest'], include: [{ os: 'x' }] }),
+            job('reusable', null),
+            job('local-reusable', null, null, './called.yml'),
+            job('outside-reusable', null, null, 'someone/else/.github/workflows/x.yml@main'),
+          ],
+        },
+        { path: 'called.yml', name: null, jobs: [job('called', 'ubuntu-24.04')] },
+      ]),
+    ).toEqual([
+      'outside.yml third-party: "blacksmith-4vcpu-ubuntu-2404"',
+      'outside.yml self-hosted: ["self-hosted","linux"]',
+      'outside.yml group: {"group":"larger-runners"}',
+      'outside.yml larger-matrix: "ubuntu-latest-4-cores"',
+      'outside.yml include: "${{ matrix.os }}"',
+      'outside.yml reusable: null',
+      'outside.yml outside-reusable: null',
+    ]);
+  });
+
+  it('uses the action manifest as the only editable version and SHA inventory', () => {
+    const manifest = readJson(
+      'scripts/security/workflow-actions.json',
+      Schema.Record(Schema.String, Schema.Struct({ version: Schema.String, sha: Schema.String })),
+    );
+    const used = new Set<string>();
+    for (const [file, content] of workflows()) {
+      for (const match of content.matchAll(/^\s*(?:-\s*)?uses:\s*(\S+)(.*)$/gm)) {
+        const reference = match[1];
+        assert(reference !== undefined);
+        if (reference.startsWith('./')) continue;
+        const separator = reference.lastIndexOf('@');
+        const name = reference.slice(0, separator);
+        const sha = reference.slice(separator + 1);
+        expect(
+          manifest[name],
+          `${file}: register ${name} in scripts/security/workflow-actions.json`,
+        ).toBeDefined();
+        expect(sha, `${file}: use the action manifest SHA`).toMatch(/^[a-f0-9]{40}$/);
+        expect(sha, file).toBe(manifest[name]?.sha);
+        expect(manifest[name]?.version, name).toMatch(/^v\d/);
+        expect(match[2], `${file}: version comments belong in the action manifest`).not.toContain(
+          '#',
+        );
+        used.add(name);
+      }
+    }
+    expect([...used].sort()).toEqual(Object.keys(manifest).sort());
+  });
+
+  it('keeps all dependency installation paths locked and security jobs tokenless', () => {
+    for (const [file, content] of workflows()) {
+      for (const line of content.split('\n')) {
+        if (/\bpnpm install\b/.test(line)) expect(line, file).toContain('--frozen-lockfile');
+      }
+    }
+    const ci = workflow('ci.yml');
+    expect(job(ci, 'supply-chain-firewall')).toContain('sfw pnpm install --frozen-lockfile');
+    expect(job(ci, 'dependency-audit')).toContain('corepack pnpm audit --audit-level=high');
+    const ioc = workflow('supply-chain-ioc.yml');
+    expect(ioc).toContain('corepack pnpm install --frozen-lockfile --ignore-scripts');
+    expect(ioc).toContain('corepack pnpm security:ioc');
+  });
+
+  it('keeps every module the IOC rule tests load free of workspace package imports', () => {
+    expect(workflow('supply-chain-ioc.yml')).toMatch(
+      /corepack pnpm install --frozen-lockfile --ignore-scripts\n(?:.*\n)*\s+run: corepack pnpm test:security\n/,
+    );
+    const securitySuite = securitySuiteFiles();
+    expect(securitySuite).toContain('scripts/security/verification-diagnostics.test.ts');
+    expect(workspacePackageImports(securitySuite)).toEqual([]);
+  });
+
+  it('prepares Linux libsecret source builds before dependency installation in the fast lane, static analysis, build-test, and integration-test', () => {
+    for (const name of [
+      'pull-request-static',
+      'pull-request-unit-tests',
+      'static-analysis',
+      'build-test',
+      'integration-test',
+    ]) {
+      const steps = jobSteps(name);
+      const headers = steps.findIndex(
+        (step) => step.name === 'Install Linux native dependency headers',
+      );
+      const dependencies = steps.findIndex((step) => /\bpnpm install\b/.test(step.run ?? ''));
+
+      expect(headers, `${name}: source builds need native prerequisites`).toBeGreaterThanOrEqual(0);
+      expect(
+        dependencies,
+        `${name}: install dependencies after native prerequisites`,
+      ).toBeGreaterThan(headers);
+      expect(steps[headers]?.if, name).toBe("runner.os == 'Linux'");
+      expect(steps[headers]?.run, name).toMatch(/\bapt-get update\b/);
+      expect(steps[headers]?.run, name).toMatch(
+        /\bapt-get install -y libsecret-1-0 libsecret-1-dev pkg-config\b/,
+      );
+    }
+  });
+
+  it('runs the secret scan and the fast lane on pull requests, and the slow lane on push to main, nightly, and dispatch', () => {
+    for (const [file, content] of workflows()) {
+      expect(content, file).not.toContain('CI_PROFILE');
+      expect(content, file).not.toContain('pull_request.draft');
+      if (file === releaseBuildWorkflow) {
+        expect(Object.keys((load(content) as ReleaseWorkflow).on)).toEqual(['workflow_call']);
+        continue;
+      }
+      if (file === stableWorkflow) {
+        expect(Object.keys((load(content) as ReleaseWorkflow).on)).toEqual(['push']);
+        continue;
+      }
+      expect(content, file).toMatch(/^  workflow_dispatch:/m);
+      expect(content, file).toMatch(/^  schedule:/m);
+      if (file !== 'ci.yml') {
+        expect(content, file).not.toMatch(/^  (?:pull_request|push):/m);
+      }
+    }
+    const ci = workflow('ci.yml');
+    expect(ci).toMatch(/^  pull_request:/m);
+    expect(ci).toMatch(/^  push:\n    branches:\n      - main/m);
+    expect(job(ci, 'scope')).toContain(
+      "if: github.event_name != 'pull_request' && (github.event_name != 'schedule' || github.repository == 'StendarCorp/Stendar')",
+    );
+    for (const name of ['pull-request-static', 'pull-request-unit-tests', 'pull-request-model']) {
+      expect(job(ci, name), name).toContain("if: github.event_name == 'pull_request'");
+      expect(job(ci, name), name).not.toMatch(/^    needs:/m);
+    }
+    expect(job(ci, 'pull-request-checks')).toContain(
+      "if: always() && github.event_name == 'pull_request'",
+    );
+    for (const name of [
+      'static-analysis',
+      'build-test',
+      'integration-test',
+      'release-installed',
+      'supply-chain-firewall',
+      'dependency-audit',
+    ]) {
+      expect(job(ci, name), name).toContain('needs: scope');
+    }
+    expect(job(ci, 'secret-scan')).toContain('gitleaks git');
+    expect(job(ci, 'secret-scan')).toContain('gitleaks dir');
+    expect(job(ci, 'secret-scan')).not.toMatch(/^    needs:\s*scope\s*$/m);
+    expect(job(ci, 'secret-scan')).not.toMatch(/^    if:/m);
+    expect(job(ci, 'scope')).toContain('fetch-depth: 0');
+    expect(job(ci, 'scope')).toContain('node scripts/ci/select-scope.ts');
+    expect(job(ci, 'static-analysis')).toContain(
+      'CI_AFFECTED: ${{ needs.scope.outputs.affected }}',
+    );
+    expect(job(ci, 'static-analysis')).toContain(
+      'node scripts/ci/select-scope.ts --turbo typecheck',
+    );
+    expect(job(ci, 'build-test')).toContain("needs.scope.outputs.affected == 'true'");
+    expect(job(ci, 'build-test')).toContain('timeout-minutes: 60');
+    expect(job(ci, 'integration-test')).toContain('timeout-minutes: 60');
+    expect(job(ci, 'build-test')).toContain("needs.scope.outputs.runtime == 'true'");
+  });
+
+  it('runs the open-source readiness check in the PR secret scan within two minutes before anything is installed', () => {
+    const steps = jobSteps('secret-scan');
+    const readiness = steps.findIndex(
+      (step) => step.run === 'node scripts/open-source/check-readiness-classifications.ts',
+    );
+    const gitleaks = steps.findIndex((step) => step.name === 'Resolve pinned gitleaks');
+    const firstInstall = steps.findIndex((step) =>
+      /\b(?:install|curl|wget)\b|pnpm\/action-setup/i.test(
+        `${step.name ?? ''}\n${step.run ?? ''}\n${step.uses ?? ''}`,
+      ),
+    );
+
+    expect(readiness, 'secret-scan must run the readiness checker').toBeGreaterThanOrEqual(0);
+    expect(steps[readiness]?.['timeout-minutes']).toBe(2);
+    expect(gitleaks).toBeGreaterThan(readiness);
+    expect(firstInstall).toBeGreaterThan(readiness);
+  });
+
+  it('runs the package-free pnpm patch scan in the PR secret scan within two minutes before anything is installed', () => {
+    const steps = jobSteps('secret-scan');
+    const patchScan = steps.findIndex(
+      (step) => step.run === 'node scripts/security/scan-supply-chain-ioc.ts --patches',
+    );
+    const gitleaks = steps.findIndex((step) => step.name === 'Resolve pinned gitleaks');
+    const firstInstall = steps.findIndex((step) =>
+      /\b(?:install|curl|wget)\b|pnpm\/action-setup/i.test(
+        `${step.name ?? ''}\n${step.run ?? ''}\n${step.uses ?? ''}`,
+      ),
+    );
+
+    expect(patchScan, 'secret-scan must run the package-free patch scan').toBeGreaterThanOrEqual(0);
+    expect(steps[patchScan]?.['timeout-minutes']).toBe(2);
+    expect(gitleaks).toBeGreaterThan(patchScan);
+    expect(firstInstall).toBeGreaterThan(patchScan);
+  });
+
+  it('keeps the PR secret-scan job within fifteen minutes without pnpm setup, dependency install, or cache', () => {
+    const secretScan = job(workflow('ci.yml'), 'secret-scan');
+    expect(secretScan).toContain('timeout-minutes: 15');
+    expect(secretScan).not.toContain('pnpm install');
+    expect(secretScan).not.toContain('pnpm/action-setup');
+    expect(secretScan).not.toContain('cache:');
+  });
+
+  it('installs dependencies once in each fast-lane job, before its own selection', () => {
+    for (const name of ['pull-request-static', 'pull-request-unit-tests']) {
+      const steps = jobSteps(name);
+      const installs = steps.filter((step) => /\bpnpm install\b/.test(step.run ?? ''));
+      const install = steps.findIndex((step) => /\bpnpm install\b/.test(step.run ?? ''));
+      const select = steps.findIndex((step) => step.run === 'node scripts/ci/select-scope.ts');
+
+      expect(installs, name).toHaveLength(1);
+      expect(steps[select]?.id, name).toBe('scope');
+      expect(select, name).toBeGreaterThan(install);
+    }
+  });
+
+  it('lints and formats the whole workspace in the fast lane', () => {
+    const steps = jobSteps('pull-request-static');
+    const select = steps.findIndex((step) => step.run === 'node scripts/ci/select-scope.ts');
+    for (const check of ['lint', 'format']) {
+      const index = steps.findIndex(
+        (step) => step.run === `node scripts/ci/select-scope.ts --check ${check}`,
+      );
+
+      expect(steps[index]?.env?.CI_AFFECTED, check).toBeUndefined();
+      expect(index, check).toBeGreaterThan(select);
+    }
+  });
+
+  it('typechecks the affected packages and the packages that read changed root files, after the selection', () => {
+    const steps = jobSteps('pull-request-static');
+    const select = steps.findIndex((step) => step.run === 'node scripts/ci/select-scope.ts');
+    const typecheck = steps.findIndex(
+      (step) => step.run === 'node scripts/ci/select-scope.ts --turbo typecheck',
+    );
+
+    expect(steps[typecheck]?.env).toEqual({
+      CI_AFFECTED: '${{ steps.scope.outputs.affected }}',
+      CI_PACKAGES: '${{ steps.scope.outputs.packages }}',
+    });
+    expect(typecheck).toBeGreaterThan(select);
+  });
+
+  it('runs type-aware lint on the affected packages after their typecheck builds them', () => {
+    const steps = jobSteps('pull-request-static');
+    const typecheck = steps.findIndex(
+      (step) => step.run === 'node scripts/ci/select-scope.ts --turbo typecheck',
+    );
+    const typeAwareLint = steps.findIndex(
+      (step) => step.run === 'node scripts/ci/select-scope.ts --check lint:types',
+    );
+
+    expect(steps[typeAwareLint]?.env?.CI_AFFECTED).toBe('${{ steps.scope.outputs.affected }}');
+    expect(typeAwareLint).toBeGreaterThan(typecheck);
+  });
+
+  it('reads the verifier catalog from the scenario sources in the fast lane, so a scenario the diagnostics step cannot read fails its pull request', () => {
+    expect(jobSteps('pull-request-static').map((step) => step.run)).toContain(
+      'corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/security/verification-diagnostics.test.ts',
+    );
+  });
+
+  it('runs the full supply-chain IOC scan and the Oxc configuration tests in the fast lane, so a change the scheduled scan or the slow lane would flag fails its pull request', () => {
+    const runs = jobSteps('pull-request-static').map((step) => step.run);
+
+    expect(runs).toContain('corepack pnpm security:ioc');
+    expect(runs).toContain(
+      'corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/oxc-tooling.test.ts',
+    );
+  });
+
+  it('tests the lockfile in the fast lane, so a dependency change that brings back a remediated release fails its pull request', () => {
+    expect(jobSteps('pull-request-static').map((step) => step.run)).toContain(
+      'corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/pnpm-lockfile-overrides.test.ts',
+    );
+  });
+
+  it('checks test discovery in the fast lane, so a shard that finds no tests cannot hide a lost test file', () => {
+    expect(jobSteps('pull-request-static').map((step) => step.run)).toContain(
+      'corepack pnpm check:test-discovery',
+    );
+  });
+
+  it('splits the fast-lane unit tests of the affected packages and their readers into three shards', () => {
+    const unitTests = job(workflow('ci.yml'), 'pull-request-unit-tests');
+    const steps = jobSteps('pull-request-unit-tests');
+    const tests = steps.find((step) => step.name === 'Run unit tests');
+
+    expect(unitTests).toMatch(/^      fail-fast: false$/m);
+    expect(unitTests).toMatch(/^        shard: \[1, 2, 3\]$/m);
+    expect(tests?.run).toBe(
+      'node scripts/ci/select-scope.ts --turbo test --concurrency=2 -- --shard=${{ matrix.shard }}/3 --passWithNoTests',
+    );
+    expect(tests?.env).toEqual({
+      CI_AFFECTED: '${{ steps.scope.outputs.affected }}',
+      CI_PACKAGES: '${{ steps.scope.outputs.packages }}',
+    });
+  });
+
+  it('reports one fast-lane result that fails unless every fast-lane job passed', () => {
+    const ci = workflow('ci.yml');
+    const result = job(ci, 'pull-request-checks');
+    const [step] = jobSteps('pull-request-checks');
+
+    expect(result).toContain('name: Pull request checks');
+    expect(result).toContain(
+      'needs: [pull-request-static, pull-request-unit-tests, pull-request-model]',
+    );
+    expect(step?.env?.RESULTS).toBe("${{ join(needs.*.result, ' ') }}");
+    expect(step?.run).toContain('if [ "${result}" != success ]; then');
+    expect(step?.run).toContain('exit 1');
+  });
+
+  it('fails the fast-lane result when it receives no job results', () => {
+    const [step] = jobSteps('pull-request-checks');
+
+    expect(step?.run).toContain('if [ -z "${RESULTS}" ]; then\n  exit 1\nfi\n');
+  });
+
+  it('fails a fast-lane test that its lane promises instead of skipping it', () => {
+    expect(job(workflow('ci.yml'), 'pull-request-unit-tests')).toContain(
+      'STENDAR_TEST_LANE: ubuntu-latest',
+    );
+  });
+
+  it('leaves integration tests, the verifier, and the installed release to the slow lane', () => {
+    for (const name of ['pull-request-static', 'pull-request-unit-tests', 'pull-request-checks']) {
+      expect(job(workflow('ci.yml'), name), name).not.toMatch(
+        /test:integration|verify-stendar|release-tarball/,
+      );
+    }
+  });
+
+  it('runs the mutation baseline weekly and by dispatch in its own workflow, never in CI, within fifteen minutes', () => {
+    const mutation = load(workflow('mutation.yml')) as {
+      on: Record<string, unknown>;
+      jobs: Record<string, { steps: WorkflowStep[] }>;
+    };
+    const steps = mutation.jobs['mutation-baseline']!.steps;
+    const run = steps.find((step) => step.run === 'corepack pnpm mutation:baseline');
+
+    expect(Object.keys(mutation.on).sort()).toEqual(['schedule', 'workflow_dispatch']);
+    expect(mutation.on.schedule).toEqual([{ cron: '41 4 * * 1' }]);
+    expect(run?.['timeout-minutes']).toBe(15);
+    expect(workflow('ci.yml')).not.toContain('mutation:baseline');
+  });
+
+  it('checks the money-moving model on pull requests only when the change touches the model or the code it describes, without a dependency install', () => {
+    const steps = jobSteps('pull-request-model');
+    const runs = steps.map((step) => step.run);
+
+    expect(runs).toContain('node formal/drift.ts "$BASE_SHA" "$HEAD_SHA"');
+    expect(runs).toContain('node formal/check.ts --if-changed "$BASE_SHA" "$HEAD_SHA"');
+    expect(runs).toContain(
+      'node formal/conformance/generate.ts --check --if-changed "$BASE_SHA" "$HEAD_SHA"',
+    );
+    expect(job(workflow('ci.yml'), 'pull-request-model')).not.toMatch(/pnpm install|cache:/);
+  });
+
+  it('checks out the fast lane without persisted credentials', () => {
+    for (const name of ['pull-request-static', 'pull-request-unit-tests', 'pull-request-model']) {
+      const checkout = jobSteps(name).find((step) => step.name === 'Checkout') as
+        | (WorkflowStep & { with?: Record<string, unknown> })
+        | undefined;
+
+      expect(checkout?.with?.['persist-credentials'], name).toBe(false);
+    }
+    expect(job(workflow('ci.yml'), 'pull-request-checks')).not.toContain('actions/checkout');
+  });
+
+  it('lets a slow-lane run on a push to main finish instead of being cancelled by the next merge', () => {
+    const parsed = load(workflow('ci.yml')) as { concurrency: { 'cancel-in-progress': string } };
+
+    expect(parsed.concurrency['cancel-in-progress']).toBe("${{ github.event_name != 'push' }}");
+  });
+
+  it('keeps scheduled builds Ubuntu-only and extended checks opt-in', () => {
+    const ci = workflow('ci.yml');
+    expect(job(ci, 'build-test')).toContain('os: [ubuntu-latest]');
+    expect(ci).not.toContain('macos-latest');
+    expect(ci).not.toContain('windows-latest');
+    expect(ci).toMatch(/extended_checks:[\s\S]*?default: false/);
+    for (const name of ['supply-chain-firewall', 'dependency-audit']) {
+      expect(job(ci, name), name).toContain(
+        "github.event_name == 'workflow_dispatch' && inputs.extended_checks",
+      );
+    }
+  });
+
+  it('runs property tests with a random seed only on the nightly schedule', () => {
+    const ci = workflow('ci.yml');
+    const turbo = readJson(
+      'turbo.json',
+      Schema.Struct({
+        tasks: Schema.Struct({ test: Schema.Struct({ env: Schema.Array(Schema.String) }) }),
+      }),
+    );
+
+    expect(job(ci, 'build-test')).toContain(
+      "STENDAR_PROPERTY_SEED: ${{ github.event_name == 'schedule' && 'random' || '' }}",
+    );
+    expect(ci.match(/STENDAR_PROPERTY_SEED:/g)).toHaveLength(1);
+    expect(turbo.tasks.test.env).toContain('STENDAR_PROPERTY_SEED');
+  });
+
+  it('builds the CLI before the verifier tests that launch it, even when only scripts change', () => {
+    const turbo = readJson(
+      'turbo.json',
+      Schema.Struct({
+        tasks: Schema.Record(
+          Schema.String,
+          Schema.Struct({ dependsOn: Schema.optionalKey(Schema.Array(Schema.String)) }),
+        ),
+      }),
+    );
+
+    expect(turbo.tasks['@stendar/verify-stendar#test']?.dependsOn).toContain('@stendar/cli#build');
+  });
+
+  it('runs integration contracts in their own job, beside build-test', () => {
+    const ci = workflow('ci.yml');
+    expect(job(ci, 'integration-test')).toContain('corepack pnpm turbo run test:integration');
+    expect(job(ci, 'integration-test')).toContain('needs: scope');
+    expect(job(ci, 'build-test')).not.toContain('test:integration');
+    expect(job(ci, 'build-test')).toContain('corepack pnpm check:test-discovery');
+    expect(ci).toContain('.agents/skills/verify-stendar/helpers/verify-stendar.sh');
+  });
+
+  it("pins Node from .nvmrc before any step runs a TypeScript script with node, because a runner's default Node may not strip types", () => {
+    const workflowSchema = Schema.Struct({
+      jobs: Schema.Record(
+        Schema.String,
+        Schema.Struct({
+          steps: Schema.optionalKey(
+            Schema.Array(
+              Schema.Struct({
+                name: Schema.optionalKey(Schema.String),
+                uses: Schema.optionalKey(Schema.String),
+                run: Schema.optionalKey(Schema.String),
+                with: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+              }),
+            ),
+          ),
+        }),
+      ),
+    });
+    const runsTypeScript = /(?:^|[\s;&|(])node\s+(?:\S+\s+)*?\S+\.[mc]?ts(?=[\s"');)]|$)/m;
+    const unpinned = [...workflows()].flatMap(([file, content]) =>
+      Object.entries(
+        Schema.decodeUnknownSync(workflowSchema, { onExcessProperty: 'preserve' })(load(content))
+          .jobs,
+      ).flatMap(([name, definition]) => {
+        const steps = definition.steps ?? [];
+        const pinnedAt = steps.findIndex(
+          (step) =>
+            step.uses?.startsWith('actions/setup-node@') === true &&
+            step.with?.['node-version-file'] === '.nvmrc',
+        );
+        return steps.flatMap((step, index) =>
+          step.run !== undefined &&
+          runsTypeScript.test(step.run) &&
+          (pinnedAt < 0 || pinnedAt > index)
+            ? [`${file} ${name}: ${step.name ?? step.run}`]
+            : [],
+        );
+      }),
+    );
+
+    expect(unpinned).toEqual([]);
+  });
+
+  it('starts a job clock first and checks the time budget last in every job that checks out the repository, outside the release workflows', () => {
+    const unbudgeted = [...workflows()]
+      .filter(([file]) => !releaseWorkflows.has(file))
+      .flatMap(([file, content]) => {
+        const parsed = load(content) as {
+          jobs: Record<string, { 'timeout-minutes'?: number; steps?: WorkflowStep[] }>;
+        };
+        return Object.entries(parsed.jobs).flatMap(([name, definition]) => {
+          const steps = definition.steps ?? [];
+          if (!steps.some((step) => step.uses?.startsWith('actions/checkout@'))) return [];
+          const limit = definition['timeout-minutes'];
+          const first = steps[0];
+          const last = steps.at(-1);
+          return first?.run === 'echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"' &&
+            first.if === undefined &&
+            limit !== undefined &&
+            last?.run === `node scripts/ci/job-time-budget.ts ${String(limit)}` &&
+            last.if === undefined
+            ? []
+            : [`${file} ${name}`];
+        });
+      });
+
+    expect(unbudgeted).toEqual([]);
+  });
+
+  it('runs the workspace verify-stendar run in gate mode', () => {
+    const verify = jobSteps('build-test').find((step) => step.name === 'Verify Stendar end states');
+
+    expect(verify?.run).toMatch(
+      /^\s*bash \.agents\/skills\/verify-stendar\/helpers\/verify-stendar\.sh --gate >"\$helper_output" 2>&1$/m,
+    );
+  });
+
+  it('builds the release tarball nightly, installs it into a temporary home, and then runs verify-stendar in installed mode against its bin directory', () => {
+    const order = installedRunOrder(jobSteps('release-installed'));
+
+    expect(order.build).toBeGreaterThanOrEqual(0);
+    expect(order.install).toBeGreaterThan(order.build);
+    expect(order.verify).toBeGreaterThan(order.install);
+  });
+
+  it('runs the native bindings load check in nightly build-test from its tracked new-tree script', () => {
+    expect(job(workflow('ci.yml'), 'build-test')).toContain(
+      'corepack pnpm --filter local-runtime exec node tests/redesign/assert-native-bindings-load.ts',
+    );
+    expect(
+      existsSync(resolve(root, 'apps/local-runtime/tests/redesign/assert-native-bindings-load.ts')),
+    ).toBe(true);
+  });
+
+  it('builds, smokes, and tests no frozen Rust executor in any workflow or package script', () => {
+    const rustExecutorWork =
+      /sandbox-wasi-executor|code-mode-interpreter|wasi-real-binary-guest|run-runtime-e2e|test:(?:wasi|code-mode)-e2e/;
+    for (const [file, content] of workflows()) {
+      expect(content, file).not.toMatch(rustExecutorWork);
+    }
+    const workspaceYaml = readFileSync(resolve(root, 'pnpm-workspace.yaml'), 'utf8');
+    for (const packagePath of ['.', ...enumerateWorkspacePackages(root, workspaceYaml)]) {
+      const { scripts = {} } = JSON.parse(
+        readFileSync(resolve(root, packagePath, 'package.json'), 'utf8'),
+      ) as { scripts?: Record<string, string> };
+      for (const [name, command] of Object.entries(scripts)) {
+        expect(`${name}: ${command}`, `${packagePath}/package.json`).not.toMatch(rustExecutorWork);
+      }
+    }
+  });
+});
+
+interface ReleaseJob {
+  needs?: string | string[];
+  if?: string;
+  uses?: string;
+  with?: Record<string, string>;
+  environment?: string;
+  permissions?: Record<string, string>;
+  env?: Record<string, string>;
+  steps?: (WorkflowStep & { with?: Record<string, unknown> })[];
+}
+
+interface ReleaseWorkflow {
+  on: Record<
+    string,
+    { inputs?: Record<string, { required?: boolean; type?: string }>; tags?: string[] } | null
+  >;
+  jobs: Record<string, ReleaseJob>;
+}
+
+const releaseContentsStep =
+  /^STENDAR_RELEASE_TARBALL="\$RUNNER_TEMP\/release\/stendar-0\.1\.0-beta\.[^"]+-linux-x64\.tar\.gz" corepack pnpm test:release-contents$/m;
+
+const parsedWorkflow = (name: string) => load(workflow(name)) as ReleaseWorkflow;
+
+function releaseSteps(): (WorkflowStep & { with?: Record<string, unknown> })[] {
+  return Object.values(parsedWorkflow(releaseBuildWorkflow).jobs).flatMap(
+    (entry) => entry.steps ?? [],
+  );
+}
+
+describe('linux-x64 release build contracts', () => {
+  it('installs the built tarball into a temporary home after the boot and runs verify-stendar in installed mode against its bin directory', () => {
+    const steps = releaseSteps();
+    const boot = steps.findIndex((step) =>
+      /\bnode scripts\/ci\/release-boot\.ts\b/.test(step.run ?? ''),
+    );
+    const order = installedRunOrder(steps);
+
+    expect(order.build).toBeGreaterThanOrEqual(0);
+    expect(boot).toBeGreaterThan(order.build);
+    expect(order.install).toBeGreaterThan(boot);
+    expect(order.verify).toBeGreaterThan(order.install);
+  });
+
+  it('runs only when a release workflow calls it, with the release commit and number as required inputs', () => {
+    const parsed = parsedWorkflow(releaseBuildWorkflow);
+
+    expect(Object.keys(parsed.on)).toEqual(['workflow_call']);
+    expect(parsed.on.workflow_call?.inputs).toMatchObject({
+      commit: { required: true, type: 'string' },
+      beta: { required: true, type: 'string' },
+    });
+  });
+
+  it('passes inputs to scripts through step environment, never by expression in a script', () => {
+    const scripts = [nightlyWorkflow, stableWorkflow, releaseBuildWorkflow].flatMap((name) =>
+      Object.values(parsedWorkflow(name).jobs).flatMap((entry) =>
+        (entry.steps ?? []).flatMap((step) => (step.run === undefined ? [] : [step.run])),
+      ),
+    );
+
+    expect(scripts.length).toBeGreaterThan(0);
+    for (const script of scripts) expect(script).not.toMatch(/\$\{\{/);
+  });
+
+  it('checks out the requested commit with full history, no persisted credentials, and no dependency cache', () => {
+    const steps = releaseSteps();
+    const checkout = steps.find((step) => step.uses?.startsWith('actions/checkout@'));
+    const setupNode = steps.find((step) => step.uses?.startsWith('actions/setup-node@'));
+
+    expect(checkout?.with).toEqual({
+      ref: '${{ inputs.commit }}',
+      'fetch-depth': 0,
+      'persist-credentials': false,
+    });
+    expect(setupNode?.with).toEqual({ 'node-version-file': '.nvmrc' });
+    expect(steps.some((step) => step.uses?.startsWith('actions/cache'))).toBe(false);
+  });
+
+  it('builds the tarball, checks its contents, boots it, and only then uploads the tarball and its SHA-256 file', () => {
+    const steps = releaseSteps();
+    const build = steps.findIndex((step) =>
+      /\bnode scripts\/ci\/release-tarball\.ts\b/.test(step.run ?? ''),
+    );
+    const contents = steps.findIndex((step) => releaseContentsStep.test(step.run ?? ''));
+    const boot = steps.findIndex((step) =>
+      /\bnode scripts\/ci\/release-boot\.ts\b/.test(step.run ?? ''),
+    );
+    const upload = steps.findIndex((step) => step.uses?.startsWith('actions/upload-artifact@'));
+
+    expect(build).toBeGreaterThanOrEqual(0);
+    expect(contents).toBe(build + 1);
+    expect(steps[contents]?.env).toEqual({ STENDAR_TEST_LANE: 'release-tarball' });
+    expect(boot).toBeGreaterThan(contents);
+    expect(upload).toBeGreaterThan(boot);
+    expect(installedRunOrder(steps).verify).toBeLessThan(upload);
+    expect(steps[upload]?.with).toMatchObject({
+      path: stringMatching(/\.tar\.gz\n.*\.tar\.gz\.sha256\n.*-phone-page\.sha256\n?$/s),
+      'if-no-files-found': 'error',
+    });
+  });
+});
+
+describe('nightly and stable release contracts', () => {
+  const publishSteps = (name: string) => parsedWorkflow(name).jobs.publish?.steps ?? [];
+
+  it('plans, builds through the shared release build, and only then publishes', () => {
+    for (const name of [nightlyWorkflow, stableWorkflow]) {
+      const { jobs } = parsedWorkflow(name);
+
+      expect(Object.keys(jobs), name).toEqual(['plan', 'build', 'publish']);
+      expect(jobs.build?.uses, name).toBe(`./.github/workflows/${releaseBuildWorkflow}`);
+      expect(jobs.build?.needs, name).toBe('plan');
+      expect(jobs.build?.with, name).toEqual({
+        commit: '${{ needs.plan.outputs.commit }}',
+        beta: '${{ needs.plan.outputs.beta }}',
+      });
+      expect(jobs.publish?.needs, name).toEqual(['plan', 'build']);
+    }
+  });
+
+  it('publishes a nightly prerelease from main, on a schedule only in the public repository, and only when main moved', () => {
+    const { on, jobs } = parsedWorkflow(nightlyWorkflow);
+    const plan = jobs.plan?.steps?.find((step) => step.id === 'plan');
+    const publish = publishSteps(nightlyWorkflow).at(-1);
+
+    expect(Object.keys(on).sort()).toEqual(['schedule', 'workflow_dispatch']);
+    expect(jobs.plan?.if).toBe(
+      "github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.repository == 'StendarCorp/Stendar')",
+    );
+    expect(plan?.run).toBe('node scripts/ci/release-plan.ts nightly --commit "$GITHUB_SHA"');
+    expect(jobs.build?.if).toBe("needs.plan.outputs.publish == 'true'");
+    expect(jobs.publish?.environment).toBeUndefined();
+    expect(publish?.run).toMatch(/--target "\$RELEASE_COMMIT"/);
+    expect(publish?.run).toMatch(/--prerelease/);
+    expect(publish?.run).toMatch(/--latest=false/);
+  });
+
+  it('publishes a stable release only on a v tag push, through the stable-release environment', () => {
+    const { on, jobs } = parsedWorkflow(stableWorkflow);
+    const plan = jobs.plan?.steps?.find((step) => step.id === 'plan');
+    const publish = publishSteps(stableWorkflow).at(-1);
+
+    expect(on).toEqual({ push: { tags: ['v*'] } });
+    expect(plan?.run).toBe('node scripts/ci/release-plan.ts stable --ref "$GITHUB_REF"');
+    expect(jobs.publish?.environment).toBe('stable-release');
+    expect(publish?.run).toMatch(/--verify-tag/);
+    expect(publish?.run).not.toMatch(/--prerelease/);
+  });
+
+  it('checks the SHA-256, attests the tarball, and publishes it with its source commit, in that order', () => {
+    for (const name of [nightlyWorkflow, stableWorkflow]) {
+      const steps = publishSteps(name);
+      const check = steps.findIndex((step) =>
+        (step.run ?? '').includes('sha256sum --check --strict'),
+      );
+      const attest = steps.findIndex((step) =>
+        step.uses?.startsWith('actions/attest-build-provenance@'),
+      );
+      const publish = steps.findIndex((step) => /\bgh release create\b/.test(step.run ?? ''));
+
+      expect(check, name).toBeGreaterThan(0);
+      expect(attest, name).toBe(check + 1);
+      expect(publish, name).toBe(attest + 1);
+      expect(steps[attest]?.with?.['subject-path'], name).toMatch(/linux-x64\.tar\.gz$/);
+      expect(steps[publish]?.run, name).toContain(
+        'Source: https://github.com/${GITHUB_REPOSITORY}/tree/${RELEASE_COMMIT}.',
+      );
+      expect(steps[publish]?.run, name).toContain(
+        `gh attestation verify \${tarball} --repo \${GITHUB_REPOSITORY} --signer-workflow \${GITHUB_REPOSITORY}/.github/workflows/${name}`,
+      );
+    }
+  });
+
+  it('publishes beside the tarball the SHA-256 of the phone page that the release expects a relay to serve', () => {
+    for (const name of [nightlyWorkflow, stableWorkflow]) {
+      const run = publishSteps(name).find((step) =>
+        /\bgh release create\b/.test(step.run ?? ''),
+      )?.run;
+
+      expect(run, name).toMatch(
+        /gh release create "\$RELEASE_TAG" "\$tarball" "\$\{tarball\}\.sha256" "\$phone_page" \\/,
+      );
+      expect(run, name).toContain(
+        'phone_page="stendar-0.1.0-beta.${RELEASE_BETA}-phone-page.sha256"',
+      );
+      expect(run, name).toContain('stendar --version');
+    }
+  });
+});
+
+describe('nightly release tarball contents contracts', () => {
+  it('checks the tarball contents in the release-tarball lane right after the nightly build and before the install', () => {
+    const steps = jobSteps('release-installed');
+    const order = installedRunOrder(steps);
+    const contents = steps.findIndex((step) => releaseContentsStep.test(step.run ?? ''));
+
+    expect(order.build).toBeGreaterThanOrEqual(0);
+    expect(contents).toBe(order.build + 1);
+    expect(steps[contents]?.env).toEqual({ STENDAR_TEST_LANE: 'release-tarball' });
+    expect(order.install).toBeGreaterThan(contents);
+  });
+});

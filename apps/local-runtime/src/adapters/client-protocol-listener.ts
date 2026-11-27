@@ -1,0 +1,1376 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https';
+import { chmod, lstat, mkdir, rm } from 'node:fs/promises';
+import {
+  connect as connectNet,
+  createServer as createNetServer,
+  Socket,
+  type Server as NetServer,
+} from 'node:net';
+import { dirname } from 'node:path';
+import type { Duplex } from 'node:stream';
+import { connect as connectTls, type SecureContext } from 'node:tls';
+import { Data } from 'effect';
+import {
+  CapabilitiesSchema,
+  CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL,
+  CeremonyRequestSchema,
+  CeremonyResultSchema,
+  DescribeResultSchema,
+  InvocationRequestSchema,
+  InvocationResultSchema,
+  LivenessSchema,
+  ProtocolErrorSchema,
+  QueryRequestSchema,
+  QueryResultSchema,
+  RecoveryRequestSchema,
+  RecoveryResultSchema,
+  WaitRequestSchema,
+  WaitResultSchema,
+  parseClientProtocolAuthorizationHeader,
+  type CeremonyRequest,
+  type CeremonyResult,
+  type ClientProtocolCredential,
+  type Capabilities,
+  type InvocationRequest,
+  type InvocationResult,
+  type QueryRequest,
+  type QueryResult,
+  type RecoveryRequest,
+  type RecoveryResult,
+  type WaitRequest,
+  type WaitResult,
+} from '@stendar/client-protocol';
+import {
+  InvocationRejectedSchema,
+  OperationIdSchema,
+  type Blocker,
+  type OperationReference,
+  type VerifiedPrincipalContext,
+} from '@stendar/control/contracts/domain-envelopes';
+import {
+  peerAccounts,
+  type PeerAccount,
+  type PeerAccounts,
+  type PeerUidReader,
+} from './peer-uid.js';
+
+type Facility = Capabilities['facilities'][number];
+
+interface VisibleOperationDescription {
+  readonly contract: OperationReference;
+  readonly artifact: unknown;
+  readonly availability?: 'available' | 'limited' | 'unavailable';
+  readonly restoringUnit?: string | null;
+  readonly blocker?: Blocker | null;
+}
+
+interface ScopedOperationListing {
+  readonly operationId: string;
+  readonly availability: 'available' | 'limited' | 'unavailable';
+  readonly restoringUnit: string | null;
+  readonly blocker: Blocker | null;
+}
+
+type InvocationExecutionShape = 'immediate' | 'durable' | 'contract-mismatch' | 'unresolved';
+
+export interface ClientProtocolListenerOptions {
+  readonly authenticate: (
+    credential: ClientProtocolCredential,
+    request: ClientProtocolAuthenticationRequest,
+  ) => VerifiedPrincipalContext | undefined | Promise<VerifiedPrincipalContext | undefined>;
+  readonly protocolMajor: number;
+  readonly catalogRevision: string;
+  readonly requestBytes: number;
+  readonly responseBytes: number;
+  readonly maximumWaitMs: number;
+  readonly facilities: readonly Facility[];
+  readonly operations?: (principal: VerifiedPrincipalContext) => readonly ScopedOperationListing[];
+  readonly describe: (
+    operationId: string,
+    principal: VerifiedPrincipalContext,
+  ) => VisibleOperationDescription | undefined;
+  readonly invocationExecutionShape: (
+    operation: OperationReference,
+    principal: VerifiedPrincipalContext,
+  ) => InvocationExecutionShape | undefined;
+  readonly invoke: (
+    request: InvocationRequest,
+    principal: VerifiedPrincipalContext,
+  ) => Promise<InvocationResult>;
+  readonly query: (
+    request: QueryRequest,
+    principal: VerifiedPrincipalContext,
+  ) => Promise<QueryResult>;
+  readonly recover: (
+    request: RecoveryRequest,
+    principal: VerifiedPrincipalContext,
+  ) => Promise<RecoveryResult>;
+  readonly wait: (
+    request: WaitRequest,
+    principal: VerifiedPrincipalContext,
+    signal: AbortSignal,
+  ) => Promise<WaitResult>;
+  readonly ceremonyMethods: readonly Capabilities['ceremonyMethods'][number][];
+  readonly ceremony: (
+    request: CeremonyRequest,
+    principal: VerifiedPrincipalContext | undefined,
+  ) => Promise<CeremonyResult>;
+  readonly requestTimeoutMs: number;
+  readonly handlerDeadlineMs: number;
+  readonly maximumRequestsPerWindow: number;
+  readonly rateLimitWindowMs: number;
+  readonly shutdownBoundMs?: number;
+  readonly startupNonce?: string;
+  readonly peerAccount?: (socket: Socket) => PeerAccount;
+}
+
+export interface ClientProtocolAuthenticationRequest {
+  readonly method: string;
+  readonly payloadDigest: string;
+  readonly payload: Uint8Array;
+  readonly requestId: string | undefined;
+  readonly peer?: PeerAccount;
+}
+
+export type LocalIpcSocketAccess = 'owner' | 'owner-and-group';
+
+export interface TlsLocalIpcClientProtocolListenerOptions extends Omit<
+  ClientProtocolListenerOptions,
+  'peerAccount'
+> {
+  readonly socketPath: string;
+  readonly socketAccess?: LocalIpcSocketAccess;
+  readonly secureContext: SecureContext;
+  readonly peerUidReader?: PeerUidReader;
+}
+
+export type LocalIpcEndpoint =
+  | { readonly kind: 'unix-domain-socket'; readonly path: string }
+  | { readonly kind: 'windows-named-pipe'; readonly path: string };
+
+export interface TlsLocalIpcClientProtocolListener {
+  readonly socketPath: string;
+  readonly close: () => Promise<void>;
+}
+
+export class InsecureLocalIpcDirectory extends Data.TaggedError('InsecureLocalIpcDirectory')<{
+  readonly path: string;
+  readonly mode: string;
+}> {}
+
+export class InsecureLocalIpcSocket extends Data.TaggedError('InsecureLocalIpcSocket')<{
+  readonly path: string;
+  readonly mode: string;
+}> {}
+
+export class PeerAccountSelfTestFailed extends Data.TaggedError('PeerAccountSelfTestFailed')<{
+  readonly reason: string;
+  readonly cause?: Error;
+}> {}
+
+export class LocalIpcSocketOccupied extends Data.TaggedError('LocalIpcSocketOccupied')<{
+  readonly path: string;
+}> {}
+
+export class LocalIpcStartupOccupied extends Data.TaggedError('LocalIpcStartupOccupied')<{
+  readonly path: string;
+}> {}
+
+const responseLimitError = {
+  kind: 'protocol-error',
+  code: 'MALFORMED_RESPONSE',
+  message: 'protocol response exceeds the negotiated limit',
+} as const;
+const minimumResponseBytes = Buffer.byteLength(JSON.stringify(responseLimitError));
+
+const sendJson = (
+  response: ServerResponse,
+  status: number,
+  body: unknown,
+  responseBytes: number,
+): void => {
+  if (response.writableEnded) return;
+  const bytes = Buffer.from(JSON.stringify(body));
+  if (bytes.byteLength > responseBytes) {
+    const errorBytes = Buffer.from(JSON.stringify(responseLimitError));
+    response.writeHead(500, {
+      'content-type': 'application/json',
+      'content-length': errorBytes.byteLength,
+    });
+    response.end(errorBytes);
+    return;
+  }
+  response.writeHead(status, {
+    'content-type': 'application/json',
+    'content-length': bytes.byteLength,
+  });
+  response.end(bytes);
+};
+
+const protocolError = (
+  response: ServerResponse,
+  status: number,
+  code:
+    | 'AUTHENTICATION_REQUIRED'
+    | 'AUTHENTICATION_REJECTED'
+    | 'MALFORMED_FRAME'
+    | 'RATE_LIMITED'
+    | 'REQUEST_BODY_TOO_LARGE'
+    | 'REQUEST_TIMEOUT'
+    | 'UNSAFE_PROTOCOL_DOWNGRADE'
+    | 'UNSUPPORTED_PROTOCOL_MAJOR',
+  message: string,
+  responseBytes: number,
+): void => {
+  sendJson(
+    response,
+    status,
+    ProtocolErrorSchema.parse({
+      kind: 'protocol-error',
+      code,
+      message,
+    }),
+    responseBytes,
+  );
+};
+
+const invocationRejected = (
+  requestId: string,
+  code: string,
+  path: readonly string[],
+  message: string,
+): InvocationResult =>
+  InvocationRejectedSchema.parse({
+    revision: 'invocation-rejected.v1',
+    kind: 'invocation-rejected',
+    code,
+    retryable: false,
+    fieldIssues: [
+      {
+        revision: 'field-issue.v1',
+        kind: 'field-issue',
+        path: [...path],
+        code,
+        message,
+      },
+    ],
+    nextActions: [],
+    trace: {
+      revision: 'trace-correlation.v1',
+      kind: 'trace-correlation',
+      traceId: `trace_${createHash('sha256').update(requestId).digest('hex')}`,
+      requestId,
+    },
+  });
+
+type ReadBodyResult =
+  | { readonly kind: 'body'; readonly body: unknown; readonly bytes: Buffer }
+  | { readonly kind: 'too-large' }
+  | { readonly kind: 'aborted' };
+
+const readBody = (request: IncomingMessage, maximumBytes: number): Promise<ReadBodyResult> =>
+  new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let receivedBytes = 0;
+    let resolved = false;
+    const finish = (result: ReadBodyResult): void => {
+      if (resolved) {
+        return;
+      }
+      resolved = true;
+      request.off('data', onData);
+      request.off('end', onEnd);
+      request.off('aborted', onAborted);
+      request.off('error', onAborted);
+      request.off('close', onClose);
+      resolve(result);
+    };
+    const onAborted = (): void => {
+      finish({ kind: 'aborted' });
+    };
+    const onClose = (): void => {
+      if (!request.readableEnded) {
+        onAborted();
+      }
+    };
+    const onData = (chunk: Buffer): void => {
+      if (resolved) {
+        return;
+      }
+      receivedBytes += chunk.byteLength;
+      if (receivedBytes > maximumBytes) {
+        request.resume();
+        finish({ kind: 'too-large' });
+        return;
+      }
+      chunks.push(chunk);
+    };
+    const onEnd = (): void => {
+      if (resolved) {
+        return;
+      }
+      const raw = Buffer.concat(chunks).toString('utf8');
+      if (raw.length === 0) {
+        finish({ kind: 'body', body: {}, bytes: Buffer.alloc(0) });
+        return;
+      }
+      try {
+        finish({ kind: 'body', body: JSON.parse(raw) as unknown, bytes: Buffer.from(raw) });
+      } catch {
+        finish({ kind: 'body', body: undefined, bytes: Buffer.from(raw) });
+      }
+    };
+    request.on('data', onData);
+    request.on('end', onEnd);
+    request.on('aborted', onAborted);
+    request.on('error', onAborted);
+    request.on('close', onClose);
+  });
+
+const parseProtocolMajor = (
+  request: IncomingMessage,
+): { readonly kind: 'major'; readonly value: number } | { readonly kind: 'malformed' } => {
+  const header = request.headers['stendar-protocol-major'];
+  if (typeof header !== 'string' || !/^[0-9]+$/.test(header)) {
+    return { kind: 'malformed' };
+  }
+  return {
+    kind: 'major',
+    value: Number(header),
+  };
+};
+
+type AuthenticationResult =
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'malformed' }
+  | { readonly kind: 'credential'; readonly credential: ClientProtocolCredential };
+
+const authenticationCredential = (request: IncomingMessage): AuthenticationResult => {
+  const header = request.headers.authorization;
+  if (header === undefined) {
+    return { kind: 'missing' };
+  }
+  if (typeof header !== 'string') {
+    return { kind: 'malformed' };
+  }
+  let credential: ClientProtocolCredential;
+  try {
+    credential = parseClientProtocolAuthorizationHeader(header);
+  } catch {
+    return { kind: 'malformed' };
+  }
+  return { kind: 'credential', credential };
+};
+
+const listenPath = (server: Server | NetServer, path: string): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const onError = (cause: Error) => {
+      server.off('listening', onListening);
+      reject(cause);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      resolve();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(path);
+  });
+
+const close = (server: Server | NetServer): Promise<void> =>
+  new Promise((resolve, reject) => {
+    server.close((cause) => {
+      if (cause) {
+        reject(cause);
+        return;
+      }
+      resolve();
+    });
+  });
+
+const modeText = (mode: number): string => (mode & 0o777).toString(8).padStart(4, '0');
+
+export const localIpcEndpoint = (input: {
+  readonly platform: NodeJS.Platform;
+  readonly unixSocketPath: string;
+  readonly windowsPipePath: string;
+}): LocalIpcEndpoint =>
+  input.platform === 'win32'
+    ? { kind: 'windows-named-pipe', path: input.windowsPipePath }
+    : { kind: 'unix-domain-socket', path: input.unixSocketPath };
+
+const forbiddenPermissions: Readonly<
+  Record<LocalIpcSocketAccess, Readonly<Record<'directory' | 'socket', number>>>
+> = {
+  owner: { directory: 0o077, socket: 0o077 },
+  'owner-and-group': { directory: 0o027, socket: 0o117 },
+};
+
+const requireOwnerOnly = async (
+  path: string,
+  kind: 'directory' | 'socket',
+  access: LocalIpcSocketAccess = 'owner',
+): Promise<void> => {
+  const facts = await lstat(path);
+  const processUid = process.getuid?.();
+  const secureType = kind === 'directory' ? facts.isDirectory() : facts.isSocket();
+  const permissions = facts.mode & 0o777;
+  if (
+    !secureType ||
+    processUid === undefined ||
+    facts.uid !== processUid ||
+    (permissions & forbiddenPermissions[access][kind]) !== 0
+  ) {
+    const mode = modeText(facts.mode);
+    if (kind === 'directory') {
+      throw new InsecureLocalIpcDirectory({ path, mode });
+    }
+    throw new InsecureLocalIpcSocket({ path, mode });
+  }
+};
+
+const prepareSocketPath = async (path: string, access: LocalIpcSocketAccess): Promise<void> => {
+  try {
+    await requireOwnerOnly(path, 'socket', access);
+  } catch (cause) {
+    if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') {
+      return;
+    }
+    throw cause;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const socket = connectNet(path);
+    socket.once('connect', () => {
+      socket.destroy();
+      reject(new LocalIpcSocketOccupied({ path }));
+    });
+    socket.once('error', (cause: NodeJS.ErrnoException) => {
+      socket.destroy();
+      if (cause.code === 'ECONNREFUSED') {
+        resolve();
+        return;
+      }
+      reject(cause);
+    });
+  });
+  await rm(path);
+};
+
+const acquireSocketStartupLease = async (
+  socketPath: string,
+): Promise<{ readonly release: () => Promise<void> }> => {
+  const digest = createHash('sha256').update(socketPath).digest('hex');
+  const leasePath = `\0stendar-ipc-startup-${digest}`;
+  const lease = createNetServer();
+  try {
+    await listenPath(lease, leasePath);
+  } catch (cause) {
+    if (cause instanceof Error && 'code' in cause && cause.code === 'EADDRINUSE') {
+      throw new LocalIpcStartupOccupied({ path: socketPath });
+    }
+    throw cause;
+  }
+  return {
+    release: async () => {
+      await close(lease);
+    },
+  };
+};
+
+const validateListenerLimits = (options: ClientProtocolListenerOptions): void => {
+  if (
+    !Number.isInteger(options.protocolMajor) ||
+    options.protocolMajor < 1 ||
+    !Number.isInteger(options.requestBytes) ||
+    options.requestBytes < 1 ||
+    !Number.isInteger(options.responseBytes) ||
+    options.responseBytes < minimumResponseBytes ||
+    !Number.isInteger(options.maximumWaitMs) ||
+    options.maximumWaitMs < 1 ||
+    !Number.isInteger(options.requestTimeoutMs) ||
+    options.requestTimeoutMs <= options.maximumWaitMs ||
+    !Number.isInteger(options.maximumRequestsPerWindow) ||
+    options.maximumRequestsPerWindow < 1 ||
+    !Number.isInteger(options.rateLimitWindowMs) ||
+    options.rateLimitWindowMs < 1
+  ) {
+    throw new Error(
+      'client protocol listener limits must be positive integers and request timeout must exceed maximum wait',
+    );
+  }
+  if (
+    !Number.isInteger(options.handlerDeadlineMs) ||
+    options.handlerDeadlineMs <= options.requestTimeoutMs
+  ) {
+    throw new Error(
+      'client protocol handler deadline must be an integer above the request timeout',
+    );
+  }
+};
+
+const createRequestLimiters = (
+  options: ClientProtocolListenerOptions,
+): readonly [
+  () => boolean,
+  () => boolean,
+  () => boolean,
+  () => boolean,
+  () => (() => void) | undefined,
+] => {
+  const create = (): (() => boolean) => {
+    let requestWindowStartedAt = Date.now();
+    let requestsInWindow = 0;
+    return () => {
+      const now = Date.now();
+      if (now - requestWindowStartedAt >= options.rateLimitWindowMs) {
+        requestWindowStartedAt = now;
+        requestsInWindow = 0;
+      }
+      if (requestsInWindow >= options.maximumRequestsPerWindow) {
+        return false;
+      }
+      requestsInWindow += 1;
+      return true;
+    };
+  };
+  let authenticationAttempts = 0;
+  const admitAuthentication = (): (() => void) | undefined => {
+    if (authenticationAttempts >= options.maximumRequestsPerWindow) {
+      return undefined;
+    }
+    authenticationAttempts += 1;
+    let released = false;
+    return () => {
+      if (!released) {
+        released = true;
+        authenticationAttempts -= 1;
+      }
+    };
+  };
+  return [create(), create(), create(), create(), admitAuthentication];
+};
+
+const closeServer = (server: Server, shutdownBoundMs: number | undefined): Promise<void> => {
+  if (shutdownBoundMs === undefined) {
+    server.closeAllConnections();
+    return close(server);
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      server.closeAllConnections();
+    }, shutdownBoundMs);
+    server.close((error) => {
+      clearTimeout(timer);
+      if (error === undefined) resolve();
+      else reject(error);
+    });
+  });
+};
+
+const connectionChecksPerRequestTimeout = 20;
+
+const connectionCheckOptions = (
+  options: ClientProtocolListenerOptions,
+): { readonly connectionsCheckingInterval: number } => ({
+  connectionsCheckingInterval: Math.max(
+    1,
+    Math.ceil(options.requestTimeoutMs / connectionChecksPerRequestTimeout),
+  ),
+});
+
+interface ReceivedRequest {
+  readonly release: () => void;
+  readonly answerTimeout: (message: string) => void;
+}
+
+interface ConnectionRequests {
+  readonly responses: Set<ServerResponse>;
+  readonly beingHandled: Set<ReceivedRequest>;
+  closeDeadline: NodeJS.Timeout | undefined;
+}
+
+const connections = new WeakMap<Duplex, ConnectionRequests>();
+
+const connectionRequestsOn = (socket: Socket): ConnectionRequests => {
+  const existing = connections.get(socket);
+  if (existing !== undefined) return existing;
+  const connection: ConnectionRequests = {
+    responses: new Set(),
+    beingHandled: new Set(),
+    closeDeadline: undefined,
+  };
+  connections.set(socket, connection);
+  socket.once('close', () => {
+    for (const request of [...connection.beingHandled]) request.release();
+  });
+  return connection;
+};
+
+const deadlineTimeoutMessage =
+  'request handling did not finish within the listener deadline; it may still complete, so retry it';
+const stalledConnectionTimeoutMessage =
+  'a later request on this connection stalled, so the listener is closing the connection; this request may still complete, so retry it';
+
+const clientErrorCode = (error: Error): unknown => ('code' in error ? error.code : undefined);
+
+const clientErrorStatuses: ReadonlyMap<unknown, number> = new Map([
+  ['HPE_HEADER_OVERFLOW', 431],
+  ['HPE_CHUNK_EXTENSIONS_OVERFLOW', 413],
+  ['ERR_HTTP_REQUEST_TIMEOUT', 408],
+]);
+
+const hasUnflushedAnswer = (connection: ConnectionRequests): boolean =>
+  [...connection.responses].some((response) => response.writableEnded);
+
+const startClosing = (
+  socket: Socket,
+  connection: ConnectionRequests,
+  options: ClientProtocolListenerOptions,
+): void => {
+  const closeDeadline = setTimeout(() => {
+    socket.destroy();
+  }, options.requestTimeoutMs);
+  connection.closeDeadline = closeDeadline;
+  socket.once('close', () => {
+    clearTimeout(closeDeadline);
+  });
+  for (const request of [...connection.beingHandled])
+    request.answerTimeout(stalledConnectionTimeoutMessage);
+};
+
+const answerClientError =
+  (options: ClientProtocolListenerOptions) =>
+  (error: Error, socket: Duplex): void => {
+    const connection = connections.get(socket);
+    const code = clientErrorCode(error);
+    if (
+      code === 'ERR_HTTP_REQUEST_TIMEOUT' &&
+      socket instanceof Socket &&
+      connection !== undefined &&
+      (connection.beingHandled.size > 0 || hasUnflushedAnswer(connection))
+    ) {
+      startClosing(socket, connection, options);
+      return;
+    }
+    const [inFlight] = connection?.responses ?? [];
+    if (socket.writable && (inFlight === undefined || !inFlight.headersSent)) {
+      const status = clientErrorStatuses.get(code) ?? 400;
+      socket.write(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\n\r\n`);
+    }
+    socket.destroy(error);
+  };
+
+const configureServer = (server: Server, options: ClientProtocolListenerOptions): void => {
+  server.requestTimeout = options.requestTimeoutMs;
+  server.headersTimeout = options.requestTimeoutMs;
+  server.setTimeout(options.requestTimeoutMs, (socket) => {
+    socket.destroy();
+  });
+  server.on('clientError', answerClientError(options));
+};
+
+const settleConnection = (
+  socket: Socket,
+  connection: ConnectionRequests,
+  options: ClientProtocolListenerOptions,
+): void => {
+  if (socket.destroyed || connection.beingHandled.size > 0) return;
+  if (connection.closeDeadline === undefined) {
+    socket.setTimeout(options.requestTimeoutMs);
+    return;
+  }
+  if (!hasUnflushedAnswer(connection)) socket.destroySoon();
+};
+
+const boundRequestHandling = (
+  request: IncomingMessage,
+  response: ServerResponse,
+  options: ClientProtocolListenerOptions,
+): (() => void) => {
+  const socket = request.socket;
+  const connection = connectionRequestsOn(socket);
+  connection.responses.add(response);
+  let deadline: NodeJS.Timeout | undefined;
+  const stopHandling = (): void => {
+    clearTimeout(deadline);
+    connection.beingHandled.delete(receivedRequest);
+    settleConnection(socket, connection, options);
+  };
+  const markAnswered = (): void => {
+    if (response.writableEnded && connection.beingHandled.has(receivedRequest)) stopHandling();
+  };
+  const answerTimeout = (message: string): void => {
+    protocolError(response, 503, 'REQUEST_TIMEOUT', message, options.responseBytes);
+    markAnswered();
+  };
+  const release = (): void => {
+    request.off('end', received);
+    connection.responses.delete(response);
+    stopHandling();
+  };
+  const receivedRequest: ReceivedRequest = { release, answerTimeout };
+  const received = (): void => {
+    if (response.writableEnded) return;
+    if (connection.closeDeadline !== undefined) {
+      answerTimeout(stalledConnectionTimeoutMessage);
+      return;
+    }
+    if (connection.beingHandled.size === 0) socket.setTimeout(0);
+    connection.beingHandled.add(receivedRequest);
+    deadline = setTimeout(() => {
+      answerTimeout(deadlineTimeoutMessage);
+    }, options.handlerDeadlineMs);
+  };
+  request.once('end', received);
+  response.prependOnceListener('finish', release);
+  response.once('close', release);
+  if (connection.closeDeadline !== undefined) answerTimeout(stalledConnectionTimeoutMessage);
+  return markAnswered;
+};
+
+const requestHandler =
+  (
+    options: ClientProtocolListenerOptions,
+    runtimeInstanceId: string,
+    requestOriginHost: string,
+    limiters: readonly [
+      () => boolean,
+      () => boolean,
+      () => boolean,
+      () => boolean,
+      () => (() => void) | undefined,
+    ],
+  ) =>
+  (request: IncomingMessage, response: ServerResponse): void => {
+    const markAnswered = boundRequestHandling(request, response, options);
+    if (response.writableEnded) return;
+    void handleRequest(
+      request,
+      response,
+      options,
+      runtimeInstanceId,
+      requestOriginHost,
+      ...limiters,
+    )
+      .catch(() => {
+        if (response.writableEnded) return;
+        if (!response.headersSent) {
+          sendJson(
+            response,
+            500,
+            ProtocolErrorSchema.parse({
+              kind: 'protocol-error',
+              code: 'MALFORMED_RESPONSE',
+              message: 'protocol listener failed to produce a response',
+            }),
+            options.responseBytes,
+          );
+          return;
+        }
+        response.destroy();
+      })
+      .finally(markAnswered);
+  };
+
+const preSessionCeremonyMethods = new Set<CeremonyRequest['method']>([
+  'identity.enrollment.begin',
+  'identity.enrollment.complete',
+  'identity.enrollment.receipt',
+  'identity.enrollment.cancel',
+  'identity.authentication.begin',
+  'identity.authentication.complete',
+  'identity.authenticator.recovery.begin',
+  'identity.authenticator.recover',
+  'identity.authenticator.recovery.receipt',
+]);
+
+const disclosedCeremonyResult = (result: CeremonyResult): CeremonyResult => {
+  if (result.method !== 'identity.enrollment.begin') return result;
+  const payload = result.payload;
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return result;
+  if (!('kind' in payload) || typeof payload.kind !== 'string') return result;
+  return {
+    kind: 'ceremony-result',
+    method: result.method,
+    payload: { kind: payload.kind },
+  };
+};
+
+const handleRequest = async (
+  request: IncomingMessage,
+  response: ServerResponse,
+  options: ClientProtocolListenerOptions,
+  runtimeInstanceId: string,
+  requestOriginHost: string,
+  acceptPublicRequest: () => boolean,
+  acceptUnauthenticatedRequest: () => boolean,
+  acceptAuthenticationRequest: () => boolean,
+  acceptAuthenticatedRequest: () => boolean,
+  admitAuthentication: () => (() => void) | undefined,
+): Promise<void> => {
+  const url = new URL(request.url ?? '/', `http://${requestOriginHost}`);
+  const isPublicLive = request.method === 'GET' && url.pathname === '/stendar/v1/live';
+  const authentication = isPublicLive ? undefined : authenticationCredential(request);
+  const initialAdmission = isPublicLive ? acceptPublicRequest : acceptUnauthenticatedRequest;
+  if (authentication?.kind !== 'credential' && !initialAdmission()) {
+    protocolError(
+      response,
+      429,
+      'RATE_LIMITED',
+      'request rate exceeds the listener limit',
+      options.responseBytes,
+    );
+    return;
+  }
+  if (authentication?.kind === 'credential' && !acceptAuthenticationRequest()) {
+    protocolError(
+      response,
+      429,
+      'RATE_LIMITED',
+      'request rate exceeds the listener limit',
+      options.responseBytes,
+    );
+    return;
+  }
+  const major = parseProtocolMajor(request);
+  if (major.kind === 'malformed') {
+    protocolError(
+      response,
+      400,
+      'MALFORMED_FRAME',
+      'protocol major framing is malformed',
+      options.responseBytes,
+    );
+    return;
+  }
+  if (major.value < options.protocolMajor) {
+    protocolError(
+      response,
+      426,
+      'UNSAFE_PROTOCOL_DOWNGRADE',
+      'protocol major cannot downgrade below the selected major',
+      options.responseBytes,
+    );
+    return;
+  }
+  if (major.value > options.protocolMajor) {
+    protocolError(
+      response,
+      426,
+      'UNSUPPORTED_PROTOCOL_MAJOR',
+      'protocol major is not supported',
+      options.responseBytes,
+    );
+    return;
+  }
+  if (isPublicLive) {
+    sendJson(
+      response,
+      200,
+      LivenessSchema.parse({
+        kind: 'live',
+        ...(options.startupNonce === undefined ? {} : { startupNonce: options.startupNonce }),
+      }),
+      options.responseBytes,
+    );
+    return;
+  }
+  if (authentication?.kind === 'malformed') {
+    protocolError(
+      response,
+      400,
+      'MALFORMED_FRAME',
+      'authentication framing is malformed',
+      options.responseBytes,
+    );
+    return;
+  }
+  if (authentication?.kind === 'missing') {
+    const ceremonyWithoutCredential =
+      request.method === 'POST' && url.pathname === '/stendar/v1/ceremonies';
+    if (!ceremonyWithoutCredential) {
+      protocolError(
+        response,
+        401,
+        'AUTHENTICATION_REQUIRED',
+        'authentication is required',
+        options.responseBytes,
+      );
+      return;
+    }
+    const unauthenticatedBody = await readBody(request, options.requestBytes);
+    if (response.writableEnded) return;
+    if (unauthenticatedBody.kind === 'aborted') {
+      if (!response.destroyed) response.destroy();
+      return;
+    }
+    if (unauthenticatedBody.kind === 'too-large') {
+      protocolError(
+        response,
+        413,
+        'REQUEST_BODY_TOO_LARGE',
+        'request body exceeds the negotiated limit',
+        options.responseBytes,
+      );
+      return;
+    }
+    const unauthenticatedCeremony =
+      unauthenticatedBody.body === undefined
+        ? undefined
+        : CeremonyRequestSchema.safeParse(unauthenticatedBody.body);
+    if (
+      unauthenticatedCeremony === undefined ||
+      !unauthenticatedCeremony.success ||
+      !preSessionCeremonyMethods.has(unauthenticatedCeremony.data.method) ||
+      !options.ceremonyMethods.includes(unauthenticatedCeremony.data.method)
+    ) {
+      protocolError(
+        response,
+        401,
+        'AUTHENTICATION_REQUIRED',
+        'authentication is required',
+        options.responseBytes,
+      );
+      return;
+    }
+    sendJson(
+      response,
+      200,
+      disclosedCeremonyResult(
+        CeremonyResultSchema.parse(await options.ceremony(unauthenticatedCeremony.data, undefined)),
+      ),
+      options.responseBytes,
+    );
+    return;
+  }
+  const body = await readBody(request, options.requestBytes);
+  if (response.writableEnded) return;
+  if (body.kind === 'aborted') {
+    if (!response.destroyed) {
+      response.destroy();
+    }
+    return;
+  }
+  if (body.kind === 'too-large') {
+    protocolError(
+      response,
+      413,
+      'REQUEST_BODY_TOO_LARGE',
+      'request body exceeds the negotiated limit',
+      options.responseBytes,
+    );
+    return;
+  }
+  if (body.body === undefined) {
+    protocolError(
+      response,
+      400,
+      'MALFORMED_FRAME',
+      'request body framing is malformed',
+      options.responseBytes,
+    );
+    return;
+  }
+  const requestId =
+    typeof body.body === 'object' &&
+    body.body !== null &&
+    'requestId' in body.body &&
+    typeof body.body.requestId === 'string'
+      ? body.body.requestId
+      : undefined;
+  const releaseAuthentication = admitAuthentication();
+  if (releaseAuthentication === undefined) {
+    protocolError(
+      response,
+      429,
+      'RATE_LIMITED',
+      'request rate exceeds the listener limit',
+      options.responseBytes,
+    );
+    return;
+  }
+  let principal: VerifiedPrincipalContext | undefined;
+  try {
+    principal = await options.authenticate(authentication!.credential, {
+      method: `${request.method ?? 'UNKNOWN'} ${url.pathname}`,
+      payloadDigest: createHash('sha256').update(body.bytes).digest('hex'),
+      payload: body.bytes,
+      requestId,
+      ...(options.peerAccount === undefined ? {} : { peer: options.peerAccount(request.socket) }),
+    });
+  } finally {
+    releaseAuthentication();
+  }
+  if (principal === undefined) {
+    protocolError(
+      response,
+      401,
+      'AUTHENTICATION_REJECTED',
+      'authentication was rejected',
+      options.responseBytes,
+    );
+    return;
+  }
+  if (!acceptAuthenticatedRequest()) {
+    protocolError(
+      response,
+      429,
+      'RATE_LIMITED',
+      'request rate exceeds the listener limit',
+      options.responseBytes,
+    );
+    return;
+  }
+  if (request.method === 'POST' && url.pathname === '/stendar/v1/capabilities') {
+    sendJson(
+      response,
+      200,
+      CapabilitiesSchema.parse({
+        kind: 'capabilities',
+        selectedMajor: options.protocolMajor,
+        runtimeInstanceId,
+        catalogRevision: options.catalogRevision,
+        limits: {
+          requestBytes: options.requestBytes,
+          responseBytes: options.responseBytes,
+          maximumWaitMs: options.maximumWaitMs,
+        },
+        facilities: options.facilities,
+        ceremonyMethods: options.ceremonyMethods,
+        operations: (options.operations ?? (() => []))(principal),
+      }),
+      options.responseBytes,
+    );
+    return;
+  }
+  const operationPrefix = '/stendar/v1/operations/';
+  if (request.method === 'POST' && url.pathname.startsWith(operationPrefix)) {
+    let operationId: string;
+    try {
+      operationId = decodeURIComponent(url.pathname.slice(operationPrefix.length));
+    } catch {
+      protocolError(
+        response,
+        400,
+        'MALFORMED_FRAME',
+        'operation identifier framing is malformed',
+        options.responseBytes,
+      );
+      return;
+    }
+    if (!OperationIdSchema.safeParse(operationId).success) {
+      protocolError(
+        response,
+        400,
+        'MALFORMED_FRAME',
+        'operation identifier framing is malformed',
+        options.responseBytes,
+      );
+      return;
+    }
+    const description = options.describe(operationId, principal);
+    sendJson(
+      response,
+      200,
+      DescribeResultSchema.parse(
+        description === undefined
+          ? {
+              kind: 'operation-unavailable',
+            }
+          : {
+              kind: 'operation-described',
+              contract: description.contract,
+              artifact: description.artifact,
+              availability: description.availability ?? 'available',
+              restoringUnit: description.restoringUnit ?? null,
+              blocker: description.blocker ?? null,
+            },
+      ),
+      options.responseBytes,
+    );
+    return;
+  }
+  if (request.method === 'POST' && url.pathname === '/stendar/v1/invocations') {
+    const invocation = InvocationRequestSchema.safeParse(body.body);
+    if (!invocation.success) {
+      protocolError(
+        response,
+        400,
+        'MALFORMED_FRAME',
+        'invocation request framing is malformed',
+        options.responseBytes,
+      );
+      return;
+    }
+    const executionShape = options.invocationExecutionShape(invocation.data.operation, principal);
+    if (executionShape === undefined) {
+      sendJson(
+        response,
+        200,
+        InvocationResultSchema.parse(
+          invocationRejected(
+            invocation.data.requestId ?? 'unknown-operation',
+            'OPERATION_UNAVAILABLE',
+            ['operation'],
+            'operation is not available',
+          ),
+        ),
+        options.responseBytes,
+      );
+      return;
+    }
+    if (executionShape === 'contract-mismatch') {
+      sendJson(
+        response,
+        200,
+        InvocationResultSchema.parse(
+          invocationRejected(
+            invocation.data.requestId ?? 'contract-mismatch',
+            'OPERATION_CONTRACT_MISMATCH',
+            ['operation'],
+            'operation contract does not match the accepted contract',
+          ),
+        ),
+        options.responseBytes,
+      );
+      return;
+    }
+    if (executionShape === 'durable') {
+      const missingField =
+        invocation.data.idempotencyKey === undefined
+          ? 'idempotencyKey'
+          : invocation.data.requestId === undefined
+            ? 'requestId'
+            : undefined;
+      if (missingField !== undefined) {
+        sendJson(
+          response,
+          200,
+          InvocationResultSchema.parse(
+            invocationRejected(
+              invocation.data.requestId ?? 'missing-request-id',
+              'DURABLE_IDENTITY_REQUIRED',
+              [missingField],
+              `${missingField} is required for durable acceptance`,
+            ),
+          ),
+          options.responseBytes,
+        );
+        return;
+      }
+    }
+    sendJson(
+      response,
+      200,
+      InvocationResultSchema.parse(await options.invoke(invocation.data, principal)),
+      options.responseBytes,
+    );
+    return;
+  }
+  if (request.method === 'POST' && url.pathname === '/stendar/v1/queries') {
+    const query = QueryRequestSchema.safeParse(body.body);
+    if (!query.success) {
+      protocolError(
+        response,
+        400,
+        'MALFORMED_FRAME',
+        'query request framing is malformed',
+        options.responseBytes,
+      );
+      return;
+    }
+    sendJson(
+      response,
+      200,
+      QueryResultSchema.parse(await options.query(query.data, principal)),
+      options.responseBytes,
+    );
+    return;
+  }
+  if (request.method === 'POST' && url.pathname === '/stendar/v1/recoveries') {
+    const recovery = RecoveryRequestSchema.safeParse(body.body);
+    if (!recovery.success) {
+      protocolError(
+        response,
+        400,
+        'MALFORMED_FRAME',
+        'recovery request framing is malformed',
+        options.responseBytes,
+      );
+      return;
+    }
+    sendJson(
+      response,
+      200,
+      RecoveryResultSchema.parse(await options.recover(recovery.data, principal)),
+      options.responseBytes,
+    );
+    return;
+  }
+  if (request.method === 'POST' && url.pathname === '/stendar/v1/waits') {
+    const wait = WaitRequestSchema.safeParse(body.body);
+    if (!wait.success) {
+      protocolError(
+        response,
+        400,
+        'MALFORMED_FRAME',
+        'wait request framing is malformed',
+        options.responseBytes,
+      );
+      return;
+    }
+    const boundedWait = {
+      ...wait.data,
+      durationMs: Math.min(wait.data.durationMs, options.maximumWaitMs),
+    };
+    const abort = new AbortController();
+    const abortOnDisconnect = (): void => {
+      if (!response.writableEnded) {
+        abort.abort();
+      }
+    };
+    request.once('aborted', abortOnDisconnect);
+    response.once('close', abortOnDisconnect);
+    try {
+      const result = await options.wait(boundedWait, principal, abort.signal);
+      if (!abort.signal.aborted) {
+        sendJson(response, 200, WaitResultSchema.parse(result), options.responseBytes);
+      }
+    } finally {
+      request.off('aborted', abortOnDisconnect);
+      response.off('close', abortOnDisconnect);
+    }
+    return;
+  }
+  if (request.method === 'POST' && url.pathname === '/stendar/v1/ceremonies') {
+    const ceremony = CeremonyRequestSchema.safeParse(body.body);
+    if (!ceremony.success || !options.ceremonyMethods.includes(ceremony.data.method)) {
+      protocolError(
+        response,
+        400,
+        'MALFORMED_FRAME',
+        'ceremony request framing is malformed',
+        options.responseBytes,
+      );
+      return;
+    }
+    sendJson(
+      response,
+      200,
+      CeremonyResultSchema.parse(await options.ceremony(ceremony.data, principal)),
+      options.responseBytes,
+    );
+    return;
+  }
+  protocolError(
+    response,
+    400,
+    'MALFORMED_FRAME',
+    'protocol request framing is malformed',
+    options.responseBytes,
+  );
+};
+
+const selfTestPeerAccounts = (
+  server: HttpsServer,
+  socketPath: string,
+  peers: PeerAccounts,
+  timeoutMs: number,
+): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const ownUid = process.getuid?.();
+    let settled = false;
+    const client = connectTls({
+      path: socketPath,
+      servername: 'stendar.localhost',
+      ALPNProtocols: [CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL],
+      minVersion: 'TLSv1.3',
+      rejectUnauthorized: false,
+    });
+    const settle = (
+      failure: { readonly reason: string; readonly cause?: Error } | undefined,
+    ): void => {
+      if (settled) return;
+      settled = true;
+      server.off('secureConnection', onSecureConnection);
+      client.destroy();
+      if (failure === undefined) resolve();
+      else reject(new PeerAccountSelfTestFailed(failure));
+    };
+    const onSecureConnection = (socket: Socket): void => {
+      const peer = peers.of(socket);
+      if (peer.kind === 'unknown') {
+        settle({ reason: 'the listener could not read the connecting account' });
+      } else if (peer.uid === ownUid) settle(undefined);
+    };
+    server.on('secureConnection', onSecureConnection);
+    client.setTimeout(timeoutMs, () => {
+      settle({ reason: 'the listener did not see its own test connection in time' });
+    });
+    client.once('error', (cause: Error) => {
+      settle({ reason: 'the listener could not connect to itself', cause });
+    });
+  });
+
+export const createTlsLocalIpcClientProtocolListener = async (
+  options: TlsLocalIpcClientProtocolListenerOptions,
+): Promise<TlsLocalIpcClientProtocolListener> => {
+  validateListenerLimits(options);
+  const access = options.socketAccess ?? 'owner';
+  const socketDirectory = dirname(options.socketPath);
+  await mkdir(socketDirectory, { recursive: true, mode: access === 'owner' ? 0o700 : 0o750 });
+  await requireOwnerOnly(socketDirectory, 'directory', access);
+  const startupLease = await acquireSocketStartupLease(options.socketPath);
+  const runtimeInstanceId = `instance_${randomBytes(16).toString('hex')}`;
+  const limiters = createRequestLimiters(options);
+  const peers =
+    options.peerUidReader === undefined ? undefined : peerAccounts(options.peerUidReader);
+  const server = createHttpsServer(
+    {
+      SNICallback: (_serverName, callback) => {
+        callback(null, options.secureContext);
+      },
+      minVersion: 'TLSv1.3',
+      maxVersion: 'TLSv1.3',
+      ALPNProtocols: [CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL],
+      requestCert: false,
+      ...connectionCheckOptions(options),
+    },
+    requestHandler(
+      peers === undefined ? options : { ...options, peerAccount: peers.of },
+      runtimeInstanceId,
+      'stendar.localhost',
+      limiters,
+    ),
+  );
+  if (peers !== undefined) server.prependListener('connection', peers.accept);
+  configureServer(server, options);
+  let ownsSocketPath = false;
+  try {
+    await prepareSocketPath(options.socketPath, access);
+    await listenPath(server, options.socketPath);
+    ownsSocketPath = true;
+    await chmod(options.socketPath, access === 'owner' ? 0o600 : 0o660);
+    await requireOwnerOnly(options.socketPath, 'socket', access);
+    if (peers !== undefined) {
+      await selfTestPeerAccounts(server, options.socketPath, peers, options.requestTimeoutMs);
+    }
+    await startupLease.release();
+    return {
+      socketPath: options.socketPath,
+      close: () => closeServer(server, options.shutdownBoundMs),
+    };
+  } catch (cause) {
+    server.closeAllConnections();
+    if (server.listening) {
+      await close(server);
+    }
+    if (ownsSocketPath) {
+      await rm(options.socketPath, { force: true });
+    }
+    await startupLease.release();
+    throw cause;
+  }
+};

@@ -1,0 +1,117 @@
+name: Nightly prerelease
+
+on:
+  schedule:
+    - cron: '41 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: none
+
+concurrency:
+  group: nightly-prerelease
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Check whether main moved since the last nightly prerelease
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.repository == 'StendarCorp/Stendar')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      commit: ${{ steps.plan.outputs.commit }}
+      beta: ${{ steps.plan.outputs.beta }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - name: Checkout main with its tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+
+      - name: Plan the nightly prerelease
+        id: plan
+        run: node scripts/ci/release-plan.ts nightly --commit "$GITHUB_SHA"
+
+  build:
+    name: Build
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-build.yml
+    with:
+      commit: ${{ needs.plan.outputs.commit }}
+      beta: ${{ needs.plan.outputs.beta }}
+
+  publish:
+    name: Attest and publish the nightly prerelease
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+      RELEASE_BETA: ${{ needs.plan.outputs.beta }}
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - name: Download the tarball and its SHA-256
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: stendar-0.1.0-beta.${{ needs.plan.outputs.beta }}-linux-x64
+          path: ${{ runner.temp }}/release
+
+      - name: Check the tarball against its SHA-256
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release"
+          sha256sum --check --strict "stendar-0.1.0-beta.${RELEASE_BETA}-linux-x64.tar.gz.sha256"
+
+      - name: Attest the tarball's build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: ${{ runner.temp }}/release/stendar-0.1.0-beta.${{ needs.plan.outputs.beta }}-linux-x64.tar.gz
+
+      - name: Publish the nightly prerelease at its source commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release"
+          tarball="stendar-0.1.0-beta.${RELEASE_BETA}-linux-x64.tar.gz"
+          phone_page="stendar-0.1.0-beta.${RELEASE_BETA}-phone-page.sha256"
+          cat > "$RUNNER_TEMP/release-notes.md" <<NOTES
+          A nightly prerelease built from \`main\`. It is not a stable release.
+
+          Source: https://github.com/${GITHUB_REPOSITORY}/tree/${RELEASE_COMMIT}. The tarball was built from exactly this commit, and the source archives on this page are the same commit under the licences in its \`LICENSE\` files.
+
+          Check the tarball before you unpack it:
+
+          \`\`\`sh
+          gh attestation verify ${tarball} --repo ${GITHUB_REPOSITORY} --signer-workflow ${GITHUB_REPOSITORY}/.github/workflows/nightly.yml
+          \`\`\`
+
+          The \`.sha256\` file beside the tarball holds its SHA-256 digest.
+
+          \`${phone_page}\` holds the SHA-256 of the phone page that this release expects a relay to serve. \`stendar --version\` prints the same value.
+          NOTES
+          gh release create "$RELEASE_TAG" "$tarball" "${tarball}.sha256" "$phone_page" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$RELEASE_COMMIT" \
+            --prerelease \
+            --latest=false \
+            --title "Nightly 0.1.0-beta.${RELEASE_BETA}" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"

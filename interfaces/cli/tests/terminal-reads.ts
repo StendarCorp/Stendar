@@ -1,0 +1,43 @@
+import type { TypedAnswer } from './pty-driver.ts';
+
+export const terminalReadPrompt = 'answer: ';
+export const drainedMarker = '<<DRAINED>>';
+
+export type ReadEnding =
+  | 'settled'
+  | 'abandoned'
+  | 'cancelled'
+  | 'rejected'
+  | 'bytes'
+  | 'answered'
+  | 'declined';
+
+export interface TerminalRead {
+  readonly ends: ReadEnding;
+  readonly typed: readonly TypedAnswer[];
+}
+
+const answerAtPrompt: readonly TypedAnswer[] = [{ after: terminalReadPrompt, type: 'yes\r' }];
+
+export const terminalReads = {
+  'typed-ahead-drain': { ends: 'settled', typed: [] },
+  'owned-chunk-abandoned': { ends: 'abandoned', typed: [] },
+  'owned-line-abandoned': { ends: 'cancelled', typed: [] },
+  'line-abandoned': { ends: 'rejected', typed: [] },
+  'waited-line-timed-out': { ends: 'rejected', typed: [] },
+  'line-answered': { ends: 'bytes', typed: answerAtPrompt },
+  'unsignalled-line-answered': { ends: 'bytes', typed: answerAtPrompt },
+  'echoed-answer': { ends: 'answered', typed: answerAtPrompt },
+  'typed-between-drain-and-prompt': {
+    ends: 'declined',
+    typed: [
+      { after: drainedMarker, type: 'yes\r', immediately: true },
+      { after: terminalReadPrompt, type: '\u0003' },
+    ],
+  },
+} satisfies Record<string, TerminalRead>;
+
+export type TerminalReader = keyof typeof terminalReads;
+
+export const isTerminalReader = (name: string): name is TerminalReader =>
+  Object.hasOwn(terminalReads, name);

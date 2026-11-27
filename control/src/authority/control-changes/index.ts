@@ -1,0 +1,502 @@
+import { z } from 'zod';
+import { canonicalJsonSha256, secretMaterialPaths } from '../../contracts/index.js';
+import {
+  FIELD_ISSUE_ENVELOPE_REVISION,
+  MAX_FIELD_ISSUES,
+  type FieldIssue,
+} from '../../contracts/domain-envelopes.js';
+import { humanId, OsAccountSchema, type HumanId } from '../../identity/index.js';
+import {
+  CapabilityControlsDecisionNotesShape,
+  CapabilityControlsDocumentSchema,
+  CapabilityControlsDocumentWireSchema,
+  ConnectionBindingIdSchema,
+} from '../capability-controls/index.js';
+import { EmergencyAuthorityProposalSchema } from '../emergency/index.js';
+import type { ControlChangeCategory, RouteFallback } from '../index.js';
+import { PolicyRevisionDocumentSchema, PolicyRevisionDocumentWireSchema } from '../policy/index.js';
+import {
+  StandingAuthorizationDocumentSchema,
+  StandingAuthorizationDocumentWireSchema,
+} from '../standing-authorizations/index.js';
+
+declare const ControlChangeRequestIdTypeId: unique symbol;
+
+export const CONTROL_CHANGE_CREATE_OPERATION = 'authority.control-change.create' as const;
+export const CONTROL_CHANGE_REQUEST_LIFETIME_MILLISECONDS = 86_400_000;
+export const CONTROL_CHANGE_PRINCIPAL_PENDING_LIMIT = 8;
+export const CONTROL_CHANGE_CREDENTIAL_PENDING_LIMIT = 4;
+
+export type ControlChangeRequestId = string & {
+  readonly [ControlChangeRequestIdTypeId]: typeof ControlChangeRequestIdTypeId;
+};
+
+const safeToken = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/u);
+const digest = z.string().regex(/^[a-f0-9]{64}$/u);
+const safeInteger = z.number().int().positive();
+const scope = z
+  .string()
+  .regex(/^[a-z][a-z0-9]*(?:[.:_-][a-z0-9]+)*$/u)
+  .max(64);
+const scopesWire = z.array(scope).min(1).max(16);
+const scopes = scopesWire.refine((values) => new Set(values).size === values.length);
+const displayNameBound = z.string().max(256);
+const displayNameWire = displayNameBound.min(1);
+const displayName = displayNameBound
+  .trim()
+  .min(1)
+  .refine((value) => !/[\u0000-\u001f\u007f]/u.test(value));
+const registeredHuman = safeToken.refine((value): value is HumanId => {
+  try {
+    humanId(value);
+    return true;
+  } catch {
+    return false;
+  }
+});
+const expiresAt = z.iso.datetime({ offset: true });
+
+const issueCredentialWire = z
+  .object({
+    kind: z.literal('issue_credential'),
+    principalKind: z.enum(['agent', 'automation']),
+    displayName: displayNameWire,
+    scopes: scopesWire,
+    expiresAt,
+    osAccount: OsAccountSchema.optional(),
+  })
+  .strict();
+
+const issueCredentialRequestWire = issueCredentialWire.extend({ expiresAt: expiresAt.optional() });
+
+const changeCredentialScopesWire = z
+  .object({
+    kind: z.literal('change_credential_scopes'),
+    credentialId: safeToken,
+    scopes: scopesWire,
+    expectedCredentialVersion: safeInteger,
+  })
+  .strict();
+
+const changeRouteManagementGrantWire = z
+  .object({
+    kind: z.literal('change_route_management_grant'),
+    targetHumanId: safeToken,
+    change: z.enum(['grant', 'revoke']),
+    expectedGrantVersion: safeInteger,
+  })
+  .strict();
+
+export const ControlChangeProposalWireSchema = z.discriminatedUnion('kind', [
+  issueCredentialWire,
+  changeCredentialScopesWire,
+  changeRouteManagementGrantWire,
+]);
+
+const issueCredential = issueCredentialWire.extend({ displayName, scopes });
+const issueCredentialRequest = issueCredentialRequestWire.extend({ displayName, scopes });
+const changeCredentialScopes = changeCredentialScopesWire.extend({ scopes });
+const changeRouteManagementGrant = changeRouteManagementGrantWire.extend({
+  targetHumanId: registeredHuman,
+});
+
+const createStandingAuthorizationWire = z
+  .object({
+    kind: z.literal('create_standing_authorization'),
+    document: StandingAuthorizationDocumentWireSchema,
+  })
+  .strict();
+
+const changePolicyWire = z
+  .object({
+    kind: z.literal('change_policy'),
+    expectedRevision: safeInteger,
+    document: PolicyRevisionDocumentWireSchema,
+  })
+  .strict();
+
+const changeValuationSettings = z
+  .object({
+    kind: z.literal('change_valuation_settings'),
+    setting: z
+      .object({
+        asset: z.literal('USDC'),
+        connectorId: z.literal('coinbase-advanced-trade'),
+        enabled: z.literal(true),
+      })
+      .strict(),
+    expectedVersion: z.number().int().nonnegative(),
+  })
+  .strict();
+
+const changeCapabilityControlsWire = z
+  .object({
+    kind: z.literal('change_capability_controls'),
+    bindingId: ConnectionBindingIdSchema,
+    document: CapabilityControlsDocumentWireSchema,
+    expectedVersion: z.number().int().nonnegative(),
+  })
+  .strict();
+
+const changeCapabilityControls = changeCapabilityControlsWire.extend({
+  document: CapabilityControlsDocumentSchema,
+});
+
+const createStandingAuthorization = createStandingAuthorizationWire.extend({
+  document: StandingAuthorizationDocumentSchema,
+});
+const changePolicy = changePolicyWire.extend({ document: PolicyRevisionDocumentSchema });
+
+const SECRET_MATERIAL_SHAPED_REASON = 'secret-material-shaped' as const;
+export const SECRET_MATERIAL_SHAPED_CODE = 'SECRET_MATERIAL_SHAPED' as const;
+const SECRET_MATERIAL_SHAPED_MESSAGE =
+  'value looks like a credential, key, or recovery code' as const;
+
+const flagSecretMaterial = (proposal: unknown, context: z.RefinementCtx): void => {
+  for (const path of secretMaterialPaths(proposal)) {
+    context.addIssue({
+      code: 'custom',
+      path: [...path],
+      message: SECRET_MATERIAL_SHAPED_MESSAGE,
+      params: { reason: SECRET_MATERIAL_SHAPED_REASON },
+    });
+  }
+};
+
+export type SecretMaterialFieldIssues = readonly [FieldIssue, ...FieldIssue[]];
+
+export const secretMaterialFieldIssues = (
+  error: z.ZodError,
+): SecretMaterialFieldIssues | undefined => {
+  const [first, ...rest] = error.issues
+    .flatMap((issue) =>
+      issue.code === 'custom' && issue.params?.reason === SECRET_MATERIAL_SHAPED_REASON
+        ? [
+            {
+              revision: FIELD_ISSUE_ENVELOPE_REVISION,
+              kind: 'field-issue' as const,
+              path: issue.path.filter((segment) => typeof segment !== 'symbol'),
+              code: SECRET_MATERIAL_SHAPED_CODE,
+              message: issue.message,
+            },
+          ]
+        : [],
+    )
+    .slice(0, MAX_FIELD_ISSUES);
+  return first === undefined ? undefined : [first, ...rest];
+};
+
+export const ControlChangeProposalSchema = z
+  .discriminatedUnion('kind', [issueCredential, changeCredentialScopes, changeRouteManagementGrant])
+  .superRefine(flagSecretMaterial);
+
+const plainNonIssueV2WireVariants = [
+  changeCredentialScopesWire,
+  changeRouteManagementGrantWire,
+  createStandingAuthorizationWire,
+  changePolicyWire,
+  EmergencyAuthorityProposalSchema,
+  changeValuationSettings,
+] as const;
+
+const plainNonIssueV2Variants = [
+  changeCredentialScopes,
+  changeRouteManagementGrant,
+  createStandingAuthorization,
+  changePolicy,
+  EmergencyAuthorityProposalSchema,
+  changeValuationSettings,
+] as const;
+
+const nonIssueV2WireVariants = [
+  ...plainNonIssueV2WireVariants,
+  changeCapabilityControlsWire,
+] as const;
+
+const nonIssueV2Variants = [...plainNonIssueV2Variants, changeCapabilityControls] as const;
+
+export const ControlChangeProposalV2WireSchema = z.discriminatedUnion('kind', [
+  issueCredentialWire,
+  ...nonIssueV2WireVariants,
+]);
+
+export const ControlChangeProposalV2Schema = z
+  .discriminatedUnion('kind', [issueCredential, ...nonIssueV2Variants])
+  .superRefine(flagSecretMaterial);
+
+export const ControlChangeCreateProposalWireSchema = z.discriminatedUnion('kind', [
+  issueCredentialRequestWire,
+  ...nonIssueV2WireVariants,
+]);
+
+const ControlChangeCreateProposalV2Schema = z
+  .discriminatedUnion('kind', [issueCredentialRequest, ...nonIssueV2Variants])
+  .superRefine(flagSecretMaterial);
+
+export const ControlChangeDecisionMaterialWireSchema = z.discriminatedUnion('kind', [
+  issueCredentialWire,
+  ...plainNonIssueV2WireVariants,
+  changeCapabilityControlsWire.extend(CapabilityControlsDecisionNotesShape),
+]);
+
+export const ControlChangeDecisionMaterialSchema = z
+  .discriminatedUnion('kind', [
+    issueCredential,
+    ...plainNonIssueV2Variants,
+    changeCapabilityControls.extend(CapabilityControlsDecisionNotesShape),
+  ])
+  .superRefine(flagSecretMaterial);
+
+const createInputShape = {
+  idempotencyKey: safeToken,
+  callerRequestId: safeToken,
+  operationId: z.literal(CONTROL_CHANGE_CREATE_OPERATION),
+  operationContractDigest: digest,
+};
+
+export const ControlChangeCreateInputSchema = z
+  .object({ ...createInputShape, proposal: ControlChangeProposalSchema })
+  .strict();
+
+export const ControlChangeCreateInputV2Schema = z
+  .object({ ...createInputShape, proposal: ControlChangeCreateProposalV2Schema })
+  .strict();
+
+export const ControlChangeRecoveryInputSchema = z
+  .object({
+    operationId: z.literal(CONTROL_CHANGE_CREATE_OPERATION),
+    operationContractDigest: digest,
+    idempotencyKey: safeToken,
+  })
+  .strict();
+
+export const ControlChangeRetryInputSchema = z
+  .object({
+    requestId: z.string().regex(/^ccr_[0-9a-f]{32}$/u),
+    expectedRecordVersion: safeInteger,
+    expectedRevisionDigest: digest,
+  })
+  .strict();
+
+export type ControlChangeProposal = z.infer<typeof ControlChangeProposalSchema>;
+export type ControlChangeProposalV2 = z.infer<typeof ControlChangeProposalV2Schema>;
+export type ControlChangeDecisionMaterial = z.infer<typeof ControlChangeDecisionMaterialSchema>;
+export type ControlChangeCreateInput = z.infer<typeof ControlChangeCreateInputSchema>;
+export type ControlChangeCreateProposalV2 = z.infer<typeof ControlChangeCreateProposalV2Schema>;
+export type ControlChangeCreateInputV2 = z.infer<typeof ControlChangeCreateInputV2Schema>;
+export type ControlChangeRecoveryInput = z.infer<typeof ControlChangeRecoveryInputSchema>;
+export type ControlChangeRetryInput = z.infer<typeof ControlChangeRetryInputSchema>;
+export type ControlChangeKind = ControlChangeProposal['kind'];
+export type ControlChangeKindV2 = ControlChangeProposalV2['kind'];
+
+const isControlChangeRequestId = (value: string): value is ControlChangeRequestId =>
+  /^ccr_[0-9a-f]{32}$/u.test(value);
+
+export const controlChangeRequestId = (value: string): ControlChangeRequestId => {
+  if (!isControlChangeRequestId(value)) {
+    throw new TypeError('control-change request ID must match the generated identifier');
+  }
+  return value;
+};
+
+export const categoryForControlChangeKind = (kind: ControlChangeKind): ControlChangeCategory => {
+  switch (kind) {
+    case 'issue_credential':
+    case 'change_credential_scopes':
+      return 'integration_access';
+    case 'change_route_management_grant':
+      return 'financial_authority';
+    default: {
+      const unreachable: never = kind;
+      throw new TypeError(`unknown control-change kind ${String(unreachable)}`);
+    }
+  }
+};
+
+export const categoryForControlChangeKindV2 = (
+  kind: ControlChangeKindV2,
+): ControlChangeCategory => {
+  switch (kind) {
+    case 'issue_credential':
+    case 'change_credential_scopes':
+    case 'change_route_management_grant':
+      return categoryForControlChangeKind(kind);
+    case 'create_standing_authorization':
+      return 'financial_authority';
+    case 'change_policy':
+      return 'policy';
+    case 'grant_emergency_authority':
+      return 'execution_controls';
+    case 'change_valuation_settings':
+      return 'financial_authority';
+    case 'change_capability_controls':
+      return 'execution_controls';
+    default: {
+      const unreachable: never = kind;
+      throw new TypeError(`unknown control-change kind ${String(unreachable)}`);
+    }
+  }
+};
+
+export const controlChangeRevisionDigest = (proposal: ControlChangeCreateProposalV2): string =>
+  canonicalJsonSha256(proposal);
+
+export const controlChangeDisclosure = <Proposal extends ControlChangeProposalV2>(
+  proposal: Proposal,
+): { readonly category: ControlChangeCategory; readonly proposal: Proposal } => ({
+  category: categoryForControlChangeKindV2(proposal.kind),
+  proposal,
+});
+
+export const controlChangeDisclosureDigest = (proposal: ControlChangeProposalV2): string =>
+  canonicalJsonSha256(controlChangeDisclosure(proposal));
+
+export interface ControlChangeAssignment {
+  readonly version: 1;
+  readonly requestVersion: number;
+  readonly revisionDigest: string;
+  readonly decisionEpoch: number;
+  readonly selectorKey: string;
+  readonly routeRevision: number;
+  readonly assignedHumanId: HumanId;
+  readonly humanAuthorityEpoch: number;
+  readonly fallback: RouteFallback;
+  readonly runtimeInstanceId: string;
+  readonly cause: 'initial_resolution' | 'retry_routing';
+  readonly assignedAt: string;
+  readonly status: 'active' | 'invalidated';
+}
+
+export interface ControlChangeRequest<
+  Proposal extends ControlChangeProposalV2 = ControlChangeProposal,
+> {
+  readonly id: ControlChangeRequestId;
+  readonly requester: {
+    readonly kind: 'human' | 'agent' | 'automation';
+    readonly id: string;
+  };
+  readonly workspaceId: string;
+  readonly category: ControlChangeCategory;
+  readonly proposal: Proposal;
+  readonly revisionDigest: string;
+  readonly disclosureDigest: string;
+  readonly expiresAt: string;
+  readonly state: ControlChangeRequestState;
+  readonly pendingReason: 'approval_destination_unavailable' | null;
+  readonly decisionEpoch: number;
+  readonly recordVersion: number;
+  readonly callerRequestId: string;
+  readonly assignment: ControlChangeAssignment | null;
+}
+
+export type ControlChangeRequestV2 = ControlChangeRequest<ControlChangeProposalV2>;
+
+export type ControlChangeCreateResult<
+  Proposal extends ControlChangeProposalV2 = ControlChangeProposal,
+> =
+  | { readonly kind: 'accepted'; readonly request: ControlChangeRequest<Proposal> }
+  | {
+      readonly kind: 'rejected';
+      readonly reason: 'invalid-request' | 'idempotency-mismatch' | 'clock-uncertain';
+    }
+  | {
+      readonly kind: 'rejected';
+      readonly reason: 'invalid-request';
+      readonly fieldIssues: SecretMaterialFieldIssues;
+    }
+  | {
+      readonly kind: 'rejected';
+      readonly reason: 'admission-limited';
+      readonly limit: 'principal' | 'credential';
+    };
+
+export type ControlChangeReadResult<
+  Proposal extends ControlChangeProposalV2 = ControlChangeProposal,
+> =
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'visible'; readonly request: ControlChangeRequest<Proposal> };
+
+export type ControlChangeCredentialReceipt =
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'pending' }
+  | { readonly kind: 'issued'; readonly credentialId: string }
+  | {
+      readonly kind: 'not-issued';
+      readonly state: Exclude<ControlChangeRequest['state'], 'pending'>;
+    };
+
+export type ControlChangeListResult<
+  Proposal extends ControlChangeProposalV2 = ControlChangeProposal,
+> =
+  | { readonly kind: 'invalid-request' }
+  | { readonly kind: 'listed'; readonly requests: readonly ControlChangeRequest<Proposal>[] };
+
+export interface ControlChangeListCursor {
+  readonly phase: 'pending' | 'terminal';
+  readonly afterRowid: number | null;
+  readonly limit: number;
+}
+
+export type ControlChangeVisiblePage<
+  Proposal extends ControlChangeProposalV2 = ControlChangeProposal,
+> =
+  | { readonly kind: 'invalid-request' }
+  | {
+      readonly kind: 'listed';
+      readonly entries: readonly {
+        readonly request: ControlChangeRequest<Proposal>;
+        readonly rowid: number;
+        readonly phase: 'pending' | 'terminal';
+      }[];
+      readonly continuation: {
+        readonly phase: 'pending' | 'terminal';
+        readonly afterRowid: number | null;
+      } | null;
+    };
+
+export type ControlChangeRecoveryResult =
+  | { readonly kind: 'unknown' }
+  | {
+      readonly kind: 'recovered';
+      readonly requestId: ControlChangeRequestId;
+      readonly recordVersion: number;
+    };
+
+export type ControlChangeRequestState =
+  | 'pending'
+  | 'requester_withdrawn'
+  | 'approval_expired'
+  | 'accepted'
+  | 'rejected';
+
+export type ControlChangeWithdrawalResult<
+  Proposal extends ControlChangeProposalV2 = ControlChangeProposal,
+> =
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'forbidden' }
+  | { readonly kind: 'already_decided'; readonly request: ControlChangeRequest<Proposal> }
+  | { readonly kind: 'approval_expired'; readonly request: ControlChangeRequest<Proposal> }
+  | { readonly kind: 'requester_withdrawn'; readonly request: ControlChangeRequest<Proposal> };
+
+export type ControlChangeRetryResult<
+  Proposal extends ControlChangeProposalV2 = ControlChangeProposal,
+> =
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'forbidden' }
+  | { readonly kind: 'invalid-request' }
+  | { readonly kind: 'already_decided'; readonly request: ControlChangeRequest<Proposal> }
+  | { readonly kind: 'approval_expired'; readonly request: ControlChangeRequest<Proposal> }
+  | { readonly kind: 'requester_withdrawn'; readonly request: ControlChangeRequest<Proposal> }
+  | { readonly kind: 'assignment-exists'; readonly request: ControlChangeRequest<Proposal> }
+  | { readonly kind: 'stale'; readonly request: ControlChangeRequest<Proposal> }
+  | { readonly kind: 'unavailable'; readonly request: ControlChangeRequest<Proposal> }
+  | { readonly kind: 'assigned'; readonly request: ControlChangeRequest<Proposal> };
+
+export type ControlChangeAcceptanceGate<
+  Proposal extends ControlChangeProposalV2 = ControlChangeProposal,
+> =
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'already_decided'; readonly request: ControlChangeRequest<Proposal> }
+  | { readonly kind: 'approval_expired'; readonly request: ControlChangeRequest<Proposal> }
+  | { readonly kind: 'requester_withdrawn'; readonly request: ControlChangeRequest<Proposal> }
+  | { readonly kind: 'decision-required'; readonly request: ControlChangeRequest<Proposal> };

@@ -1,0 +1,287 @@
+[
+  {
+    "path": ".agents",
+    "classification": "public",
+    "reason": "Shared agent skills, including the vendored pstack copy and its MIT license."
+  },
+  {
+    "path": ".changeset",
+    "classification": "public",
+    "reason": "Release-notes configuration."
+  },
+  {
+    "path": ".claude",
+    "classification": "public",
+    "reason": "Claude Code project settings, session hook and skill links for contributors."
+  },
+  {
+    "path": ".git-blame-ignore-revs",
+    "classification": "public",
+    "reason": "Formatting commits for git blame to skip."
+  },
+  {
+    "path": ".githooks",
+    "classification": "public",
+    "reason": "Optional local git hooks."
+  },
+  {
+    "path": ".github/ISSUE_TEMPLATE",
+    "classification": "public",
+    "reason": "Issue forms."
+  },
+  {
+    "path": ".github/PULL_REQUEST_TEMPLATE.md",
+    "classification": "public",
+    "reason": "Pull request template."
+  },
+  {
+    "path": ".github/dependabot.yml",
+    "classification": "public",
+    "reason": "Dependency update configuration."
+  },
+  {
+    "path": ".github/workflows/ci.yml",
+    "classification": "public",
+    "reason": "Continuous integration."
+  },
+  {
+    "path": ".github/workflows/codeql.yml",
+    "classification": "public",
+    "reason": "Code scanning."
+  },
+  {
+    "path": ".github/workflows/mutation.yml",
+    "classification": "public",
+    "reason": "Weekly mutation baseline."
+  },
+  {
+    "path": ".github/workflows/nightly.yml",
+    "classification": "public",
+    "reason": "Nightly prerelease from main, with a build attestation."
+  },
+  {
+    "path": ".github/workflows/pstack-upstream.yml",
+    "classification": "public",
+    "reason": "Weekly check that the vendored pstack copy matches upstream."
+  },
+  {
+    "path": ".github/workflows/release-build.yml",
+    "classification": "public",
+    "reason": "Shared release build that the nightly and stable workflows call."
+  },
+  {
+    "path": ".github/workflows/release.yml",
+    "classification": "public",
+    "reason": "Stable release, published after approval in the protected stable-release environment."
+  },
+  {
+    "path": ".github/workflows/supply-chain-ioc.yml",
+    "classification": "public",
+    "reason": "Supply-chain scan."
+  },
+  {
+    "path": ".gitignore",
+    "classification": "public",
+    "reason": "Repository configuration."
+  },
+  {
+    "path": ".gitleaks.toml",
+    "classification": "public",
+    "reason": "Secret-scan rules run by CI."
+  },
+  {
+    "path": ".npmrc",
+    "classification": "public",
+    "reason": "Package manager configuration."
+  },
+  {
+    "path": ".nvmrc",
+    "classification": "public",
+    "reason": "Node version pin."
+  },
+  {
+    "path": ".oxfmtrc.json",
+    "classification": "public",
+    "reason": "Formatter configuration."
+  },
+  {
+    "path": ".oxlintrc.json",
+    "classification": "public",
+    "reason": "Lint configuration."
+  },
+  {
+    "path": "AGENTS.md",
+    "classification": "public",
+    "reason": "Agent and contributor instructions."
+  },
+  {
+    "path": "CLAUDE.md",
+    "classification": "public",
+    "reason": "Claude Code adapter for the agent instructions."
+  },
+  {
+    "path": "CONTRIBUTING.md",
+    "classification": "public",
+    "reason": "Setup and delivery guide."
+  },
+  {
+    "path": "LICENSE",
+    "classification": "public",
+    "reason": "Licence text."
+  },
+  {
+    "path": "LICENSE-ADDITIONAL-PERMISSION",
+    "classification": "public",
+    "reason": "AGPL section 7 additional permission for MCP, CLI and local API clients."
+  },
+  {
+    "path": "README.md",
+    "classification": "public",
+    "reason": "Project overview and install guide."
+  },
+  {
+    "path": "SECURITY.md",
+    "classification": "public",
+    "reason": "Security policy."
+  },
+  {
+    "path": "ai/mcp",
+    "classification": "public",
+    "reason": "MCP server source."
+  },
+  {
+    "path": "apps/local-runtime",
+    "classification": "public",
+    "reason": "Local runtime daemon source."
+  },
+  {
+    "path": "apps/phone-page",
+    "classification": "public",
+    "reason": "Paired phone page source that the relay serves."
+  },
+  {
+    "path": "apps/relay",
+    "classification": "public",
+    "reason": "Public relay server source and its container image."
+  },
+  {
+    "path": "control",
+    "classification": "public",
+    "reason": "Financial control contracts and assembly."
+  },
+  {
+    "path": "docs",
+    "classification": "public",
+    "reason": "User documentation site."
+  },
+  {
+    "path": "features/exchange",
+    "classification": "public",
+    "reason": "Exchange feature source."
+  },
+  {
+    "path": "formal",
+    "classification": "public",
+    "reason": "TLA+ model of the money-moving kernel and its checks."
+  },
+  {
+    "path": "harness/client-protocol",
+    "classification": "public",
+    "reason": "Client protocol package the daemon runs."
+  },
+  {
+    "path": "harness/connections",
+    "classification": "public",
+    "reason": "Connection package the daemon runs."
+  },
+  {
+    "path": "harness/messaging",
+    "classification": "public",
+    "reason": "Messaging package the daemon runs."
+  },
+  {
+    "path": "harness/relay-channel",
+    "classification": "public",
+    "reason": "End-to-end channel package written for the daemon and the paired phone page."
+  },
+  {
+    "path": "harness/relay-protocol",
+    "classification": "public",
+    "reason": "Relay wire protocol package the relay, the daemon, and the phone page share."
+  },
+  {
+    "path": "harness/paired-phone-protocol",
+    "classification": "public",
+    "reason": "Pairing code and paired-phone message package the daemon and the phone page share."
+  },
+  {
+    "path": "interfaces/cli",
+    "classification": "public",
+    "reason": "CLI source."
+  },
+  {
+    "path": "package.json",
+    "classification": "public",
+    "reason": "Workspace manifest."
+  },
+  {
+    "path": "patches",
+    "classification": "public",
+    "reason": "Dependency patches the build applies."
+  },
+  {
+    "path": "pnpm-lock.yaml",
+    "classification": "public",
+    "reason": "Dependency lockfile."
+  },
+  {
+    "path": "pnpm-workspace.yaml",
+    "classification": "public",
+    "reason": "Workspace package list."
+  },
+  {
+    "path": "scripts",
+    "classification": "public",
+    "reason": "Repository checks and CI scripts."
+  },
+  {
+    "path": "sdk/core",
+    "classification": "public",
+    "reason": "Redacting logger package."
+  },
+  {
+    "path": "sdk/provider-coinbase",
+    "classification": "public",
+    "reason": "Coinbase connector SDK package."
+  },
+  {
+    "path": "tests",
+    "classification": "public",
+    "reason": "Repository integration tests."
+  },
+  {
+    "path": "tooling/typescript-config",
+    "classification": "public",
+    "reason": "Shared TypeScript configuration."
+  },
+  {
+    "path": "tooling/verification-venue",
+    "classification": "public",
+    "reason": "Verification venue for the verifier."
+  },
+  {
+    "path": "tooling/verify-stendar",
+    "classification": "public",
+    "reason": "Product verifier."
+  },
+  {
+    "path": "tsconfig.json",
+    "classification": "public",
+    "reason": "TypeScript configuration for the repository scripts and tests."
+  },
+  {
+    "path": "turbo.json",
+    "classification": "public",
+    "reason": "Task runner configuration."
+  }
+]

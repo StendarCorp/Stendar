@@ -1,0 +1,34 @@
+# @stendar/core
+
+A structured logger that redacts secrets before it writes. The daemon composition and the MCP server use it.
+
+## Structured logging
+
+Use `ConsoleLogger` for redacted JSON logs. Browser and Worker callers should import from `@stendar/core/logger`. That subpath loads only the logger. Both entry points export `ConsoleLogger`, `ConsoleLoggerOptions`, `LogContext`, `LogLevel`, and `Logger`.
+
+```ts
+import { ConsoleLogger, type ConsoleLoggerOptions } from '@stendar/core/logger';
+
+export const createServiceLogger = (options: ConsoleLoggerOptions) =>
+  new ConsoleLogger({ service: 'worker' }, options);
+```
+
+The logger defaults to `info` and routes each emitted level to its matching `console.debug`, `console.info`, `console.warn`, or `console.error` channel. Pass `level` to change the threshold. Pass `pathPlaceholders`, a list of `prefix` and `placeholder` pairs, to replace each whole occurrence of a path prefix, such as a home or state directory, with its placeholder, so logs do not name local paths. Pass `write: (level, payload) => void` to replace console output with a host-owned transport. The callback receives the severity and serialized JSON only after filtering and redaction. Transport errors propagate to the caller.
+
+Each JSON line contains `context`, `level`, `msg`, and an ISO timestamp. Child loggers inherit the transport and threshold, merge parent and child bindings, and allow call context to override bindings without changing the parent. The logger redacts sensitive field names, including normalized casing and punctuation, and key-shaped context string values. It reuses the error-text sanitizer for credential assignments and secret-shaped text in messages and nested diagnostic strings. Context serialization does not invoke custom `toJSON` methods. Compound names such as `tokenMint` and `inputToken` stay visible. Keep arbitrary secrets out of free text; redaction does not recognize every secret format.
+
+If JSON serialization fails, the transport receives the redacted message with `context: { serializationFailed: true }` instead of the original context. Non-sensitive typed arrays keep their usual JSON representation; sensitive byte fields redact as a whole. Logger construction reads no environment variables. Hosts own environment parsing and transport setup.
+
+Node diagnostic adapters can import `writeDiagnosticLine` from `@stendar/core/logger-node`. It attempts synchronous stderr delivery, handles partial writes, and bounds backpressure retries to one second. It returns `false` if delivery fails so a closed or stalled stderr cannot prevent required shutdown. Application adapters use it only for already-redacted logger payloads. It does not persist or retry lost diagnostics in the background.
+
+## Environment values
+
+None. Logger construction reads no environment variables, and hosts own environment parsing and transport setup.
+
+## Safety boundary
+
+The logger redacts by key name and value shape. It cannot recognize every secret, so callers still pass secret material to the protected secret owners, never to a log call.
+
+## Docs
+
+- Logging and error policy: [Types and errors in AGENTS.md](../../AGENTS.md#types-and-errors)

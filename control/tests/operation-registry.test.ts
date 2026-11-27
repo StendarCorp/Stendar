@@ -1,0 +1,667 @@
+import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
+import { assert, describe, expect, it } from 'vitest';
+import {
+  DISPATCHER_INVOCATION_REJECTION_CODES,
+  defineOperation,
+  operationOrigin,
+  type OperationDefinition,
+} from '@stendar/control/contracts';
+import { OperationIdSchema } from '@stendar/control/contracts/domain-envelopes';
+import {
+  OperationRegistryValidationError,
+  makeOperationRegistry,
+} from '@stendar/control/contracts/assembly';
+import { matching } from '../../tests/matchers.js';
+
+type JsonSchema = Readonly<Record<string, unknown>>;
+
+const validatesRestrictedJsonSchema = (schema: JsonSchema, value: unknown): boolean => {
+  if (schema.type === 'object') {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+    const record = value as Readonly<Record<string, unknown>>;
+    const properties =
+      typeof schema.properties === 'object' && schema.properties !== null
+        ? (schema.properties as Readonly<Record<string, JsonSchema>>)
+        : {};
+    const required = Array.isArray(schema.required)
+      ? schema.required.filter((entry): entry is string => typeof entry === 'string')
+      : [];
+    if (required.some((key) => !(key in record))) return false;
+    if (schema.additionalProperties === false) {
+      if (Object.keys(record).some((key) => !(key in properties))) return false;
+    }
+    return Object.entries(properties).every(
+      ([key, child]) => !(key in record) || validatesRestrictedJsonSchema(child, record[key]),
+    );
+  }
+  if (schema.type === 'string') {
+    if (typeof value !== 'string') return false;
+    if (typeof schema.minLength === 'number' && value.length < schema.minLength) return false;
+    return true;
+  }
+  if (schema.type === 'number') {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return false;
+    if (typeof schema.minimum === 'number' && value < schema.minimum) return false;
+    return true;
+  }
+  return false;
+};
+
+const immediateRead = () =>
+  defineOperation({
+    contract: {
+      operationId: OperationIdSchema.parse('fixture.account.read'),
+      owner: 'control.fixture',
+      contractVersion: 1,
+      description: 'Read a fixture account',
+      input: z.object({ accountId: z.string().min(1) }).strict(),
+      output: z.object({ balance: z.number().nonnegative() }).strict(),
+      sharedEnvelopeRevisions: ['operation-reference.v1'],
+      compatibility: { kind: 'exact' },
+      execution: { kind: 'immediate' },
+      stateEffect: { kind: 'read' },
+      authorityEffect: { kind: 'neither' },
+      access: {
+        audience: 'any',
+        principalClass: 'verified',
+        requiredScopes: ['fixture.read'],
+        presence: 'none',
+        disclosureProfile: 'fixture.account.summary',
+        sizeBounds: { inputBytes: 1024, outputBytes: 2048 },
+      },
+      lifecycle: {
+        recovery: { kind: 'not-applicable' },
+        wait: { kind: 'not-applicable' },
+        pagination: { kind: 'not-applicable' },
+        freshness: { kind: 'observed-at', staleAfter: 'not-applicable' },
+        cancellationRequest: { kind: 'not-applicable' },
+        stableInvocationRejectionCodes: [...DISPATCHER_INVOCATION_REJECTION_CODES],
+      },
+    },
+    handler: async (input: { readonly accountId: string }, _context: undefined) => ({
+      balance: input.accountId.length,
+    }),
+  });
+
+const durableCreate = () =>
+  defineOperation({
+    contract: {
+      operationId: OperationIdSchema.parse('fixture.action.create'),
+      owner: 'control.fixture',
+      contractVersion: 1,
+      input: z.object({ amount: z.number().positive() }).strict(),
+      output: z.object({ recordId: z.string().min(1) }).strict(),
+      sharedEnvelopeRevisions: ['durable-record-reference.v1', 'record-version.v1'],
+      compatibility: { kind: 'exact' },
+      execution: {
+        kind: 'durable',
+        idempotencyKey: 'required',
+        callerRequestId: 'required',
+      },
+      stateEffect: { kind: 'inert-create' },
+      authorityEffect: { kind: 'neither' },
+      access: {
+        audience: 'non-human',
+        principalClass: 'agent-or-automation',
+        requiredScopes: ['fixture.create'],
+        presence: 'none',
+        disclosureProfile: 'fixture.action.acceptance',
+        sizeBounds: { inputBytes: 1024, outputBytes: 2048 },
+      },
+      lifecycle: {
+        recovery: {
+          kind: 'idempotency-binding',
+          binding: 'principal-operation-key',
+          mismatch: 'reject',
+        },
+        wait: {
+          kind: 'bounded-record-observation',
+          maximumDurationMs: 5000,
+          disconnectEffect: 'none',
+        },
+        pagination: { kind: 'not-applicable' },
+        freshness: { kind: 'not-applicable' },
+        cancellationRequest: {
+          kind: 'request-only',
+          providerConfirmationRequired: true,
+        },
+        stableInvocationRejectionCodes: [
+          'DURABLE_IDENTITY_REQUIRED',
+          'IDEMPOTENCY_KEY_REUSED',
+          ...DISPATCHER_INVOCATION_REJECTION_CODES,
+        ],
+      },
+    },
+    handler: async (_input, _context: undefined) => ({ recordId: 'record-1' }),
+  });
+
+const expectRule = (
+  operationId: string,
+  rule: OperationRegistryValidationError['rule'],
+  action: () => unknown,
+): OperationRegistryValidationError => {
+  expect.hasAssertions();
+  let captured: unknown;
+  try {
+    action();
+  } catch (cause) {
+    captured = cause;
+  }
+  expect(captured).toBeInstanceOf(OperationRegistryValidationError);
+  expect(captured).toEqual(
+    matching.objectContaining({
+      operationId,
+      rule,
+    }),
+  );
+  if (!(captured instanceof OperationRegistryValidationError)) {
+    throw new Error('expected an operation registry validation error');
+  }
+  return captured;
+};
+
+describe('operation registry', () => {
+  it('publishes immutable references and stable schema and contract digests', () => {
+    const first = makeOperationRegistry([immediateRead()], {
+      mintCatalogRevision: () => 'catalog-first',
+    });
+    const second = makeOperationRegistry([immediateRead()], {
+      mintCatalogRevision: () => 'catalog-second',
+    });
+
+    expect(first.snapshot.operations).toHaveLength(1);
+    expect(first.snapshot.operations[0]).toMatchObject({
+      operationId: OperationIdSchema.parse('fixture.account.read'),
+      contractVersion: 1,
+      inputDigest: matching.stringMatching(/^[a-f0-9]{64}$/),
+      outputDigest: matching.stringMatching(/^[a-f0-9]{64}$/),
+      contractDigest: matching.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(second.snapshot.operations[0]).toEqual(first.snapshot.operations[0]);
+    expect(first.snapshot.catalogRevision).not.toBe(second.snapshot.catalogRevision);
+    expect(Object.isFrozen(first.snapshot)).toBe(true);
+    expect(Object.isFrozen(first.snapshot.operations)).toBe(true);
+    expect(Object.isFrozen(first.snapshot.operations[0])).toBe(true);
+  });
+
+  it('rejects malformed runtime-minted catalog revisions', () => {
+    expect(() =>
+      makeOperationRegistry([immediateRead()], {
+        mintCatalogRevision: () => 'invalid revision',
+      }),
+    ).toThrow();
+  });
+
+  it('keeps descriptions outside every digest', () => {
+    const original = immediateRead();
+    const renamed = defineOperation({
+      contract: {
+        ...original.contract,
+        description: 'A different non-normative description',
+      },
+      handler: original.handler,
+    });
+
+    const first = makeOperationRegistry([original]).snapshot.operations[0];
+    const second = makeOperationRegistry([renamed]).snapshot.operations[0];
+
+    expect(second).toEqual(first);
+  });
+
+  it('canonicalizes set-like contract fields before digesting', () => {
+    const original = immediateRead();
+    const reordered = defineOperation({
+      contract: {
+        ...original.contract,
+        sharedEnvelopeRevisions: ['trace-correlation.v1', 'operation-reference.v1'],
+        access: {
+          ...original.contract.access,
+          requiredScopes: ['fixture.write', 'fixture.read'],
+        },
+        lifecycle: {
+          ...original.contract.lifecycle,
+          stableInvocationRejectionCodes: [...DISPATCHER_INVOCATION_REJECTION_CODES].reverse(),
+        },
+      },
+      handler: original.handler,
+    });
+    const equivalent = defineOperation({
+      contract: {
+        ...reordered.contract,
+        sharedEnvelopeRevisions: ['operation-reference.v1', 'trace-correlation.v1'],
+        access: {
+          ...reordered.contract.access,
+          requiredScopes: ['fixture.read', 'fixture.write'],
+        },
+        lifecycle: {
+          ...reordered.contract.lifecycle,
+          stableInvocationRejectionCodes: [...DISPATCHER_INVOCATION_REJECTION_CODES],
+        },
+      },
+      handler: original.handler,
+    });
+
+    expect(makeOperationRegistry([equivalent]).snapshot.operations[0]).toEqual(
+      makeOperationRegistry([reordered]).snapshot.operations[0],
+    );
+  });
+
+  it('rejects duplicate values in set-like contract fields', () => {
+    const original = immediateRead();
+    const duplicateScope = defineOperation({
+      contract: {
+        ...original.contract,
+        access: {
+          ...original.contract.access,
+          requiredScopes: ['fixture.read', 'fixture.read'],
+        },
+      },
+      handler: original.handler,
+    });
+    const error = expectRule('fixture.account.read', 'duplicate-required-scope', () =>
+      makeOperationRegistry([duplicateScope]),
+    );
+
+    expect(error.rule).toBe('duplicate-required-scope');
+  });
+
+  it('rejects a contract that omits a dispatcher-owned stable rejection code', () => {
+    const original = immediateRead();
+    const missingOutputBound = defineOperation({
+      contract: {
+        ...original.contract,
+        lifecycle: {
+          ...original.contract.lifecycle,
+          stableInvocationRejectionCodes:
+            original.contract.lifecycle.stableInvocationRejectionCodes.filter(
+              (code) => code !== 'OUTPUT_TOO_LARGE',
+            ),
+        },
+      },
+      handler: original.handler,
+    });
+    const error = expectRule('fixture.account.read', 'missing-dispatcher-rejection-code', () =>
+      makeOperationRegistry([missingOutputBound]),
+    );
+
+    expect(error.rule).toBe('missing-dispatcher-rejection-code');
+  });
+
+  it('retains accepted handler and contract behavior after registration', async () => {
+    const definition = immediateRead();
+    const registry = makeOperationRegistry([definition]);
+    const accepted = registry.resolve(OperationIdSchema.parse('fixture.account.read'));
+
+    expect(accepted).not.toBe(definition);
+    expect(Object.isFrozen(accepted)).toBe(true);
+    await expect(accepted?.handler({ accountId: 'abcd' }, undefined)).resolves.toEqual({
+      balance: 4,
+    });
+  });
+
+  it.each([
+    [
+      'audience',
+      (original: ReturnType<typeof immediateRead>) =>
+        defineOperation({
+          contract: {
+            ...original.contract,
+            access: { ...original.contract.access, audience: 'human' },
+          },
+          handler: original.handler,
+        }),
+    ],
+    [
+      'authority',
+      (original: ReturnType<typeof immediateRead>) =>
+        defineOperation({
+          contract: {
+            ...original.contract,
+            access: { ...original.contract.access, requiredScopes: ['fixture.admin'] },
+          },
+          handler: original.handler,
+        }),
+    ],
+    [
+      'execution shape',
+      (original: ReturnType<typeof immediateRead>) =>
+        defineOperation({
+          contract: {
+            ...original.contract,
+            execution: {
+              kind: 'durable',
+              idempotencyKey: 'required',
+              callerRequestId: 'required',
+            },
+            stateEffect: { kind: 'inert-create' },
+          },
+          handler: original.handler,
+        }),
+    ],
+  ])('changes the complete digest when %s changes', (_, change) => {
+    const original = immediateRead();
+    const changed = change(original);
+    const first = makeOperationRegistry([original]).snapshot.operations[0];
+    const second = makeOperationRegistry([changed]).snapshot.operations[0];
+    assert(first !== undefined && second !== undefined);
+
+    expect(second.contractDigest).not.toBe(first.contractDigest);
+  });
+
+  it('changes input and complete digests when the input schema changes', () => {
+    const original = immediateRead();
+    const changed = defineOperation({
+      contract: {
+        ...original.contract,
+        input: z.object({ accountId: z.string().min(2) }).strict(),
+      },
+      handler: original.handler,
+    });
+
+    const first = makeOperationRegistry([original]).snapshot.operations[0];
+    const second = makeOperationRegistry([changed]).snapshot.operations[0];
+    assert(first !== undefined && second !== undefined);
+
+    expect(second.inputDigest).not.toBe(first.inputDigest);
+    expect(second.outputDigest).toBe(first.outputDigest);
+    expect(second.contractDigest).not.toBe(first.contractDigest);
+  });
+
+  it('changes the complete digest when lifecycle semantics change', () => {
+    const original = durableCreate();
+    const changed = defineOperation({
+      contract: {
+        ...original.contract,
+        lifecycle: {
+          ...original.contract.lifecycle,
+          wait: {
+            kind: 'bounded-record-observation',
+            maximumDurationMs: 10_000,
+            disconnectEffect: 'none',
+          },
+        },
+      },
+      handler: original.handler,
+    });
+
+    expect(makeOperationRegistry([changed]).snapshot.operations[0]?.contractDigest).not.toBe(
+      makeOperationRegistry([original]).snapshot.operations[0]?.contractDigest,
+    );
+  });
+
+  it('emits JSON Schema that accepts and rejects the fixture inputs with Zod', () => {
+    const operation = immediateRead();
+    const published = makeOperationRegistry([operation]).describe(
+      OperationIdSchema.parse('fixture.account.read'),
+    );
+    expect(published).toBeDefined();
+    const valid = { accountId: 'account-1' };
+    const invalid = { accountId: '' };
+
+    expect(operation.contract.input.safeParse(valid).success).toBe(true);
+    expect(operation.contract.input.safeParse(invalid).success).toBe(false);
+    expect(validatesRestrictedJsonSchema(published!.inputJsonSchema, valid)).toBe(true);
+    expect(validatesRestrictedJsonSchema(published!.inputJsonSchema, invalid)).toBe(false);
+    expect(published!.inputJsonSchema).toMatchObject({
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      type: 'object',
+      required: ['accountId'],
+      additionalProperties: false,
+      properties: {
+        accountId: { type: 'string', minLength: 1 },
+      },
+    });
+  });
+
+  it('resolves the typed handler without publishing it in the snapshot', async () => {
+    const registry = makeOperationRegistry([immediateRead()]);
+    const registered = registry.resolve(OperationIdSchema.parse('fixture.account.read'));
+
+    await expect(registered?.handler({ accountId: 'abc' }, undefined)).resolves.toEqual({
+      balance: 3,
+    });
+    expect(JSON.stringify(registry.snapshot)).not.toContain('handler');
+    expect(JSON.stringify(registry.snapshot)).not.toContain('inputJsonSchema');
+    expect(JSON.stringify(registry.snapshot)).not.toContain('artifact');
+  });
+
+  it('keeps the path of the module that defined each operation as its origin through registration', () => {
+    const definition = immediateRead();
+    const registry = makeOperationRegistry([definition] as readonly OperationDefinition[]);
+
+    expect(operationOrigin(definition)).toBe(fileURLToPath(import.meta.url));
+    const registered = registry.resolve(OperationIdSchema.parse('fixture.account.read'));
+    expect(registered === undefined ? undefined : operationOrigin(registered)).toBe(
+      fileURLToPath(import.meta.url),
+    );
+  });
+
+  it('records no origin for a definition copy that substitutes an undefined handler', () => {
+    const substituted = { ...immediateRead(), handler: async () => ({ balance: 0 }) };
+
+    expect(operationOrigin(substituted)).toBeUndefined();
+  });
+
+  it('registers the durable fixture contract', () => {
+    expect(makeOperationRegistry([durableCreate()]).snapshot.operations[0]).toMatchObject({
+      operationId: OperationIdSchema.parse('fixture.action.create'),
+      contractVersion: 1,
+    });
+  });
+
+  it('rejects duplicate IDs with the offending operation and rule', () => {
+    const duplicate = immediateRead();
+    const duplicateError = expectRule('fixture.account.read', 'duplicate-operation-id', () =>
+      makeOperationRegistry([duplicate, duplicate]),
+    );
+    expect(duplicateError.rule).toBe('duplicate-operation-id');
+  });
+
+  it('rejects owner conflicts with the offending operation and rule', () => {
+    const duplicate = immediateRead();
+    const conflictingOwner = defineOperation({
+      contract: { ...duplicate.contract, owner: 'control.other' },
+      handler: duplicate.handler,
+    });
+    const ownerError = expectRule('fixture.account.read', 'owner-conflict', () =>
+      makeOperationRegistry([duplicate, conflictingOwner]),
+    );
+    expect(ownerError.rule).toBe('owner-conflict');
+  });
+
+  it('rejects aliases', () => {
+    const operation = immediateRead();
+    const error = expectRule('fixture.account.read', 'aliases-forbidden', () =>
+      makeOperationRegistry([
+        {
+          ...operation,
+          contract: {
+            ...operation.contract,
+            aliases: [OperationIdSchema.parse('fixture.account.get')],
+          },
+        },
+      ]),
+    );
+    expect(error.rule).toBe('aliases-forbidden');
+  });
+
+  it('rejects missing handlers', () => {
+    const operation = { ...immediateRead() };
+    assert(Reflect.deleteProperty(operation, 'handler'));
+    const error = expectRule('fixture.account.read', 'handler-required', () =>
+      makeOperationRegistry([operation]),
+    );
+    expect(error.rule).toBe('handler-required');
+  });
+
+  it('rejects malformed contracts', () => {
+    const operation = immediateRead();
+    const error = expectRule('fixture.account.read', 'malformed-contract', () =>
+      makeOperationRegistry([
+        {
+          ...operation,
+          contract: { ...operation.contract, contractVersion: 0 },
+        },
+      ]),
+    );
+    expect(error.rule).toBe('malformed-contract');
+  });
+
+  it('rejects durable read operations', () => {
+    const operation = immediateRead();
+    const error = expectRule('fixture.account.read', 'read-must-be-immediate', () =>
+      makeOperationRegistry([
+        defineOperation({
+          contract: {
+            ...operation.contract,
+            execution: {
+              kind: 'durable',
+              idempotencyKey: 'required',
+              callerRequestId: 'required',
+            },
+          },
+          handler: operation.handler,
+        }),
+      ]),
+    );
+    expect(error.rule).toBe('read-must-be-immediate');
+  });
+
+  it('rejects a durable operation with a bounded record wait without idempotency-binding recovery', () => {
+    const operation = durableCreate();
+    const error = expectRule(
+      'fixture.action.create',
+      'durable-bounded-wait-requires-recovery',
+      () =>
+        makeOperationRegistry([
+          defineOperation({
+            contract: {
+              ...operation.contract,
+              lifecycle: { ...operation.contract.lifecycle, recovery: { kind: 'not-applicable' } },
+            },
+            handler: operation.handler,
+          }),
+        ]),
+    );
+    expect(error.rule).toBe('durable-bounded-wait-requires-recovery');
+  });
+
+  it('rejects non-human decision audiences', () => {
+    const operation = immediateRead();
+    const error = expectRule(
+      'fixture.decision.make',
+      'human-decision-requires-human-audience',
+      () =>
+        makeOperationRegistry([
+          defineOperation({
+            contract: {
+              ...operation.contract,
+              operationId: OperationIdSchema.parse('fixture.decision.make'),
+              stateEffect: { kind: 'human-decision' },
+              access: { ...operation.contract.access, audience: 'non-human' },
+            },
+            handler: operation.handler,
+          }),
+        ]),
+    );
+    expect(error.rule).toBe('human-decision-requires-human-audience');
+  });
+
+  it('rejects reversed compatibility ranges', () => {
+    const operation = immediateRead();
+    const error = expectRule('fixture.account.read', 'compatibility-range-invalid', () =>
+      makeOperationRegistry([
+        defineOperation({
+          contract: {
+            ...operation.contract,
+            compatibility: {
+              kind: 'reviewed-range',
+              minimumVersion: 2,
+              maximumVersion: 1,
+            },
+          },
+          handler: operation.handler,
+        }),
+      ]),
+    );
+    expect(error.rule).toBe('compatibility-range-invalid');
+  });
+
+  it('rejects transforms without a lossless restricted JSON Schema form', () => {
+    const operation = immediateRead();
+    const transformed = defineOperation({
+      contract: {
+        ...operation.contract,
+        input: z.object({ accountId: z.string().transform((value) => value.trim()) }).strict(),
+      },
+      handler: operation.handler,
+    });
+
+    const transformError = expectRule('fixture.account.read', 'unsupported-input-schema', () =>
+      makeOperationRegistry([transformed]),
+    );
+    expect(transformError.rule).toBe('unsupported-input-schema');
+  });
+
+  it('rejects custom refinements without a lossless restricted JSON Schema form', () => {
+    const operation = immediateRead();
+    const refined = defineOperation({
+      contract: {
+        ...operation.contract,
+        input: z.object({ accountId: z.string().refine((value) => value.length > 1) }).strict(),
+      },
+      handler: operation.handler,
+    });
+    const refinementError = expectRule('fixture.account.read', 'unsupported-input-schema', () =>
+      makeOperationRegistry([refined]),
+    );
+    expect(refinementError.rule).toBe('unsupported-input-schema');
+  });
+
+  it('rejects coercion without a lossless restricted JSON Schema form', () => {
+    const operation = immediateRead();
+    const coerced = defineOperation({
+      contract: {
+        ...operation.contract,
+        input: z.object({ accountId: z.coerce.string() }).strict(),
+      },
+      handler: operation.handler,
+    });
+    const coercionError = expectRule('fixture.account.read', 'unsupported-input-schema', () =>
+      makeOperationRegistry([coerced]),
+    );
+    expect(coercionError.rule).toBe('unsupported-input-schema');
+  });
+
+  it('rejects overwrites without a lossless restricted JSON Schema form', () => {
+    const operation = immediateRead();
+    const trimmed = defineOperation({
+      contract: {
+        ...operation.contract,
+        input: z.object({ accountId: z.string().trim() }).strict(),
+      },
+      handler: operation.handler,
+    });
+    const trimError = expectRule('fixture.account.read', 'unsupported-input-schema', () =>
+      makeOperationRegistry([trimmed]),
+    );
+    expect(trimError.rule).toBe('unsupported-input-schema');
+  });
+
+  it('rejects defaults without a lossless restricted JSON Schema form', () => {
+    const operation = immediateRead();
+    const defaulted = defineOperation({
+      contract: {
+        ...operation.contract,
+        input: z.object({ accountId: z.string().default('account-1') }).strict(),
+      },
+      handler: operation.handler,
+    });
+    const error = expectRule('fixture.account.read', 'unsupported-input-schema', () =>
+      makeOperationRegistry([defaulted]),
+    );
+
+    expect(error.rule).toBe('unsupported-input-schema');
+  });
+});

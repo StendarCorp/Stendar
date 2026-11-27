@@ -1,0 +1,492 @@
+import { spawn, spawnSync } from 'node:child_process';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
+import { basename, delimiter, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { load } from 'js-yaml';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { recordProcess, signalProcessGroup } from '../../control/src/resources/process-signal.ts';
+import {
+  WORKFLOW_PATH,
+  notChecks,
+  processStartTime,
+  readStaticChecks,
+} from '../ci/run-static-checks.ts';
+
+const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
+const runnerPath = fileURLToPath(new URL('../ci/run-static-checks.ts', import.meta.url));
+const processSignalPath = 'control/src/resources/process-signal.ts';
+
+const fixtures: string[] = [];
+
+afterEach(() => {
+  for (const fixture of fixtures.splice(0)) rmSync(fixture, { recursive: true, force: true });
+});
+
+function fixture(workflow: string) {
+  const root = mkdtempSync(join(tmpdir(), 'static-checks-'));
+  fixtures.push(root);
+  mkdirSync(join(root, 'scripts/ci'), { recursive: true });
+  mkdirSync(join(root, '.github/workflows'), { recursive: true });
+  copyFileSync(runnerPath, join(root, 'scripts/ci/run-static-checks.ts'));
+  mkdirSync(join(root, dirname(processSignalPath)), { recursive: true });
+  copyFileSync(join(repositoryRoot, processSignalPath), join(root, processSignalPath));
+  symlinkSync(join(repositoryRoot, 'node_modules'), join(root, 'node_modules'));
+  writeFileSync(join(root, '.gitignore'), 'node_modules\n');
+  writeFileSync(join(root, WORKFLOW_PATH), workflow);
+  return root;
+}
+
+function outputs() {
+  const directory = mkdtempSync(join(tmpdir(), 'static-checks-out-'));
+  fixtures.push(directory);
+  return directory;
+}
+
+function commit(root: string) {
+  const git = (...args: string[]) =>
+    spawnSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', ...args], {
+      cwd: root,
+      encoding: 'utf8',
+    });
+  git('init', '--quiet');
+  git('add', '-A');
+  expect(git('commit', '--quiet', '-m', 'fixture').status).toBe(0);
+  return root;
+}
+
+const worktrees = (root: string) =>
+  spawnSync('git', ['worktree', 'list', '--porcelain', '-z'], { cwd: root, encoding: 'utf8' })
+    .stdout.split('\0')
+    .filter((field) => field.startsWith('worktree '));
+
+const install =
+  '      - name: Install dependencies\n        run: corepack pnpm install --frozen-lockfile\n';
+
+const workflowWith = (
+  secretScan: string,
+  pullRequestStatic: string,
+  pullRequestModel = "      - run: 'true'\n",
+) =>
+  `jobs:\n  secret-scan:\n    steps:\n${secretScan}  pull-request-static:\n    steps:\n${pullRequestStatic}  pull-request-model:\n    steps:\n${pullRequestModel}`;
+
+describe('verify:change reads the pull request static checks from ci.yml', () => {
+  it('reads the check steps of both pull request jobs and leaves out their setup and the steps verify:change runs itself', () => {
+    const names = readStaticChecks(repositoryRoot).map((check) => `${check.job}: ${check.name}`);
+
+    expect(names).toContain('secret-scan: Check open-source readiness classifications');
+    expect(names).toContain('pull-request-static: Check agent skill sources');
+    expect(names).toContain(
+      'pull-request-static: Check agent instructions for the names and phrases the pstack manifest forbids',
+    );
+    expect(names).toContain(
+      'pull-request-model: Check the money-moving model changed with the code it describes',
+    );
+    expect(names).not.toContain('pull-request-static: Lint workspace');
+    expect(names).not.toContain('secret-scan: Scan git history');
+  });
+
+  it('counts the dependency install of the pull request static job and no install in the other jobs', () => {
+    const installed = readStaticChecks(repositoryRoot).map((check) => [check.job, check.packages]);
+
+    expect(new Set(installed.map((entry) => entry.join(' ')))).toEqual(
+      new Set(['secret-scan false', 'pull-request-static true', 'pull-request-model false']),
+    );
+  });
+
+  it('leaves out only steps that each pull request job has', () => {
+    const workflow = load(readFileSync(join(repositoryRoot, WORKFLOW_PATH), 'utf8')) as {
+      jobs: Record<string, { steps: { name?: string }[] }>;
+    };
+    for (const [job, skipped] of Object.entries(notChecks)) {
+      const names = workflow.jobs[job]!.steps.map((step) => step.name);
+      expect(
+        Object.keys(skipped).filter((name) => !names.includes(name)),
+        job,
+      ).toEqual([]);
+    }
+  });
+
+  it.each([
+    ['env', '        env:\n          FOO: ${{ steps.scope.outputs.foo }}\n', 'env FOO'],
+    ['if', "        if: runner.os == 'Linux'\n", 'if'],
+    ['working-directory', '        working-directory: control\n', 'working-directory'],
+    ['continue-on-error', '        continue-on-error: true\n', 'continue-on-error'],
+    ['shell', '        shell: sh\n', 'shell'],
+    ['an expression', '', 'an expression in run', 'echo ${{ github.sha }}'],
+  ])(
+    'refuses a check step whose %s a local run cannot reproduce',
+    (_setting, settings, refused, run = 'corepack pnpm check:foo') => {
+      const root = fixture(
+        workflowWith(
+          "      - run: 'true'\n",
+          `      - name: Check foo\n${settings}        run: ${run}\n`,
+        ),
+      );
+
+      expect(() => readStaticChecks(root)).toThrow(
+        `pull-request-static step "Check foo" sets ${refused},`,
+      );
+    },
+  );
+
+  it('refuses an action step that notChecks does not list, and job defaults', () => {
+    expect(() =>
+      readStaticChecks(
+        fixture(
+          workflowWith(
+            "      - run: 'true'\n",
+            '      - name: Check foo\n        uses: foo/check@v1\n',
+          ),
+        ),
+      ),
+    ).toThrow('pull-request-static step "Check foo" sets uses, no run,');
+    expect(() =>
+      readStaticChecks(
+        fixture(
+          workflowWith(
+            "      - run: 'true'\n",
+            "      - name: Check foo\n        run: 'true'\n",
+          ).replace(
+            '  pull-request-static:\n',
+            '  pull-request-static:\n    defaults:\n      run:\n        working-directory: control\n',
+          ),
+        ),
+      ),
+    ).toThrow('pull-request-static step "Check foo" sets defaults on its workflow or job,');
+  });
+
+  it('gives a check step the compared base and head commits its env names, and fails it without them', () => {
+    const out = outputs();
+    const root = commit(
+      fixture(
+        workflowWith(
+          "      - run: 'true'\n",
+          "      - run: 'true'\n",
+          `      - name: Compare commits\n        env:\n          BASE_SHA: \${{ github.event.pull_request.base.sha }}\n          HEAD_SHA: \${{ github.event.pull_request.head.sha }}\n        run: echo "$BASE_SHA..$HEAD_SHA" > ${out}/compared\n`,
+        ),
+      ),
+    );
+    const run = (...commits: string[]) =>
+      spawnSync(process.execPath, ['scripts/ci/run-static-checks.ts', ...commits], {
+        cwd: root,
+        encoding: 'utf8',
+      });
+
+    const missing = run();
+    expect(missing.status).toBe(1);
+    expect(missing.stdout).toContain('Compare commits needs the compared base and head commit');
+
+    expect(run('base-sha', 'head-sha').status).toBe(0);
+    expect(readFileSync(join(out, 'compared'), 'utf8')).toBe('base-sha..head-sha\n');
+  });
+
+  it('runs each check step with pnpm told not to install, as the CI job runs it after its own install', () => {
+    const root = commit(
+      fixture(
+        workflowWith(
+          "      - run: 'true'\n",
+          `${install}      - name: Reads the install setting\n        run: echo "$pnpm_config_verify_deps_before_run" > setting\n`,
+        ),
+      ),
+    );
+    const { pnpm_config_verify_deps_before_run: _inherited, ...environment } = process.env;
+
+    const result = spawnSync(process.execPath, ['scripts/ci/run-static-checks.ts'], {
+      cwd: root,
+      encoding: 'utf8',
+      env: environment,
+    });
+
+    expect(result.status).toBe(0);
+    expect(readFileSync(join(root, 'setting'), 'utf8')).toBe('false\n');
+  });
+
+  it.each([
+    ['runs the plain install', '', ''],
+    ['skips the install', '        if: false\n', '; Uses the package'],
+    ['lets the install fail', '        continue-on-error: true\n', '; Uses the package'],
+  ])(
+    'runs a check step in a clean checkout with no dependencies until its job %s, as in CI',
+    (_case, settings, failsAfter) => {
+      const root = fixture(
+        workflowWith(
+          '      - name: Mentions an install\n        run: if false; then corepack pnpm install --frozen-lockfile; fi\n      - name: Needs a package\n        run: node scripts/check.mjs\n      - name: Runs an installed tool\n        run: node_modules/.bin/oxlint --version\n      - name: Runs a tool on the path\n        run: oxlint --version\n',
+          `      - name: Runs before the install\n        run: node scripts/check.mjs\n      - name: Install dependencies\n${settings}        run: corepack pnpm install --frozen-lockfile\n      - name: Uses the package\n        run: node scripts/check.mjs\n`,
+        ),
+      );
+      writeFileSync(
+        join(root, 'scripts/check.mjs'),
+        "import { load } from 'js-yaml';\n\nload('[]');\n",
+      );
+      commit(root);
+
+      const result = spawnSync(process.execPath, ['scripts/ci/run-static-checks.ts'], {
+        cwd: root,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: [join(root, 'node_modules/.bin'), process.env.PATH].join(delimiter),
+          NODE_PATH: join(root, 'node_modules'),
+        },
+      });
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Cannot find package 'js-yaml'");
+      expect(result.stdout).toContain(
+        `static checks failed: Needs a package; Runs an installed tool; Runs a tool on the path; Runs before the install${failsAfter}\n`,
+      );
+      expect(worktrees(root)).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    [
+      'the checkout has tracked edits',
+      (root: string) => writeFileSync(join(root, '.gitignore'), 'node_modules\nedit\n'),
+      false,
+      'has tracked edits that are not committed',
+    ],
+    [
+      'the checkout is not a git checkout',
+      () => undefined,
+      true,
+      'is not the top of a git checkout',
+    ],
+  ])(
+    'fails the check steps before the install when %s, and leaves no clean checkout behind',
+    (_case, change, bare, message) => {
+      const temporary = outputs();
+      const root = fixture(
+        workflowWith(
+          '      - name: Checks the commit\n        run: exit 0\n',
+          "      - run: 'true'\n",
+        ),
+      );
+      if (!bare) commit(root);
+      change(root);
+
+      const result = spawnSync(process.execPath, ['scripts/ci/run-static-checks.ts'], {
+        cwd: root,
+        encoding: 'utf8',
+        env: { ...process.env, TMPDIR: temporary },
+      });
+
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain(message);
+      expect(result.stdout).toContain('static checks failed: Checks the commit');
+      expect(readdirSync(temporary)).toEqual([]);
+    },
+  );
+
+  it('fails the check steps before the install when the clean checkout can reach installed packages', () => {
+    const temporary = outputs();
+    symlinkSync(join(repositoryRoot, 'node_modules'), join(temporary, 'node_modules'));
+    mkdirSync(join(temporary, 'tmp'));
+    const root = commit(
+      fixture(
+        workflowWith(
+          '      - name: Checks the commit\n        run: exit 0\n',
+          "      - run: 'true'\n",
+        ),
+      ),
+    );
+
+    const result = spawnSync(process.execPath, ['scripts/ci/run-static-checks.ts'], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, TMPDIR: join(temporary, 'tmp') },
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain(
+      `the clean checkout can reach ${join(temporary, 'node_modules')}`,
+    );
+    expect(readdirSync(join(temporary, 'tmp'))).toEqual([]);
+    expect(worktrees(root)).toHaveLength(1);
+  });
+
+  it('removes the clean checkout a killed run left behind, and keeps every checkout it cannot prove is its own and dead', async () => {
+    const temporary = outputs();
+    const root = commit(
+      fixture(
+        workflowWith(
+          `      - name: Runs long\n        run: echo started && sleep 30\n`,
+          "      - run: 'true'\n",
+        ),
+      ),
+    );
+    const dead = Number(
+      spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], {
+        encoding: 'utf8',
+      }).stdout,
+    );
+    const space = readlinkSync('/proc/self/ns/pid');
+    const leftover = (name: string, owner: object, parent = temporary, ...lock: string[]) => {
+      const directory = join(parent, name);
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, 'owner'), JSON.stringify(owner));
+      spawnSync(
+        'git',
+        ['worktree', 'add', ...lock, '--detach', '--quiet', join(directory, 'checkout'), 'HEAD'],
+        { cwd: root },
+      );
+      return name;
+    };
+    const deadStart = '1';
+    const liveStart = processStartTime(process.pid);
+    leftover(
+      'stendar-static-checks-locked',
+      { pid: dead, startTime: deadStart, host: hostname(), space },
+      temporary,
+      '--lock',
+    );
+    leftover('stendar-static-checks-unrecorded', { pid: dead, host: hostname(), space });
+    const kept = [
+      leftover('stendar-static-checks-live', {
+        pid: process.pid,
+        startTime: liveStart,
+        host: hostname(),
+        space,
+      }),
+      leftover('stendar-static-checks-unrecorded-live', {
+        pid: process.pid,
+        host: hostname(),
+        space,
+      }),
+      leftover('stendar-static-checks-foreign', {
+        pid: dead,
+        startTime: deadStart,
+        host: hostname(),
+        space: 'pid:[1]',
+      }),
+      leftover('stendar-static-checks-elsewhere', {
+        pid: dead,
+        startTime: deadStart,
+        host: `${hostname()}-other`,
+        space,
+      }),
+    ];
+    const plain = join(temporary, 'stendar-static-checks-plain');
+    mkdirSync(join(plain, 'checkout'), { recursive: true });
+    writeFileSync(
+      join(plain, 'owner'),
+      JSON.stringify({ pid: dead, startTime: deadStart, host: hostname(), space }),
+    );
+    const tricky = `a\nworktree ${temporary}`;
+    leftover(
+      'stendar-static-checks-plain',
+      { pid: process.pid, startTime: liveStart, host: hostname(), space },
+      join(temporary, tricky),
+    );
+    const killed = spawn(process.execPath, ['scripts/ci/run-static-checks.ts'], {
+      cwd: root,
+      env: { ...process.env, TMPDIR: temporary },
+      stdio: ['ignore', 'pipe', 'ignore'],
+      detached: true,
+    });
+    const leader = killed.pid === undefined ? undefined : recordProcess(killed.pid);
+    if (leader === undefined) {
+      throw new Error(
+        'the static checks run has no pid, or exited before its process was recorded',
+      );
+    }
+    const exited = new Promise((done) => killed.on('exit', done));
+    await new Promise<void>((started) => {
+      let output = '';
+      killed.stdout.on('data', (chunk: Buffer) => {
+        output += chunk.toString();
+        if (output.includes('started\n')) started();
+      });
+    });
+    signalProcessGroup(leader, 'SIGKILL');
+    await exited;
+    expect(worktrees(root)).toHaveLength(7);
+    writeFileSync(
+      join(root, WORKFLOW_PATH),
+      workflowWith('      - name: Passes\n        run: exit 0\n', "      - run: 'true'\n"),
+    );
+    commit(root);
+
+    const result = spawnSync(process.execPath, ['scripts/ci/run-static-checks.ts'], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, TMPDIR: temporary },
+    });
+
+    expect(result.status).toBe(0);
+    expect(readdirSync(temporary).sort()).toEqual(
+      [tricky.split('/')[0], ...kept, basename(plain)].sort(),
+    );
+    expect(readdirSync(join(plain, 'checkout'))).toEqual([]);
+    expect(worktrees(root)).toHaveLength(6);
+  });
+
+  it('removes a clean checkout whose recorded owner PID now belongs to a process with another start time', () => {
+    const temporary = outputs();
+    const root = commit(
+      fixture(workflowWith('      - name: Passes\n        run: exit 0\n', "      - run: 'true'\n")),
+    );
+    const directory = join(temporary, 'stendar-static-checks-reused');
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(
+      join(directory, 'owner'),
+      JSON.stringify({
+        pid: process.pid,
+        startTime: `${processStartTime(process.pid)}0`,
+        host: hostname(),
+        space: readlinkSync('/proc/self/ns/pid'),
+      }),
+    );
+    spawnSync(
+      'git',
+      ['worktree', 'add', '--detach', '--quiet', join(directory, 'checkout'), 'HEAD'],
+      {
+        cwd: root,
+      },
+    );
+    expect(worktrees(root)).toHaveLength(2);
+
+    const result = spawnSync(process.execPath, ['scripts/ci/run-static-checks.ts'], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, TMPDIR: temporary },
+    });
+
+    expect(result.status, result.stdout).toBe(0);
+    expect(readdirSync(temporary)).toEqual([]);
+    expect(worktrees(root)).toHaveLength(1);
+  });
+
+  it('runs every check step, names each one that failed, and exits non-zero', () => {
+    const out = outputs();
+    const root = commit(
+      fixture(
+        workflowWith(
+          '      - name: Fails first\n        run: exit 3\n      - name: Fails in a pipe\n        shell: bash\n        run: false | true\n',
+          `      - name: Passes\n        run: touch ${out}/passed\n`,
+        ),
+      ),
+    );
+
+    const result = spawnSync(process.execPath, ['scripts/ci/run-static-checks.ts'], {
+      cwd: root,
+      encoding: 'utf8',
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('static checks failed: Fails first; Fails in a pipe\n');
+    expect(readFileSync(join(out, 'passed'), 'utf8')).toBe('');
+  });
+});

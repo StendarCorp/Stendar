@@ -1,0 +1,22 @@
+{
+  "featureMapRoot": ".agents/skills/verify-stendar/features",
+  "featureMapIndex": "README.md",
+  "scenarioRoot": "tooling/verify-stendar/src/scenarios",
+  "exemptionTrailer": "Verifier-Exemption",
+  "excludedRoots": ["tooling"],
+  "excludedSegments": ["tests"],
+  "interfaceSurfaces": [
+    {
+      "kind": "CLI command",
+      "moduleIds": ["cli-integration", "package-cli"],
+      "marker": ".command(",
+      "declaration": "\\.(?:command|option|requiredOption|argument|alias)\\("
+    },
+    {
+      "kind": "MCP tool",
+      "moduleIds": ["package-mcp"],
+      "marker": "registerTool(",
+      "declaration": "registerTool\\(|_TOOL = '|inputSchema:|outputSchema:|Hint:"
+    }
+  ]
+}

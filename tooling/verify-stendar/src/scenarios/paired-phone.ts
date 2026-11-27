@@ -1,0 +1,881 @@
+import type { PairingCode } from '@stendar/paired-phone-protocol';
+import { RELAY_REFUSAL_CLOSE_CODES } from '@stendar/relay-protocol';
+import { z } from 'zod';
+
+import { delay } from '../bounded-io.js';
+import { commandEvidence } from '../financial-support.js';
+import {
+  awaitPeerOffline,
+  closePhoneSockets,
+  connectPairedPhone,
+  connectPairedPhoneUntilServed,
+  joinPairingMailbox,
+  pairAsPhone,
+  pairingAssignmentMilliseconds,
+  startVerifierRelay,
+  type ConnectedPhone,
+  type PairedMailbox,
+  type PairingPhone,
+  type PhoneMessage,
+  type PhoneSocket,
+  type VerifierRelay,
+} from '../paired-phone-harness.js';
+import { runCliAtTerminal, verdict } from '../scenario-support.js';
+import type { CommandOutput } from '../product-command.js';
+import type { TerminalResult } from '../terminal-driver.js';
+import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
+import { builtCliEntry, builtDaemonEntry } from '../types.js';
+
+export const pairedPhoneInvariants = [
+  'paired-phone-relay-enabled',
+  'paired-phone-pairing-needs-a-terminal',
+  'paired-phone-paired-at-terminal',
+  'paired-phone-listed-and-served',
+  'paired-phone-renamed',
+  'paired-phone-revoked',
+  'paired-phone-pairing-declined',
+  'paired-phone-relay-disabled',
+] as const;
+
+const artifacts = {
+  statusBeforeEnable: 'paired-phone-01-status-before-enable.json',
+  enable: 'paired-phone-02-enable.json',
+  statusAfterEnable: 'paired-phone-03-status-after-enable.json',
+  withoutTerminal: 'paired-phone-04-pair-without-terminal.json',
+  pair: 'paired-phone-05-pair-at-terminal.json',
+  phoneRequest: 'paired-phone-06-phone-request.json',
+  statusAfterPairing: 'paired-phone-07-status-after-pairing.json',
+  devices: 'paired-phone-08-devices.json',
+  rename: 'paired-phone-09-rename.json',
+  statusAfterRename: 'paired-phone-10-status-after-rename.json',
+  revoke: 'paired-phone-11-revoke.json',
+  afterRevoke: 'paired-phone-12-after-revoke.json',
+  declined: 'paired-phone-13-declined-pairing.json',
+  disable: 'paired-phone-14-disable.json',
+  statusAfterDisable: 'paired-phone-15-status-after-disable.json',
+} as const;
+
+const firstPhoneName = 'Verifier phone';
+const renamedPhoneName = 'Verifier phone in hand';
+const declinedPhoneName = 'Verifier phone that declines';
+const digitsPrompt = '. Does the phone show the same six digits? [y/N] ';
+const oneTimeLinkNotice = 'The link works once';
+const declinedExitCode = 2;
+const digitsPromptMilliseconds = 120_000;
+const pairingExitMilliseconds = 60_000;
+const refusalDeadlineMilliseconds = 30_000;
+const mailboxHoldMilliseconds = 3_000;
+const confirmationRequired = 'CONFIRMATION_REQUIRED';
+const statusAttempts = 12;
+const refusalAttempts = 20;
+const settleIntervalMilliseconds = 500;
+const mailboxNotOpen = RELAY_REFUSAL_CLOSE_CODES.MAILBOX_NOT_OPEN;
+const peerWentOffline = 'offline';
+const linkPlaceholder = '[pairing link]';
+const transcriptPlaceholder = '[transcript withheld: it still held the pairing link]';
+const pairingLinkPattern = /https?:\/\/\S*#[A-Za-z0-9_-]+(?=\s)/u;
+
+export const pairingLinkIn = (terminal: string): string | undefined =>
+  pairingLinkPattern.exec(terminal)?.[0];
+const shownDigitsPattern = /The terminal shows ([0-9]{3}) ([0-9]{3})\./u;
+const colorCodePattern = /\u001b\[[0-9;]*m/gu;
+const codeBlockPattern = /(?:\u001b\[[0-9;]*m)*[▀-▟]+(?:\u001b\[[0-9;]*m)*/gu;
+const visibleAsciiPattern = /[!-~]/u;
+
+const relayEndpointSchema = z.object({ kind: z.string().min(1), url: z.string().min(1) }).loose();
+
+const relayStatusSchema = z
+  .object({
+    kind: z.literal('status'),
+    relay: z.discriminatedUnion('state', [
+      z.object({ state: z.literal('disabled') }).loose(),
+      z
+        .object({
+          state: z.literal('enabled'),
+          endpoint: relayEndpointSchema,
+          connection: z.string().min(1),
+          admission: z.string().min(1),
+          lastRefusal: z.unknown(),
+        })
+        .loose(),
+    ]),
+    phones: z.array(
+      z
+        .object({
+          channelId: z.string().min(1),
+          name: z.string().min(1),
+          lastContactAt: z.string().min(1).nullable(),
+          connected: z.boolean(),
+        })
+        .loose(),
+    ),
+  })
+  .loose();
+
+type RelayStatus = z.infer<typeof relayStatusSchema>;
+
+const enabledSchema = z.object({ kind: z.literal('enabled'), relay: relayEndpointSchema }).loose();
+const pairedSchema = z.object({ kind: z.literal('paired'), channelId: z.string().min(1) }).loose();
+const changedSchema = z
+  .object({
+    kind: z.literal('changed'),
+    channelId: z.string().min(1),
+    version: z.number().int().positive(),
+  })
+  .loose();
+const declinedSchema = z.object({ kind: z.literal('declined'), cancelled: z.boolean() }).loose();
+const commandFailedSchema = z
+  .object({ kind: z.literal('command-failed'), code: z.string().min(1) })
+  .loose();
+const disabledSchema = z.object({ kind: z.enum(['disabled', 'already_disabled']) }).loose();
+const devicesSchema = z
+  .object({
+    kind: z.literal('devices'),
+    devices: z.array(
+      z
+        .object({
+          channelId: z.string().min(1),
+          channelKind: z.literal('paired-phone'),
+          state: z.string().min(1),
+          name: z.string().min(1),
+        })
+        .loose(),
+    ),
+  })
+  .loose();
+
+const parsedLine = (line: string): unknown => {
+  const text = line.trim();
+  if (text.length === 0) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
+
+const lastPrinted = (stdout: string): unknown =>
+  stdout
+    .split('\n')
+    .flatMap((line) => {
+      const value = parsedLine(line);
+      return value === undefined ? [] : [value];
+    })
+    .at(-1);
+
+const withoutColorCodes = (row: string): string => row.replace(colorCodePattern, '');
+
+const readableTranscript = (transcript: string, link: string | undefined): string => {
+  const rows = transcript
+    .replace(codeBlockPattern, '')
+    .split('\n')
+    .filter((row) => visibleAsciiPattern.test(withoutColorCodes(row)))
+    .join('\n');
+  if (link === undefined) return rows;
+  const replaced = rows.split(link).join(linkPlaceholder);
+  return replaced.includes(link) ? transcriptPlaceholder : replaced;
+};
+
+const shownDigits = (transcript: string): string | undefined => {
+  const found = shownDigitsPattern.exec(transcript);
+  const first = found?.[1];
+  const second = found?.[2];
+  return first === undefined || second === undefined ? undefined : `${first}${second}`;
+};
+
+type PhoneRun =
+  | {
+      readonly kind: 'served';
+      readonly sas: string;
+      readonly mailbox: PairedMailbox;
+      readonly phone: ConnectedPhone;
+      readonly heldOpen: boolean;
+    }
+  | { readonly kind: 'handshaken'; readonly sas: string; readonly pairing: PairingPhone }
+  | { readonly kind: 'failed'; readonly detail: string };
+
+const phoneThroughHandshake = async (input: {
+  readonly link: string;
+  readonly signal: AbortSignal;
+}): Promise<PhoneRun> => {
+  const attempt = await pairAsPhone(input);
+  return attempt.kind === 'handshaken'
+    ? { kind: 'handshaken', sas: attempt.phone.sas, pairing: attempt.phone }
+    : { kind: 'failed', detail: attempt.detail };
+};
+
+const phoneThroughPairing = async (input: {
+  readonly link: string;
+  readonly relayUrl: string;
+  readonly waiting: () => boolean;
+  readonly signal: AbortSignal;
+}): Promise<PhoneRun> => {
+  const handshaken = await phoneThroughHandshake(input);
+  if (handshaken.kind !== 'handshaken') return handshaken;
+  const assigned = await handshaken.pairing.nextMessage(pairingAssignmentMilliseconds);
+  if (assigned.kind !== 'message' || assigned.message.type !== 'mailbox-assignment') {
+    return {
+      kind: 'failed',
+      detail: `the phone received no mailbox assignment (${assigned.kind})`,
+    };
+  }
+  const mailbox: PairedMailbox = {
+    relayUrl: input.relayUrl,
+    staticKey: handshaken.pairing.staticKey,
+    responderKey: handshaken.pairing.code.responderKey,
+    deviceToken: assigned.message.deviceToken,
+    runtimeTokenHash: assigned.message.runtimeTokenHash,
+  };
+  await delay(mailboxHoldMilliseconds, input.signal);
+  const heldOpen = input.waiting();
+  const connected = await connectPairedPhoneUntilServed(mailbox, input.signal);
+  if (connected.kind !== 'connected') {
+    return {
+      kind: 'failed',
+      detail:
+        connected.kind === 'refused'
+          ? `the relay refused the paired phone with ${String(connected.closeCode)}`
+          : connected.detail,
+    };
+  }
+  return { kind: 'served', sas: handshaken.pairing.sas, mailbox, phone: connected.phone, heldOpen };
+};
+
+interface PairingRun {
+  readonly run: TerminalResult | undefined;
+  readonly link: string | undefined;
+  readonly digits: string | undefined;
+  readonly outcome: PhoneRun;
+  readonly transcript: string;
+  readonly detail: string | undefined;
+}
+
+const pairAtTerminal = async (input: {
+  readonly context: ScenarioContext;
+  readonly name: string;
+  readonly answer: string;
+  readonly phone: (link: string, waiting: () => boolean) => Promise<PhoneRun>;
+}): Promise<PairingRun> => {
+  let started: { readonly link: string; readonly run: Promise<PhoneRun> } | undefined;
+  let running = true;
+  const watch = (terminal: string): void => {
+    if (started !== undefined) return;
+    const link = pairingLinkIn(terminal);
+    if (link === undefined) return;
+    input.context.rememberSecret(link);
+    started = {
+      link,
+      run: input
+        .phone(link, () => running)
+        .catch((cause: unknown) => ({
+          kind: 'failed' as const,
+          detail: cause instanceof Error ? cause.message : 'the phone could not pair',
+        })),
+    };
+  };
+  const ran = await runCliAtTerminal(input.context, {
+    args: ['relay', 'pair', '--name', input.name],
+    confirmations: [
+      { prompt: digitsPrompt, input: input.answer, timeoutMs: digitsPromptMilliseconds },
+    ],
+    exitTimeoutMs: pairingExitMilliseconds,
+    onOutput: watch,
+  }).then(
+    (run) => {
+      running = false;
+      return { kind: 'ran' as const, run };
+    },
+    (cause: unknown) => {
+      running = false;
+      return {
+        kind: 'broken' as const,
+        detail: cause instanceof Error ? cause.message : 'the terminal run failed',
+      };
+    },
+  );
+  const outcome: PhoneRun =
+    started === undefined
+      ? { kind: 'failed', detail: 'the terminal showed no pairing link' }
+      : await started.run;
+  const run = ran.kind === 'ran' ? ran.run : undefined;
+  return {
+    run,
+    link: started?.link,
+    digits: run === undefined ? undefined : shownDigits(run.transcript),
+    outcome,
+    transcript: readableTranscript(run?.transcript ?? '', started?.link),
+    detail: ran.kind === 'broken' ? ran.detail : undefined,
+  };
+};
+
+const pairingRecord = (pairing: PairingRun) => ({
+  status: pairing.run?.status ?? null,
+  stdout: pairing.run?.stdout ?? '',
+  transcript: pairing.transcript,
+  linkShown: pairing.link !== undefined,
+  digitsShown: pairing.digits ?? null,
+  phone: pairing.outcome.kind,
+  waitedForMailbox: pairing.outcome.kind === 'served' ? pairing.outcome.heldOpen : null,
+  detail: pairing.detail ?? null,
+});
+
+export const needsTerminalFailures = (result: CommandOutput): string[] => {
+  const refused = commandFailedSchema.safeParse(lastPrinted(result.stdout)).data;
+  return [
+    ...exitFailures(result, declinedExitCode),
+    ...(refused?.code === confirmationRequired
+      ? []
+      : [`relay pair without a terminal did not refuse with ${confirmationRequired}`]),
+  ];
+};
+
+const exitFailures = (result: { readonly status: number | null }, expected: number): string[] =>
+  result.status === expected ? [] : [`exited ${String(result.status)}, not ${String(expected)}`];
+
+interface PolledStatus {
+  readonly result: CommandOutput;
+  readonly status: RelayStatus | undefined;
+}
+
+const readStatus = async (context: ScenarioContext): Promise<PolledStatus> => {
+  const result = await context.runCliResult(
+    ['relay', 'status', '--automation'],
+    `${context.passphrase}\n`,
+  );
+  return { result, status: relayStatusSchema.safeParse(lastPrinted(result.stdout)).data };
+};
+
+const statusUntil = async (
+  context: ScenarioContext,
+  accepts: (status: RelayStatus) => boolean,
+): Promise<PolledStatus> => {
+  let polled = await readStatus(context);
+  for (let attempt = 1; attempt < statusAttempts; attempt += 1) {
+    if (polled.status !== undefined && accepts(polled.status)) return polled;
+    await delay(settleIntervalMilliseconds, context.signal);
+    polled = await readStatus(context);
+  }
+  return polled;
+};
+
+export type RefusalAttempt =
+  | { readonly kind: 'refused'; readonly closeCode: number }
+  | { readonly kind: 'served'; readonly detail: string; readonly socket: PhoneSocket }
+  | { readonly kind: 'unanswered'; readonly detail: string };
+
+export type RefusalOutcome =
+  | { readonly kind: 'refused'; readonly closeCode: number }
+  | { readonly kind: 'served'; readonly detail: string }
+  | { readonly kind: 'unanswered'; readonly detail: string };
+
+const revokedPhoneAttempt = async (
+  mailbox: PairedMailbox,
+  signal: AbortSignal,
+): Promise<RefusalAttempt> => {
+  const connection = await connectPairedPhone(mailbox, signal);
+  if (connection.kind === 'refused') return { kind: 'refused', closeCode: connection.closeCode };
+  return connection.kind === 'connected'
+    ? {
+        kind: 'served',
+        detail: 'it completed the pinned handshake on its old mailbox again',
+        socket: connection.phone.socket,
+      }
+    : { kind: 'unanswered', detail: connection.detail };
+};
+
+const cancelledPairingAttempt = async (
+  code: PairingCode,
+  signal: AbortSignal,
+): Promise<RefusalAttempt> => {
+  const registration = await joinPairingMailbox(code, signal);
+  if (registration.kind === 'refused')
+    return { kind: 'refused', closeCode: registration.closeCode };
+  return registration.kind === 'registered'
+    ? {
+        kind: 'served',
+        detail: 'the relay still held that pairing mailbox open',
+        socket: registration.socket,
+      }
+    : { kind: 'unanswered', detail: registration.detail };
+};
+
+export const refusalOf = async (input: {
+  readonly attempt: () => Promise<RefusalAttempt>;
+  readonly signal: AbortSignal;
+  readonly deadlineMs?: number;
+}): Promise<RefusalOutcome> => {
+  const deadlineMs = input.deadlineMs ?? refusalDeadlineMilliseconds;
+  const until = Date.now() + deadlineMs;
+  let last: RefusalOutcome = { kind: 'unanswered', detail: 'the relay was never asked' };
+  for (let tries = 0; tries < refusalAttempts; tries += 1) {
+    const made = await input.attempt();
+    if (made.kind === 'refused') return { kind: 'refused', closeCode: made.closeCode };
+    if (made.kind === 'served') {
+      made.socket.close();
+      return { kind: 'served', detail: made.detail };
+    }
+    last = { kind: 'unanswered', detail: made.detail };
+    if (Date.now() >= until) {
+      return { kind: 'unanswered', detail: `${made.detail} within ${String(deadlineMs)} ms` };
+    }
+    await delay(settleIntervalMilliseconds, input.signal);
+  }
+  return last;
+};
+
+const refusalRecord = (outcome: RefusalOutcome) => ({
+  kind: outcome.kind,
+  closeCode: outcome.kind === 'refused' ? outcome.closeCode : null,
+  detail: outcome.kind === 'refused' ? null : outcome.detail,
+});
+
+export const refusalFailures = (subject: string, outcome: RefusalOutcome): string[] => {
+  if (outcome.kind === 'refused') {
+    return outcome.closeCode === mailboxNotOpen
+      ? []
+      : [`${subject} was refused with ${String(outcome.closeCode)}, not ${String(mailboxNotOpen)}`];
+  }
+  return outcome.kind === 'served'
+    ? [`${subject} was served again: ${outcome.detail}`]
+    : [`${subject} was never refused: ${outcome.detail}`];
+};
+
+const relayConnected = (status: RelayStatus): boolean =>
+  status.relay.state === 'enabled' &&
+  status.relay.connection === 'connected' &&
+  status.relay.lastRefusal === null;
+
+const relayIdle = (status: RelayStatus): boolean =>
+  status.relay.state === 'enabled' &&
+  status.relay.connection === 'idle' &&
+  status.relay.lastRefusal === null;
+
+const relayLinkUpFailures = (status: PolledStatus, when: string): string[] =>
+  status.status !== undefined && relayConnected(status.status)
+    ? []
+    : [`the relay was not serving the daemon's mailbox ${when}`];
+
+const relayLinkIdleFailures = (status: PolledStatus, when: string): string[] =>
+  status.status !== undefined && relayIdle(status.status)
+    ? []
+    : [`the daemon still held a relay link, or the relay had refused it, ${when}`];
+
+const enabledRelayFailures = (input: {
+  readonly before: PolledStatus;
+  readonly enable: CommandOutput;
+  readonly after: PolledStatus;
+  readonly url: string;
+}): string[] => {
+  const before = input.before.status;
+  const after = input.after.status;
+  const enabled = enabledSchema.safeParse(lastPrinted(input.enable.stdout)).data;
+  return [
+    ...exitFailures(input.before.result, 0),
+    ...exitFailures(input.enable, 0),
+    ...exitFailures(input.after.result, 0),
+    ...(before?.relay.state === 'disabled' && before.phones.length === 0
+      ? []
+      : ['the relay was not off before enable']),
+    ...(enabled?.relay.kind === 'user-operated' && enabled.relay.url === input.url
+      ? []
+      : ['relay enable did not report the user-operated relay']),
+    ...(after?.relay.state === 'enabled' &&
+    after.relay.endpoint.url === input.url &&
+    after.relay.admission === 'none' &&
+    after.relay.lastRefusal === null
+      ? []
+      : ['relay status did not show the relay on at that address with no refusal']),
+  ];
+};
+
+const pairedChannelId = (pairing: PairingRun): string | undefined =>
+  pairedSchema.safeParse(lastPrinted(pairing.run?.stdout ?? '')).data?.channelId;
+
+const pairedFailures = (pairing: PairingRun): string[] => [
+  ...(pairing.detail === undefined ? [] : [pairing.detail]),
+  ...(pairing.run === undefined ? [] : exitFailures(pairing.run, 0)),
+  ...(pairing.link === undefined ? ['the terminal showed no pairing link'] : []),
+  ...(pairing.transcript.includes(oneTimeLinkNotice)
+    ? []
+    : ['the terminal did not say that the link works once']),
+  ...(pairing.outcome.kind === 'served'
+    ? []
+    : [
+        pairing.outcome.kind === 'failed'
+          ? pairing.outcome.detail
+          : 'the phone never opened its own mailbox',
+      ]),
+  ...(pairing.outcome.kind !== 'failed' &&
+  pairing.digits !== undefined &&
+  pairing.digits === pairing.outcome.sas
+    ? []
+    : ['the six digits the terminal showed are not the digits the phone derived']),
+  ...(pairing.outcome.kind === 'served' && !pairing.outcome.heldOpen
+    ? ['relay pair answered paired before the phone opened its permanent mailbox']
+    : []),
+  ...(pairedChannelId(pairing) === undefined ? ['the command did not report a paired phone'] : []),
+];
+
+const servedFailures = (input: {
+  readonly answer: PhoneMessage;
+  readonly status: PolledStatus;
+  readonly devices: CommandOutput;
+  readonly channelId: string;
+}): string[] => {
+  const phones = input.status.status?.phones ?? [];
+  const devices = devicesSchema.safeParse(lastPrinted(input.devices.stdout)).data?.devices ?? [];
+  const listed = phones.find((phone) => phone.channelId === input.channelId);
+  const device = devices.find((entry) => entry.channelId === input.channelId);
+  return [
+    ...exitFailures(input.status.result, 0),
+    ...exitFailures(input.devices, 0),
+    ...(input.answer.kind === 'message' && input.answer.message.type === 'recent-decisions'
+      ? []
+      : ['the paired phone was not served on its own mailbox']),
+    ...(phones.length === 1 && listed !== undefined
+      ? []
+      : ['relay status did not list exactly that one phone']),
+    ...(listed?.name === firstPhoneName ? [] : ['relay status did not show the name that paired']),
+    ...(listed?.connected === true && listed.lastContactAt !== null
+      ? []
+      : ['relay status did not show the phone connected with a last contact time']),
+    ...(devices.length === 1 && device?.state === 'active'
+      ? []
+      : ['relay devices list did not show that one active paired phone']),
+  ];
+};
+
+const renamedFailures = (input: {
+  readonly rename: CommandOutput;
+  readonly status: PolledStatus;
+  readonly channelId: string;
+}): string[] => {
+  const changed = changedSchema.safeParse(lastPrinted(input.rename.stdout)).data;
+  const phones = input.status.status?.phones ?? [];
+  return [
+    ...exitFailures(input.rename, 0),
+    ...exitFailures(input.status.result, 0),
+    ...(changed?.channelId === input.channelId
+      ? []
+      : ['relay devices rename did not report the change']),
+    ...(phones.some(
+      (phone) => phone.channelId === input.channelId && phone.name === renamedPhoneName,
+    )
+      ? []
+      : ['relay status did not show the new name']),
+  ];
+};
+
+interface RevokeObservation {
+  readonly revoke: CommandOutput;
+  readonly notice: string;
+  readonly refused: RefusalOutcome;
+  readonly beforeRefusal: PolledStatus;
+  readonly status: PolledStatus;
+  readonly devices: CommandOutput;
+}
+
+const revokedFailures = (observation: RevokeObservation, channelId: string): string[] => {
+  const changed = changedSchema.safeParse(lastPrinted(observation.revoke.stdout)).data;
+  const devices =
+    devicesSchema.safeParse(lastPrinted(observation.devices.stdout)).data?.devices ?? [];
+  return [
+    ...exitFailures(observation.revoke, 0),
+    ...exitFailures(observation.beforeRefusal.result, 0),
+    ...exitFailures(observation.status.result, 0),
+    ...exitFailures(observation.devices, 0),
+    ...(changed?.channelId === channelId ? [] : ['relay devices revoke did not report the change']),
+    ...(observation.notice === peerWentOffline
+      ? []
+      : [`the revoked phone saw ${observation.notice}, not an offline peer`]),
+    ...refusalFailures('the revoked phone', observation.refused),
+    ...relayLinkUpFailures(observation.beforeRefusal, 'while that phone was still paired'),
+    ...relayLinkIdleFailures(observation.status, 'once the revoked phone had been refused'),
+    ...(observation.status.status?.phones.length === 0
+      ? []
+      : ['relay status still lists a paired phone']),
+    ...(devices.length === 0 ? [] : ['relay devices list still shows a paired phone']),
+  ];
+};
+
+const declinedFailures = (input: {
+  readonly pairing: PairingRun;
+  readonly notice: string;
+  readonly rejoined: RefusalOutcome;
+  readonly status: PolledStatus;
+  readonly devices: CommandOutput;
+}): string[] => {
+  const declined = declinedSchema.safeParse(lastPrinted(input.pairing.run?.stdout ?? '')).data;
+  const devices = devicesSchema.safeParse(lastPrinted(input.devices.stdout)).data?.devices ?? [];
+  return [
+    ...(input.pairing.detail === undefined ? [] : [input.pairing.detail]),
+    ...(input.pairing.run === undefined ? [] : exitFailures(input.pairing.run, declinedExitCode)),
+    ...(input.pairing.outcome.kind === 'handshaken'
+      ? []
+      : ['the phone did not reach the six digits before the person declined']),
+    ...(input.pairing.outcome.kind !== 'failed' &&
+    input.pairing.digits !== undefined &&
+    input.pairing.digits === input.pairing.outcome.sas
+      ? []
+      : ['the six digits the terminal showed are not the digits the phone derived']),
+    ...(declined?.cancelled === true ? [] : ['the declined pairing was not cancelled']),
+    ...(input.notice === peerWentOffline
+      ? []
+      : [`the declined phone saw ${input.notice}, not an offline peer`]),
+    ...refusalFailures('the cancelled pairing code', input.rejoined),
+    ...relayLinkIdleFailures(input.status, 'once the cancelled pairing code had been refused'),
+    ...exitFailures(input.status.result, 0),
+    ...(devices.length === 0 ? [] : ['a declined pairing stored a phone']),
+  ];
+};
+
+const disabledFailures = (input: {
+  readonly disable: CommandOutput;
+  readonly again: CommandOutput;
+  readonly status: PolledStatus;
+}): string[] => {
+  const disabled = disabledSchema.safeParse(lastPrinted(input.disable.stdout)).data;
+  const again = disabledSchema.safeParse(lastPrinted(input.again.stdout)).data;
+  return [
+    ...exitFailures(input.disable, 0),
+    ...exitFailures(input.again, 0),
+    ...exitFailures(input.status.result, 0),
+    ...(disabled?.kind === 'disabled' ? [] : ['relay disable did not turn the relay off']),
+    ...(again?.kind === 'already_disabled'
+      ? []
+      : ['a second relay disable did not report the relay already off']),
+    ...(input.status.status?.relay.state === 'disabled'
+      ? []
+      : ['relay status did not show the relay off']),
+  ];
+};
+
+const phoneSocketOf = (outcome: PhoneRun): PhoneSocket | undefined => {
+  if (outcome.kind === 'served') return outcome.phone.socket;
+  return outcome.kind === 'handshaken' ? outcome.pairing.socket : undefined;
+};
+
+const peerStateFor = async (outcome: PhoneRun, signal: AbortSignal): Promise<string> => {
+  const socket = phoneSocketOf(outcome);
+  return socket === undefined ? 'none' : awaitPeerOffline(socket, signal);
+};
+
+interface RelayEnableAttempt {
+  attempted: boolean;
+}
+
+export const leftRelayOff = (
+  context: Pick<ScenarioContext, 'runCliResult' | 'passphrase'>,
+): Promise<boolean> =>
+  context.runCliResult(['relay', 'disable', '--automation'], `${context.passphrase}\n`).then(
+    (result) => result.status === 0,
+    () => false,
+  );
+
+const drive = async (
+  context: ScenarioContext,
+  relay: VerifierRelay,
+  enabling: RelayEnableAttempt,
+): Promise<InvariantResult[]> => {
+  const results: InvariantResult[] = [];
+  const automation = `${context.passphrase}\n`;
+  const run = (args: readonly string[]) =>
+    context.runCliResult([...args, '--automation'], automation);
+
+  const beforeEnable = await readStatus(context);
+  context.writeEvidence(artifacts.statusBeforeEnable, commandEvidence(beforeEnable.result));
+  enabling.attempted = true;
+  const enable = await run(['relay', 'enable', '--url', relay.url]);
+  context.writeEvidence(artifacts.enable, commandEvidence(enable));
+  const afterEnable = await statusUntil(context, (status) => status.relay.state === 'enabled');
+  context.writeEvidence(artifacts.statusAfterEnable, commandEvidence(afterEnable.result));
+  results.push(
+    verdict(
+      'paired-phone-relay-enabled',
+      enabledRelayFailures({ before: beforeEnable, enable, after: afterEnable, url: relay.url }),
+    ),
+  );
+  const withoutTerminal = await run(['relay', 'pair', '--name', firstPhoneName]);
+  context.writeEvidence(artifacts.withoutTerminal, commandEvidence(withoutTerminal));
+  results.push(
+    verdict('paired-phone-pairing-needs-a-terminal', needsTerminalFailures(withoutTerminal)),
+  );
+  if (results.some((result) => result.status === 'failed')) return results;
+
+  const pairing = await pairAtTerminal({
+    context,
+    name: firstPhoneName,
+    answer: 'y',
+    phone: (link, waiting) =>
+      phoneThroughPairing({ link, relayUrl: relay.url, waiting, signal: context.signal }),
+  });
+  context.writeEvidence(artifacts.pair, JSON.stringify(pairingRecord(pairing)));
+  results.push(verdict('paired-phone-paired-at-terminal', pairedFailures(pairing)));
+  const channelId = pairedChannelId(pairing);
+  const served = pairing.outcome;
+  if (channelId === undefined || served.kind !== 'served') return results;
+
+  const answer = await served.phone.request({
+    version: 1,
+    type: 'list-recent-decisions',
+    requestId: 'verify-recent-decisions',
+  });
+  context.writeEvidence(artifacts.phoneRequest, JSON.stringify(answer));
+  const afterPairing = await statusUntil(
+    context,
+    (status) =>
+      status.phones.length === 1 &&
+      status.phones.every((phone) => phone.connected && phone.lastContactAt !== null),
+  );
+  context.writeEvidence(artifacts.statusAfterPairing, commandEvidence(afterPairing.result));
+  const devices = await run(['relay', 'devices', 'list']);
+  context.writeEvidence(artifacts.devices, commandEvidence(devices));
+  results.push(
+    verdict(
+      'paired-phone-listed-and-served',
+      servedFailures({ answer, status: afterPairing, devices, channelId }),
+    ),
+  );
+
+  const rename = await run(['relay', 'devices', 'rename', channelId, renamedPhoneName]);
+  context.writeEvidence(artifacts.rename, commandEvidence(rename));
+  const afterRename = await statusUntil(
+    context,
+    (status) =>
+      status.phones.some((phone) => phone.name === renamedPhoneName) && relayConnected(status),
+  );
+  context.writeEvidence(artifacts.statusAfterRename, commandEvidence(afterRename.result));
+  results.push(
+    verdict('paired-phone-renamed', renamedFailures({ rename, status: afterRename, channelId })),
+  );
+
+  const revoke = await run(['relay', 'devices', 'revoke', channelId]);
+  context.writeEvidence(artifacts.revoke, commandEvidence(revoke));
+  const revokedNotice = await peerStateFor(served, context.signal);
+  const refusedAfterRevoke = await refusalOf({
+    attempt: () => revokedPhoneAttempt(served.mailbox, context.signal),
+    signal: context.signal,
+  });
+  const afterRevoke = await statusUntil(
+    context,
+    (status) => status.phones.length === 0 && relayIdle(status),
+  );
+  const devicesAfterRevoke = await run(['relay', 'devices', 'list']);
+  context.writeEvidence(
+    artifacts.afterRevoke,
+    JSON.stringify({
+      notice: revokedNotice,
+      refusal: refusalRecord(refusedAfterRevoke),
+      statusWhilePaired: commandEvidence(afterRename.result),
+      status: commandEvidence(afterRevoke.result),
+      devices: commandEvidence(devicesAfterRevoke),
+    }),
+  );
+  results.push(
+    verdict(
+      'paired-phone-revoked',
+      revokedFailures(
+        {
+          revoke,
+          notice: revokedNotice,
+          refused: refusedAfterRevoke,
+          beforeRefusal: afterRename,
+          status: afterRevoke,
+          devices: devicesAfterRevoke,
+        },
+        channelId,
+      ),
+    ),
+  );
+
+  const declinedPairing = await pairAtTerminal({
+    context,
+    name: declinedPhoneName,
+    answer: 'n',
+    phone: (link) => phoneThroughHandshake({ link, signal: context.signal }),
+  });
+  const declinedPhone = declinedPairing.outcome;
+  const declinedNotice = await peerStateFor(declinedPhone, context.signal);
+  const rejoined: RefusalOutcome =
+    declinedPhone.kind === 'handshaken'
+      ? await refusalOf({
+          attempt: () => cancelledPairingAttempt(declinedPhone.pairing.code, context.signal),
+          signal: context.signal,
+        })
+      : { kind: 'unanswered', detail: 'the phone never reached the pairing handshake' };
+  const afterDecline = await statusUntil(context, relayIdle);
+  const devicesAfterDecline = await run(['relay', 'devices', 'list']);
+  context.writeEvidence(
+    artifacts.declined,
+    JSON.stringify({
+      pair: pairingRecord(declinedPairing),
+      notice: declinedNotice,
+      rejoinedRefusal: refusalRecord(rejoined),
+      status: commandEvidence(afterDecline.result),
+      devices: commandEvidence(devicesAfterDecline),
+    }),
+  );
+  results.push(
+    verdict(
+      'paired-phone-pairing-declined',
+      declinedFailures({
+        pairing: declinedPairing,
+        notice: declinedNotice,
+        rejoined,
+        status: afterDecline,
+        devices: devicesAfterDecline,
+      }),
+    ),
+  );
+
+  const disable = await run(['relay', 'disable']);
+  context.writeEvidence(artifacts.disable, commandEvidence(disable));
+  const again = await run(['relay', 'disable']);
+  const afterDisable = await statusUntil(context, (status) => status.relay.state === 'disabled');
+  context.writeEvidence(
+    artifacts.statusAfterDisable,
+    JSON.stringify({
+      again: commandEvidence(again),
+      status: commandEvidence(afterDisable.result),
+    }),
+  );
+  results.push(
+    verdict(
+      'paired-phone-relay-disabled',
+      disabledFailures({ disable, again, status: afterDisable }),
+    ),
+  );
+  return results;
+};
+
+const observe = async (context: ScenarioContext): Promise<readonly InvariantResult[]> => {
+  const relay = await startVerifierRelay();
+  const enabling: RelayEnableAttempt = { attempted: false };
+  try {
+    return await drive(context, relay, enabling);
+  } finally {
+    closePhoneSockets();
+    if (enabling.attempted) await leftRelayOff(context);
+    await relay.stop();
+  }
+};
+
+export const pairedPhoneScenario: ScenarioModule = {
+  name: 'paired-phone',
+  invariantIds: pairedPhoneInvariants,
+  prerequisites: ['daemon-and-doctor'],
+  entrypoints: [builtDaemonEntry, builtCliEntry],
+  applicability: {
+    local: true,
+    ci: ['ubuntu'],
+    build: 'workspace',
+    platforms: ['linux'],
+    terminal: 'pseudo-terminal',
+  },
+  artifacts: Object.values(artifacts),
+  ownedProcess: 'runner-daemon',
+  daemon: { kind: 'production-entry' },
+  phases: {
+    mutation: async (context) => observe(context),
+  },
+};

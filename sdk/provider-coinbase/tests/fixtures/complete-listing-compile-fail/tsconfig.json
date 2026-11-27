@@ -1,0 +1,12 @@
+{
+  "extends": "@stendar/typescript-config/base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": [
+    "first-page-accounts.ts",
+    "listing-mapped-as-another-portfolio.ts",
+    "plain-account-array.ts"
+  ]
+}

@@ -1,0 +1,80 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+
+export const MODELLED_PATHS = [
+  'control/src/actions/assembly.ts',
+  'control/src/actions/index.ts',
+  'control/src/actions/submission-proofs.ts',
+  'control/src/authority/reservations/assembly.ts',
+  'control/src/coordination/action-worker.ts',
+  'control/src/coordination/cancellation.ts',
+  'control/src/coordination/commitment.ts',
+  'control/src/coordination/emergency-stop.ts',
+  'control/src/coordination/execution-start.ts',
+  'control/src/coordination/expiry.ts',
+  'control/src/coordination/financial-support.ts',
+  'control/src/coordination/outcome-recording.ts',
+  'control/src/coordination/proposal-acceptance.ts',
+  'control/src/coordination/proposal-decision.ts',
+  'control/src/coordination/reconciliation.ts',
+  'control/src/coordination/restart-classification.ts',
+  'features/exchange/src/execution-port.ts',
+];
+
+export const MODEL_PATHS = ['formal/MoneyActions.tla'];
+
+const TRAILER = /^Model-Unchanged:\s*\S/mu;
+
+const git = (args: readonly string[]): string => execFileSync('git', args, { encoding: 'utf8' });
+
+export const driftProblem = ({
+  changedPaths,
+  commitMessages,
+}: {
+  readonly changedPaths: readonly string[];
+  readonly commitMessages: readonly string[];
+}): string | null => {
+  const modelled = changedPaths.filter((path) => MODELLED_PATHS.includes(path));
+  if (modelled.length === 0) return null;
+  if (changedPaths.some((path) => MODEL_PATHS.includes(path))) return null;
+  if (commitMessages.some((message) => TRAILER.test(message))) return null;
+  return [
+    `This change touches modelled kernel code but not formal/MoneyActions.tla:`,
+    ...modelled.map((path) => `  ${path}`),
+    `Update the model in the same change, or add a "Model-Unchanged: <reason>"`,
+    `trailer to a commit when the model still describes the code.`,
+  ].join('\n');
+};
+
+const main = () => {
+  const [base, head] = process.argv.slice(2);
+  if (base === undefined || head === undefined) {
+    throw new Error('usage: node formal/drift.ts <base> <head>');
+  }
+  const missing = [...MODELLED_PATHS, ...MODEL_PATHS].filter((path) => !existsSync(path));
+  if (missing.length > 0) {
+    console.error(`formal/drift.ts names files that no longer exist: ${missing.join(', ')}`);
+    process.exitCode = 1;
+    return;
+  }
+  const changedPaths = git(['diff', '--name-only', `${base}...${head}`])
+    .split('\n')
+    .filter((path) => path.length > 0);
+  const commitMessages = git(['log', '--format=%B%x00', `${base}..${head}`])
+    .split('\0')
+    .map((message) => message.trim())
+    .filter((message) => message.length > 0);
+  const problem = driftProblem({ changedPaths, commitMessages });
+  if (problem !== null) {
+    console.error(problem);
+    process.exitCode = 1;
+    return;
+  }
+  console.log('model drift check passed');
+};
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main();
+}

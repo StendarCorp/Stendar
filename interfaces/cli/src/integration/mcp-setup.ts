@@ -1,0 +1,822 @@
+import {
+  systemInstallationPresent,
+  readInstallationProfileRecord,
+} from '@stendar/client-protocol/installation';
+import path from 'node:path';
+import type { Command } from 'commander';
+import {
+  ACTIONS_APPROVE_ON_CARD_SCOPE,
+  offHostApprovalRouteExists,
+  type ApprovalRouteChannel,
+  type ApprovalRouteCredential,
+} from '@stendar/control/authority/proposals';
+import {
+  DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS,
+  OS_ACCOUNT_NAME_PATTERN,
+} from '@stendar/control/identity';
+import {
+  agentCredentialFile,
+  parseAgentCredentialName,
+  resolveInstallationLayout,
+  SYSTEM_INSTALLATION,
+  systemAgentConfigDirectory,
+  unreadableProfileRecordText,
+  type AgentCredentialFile,
+  type AgentCredentialName,
+  type InstallationProfile,
+} from '@stendar/control/lifecycle';
+import { Effect } from 'effect';
+import {
+  changeState,
+  type CuratedBinder,
+  type CuratedConnection,
+  descriptor,
+  durationText,
+  output,
+  record,
+  text,
+} from './curated-support.js';
+import {
+  agentClientDefaultScopes,
+  failure,
+  issuedExitCode,
+  requestedLifetime,
+  requestedScopes,
+  runAgentCredentialIssuance,
+  type AgentIssuance,
+  type AgentIssuanceRuntime,
+  type IssuedAgentCredential,
+} from './agent-credential-issuance.js';
+import { integrationExitCodes } from './execute.js';
+import { isWsl, type HostFacts } from './host-platform.js';
+import type { CredentialStore } from './credential-store.js';
+import { mcpLauncherLink } from './release-install.js';
+import { offHostRouteNotice } from './system-install.js';
+import { admitAgentAccount, type AgentAccounts, type CredentialAccount } from './agent-account.js';
+import type { ConsentTerminal } from './consent-prompt.js';
+import { readChoice } from './ceremony.js';
+
+export const mcpClients = ['claude-desktop', 'claude-code', 'cursor', 'codex'] as const;
+
+export type McpClient = (typeof mcpClients)[number];
+
+export type McpSetupHost =
+  | { readonly kind: 'linux' }
+  | { readonly kind: 'wsl'; readonly distribution: string; readonly linuxUser: string };
+
+export interface McpSetupAccountRequest {
+  readonly name: string;
+  readonly acceptPrivileged: boolean;
+}
+
+export type McpClientAttendance = 'watched' | 'unattended';
+
+export type McpAttendanceRequest =
+  | { readonly kind: 'given'; readonly attendance: McpClientAttendance }
+  | { readonly kind: 'ask' };
+
+export interface McpSshDestination {
+  readonly user: string;
+  readonly host: string;
+}
+
+export interface McpSetupCommand {
+  readonly kind: 'mcp-setup';
+  readonly client: McpClient;
+  readonly name: AgentCredentialName;
+  readonly scopes: readonly string[];
+  readonly scopesRequested: boolean;
+  readonly attendance: McpAttendanceRequest;
+  readonly ssh?: McpSshDestination;
+  readonly lifetimeMilliseconds: number;
+  readonly credentialFile: AgentCredentialFile;
+  readonly launcher: string;
+  readonly host: McpSetupHost;
+  readonly target: McpSetupTarget;
+}
+
+export interface OwnAccountTarget {
+  readonly kind: 'own-account';
+}
+
+export interface NamedAccountTarget {
+  readonly kind: 'named-account';
+  readonly request: McpSetupAccountRequest;
+}
+
+export interface AgentAccountTarget {
+  readonly kind: 'agent-account';
+  readonly request: McpSetupAccountRequest;
+  readonly account: CredentialAccount;
+}
+
+export type McpSetupTarget = OwnAccountTarget | NamedAccountTarget | AgentAccountTarget;
+
+export type ResolvedMcpSetupCommand = Omit<McpSetupCommand, 'target' | 'attendance'> & {
+  readonly target: OwnAccountTarget | AgentAccountTarget;
+  readonly attendance: McpClientAttendance;
+};
+
+type McpEntrySource = Pick<McpSetupCommand, 'client' | 'name' | 'launcher' | 'host' | 'ssh'>;
+
+type AttendedMcpSetupCommand = Omit<McpSetupCommand, 'attendance'> & {
+  readonly attendance: McpClientAttendance;
+};
+
+export interface McpSetupRuntime extends AgentIssuanceRuntime {
+  readonly credentialStore: (command: ResolvedMcpSetupCommand) => CredentialStore;
+  readonly accounts?: AgentAccounts;
+  readonly input?: ConsentTerminal;
+}
+
+const serverName = 'stendar';
+
+const isMcpClient = (value: unknown): value is McpClient =>
+  mcpClients.some((client) => client === value);
+
+const accountRequest = (
+  system: boolean,
+  source: Readonly<Record<string, unknown>>,
+): McpSetupAccountRequest | undefined => {
+  const forUser = source.forUser === undefined ? undefined : (text(source.forUser) ?? '');
+  const acceptPrivileged = source.acceptPrivilegedAccount === true;
+  if (!system) {
+    if (forUser !== undefined || acceptPrivileged) {
+      throw new Error(
+        '--for-user and --accept-privileged-account need a system install. Install one with sudo stendar install --system.',
+      );
+    }
+    return undefined;
+  }
+  if (forUser === undefined) {
+    throw new Error(
+      'On a system install, run sudo stendar mcp setup <client> --for-user <account>, so the credential goes to the account the agent runs as.',
+    );
+  }
+  if (!OS_ACCOUNT_NAME_PATTERN.test(forUser)) {
+    throw new Error('--for-user must name a Linux account.');
+  }
+  return { name: forUser, acceptPrivileged };
+};
+
+const requestedAttendance = (
+  profile: InstallationProfile,
+  source: Readonly<Record<string, unknown>>,
+  scopes: readonly string[],
+  scopesRequested: boolean,
+): McpAttendanceRequest => {
+  const watched = source.watched === true;
+  const unattended = source.unattended === true;
+  if (watched && unattended) throw new Error('Use --watched or --unattended, not both.');
+  const cardScopeRequested = scopesRequested && scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE);
+  if (profile === 'agent-computer') {
+    if (watched || cardScopeRequested) throw new Error(agentComputerCardScopeMessage);
+    return { kind: 'given', attendance: 'unattended' };
+  }
+  if (unattended && cardScopeRequested) {
+    throw new Error(unattendedCardScopeMessage);
+  }
+  if (watched) return { kind: 'given', attendance: 'watched' };
+  if (unattended) return { kind: 'given', attendance: 'unattended' };
+  return profile === 'system' ? { kind: 'ask' } : { kind: 'given', attendance: 'watched' };
+};
+
+const agentComputerCardScopeMessage = `On the agent's own computer profile, every AI client is set up as unattended and never holds ${ACTIONS_APPROVE_ON_CARD_SCOPE}, because the agent that would answer its cards controls this computer. Drop --watched and that scope, and approve with stendar proposals decide or on Telegram.`;
+
+const unattendedCardScopeMessage = `An unattended client never holds ${ACTIONS_APPROVE_ON_CARD_SCOPE}, because no person sees its cards. Drop that scope from --scope, or set the client up with --watched.`;
+
+const sshHostPattern = /^(?:[A-Za-z0-9][A-Za-z0-9.-]{0,252}|[0-9A-Fa-f]*:[0-9A-Fa-f:.]*)$/u;
+
+const requestedSsh = (
+  source: Readonly<Record<string, unknown>>,
+  account: McpSetupAccountRequest | undefined,
+): McpSshDestination | undefined => {
+  if (source.ssh === undefined) return undefined;
+  if (account === undefined) {
+    throw new Error(
+      '--ssh needs a system install and --for-user. Install one with sudo stendar install --system.',
+    );
+  }
+  const destination = text(source.ssh) ?? '';
+  const at = destination.lastIndexOf('@');
+  const user = destination.slice(0, at);
+  const host = destination.slice(at + 1);
+  if (at < 1 || !OS_ACCOUNT_NAME_PATTERN.test(user) || !sshHostPattern.test(host)) {
+    throw new Error('--ssh must be <agent-user>@<host>, such as agent@vps.example.com.');
+  }
+  if (user !== account.name) {
+    throw new Error(
+      `--ssh must sign in as ${account.name}, the account the credential is for: --ssh ${account.name}@${host}.`,
+    );
+  }
+  return { user, host };
+};
+
+const setupHost = (facts: {
+  readonly env: NodeJS.ProcessEnv;
+  readonly platform: NodeJS.Platform;
+  readonly host: HostFacts;
+}): McpSetupHost => {
+  if (!isWsl(facts.platform, facts.host)) return { kind: 'linux' };
+  const distribution = facts.env.WSL_DISTRO_NAME?.trim();
+  const linuxUser = facts.host.linuxUser();
+  if (distribution === undefined || distribution.length === 0 || linuxUser === undefined) {
+    throw new Error(
+      'stendar mcp setup under WSL needs WSL_DISTRO_NAME and the Linux user name to print the wsl.exe entry. Run it from a WSL shell.',
+    );
+  }
+  return { kind: 'wsl', distribution, linuxUser };
+};
+
+export const registerMcpCommands = (
+  program: Command,
+  bind: CuratedBinder<McpSetupCommand>,
+  facts: {
+    readonly env: NodeJS.ProcessEnv;
+    readonly platform: NodeJS.Platform;
+    readonly host: HostFacts;
+    readonly systemInstallation?: () => boolean;
+  },
+): Command => {
+  const mcp = program.command('mcp').description('Connect AI clients to the local daemon');
+  bind(
+    mcp
+      .command('setup <client>')
+      .description('Issue a credential for one AI client and print its MCP entry')
+      .option('--name <name>')
+      .option('--scope <scope...>')
+      .option('--expires-in <duration>')
+      .option('--for-user <account>')
+      .option('--accept-privileged-account')
+      .option('--watched')
+      .option('--unattended')
+      .option('--ssh <destination>')
+      .option('--secret-fd <fd>'),
+    (client, options) => {
+      if (!isMcpClient(client)) {
+        throw new Error('<client> must be claude-desktop, claude-code, cursor, or codex.');
+      }
+      const source = record(options) ?? {};
+      const name = parseAgentCredentialName(
+        source.name === undefined ? client : (text(source.name) ?? ''),
+      );
+      if (name === undefined) {
+        throw new Error('--name must be 1 to 64 lowercase letters, digits, and hyphens.');
+      }
+      const scopes = requestedScopes(source.scope);
+      const scopesRequested = source.scope !== undefined;
+      const lifetimeMilliseconds = requestedLifetime(source.expiresIn);
+      const systemInstallation = facts.systemInstallation ?? systemInstallationPresent;
+      const system = facts.platform === 'linux' && systemInstallation();
+      const account = accountRequest(system, source);
+      const ssh = requestedSsh(source, account);
+      const launcher =
+        account === undefined
+          ? mcpLauncherLink(facts.env)
+          : path.posix.join(SYSTEM_INSTALLATION.launcherDirectory, 'stendar-mcp-stdio');
+      if (launcher === undefined) {
+        throw new Error('stendar mcp setup needs HOME set to an absolute path.');
+      }
+      const layout = resolveInstallationLayout({
+        platform: facts.platform,
+        env: facts.env,
+        systemInstallation,
+        profileRecord: readInstallationProfileRecord,
+      });
+      if (layout.kind !== 'located') {
+        throw new Error(
+          layout.kind === 'invalid-override'
+            ? 'STENDAR_LOCAL_RUNTIME_CONFIG_DIR and STENDAR_LOCAL_RUNTIME_STATE_DIR must be absolute paths.'
+            : unreadableProfileRecordText(layout.path),
+        );
+      }
+      const attendance = requestedAttendance(layout.profile, source, scopes, scopesRequested);
+      return {
+        command: {
+          kind: 'mcp-setup',
+          client,
+          name,
+          scopes,
+          scopesRequested,
+          attendance,
+          ...(ssh === undefined ? {} : { ssh }),
+          lifetimeMilliseconds,
+          credentialFile: agentCredentialFile({ configDirectory: layout.configDirectory, name }),
+          launcher,
+          host: account === undefined ? setupHost(facts) : { kind: 'linux' },
+          target:
+            account === undefined
+              ? { kind: 'own-account' }
+              : { kind: 'named-account', request: account },
+        },
+        secretFd: descriptor(text(source.secretFd)),
+      };
+    },
+  );
+  return mcp;
+};
+
+interface ServerEntry {
+  readonly command: string;
+  readonly args: readonly string[];
+}
+
+type EntryForm = 'linux' | 'windows' | 'ssh';
+
+interface ClientEntry {
+  readonly form: EntryForm;
+  readonly format: 'command' | 'json' | 'toml' | 'link';
+  readonly target: string;
+  readonly text: string;
+}
+
+const linuxServer = (command: McpEntrySource): ServerEntry => ({
+  command: command.launcher,
+  args: ['--credential', command.name],
+});
+
+const windowsServer = (
+  command: McpEntrySource,
+  host: Extract<McpSetupHost, { readonly kind: 'wsl' }>,
+): ServerEntry => ({
+  command: 'wsl.exe',
+  args: [
+    '-d',
+    host.distribution,
+    '-u',
+    host.linuxUser,
+    '--cd',
+    '~',
+    '--exec',
+    command.launcher,
+    '--credential',
+    command.name,
+  ],
+});
+
+const posixWord = (word: string): string =>
+  /^[A-Za-z0-9_./:=@%+,-]+$/u.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
+
+const powerShellWord = (word: string): string =>
+  /^[A-Za-z0-9_./:=+\\-]+$/u.test(word)
+    ? word
+    : `'${word.replaceAll(/['\u2018\u2019\u201a\u201b]/gu, (quote) => `${quote}${quote}`)}'`;
+
+const commandLine = (form: EntryForm, words: readonly string[]): string =>
+  words.map(form === 'windows' ? powerShellWord : posixWord).join(' ');
+
+const serverWords = (server: ServerEntry): readonly string[] => [server.command, ...server.args];
+
+const sshServer = (command: McpEntrySource, ssh: McpSshDestination): ServerEntry => ({
+  command: 'ssh',
+  args: ['-T', `${ssh.user}@${ssh.host}`, ...serverWords(linuxServer(command))],
+});
+
+export const authorizedKeysLine = (command: McpEntrySource): string =>
+  `restrict,command="${serverWords(linuxServer(command)).join(' ')}" <public key>`;
+
+const mcpServersJson = (server: ServerEntry): string =>
+  JSON.stringify({ mcpServers: { [serverName]: server } }, null, 2);
+
+const codexToml = (server: ServerEntry): string =>
+  [
+    `[mcp_servers.${serverName}]`,
+    `command = ${JSON.stringify(server.command)}`,
+    `args = [${server.args.map((argument) => JSON.stringify(argument)).join(', ')}]`,
+  ].join('\n');
+
+const cursorInstallLink = (server: ServerEntry): string => {
+  const config = Buffer.from(JSON.stringify(server), 'utf8').toString('base64');
+  return `cursor://anysphere.cursor-deeplink/mcp/install?name=${serverName}&config=${encodeURIComponent(config)}`;
+};
+
+const commandShell = { linux: 'shell', windows: 'powershell', ssh: 'shell' } as const;
+
+const configLocations = {
+  codex: {
+    linux: '~/.codex/config.toml',
+    windows: '%USERPROFILE%\\.codex\\config.toml',
+    ssh: '~/.codex/config.toml',
+  },
+  cursor: {
+    linux: '~/.cursor/mcp.json',
+    windows: '%USERPROFILE%\\.cursor\\mcp.json',
+    ssh: '~/.cursor/mcp.json',
+  },
+  'claude-desktop': {
+    linux: 'claude_desktop_config.json',
+    windows: '%APPDATA%\\Claude\\claude_desktop_config.json',
+    ssh: 'claude_desktop_config.json',
+  },
+} as const;
+
+const formEntries = (
+  client: McpClient,
+  form: EntryForm,
+  server: ServerEntry,
+): readonly ClientEntry[] => {
+  switch (client) {
+    case 'claude-code':
+      return [
+        {
+          form,
+          format: 'command',
+          target: commandShell[form],
+          text: commandLine(form, [
+            'claude',
+            'mcp',
+            'add',
+            '--scope',
+            'user',
+            serverName,
+            '--',
+            ...serverWords(server),
+          ]),
+        },
+      ];
+    case 'codex':
+      return [
+        {
+          form,
+          format: 'command',
+          target: commandShell[form],
+          text: commandLine(form, [
+            'codex',
+            'mcp',
+            'add',
+            serverName,
+            '--',
+            ...serverWords(server),
+          ]),
+        },
+        { form, format: 'toml', target: configLocations.codex[form], text: codexToml(server) },
+      ];
+    case 'claude-desktop':
+      return [
+        {
+          form,
+          format: 'json',
+          target: configLocations['claude-desktop'][form],
+          text: mcpServersJson(server),
+        },
+      ];
+    case 'cursor':
+      return [
+        {
+          form,
+          format: 'json',
+          target: configLocations.cursor[form],
+          text: mcpServersJson(server),
+        },
+        { form, format: 'link', target: 'browser', text: cursorInstallLink(server) },
+      ];
+  }
+};
+
+const clientRunsOnBothSides = (client: McpClient): boolean =>
+  client === 'claude-code' || client === 'codex';
+
+const clientEntries = (command: McpEntrySource): readonly ClientEntry[] => {
+  if (command.ssh !== undefined) {
+    return formEntries(command.client, 'ssh', sshServer(command, command.ssh));
+  }
+  const linux = formEntries(command.client, 'linux', linuxServer(command));
+  if (command.host.kind === 'linux') return linux;
+  const windows = formEntries(command.client, 'windows', windowsServer(command, command.host));
+  return clientRunsOnBothSides(command.client) ? [...windows, ...linux] : windows;
+};
+
+const entrySide = {
+  linux: 'Linux',
+  windows: 'Windows',
+  ssh: 'On the computer you use the client on',
+};
+
+const entryHeading = (entry: ClientEntry): string => {
+  const side = entrySide[entry.form];
+  switch (entry.format) {
+    case 'command':
+      return entry.form === 'windows'
+        ? `${side} PowerShell: run this command`
+        : `${side}: run this command`;
+    case 'link':
+      return `${side}: or open this install link`;
+    case 'json':
+    case 'toml':
+      return `${side}: add this entry to ${entry.target}`;
+  }
+};
+
+type OffHostRoute = 'present' | 'none' | 'unknown' | 'not-checked';
+
+const sshAuthorizedKeys = (
+  command: ResolvedMcpSetupCommand,
+): { readonly file: string; readonly line: string } | undefined =>
+  command.ssh === undefined || command.target.kind !== 'agent-account'
+    ? undefined
+    : {
+        file: path.posix.join(command.target.account.home, '.ssh', 'authorized_keys'),
+        line: authorizedKeysLine(command),
+      };
+
+const attendanceFlag = (command: ResolvedMcpSetupCommand): string | undefined => {
+  if (command.attendance === 'unattended') return '--unattended';
+  return command.target.kind === 'own-account' ? undefined : '--watched';
+};
+
+export const mcpClientDefaultScopes = (attendance: McpClientAttendance): readonly string[] =>
+  attendance === 'watched'
+    ? agentClientDefaultScopes
+    : agentClientDefaultScopes.filter((scope) => scope !== ACTIONS_APPROVE_ON_CARD_SCOPE);
+
+const setupCommand = (command: ResolvedMcpSetupCommand): string =>
+  [
+    command.target.kind === 'own-account' ? 'stendar mcp setup' : 'sudo stendar mcp setup',
+    command.client,
+    ...(command.target.kind === 'own-account'
+      ? []
+      : [
+          '--for-user',
+          command.target.request.name,
+          ...(command.target.request.acceptPrivileged ? ['--accept-privileged-account'] : []),
+        ]),
+    ...(command.name === command.client ? [] : ['--name', command.name]),
+    ...(command.lifetimeMilliseconds === DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS
+      ? []
+      : ['--expires-in', durationText(command.lifetimeMilliseconds)]),
+    ...(attendanceFlag(command) === undefined ? [] : [attendanceFlag(command)]),
+    ...(command.ssh === undefined ? [] : ['--ssh', `${command.ssh.user}@${command.ssh.host}`]),
+    ...(mcpClientDefaultScopes(command.attendance).every((scope) => command.scopes.includes(scope))
+      ? []
+      : ['--scope', ...command.scopes]),
+  ].join(' ');
+
+const setupIssuance = (command: ResolvedMcpSetupCommand): AgentIssuance => ({
+  name: command.name,
+  scopes: command.scopes,
+  lifetimeMilliseconds: command.lifetimeMilliseconds,
+  credentialFile: command.credentialFile,
+  unchanged: 'No credential was issued.',
+  rerun: setupCommand(command),
+  ...(command.target.kind === 'agent-account'
+    ? { osAccount: { uid: command.target.account.uid, name: command.target.request.name } }
+    : {}),
+});
+
+const offHostRouteUnknownNotice =
+  'Stendar could not check whether an off-host approval route exists. Run stendar doctor to check it.';
+
+const cardScopeText = (command: ResolvedMcpSetupCommand): string =>
+  command.scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE)
+    ? `${command.client} is set up as ${command.attendance}: its credential holds ${ACTIONS_APPROVE_ON_CARD_SCOPE}, so a card answer from it counts as your approval. If no person watches ${command.client}, run setup again with --unattended.`
+    : `${command.client} is set up as ${command.attendance}: its credential has no ${ACTIONS_APPROVE_ON_CARD_SCOPE} scope, so a card answer from it decides nothing and each proposal stays on your other approval routes.`;
+
+const report = (
+  runtime: McpSetupRuntime,
+  command: ResolvedMcpSetupCommand,
+  input: IssuedAgentCredential,
+  offHostRoute: OffHostRoute,
+): number => {
+  const entries = clientEntries(command);
+  const authorizedKeys = sshAuthorizedKeys(command);
+  output(runtime, {
+    kind: 'mcp-client-set-up',
+    client: command.client,
+    name: command.name,
+    credentialId: input.credentialId,
+    credentialFile: command.credentialFile.path,
+    expiresAt: input.expiresAt,
+    scopes: command.scopes,
+    attendance: command.attendance,
+    previousCredential: input.previousCredential,
+    directorySync: input.directorySync,
+    entries,
+    ...(authorizedKeys === undefined ? {} : { authorizedKeys }),
+    offHostRoute,
+  });
+  runtime.stderr.write(
+    [
+      `Wrote the credential for ${command.client} to ${command.credentialFile.path}.`,
+      `It expires at ${input.expiresAt}. Run ${setupCommand(command)} again before then.`,
+      cardScopeText(command),
+      'Stendar edits no AI client file and no SSH file. Add the stendar entry yourself:',
+      ...entries.flatMap((entry) => ['', `${entryHeading(entry)}:`, entry.text]),
+      ...(authorizedKeys === undefined
+        ? []
+        : [
+            '',
+            `On this host, add this line to ${authorizedKeys.file}, with your SSH public key in place of <public key>. It lets that key run only the Stendar MCP server:`,
+            authorizedKeys.line,
+          ]),
+      ...(offHostRoute === 'none' ? ['', offHostRouteNotice] : []),
+      ...(offHostRoute === 'unknown' ? ['', offHostRouteUnknownNotice] : []),
+      '',
+    ].join('\n'),
+  );
+  return issuedExitCode(runtime, setupIssuance(command), input);
+};
+
+const readList = (
+  connection: CuratedConnection,
+  operationId: string,
+  field: string,
+): Effect.Effect<readonly unknown[] | undefined> =>
+  changeState(
+    connection,
+    {
+      succeeded: (result: unknown) => {
+        const listed = record(result)?.[field];
+        return Effect.succeed(Array.isArray(listed) ? listed : undefined);
+      },
+      refused: () => Effect.succeed(undefined),
+      outcomeUnknown: () => Effect.succeed(undefined),
+    },
+    operationId,
+    {},
+  ).pipe(Effect.orElseSucceed(() => undefined));
+
+const routeCredential = (value: unknown): ApprovalRouteCredential | undefined => {
+  const source = record(value);
+  const expiresAt = text(source?.expiresAt);
+  return source !== undefined &&
+    Array.isArray(source.scopes) &&
+    typeof source.revoked === 'boolean' &&
+    expiresAt !== undefined
+    ? {
+        scopes: source.scopes.filter((scope) => typeof scope === 'string'),
+        revoked: source.revoked,
+        expiresAt,
+      }
+    : undefined;
+};
+
+const routeChannel = (value: unknown): ApprovalRouteChannel | undefined => {
+  const source = record(value);
+  const state = text(source?.state);
+  const conflict = text(record(source?.conflict)?.kind);
+  const decisions = text(record(source?.decisionSettings)?.kind);
+  if (state === undefined) return undefined;
+  const decisionSettings = decisions === undefined ? null : { kind: decisions };
+  return conflict === undefined
+    ? { state, decisionSettings }
+    : { state, conflict: { kind: conflict }, decisionSettings };
+};
+
+const everyParsed = <A>(
+  values: readonly unknown[] | undefined,
+  parse: (value: unknown) => A | undefined,
+): readonly A[] | undefined => {
+  if (values === undefined) return undefined;
+  const parsed = values.map(parse);
+  return parsed.every((value) => value !== undefined) ? parsed : undefined;
+};
+
+const offHostRouteOf = (
+  command: ResolvedMcpSetupCommand,
+  runtime: McpSetupRuntime,
+): Effect.Effect<OffHostRoute> =>
+  Effect.gen(function* () {
+    if (command.target.kind !== 'agent-account') return 'not-checked';
+    const credentials = everyParsed(
+      yield* readList(runtime.connection, 'identity.credentials.list', 'credentials'),
+      routeCredential,
+    );
+    const channels = everyParsed(
+      yield* readList(runtime.connection, 'messaging.channels.read', 'channels'),
+      routeChannel,
+    );
+    if (credentials === undefined || channels === undefined) return 'unknown';
+    return offHostApprovalRouteExists({ credentials, channels, nowMilliseconds: runtime.now() })
+      ? 'present'
+      : 'none';
+  });
+
+const accountRefused = (runtime: McpSetupRuntime, code: string, message: string): number =>
+  failure(runtime, {
+    result: { kind: 'command-failed', code },
+    message: `${message} No credential was issued.`,
+    exitCode: integrationExitCodes.rejection,
+  });
+
+type AccountResolution =
+  | { readonly kind: 'resolved'; readonly command: ResolvedMcpSetupCommand }
+  | { readonly kind: 'refused'; readonly exitCode: number };
+
+const resolveAccount = async (
+  command: AttendedMcpSetupCommand,
+  runtime: McpSetupRuntime,
+): Promise<AccountResolution> => {
+  const { target } = command;
+  if (target.kind !== 'named-account') return { kind: 'resolved', command: { ...command, target } };
+  const requested = target.request;
+  const refuse = (code: string, message: string): AccountResolution => ({
+    kind: 'refused',
+    exitCode: accountRefused(runtime, code, message),
+  });
+  const admitted = await admitAgentAccount(runtime.accounts, requested, (line) => {
+    runtime.stderr.write(line);
+  });
+  if (admitted.kind === 'refused') return refuse(admitted.code, admitted.message);
+  const { account } = admitted;
+  return {
+    kind: 'resolved',
+    command: {
+      ...command,
+      credentialFile: agentCredentialFile({
+        configDirectory: systemAgentConfigDirectory(account.home),
+        name: command.name,
+      }),
+      target: {
+        kind: 'agent-account',
+        request: requested,
+        account: { uid: account.uid, gid: account.gid, home: account.home },
+      },
+    },
+  };
+};
+
+const attendances = ['watched', 'unattended'] as const;
+
+const askedAttendance = (
+  command: McpSetupCommand,
+  runtime: McpSetupRuntime,
+): Effect.Effect<McpClientAttendance | { readonly message: string }> => {
+  if (command.attendance.kind === 'given') return Effect.succeed(command.attendance.attendance);
+  const terminal = runtime.input;
+  if (terminal?.stdinIsTTY !== true) return Effect.succeed('unattended');
+  return readChoice(
+    { stdin: terminal.stdin, stderr: runtime.stderr },
+    `Does a person watch ${command.client} and answer Stendar's approval cards in it? A card answer from a watched client counts as your approval. [watched/unattended] (Enter for unattended) `,
+    attendances,
+    'unattended',
+  );
+};
+
+type AttendanceResolution =
+  | { readonly kind: 'attended'; readonly command: AttendedMcpSetupCommand }
+  | { readonly kind: 'refused'; readonly exitCode: number };
+
+const resolveAttendance = (
+  command: McpSetupCommand,
+  runtime: McpSetupRuntime,
+): Effect.Effect<AttendanceResolution> =>
+  Effect.map(askedAttendance(command, runtime), (attendance): AttendanceResolution => {
+    if (typeof attendance !== 'string') {
+      return {
+        kind: 'refused',
+        exitCode: accountRefused(
+          runtime,
+          'ATTENDANCE_UNANSWERED',
+          `${attendance.message} Run again with --watched or --unattended.`,
+        ),
+      };
+    }
+    const holdsCardScope = command.scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE);
+    if (attendance === 'unattended' && holdsCardScope && command.scopesRequested) {
+      return {
+        kind: 'refused',
+        exitCode: accountRefused(runtime, 'UNATTENDED_CARD_SCOPE', unattendedCardScopeMessage),
+      };
+    }
+    return {
+      kind: 'attended',
+      command: {
+        ...command,
+        attendance,
+        scopes:
+          attendance === 'watched'
+            ? command.scopes
+            : command.scopes.filter((scope) => scope !== ACTIONS_APPROVE_ON_CARD_SCOPE),
+      },
+    };
+  });
+
+export const runMcpSetupCommand = (
+  requested: McpSetupCommand,
+  runtime: McpSetupRuntime,
+): Effect.Effect<number, unknown> =>
+  Effect.flatMap(resolveAttendance(requested, runtime), (attended) =>
+    attended.kind === 'refused'
+      ? Effect.succeed(attended.exitCode)
+      : Effect.promise(() => resolveAccount(attended.command, runtime)).pipe(
+          Effect.flatMap((resolution) =>
+            resolution.kind === 'refused'
+              ? Effect.succeed(resolution.exitCode)
+              : setUpWithStore(resolution.command, runtime),
+          ),
+        ),
+  );
+
+const setUpWithStore = (
+  command: ResolvedMcpSetupCommand,
+  runtime: McpSetupRuntime,
+): Effect.Effect<number, unknown> =>
+  runAgentCredentialIssuance(
+    setupIssuance(command),
+    runtime,
+    () => runtime.credentialStore(command),
+    (issued) =>
+      Effect.map(offHostRouteOf(command, runtime), (offHostRoute) =>
+        report(runtime, command, issued, offHostRoute),
+      ),
+  );

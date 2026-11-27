@@ -1,0 +1,659 @@
+import type { Command } from 'commander';
+import {
+  CAPABILITY_CONTROL_FIELDS,
+  CapabilityControlsDocumentSchema,
+  CapabilityControlsDocumentWireSchema,
+  ConnectionBindingIdSchema,
+  LIVE_EXECUTION_DISCLOSURE,
+  WEAK_RECOVERY_DISCLOSURE,
+  type CapabilityControlField,
+  type CapabilityControlsDocument,
+} from '@stendar/control/authority/capability-controls';
+import {
+  CONTROL_CHANGE_CREATE_OPERATION,
+  type ControlChangeProposalV2WireSchema,
+} from '@stendar/control/authority/control-changes';
+import {
+  capabilityControlsNarrowContract,
+  capabilityControlsReadContract,
+} from '@stendar/control/authority/provider-operations';
+import { DecimalSchema } from '@stendar/control/contracts';
+import { Effect } from 'effect';
+import {
+  type AcceptanceConfirmation,
+  changeState,
+  containsSecretField,
+  type ControlChangeAcceptance,
+  createAndAcceptControlChange,
+  type CuratedBinder,
+  type CuratedConnection,
+  documentFromFile,
+  durableIdentity,
+  durationMilliseconds,
+  malformed,
+  output,
+  record,
+  type RecordValue,
+  refused,
+  reportControlChangeAcceptance,
+  secretFd,
+  succeededOrReported,
+  text,
+} from './curated-support.js';
+import {
+  confirmRequestAcceptance,
+  confirmTerms,
+  reportDeclined,
+  type DeclinedConfirmation,
+  type TermsConfirmation,
+  type TermsConfirmationRuntime,
+} from './terms-confirmation.js';
+import { joined, literal, numeral, token, type TermsText } from './terminal-terms.js';
+
+type WireDocument = ReturnType<typeof CapabilityControlsDocumentWireSchema.parse>;
+
+type Limits = CapabilityControlsDocument['limits'];
+
+type Disclosure = typeof LIVE_EXECUTION_DISCLOSURE | typeof WEAK_RECOVERY_DISCLOSURE;
+
+export type CapabilityControlsCommand =
+  | { readonly kind: 'capability-controls-show'; readonly bindingId: string }
+  | {
+      readonly kind: 'capability-controls-enable-live';
+      readonly bindingId: string;
+      readonly document: CapabilityControlsDocument;
+    }
+  | {
+      readonly kind: 'capability-controls-request';
+      readonly bindingId: string;
+      readonly document: WireDocument;
+    }
+  | {
+      readonly kind: 'capability-controls-narrow';
+      readonly bindingId: string;
+      readonly document: WireDocument;
+    }
+  | { readonly kind: 'capability-controls-disable'; readonly bindingId: string };
+
+export type CapabilityControlsRuntime = TermsConfirmationRuntime;
+
+const capabilityControlsCommandKinds: ReadonlySet<string> = new Set<
+  CapabilityControlsCommand['kind']
+>([
+  'capability-controls-show',
+  'capability-controls-enable-live',
+  'capability-controls-request',
+  'capability-controls-narrow',
+  'capability-controls-disable',
+]);
+
+export const isCapabilityControlsCommand = (command: {
+  readonly kind: string;
+}): command is CapabilityControlsCommand => capabilityControlsCommandKinds.has(command.kind);
+
+const confirmationWord = 'enable';
+const confirmationPrompt = literal(`Type ${confirmationWord} to continue: `);
+const orderTypes = CapabilityControlsDocumentSchema.shape.liveOrderTypes.element.options;
+
+const alternatives = (values: readonly string[]): string =>
+  values.length <= 2
+    ? values.join(' or ')
+    : `${values.slice(0, -1).join(', ')}, or ${values.at(-1) ?? ''}`;
+
+const compareByCodeUnit = (left: string, right: string): number =>
+  left < right ? -1 : left > right ? 1 : 0;
+
+const sortedUnique = <T extends string>(values: readonly T[]): T[] =>
+  [...new Set(values)].sort(compareByCodeUnit);
+
+const listEntries = (value: string): string[] => value.split(',').map((entry) => entry.trim());
+
+const connectionBindingId = (value: unknown): string => {
+  const bindingId = text(value);
+  if (bindingId === undefined || !ConnectionBindingIdSchema.safeParse(bindingId).success) {
+    throw new Error('The binding ID must be con_ followed by 32 lowercase hex characters.');
+  }
+  return bindingId;
+};
+
+const anyBindingId = (value: unknown): string => {
+  const bindingId = text(value);
+  if (bindingId === undefined) throw new Error('A binding ID is required.');
+  return bindingId;
+};
+
+const orderTypesFrom = (value: unknown): CapabilityControlsDocument['liveOrderTypes'] => {
+  const raw = text(value);
+  const entries = raw === undefined ? [] : listEntries(raw);
+  const parsed = entries.map((entry) => orderTypes.find((orderType) => orderType === entry));
+  if (entries.length === 0 || parsed.some((entry) => entry === undefined)) {
+    throw new Error(
+      `--order-types must list ${alternatives(orderTypes)}, or both, separated by commas.`,
+    );
+  }
+  return sortedUnique(parsed.filter((entry) => entry !== undefined));
+};
+
+const instrumentsFrom = (source: RecordValue): CapabilityControlsDocument['instruments'] => {
+  const raw = text(source.instruments);
+  const anyInstrument = source.anyInstrument === true;
+  if (anyInstrument && raw === undefined) return { kind: 'any' };
+  if (anyInstrument || raw === undefined) {
+    throw new Error('Choose exactly one of --instruments or --any-instrument.');
+  }
+  const instrumentIds = sortedUnique(listEntries(raw));
+  const parsed = CapabilityControlsDocumentSchema.shape.instruments.safeParse({
+    kind: 'list',
+    instrumentIds,
+  });
+  if (!parsed.success) {
+    throw new Error('--instruments must list product IDs such as BTC-USD, separated by commas.');
+  }
+  return parsed.data;
+};
+
+const amountFrom = (value: string, message: string) => {
+  const parsed = DecimalSchema.safeParse(value);
+  if (!parsed.success) throw new Error(message);
+  return parsed.data;
+};
+
+const windowFrom = (value: string, message: string): number => {
+  const milliseconds = durationMilliseconds(value);
+  if (milliseconds === undefined) throw new Error(message);
+  return milliseconds;
+};
+
+const windowed = (value: unknown, flag: string, unit: string) => {
+  const message = `${flag} must be unbounded or <${unit}>/<duration>, such as 500/1d.`;
+  const raw = text(value);
+  if (raw === undefined) throw new Error(message);
+  if (raw === 'unbounded') return { kind: 'unbounded' as const };
+  const [amount, window, ...rest] = raw.split('/');
+  if (amount === undefined || window === undefined || rest.length > 0) throw new Error(message);
+  return { kind: 'value' as const, amount, windowMilliseconds: windowFrom(window, message) };
+};
+
+const perOrderFrom = (value: unknown): Limits['perOrderNotional'] => {
+  const message = '--per-order must be unbounded or a decimal amount such as 250.';
+  const raw = text(value);
+  if (raw === undefined) throw new Error(message);
+  if (raw === 'unbounded') return { kind: 'unbounded' };
+  return { kind: 'value', notional: amountFrom(raw, message) };
+};
+
+const rollingNotionalFrom = (value: unknown): Limits['rollingNotional'] => {
+  const limit = windowed(value, '--rolling-notional', 'amount');
+  if (limit.kind === 'unbounded') return limit;
+  return {
+    kind: 'value',
+    notional: amountFrom(
+      limit.amount,
+      '--rolling-notional must use a decimal amount such as 500/1d.',
+    ),
+    windowMilliseconds: limit.windowMilliseconds,
+  };
+};
+
+const rollingOrderCountFrom = (value: unknown): Limits['rollingOrderCount'] => {
+  const limit = windowed(value, '--rolling-orders', 'count');
+  if (limit.kind === 'unbounded') return limit;
+  const count = /^[1-9][0-9]*$/u.test(limit.amount) ? Number(limit.amount) : undefined;
+  if (count === undefined || !Number.isSafeInteger(count)) {
+    throw new Error('--rolling-orders must use a positive whole count such as 20/1d.');
+  }
+  return { kind: 'value', count, windowMilliseconds: limit.windowMilliseconds };
+};
+
+const enabledDocumentFrom = (options: unknown): CapabilityControlsDocument => {
+  const source = record(options) ?? {};
+  return {
+    liveExecutionEnabled: true,
+    allowLiveTrading: true,
+    liveOrderTypes: orderTypesFrom(source.orderTypes),
+    instruments: instrumentsFrom(source),
+    limits: {
+      perOrderNotional: perOrderFrom(source.perOrder),
+      rollingNotional: rollingNotionalFrom(source.rollingNotional),
+      rollingOrderCount: rollingOrderCountFrom(source.rollingOrders),
+    },
+    weakRecovery: source.acceptWeakRecovery === true ? 'accepted' : 'refused',
+  };
+};
+
+const unreadableDocument =
+  '--document must name a JSON file holding one capability controls document.';
+
+const wireDocumentFrom = (options: unknown): WireDocument => {
+  let document: RecordValue;
+  try {
+    document = documentFromFile(record(options)?.document);
+  } catch (cause) {
+    throw new Error(unreadableDocument, { cause });
+  }
+  const parsed = CapabilityControlsDocumentWireSchema.safeParse(document);
+  if (!parsed.success) throw new Error(unreadableDocument);
+  return parsed.data;
+};
+
+export const registerCapabilityControlsCommands = (
+  program: Command,
+  bind: CuratedBinder<CapabilityControlsCommand>,
+): void => {
+  const controls = program
+    .command('capability-controls')
+    .description('Show, enable, request, narrow, and disable live capability controls');
+  bind(controls.command('show <bindingId>').option('--secret-fd <fd>'), (bindingId, options) => ({
+    command: { kind: 'capability-controls-show', bindingId: anyBindingId(bindingId) },
+    secretFd: secretFd(options),
+  }));
+  bind(
+    controls
+      .command('enable-live <bindingId>')
+      .option('--order-types <limit,market>')
+      .option('--instruments <BTC-USD,...>')
+      .option('--any-instrument')
+      .option('--per-order <amount|unbounded>')
+      .option('--rolling-notional <amount/duration|unbounded>')
+      .option('--rolling-orders <count/duration|unbounded>')
+      .option('--accept-weak-recovery', 'accept weak recovery; without it the controls refuse it')
+      .option('--secret-fd <fd>'),
+    (bindingId, options) => ({
+      command: {
+        kind: 'capability-controls-enable-live',
+        bindingId: connectionBindingId(bindingId),
+        document: enabledDocumentFrom(options),
+      },
+      secretFd: secretFd(options),
+    }),
+  );
+  bind(
+    controls.command('request <bindingId>').option('--document <file>').option('--secret-fd <fd>'),
+    (bindingId, options) => ({
+      command: {
+        kind: 'capability-controls-request',
+        bindingId: connectionBindingId(bindingId),
+        document: wireDocumentFrom(options),
+      },
+      secretFd: secretFd(options),
+    }),
+  );
+  bind(
+    controls.command('narrow <bindingId>').option('--document <file>').option('--secret-fd <fd>'),
+    (bindingId, options) => ({
+      command: {
+        kind: 'capability-controls-narrow',
+        bindingId: connectionBindingId(bindingId),
+        document: wireDocumentFrom(options),
+      },
+      secretFd: secretFd(options),
+    }),
+  );
+  bind(
+    controls.command('disable <bindingId>').option('--secret-fd <fd>'),
+    (bindingId, options) => ({
+      command: { kind: 'capability-controls-disable', bindingId: connectionBindingId(bindingId) },
+      secretFd: secretFd(options),
+    }),
+  );
+};
+
+type CurrentControls =
+  | { readonly kind: 'controls'; readonly document: WireDocument; readonly version: number }
+  | { readonly kind: 'answered'; readonly result: RecordValue }
+  | { readonly kind: 'malformed' };
+
+type ReadOutput = ReturnType<typeof capabilityControlsReadContract.output.parse>;
+
+type NarrowOutput = ReturnType<typeof capabilityControlsNarrowContract.output.parse>;
+
+const readOutputKinds: Readonly<Record<ReadOutput['kind'], true>> = { controls: true };
+
+const narrowOutputKinds: Readonly<Record<NarrowOutput['kind'], true>> = {
+  narrowed: true,
+  version_conflict: true,
+  not_narrower: true,
+};
+
+type UnusableControls = Exclude<CurrentControls, { readonly kind: 'controls' }>;
+
+const otherAnswer = (
+  response: unknown,
+  contractKinds: Readonly<Record<string, true>>,
+): UnusableControls => {
+  const result = record(response);
+  if (result === undefined || containsSecretField(result)) return { kind: 'malformed' };
+  const kind = text(result.kind);
+  return kind !== undefined && Object.hasOwn(contractKinds, kind)
+    ? { kind: 'malformed' }
+    : { kind: 'answered', result };
+};
+
+const readControls = (
+  connection: CuratedConnection,
+  bindingId: string,
+): Effect.Effect<CurrentControls, unknown> =>
+  Effect.gen(function* () {
+    const response = yield* changeState(
+      connection,
+      succeededOrReported,
+      capabilityControlsReadContract.operationId,
+      { bindingIds: [bindingId] },
+    );
+    const parsed = capabilityControlsReadContract.output.safeParse(response);
+    if (!parsed.success) {
+      return otherAnswer(response, readOutputKinds);
+    }
+    const [entry, ...rest] = parsed.data.controls;
+    if (entry === undefined || rest.length > 0 || entry.bindingId !== bindingId) {
+      return { kind: 'malformed' };
+    }
+    if (entry.kind === 'none') return { kind: 'answered', result: parsed.data };
+    return { kind: 'controls', document: entry.document, version: entry.version };
+  });
+
+const formatWindow = (milliseconds: number): string => {
+  if (milliseconds % 86_400_000 === 0) return `${String(milliseconds / 86_400_000)}d`;
+  if (milliseconds % 3_600_000 === 0) return `${String(milliseconds / 3_600_000)}h`;
+  if (milliseconds % 60_000 === 0) return `${String(milliseconds / 60_000)}m`;
+  return `${String(milliseconds)}ms`;
+};
+
+const listText = (values: readonly string[]): string =>
+  values.length === 0 ? 'none' : values.join(',');
+
+const limitText = (limit: WireDocument['limits'][keyof WireDocument['limits']]): string => {
+  if (limit.kind !== 'value') return limit.kind;
+  const amount = 'notional' in limit ? limit.notional : String(limit.count);
+  return 'windowMilliseconds' in limit
+    ? `${amount}/${formatWindow(limit.windowMilliseconds)}`
+    : amount;
+};
+
+const fieldText: Readonly<Record<CapabilityControlField, (document: WireDocument) => string>> = {
+  liveExecutionEnabled: (document) => String(document.liveExecutionEnabled),
+  allowLiveTrading: (document) => String(document.allowLiveTrading),
+  liveOrderTypes: (document) => listText(document.liveOrderTypes),
+  instruments: (document) =>
+    document.instruments.kind === 'any' ? 'any' : listText(document.instruments.instrumentIds),
+  'limits.perOrderNotional': (document) => limitText(document.limits.perOrderNotional),
+  'limits.rollingNotional': (document) => limitText(document.limits.rollingNotional),
+  'limits.rollingOrderCount': (document) => limitText(document.limits.rollingOrderCount),
+  weakRecovery: (document) => document.weakRecovery,
+};
+
+const inlineInstrumentLimit = 8;
+
+const proposedControlLines = (
+  bindingId: string,
+  document: WireDocument,
+): { readonly above: readonly TermsText[]; readonly terms: readonly TermsText[] } => {
+  const listed = document.instruments.kind === 'list' ? document.instruments.instrumentIds : [];
+  const listedAbove = listed.length > inlineInstrumentLimit;
+  const title = literal('Proposed capability controls');
+  const controls = [
+    ...CAPABILITY_CONTROL_FIELDS.map((field) =>
+      field === 'instruments' && listedAbove
+        ? joined(literal('instruments: '), numeral(listed.length), literal(' listed above'))
+        : joined(literal(field), literal(': '), token(fieldText[field](document))),
+    ),
+    joined(literal('Binding: '), token(bindingId)),
+  ];
+  return {
+    above: listedAbove
+      ? [title, joined(literal('Proposed instruments: '), token(listText(listed)))]
+      : [title],
+    terms: controls,
+  };
+};
+
+const controlLines = (
+  bindingId: string,
+  current: { readonly document: WireDocument; readonly version: number },
+): string[] => [
+  `Binding: ${bindingId}`,
+  `Version: ${String(current.version)}`,
+  ...CAPABILITY_CONTROL_FIELDS.map((field) => `${field}: ${fieldText[field](current.document)}`),
+];
+
+const answeredWith = (runtime: CapabilityControlsRuntime, current: UnusableControls): number => {
+  switch (current.kind) {
+    case 'answered':
+      return refused(runtime, current.result);
+    case 'malformed':
+      return malformed(runtime);
+  }
+};
+
+const show = (
+  command: Extract<CapabilityControlsCommand, { readonly kind: 'capability-controls-show' }>,
+  runtime: CapabilityControlsRuntime,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const current = yield* readControls(connection, command.bindingId);
+    if (current.kind !== 'controls') return answeredWith(runtime, current);
+    output(runtime, {
+      kind: 'controls',
+      bindingId: command.bindingId,
+      document: current.document,
+      version: current.version,
+    });
+    for (const line of controlLines(command.bindingId, current)) {
+      runtime.afterOutput(`${line}\n`);
+    }
+    return 0;
+  });
+
+const confirm = (
+  runtime: CapabilityControlsRuntime,
+  shown: { readonly terms: readonly TermsText[]; readonly disclosures: readonly Disclosure[] },
+): Effect.Effect<TermsConfirmation> =>
+  confirmTerms(runtime, {
+    kind: 'one-screen',
+    terms: shown.terms,
+    disclosures: shown.disclosures.map((disclosure) => literal(disclosure.text)),
+    prompt: confirmationPrompt,
+    phrase: confirmationWord,
+  });
+
+const disclosuresFor = (weakRecovery: WireDocument['weakRecovery']): readonly Disclosure[] =>
+  weakRecovery === 'accepted'
+    ? [LIVE_EXECUTION_DISCLOSURE, WEAK_RECOVERY_DISCLOSURE]
+    : [LIVE_EXECUTION_DISCLOSURE];
+
+const declinedAcceptance = (
+  runtime: CapabilityControlsRuntime,
+  input: {
+    readonly result: RecordValue;
+    readonly notDone: string;
+    readonly confirmation: DeclinedConfirmation;
+  },
+): number => reportDeclined(runtime, { ...input, phrase: confirmationWord });
+
+export type CapabilityControlsProposal = Extract<
+  ReturnType<typeof ControlChangeProposalV2WireSchema.parse>,
+  { readonly kind: 'change_capability_controls' }
+>;
+
+export const confirmCapabilityControlsAcceptance = (
+  runtime: CapabilityControlsRuntime,
+  input: { readonly requestId: string; readonly proposal: CapabilityControlsProposal },
+): Effect.Effect<AcceptanceConfirmation> => {
+  const { bindingId, document } = input.proposal;
+  return confirmRequestAcceptance(runtime, {
+    requestId: input.requestId,
+    proposal: input.proposal,
+    kind: 'one-screen',
+    ...proposedControlLines(bindingId, document),
+    disclosures: disclosuresFor(document.weakRecovery).map((disclosure) =>
+      literal(disclosure.text),
+    ),
+    prompt: confirmationPrompt,
+    phrase: confirmationWord,
+  });
+};
+
+const capabilityControlsProposal = (input: {
+  readonly bindingId: string;
+  readonly document: WireDocument;
+  readonly expectedVersion: number;
+}): RecordValue => ({ kind: 'change_capability_controls', ...input });
+
+const refusalReason = (acceptance: ControlChangeAcceptance): string | undefined => {
+  const result =
+    acceptance.kind === 'rejected'
+      ? acceptance.result
+      : acceptance.kind === 'decided'
+        ? record(acceptance.decision)
+        : undefined;
+  return text(result?.reason) ?? text(result?.kind);
+};
+
+const enableLive = (
+  command: Extract<CapabilityControlsCommand, { readonly kind: 'capability-controls-enable-live' }>,
+  runtime: CapabilityControlsRuntime,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const current = yield* readControls(connection, command.bindingId);
+    if (current.kind !== 'controls') return answeredWith(runtime, current);
+    const confirmation = yield* confirm(runtime, {
+      terms: [],
+      disclosures: disclosuresFor(command.document.weakRecovery),
+    });
+    if (confirmation !== 'confirmed') {
+      return declinedAcceptance(runtime, {
+        result: { kind: 'enable-live-declined', bindingId: command.bindingId },
+        notDone: 'Live execution was not enabled.',
+        confirmation,
+      });
+    }
+    const acceptance = yield* createAndAcceptControlChange(connection, {
+      proposal: capabilityControlsProposal({
+        bindingId: command.bindingId,
+        document: command.document,
+        expectedVersion: current.version,
+      }),
+      keyPrefix: 'capability-controls',
+    });
+    const exitCode = reportControlChangeAcceptance(runtime, acceptance, {
+      subject: 'Live execution',
+      pendingKind: 'capability-controls-pending',
+      decided: (requestId) => ({
+        kind: 'capability-controls-changed',
+        requestId,
+        bindingId: command.bindingId,
+      }),
+    });
+    const reason = refusalReason(acceptance);
+    if (exitCode === 2 && reason !== undefined) {
+      runtime.afterOutput(`Live execution was not enabled: ${reason}.\n`);
+    }
+    return exitCode;
+  });
+
+const request = (
+  command: Extract<CapabilityControlsCommand, { readonly kind: 'capability-controls-request' }>,
+  runtime: CapabilityControlsRuntime,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const current = yield* readControls(connection, command.bindingId);
+    if (current.kind !== 'controls') return answeredWith(runtime, current);
+    const identity = durableIdentity('capability-controls');
+    const created = yield* changeState(
+      connection,
+      succeededOrReported,
+      CONTROL_CHANGE_CREATE_OPERATION,
+      {
+        ...identity,
+        proposal: capabilityControlsProposal({
+          bindingId: command.bindingId,
+          document: command.document,
+          expectedVersion: current.version,
+        }),
+      },
+      identity,
+    );
+    const result = record(created);
+    if (result === undefined) return malformed(runtime);
+    if (result.kind !== 'accepted') return refused(runtime, result);
+    const requestId = text(record(result.request)?.id);
+    if (requestId === undefined || containsSecretField(result)) return malformed(runtime);
+    output(runtime, { kind: 'capability-controls-requested', requestId });
+    runtime.afterOutput(
+      `Decide the request with: stendar requests decide ${requestId} --accept or --reject\n`,
+    );
+    return 0;
+  });
+
+const narrowTo = (
+  runtime: CapabilityControlsRuntime,
+  connection: CuratedConnection,
+  input: {
+    readonly bindingId: string;
+    readonly document: WireDocument;
+    readonly expectedVersion: number;
+  },
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const identity = durableIdentity('capability-controls-narrow');
+    const response = yield* changeState(
+      connection,
+      succeededOrReported,
+      capabilityControlsNarrowContract.operationId,
+      { ...identity, ...input },
+      identity,
+    );
+    const parsed = capabilityControlsNarrowContract.output.safeParse(response);
+    if (!parsed.success) {
+      return answeredWith(runtime, otherAnswer(response, narrowOutputKinds));
+    }
+    output(runtime, parsed.data);
+    if (parsed.data.kind !== 'narrowed') return 2;
+    for (const line of controlLines(input.bindingId, parsed.data)) {
+      runtime.afterOutput(`${line}\n`);
+    }
+    return 0;
+  });
+
+const narrow = (
+  command: Extract<
+    CapabilityControlsCommand,
+    { readonly kind: 'capability-controls-narrow' | 'capability-controls-disable' }
+  >,
+  runtime: CapabilityControlsRuntime,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const current = yield* readControls(connection, command.bindingId);
+    if (current.kind !== 'controls') return answeredWith(runtime, current);
+    const document =
+      command.kind === 'capability-controls-narrow'
+        ? command.document
+        : { ...current.document, liveExecutionEnabled: false, allowLiveTrading: false };
+    return yield* narrowTo(runtime, connection, {
+      bindingId: command.bindingId,
+      document,
+      expectedVersion: current.version,
+    });
+  });
+
+export const runCapabilityControlsCommand = (
+  command: CapabilityControlsCommand,
+  runtime: CapabilityControlsRuntime,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> => {
+  switch (command.kind) {
+    case 'capability-controls-show':
+      return show(command, runtime, connection);
+    case 'capability-controls-enable-live':
+      return enableLive(command, runtime, connection);
+    case 'capability-controls-request':
+      return request(command, runtime, connection);
+    case 'capability-controls-narrow':
+    case 'capability-controls-disable':
+      return narrow(command, runtime, connection);
+  }
+};

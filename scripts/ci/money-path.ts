@@ -1,0 +1,199 @@
+import { execFileSync } from 'node:child_process';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { contains, modulesPath, readModules, registrationInventoryInputs } from './modules.ts';
+import { createTypeScriptImportResolver } from './typescript-import-resolver.ts';
+
+type ModuleRecord = ReturnType<typeof readModules>[number];
+
+export type MarkedModule = {
+  readonly id: string;
+  readonly kinds: readonly string[];
+  readonly roots: readonly string[];
+};
+
+export type ModuleTouch = {
+  readonly module: string;
+  readonly kinds: readonly string[];
+  readonly file: string;
+  readonly importedBy: string | null;
+};
+
+const markings = [
+  { field: 'moneyPath', kind: 'money path' },
+  { field: 'custody', kind: 'custody' },
+] as const;
+const sourceFilePattern = /\.(?:[cm]?ts|tsx|[cm]?js)$/;
+const declarationFilePattern = /\.d\.[cm]?ts$/;
+const testFile = /(?:^|\/)(?:tests?|__tests__)\/|\.test\.[cm]?[jt]sx?$/;
+const documentationPattern = /\.mdx?$/;
+
+export class MoneyPathError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MoneyPathError';
+  }
+}
+
+export function markedModules(modules: readonly ModuleRecord[]): MarkedModule[] {
+  const marked = modules.flatMap((entry): MarkedModule[] => {
+    const kinds = markings.flatMap(({ field, kind }) => (entry[field] === true ? [kind] : []));
+    return kinds.length === 0 ? [] : [{ id: entry.id, kinds, roots: entry.roots }];
+  });
+  if (marked.length === 0)
+    throw new MoneyPathError(
+      `${modulesPath} marks no module moneyPath or custody; restore the markings`,
+    );
+  return marked;
+}
+
+function ownerOf(file: string, modules: readonly MarkedModule[]): MarkedModule | undefined {
+  return modules.find((module) => module.roots.some((root) => contains(root, file)));
+}
+
+export function isImportScanned(file: string): boolean {
+  return sourceFilePattern.test(file) && !declarationFilePattern.test(file) && !testFile.test(file);
+}
+
+export function reviewedModuleTouches({
+  changedFiles,
+  modules,
+  trackedFiles,
+  importsOf,
+}: {
+  readonly changedFiles: readonly string[];
+  readonly modules: readonly MarkedModule[];
+  readonly trackedFiles: readonly string[];
+  readonly importsOf: (file: string) => readonly string[];
+}): ModuleTouch[] {
+  const reviewed = changedFiles.filter((file) => !documentationPattern.test(file));
+  const touches: ModuleTouch[] = [];
+  const reached = new Set<string>();
+  for (const file of reviewed) {
+    if (registrationInventoryInputs.includes(file)) {
+      touches.push({
+        module: 'registration-inventory',
+        kinds: ['custody'],
+        file,
+        importedBy: null,
+      });
+      reached.add(file);
+      continue;
+    }
+    const owner = ownerOf(file, modules);
+    if (owner) {
+      touches.push({ module: owner.id, kinds: owner.kinds, file, importedBy: null });
+      reached.add(file);
+    }
+  }
+  const pending = new Set(reviewed.filter((file) => !reached.has(file)));
+  if (pending.size === 0) return touches;
+  for (const importer of trackedFiles) {
+    if (pending.size === 0) break;
+    const owner = ownerOf(importer, modules);
+    if (!owner || !isImportScanned(importer)) continue;
+    for (const imported of importsOf(importer)) {
+      if (!pending.has(imported)) continue;
+      pending.delete(imported);
+      touches.push({ module: owner.id, kinds: owner.kinds, file: imported, importedBy: importer });
+    }
+  }
+  return touches;
+}
+
+export function repositoryImports(repoRoot: string): (file: string) => string[] {
+  const resolver = createTypeScriptImportResolver({ repoRoot });
+  return (file) =>
+    resolver
+      .resolve(file)
+      .flatMap((edge) =>
+        edge.kind === 'repository' ? [edge.resolvedFile, ...edge.reExportChain] : [],
+      );
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 64 * 1024 * 1024,
+  });
+}
+
+function commitOf(cwd: string, revision: string): string {
+  try {
+    return git(cwd, 'rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`).trim();
+  } catch {
+    throw new MoneyPathError(`${revision}: not a commit in this clone; fetch it first`);
+  }
+}
+
+export function changedFilesBetween({
+  cwd,
+  base,
+  head,
+}: {
+  readonly cwd: string;
+  readonly base: string;
+  readonly head: string;
+}): string[] {
+  const mergeBases = git(cwd, 'merge-base', '--all', base, head).trim().split('\n');
+  const [mergeBase] = mergeBases;
+  if (mergeBases.length !== 1 || mergeBase === undefined || mergeBase === '')
+    throw new MoneyPathError(`${base} and ${head} need exactly one merge base`);
+  return git(cwd, 'diff', '--no-renames', '--name-only', '-z', `${mergeBase}..${head}`, '--')
+    .split('\0')
+    .filter(Boolean);
+}
+
+export function checkMoneyPath({
+  cwd,
+  base,
+  head = 'HEAD',
+}: {
+  readonly cwd: string;
+  readonly base: string | undefined;
+  readonly head?: string | undefined;
+}): ModuleTouch[] {
+  if (typeof base !== 'string' || base === '')
+    throw new MoneyPathError('usage: pnpm money-path <base> [head]');
+  const baseCommit = commitOf(cwd, base);
+  const headCommit = commitOf(cwd, head);
+  if (git(cwd, 'rev-parse', 'HEAD').trim() !== headCommit)
+    throw new MoneyPathError(`check out ${headCommit} first; imports are read from the checkout`);
+  if (git(cwd, 'status', '--porcelain=v1', '--untracked-files=no'))
+    throw new MoneyPathError(
+      'commit or stash tracked changes first; imports are read from the checkout',
+    );
+  return reviewedModuleTouches({
+    changedFiles: changedFilesBetween({ cwd, base: baseCommit, head: headCommit }),
+    modules: markedModules(readModules(cwd)),
+    trackedFiles: git(cwd, 'ls-files', '-z').split('\0').filter(Boolean),
+    importsOf: repositoryImports(cwd),
+  });
+}
+
+export function formatTouches(touches: readonly ModuleTouch[]): string {
+  if (touches.length === 0) return 'money path: no\n';
+  const lines = touches.map(
+    ({ module, kinds, file, importedBy }) =>
+      `${module} (${kinds.join(', ')}): ${file}${importedBy !== null && importedBy !== '' ? `, imported by ${importedBy}` : ''}`,
+  );
+  return `money path: yes\n${lines.join('\n')}\n`;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const [base, head, ...extra] = process.argv.slice(2);
+  try {
+    if (extra.length > 0) throw new MoneyPathError('usage: pnpm money-path <base> [head]');
+    const touches = checkMoneyPath({ cwd: process.cwd(), base, head });
+    process.stdout.write(formatTouches(touches));
+    process.exitCode = touches.length > 0 ? 0 : 1;
+  } catch (error) {
+    process.stderr.write(
+      `money path: error: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    process.exitCode = 2;
+  }
+}

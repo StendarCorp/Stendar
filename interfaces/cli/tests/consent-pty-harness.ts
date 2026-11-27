@@ -1,0 +1,763 @@
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Command } from 'commander';
+import { Effect } from 'effect';
+import { MessagingDecisionSettingsSchema } from '@stendar/control/authority/messaging';
+import {
+  decisionMaterialDigest,
+  type DecisionMaterial,
+} from '@stendar/control/authority/proposals';
+import {
+  executeCuratedCommand,
+  messagingRuntime,
+  relayRuntime,
+  type CuratedConnection,
+} from '../src/integration/curated.ts';
+import { runRelayCommand } from '../src/integration/curated-relay.ts';
+import { registerCapabilityControlsCommands } from '../src/integration/curated-capability-controls.ts';
+import {
+  runMessagingCommand,
+  type MessagingCommand,
+  type MessagingConnection,
+} from '../src/integration/curated-messaging.ts';
+import type { IntegrationRuntime } from '../src/integration/execute.ts';
+import { runIntegrationArgv } from '../src/integration/index.ts';
+import { localCredentialStore } from '../src/integration/credential-store.ts';
+import { agentClientDefaultScopes } from '../src/integration/agent-credential-issuance.ts';
+import { runMcpSetupCommand } from '../src/integration/mcp-setup.ts';
+import { nodeStateFileSystem } from '@stendar/control/resources/state-file';
+import { agentCredentialFile, parseAgentCredentialName } from '@stendar/control/lifecycle';
+import {
+  loginPassphrasePrompt,
+  markerGate,
+  type PassphraseSource,
+} from '../src/integration/login-passphrase.ts';
+import { preparatoryCalls } from './consent-inventory.ts';
+import {
+  heldMarker,
+  holdSignal,
+  naturalExit,
+  holdUntilReleased,
+  streamedInputArgument,
+  streamingStartsMarker,
+  streamingStopsMarker,
+  widenQuietWindowWhenStreamed,
+} from './pty-driver.ts';
+
+const consentSites = [
+  'emergency',
+  'policy',
+  'credential-issue',
+  'credential-scopes',
+  'route-management',
+  'capability-controls-accept',
+  'capability-controls-enable-live',
+  'valuation',
+  'standing-authorization-accept',
+  'standing-authorization-request',
+  'telegram-connect',
+  'telegram-decisions',
+  'relay-pair',
+  'login-marker',
+  'setup-route',
+  'setup-recovery-codes',
+  'setup-unlock-strength',
+  'proposal-approve',
+  'mcp-setup-attendance',
+  'proposal-review',
+] as const;
+
+type ConsentSite = (typeof consentSites)[number];
+
+const [siteArgument, reportPath, inputArgument] = process.argv.slice(2);
+widenQuietWindowWhenStreamed();
+const site = consentSites.find((candidate) => candidate === siteArgument);
+if (site === undefined || reportPath === undefined) process.exit(2);
+
+const requestId = `ccr_${'a'.repeat(32)}`;
+const bindingId = `con_${'b'.repeat(32)}`;
+const channelId = `mch_${'a'.repeat(32)}`;
+const revisionDigest = 'a'.repeat(64);
+const botTokenFd = 7;
+const actionId = `act_${'c'.repeat(32)}`;
+const planDigest = 'b'.repeat(64);
+const pairingId = `rpr_${'d'.repeat(32)}`;
+const issuedCredentialId = `ncr_${'1'.repeat(32)}`;
+
+const decisionMaterial: DecisionMaterial = {
+  revision: 'decision-material.v1',
+  effectType: 'exchange_order',
+  title: 'Buy 0.1 BTC-USD',
+  lines: [
+    { label: 'Account', value: `acct_${'d'.repeat(32)}`, disclosureClass: 'identifier' },
+    { label: 'Side', value: 'buy', disclosureClass: 'terms' },
+    { label: 'Quantity', value: '0.1', disclosureClass: 'terms' },
+  ],
+  consequences: 'Places one market order on the venue.',
+  feeExplanation: 'Fees are at most 1 USD.',
+  expiresAt: '2026-12-31T00:00:00.000Z',
+};
+
+const standingDocument = {
+  subject: { principalKind: 'agent', principalId: 'agent-7' },
+  workspaceId: 'ws-main',
+  effectType: 'exchange',
+  accounts: { kind: 'list', values: ['acct-1'] },
+  instruments: { kind: 'any' },
+  sides: { kind: 'any' },
+  executionPostures: { kind: 'any' },
+  executionBindings: { kind: 'any' },
+  perActionNotional: { kind: 'unbounded' },
+  rollingNotional: { kind: 'bounded', amount: '1000', windowMilliseconds: 86_400_000 },
+  rollingCount: { kind: 'bounded', count: 5, windowMilliseconds: 86_400_000 },
+  expiry: { kind: 'at', expiresAt: '2026-12-31T00:00:00.000Z' },
+  composition: { kind: 'standalone_only' },
+  uncertainty: { kind: 'none' },
+};
+
+const capabilityControlsDocument = {
+  liveExecutionEnabled: true,
+  allowLiveTrading: true,
+  liveOrderTypes: ['market'],
+  instruments: { kind: 'list', instrumentIds: ['ETH-USD'] },
+  limits: {
+    perOrderNotional: { kind: 'value', notional: '250' },
+    rollingNotional: { kind: 'value', notional: '500', windowMilliseconds: 86_400_000 },
+    rollingOrderCount: { kind: 'value', count: 20, windowMilliseconds: 3_600_000 },
+  },
+  weakRecovery: 'refused',
+};
+
+const defaultControlsDocument = {
+  liveExecutionEnabled: false,
+  allowLiveTrading: false,
+  liveOrderTypes: [],
+  instruments: { kind: 'list', instrumentIds: [] },
+  limits: {
+    perOrderNotional: { kind: 'unset' },
+    rollingNotional: { kind: 'unset' },
+    rollingOrderCount: { kind: 'unset' },
+  },
+  weakRecovery: 'refused',
+};
+
+const matchesAll = {
+  effectTypes: { kind: 'any' },
+  accounts: { kind: 'any' },
+  instruments: { kind: 'any' },
+  sides: { kind: 'any' },
+  executionPostures: { kind: 'any' },
+};
+
+const scopes = ['account:read', 'audit:read', 'proposal:create', 'execution:read'];
+
+const proposals: Readonly<Partial<Record<ConsentSite, unknown>>> = {
+  emergency: {
+    kind: 'grant_emergency_authority',
+    capability: 'resume',
+    scope: { kind: 'workspace', workspaceId: 'ws-main' },
+  },
+  policy: {
+    kind: 'change_policy',
+    expectedRevision: 4,
+    document: {
+      defaultDecision: 'deny',
+      rules: Array.from({ length: 4 }, (_unused, index) => ({
+        kind: 'effect_rule',
+        name: `allow-${String(index + 1)}`,
+        match: matchesAll,
+        result: 'allow',
+        perActionLimit: { maximumWorstCaseNotional: String(index + 1), onExceed: 'deny' },
+      })),
+    },
+  },
+  'credential-issue': {
+    kind: 'issue_credential',
+    principalKind: 'agent',
+    displayName: 'research worker',
+    scopes,
+    expiresAt: '2026-12-16T14:00:00.000Z',
+  },
+  'credential-scopes': {
+    kind: 'change_credential_scopes',
+    credentialId: 'cred_worker',
+    scopes,
+    expectedCredentialVersion: 3,
+  },
+  'route-management': {
+    kind: 'change_route_management_grant',
+    targetHumanId: 'human-2',
+    change: 'grant',
+    expectedGrantVersion: 1,
+  },
+  'capability-controls-accept': {
+    kind: 'change_capability_controls',
+    bindingId,
+    document: capabilityControlsDocument,
+    expectedVersion: 0,
+  },
+  valuation: {
+    kind: 'change_valuation_settings',
+    setting: { asset: 'USDC', connectorId: 'coinbase-advanced-trade', enabled: true },
+    expectedVersion: 0,
+  },
+  'standing-authorization-accept': {
+    kind: 'create_standing_authorization',
+    document: standingDocument,
+  },
+};
+
+const pendingRequest = {
+  id: requestId,
+  state: 'pending',
+  recordVersion: 1,
+  revisionDigest,
+  decisionEpoch: 1,
+  assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
+};
+
+const telegramChannels = (current: ConsentSite) =>
+  current === 'telegram-connect'
+    ? {
+        kind: 'channels',
+        channels: [
+          {
+            channelId,
+            channelKind: 'telegram',
+            state: 'awaiting_confirmation',
+            version: 2,
+            pendingAccount: { platformUserId: 999_001, displayName: 'Someone Else' },
+          },
+        ],
+      }
+    : {
+        kind: 'channels',
+        channels: [
+          {
+            channelId,
+            channelKind: 'telegram',
+            state: 'active',
+            version: 3,
+            decisionSettings: { kind: 'notify' },
+          },
+        ],
+      };
+
+const unassigned = process.env.STENDAR_HARNESS_UNASSIGNED === '1';
+let routed = false;
+
+const answers = (operationId: string): unknown => {
+  switch (operationId) {
+    case 'authority.routing.retry':
+      routed = true;
+      return { kind: 'assigned' };
+    case 'authority.control-change.read':
+      return {
+        kind: 'visible',
+        request: {
+          ...pendingRequest,
+          ...(unassigned && !routed ? { assignment: null } : {}),
+          proposal: proposals[site],
+        },
+        prompt:
+          site === 'emergency' ? { requestId, actor: { kind: 'human', id: 'human-2' } } : null,
+      };
+    case 'authority.capability-controls.read':
+      return {
+        kind: 'controls',
+        controls: [{ kind: 'controls', bindingId, document: defaultControlsDocument, version: 0 }],
+      };
+    case 'authority.control-change.create':
+      return { kind: 'accepted', request: pendingRequest };
+    case 'authority.decision.begin':
+      return {
+        kind: 'begun',
+        challengeId: 'challenge-1',
+        challenge: 'Y2hhbGxlbmdl',
+        prompt: {
+          kind: 'decision-prompt',
+          requestVersion: 1,
+          revisionDigest,
+          route: { assignmentVersion: 1 },
+        },
+      };
+    case 'authority.decision.accept':
+      return {
+        kind: 'decided',
+        outcome: 'accepted',
+        credentialId: site === 'mcp-setup-attendance' ? issuedCredentialId : null,
+      };
+    case 'authority.issuance-secret.reveal':
+      return {
+        kind: 'revealed',
+        credentialId: issuedCredentialId,
+        secret: `stendar_credential_${issuedCredentialId}_${'S'.repeat(43)}`,
+      };
+    case 'authority.proposal-assignments.list':
+      return {
+        kind: 'listed',
+        proposals: [
+          {
+            actionId,
+            actionVersion: 1,
+            planDigest,
+            materialDigest: decisionMaterialDigest(decisionMaterial),
+            assignmentVersion: 1,
+            decisionEpoch: 1,
+            humanAuthorityEpoch: 1,
+            material: decisionMaterial,
+          },
+        ],
+        nextCursor: null,
+      };
+    case 'authority.proposal-decision.begin':
+      return {
+        kind: 'begun',
+        challengeId: 'challenge-1',
+        challenge: 'Y2hhbGxlbmdl',
+        expected: { actionVersion: 1, planDigest, assignmentVersion: 1 },
+        prompt: {
+          revision: 'proposal-decision-prompt.v1',
+          kind: 'decision-prompt',
+          requestId: actionId,
+          requestKind: decisionMaterial.effectType,
+          requestVersion: 1,
+          actor: { kind: 'agent', id: 'agent-1' },
+          route: {
+            selectorKey: 'default',
+            routeRevision: 1,
+            assignedHumanId: 'human-1',
+            assignmentVersion: 1,
+          },
+          expiresAt: '2026-12-31T00:00:00.000Z',
+          challengeExpiresAt: '2026-12-31T00:00:00.000Z',
+          disclosureDigest: decisionMaterialDigest(decisionMaterial),
+          revisionDigest: planDigest,
+          consequences: decisionMaterial.consequences,
+          authorityRequested: 'financial_authority',
+          allowedDecisions: ['approved_once', 'changes_requested', 'rejected'],
+          material: decisionMaterial,
+        },
+      };
+    case 'authority.proposal-decision.approve':
+      return { kind: 'decided', outcome: 'approved_once', actionId, version: 2 };
+    case 'messaging.channels.read':
+      return telegramChannels(site);
+    case 'messaging.channel.connect':
+      return {
+        kind: 'started',
+        channelId,
+        version: 1,
+        botUsername: 'stendar_test_bot',
+        startCode: 'AbCdEfGhIjKlMnOpQrStUv',
+        startCodeExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+      };
+    case 'messaging.channel.confirm':
+      return { kind: 'confirmed', channelId, version: 3 };
+    case 'messaging.channel.cancel':
+      return { kind: 'cancelled', channelId, version: 3 };
+    case 'messaging.channel.decision-settings.change':
+      return { kind: 'changed', channelId, version: 4 };
+    case 'relay.pairing.start':
+      return {
+        kind: 'started',
+        pairingId,
+        link: `https://relay.example.test/#${'Ab0_-c9Z'.repeat(28)}`,
+        expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      };
+    case 'relay.pairing.read':
+      return {
+        kind: 'awaiting_confirmation',
+        pairingId,
+        expiresAt: new Date(Date.now() + 600_000).toISOString(),
+        sas: '042817',
+      };
+    case 'relay.pairing.confirm':
+      return { kind: 'paired', channelId };
+    case 'relay.pairing.cancel':
+      return { kind: 'cancelled' };
+    default:
+      throw new Error(`unexpected operation ${operationId}`);
+  }
+};
+
+const operations: string[] = [];
+
+const connection: CuratedConnection & MessagingConnection = {
+  capabilities: async () => ({ kind: 'capabilities' }),
+  invoke: async (operationId: string) => {
+    operations.push(operationId);
+    return answers(operationId);
+  },
+  wait: async (input) => ({
+    kind: 'record-changed',
+    version: { value: input.lastObservedVersion + 1 },
+  }),
+  beginFreshChallenge: async () => ({
+    kind: 'challenge',
+    challengeId: 'challenge-1',
+    challenge: 'Y2hhbGxlbmdl',
+  }),
+  decisionSignature: () => 'decision-signature',
+  lastRequestId: () => undefined,
+  sessionProof: (methodId, _payload, proofRequestId) => ({
+    runtimeInstanceId: 'runtime-1',
+    sessionId: 'session-1',
+    use: { kind: 'method', methodId },
+    payloadDigest: 'a'.repeat(64),
+    requestId: proofRequestId,
+    clientTimestamp: '2026-11-20T12:00:30.000Z',
+    signature: 'proof-signature',
+  }),
+  session: { humanId: 'human-1', sessionId: 'session-1', runtimeInstanceId: 'runtime-1' },
+};
+
+const startingSize = /^(\d+)x(\d+)$/u.exec(process.env.STENDAR_HARNESS_TERMINAL ?? '');
+const sizeSignalWaitMilliseconds = 2000;
+const sizeSignalQuietMilliseconds = 200;
+
+if (startingSize !== null) {
+  const [, rows = '', columns = ''] = startingSize;
+  const signalled = new Promise<void>((resolve) => {
+    let quiet: NodeJS.Timeout | undefined;
+    const settle = (): void => {
+      clearTimeout(limit);
+      clearTimeout(quiet);
+      process.off('SIGWINCH', signalledOnce);
+      resolve();
+    };
+    const signalledOnce = (): void => {
+      clearTimeout(quiet);
+      quiet = setTimeout(settle, sizeSignalQuietMilliseconds);
+    };
+    const limit = setTimeout(settle, sizeSignalWaitMilliseconds);
+    process.on('SIGWINCH', signalledOnce);
+  });
+  spawnSync('stty', ['rows', rows, 'cols', columns], { stdio: ['inherit', 'ignore', 'ignore'] });
+  await signalled;
+}
+
+if (process.stdin.isTTY) {
+  process.stdout.write(
+    `<<TTY:${readlinkSync('/proc/self/fd/0')}>><<PID:${String(process.pid)}>>\n`,
+  );
+}
+
+const heldMilliseconds = 500;
+
+process.on(holdSignal, () => {
+  process.stdout.write(`${heldMarker}\n`);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, heldMilliseconds);
+});
+
+const streamed = inputArgument === streamedInputArgument;
+if (streamed) {
+  process.stdout.write(`${streamingStartsMarker}\n`);
+  await new Promise<void>((resolve) => {
+    process.stdin.once('readable', () => resolve());
+  });
+}
+
+const stallAfter = process.env.STENDAR_HARNESS_STALL_AFTER;
+const stallBefore = process.env.STENDAR_HARNESS_STALL_BEFORE;
+if (stallAfter !== undefined || stallBefore !== undefined) {
+  const writeStderr = process.stderr.write.bind(process.stderr);
+  let stalled = false;
+  process.stderr.write = ((chunk: string | Uint8Array, ...rest: never[]) => {
+    if (!stalled && stallBefore !== undefined && String(chunk).endsWith(stallBefore)) {
+      stalled = true;
+      process.stdout.write(`${heldMarker}\n`);
+      holdUntilReleased();
+    }
+    const written = writeStderr(chunk, ...rest);
+    if (!stalled && stallAfter !== undefined && String(chunk).endsWith(stallAfter)) {
+      stalled = true;
+      holdUntilReleased();
+    }
+    return written;
+  }) as typeof process.stderr.write;
+}
+
+const curatedRuntime = {
+  stdout: process.stdout,
+  stderr: process.stderr,
+  connect: () => connection,
+  writeDescriptor: () => undefined,
+  input: {
+    stdin: process.stdin,
+    stdinIsTTY: process.stdin.isTTY === true,
+    readFileDescriptor: () => Buffer.alloc(0),
+  },
+};
+
+const integrationRuntime: IntegrationRuntime = {
+  stdin: process.stdin,
+  stdout: process.stdout,
+  stderr: process.stderr,
+  env: {},
+  platform: process.platform,
+  stdinIsTTY: process.stdin.isTTY === true,
+  readFileDescriptor: ({ fd }) =>
+    fd === botTokenFd ? Buffer.from(`7000001:AAH${'q'.repeat(32)}\n`) : Buffer.alloc(0),
+  setExitCode: () => undefined,
+  exitCode: () => 0,
+};
+
+const enableLive = async (): Promise<number> => {
+  let exitCode = -1;
+  const program = new Command();
+  program.exitOverride();
+  registerCapabilityControlsCommands(program, (command, prepare) => {
+    command.action(async (...args: unknown[]) => {
+      exitCode = await executeCuratedCommand(prepare(...args).command, curatedRuntime);
+    });
+  });
+  await program.parseAsync(
+    [
+      'capability-controls',
+      'enable-live',
+      bindingId,
+      '--order-types',
+      'market',
+      '--instruments',
+      'ETH-USD',
+      '--per-order',
+      '250',
+      '--rolling-notional',
+      '500/1d',
+      '--rolling-orders',
+      '20/1h',
+    ],
+    { from: 'user' },
+  );
+  return exitCode;
+};
+
+const messagingCommand = (current: ConsentSite): MessagingCommand =>
+  current === 'telegram-connect'
+    ? { kind: 'messaging-telegram-connect', botTokenFd, confirmAccount: undefined }
+    : {
+        kind: 'messaging-telegram-decisions',
+        settings: MessagingDecisionSettingsSchema.parse({
+          kind: 'approve_and_reject',
+          cap: { kind: 'unbounded' },
+        }),
+        acceptWeakness: false,
+        confirmedNoLimit: new Set(),
+      };
+
+const markerSource: PassphraseSource = {
+  stdin: process.stdin,
+  stderr: process.stderr,
+  stdinIsTTY: process.stdin.isTTY === true,
+  readFileDescriptor: () => {
+    throw new Error('the confirmation uses the terminal');
+  },
+  env: { CLAUDECODE: '1' },
+  platform: process.platform,
+  controllingTerminal: () => undefined,
+};
+
+const markerConfirmed = async (): Promise<number> => {
+  const confirmation = await Effect.runPromise(
+    markerGate().confirm(markerSource, { kind: 'terminal' }),
+  );
+  if (confirmation.kind === 'confirmed') {
+    operations.push('login.marker.confirmed');
+    return 0;
+  }
+  process.stderr.write(`${confirmation.message}\n`);
+  return 2;
+};
+
+const unlockPassphrasePrompt = 'Unlock passphrase: ';
+
+const setupChoiceTaken = async (setup: {
+  readonly argv: readonly string[];
+  readonly reached: string;
+  readonly operation: string;
+}): Promise<number> => {
+  const root = mkdtempSync(join(tmpdir(), 'stendar-consent-setup-'));
+  const config = join(root, 'config');
+  const state = join(root, 'state');
+  for (const directory of [config, state, join(root, 'home'), join(root, 'tmp')]) {
+    mkdirSync(directory, { mode: 0o700 });
+  }
+  const write = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array, ...rest: never[]) => {
+    const written = write(chunk, ...rest);
+    if (process.stderr.isTTY !== true) process.stdout.write(chunk);
+    if (String(chunk).includes(setup.reached)) {
+      operations.push(setup.operation);
+      rmSync(root, { recursive: true, force: true });
+      reported(0);
+      process.exit(0);
+    }
+    return written;
+  }) as typeof process.stderr.write;
+  const exitCode = await runIntegrationArgv([...setup.argv], {
+    stdin: process.stdin,
+    stdout: process.stdout,
+    stderr: process.stderr,
+    stdinIsTTY: process.stdin.isTTY === true,
+    platform: process.platform,
+    env: {
+      HOME: join(root, 'home'),
+      TMPDIR: join(root, 'tmp'),
+      STENDAR_LOCAL_RUNTIME_CONFIG_DIR: config,
+      STENDAR_LOCAL_RUNTIME_STATE_DIR: state,
+      STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE: join(state, 'protected-secrets.enc.json'),
+      PATH: process.env.PATH,
+    },
+    spawnSetupDaemon: () => {
+      throw new Error('the consent harness never starts a daemon');
+    },
+  });
+  rmSync(root, { recursive: true, force: true });
+  return exitCode;
+};
+
+const attendanceAsked = async (): Promise<number> => {
+  const root = mkdtempSync(join(tmpdir(), 'stendar-consent-mcp-'));
+  const name = parseAgentCredentialName('claude-code');
+  if (name === undefined) throw new Error('fixture credential name is invalid');
+  const credentialFile = agentCredentialFile({ configDirectory: root, name });
+  try {
+    return await Effect.runPromise(
+      runMcpSetupCommand(
+        {
+          kind: 'mcp-setup',
+          client: 'claude-code',
+          name,
+          scopes: agentClientDefaultScopes,
+          scopesRequested: false,
+          attendance: { kind: 'ask' },
+          lifetimeMilliseconds: 86_400_000,
+          credentialFile,
+          launcher: '/usr/local/bin/stendar-mcp-stdio',
+          host: { kind: 'linux' },
+          target: { kind: 'own-account' },
+        },
+        {
+          stdout: process.stdout,
+          stderr: process.stderr,
+          connection,
+          now: () => Date.now(),
+          credentialStore: (setup) =>
+            localCredentialStore(setup.credentialFile, nodeStateFileSystem),
+          input: { stdin: process.stdin, stdinIsTTY: process.stdin.isTTY === true },
+        },
+      ),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+};
+
+const exitCodeOf = (current: ConsentSite): Promise<number> => {
+  switch (current) {
+    case 'mcp-setup-attendance':
+      return attendanceAsked();
+    case 'setup-route':
+      return setupChoiceTaken({
+        argv: ['setup', '--recovery-codes', 'decline'],
+        reached: unlockPassphrasePrompt,
+        operation: 'setup.choice.taken',
+      });
+    case 'setup-recovery-codes':
+      return setupChoiceTaken({
+        argv: ['setup', '--route', 'global'],
+        reached: unlockPassphrasePrompt,
+        operation: 'setup.choice.taken',
+      });
+    case 'setup-unlock-strength':
+      return setupChoiceTaken({
+        argv: ['setup', '--route', 'global', '--recovery-codes', 'decline'],
+        reached: loginPassphrasePrompt,
+        operation: 'setup.unlock-strength.accepted',
+      });
+    case 'login-marker':
+      return markerConfirmed();
+    case 'capability-controls-enable-live':
+      return enableLive();
+    case 'standing-authorization-request':
+      return executeCuratedCommand(
+        {
+          kind: 'standing-authorizations-request',
+          document: standingDocument,
+          expiryFilled: false,
+          confirmedNoLimit: new Set(),
+        },
+        curatedRuntime,
+      );
+    case 'telegram-connect':
+    case 'telegram-decisions':
+      return Effect.runPromise(
+        runMessagingCommand(
+          messagingCommand(current),
+          messagingRuntime(integrationRuntime, connection),
+        ),
+      );
+    case 'relay-pair':
+      return Effect.runPromise(
+        runRelayCommand(
+          { kind: 'relay-pair', name: 'Phone' },
+          relayRuntime(integrationRuntime, connection),
+        ),
+      );
+    case 'proposal-approve':
+      return executeCuratedCommand(
+        {
+          kind: 'proposals-decide',
+          actionId,
+          decision: { outcome: 'approved_once', pinPolicyRevision: false, approvalValidity: null },
+        },
+        curatedRuntime,
+      );
+    case 'proposal-review':
+      return executeCuratedCommand({ kind: 'proposals-review' }, curatedRuntime);
+    case 'capability-controls-accept':
+    case 'credential-issue':
+    case 'credential-scopes':
+    case 'emergency':
+    case 'policy':
+    case 'route-management':
+    case 'standing-authorization-accept':
+    case 'valuation':
+    default:
+      return executeCuratedCommand(
+        {
+          kind: 'requests-decide',
+          requestId,
+          outcome: 'accepted',
+          secretOutput: { kind: 'terminal' },
+          confirmedNoLimit: new Set(),
+        },
+        curatedRuntime,
+      );
+  }
+};
+
+const unconsented = new Set(Object.keys(preparatoryCalls));
+
+const reported = (exitCode: number): void => {
+  if (streamed) process.stdout.write(`${streamingStopsMarker}\n`);
+  writeFileSync(
+    reportPath,
+    `${JSON.stringify({
+      exitCode,
+      changeCalls: operations.filter((operation) => !unconsented.has(operation)),
+      calls: operations,
+      terminalModeBeforeExit: process.stdin.isTTY
+        ? spawnSync('stty', ['-a'], { stdio: ['inherit', 'pipe', 'ignore'], encoding: 'utf8' })
+            .stdout
+        : null,
+    })}\n`,
+  );
+};
+
+reported(await exitCodeOf(site));
+if (process.env.STENDAR_HARNESS_EXIT === naturalExit) process.exitCode = 0;
+else process.exit(0);

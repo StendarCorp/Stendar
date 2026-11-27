@@ -1,0 +1,647 @@
+import { Buffer } from 'node:buffer';
+import { generateKeyPairSync } from 'node:crypto';
+import { Effect, type Clock } from 'effect';
+import { TestClock } from 'effect/testing';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ExchangeQuoteSchema } from '@stendar/feature-exchange';
+import { RELAY_REFUSAL_CLOSE_CODES } from '@stendar/relay-protocol';
+import type { ExchangeLifecycleInput } from '../../src/exchange-lifecycle/assembly.js';
+import { testExecutionBinding } from './exchange-lifecycle-binding.js';
+import {
+  M3_AGENT_SCOPES,
+  issueAgent,
+  planAndPropose,
+  venueBindingId,
+  type Human,
+} from './exchange-lifecycle-flow.js';
+import {
+  authenticateHuman,
+  cleanupCompositionHarness,
+  invokeOperation,
+  loginHuman,
+  recordOf,
+  startInProcessDaemon,
+  temporaryLayout,
+  textField,
+  type CompositionLayout,
+  type DaemonEndpoints,
+  type InProcessDaemon,
+} from './composition-harness.js';
+import {
+  connectPairedPhone,
+  joinPairingMailbox,
+  pairPhone,
+  pairingCodeOf,
+  recordTcpConnections,
+  startTestRelay,
+  stopRelayHarness,
+  type PairingPhone,
+  type TestRelay,
+} from './paired-phone-harness.js';
+import { matching } from '../../../../tests/matchers.js';
+
+afterEach(async () => {
+  await cleanupCompositionHarness();
+  await stopRelayHarness();
+});
+
+const passkeyPublicKey = (): string =>
+  generateKeyPairSync('ec', { namedCurve: 'P-256' })
+    .publicKey.export({ type: 'spki', format: 'der' })
+    .toString('base64url');
+
+const notOpen = RELAY_REFUSAL_CLOSE_CODES.MAILBOX_NOT_OPEN;
+
+const verificationVenue: ExchangeLifecycleInput = {
+  lineagePosture: 'verification_fixture',
+  executionBindings: [
+    {
+      effectType: 'exchange',
+      bindingId: venueBindingId,
+      executionPosture: 'verification_fixture',
+      configurationDigest: null,
+      acquire: () =>
+        Effect.succeed({
+          binding: {
+            ...testExecutionBinding({
+              bindingId: venueBindingId,
+              executionPosture: 'verification_fixture',
+            }),
+            quote: (_access, request) =>
+              Effect.sync(() =>
+                ExchangeQuoteSchema.parse({
+                  instrumentId: request.instrumentId,
+                  bid: '1.01',
+                  ask: '1.03',
+                  observedAt: new Date().toISOString(),
+                  sourceSequence: 7,
+                }),
+              ),
+          },
+          close: () => Effect.void,
+        }),
+    },
+  ],
+};
+
+const controlledTime = () => {
+  const startWall = Date.now();
+  const startMonotonic = Math.round(performance.now());
+  let elapsed = 0;
+  const clock = Effect.runSync(Effect.scoped(TestClock.make()));
+  return {
+    controlledTime: {
+      readings: {
+        wallClockNow: () => startWall + elapsed,
+        monotonicNow: () => startMonotonic + elapsed,
+      },
+      clock: clock satisfies Clock.Clock,
+    },
+    advance: async (milliseconds: number) => {
+      elapsed += milliseconds;
+      await Effect.runPromise(clock.adjust(milliseconds));
+    },
+  };
+};
+
+let requestCounter = 0;
+
+const invoke = async (
+  daemon: DaemonEndpoints,
+  human: Human,
+  operationId: string,
+  input: unknown = {},
+): Promise<Readonly<Record<string, unknown>>> => {
+  requestCounter += 1;
+  const result = await invokeOperation(
+    daemon,
+    human.privateKey,
+    human.session,
+    operationId,
+    input,
+    `relay-${String(requestCounter)}`,
+  );
+  const output = recordOf(recordOf(result)?.output);
+  if (output === undefined) throw new Error(`${operationId} answered ${JSON.stringify(result)}`);
+  return output;
+};
+
+const enableRelay = (daemon: DaemonEndpoints, human: Human, relay: TestRelay) =>
+  invoke(daemon, human, 'relay.enable', { relay: { kind: 'user-operated', url: relay.url } });
+
+const startPairing = async (daemon: DaemonEndpoints, human: Human) => {
+  const started = await invoke(daemon, human, 'relay.pairing.start');
+  expect(started).toMatchObject({ kind: 'started' });
+  return { pairingId: textField(started, 'pairingId'), link: textField(started, 'link') };
+};
+
+const readPairing = (daemon: DaemonEndpoints, human: Human, pairingId: string) =>
+  invoke(daemon, human, 'relay.pairing.read', { pairingId });
+
+const awaitPairingState = async (
+  daemon: DaemonEndpoints,
+  human: Human,
+  pairingId: string,
+  kind: string,
+) => {
+  let read: Readonly<Record<string, unknown>> = {};
+  await vi.waitFor(async () => {
+    read = await readPairing(daemon, human, pairingId);
+    expect(read.kind).toBe(kind);
+  });
+  return read;
+};
+
+const pairedPhoneChannels = async (daemon: DaemonEndpoints, human: Human) => {
+  const read = await invoke(daemon, human, 'messaging.channels.read');
+  const channels: readonly unknown[] = Array.isArray(read.channels) ? read.channels : [];
+  return channels.filter((channel) => recordOf(channel)?.channelKind === 'paired-phone');
+};
+
+const pairedOrFail = (phone: Awaited<ReturnType<typeof pairPhone>>): PairingPhone => {
+  if ('kind' in phone) throw new Error('the pairing handshake failed');
+  return phone;
+};
+
+const completePairing = async (
+  daemon: DaemonEndpoints,
+  human: Human,
+  relay: TestRelay,
+  name = 'Ada phone',
+) => {
+  const { pairingId, link } = await startPairing(daemon, human);
+  const phone = pairedOrFail(await pairPhone(link));
+  const awaiting = await awaitPairingState(daemon, human, pairingId, 'awaiting_confirmation');
+  expect(awaiting.sas).toBe(phone.sas);
+  const confirming = invoke(daemon, human, 'relay.pairing.confirm', {
+    pairingId,
+    sas: phone.sas,
+    name,
+  });
+  const assignment = await phone.nextMessage();
+  if (!('type' in assignment) || assignment.type !== 'mailbox-assignment') {
+    throw new Error(`expected the mailbox assignment, got ${JSON.stringify(assignment)}`);
+  }
+  const connectOnce = () =>
+    connectPairedPhone({
+      relayUrl: relay.url,
+      staticKey: phone.staticKey,
+      responderKey: phone.code.responderKey,
+      deviceToken: assignment.deviceToken,
+      runtimeTokenHash: assignment.runtimeTokenHash,
+    });
+  const connect = () =>
+    vi.waitFor(async () => {
+      const connected = await connectOnce();
+      if ('kind' in connected) throw new Error('the relay refused the paired phone');
+      return connected;
+    });
+  const first = await connect();
+  const confirmed = await confirming;
+  expect(confirmed).toMatchObject({ kind: 'paired' });
+  first.socket.close();
+  return {
+    pairingId,
+    link,
+    phone,
+    assignment,
+    channelId: textField(confirmed, 'channelId'),
+    connect,
+    connectOnce,
+  };
+};
+
+const startDaemon = (
+  layout: CompositionLayout = temporaryLayout(),
+  options: Partial<Parameters<typeof startInProcessDaemon>[0]> = {},
+): Promise<InProcessDaemon> => startInProcessDaemon({ layout, ...options });
+
+describe('the relay connection', () => {
+  it('opens no connection before relay enable, and connects only to the configured relay after', async () => {
+    const relay = await startTestRelay();
+    const recorder = recordTcpConnections();
+    try {
+      const daemon = await startDaemon();
+      const human = await authenticateHuman(daemon);
+
+      await expect(invoke(daemon, human, 'relay.status.read')).resolves.toEqual({
+        kind: 'status',
+        relay: { state: 'disabled' },
+        phones: [],
+      });
+      await expect(invoke(daemon, human, 'relay.pairing.start')).resolves.toEqual({
+        kind: 'relay_disabled',
+      });
+      expect(recorder.connections()).toEqual([]);
+
+      await expect(enableRelay(daemon, human, relay)).resolves.toEqual({
+        kind: 'enabled',
+        relay: { kind: 'user-operated', url: relay.url },
+      });
+      await expect(invoke(daemon, human, 'relay.status.read')).resolves.toMatchObject({
+        relay: { state: 'enabled', connection: 'idle', admission: 'none', lastRefusal: null },
+      });
+      await startPairing(daemon, human);
+      await vi.waitFor(async () => {
+        await expect(invoke(daemon, human, 'relay.status.read')).resolves.toMatchObject({
+          relay: { state: 'enabled', connection: 'connected' },
+        });
+      });
+
+      expect(recorder.connections().length).toBeGreaterThan(0);
+      expect(
+        recorder
+          .connections()
+          .filter(({ address, port }) => address !== '127.0.0.1' || port !== relay.port),
+      ).toEqual([]);
+
+      await expect(invoke(daemon, human, 'relay.disable')).resolves.toEqual({ kind: 'disabled' });
+      await expect(invoke(daemon, human, 'relay.status.read')).resolves.toMatchObject({
+        relay: { state: 'disabled' },
+      });
+    } finally {
+      recorder.stop();
+    }
+  }, 120_000);
+
+  it('refuses a relay address that is not wss: outside loopback', async () => {
+    const daemon = await startDaemon();
+    const human = await authenticateHuman(daemon);
+
+    const refused = await invokeOperation(
+      daemon,
+      human.privateKey,
+      human.session,
+      'relay.enable',
+      { relay: { kind: 'user-operated', url: 'ws://relay.example.test/relay' } },
+      'relay-plain',
+    );
+
+    expect(refused).toMatchObject({ kind: 'invocation-rejected', code: 'INPUT_INVALID' });
+  }, 120_000);
+
+  it('refuses a relay address that the pairing link would carry as secret-looking text, and stays off', async () => {
+    const daemon = await startDaemon();
+    const human = await authenticateHuman(daemon);
+
+    await expect(
+      invoke(daemon, human, 'relay.enable', {
+        relay: {
+          kind: 'user-operated',
+          url: 'wss://relay.example.test/0123456789abcdef0123/relay',
+        },
+      }),
+    ).resolves.toEqual({ kind: 'relay_url_invalid' });
+    await expect(invoke(daemon, human, 'relay.status.read')).resolves.toMatchObject({
+      relay: { state: 'disabled' },
+    });
+  }, 120_000);
+
+  it('turns the Stendar-operated relay on at wss://relay.stendar.com/relay and connects only there', async () => {
+    const urls: string[] = [];
+    const daemon = await startDaemon(temporaryLayout(), {
+      relayTransport: {
+        connect: (url) => {
+          urls.push(url);
+          return { sendText: () => false, sendBinary: () => false, close: () => {} };
+        },
+      },
+    });
+    const human = await authenticateHuman(daemon);
+
+    await expect(
+      invoke(daemon, human, 'relay.enable', { relay: { kind: 'stendar-operated' } }),
+    ).resolves.toEqual({
+      kind: 'enabled',
+      relay: { kind: 'stendar-operated', url: 'wss://relay.stendar.com/relay' },
+    });
+    await startPairing(daemon, human);
+
+    await vi.waitFor(() => {
+      expect(urls).toEqual(['wss://relay.stendar.com/relay']);
+    });
+    await expect(invoke(daemon, human, 'relay.status.read')).resolves.toMatchObject({
+      relay: {
+        state: 'enabled',
+        endpoint: { kind: 'stendar-operated', url: 'wss://relay.stendar.com/relay' },
+        connection: 'connecting',
+        admission: 'none',
+        lastRefusal: null,
+      },
+    });
+  }, 120_000);
+});
+
+describe('pairing a phone', () => {
+  it('completes only after the person confirms the six digits, then serves the phone on its own mailbox', async () => {
+    const relay = await startTestRelay();
+    const daemon = await startDaemon();
+    const human = await authenticateHuman(daemon);
+    await enableRelay(daemon, human, relay);
+    const { pairingId, link } = await startPairing(daemon, human);
+
+    const phone = pairedOrFail(await pairPhone(link));
+    const awaiting = await awaitPairingState(daemon, human, pairingId, 'awaiting_confirmation');
+
+    expect(awaiting.sas).toBe(phone.sas);
+    expect(awaiting.sas).toMatch(/^[0-9]{6}$/u);
+    await expect(pairedPhoneChannels(daemon, human)).resolves.toEqual([]);
+
+    const confirming = invoke(daemon, human, 'relay.pairing.confirm', {
+      pairingId,
+      sas: phone.sas,
+      name: 'Ada phone',
+    });
+    const assignment = await phone.nextMessage();
+    expect(assignment).toMatchObject({ version: 1, type: 'mailbox-assignment' });
+    await expect(readPairing(daemon, human, pairingId)).resolves.toMatchObject({
+      kind: 'awaiting_confirmation',
+    });
+
+    if (!('type' in assignment) || assignment.type !== 'mailbox-assignment') return;
+    const permanent = await vi.waitFor(async () => {
+      const connected = await connectPairedPhone({
+        relayUrl: relay.url,
+        staticKey: phone.staticKey,
+        responderKey: phone.code.responderKey,
+        deviceToken: assignment.deviceToken,
+        runtimeTokenHash: assignment.runtimeTokenHash,
+      });
+      if ('kind' in connected) throw new Error('the relay refused the paired phone');
+      return connected;
+    });
+    const confirmed = await confirming;
+    expect(confirmed).toMatchObject({ kind: 'paired' });
+    await expect(readPairing(daemon, human, pairingId)).resolves.toMatchObject({
+      kind: 'paired',
+      channelId: confirmed.channelId,
+    });
+    await expect(pairedPhoneChannels(daemon, human)).resolves.toEqual([
+      matching.objectContaining({
+        channelId: confirmed.channelId,
+        state: 'active',
+        name: 'Ada phone',
+        decisionSettings: { kind: 'notify' },
+        passkeyRegistered: false,
+      }),
+    ]);
+    await expect(
+      permanent.request({ version: 1, type: 'list-recent-decisions', requestId: 'r1' }),
+    ).resolves.toEqual({ version: 1, type: 'recent-decisions', requestId: 'r1', decisions: [] });
+    await vi.waitFor(async () => {
+      await expect(invoke(daemon, human, 'relay.status.read')).resolves.toMatchObject({
+        phones: [
+          { channelId: confirmed.channelId, connected: true, lastContactAt: matching.any(String) },
+        ],
+      });
+    });
+  }, 120_000);
+
+  it('stores no phone and closes the pairing mailbox when the person cancels instead of confirming', async () => {
+    const relay = await startTestRelay();
+    const daemon = await startDaemon();
+    const human = await authenticateHuman(daemon);
+    await enableRelay(daemon, human, relay);
+    const { pairingId, link } = await startPairing(daemon, human);
+    const phone = pairedOrFail(await pairPhone(link));
+    await awaitPairingState(daemon, human, pairingId, 'awaiting_confirmation');
+
+    await expect(invoke(daemon, human, 'relay.pairing.cancel', { pairingId })).resolves.toEqual({
+      kind: 'cancelled',
+    });
+
+    await expect(phone.socket.notices()).resolves.toEqual({ type: 'peer', peer: 'offline' });
+    await expect(
+      invoke(daemon, human, 'relay.pairing.confirm', {
+        pairingId,
+        sas: phone.sas,
+        name: 'Ada phone',
+      }),
+    ).resolves.toEqual({ kind: 'not_awaiting_confirmation' });
+    await expect(pairedPhoneChannels(daemon, human)).resolves.toEqual([]);
+  }, 120_000);
+
+  it('refuses a pairing code after its ten minutes, even when no phone came', async () => {
+    const relay = await startTestRelay();
+    const time = controlledTime();
+    const daemon = await startDaemon(temporaryLayout(), { controlledTime: time.controlledTime });
+    const human = await authenticateHuman(daemon);
+    await enableRelay(daemon, human, relay);
+    const { pairingId, link } = await startPairing(daemon, human);
+
+    await time.advance(600_001);
+    const later = await loginHuman(daemon, human.humanId);
+
+    await expect(readPairing(daemon, later, pairingId)).resolves.toEqual({
+      kind: 'ended',
+      pairingId,
+      reason: 'expired',
+    });
+    await vi.waitFor(async () => {
+      await expect(joinPairingMailbox(pairingCodeOf(link))).resolves.toEqual({
+        kind: 'refused',
+        closeCode: notOpen,
+      });
+    });
+  }, 120_000);
+
+  it('refuses a pairing code a second time, after one phone paired with it', async () => {
+    const relay = await startTestRelay();
+    const daemon = await startDaemon();
+    const human = await authenticateHuman(daemon);
+    await enableRelay(daemon, human, relay);
+    const paired = await completePairing(daemon, human, relay);
+
+    await expect(joinPairingMailbox(pairingCodeOf(paired.link))).resolves.toEqual({
+      kind: 'refused',
+      closeCode: notOpen,
+    });
+  }, 120_000);
+
+  it('ends the pairing at the first failed handshake, so a code tried with the wrong secret no longer works', async () => {
+    const relay = await startTestRelay();
+    const daemon = await startDaemon();
+    const human = await authenticateHuman(daemon);
+    await enableRelay(daemon, human, relay);
+    const { pairingId, link } = await startPairing(daemon, human);
+
+    await expect(pairPhone(link, { pairingSecret: new Uint8Array(32).fill(7) })).resolves.toEqual({
+      kind: 'handshake-failed',
+    });
+
+    await awaitPairingState(daemon, human, pairingId, 'ended');
+    await expect(readPairing(daemon, human, pairingId)).resolves.toMatchObject({
+      reason: 'failed',
+    });
+    await vi.waitFor(async () => {
+      await expect(joinPairingMailbox(pairingCodeOf(link))).resolves.toEqual({
+        kind: 'refused',
+        closeCode: notOpen,
+      });
+    });
+  }, 120_000);
+
+  it('refuses the old code after the daemon restarts during an open pairing', async () => {
+    const relay = await startTestRelay();
+    const layout = temporaryLayout();
+    const first = await startDaemon(layout);
+    const human = await authenticateHuman(first);
+    await enableRelay(first, human, relay);
+    const { pairingId, link } = await startPairing(first, human);
+    await expect(joinPairingMailbox(pairingCodeOf(link))).resolves.toMatchObject({
+      kind: 'registered',
+    });
+
+    await expect(readPairing(first, human, pairingId)).resolves.toMatchObject({ kind: 'waiting' });
+    await first.stop();
+    const second = await startDaemon(layout);
+    await vi.waitFor(() => {
+      expect(second.logLines().some((line) => line.includes('relay links started'))).toBe(true);
+    });
+
+    await expect(joinPairingMailbox(pairingCodeOf(link))).resolves.toEqual({
+      kind: 'refused',
+      closeCode: notOpen,
+    });
+  }, 120_000);
+});
+
+describe('a paired phone', () => {
+  it('cannot connect once revoked, and the revoke closes its connection at once', async () => {
+    const relay = await startTestRelay();
+    const daemon = await startDaemon();
+    const human = await authenticateHuman(daemon);
+    await enableRelay(daemon, human, relay);
+    const paired = await completePairing(daemon, human, relay);
+    const connected = await paired.connect();
+
+    await expect(
+      invoke(daemon, human, 'relay.device.revoke', { channelId: paired.channelId }),
+    ).resolves.toMatchObject({ kind: 'changed', channelId: paired.channelId });
+
+    await expect(connected.socket.notices()).resolves.toEqual({ type: 'peer', peer: 'offline' });
+    await expect(paired.connectOnce()).resolves.toEqual({ kind: 'refused', closeCode: notOpen });
+    await expect(pairedPhoneChannels(daemon, human)).resolves.toEqual([]);
+    await expect(
+      invoke(daemon, human, 'messaging.channels.read', { channelId: paired.channelId }),
+    ).resolves.toMatchObject({
+      channels: [{ state: 'disconnected', end: { kind: 'revoked' } }],
+    });
+  }, 120_000);
+
+  it("in mode notify reads the person's waiting proposals, their terms and recent decisions, and decides nothing", async () => {
+    const relay = await startTestRelay();
+    const daemon = await startDaemon(temporaryLayout(), verificationVenue);
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'proposer', M3_AGENT_SCOPES);
+    const proposal = await planAndPropose(daemon, agent.credentialSecret, 'phone-read');
+    await enableRelay(daemon, human, relay);
+    const paired = await completePairing(daemon, human, relay);
+    const phone = await paired.connect();
+
+    const waiting = await phone.request({
+      version: 1,
+      type: 'list-waiting-proposals',
+      requestId: 'w1',
+    });
+    expect(waiting).toMatchObject({
+      type: 'waiting-proposals',
+      requestId: 'w1',
+      proposals: [{ actionId: proposal.actionId, effectType: 'exchange' }],
+    });
+    const material = await phone.request({
+      version: 1,
+      type: 'read-decision-material',
+      requestId: 'm1',
+      actionId: proposal.actionId,
+    });
+    expect(material).toMatchObject({
+      type: 'decision-material',
+      requestId: 'm1',
+      actionId: proposal.actionId,
+      material: { revision: 'decision-material.v1', lines: matching.any(Array) },
+    });
+    await expect(
+      phone.request({
+        version: 1,
+        type: 'read-decision-material',
+        requestId: 'm2',
+        actionId: `act_${'0'.repeat(32)}`,
+      }),
+    ).resolves.toEqual({ version: 1, type: 'error', requestId: 'm2', code: 'not-found' });
+
+    for (const [requestId, type] of [
+      ['d1', 'decide'],
+      ['d2', 'approve'],
+      ['d3', 'emergency-stop'],
+      ['d4', 'change-decision-settings'],
+    ] as const) {
+      await expect(
+        phone.request(JSON.stringify({ version: 1, type, requestId, actionId: proposal.actionId })),
+      ).resolves.toEqual({ version: 1, type: 'error', requestId, code: 'unsupported-request' });
+    }
+    await expect(
+      invoke(daemon, human, 'authority.proposal-assignments.list'),
+    ).resolves.toMatchObject({ proposals: [{ actionId: proposal.actionId }] });
+  }, 120_000);
+
+  it('registers the passkey its page made, once and on the origin of the relay page only', async () => {
+    const relay = await startTestRelay();
+    const daemon = await startDaemon();
+    const human = await authenticateHuman(daemon);
+    await enableRelay(daemon, human, relay);
+    const paired = await completePairing(daemon, human, relay);
+    const phone = await paired.connect();
+    const passkey = {
+      version: 1,
+      type: 'register-passkey',
+      credentialId: Buffer.from([0, 1, 2]).toString('base64url'),
+      publicKey: passkeyPublicKey(),
+      algorithm: -7,
+    } as const;
+    const relayOrigin = new URL(relay.url.replace('ws:', 'http:')).origin;
+
+    await expect(
+      phone.request({ ...passkey, requestId: 'p1', origin: 'https://phishing.example.test' }),
+    ).resolves.toEqual({ version: 1, type: 'error', requestId: 'p1', code: 'invalid-request' });
+    await expect(
+      phone.request({ ...passkey, requestId: 'p2', origin: relayOrigin }),
+    ).resolves.toEqual({ version: 1, type: 'passkey-registered', requestId: 'p2' });
+    await expect(
+      phone.request({
+        ...passkey,
+        requestId: 'p3',
+        publicKey: passkeyPublicKey(),
+        origin: relayOrigin,
+      }),
+    ).resolves.toEqual({
+      version: 1,
+      type: 'error',
+      requestId: 'p3',
+      code: 'passkey-already-registered',
+    });
+    await expect(pairedPhoneChannels(daemon, human)).resolves.toEqual([
+      matching.objectContaining({ passkeyRegistered: true }),
+    ]);
+  }, 120_000);
+
+  it('keeps its record when the relay is turned off, and is served again when it is turned back on', async () => {
+    const relay = await startTestRelay();
+    const daemon = await startDaemon();
+    const human = await authenticateHuman(daemon);
+    await enableRelay(daemon, human, relay);
+    const paired = await completePairing(daemon, human, relay);
+
+    await invoke(daemon, human, 'relay.disable');
+    await vi.waitFor(async () => {
+      await expect(paired.connectOnce()).resolves.toEqual({ kind: 'refused', closeCode: notOpen });
+    });
+    await expect(pairedPhoneChannels(daemon, human)).resolves.toHaveLength(1);
+
+    await enableRelay(daemon, human, relay);
+    const phone = await paired.connect();
+    await expect(
+      phone.request({ version: 1, type: 'list-recent-decisions', requestId: 'again' }),
+    ).resolves.toMatchObject({ type: 'recent-decisions', requestId: 'again' });
+  }, 120_000);
+});

@@ -1,0 +1,162 @@
+{
+  "description": "Rationales for Oxlint rules intentionally disabled during the Oxc migration. .oxlintrc.json is strict JSON, so rule curation lives here instead of inline comments.",
+  "groups": [
+    {
+      "id": "strictness-debt",
+      "reason": "These strictness rules still have violations outside package source, or fixing them needs design changes rather than mechanical edits. prefer-nullish-coalescing, require-array-sort-compare, unbound-method, no-unsafe-type-assertion, strict-boolean-expressions and strict-void-return are already errors in package source through an override. require-await is an error everywhere except tests, where async test doubles that return a value without awaiting remain. Outside it they mostly report test doubles that save or assert a method unbound on purpose.",
+      "rules": [
+        "typescript/no-unsafe-type-assertion",
+        "typescript/prefer-nullish-coalescing",
+        "typescript/require-array-sort-compare",
+        "typescript/require-await",
+        "typescript/strict-boolean-expressions",
+        "typescript/strict-void-return",
+        "typescript/unbound-method"
+      ]
+    },
+    {
+      "id": "compile-fail-fixtures",
+      "reason": "Compile-fail fixtures are files that must fail the TypeScript check, because they prove a negative type contract. The members they misuse resolve to error types, so the unsafe-any rules would report the very failure the fixture exists to show.",
+      "rules": [
+        "typescript/no-unsafe-argument",
+        "typescript/no-unsafe-assignment",
+        "typescript/no-unsafe-call",
+        "typescript/no-unsafe-member-access",
+        "typescript/no-unsafe-return"
+      ]
+    },
+    {
+      "id": "runtime-guards-kept",
+      "reason": "These rules remove comparisons and conversions the static type calls redundant. Here the static type is often narrower than the runtime value: process.stdin.isTTY is undefined for pipes, and decoded input, SQLite rows and wire values can carry other types. The explicit === true checks and Number or String conversions are deliberate guards.",
+      "rules": [
+        "typescript/no-unnecessary-boolean-literal-compare",
+        "typescript/no-unnecessary-type-conversion"
+      ]
+    },
+    {
+      "id": "deliberate-patterns",
+      "reason": "The remaining hits of these rules are deliberate code: exhaustive switches without a default that a rule without type information cannot see, a case listed with a default so switch-exhaustiveness-check stays strict, code-point iteration over strings, copies of a collection before a loop that changes it, control characters in sanitizers, Effect generator closures in loops, test doubles that keep a real constructor signature, sparse-array fixtures, the string & {} literal-completion type, a return that ends an otherwise empty catch block or last switch case, where removing it trips no-empty, then() callbacks that only record a value, promises settled once through a guarded finish helper or a resolve-or-reject ternary, and functions that end in an exhaustive switch or an Effect generator that returns a yielded failure, which the noImplicitReturns compiler check already covers.",
+      "rules": [
+        "eslint/array-callback-return",
+        "eslint/no-control-regex",
+        "eslint/no-loop-func",
+        "eslint/no-promise-executor-return",
+        "eslint/no-useless-constructor",
+        "eslint/no-useless-return",
+        "promise/always-return",
+        "promise/no-multiple-resolved",
+        "typescript/ban-types",
+        "typescript/consistent-return",
+        "typescript/no-misused-spread",
+        "unicorn/no-new-array",
+        "unicorn/no-useless-spread",
+        "unicorn/no-useless-switch-case"
+      ]
+    },
+    {
+      "id": "type-aware-style-preferences",
+      "reason": "no-confusing-void-expression and prefer-readonly-parameter-types are style and API-design preferences rather than correctness checks. Turning them on would reshape a large share of call sites and function signatures without stopping a class of bug. eslint/require-await stays off because typescript/require-await replaces it with type information.",
+      "rules": [
+        "typescript/no-confusing-void-expression",
+        "typescript/prefer-readonly-parameter-types",
+        "eslint/require-await"
+      ]
+    },
+    {
+      "id": "eslint-structural-churn",
+      "reason": "These legacy ESLint-compatible rules mostly enforce broad structural style or refactor preferences. Enabling them would force large non-functional reshapes unrelated to correctness; Oxfmt and targeted Oxlint correctness rules own the migration baseline.",
+      "rules": [
+        "eslint/max-classes-per-file",
+        "eslint/max-depth",
+        "eslint/max-lines",
+        "eslint/max-lines-per-function",
+        "eslint/no-await-in-loop",
+        "eslint/no-inline-comments",
+        "eslint/no-negated-condition",
+        "eslint/no-shadow",
+        "eslint/no-underscore-dangle",
+        "eslint/require-unicode-regexp"
+      ]
+    },
+    {
+      "id": "import-boundary-policy",
+      "reason": "Import shape and module-boundary rules need package-by-package conventions before becoming useful gates. They are parked until the public/private split defines the stable public SDK import surface.",
+      "rules": ["import/max-dependencies"]
+    },
+    {
+      "id": "oxc-runtime-shape-experimental",
+      "reason": "These Oxc rules flag runtime and performance shapes that need domain-specific review in the local runtime before they should block commits. They are intentionally not part of the first Oxc baseline.",
+      "rules": ["oxc/no-map-spread"]
+    },
+    {
+      "id": "unicorn-style-and-platform-opinion",
+      "reason": "These Unicorn rules are primarily style, platform-preference, or large readability refactor rules. They are intentionally kept out of the blocking baseline because Oxfmt owns formatting and the migration should not impose unrelated API/style rewrites.",
+      "rules": [
+        "unicorn/consistent-function-scoping",
+        "unicorn/escape-case",
+        "unicorn/explicit-length-check",
+        "unicorn/no-array-callback-reference",
+        "unicorn/no-array-reverse",
+        "unicorn/no-array-sort",
+        "unicorn/no-hex-escape",
+        "unicorn/no-immediate-mutation",
+        "unicorn/no-lonely-if",
+        "unicorn/no-negated-condition",
+        "unicorn/no-object-as-default-parameter",
+        "unicorn/no-useless-undefined",
+        "unicorn/prefer-at",
+        "unicorn/prefer-code-point",
+        "unicorn/prefer-import-meta-properties",
+        "unicorn/prefer-event-target",
+        "unicorn/prefer-math-trunc",
+        "unicorn/prefer-native-coercion-functions",
+        "unicorn/prefer-number-coercion",
+        "unicorn/prefer-set-has",
+        "unicorn/prefer-single-call",
+        "unicorn/prefer-string-replace-all",
+        "unicorn/prefer-top-level-await",
+        "unicorn/prefer-type-error"
+      ]
+    },
+    {
+      "id": "vitest-test-shape-noise",
+      "reason": "The test suite contains existing integration-style tests and fixture-heavy assertions where these Vitest style rules create migration noise without improving runtime correctness. Test correctness remains covered by Vitest execution and the Oxc invariant tests.",
+      "rules": [
+        "vitest/no-conditional-in-test",
+        "vitest/no-standalone-expect",
+        "vitest/require-mock-type-parameters",
+        "vitest/valid-title"
+      ]
+    },
+    {
+      "id": "override-context-relaxations",
+      "reason": "The shared logger transport and CLI output adapter own console output. Tests may spy on console output but must not write it, and the native-binding load script prints its result. Application diagnostics use the structured Logger, including local-runtime and relay.",
+      "rules": ["no-console", "logging-policy/no-global-console"]
+    },
+    {
+      "id": "bounded-regex-repeat-in-tests",
+      "reason": "An open-ended counted repeat overflows the regular expression stack only on runs of megabytes, which source code can meet in logs and operation output. Tests match short, fixed strings, and one test keeps a frozen copy of the earlier redactor's patterns to compare against, so the rule is off in tests.",
+      "rules": ["input-policy/bounded-regex-repeat"]
+    },
+    {
+      "id": "evidence-order-owners",
+      "reason": "The one-owner rule sends every comparison of exchange evidence observedAt or sourceSequence through one owner. It is off only in observation-order.ts and actions/index.ts, the modules that own that order and identity.",
+      "rules": ["evidence-order/one-owner"]
+    },
+    {
+      "id": "stored-json-owner",
+      "reason": "The one-owner rule sends every JSON parse in control through parseCanonicalJson or parseJsonAnySpelling, so each reader states whether a digest, hash or signature binds the spelling of its text. It is off only in canonical-json.ts, the module that owns both parsers.",
+      "rules": ["stored-json/one-owner"]
+    },
+    {
+      "id": "paused-limit-order-planner-owner",
+      "reason": "The restricted-import rule sends every exchange plan through the exchange.plan operation, which refuses live limit orders while they are paused. It is off only in features/exchange/src/operations.ts, the operation that owns the direct planner call.",
+      "rules": ["no-restricted-imports"]
+    },
+    {
+      "id": "connection-client-identity-owner",
+      "reason": "The MCP SDK deprecates getClientCapabilities and getClientVersion in favour of the per-request envelope, which only 2026-07-28 requests carry. On 2025-era connections those accessors are the SDK's only source of the client's declared elicitation support and name, and the SDK says they keep returning the initialize values there. The rule is off only in ai/mcp/src/connection-client-identity.ts, the one module that reads them.",
+      "rules": ["typescript/no-deprecated"]
+    }
+  ]
+}

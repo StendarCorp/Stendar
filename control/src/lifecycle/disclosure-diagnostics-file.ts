@@ -1,0 +1,164 @@
+import { randomUUID } from 'node:crypto';
+import { readFileSync, rmSync } from 'node:fs';
+import { parseJsonAnySpelling } from '../contracts/index.js';
+import {
+  DisclosureDiagnosticSchema,
+  type DiagnosticReference,
+  type DisclosureDiagnostic,
+} from '../contracts/domain-envelopes.js';
+import {
+  DISCLOSURE_DIAGNOSTICS_RETAINED_ENTRIES,
+  disclosureDiagnosticsLockPath,
+  disclosureDiagnosticsPath,
+} from './disclosure-diagnostics.js';
+import { processRunning, recordProcess } from '../resources/process-signal.js';
+import { createStateFileSync, replaceStateFileSync } from '../resources/state-file.js';
+
+const LOCK_WAIT_MILLISECONDS = 100;
+const lockWaitBuffer = new Int32Array(new SharedArrayBuffer(4));
+
+const hasCode = (cause: unknown, code: string): boolean =>
+  cause instanceof Error && 'code' in cause && cause.code === code;
+
+const contentsUnlessMissing = (filePath: string): string | undefined => {
+  try {
+    return readFileSync(filePath, 'utf8');
+  } catch (cause) {
+    if (hasCode(cause, 'ENOENT')) return undefined;
+    throw cause;
+  }
+};
+
+const recordedLines = (filePath: string): readonly string[] =>
+  (contentsUnlessMissing(filePath) ?? '').split('\n').filter((line) => line.length > 0);
+
+const lockHeld = (): Error =>
+  Object.assign(new Error('Another process holds the local diagnostics lock.'), {
+    code: 'DIAGNOSTICS_LOCK_HELD',
+  });
+
+export const replaceOwnerOnlyFile = (targetPath: string, contents: string | Uint8Array): void => {
+  const replaced = replaceStateFileSync({ path: targetPath, contents, mode: 0o600 });
+  if (replaced.kind === 'not-replaced') throw replaced.cause;
+};
+
+const createdLock = (lockPath: string, contents: string): boolean => {
+  const created = createStateFileSync({ path: lockPath, contents, mode: 0o600 });
+  if (created.kind === 'not-created') throw created.cause;
+  return created.kind !== 'exists';
+};
+
+const heldLocks = new Set<string>();
+
+const lockHolder = (
+  contents: string,
+): { pid: number; startTime: string | undefined } | undefined => {
+  let parsed: unknown;
+  try {
+    parsed = parseJsonAnySpelling(contents);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return undefined;
+  const pid: unknown = Reflect.get(parsed, 'pid');
+  const startTime: unknown = Reflect.get(parsed, 'startTime');
+  if (startTime !== undefined && typeof startTime !== 'string') return undefined;
+  return typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0
+    ? { pid, startTime }
+    : undefined;
+};
+
+const lockHolderIsRunning = (contents: string): boolean => {
+  if (heldLocks.has(contents)) return true;
+  const holder = lockHolder(contents);
+  if (holder === undefined || holder.pid === process.pid) return false;
+  return typeof holder.startTime === 'string'
+    ? processRunning({ pid: holder.pid, startTime: holder.startTime })
+    : processRunning(holder.pid);
+};
+
+const acquiredLock = (lockPath: string, deadline: number): (() => void) => {
+  const startTime = recordProcess(process.pid)?.startTime;
+  const contents = `${JSON.stringify({ pid: process.pid, ...(startTime === undefined ? {} : { startTime }), token: randomUUID() })}\n`;
+  while (!createdLock(lockPath, contents)) {
+    if (performance.now() >= deadline) throw lockHeld();
+    const holder = contentsUnlessMissing(lockPath);
+    if (holder === undefined) continue;
+    if (lockHolderIsRunning(holder)) Atomics.wait(lockWaitBuffer, 0, 0, 1);
+    else removeAbandonedLock(lockPath, holder, deadline);
+  }
+  heldLocks.add(contents);
+  return () => {
+    heldLocks.delete(contents);
+    if (contentsUnlessMissing(lockPath) === contents) rmSync(lockPath, { force: true });
+  };
+};
+
+const removeAbandonedLock = (lockPath: string, abandoned: string, deadline: number): void => {
+  const release = acquiredLock(`${lockPath}.reclaim`, deadline);
+  try {
+    if (contentsUnlessMissing(lockPath) === abandoned) rmSync(lockPath, { force: true });
+  } finally {
+    release();
+  }
+};
+
+export const withLocalDiagnosticsLock = (stateDirectory: string, action: () => void): void => {
+  const release = acquiredLock(
+    disclosureDiagnosticsLockPath(stateDirectory),
+    performance.now() + LOCK_WAIT_MILLISECONDS,
+  );
+  try {
+    action();
+  } finally {
+    release();
+  }
+};
+
+export const appendDisclosureDiagnostic = (
+  input: {
+    readonly stateDirectory: string;
+    readonly diagnostic: DisclosureDiagnostic;
+  },
+  dependencies?: { readonly afterEntriesRead?: () => void },
+): void => {
+  const filePath = disclosureDiagnosticsPath(input.stateDirectory);
+  const line = JSON.stringify(DisclosureDiagnosticSchema.parse(input.diagnostic));
+  withLocalDiagnosticsLock(input.stateDirectory, () => {
+    const existing = recordedLines(filePath);
+    dependencies?.afterEntriesRead?.();
+    const retained = [...existing, line].slice(-DISCLOSURE_DIAGNOSTICS_RETAINED_ENTRIES);
+    replaceOwnerOnlyFile(filePath, `${retained.join('\n')}\n`);
+  });
+};
+
+const parsedLine = (line: string): DisclosureDiagnostic | undefined => {
+  let value: unknown;
+  try {
+    value = parseJsonAnySpelling(line);
+  } catch {
+    return undefined;
+  }
+  const parsed = DisclosureDiagnosticSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+};
+
+export const findDisclosureDiagnostic = (input: {
+  readonly stateDirectory: string;
+  readonly diagnosticReference: DiagnosticReference;
+}): DisclosureDiagnostic | undefined =>
+  recordedLines(disclosureDiagnosticsPath(input.stateDirectory))
+    .toReversed()
+    .map(parsedLine)
+    .find((entry) => entry?.diagnosticReference === input.diagnosticReference);
+
+export const clearDisclosureDiagnostics = (stateDirectory: string): void => {
+  try {
+    withLocalDiagnosticsLock(stateDirectory, () => {
+      rmSync(disclosureDiagnosticsPath(stateDirectory), { force: true });
+    });
+  } catch (cause) {
+    if (hasCode(cause, 'ENOENT')) return;
+    throw cause;
+  }
+};

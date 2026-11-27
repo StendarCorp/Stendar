@@ -1,0 +1,723 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { requireLane } from '../../../tests/applicability.js';
+import { consentSites } from './consent-inventory.js';
+import {
+  acceptRequest,
+  consentTerminalSites as sites,
+  type ConsentSiteCase,
+  type Size,
+  tooSmall,
+} from './consent-terminal-sites.js';
+import { stillArrivingMessage } from '../src/integration/secret-input.js';
+import {
+  answerInOrder,
+  bundleHarness,
+  harnessProcessId,
+  heldMarker,
+  processWaitingOrGone,
+  inCookedMode,
+  naturalExit,
+  realTerminalReason,
+  runHarnessAtTerminal,
+  scriptAvailable,
+  streamedInputArgument,
+  streamingStartsMarker,
+  typeAfterHeldShrinkAndRestore,
+  type TypeAtTerminal,
+  afterEachWrite,
+  typeAfterResize,
+  type BundledHarness,
+  type PtyRun,
+  type TypedAnswer,
+  signalOnceReady,
+  waitingRecheckMilliseconds,
+  type SignalOnceReady,
+} from './pty-driver.js';
+import { recordProcess } from '@stendar/control/resources/process-signal';
+
+const harnessSource = fileURLToPath(new URL('./consent-pty-harness.ts', import.meta.url));
+let bundled: BundledHarness | undefined;
+let harness = harnessSource;
+
+vi.setConfig({ maxConcurrency: 3 });
+
+beforeAll(async () => {
+  bundled = await bundleHarness(harnessSource);
+  harness = bundled.path;
+});
+
+afterAll(async () => {
+  await bundled?.remove();
+});
+const runBoundMilliseconds = 15_000;
+const testBoundMilliseconds = 30_000;
+const notOnTerminal = 'Keep stderr on the terminal';
+const streamEveryMilliseconds = 20;
+
+describe('the real-terminal consent matrix', () => {
+  it('drives every site the consent inventory lists, and no other', () => {
+    expect(sites.map((site) => site.site).toSorted()).toEqual(
+      consentSites
+        .filter((site) => site.coveredInProcessBy === undefined)
+        .map((site) => site.site)
+        .toSorted(),
+    );
+  });
+
+  it('names an existing in-process test for each inventory site it cannot reach on a real terminal', () => {
+    const setupTests = readFileSync(new URL('./setup-ceremony.test.ts', import.meta.url), 'utf8');
+
+    for (const site of consentSites) {
+      if (site.coveredInProcessBy !== undefined) {
+        expect(setupTests).toContain(`it('${site.coveredInProcessBy}`);
+      }
+    }
+  });
+});
+
+const consentAtTerminal = (
+  site: ConsentSiteCase,
+  input: {
+    readonly size?: Size;
+    readonly stderrToFile?: boolean;
+    readonly unassigned?: boolean;
+    readonly exitsByItself?: boolean;
+    readonly stallAfter?: string;
+    readonly stallBefore?: string;
+    readonly streamed?: { readonly text: string; readonly startsWhen?: () => boolean };
+    readonly onTranscript?: (transcript: string, type: TypeAtTerminal) => void;
+  },
+): Promise<PtyRun> =>
+  runHarnessAtTerminal({
+    harness,
+    args: (reportPath) => [
+      site.site,
+      reportPath,
+      ...(input.streamed !== undefined && input.streamed.startsWhen === undefined
+        ? [streamedInputArgument]
+        : []),
+    ],
+    boundMilliseconds: runBoundMilliseconds,
+    env: {
+      STENDAR_HARNESS_TERMINAL: `${String(input.size?.rows ?? 24)}x${String(input.size?.columns ?? 80)}`,
+      ...(input.unassigned === true ? { STENDAR_HARNESS_UNASSIGNED: '1' } : {}),
+      ...(input.exitsByItself === true ? { STENDAR_HARNESS_EXIT: naturalExit } : {}),
+      ...(input.stallAfter === undefined ? {} : { STENDAR_HARNESS_STALL_AFTER: input.stallAfter }),
+      ...(input.stallBefore === undefined
+        ? {}
+        : { STENDAR_HARNESS_STALL_BEFORE: input.stallBefore }),
+    },
+    ...(input.stderrToFile === true ? { stderrToFile: true } : {}),
+    ...(input.exitsByItself === true ? { terminalModeAfterExit: true } : {}),
+    ...(input.stallAfter === undefined && input.stallBefore === undefined
+      ? {}
+      : { holdsUntilReleased: true }),
+    ...(input.streamed === undefined
+      ? {}
+      : { streamed: { ...input.streamed, everyMilliseconds: streamEveryMilliseconds } }),
+    onTranscript: input.onTranscript ?? answerInOrder(site.answers),
+  });
+
+const reportOf = (run: PtyRun): { readonly exitCode: number; readonly changeCalls: string[] } => {
+  expect(run.code, run.transcript).toBe(0);
+  const report = run.report;
+  if (
+    typeof report !== 'object' ||
+    report === null ||
+    !('exitCode' in report) ||
+    !('changeCalls' in report)
+  ) {
+    throw new Error(`no harness report: ${run.transcript}`);
+  }
+  return report as { readonly exitCode: number; readonly changeCalls: string[] };
+};
+
+const declinedWithoutConsent = (site: ConsentSiteCase, run: PtyRun): void => {
+  const report = reportOf(run);
+  expect(report.exitCode, run.transcript).toBe(2);
+  for (const call of site.consented) expect(report.changeCalls, run.transcript).not.toContain(call);
+  expect(report.changeCalls, run.transcript).toEqual([]);
+};
+
+const declinedThenExitedByItself = (site: ConsentSiteCase, run: PtyRun): void => {
+  declinedWithoutConsent(site, run);
+  expect(inCookedMode(run.terminalModeAfterExit), run.terminalModeAfterExit).toBe(true);
+};
+
+const interruptedAsPromptAppears = (
+  site: ConsentSiteCase,
+  input: { readonly earlier: readonly TypedAnswer[]; readonly at: string; readonly size?: Size },
+): Promise<PtyRun> =>
+  consentAtTerminal(site, {
+    ...(input.size === undefined ? {} : { size: input.size }),
+    exitsByItself: true,
+    stallAfter: input.at,
+    onTranscript: answerInOrder([
+      ...input.earlier,
+      { after: input.at, type: '\u0003', immediately: true },
+    ]),
+  });
+
+const terminationCases = [
+  { signal: 'SIGINT', status: 130, event: 'is sent SIGINT' },
+  { signal: 'SIGTERM', status: 143, event: 'is sent SIGTERM' },
+  { signal: 'SIGHUP', status: 129, event: 'terminal hangs up' },
+] as const;
+
+type TerminationCase = (typeof terminationCases)[number];
+
+interface SignalSend {
+  readonly after: (pid: number) => void;
+  readonly sent: () => boolean;
+  readonly cancel: () => void;
+}
+
+const hasErrorCode = (cause: unknown, code: string): boolean =>
+  cause instanceof Error && 'code' in cause && cause.code === code;
+
+const runsHarness = (pid: number): boolean => {
+  try {
+    return readFileSync(`/proc/${String(pid)}/cmdline`, 'utf8').includes(harness);
+  } catch (cause) {
+    if (hasErrorCode(cause, 'ENOENT') || hasErrorCode(cause, 'ESRCH')) return false;
+    throw cause;
+  }
+};
+
+const signalWhen = (
+  signal: NodeJS.Signals,
+  ready: (pid: number) => boolean,
+  recheckMilliseconds: number,
+): SignalSend => {
+  let send: SignalOnceReady | undefined;
+  return {
+    after: (pid) => {
+      if (send !== undefined) return;
+      const owned = recordProcess(pid);
+      if (owned === undefined) return;
+      send = signalOnceReady({ owned, signal, ready, recheckMilliseconds, stillOurs: runsHarness });
+    },
+    sent: () => send?.sent() ?? false,
+    cancel: () => send?.cancel(),
+  };
+};
+
+const signalLater = (signal: NodeJS.Signals, milliseconds: number): SignalSend =>
+  signalWhen(signal, () => true, milliseconds);
+
+const signalOnceWaiting = (signal: NodeJS.Signals): SignalSend =>
+  signalWhen(signal, processWaitingOrGone, waitingRecheckMilliseconds);
+
+const signalledThenExited = (send: SignalSend, run: PtyRun, status: number): void => {
+  expect(send.sent(), run.transcript).toBe(true);
+  expect(run.code, run.transcript).toBe(status);
+  expect(run.report, run.transcript).toBeUndefined();
+  expect(inCookedMode(run.terminalModeAfterExit), run.terminalModeAfterExit).toBe(true);
+};
+
+const signalledAtLastPrompt = (
+  site: ConsentSiteCase,
+  send: SignalSend,
+): ((transcript: string, type: TypeAtTerminal) => void) => {
+  const typeEarlier = answerInOrder(site.answers.slice(0, -1));
+  return (transcript, type) => {
+    typeEarlier(transcript, type);
+    const pid = harnessProcessId(transcript);
+    if (pid === undefined || !transcript.includes(lastAnswerPrompt(site))) return;
+    send.after(pid);
+  };
+};
+
+const typedThenStreamed = (
+  earlier: readonly TypedAnswer[],
+): {
+  readonly onTranscript: (transcript: string, type: TypeAtTerminal) => void;
+  readonly startsWhen: () => boolean;
+} => {
+  const typeEarlier = answerInOrder(earlier);
+  let typed = 0;
+  return {
+    onTranscript: (transcript, type) => {
+      typeEarlier(
+        transcript,
+        afterEachWrite(type, () => {
+          typed += 1;
+        }),
+      );
+    },
+    startsWhen: () => typed === earlier.length,
+  };
+};
+
+const streamedAtLastAnswer = (site: ConsentSiteCase): Parameters<typeof consentAtTerminal>[1] => {
+  const text = site.answers.at(-1)?.type ?? 'yes\r';
+  if (site.answers.length === 1) return { streamed: { text }, onTranscript: () => undefined };
+  const { onTranscript, startsWhen } = typedThenStreamed(site.answers.slice(0, -1));
+  return { streamed: { text, startsWhen }, onTranscript };
+};
+
+const lastAnswerPrompt = (site: ConsentSiteCase): string => site.answers.at(-1)?.after ?? '';
+
+const signalWhileDrainingMilliseconds = 400;
+
+const signalledWhileDraining = (
+  site: ConsentSiteCase,
+  send: SignalSend,
+): Parameters<typeof consentAtTerminal>[1] => {
+  const streaming = streamedAtLastAnswer(site);
+  const startsWhen = streaming.streamed?.startsWhen;
+  const typeEarlier = streaming.onTranscript ?? (() => undefined);
+  let pid: number | undefined;
+  const signalWhenStreaming = (transcript: string) => {
+    const started = startsWhen?.() ?? transcript.includes(streamingStartsMarker);
+    if (pid !== undefined && started) send.after(pid);
+  };
+  return {
+    ...streaming,
+    onTranscript: (transcript, type) => {
+      pid ??= harnessProcessId(transcript);
+      typeEarlier(
+        transcript,
+        afterEachWrite(type, () => {
+          signalWhenStreaming(transcript);
+        }),
+      );
+      signalWhenStreaming(transcript);
+    },
+  };
+};
+
+const pageEnds = 'or type no to stop: ';
+
+const answerPagesThenInOrder = (
+  site: ConsentSiteCase,
+): ((transcript: string, type: TypeAtTerminal) => void) => {
+  const typeAnswers = answerInOrder(site.answers);
+  let pagesAnswered = 0;
+  return (transcript, type) => {
+    const pagesShown = transcript.split(pageEnds).length - 1;
+    for (; pagesAnswered < pagesShown; pagesAnswered += 1) {
+      type('\r');
+    }
+    typeAnswers(transcript, type);
+  };
+};
+
+const lastAnswerAfterResize = (
+  site: ConsentSiteCase,
+  sizes: { readonly size: Size; readonly restoreTo?: Size },
+): ((transcript: string, type: TypeAtTerminal) => void) => {
+  const typeEarlier = answerInOrder(site.answers.slice(0, -1));
+  const resize = {
+    waitsAt: (transcript: string) => transcript.includes(lastAnswerPrompt(site)),
+    size: sizes.size,
+    typed: site.answers.at(-1)?.type ?? 'yes\r',
+  };
+  const resizeAtLast =
+    sizes.restoreTo === undefined
+      ? typeAfterResize(resize)
+      : typeAfterHeldShrinkAndRestore({ ...resize, restoreTo: sizes.restoreTo });
+  return (transcript, type) => {
+    typeEarlier(transcript, type);
+    resizeAtLast(transcript, type);
+  };
+};
+
+interface ConsentRule {
+  readonly rule: string;
+  readonly timed: boolean;
+  readonly holds: (site: ConsentSiteCase) => Promise<void>;
+}
+
+const overlongLastAnswer = (site: ConsentSiteCase): ConsentSiteCase => ({
+  ...site,
+  answers: site.answers.map((answer, at) =>
+    at === site.answers.length - 1
+      ? { ...answer, type: answer.type.replace('\r', `${overlongTail}\r`) }
+      : answer,
+  ),
+});
+
+const overlongTail = 'x'.repeat(40);
+
+const consentRules: readonly ConsentRule[] = [
+  {
+    rule: 'shows no more of an overlong typed answer than the row the fit check counted, and declines it',
+    timed: false,
+    holds: async (site) => {
+      const { rows, columns } = site.echoTerminal;
+      const run = await consentAtTerminal(site, {
+        size: { rows: rows + 1, columns },
+        onTranscript: answerPagesThenInOrder(overlongLastAnswer(site)),
+      });
+
+      declinedWithoutConsent(site, run);
+      expect(run.transcript).not.toContain('x'.repeat(10));
+    },
+  },
+  {
+    rule: 'consents on the expected answers at 80 columns by 24 rows',
+    timed: false,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {});
+
+      const report = reportOf(run);
+      expect(report.exitCode, run.transcript).toBe(0);
+      for (const call of site.consented) expect(report.changeCalls, run.transcript).toContain(call);
+    },
+  },
+  {
+    rule: 'declines with exit 2, a terminal-too-small reason and no consented call when the terminal is too short for the terms',
+    timed: false,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, { size: site.shortTerminal });
+
+      declinedWithoutConsent(site, run);
+      expect(run.transcript).toContain(tooSmall);
+    },
+  },
+  {
+    rule: 'exits by itself with the terminal back in cooked mode after declining for a terminal too short for the terms',
+    timed: false,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, { size: site.shortTerminal, exitsByItself: true });
+
+      declinedThenExitedByItself(site, run);
+    },
+  },
+  {
+    rule: 'counts the row its typed answer echoes onto, declining when only that row is missing and consenting one row taller',
+    timed: false,
+    holds: async (site) => {
+      const { rows, columns } = site.echoTerminal;
+      const taller = await consentAtTerminal(site, {
+        size: { rows: rows + 1, columns },
+        onTranscript: answerPagesThenInOrder(site),
+      });
+      const exact = await consentAtTerminal(site, {
+        size: site.echoTerminal,
+        onTranscript: answerPagesThenInOrder(site),
+      });
+
+      expect(reportOf(taller).exitCode, taller.transcript).toBe(0);
+      declinedWithoutConsent(site, exact);
+      expect(exact.transcript).toContain(tooSmall);
+    },
+  },
+  {
+    rule: 'declines an answer typed after the terminal was made too short while the prompt waited',
+    timed: true,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        onTranscript: lastAnswerAfterResize(site, { size: site.shortTerminal }),
+      });
+
+      declinedWithoutConsent(site, run);
+      expect(run.transcript).toContain(lastAnswerPrompt(site));
+      expect(run.transcript).toContain(tooSmall);
+    },
+  },
+  {
+    rule: 'declines an answer typed after the terminal was shrunk and restored while the prompt waited, even when both window-change signals arrive as one',
+    timed: true,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        onTranscript: lastAnswerAfterResize(site, {
+          size: site.shortTerminal,
+          restoreTo: { rows: 24, columns: 80 },
+        }),
+      });
+
+      declinedWithoutConsent(site, run);
+      expect(run.transcript).toContain(lastAnswerPrompt(site));
+      expect(run.transcript).toContain(tooSmall);
+    },
+  },
+  {
+    rule: 'declines with exit 2 and no consented call when Ctrl-C is typed at the prompt, and exits by itself with the terminal back in cooked mode',
+    timed: false,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        exitsByItself: true,
+        onTranscript: answerInOrder([
+          ...site.answers.slice(0, -1),
+          { after: lastAnswerPrompt(site), type: '\u0003' },
+        ]),
+      });
+
+      declinedThenExitedByItself(site, run);
+    },
+  },
+  {
+    rule: 'declines with exit 2 and no consented call when Ctrl-C reaches the terminal while its prompt is still being written, and exits by itself with the terminal back in cooked mode',
+    timed: true,
+    holds: async (site) => {
+      const run = await interruptedAsPromptAppears(site, {
+        earlier: site.answers.slice(0, -1),
+        at: lastAnswerPrompt(site),
+      });
+
+      declinedThenExitedByItself(site, run);
+    },
+  },
+  ...terminationCases.map(
+    ({ signal, status, event }: TerminationCase): ConsentRule => ({
+      rule: `exits by itself with status ${String(status)} and the terminal back in cooked mode when it ${event} while its prompt waits`,
+      timed: true,
+      holds: async (site) => {
+        const send = signalOnceWaiting(signal);
+        const run = await consentAtTerminal(site, {
+          exitsByItself: true,
+          onTranscript: signalledAtLastPrompt(site, send),
+        }).finally(send.cancel);
+
+        signalledThenExited(send, run, status);
+        expect(run.transcript).toContain(lastAnswerPrompt(site));
+      },
+    }),
+  ),
+  ...terminationCases.map(
+    ({ signal, status, event }: TerminationCase): ConsentRule => ({
+      rule: `exits by itself with status ${String(status)} and the terminal back in cooked mode when it ${event} while it drains typed-ahead input before its prompt`,
+      timed: true,
+      holds: async (site) => {
+        const send = signalLater(signal, signalWhileDrainingMilliseconds);
+        const run = await consentAtTerminal(site, {
+          exitsByItself: true,
+          ...signalledWhileDraining(site, send),
+        }).finally(send.cancel);
+
+        signalledThenExited(send, run, status);
+        expect(run.transcript).not.toContain(lastAnswerPrompt(site));
+        expect(run.transcript).not.toContain(stillArrivingMessage);
+      },
+    }),
+  ),
+  {
+    rule: 'declines with exit 2 and no consented call when stderr is redirected away from the terminal',
+    timed: false,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, { stderrToFile: true });
+
+      declinedWithoutConsent(site, run);
+      expect(run.stderrFile).toContain(notOnTerminal);
+    },
+  },
+  {
+    rule: 'never consents while its answer keeps streaming in across the type-ahead drain limit',
+    timed: true,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, streamedAtLastAnswer(site));
+
+      declinedWithoutConsent(site, run);
+      expect(run.transcript).not.toContain(lastAnswerPrompt(site));
+      expect(run.transcript).toContain(stillArrivingMessage);
+    },
+  },
+];
+
+const lastAnswerTypedAhead = (
+  site: ConsentSiteCase,
+  input: { readonly sameBurst: boolean },
+): ((transcript: string, type: TypeAtTerminal) => void) => {
+  const earlier = site.answers.slice(0, -2);
+  const [before, last] = site.answers.slice(-2);
+  const typeEarlier = answerInOrder(earlier);
+  const typeBefore = answerInOrder([{ after: before?.after ?? '', type: before?.type ?? '' }]);
+  const typeDecline = answerInOrder([{ after: last?.after ?? '', type: 'no\r' }]);
+  let typedBefore = false;
+  let typedAhead = input.sameBurst;
+  return (transcript, type) => {
+    typeEarlier(transcript, type);
+    typeBefore(transcript, (text) => {
+      typedBefore = true;
+      if (input.sameBurst) return type(`${text}${last?.type ?? ''}`);
+      return type(text);
+    });
+    if (typedBefore && !typedAhead && transcript.includes(heldMarker)) {
+      typedAhead = true;
+      type(last?.type ?? '', { now: true, releasesHarness: true });
+    }
+    if (typedAhead) typeDecline(transcript, type);
+  };
+};
+
+const chainedRules: readonly ConsentRule[] = [
+  {
+    rule: 'takes no answer typed in the same burst as the answer to the step before it, and waits for one typed after its prompt',
+    timed: true,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        onTranscript: lastAnswerTypedAhead(site, { sameBurst: true }),
+      });
+
+      declinedWithoutConsent(site, run);
+      expect(run.transcript.split(lastAnswerPrompt(site))).toHaveLength(2);
+    },
+  },
+  {
+    rule: 'takes no answer typed a few milliseconds after the answer to the step before it, before its prompt appears',
+    timed: true,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        stallBefore: lastAnswerPrompt(site),
+        onTranscript: lastAnswerTypedAhead(site, { sameBurst: false }),
+      });
+
+      declinedWithoutConsent(site, run);
+      expect(run.transcript.split(lastAnswerPrompt(site))).toHaveLength(2);
+    },
+  },
+];
+
+const asksBeforeRouting = 'standing-authorization-accept';
+
+const routedBeforeAskingSites = new Set(
+  consentSites
+    .filter((site) => site.proposalKind !== undefined && site.site !== asksBeforeRouting)
+    .map((site) => site.site),
+);
+
+const declinedAt = (site: ConsentSiteCase): readonly TypedAnswer[] => [
+  ...site.answers.slice(0, -1),
+  { after: lastAnswerPrompt(site), type: 'no\r' },
+];
+
+const requestDecideRules: readonly ConsentRule[] = [
+  {
+    rule: 'routes an unassigned request before its prompt, and a declined answer then applies no decision',
+    timed: false,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        unassigned: true,
+        onTranscript: answerInOrder(declinedAt(site)),
+      });
+
+      declinedWithoutConsent(site, run);
+      expect(callsOf(run), run.transcript).toContain('authority.routing.retry');
+      expect(run.transcript).toContain(lastAnswerPrompt(site));
+    },
+  },
+];
+
+const askedBeforeRoutingRules: readonly ConsentRule[] = [
+  {
+    rule: 'asks before it routes an unassigned request, so a declined answer routes and decides nothing',
+    timed: false,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        unassigned: true,
+        onTranscript: answerInOrder(declinedAt(site)),
+      });
+
+      declinedWithoutConsent(site, run);
+      expect(callsOf(run), run.transcript).not.toContain('authority.routing.retry');
+      expect(run.transcript).toContain(lastAnswerPrompt(site));
+    },
+  },
+];
+
+const callsOf = (run: PtyRun): readonly string[] => {
+  const report = run.report;
+  if (typeof report !== 'object' || report === null || !('calls' in report)) return [];
+  return Array.isArray(report.calls) ? report.calls.filter((call) => typeof call === 'string') : [];
+};
+
+for (const site of sites) {
+  describe(`the ${site.row} consent prompt (${site.site}) on a real terminal`, () => {
+    const rules = [
+      ...consentRules,
+      ...(site.answers.length > 1 ? chainedRules : []),
+      ...(routedBeforeAskingSites.has(site.site) ? requestDecideRules : []),
+      ...(site.site === asksBeforeRouting ? askedBeforeRoutingRules : []),
+    ];
+    for (const { rule, holds } of rules.filter((entry) => !entry.timed)) {
+      it.concurrent(
+        rule,
+        async (context) => {
+          requireLane(context, {
+            lane: 'ubuntu-latest',
+            condition: process.platform === 'linux' && scriptAvailable(),
+            reason: realTerminalReason,
+          });
+
+          const { expect } = context;
+
+          await expect(holds(site)).resolves.toBeUndefined();
+        },
+        testBoundMilliseconds,
+      );
+    }
+    for (const { rule, holds } of rules.filter((entry) => entry.timed)) {
+      it(
+        rule,
+        async (context) => {
+          requireLane(context, {
+            lane: 'ubuntu-latest',
+            condition: process.platform === 'linux' && scriptAvailable(),
+            reason: realTerminalReason,
+          });
+          expect.hasAssertions();
+
+          await holds(site);
+        },
+        testBoundMilliseconds,
+      );
+    }
+  });
+}
+
+describe('the A2 policy consent prompt on a real terminal, across its pages', () => {
+  it(
+    'declines with the still-arriving reason and shows no later page when input streams into the second page',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+      const policy = sites.find((site) => site.site === 'policy');
+      if (policy === undefined) throw new Error('the matrix lists no policy site');
+      const { rows, columns } = policy.echoTerminal;
+      const { onTranscript, startsWhen } = typedThenStreamed([{ after: pageEnds, type: '\r' }]);
+
+      const run = await consentAtTerminal(policy, {
+        size: { rows: rows + 1, columns },
+        streamed: { text: '\r', startsWhen },
+        onTranscript,
+      });
+
+      declinedWithoutConsent(policy, run);
+      expect(run.transcript.split(pageEnds)).toHaveLength(2);
+      expect(run.transcript).toContain(stillArrivingMessage);
+    },
+    testBoundMilliseconds,
+  );
+
+  it(
+    'declines with exit 2 and exits by itself with the terminal back in cooked mode when Ctrl-C reaches the terminal while a page prompt is still being written',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+      const policy = sites.find((site) => site.site === 'policy');
+      if (policy === undefined) throw new Error('the matrix lists no policy site');
+      const { rows, columns } = policy.echoTerminal;
+
+      const run = await interruptedAsPromptAppears(policy, {
+        earlier: [],
+        at: pageEnds,
+        size: { rows: rows + 1, columns },
+      });
+
+      declinedThenExitedByItself(policy, run);
+      expect(run.transcript.split(pageEnds)).toHaveLength(2);
+      expect(run.transcript).not.toContain(acceptRequest);
+    },
+    testBoundMilliseconds,
+  );
+});

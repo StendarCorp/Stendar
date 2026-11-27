@@ -1,0 +1,1755 @@
+import { Buffer } from 'node:buffer';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { Effect } from 'effect';
+import { z } from 'zod';
+import {
+  makeOperationDispatcher,
+  makeOperationRegistry,
+  type DisclosureProfileBuilder,
+  type OperationDispatcher,
+  type OperationRegistry,
+  type RecordVersionWaitResult,
+} from '../contracts/assembly.js';
+import {
+  DECISION_PROMPT_ENVELOPE_REVISION,
+  DECISION_PROMPT_V2_ENVELOPE_REVISION,
+  DurableRecordReferenceSchema,
+  DurableRecordReferenceWireSchema,
+  FIELD_ISSUE_ENVELOPE_REVISION,
+  FieldIssueWireSchema,
+  MAX_FIELD_ISSUES,
+  OperationIdSchema,
+  RecordVersionSchema,
+  VerifiedPrincipalContextSchema,
+  decisionPromptV2WireSchema,
+  decisionPromptWireSchema,
+  type DecisionPrompt,
+  type DecisionPromptV2,
+  type VerifiedPrincipalContext,
+} from '../contracts/domain-envelopes.js';
+import {
+  canonicalJsonSha256,
+  canonicalJsonStringify,
+  containsSecretMaterial,
+  CREDENTIAL_ID_PATTERN,
+  FORMATTED_CREDENTIAL_SECRET_PATTERN,
+  ISSUANCE_SECRET_SINGLE_REVEAL_PROFILE,
+  parseJsonAnySpelling,
+} from '../contracts/index.js';
+import {
+  DISPATCHER_INVOCATION_REJECTION_CODES,
+  defineOperation,
+} from '../contracts/operation-contract.js';
+import { humanId } from '../identity/index.js';
+import {
+  sealCredentialSecret,
+  type RevealedCredentialSecret,
+} from '../identity/credentials/assembly.js';
+import { SessionTransitionError, type HumanSessionService } from '../identity/sessions/assembly.js';
+import type { TransactionContext } from '../resources/index.js';
+import {
+  CONTROL_CHANGE_CATEGORIES,
+  CanonicalRouteSelectorSchema,
+  ROUTE_REPLACE_OPERATION,
+  RouteSelectorSchema,
+  UNSUPPORTED_ROUTE_SELECTOR_KINDS,
+  routeMutationMaterial,
+  type RouteFallback,
+  type RouteMutation,
+} from './index.js';
+import {
+  routeAuditRecord,
+  runRouteChange,
+  RouteWriteRejected,
+  type AuthorityPersistenceAccess,
+  type createAuthorityOwner,
+} from './assembly.js';
+import {
+  CONTROL_CHANGE_CREATE_OPERATION,
+  ControlChangeProposalV2Schema,
+  ControlChangeCreateProposalWireSchema,
+  ControlChangeDecisionMaterialSchema,
+  ControlChangeDecisionMaterialWireSchema,
+  ControlChangeProposalV2WireSchema,
+  controlChangeRequestId,
+  type ControlChangeRequestV2,
+} from './control-changes/index.js';
+import type { ControlChangeOwner } from './control-changes/assembly.js';
+import {
+  CONTROL_CHANGE_ACCEPT_OPERATION,
+  controlChangeReadPrompt,
+  decisionChallengeFromHex,
+  HexDecisionChallengeSchema,
+  hexDecisionChallenge,
+} from './decisions/index.js';
+import { discardSecret, type createDecisionOwner } from './decisions/assembly.js';
+
+export const AUTHORITY_CONTROL_CHANGE_RECORD_TYPE = 'authority.control-change-request';
+export const ISSUANCE_SECRET_REVEAL_OPERATION = 'authority.issuance-secret.reveal';
+export const ISSUANCE_SECRET_REVEALED_EVENT = 'authority.issuance-secret.revealed';
+export const ISSUANCE_SECRET_REVEAL_WINDOW_MILLISECONDS = 120_000;
+const isClaimsRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const waitMaximumDurationMs = 30_000;
+const routeHistoryLimit = 64;
+const outputByteBudget = 65_536;
+const cursorByteReserve = 1_024;
+const listCursorWindowMs = 600_000;
+const invocationRejectionCodes = [...DISPATCHER_INVOCATION_REJECTION_CODES];
+const category = z.enum(CONTROL_CHANGE_CATEGORIES);
+const token = z.string().min(1).max(256);
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const timestamp = z.string().min(1).max(64);
+const encodedBytes = z.string().regex(/^[A-Za-z0-9_-]{1,512}$/);
+const unsupportedSelectorKind = z.enum(UNSUPPORTED_ROUTE_SELECTOR_KINDS);
+
+const assignmentSchema = z
+  .object({
+    version: z.number().int().positive(),
+    selectorKey: token,
+    routeRevision: z.number().int().positive(),
+    assignedHumanId: token,
+    humanAuthorityEpoch: z.number().int().positive(),
+    status: z.enum(['active', 'invalidated']),
+  })
+  .strict();
+
+const requestStateSchema = z.enum([
+  'pending',
+  'requester_withdrawn',
+  'approval_expired',
+  'accepted',
+  'rejected',
+]);
+
+const requestViewSchemaFor = <Proposal>(proposal: z.ZodType<Proposal>) =>
+  z
+    .object({
+      id: token,
+      state: requestStateSchema,
+      recordVersion: z.number().int().positive(),
+      revisionDigest: digest,
+      decisionEpoch: z.number().int().positive(),
+      category,
+      proposal,
+      expiresAt: timestamp,
+      assignment: assignmentSchema.nullable(),
+    })
+    .strict();
+
+const requestViewV2Schema = requestViewSchemaFor(ControlChangeProposalV2WireSchema);
+
+const promptV2Schema = decisionPromptWireSchema(ControlChangeDecisionMaterialWireSchema);
+
+const readPromptV2Schema = decisionPromptV2WireSchema(ControlChangeDecisionMaterialWireSchema);
+
+const fallbackSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('none') }).strict(),
+  z
+    .object({
+      kind: z.literal('human'),
+      humanId: token,
+      delayMilliseconds: z.number().int().positive(),
+    })
+    .strict(),
+]);
+
+const sessionProofSchema = z
+  .object({
+    runtimeInstanceId: token,
+    sessionId: token,
+    use: z
+      .object({
+        kind: z.literal('method'),
+        methodId: token,
+      })
+      .strict(),
+    payloadDigest: digest,
+    requestId: token,
+    clientTimestamp: timestamp,
+    signature: encodedBytes,
+  })
+  .strict();
+
+const requestIdSchema = z.object({ requestId: token }).strict();
+
+const accessFor = (
+  audience: 'human' | 'any',
+  principalClass: 'verified' | 'human-session',
+  disclosureProfile: string,
+  presence: 'none' | 'fresh-human-presence',
+  requiredScopes: readonly string[] = [],
+) => ({
+  audience,
+  principalClass,
+  requiredScopes: [...requiredScopes],
+  presence,
+  disclosureProfile,
+  sizeBounds: { inputBytes: 16_384, outputBytes: 65_536 },
+});
+
+const immediateLifecycle = (freshness: 'observed-at' | 'not-applicable') => ({
+  recovery: { kind: 'not-applicable' as const },
+  wait: { kind: 'not-applicable' as const },
+  pagination: { kind: 'not-applicable' as const },
+  freshness:
+    freshness === 'observed-at'
+      ? { kind: 'observed-at' as const, staleAfter: 'not-applicable' as const }
+      : { kind: 'not-applicable' as const },
+  cancellationRequest: { kind: 'not-applicable' as const },
+  stableInvocationRejectionCodes: invocationRejectionCodes,
+});
+
+const contractBase = <Input, Output>(
+  operationId: string,
+  description: string,
+  input: z.ZodType<Input>,
+  output: z.ZodType<Output>,
+  sharedEnvelopeRevisions: readonly string[],
+  contractVersion = 1,
+) => ({
+  operationId: OperationIdSchema.parse(operationId),
+  owner: 'control.authority',
+  contractVersion,
+  description,
+  input,
+  output,
+  sharedEnvelopeRevisions: [...sharedEnvelopeRevisions],
+  compatibility: { kind: 'exact' as const },
+  capabilityFamily: 'authority',
+});
+
+const durableReference = (recordId: string) => ({
+  revision: 'durable-record-reference.v1' as const,
+  kind: 'durable-record-reference' as const,
+  recordType: AUTHORITY_CONTROL_CHANGE_RECORD_TYPE,
+  recordId,
+});
+
+const versionEnvelope = (value: number) => ({
+  revision: 'record-version.v1' as const,
+  kind: 'record-version' as const,
+  value,
+});
+
+const requestViewOf = <Proposal>(request: ControlChangeRequestV2, proposal: Proposal) => ({
+  id: request.id,
+  state: request.state,
+  recordVersion: request.recordVersion,
+  revisionDigest: request.revisionDigest,
+  decisionEpoch: request.decisionEpoch,
+  category: request.category,
+  proposal,
+  expiresAt: request.expiresAt,
+  assignment:
+    request.assignment === null
+      ? null
+      : {
+          version: request.assignment.version,
+          selectorKey: request.assignment.selectorKey,
+          routeRevision: request.assignment.routeRevision,
+          assignedHumanId: request.assignment.assignedHumanId,
+          humanAuthorityEpoch: request.assignment.humanAuthorityEpoch,
+          status: request.assignment.status,
+        },
+});
+
+const requestViewV2 = (request: ControlChangeRequestV2) => requestViewOf(request, request.proposal);
+
+const maximumListedRequestView = requestViewV2({
+  id: controlChangeRequestId(`ccr_${'a'.repeat(32)}`),
+  requester: { kind: 'agent', id: 'a'.repeat(128) },
+  workspaceId: 'w'.repeat(128),
+  category: 'financial_authority',
+  proposal: ControlChangeProposalV2Schema.parse({
+    kind: 'issue_credential',
+    principalKind: 'automation',
+    displayName: 'b'.repeat(256),
+    scopes: Array.from(
+      { length: 16 },
+      (_, index) => `${'a'.repeat(62)}${index.toString(16).padStart(2, '0')}`,
+    ),
+    expiresAt: '9999-12-31T23:59:59.999Z',
+  }),
+  revisionDigest: 'c'.repeat(64),
+  disclosureDigest: 'd'.repeat(64),
+  expiresAt: '9999-12-31T23:59:59.999+14:00',
+  state: 'requester_withdrawn',
+  pendingReason: null,
+  decisionEpoch: Number.MAX_SAFE_INTEGER,
+  recordVersion: Number.MAX_SAFE_INTEGER,
+  callerRequestId: 'e'.repeat(128),
+  assignment: {
+    version: 1,
+    requestVersion: Number.MAX_SAFE_INTEGER,
+    revisionDigest: 'f'.repeat(64),
+    decisionEpoch: Number.MAX_SAFE_INTEGER,
+    selectorKey: 'control_change_category:financial_authority',
+    routeRevision: Number.MAX_SAFE_INTEGER,
+    assignedHumanId: humanId('h'.repeat(128)),
+    humanAuthorityEpoch: Number.MAX_SAFE_INTEGER,
+    fallback: { kind: 'none' },
+    runtimeInstanceId: 'r'.repeat(128),
+    cause: 'initial_resolution',
+    assignedAt: '9999-12-31T23:59:59.999+14:00',
+    status: 'invalidated',
+  },
+});
+
+const listedRequestLimit = (() => {
+  const cursor = 'x'.repeat(cursorByteReserve);
+  const pageBytes = (count: number): number =>
+    Buffer.byteLength(
+      JSON.stringify({
+        kind: 'listed',
+        requests: Array.from({ length: count }, () => maximumListedRequestView),
+        nextCursor: cursor,
+      }),
+    );
+  let count = 1;
+  while (count < 64 && pageBytes(count + 1) <= outputByteBudget) count += 1;
+  if (pageBytes(count) > outputByteBudget) {
+    throw new Error('control-change list page exceeds its output bound');
+  }
+  return count;
+})();
+
+const publishedPromptOf = <Prompt extends DecisionPrompt | DecisionPromptV2, Material>(
+  prompt: Prompt,
+  material: Material,
+) => ({
+  ...prompt,
+  allowedDecisions: [...prompt.allowedDecisions],
+  material,
+});
+
+const publishedPromptV2 = <Prompt extends DecisionPrompt | DecisionPromptV2>(prompt: Prompt) =>
+  publishedPromptOf(prompt, ControlChangeDecisionMaterialSchema.parse(prompt.material));
+
+const decodeBytes = (value: string): Uint8Array => new Uint8Array(Buffer.from(value, 'base64url'));
+
+interface DecisionChallengeEncoding {
+  readonly schema: z.ZodString;
+  readonly encode: (challenge: Uint8Array) => string;
+  readonly decode: (encoded: string) => Uint8Array;
+}
+
+interface RequestContract<View, Prompt, ReadPrompt> {
+  readonly view: z.ZodType<View>;
+  readonly prompt: z.ZodType<Prompt>;
+  readonly readPrompt: z.ZodType<ReadPrompt>;
+  readonly render: (request: ControlChangeRequestV2) => View | undefined;
+  readonly renderPrompt: (prompt: DecisionPrompt) => Prompt;
+  readonly renderReadPrompt: (prompt: DecisionPromptV2) => ReadPrompt;
+  readonly challenge: DecisionChallengeEncoding;
+}
+
+const m3RequestContract = {
+  view: requestViewV2Schema,
+  prompt: promptV2Schema,
+  readPrompt: readPromptV2Schema,
+  render: requestViewV2,
+  renderPrompt: (prompt: DecisionPrompt) => publishedPromptV2(prompt),
+  renderReadPrompt: (prompt: DecisionPromptV2) => publishedPromptV2(prompt),
+  challenge: {
+    schema: HexDecisionChallengeSchema,
+    encode: hexDecisionChallenge,
+    decode: decisionChallengeFromHex,
+  },
+};
+
+const assignedHuman = (
+  principal: VerifiedPrincipalContext,
+  request: ControlChangeRequestV2,
+): boolean =>
+  principal.kind === 'human-session' &&
+  request.assignment !== null &&
+  String(request.assignment.assignedHumanId) === String(principal.humanId);
+
+const fallbackView = (fallback: RouteFallback) =>
+  fallback.kind === 'none'
+    ? { kind: 'none' as const }
+    : {
+        kind: 'human' as const,
+        humanId: fallback.humanId,
+        delayMilliseconds: fallback.delayMilliseconds,
+      };
+
+class AuthorityRouteClockUncertain extends Error {
+  constructor() {
+    super('clock-uncertain');
+    this.name = 'AuthorityRouteClockUncertain';
+  }
+}
+
+const isClockUncertain = (error: unknown): boolean =>
+  error instanceof AuthorityRouteClockUncertain ||
+  (error instanceof Error && error.name === 'AuthorityRouteClockUncertain');
+
+export const controlChangeCreateContract = {
+  ...contractBase(
+    CONTROL_CHANGE_CREATE_OPERATION,
+    'Create an inert control-change request for the verified principal',
+    z
+      .object({
+        idempotencyKey: token,
+        callerRequestId: token,
+        proposal: ControlChangeCreateProposalWireSchema,
+      })
+      .strict(),
+    z.union([
+      z
+        .object({
+          kind: z.literal('accepted'),
+          record: DurableRecordReferenceWireSchema,
+          version: RecordVersionSchema,
+          request: requestViewV2Schema,
+        })
+        .strict(),
+      z
+        .object({
+          kind: z.literal('rejected'),
+          reason: z.enum([
+            'invalid-request',
+            'idempotency-mismatch',
+            'clock-uncertain',
+            'admission-limited',
+          ]),
+          limit: z.enum(['principal', 'credential']).optional(),
+        })
+        .strict(),
+      z
+        .object({
+          kind: z.literal('rejected'),
+          reason: z.literal('invalid-request'),
+          fieldIssues: z.array(FieldIssueWireSchema).min(1).max(MAX_FIELD_ISSUES),
+        })
+        .strict(),
+    ]),
+    [
+      'operation-reference.v1',
+      'durable-record-reference.v1',
+      'record-version.v1',
+      FIELD_ISSUE_ENVELOPE_REVISION,
+    ],
+    3,
+  ),
+  execution: {
+    kind: 'durable' as const,
+    idempotencyKey: 'required' as const,
+    callerRequestId: 'required' as const,
+  },
+  stateEffect: { kind: 'inert-create' as const },
+  authorityEffect: { kind: 'neither' as const },
+  access: accessFor('any', 'verified', 'authority.control-change.create.result', 'none'),
+  lifecycle: {
+    recovery: {
+      kind: 'idempotency-binding' as const,
+      binding: 'principal-operation-key' as const,
+      mismatch: 'reject' as const,
+    },
+    wait: {
+      kind: 'bounded-record-observation' as const,
+      maximumDurationMs: waitMaximumDurationMs,
+      disconnectEffect: 'none' as const,
+    },
+    pagination: { kind: 'not-applicable' as const },
+    freshness: { kind: 'not-applicable' as const },
+    cancellationRequest: { kind: 'not-applicable' as const },
+    stableInvocationRejectionCodes: invocationRejectionCodes,
+  },
+};
+
+export interface AuthorityOperationDependencies {
+  readonly controlChanges: ControlChangeOwner;
+  readonly decisions: ReturnType<typeof createDecisionOwner>;
+  readonly authority: ReturnType<typeof createAuthorityOwner>;
+  readonly sessions: HumanSessionService;
+  readonly access: AuthorityPersistenceAccess;
+  readonly appendRouteAudit: (
+    context: TransactionContext,
+    record: ReturnType<typeof routeAuditRecord>,
+  ) => void;
+  readonly now: () => number;
+  readonly monotonicNow: () => number | Promise<number>;
+  readonly readClock: () => 'trusted' | 'clock_uncertain' | Promise<'trusted' | 'clock_uncertain'>;
+  readonly contractDigest: () => string;
+  readonly appendIssuanceAudit: (record: {
+    readonly id: string;
+    readonly recordedAt: string;
+    readonly scope: string;
+    readonly eventType: typeof ISSUANCE_SECRET_REVEALED_EVENT;
+    readonly evidence: {
+      readonly credentialId: string;
+      readonly humanId: string;
+      readonly sessionId: string;
+    };
+    readonly actorId: string;
+    readonly subjectCredentialIds: readonly [string];
+  }) => Promise<void>;
+}
+
+const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
+  const pendingIssuanceSecrets = new Map<
+    string,
+    {
+      readonly humanId: string;
+      readonly sessionId: string;
+      readonly expiresAtMonotonic: number;
+      readonly secret: RevealedCredentialSecret;
+    }
+  >();
+  const issuanceTombstones = new Map<
+    string,
+    {
+      readonly humanId: string;
+      readonly sessionId: string;
+      readonly kind: 'already_revealed' | 'expired';
+    }
+  >();
+  let revealQueue: Promise<void> = Promise.resolve();
+  const enqueueReveal = <T>(work: () => Promise<T>): Promise<T> => {
+    const run = revealQueue.then(work, work);
+    revealQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+  const releaseIssuanceForSession = (sessionId: string) => {
+    for (const [credentialId, parked] of pendingIssuanceSecrets) {
+      if (parked.sessionId !== sessionId) continue;
+      discardSecret(parked.secret);
+      pendingIssuanceSecrets.delete(credentialId);
+    }
+    for (const [credentialId, tombstone] of issuanceTombstones) {
+      if (tombstone.sessionId === sessionId) issuanceTombstones.delete(credentialId);
+    }
+  };
+  const sweepExpiredIssuanceSecrets = (now: number) => {
+    for (const [credentialId, parked] of pendingIssuanceSecrets) {
+      if (now < parked.expiresAtMonotonic) continue;
+      discardSecret(parked.secret);
+      pendingIssuanceSecrets.delete(credentialId);
+      issuanceTombstones.set(credentialId, {
+        humanId: parked.humanId,
+        sessionId: parked.sessionId,
+        kind: 'expired',
+      });
+    }
+  };
+  dependencies.sessions.observeSessionRelease((released) => {
+    releaseIssuanceForSession(released.sessionId);
+  });
+  const parkIssuanceSecret = async (input: {
+    readonly credentialId: string;
+    readonly humanId: string;
+    readonly sessionId: string;
+    readonly secret: RevealedCredentialSecret;
+  }): Promise<void> => {
+    let revealedAt: number;
+    try {
+      revealedAt = await dependencies.monotonicNow();
+    } catch {
+      discardSecret(input.secret);
+      return;
+    }
+    const previous = pendingIssuanceSecrets.get(input.credentialId);
+    if (previous !== undefined) discardSecret(previous.secret);
+    pendingIssuanceSecrets.set(input.credentialId, {
+      humanId: input.humanId,
+      sessionId: input.sessionId,
+      expiresAtMonotonic: revealedAt + ISSUANCE_SECRET_REVEAL_WINDOW_MILLISECONDS,
+      secret: input.secret,
+    });
+    const current = await Effect.runPromise(dependencies.sessions.readSession(input.sessionId));
+    if (current.kind !== 'session') releaseIssuanceForSession(input.sessionId);
+  };
+  const principal = (context: unknown): VerifiedPrincipalContext | undefined => {
+    const parsed = VerifiedPrincipalContextSchema.safeParse(context);
+    return parsed.success ? parsed.data : undefined;
+  };
+  const cursorKey = randomBytes(32);
+  const listCursorClaims = ['afterRowid', 'binding', 'expiresAt', 'phase'];
+  const listBinding = (caller: VerifiedPrincipalContext): string =>
+    canonicalJsonSha256(
+      caller.kind === 'human-session'
+        ? {
+            principalId: caller.humanId,
+            principalKind: 'human',
+            workspaceId: caller.workspaceId,
+          }
+        : {
+            principalId: caller.principalId,
+            principalKind: caller.principalKind,
+            workspaceId: caller.workspaceId,
+          },
+    );
+  const encodeListCursor = (claims: {
+    readonly afterRowid: number | null;
+    readonly binding: string;
+    readonly expiresAt: number;
+    readonly phase: 'pending' | 'terminal';
+  }): string => {
+    const payload = Buffer.from(canonicalJsonStringify(claims), 'utf8').toString('hex');
+    const mac = createHmac('sha256', cursorKey).update(payload).digest('hex');
+    return `${payload}.${mac}`;
+  };
+  const decodeListCursor = (
+    token: string,
+    binding: string,
+    now: number,
+  ): { readonly phase: 'pending' | 'terminal'; readonly afterRowid: number | null } | undefined => {
+    const separator = token.indexOf('.');
+    if (separator <= 0 || separator !== token.lastIndexOf('.')) return undefined;
+    const payload = token.slice(0, separator);
+    const expected = Buffer.from(
+      createHmac('sha256', cursorKey).update(payload).digest('hex'),
+      'utf8',
+    );
+    const provided = Buffer.from(token.slice(separator + 1), 'utf8');
+    if (provided.byteLength !== expected.byteLength || !timingSafeEqual(provided, expected)) {
+      return undefined;
+    }
+    let parsed: unknown;
+    try {
+      parsed = parseJsonAnySpelling(Buffer.from(payload, 'hex').toString('utf8'));
+    } catch {
+      return undefined;
+    }
+    if (!isClaimsRecord(parsed)) return undefined;
+    const claims = parsed;
+    if (Object.keys(claims).sort().join() !== listCursorClaims.join()) return undefined;
+    const afterRowid = claims.afterRowid;
+    const expiresAt = claims.expiresAt;
+    const phase = claims.phase;
+    if (phase !== 'pending' && phase !== 'terminal') return undefined;
+    if (phase === 'pending' && afterRowid === null) return undefined;
+    if (
+      afterRowid !== null &&
+      (typeof afterRowid !== 'number' || !Number.isSafeInteger(afterRowid) || afterRowid < 1)
+    ) {
+      return undefined;
+    }
+    if (
+      typeof expiresAt !== 'number' ||
+      !Number.isSafeInteger(expiresAt) ||
+      expiresAt <= now ||
+      expiresAt > now + listCursorWindowMs ||
+      claims.binding !== binding
+    ) {
+      return undefined;
+    }
+    return {
+      phase,
+      afterRowid: afterRowid === null ? null : Number(afterRowid),
+    };
+  };
+  const holdsRoutingGrant = async (human: VerifiedPrincipalContext): Promise<boolean> => {
+    if (human.kind !== 'human-session') return false;
+    const grants = await Effect.runPromise(
+      dependencies.authority.readGrants(humanId(human.humanId)),
+    );
+    return grants.filter((grant) => grant.revokedAt === null).length === 1;
+  };
+
+  const create = defineOperation({
+    contract: controlChangeCreateContract,
+    handler: async (input, context) => {
+      const result = await Effect.runPromise(
+        dependencies.controlChanges.create({
+          principal: context,
+          body: {
+            idempotencyKey: input.idempotencyKey,
+            callerRequestId: input.callerRequestId,
+            operationId: CONTROL_CHANGE_CREATE_OPERATION,
+            operationContractDigest: dependencies.contractDigest(),
+            proposal: input.proposal,
+          },
+        }),
+      );
+      if (result.kind !== 'accepted') return result;
+      return {
+        kind: 'accepted' as const,
+        record: durableReference(result.request.id),
+        version: versionEnvelope(result.request.recordVersion),
+        request: requestViewV2(result.request),
+      };
+    },
+  });
+
+  const defineRequestOperations = <View, Prompt, ReadPrompt>(
+    contract: RequestContract<View, Prompt, ReadPrompt>,
+  ) => {
+    const viewOf = (request: ControlChangeRequestV2): View => {
+      const view = contract.render(request);
+      if (view === undefined) {
+        throw new TypeError(
+          `control-change kind ${request.proposal.kind} is outside the published contract`,
+        );
+      }
+      return view;
+    };
+
+    const read = defineOperation({
+      contract: {
+        ...contractBase(
+          'authority.control-change.read',
+          'Read a control-change request visible to the requester or assignee. The assignee prompt carries no decision challenge, so its challenge expiry is null.',
+          requestIdSchema,
+          z.union([
+            z.object({ kind: z.literal('unknown') }).strict(),
+            z
+              .object({
+                kind: z.literal('visible'),
+                request: contract.view,
+                prompt: contract.readPrompt.nullable(),
+              })
+              .strict(),
+          ]),
+          ['operation-reference.v1', DECISION_PROMPT_V2_ENVELOPE_REVISION],
+          2,
+        ),
+        execution: { kind: 'immediate' },
+        stateEffect: { kind: 'read' },
+        authorityEffect: { kind: 'neither' },
+        access: accessFor('any', 'verified', 'authority.control-change.read.result', 'none'),
+        lifecycle: immediateLifecycle('observed-at'),
+      },
+      handler: async (input, context) => {
+        const result = await Effect.runPromise(
+          dependencies.controlChanges.read(context, input.requestId),
+        );
+        if (result.kind !== 'visible') return { kind: 'unknown' as const };
+        const view = contract.render(result.request);
+        if (view === undefined) return { kind: 'unknown' as const };
+        const caller = principal(context);
+        const prompt =
+          caller !== undefined && assignedHuman(caller, result.request)
+            ? contract.renderReadPrompt(controlChangeReadPrompt(result.request))
+            : null;
+        return {
+          kind: 'visible' as const,
+          request: view,
+          prompt,
+        };
+      },
+    });
+
+    const list = defineOperation({
+      contract: {
+        ...contractBase(
+          'authority.control-change.list',
+          'List control-change requests visible to the requester or assignee',
+          z
+            .object({
+              cursor: z.string().min(1).max(cursorByteReserve).optional(),
+            })
+            .strict(),
+          z.union([
+            z.object({ kind: z.literal('invalid-request') }).strict(),
+            z
+              .object({
+                kind: z.literal('listed'),
+                requests: z.array(contract.view).max(listedRequestLimit),
+                nextCursor: z.string().min(1).max(cursorByteReserve).nullable(),
+              })
+              .strict(),
+          ]),
+          ['operation-reference.v1', 'pagination.v1'],
+        ),
+        execution: { kind: 'immediate' },
+        stateEffect: { kind: 'read' },
+        authorityEffect: { kind: 'neither' },
+        access: accessFor('any', 'verified', 'authority.control-change.list.result', 'none'),
+        lifecycle: {
+          recovery: { kind: 'not-applicable' },
+          wait: { kind: 'not-applicable' },
+          pagination: { kind: 'opaque-cursor', scopedToPrincipal: true, expiring: true },
+          freshness: { kind: 'observed-at', staleAfter: 'not-applicable' },
+          cancellationRequest: { kind: 'not-applicable' },
+          stableInvocationRejectionCodes: invocationRejectionCodes,
+        },
+      },
+      handler: async (input, context) => {
+        const caller = principal(context);
+        if (caller === undefined) return { kind: 'invalid-request' as const };
+        const now = dependencies.now();
+        if (!Number.isSafeInteger(now)) return { kind: 'invalid-request' as const };
+        const position =
+          input.cursor === undefined
+            ? { phase: 'pending' as const, afterRowid: null }
+            : decodeListCursor(input.cursor, listBinding(caller), now);
+        if (position === undefined) return { kind: 'invalid-request' as const };
+        const result = await Effect.runPromise(
+          dependencies.controlChanges.listVisible(context, {
+            ...position,
+            limit: listedRequestLimit,
+          }),
+        );
+        if (result.kind !== 'listed') return result;
+        let count = result.entries.length;
+        let continuation = result.continuation;
+        const renderedViews = (size: number) =>
+          result.entries.slice(0, size).flatMap((entry) => {
+            const view = contract.render(entry.request);
+            return view === undefined ? [] : [view];
+          });
+        const encoded = (size: number, cursor: string | null): number =>
+          Buffer.byteLength(
+            JSON.stringify({
+              kind: 'listed',
+              requests: renderedViews(size),
+              nextCursor: cursor,
+            }),
+          );
+        while (
+          count > 0 &&
+          encoded(count, continuation === null ? null : 'x'.repeat(cursorByteReserve)) >
+            outputByteBudget
+        ) {
+          count -= 1;
+          const last = result.entries[count - 1];
+          continuation = last === undefined ? null : { phase: last.phase, afterRowid: last.rowid };
+        }
+        const nextCursor =
+          continuation === null
+            ? null
+            : encodeListCursor({
+                binding: listBinding(caller),
+                ...continuation,
+                expiresAt: now + listCursorWindowMs,
+              });
+        if (nextCursor !== null && nextCursor.length > cursorByteReserve) {
+          return { kind: 'invalid-request' as const };
+        }
+        return {
+          kind: 'listed' as const,
+          requests: renderedViews(count),
+          nextCursor,
+        };
+      },
+    });
+
+    const withdraw = defineOperation({
+      contract: {
+        ...contractBase(
+          'authority.control-change.withdraw',
+          'Withdraw a pending control-change request for its requester',
+          requestIdSchema,
+          z.union([
+            z.object({ kind: z.literal('unknown') }).strict(),
+            z.object({ kind: z.literal('forbidden') }).strict(),
+            z
+              .object({
+                kind: z.enum(['already_decided', 'approval_expired', 'requester_withdrawn']),
+                request: contract.view,
+              })
+              .strict(),
+          ]),
+          ['operation-reference.v1'],
+        ),
+        execution: { kind: 'immediate' },
+        stateEffect: { kind: 'mutation' },
+        authorityEffect: { kind: 'neither' },
+        access: accessFor('any', 'verified', 'authority.control-change.withdraw.result', 'none'),
+        lifecycle: immediateLifecycle('not-applicable'),
+      },
+      handler: async (input, context) => {
+        const result = await Effect.runPromise(
+          dependencies.controlChanges.withdraw(context, input.requestId),
+        );
+        if (result.kind === 'unknown' || result.kind === 'forbidden') return { kind: result.kind };
+        return { kind: result.kind, request: viewOf(result.request) };
+      },
+    });
+
+    const begin = defineOperation({
+      contract: {
+        ...contractBase(
+          'authority.decision.begin',
+          'Begin a human decision challenge for the assigned control-change request',
+          z
+            .object({
+              requestId: token,
+              sessionId: token,
+              proof: sessionProofSchema,
+            })
+            .strict(),
+          z.union([
+            z
+              .object({
+                kind: z.literal('begun'),
+                challengeId: token,
+                challenge: contract.challenge.schema,
+                expiresAt: timestamp,
+                prompt: contract.prompt,
+              })
+              .strict(),
+            z.object({ kind: z.literal('unknown') }).strict(),
+            z.object({ kind: z.literal('authentication_required') }).strict(),
+            z.object({ kind: z.literal('clock_uncertain') }).strict(),
+            z
+              .object({
+                kind: z.enum([
+                  'approval_expired',
+                  'requester_withdrawn',
+                  'already_decided',
+                  'assignment_stale',
+                ]),
+                request: contract.view,
+              })
+              .strict(),
+          ]),
+          ['operation-reference.v1', DECISION_PROMPT_ENVELOPE_REVISION],
+        ),
+        execution: { kind: 'immediate' },
+        stateEffect: { kind: 'mutation' },
+        authorityEffect: { kind: 'neither' },
+        access: accessFor(
+          'human',
+          'human-session',
+          'authority.decision.begin.result',
+          'fresh-human-presence',
+        ),
+        lifecycle: immediateLifecycle('not-applicable'),
+      },
+      handler: async (input, context) => {
+        const result = await Effect.runPromise(
+          dependencies.decisions.beginDecision({
+            principal: context,
+            requestId: input.requestId,
+            sessionId: input.sessionId,
+            proof: {
+              ...input.proof,
+              signature: decodeBytes(input.proof.signature),
+            },
+          }),
+        );
+        if (result.kind === 'begun') {
+          return {
+            kind: 'begun' as const,
+            challengeId: result.challengeId,
+            challenge: contract.challenge.encode(result.challenge),
+            expiresAt: result.expiresAt,
+            prompt: contract.renderPrompt(result.prompt),
+          };
+        }
+        if (!('request' in result)) return { kind: result.kind };
+        return { kind: result.kind, request: viewOf(result.request) };
+      },
+    });
+
+    const decisionInput = {
+      requestId: token,
+      expectedRecordVersion: z.number().int().positive(),
+      expectedRevisionDigest: digest,
+      expectedAssignmentVersion: z.number().int().positive(),
+      sessionId: token,
+      challengeId: token,
+      challenge: contract.challenge.schema,
+      signature: encodedBytes,
+    };
+    const decisionOutput = z.union([
+      z
+        .object({
+          kind: z.literal('decided'),
+          outcome: z.enum(['accepted', 'rejected']),
+          credentialId: token.nullable(),
+          request: contract.view,
+        })
+        .strict(),
+      z.object({ kind: z.literal('unknown') }).strict(),
+      z.object({ kind: z.literal('forbidden') }).strict(),
+      z.object({ kind: z.literal('unsupported') }).strict(),
+      z.object({ kind: z.literal('authentication_required') }).strict(),
+      z.object({ kind: z.literal('clock_uncertain') }).strict(),
+      z
+        .object({
+          kind: z.enum([
+            'already_decided',
+            'requester_withdrawn',
+            'approval_expired',
+            'action_stale',
+            'assignment_stale',
+            'challenge_expired',
+          ]),
+          request: contract.view,
+        })
+        .strict(),
+    ]);
+    const decisionContract = <Input>(
+      operationId: string,
+      description: string,
+      input: z.ZodType<Input>,
+      authorityEffect: 'grants' | 'reduces',
+    ) => ({
+      ...contractBase(operationId, description, input, decisionOutput, ['operation-reference.v1']),
+      execution: { kind: 'immediate' as const },
+      stateEffect: { kind: 'human-decision' as const },
+      authorityEffect: { kind: authorityEffect },
+      access: accessFor('human', 'human-session', `${operationId}.result`, 'fresh-human-presence'),
+      lifecycle: immediateLifecycle('not-applicable'),
+    });
+    const acceptInput = z.object(decisionInput).strict();
+    const decideWith = async (
+      input: z.infer<typeof acceptInput> & {
+        readonly outcome: Parameters<typeof dependencies.decisions.decide>[0]['outcome'];
+      },
+      context: unknown,
+    ) => {
+      const result = await Effect.runPromise(
+        dependencies.decisions.decide({
+          principal: context,
+          requestId: input.requestId,
+          expectedRecordVersion: input.expectedRecordVersion,
+          expectedRevisionDigest: input.expectedRevisionDigest,
+          expectedAssignmentVersion: input.expectedAssignmentVersion,
+          outcome: input.outcome,
+          sessionId: input.sessionId,
+          challengeId: input.challengeId,
+          challenge: contract.challenge.decode(input.challenge),
+          signature: decodeBytes(input.signature),
+        }),
+      );
+      if (result.kind === 'decided') {
+        const caller = principal(context);
+        if (result.secret !== null && result.credentialId !== null) {
+          if (caller?.kind === 'human-session' && caller.sessionId === input.sessionId) {
+            await parkIssuanceSecret({
+              credentialId: result.credentialId,
+              humanId: caller.humanId,
+              sessionId: caller.sessionId,
+              secret: result.secret,
+            });
+          } else {
+            discardSecret(result.secret);
+          }
+        }
+        return {
+          kind: 'decided' as const,
+          outcome: result.outcome,
+          credentialId: result.credentialId,
+          request: viewOf(result.request),
+        };
+      }
+      if (!('request' in result)) return { kind: result.kind };
+      return { kind: result.kind, request: viewOf(result.request) };
+    };
+
+    const accept = defineOperation({
+      contract: decisionContract(
+        CONTROL_CHANGE_ACCEPT_OPERATION,
+        'Accept a control-change request as its assigned human',
+        acceptInput,
+        'grants',
+      ),
+      handler: async (input, context) => decideWith({ ...input, outcome: 'accepted' }, context),
+    });
+
+    const decline = defineOperation({
+      contract: decisionContract(
+        'authority.decision.decline',
+        'Reject a control-change request or request changes to it as its assigned human',
+        z.object({ ...decisionInput, outcome: z.enum(['rejected', 'changes_requested']) }).strict(),
+        'reduces',
+      ),
+      handler: async (input, context) => decideWith(input, context),
+    });
+
+    const retry = defineOperation({
+      contract: {
+        ...contractBase(
+          'authority.routing.retry',
+          'Retry routing for an unassigned control-change request',
+          z
+            .object({
+              requestId: token,
+              expectedRecordVersion: z.number().int().positive(),
+              expectedRevisionDigest: digest,
+            })
+            .strict(),
+          z.union([
+            z.object({ kind: z.literal('unknown') }).strict(),
+            z.object({ kind: z.literal('forbidden') }).strict(),
+            z.object({ kind: z.literal('invalid-request') }).strict(),
+            z
+              .object({
+                kind: z.enum([
+                  'already_decided',
+                  'approval_expired',
+                  'requester_withdrawn',
+                  'assignment-exists',
+                  'stale',
+                  'unavailable',
+                  'assigned',
+                ]),
+                request: contract.view,
+              })
+              .strict(),
+          ]),
+          ['operation-reference.v1'],
+        ),
+        execution: { kind: 'immediate' },
+        stateEffect: { kind: 'mutation' },
+        authorityEffect: { kind: 'neither' },
+        access: accessFor('human', 'human-session', 'authority.routing.retry.result', 'none'),
+        lifecycle: immediateLifecycle('not-applicable'),
+      },
+      handler: async (input, context) => {
+        const result = await Effect.runPromise(
+          dependencies.controlChanges.retryRouting({ principal: context, body: input }),
+        );
+        if (
+          result.kind === 'unknown' ||
+          result.kind === 'forbidden' ||
+          result.kind === 'invalid-request'
+        ) {
+          return { kind: result.kind };
+        }
+        return { kind: result.kind, request: viewOf(result.request) };
+      },
+    });
+
+    return { read, list, withdraw, begin, accept, decline, retry };
+  };
+  const { read, list, withdraw, begin, accept, decline, retry } =
+    defineRequestOperations(m3RequestContract);
+
+  const listRoutes = defineOperation({
+    contract: {
+      ...contractBase(
+        'authority.routes.list',
+        'List active approval routes',
+        z.object({}).strict(),
+        z
+          .object({
+            kind: z.literal('listed'),
+            routes: z
+              .array(
+                z
+                  .object({
+                    selector: CanonicalRouteSelectorSchema,
+                    selectorKey: token,
+                    revision: z.number().int().positive(),
+                    primaryHumanId: token,
+                    fallback: fallbackSchema,
+                    broken: z.boolean(),
+                  })
+                  .strict(),
+              )
+              .max(64),
+          })
+          .strict(),
+        ['operation-reference.v1'],
+      ),
+      execution: { kind: 'immediate' },
+      stateEffect: { kind: 'read' },
+      authorityEffect: { kind: 'neither' },
+      access: accessFor('human', 'human-session', 'authority.routes.list.result', 'none'),
+      lifecycle: immediateLifecycle('observed-at'),
+    },
+    handler: async () => {
+      const routes = await Effect.runPromise(dependencies.authority.listRoutes());
+      return {
+        kind: 'listed' as const,
+        routes: routes.map((route) => ({
+          selector: route.selector,
+          selectorKey: route.selectorKey,
+          revision: route.revision,
+          primaryHumanId: route.primaryHumanId,
+          fallback: fallbackView(route.fallback),
+          broken: route.broken,
+        })),
+      };
+    },
+  });
+
+  const routeHistory = defineOperation({
+    contract: {
+      ...contractBase(
+        'authority.routes.history',
+        'Read approval route revision history',
+        z.object({ selector: RouteSelectorSchema }).strict(),
+        z.union([
+          z
+            .object({
+              kind: z.literal('history'),
+              revisions: z
+                .array(
+                  z
+                    .object({
+                      selectorKey: token,
+                      revision: z.number().int().positive(),
+                      mutation: z.enum(['replace', 'remove']),
+                      primaryHumanId: token.nullable(),
+                      fallback: fallbackSchema,
+                      actorHumanId: token,
+                      challengeId: token,
+                    })
+                    .strict(),
+                )
+                .max(routeHistoryLimit),
+            })
+            .strict(),
+          z
+            .object({
+              kind: z.literal('unsupported-selector'),
+              selectorKind: unsupportedSelectorKind,
+            })
+            .strict(),
+          z.object({ kind: z.literal('invalid-selector') }).strict(),
+        ]),
+        ['operation-reference.v1'],
+      ),
+      execution: { kind: 'immediate' },
+      stateEffect: { kind: 'read' },
+      authorityEffect: { kind: 'neither' },
+      access: accessFor('human', 'human-session', 'authority.routes.history.result', 'none'),
+      lifecycle: immediateLifecycle('observed-at'),
+    },
+    handler: async (input) => {
+      const result = await Effect.runPromise(
+        dependencies.authority.readRouteHistory(input.selector),
+      );
+      if (result.kind !== 'history') return result;
+      return {
+        kind: 'history' as const,
+        revisions: result.revisions.slice(-routeHistoryLimit).map((revision) => ({
+          selectorKey: revision.selectorKey,
+          revision: revision.revision,
+          mutation: revision.mutation,
+          primaryHumanId: revision.primaryHumanId,
+          fallback: fallbackView(revision.fallback),
+          actorHumanId: revision.actorHumanId,
+          challengeId: revision.challengeId,
+        })),
+      };
+    },
+  });
+
+  const replaceRoute = defineOperation({
+    contract: {
+      ...contractBase(
+        'authority.routes.replace',
+        'Replace an approval route with a fresh human challenge',
+        z
+          .object({
+            selector: RouteSelectorSchema,
+            expectedRevision: z.number().int().positive().nullable(),
+            primaryHumanId: token,
+            fallback: fallbackSchema,
+            challengeId: token,
+            signature: encodedBytes,
+          })
+          .strict(),
+        z.union([
+          z
+            .object({
+              kind: z.literal('replaced'),
+              selectorKey: token,
+              revision: z.number().int().positive(),
+            })
+            .strict(),
+          z.object({ kind: z.literal('forbidden') }).strict(),
+          z.object({ kind: z.literal('authentication_required') }).strict(),
+          z.object({ kind: z.literal('clock_uncertain') }).strict(),
+          z
+            .object({
+              kind: z.literal('unsupported-selector'),
+              selectorKind: unsupportedSelectorKind,
+            })
+            .strict(),
+          z.object({ kind: z.literal('invalid-selector') }).strict(),
+          z
+            .object({
+              kind: z.literal('rejected'),
+              reason: z.enum([
+                'challenge-mismatch',
+                'inactive-human',
+                'unknown-human',
+                'fallback-equals-primary',
+                'single-human-fallback',
+                'stale-revision',
+                'invalid-delay',
+                'invalid-revision',
+                'invalid-recorded-at',
+              ]),
+            })
+            .strict(),
+        ]),
+        ['operation-reference.v1'],
+      ),
+      execution: { kind: 'immediate' },
+      stateEffect: { kind: 'authority-change' },
+      authorityEffect: { kind: 'grants' },
+      access: accessFor(
+        'human',
+        'human-session',
+        'authority.routes.replace.result',
+        'fresh-human-presence',
+      ),
+      lifecycle: immediateLifecycle('not-applicable'),
+    },
+    handler: async (input, context) => {
+      const caller = principal(context);
+      if (
+        caller === undefined ||
+        caller.kind !== 'human-session' ||
+        !(await holdsRoutingGrant(caller))
+      ) {
+        return { kind: 'forbidden' as const };
+      }
+      if ((await dependencies.readClock()) !== 'trusted')
+        return { kind: 'clock_uncertain' as const };
+      const now = dependencies.now();
+      if (!Number.isSafeInteger(now)) return { kind: 'clock_uncertain' as const };
+      let fallback: RouteFallback;
+      try {
+        fallback =
+          input.fallback.kind === 'none'
+            ? { kind: 'none' }
+            : {
+                kind: 'human',
+                humanId: humanId(input.fallback.humanId),
+                delayMilliseconds: input.fallback.delayMilliseconds,
+              };
+      } catch {
+        return { kind: 'rejected' as const, reason: 'unknown-human' as const };
+      }
+      const actor = humanId(caller.humanId);
+      const mutation: RouteMutation = {
+        operation: ROUTE_REPLACE_OPERATION,
+        selector: input.selector,
+        expectedRevision: input.expectedRevision,
+        primaryHumanId: input.primaryHumanId,
+        fallback,
+      };
+      const material = routeMutationMaterial(mutation);
+      if (!('digest0' in material)) return material;
+      const signature = decodeBytes(input.signature);
+      try {
+        const result = await Effect.runPromise(
+          runRouteChange({
+            routeTransaction: dependencies.sessions.resource,
+            access: dependencies.access,
+            mutation,
+            challenge: {
+              challengeId: input.challengeId,
+              humanId: actor,
+              operation: mutation.operation,
+              materialVersions: material,
+            },
+            consumeChallenge: (transaction, evidence) => {
+              try {
+                dependencies.sessions.consumeDecisionChallenge(transaction, {
+                  challengeId: evidence.challengeId,
+                  signature,
+                  operation: evidence.operation,
+                  materialVersions: evidence.materialVersions,
+                  humanId: evidence.humanId,
+                });
+              } catch (error) {
+                if (error instanceof SessionTransitionError && error.reason === 'clock-uncertain') {
+                  throw new AuthorityRouteClockUncertain();
+                }
+                if (error instanceof SessionTransitionError) {
+                  throw new RouteWriteRejected('authentication-required');
+                }
+                throw error;
+              }
+            },
+            appendAudit: dependencies.appendRouteAudit,
+            recordedAt: new Date(now).toISOString(),
+          }),
+        );
+        if (result.kind === 'replaced') {
+          return {
+            kind: 'replaced' as const,
+            selectorKey: result.selectorKey,
+            revision: result.revision,
+          };
+        }
+        if (result.kind === 'rejected' && result.reason === 'missing-grant') {
+          return { kind: 'forbidden' as const };
+        }
+        if (result.kind === 'rejected' && result.reason === 'authentication-required') {
+          return { kind: 'authentication_required' as const };
+        }
+        if (result.kind === 'removed') {
+          throw new Error('route replace returned removal');
+        }
+        return result;
+      } catch (error) {
+        if (isClockUncertain(error)) return { kind: 'clock_uncertain' as const };
+        throw error;
+      }
+    },
+  });
+
+  const readGrants = defineOperation({
+    contract: {
+      ...contractBase(
+        'authority.grants.read',
+        'Read approval-routing grants for the human principal',
+        z.object({}).strict(),
+        z
+          .object({
+            kind: z.literal('read'),
+            grants: z
+              .array(
+                z
+                  .object({
+                    id: token,
+                    humanId: token,
+                    permission: z.literal('approval_routing:manage'),
+                    scope: z.literal('global'),
+                    revokedAt: timestamp.nullable(),
+                  })
+                  .strict(),
+              )
+              .max(32),
+          })
+          .strict(),
+        ['operation-reference.v1'],
+      ),
+      execution: { kind: 'immediate' },
+      stateEffect: { kind: 'read' },
+      authorityEffect: { kind: 'neither' },
+      access: accessFor('human', 'human-session', 'authority.grants.read.result', 'none'),
+      lifecycle: immediateLifecycle('observed-at'),
+    },
+    handler: async (_input, context) => {
+      const caller = principal(context);
+      if (caller === undefined || caller.kind !== 'human-session') {
+        throw new TypeError('approval-routing grants are read for a human session');
+      }
+      const grants = await Effect.runPromise(
+        dependencies.authority.readGrants(humanId(caller.humanId)),
+      );
+      return {
+        kind: 'read' as const,
+        grants: grants.map((grant) => ({
+          id: grant.id,
+          humanId: grant.humanId,
+          permission: grant.permission,
+          scope: grant.scope,
+          revokedAt: grant.revokedAt,
+        })),
+      };
+    },
+  });
+
+  const credentialIdSchema = z.string().regex(CREDENTIAL_ID_PATTERN);
+  const issuanceSecretSchema = z.string().regex(FORMATTED_CREDENTIAL_SECRET_PATTERN);
+  const reveal = defineOperation({
+    contract: {
+      ...contractBase(
+        ISSUANCE_SECRET_REVEAL_OPERATION,
+        'Reveal one parked credential secret to the deciding human session',
+        z.object({ credentialId: credentialIdSchema }).strict(),
+        z.discriminatedUnion('kind', [
+          z
+            .object({
+              kind: z.literal('revealed'),
+              credentialId: credentialIdSchema,
+              secret: issuanceSecretSchema,
+            })
+            .strict(),
+          z
+            .object({
+              kind: z.literal('already_revealed'),
+              credentialId: credentialIdSchema,
+            })
+            .strict(),
+          z
+            .object({
+              kind: z.literal('expired'),
+              credentialId: credentialIdSchema,
+            })
+            .strict(),
+          z.object({ kind: z.literal('unknown') }).strict(),
+        ]),
+        ['operation-reference.v1'],
+      ),
+      execution: { kind: 'immediate' },
+      stateEffect: { kind: 'mutation' },
+      authorityEffect: { kind: 'neither' },
+      access: accessFor('human', 'human-session', ISSUANCE_SECRET_SINGLE_REVEAL_PROFILE, 'none'),
+      lifecycle: immediateLifecycle('not-applicable'),
+    },
+    handler: async (input, context) =>
+      enqueueReveal(async () => {
+        const caller = principal(context);
+        if (caller === undefined || caller.kind !== 'human-session')
+          return { kind: 'unknown' as const };
+        const now = await dependencies.monotonicNow();
+        sweepExpiredIssuanceSecrets(now);
+        const parked = pendingIssuanceSecrets.get(input.credentialId);
+        const tombstone = issuanceTombstones.get(input.credentialId);
+        const sameSession = (humanId: string, sessionId: string) =>
+          humanId === caller.humanId && sessionId === caller.sessionId;
+        const sessionLive = async (): Promise<boolean> => {
+          const current = await Effect.runPromise(
+            dependencies.sessions.readSession(caller.sessionId),
+          );
+          return current.kind === 'session';
+        };
+        if (parked !== undefined && sameSession(parked.humanId, parked.sessionId)) {
+          if (!(await sessionLive())) {
+            discardSecret(parked.secret);
+            pendingIssuanceSecrets.delete(input.credentialId);
+            issuanceTombstones.delete(input.credentialId);
+            return { kind: 'unknown' as const };
+          }
+          pendingIssuanceSecrets.delete(input.credentialId);
+          let secret: string;
+          try {
+            secret = parked.secret.reveal();
+          } catch {
+            return { kind: 'unknown' as const };
+          }
+          const revealed = {
+            kind: 'revealed' as const,
+            credentialId: input.credentialId,
+            secret,
+          };
+          if (
+            containsSecretMaterial(
+              revealed,
+              new Set(),
+              false,
+              ISSUANCE_SECRET_SINGLE_REVEAL_PROFILE,
+            )
+          ) {
+            throw new Error('issuance secret disclosure rejected');
+          }
+          try {
+            await dependencies.appendIssuanceAudit({
+              id: `ais_${randomBytes(16).toString('hex')}`,
+              recordedAt: new Date(dependencies.now()).toISOString(),
+              scope: caller.workspaceId,
+              eventType: ISSUANCE_SECRET_REVEALED_EVENT,
+              evidence: {
+                credentialId: input.credentialId,
+                humanId: caller.humanId,
+                sessionId: caller.sessionId,
+              },
+              actorId: caller.humanId,
+              subjectCredentialIds: [input.credentialId],
+            });
+          } catch (error) {
+            const resealed = sealCredentialSecret(secret);
+            if (resealed !== undefined && (await sessionLive())) {
+              pendingIssuanceSecrets.set(input.credentialId, { ...parked, secret: resealed });
+            } else {
+              discardSecret(resealed);
+            }
+            throw error;
+          }
+          issuanceTombstones.set(input.credentialId, {
+            humanId: parked.humanId,
+            sessionId: parked.sessionId,
+            kind: 'already_revealed',
+          });
+          return revealed;
+        }
+        if (tombstone !== undefined && sameSession(tombstone.humanId, tombstone.sessionId)) {
+          if (!(await sessionLive())) {
+            issuanceTombstones.delete(input.credentialId);
+            return { kind: 'unknown' as const };
+          }
+          return tombstone.kind === 'already_revealed'
+            ? { kind: 'already_revealed' as const, credentialId: input.credentialId }
+            : { kind: 'expired' as const, credentialId: input.credentialId };
+        }
+        return { kind: 'unknown' as const };
+      }),
+  });
+
+  const credentialReceipt = defineOperation({
+    contract: {
+      ...contractBase(
+        'authority.control-change.credential-receipt',
+        'Name the exact credential that an accepted credential request issued, for a human who can read the request. A pending request is reported as pending, so no credential is named while the decision can still change.',
+        requestIdSchema,
+        z.discriminatedUnion('kind', [
+          z.object({ kind: z.literal('unknown') }).strict(),
+          z.object({ kind: z.literal('pending') }).strict(),
+          z
+            .object({
+              kind: z.literal('issued'),
+              credentialId: credentialIdSchema,
+            })
+            .strict(),
+          z
+            .object({
+              kind: z.literal('not-issued'),
+              state: requestStateSchema.exclude(['pending']),
+            })
+            .strict(),
+        ]),
+        ['operation-reference.v1'],
+      ),
+      execution: { kind: 'immediate' },
+      stateEffect: { kind: 'read' },
+      authorityEffect: { kind: 'neither' },
+      access: accessFor(
+        'human',
+        'human-session',
+        'authority.control-change.credential-receipt.result',
+        'none',
+      ),
+      lifecycle: immediateLifecycle('observed-at'),
+    },
+    handler: (input, context) =>
+      Effect.runPromise(dependencies.controlChanges.credentialReceipt(context, input.requestId)),
+  });
+
+  return {
+    operations: [
+      create,
+      read,
+      list,
+      withdraw,
+      begin,
+      accept,
+      decline,
+      retry,
+      listRoutes,
+      routeHistory,
+      replaceRoute,
+      readGrants,
+      reveal,
+      credentialReceipt,
+    ],
+  };
+};
+
+export interface AuthorityOperationComposition {
+  readonly registry: OperationRegistry;
+  readonly dispatcher: OperationDispatcher;
+  readonly recover: (
+    principal: unknown,
+    idempotencyKey: string,
+  ) => Effect.Effect<
+    | { readonly kind: 'unknown' }
+    | {
+        readonly kind: 'recovered';
+        readonly record: {
+          readonly revision: 'durable-record-reference.v1';
+          readonly kind: 'durable-record-reference';
+          readonly recordType: string;
+          readonly recordId: string;
+        };
+        readonly version: {
+          readonly revision: 'record-version.v1';
+          readonly kind: 'record-version';
+          readonly value: number;
+        };
+      },
+    Error
+  >;
+  readonly wait: (
+    principal: unknown,
+    record: {
+      readonly recordType: string;
+      readonly recordId: string;
+    },
+    lastObservedVersion: { readonly value: number },
+    durationMs: number,
+  ) => Effect.Effect<{ readonly kind: 'unknown' } | RecordVersionWaitResult, Error>;
+}
+
+export const makeAuthorityOperationComposition = (
+  dependencies: Omit<AuthorityOperationDependencies, 'contractDigest'>,
+): AuthorityOperationComposition => {
+  let publishedDigest = '';
+  const assembled = authorityOperations({
+    ...dependencies,
+    contractDigest: () => {
+      if (!/^[a-f0-9]{64}$/.test(publishedDigest)) {
+        throw new Error('authority contract digest is not published');
+      }
+      return publishedDigest;
+    },
+  });
+  const operations = assembled.operations;
+  const registry = makeOperationRegistry(operations, {
+    mintCatalogRevision: () => 'catalog_authority-operations',
+  });
+  const published = registry.describe(OperationIdSchema.parse(CONTROL_CHANGE_CREATE_OPERATION));
+  if (published === undefined) throw new Error('authority create contract is not registered');
+  publishedDigest = published.contractDigest;
+  const disclosureProfiles: Record<string, DisclosureProfileBuilder> = {};
+  for (const operation of operations) {
+    disclosureProfiles[operation.contract.access.disclosureProfile] = (output) => output;
+  }
+  const dispatcher = makeOperationDispatcher({
+    registry,
+    disclosureProfiles,
+    waitPollIntervalMs: 5,
+    recordVersionObservers: {
+      [AUTHORITY_CONTROL_CHANGE_RECORD_TYPE]: (record) =>
+        Effect.runPromise(dependencies.controlChanges.observeRecordVersion(record.recordId)),
+    },
+  });
+  const recover: AuthorityOperationComposition['recover'] = (caller, idempotencyKey) =>
+    Effect.gen(function* () {
+      const current = registry.describe(OperationIdSchema.parse(CONTROL_CHANGE_CREATE_OPERATION));
+      if (current === undefined) return { kind: 'unknown' as const };
+      const recovered = yield* dependencies.controlChanges.recover({
+        principal: caller,
+        body: {
+          operationId: CONTROL_CHANGE_CREATE_OPERATION,
+          operationContractDigest: current.contractDigest,
+          idempotencyKey,
+        },
+      });
+      if (recovered.kind !== 'recovered') return { kind: 'unknown' as const };
+      return {
+        kind: 'recovered' as const,
+        record: durableReference(recovered.requestId),
+        version: versionEnvelope(recovered.recordVersion),
+      };
+    });
+  const wait: AuthorityOperationComposition['wait'] = (
+    caller,
+    record,
+    lastObservedVersion,
+    durationMs,
+  ) =>
+    Effect.gen(function* () {
+      if (record.recordType !== AUTHORITY_CONTROL_CHANGE_RECORD_TYPE) {
+        return { kind: 'unknown' as const };
+      }
+      if (!Number.isSafeInteger(durationMs) || durationMs < 1) return { kind: 'unknown' as const };
+      const visible = yield* dependencies.controlChanges.read(caller, record.recordId);
+      if (visible.kind !== 'visible') return { kind: 'unknown' as const };
+      const parsedRecord = DurableRecordReferenceSchema.safeParse({
+        revision: 'durable-record-reference.v1',
+        kind: 'durable-record-reference',
+        recordType: record.recordType,
+        recordId: record.recordId,
+      });
+      const parsedVersion = RecordVersionSchema.safeParse({
+        revision: 'record-version.v1',
+        kind: 'record-version',
+        value: lastObservedVersion.value,
+      });
+      if (!parsedRecord.success || !parsedVersion.success) return { kind: 'unknown' as const };
+      const waited = yield* dispatcher.waitForRecordVersion({
+        record: parsedRecord.data,
+        lastObservedVersion: parsedVersion.data,
+        durationMs: Math.min(durationMs, waitMaximumDurationMs),
+      });
+      return waited;
+    });
+  return {
+    registry,
+    dispatcher,
+    recover,
+    wait,
+  };
+};

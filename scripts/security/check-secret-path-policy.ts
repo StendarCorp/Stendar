@@ -1,0 +1,327 @@
+#!/usr/bin/env node
+
+import { spawnSync } from 'node:child_process';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import process from 'node:process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const root = new URL('../../', import.meta.url);
+
+type CredentialSecretFixture = { readonly path: string; readonly matchParts: readonly string[] };
+type ScannerFixture = {
+  readonly description: string;
+  readonly paths: readonly string[];
+  readonly matchParts: readonly string[];
+};
+
+type SecretPathPolicy = {
+  readonly sensitiveBasenames: readonly string[];
+  readonly environmentBasenames: readonly string[];
+  readonly environmentTemplates: readonly string[];
+  readonly credentialSecretPrefixes: readonly string[];
+  readonly credentialSecretFixtures: readonly CredentialSecretFixture[];
+  readonly scannerFixtures: readonly ScannerFixture[];
+};
+
+const globFields = [
+  'sensitiveBasenames',
+  'environmentBasenames',
+  'environmentTemplates',
+  'credentialSecretPrefixes',
+];
+const fields = [...globFields, 'credentialSecretFixtures', 'scannerFixtures'];
+const fixturePath = /^(?!\.\.?(?:\/|$))(?!.*\/\.\.?(?:\/|$))[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
+const matchPart = /^[!#-&(-~]+$/;
+const exactParts = (parts: unknown): parts is readonly string[] =>
+  Array.isArray(parts) &&
+  parts.length >= 2 &&
+  parts.every((part) => typeof part === 'string' && matchPart.test(part));
+
+const isGlobList = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) &&
+  value.length > 0 &&
+  value.every((glob) => typeof glob === 'string' && /^[a-z0-9._*/-]+$/.test(glob));
+
+const keysAre = (value: object, keys: string): boolean => Object.keys(value).sort().join() === keys;
+
+const isCredentialSecretFixture = (fixture: unknown): fixture is CredentialSecretFixture =>
+  typeof fixture === 'object' &&
+  fixture !== null &&
+  keysAre(fixture, 'matchParts,path') &&
+  'path' in fixture &&
+  typeof fixture.path === 'string' &&
+  fixturePath.test(fixture.path) &&
+  'matchParts' in fixture &&
+  exactParts(fixture.matchParts);
+
+const isScannerFixture = (fixture: unknown): fixture is ScannerFixture =>
+  typeof fixture === 'object' &&
+  fixture !== null &&
+  keysAre(fixture, 'description,matchParts,paths') &&
+  'description' in fixture &&
+  typeof fixture.description === 'string' &&
+  /^[A-Za-z0-9][A-Za-z0-9 ,-]*$/.test(fixture.description) &&
+  'paths' in fixture &&
+  Array.isArray(fixture.paths) &&
+  fixture.paths.length > 0 &&
+  fixture.paths.every((path) => typeof path === 'string' && fixturePath.test(path)) &&
+  'matchParts' in fixture &&
+  exactParts(fixture.matchParts);
+
+const isSecretPathPolicy = (value: unknown): value is SecretPathPolicy =>
+  typeof value === 'object' &&
+  value !== null &&
+  Object.keys(value).length === fields.length &&
+  'sensitiveBasenames' in value &&
+  isGlobList(value.sensitiveBasenames) &&
+  'environmentBasenames' in value &&
+  isGlobList(value.environmentBasenames) &&
+  'environmentTemplates' in value &&
+  isGlobList(value.environmentTemplates) &&
+  'credentialSecretPrefixes' in value &&
+  isGlobList(value.credentialSecretPrefixes) &&
+  'credentialSecretFixtures' in value &&
+  Array.isArray(value.credentialSecretFixtures) &&
+  value.credentialSecretFixtures.length > 0 &&
+  value.credentialSecretFixtures.every(isCredentialSecretFixture) &&
+  'scannerFixtures' in value &&
+  Array.isArray(value.scannerFixtures) &&
+  value.scannerFixtures.every(isScannerFixture) &&
+  !value.environmentTemplates.some((name) => name.includes('*'));
+
+const parsedPolicy: unknown = JSON.parse(
+  readFileSync(new URL('./secret-path-policy.json', import.meta.url), 'utf8'),
+);
+
+if (!isSecretPathPolicy(parsedPolicy)) {
+  throw new Error(
+    'Secret path policy requires basename globs, literal environment templates and exact scanner fixtures. In scripts/security/secret-path-policy.json, keep each glob field a non-empty array of lowercase globs, list environment templates without *, give each credential fixture only a repository file path and matchParts, give each scanner fixture only a plain description, a non-empty list of repository file paths and matchParts, and write each matchParts as at least two parts of printable ASCII without spaces or quotes that join into the secret.',
+  );
+}
+
+const policy: SecretPathPolicy = parsedPolicy;
+
+function caseInsensitiveGlob(glob: string): string {
+  return glob.replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`);
+}
+
+function globExpression(glob: string): string {
+  return caseInsensitiveGlob(glob).replace(/\./g, '\\.').replace(/\*/g, '[^/]*');
+}
+
+function pathExpression(globs: readonly string[]): string {
+  return `(^|/)(?:${globs.map(globExpression).join('|')})$`;
+}
+
+const sensitiveExpression = pathExpression(policy.sensitiveBasenames);
+const environmentExpression = pathExpression(policy.environmentBasenames);
+const templateExpression = pathExpression(policy.environmentTemplates);
+const sensitive = new RegExp(`${sensitiveExpression}(?![\\s\\S])`);
+const environment = new RegExp(`${environmentExpression}(?![\\s\\S])`);
+const template = new RegExp(`${templateExpression}(?![\\s\\S])`);
+const escapeRegularExpression = (value: string): string =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const credentialPrefixExpression = policy.credentialSecretPrefixes
+  .map(escapeRegularExpression)
+  .join('|');
+
+const tomlStringArray = (key: string, values: readonly string[]): string => {
+  const formatConfig: unknown = JSON.parse(readFileSync(new URL('.oxfmtrc.json', root), 'utf8'));
+  const printWidth =
+    typeof formatConfig === 'object' && formatConfig !== null && 'printWidth' in formatConfig
+      ? formatConfig.printWidth
+      : undefined;
+  const inline = `${key} = [${values.join(', ')}]`;
+  return typeof printWidth === 'number' && inline.length <= printWidth
+    ? inline
+    : [`${key} = [`, ...values.map((value) => `  ${value},`), ']'].join('\n');
+};
+
+if (policy.environmentTemplates.some((name) => !environment.test(name) || sensitive.test(name))) {
+  throw new Error(
+    'Environment templates must match only the environment filename policy. Rename the template so it matches an environmentBasenames glob and no sensitiveBasenames glob in scripts/security/secret-path-policy.json.',
+  );
+}
+
+export function isForbiddenBasename(name: string): boolean {
+  return sensitive.test(name) || (environment.test(name) && !template.test(name));
+}
+
+export function findFixtureProblems({
+  files,
+  read,
+}: {
+  readonly files: readonly string[];
+  readonly read: (path: string) => string;
+}): string[] {
+  const tracked = new Set(files);
+  const fixtures = [
+    ...policy.credentialSecretFixtures.map((fixture) => ({
+      paths: [fixture.path],
+      secret: fixture.matchParts.join(''),
+    })),
+    ...policy.scannerFixtures.map((fixture) => ({
+      paths: fixture.paths,
+      secret: fixture.matchParts.join(''),
+    })),
+  ];
+  return fixtures.flatMap(({ paths, secret }) =>
+    paths.flatMap((path) => {
+      if (!tracked.has(path))
+        return [
+          `${path} is not a tracked file. Point the fixture at the files that hold its secret, or remove it`,
+        ];
+      return read(path).includes(secret)
+        ? []
+        : [
+            `${path} does not hold the secret its fixture names. Update the fixture's paths or matchParts, or remove it`,
+          ];
+    }),
+  );
+}
+
+function replaceLeadingParagraph({
+  source,
+  generated,
+  path,
+}: {
+  readonly source: string;
+  readonly generated: string;
+  readonly path: string;
+}): string {
+  const paragraphEnd = source.indexOf('\n\n');
+  if (paragraphEnd < 0) {
+    throw new Error(
+      `${path} has no blank line after its generated secret policy block. The generator owns everything before the first blank line, so add a blank line after that block, then run node scripts/security/check-secret-path-policy.ts --write.`,
+    );
+  }
+  return generated + source.slice(paragraphEnd);
+}
+
+export function renderSecretPathConfigs({ gitignore }: { readonly gitignore: string }): {
+  gitignore: string;
+  gitleaks: string;
+} {
+  const ignore = [
+    ...policy.sensitiveBasenames.map(caseInsensitiveGlob),
+    ...policy.environmentBasenames.map(caseInsensitiveGlob),
+    ...policy.environmentTemplates.map((name) => `!${caseInsensitiveGlob(name)}`),
+  ].join('\n');
+  const leaks = [
+    'title = "Stendar secret scanning"',
+    '[extend]',
+    'useDefault = true',
+    '[[rules]]',
+    'id = "stendar-sensitive-json-or-key-file"',
+    'description = "Committed credential, wallet, authority, keypair, and private key files, and gitleaks fingerprint lists, are forbidden"',
+    `path = '''${sensitiveExpression}'''`,
+    "regex = '''(?m).+'''",
+    'tags = ["stendar", "secret-file"]',
+    '[[rules]]',
+    'id = "stendar-credential-secret"',
+    'description = "Issued Stendar credentials must not be committed"',
+    `regex = '''\\b(?:${credentialPrefixExpression})ncr_[0-9a-f]{32}_[A-Za-z0-9_-]{43}\\b'''`,
+    'tags = ["stendar", "credential", "secret"]',
+    '[[rules.allowlists]]',
+    'description = "Canonical dispatcher disclosure fixture"',
+    'condition = "AND"',
+    'regexTarget = "match"',
+    tomlStringArray(
+      'paths',
+      policy.credentialSecretFixtures.map(
+        (fixture) => `'''(?:^|/)${escapeRegularExpression(fixture.path)}$'''`,
+      ),
+    ),
+    tomlStringArray(
+      'regexes',
+      policy.credentialSecretFixtures.map(
+        (fixture) => `'''^${escapeRegularExpression(fixture.matchParts.join(''))}$'''`,
+      ),
+    ),
+    '[[rules]]',
+    'id = "stendar-forbidden-env-file"',
+    'description = "Committed environment files are forbidden except documented templates that still receive default content scanning"',
+    `path = '''${environmentExpression}'''`,
+    "regex = '''(?m).+'''",
+    'tags = ["stendar", "env", "secret-file"]',
+    '[[rules.allowlists]]',
+    'description = "Environment templates still receive default content scanning"',
+    'paths = [',
+    `  '''${templateExpression}''',`,
+    ']',
+    '',
+    '[[rules]]',
+    'id = "stendar-npm-token-config"',
+    'description = "Committed npm configuration must not contain authentication material"',
+    "path = '''(^|/)\\.npmrc$'''",
+    "regex = '''(?i)(?:_authToken|_auth\\s*=|_password\\s*=|password\\s*=|username\\s*=|//[^=\\s]+:_authToken=|https?://[^/\\s:@]+:[^/\\s@]+@)'''",
+    'tags = ["stendar", "npm", "token"]',
+    ...policy.scannerFixtures.flatMap((fixture) => [
+      '',
+      '[[allowlists]]',
+      `description = "${fixture.description}"`,
+      'targetRules = ["generic-api-key"]',
+      'condition = "AND"',
+      tomlStringArray(
+        'paths',
+        fixture.paths.map((path) => `'''(^|/)${escapeRegularExpression(path)}$'''`),
+      ),
+      `regexes = ['''^${escapeRegularExpression(fixture.matchParts.join(''))}$''']`,
+    ]),
+    '',
+  ].join('\n');
+  return {
+    gitignore: replaceLeadingParagraph({
+      source: gitignore,
+      generated: ignore,
+      path: '.gitignore',
+    }),
+    gitleaks: leaks,
+  };
+}
+
+function main(): void {
+  const args = process.argv.slice(2);
+  if (args.length > 1 || (args.length === 1 && args[0] !== '--write')) {
+    throw new Error('Usage: node scripts/security/check-secret-path-policy.ts [--write]');
+  }
+  const inputs = {
+    gitignore: readFileSync(new URL('.gitignore', root), 'utf8'),
+    gitleaks: readFileSync(new URL('.gitleaks.toml', root), 'utf8'),
+  };
+  const generated = renderSecretPathConfigs(inputs);
+  const listed = spawnSync('git', ['ls-files', '-z'], {
+    cwd: fileURLToPath(root),
+    encoding: 'utf8',
+  });
+  if (listed.status !== 0) throw new Error(`git ls-files failed: ${listed.stderr}`);
+  const problems = findFixtureProblems({
+    files: listed.stdout.split('\0').filter(Boolean),
+    read: (path) => readFileSync(new URL(path, root), 'utf8'),
+  });
+  for (const problem of problems) {
+    console.error(`Secret path policy: ${problem}.`);
+    process.exitCode = 1;
+  }
+  for (const [key, path] of [
+    ['gitignore', '.gitignore'],
+    ['gitleaks', '.gitleaks.toml'],
+  ] as const) {
+    if (inputs[key] === generated[key]) {
+      continue;
+    }
+    if (args[0] === '--write') {
+      writeFileSync(new URL(path, root), generated[key]);
+    } else {
+      console.error(
+        `${path} drifted from scripts/security/secret-path-policy.json. ${key === 'gitleaks' ? 'The policy generates the whole file' : 'The policy generates everything before the first blank line'}, so edit the policy, then run node scripts/security/check-secret-path-policy.ts --write.`,
+      );
+      process.exitCode = 1;
+    }
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  main();
+}

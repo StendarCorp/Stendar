@@ -1,0 +1,176 @@
+import { z } from 'zod';
+import type { EffectFacts } from '../../contracts/index.js';
+
+declare const EmergencyRestrictionIdTypeId: unique symbol;
+declare const EmergencyGrantIdTypeId: unique symbol;
+
+export type EmergencyRestrictionId = string & {
+  readonly [EmergencyRestrictionIdTypeId]: typeof EmergencyRestrictionIdTypeId;
+};
+export type EmergencyGrantId = string & {
+  readonly [EmergencyGrantIdTypeId]: typeof EmergencyGrantIdTypeId;
+};
+
+const emergencyRestrictionIdPattern = /^emr_[0-9a-f]{32}$/u;
+const emergencyGrantIdPattern = /^emg_[0-9a-f]{32}$/u;
+const safeToken = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/u);
+
+export const EMERGENCY_SELF_PRINCIPAL_KINDS = ['agent', 'automation'] as const;
+export const EMERGENCY_CAPABILITIES = ['stop', 'resume'] as const;
+
+const selfScopeSchema = z
+  .object({
+    kind: z.literal('self'),
+    principalKind: z.enum(EMERGENCY_SELF_PRINCIPAL_KINDS),
+    principalId: safeToken,
+  })
+  .strict();
+
+const workspaceScopeSchema = z
+  .object({
+    kind: z.literal('workspace'),
+    workspaceId: safeToken,
+  })
+  .strict();
+
+const connectorScopeSchema = z
+  .object({
+    kind: z.literal('connector'),
+    bindingId: safeToken,
+  })
+  .strict();
+
+const globalScopeSchema = z.object({ kind: z.literal('global') }).strict();
+
+export const EmergencyScopeSchema = z.discriminatedUnion('kind', [
+  selfScopeSchema,
+  workspaceScopeSchema,
+  connectorScopeSchema,
+  globalScopeSchema,
+]);
+
+export const EmergencyCapabilitySchema = z.enum(EMERGENCY_CAPABILITIES);
+
+export const EmergencyAuthorityProposalSchema = z
+  .object({
+    kind: z.literal('grant_emergency_authority'),
+    capability: EmergencyCapabilitySchema,
+    scope: EmergencyScopeSchema,
+  })
+  .strict();
+
+export type EmergencyScope = z.infer<typeof EmergencyScopeSchema>;
+export type EmergencySelfScope = z.infer<typeof selfScopeSchema>;
+export type EmergencyCapability = z.infer<typeof EmergencyCapabilitySchema>;
+export type EmergencyAuthorityProposal = z.infer<typeof EmergencyAuthorityProposalSchema>;
+
+export type EmergencyActionSubject = Pick<EffectFacts, 'workspaceId' | 'bindingId'> & {
+  readonly principalKind: 'human' | EmergencySelfScope['principalKind'];
+  readonly principalId: string;
+};
+
+export type EmergencyPrincipal = Pick<EmergencyActionSubject, 'principalKind' | 'principalId'>;
+
+export type EmergencyGrantCoverageInput =
+  | {
+      readonly grantScope: EmergencyScope;
+      readonly targetScope: EmergencySelfScope;
+      readonly principalWorkspaceId?: string;
+    }
+  | {
+      readonly grantScope: EmergencyScope;
+      readonly targetScope: Exclude<EmergencyScope, EmergencySelfScope>;
+      readonly principalWorkspaceId?: undefined;
+    };
+
+const generatedId = <A extends string>(
+  value: string,
+  isId: (value: string) => value is A,
+  name: string,
+): A => {
+  if (!isId(value)) {
+    throw new TypeError(`${name} must match the generated identifier`);
+  }
+  return value;
+};
+
+const isEmergencyRestrictionId = (value: string): value is EmergencyRestrictionId =>
+  emergencyRestrictionIdPattern.test(value);
+export const emergencyRestrictionId = (value: string): EmergencyRestrictionId =>
+  generatedId(value, isEmergencyRestrictionId, 'emergency restriction ID');
+
+const isEmergencyGrantId = (value: string): value is EmergencyGrantId =>
+  emergencyGrantIdPattern.test(value);
+export const emergencyGrantId = (value: string): EmergencyGrantId =>
+  generatedId(value, isEmergencyGrantId, 'emergency grant ID');
+
+export const emergencyScopeKey = (scope: EmergencyScope): string => {
+  switch (scope.kind) {
+    case 'self':
+      return `self:${scope.principalKind}:${scope.principalId}`;
+    case 'workspace':
+      return `workspace:${scope.workspaceId}`;
+    case 'connector':
+      return `connector:${scope.bindingId}`;
+    case 'global':
+      return 'global';
+    default: {
+      const unreachable: never = scope;
+      throw new TypeError(`unknown emergency scope ${String(unreachable)}`);
+    }
+  }
+};
+
+const isSelfScopeOf = (scope: EmergencyScope, principal: EmergencyPrincipal): boolean =>
+  scope.kind === 'self' &&
+  scope.principalKind === principal.principalKind &&
+  scope.principalId === principal.principalId;
+
+export const restrictionAppliesTo = (
+  scope: EmergencyScope,
+  action: EmergencyActionSubject,
+): boolean => {
+  switch (scope.kind) {
+    case 'global':
+      return true;
+    case 'workspace':
+      return scope.workspaceId === action.workspaceId;
+    case 'connector':
+      return scope.bindingId === action.bindingId;
+    case 'self':
+      return isSelfScopeOf(scope, action);
+    default: {
+      const unreachable: never = scope;
+      throw new TypeError(`unknown emergency scope ${String(unreachable)}`);
+    }
+  }
+};
+
+export const grantCovers = (input: EmergencyGrantCoverageInput): boolean => {
+  const { grantScope, targetScope } = input;
+  switch (grantScope.kind) {
+    case 'global':
+      return true;
+    case 'workspace':
+      return targetScope.kind === 'workspace'
+        ? targetScope.workspaceId === grantScope.workspaceId
+        : targetScope.kind === 'self' && input.principalWorkspaceId === grantScope.workspaceId;
+    case 'connector':
+      return targetScope.kind === 'connector' && targetScope.bindingId === grantScope.bindingId;
+    case 'self':
+      return targetScope.kind === 'self' && isSelfScopeOf(grantScope, targetScope);
+    default: {
+      const unreachable: never = grantScope;
+      throw new TypeError(`unknown emergency scope ${String(unreachable)}`);
+    }
+  }
+};
+
+export const derivedSelfStopAllowed = (input: {
+  readonly principal: EmergencyPrincipal;
+  readonly targetScope: EmergencyScope;
+  readonly selfStopEnabled: boolean;
+}): boolean =>
+  input.principal.principalKind !== 'human' &&
+  input.selfStopEnabled &&
+  isSelfScopeOf(input.targetScope, input.principal);

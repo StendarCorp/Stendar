@@ -1,0 +1,35 @@
+{
+  "permissions": {
+    "allow": [
+      "WebFetch(domain:www.typescriptlang.org)",
+      "WebFetch(domain:typescriptlang.org)",
+      "WebFetch(domain:nodejs.org)",
+      "WebFetch(domain:pnpm.io)",
+      "WebFetch(domain:turborepo.dev)",
+      "WebFetch(domain:turborepo.com)",
+      "WebFetch(domain:turbo.build)",
+      "WebFetch(domain:vitest.dev)",
+      "WebFetch(domain:oxc.rs)",
+      "WebFetch(domain:effect.website)",
+      "WebFetch(domain:zod.dev)",
+      "WebFetch(domain:docs.astro.build)",
+      "WebFetch(domain:docs.cdp.coinbase.com)",
+      "WebFetch(domain:modelcontextprotocol.io)",
+      "WebFetch(domain:datatracker.ietf.org)",
+      "WebFetch(domain:www.rfc-editor.org)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/session-start.sh"
+          }
+        ]
+      }
+    ]
+  }
+}

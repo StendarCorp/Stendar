@@ -1,0 +1,528 @@
+import type { Writable } from 'node:stream';
+import type { Command } from 'commander';
+import { exitingOnTermination } from '@stendar/control/resources/termination';
+import { Effect } from 'effect';
+import { encodeQR } from 'qr';
+import {
+  MESSAGING_CHANNELS_READ_OPERATION,
+  MessagingChannelIdSchema,
+  PairedPhoneNameSchema,
+  PairedPhoneSasSchema,
+  RELAY_DEVICE_RENAME_OPERATION,
+  RELAY_DEVICE_REVOKE_OPERATION,
+  RELAY_DISABLE_OPERATION,
+  RELAY_ENABLE_OPERATION,
+  RELAY_PAIRING_CANCEL_OPERATION,
+  RELAY_PAIRING_CONFIRM_OPERATION,
+  RELAY_PAIRING_READ_OPERATION,
+  RELAY_PAIRING_START_OPERATION,
+  RELAY_STATUS_READ_OPERATION,
+  RelayUrlSchema,
+  type MessagingChannelId,
+  type PairedPhoneName,
+} from '@stendar/control/authority/messaging';
+import { consentRefusalText, type ConsentOutcome } from './consent-prompt.js';
+import {
+  changeState,
+  containsSecretField,
+  type CuratedBinder,
+  type CuratedConnection,
+  descriptor,
+  record,
+  type RecordValue,
+  reportOutcomeUnknownEnvelope,
+  resultExitCode,
+  secretFd,
+  succeededOrReported,
+  text,
+} from './curated-support.js';
+import type { MessagingConsentStep } from './curated-messaging.js';
+import { checkWith, InvocationOutcomeUnknown } from './outcome-unknown.js';
+import type { SecretRead } from './secret-input.js';
+import { escaped, joined, literal } from './terminal-terms.js';
+
+export type RelayAdmissionKind = 'shared-secret' | 'admission-token';
+
+export type RelayAdmissionInput =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'read'; readonly fd: number | undefined };
+
+export type RelayCommand =
+  | {
+      readonly kind: 'relay-enable';
+      readonly relay:
+        | { readonly kind: 'user-operated'; readonly url: string }
+        | { readonly kind: 'stendar-operated' };
+      readonly admission: RelayAdmissionInput;
+    }
+  | { readonly kind: 'relay-disable' }
+  | { readonly kind: 'relay-status' }
+  | { readonly kind: 'relay-pair'; readonly name: PairedPhoneName }
+  | { readonly kind: 'relay-devices-list' }
+  | {
+      readonly kind: 'relay-devices-rename';
+      readonly channelId: MessagingChannelId;
+      readonly name: PairedPhoneName;
+    }
+  | { readonly kind: 'relay-devices-revoke'; readonly channelId: MessagingChannelId };
+
+export interface RelayRuntime {
+  readonly stdout: { readonly write: (text: string) => unknown };
+  readonly stderr: Writable;
+  readonly connection: CuratedConnection;
+  readonly interactive: boolean;
+  readonly terminalColumns: number | undefined;
+  readonly now: () => number;
+  readonly pause?: (milliseconds: number) => Effect.Effect<void>;
+  readonly readAdmission: (input: {
+    readonly fd: number | undefined;
+    readonly kind: RelayAdmissionKind;
+  }) => Effect.Effect<SecretRead>;
+  readonly confirmSteps: (steps: readonly MessagingConsentStep[]) => Effect.Effect<ConsentOutcome>;
+}
+
+const defaultPhoneName = 'Phone';
+const pairingReadMilliseconds = 1_000;
+const rejectedExitCode = 2;
+const protocolErrorExitCode = 3;
+const lightOnDark = '\u001b[97;40m';
+const resetColors = '\u001b[0m';
+
+const optionalDescriptor = (value: unknown, flag: string): number | undefined => {
+  if (value === undefined) return undefined;
+  const fd = descriptor(text(value));
+  if (fd === undefined) throw new Error(`${flag} must be a file descriptor number.`);
+  return fd;
+};
+
+const admissionInput = (
+  source: RecordValue,
+  flags: {
+    readonly prompt: string;
+    readonly fd: string;
+    readonly promptKey: string;
+    readonly fdKey: string;
+  },
+): RelayAdmissionInput | undefined => {
+  const fd = optionalDescriptor(source[flags.fdKey], flags.fd);
+  if (fd !== undefined && source[flags.promptKey] === true) {
+    throw new Error(`Pass ${flags.prompt} or ${flags.fd}, not both.`);
+  }
+  if (fd !== undefined) return { kind: 'read', fd };
+  return source[flags.promptKey] === true ? { kind: 'read', fd: undefined } : undefined;
+};
+
+const sharedSecretFlags = {
+  prompt: '--shared-secret',
+  fd: '--shared-secret-fd',
+  promptKey: 'sharedSecret',
+  fdKey: 'sharedSecretFd',
+};
+
+const admissionTokenFlags = {
+  prompt: '--admission-token',
+  fd: '--admission-token-fd',
+  promptKey: 'admissionToken',
+  fdKey: 'admissionTokenFd',
+};
+
+const enableCommand = (
+  options: unknown,
+): { readonly command: RelayCommand; readonly secretFd: number | undefined } => {
+  const source = record(options) ?? {};
+  const given = text(source.url);
+  const url = given !== undefined && URL.canParse(given) ? new URL(given).href : given;
+  const hosted = source.hosted === true;
+  if ((url === undefined) === !hosted) {
+    throw new Error(
+      'Pass --url <wss URL> for a user-operated relay or --hosted for the Stendar-operated relay: --url or --hosted, not both.',
+    );
+  }
+  const sharedSecret = admissionInput(source, sharedSecretFlags);
+  const admissionToken = admissionInput(source, admissionTokenFlags);
+  if (hosted && sharedSecret !== undefined) {
+    throw new Error('--shared-secret and --shared-secret-fd go with --url.');
+  }
+  if (!hosted && admissionToken !== undefined) {
+    throw new Error('--admission-token and --admission-token-fd go with --hosted.');
+  }
+  const admission = sharedSecret ?? admissionToken ?? { kind: 'none' as const };
+  const passphraseFd = secretFd(options);
+  if (admission.kind === 'read' && admission.fd !== undefined && admission.fd === passphraseFd) {
+    throw new Error('The relay secret descriptor and --secret-fd must name different descriptors.');
+  }
+  if (url !== undefined && !RelayUrlSchema.safeParse(url).success) {
+    throw new Error(
+      '--url must be a wss: address with no user name or password, or a ws: address on this computer for a test relay.',
+    );
+  }
+  return {
+    command: {
+      kind: 'relay-enable',
+      relay: url === undefined ? { kind: 'stendar-operated' } : { kind: 'user-operated', url },
+      admission,
+    },
+    secretFd: passphraseFd,
+  };
+};
+
+const phoneName = (value: unknown): PairedPhoneName => {
+  const parsed = PairedPhoneNameSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new Error('--name must be 1 to 64 characters with no control characters.');
+  }
+  return parsed.data;
+};
+
+const channelIdOf = (value: unknown): MessagingChannelId => {
+  const parsed = MessagingChannelIdSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new Error('Name the phone by the channel ID that stendar relay devices list shows.');
+  }
+  return parsed.data;
+};
+
+export const registerRelayCommands = (
+  program: Command,
+  bind: CuratedBinder<RelayCommand>,
+): void => {
+  const relay = program
+    .command('relay')
+    .description('Pair phones with this Stendar through a relay');
+  bind(
+    relay
+      .command('enable')
+      .description(
+        'Turn the relay on, at the wss: address of a user-operated relay or at the Stendar-operated relay',
+      )
+      .option('--url <url>')
+      .option('--hosted')
+      .option(sharedSecretFlags.prompt)
+      .option(`${sharedSecretFlags.fd} <fd>`)
+      .option(admissionTokenFlags.prompt)
+      .option(`${admissionTokenFlags.fd} <fd>`)
+      .option('--secret-fd <fd>'),
+    (options) => enableCommand(options),
+  );
+  bind(
+    relay
+      .command('disable')
+      .description('Turn the relay off and close every relay connection')
+      .option('--secret-fd <fd>'),
+    (options) => ({ command: { kind: 'relay-disable' }, secretFd: secretFd(options) }),
+  );
+  bind(
+    relay
+      .command('status')
+      .description('Show the relay address, whether it is connected, and each phone')
+      .option('--secret-fd <fd>'),
+    (options) => ({ command: { kind: 'relay-status' }, secretFd: secretFd(options) }),
+  );
+  bind(
+    relay
+      .command('pair')
+      .description('Pair a phone: show a one-time link and confirm the six digits')
+      .option('--name <name>')
+      .option('--secret-fd <fd>'),
+    (options) => {
+      const source = record(options) ?? {};
+      return {
+        command: {
+          kind: 'relay-pair',
+          name: phoneName(source.name === undefined ? defaultPhoneName : text(source.name)),
+        },
+        secretFd: secretFd(options),
+      };
+    },
+  );
+  const devices = relay.command('devices').description('List, rename and revoke paired phones');
+  bind(devices.command('list').option('--secret-fd <fd>'), (options) => ({
+    command: { kind: 'relay-devices-list' },
+    secretFd: secretFd(options),
+  }));
+  bind(
+    devices.command('rename <channelId> <name>').option('--secret-fd <fd>'),
+    (channelId, name, options) => ({
+      command: {
+        kind: 'relay-devices-rename',
+        channelId: channelIdOf(channelId),
+        name: phoneName(name),
+      },
+      secretFd: secretFd(options),
+    }),
+  );
+  bind(devices.command('revoke <channelId>').option('--secret-fd <fd>'), (channelId, options) => ({
+    command: { kind: 'relay-devices-revoke', channelId: channelIdOf(channelId) },
+    secretFd: secretFd(options),
+  }));
+};
+
+const line = (runtime: RelayRuntime, value: unknown): void => {
+  runtime.stdout.write(`${JSON.stringify(value)}\n`);
+};
+
+const invoke = (
+  runtime: RelayRuntime,
+  operationId: string,
+  input: unknown,
+): Effect.Effect<RecordValue | undefined, unknown> =>
+  Effect.map(changeState(runtime.connection, succeededOrReported, operationId, input), (result) =>
+    containsSecretField(result) ? undefined : record(result),
+  );
+
+const malformedResponse = (runtime: RelayRuntime): number => {
+  line(runtime, { kind: 'command-failed', code: 'MALFORMED_RESPONSE' });
+  runtime.stderr.write('malformed runtime response\n');
+  return protocolErrorExitCode;
+};
+
+const printed = (
+  runtime: RelayRuntime,
+  result: RecordValue | undefined,
+  successKinds: ReadonlySet<string>,
+): number => {
+  if (result === undefined) return malformedResponse(runtime);
+  line(runtime, result);
+  return resultExitCode(result, successKinds);
+};
+
+const admissionKind = (
+  command: Extract<RelayCommand, { readonly kind: 'relay-enable' }>,
+): RelayAdmissionKind =>
+  command.relay.kind === 'stendar-operated' ? 'admission-token' : 'shared-secret';
+
+export const STENDAR_OPERATED_RELAY_NOTICE = [
+  'Stendar Corp. operates the Stendar-operated Relay.',
+  'It sees connection metadata, such as IP addresses and connection times, but it cannot decrypt the traffic it forwards between this computer and your phone.',
+  'Using the Stendar-operated Relay accepts the Terms: https://stendar.com/legal/terms',
+  'Privacy: https://stendar.com/legal/privacy',
+].join('\n');
+
+const enable = (
+  command: Extract<RelayCommand, { readonly kind: 'relay-enable' }>,
+  runtime: RelayRuntime,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const enabledKinds = new Set(['enabled']);
+    if (command.relay.kind === 'stendar-operated') {
+      runtime.stderr.write(`${STENDAR_OPERATED_RELAY_NOTICE}\n`);
+    }
+    if (command.admission.kind === 'none') {
+      return printed(
+        runtime,
+        yield* invoke(runtime, RELAY_ENABLE_OPERATION, { relay: command.relay }),
+        enabledKinds,
+      );
+    }
+    const admission = yield* runtime.readAdmission({
+      fd: command.admission.fd,
+      kind: admissionKind(command),
+    });
+    if (admission.kind === 'rejected') {
+      runtime.stderr.write(`${admission.message}\n`);
+      line(runtime, { kind: 'command-failed', code: 'ADMISSION_UNREADABLE' });
+      return rejectedExitCode;
+    }
+    const result = yield* Effect.ensuring(
+      admission.reveal((value) =>
+        invoke(runtime, RELAY_ENABLE_OPERATION, { relay: command.relay, admission: value }),
+      ),
+      Effect.sync(() => admission.wipe()),
+    );
+    return printed(runtime, result, enabledKinds);
+  });
+
+const qrRows = (link: string): readonly string[] =>
+  encodeQR(link, 'ascii', { ecc: 'low' })
+    .split('\n')
+    .filter((row) => row.length > 0);
+
+const showLink = (runtime: RelayRuntime, link: string, expiresAt: string): void => {
+  const rows = qrRows(link);
+  const width = Math.max(...rows.map((row) => [...row].length));
+  if (runtime.terminalColumns !== undefined && width <= runtime.terminalColumns) {
+    runtime.stderr.write(`${rows.map((row) => `${lightOnDark}${row}${resetColors}`).join('\n')}\n`);
+    runtime.stderr.write(
+      "Scan this code with the phone's camera, or open this link on the phone:\n",
+    );
+  } else {
+    runtime.stderr.write('Open this link on the phone:\n');
+  }
+  runtime.stderr.write(
+    `${link}\nThe link works once, until ${expiresAt}. Whoever opens it first can pair, so show it only to your phone.\n`,
+  );
+};
+
+type FollowedPairing =
+  | { readonly kind: 'awaiting_confirmation'; readonly sas: string }
+  | { readonly kind: 'ended'; readonly result: RecordValue }
+  | { readonly kind: 'expired' };
+
+const follow = (
+  runtime: RelayRuntime,
+  pairingId: string,
+  expiresAt: number,
+): Effect.Effect<FollowedPairing, unknown> =>
+  Effect.gen(function* () {
+    const pause = runtime.pause ?? ((milliseconds: number) => Effect.sleep(milliseconds));
+    while (runtime.now() < expiresAt) {
+      const read = yield* invoke(runtime, RELAY_PAIRING_READ_OPERATION, { pairingId });
+      if (read?.kind !== 'waiting') {
+        const sas = PairedPhoneSasSchema.safeParse(read?.sas);
+        if (read?.kind === 'awaiting_confirmation' && sas.success) {
+          return { kind: 'awaiting_confirmation' as const, sas: sas.data };
+        }
+        return { kind: 'ended' as const, result: read ?? { kind: 'unknown' } };
+      }
+      yield* pause(Math.max(1, Math.min(pairingReadMilliseconds, expiresAt - runtime.now())));
+    }
+    return { kind: 'expired' as const };
+  });
+
+const digitsMatch = (runtime: RelayRuntime, sas: string): Effect.Effect<boolean> =>
+  Effect.map(
+    runtime.confirmSteps([
+      {
+        kind: 'yes-no',
+        prompt: joined(
+          literal('The terminal shows '),
+          escaped(`${sas.slice(0, 3)} ${sas.slice(3)}`),
+          literal('. Does the phone show the same six digits? [y/N] '),
+        ),
+      },
+    ]),
+    (answer) => {
+      if (answer === 'confirmed') return true;
+      if (answer !== 'declined') runtime.stderr.write(`${consentRefusalText(answer)}\n`);
+      return false;
+    },
+  );
+
+const cancelled = (
+  runtime: RelayRuntime,
+  pairingId: string,
+  outcome: string,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const cancel = yield* invoke(runtime, RELAY_PAIRING_CANCEL_OPERATION, { pairingId });
+    line(runtime, { kind: outcome, cancelled: cancel?.kind === 'cancelled' });
+    return rejectedExitCode;
+  });
+
+const pair = (
+  command: Extract<RelayCommand, { readonly kind: 'relay-pair' }>,
+  runtime: RelayRuntime,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    if (!runtime.interactive) {
+      runtime.stderr.write(
+        'Pairing needs a terminal where you can compare the six digits that the phone shows.\n',
+      );
+      line(runtime, { kind: 'command-failed', code: 'CONFIRMATION_REQUIRED' });
+      return rejectedExitCode;
+    }
+    const started = yield* invoke(runtime, RELAY_PAIRING_START_OPERATION, {});
+    const pairingId = text(started?.pairingId);
+    const link = text(started?.link);
+    const expiresAt = text(started?.expiresAt);
+    if (started === undefined) return malformedResponse(runtime);
+    if (
+      started.kind !== 'started' ||
+      pairingId === undefined ||
+      link === undefined ||
+      expiresAt === undefined
+    ) {
+      return printed(runtime, started, new Set());
+    }
+    line(runtime, { kind: 'pairing-started', pairingId, expiresAt });
+    showLink(runtime, link, expiresAt);
+    const followed = yield* exitingOnTermination(follow(runtime, pairingId, Date.parse(expiresAt)));
+    switch (followed.kind) {
+      case 'expired':
+        return yield* cancelled(runtime, pairingId, 'pairing-expired');
+      case 'ended':
+        line(
+          runtime,
+          followed.result.kind === 'ended'
+            ? { kind: 'pairing-ended', pairingId, reason: followed.result.reason }
+            : followed.result,
+        );
+        return rejectedExitCode;
+      case 'awaiting_confirmation':
+        break;
+    }
+    if (!(yield* digitsMatch(runtime, followed.sas))) {
+      return yield* cancelled(runtime, pairingId, 'declined');
+    }
+    return printed(
+      runtime,
+      yield* invoke(runtime, RELAY_PAIRING_CONFIRM_OPERATION, {
+        pairingId,
+        sas: followed.sas,
+        name: command.name,
+      }),
+      new Set(['paired']),
+    );
+  });
+
+const devicesList = (runtime: RelayRuntime): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const read = yield* invoke(runtime, MESSAGING_CHANNELS_READ_OPERATION, {});
+    if (read === undefined || !Array.isArray(read.channels)) return malformedResponse(runtime);
+    line(runtime, {
+      kind: 'devices',
+      devices: read.channels.filter((channel) => record(channel)?.channelKind === 'paired-phone'),
+    });
+    return 0;
+  });
+
+const runRelay = (command: RelayCommand, runtime: RelayRuntime): Effect.Effect<number, unknown> => {
+  switch (command.kind) {
+    case 'relay-enable':
+      return enable(command, runtime);
+    case 'relay-disable':
+      return Effect.map(invoke(runtime, RELAY_DISABLE_OPERATION, {}), (result) =>
+        printed(runtime, result, new Set(['disabled', 'already_disabled'])),
+      );
+    case 'relay-status':
+      return Effect.map(invoke(runtime, RELAY_STATUS_READ_OPERATION, {}), (result) =>
+        printed(runtime, result, new Set(['status'])),
+      );
+    case 'relay-pair':
+      return pair(command, runtime);
+    case 'relay-devices-list':
+      return devicesList(runtime);
+    case 'relay-devices-rename':
+      return Effect.map(
+        invoke(runtime, RELAY_DEVICE_RENAME_OPERATION, {
+          channelId: command.channelId,
+          name: command.name,
+        }),
+        (result) => printed(runtime, result, new Set(['changed'])),
+      );
+    case 'relay-devices-revoke':
+      return Effect.map(
+        invoke(runtime, RELAY_DEVICE_REVOKE_OPERATION, { channelId: command.channelId }),
+        (result) => printed(runtime, result, new Set(['changed'])),
+      );
+  }
+};
+
+export const runRelayCommand = (
+  command: RelayCommand,
+  runtime: RelayRuntime,
+): Effect.Effect<number, unknown> =>
+  runRelay(command, runtime).pipe(
+    Effect.catch((cause) =>
+      cause instanceof InvocationOutcomeUnknown
+        ? Effect.sync(() =>
+            reportOutcomeUnknownEnvelope(
+              runtime,
+              runtime.connection,
+              cause,
+              checkWith('stendar relay status'),
+            ),
+          )
+        : Effect.fail(cause),
+    ),
+  );

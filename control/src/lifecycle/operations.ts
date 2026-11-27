@@ -1,0 +1,149 @@
+import { z } from 'zod';
+import type { CapabilityActivationRecord } from '../contracts/assembly.js';
+import { OperationIdSchema } from '../contracts/domain-envelopes.js';
+import {
+  CapabilityFamilySchema,
+  DISPATCHER_INVOCATION_REJECTION_CODES,
+  defineOperation,
+} from '../contracts/operation-contract.js';
+import type { EnrollmentState } from './index.js';
+
+const invocationRejectionCodes = [...DISPATCHER_INVOCATION_REJECTION_CODES];
+const restoringUnit = z.string().regex(/^M[1-9][0-9]?$/);
+
+const readContract = <Output extends z.ZodType>(
+  operationId: string,
+  description: string,
+  audience: 'human' | 'any',
+  principalClass: 'verified' | 'human-session',
+  disclosureProfile: string,
+  capabilityFamily: string,
+  output: Output,
+) => ({
+  operationId: OperationIdSchema.parse(operationId),
+  owner: 'control.lifecycle',
+  contractVersion: 1,
+  description,
+  input: z.object({}).strict(),
+  output,
+  sharedEnvelopeRevisions: ['operation-reference.v1'],
+  compatibility: { kind: 'exact' as const },
+  execution: { kind: 'immediate' as const },
+  stateEffect: { kind: 'read' as const },
+  authorityEffect: { kind: 'neither' as const },
+  access: {
+    audience,
+    principalClass,
+    requiredScopes: [] as string[],
+    presence: 'none' as const,
+    disclosureProfile,
+    sizeBounds: { inputBytes: 4096, outputBytes: 65536 },
+  },
+  lifecycle: {
+    recovery: { kind: 'not-applicable' as const },
+    wait: { kind: 'not-applicable' as const },
+    pagination: { kind: 'not-applicable' as const },
+    freshness: { kind: 'observed-at' as const, staleAfter: 'not-applicable' as const },
+    cancellationRequest: { kind: 'not-applicable' as const },
+    stableInvocationRejectionCodes: invocationRejectionCodes,
+  },
+  capabilityFamily,
+});
+
+const unavailableOutput = z.object({ kind: z.literal('capability-unavailable') }).strict();
+
+const placeholder = (
+  operationId: string,
+  description: string,
+  capabilityFamily: string,
+  audience: 'human' | 'any',
+  principalClass: 'verified' | 'human-session',
+) =>
+  defineOperation({
+    contract: readContract(
+      operationId,
+      description,
+      audience,
+      principalClass,
+      'capability.placeholder',
+      capabilityFamily,
+      unavailableOutput,
+    ),
+    handler: () => Promise.resolve({ kind: 'capability-unavailable' as const }),
+  });
+
+export const lifecyclePlaceholderOperations = [
+  placeholder('workflow.run', 'Workflow run is not active', 'workflows', 'human', 'human-session'),
+  placeholder(
+    'wallet.custody',
+    'Wallet custody is not active',
+    'wallets',
+    'human',
+    'human-session',
+  ),
+  placeholder(
+    'pairing.relay',
+    'Pairing relay is not active',
+    'pairing-relay',
+    'human',
+    'human-session',
+  ),
+  placeholder(
+    'governance.review',
+    'Governance review is not active',
+    'access-review',
+    'human',
+    'human-session',
+  ),
+];
+
+export interface LifecycleStatusDependencies {
+  readonly readEnrollment: () => EnrollmentState | Promise<EnrollmentState>;
+  readonly readClock: () => 'trusted' | 'clock_uncertain' | Promise<'trusted' | 'clock_uncertain'>;
+  readonly occupancyHeld: () => boolean;
+  readonly activations: readonly CapabilityActivationRecord[];
+}
+
+const statusOutput = z
+  .object({
+    enrollment: z.enum(['uninitialized', 'enrollment_pending', 'initialized', 'recovery_required']),
+    clock: z.enum(['trusted', 'clock_uncertain']),
+    occupancyHeld: z.boolean(),
+    families: z
+      .array(
+        z
+          .object({
+            family: CapabilityFamilySchema,
+            status: z.enum(['active', 'unavailable']),
+            restoringUnit: restoringUnit.nullable(),
+          })
+          .strict(),
+      )
+      .max(64),
+  })
+  .strict();
+
+export const lifecycleStatusContract = readContract(
+  'lifecycle.status',
+  'Report enrollment, clock, occupancy, and capability activation',
+  'any',
+  'verified',
+  'lifecycle.status.summary',
+  'lifecycle',
+  statusOutput,
+);
+
+export const makeLifecycleStatusOperation = (dependencies: LifecycleStatusDependencies) =>
+  defineOperation({
+    contract: lifecycleStatusContract,
+    handler: async () => ({
+      enrollment: await dependencies.readEnrollment(),
+      clock: await dependencies.readClock(),
+      occupancyHeld: dependencies.occupancyHeld(),
+      families: dependencies.activations.slice(0, 64).map((activation) => ({
+        family: activation.family,
+        status: activation.status,
+        restoringUnit: activation.restoringUnit,
+      })),
+    }),
+  });

@@ -1,0 +1,1003 @@
+import { connectionOperationScopeSources } from '@stendar/connections/assembly';
+import type { Command } from 'commander';
+import { Effect } from 'effect';
+import {
+  discardUnreadTerminalBytes,
+  forbiddenSecretMessage,
+  readBounded,
+  readOwnedProtectedLine,
+  type ProtectedLineResult,
+  withProtectedTerminalPrompt,
+  type SecretInputStream,
+} from './secret-input.js';
+import {
+  changeState,
+  containsSecretField,
+  type CuratedBinder,
+  type CuratedConnection,
+  type CuratedRuntime,
+  descriptor,
+  durableIdentity,
+  listLimit,
+  malformed,
+  output,
+  record,
+  refused,
+  resultExitCode,
+  secretFd,
+  simple,
+  succeededOrReported,
+  text,
+} from './curated-support.js';
+import { outcomeUnknownAfterAttempts } from './outcome-unknown.js';
+import { agentComputerBrowserAdvice, onAgentComputer } from './agent-computer.js';
+
+type SettlementChoice = 'USD' | 'USDC' | 'detect';
+
+interface KeyInputChoice {
+  readonly keyName: string | undefined;
+  readonly settlement: SettlementChoice | undefined;
+  readonly acceptWithdrawalRisk: boolean;
+  readonly keyFd: number | undefined;
+  readonly loginFromDescriptor: boolean;
+}
+
+export type ConnectionsCommand =
+  | {
+      readonly kind: 'connections-add';
+      readonly label: string | undefined;
+      readonly rail: 'live_rail' | 'verification_fixture';
+      readonly key: KeyInputChoice;
+    }
+  | {
+      readonly kind: 'connections-fulfill';
+      readonly requestId: string;
+      readonly key: KeyInputChoice;
+    }
+  | {
+      readonly kind: 'connections-requests';
+      readonly limit: number | undefined;
+      readonly cursor: string | undefined;
+    }
+  | { readonly kind: 'connections-decline'; readonly requestId: string }
+  | {
+      readonly kind: 'connections-list';
+      readonly limit: number | undefined;
+      readonly cursor: string | undefined;
+    }
+  | { readonly kind: 'connections-show'; readonly connectionId: string }
+  | { readonly kind: 'connections-refresh'; readonly connectionId: string }
+  | {
+      readonly kind: 'connections-disconnect';
+      readonly connectionId: string;
+      readonly acknowledgeOutstanding: string | undefined;
+    };
+
+export interface ConnectionsInput {
+  readonly stdin: SecretInputStream;
+  readonly stdinIsTTY: boolean;
+  readonly readFileDescriptor: (input: { readonly fd: number; readonly limit: number }) => Buffer;
+}
+
+export type ConnectionsRuntime = CuratedRuntime & { readonly input?: ConnectionsInput };
+
+export interface ConnectionsOutput {
+  readonly afterOutput: (text: string) => void;
+}
+
+type CommandRuntime = ConnectionsRuntime & ConnectionsOutput;
+
+const connectionsCommandKinds: ReadonlySet<string> = new Set<ConnectionsCommand['kind']>([
+  'connections-add',
+  'connections-fulfill',
+  'connections-requests',
+  'connections-decline',
+  'connections-list',
+  'connections-show',
+  'connections-refresh',
+  'connections-disconnect',
+]);
+
+export const isConnectionsCommand = <Command extends { readonly kind: string }>(
+  command: Command,
+): command is Command & { readonly kind: ConnectionsCommand['kind'] } =>
+  connectionsCommandKinds.has(command.kind);
+
+const settlementChoice = (value: unknown): SettlementChoice | undefined =>
+  value === 'USD' || value === 'USDC' || value === 'detect' ? value : undefined;
+
+const keyInputChoice = (source: Readonly<Record<string, unknown>>): KeyInputChoice => {
+  const settlement = settlementChoice(source.settlementAsset);
+  if (source.settlementAsset !== undefined && settlement === undefined) {
+    throw new Error('--settlement-asset must be USD, USDC, or detect.');
+  }
+  const keyFd = descriptor(text(source.keyFd));
+  if (source.keyFd !== undefined && keyFd === undefined) {
+    throw new Error('--key-fd must be a file descriptor number.');
+  }
+  const loginFd = secretFd(source);
+  if (keyFd !== undefined && keyFd === loginFd) {
+    throw new Error('--key-fd and --secret-fd must name different descriptors.');
+  }
+  return {
+    keyName: text(source.keyName),
+    settlement,
+    acceptWithdrawalRisk: source.acceptWithdrawalRisk === true,
+    keyFd,
+    loginFromDescriptor: loginFd !== undefined,
+  };
+};
+
+const railChoice = (value: unknown): 'live_rail' | 'verification_fixture' => {
+  if (value === undefined || value === 'live_rail') return 'live_rail';
+  if (value === 'verification_fixture') return value;
+  throw new Error('--rail must be live_rail or verification_fixture.');
+};
+
+const operandsOf = (command: unknown): readonly unknown[] => {
+  const operands = record(command)?.args;
+  return Array.isArray(operands) ? operands : [];
+};
+
+const guarded = (command: Command): Command => command.allowUnknownOption().allowExcessArguments();
+
+const refuseExtraOperands = ({
+  command,
+  declared,
+}: {
+  readonly command: unknown;
+  readonly declared: number;
+}): void => {
+  if (operandsOf(command).length > declared) throw new Error(forbiddenSecretMessage);
+};
+
+export const registerConnectionsCommands = (
+  program: Command,
+  bind: CuratedBinder<ConnectionsCommand>,
+): void => {
+  const connections = program
+    .command('connections')
+    .description('Connect Coinbase, answer enrollment requests, and manage connections');
+  bind(
+    guarded(
+      connections
+        .command('add')
+        .command('coinbase')
+        .option('--accept-withdrawal-risk')
+        .option('--label <text>')
+        .option('--rail <rail>')
+        .option('--key-name <name>')
+        .option('--settlement-asset <asset>')
+        .option('--key-fd <fd>')
+        .option('--secret-fd <fd>'),
+    ),
+    (options, command) => {
+      refuseExtraOperands({ command, declared: 0 });
+      const source = record(options) ?? {};
+      return {
+        command: {
+          kind: 'connections-add',
+          label: text(source.label),
+          rail: railChoice(source.rail),
+          key: keyInputChoice(source),
+        },
+        secretFd: secretFd(source),
+      };
+    },
+  );
+  bind(
+    guarded(
+      connections
+        .command('requests')
+        .option('--limit <n>')
+        .option('--cursor <c>')
+        .option('--secret-fd <fd>'),
+    ),
+    (options, command) => {
+      refuseExtraOperands({ command, declared: 0 });
+      const source = record(options) ?? {};
+      return {
+        command: {
+          kind: 'connections-requests',
+          limit: listLimit(source.limit),
+          cursor: text(source.cursor),
+        },
+        secretFd: secretFd(source),
+      };
+    },
+  );
+  bind(
+    guarded(
+      connections
+        .command('fulfill <requestId>')
+        .option('--key-name <name>')
+        .option('--settlement-asset <asset>')
+        .option('--accept-withdrawal-risk')
+        .option('--key-fd <fd>')
+        .option('--secret-fd <fd>'),
+    ),
+    (requestId, options, command) => {
+      refuseExtraOperands({ command, declared: 1 });
+      const source = record(options) ?? {};
+      return {
+        command: {
+          kind: 'connections-fulfill',
+          requestId: text(requestId) ?? '',
+          key: keyInputChoice(source),
+        },
+        secretFd: secretFd(source),
+      };
+    },
+  );
+  bind(
+    guarded(connections.command('decline <requestId>').option('--secret-fd <fd>')),
+    (requestId, options, command) => {
+      refuseExtraOperands({ command, declared: 1 });
+      return {
+        command: { kind: 'connections-decline', requestId: text(requestId) ?? '' },
+        secretFd: secretFd(options),
+      };
+    },
+  );
+  bind(
+    guarded(
+      connections
+        .command('list')
+        .option('--limit <n>')
+        .option('--cursor <c>')
+        .option('--secret-fd <fd>'),
+    ),
+    (options, command) => {
+      refuseExtraOperands({ command, declared: 0 });
+      const source = record(options) ?? {};
+      return {
+        command: {
+          kind: 'connections-list',
+          limit: listLimit(source.limit),
+          cursor: text(source.cursor),
+        },
+        secretFd: secretFd(source),
+      };
+    },
+  );
+  for (const kind of ['show', 'refresh'] as const) {
+    bind(
+      guarded(connections.command(`${kind} <connectionId>`).option('--secret-fd <fd>')),
+      (connectionId, options, command) => {
+        refuseExtraOperands({ command, declared: 1 });
+        return {
+          command: { kind: `connections-${kind}`, connectionId: text(connectionId) ?? '' },
+          secretFd: secretFd(options),
+        };
+      },
+    );
+  }
+  bind(
+    guarded(
+      connections
+        .command('disconnect <connectionId>')
+        .option('--acknowledge-outstanding <acknowledgment>')
+        .option('--secret-fd <fd>'),
+    ),
+    (connectionId, options, command) => {
+      refuseExtraOperands({ command, declared: 1 });
+      return {
+        command: {
+          kind: 'connections-disconnect',
+          connectionId: text(connectionId) ?? '',
+          acknowledgeOutstanding: text(record(options)?.acknowledgeOutstanding),
+        },
+        secretFd: secretFd(options),
+      };
+    },
+  );
+};
+
+const connectorId = 'coinbase-advanced-trade';
+const keyByteLimit = 8_192;
+const operations = {
+  create: 'connections.enrollment-request.create',
+  read: 'connections.enrollment-request.read',
+  list: 'connections.enrollment-request.list',
+  claim: 'connections.enrollment-request.claim',
+  fulfill: 'connections.enrollment-request.fulfill',
+  decline: 'connections.enrollment-request.decline',
+  connectionList: 'connections.list',
+  connectionRead: 'connections.read',
+  observe: 'connections.observe',
+  disconnect: 'connections.disconnect',
+} as const;
+const acceptedKinds: ReadonlySet<string> = new Set(['accepted']);
+const listedKinds: ReadonlySet<string> = new Set(['listed']);
+const visibleKinds: ReadonlySet<string> = new Set(['visible']);
+const disconnectOutput = connectionOperationScopeSources.find(
+  ({ operationId }) => operationId === operations.disconnect,
+)?.output;
+
+const warningLines: Readonly<Record<string, string>> = {
+  shared_key_risk:
+    'Another tool or Stendar instance that uses this key can place orders that Stendar cannot see. Use a key created only for Stendar.',
+  key_can_transfer:
+    'This key can move funds out of Coinbase. Stendar never uses that permission. A view-and-trade key limits exposure.',
+  key_transfer_unknown:
+    "Coinbase did not report whether this key can move funds out of Coinbase. Check the key's permissions in your Coinbase Developer Platform settings. A view-and-trade key limits exposure.",
+};
+
+const riskNoticeLines = [
+  'Risk notice: this software places real orders with real money on accounts you connect, when you or your agent tell it to. An order that fills cannot be undone.',
+  'Stendar Corp. holds no funds or keys, and does not see or place your orders. Read the Risks section of the README.md that came with this release.',
+  'Stendar shows this notice once, for the first live connection of this installation.',
+].join('\n');
+
+const transferRefusalLine = (requestId: string): string =>
+  `This key can move funds out of Coinbase, so Stendar did not connect it. The request stays pending. Connect a view-and-trade key with: stendar connections fulfill ${requestId}. To connect this key anyway, run: stendar connections fulfill ${requestId} --accept-withdrawal-risk`;
+
+const failureLine = (input: { readonly requestId: string; readonly reason: unknown }): string => {
+  const { requestId, reason } = input;
+  switch (reason) {
+    case 'settlement_asset_unknown':
+      return settlementUnknownLine;
+    case 'credential_can_transfer':
+      return transferRefusalLine(requestId);
+    default:
+      return `The key was not accepted: ${text(reason) ?? 'unknown'}. The request stays pending. Retry with: stendar connections fulfill ${requestId}`;
+  }
+};
+
+const revocationLine =
+  'Stendar attempts to remove its copy of the key. Cleanup may still be pending. The key still works at Coinbase until you delete it in your Coinbase Developer Platform settings.';
+
+const settlementUnknownLine =
+  'Coinbase showed no USD or USDC account in this portfolio. Run the command again with --settlement-asset USD or --settlement-asset USDC.';
+
+const keyPrompt = 'Coinbase EC private key: ';
+const keyNamePrompt = 'Coinbase API key name: ';
+const settlementNotice = 'Canadian Coinbase accounts settle USD markets in USDC.\n';
+const portfolioAdvice = [
+  'Use a Coinbase key restricted to a portfolio that holds only what you are willing to lose, with the view and trade permissions and not transfer.',
+  'That portfolio and key bound what any agent, or anyone who controls one, can reach through this connection.',
+].join('\n');
+const settlementPrompt = 'Settlement asset for USD markets (USD, USDC, or detect) [detect]: ';
+const settlementConfirmationPrompt =
+  'Confirm or correct the settlement asset (type USD, USDC, or detect): ';
+const blankAnswerLimit = 3;
+const invalidSettlementAnswer = { message: 'Answer USD, USDC, or detect.' } as const;
+const keyNameByteLimit = 1_024;
+const settlementByteLimit = 16;
+
+const missingKeySourceMessage =
+  'Pass the private key with --key-fd <fd>, on stdin when the passphrase comes from --secret-fd, or at the terminal prompt.';
+
+type KeySource =
+  | { readonly kind: 'descriptor'; readonly fd: number }
+  | { readonly kind: 'stdin' }
+  | { readonly kind: 'terminal' };
+
+type KeyRead =
+  | { readonly kind: 'key'; readonly pem: string; readonly wipe: () => void }
+  | { readonly kind: 'rejected'; readonly message: string };
+
+interface EnrollmentAnswers {
+  readonly keyName: string;
+  readonly settlement: SettlementChoice;
+}
+
+const keySourceFor = (
+  choice: KeyInputChoice,
+  input: ConnectionsInput | undefined,
+): KeySource | undefined => {
+  if (choice.keyFd !== undefined) return { kind: 'descriptor', fd: choice.keyFd };
+  if (input === undefined) return undefined;
+  if (input.stdinIsTTY) return { kind: 'terminal' };
+  return choice.loginFromDescriptor ? { kind: 'stdin' } : undefined;
+};
+
+const wipeAll = (buffers: readonly Buffer[]): void => {
+  for (const buffer of buffers) buffer.fill(0);
+};
+
+const keyFromBytes = (bytes: Buffer, owned: readonly Buffer[]): KeyRead => {
+  const wipe = () => wipeAll([bytes, ...owned]);
+  if (bytes.byteLength > keyByteLimit) {
+    wipe();
+    return { kind: 'rejected', message: 'The private key is longer than 8,192 bytes.' };
+  }
+  const pem = bytes.toString('utf8').replaceAll('\\n', '\n').replaceAll('\r', '').trim();
+  if (pem.length === 0) {
+    wipe();
+    return { kind: 'rejected', message: 'No private key was given.' };
+  }
+  return { kind: 'key', pem: `${pem}\n`, wipe };
+};
+
+const descriptorKey = (input: ConnectionsInput, fd: number): KeyRead => {
+  let bytes: Buffer;
+  try {
+    bytes = input.readFileDescriptor({ fd, limit: keyByteLimit + 1 });
+  } catch {
+    return {
+      kind: 'rejected',
+      message: 'The key descriptor could not be read. Pass the private key with --key-fd <fd>.',
+    };
+  }
+  return keyFromBytes(bytes, []);
+};
+
+const unreadableKey: KeyRead = {
+  kind: 'rejected',
+  message: 'The private key could not be read. Pass the private key with --key-fd <fd>.',
+};
+
+const pipedKey = (stdin: SecretInputStream): Effect.Effect<KeyRead> =>
+  Effect.callback<KeyRead>((resume) => {
+    const controller = new AbortController();
+    const read = readBounded(stdin, keyByteLimit + 1, controller.signal).then(
+      (bytes) => keyFromBytes(bytes, []),
+      () => unreadableKey,
+    );
+    void read.then((key) => resume(Effect.succeed(key)));
+    return Effect.promise(async () => {
+      controller.abort();
+      const key = await read;
+      if (key.kind === 'key') key.wipe();
+    });
+  });
+
+const unreadableAnswer = {
+  message: 'The terminal input could not be read. Pass the private key with --key-fd <fd>.',
+} as const;
+
+const inputEndedMessage = 'The terminal input ended before the answer was complete.';
+const cancelledMessage = 'The secret input was cancelled.';
+
+type OwnedLine = ProtectedLineResult | { readonly kind: 'unreadable' };
+
+const wipeOwnedLine = (line: OwnedLine): void => {
+  if (line.kind === 'line' || line.kind === 'ended' || line.kind === 'limit') line.bytes.fill(0);
+};
+
+const protectedLine = (stdin: SecretInputStream, limit: number): Effect.Effect<OwnedLine> =>
+  Effect.callback<OwnedLine>((resume) => {
+    const controller = new AbortController();
+    const read: Promise<OwnedLine> = readOwnedProtectedLine({
+      stream: stdin,
+      limit,
+      signal: controller.signal,
+    }).catch(() => ({ kind: 'unreadable' as const }));
+    void read.then((line) => resume(Effect.succeed(line)));
+    return Effect.promise(async () => {
+      controller.abort();
+      wipeOwnedLine(await read);
+    });
+  });
+
+const unfinishedLineMessage = (
+  line: Exclude<ProtectedLineResult, { readonly kind: 'line' }> | { readonly kind: 'unreadable' },
+  tooLong: string,
+): string => {
+  switch (line.kind) {
+    case 'ended':
+      line.bytes.fill(0);
+      return inputEndedMessage;
+    case 'limit':
+      line.bytes.fill(0);
+      return tooLong;
+    case 'cancelled':
+      return cancelledMessage;
+    case 'unreadable':
+      return unreadableAnswer.message;
+  }
+};
+
+const newline = Buffer.from('\n');
+
+const pemEndMarkers = [Buffer.from('-----END'), Buffer.from(['PRIVATE', 'KEY-----'].join(' '))];
+
+const pemBeginMarker = Buffer.from('-----BEGIN');
+
+const startsPem = (line: Buffer): boolean => {
+  let index = 0;
+  while (index < line.byteLength && (line[index] === 0x20 || line[index] === 0x09)) index += 1;
+  return line.subarray(index, index + pemBeginMarker.byteLength).equals(pemBeginMarker);
+};
+
+const endsPem = (line: Buffer): boolean => pemEndMarkers.every((marker) => line.includes(marker));
+
+const terminalPemLines = (stdin: SecretInputStream): Effect.Effect<KeyRead> => {
+  const lines: Buffer[] = [];
+  return Effect.gen(function* () {
+    let used = 0;
+    let begun = false;
+    for (;;) {
+      const read = yield* protectedLine(stdin, keyByteLimit - used + 1);
+      if (read.kind !== 'line') {
+        wipeAll(lines);
+        return {
+          kind: 'rejected' as const,
+          message: unfinishedLineMessage(read, 'The private key is longer than 8,192 bytes.'),
+        };
+      }
+      const line = read.bytes;
+      lines.push(line);
+      used += line.byteLength + 1;
+      if (used > keyByteLimit) {
+        wipeAll(lines);
+        return {
+          kind: 'rejected' as const,
+          message: 'The private key is longer than 8,192 bytes.',
+        };
+      }
+      if (!begun && line.byteLength > 0) {
+        if (!startsPem(line)) {
+          wipeAll(lines);
+          return {
+            kind: 'rejected' as const,
+            message: 'The private key must start with its BEGIN line.',
+          };
+        }
+        begun = true;
+      }
+      if (endsPem(line)) break;
+    }
+    const kept = lines.filter((line) => line.byteLength > 0);
+    const separated = kept.flatMap((line, index) => (index === 0 ? [line] : [newline, line]));
+    return keyFromBytes(Buffer.concat(separated), lines);
+  }).pipe(
+    Effect.onExit((exit) =>
+      Effect.sync(() => {
+        if (exit._tag === 'Failure') wipeAll(lines);
+      }),
+    ),
+  );
+};
+
+const terminalKey = (runtime: CuratedRuntime, stdin: SecretInputStream): Effect.Effect<KeyRead> =>
+  withProtectedTerminalPrompt({
+    stream: stdin,
+    output: runtime.stderr,
+    prompt: keyPrompt,
+    refusal: {
+      kind: 'rejected',
+      message: 'A protected terminal is required. Pass the private key with --key-fd <fd>.',
+    } satisfies KeyRead,
+    typedAhead: { kind: 'keep' },
+    read: terminalPemLines(stdin),
+    discard: (key) => {
+      if (key.kind === 'key') key.wipe();
+    },
+  });
+
+const readKey = (runtime: ConnectionsRuntime, source: KeySource): Effect.Effect<KeyRead> => {
+  const input = runtime.input;
+  if (input === undefined) {
+    return Effect.succeed({ kind: 'rejected', message: missingKeySourceMessage });
+  }
+  switch (source.kind) {
+    case 'descriptor':
+      return Effect.sync(() => descriptorKey(input, source.fd));
+    case 'stdin':
+      return pipedKey(input.stdin);
+    case 'terminal':
+      return terminalKey(runtime, input.stdin);
+  }
+};
+
+const terminalAnswer = (
+  runtime: CuratedRuntime,
+  stdin: SecretInputStream,
+  prompt: string,
+  limit: number,
+): Effect.Effect<string | { readonly message: string }> =>
+  Effect.gen(function* () {
+    runtime.stderr.write(prompt);
+    const read = yield* protectedLine(stdin, limit + 1);
+    if (read.kind !== 'line')
+      return { message: unfinishedLineMessage(read, 'The answer is too long.') };
+    const answer = read.bytes.toString('utf8').trim();
+    read.bytes.fill(0);
+    return answer;
+  });
+
+const promptedKeyName = (
+  runtime: CuratedRuntime,
+  stdin: SecretInputStream,
+): Effect.Effect<string | { readonly message: string }> =>
+  Effect.gen(function* () {
+    for (let blanks = 0; blanks < blankAnswerLimit; blanks += 1) {
+      const answer = yield* terminalAnswer(runtime, stdin, keyNamePrompt, keyNameByteLimit);
+      if (answer !== '') return answer;
+    }
+    return { message: 'A key name is required.' };
+  });
+
+const promptedSettlement = (
+  runtime: CuratedRuntime,
+  stdin: SecretInputStream,
+): Effect.Effect<SettlementChoice | { readonly message: string }> =>
+  Effect.gen(function* () {
+    runtime.stderr.write(settlementNotice);
+    const answer = yield* terminalAnswer(runtime, stdin, settlementPrompt, settlementByteLimit);
+    if (typeof answer !== 'string') return answer;
+    if (answer !== '') return settlementChoice(answer) ?? invalidSettlementAnswer;
+    for (let blanks = 0; blanks < blankAnswerLimit; ) {
+      const confirmation = yield* terminalAnswer(
+        runtime,
+        stdin,
+        settlementConfirmationPrompt,
+        settlementByteLimit,
+      );
+      if (typeof confirmation !== 'string') return confirmation;
+      if (confirmation !== '') return settlementChoice(confirmation) ?? invalidSettlementAnswer;
+      blanks += 1;
+    }
+    return {
+      message:
+        'The settlement asset was not confirmed. Run the command again and type USD, USDC, or detect.',
+    };
+  });
+
+const answersFor = (
+  runtime: ConnectionsRuntime,
+  choice: KeyInputChoice,
+): Effect.Effect<EnrollmentAnswers | { readonly message: string }> =>
+  Effect.gen(function* () {
+    const terminal = runtime.input?.stdinIsTTY === true ? runtime.input.stdin : undefined;
+    if (terminal !== undefined) {
+      runtime.stderr.write(
+        onAgentComputer(runtime)
+          ? `${portfolioAdvice}\n${agentComputerBrowserAdvice}\n`
+          : `${portfolioAdvice}\n`,
+      );
+    }
+    const keyName =
+      choice.keyName ??
+      (terminal === undefined
+        ? { message: 'Pass --key-name when stdin is not a terminal.' }
+        : yield* promptedKeyName(runtime, terminal));
+    if (typeof keyName !== 'string') return keyName;
+    const settlement =
+      choice.settlement ??
+      (terminal === undefined ? 'detect' : yield* promptedSettlement(runtime, terminal));
+    if (typeof settlement !== 'string') return settlement;
+    return { keyName, settlement };
+  });
+
+const rejectCommand = (
+  runtime: CuratedRuntime,
+  rejection: { readonly code: string; readonly message: string },
+): number => {
+  output(runtime, { kind: 'command-failed', code: rejection.code });
+  runtime.stderr.write(`${rejection.message}\n`);
+  return 2;
+};
+
+interface DurableCall {
+  readonly operationId: string;
+  readonly prefix: string;
+  readonly fields: Readonly<Record<string, unknown>>;
+}
+
+const durableCall = (
+  connection: CuratedConnection,
+  { operationId, prefix, fields }: DurableCall,
+): Effect.Effect<unknown, unknown> => {
+  const identity = durableIdentity(prefix);
+  const input = { ...identity, ...fields };
+  const lost = { operationId, idempotencyKey: identity.idempotencyKey, recoverable: true };
+  const attempt = changeState(connection, succeededOrReported, operationId, input, identity);
+  return attempt.pipe(
+    Effect.catch((first) =>
+      attempt.pipe(
+        Effect.catch((second) =>
+          Effect.fail(outcomeUnknownAfterAttempts([second, first], lost) ?? second),
+        ),
+      ),
+    ),
+  );
+};
+
+const printUnaccepted = (runtime: CuratedRuntime, value: unknown): number => {
+  if (
+    record(value) === undefined ||
+    containsSecretField(value) ||
+    resultExitCode(value, acceptedKinds) === 0
+  ) {
+    return malformed(runtime);
+  }
+  output(runtime, value);
+  return 2;
+};
+
+const reportFulfillment = (
+  runtime: CommandRuntime,
+  { requestId, value }: { readonly requestId: string; readonly value: unknown },
+): number => {
+  const result = record(value);
+  if (result === undefined || containsSecretField(result)) return malformed(runtime);
+  if (result.kind === 'accepted') {
+    const connection = record(result.connection);
+    if (connection === undefined || !Array.isArray(connection.warnings)) return malformed(runtime);
+    output(runtime, result);
+    if (result.riskNotice === true) runtime.afterOutput(`${riskNoticeLines}\n`);
+    for (const warning of connection.warnings) {
+      const code = text(warning);
+      if (code !== undefined) runtime.afterOutput(`${warningLines[code] ?? code}\n`);
+    }
+    return 0;
+  }
+  output(runtime, result);
+  if (result.kind === 'failed') {
+    runtime.stderr.write(`${failureLine({ requestId, reason: result.reason })}\n`);
+  }
+  return 2;
+};
+
+const claimAndFulfill = (
+  runtime: CommandRuntime,
+  connection: CuratedConnection,
+  input: {
+    readonly requestId: string;
+    readonly answers: EnrollmentAnswers;
+    readonly source: KeySource;
+    readonly acceptWithdrawalRisk: boolean;
+  },
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const claimed = yield* durableCall(connection, {
+      operationId: operations.claim,
+      prefix: 'connections-claim',
+      fields: {
+        requestId: input.requestId,
+      },
+    });
+    const claimId = text(record(record(claimed)?.claim)?.claimId);
+    if (record(claimed)?.kind !== 'accepted' || claimId === undefined) {
+      return printUnaccepted(runtime, claimed);
+    }
+    const key = yield* readKey(runtime, input.source);
+    if (key.kind === 'rejected')
+      return rejectCommand(runtime, { code: 'KEY_INPUT_REJECTED', message: key.message });
+    const settlement = input.answers.settlement;
+    const result = yield* durableCall(connection, {
+      operationId: operations.fulfill,
+      prefix: 'connections-fulfill',
+      fields: {
+        requestId: input.requestId,
+        claimId,
+        keyName: input.answers.keyName,
+        privateKeyPem: key.pem,
+        ...(settlement === 'detect' ? {} : { confirmedSettlementAsset: settlement }),
+        ...(input.acceptWithdrawalRisk ? { acceptWithdrawalRisk: true } : {}),
+      },
+    }).pipe(Effect.ensuring(Effect.sync(key.wipe)));
+    return reportFulfillment(runtime, { requestId: input.requestId, value: result });
+  });
+
+const addCoinbase = (
+  command: Extract<ConnectionsCommand, { readonly kind: 'connections-add' }>,
+  runtime: CommandRuntime,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const source = keySourceFor(command.key, runtime.input);
+    if (source === undefined) {
+      return rejectCommand(runtime, {
+        code: 'KEY_INPUT_REJECTED',
+        message: missingKeySourceMessage,
+      });
+    }
+    const answers = yield* answersFor(runtime, command.key);
+    if ('message' in answers)
+      return rejectCommand(runtime, { code: 'KEY_INPUT_REJECTED', message: answers.message });
+    const createdResult = yield* durableCall(connection, {
+      operationId: operations.create,
+      prefix: 'connections-create',
+      fields: {
+        kind: 'new_connection',
+        connectorId,
+        rail: command.rail,
+        ...(command.label === undefined ? {} : { label: command.label }),
+      },
+    });
+    const createdRecord = record(createdResult);
+    const requestId = text(record(createdRecord?.request)?.requestId);
+    if (createdRecord?.kind !== 'accepted' || requestId === undefined) {
+      if (createdRecord?.kind === 'rejected' && Array.isArray(createdRecord.fieldIssues)) {
+        return refused(runtime, createdRecord);
+      }
+      return printUnaccepted(runtime, createdResult);
+    }
+    return yield* claimAndFulfill(runtime, connection, {
+      requestId,
+      answers,
+      source,
+      acceptWithdrawalRisk: command.key.acceptWithdrawalRisk,
+    });
+  });
+
+const fulfillRequest = (
+  command: Extract<ConnectionsCommand, { readonly kind: 'connections-fulfill' }>,
+  runtime: CommandRuntime,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const source = keySourceFor(command.key, runtime.input);
+    if (source === undefined) {
+      return rejectCommand(runtime, {
+        code: 'KEY_INPUT_REJECTED',
+        message: missingKeySourceMessage,
+      });
+    }
+    const read = yield* changeState(connection, succeededOrReported, operations.read, {
+      requestId: command.requestId,
+    });
+    const request = record(record(read)?.request);
+    if (record(read)?.kind !== 'visible' || request === undefined) {
+      return printUnaccepted(runtime, read);
+    }
+    if (request.kind === 'credential_replacement') {
+      return rejectCommand(runtime, {
+        code: 'CREDENTIAL_REPLACEMENT_UNAVAILABLE',
+        message: `Credential replacement is unavailable in this beta. Decline the request with: stendar connections decline ${command.requestId}`,
+      });
+    }
+    const answers = yield* answersFor(runtime, command.key);
+    if ('message' in answers)
+      return rejectCommand(runtime, { code: 'KEY_INPUT_REJECTED', message: answers.message });
+    return yield* claimAndFulfill(runtime, connection, {
+      requestId: command.requestId,
+      answers,
+      source,
+      acceptWithdrawalRisk: command.key.acceptWithdrawalRisk,
+    });
+  });
+
+const reportDurableAnswer = (runtime: CuratedRuntime, answer: unknown): number => {
+  if (record(answer) === undefined || containsSecretField(answer)) {
+    return malformed(runtime);
+  }
+  output(runtime, answer);
+  return resultExitCode(answer, acceptedKinds);
+};
+
+const reportDurableCall = (
+  runtime: CuratedRuntime,
+  connection: CuratedConnection,
+  call: DurableCall,
+): Effect.Effect<number, unknown> =>
+  durableCall(connection, call).pipe(Effect.map((answer) => reportDurableAnswer(runtime, answer)));
+
+const unlistedActionsLines = (unlisted: number): ReadonlyArray<string> =>
+  unlisted > 0
+    ? [`  and ${String(unlisted)} more open ${unlisted === 1 ? 'action' : 'actions'} not shown`]
+    : [];
+
+const outstandingObligationsLines = (
+  connectionId: string,
+  rejection: {
+    readonly actions: ReadonlyArray<{ readonly actionId: string; readonly state: string }>;
+    readonly openActionCount: number;
+    readonly acknowledgment: string;
+  },
+): string =>
+  [
+    'This connection has open actions. Disconnecting stops automatic reconciliation for them:',
+    ...rejection.actions.map((action) => `  ${action.actionId} (${action.state})`),
+    ...unlistedActionsLines(rejection.openActionCount - rejection.actions.length),
+    `To disconnect anyway, run: stendar connections disconnect ${connectionId} --acknowledge-outstanding ${rejection.acknowledgment}`,
+    '--acknowledge-outstanding gives up automatic recovery for these actions. Their exposure stays reserved until provider evidence or an uncertainty allowance restores it.',
+    'The acknowledgment covers the open actions listed and counted above. If any of them change before you run it, Stendar refuses and lists them again.',
+    '',
+  ].join('\n');
+
+const reportDisconnection = (
+  runtime: CommandRuntime,
+  connectionId: string,
+  answer: unknown,
+): number => {
+  const parsed = disconnectOutput?.safeParse(answer);
+  if (
+    parsed?.success !== true ||
+    containsSecretField(answer) ||
+    ('actions' in parsed.data && parsed.data.openActionCount < parsed.data.actions.length)
+  ) {
+    return record(answer)?.kind === 'accepted'
+      ? malformed(runtime)
+      : printUnaccepted(runtime, answer);
+  }
+  output(runtime, answer);
+  const result = parsed.data;
+  if (result.kind === 'accepted') {
+    runtime.afterOutput(`${revocationLine}\n`);
+    return 0;
+  }
+  if ('actions' in result) {
+    runtime.stderr.write(outstandingObligationsLines(connectionId, result));
+  }
+  return 2;
+};
+
+const pageInput = (page: {
+  readonly limit: number | undefined;
+  readonly cursor: string | undefined;
+}) => ({
+  ...(page.limit === undefined ? {} : { limit: page.limit }),
+  ...(page.cursor === undefined ? {} : { cursor: page.cursor }),
+});
+
+const connectionsCommandProgram = (
+  command: ConnectionsCommand,
+  runtime: CommandRuntime,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> => {
+  switch (command.kind) {
+    case 'connections-add':
+      return addCoinbase(command, runtime, connection);
+    case 'connections-fulfill':
+      return fulfillRequest(command, runtime, connection);
+    case 'connections-requests':
+      return simple(
+        runtime,
+        connection,
+        operations.list,
+        { states: ['pending'], ...pageInput(command) },
+        listedKinds,
+      );
+    case 'connections-decline':
+      return reportDurableCall(runtime, connection, {
+        operationId: operations.decline,
+        prefix: 'connections-decline',
+        fields: { requestId: command.requestId },
+      });
+    case 'connections-list':
+      return simple(
+        runtime,
+        connection,
+        operations.connectionList,
+        pageInput(command),
+        listedKinds,
+      );
+    case 'connections-show':
+      return simple(
+        runtime,
+        connection,
+        operations.connectionRead,
+        { connectionId: command.connectionId },
+        visibleKinds,
+      );
+    case 'connections-refresh':
+      return reportDurableCall(runtime, connection, {
+        operationId: operations.observe,
+        prefix: 'connections-refresh',
+        fields: { connectionId: command.connectionId },
+      });
+    case 'connections-disconnect':
+      return durableCall(connection, {
+        operationId: operations.disconnect,
+        prefix: 'connections-disconnect',
+        fields: {
+          connectionId: command.connectionId,
+          ...(command.acknowledgeOutstanding === undefined
+            ? {}
+            : { acknowledgeOutstanding: command.acknowledgeOutstanding }),
+        },
+      }).pipe(Effect.map((answer) => reportDisconnection(runtime, command.connectionId, answer)));
+  }
+};
+
+export const releaseConnectionsInput = (
+  stdin: SecretInputStream | undefined,
+): Effect.Effect<void> =>
+  Effect.sync(() => {
+    if (stdin !== undefined) discardUnreadTerminalBytes(stdin);
+  });
+
+export const runConnectionsCommand = (
+  command: ConnectionsCommand,
+  runtime: CommandRuntime,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> => {
+  return connectionsCommandProgram(command, runtime, connection).pipe(
+    Effect.ensuring(releaseConnectionsInput(runtime.input?.stdin)),
+  );
+};

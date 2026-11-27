@@ -1,0 +1,8 @@
+{
+  "extends": "@stendar/typescript-config/base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": ["disconnect-without-proof.ts", "disconnect-with-forged-proof.ts"]
+}

@@ -1,0 +1,281 @@
+import type {
+  PlanBuild,
+  PlanBuildResult,
+  PlanDraft,
+  PolicyExpectation,
+  ReadOnlyAccess,
+  StorePlan,
+} from '@stendar/control/actions';
+import type { CapabilityControlsDocument } from '@stendar/control/authority/capability-controls';
+import {
+  DISPATCHER_INVOCATION_REJECTION_CODES,
+  defineOperation,
+  type ValuationBasisReader,
+} from '@stendar/control/contracts';
+import {
+  OperationIdSchema,
+  VerifiedPrincipalContextSchema,
+} from '@stendar/control/contracts/domain-envelopes';
+import { Effect } from 'effect';
+import { z } from 'zod';
+import type { ExchangeExecutionBinding } from './binding.js';
+import { ExchangePlanInputV2Schema, type ExchangePlanInputV2 } from './envelope-v2.js';
+import { EXCHANGE_EFFECT_TYPE } from './envelope.js';
+import {
+  ExchangePlanBlockerSchema,
+  ExchangePreviewV2Schema,
+  ExchangeReadinessSchema,
+  planExchangeV2,
+  secretShapedAccountIdBlocker,
+  type ExchangePlanV2Blocked,
+  type ExchangeReadinessEntry,
+} from './planning-v2.js';
+
+const EXCHANGE_PLAN_SCOPE = 'exchange:plan';
+
+const blockerSchema = ExchangePlanBlockerSchema;
+
+const policyExpectationSchema = z
+  .object({
+    revision: z.number().int().positive(),
+    decision: z.enum(['allow', 'approval_required', 'deny']),
+    ruleName: z.string().min(1).max(128).nullable(),
+    control: z.enum(['policy_rule', 'default_decision', 'raise_limit', 'standing_authorization']),
+  })
+  .strict() satisfies z.ZodType<PolicyExpectation>;
+
+const [quantityInputs, quoteNotionalInputs] = ExchangePlanInputV2Schema.options;
+
+const exchangePlanInputSchema = z.union([
+  ...quantityInputs.options,
+  ...quoteNotionalInputs.options,
+]);
+
+const exchangePlanOutputSchema = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('planned'),
+      planId: z.string().regex(/^pln_[0-9a-f]{32}$/u),
+      planDigest: z.string().regex(/^[a-f0-9]{64}$/u),
+      preview: ExchangePreviewV2Schema,
+      validUntil: ExchangePreviewV2Schema.shape.validUntil,
+      policyExpectation: policyExpectationSchema,
+      readiness: ExchangeReadinessSchema,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('blocked'),
+      blocker: blockerSchema,
+      readiness: ExchangeReadinessSchema.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('clock_uncertain'),
+      clock: z
+        .object({
+          state: z.enum(['stabilizing', 'behind-last-trusted']),
+          retryAfterMilliseconds: z.number().int().nonnegative(),
+        })
+        .strict(),
+    })
+    .strict(),
+]);
+
+type ExchangePlanOutput = z.infer<typeof exchangePlanOutputSchema>;
+
+export const exchangePlanContract = {
+  operationId: OperationIdSchema.parse('exchange.plan'),
+  owner: 'feature.exchange',
+  contractVersion: 1,
+  description:
+    'Plan an exchange as an inert plan with a preview and an informative policy expectation',
+  input: exchangePlanInputSchema,
+  output: exchangePlanOutputSchema,
+  sharedEnvelopeRevisions: ['operation-reference.v1'],
+  compatibility: { kind: 'exact' as const },
+  execution: { kind: 'immediate' as const },
+  stateEffect: { kind: 'mutation' as const },
+  authorityEffect: { kind: 'neither' as const },
+  access: {
+    audience: 'any' as const,
+    principalClass: 'verified' as const,
+    requiredScopes: [EXCHANGE_PLAN_SCOPE],
+    presence: 'none' as const,
+    disclosureProfile: 'exchange.plan.result',
+    sizeBounds: { inputBytes: 4096, outputBytes: 65536 },
+  },
+  lifecycle: {
+    recovery: { kind: 'not-applicable' as const },
+    wait: { kind: 'not-applicable' as const },
+    pagination: { kind: 'not-applicable' as const },
+    freshness: { kind: 'not-applicable' as const },
+    cancellationRequest: { kind: 'not-applicable' as const },
+    stableInvocationRejectionCodes: [...DISPATCHER_INVOCATION_REJECTION_CODES],
+  },
+  capabilityFamily: 'exchange-execution',
+};
+
+export const exchangeOperationScopeSources = [exchangePlanContract] as const;
+
+export type ExchangeOperationsDependencies = {
+  readonly bindingSource: 'static' | 'connections';
+  readonly readOnlyAccess: (bindingId: string) => ReadOnlyAccess;
+  readonly storePlan: StorePlan;
+  readonly resolveBinding: (input: {
+    readonly bindingId: string;
+    readonly workspaceId: string;
+  }) => Effect.Effect<ExchangeExecutionBinding | null>;
+  readonly valuation: ValuationBasisReader;
+  readonly readControls: (input: {
+    readonly bindingId: string;
+    readonly workspaceId: string;
+  }) => Effect.Effect<CapabilityControlsDocument | null>;
+};
+
+const BINDING_UNKNOWN = {
+  static: {
+    code: 'EXECUTION_BINDING_UNKNOWN',
+    message: 'no execution binding with this binding ID is available',
+  },
+  connections: {
+    code: 'EXECUTION_BINDING_UNKNOWN',
+    message:
+      'no execution binding with this ID is available; connect Coinbase with stendar connections add coinbase',
+  },
+} as const;
+
+const LIMIT_ORDERS_PAUSED = {
+  code: 'ORDER_TYPE_PAUSED',
+  message:
+    'live limit orders are paused in the alpha; plan a market order with --worst-price instead',
+} as const;
+
+const PLAN_REJECTED = {
+  code: 'PLAN_REJECTED',
+  message: 'plan storage rejected the exchange plan',
+} as const;
+
+const policyReadiness = (policyExpectation: PolicyExpectation): ExchangeReadinessEntry[] => [
+  { control: { kind: 'standing_authorization' }, result: 'informative' },
+  {
+    control: {
+      kind: policyExpectation.control === 'default_decision' ? 'default_decision' : 'policy_rule',
+    },
+    result: 'informative',
+  },
+];
+
+const blockedOutput = (blocked: ExchangePlanV2Blocked): ExchangePlanOutput => ({
+  kind: 'blocked',
+  blocker: { ...blocked.blocker },
+  readiness: [...blocked.readiness],
+});
+
+type PlannedExchange = Pick<
+  PlanDraft,
+  'envelope' | 'digest' | 'effectFacts' | 'preview' | 'executionPosture' | 'validUntil'
+>;
+
+const planDraft = (planned: PlannedExchange): PlanBuildResult => ({
+  kind: 'plan',
+  draft: { effectType: EXCHANGE_EFFECT_TYPE, ...planned },
+});
+
+const plannedFields = (result: {
+  readonly envelope: PlanDraft['envelope'] & {
+    readonly executionPosture: PlanDraft['executionPosture'];
+    readonly validUntil: string;
+  };
+  readonly digest: string;
+  readonly effectFacts: PlanDraft['effectFacts'];
+  readonly preview: PlanDraft['preview'];
+}): PlannedExchange => ({
+  envelope: result.envelope,
+  digest: result.digest,
+  effectFacts: result.effectFacts,
+  preview: result.preview,
+  executionPosture: result.envelope.executionPosture,
+  validUntil: result.envelope.validUntil,
+});
+
+export const createExchangeOperations = (dependencies: ExchangeOperationsDependencies) => {
+  const store = (context: unknown, build: PlanBuild) =>
+    Effect.runPromise(dependencies.storePlan(context, build));
+
+  const storePlanned = async (
+    input: ExchangePlanInputV2,
+    context: unknown,
+    workspaceId: string,
+    binding: ExchangeExecutionBinding,
+  ): Promise<ExchangePlanOutput> => {
+    const controls = await Effect.runPromise(
+      dependencies.readControls({ bindingId: binding.bindingId, workspaceId }),
+    );
+    const preparation = await Effect.runPromise(
+      planExchangeV2({
+        input,
+        workspaceId,
+        binding,
+        access: dependencies.readOnlyAccess(binding.bindingId),
+        controls,
+        valuation: dependencies.valuation,
+      }),
+    );
+    if (preparation.kind === 'blocked') return blockedOutput(preparation);
+    let buildBlocker: ExchangePlanV2Blocked | null = null;
+    const stored = await store(context, (nowMilliseconds) => {
+      const result = preparation.build(nowMilliseconds);
+      if (result.kind === 'blocked') {
+        buildBlocker = result;
+        return { kind: 'blocked', blocker: result.blocker };
+      }
+      return planDraft(plannedFields(result));
+    });
+    const readiness = [...preparation.readiness];
+    switch (stored.kind) {
+      case 'stored':
+        return {
+          kind: 'planned',
+          planId: stored.plan.id,
+          planDigest: stored.plan.digest,
+          preview: ExchangePreviewV2Schema.parse(stored.plan.preview),
+          validUntil: stored.plan.validUntil,
+          policyExpectation: stored.policyExpectation,
+          readiness: [...readiness, ...policyReadiness(stored.policyExpectation)],
+        };
+      case 'rejected':
+        return { kind: 'blocked', blocker: PLAN_REJECTED, readiness };
+      case 'blocked':
+        return buildBlocker === null ? { ...stored, readiness } : blockedOutput(buildBlocker);
+      case 'clock_uncertain':
+        return stored;
+    }
+  };
+
+  return [
+    defineOperation({
+      contract: exchangePlanContract,
+      handler: async (input, context): Promise<ExchangePlanOutput> => {
+        const principal = VerifiedPrincipalContextSchema.safeParse(context);
+        if (!principal.success) {
+          throw new TypeError('exchange planning requires a verified principal');
+        }
+        if (input.orderType === 'limit' && input.executionPosture === 'live_rail') {
+          return { kind: 'blocked', blocker: LIMIT_ORDERS_PAUSED };
+        }
+        const workspaceId = principal.data.workspaceId;
+        const accountIdBlocker = secretShapedAccountIdBlocker(input);
+        if (accountIdBlocker !== null) return { kind: 'blocked', blocker: accountIdBlocker };
+        const binding = await Effect.runPromise(
+          dependencies.resolveBinding({ bindingId: input.bindingId, workspaceId }),
+        );
+        if (binding === null) {
+          return { kind: 'blocked', blocker: BINDING_UNKNOWN[dependencies.bindingSource] };
+        }
+        return storePlanned(input, context, workspaceId, binding);
+      },
+    }),
+  ];
+};

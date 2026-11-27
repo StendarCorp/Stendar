@@ -1,0 +1,16 @@
+{
+  "harnessRoots": [
+    "control/src/contracts",
+    "tooling/verification-venue/src",
+    "apps/local-runtime/src/composition",
+    "apps/local-runtime/src/adapters",
+    "tests/integration/coinbase-exchange-",
+    "tests/integration/exchange-lifecycle-",
+    "tests/integration/connection-lifecycle-"
+  ],
+  "testPrefixes": [
+    "tests/integration/coinbase-exchange-",
+    "tests/integration/exchange-lifecycle-",
+    "tests/integration/connection-lifecycle-"
+  ]
+}

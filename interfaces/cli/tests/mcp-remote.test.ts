@@ -1,0 +1,1024 @@
+import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path, { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import {
+  agentCredentialFile,
+  agentRemoteTokenFile,
+  checkAgentRemoteToken,
+  parseAgentCredentialName,
+  parseAgentRemoteTokenRecord,
+} from '@stendar/control/lifecycle';
+import { Command } from 'commander';
+import { nodeStateFileSystem, type StateFileSystem } from '@stendar/control/resources/state-file';
+import { Effect } from 'effect';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  addCommandWords,
+  registerMcpRemoteCommands,
+  runMcpRemoteCommand,
+  type McpRemoteCommand,
+} from '../src/integration/mcp-remote.js';
+import { agentClientDefaultScopes } from '../src/integration/agent-credential-issuance.js';
+import { localRemoteStore } from '../src/integration/credential-store.js';
+import type { AgentAccount, AgentAccounts } from '../src/integration/agent-account.js';
+import { noRemoteServerOptions, serviceDirectory } from '../src/integration/remote-service.js';
+import {
+  capture,
+  credentialId,
+  fakeDaemon,
+  newId,
+  secretFor,
+  type FakeDaemon,
+} from './mcp-fake-daemon.js';
+import {
+  lostAnswers,
+  lostAnswerStatement,
+  outcomeUnknownAt,
+  transportLostAfterWrite,
+} from './outcome-unknown.js';
+
+const now = Date.parse('2026-11-23T12:00:00.000Z');
+const dayMilliseconds = 86_400_000;
+const launcher = '/home/ada/.local/bin/stendar-mcp-http';
+const tokenPattern = /stendar_mcp_[A-Za-z0-9_-]{43}/gu;
+const remoteName = parseAgentCredentialName('grok-bot');
+if (remoteName === undefined) throw new Error('fixture credential name is invalid');
+const name = remoteName;
+
+let configDirectory: string;
+
+beforeEach(async () => {
+  configDirectory = await mkdtemp(join(tmpdir(), 'stendar-mcp-remote-'));
+});
+
+afterEach(async () => {
+  await rm(configDirectory, { recursive: true, force: true });
+});
+
+const target = () => ({
+  name,
+  holder: { kind: 'own-account' as const, configDirectory },
+});
+
+const files = () => ({
+  credentialFile: agentCredentialFile({ configDirectory, name }),
+  tokenFile: agentRemoteTokenFile({ configDirectory, name }),
+});
+
+const add = (
+  overrides: Partial<Extract<McpRemoteCommand, { readonly kind: 'mcp-remote-add' }>> = {},
+): McpRemoteCommand => ({
+  kind: 'mcp-remote-add',
+  ...target(),
+  scopes: agentClientDefaultScopes,
+  lifetimeMilliseconds: 30 * dayMilliseconds,
+  launcher,
+  secretOutput: { kind: 'descriptor', fd: 9 },
+  server: noRemoteServerOptions,
+  service: undefined,
+  serviceEnvironment: {},
+  ...overrides,
+});
+
+const rotate = (lifetimeMilliseconds = 30 * dayMilliseconds): McpRemoteCommand => ({
+  kind: 'mcp-remote-rotate',
+  ...target(),
+  lifetimeMilliseconds,
+  launcher,
+  secretOutput: { kind: 'descriptor', fd: 9 },
+});
+
+interface RunOptions {
+  readonly fileSystem?: StateFileSystem;
+  readonly accounts?: AgentAccounts;
+  readonly home?: string;
+  readonly serviceFiles?: Map<string, string>;
+}
+
+const run = async (
+  command: McpRemoteCommand,
+  daemon: FakeDaemon = fakeDaemon(),
+  options: RunOptions = {},
+) => {
+  const stdout = capture();
+  const stderr = capture();
+  const descriptors: { fd: number; text: string }[] = [];
+  const serviceFiles = options.serviceFiles ?? new Map<string, string>();
+  const exitCode = await Effect.runPromise(
+    runMcpRemoteCommand(
+      command,
+      {
+        stdout: stdout.stream,
+        stderr: stderr.stream,
+        connection: daemon.connection,
+        now: () => now,
+        remoteStore: (remote) =>
+          localRemoteStore(
+            remote.credentialFile,
+            remote.tokenFile,
+            options.fileSystem ?? nodeStateFileSystem,
+          ),
+        ...(options.accounts === undefined ? {} : { accounts: options.accounts }),
+        writeDescriptor: (fd, value) => {
+          descriptors.push({ fd, text: value });
+        },
+        writeServiceFile: (file, contents) => {
+          serviceFiles.set(file, contents);
+        },
+        serviceFileExists: (file) => serviceFiles.has(file),
+        serviceFilesIn: (host) =>
+          [...serviceFiles]
+            .filter(([file]) => path.posix.dirname(file) === serviceDirectory(host))
+            .map(([file, contents]) => ({ path: file, contents })),
+      },
+      options.home ?? '/home/ada',
+    ),
+  );
+  const shown = descriptors.map((entry) => entry.text.trim());
+  const result: unknown = JSON.parse(stdout.value().trim().split('\n').at(-1) ?? 'null');
+  return {
+    exitCode,
+    result,
+    stdout: stdout.value(),
+    stderr: stderr.value(),
+    shown,
+    daemon,
+    serviceFiles,
+  };
+};
+
+const tokenRecord = () => {
+  const parsed = parseAgentRemoteTokenRecord(readFileSync(files().tokenFile.path, 'utf8'));
+  if (parsed === undefined) throw new Error('expected a readable token record');
+  return parsed;
+};
+
+const accepts = (token: string | undefined) =>
+  token !== undefined &&
+  checkAgentRemoteToken({ record: tokenRecord(), presented: token, now: new Date(now) }) ===
+    'accepted';
+
+const activeCredential = (id: string, expiresAt = '2026-12-23T12:00:00.000Z') => ({
+  kind: 'credentials',
+  credentials: [
+    {
+      id,
+      principalId: `nhp_${'4'.repeat(32)}`,
+      scopes: ['actions:read', 'audit:read'],
+      expiresAt,
+      issuedAt: '2026-11-23T12:00:00.000Z',
+      revocationVersion: 1,
+      revoked: false,
+    },
+  ],
+});
+
+const writeCredential = (id: string) => {
+  mkdirSync(join(configDirectory, 'agent-credentials'), { recursive: true, mode: 0o700 });
+  writeFileSync(files().credentialFile.path, `${secretFor(id)}\n`, { mode: 0o600 });
+};
+
+describe('stendar mcp remote add', () => {
+  it('retires the old token when it re-adds a name and cannot write the new token', async () => {
+    const first = await run(add());
+    const [oldToken] = first.shown;
+    const failingTokenRename: StateFileSystem = {
+      ...nodeStateFileSystem,
+      renameSync: (from, to) => {
+        if (to === files().tokenFile.path)
+          throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+        nodeStateFileSystem.renameSync(from, to);
+      },
+    };
+
+    const again = await run(
+      add(),
+      fakeDaemon({ issued: [credentialId('9')], revoke: () => ({ kind: 'failed' }) }),
+      { fileSystem: failingTokenRename },
+    );
+
+    expect(again.exitCode).toBe(3);
+    expect(again.shown).toEqual([]);
+    expect(existsSync(files().tokenFile.path)).toBe(false);
+    expect(oldToken).toBeDefined();
+    expect(again.stderr).toContain('no remote token works for it');
+    expect(again.stderr).toContain('could not be revoked');
+  });
+
+  it('issues a credential and writes an owner-only token file whose digest matches the token it shows once', async () => {
+    const { exitCode, result, stdout, stderr, shown, daemon } = await run(add());
+
+    expect(exitCode).toBe(0);
+    expect(shown).toHaveLength(1);
+    const [token] = shown;
+    expect(accepts(token)).toBe(true);
+    expect(statSync(files().tokenFile.path).mode & 0o777).toBe(0o600);
+    expect(statSync(files().tokenFile.directory).mode & 0o777).toBe(0o700);
+    expect(readFileSync(files().credentialFile.path, 'utf8')).toBe(`${secretFor(newId)}\n`);
+    expect(tokenRecord().expiresAt).toBe('2026-12-23T12:00:00.000Z');
+    expect(
+      daemon.invoked.find(({ operationId }) => operationId === 'authority.control-change.create')
+        ?.input,
+    ).toMatchObject({
+      proposal: { expiresAt: '2027-02-21T12:00:00.000Z' },
+    });
+    expect(result).toMatchObject({
+      kind: 'mcp-remote-added',
+      expiresAt: '2026-12-23T12:00:00.000Z',
+      credentialExpiresAt: '2027-02-21T12:00:00.000Z',
+      name: 'grok-bot',
+      credentialId: newId,
+      tokenFile: files().tokenFile.path,
+      server: { command: launcher, args: ['--credential', 'grok-bot'] },
+      url: 'http://127.0.0.1:7341/mcp',
+    });
+    expect(`${stdout}${stderr}`.match(tokenPattern)).toBeNull();
+    expect(stderr).toContain(`${launcher} --credential grok-bot`);
+    expect(
+      daemon.invoked.find((call) => call.operationId === 'authority.control-change.create'),
+    ).toMatchObject({
+      input: {
+        proposal: { kind: 'issue_credential', principalKind: 'agent', displayName: 'grok-bot' },
+      },
+    });
+  });
+
+  it('shows the token on stderr when stderr is a terminal and no descriptor is named', async () => {
+    const { exitCode, stderr, shown } = await run(add({ secretOutput: { kind: 'terminal' } }));
+
+    expect(exitCode).toBe(0);
+    expect(shown).toEqual([]);
+    const printed = stderr.match(tokenPattern) ?? [];
+    expect(printed).toHaveLength(1);
+    expect(accepts(printed[0])).toBe(true);
+  });
+
+  it('issues nothing when it has nowhere safe to show the token', async () => {
+    const { exitCode, result, daemon } = await run(add({ secretOutput: { kind: 'unavailable' } }));
+
+    expect(exitCode).toBe(2);
+    expect(result).toMatchObject({ kind: 'command-failed', code: 'SECRET_OUTPUT_UNAVAILABLE' });
+    expect(daemon.invoked).toEqual([]);
+    expect(existsSync(files().tokenFile.directory)).toBe(false);
+  });
+});
+
+describe('stendar mcp remote rotate', () => {
+  it('replaces the token, so the old one fails and the new one works, and keeps the credential', async () => {
+    const added = await run(add());
+    const [oldToken] = added.shown;
+    const credentialBefore = readFileSync(files().credentialFile.path, 'utf8');
+
+    const rotated = await run(rotate(), fakeDaemon({ credentials: () => activeCredential(newId) }));
+
+    expect(rotated.exitCode).toBe(0);
+    const [newToken] = rotated.shown;
+    expect(newToken).not.toBe(oldToken);
+    expect(accepts(oldToken)).toBe(false);
+    expect(accepts(newToken)).toBe(true);
+    expect(readFileSync(files().credentialFile.path, 'utf8')).toBe(credentialBefore);
+    expect(rotated.result).toMatchObject({ kind: 'mcp-remote-rotated', credentialId: newId });
+    expect(rotated.daemon.invoked.map((call) => call.operationId)).toEqual([
+      'identity.credentials.list',
+    ]);
+  });
+
+  it('names add, not rotate, when the new token expires with its credential', async () => {
+    const added = await run(add({ lifetimeMilliseconds: 90 * dayMilliseconds }));
+
+    expect(added.exitCode).toBe(0);
+    expect(added.stderr).toContain(
+      'when its credential does, and a rotated token cannot outlive its credential. Run stendar mcp remote add grok-bot --expires-in 90d --scope ',
+    );
+    expect(added.stderr).not.toContain('Run stendar mcp remote rotate');
+  });
+
+  it('never lets the new token outlive the credential', async () => {
+    await run(add());
+
+    const rotated = await run(
+      rotate(30 * dayMilliseconds),
+      fakeDaemon({ credentials: () => activeCredential(newId, '2026-11-25T12:00:00.000Z') }),
+    );
+
+    expect(tokenRecord().expiresAt).toBe('2026-11-25T12:00:00.000Z');
+    expect(rotated.stderr).toContain(
+      'It expires at 2026-11-25T12:00:00.000Z, when its credential does, and a rotated token cannot outlive its credential. Run stendar mcp remote add grok-bot again, with the flags you first gave it, before then for a new credential and token.',
+    );
+    expect(rotated.stderr).not.toContain('Run stendar mcp remote rotate');
+  });
+
+  it.each([
+    ['revoked', { revoked: true }],
+    ['expired', { expiresAt: '2026-11-23T11:00:00.000Z' }],
+  ])('writes no token for a %s credential and keeps the old one', async (_case, change) => {
+    const added = await run(add());
+    const [oldToken] = added.shown;
+    const listed = activeCredential(newId);
+
+    const rotated = await run(
+      rotate(),
+      fakeDaemon({
+        credentials: () => ({
+          ...listed,
+          credentials: listed.credentials.map((credential) => ({ ...credential, ...change })),
+        }),
+      }),
+    );
+
+    expect(rotated.exitCode).toBe(2);
+    expect(rotated.result).toMatchObject({
+      kind: 'command-failed',
+      code: 'MCP_REMOTE_CREDENTIAL_INACTIVE',
+    });
+    expect(rotated.shown).toEqual([]);
+    expect(accepts(oldToken)).toBe(true);
+  });
+
+  it('writes no token when no credential file exists', async () => {
+    const rotated = await run(rotate(), fakeDaemon({ credentials: () => activeCredential(newId) }));
+
+    expect(rotated.exitCode).toBe(2);
+    expect(rotated.result).toMatchObject({ code: 'MCP_REMOTE_CREDENTIAL_INACTIVE' });
+    expect(existsSync(files().tokenFile.path)).toBe(false);
+  });
+});
+
+describe('stendar mcp remote revoke', () => {
+  it('deletes the token, revokes the credential at the daemon and removes its file', async () => {
+    await run(add());
+
+    const revoked = await run({ kind: 'mcp-remote-revoke', ...target() });
+
+    expect(revoked.exitCode).toBe(0);
+    expect(existsSync(files().tokenFile.path)).toBe(false);
+    expect(existsSync(files().credentialFile.path)).toBe(false);
+    expect(revoked.daemon.invoked).toEqual([
+      { operationId: 'identity.credential.revoke', input: { credentialId: newId } },
+    ]);
+    expect(revoked.result).toMatchObject({
+      kind: 'mcp-remote-revoked',
+      token: 'removed',
+      credential: { kind: 'revoked', credentialId: newId },
+    });
+  });
+
+  it('still deletes the token when the daemon refuses to revoke, and names the credential to revoke', async () => {
+    writeCredential(newId);
+    await run(rotate(), fakeDaemon({ credentials: () => activeCredential(newId) }));
+
+    const revoked = await run(
+      { kind: 'mcp-remote-revoke', ...target() },
+      fakeDaemon({ revoke: () => ({ kind: 'rejected', reason: 'forbidden' }) }),
+    );
+
+    expect(revoked.exitCode).toBe(3);
+    expect(existsSync(files().tokenFile.path)).toBe(false);
+    expect(existsSync(files().credentialFile.path)).toBe(true);
+    expect(revoked.stderr).toContain(`stendar credential revoke ${newId}`);
+  });
+});
+
+describe('stendar mcp remote revoke after a lost answer', () => {
+  it.each(lostAnswers)(
+    'removes the token, reports the revoke as one that may still complete, names the credential check, and exits 6 when the revoke answer is a $status $code',
+    async (answer) => {
+      writeCredential(newId);
+      const daemon = fakeDaemon({
+        failAt: {
+          operationId: 'identity.credential.revoke',
+          failure: (operationId) =>
+            answer.code === 'CONNECTION_LOST'
+              ? transportLostAfterWrite()
+              : outcomeUnknownAt(answer, operationId, undefined, false),
+        },
+      });
+
+      const revoked = await run({ kind: 'mcp-remote-revoke', ...target() }, daemon);
+
+      expect(revoked.exitCode).toBe(6);
+      expect(existsSync(files().tokenFile.path)).toBe(false);
+      expect(existsSync(files().credentialFile.path)).toBe(true);
+      expect(revoked.result).toMatchObject({
+        credential: { kind: 'revoke-unknown', credentialId: newId },
+      });
+      expect(revoked.stderr).toContain(
+        `${lostAnswerStatement(answer, 'identity.credential.revoke')} If stendar credential list still lists ${newId}, revoke it with: stendar credential revoke ${newId}.`,
+      );
+    },
+  );
+});
+
+describe('stendar mcp remote list', () => {
+  it('lists each remote token with its expiry and its credential scopes, and never a token', async () => {
+    const added = await run(add());
+
+    const listed = await run(
+      { kind: 'mcp-remote-list', holder: target().holder },
+      fakeDaemon({ credentials: () => activeCredential(newId) }),
+    );
+
+    expect(listed.exitCode).toBe(0);
+    expect(listed.result).toEqual({
+      kind: 'mcp-remotes',
+      remotes: [
+        {
+          name: 'grok-bot',
+          tokenFile: files().tokenFile.path,
+          token: {
+            state: 'active',
+            createdAt: '2026-11-23T12:00:00.000Z',
+            expiresAt: '2026-12-23T12:00:00.000Z',
+          },
+          credential: {
+            state: 'active',
+            credentialId: newId,
+            expiresAt: '2026-12-23T12:00:00.000Z',
+            scopes: ['actions:read', 'audit:read'],
+          },
+        },
+      ],
+    });
+    expect(listed.stdout).not.toContain(added.shown[0] ?? 'missing');
+  });
+
+  it('reports the token as the server sees it when the credential directory is open to others', async () => {
+    await run(add());
+    chmodSync(files().tokenFile.directory, 0o755);
+
+    const listed = await run(
+      { kind: 'mcp-remote-list', holder: target().holder },
+      fakeDaemon({ credentials: () => activeCredential(newId) }),
+    );
+
+    expect(listed.result).toMatchObject({
+      remotes: [{ name: 'grok-bot', token: { state: 'unreadable', reason: 'not_owner_only' } }],
+    });
+  });
+
+  it('lists nothing before any remote agent is added', async () => {
+    const listed = await run({ kind: 'mcp-remote-list', holder: target().holder });
+
+    expect(listed.result).toEqual({ kind: 'mcp-remotes', remotes: [] });
+  });
+});
+
+describe('the credential store a remote command holds', () => {
+  it('refuses a token file that does not sit beside the credential it locks', () => {
+    const elsewhere = agentRemoteTokenFile({
+      configDirectory: join(configDirectory, 'other'),
+      name,
+    });
+
+    expect(() => localRemoteStore(files().credentialFile, elsewhere, nodeStateFileSystem)).toThrow(
+      'the remote token file must sit beside its credential file',
+    );
+  });
+});
+
+describe('stendar mcp remote arguments', () => {
+  const parse = async (argv: readonly string[], options: { systemInstallation?: boolean } = {}) => {
+    const program = new Command();
+    program.exitOverride();
+    const prepared: { command?: McpRemoteCommand; error?: string } = {};
+    registerMcpRemoteCommands(
+      program.command('mcp'),
+      (command, prepare) => {
+        command.action((...args: unknown[]) => {
+          try {
+            prepared.command = prepare(...args).command;
+          } catch (cause) {
+            prepared.error = cause instanceof Error ? cause.message : String(cause);
+          }
+        });
+      },
+      {
+        env: { HOME: '/home/ada', STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg' },
+        platform: 'linux',
+        stderr: new PassThrough(),
+        systemInstallation: () => options.systemInstallation ?? false,
+      },
+    );
+    await program.parseAsync(['mcp', 'remote', ...argv], { from: 'user' });
+    return prepared;
+  };
+
+  it('leaves the approval card scope out of a remote agent unless --scope names it', async () => {
+    const added = await parse(['add', 'grok-bot', '--output-fd', '2']);
+    const withCard = await parse([
+      'add',
+      'grok-bot',
+      '--output-fd',
+      '2',
+      '--scope',
+      'actions:approve-on-card',
+      'actions:read',
+    ]);
+
+    expect(added.command).toMatchObject({
+      scopes: agentClientDefaultScopes.filter((scope) => scope !== 'actions:approve-on-card'),
+    });
+    expect(withCard.command).toMatchObject({
+      scopes: ['actions:approve-on-card', 'actions:read'],
+    });
+  });
+
+  it('asks for --for-user on a system install before anything runs', async () => {
+    for (const [verb, argv] of [
+      ['add <name>', ['add', 'grok-bot', '--output-fd', '2']],
+      ['rotate <name>', ['rotate', 'grok-bot', '--output-fd', '2']],
+      ['revoke <name>', ['revoke', 'grok-bot']],
+      ['list', ['list']],
+    ] as const) {
+      const { command, error } = await parse(argv, { systemInstallation: true });
+
+      expect(command).toBeUndefined();
+      expect(error).toBe(
+        `On a system install, run sudo stendar mcp remote ${verb} --for-user <account>, naming the account stendar-mcp-http runs as, so its credential and token go to that account. Nothing was changed.`,
+      );
+    }
+  });
+
+  it('names the agent account and the system stendar-mcp-http on a system install', async () => {
+    const { command } = await parse(
+      ['add', 'grok-bot', '--output-fd', '2', '--for-user', 'grok', '--service'],
+      { systemInstallation: true },
+    );
+
+    expect(command).toMatchObject({
+      holder: { kind: 'named-account', request: { name: 'grok', acceptPrivileged: false } },
+      launcher: '/usr/local/bin/stendar-mcp-http',
+      service: 'systemd',
+      serviceEnvironment: {},
+    });
+  });
+
+  it('suggests an add command that keeps every flag the user gave', async () => {
+    const argv = [
+      'add',
+      'grok-bot',
+      '--for-user',
+      'grok',
+      '--accept-privileged-account',
+      '--scope',
+      'actions:read',
+      'actions:approve-on-card',
+      '--expires-in',
+      '10d',
+      '--port',
+      '7342',
+      '--allowed-host',
+      'agent.example.com',
+      '--tailscale-login',
+      'ada@example.com',
+      '--output-fd',
+      '2',
+    ];
+    const { command } = await parse(argv, { systemInstallation: true });
+    if (command?.kind !== 'mcp-remote-add') throw new Error('add did not parse');
+
+    const again = await parse([...addCommandWords(command, true), '--output-fd', '2'], {
+      systemInstallation: true,
+    });
+    const same = await parse([...addCommandWords(command, false), '--output-fd', '2'], {
+      systemInstallation: true,
+    });
+
+    expect(again.command).toEqual({ ...command, service: 'systemd' });
+    expect(same.command).toEqual(command);
+  });
+
+  it('refuses --for-user on a per-user install', async () => {
+    const { command, error } = await parse(['list', '--for-user', 'grok']);
+
+    expect(command).toBeUndefined();
+    expect(error).toBe(
+      '--for-user and --accept-privileged-account need a system install. Nothing was changed.',
+    );
+  });
+
+  it('checks the tunnel host and the second lock before anything runs', async () => {
+    const { command } = await parse([
+      'add',
+      'grok-bot',
+      '--output-fd',
+      '2',
+      '--allowed-host',
+      'Agent.Example.com',
+      '--tailscale-login',
+      'ada@example.com',
+    ]);
+    const both = await parse([
+      'add',
+      'grok-bot',
+      '--cloudflare-access',
+      'team/aud',
+      '--tailscale-login',
+      'ada@example.com',
+    ]);
+
+    expect(command).toMatchObject({
+      server: {
+        allowedHosts: ['agent.example.com'],
+        secondLock: { kind: 'tailscale-login', logins: ['ada@example.com'] },
+      },
+      serviceEnvironment: { STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg' },
+    });
+    expect(both.error).toContain('Pick one second lock');
+    expect((await parse(['add', 'grok-bot', '--allowed-host', 'a b'])).error).toContain(
+      '--allowed-host a b is not a host name',
+    );
+    expect(
+      (await parse(['add', 'grok-bot', '--output-fd', '2', '--port', '7342'])).command,
+    ).toMatchObject({
+      server: { port: 7342 },
+    });
+    for (const port of ['80', '65536', '7342x', '-1']) {
+      expect((await parse(['add', 'grok-bot', '--port', port])).error).toBe(
+        '--port must be a port from 1024 to 65535, such as 7342.',
+      );
+    }
+  });
+
+  it('gives add and rotate a 30-day token by default and the home stendar-mcp-http link', async () => {
+    const added = await parse(['add', 'grok-bot', '--output-fd', '2']);
+    const rotated = await parse(['rotate', 'grok-bot', '--output-fd', '2']);
+
+    expect(added.command).toMatchObject({
+      kind: 'mcp-remote-add',
+      lifetimeMilliseconds: 30 * dayMilliseconds,
+      launcher: '/home/ada/.local/bin/stendar-mcp-http',
+      secretOutput: { kind: 'descriptor', fd: 2 },
+    });
+    expect(rotated.command).toMatchObject({
+      kind: 'mcp-remote-rotate',
+      lifetimeMilliseconds: 30 * dayMilliseconds,
+    });
+  });
+
+  it('refuses an --output-fd that is not open for writing before anything runs', async () => {
+    for (const verb of ['add', 'rotate']) {
+      const { command, error } = await parse([verb, 'grok-bot', '--output-fd', '987']);
+
+      expect(command).toBeUndefined();
+      expect(error).toBe(
+        '--output-fd 987 is not an open descriptor Stendar can write to. Nothing was changed.',
+      );
+    }
+  });
+
+  it('takes a token lifetime up to the 90-day credential lifetime', async () => {
+    expect((await parse(['add', 'grok-bot', '--expires-in', '90d'])).command).toMatchObject({
+      lifetimeMilliseconds: 90 * dayMilliseconds,
+    });
+    expect((await parse(['add', 'grok-bot', '--expires-in', '91d'])).error).toContain(
+      '--expires-in',
+    );
+  });
+});
+
+describe('stendar mcp remote add --service', () => {
+  it('writes a user unit that starts the server with its tunnel options and starts nothing itself', async () => {
+    const added = await run(
+      add({
+        service: 'systemd',
+        server: {
+          port: undefined,
+          allowedHosts: ['agent.example.com'],
+          secondLock: { kind: 'cloudflare-access', target: 'team/aud' },
+        },
+        serviceEnvironment: { STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg' },
+      }),
+    );
+
+    const unit = '/home/ada/.config/systemd/user/stendar-mcp-http-grok-bot.service';
+    expect(added.exitCode).toBe(0);
+    expect(added.serviceFiles.get(unit)).toContain(
+      `ExecStart=${launcher} --credential grok-bot --allowed-host agent.example.com --cloudflare-access team/aud`,
+    );
+    expect(added.serviceFiles.get(unit)).toContain(
+      'Environment=STENDAR_LOCAL_RUNTIME_CONFIG_DIR=/cfg',
+    );
+    expect(added.result).toMatchObject({
+      service: {
+        path: unit,
+        stop: 'systemctl --user disable --now stendar-mcp-http-grok-bot.service',
+      },
+    });
+    expect(added.stderr).toContain(`Wrote ${unit}. Stendar starts nothing itself.`);
+    expect(added.daemon.invoked.map((call) => call.operationId)).not.toContain('service.start');
+  });
+
+  it('refuses a service word with a control character before it issues anything', async () => {
+    const added = await run(
+      add({
+        service: 'systemd',
+        serviceEnvironment: { STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg\nExecStartPre=/bin/sh' },
+      }),
+    );
+
+    expect(added.exitCode).toBe(2);
+    expect(added.result).toEqual({
+      kind: 'command-failed',
+      code: 'MCP_REMOTE_SERVICE_UNWRITABLE',
+    });
+    expect(added.daemon.invoked).toEqual([]);
+    expect(added.serviceFiles.size).toBe(0);
+    expect(existsSync(files().credentialFile.path)).toBe(false);
+  });
+
+  it('refuses a second service on the port another remote serves, before it issues anything', async () => {
+    const first = await run(add({ service: 'systemd' }));
+    const webAgent = parseAgentCredentialName('web-agent');
+    if (webAgent === undefined) throw new Error('fixture name is invalid');
+
+    const second = await run(add({ name: webAgent, service: 'systemd' }), fakeDaemon(), {
+      serviceFiles: first.serviceFiles,
+    });
+
+    expect(second.exitCode).toBe(2);
+    expect(second.result).toEqual({
+      kind: 'command-failed',
+      code: 'MCP_REMOTE_PORT_IN_USE',
+      port: 7341,
+      serviceFile: '/home/ada/.config/systemd/user/stendar-mcp-http-grok-bot.service',
+    });
+    expect(second.daemon.invoked).toEqual([]);
+    expect(second.stderr).toContain('--port 7342');
+  });
+
+  it('serves a second remote on the port --port names, and replaces its own unit on a re-add', async () => {
+    const first = await run(add({ service: 'systemd' }));
+    const webAgent = parseAgentCredentialName('web-agent');
+    if (webAgent === undefined) throw new Error('fixture name is invalid');
+
+    const second = await run(
+      add({
+        name: webAgent,
+        service: 'systemd',
+        server: { ...noRemoteServerOptions, port: 7342 },
+      }),
+      fakeDaemon(),
+      { serviceFiles: first.serviceFiles },
+    );
+    const again = await run(add({ service: 'systemd' }), fakeDaemon(), {
+      serviceFiles: second.serviceFiles,
+    });
+
+    expect(second.exitCode, second.stderr).toBe(0);
+    expect(
+      second.serviceFiles.get('/home/ada/.config/systemd/user/stendar-mcp-http-web-agent.service'),
+    ).toContain('--credential web-agent --listen 127.0.0.1:7342');
+    expect(second.result).toMatchObject({ url: 'http://127.0.0.1:7342/mcp' });
+    expect(second.stderr).toContain('It listens on http://127.0.0.1:7342/mcp.');
+    expect(again.exitCode, again.stderr).toBe(0);
+  });
+
+  it('reports a unit it could not write and still leaves a working token', async () => {
+    const stdout = capture();
+    const stderr = capture();
+    const daemon = fakeDaemon();
+    const exitCode = await Effect.runPromise(
+      runMcpRemoteCommand(
+        add({ service: 'launchd' }),
+        {
+          stdout: stdout.stream,
+          stderr: stderr.stream,
+          connection: daemon.connection,
+          now: () => now,
+          remoteStore: (remote) =>
+            localRemoteStore(remote.credentialFile, remote.tokenFile, nodeStateFileSystem),
+          writeDescriptor: () => {},
+          writeServiceFile: () => {
+            throw Object.assign(new Error('denied'), { code: 'EACCES' });
+          },
+        },
+        '/Users/ada',
+      ),
+    );
+
+    expect(exitCode).toBe(3);
+    expect(stderr.value()).toContain(
+      '/Users/ada/Library/LaunchAgents/com.stendar.mcp-http.grok-bot.plist could not be written (EACCES)',
+    );
+    expect(existsSync(files().tokenFile.path)).toBe(true);
+  });
+
+  it('names the unit that still starts the server when the remote agent is revoked', async () => {
+    const added = await run(add({ service: 'systemd' }));
+
+    const revoked = await run({ kind: 'mcp-remote-revoke', ...target() }, fakeDaemon(), {
+      serviceFiles: added.serviceFiles,
+    });
+
+    expect(revoked.stderr).toContain(
+      '/home/ada/.config/systemd/user/stendar-mcp-http-grok-bot.service still starts stendar-mcp-http for grok-bot.',
+    );
+  });
+});
+
+describe('stendar mcp remote add --for-user on a system install', () => {
+  const agent = (overrides: Partial<AgentAccount> = {}): AgentAccount => ({
+    uid: 4242,
+    gid: 4242,
+    home: configDirectory,
+    groups: [],
+    serviceUid: 999,
+    ...overrides,
+  });
+
+  const accountsOf = (account: AgentAccount): AgentAccounts & { added: string[] } => {
+    const added: string[] = [];
+    return {
+      added,
+      lookup: (lookedUp) => Promise.resolve(lookedUp === 'grok' ? account : undefined),
+      addToClientGroup: (joined) => {
+        added.push(joined);
+        return Promise.resolve(true);
+      },
+    };
+  };
+
+  const forGrok = (
+    overrides: Partial<Extract<McpRemoteCommand, { readonly kind: 'mcp-remote-add' }>> = {},
+  ) =>
+    add({
+      holder: { kind: 'named-account', request: { name: 'grok', acceptPrivileged: false } },
+      launcher: '/usr/local/bin/stendar-mcp-http',
+      ...overrides,
+    });
+
+  const agentFiles = () => {
+    const agentConfig = join(configDirectory, '.config', 'stendar');
+    return {
+      credentialFile: agentCredentialFile({ configDirectory: agentConfig, name }),
+      tokenFile: agentRemoteTokenFile({ configDirectory: agentConfig, name }),
+    };
+  };
+
+  it("binds the credential to the agent's account and writes both files in the agent's home", async () => {
+    const accounts = accountsOf(agent());
+
+    const added = await run(
+      forGrok({
+        scopes: ['actions:read'],
+        server: {
+          port: 7342,
+          allowedHosts: ['agent.example.com'],
+          secondLock: { kind: 'cloudflare-access', target: 'team/aud' },
+        },
+      }),
+      fakeDaemon(),
+      { accounts },
+    );
+
+    expect(added.exitCode).toBe(0);
+    expect(accounts.added).toEqual(['grok']);
+    expect(existsSync(agentFiles().tokenFile.path)).toBe(true);
+    expect(readFileSync(agentFiles().credentialFile.path, 'utf8')).toBe(`${secretFor(newId)}\n`);
+    expect(
+      added.daemon.invoked.find((call) => call.operationId === 'authority.control-change.create'),
+    ).toMatchObject({ input: { proposal: { osAccount: { uid: 4242, name: 'grok' } } } });
+    expect(added.stderr).toContain(
+      'Start the server as grok, the account that holds its credential:',
+    );
+    expect(added.stderr).toContain(
+      'Run sudo stendar mcp remote rotate grok-bot --for-user grok before then.',
+    );
+    expect(added.stderr).toContain(
+      'Or write a systemd unit that runs it as grok with: sudo stendar mcp remote add grok-bot --scope actions:read --port 7342 --allowed-host agent.example.com --cloudflare-access team/aud --service --for-user grok\n',
+    );
+  });
+
+  it("writes a system unit that runs the server as the agent's account, never as stendar", async () => {
+    const added = await run(forGrok({ service: 'systemd' }), fakeDaemon(), {
+      accounts: accountsOf(agent()),
+    });
+
+    const unit = added.serviceFiles.get(
+      '/etc/systemd/system/stendar-mcp-http-grok-bot_grok.service',
+    );
+    expect(added.exitCode).toBe(0);
+    expect(unit).toContain('User=grok\n');
+    expect(unit).not.toContain('User=stendar');
+    expect(unit).toContain(`Environment=HOME=${configDirectory}`);
+    expect(unit).toContain('ExecStart=/usr/local/bin/stendar-mcp-http --credential grok-bot');
+    expect(added.result).toMatchObject({
+      service: {
+        start: [
+          'sudo systemctl daemon-reload',
+          'sudo systemctl enable stendar-mcp-http-grok-bot_grok.service',
+          'sudo systemctl restart stendar-mcp-http-grok-bot_grok.service',
+        ],
+      },
+    });
+  });
+
+  it.each([
+    ['root', { uid: 0 }, 'ACCOUNT_ROOT'],
+    ['the service account', { uid: 999 }, 'ACCOUNT_SERVICE'],
+    ['a sudo member', { groups: ['sudo'] }, 'ACCOUNT_PRIVILEGED'],
+  ])('issues nothing for %s', async (_case, overrides, code) => {
+    const added = await run(forGrok(), fakeDaemon(), { accounts: accountsOf(agent(overrides)) });
+
+    expect(added.exitCode).toBe(2);
+    expect(added.result).toMatchObject({ kind: 'command-failed', code });
+    expect(added.daemon.invoked).toEqual([]);
+    expect(existsSync(agentFiles().tokenFile.directory)).toBe(false);
+  });
+
+  const revokeGrok = (): McpRemoteCommand => ({
+    kind: 'mcp-remote-revoke',
+    name,
+    holder: { kind: 'named-account', request: { name: 'grok', acceptPrivileged: false } },
+  });
+
+  const writeAgentCredential = (id: string) => {
+    mkdirSync(agentFiles().credentialFile.directory, { recursive: true, mode: 0o700 });
+    writeFileSync(agentFiles().credentialFile.path, `${secretFor(id)}\n`, { mode: 0o600 });
+  };
+
+  it("revokes the credential the agent's file names only when the daemon binds it to that account", async () => {
+    writeAgentCredential(newId);
+    const listed = activeCredential(newId);
+    const bound = {
+      ...listed,
+      credentials: listed.credentials.map((credential) => ({
+        ...credential,
+        osAccount: { uid: 4242, name: 'grok' },
+      })),
+    };
+
+    const revoked = await run(revokeGrok(), fakeDaemon({ credentials: () => bound }), {
+      accounts: accountsOf(agent()),
+    });
+
+    expect(revoked.exitCode).toBe(0);
+    expect(revoked.daemon.invoked.map((call) => call.operationId)).toEqual([
+      'identity.credentials.list',
+      'identity.credential.revoke',
+    ]);
+  });
+
+  const boundTo = (uid: number) => {
+    const listed = activeCredential(newId);
+    return {
+      ...listed,
+      credentials: listed.credentials.map((credential) => ({
+        ...credential,
+        osAccount: { uid, name: 'other' },
+      })),
+    };
+  };
+
+  it.each([
+    [
+      'bound to no account',
+      () => activeCredential(newId),
+      'other-account',
+      'the daemon binds it to another account or to none',
+    ],
+    [
+      'bound to another account',
+      () => boundTo(9999),
+      'other-account',
+      'the daemon binds it to another account or to none',
+    ],
+    [
+      'the daemon does not list',
+      () => activeCredential(credentialId('9')),
+      'unlisted',
+      'the daemon does not list it',
+    ],
+    [
+      'while the daemon refuses to list credentials',
+      () => ({ kind: 'rejected', reason: 'forbidden' }),
+      'list-unavailable',
+      'the daemon did not answer the credential list',
+    ],
+  ])(
+    "revokes nothing when the agent's file names a credential %s",
+    async (_label, credentials, binding, why) => {
+      writeAgentCredential(newId);
+
+      const revoked = await run(revokeGrok(), fakeDaemon({ credentials }), {
+        accounts: accountsOf(agent()),
+      });
+
+      expect(revoked.exitCode).toBe(3);
+      expect(revoked.result).toMatchObject({
+        credential: { kind: 'not-bound', credentialId: newId, binding },
+      });
+      expect(revoked.daemon.invoked.map((call) => call.operationId)).toEqual([
+        'identity.credentials.list',
+      ]);
+      expect(existsSync(agentFiles().credentialFile.path)).toBe(true);
+      expect(revoked.stderr).toContain(
+        `which Stendar could not confirm is bound to the account grok (${why}), so it revoked none.`,
+      );
+      expect(revoked.stderr).toContain('There was no remote token for grok-bot.');
+    },
+  );
+});

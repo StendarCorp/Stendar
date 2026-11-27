@@ -1,0 +1,43 @@
+export const failureGuidance: Readonly<Record<string, string>> = {
+  'invalid-comparison':
+    'Pass the live base and the final head as commit SHAs that share one merge base and differ in at least one path: node scripts/ci/verify-change.ts <base-sha> <head-sha>. Fetch origin main first, and in a shallow clone run git fetch --unshallow origin main. A head already merged into the base has nothing to verify.',
+  'evidence-unavailable':
+    'Point STENDAR_VERIFY_EVIDENCE_DIR, or the default ~/.local/state/stendar/verification, at a writable directory outside the repository and run again.',
+  'checkout-not-clean':
+    'Commit or remove tracked edits and untracked authored files, check out the head commit, and run again.',
+  'feature-verification-unavailable':
+    'Fix the feature-verification error named in the cause, which scripts/ci/feature-verification.ts raised for the changed registrations, then run again.',
+  'feature-verification-failed':
+    'Add or update the feature map that each listed failure names, or add the Verifier-Exemption trailer it describes, then run again.',
+  'merged-tree-unavailable':
+    'Fetch both commits (git fetch origin) and check that git worktree add works in this checkout, then run again.',
+  'merge-conflict':
+    'Merge the live base into the branch, resolve the conflicts, commit, and run again with the new head.',
+  'merged-install-failed':
+    'Read install.log in the evidence directory, make pnpm install --frozen-lockfile pass on the merged tree, commit, and run again.',
+  'script-tests-failed':
+    'Read script-tests.log in the evidence directory, fix each failing test under scripts/ at its source, commit, and run again. The change touched scripts/, so the root script tests run before the authored-files check.',
+  'authored-files-evidence-invalid':
+    'Run pnpm check:authored-files from a clean checkout and make it write its report, then run again.',
+  'authored-files-failed':
+    'Read the authored-files report in the evidence directory and fix each listed file: remove the comment or suppression, move or fold a Markdown file as its placement message says, classify a new file in scripts/security/authored-files.json, or give a new file an owning module root in scripts/ci/modules.json. pnpm check:authored-files repeats these checks.',
+  'format-failed': 'Run pnpm format:fix, commit the result, and run again.',
+  'lint-failed':
+    'Run pnpm lint and fix each finding at its source as its message says, then commit and run again.',
+  'typecheck-failed':
+    'Read typecheck.log in the evidence directory, fix the type errors (pnpm build, then pnpm typecheck), commit, and run again.',
+  'type-aware-lint-failed':
+    'Run pnpm build, then pnpm lint:types, and fix each finding at its source as its message says, then commit and run again.',
+  'static-checks-failed':
+    'Read static-checks.log in the evidence directory and fix each check it names as that check says. node scripts/ci/run-static-checks.ts <base-sha> <head-sha> repeats them: it runs every check step of the secret-scan, pull-request-static and pull-request-model jobs in .github/workflows/ci.yml that notChecks in that script does not list. Then commit and run again.',
+  'integration-failed':
+    'A changed path is under a money path root or a harness root in scripts/ci/integration-selection.json, so the exchange integration files ran. Read integration.log in the evidence directory, fix the product or the test, and rerun a file with pnpm test:integration <file>. When no file matched, fix the test prefixes in scripts/ci/integration-selection.json.',
+  'verifier-failed':
+    'Read verifier.stdout.log and verifier.stderr.log in the evidence directory and the failing <scenario>.result.json in the verifier run directory, fix the product or the scenario, and rerun that scenario with bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --scenario <name>.',
+  'verifier-evidence-invalid':
+    'The full verifier did not report fresh evidence. Run it again from a clean checkout and read verifier.stdout.log in the evidence directory.',
+  'checkout-changed':
+    'Leave the checkout untouched while verify:change runs. Restore the head commit and run again.',
+  'merged-cleanup-failed':
+    'Remove the leftover merged worktree with git worktree remove --force <path> and git worktree prune, then run again.',
+};

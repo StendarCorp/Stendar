@@ -1,0 +1,830 @@
+import { Writable } from 'node:stream';
+import { Command } from 'commander';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  executeCuratedCommand,
+  registerCuratedCommands,
+  type CuratedConnection,
+  type CuratedRuntime,
+} from '../src/integration/curated.js';
+import { registerEmergencyCommands } from '../src/integration/curated-emergency.js';
+import { failureEnvelope } from './failure-envelope.js';
+import {
+  checkWith,
+  createdRequestAnswers,
+  createdRequestBeginAnswers,
+  createdRequestId,
+  decideCreatedRequest,
+  failingAt,
+  operationRecover,
+  outcomeUnknownCases,
+  told,
+} from './outcome-unknown.js';
+import { matching } from '../../../tests/matchers.js';
+
+const requestId = `ccr_${'e'.repeat(32)}`;
+const revisionDigest = 'e'.repeat(64);
+
+const capture = () => {
+  let value = '';
+  return {
+    stream: new Writable({
+      write(chunk, _encoding, done) {
+        value += String(chunk);
+        done();
+      },
+    }),
+    value: () => value,
+  };
+};
+
+const connection = (invoke: CuratedConnection['invoke']): CuratedConnection => ({
+  capabilities: async () => ({ kind: 'capabilities' }),
+  invoke,
+  beginFreshChallenge: async () => {
+    throw new Error('emergency commands never use the fresh challenge path');
+  },
+  decisionSignature: () => 'decision-signature',
+  lastRequestId: () => undefined,
+  sessionProof: (methodId, _payload, proofRequestId) => ({
+    runtimeInstanceId: 'runtime-1',
+    sessionId: 'session-1',
+    use: { kind: 'method', methodId },
+    payloadDigest: 'a'.repeat(64),
+    requestId: proofRequestId,
+    clientTimestamp: '2026-10-11T12:00:30.000Z',
+    signature: 'proof-signature',
+  }),
+  session: {
+    humanId: 'human-1',
+    sessionId: 'session-1',
+    runtimeInstanceId: 'runtime-1',
+  },
+});
+
+const run = async (argv: readonly string[], client: CuratedConnection) => {
+  const stdout = capture();
+  const stderr = capture();
+  const value: CuratedRuntime = {
+    stdout: stdout.stream,
+    stderr: stderr.stream,
+    connect: () => client,
+    writeDescriptor: () => undefined,
+  };
+  const program = new Command();
+  program.exitOverride();
+  const outcome: { exitCode?: number } = {};
+  registerEmergencyCommands(program, (command, prepare) => {
+    command.action(async (...args: unknown[]) => {
+      const prepared = prepare(...args);
+      outcome.exitCode = await executeCuratedCommand(prepared.command, value);
+    });
+  });
+  await program.parseAsync([...argv], { from: 'user' });
+  return { stdout: stdout.value(), stderr: stderr.value(), ...outcome };
+};
+
+interface InvokeCall {
+  readonly operationId: string;
+  readonly input: unknown;
+  readonly identity: unknown;
+}
+
+const world = (respond: (operationId: string, input: unknown) => unknown) => {
+  const calls: InvokeCall[] = [];
+  const invoke = vi.fn(async (operationId: string, input?: unknown, identity?: unknown) => {
+    calls.push({ operationId, input, identity });
+    return respond(operationId, input);
+  });
+  return { calls, client: connection(invoke) };
+};
+
+const createdRequest = (assignment: unknown) => ({
+  kind: 'accepted',
+  request: {
+    id: requestId,
+    state: 'pending',
+    recordVersion: 1,
+    revisionDigest,
+    decisionEpoch: 1,
+    assignment,
+  },
+});
+
+const assignedTo = (humanId: string) => ({
+  version: 1,
+  assignedHumanId: humanId,
+  humanAuthorityEpoch: 2,
+});
+
+const decisionBegun = {
+  kind: 'begun',
+  challengeId: 'challenge-1',
+  challenge: 'Y2hhbGxlbmdl',
+  prompt: {
+    kind: 'decision-prompt',
+    requestVersion: 1,
+    revisionDigest,
+    route: { assignmentVersion: 1 },
+  },
+};
+
+const grantWorld = (assignment: unknown, decision: unknown = { kind: 'decided' }) =>
+  world((operationId) => {
+    if (operationId === 'authority.control-change.create') return createdRequest(assignment);
+    if (operationId === 'authority.decision.begin') return decisionBegun;
+    if (operationId === 'authority.decision.accept') return decision;
+    throw new Error(`unexpected operation ${operationId}`);
+  });
+
+describe('stendar emergency authority', () => {
+  it('creates the grant request and accepts it in the same session when it is assigned to the session human', async () => {
+    const granted = grantWorld(assignedTo('human-1'), {
+      kind: 'decided',
+      outcome: 'accepted',
+      credentialId: null,
+    });
+
+    const result = await run(
+      ['emergency', 'authority', '--capability', 'resume', '--scope', 'global'],
+      granted.client,
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(granted.calls.map((call) => call.operationId)).toEqual([
+      'authority.control-change.create',
+      'authority.decision.begin',
+      'authority.decision.accept',
+    ]);
+    const [create, , decide] = granted.calls;
+    expect(create?.input).toEqual({
+      idempotencyKey: matching.stringMatching(/^emergency-authority-[0-9a-f]{32}$/u),
+      callerRequestId: matching.stringMatching(/^cli-[0-9a-f]{32}$/u),
+      proposal: {
+        kind: 'grant_emergency_authority',
+        capability: 'resume',
+        scope: { kind: 'global' },
+      },
+    });
+    const createInput = create?.input as {
+      readonly idempotencyKey: string;
+      readonly callerRequestId: string;
+    };
+    expect(create?.identity).toEqual({
+      idempotencyKey: createInput.idempotencyKey,
+      callerRequestId: createInput.callerRequestId,
+    });
+    expect(decide?.input).toMatchObject({ requestId });
+    expect(decide?.input).not.toHaveProperty('outcome');
+    expect(JSON.parse(result.stdout)).toEqual({
+      kind: 'emergency-authority-granted',
+      requestId,
+      capability: 'resume',
+      scope: { kind: 'global' },
+    });
+  });
+
+  it('reports pending with the exact route command and never begins a decision when the request is unassigned', async () => {
+    const pending = grantWorld(null);
+
+    const result = await run(
+      ['emergency', 'authority', '--capability', 'stop', '--scope', 'global'],
+      pending.client,
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(pending.calls.map((call) => call.operationId)).toEqual([
+      'authority.control-change.create',
+    ]);
+    expect(JSON.parse(result.stdout)).toEqual({ kind: 'emergency-authority-pending', requestId });
+    expect(result.stderr).toBe(
+      'Emergency authority is pending. Configure a route with: stendar routes set global --primary self\n',
+    );
+  });
+
+  it('reports pending for the assigned human and never begins a decision when another human holds the assignment', async () => {
+    const pending = grantWorld(assignedTo('human-2'));
+
+    const result = await run(
+      ['emergency', 'authority', '--capability', 'resume', '--scope', 'global'],
+      pending.client,
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(pending.calls.map((call) => call.operationId)).toEqual([
+      'authority.control-change.create',
+    ]);
+    expect(JSON.parse(result.stdout)).toEqual({ kind: 'emergency-authority-pending', requestId });
+    expect(result.stderr).toBe('Emergency authority is pending for the assigned human.\n');
+  });
+
+  it('prints a refused create result and exits 2 without beginning a decision', async () => {
+    const refused = world(() => ({ kind: 'rejected', reason: 'invalid-request' }));
+
+    const result = await run(
+      ['emergency', 'authority', '--capability', 'resume', '--scope', 'global'],
+      refused.client,
+    );
+
+    expect(result.exitCode).toBe(2);
+    expect(refused.calls.map((call) => call.operationId)).toEqual([
+      'authority.control-change.create',
+    ]);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'rejected', reason: 'invalid-request' }),
+    );
+  });
+
+  it('prints a refused decision and exits 2 without claiming the grant', async () => {
+    const refused = world((operationId) => {
+      if (operationId === 'authority.control-change.create') {
+        return createdRequest(assignedTo('human-1'));
+      }
+      if (operationId === 'authority.decision.begin') return { kind: 'forbidden' };
+      throw new Error(`unexpected operation ${operationId}`);
+    });
+
+    const result = await run(
+      ['emergency', 'authority', '--capability', 'stop', '--scope', 'global'],
+      refused.client,
+    );
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'forbidden' }));
+  });
+
+  it.each([
+    ['a non-record create result', 'accepted'],
+    ['an accepted create result without a request', { kind: 'accepted' }],
+    [
+      'an accepted request without an identifier',
+      { kind: 'accepted', request: { assignment: null } },
+    ],
+    [
+      'an accepted request with an unreadable assignment',
+      { kind: 'accepted', request: { id: requestId, assignment: { version: 'one' } } },
+    ],
+  ])('exits 3 as a malformed runtime response for %s', async (_case, created) => {
+    const broken = world(() => created);
+
+    const result = await run(
+      ['emergency', 'authority', '--capability', 'stop', '--scope', 'global'],
+      broken.client,
+    );
+
+    expect(result.exitCode).toBe(3);
+    expect(broken.calls.map((call) => call.operationId)).toEqual([
+      'authority.control-change.create',
+    ]);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({
+        kind: 'command-failed',
+        code: 'MALFORMED_RESPONSE',
+      }),
+    );
+  });
+
+  it('exits 3 as a malformed runtime response when the decision material cannot be read', async () => {
+    const broken = grantWorld({ version: 2, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 });
+
+    const result = await run(
+      ['emergency', 'authority', '--capability', 'stop', '--scope', 'global'],
+      broken.client,
+    );
+
+    expect(result.exitCode).toBe(3);
+    expect(broken.calls.map((call) => call.operationId)).toEqual([
+      'authority.control-change.create',
+    ]);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({
+        kind: 'command-failed',
+        code: 'MALFORMED_RESPONSE',
+      }),
+    );
+  });
+});
+
+const parseWithoutConnecting = async (argv: readonly string[]) => {
+  const connected = vi.fn();
+  const output = capture();
+  const errors = capture();
+  let exitCode = 0;
+  const program = new Command();
+  program.exitOverride();
+  registerCuratedCommands(program, {
+    stdin: process.stdin,
+    stdout: output.stream,
+    stderr: errors.stream,
+    env: {},
+    platform: 'linux',
+    stdinIsTTY: false,
+    readFileDescriptor: () => Buffer.alloc(0),
+    setExitCode: (code) => {
+      exitCode = code;
+    },
+    exitCode: () => exitCode,
+    sessionKey: {
+      publicKey: new Uint8Array(32),
+      sign: () => new Uint8Array(64),
+      privateMaterialCleared: () => false,
+    },
+    ceremony: async () => {
+      connected();
+      throw new Error('must not connect');
+    },
+  });
+  await program.parseAsync([...argv], { from: 'user' });
+  return { exitCode, stdout: output.value(), stderr: errors.value(), connected };
+};
+
+const scopeMessage =
+  '--scope must be global, workspace:<id>, connector:<bindingId>, or self:<agent|automation>:<principalId>.\n';
+
+describe('stendar emergency scope text', () => {
+  it.each([
+    ['global', { kind: 'global' }],
+    ['workspace:ws-main', { kind: 'workspace', workspaceId: 'ws-main' }],
+    ['connector:binding.venue-1', { kind: 'connector', bindingId: 'binding.venue-1' }],
+    [
+      'self:automation:nightly:runner',
+      { kind: 'self', principalKind: 'automation', principalId: 'nightly:runner' },
+    ],
+    ['self:agent:agent-7', { kind: 'self', principalKind: 'agent', principalId: 'agent-7' }],
+  ])('stop sends the scope text %s as its emergency scope object', async (text, scope) => {
+    const stopped = world(() => ({
+      kind: 'stopped',
+      restrictionId: `emr_${'1'.repeat(32)}`,
+      scopeKey: 'scope-key',
+      cancelledActionIds: [],
+      replayed: false,
+    }));
+
+    const result = await run(['emergency', 'stop', '--scope', text], stopped.client);
+
+    expect(result.exitCode).toBe(0);
+    expect(stopped.calls).toHaveLength(1);
+    expect(stopped.calls[0]?.operationId).toBe('authority.emergency.stop');
+    expect(stopped.calls[0]?.input).toMatchObject({ scope });
+  });
+
+  it.each([
+    'nowhere',
+    'Global',
+    'workspace:',
+    'connector:',
+    'self:agent:',
+    'self:agent',
+    'self:human:alice',
+  ])('rejects the scope text %s with exit 2 before connecting', async (text) => {
+    const result = await parseWithoutConnecting(['emergency', 'stop', '--scope', text]);
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toMatchObject(
+      failureEnvelope({ kind: 'command-failed', code: 'REJECTED' }),
+    );
+    expect(result.stderr).toBe(scopeMessage);
+    expect(result.connected).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unknown scope for emergency authority before connecting', async () => {
+    const result = await parseWithoutConnecting([
+      'emergency',
+      'authority',
+      '--capability',
+      'stop',
+      '--scope',
+      'nowhere',
+    ]);
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toBe(scopeMessage);
+    expect(result.connected).not.toHaveBeenCalled();
+  });
+});
+
+describe('stendar emergency stop and resume durability', () => {
+  it.each([
+    ['stop', 'authority.emergency.stop', /^emergency-stop-[0-9a-f]{32}$/u, { kind: 'stopped' }],
+    [
+      'resume',
+      'authority.emergency.resume',
+      /^emergency-resume-[0-9a-f]{32}$/u,
+      { kind: 'resumed' },
+    ],
+  ])(
+    '%s sends one fresh idempotency key and request id in both the input and the durable identity',
+    async (subcommand, operationId, keyPattern, response) => {
+      const durable = world(() => ({
+        ...response,
+        restrictionId: `emr_${'2'.repeat(32)}`,
+        scopeKey: 'workspace-key',
+      }));
+
+      const first = await run(
+        ['emergency', subcommand, '--scope', 'workspace:ws-main'],
+        durable.client,
+      );
+      await run(['emergency', subcommand, '--scope', 'workspace:ws-main'], durable.client);
+
+      expect(first.exitCode).toBe(0);
+      expect(JSON.parse(first.stdout)).toMatchObject(response);
+      expect(durable.calls.map((call) => call.operationId)).toEqual([operationId, operationId]);
+      const [firstCall, secondCall] = durable.calls;
+      const input = firstCall?.input as {
+        readonly idempotencyKey: string;
+        readonly callerRequestId: string;
+      };
+      expect(input).toEqual({
+        idempotencyKey: matching.stringMatching(keyPattern),
+        callerRequestId: matching.stringMatching(/^cli-[0-9a-f]{32}$/u),
+        scope: { kind: 'workspace', workspaceId: 'ws-main' },
+      });
+      expect(firstCall?.identity).toEqual({
+        idempotencyKey: input.idempotencyKey,
+        callerRequestId: input.callerRequestId,
+      });
+      expect(secondCall?.input).not.toMatchObject({ idempotencyKey: input.idempotencyKey });
+    },
+  );
+
+  it.each(['stop', 'resume'])(
+    '%s of the self scope of an agent the runtime does not know prints the unknown refusal, names the unknown agent on stderr, and exits 2',
+    async (subcommand) => {
+      const refused = world(() => ({ kind: 'unknown' }));
+
+      const result = await run(
+        ['emergency', subcommand, '--scope', 'self:agent:agent-typo'],
+        refused.client,
+      );
+
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'unknown' }));
+      expect(result.stderr).toBe(
+        'Unknown agent agent-typo: the runtime has no identity record for it.\n',
+      );
+    },
+  );
+
+  it('resume prints a not_stopped refusal and exits 2', async () => {
+    const refused = world(() => ({ kind: 'not_stopped' }));
+
+    const result = await run(['emergency', 'resume', '--scope', 'global'], refused.client);
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'not_stopped' }));
+  });
+});
+
+describe('stendar emergency list', () => {
+  it('reads the restrictions and grants with an empty input and prints them', async () => {
+    const listing = {
+      kind: 'emergency',
+      restrictions: [
+        {
+          restrictionId: `emr_${'3'.repeat(32)}`,
+          scopeKey: 'global',
+          scope: { kind: 'global' },
+          stoppedAt: '2026-10-11T12:00:00.000Z',
+        },
+      ],
+      grants: [{ grantId: `emg_${'4'.repeat(32)}`, capability: 'resume', scopeKey: 'global' }],
+      selfStop: null,
+    };
+    const listed = world(() => listing);
+
+    const result = await run(['emergency', 'list'], listed.client);
+
+    expect(result.exitCode).toBe(0);
+    expect(listed.calls).toEqual([
+      { operationId: 'authority.emergency.list', input: {}, identity: undefined },
+    ]);
+    expect(JSON.parse(result.stdout)).toEqual(listing);
+  });
+});
+
+const selfStopSetting = (enabled: boolean, version: number) => ({
+  principalKind: 'agent',
+  principalId: 'agent-7',
+  enabled,
+  version,
+});
+
+const selfStopWorld = (responses: readonly unknown[]) => {
+  const queue = [...responses];
+  return world((operationId) => {
+    if (
+      operationId !== 'authority.emergency.self-stop.enable' &&
+      operationId !== 'authority.emergency.self-stop.disable'
+    ) {
+      throw new Error(`unexpected operation ${operationId}`);
+    }
+    return queue.shift();
+  });
+};
+
+describe('stendar emergency self-stop', () => {
+  it('prints the unknown refusal, names the unknown automation on stderr, and exits 2 when the runtime does not know the principal', async () => {
+    const configured = selfStopWorld([{ kind: 'unknown' }]);
+
+    const result = await run(
+      [
+        'emergency',
+        'self-stop',
+        '--principal-kind',
+        'automation',
+        '--principal-id',
+        'automation-typo',
+        '--disable',
+      ],
+      configured.client,
+    );
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'unknown' }));
+    expect(result.stderr).toBe(
+      'Unknown automation automation-typo: the runtime has no identity record for it.\n',
+    );
+    expect(configured.calls).toHaveLength(1);
+  });
+
+  it('prints a runtime disclosure failure without naming an unknown principal and exits 2', async () => {
+    const failure = {
+      revision: 'disclosure-failure.v1',
+      kind: 'disclosure-failure',
+      code: 'DISCLOSURE_FAILED',
+      diagnosticReference: 'diagnostic-1',
+      trace: {
+        revision: 'trace-correlation.v1',
+        kind: 'trace-correlation',
+        traceId: 't',
+        requestId: 'r',
+      },
+    };
+    const configured = selfStopWorld([failure]);
+
+    const result = await run(
+      [
+        'emergency',
+        'self-stop',
+        '--principal-kind',
+        'agent',
+        '--principal-id',
+        'agent-7',
+        '--disable',
+      ],
+      configured.client,
+    );
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(failure));
+    expect(result.stderr).toBe('');
+  });
+
+  it('retries once at the returned version when no expected version was given and the first write conflicts', async () => {
+    const configured = selfStopWorld([
+      { kind: 'version_conflict', setting: selfStopSetting(true, 4) },
+      { kind: 'set', setting: selfStopSetting(false, 5) },
+    ]);
+
+    const result = await run(
+      [
+        'emergency',
+        'self-stop',
+        '--principal-kind',
+        'agent',
+        '--principal-id',
+        'agent-7',
+        '--disable',
+      ],
+      configured.client,
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(configured.calls.map((call) => [call.operationId, call.input])).toEqual([
+      [
+        'authority.emergency.self-stop.disable',
+        { principalKind: 'agent', principalId: 'agent-7', expectedVersion: 0 },
+      ],
+      [
+        'authority.emergency.self-stop.disable',
+        { principalKind: 'agent', principalId: 'agent-7', expectedVersion: 4 },
+      ],
+    ]);
+    expect(JSON.parse(result.stdout)).toEqual({
+      kind: 'set',
+      setting: selfStopSetting(false, 5),
+    });
+  });
+
+  it('prints the conflict and exits 2 without retrying when the caller gave an expected version', async () => {
+    const conflict = { kind: 'version_conflict', setting: selfStopSetting(false, 4) };
+    const configured = selfStopWorld([conflict]);
+
+    const result = await run(
+      [
+        'emergency',
+        'self-stop',
+        '--principal-kind',
+        'agent',
+        '--principal-id',
+        'agent-7',
+        '--enable',
+        '--expected-version',
+        '2',
+      ],
+      configured.client,
+    );
+
+    expect(result.exitCode).toBe(2);
+    expect(configured.calls.map((call) => [call.operationId, call.input])).toEqual([
+      [
+        'authority.emergency.self-stop.enable',
+        { principalKind: 'agent', principalId: 'agent-7', expectedVersion: 2 },
+      ],
+    ]);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(conflict));
+  });
+
+  it('retries at most once and exits 2 when the retry also conflicts', async () => {
+    const secondConflict = { kind: 'version_conflict', setting: selfStopSetting(true, 6) };
+    const configured = selfStopWorld([
+      { kind: 'version_conflict', setting: selfStopSetting(true, 5) },
+      secondConflict,
+    ]);
+
+    const result = await run(
+      [
+        'emergency',
+        'self-stop',
+        '--principal-kind',
+        'agent',
+        '--principal-id',
+        'agent-7',
+        '--enable',
+      ],
+      configured.client,
+    );
+
+    expect(result.exitCode).toBe(2);
+    expect(configured.calls.map((call) => [call.operationId, call.input])).toEqual([
+      [
+        'authority.emergency.self-stop.enable',
+        { principalKind: 'agent', principalId: 'agent-7', expectedVersion: 0 },
+      ],
+      [
+        'authority.emergency.self-stop.enable',
+        { principalKind: 'agent', principalId: 'agent-7', expectedVersion: 5 },
+      ],
+    ]);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(secondConflict));
+  });
+
+  it('exits 3 without retrying when a conflict carries no readable setting version', async () => {
+    const configured = selfStopWorld([
+      { kind: 'version_conflict', setting: { ...selfStopSetting(true, 0), version: '4' } },
+    ]);
+
+    const result = await run(
+      [
+        'emergency',
+        'self-stop',
+        '--principal-kind',
+        'automation',
+        '--principal-id',
+        'agent-7',
+        '--disable',
+      ],
+      configured.client,
+    );
+
+    expect(result.exitCode).toBe(3);
+    expect(configured.calls).toHaveLength(1);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({
+        kind: 'command-failed',
+        code: 'MALFORMED_RESPONSE',
+      }),
+    );
+  });
+
+  it.each([
+    [['--enable', '--disable'], 'Choose exactly one of --enable or --disable.\n'],
+    [[], 'Choose exactly one of --enable or --disable.\n'],
+    [
+      ['--enable', '--expected-version', '-1'],
+      '--expected-version must be a non-negative integer.\n',
+    ],
+    [
+      ['--enable', '--expected-version', 'two'],
+      '--expected-version must be a non-negative integer.\n',
+    ],
+  ])('rejects self-stop options %j with exit 2 before connecting', async (extra, message) => {
+    const result = await parseWithoutConnecting([
+      'emergency',
+      'self-stop',
+      '--principal-kind',
+      'agent',
+      '--principal-id',
+      'agent-7',
+      ...extra,
+    ]);
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toBe(message);
+    expect(result.connected).not.toHaveBeenCalled();
+  });
+
+  it('rejects a principal kind other than agent or automation with exit 2 before connecting', async () => {
+    const result = await parseWithoutConnecting([
+      'emergency',
+      'self-stop',
+      '--principal-kind',
+      'human',
+      '--principal-id',
+      'alice',
+      '--enable',
+    ]);
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toBe('--principal-kind must be agent or automation.\n');
+    expect(result.connected).not.toHaveBeenCalled();
+  });
+});
+
+const selfStopAgain =
+  'Run the same stendar emergency self-stop command again, because stendar emergency list does not show this setting to a human. Running it again asks only for the same setting.';
+
+const stateChangingEmergencyCommands = [
+  {
+    command: 'emergency authority',
+    argv: ['emergency', 'authority', '--capability', 'resume', '--scope', 'global'],
+    write: 'authority.control-change.create',
+    next: operationRecover,
+    answers: {},
+  },
+  {
+    command: 'emergency authority, at its begin step',
+    argv: ['emergency', 'authority', '--capability', 'resume', '--scope', 'global'],
+    write: 'authority.decision.begin',
+    next: decideCreatedRequest(createdRequestId),
+    answers: createdRequestBeginAnswers,
+  },
+  {
+    command: 'emergency authority, at its accept step',
+    argv: ['emergency', 'authority', '--capability', 'resume', '--scope', 'global'],
+    write: 'authority.decision.accept',
+    next: decideCreatedRequest(createdRequestId),
+    answers: createdRequestAnswers,
+  },
+  {
+    command: 'emergency stop',
+    argv: ['emergency', 'stop', '--scope', 'global'],
+    write: 'authority.emergency.stop',
+    next: checkWith('stendar emergency list'),
+    answers: {},
+  },
+  {
+    command: 'emergency resume',
+    argv: ['emergency', 'resume', '--scope', 'global'],
+    write: 'authority.emergency.resume',
+    next: checkWith('stendar emergency list'),
+    answers: {},
+  },
+  {
+    command: 'emergency self-stop --enable',
+    argv: [
+      'emergency',
+      'self-stop',
+      '--principal-kind',
+      'automation',
+      '--principal-id',
+      'automation-1',
+      '--enable',
+    ],
+    write: 'authority.emergency.self-stop.enable',
+    next: told(selfStopAgain),
+    answers: {},
+  },
+  {
+    command: 'emergency self-stop --disable',
+    argv: [
+      'emergency',
+      'self-stop',
+      '--principal-kind',
+      'automation',
+      '--principal-id',
+      'automation-1',
+      '--disable',
+    ],
+    write: 'authority.emergency.self-stop.disable',
+    next: told(selfStopAgain),
+    answers: {},
+  },
+];
+
+outcomeUnknownCases(stateChangingEmergencyCommands, async (row, failWrite) => {
+  const daemon = failingAt(row.write, row.answers, failWrite);
+  const result = await run(row.argv, connection(daemon.invoke));
+  return { ...result, writeKeys: daemon.writeKeys };
+});

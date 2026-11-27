@@ -1,0 +1,2208 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import type { Command } from 'commander';
+import { WaitRequestSchema } from '@stendar/client-protocol';
+import { encodePassphrase } from '@stendar/control/identity';
+import { routeMutationMaterial } from '@stendar/control/authority';
+import { Secret } from '@stendar/control/resources';
+import {
+  nodeStateFileSystem,
+  replaceStateFileSync,
+  writeAllSync,
+} from '@stendar/control/resources/state-file';
+import {
+  beginStateChange,
+  exitingOnTermination,
+  reportOnCutOff,
+  TerminationReceived,
+} from '@stendar/control/resources/termination';
+import {
+  ControlChangeProposalV2WireSchema,
+  type ControlChangeCredentialReceipt,
+  type ControlChangeKindV2,
+} from '@stendar/control/authority/control-changes';
+import { decisionChallengeBytes } from '@stendar/control/authority/decisions';
+import { ACTIONS_APPROVE_ON_CARD_SCOPE } from '@stendar/control/authority/proposals';
+import {
+  authenticatorRecoveryCommitment,
+  authenticatorRecoveryCompletionSigningBytes,
+  authenticatorRecoverySigningBytes,
+  canonicalRecoveryCode,
+  recoveryCodeSetInvalidationMaterial,
+  recoveryReceiptSigningBytes,
+} from '@stendar/control/identity/recovery/assembly';
+import {
+  CHALLENGE_BEGIN_METHOD,
+  decisionChallengeSigningBytes,
+  sessionProofSigningBytes,
+} from '@stendar/control/identity/sessions/assembly';
+import {
+  DURABLE_RECORD_REFERENCE_ENVELOPE_REVISION,
+  OperationIdSchema,
+  RECORD_VERSION_ENVELOPE_REVISION,
+} from '@stendar/control/contracts/domain-envelopes';
+import { canonicalJsonBytes } from '@stendar/control/contracts';
+import { Cause, Effect, type Exit, type Scope } from 'effect';
+import {
+  beginHumanAuthentication,
+  changedOperation,
+  completeHumanAuthentication,
+  generatedRequestId,
+  integrationExitCodes,
+  openInstallationClient,
+  reportCommandFailure,
+  reportOutcomeUnknownFailure,
+  reportTransportError,
+  connectionFailureReport,
+  stoppedText,
+  unknownChangeCheck,
+  type IntegrationRuntime,
+} from './execute.js';
+import {
+  checkWith,
+  createdRequestCheck,
+  credentialReceiptCheck,
+  abandonedOutcome,
+  InvocationOutcomeUnknown,
+  outcomeUnknownAfter,
+} from './outcome-unknown.js';
+import { readValidatedStoredHumanId } from './enrolled-human.js';
+import { installationPathsDetail, locateInstallationEndpoint } from './endpoints.js';
+import { unreadableProfileRecordText } from '@stendar/control/lifecycle';
+import {
+  installationLayoutOf,
+  installationProfileOf,
+  reportSystemDaemonStatus,
+  systemHostOf,
+  runSystemDaemonStop,
+  startSystemDaemon,
+  unlockSystemDaemon,
+  refusedSystemCommand,
+} from './system-install.js';
+import { acquireOwnedHumanSession, humanSessionCredential } from './human-session.js';
+import {
+  answersLiveness,
+  reportRecordedDaemonRun,
+  startFailureMessage,
+  notSetUpMessage,
+  startLockReleaseFailedCode,
+  startLockUnavailableCode,
+  startRecordedDaemon,
+  stopRecordedDaemon,
+  type StartLockReleaseFailed,
+  type StartLockUnavailable,
+} from './daemon-launch.js';
+import { invalidUnlockDescriptorMessage, readUnlockPassphrase } from './unlock-passphrase.js';
+import { registerDiagnosticsCommands } from './diagnostics.js';
+import { describeMountRefusal, hostFactsOf } from './host-platform.js';
+import { registerMcpCommands, runMcpSetupCommand, type McpSetupCommand } from './mcp-setup.js';
+import {
+  registerMcpRemoteCommands,
+  runMcpRemoteCommand,
+  type McpRemoteCommand,
+} from './mcp-remote.js';
+import { localCredentialStore, localRemoteStore } from './credential-store.js';
+import {
+  accountCredentialStore,
+  accountRemoteStore,
+  systemAgentAccounts,
+} from './agent-account.js';
+import { daemonAnswersLiveness, registerDoctorCommand, type DoctorLogin } from './doctor.js';
+import { registerSupportBundleCommand } from './support-bundle.js';
+import {
+  registerMessagingCommands,
+  runMessagingCommand,
+  type MessagingCommand,
+  type MessagingConnection,
+  type MessagingConsentStep,
+  type MessagingRuntime,
+} from './curated-messaging.js';
+import {
+  registerRelayCommands,
+  runRelayCommand,
+  type RelayCommand,
+  type RelayRuntime,
+} from './curated-relay.js';
+import {
+  readCommandSecret,
+  unreadableSecretDescriptorMessage,
+  type InputRefusals,
+  type TerminalRefusals,
+} from './secret-input.js';
+import {
+  acceptLoginPassphraseFlag,
+  loginPassphraseReadLimit,
+  automationOption,
+  automationRequested,
+  readLoginPassphrase,
+  readNewLoginPassphrase,
+} from './login-passphrase.js';
+import type { ProcessSessionKey } from './session-key.js';
+import {
+  generateProcessSessionKeyPkcs8,
+  withProcessSessionKey,
+  withProcessSessionKeyPkcs8,
+} from './session-key.js';
+import {
+  type AcceptanceConfirmation,
+  assignment,
+  type ChallengeSignatureInput,
+  changeState,
+  containsSecretField,
+  createAndAcceptControlChange,
+  type CuratedBinder,
+  type CuratedConnection,
+  type CuratedRuntime,
+  decide,
+  descriptor,
+  durableIdentity,
+  durationMilliseconds,
+  integer,
+  malformed,
+  output,
+  record,
+  type RecordValue,
+  refused,
+  reportOutcomeUnknown,
+  reportInvalidInstallationPaths,
+  reportResult,
+  type RequestDecision,
+  resultExitCode,
+  revealIssuanceSecret,
+  secretOutputFor,
+  deliverSecret,
+  type SecretOutput,
+  simple,
+  succeededOrReported,
+  text,
+  unavailableDiscoveryResult,
+  reportOutcomeUnknownEnvelope,
+  writeCommandResults,
+} from './curated-support.js';
+import {
+  isActionsCommand,
+  registerActionsCommands,
+  runActionsCommand,
+  type ActionsCommand,
+} from './curated-actions.js';
+import {
+  isProposalsCommand,
+  registerProposalsCommands,
+  runProposalsCommand,
+  type ProposalsCommand,
+} from './curated-proposals.js';
+import {
+  isEmergencyCommand,
+  registerEmergencyCommands,
+  runEmergencyCommand,
+  type EmergencyCommand,
+} from './curated-emergency.js';
+import {
+  isApprovalSettingsCommand,
+  registerApprovalSettingsCommands,
+  runApprovalSettingsCommand,
+  type ApprovalSettingsCommand,
+} from './curated-approval-settings.js';
+import {
+  isStandingAuthorizationsCommand,
+  registerStandingAuthorizationsCommands,
+  refusedByInterrupt,
+  runStandingAuthorizationsCommand,
+  type StandingAuthorizationsCommand,
+  type StandingAuthorizationsRuntime,
+} from './curated-standing-authorizations.js';
+import {
+  confirmedNoLimitFields,
+  noLimitConfirmations,
+  type NoLimitField,
+} from './no-limit-confirmation.js';
+import { standingAuthorizationDocument } from './standing-authorization-interrupt.js';
+import {
+  askConsent,
+  oneScreen,
+  phraseStep,
+  type ConsentOutcome,
+  type ConsentStep,
+} from './consent-prompt.js';
+import { confirmRequestTermsAcceptance } from './curated-request-terms.js';
+import {
+  confirmStandingAuthorizationAcceptance,
+  refuseRequestAcceptance,
+  type AcceptanceProof,
+} from './terms-confirmation.js';
+import { isTerminalOutput, literal, screenOf } from './terminal-terms.js';
+import {
+  isPolicyCommand,
+  registerPolicyCommands,
+  runPolicyCommand,
+  type PolicyCommand,
+} from './curated-policy.js';
+import {
+  isBooksCommand,
+  registerBooksCommands,
+  runBooksCommand,
+  type BooksCommand,
+} from './curated-books.js';
+import {
+  isExchangeCommand,
+  registerExchangeCommands,
+  runExchangeCommand,
+  type ExchangeCommand,
+} from './curated-exchange.js';
+import {
+  confirmCapabilityControlsAcceptance,
+  isCapabilityControlsCommand,
+  registerCapabilityControlsCommands,
+  runCapabilityControlsCommand,
+  type CapabilityControlsCommand,
+  type CapabilityControlsRuntime,
+} from './curated-capability-controls.js';
+import {
+  confirmValuationAcceptance,
+  isValuationCommand,
+  registerValuationCommands,
+  runValuationCommand,
+  type ValuationCommand,
+} from './curated-valuation.js';
+import {
+  isConnectionsCommand,
+  registerConnectionsCommands,
+  runConnectionsCommand,
+  releaseConnectionsInput,
+  type ConnectionsCommand,
+  type ConnectionsOutput,
+  type ConnectionsRuntime,
+} from './curated-connections.js';
+import {
+  agentComputerApproveWarning,
+  agentComputerCardScopeWarning,
+  onAgentComputer,
+} from './agent-computer.js';
+
+export type {
+  ChallengeSignatureInput,
+  CuratedConnection,
+  CuratedRuntime,
+  CuratedSession,
+} from './curated-support.js';
+
+export type CuratedCommand =
+  | {
+      readonly kind: 'credential-issue';
+      readonly principalKind: 'agent' | 'automation';
+      readonly name: string;
+      readonly scopes: readonly string[];
+      readonly expiresIn: string | undefined;
+      readonly secretOutput: SecretOutput;
+    }
+  | { readonly kind: 'credential-list' }
+  | { readonly kind: 'credential-revoke'; readonly credentialId: string }
+  | { readonly kind: 'requests-list' }
+  | { readonly kind: 'requests-show'; readonly requestId: string }
+  | { readonly kind: 'requests-receipt'; readonly requestId: string }
+  | {
+      readonly kind: 'requests-decide';
+      readonly requestId: string;
+      readonly outcome: 'accepted' | 'rejected';
+      readonly secretOutput: SecretOutput;
+      readonly confirmedNoLimit: ReadonlySet<NoLimitField>;
+    }
+  | { readonly kind: 'routes-list' }
+  | { readonly kind: 'routes-set-global-self' }
+  | { readonly kind: 'routes-history'; readonly selector: string }
+  | { readonly kind: 'recovery-codes-replace' }
+  | { readonly kind: 'recovery-codes-invalidate' }
+  | {
+      readonly kind: 'audit-read';
+      readonly limit: number | undefined;
+      readonly cursor: string | undefined;
+    }
+  | { readonly kind: 'audit-verify' }
+  | { readonly kind: 'audit-export' }
+  | { readonly kind: 'daemon-start' }
+  | { readonly kind: 'daemon-stop' }
+  | { readonly kind: 'daemon-status' }
+  | ActionsCommand
+  | ProposalsCommand
+  | EmergencyCommand
+  | ApprovalSettingsCommand
+  | StandingAuthorizationsCommand
+  | PolicyCommand
+  | BooksCommand
+  | ExchangeCommand
+  | CapabilityControlsCommand
+  | ValuationCommand
+  | ConnectionsCommand;
+
+const clientKeyMaterial = (clientKey: Secret): Uint8Array => {
+  try {
+    return clientKey.reveal((text) => {
+      const decoded = Buffer.from(text.trim(), 'base64url');
+      const material = Uint8Array.from(decoded);
+      decoded.fill(0);
+      return material;
+    });
+  } finally {
+    clientKey.wipe();
+  }
+};
+
+export const withRecoverySecretCleanup = <A, E>(
+  input: {
+    readonly codeBuffer: Uint8Array;
+    readonly wipeReplacement: () => void;
+    readonly encodedBytes: Uint8Array;
+    readonly keyMaterial: Uint8Array;
+  },
+  use: () => Effect.Effect<A, E>,
+): Effect.Effect<A, E> =>
+  use().pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        input.encodedBytes.fill(0);
+        input.codeBuffer.fill(0);
+        input.wipeReplacement();
+        input.keyMaterial.fill(0);
+      }),
+    ),
+  );
+
+class CuratedLoginRejected extends Error {}
+
+export const connectCuratedRuntime = (
+  runtime: IntegrationRuntime,
+  key: ProcessSessionKey,
+  secretFd: number | undefined,
+  automation: boolean,
+): Effect.Effect<MessagingConnection, unknown, Scope.Scope> =>
+  Effect.gen(function* () {
+    const endpoint = locateInstallationEndpoint({ platform: runtime.platform, env: runtime.env });
+    if (endpoint.kind !== 'located') {
+      return yield* Effect.fail(new Error(installationPathsDetail(endpoint)));
+    }
+    const stored = readValidatedStoredHumanId(endpoint);
+    if (stored.kind !== 'present' || stored.record.humanId === undefined) {
+      return yield* Effect.fail(new CuratedLoginRejected('enrolled human unavailable'));
+    }
+    const humanId = stored.record.humanId;
+    const challenge = yield* beginHumanAuthentication({
+      endpoint,
+      key,
+      humanId,
+    });
+    const secret = yield* readLoginPassphrase({
+      source: runtime,
+      purpose: 'login',
+      secretFd,
+      readLimit: loginPassphraseReadLimit,
+      automation,
+    });
+    if (secret.kind === 'rejected') {
+      return yield* Effect.fail(new CuratedLoginRejected(secret.message));
+    }
+    const session = yield* Effect.ensuring(
+      acquireOwnedHumanSession({
+        endpoint,
+        key,
+        stderr: runtime.stderr,
+        authenticate: secret.reveal((passphrase) =>
+          completeHumanAuthentication({ endpoint, key, passphrase, challenge }),
+        ),
+      }),
+      Effect.sync(() => secret.wipe()),
+    );
+    let lastRequestId: string | undefined;
+    const invoke = async (
+      operationId: string,
+      input: unknown = {},
+      identity?: ReturnType<typeof durableIdentity>,
+    ): Promise<unknown> => {
+      const describeRequestId = `describe-${randomBytes(12).toString('hex')}`;
+      lastRequestId = describeRequestId;
+      const described = await openInstallationClient(
+        endpoint,
+        humanSessionCredential({
+          key,
+          runtimeInstanceId: session.runtimeInstanceId,
+          sessionId: session.sessionId,
+          method: 'client.operation.describe',
+          body: {},
+          requestId: describeRequestId,
+        }),
+      ).describe(OperationIdSchema.parse(operationId));
+      const unavailable = unavailableDiscoveryResult(operationId, described);
+      if (unavailable !== undefined || described.kind !== 'operation-described') {
+        return unavailable;
+      }
+      const requestId = identity?.callerRequestId ?? `invoke-${randomBytes(12).toString('hex')}`;
+      lastRequestId = requestId;
+      const invocation = {
+        operation: described.contract,
+        input,
+        requestId,
+        ...(identity === undefined
+          ? {}
+          : {
+              idempotencyKey: identity.idempotencyKey,
+            }),
+      };
+      const changed = changedOperation(operationId, described, identity?.idempotencyKey);
+      const sent =
+        changed === undefined
+          ? undefined
+          : beginStateChange({
+              abandoned: (state) => {
+                reportOutcomeUnknownEnvelope(
+                  runtime,
+                  { lastRequestId: () => requestId },
+                  abandonedOutcome(changed, state),
+                  unknownChangeCheck,
+                );
+              },
+            });
+      const result = await openInstallationClient(
+        endpoint,
+        humanSessionCredential({
+          key,
+          runtimeInstanceId: session.runtimeInstanceId,
+          sessionId: session.sessionId,
+          method: operationId,
+          body: invocation,
+          requestId,
+        }),
+      )
+        .invoke(invocation)
+        .catch((cause: unknown) => {
+          throw (changed === undefined ? undefined : outcomeUnknownAfter(cause, changed)) ?? cause;
+        })
+        .finally(() => sent?.answered());
+      const envelope = record(result);
+      return envelope !== undefined && 'output' in envelope ? envelope.output : result;
+    };
+    const sign = (input: ChallengeSignatureInput): string =>
+      Buffer.from(
+        key.sign(
+          decisionChallengeSigningBytes({
+            challengeId: input.challengeId,
+            challenge: decisionChallengeBytes(input.challenge),
+            operation: input.operation,
+            materialVersions: input.materialVersions,
+            humanId,
+            admissionEpoch: challenge.admissionEpoch,
+            runtimeInstanceId: session.runtimeInstanceId,
+          }),
+        ),
+      ).toString('base64url');
+    const beginFreshChallenge = async (
+      operation: string,
+      materialVersions: Readonly<Record<string, number>>,
+    ): Promise<unknown> => {
+      const payload = canonicalJsonBytes({ operation, materialVersions });
+      const requestId = `challenge-${randomBytes(12).toString('hex')}`;
+      lastRequestId = requestId;
+      const { use, ...proof } = sessionProof(
+        CHALLENGE_BEGIN_METHOD,
+        payload,
+        `challenge-proof-${randomBytes(12).toString('hex')}`,
+      );
+      const ceremony = {
+        method: 'authority.decision-challenge.begin' as const,
+        payload: {
+          operation,
+          materialVersions,
+          payload: Buffer.from(payload).toString('base64url'),
+          proof: { ...proof, methodId: use.methodId },
+        },
+      };
+      const result = await openInstallationClient(
+        endpoint,
+        humanSessionCredential({
+          key,
+          runtimeInstanceId: session.runtimeInstanceId,
+          sessionId: session.sessionId,
+          method: ceremony.method,
+          body: ceremony,
+          requestId,
+        }),
+      ).ceremony(ceremony);
+      return result.payload;
+    };
+    const sessionProof = (methodId: string, payload: Uint8Array, requestId: string) => {
+      const clientTimestamp = new Date().toISOString();
+      const fields = {
+        runtimeInstanceId: session.runtimeInstanceId,
+        sessionId: session.sessionId,
+        use: { kind: 'method' as const, methodId },
+        payloadDigest: createHash('sha256').update(payload).digest('hex'),
+        requestId,
+        clientTimestamp,
+      };
+      return {
+        ...fields,
+        signature: Buffer.from(key.sign(sessionProofSigningBytes(fields))).toString('base64url'),
+      };
+    };
+    return {
+      session: {
+        humanId,
+        sessionId: session.sessionId,
+        runtimeInstanceId: session.runtimeInstanceId,
+      },
+      lastRequestId: () => lastRequestId,
+      capabilities: () =>
+        openInstallationClient(
+          endpoint,
+          humanSessionCredential({
+            key,
+            runtimeInstanceId: session.runtimeInstanceId,
+            sessionId: session.sessionId,
+            method: 'client.capabilities.read',
+            body: {},
+            requestId: `capabilities-${randomBytes(12).toString('hex')}`,
+          }),
+        ).capabilities(),
+      invoke,
+      wait: async ({ recordType, recordId, lastObservedVersion, durationMs }) => {
+        const requestId = `wait-${randomBytes(12).toString('hex')}`;
+        lastRequestId = requestId;
+        const request = WaitRequestSchema.parse({
+          record: {
+            revision: DURABLE_RECORD_REFERENCE_ENVELOPE_REVISION,
+            kind: 'durable-record-reference',
+            recordType,
+            recordId,
+          },
+          lastObservedVersion: {
+            revision: RECORD_VERSION_ENVELOPE_REVISION,
+            kind: 'record-version',
+            value: lastObservedVersion,
+          },
+          durationMs,
+          requestId,
+        });
+        return openInstallationClient(
+          endpoint,
+          humanSessionCredential({
+            key,
+            runtimeInstanceId: session.runtimeInstanceId,
+            sessionId: session.sessionId,
+            method: 'client.record.wait',
+            body: request,
+            requestId,
+          }),
+        ).wait(request);
+      },
+      beginFreshChallenge,
+      decisionSignature: sign,
+      sessionProof,
+    };
+  });
+
+const botTokenReadLimit = 512;
+
+const botTokenAdvice = 'Pass the bot token with --bot-token-fd.';
+
+const botTokenTerminalRefusals = {
+  unavailable: `A protected terminal is required to type the bot token. ${botTokenAdvice}`,
+  unreadable: `The terminal could not be read. ${botTokenAdvice}`,
+} as const satisfies TerminalRefusals;
+
+const botTokenInputRefusals = {
+  descriptorUnreadable: 'The --bot-token-fd descriptor could not be read.',
+  stdinUnreadable: `The bot token could not be read. ${botTokenAdvice}`,
+} as const satisfies InputRefusals;
+
+const confirmedAtTerminal = (
+  runtime: IntegrationRuntime,
+  steps: readonly ConsentStep[],
+): Effect.Effect<ConsentOutcome> =>
+  askConsent(
+    {
+      stderr: runtime.stderr,
+      input: { stdin: runtime.stdin, stdinIsTTY: runtime.stdinIsTTY },
+    },
+    () => oneScreen(steps),
+  );
+
+const consentSteps = (steps: readonly MessagingConsentStep[]): readonly ConsentStep[] =>
+  steps.map((step) =>
+    step.kind === 'yes-no'
+      ? { shown: step.prompt, accepts: (answer) => /^y(?:es)?$/iu.test(answer), echo: 'yes' }
+      : phraseStep({ shown: step.prompt, phrase: step.phrase }),
+  );
+
+export const messagingRuntime = (
+  runtime: IntegrationRuntime,
+  connection: MessagingConnection,
+): MessagingRuntime => ({
+  stdout: runtime.stdout,
+  stderr: runtime.stderr,
+  connection,
+  interactive: runtime.stdinIsTTY,
+  now: () => Date.now(),
+  readBotToken: (fd) =>
+    readCommandSecret({
+      stdin: runtime.stdin,
+      stderr: runtime.stderr,
+      stdinIsTTY: runtime.stdinIsTTY,
+      secretFd: fd,
+      login: false,
+      prompt: 'Telegram bot token: ',
+      readFileDescriptor: runtime.readFileDescriptor,
+      readLimit: botTokenReadLimit,
+      terminalRefusals: botTokenTerminalRefusals,
+      inputRefusals: botTokenInputRefusals,
+    }),
+  confirmSteps: (steps) => confirmedAtTerminal(runtime, consentSteps(steps)),
+});
+
+const relayAdmissionReadLimit = 1_024;
+
+const relayAdmissionPrompts = {
+  'shared-secret': { prompt: 'Relay shared secret: ', flag: '--shared-secret-fd' },
+  'admission-token': { prompt: 'Relay admission token: ', flag: '--admission-token-fd' },
+} as const;
+
+export const relayRuntime = (
+  runtime: IntegrationRuntime,
+  connection: CuratedConnection,
+): RelayRuntime => ({
+  stdout: runtime.stdout,
+  stderr: runtime.stderr,
+  connection,
+  interactive: runtime.stdinIsTTY,
+  terminalColumns: isTerminalOutput(runtime.stderr) ? screenOf(runtime.stderr).columns : undefined,
+  now: () => Date.now(),
+  readAdmission: ({ fd, kind }) => {
+    const { prompt, flag } = relayAdmissionPrompts[kind];
+    return readCommandSecret({
+      stdin: runtime.stdin,
+      stderr: runtime.stderr,
+      stdinIsTTY: runtime.stdinIsTTY,
+      secretFd: fd,
+      login: false,
+      prompt,
+      readFileDescriptor: runtime.readFileDescriptor,
+      readLimit: relayAdmissionReadLimit,
+      terminalRefusals: {
+        unavailable: `A protected terminal is required to type it. Pass it with ${flag}.`,
+        unreadable: `The terminal could not be read. Pass it with ${flag}.`,
+      },
+      inputRefusals: {
+        descriptorUnreadable: `The ${flag} descriptor could not be read.`,
+        stdinUnreadable: `It could not be read. Pass it with ${flag}.`,
+      },
+    });
+  },
+  confirmSteps: (steps) => confirmedAtTerminal(runtime, consentSteps(steps)),
+});
+
+export const curatedRuntime = (
+  runtime: IntegrationRuntime,
+  connection: CuratedConnection | Promise<CuratedConnection>,
+): ConnectionsRuntime => ({
+  stdout: runtime.stdout,
+  stderr: runtime.stderr,
+  env: runtime.env,
+  platform: runtime.platform,
+  input: {
+    stdin: runtime.stdin,
+    stdinIsTTY: runtime.stdinIsTTY,
+    readFileDescriptor: runtime.readFileDescriptor,
+  },
+  connect: () => connection,
+  writeDescriptor: (fd, value) => {
+    writeAllSync(fd, value);
+  },
+});
+
+export const registerAuditCommands = (
+  program: Command,
+  bind: CuratedBinder<CuratedCommand>,
+): void => {
+  const audit = program.command('audit').description('Read and export audit evidence');
+  bind(
+    audit
+      .command('read')
+      .option('--limit <n>')
+      .option('--cursor <cursor>')
+      .option('--secret-fd <fd>'),
+    (options) => {
+      const source = record(options) ?? {};
+      const limit = source.limit === undefined ? undefined : descriptor(text(source.limit));
+      if (source.limit !== undefined && (limit === undefined || limit < 1 || limit > 50)) {
+        throw new Error('--limit must be an integer from 1 to 50.');
+      }
+      return {
+        command: { kind: 'audit-read', limit, cursor: text(source.cursor) },
+        secretFd: descriptor(text(source.secretFd)),
+      };
+    },
+  );
+  for (const action of ['verify', 'export'] as const) {
+    bind(audit.command(action).option('--secret-fd <fd>'), (options) => ({
+      command: { kind: `audit-${action}` },
+      secretFd: descriptor(text(record(options)?.secretFd)),
+    }));
+  }
+};
+
+const reportCuratedFailure = (runtime: IntegrationRuntime, cause: Cause.Cause<unknown>): number => {
+  const failure = Cause.squash(cause);
+  return failure instanceof CuratedLoginRejected
+    ? reportCommandFailure(runtime, integrationExitCodes.rejection, failure.message)
+    : reportTransportError({
+        runtime,
+        cause: failure,
+        secret: undefined,
+        requestId: generatedRequestId(),
+        idempotencyKey: undefined,
+      });
+};
+
+const lostRecoveryCheck = (input: {
+  readonly human: string;
+  readonly attemptId: string;
+  readonly keptKey: boolean;
+}): string =>
+  input.keptKey
+    ? `Check it with: stendar recover --receipt --human ${input.human} --attempt ${input.attemptId} --client-key-fd <fd>, giving it the client key this command used. Run the same stendar recover command again only if the receipt shows no recovery, and use the same recovery code.`
+    : 'This command kept no copy of its client key, so stendar recover --receipt cannot read this attempt. Check whether the replacement login passphrase logs in, for example with: stendar credential list. Run the same stendar recover command again only if it does not, and use the same recovery code.';
+
+const startLockFailureCodes = {
+  'start-lock-unavailable': startLockUnavailableCode,
+  'start-lock-release-failed': startLockReleaseFailedCode,
+} as const;
+
+const reportStartLockFailure = (
+  runtime: IntegrationRuntime,
+  result: StartLockUnavailable | StartLockReleaseFailed,
+): void => {
+  reportCommandFailure(runtime, integrationExitCodes.protocolError, result.detail, {
+    failureCode: startLockFailureCodes[result.kind],
+  });
+};
+
+const cardScopeWarning = (scopes: readonly string[]): string | undefined =>
+  scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE) ? agentComputerCardScopeWarning : undefined;
+
+const agentComputerWarning = (command: CuratedCommand): string | undefined => {
+  if (
+    command.kind === 'proposals-review' ||
+    (command.kind === 'proposals-decide' && command.decision.outcome === 'approved_once')
+  ) {
+    return agentComputerApproveWarning;
+  }
+  return command.kind === 'credential-issue' ? cardScopeWarning(command.scopes) : undefined;
+};
+
+const mcpRemoteWarning = (command: McpRemoteCommand): string | undefined =>
+  command.kind === 'mcp-remote-add' ? cardScopeWarning(command.scopes) : undefined;
+
+const noWarning = (): undefined => undefined;
+
+export const registerCuratedCommands = (program: Command, runtime: IntegrationRuntime): void => {
+  const binder =
+    <C>(
+      execute: (command: C, connection: MessagingConnection) => Effect.Effect<number, unknown>,
+      warning: (command: C) => string | undefined = noWarning,
+    ): CuratedBinder<C> =>
+    (command, prepare) => {
+      command.addOption(automationOption()).action(async (...args: unknown[]) => {
+        let prepared: ReturnType<typeof prepare>;
+        try {
+          prepared = prepare(...args);
+        } catch (cause) {
+          reportCommandFailure(
+            runtime,
+            integrationExitCodes.rejection,
+            cause instanceof Error ? cause.message : 'Invalid command.',
+          );
+          return;
+        }
+        const warned = warning(prepared.command);
+        if (warned !== undefined && onAgentComputer(runtime)) {
+          runtime.stderr.write(`${warned}\n`);
+        }
+        const program = withProcessSessionKey((key) =>
+          Effect.gen(function* () {
+            const connection = yield* connectCuratedRuntime(
+              runtime,
+              key,
+              prepared.secretFd,
+              automationRequested(command.opts()),
+            );
+            return yield* execute(prepared.command, connection);
+          }).pipe(Effect.scoped),
+        ).pipe(
+          Effect.catchCause((cause) => Effect.sync(() => reportCuratedFailure(runtime, cause))),
+        );
+        runtime.setExitCode(await Effect.runPromise(exitingOnTermination(program)));
+      });
+    };
+  const bind = binder<CuratedCommand>(
+    (command, connection) =>
+      Effect.promise(() => executeCuratedCommand(command, curatedRuntime(runtime, connection))),
+    agentComputerWarning,
+  );
+  const bindMessaging = binder<MessagingCommand>((command, connection) =>
+    runMessagingCommand(command, messagingRuntime(runtime, connection)),
+  );
+  const bindRelay = binder<RelayCommand>((command, connection) =>
+    runRelayCommand(command, relayRuntime(runtime, connection)),
+  );
+  const credential = program.command('credential').description('Manage credentials');
+  bind(
+    credential
+      .command('issue')
+      .requiredOption('--kind <agent|automation>')
+      .requiredOption('--name <name>')
+      .requiredOption('--scope <scope...>')
+      .option('--expires-in <duration>')
+      .option('--secret-fd <fd>')
+      .option('--output-fd <fd>'),
+    (options) => {
+      const source = record(options) ?? {};
+      if (source.kind !== 'agent' && source.kind !== 'automation') {
+        throw new Error('--kind must be agent or automation.');
+      }
+      return {
+        command: {
+          kind: 'credential-issue',
+          principalKind: source.kind,
+          name: text(source.name) ?? '',
+          scopes: Array.isArray(source.scope)
+            ? source.scope.filter((entry): entry is string => typeof entry === 'string')
+            : [],
+          expiresIn: text(source.expiresIn),
+          secretOutput: secretOutputFor(source.outputFd, runtime.stderr),
+        },
+        secretFd: descriptor(text(source.secretFd)),
+      };
+    },
+  );
+  bind(credential.command('list').option('--secret-fd <fd>'), (options) => ({
+    command: { kind: 'credential-list' },
+    secretFd: descriptor(text(record(options)?.secretFd)),
+  }));
+  bind(credential.command('revoke <id>').option('--secret-fd <fd>'), (id, options) => ({
+    command: { kind: 'credential-revoke', credentialId: text(id) ?? '' },
+    secretFd: descriptor(text(record(options)?.secretFd)),
+  }));
+  const requests = program.command('requests').description('Manage control-change requests');
+  bind(requests.command('list').option('--secret-fd <fd>'), (options) => ({
+    command: { kind: 'requests-list' },
+    secretFd: descriptor(text(record(options)?.secretFd)),
+  }));
+  bind(requests.command('show <id>').option('--secret-fd <fd>'), (id, options) => ({
+    command: { kind: 'requests-show', requestId: text(id) ?? '' },
+    secretFd: descriptor(text(record(options)?.secretFd)),
+  }));
+  bind(requests.command('receipt <id>').option('--secret-fd <fd>'), (id, options) => ({
+    command: { kind: 'requests-receipt', requestId: text(id) ?? '' },
+    secretFd: descriptor(text(record(options)?.secretFd)),
+  }));
+  bind(
+    requests
+      .command('decide <id>')
+      .option('--accept')
+      .option('--reject')
+      .option(noLimitConfirmations.perActionNotional.flag)
+      .option(noLimitConfirmations.rollingNotional.flag)
+      .option(noLimitConfirmations.rollingCount.flag)
+      .option('--secret-fd <fd>')
+      .option('--output-fd <fd>'),
+    (id, options) => {
+      const source = record(options) ?? {};
+      const accept = source.accept === true;
+      const reject = source.reject === true;
+      if (accept === reject) {
+        throw new Error('Choose exactly one of --accept or --reject.');
+      }
+      return {
+        command: {
+          kind: 'requests-decide',
+          requestId: text(id) ?? '',
+          outcome: reject ? 'rejected' : 'accepted',
+          secretOutput: secretOutputFor(source.outputFd, runtime.stderr),
+          confirmedNoLimit: confirmedNoLimitFields(source),
+        },
+        secretFd: descriptor(text(source.secretFd)),
+      };
+    },
+  );
+  const routes = program.command('routes').description('Manage approval routes');
+  bind(routes.command('list').option('--secret-fd <fd>'), (options) => ({
+    command: { kind: 'routes-list' },
+    secretFd: descriptor(text(record(options)?.secretFd)),
+  }));
+  bind(
+    routes
+      .command('set')
+      .command('global')
+      .requiredOption('--primary <self>')
+      .option('--secret-fd <fd>'),
+    (options) => {
+      const source = record(options) ?? {};
+      if (source.primary !== 'self') throw new Error('--primary must be self.');
+      return {
+        command: { kind: 'routes-set-global-self' },
+        secretFd: descriptor(text(source.secretFd)),
+      };
+    },
+  );
+  bind(routes.command('history <selector>').option('--secret-fd <fd>'), (selector, options) => ({
+    command: { kind: 'routes-history', selector: text(selector) ?? '' },
+    secretFd: descriptor(text(record(options)?.secretFd)),
+  }));
+  const recoveryCodes = program.command('recovery-codes').description('Manage recovery codes');
+  bind(recoveryCodes.command('replace').option('--secret-fd <fd>'), (options) => ({
+    command: { kind: 'recovery-codes-replace' },
+    secretFd: descriptor(text(record(options)?.secretFd)),
+  }));
+  bind(recoveryCodes.command('invalidate').option('--secret-fd <fd>'), (options) => ({
+    command: { kind: 'recovery-codes-invalidate' },
+    secretFd: descriptor(text(record(options)?.secretFd)),
+  }));
+  program
+    .command('recover')
+    .description('Recover an authenticator with a recovery code')
+    .option('--code-fd <fd>')
+    .option('--replacement-fd <fd>')
+    .option('--human <id>')
+    .option('--authenticator <id>')
+    .option('--revoke <id...>')
+    .option('--attempt <id>')
+    .option('--receipt')
+    .option('--client-key-fd <fd>')
+    .option('--write-client-key-fd <fd>')
+    .option(acceptLoginPassphraseFlag)
+    .addOption(automationOption())
+    .action(async (options) => {
+      const source = record(options) ?? {};
+      const receiptOnly = source.receipt === true;
+      const codeFd = descriptor(text(source.codeFd));
+      const replacementText = text(source.replacementFd);
+      const replacementFd = descriptor(replacementText);
+      if (
+        !receiptOnly &&
+        (codeFd === undefined || (replacementText !== undefined && replacementFd === undefined))
+      ) {
+        reportCommandFailure(
+          runtime,
+          integrationExitCodes.rejection,
+          'Recovery requires a valid code descriptor, and a valid replacement descriptor when one is given.',
+        );
+        return;
+      }
+      const endpoint = locateInstallationEndpoint({
+        platform: runtime.platform,
+        env: runtime.env,
+      });
+      const stored = endpoint.kind === 'located' ? readValidatedStoredHumanId(endpoint) : undefined;
+      const human =
+        text(source.human) ?? (stored?.kind === 'present' ? stored.record.humanId : undefined);
+      if (endpoint.kind !== 'located' || human === undefined) {
+        reportCommandFailure(
+          runtime,
+          integrationExitCodes.protocolError,
+          endpoint.kind === 'unreadable-profile-record'
+            ? unreadableProfileRecordText(endpoint.path)
+            : 'Recovery requires an enrolled human and installation.',
+        );
+        return;
+      }
+      const codeBuffer =
+        codeFd === undefined
+          ? Buffer.alloc(0)
+          : runtime.readFileDescriptor({ fd: codeFd, limit: 256 });
+      const replacement = receiptOnly
+        ? undefined
+        : await Effect.runPromise(
+            readNewLoginPassphrase({
+              source: runtime,
+              secretFd: replacementFd,
+              readLimit: loginPassphraseReadLimit,
+              automation: automationRequested(source),
+              confirm: runtime.stdinIsTTY,
+            }),
+          );
+      if (replacement?.kind === 'rejected') {
+        codeBuffer.fill(0);
+        reportCommandFailure(
+          runtime,
+          integrationExitCodes.rejection,
+          replacement.message === unreadableSecretDescriptorMessage
+            ? 'The replacement descriptor could not be read.'
+            : replacement.message,
+        );
+        return;
+      }
+      const wipeReplacement = (): void => replacement?.wipe();
+      const code = codeBuffer.toString('utf8').trim();
+      const replacementPassphrase = replacement?.reveal((passphrase) => passphrase) ?? '';
+      const compactCode = receiptOnly ? '' : canonicalRecoveryCode(code);
+      const encoded = receiptOnly
+        ? { kind: 'encoded' as const, bytes: new Uint8Array(), normalizedSecret: '' }
+        : encodePassphrase(replacementPassphrase);
+      if (!receiptOnly && (compactCode === undefined || encoded.kind !== 'encoded')) {
+        codeBuffer.fill(0);
+        wipeReplacement();
+        reportCommandFailure(runtime, integrationExitCodes.rejection, 'Recovery input is invalid.');
+        return;
+      }
+      const namedAuthenticatorId = text(source.authenticator) ?? human;
+      const revokedAuthenticatorIds = Array.isArray(source.revoke)
+        ? source.revoke.filter((entry): entry is string => typeof entry === 'string')
+        : [namedAuthenticatorId];
+      const attemptId = text(source.attempt) ?? `recovery-${randomBytes(16).toString('hex')}`;
+      const clientKeyFd = descriptor(text(source.clientKeyFd));
+      const writeClientKeyFd = descriptor(text(source.writeClientKeyFd));
+      const keyMaterial =
+        clientKeyFd === undefined
+          ? generateProcessSessionKeyPkcs8()
+          : clientKeyMaterial(
+              Secret.adopt(runtime.readFileDescriptor({ fd: clientKeyFd, limit: 512 })),
+            );
+      const encodedBytes = encoded.kind === 'encoded' ? encoded.bytes : new Uint8Array();
+      const reportRecovered = (recovered: Exit.Exit<unknown, unknown>): void => {
+        if (recovered._tag === 'Failure') {
+          const failure = Cause.squash(recovered.cause);
+          if (failure instanceof InvocationOutcomeUnknown) {
+            reportOutcomeUnknownFailure(runtime, {
+              requestId: generatedRequestId(),
+              unknown: failure,
+              check: lostRecoveryCheck({
+                human,
+                attemptId,
+                keptKey: clientKeyFd !== undefined || writeClientKeyFd !== undefined,
+              }),
+              attemptId,
+            });
+            return;
+          }
+          reportCuratedFailure(runtime, recovered.cause);
+          return;
+        }
+        const resultKind = record(recovered.value)?.kind;
+        reportResult(
+          runtime,
+          resultKind === 'recovered' || resultKind === 'receipt'
+            ? integrationExitCodes.success
+            : integrationExitCodes.rejection,
+          recovered.value,
+        );
+      };
+      await Effect.runPromise(
+        exitingOnTermination(
+          Effect.exit(
+            withProcessSessionKeyPkcs8(keyMaterial, (key) =>
+              withRecoverySecretCleanup(
+                { codeBuffer, wipeReplacement, encodedBytes, keyMaterial },
+                () =>
+                  Effect.gen(function* () {
+                    if (!receiptOnly && writeClientKeyFd !== undefined) {
+                      yield* Effect.sync(() => {
+                        const value = `${Buffer.from(keyMaterial).toString('base64url')}\n`;
+                        writeAllSync(writeClientKeyFd, value);
+                      });
+                    }
+                    if (source.receipt === true) {
+                      const signature = key.sign(
+                        recoveryReceiptSigningBytes({ attemptId, humanId: human }),
+                      );
+                      return yield* Effect.tryPromise({
+                        try: async () =>
+                          (
+                            await openInstallationClient(endpoint).ceremony({
+                              method: 'identity.authenticator.recovery.receipt',
+                              payload: {
+                                humanId: human,
+                                attemptId,
+                                clientPublicKey: Buffer.from(key.publicKey).toString('base64url'),
+                                signature: Buffer.from(signature).toString('base64url'),
+                              },
+                            })
+                          ).payload,
+                        catch: (cause) => cause,
+                      });
+                    }
+                    const begin = yield* Effect.tryPromise({
+                      try: () =>
+                        openInstallationClient(endpoint).ceremony({
+                          method: 'identity.authenticator.recovery.begin',
+                          payload: {
+                            humanId: human,
+                            replacementPassphrase,
+                            namedAuthenticatorId,
+                            revokedAuthenticatorIds,
+                            attemptId,
+                            clientPublicKey: Buffer.from(key.publicKey).toString('base64url'),
+                            overrideStrengthWarning: source.acceptLoginPassphrase === true,
+                          },
+                        }),
+                      catch: (cause) => cause,
+                    });
+                    const begun = record(begin.payload);
+                    if (
+                      begun?.kind !== 'challenge' ||
+                      typeof begun.challengeId !== 'string' ||
+                      typeof begun.challenge !== 'string' ||
+                      typeof begun.credentialVersion !== 'number' ||
+                      typeof begun.revocationVersion !== 'number'
+                    ) {
+                      return begun ?? { kind: 'malformed' };
+                    }
+                    const signature = key.sign(
+                      authenticatorRecoverySigningBytes({
+                        challengeId: begun.challengeId,
+                        challenge: Uint8Array.from(Buffer.from(begun.challenge, 'base64url')),
+                        attemptId,
+                        humanId: human,
+                        namedAuthenticatorId,
+                        expectedCredentialVersion: begun.credentialVersion,
+                        expectedRevocationVersion: begun.revocationVersion,
+                        revokedAuthenticatorIds,
+                        recoveryCodeDigest: authenticatorRecoveryCommitment(compactCode ?? ''),
+                        replacementPassphraseDigest: authenticatorRecoveryCommitment(encodedBytes),
+                      }),
+                    );
+                    const codeSignature = key.sign(
+                      authenticatorRecoveryCompletionSigningBytes({
+                        challengeId: begun.challengeId,
+                        challenge: Uint8Array.from(Buffer.from(begun.challenge, 'base64url')),
+                        attemptId,
+                        humanId: human,
+                        namedAuthenticatorId,
+                        expectedCredentialVersion: begun.credentialVersion,
+                        expectedRevocationVersion: begun.revocationVersion,
+                        revokedAuthenticatorIds,
+                        recoveryCodeDigest: authenticatorRecoveryCommitment(compactCode ?? ''),
+                        replacementPassphraseDigest: authenticatorRecoveryCommitment(encodedBytes),
+                      }),
+                    );
+                    return yield* Effect.tryPromise({
+                      try: async () => {
+                        const sent = beginStateChange({
+                          abandoned: (state) => {
+                            reportOutcomeUnknownFailure(runtime, {
+                              requestId: generatedRequestId(),
+                              unknown: abandonedOutcome(
+                                { operationId: 'identity.authenticator.recover' },
+                                state,
+                              ),
+                              check: lostRecoveryCheck({
+                                human,
+                                attemptId,
+                                keptKey:
+                                  clientKeyFd !== undefined || writeClientKeyFd !== undefined,
+                              }),
+                              attemptId,
+                            });
+                          },
+                        });
+                        return (
+                          await openInstallationClient(endpoint)
+                            .ceremony({
+                              method: 'identity.authenticator.recover',
+                              payload: {
+                                humanId: human,
+                                code,
+                                replacementPassphrase,
+                                namedAuthenticatorId,
+                                revokedAuthenticatorIds,
+                                expectedCredentialVersion: begun.credentialVersion,
+                                expectedRevocationVersion: begun.revocationVersion,
+                                challengeId: begun.challengeId,
+                                challenge: begun.challenge,
+                                attemptId,
+                                clientPublicKey: Buffer.from(key.publicKey).toString('base64url'),
+                                signature: Buffer.from(signature).toString('base64url'),
+                                codeSignature: Buffer.from(codeSignature).toString('base64url'),
+                                overrideStrengthWarning: source.acceptLoginPassphrase === true,
+                              },
+                            })
+                            .finally(() => sent.answered())
+                        ).payload;
+                      },
+                      catch: (cause) =>
+                        outcomeUnknownAfter(cause, {
+                          operationId: 'identity.authenticator.recover',
+                        }) ?? cause,
+                    });
+                  }),
+              ),
+            ),
+          ).pipe(Effect.map(reportRecovered)),
+        ),
+      );
+    });
+  registerAuditCommands(program, bind);
+  const humanLogin: DoctorLogin = (key, secretFd, automation) =>
+    connectCuratedRuntime(runtime, key, secretFd, automation);
+  registerDoctorCommand(program, runtime, humanLogin);
+  registerSupportBundleCommand(program, runtime, {
+    login: humanLogin,
+    daemonAnswers: daemonAnswersLiveness,
+  });
+  const daemon =
+    program.commands.find((command) => command.name() === 'daemon') ??
+    program.command('daemon').description('Manage the composed daemon process');
+  daemon
+    .command('start')
+    .option('--unlock-secret-fd <fd>', 'Read the unlock passphrase from a file descriptor')
+    .addOption(automationOption())
+    .action(async (options) => {
+      const named = text(record(options)?.unlockSecretFd);
+      const unlockSecretFd = descriptor(named);
+      if (named !== undefined && unlockSecretFd === undefined) {
+        reportCommandFailure(
+          runtime,
+          integrationExitCodes.rejection,
+          invalidUnlockDescriptorMessage,
+        );
+        return;
+      }
+      if (installationProfileOf(runtime) === 'system') {
+        await startSystemDaemon(runtime, unlockSecretFd);
+        return;
+      }
+      const result = await Effect.runPromise(
+        startRecordedDaemon({
+          platform: runtime.platform,
+          env: runtime.env,
+          readUnlockPassphrase: readUnlockPassphrase({
+            source: runtime,
+            unlockSecretFd,
+            confirm: false,
+            automation: automationRequested(options),
+          }),
+          host: hostFactsOf(runtime),
+        }),
+      );
+      if (result.kind === 'rejected') {
+        reportCommandFailure(runtime, integrationExitCodes.rejection, result.message);
+        return;
+      }
+      if (result.kind === 'not-set-up') {
+        reportCommandFailure(runtime, integrationExitCodes.rejection, notSetUpMessage(result), {
+          failureCode: 'not_set_up',
+        });
+        return;
+      }
+      if (result.kind === 'start-failed') {
+        reportCommandFailure(
+          runtime,
+          result.reason === 'unlock_passphrase_rejected'
+            ? integrationExitCodes.rejection
+            : integrationExitCodes.protocolError,
+          startFailureMessage(result.reason),
+          { failureCode: result.reason },
+        );
+        return;
+      }
+      if (result.kind === 'start-lock-unavailable' || result.kind === 'start-lock-release-failed') {
+        reportStartLockFailure(runtime, result);
+        return;
+      }
+      if (result.kind === 'refused') {
+        reportResult(runtime, integrationExitCodes.rejection, result);
+        runtime.stderr.write(`${describeMountRefusal(result.refusal).message}\n`);
+        return;
+      }
+      reportResult(
+        runtime,
+        result.kind === 'unavailable'
+          ? integrationExitCodes.protocolError
+          : integrationExitCodes.success,
+        result,
+      );
+    });
+  daemon
+    .command('unlock')
+    .description('Type the unlock passphrase at the terminal to unlock the system service')
+    .action(async () => {
+      if (installationProfileOf(runtime) !== 'system') {
+        reportCommandFailure(
+          runtime,
+          integrationExitCodes.rejection,
+          'stendar daemon unlock unlocks the system service. Run stendar daemon start instead.',
+        );
+        return;
+      }
+      await unlockSystemDaemon(runtime);
+    });
+  daemon.command('stop').action(async () => {
+    const layout = installationLayoutOf(runtime);
+    if (layout.kind === 'located' && layout.profile === 'system') {
+      const refused = await refusedSystemCommand(runtime, 'daemon stop');
+      if (!refused) await runSystemDaemonStop(runtime);
+      return;
+    }
+    if (layout.kind !== 'located') {
+      reportInvalidInstallationPaths(runtime, layout);
+      return;
+    }
+    const host = hostFactsOf(runtime);
+    const result = await Effect.runPromise(
+      stopRecordedDaemon({
+        stateDirectory: layout.stateDirectory,
+        dependencies: {
+          bootIdentity: host.bootIdentity,
+          readStartTimeTicks: host.processStartTime,
+        },
+      }),
+    );
+    if (result.kind === 'start-lock-unavailable' || result.kind === 'start-lock-release-failed') {
+      reportStartLockFailure(runtime, result);
+      return;
+    }
+    reportResult(
+      runtime,
+      result.kind === 'stopped' || result.kind === 'not-running'
+        ? integrationExitCodes.success
+        : result.kind === 'unavailable'
+          ? integrationExitCodes.protocolError
+          : integrationExitCodes.rejection,
+      result,
+    );
+  });
+  daemon.command('status').action(async () => {
+    if (installationProfileOf(runtime) === 'system') {
+      await reportSystemDaemonStatus(runtime);
+      return;
+    }
+    const endpoint = locateInstallationEndpoint({ platform: runtime.platform, env: runtime.env });
+    const report = reportRecordedDaemonRun({
+      platform: runtime.platform,
+      env: runtime.env,
+      host: hostFactsOf(runtime),
+      live: endpoint.kind === 'located' && (await answersLiveness(endpoint)),
+    });
+    reportResult(
+      runtime,
+      report.runState === 'record_unreadable'
+        ? integrationExitCodes.protocolError
+        : integrationExitCodes.success,
+      { kind: 'daemon-status', ...report },
+    );
+    if (endpoint.kind === 'unreadable-profile-record') {
+      runtime.stderr.write(`${unreadableProfileRecordText(endpoint.path)}\n`);
+    }
+  });
+  registerDiagnosticsCommands(program, runtime);
+  registerActionsCommands(program, bind);
+  registerProposalsCommands(program, bind);
+  registerEmergencyCommands(program, bind);
+  registerApprovalSettingsCommands(program, bind);
+  registerMessagingCommands(program, bindMessaging);
+  registerRelayCommands(program, bindRelay);
+  registerStandingAuthorizationsCommands(program, bind);
+  registerPolicyCommands(program, bind);
+  registerBooksCommands(program, bind);
+  registerExchangeCommands(program, bind);
+  registerCapabilityControlsCommands(program, bind);
+  registerValuationCommands(program, bind);
+  registerConnectionsCommands(
+    program,
+    binder<ConnectionsCommand>((command, connection) =>
+      Effect.promise(() => executeCuratedCommand(command, curatedRuntime(runtime, connection))),
+    ),
+  );
+  const mcp = registerMcpCommands(
+    program,
+    binder<McpSetupCommand>((command, connection) =>
+      runMcpSetupCommand(command, {
+        stdout: runtime.stdout,
+        stderr: runtime.stderr,
+        connection,
+        now: () => Date.now(),
+        credentialStore: (setup) =>
+          setup.target.kind === 'agent-account'
+            ? accountCredentialStore({
+                ...setup.target.account,
+                name: setup.name,
+                path: setup.credentialFile.path,
+              })
+            : localCredentialStore(setup.credentialFile, nodeStateFileSystem),
+        accounts: systemAgentAccounts(systemHostOf(runtime)),
+        input: { stdin: runtime.stdin, stdinIsTTY: runtime.stdinIsTTY },
+      }),
+    ),
+    {
+      env: runtime.env,
+      platform: runtime.platform,
+      host: hostFactsOf(runtime),
+      systemInstallation: systemHostOf(runtime).installed,
+    },
+  );
+  registerMcpRemoteCommands(
+    mcp,
+    binder<McpRemoteCommand>(
+      (command, connection) =>
+        runMcpRemoteCommand(
+          command,
+          {
+            stdout: runtime.stdout,
+            stderr: runtime.stderr,
+            connection,
+            now: () => Date.now(),
+            remoteStore: (remote) =>
+              remote.holder.kind === 'agent-account'
+                ? accountRemoteStore({
+                    ...remote.holder.account,
+                    name: remote.name,
+                    path: remote.credentialFile.path,
+                    tokenPath: remote.tokenFile.path,
+                  })
+                : localRemoteStore(remote.credentialFile, remote.tokenFile, nodeStateFileSystem),
+            accounts: systemAgentAccounts(systemHostOf(runtime)),
+            writeDescriptor: (fd, value) => {
+              writeAllSync(fd, value);
+            },
+            writeServiceFile: (file, contents) => {
+              mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
+              const written = replaceStateFileSync({
+                path: file,
+                contents: Buffer.from(contents, 'utf8'),
+                mode: 0o644,
+              });
+              if (written.kind === 'not-replaced') throw written.cause;
+            },
+          },
+          runtime.env.HOME,
+        ),
+      mcpRemoteWarning,
+    ),
+    {
+      env: runtime.env,
+      platform: runtime.platform,
+      stderr: runtime.stderr,
+      systemInstallation: systemHostOf(runtime).installed,
+    },
+  );
+};
+
+const successfulResultKinds = new Set([
+  'accepted',
+  'credentials',
+  'decided',
+  'exported',
+  'history',
+  'invalidated',
+  'listed',
+  'recovery-codes-replaced',
+  'replaced',
+  'revoked',
+  'self',
+  'verified',
+  'visible',
+]);
+
+const receiptResultKinds = new Set<ControlChangeCredentialReceipt['kind']>([
+  'issued',
+  'pending',
+  'not-issued',
+]);
+
+const expiresAt = (duration: string | undefined): string | undefined => {
+  if (duration === undefined) return undefined;
+  const milliseconds = durationMilliseconds(duration);
+  return milliseconds === undefined ? undefined : new Date(Date.now() + milliseconds).toISOString();
+};
+
+const secretOutputUnavailable = (runtime: CuratedRuntime): number => {
+  output(runtime, { kind: 'command-failed', code: 'SECRET_OUTPUT_UNAVAILABLE' });
+  runtime.stderr.write(
+    'The credential secret is shown only on a terminal. Keep stderr on a terminal or pass --output-fd <fd>.\n',
+  );
+  return integrationExitCodes.rejection;
+};
+
+const issuanceSecretShown = (
+  runtime: CuratedRuntime,
+  connection: CuratedConnection,
+  credentialId: string,
+  secretOutput: SecretOutput,
+): Effect.Effect<boolean> =>
+  revealIssuanceSecret(connection, credentialId).pipe(
+    Effect.map((secret) => secret !== undefined && deliverSecret(runtime, secret, secretOutput)),
+  );
+
+const issuanceSecretLost = (runtime: CuratedRuntime, credentialId: string): number => {
+  output(runtime, { kind: 'credential-reveal-failed', credentialId });
+  runtime.stderr.write(
+    `The credential secret could not be shown. Revoke the credential with: stendar credential revoke ${credentialId}\n`,
+  );
+  return integrationExitCodes.protocolError;
+};
+
+const issueCredential = (
+  command: Extract<CuratedCommand, { readonly kind: 'credential-issue' }>,
+  runtime: CuratedRuntime,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    if (command.secretOutput.kind === 'unavailable') return secretOutputUnavailable(runtime);
+    const expiration = expiresAt(command.expiresIn);
+    if (command.expiresIn !== undefined && expiration === undefined) {
+      output(runtime, { kind: 'command-failed', code: 'INVALID_DURATION' });
+      runtime.stderr.write('expires-in must use a positive m, h, or d duration\n');
+      return 2;
+    }
+    const acceptance = yield* createAndAcceptControlChange(connection, {
+      proposal: {
+        kind: 'issue_credential',
+        principalKind: command.principalKind,
+        displayName: command.name,
+        scopes: [...command.scopes],
+        ...(expiration === undefined ? {} : { expiresAt: expiration }),
+      },
+      keyPrefix: 'credential',
+    });
+    if (acceptance.kind === 'rejected') return refused(runtime, acceptance.result);
+    if (acceptance.kind === 'malformed') return malformed(runtime);
+    const { requestId } = acceptance;
+    if (acceptance.kind === 'pending') {
+      output(runtime, { kind: 'credential-issue-pending', requestId });
+      runtime.stderr.write(
+        acceptance.reason === 'unassigned'
+          ? 'Credential issuance is pending. Configure a route with: stendar routes set global --primary self\n'
+          : 'Credential issuance is pending for the assigned human.\n',
+      );
+      return 0;
+    }
+    const decided = record(acceptance.decision);
+    const credentialId = text(decided?.credentialId);
+    if (decided?.kind !== 'decided' || credentialId === undefined) return malformed(runtime);
+    if (!(yield* issuanceSecretShown(runtime, connection, credentialId, command.secretOutput))) {
+      return issuanceSecretLost(runtime, credentialId);
+    }
+    output(runtime, { kind: 'credential-issued', credentialId, requestId });
+    return 0;
+  });
+
+const acceptanceKinds: Readonly<Record<ControlChangeKindV2, true>> = {
+  issue_credential: true,
+  change_credential_scopes: true,
+  change_route_management_grant: true,
+  create_standing_authorization: true,
+  change_policy: true,
+  grant_emergency_authority: true,
+  change_valuation_settings: true,
+  change_capability_controls: true,
+};
+
+const isAcceptanceKind = (kind: string): kind is ControlChangeKindV2 =>
+  Object.hasOwn(acceptanceKinds, kind);
+
+const confirmAcceptanceTerms = (
+  runtime: StandingAuthorizationsRuntime & CapabilityControlsRuntime,
+  input: {
+    readonly requestId: string;
+    readonly proposal: RecordValue | undefined;
+    readonly readPrompt: unknown;
+    readonly standingAuthorizationProof: AcceptanceProof | undefined;
+  },
+): Effect.Effect<AcceptanceConfirmation> => {
+  const kind = text(input.proposal?.kind);
+  if (kind === undefined) return Effect.succeed({ kind: 'refused', exitCode: malformed(runtime) });
+  if (!isAcceptanceKind(kind)) {
+    return Effect.succeed({
+      kind: 'refused',
+      exitCode: refuseRequestAcceptance(runtime, {
+        requestId: input.requestId,
+        confirmation: 'kind-not-shown',
+        phrase: 'yes',
+      }),
+    });
+  }
+  const parsed = ControlChangeProposalV2WireSchema.safeParse(input.proposal);
+  if (!parsed.success) return Effect.succeed({ kind: 'refused', exitCode: malformed(runtime) });
+  const proposal = parsed.data;
+  switch (proposal.kind) {
+    case 'create_standing_authorization':
+      return Effect.succeed(
+        input.standingAuthorizationProof === undefined
+          ? { kind: 'refused', exitCode: malformed(runtime) }
+          : { kind: 'proceed', proof: input.standingAuthorizationProof },
+      );
+    case 'change_capability_controls':
+      return confirmCapabilityControlsAcceptance(runtime, { requestId: input.requestId, proposal });
+    case 'change_valuation_settings':
+      return confirmValuationAcceptance(runtime, { requestId: input.requestId, proposal });
+    case 'issue_credential':
+    case 'change_credential_scopes':
+    case 'change_route_management_grant':
+    case 'change_policy':
+    case 'grant_emergency_authority':
+      return confirmRequestTermsAcceptance(runtime, {
+        requestId: input.requestId,
+        proposal,
+        readPrompt: input.readPrompt,
+      });
+  }
+};
+
+const requestsDecide = (
+  command: Extract<CuratedCommand, { readonly kind: 'requests-decide' }>,
+  runtime: StandingAuthorizationsRuntime & CapabilityControlsRuntime,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const opened = yield* changeState(
+      connection,
+      succeededOrReported,
+      'authority.control-change.read',
+      {
+        requestId: command.requestId,
+      },
+    );
+    const visible = record(opened);
+    const request = record(visible?.request);
+    if (visible === undefined || containsSecretField(opened)) return malformed(runtime);
+    if (visible.kind !== 'visible' || request === undefined) {
+      output(runtime, opened);
+      return resultExitCode(opened, successfulResultKinds);
+    }
+    if (
+      command.outcome === 'accepted' &&
+      record(request.proposal)?.kind === 'issue_credential' &&
+      command.secretOutput.kind === 'unavailable'
+    ) {
+      return secretOutputUnavailable(runtime);
+    }
+    const proposed = record(request.proposal);
+    const acceptsStandingAuthorization =
+      command.outcome === 'accepted' && proposed?.kind === 'create_standing_authorization';
+    let standingAuthorizationProof: AcceptanceProof | undefined;
+    if (acceptsStandingAuthorization) {
+      const document = standingAuthorizationDocument(proposed.document);
+      if (document === undefined) return malformed(runtime);
+      const interrupted = yield* confirmStandingAuthorizationAcceptance({
+        requestId: command.requestId,
+        proposal: request.proposal,
+        document,
+        stderr: runtime.stderr,
+        terminal: runtime.input,
+        confirmedNoLimit: command.confirmedNoLimit,
+        question: literal('Accept this standing authorization?'),
+      });
+      if (interrupted.kind === 'unavailable') {
+        return refuseRequestAcceptance(runtime, {
+          requestId: command.requestId,
+          confirmation: interrupted.confirmation,
+          phrase: 'yes',
+        });
+      }
+      if (interrupted.kind === 'interrupted')
+        return refusedByInterrupt(runtime, interrupted.refusal);
+      standingAuthorizationProof = interrupted.proof;
+    }
+    const assigned = assignment(request);
+    if (assigned === undefined) return malformed(runtime);
+    if (assigned === null) {
+      const expectedRecordVersion = integer(request.recordVersion);
+      const expectedRevisionDigest = text(request.revisionDigest);
+      if (expectedRecordVersion === undefined || expectedRevisionDigest === undefined) {
+        return malformed(runtime);
+      }
+      const retried = yield* changeState(
+        connection,
+        succeededOrReported,
+        'authority.routing.retry',
+        {
+          requestId: command.requestId,
+          expectedRecordVersion,
+          expectedRevisionDigest,
+        },
+      );
+      const retry = record(retried);
+      if (retry === undefined || containsSecretField(retried)) return malformed(runtime);
+      if (retry.kind !== 'assigned' && retry.kind !== 'assignment-exists') {
+        output(runtime, retried);
+        return resultExitCode(retried, successfulResultKinds);
+      }
+    }
+    const refreshed = yield* changeState(
+      connection,
+      succeededOrReported,
+      'authority.control-change.read',
+      {
+        requestId: command.requestId,
+      },
+    );
+    const refreshedRequest = record(record(refreshed)?.request);
+    if (refreshedRequest === undefined) return malformed(runtime);
+    const proposal = record(refreshedRequest.proposal);
+    if (
+      command.outcome === 'accepted' &&
+      !isDeepStrictEqual(refreshedRequest.proposal, request.proposal)
+    ) {
+      runtime.stderr.write('The request changed after it was shown. Run the command again.\n');
+      output(runtime, { kind: 'command-failed', code: 'REQUEST_CHANGED' });
+      return 2;
+    }
+    let decision: RequestDecision = { outcome: 'rejected' };
+    if (command.outcome === 'accepted') {
+      const confirmation = yield* confirmAcceptanceTerms(runtime, {
+        requestId: command.requestId,
+        proposal,
+        readPrompt: record(refreshed)?.prompt,
+        standingAuthorizationProof,
+      });
+      if (confirmation.kind === 'refused') return confirmation.exitCode;
+      decision = { outcome: 'accepted', proof: confirmation.proof };
+    }
+    const result = yield* decide(connection, refreshedRequest, decision);
+    const decided = record(result);
+    if (decided === undefined || decided.kind === 'malformed') return malformed(runtime);
+    const credentialId = text(decided.credentialId);
+    if (
+      command.outcome === 'accepted' &&
+      proposal?.kind === 'issue_credential' &&
+      decided.kind === 'decided' &&
+      credentialId !== undefined
+    ) {
+      if (!(yield* issuanceSecretShown(runtime, connection, credentialId, command.secretOutput))) {
+        return issuanceSecretLost(runtime, credentialId);
+      }
+    }
+    if (containsSecretField(result)) return malformed(runtime);
+    output(runtime, result);
+    return resultExitCode(result, successfulResultKinds);
+  });
+
+const routeSelector = (selector: string): unknown => {
+  if (selector === 'global') return { kind: 'global' };
+  const separator = selector.indexOf(':');
+  if (separator < 1) return { kind: selector };
+  const kind = selector.slice(0, separator);
+  const value = selector.slice(separator + 1);
+  if (kind === 'control_change_category') return { kind, category: value };
+  if (kind === 'account') return { kind, accountId: value };
+  if (kind === 'connector') return { kind, connectorInstallationId: value };
+  if (kind === 'effect_type') return { kind, effectType: value };
+  if (kind === 'workspace') return { kind, workspaceId: value };
+  return { kind };
+};
+
+const freshChallenge = (
+  connection: CuratedConnection,
+  operation: string,
+  materialVersions: Readonly<Record<string, number>>,
+): Effect.Effect<{ readonly challengeId: string; readonly signature: string }, unknown> =>
+  Effect.gen(function* () {
+    const challenge = yield* Effect.tryPromise({
+      try: () => connection.beginFreshChallenge(operation, materialVersions),
+      catch: (cause) => cause,
+    });
+    const begun = record(challenge);
+    const challengeId = text(begun?.challengeId);
+    const challengeBytes = text(begun?.challenge);
+    if (begun?.kind !== 'challenge' || challengeId === undefined || challengeBytes === undefined) {
+      return yield* Effect.fail(new Error('fresh challenge unavailable'));
+    }
+    return {
+      challengeId,
+      signature: connection.decisionSignature({
+        challengeId,
+        challenge: challengeBytes,
+        operation,
+        materialVersions,
+      }),
+    };
+  });
+
+const setGlobalRoute = (
+  runtime: CuratedRuntime,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const listed = record(
+      yield* changeState(connection, succeededOrReported, 'authority.routes.list', {}),
+    );
+    const routes = Array.isArray(listed?.routes) ? listed.routes : [];
+    const current = routes.map(record).find((route) => record(route?.selector)?.kind === 'global');
+    const parsedRevision = current === undefined ? null : integer(current.revision);
+    if (current !== undefined && parsedRevision === undefined) return malformed(runtime);
+    const expectedRevision = parsedRevision ?? null;
+    const mutation = {
+      operation: 'authority.route.replace' as const,
+      selector: { kind: 'global' as const },
+      expectedRevision,
+      primaryHumanId: connection.session.humanId,
+      fallback: { kind: 'none' as const },
+    };
+    const material = routeMutationMaterial(mutation);
+    if ('kind' in material) return malformed(runtime);
+    const challenge = yield* freshChallenge(connection, mutation.operation, material);
+    return yield* simple(
+      runtime,
+      connection,
+      'authority.routes.replace',
+      {
+        selector: mutation.selector,
+        expectedRevision,
+        primaryHumanId: mutation.primaryHumanId,
+        fallback: mutation.fallback,
+        challengeId: challenge.challengeId,
+        signature: challenge.signature,
+      },
+      successfulResultKinds,
+    );
+  });
+
+const recoveryCodeChange = (
+  runtime: CuratedRuntime,
+  connection: CuratedConnection,
+  kind: 'replace' | 'invalidate',
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const self = record(
+      yield* changeState(connection, succeededOrReported, 'identity.self.read', {}),
+    );
+    const active = self?.recoveryCodeSet === null ? null : record(self?.recoveryCodeSet);
+    const expectedVersion = active === null ? 0 : integer(active?.version);
+    if (expectedVersion === undefined) return malformed(runtime);
+    const operation =
+      kind === 'replace'
+        ? 'identity.recovery-code-set.replace'
+        : 'identity.recovery-code-set.invalidate';
+    const material: Readonly<Record<string, number>> =
+      kind === 'replace'
+        ? { expectedVersion }
+        : recoveryCodeSetInvalidationMaterial({
+            setId: text(active?.setId) ?? '',
+            version: expectedVersion,
+          });
+    if (kind === 'invalidate' && active === null) {
+      output(runtime, { kind: 'rejected', reason: 'missing' });
+      return 2;
+    }
+    const challenge = yield* freshChallenge(connection, operation, material);
+    const operationId =
+      kind === 'replace' ? 'identity.recovery-codes.replace' : 'identity.recovery-codes.invalidate';
+    const input =
+      kind === 'replace'
+        ? {
+            expectedVersion,
+            challengeId: challenge.challengeId,
+            signature: challenge.signature,
+          }
+        : {
+            setId: text(active?.setId),
+            version: expectedVersion,
+            challengeId: challenge.challengeId,
+            signature: challenge.signature,
+          };
+    const result = yield* changeState(connection, succeededOrReported, operationId, input);
+    const response = record(result);
+    if (response === undefined) return malformed(runtime);
+    if (kind === 'replace' && response.kind === 'recovery-codes-replaced') {
+      if (
+        !Array.isArray(response.codes) ||
+        !response.codes.every((code) => typeof code === 'string')
+      ) {
+        return malformed(runtime);
+      }
+      runtime.stderr.write('Recovery codes, shown once:\n');
+      for (const code of response.codes) runtime.stderr.write(`${code}\n`);
+      output(runtime, {
+        kind: response.kind,
+        count: response.count,
+        version: response.version,
+      });
+      return 0;
+    }
+    if (containsSecretField(response)) return malformed(runtime);
+    output(runtime, response);
+    return resultExitCode(response, successfulResultKinds);
+  });
+
+const run = (
+  command: CuratedCommand,
+  runtime: ConnectionsRuntime & ConnectionsOutput,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> => {
+  if (isActionsCommand(command)) return runActionsCommand(command, runtime, connection);
+  if (isProposalsCommand(command)) return runProposalsCommand(command, runtime, connection);
+  if (isEmergencyCommand(command)) return runEmergencyCommand(command, runtime, connection);
+  if (isApprovalSettingsCommand(command)) {
+    return runApprovalSettingsCommand(command, runtime, connection);
+  }
+  if (isStandingAuthorizationsCommand(command)) {
+    return runStandingAuthorizationsCommand(command, runtime, connection);
+  }
+  if (isPolicyCommand(command)) return runPolicyCommand(command, runtime, connection);
+  if (isBooksCommand(command)) return runBooksCommand(command, runtime, connection);
+  if (isExchangeCommand(command)) return runExchangeCommand(command, runtime, connection);
+  if (isCapabilityControlsCommand(command)) {
+    return runCapabilityControlsCommand(command, runtime, connection);
+  }
+  if (isValuationCommand(command)) return runValuationCommand(command, runtime, connection);
+  if (isConnectionsCommand(command)) return runConnectionsCommand(command, runtime, connection);
+  switch (command.kind) {
+    case 'credential-issue':
+      return issueCredential(command, runtime, connection);
+    case 'credential-list':
+      return simple(runtime, connection, 'identity.credentials.list', {}, successfulResultKinds);
+    case 'credential-revoke':
+      return simple(
+        runtime,
+        connection,
+        'identity.credential.revoke',
+        { credentialId: command.credentialId },
+        successfulResultKinds,
+      );
+    case 'requests-list':
+      return simple(
+        runtime,
+        connection,
+        'authority.control-change.list',
+        {},
+        successfulResultKinds,
+      );
+    case 'requests-show':
+      return simple(
+        runtime,
+        connection,
+        'authority.control-change.read',
+        { requestId: command.requestId },
+        successfulResultKinds,
+      );
+    case 'requests-receipt':
+      return simple(
+        runtime,
+        connection,
+        'authority.control-change.credential-receipt',
+        { requestId: command.requestId },
+        receiptResultKinds,
+      );
+    case 'requests-decide':
+      return requestsDecide(command, runtime, connection);
+    case 'routes-list':
+      return simple(runtime, connection, 'authority.routes.list', {}, successfulResultKinds);
+    case 'routes-history':
+      return simple(
+        runtime,
+        connection,
+        'authority.routes.history',
+        { selector: routeSelector(command.selector) },
+        successfulResultKinds,
+      );
+    case 'routes-set-global-self':
+      return setGlobalRoute(runtime, connection);
+    case 'recovery-codes-replace':
+      return recoveryCodeChange(runtime, connection, 'replace');
+    case 'recovery-codes-invalidate':
+      return recoveryCodeChange(runtime, connection, 'invalidate');
+    case 'audit-read':
+      return simple(
+        runtime,
+        connection,
+        'audit.read',
+        {
+          limit: command.limit ?? 50,
+          ...(command.cursor === undefined ? {} : { cursor: command.cursor }),
+        },
+        successfulResultKinds,
+      );
+    case 'audit-verify':
+      return simple(runtime, connection, 'audit.verify', {}, successfulResultKinds);
+    case 'audit-export':
+      return simple(runtime, connection, 'audit.export', {}, successfulResultKinds);
+    case 'daemon-start':
+    case 'daemon-stop':
+    case 'daemon-status':
+      return Effect.sync(() => {
+        output(runtime, { kind: 'command-failed', code: 'DAEMON_LIFECYCLE_PORT_REQUIRED' });
+        runtime.stderr.write('daemon lifecycle requires the installation process adapter\n');
+        return 3;
+      });
+  }
+};
+
+const outcomeCheck = (command: CuratedCommand): string => {
+  switch (command.kind) {
+    case 'credential-issue':
+      return 'This command sent no accept, so it issued no credential. Check whether it created a request with: stendar requests list. If it shows a pending request to issue this credential, accept or reject that request with: stendar requests decide <request-id> --accept or --reject. Run the command again only if no such request is pending.';
+    case 'credential-revoke':
+      return checkWith('stendar credential list');
+    case 'requests-decide':
+      return checkWith(`stendar requests show ${command.requestId}`);
+    case 'routes-set-global-self':
+      return checkWith('stendar routes list');
+    case 'recovery-codes-replace':
+      return 'A set that this replace stored cannot be shown again, so run stendar recovery-codes replace again to get a set you have seen.';
+    case 'recovery-codes-invalidate':
+      return 'Run stendar recovery-codes invalidate again to make sure the set is invalid.';
+    case 'audit-export':
+      return 'Run stendar audit export again. Another export writes another file and changes no authority.';
+    case 'actions-cancel':
+      return checkWith(`stendar actions show ${command.actionId}`);
+    case 'restart-hold-set':
+      return checkWith('stendar restart-hold show');
+    case 'proposals-decide':
+    case 'proposals-retry-routing':
+      return checkWith(`stendar actions show ${command.actionId}`);
+    case 'proposals-review':
+      return checkWith('stendar proposals list');
+    case 'emergency-stop':
+    case 'emergency-resume':
+    case 'emergency-authority':
+      return checkWith('stendar emergency list');
+    case 'emergency-self-stop':
+      return 'Run the same stendar emergency self-stop command again, because stendar emergency list does not show this setting to a human. Running it again asks only for the same setting.';
+    case 'approval-settings-set':
+      return checkWith('stendar approval-settings show');
+    case 'card-cap-set':
+      return checkWith('stendar approval-settings card-cap show');
+    case 'standing-authorizations-request':
+    case 'standing-authorizations-revoke':
+      return checkWith('stendar standing-authorizations list');
+    case 'policy-request':
+      return checkWith('stendar requests list');
+    case 'exchange-plan':
+      return 'The daemon may have stored a plan. A stored plan stays inert and moves no money, and no command lists stored plans. Running stendar exchange plan again stores another plan, so propose only a plan ID and digest that a command printed, with: stendar exchange propose <plan-id> --digest <plan-digest>.';
+    case 'exchange-propose':
+      return checkWith('stendar actions list');
+    case 'capability-controls-enable-live':
+    case 'capability-controls-request':
+    case 'capability-controls-narrow':
+    case 'capability-controls-disable':
+      return checkWith(`stendar capability-controls show ${command.bindingId}`);
+    case 'valuation-parity-off':
+    case 'valuation-parity-request-on':
+      return checkWith('stendar valuation show');
+    case 'connections-add':
+    case 'connections-fulfill':
+    case 'connections-decline':
+      return checkWith('stendar connections requests');
+    case 'connections-refresh':
+    case 'connections-disconnect':
+      return checkWith(`stendar connections show ${command.connectionId}`);
+    case 'actions-list':
+    case 'actions-show':
+    case 'approval-settings-show':
+    case 'card-cap-show':
+    case 'audit-read':
+    case 'audit-verify':
+    case 'books-balances':
+    case 'books-list':
+    case 'capability-controls-show':
+    case 'connections-list':
+    case 'connections-requests':
+    case 'connections-show':
+    case 'credential-list':
+    case 'daemon-start':
+    case 'daemon-status':
+    case 'daemon-stop':
+    case 'emergency-list':
+    case 'policy-show':
+    case 'proposals-list':
+    case 'requests-list':
+    case 'requests-receipt':
+    case 'requests-show':
+    case 'restart-hold-show':
+    case 'routes-history':
+    case 'routes-list':
+    case 'standing-authorizations-list':
+    case 'valuation-show':
+      return 'This command only reads, so you can run it again.';
+    default:
+      return command satisfies never;
+  }
+};
+
+const lostAnswerCheck = (command: CuratedCommand, unknown: InvocationOutcomeUnknown): string => {
+  const check =
+    unknown.createdRequestId === undefined
+      ? outcomeCheck(command)
+      : createdRequestCheck(unknown.createdRequestId);
+  return unknown.credentialRequestId === undefined
+    ? check
+    : `${check} ${credentialReceiptCheck(unknown.credentialRequestId)}`;
+};
+
+const knownRequestId = (command: CuratedCommand): string | undefined =>
+  command.kind === 'requests-decide' ||
+  command.kind === 'connections-fulfill' ||
+  command.kind === 'connections-decline'
+    ? command.requestId
+    : undefined;
+
+export const executeCuratedCommand = async (
+  command: CuratedCommand,
+  runtime: ConnectionsRuntime,
+): Promise<number> => {
+  const printed: string[] = [];
+  const afterOutput: string[] = [];
+  const collecting: ConnectionsRuntime & ConnectionsOutput = {
+    ...runtime,
+    stdout: {
+      write: (text: string) => {
+        printed.push(text);
+      },
+    },
+    afterOutput: (text) => {
+      afterOutput.push(text);
+    },
+  };
+  let connection: CuratedConnection | undefined;
+  const withdrawCutOff = reportOnCutOff(() => {
+    writeCommandResults(runtime.stdout, {
+      printed: printed.splice(0),
+      exitCode: integrationExitCodes.outcomeUnknown,
+      connection,
+    });
+  });
+  const exitCode = await Effect.runPromise(
+    Effect.gen(function* () {
+      const connected = yield* Effect.tryPromise({
+        try: () => Promise.resolve(runtime.connect()),
+        catch: (cause) => cause,
+      });
+      connection = connected;
+      return yield* run(command, collecting, connected);
+    }).pipe(
+      Effect.ensuring(
+        isConnectionsCommand(command) ? releaseConnectionsInput(runtime.input?.stdin) : Effect.void,
+      ),
+      Effect.catchCause((cause) =>
+        Effect.sync(() => {
+          const failure = Cause.squash(cause);
+          if (failure instanceof InvocationOutcomeUnknown) {
+            return reportOutcomeUnknown(
+              collecting,
+              failure,
+              lostAnswerCheck(command, failure),
+              knownRequestId(command),
+            );
+          }
+          if (failure instanceof TerminationReceived) {
+            output(collecting, { kind: 'command-failed', code: 'STOPPED' });
+            runtime.stderr.write(`${stoppedText(failure)}\n`);
+            return failure.exitCode;
+          }
+          const connectionFailure = connectionFailureReport(failure);
+          if (connectionFailure !== undefined) {
+            output(collecting, { kind: 'command-failed', code: connectionFailure.code });
+            runtime.stderr.write(`${connectionFailure.text}\n`);
+            return integrationExitCodes.connectionFailure;
+          }
+          output(collecting, { kind: 'command-failed', code: 'PROTOCOL_ERROR' });
+          runtime.stderr.write('curated command failed\n');
+          return 3;
+        }),
+      ),
+      exitingOnTermination,
+    ),
+  );
+  withdrawCutOff();
+  writeCommandResults(runtime.stdout, { printed, exitCode, connection });
+  for (const text of afterOutput) runtime.stderr.write(text);
+  return exitCode;
+};

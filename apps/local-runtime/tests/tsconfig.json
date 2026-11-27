@@ -1,0 +1,5 @@
+{
+  "extends": ["../tsconfig.json", "@stendar/typescript-config/test.json"],
+  "include": ["../src", "../scripts", "."],
+  "exclude": ["../node_modules", "../dist", "fixtures/redesign/compile-fail"]
+}

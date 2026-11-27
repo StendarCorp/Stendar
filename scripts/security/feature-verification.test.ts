@@ -1,0 +1,262 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  checkFeatureVerification,
+  featureChanges,
+  runFeatureVerificationCheck,
+} from '../ci/feature-verification.ts';
+import { matching } from '../../tests/matchers.js';
+
+const featureMap = '.agents/skills/verify-stendar/features/demo.md';
+const scenario = 'tooling/verify-stendar/src/scenarios/demo.ts';
+const repositories: string[] = [];
+
+afterEach(() => {
+  for (const repository of repositories.splice(0)) rmSync(repository, { recursive: true });
+});
+
+function modules(namespaces: string[]) {
+  return JSON.stringify({
+    modules: [
+      { id: 'cli-integration', roots: ['interfaces/cli/src/integration'] },
+      { id: 'package-cli', roots: ['interfaces/cli/src/cli.ts'] },
+      { id: 'package-mcp', roots: ['ai/mcp'] },
+      {
+        id: 'control-doctor',
+        roots: ['control/src/doctor'],
+        registrations: namespaces.map((namespace) => ({
+          namespace,
+          sourcePath: 'control/src/doctor/operations.ts',
+          targetInterface: 'control/src/doctor/index.ts',
+          registeredByModuleId: 'control-doctor',
+        })),
+      },
+    ],
+  });
+}
+
+const commandsV1 = [
+  'export const register = (program) => {',
+  "  program.command('status').option('--json');",
+  '};',
+  '',
+].join('\n');
+
+function repository() {
+  const cwd = mkdtempSync(join(tmpdir(), 'stendar-feature-verification-'));
+  repositories.push(cwd);
+  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const write = (path: string, value: string) => {
+    mkdirSync(join(cwd, path, '..'), { recursive: true });
+    writeFileSync(join(cwd, path), value);
+  };
+  const commit = (message = 'fixture') => {
+    git('add', '-A');
+    git(
+      '-c',
+      'user.name=Stendar',
+      '-c',
+      'user.email=216351538+StendarCorp@users.noreply.github.com',
+      '-c',
+      'core.hooksPath=/dev/null',
+      'commit',
+      '-qm',
+      message,
+    );
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q', '--initial-branch=main');
+  write('scripts/ci/modules.json', modules(['doctor.read']));
+  write('interfaces/cli/src/integration/register.ts', commandsV1);
+  write('interfaces/cli/src/integration/tests/register.test.ts', "program.command('fixture');\n");
+  write(
+    'ai/mcp/src/server.ts',
+    "const STATUS_TOOL = 'stendar_status';\nregisterTool(STATUS_TOOL);\n",
+  );
+  const base = commit();
+  const check = (head: string) =>
+    runFeatureVerificationCheck({
+      cwd,
+      mergeBase: base,
+      head,
+      base,
+      changedPaths: git('diff', '--no-renames', '--name-only', `${base}..${head}`)
+        .split('\n')
+        .filter(Boolean),
+    });
+  return { write, commit, check };
+}
+
+describe('feature changes the runtime verifier must cover', () => {
+  it('fails a new CLI command that adds no feature map or scenario', () => {
+    const repo = repository();
+    repo.write(
+      'interfaces/cli/src/integration/register.ts',
+      commandsV1.replace("--json');", "--json');\n  program.command('demo');"),
+    );
+    expect(repo.check(repo.commit())).toMatchObject({
+      changes: ['CLI command declarations in interfaces/cli/src/integration/register.ts'],
+      failures: [
+        matching.stringContaining(
+          'with the maintain-verification-skill skill, or give the reason the verifier needs no change in a "Verifier-Exemption: <reason>" commit trailer.',
+        ),
+      ],
+    });
+  });
+
+  it('treats a changed option as a changed command', () => {
+    const repo = repository();
+    repo.write(
+      'interfaces/cli/src/integration/register.ts',
+      commandsV1.replace('--json', '--yaml'),
+    );
+    expect(repo.check(repo.commit()).failures).toHaveLength(1);
+  });
+
+  it('fails a new MCP tool', () => {
+    const repo = repository();
+    repo.write(
+      'ai/mcp/src/server.ts',
+      "const STATUS_TOOL = 'stendar_status';\nregisterTool(STATUS_TOOL);\nregisterTool('stendar_demo');\n",
+    );
+    expect(repo.check(repo.commit())).toMatchObject({
+      changes: ['MCP tool declarations in ai/mcp/src/server.ts'],
+      failures: [matching.any(String)],
+    });
+  });
+
+  it('fails an MCP tool whose input schema changed', () => {
+    const repo = repository();
+    repo.write(
+      'ai/mcp/src/server.ts',
+      "const STATUS_TOOL = 'stendar_status';\nregisterTool(STATUS_TOOL);\n  inputSchema: StatusInput,\n",
+    );
+    expect(repo.check(repo.commit()).changes).toEqual([
+      'MCP tool declarations in ai/mcp/src/server.ts',
+    ]);
+  });
+
+  it('fails a new operation contract', () => {
+    const repo = repository();
+    repo.write('scripts/ci/modules.json', modules(['doctor.read', 'doctor.repair']));
+    expect(repo.check(repo.commit())).toMatchObject({
+      changes: ['operation contract doctor.repair'],
+      failures: [matching.any(String)],
+    });
+  });
+
+  it('fails a new top-level command in the legacy CLI module', () => {
+    const repo = repository();
+    repo.write(
+      'interfaces/cli/src/cli.ts',
+      "program.command('local');\nprogram.command('demo');\n",
+    );
+    expect(repo.check(repo.commit()).changes).toEqual([
+      'CLI command declarations in interfaces/cli/src/cli.ts',
+    ]);
+  });
+
+  it('still sees a new command when the change also drops its module root from the module data', () => {
+    const repo = repository();
+    repo.write(
+      'interfaces/cli/src/integration/register.ts',
+      commandsV1.replace("--json');", "--json');\n  program.command('demo');"),
+    );
+    repo.write(
+      'scripts/ci/modules.json',
+      modules(['doctor.read']).replace('"interfaces/cli/src/integration"', '"elsewhere"'),
+    );
+    expect(repo.check(repo.commit()).changes).toEqual([
+      'CLI command declarations in interfaces/cli/src/integration/register.ts',
+    ]);
+  });
+
+  it('passes a change inside a command that leaves its declarations alone', () => {
+    const repo = repository();
+    repo.write(
+      'interfaces/cli/src/integration/register.ts',
+      commandsV1.replace('};', '  const unused = 1;\n};'),
+    );
+    expect(repo.check(repo.commit())).toMatchObject({ changes: [], failures: [] });
+  });
+
+  it('ignores commands declared in tests', () => {
+    const repo = repository();
+    repo.write(
+      'interfaces/cli/src/integration/tests/register.test.ts',
+      "program.command('fixture');\nprogram.command('another');\n",
+    );
+    expect(repo.check(repo.commit())).toMatchObject({ changes: [], failures: [] });
+  });
+
+  it('passes a new command that adds both a feature map and a scenario', () => {
+    const repo = repository();
+    repo.write(
+      'interfaces/cli/src/integration/register.ts',
+      commandsV1.replace("--json');", "--json');\n  program.command('demo');"),
+    );
+    repo.write(featureMap, '# Demo\n');
+    repo.write(scenario, 'export const demoScenario = {};\n');
+    expect(repo.check(repo.commit())).toMatchObject({
+      featureMapChanged: true,
+      scenarioChanged: true,
+      failures: [],
+    });
+  });
+
+  it('passes a new command whose commit gives a reason the verifier needs no change', () => {
+    const repo = repository();
+    repo.write(
+      'interfaces/cli/src/integration/register.ts',
+      commandsV1.replace("--json');", "--json');\n  program.command('demo');"),
+    );
+    const head = repo.commit(
+      'feat(cli): add demo\n\nVerifier-Exemption: demo prints a constant and touches no state',
+    );
+    expect(repo.check(head)).toMatchObject({
+      exemptions: ['demo prints a constant and touches no state'],
+      failures: [],
+    });
+  });
+});
+
+describe('feature verification coverage', () => {
+  const changes = ['operation contract doctor.repair'];
+
+  it('requires a scenario as well as a feature map', () => {
+    expect(
+      checkFeatureVerification({ changedPaths: [featureMap], changes, exemptions: [] }).failures,
+    ).toHaveLength(1);
+  });
+
+  it('does not count the feature map index alone as a feature map', () => {
+    expect(
+      checkFeatureVerification({
+        changedPaths: ['.agents/skills/verify-stendar/features/README.md', scenario],
+        changes,
+        exemptions: [],
+      }).failures,
+    ).toHaveLength(1);
+  });
+
+  it('requires a feature map as well as a scenario', () => {
+    expect(
+      checkFeatureVerification({ changedPaths: [scenario], changes, exemptions: [] }).failures,
+    ).toHaveLength(1);
+  });
+
+  it('counts an operation contract whose registration entry changed', () => {
+    const entry = (sourcePath: string) =>
+      new Map([['doctor.read', JSON.stringify({ sourcePath })]]);
+    expect(
+      featureChanges({
+        changedPaths: [],
+        before: { operations: entry('control/src/doctor/a.ts'), interfaces: new Map() },
+        after: { operations: entry('control/src/doctor/b.ts'), interfaces: new Map() },
+      }),
+    ).toEqual(['operation contract doctor.read']);
+  });
+});

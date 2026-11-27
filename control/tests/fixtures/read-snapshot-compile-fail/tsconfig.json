@@ -1,0 +1,13 @@
+{
+  "extends": "@stendar/typescript-config/base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": [
+    "replace-without-recheck.ts",
+    "replace-with-forged-recheck.ts",
+    "replace-with-other-subject.ts",
+    "minted-proof.ts"
+  ]
+}

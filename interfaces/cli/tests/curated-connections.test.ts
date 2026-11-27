@@ -1,0 +1,3234 @@
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable, Writable } from 'node:stream';
+import { Command } from 'commander';
+import { Effect, Fiber, Schema } from 'effect';
+import { assert, describe, expect, it, vi } from 'vitest';
+import {
+  executeCuratedCommand,
+  registerCuratedCommands,
+  type CuratedCommand,
+  type CuratedConnection,
+} from '../src/integration/curated.js';
+import {
+  isConnectionsCommand,
+  registerConnectionsCommands,
+  runConnectionsCommand,
+  type ConnectionsCommand,
+  type ConnectionsInput,
+  type ConnectionsRuntime,
+} from '../src/integration/curated-connections.js';
+import {
+  forbiddenSecretMessage,
+  readCommandSecret,
+  readProtectedLine,
+  type SecretInputStream,
+} from '../src/integration/secret-input.js';
+import { failureEnvelope } from './failure-envelope.js';
+import {
+  connectionLostAnswer,
+  expectOutcomeUnknown,
+  operationRecover,
+  outcomeUnknownAt,
+  outcomeUnknownCases,
+  refusedBeforeHandler,
+  timedOutAnswer,
+  transportLostAfterWrite,
+  type WriteFailure,
+} from './outcome-unknown.js';
+import {
+  PipedInput,
+  trackSecretAllocations,
+  trackSecretBuffers,
+  UnreadInput,
+} from './passphrase-terminal-harness.js';
+
+const jsonRecord = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown));
+const printedField = (text: string, ...path: readonly string[]): unknown =>
+  path.reduce<unknown>((value, key) => jsonRecord(value)[key], JSON.parse(text));
+const printedItems = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ items: Schema.Array(Schema.Unknown) })),
+);
+
+const sharedKeyRiskLine =
+  'Another tool or Stendar instance that uses this key can place orders that Stendar cannot see. Use a key created only for Stendar.';
+const keyCanTransferLine =
+  'This key can move funds out of Coinbase. Stendar never uses that permission. A view-and-trade key limits exposure.';
+const keyTransferUnknownLine =
+  "Coinbase did not report whether this key can move funds out of Coinbase. Check the key's permissions in your Coinbase Developer Platform settings. A view-and-trade key limits exposure.";
+const transferRefusalLine = (id: string) =>
+  `This key can move funds out of Coinbase, so Stendar did not connect it. The request stays pending. Connect a view-and-trade key with: stendar connections fulfill ${id}. To connect this key anyway, run: stendar connections fulfill ${id} --accept-withdrawal-risk`;
+const settlementUnknownLine =
+  'Coinbase showed no USD or USDC account in this portfolio. Run the command again with --settlement-asset USD or --settlement-asset USDC.';
+const settlementNotice = 'Canadian Coinbase accounts settle USD markets in USDC.\n';
+const portfolioAdvice =
+  'Use a Coinbase key restricted to a portfolio that holds only what you are willing to lose, with the view and trade permissions and not transfer.\n' +
+  'That portfolio and key bound what any agent, or anyone who controls one, can reach through this connection.\n';
+const settlementPrompt = 'Settlement asset for USD markets (USD, USDC, or detect) [detect]: ';
+const keyPrompt = 'Coinbase EC private key: ';
+const keyNamePrompt = 'Coinbase API key name: ';
+const confirmationPrompt = 'Confirm or correct the settlement asset (type USD, USDC, or detect): ';
+const inputEndedLine = 'The terminal input ended before the answer was complete.\n';
+const notConfirmedLine =
+  'The settlement asset was not confirmed. Run the command again and type USD, USDC, or detect.\n';
+const keyName = 'organizations/org-1/apiKeys/key-1';
+const requestId = `cer_${'a'.repeat(32)}`;
+const claimId = `ccl_${'b'.repeat(32)}`;
+const connectionId = `con_${'c'.repeat(32)}`;
+const keyFd = 7;
+const loginFd = 3;
+
+const syntheticPem = (): string =>
+  generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+    .privateKey.export({ type: 'sec1', format: 'pem' })
+    .toString();
+
+const pemBodyLines = (pem: string): readonly string[] =>
+  pem.split('\n').filter((line) => line.length > 0 && !line.startsWith('-----'));
+
+const capture = (observe?: (text: string) => void) => {
+  let value = '';
+  const writes: string[] = [];
+  return {
+    stream: new Writable({
+      write(chunk, _encoding, done) {
+        value += String(chunk);
+        writes.push(String(chunk));
+        observe?.(String(chunk));
+        done();
+      },
+    }),
+    value: () => value,
+    writes,
+  };
+};
+
+const requestRecord = (kind: 'new_connection' | 'credential_replacement') => ({
+  requestId,
+  workspaceId: 'workspace-1',
+  kind,
+  connectorId: 'coinbase-advanced-trade',
+  rail: 'live_rail',
+  label: null,
+  targetConnectionId: kind === 'credential_replacement' ? connectionId : null,
+  requesterKind: 'agent',
+  requesterId: 'agent-1',
+  state: 'pending',
+  activeClaimId: null,
+  lastFailureReason: null,
+  fulfilledConnectionId: null,
+  createdAt: '2026-11-07T10:00:00.000Z',
+  expiresAt: '2026-11-07T11:00:00.000Z',
+  expiresAtMilliseconds: 1_793_444_400_000,
+  updatedAt: '2026-11-07T10:00:00.000Z',
+  version: 1,
+});
+
+const protectedInputProcess = (
+  source: string,
+  inherited?: { readonly fd: number; readonly path: string },
+) =>
+  new Promise<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }>(
+    (resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        ['--experimental-strip-types', '--input-type=module', '--eval', source],
+        {
+          env: {
+            PATH: process.env.PATH,
+            ...(inherited === undefined ? {} : { SYNTHETIC_INPUT: inherited.path }),
+          },
+          stdio: ['ignore', 'pipe', 'pipe', ...(inherited === undefined ? [] : [inherited.fd])],
+          timeout: 20_000,
+        },
+      );
+      let stdout = '';
+      let stderr = '';
+      assert(child.stdout !== null && child.stderr !== null);
+      child.stdout.on('data', (chunk: Buffer) => {
+        stdout += chunk.toString('utf8');
+      });
+      child.stderr.on('data', (chunk: Buffer) => {
+        stderr += chunk.toString('utf8');
+      });
+      child.once('error', reject);
+      child.once('close', (code) => resolve({ code, stdout, stderr }));
+    },
+  );
+
+const ownedReaderProcess = (scenario: string) =>
+  protectedInputProcess(`
+  import { Readable } from 'node:stream';
+  import { readOwnedChunk } from ${JSON.stringify(new URL('../src/integration/secret-input.ts', import.meta.url).href)};
+  const scenario = ${JSON.stringify(scenario)};
+  const failure = new Error('synthetic readable failure');
+  const bytes = Buffer.alloc(32, 0x6a);
+  const controller = new AbortController();
+  const producesBytes = ['read-failure', 'delayed-read-failure', 'late-read-failure', 'silent-completion', 'silent-no-error'].includes(scenario);
+  const delayed = ['delayed-read-failure', 'late-read-failure', 'late-abort-failure', 'silent-completion', 'silent-no-error', 'pending-silent-completion'].includes(scenario);
+  const stream = new Readable({
+    autoDestroy: scenario !== 'already-reported-error',
+    ...(delayed ? {
+      emitClose: false,
+      destroy(cause, done) { setImmediate(() => done(scenario.startsWith('silent-') || scenario === 'pending-silent-completion' ? null : failure)); },
+    } : {}),
+    read() {
+      if (scenario === 'already-reported-error') throw failure;
+      if (producesBytes || scenario === 'healthy-read') {
+        this.push(bytes);
+        if (producesBytes) this.destroy(scenario === 'late-read-failure' || scenario === 'silent-no-error' ? undefined : failure);
+      }
+    },
+  });
+  if (scenario === 'already-reported-error') {
+    const reported = new Promise(resolve => stream.once('error', resolve));
+    stream.read(0);
+    await reported;
+  }
+  if (scenario === 'already-failed') stream.destroy(failure);
+  if (scenario === 'already-aborted') {
+    controller.abort();
+    stream.destroy(failure);
+  }
+  const reading = readOwnedChunk({ stream, signal: controller.signal });
+  if (scenario === 'pending-silent-completion') setImmediate(() => stream.destroy());
+  if (scenario === 'abort-race' || scenario === 'late-abort-failure') {
+    stream.destroy(scenario === 'late-abort-failure' ? undefined : failure);
+    controller.abort();
+  }
+  if (scenario === 'healthy-abort') controller.abort();
+  const result = await reading.then(
+    value => ({ kind: value.kind, causePreserved: false }),
+    cause => ({ kind: 'rejected', causePreserved: cause === failure }),
+  );
+  await new Promise(resolve => {
+    const released = () => {
+      if (stream.listenerCount('error') === 0 && stream.listenerCount('close') === 0) resolve();
+      else setImmediate(released);
+    };
+    setImmediate(released);
+  });
+  process.stdout.write(JSON.stringify({
+    ...result,
+    bytesZeroed: bytes.every(byte => byte === 0),
+    errorListeners: stream.listenerCount('error'),
+    readableListeners: stream.listenerCount('readable'),
+    closeListeners: stream.listenerCount('close'),
+  }));
+  if (scenario === 'healthy-read' || scenario === 'healthy-abort' || scenario === 'silent-completion') {
+    stream.destroy(new Error('failure after the owned read ended'));
+    if (scenario === 'silent-completion') stream.emit('error', new Error('failure after the owned read ended'));
+  }
+`);
+
+describe('owned enrollment reads contain queued Node stream errors', () => {
+  it('does not keep the process alive after aborting a read whose destruction never completes', async () => {
+    const result = await protectedInputProcess(`
+      import { Readable } from 'node:stream';
+      import { readOwnedChunk } from ${JSON.stringify(new URL('../src/integration/secret-input.ts', import.meta.url).href)};
+      const stream = new Readable({ read() {}, destroy() {} });
+      const controller = new AbortController();
+      const reading = readOwnedChunk({ stream, signal: controller.signal });
+      stream.destroy();
+      controller.abort();
+      process.stdout.write(JSON.stringify(await reading));
+    `);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stderr).toBe('');
+    expect(JSON.parse(result.stdout)).toEqual({ kind: 'abandoned' });
+  }, 60_000);
+
+  it.each([
+    { scenario: 'already-failed', kind: 'rejected', causePreserved: true, bytesZeroed: false },
+    { scenario: 'read-failure', kind: 'rejected', causePreserved: true, bytesZeroed: true },
+    { scenario: 'delayed-read-failure', kind: 'rejected', causePreserved: true, bytesZeroed: true },
+    { scenario: 'late-read-failure', kind: 'rejected', causePreserved: true, bytesZeroed: true },
+    { scenario: 'silent-no-error', kind: 'ended', causePreserved: false, bytesZeroed: true },
+    {
+      scenario: 'pending-silent-completion',
+      kind: 'ended',
+      causePreserved: false,
+      bytesZeroed: false,
+    },
+    {
+      scenario: 'late-abort-failure',
+      kind: 'abandoned',
+      causePreserved: false,
+      bytesZeroed: false,
+    },
+    {
+      scenario: 'already-reported-error',
+      kind: 'rejected',
+      causePreserved: true,
+      bytesZeroed: false,
+    },
+    { scenario: 'abort-race', kind: 'abandoned', causePreserved: false, bytesZeroed: false },
+    { scenario: 'already-aborted', kind: 'abandoned', causePreserved: false, bytesZeroed: false },
+  ])(
+    'settles $scenario without an uncaught error or a retained owned listener',
+    async ({ scenario, ...expected }) => {
+      const result = await ownedReaderProcess(scenario);
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stderr).toBe('');
+      expect(JSON.parse(result.stdout)).toEqual({
+        ...expected,
+        errorListeners: 0,
+        readableListeners: 0,
+        closeListeners: 0,
+      });
+    },
+    60_000,
+  );
+
+  it.each(['healthy-read', 'healthy-abort', 'silent-completion'])(
+    'leaves a later error outside the completed %s to the stream caller',
+    async (scenario) => {
+      const result = await ownedReaderProcess(scenario);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain('failure after the owned read ended');
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        errorListeners: 0,
+        readableListeners: 0,
+        closeListeners: 0,
+      });
+    },
+    60_000,
+  );
+});
+
+describe('protected descriptor close failures', () => {
+  it('preserves the close failure without retaining key bytes in shared Buffer storage', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stendar-close-failure-'));
+    const path = join(directory, 'synthetic-input');
+    await writeFile(path, randomBytes(64), { mode: 0o600 });
+    const inherited = openSync(path, 'r');
+    let result: Awaited<ReturnType<typeof protectedInputProcess>>;
+    try {
+      result = await protectedInputProcess(
+        `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { claimCallerDescriptors } from ${JSON.stringify(new URL('../src/integration/secret-input.ts', import.meta.url).href)};
+      const readFileDescriptor = claimCallerDescriptors();
+      const bytes = Buffer.alloc(64);
+      const expected = fs.openSync(process.env.SYNTHETIC_INPUT, 'r');
+      fs.readSync(expected, bytes);
+      fs.closeSync(expected);
+      const fd = 3;
+      const close = fs.closeSync;
+      const failure = new Error('synthetic descriptor close failure');
+      const storage = new Set([Buffer.allocUnsafe(1).buffer]);
+      let causePreserved = false;
+      let descriptorClosed = false;
+      fs.closeSync = current => {
+        close(current);
+        if (current === fd) {
+          storage.add(Buffer.allocUnsafe(1).buffer);
+          throw failure;
+        }
+      };
+      syncBuiltinESMExports();
+      try {
+        try { readFileDescriptor({ fd, limit: bytes.length }); }
+        catch (cause) { causePreserved = cause === failure; }
+      } finally {
+        fs.closeSync = close;
+        syncBuiltinESMExports();
+        try { fs.fstatSync(fd); }
+        catch (cause) { descriptorClosed = cause.code === 'EBADF'; }
+      }
+      const keyRetained = [...storage].some(buffer => Buffer.from(buffer).includes(bytes));
+      bytes.fill(0);
+      process.stdout.write(JSON.stringify({ causePreserved, descriptorClosed, keyRetained }));
+    `,
+        { fd: inherited, path },
+      );
+    } finally {
+      closeSync(inherited);
+      await rm(directory, { recursive: true, force: true });
+    }
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stderr).toBe('');
+    expect(JSON.parse(result.stdout)).toEqual({
+      causePreserved: true,
+      descriptorClosed: true,
+      keyRetained: false,
+    });
+  }, 60_000);
+});
+
+const requestReference = {
+  revision: 'durable-record-reference.v1',
+  kind: 'durable-record-reference',
+  recordType: 'connection-enrollment-request',
+  recordId: requestId,
+};
+
+const created = {
+  kind: 'accepted',
+  record: requestReference,
+  version: { revision: 'record-version.v1', kind: 'record-version', value: 1 },
+  request: requestRecord('new_connection'),
+  replayed: false,
+};
+
+const claimed = {
+  kind: 'accepted',
+  record: requestReference,
+  version: { revision: 'record-version.v1', kind: 'record-version', value: 2 },
+  claim: { claimId, requestId, state: 'active', expiresAt: '2026-11-07T10:10:00.000Z' },
+  replayed: false,
+};
+
+const connectionView = (warnings: readonly string[], settlementAsset: 'USD' | 'USDC' = 'USD') => ({
+  connectionId,
+  workspaceId: 'workspace-1',
+  connectorId: 'coinbase-advanced-trade',
+  connectorRevision: 1,
+  rail: 'live_rail',
+  label: null,
+  accountBinding: {
+    providerAccountRef: 'portfolio-1',
+    accountKind: 'DEFAULT',
+    booksAccountId: 'coinbase:live:portfolio-1',
+  },
+  settlementAsset,
+  credential: { algorithm: 'ecdsa-p256' },
+  permissions: {
+    canView: true,
+    canTrade: true,
+    canTransfer: warnings.includes('key_can_transfer'),
+    observedAt: '2026-11-07T10:00:01.000Z',
+  },
+  warnings,
+  transferOverride: warnings.includes('key_can_transfer'),
+  state: 'active',
+  blockedReason: null,
+  createdAt: '2026-11-07T10:00:01.000Z',
+  updatedAt: '2026-11-07T10:00:01.000Z',
+  version: 1,
+  observation: null,
+});
+
+const fulfilled = (warnings: readonly string[] = ['shared_key_risk'], riskNotice = false) => ({
+  kind: 'accepted',
+  record: {
+    revision: 'durable-record-reference.v1',
+    kind: 'durable-record-reference',
+    recordType: 'connection',
+    recordId: connectionId,
+  },
+  version: { revision: 'record-version.v1', kind: 'record-version', value: 1 },
+  connection: connectionView(warnings),
+  replayed: false,
+  riskNotice,
+});
+
+const failedFulfillment = (reason: string) => ({
+  kind: 'failed',
+  reason,
+  record: requestReference,
+  request: { ...requestRecord('new_connection'), lastFailureReason: reason, version: 3 },
+});
+
+type DurableIdentity = NonNullable<Parameters<CuratedConnection['invoke']>[2]>;
+
+interface InvokeCall {
+  readonly operationId: string;
+  readonly input: Readonly<Record<string, unknown>>;
+  readonly identity: DurableIdentity | undefined;
+}
+
+const fieldsOf = (value: unknown): Readonly<Record<string, unknown>> => {
+  if (value === undefined) return {};
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('an invocation input is not an object');
+  }
+  return Object.fromEntries(Object.entries(value));
+};
+
+type Responder = (operationId: string, input: Readonly<Record<string, unknown>>) => unknown;
+
+const enrollmentResponses =
+  (fulfillResult: unknown = fulfilled()): Responder =>
+  (operationId) => {
+    switch (operationId) {
+      case 'connections.enrollment-request.create':
+        return created;
+      case 'connections.enrollment-request.read':
+        return { kind: 'visible', request: requestRecord('new_connection') };
+      case 'connections.enrollment-request.claim':
+        return claimed;
+      case 'connections.enrollment-request.fulfill':
+        return fulfillResult;
+      default:
+        throw new Error(`unexpected operation ${operationId}`);
+    }
+  };
+
+const world = (respond: Responder, login?: (calls: readonly InvokeCall[]) => Promise<void>) => {
+  const calls: InvokeCall[] = [];
+  const invoke = vi.fn(async (operationId: string, input?: unknown, identity?: DurableIdentity) => {
+    const values = fieldsOf(input);
+    calls.push({ operationId, input: values, identity });
+    return respond(operationId, values);
+  });
+  const client: CuratedConnection = {
+    capabilities: async () => ({ kind: 'capabilities' }),
+    invoke,
+    beginFreshChallenge: async () => {
+      throw new Error('connections commands never use the fresh challenge path');
+    },
+    decisionSignature: () => {
+      throw new Error('connections commands never sign a decision');
+    },
+    lastRequestId: () => undefined,
+    sessionProof: () => {
+      throw new Error('connections commands never prove the session');
+    },
+    session: { humanId: 'human-1', sessionId: 'session-1', runtimeInstanceId: 'runtime-1' },
+  };
+  return { calls, client, login };
+};
+
+const descriptorInput = (
+  descriptors: Readonly<Record<number, Buffer>>,
+): Pick<ConnectionsInput, 'readFileDescriptor'> & { readonly read: number[] } => {
+  const read: number[] = [];
+  return {
+    read,
+    readFileDescriptor: ({ fd, limit }) => {
+      read.push(fd);
+      const bytes = descriptors[fd];
+      if (bytes === undefined) throw new Error(`descriptor ${fd} is not open`);
+      return bytes.subarray(0, limit);
+    },
+  };
+};
+
+const run = async ({
+  argv,
+  scene,
+  input,
+  env = {},
+  observe,
+}: {
+  readonly argv: readonly string[];
+  readonly scene: ReturnType<typeof world>;
+  readonly input?: ConnectionsInput;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly observe?: (text: string) => void;
+}) => {
+  const channels: string[] = [];
+  const stdout = capture((text) => channels.push(`stdout:${text}`));
+  const stderr = capture((text) => {
+    channels.push(`stderr:${text}`);
+    observe?.(text);
+  });
+  const runtime: ConnectionsRuntime = {
+    stdout: stdout.stream,
+    stderr: stderr.stream,
+    env,
+    ...(input === undefined ? {} : { input }),
+    connect: async () => {
+      if (scene.login !== undefined) await scene.login(scene.calls);
+      return scene.client;
+    },
+    writeDescriptor: () => undefined,
+  };
+  const program = new Command();
+  program.exitOverride();
+  const outcome: { exitCode?: number } = {};
+  registerConnectionsCommands(program, (command, prepare) => {
+    command.action(async (...args: unknown[]) => {
+      const prepared = prepare(...args);
+      outcome.exitCode = await executeCuratedCommand(prepared.command, runtime);
+    });
+  });
+  await program.parseAsync([...argv], { from: 'user' });
+  return {
+    stdout: stdout.value(),
+    stderr: stderr.value(),
+    stderrWrites: stderr.writes,
+    channels,
+    ...outcome,
+  };
+};
+
+const parseWithoutConnecting = async (argv: readonly string[], env: NodeJS.ProcessEnv = {}) => {
+  const connected = vi.fn();
+  const output = capture();
+  const errors = capture();
+  let exitCode = 0;
+  const program = new Command();
+  program.exitOverride();
+  registerCuratedCommands(program, {
+    stdin: Readable.from([]),
+    stdout: output.stream,
+    stderr: errors.stream,
+    env,
+    platform: 'linux',
+    stdinIsTTY: false,
+    readFileDescriptor: () => Buffer.alloc(0),
+    setExitCode: (code) => {
+      exitCode = code;
+    },
+    exitCode: () => exitCode,
+    sessionKey: {
+      publicKey: new Uint8Array(32),
+      sign: () => new Uint8Array(64),
+      privateMaterialCleared: () => false,
+    },
+    ceremony: async () => {
+      connected();
+      throw new Error('must not connect');
+    },
+  });
+  await program.parseAsync([...argv], { from: 'user' });
+  return { exitCode, stdout: output.value(), stderr: errors.value(), connected };
+};
+
+const pipedStdin = (chunks: readonly Buffer[]): SecretInputStream => Readable.from(chunks);
+
+const nonTerminal = (
+  descriptors: Readonly<Record<number, Buffer>>,
+  stdin: SecretInputStream = pipedStdin([]),
+) => {
+  const fds = descriptorInput(descriptors);
+  return {
+    fds,
+    input: {
+      stdin,
+      stdinIsTTY: false,
+      readFileDescriptor: fds.readFileDescriptor,
+    } satisfies ConnectionsInput,
+  };
+};
+
+const expectNoKeyIn = (
+  result: { readonly stdout: string; readonly stderr: string },
+  pem: string,
+): void => {
+  for (const line of pemBodyLines(pem)) {
+    expect(result.stdout).not.toContain(line);
+    expect(result.stderr).not.toContain(line);
+  }
+  expect(result.stdout).not.toContain('PRIVATE KEY');
+  expect(result.stderr).not.toContain('PRIVATE KEY');
+};
+
+const identityOf = (call: InvokeCall | undefined): DurableIdentity => {
+  if (call?.identity === undefined) throw new Error('the call carries no durable identity');
+  return call.identity;
+};
+
+const operationsOf = (calls: readonly InvokeCall[]): readonly string[] =>
+  calls.map((call) => call.operationId);
+
+describe('stendar connections add coinbase', () => {
+  it('creates, claims, and fulfills one new-connection request in order with a fresh identity per step, then prints the human view and the shared-key warning', async () => {
+    const pem = syntheticPem();
+    const scene = world(enrollmentResponses());
+    const { input } = nonTerminal({ [keyFd]: Buffer.from(pem) });
+
+    const result = await run({
+      argv: [
+        'connections',
+        'add',
+        'coinbase',
+        '--key-name',
+        keyName,
+        '--settlement-asset',
+        'USD',
+        '--key-fd',
+        String(keyFd),
+        '--secret-fd',
+        String(loginFd),
+      ],
+      scene,
+      input,
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(operationsOf(scene.calls)).toEqual([
+      'connections.enrollment-request.create',
+      'connections.enrollment-request.claim',
+      'connections.enrollment-request.fulfill',
+    ]);
+    const [create, claim, fulfill] = scene.calls;
+    for (const call of scene.calls) {
+      expect(call.input.idempotencyKey).toBe(identityOf(call).idempotencyKey);
+      expect(call.input.callerRequestId).toBe(identityOf(call).callerRequestId);
+    }
+    expect(new Set(scene.calls.map((call) => identityOf(call).idempotencyKey)).size).toBe(3);
+    expect(new Set(scene.calls.map((call) => identityOf(call).callerRequestId)).size).toBe(3);
+    expect(create?.input).toEqual({
+      ...identityOf(create),
+      kind: 'new_connection',
+      connectorId: 'coinbase-advanced-trade',
+      rail: 'live_rail',
+    });
+    expect(claim?.input).toEqual({ ...identityOf(claim), requestId });
+    expect(fulfill?.input).toEqual({
+      ...identityOf(fulfill),
+      requestId,
+      claimId,
+      keyName,
+      privateKeyPem: pem,
+      confirmedSettlementAsset: 'USD',
+    });
+    expect(JSON.parse(result.stdout)).toEqual(fulfilled());
+    expect(printedField(result.stdout, 'connection', 'settlementAsset')).toBe('USD');
+    expect(result.stderr).toBe(`${sharedKeyRiskLine}\n`);
+  });
+
+  it('prints each connection warning on its own line after the human view, including the transfer warning', async () => {
+    const pem = syntheticPem();
+    const scene = world(enrollmentResponses(fulfilled(['key_can_transfer', 'shared_key_risk'])));
+    const { input } = nonTerminal({ [keyFd]: Buffer.from(pem) });
+
+    const result = await run({
+      argv: [
+        'connections',
+        'add',
+        'coinbase',
+        '--key-name',
+        keyName,
+        '--settlement-asset',
+        'USDC',
+        '--key-fd',
+        String(keyFd),
+        '--secret-fd',
+        String(loginFd),
+      ],
+      scene,
+      input,
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toBe(`${keyCanTransferLine}\n${sharedKeyRiskLine}\n`);
+    expect(scene.calls[2]?.input.confirmedSettlementAsset).toBe('USDC');
+  });
+
+  it('prints the one-time risk notice before the warnings when the daemon marks the first live connection, and connects without asking for anything', async () => {
+    const pem = syntheticPem();
+    const scene = world(enrollmentResponses(fulfilled(['shared_key_risk'], true)));
+    const { input } = nonTerminal({ [keyFd]: Buffer.from(pem) });
+
+    const result = await run({
+      argv: [
+        'connections',
+        'add',
+        'coinbase',
+        '--key-name',
+        keyName,
+        '--key-fd',
+        String(keyFd),
+        '--secret-fd',
+        String(loginFd),
+      ],
+      scene,
+      input,
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'accepted', riskNotice: true });
+    expect(result.stderr).toBe(
+      [
+        'Risk notice: this software places real orders with real money on accounts you connect, when you or your agent tell it to. An order that fills cannot be undone.',
+        'Stendar Corp. holds no funds or keys, and does not see or place your orders. Read the Risks section of the README.md that came with this release.',
+        'Stendar shows this notice once, for the first live connection of this installation.',
+        sharedKeyRiskLine,
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it('prints the unknown transfer permission warning on its own line before the shared-key warning', async () => {
+    const pem = syntheticPem();
+    const scene = world(
+      enrollmentResponses(fulfilled(['key_transfer_unknown', 'shared_key_risk'])),
+    );
+    const { input } = nonTerminal({ [keyFd]: Buffer.from(pem) });
+
+    const result = await run({
+      argv: [
+        'connections',
+        'add',
+        'coinbase',
+        '--key-name',
+        keyName,
+        '--key-fd',
+        String(keyFd),
+        '--secret-fd',
+        String(loginFd),
+      ],
+      scene,
+      input,
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toBe(`${keyTransferUnknownLine}\n${sharedKeyRiskLine}\n`);
+  });
+
+  it('sends acceptWithdrawalRisk true on the fulfillment alone when --accept-withdrawal-risk is given', async () => {
+    const pem = syntheticPem();
+    const scene = world(enrollmentResponses(fulfilled(['key_can_transfer', 'shared_key_risk'])));
+    const { input } = nonTerminal({ [keyFd]: Buffer.from(pem) });
+
+    const result = await run({
+      argv: [
+        'connections',
+        'add',
+        'coinbase',
+        '--key-name',
+        keyName,
+        '--accept-withdrawal-risk',
+        '--key-fd',
+        String(keyFd),
+        '--secret-fd',
+        String(loginFd),
+      ],
+      scene,
+      input,
+    });
+
+    expect(result.exitCode).toBe(0);
+    const [create, claim, fulfill] = scene.calls;
+    expect(create?.input).not.toHaveProperty('acceptWithdrawalRisk');
+    expect(claim?.input).not.toHaveProperty('acceptWithdrawalRisk');
+    expect(fulfill?.input).toMatchObject({ acceptWithdrawalRisk: true, privateKeyPem: pem });
+  });
+
+  it('refuses a value given to --accept-withdrawal-risk as an extra operand before creating a request or reading a key', async () => {
+    const scene = world(enrollmentResponses());
+    const { input, fds } = nonTerminal({ [keyFd]: Buffer.from(syntheticPem()) });
+
+    await expect(
+      run({
+        argv: [
+          'connections',
+          'add',
+          'coinbase',
+          '--key-name',
+          keyName,
+          '--accept-withdrawal-risk',
+          'false',
+          '--key-fd',
+          String(keyFd),
+          '--secret-fd',
+          String(loginFd),
+        ],
+        scene,
+        input,
+      }),
+    ).rejects.toThrow(
+      'Pass the secret on stdin or with --secret-fd. Flags and environment variables are not accepted.',
+    );
+    expect(scene.calls).toEqual([]);
+    expect(fds.read).toEqual([]);
+  });
+});
+
+interface TerminalScript {
+  readonly typed: readonly Buffer[];
+  readonly typedAtPrompt?: ReadonlyMap<string, readonly Buffer[]>;
+  readonly arrivingAfterLogin?: readonly Buffer[];
+  readonly endsAtPrompt?: string;
+}
+
+class Terminal extends Readable implements SecretInputStream {
+  isRaw = false;
+  readonly events: string[] = [];
+  readonly released: Buffer[] = [];
+  private readonly queue: Buffer[];
+
+  private readonly typedAtPrompt: ReadonlyMap<string, readonly Buffer[]>;
+  private arrivingAfterLogin: readonly Buffer[];
+  private endsAtPrompt: string | undefined;
+
+  constructor(script: TerminalScript) {
+    super({ highWaterMark: 1 });
+    this.queue = [...script.typed];
+    this.typedAtPrompt = script.typedAtPrompt ?? new Map();
+    this.arrivingAfterLogin = script.arrivingAfterLogin ?? [];
+    this.endsAtPrompt = script.endsAtPrompt;
+  }
+
+  override _read(): void {
+    const next = this.queue.shift();
+    if (next !== undefined) this.push(next);
+  }
+
+  private readonly waiting = new Map<string, () => void>();
+
+  shown(prompt: string): Promise<void> {
+    return new Promise((resolve) => this.waiting.set(prompt, resolve));
+  }
+
+  arrive(value: string): void {
+    const chunk = Buffer.from(value);
+    this.released.push(chunk);
+    this.push(chunk);
+  }
+
+  observe(text: string): void {
+    this.events.push(`stderr:${text}`);
+    this.waiting.get(text)?.();
+    const ends = text === this.endsAtPrompt;
+    if (ends) this.endsAtPrompt = undefined;
+    const typed = this.typedAtPrompt.get(text) ?? [];
+    if (typed.length === 0 && !ends) return;
+    setImmediate(() => {
+      const copies = typed.map((chunk) => Buffer.from(chunk));
+      this.released.push(...copies);
+      if (ends) {
+        for (const chunk of copies) this.push(chunk);
+        this.push(null);
+        return;
+      }
+      this.queue.push(...copies);
+      if (this.readableLength === 0) this._read();
+    });
+  }
+
+  failsNextRestore = false;
+
+  setRawMode(mode: boolean): this {
+    if (!mode && this.failsNextRestore) {
+      this.failsNextRestore = false;
+      throw new Error('the terminal mode could not be restored');
+    }
+    this.isRaw = mode;
+    this.events.push(`raw:${String(mode)}`);
+    if (!mode) {
+      for (const chunk of this.arrivingAfterLogin) this.push(chunk);
+      this.arrivingAfterLogin = [];
+    }
+    return this;
+  }
+}
+
+const bytewise = (value: string): readonly Buffer[] =>
+  [...Buffer.from(value)].map((byte) => Buffer.from([byte]));
+
+const terminalLogin = (terminal: Terminal, passphrases: string[]) => async () => {
+  const sink = capture();
+  const secret = await Effect.runPromise(
+    readCommandSecret({
+      stdin: terminal,
+      stderr: sink.stream,
+      stdinIsTTY: true,
+      secretFd: undefined,
+      login: true,
+      readFileDescriptor: () => Buffer.alloc(0),
+      readLimit: 8192,
+    }),
+  );
+  passphrases.push(
+    secret.kind === 'secret' ? secret.reveal((text) => text) : `rejected:${secret.message}`,
+  );
+  if (secret.kind === 'secret') secret.wipe();
+};
+
+const terminalInput = (terminal: Terminal): ConnectionsInput => ({
+  stdin: terminal,
+  stdinIsTTY: true,
+  readFileDescriptor: () => {
+    throw new Error('a terminal run reads no descriptor');
+  },
+});
+
+const runOnTerminal = async ({
+  argv,
+  env,
+  ...script
+}: TerminalScript & { readonly argv: readonly string[]; readonly env?: NodeJS.ProcessEnv }) => {
+  const terminal = new Terminal(script);
+  const passphrases: string[] = [];
+  const scene = world(enrollmentResponses(), terminalLogin(terminal, passphrases));
+  const result = await run({
+    argv,
+    scene,
+    ...(env === undefined ? {} : { env }),
+    input: terminalInput(terminal),
+    observe: (text) => terminal.observe(text),
+  });
+  return { ...result, scene, terminal, passphrases };
+};
+
+const literalNewlines = (pem: string): string => pem.trimEnd().split('\n').join('\\n');
+
+describe('stendar connections key input', () => {
+  it.each([
+    ['an inherited descriptor', 'descriptor'],
+    ['stdin when the passphrase comes from --secret-fd', 'stdin'],
+    ['the terminal prompt with a multi-line PEM', 'terminal-multi-line'],
+    ['the terminal prompt with one line of literal \\n sequences', 'terminal-literal'],
+  ] as const)(
+    'passes the same key value to fulfill and prints none of it when the key comes from %s',
+    async (_name, source) => {
+      const pem = syntheticPem();
+      const add = [
+        'connections',
+        'add',
+        'coinbase',
+        '--key-name',
+        keyName,
+        '--settlement-asset',
+        'USD',
+      ];
+      if (source === 'descriptor' || source === 'stdin') {
+        const scene = world(enrollmentResponses());
+        const { input } = nonTerminal(
+          { [keyFd]: Buffer.from(pem) },
+          pipedStdin([Buffer.from(pem.slice(0, 40)), Buffer.from(pem.slice(40))]),
+        );
+        const result = await run({
+          argv: [
+            ...add,
+            ...(source === 'descriptor' ? ['--key-fd', String(keyFd)] : []),
+            '--secret-fd',
+            String(loginFd),
+          ],
+          scene,
+          input,
+        });
+        expect(result.exitCode).toBe(0);
+        expect(scene.calls[2]?.input.privateKeyPem).toBe(pem);
+        expectNoKeyIn(result, pem);
+        return;
+      }
+      const typed = source === 'terminal-multi-line' ? pem : `${literalNewlines(pem)}\r`;
+      const result = await runOnTerminal({
+        argv: add,
+        typed: [Buffer.from(`passphrase\r${typed}`)],
+      });
+      expect(result.exitCode).toBe(0);
+      expect(result.passphrases).toEqual(['passphrase']);
+      expect(result.scene.calls[2]?.input.privateKeyPem).toBe(pem);
+      expectNoKeyIn(result, pem);
+    },
+  );
+
+  it.each([
+    ['one coalesced chunk', (value: string) => [Buffer.from(value)]],
+    ['one chunk per byte', bytewise],
+  ])(
+    'reads the login passphrase, key name, settlement answer, and PEM from %s on the one shared stdin reader, with echo on for the answers and raw mode only around the PEM',
+    async (_name, chunked) => {
+      const pem = syntheticPem();
+      const result = await runOnTerminal({
+        argv: ['connections', 'add', 'coinbase'],
+        typed: chunked(`passphrase\r${keyName}\nUSDC\n${pem}`),
+      });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.passphrases).toEqual(['passphrase']);
+      expect(result.scene.calls[2]?.input).toMatchObject({
+        keyName,
+        privateKeyPem: pem,
+        confirmedSettlementAsset: 'USDC',
+      });
+      expect(result.terminal.events.slice(0, 9)).toEqual([
+        'raw:true',
+        'raw:false',
+        `stderr:${portfolioAdvice}`,
+        `stderr:${keyNamePrompt}`,
+        `stderr:${settlementNotice}`,
+        `stderr:${settlementPrompt}`,
+        'raw:true',
+        `stderr:${keyPrompt}`,
+        'raw:false',
+      ]);
+      expect(result.terminal.isRaw).toBe(false);
+    },
+  );
+
+  it.each([
+    ['add', ['connections', 'add', 'coinbase']],
+    ['fulfill', ['connections', 'fulfill', requestId]],
+  ] as const)(
+    'prints the portfolio advice once on %s, before the first Coinbase prompt, and asks only the key name, settlement, and key prompts',
+    async (_name, argv) => {
+      const pem = syntheticPem();
+      const result = await runOnTerminal({
+        argv,
+        typed: [Buffer.from(`passphrase\r${keyName}\nUSDC\n${pem}`)],
+      });
+
+      expect(result.exitCode).toBe(0);
+      const shown = result.terminal.events.filter((event) => event.startsWith('stderr:'));
+      expect(shown).toEqual([
+        `stderr:${portfolioAdvice}`,
+        `stderr:${keyNamePrompt}`,
+        `stderr:${settlementNotice}`,
+        `stderr:${settlementPrompt}`,
+        `stderr:${keyPrompt}`,
+        `stderr:${sharedKeyRiskLine}\n`,
+      ]);
+    },
+  );
+
+  it("adds the browser sign-in advice after the portfolio advice on the agent's own computer profile", async () => {
+    const root = mkdtempSync(join(tmpdir(), 'stendar-connections-agent-computer-'));
+    try {
+      const config = join(root, 'config');
+      mkdirSync(config, { mode: 0o700 });
+      writeFileSync(
+        join(config, 'install-profile.json'),
+        `${JSON.stringify({ version: 'install-profile.v1', profile: 'agent-computer', stateDirectory: join(root, 'state') })}\n`,
+      );
+      const result = await runOnTerminal({
+        argv: ['connections', 'add', 'coinbase'],
+        env: { HOME: join(root, 'home'), STENDAR_LOCAL_RUNTIME_CONFIG_DIR: config },
+        typed: [Buffer.from(`passphrase\r${keyName}\nUSDC\n${syntheticPem()}`)],
+      });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.terminal.events.find((event) => event.startsWith('stderr:'))).toBe(
+        `stderr:${portfolioAdvice}Do not sign in to Coinbase in this computer's browser. An agent that controls this computer could use that session to create its own key.\n`,
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores the line feed a CRLF login leaves behind and reads a CRLF-pasted PEM as the same key', async () => {
+    const pem = syntheticPem();
+    const result = await runOnTerminal({
+      argv: ['connections', 'add', 'coinbase'],
+      typed: [Buffer.from(`passphrase\r\n${keyName}\nUSDC\n${pem.replaceAll('\n', '\r\n')}`)],
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.passphrases).toEqual(['passphrase']);
+    expect(result.scene.calls[2]?.input).toMatchObject({
+      keyName,
+      privateKeyPem: pem,
+      confirmedSettlementAsset: 'USDC',
+    });
+  });
+
+  it('proposes detect for an empty initial answer and proceeds only after detect is typed at the labelled confirmation prompt, omitting the confirmed settlement asset', async () => {
+    const pem = syntheticPem();
+    const result = await runOnTerminal({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+      typed: [Buffer.from('passphrase\r')],
+      typedAtPrompt: new Map([
+        [settlementPrompt, [Buffer.from('\n')]],
+        [confirmationPrompt, [Buffer.from(`detect\n${pem}`)]],
+      ]),
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.terminal.events).toContain(`stderr:${confirmationPrompt}`);
+    expect(result.scene.calls[2]?.input).not.toHaveProperty('confirmedSettlementAsset');
+    expect(result.scene.calls[2]?.input.privateKeyPem).toBe(pem);
+  });
+
+  it.each([
+    ['left in the chunk that ended the CRLF login', ['passphrase\r\n'], []],
+    ['arriving on its own after the login and before the prompt', ['passphrase\r'], ['\n']],
+  ])(
+    'answers an empty line %s at the confirmation prompt with the asset typed there',
+    async (_name, typed, arriving) => {
+      const pem = syntheticPem();
+      const result = await runOnTerminal({
+        argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+        typed: typed.map((value) => Buffer.from(value)),
+        typedAtPrompt: new Map([[settlementPrompt, [Buffer.from(`USDC\n${pem}`)]]]),
+        arrivingAfterLogin: arriving.map((value) => Buffer.from(value)),
+      });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.passphrases).toEqual(['passphrase']);
+      expect(result.scene.calls[2]?.input).toMatchObject({
+        keyName,
+        privateKeyPem: pem,
+        confirmedSettlementAsset: 'USDC',
+      });
+    },
+  );
+
+  it('refuses an empty key name typed at the key name prompt before creating a request', async () => {
+    const result = await runOnTerminal({
+      argv: ['connections', 'add', 'coinbase'],
+      typed: [Buffer.from('passphrase\r')],
+      typedAtPrompt: new Map([[keyNamePrompt, [Buffer.from('\n')]]]),
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.scene.calls).toEqual([]);
+    expect(result.stderr).toContain('A key name is required.\n');
+  });
+});
+
+describe('stendar connections key input refusals', () => {
+  it.each([
+    ['an extra argument', (pem: string) => ['connections', 'add', 'coinbase', pem]],
+    [
+      'an unknown inline option',
+      (pem: string) => ['connections', 'add', 'coinbase', `--private-key=${pem}`],
+    ],
+    [
+      'an unknown option with a value',
+      (pem: string) => ['connections', 'fulfill', requestId, '--key', pem],
+    ],
+  ])(
+    'rejects a key passed as %s with the forbidden-secret message, exits 2, never connects, and never prints the key',
+    async (_name, argv) => {
+      const pem = syntheticPem();
+
+      const result = await parseWithoutConnecting(argv(pem));
+
+      expect(result.exitCode).toBe(2);
+      expect(result.connected).not.toHaveBeenCalled();
+      expect(JSON.parse(result.stdout)).toMatchObject(
+        failureEnvelope({ kind: 'command-failed', code: 'REJECTED' }),
+      );
+      expect(result.stderr).toBe(`${forbiddenSecretMessage}\n`);
+      expectNoKeyIn(result, pem);
+    },
+  );
+
+  it('reads no environment variable as the key and refuses before creating a request when no key channel is available', async () => {
+    const pem = syntheticPem();
+    const scene = world(enrollmentResponses());
+    const { input } = nonTerminal({}, pipedStdin([Buffer.from(pem)]));
+
+    const result = await run({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+      scene,
+      input,
+      env: {
+        STENDAR_COINBASE_PRIVATE_KEY: pem,
+        COINBASE_PRIVATE_KEY: pem,
+        STENDAR_SECRET: pem,
+        STENDAR_KEY_FD: String(keyFd),
+      },
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(scene.calls).toEqual([]);
+    expect(JSON.parse(result.stdout)).toMatchObject(
+      failureEnvelope({ kind: 'command-failed', code: 'KEY_INPUT_REJECTED' }),
+    );
+    expect(result.stderr).toContain('--key-fd');
+    expectNoKeyIn(result, pem);
+  });
+
+  it('refuses a descriptor key longer than 8,192 bytes, sends no fulfillment, and zeroes the bytes it read', async () => {
+    const oversized = Buffer.alloc(8_193, 0x41);
+    const scene = world(enrollmentResponses());
+    const { input } = nonTerminal({ [keyFd]: oversized });
+
+    const result = await run({
+      argv: [
+        'connections',
+        'add',
+        'coinbase',
+        '--key-name',
+        keyName,
+        '--key-fd',
+        String(keyFd),
+        '--secret-fd',
+        String(loginFd),
+      ],
+      scene,
+      input,
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(operationsOf(scene.calls)).not.toContain('connections.enrollment-request.fulfill');
+    expect(result.stderr).toBe('The private key is longer than 8,192 bytes.\n');
+    expect(oversized.every((byte) => byte === 0)).toBe(true);
+  });
+
+  it('refuses a terminal key whose lines add up to more than 8,192 bytes, sends no fulfillment, and restores the terminal mode', async () => {
+    const lines = syntheticPem().trimEnd().split('\n');
+    const body = `${'A'.repeat(63)}\n`.repeat(130);
+    const typed = `passphrase\r${lines[0]}\n${body}${lines.at(-1)}\n`;
+    const result = await runOnTerminal({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName, '--settlement-asset', 'USD'],
+      typed: [Buffer.from(typed)],
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(operationsOf(result.scene.calls)).not.toContain(
+      'connections.enrollment-request.fulfill',
+    );
+    expect(result.stderr).toContain('The private key is longer than 8,192 bytes.\n');
+    expect(result.terminal.isRaw).toBe(false);
+    expect(result.terminal.events.findLast((event) => event.startsWith('raw:'))).toBe('raw:false');
+  });
+
+  it('accepts a terminal key of exactly 8,192 bytes', async () => {
+    const pem = syntheticPem();
+    const padding = 8_192 - Buffer.byteLength(pem);
+    const typed = `passphrase\r${'\n'.repeat(padding)}${pem}`;
+    const result = await runOnTerminal({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName, '--settlement-asset', 'USD'],
+      typed: [Buffer.from(typed)],
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.scene.calls[2]?.input.privateKeyPem).toBe(pem);
+  });
+
+  it('refuses a terminal key of 8,193 bytes', async () => {
+    const pem = syntheticPem();
+    const padding = 8_193 - Buffer.byteLength(pem);
+    const typed = `passphrase\r${'\n'.repeat(padding)}${pem}`;
+    const result = await runOnTerminal({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName, '--settlement-asset', 'USD'],
+      typed: [Buffer.from(typed)],
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(operationsOf(result.scene.calls)).not.toContain(
+      'connections.enrollment-request.fulfill',
+    );
+    expect(result.stderr).toContain('The private key is longer than 8,192 bytes.\n');
+  });
+
+  it('cancels on an interrupt during the key prompt, sends no fulfillment, prints none of the typed key, and restores the terminal mode', async () => {
+    const pem = syntheticPem();
+    const partial = pem.slice(0, 90);
+    const result = await runOnTerminal({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName, '--settlement-asset', 'USD'],
+      typed: [Buffer.from(`passphrase\r${partial}\u0003`)],
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(operationsOf(result.scene.calls)).toEqual([
+      'connections.enrollment-request.create',
+      'connections.enrollment-request.claim',
+    ]);
+    expect(result.stderr).toContain('The secret input was cancelled.\n');
+    expect(result.terminal.isRaw).toBe(false);
+    expectNoKeyIn(result, pem);
+  });
+
+  it.each([
+    ['accepted', () => fulfilled()],
+    ['failed', () => failedFulfillment('credential_rejected')],
+    [
+      'lost',
+      () => {
+        throw transportLostAfterWrite();
+      },
+    ],
+  ])(
+    'zeroes the descriptor key bytes after the fulfillment is %s',
+    async (_outcome, fulfillResult) => {
+      const pemBytes = Buffer.from(syntheticPem());
+      const respond = enrollmentResponses();
+      const scene = world((operationId, values) =>
+        operationId === 'connections.enrollment-request.fulfill'
+          ? fulfillResult()
+          : respond(operationId, values),
+      );
+      const { input } = nonTerminal({ [keyFd]: pemBytes });
+
+      await run({
+        argv: [
+          'connections',
+          'add',
+          'coinbase',
+          '--key-name',
+          keyName,
+          '--key-fd',
+          String(keyFd),
+          '--secret-fd',
+          String(loginFd),
+        ],
+        scene,
+        input,
+      });
+
+      expect(operationsOf(scene.calls)).toContain('connections.enrollment-request.fulfill');
+      expect(pemBytes.every((byte) => byte === 0)).toBe(true);
+    },
+  );
+
+  it('zeroes the stdin chunks that carried the key after the fulfillment returns', async () => {
+    const pem = syntheticPem();
+    const chunks = [Buffer.from(pem.slice(0, 50)), Buffer.from(pem.slice(50))];
+    const scene = world(enrollmentResponses());
+    const { input } = nonTerminal({}, pipedStdin(chunks));
+
+    const result = await run({
+      argv: [
+        'connections',
+        'add',
+        'coinbase',
+        '--key-name',
+        keyName,
+        '--secret-fd',
+        String(loginFd),
+      ],
+      scene,
+      input,
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(scene.calls[2]?.input.privateKeyPem).toBe(pem);
+    for (const chunk of chunks) expect(chunk.every((byte) => byte === 0)).toBe(true);
+  });
+});
+
+const descriptorArgs = ['--key-fd', String(keyFd), '--secret-fd', String(loginFd)];
+
+const runWithDescriptorKey = async (
+  argv: readonly string[],
+  respond: Responder,
+  pem: string = syntheticPem(),
+) => {
+  const scene = world(respond);
+  const { input, fds } = nonTerminal({ [keyFd]: Buffer.from(pem) });
+  const result = await run({ argv: [...argv, ...descriptorArgs], scene, input });
+  return { ...result, scene, fds, pem };
+};
+
+const replacing =
+  (kind: 'new_connection' | 'credential_replacement'): Responder =>
+  (operationId, values) =>
+    operationId === 'connections.enrollment-request.read'
+      ? { kind: 'visible', request: requestRecord(kind) }
+      : enrollmentResponses()(operationId, values);
+
+describe('stendar connections fulfill', () => {
+  it('reads the request, then claims and fulfills a new-connection request with fresh identities and prints the human view', async () => {
+    const result = await runWithDescriptorKey(
+      ['connections', 'fulfill', requestId, '--key-name', keyName, '--settlement-asset', 'USD'],
+      replacing('new_connection'),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(operationsOf(result.scene.calls)).toEqual([
+      'connections.enrollment-request.read',
+      'connections.enrollment-request.claim',
+      'connections.enrollment-request.fulfill',
+    ]);
+    const [read, claim, fulfill] = result.scene.calls;
+    expect(read).toEqual({
+      operationId: 'connections.enrollment-request.read',
+      input: { requestId },
+      identity: undefined,
+    });
+    expect(identityOf(claim).idempotencyKey).not.toBe(identityOf(fulfill).idempotencyKey);
+    expect(fulfill?.input).toMatchObject({
+      requestId,
+      claimId,
+      keyName,
+      privateKeyPem: result.pem,
+    });
+    expect(JSON.parse(result.stdout)).toEqual(fulfilled());
+    expect(result.stderr).toBe(`${sharedKeyRiskLine}\n`);
+  });
+
+  it('refuses a credential-replacement request as unavailable in this beta after reading it, before claiming it or reading any key', async () => {
+    const result = await runWithDescriptorKey(
+      ['connections', 'fulfill', requestId, '--key-name', keyName],
+      replacing('credential_replacement'),
+    );
+
+    expect(result.exitCode).toBe(2);
+    expect(operationsOf(result.scene.calls)).toEqual(['connections.enrollment-request.read']);
+    expect(result.fds.read).toEqual([]);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'command-failed', code: 'CREDENTIAL_REPLACEMENT_UNAVAILABLE' }),
+    );
+    expect(result.stderr).toBe(
+      `Credential replacement is unavailable in this beta. Decline the request with: stendar connections decline ${requestId}\n`,
+    );
+  });
+
+  it('prints an unknown request and exits 2 without claiming it', async () => {
+    const result = await runWithDescriptorKey(
+      ['connections', 'fulfill', requestId, '--key-name', keyName],
+      (operationId) => {
+        if (operationId === 'connections.enrollment-request.read') return { kind: 'unknown' };
+        throw new Error(`unexpected operation ${operationId}`);
+      },
+    );
+
+    expect(result.exitCode).toBe(2);
+    expect(operationsOf(result.scene.calls)).toEqual(['connections.enrollment-request.read']);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'unknown' }));
+  });
+
+  it('prints the failure reason of a failed fulfillment, exits non-zero, and leaves the request pending for a retry', async () => {
+    const failure = failedFulfillment('credential_rejected');
+    const result = await runWithDescriptorKey(
+      ['connections', 'fulfill', requestId, '--key-name', keyName],
+      (operationId, values) =>
+        operationId === 'connections.enrollment-request.fulfill'
+          ? failure
+          : replacing('new_connection')(operationId, values),
+    );
+
+    expect(result.exitCode).toBe(2);
+    expect(operationsOf(result.scene.calls)).toEqual([
+      'connections.enrollment-request.read',
+      'connections.enrollment-request.claim',
+      'connections.enrollment-request.fulfill',
+    ]);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(failure));
+    expect(printedField(result.stdout, 'result', 'request', 'state')).toBe('pending');
+    expect(result.stderr).toBe(
+      `The key was not accepted: credential_rejected. The request stays pending. Retry with: stendar connections fulfill ${requestId}\n`,
+    );
+  });
+
+  it('prints the transfer refusal with the view-and-trade retry and the override retry for credential_can_transfer, exits 2, and sends no withdrawal-risk acceptance', async () => {
+    const failure = failedFulfillment('credential_can_transfer');
+    const result = await runWithDescriptorKey(
+      ['connections', 'fulfill', requestId, '--key-name', keyName],
+      (operationId, values) =>
+        operationId === 'connections.enrollment-request.fulfill'
+          ? failure
+          : replacing('new_connection')(operationId, values),
+    );
+
+    expect(result.exitCode).toBe(2);
+    expect(result.scene.calls[2]?.input).not.toHaveProperty('acceptWithdrawalRisk');
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(failure));
+    expect(result.stderr).toBe(`${transferRefusalLine(requestId)}\n`);
+  });
+
+  it('sends acceptWithdrawalRisk true on the fulfillment when --accept-withdrawal-risk is given', async () => {
+    const result = await runWithDescriptorKey(
+      ['connections', 'fulfill', requestId, '--key-name', keyName, '--accept-withdrawal-risk'],
+      replacing('new_connection'),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.scene.calls[2]?.input).toMatchObject({
+      requestId,
+      claimId,
+      acceptWithdrawalRisk: true,
+    });
+  });
+});
+
+describe('stendar connections settlement asset', () => {
+  it.each([
+    ['--settlement-asset detect', ['--settlement-asset', 'detect']],
+    ['no flag and no terminal', []],
+  ])('%s omits the confirmed settlement asset so fulfillment detects it', async (_name, flags) => {
+    const result = await runWithDescriptorKey(
+      ['connections', 'add', 'coinbase', '--key-name', keyName, ...flags],
+      enrollmentResponses(),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.scene.calls[2]?.input).not.toHaveProperty('confirmedSettlementAsset');
+  });
+
+  it('prints the documented settlement message on settlement_asset_unknown, exits non-zero, and leaves the request pending', async () => {
+    const failure = failedFulfillment('settlement_asset_unknown');
+    const result = await runWithDescriptorKey(
+      ['connections', 'add', 'coinbase', '--key-name', keyName],
+      enrollmentResponses(failure),
+    );
+
+    expect(result.exitCode).toBe(2);
+    expect(operationsOf(result.scene.calls)).toEqual([
+      'connections.enrollment-request.create',
+      'connections.enrollment-request.claim',
+      'connections.enrollment-request.fulfill',
+    ]);
+    expect(printedField(result.stdout, 'result', 'request', 'state')).toBe('pending');
+    expect(result.stderr).toBe(`${settlementUnknownLine}\n`);
+  });
+
+  it('refuses a settlement answer other than USD, USDC, or detect before creating a request', async () => {
+    const pem = syntheticPem();
+    const result = await runOnTerminal({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+      typed: [Buffer.from(`passphrase\rEUR\n${pem}`)],
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.scene.calls).toEqual([]);
+    expect(result.stderr).toContain('Answer USD, USDC, or detect.\n');
+  });
+});
+
+describe('stendar connections lost responses', () => {
+  it('retries a durable call once with the same identity and input when its response is lost', async () => {
+    let lost = 0;
+    const result = await runWithDescriptorKey(
+      ['connections', 'add', 'coinbase', '--key-name', keyName],
+      (operationId, values) => {
+        if (operationId === 'connections.enrollment-request.fulfill' && lost === 0) {
+          lost += 1;
+          throw transportLostAfterWrite();
+        }
+        return enrollmentResponses()(operationId, values);
+      },
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(operationsOf(result.scene.calls)).toEqual([
+      'connections.enrollment-request.create',
+      'connections.enrollment-request.claim',
+      'connections.enrollment-request.fulfill',
+      'connections.enrollment-request.fulfill',
+    ]);
+    const [, , first, second] = result.scene.calls;
+    expect(second?.identity).toEqual(first?.identity);
+    expect(second?.input).toEqual(first?.input);
+    expect(second?.input.privateKeyPem).toBe(result.pem);
+  });
+
+  it('reports the create lost twice as outcome-unknown with how to recover, because it may still complete, and exits 6', async () => {
+    const result = await runWithDescriptorKey(
+      ['connections', 'add', 'coinbase', '--key-name', keyName],
+      (operationId, values) => {
+        if (operationId === 'connections.enrollment-request.create') {
+          throw transportLostAfterWrite();
+        }
+        return enrollmentResponses()(operationId, values);
+      },
+    );
+
+    expect(operationsOf(result.scene.calls)).toEqual([
+      'connections.enrollment-request.create',
+      'connections.enrollment-request.create',
+    ]);
+    const idempotencyKey = identityOf(result.scene.calls[0]).idempotencyKey;
+    expect(identityOf(result.scene.calls[1]).idempotencyKey).toBe(idempotencyKey);
+    expectOutcomeUnknown(result, {
+      answer: connectionLostAnswer,
+      operationId: 'connections.enrollment-request.create',
+      idempotencyKey,
+      next: operationRecover,
+    });
+  });
+});
+
+describe('stendar connections requests and decline', () => {
+  it('lists pending requests with requester, connector, rail, and expiry', async () => {
+    const page = { kind: 'listed', items: [requestRecord('new_connection')], nextCursor: null };
+    const scene = world(() => page);
+
+    const result = await run({
+      argv: ['connections', 'requests', '--limit', '5', '--cursor', 'c1'],
+      scene,
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(scene.calls).toEqual([
+      {
+        operationId: 'connections.enrollment-request.list',
+        input: { states: ['pending'], limit: 5, cursor: 'c1' },
+        identity: undefined,
+      },
+    ]);
+    expect(printedItems(result.stdout).items[0]).toMatchObject({
+      requesterKind: 'agent',
+      requesterId: 'agent-1',
+      connectorId: 'coinbase-advanced-trade',
+      rail: 'live_rail',
+      expiresAt: '2026-11-07T11:00:00.000Z',
+    });
+  });
+
+  it('declines the request with a fresh durable identity and prints the declined request', async () => {
+    const declined = {
+      ...created,
+      request: { ...requestRecord('new_connection'), state: 'declined', version: 2 },
+    };
+    const scene = world(() => declined);
+
+    const result = await run({ argv: ['connections', 'decline', requestId], scene });
+
+    expect(result.exitCode).toBe(0);
+    expect(scene.calls).toHaveLength(1);
+    expect(scene.calls[0]?.operationId).toBe('connections.enrollment-request.decline');
+    expect(scene.calls[0]?.input).toEqual({ ...identityOf(scene.calls[0]), requestId });
+    expect(printedField(result.stdout, 'request', 'state')).toBe('declined');
+  });
+});
+
+describe('stendar connections add coinbase --label', () => {
+  it('prints each secret-shaped label issue on stderr without the supplied label, exits 2, and claims nothing', async () => {
+    const label = 'MarketDataSyncAgent2';
+    const rejection = {
+      kind: 'rejected',
+      reason: 'invalid-request',
+      fieldIssues: [
+        {
+          revision: 'field-issue.v1',
+          kind: 'field-issue',
+          path: ['label'],
+          code: 'SECRET_MATERIAL_SHAPED',
+          message: 'value looks like a credential, key, or recovery code',
+        },
+      ],
+    };
+    const result = await runWithDescriptorKey(
+      ['connections', 'add', 'coinbase', '--label', label, '--key-name', keyName],
+      () => rejection,
+    );
+
+    expect(result.exitCode).toBe(2);
+    expect(operationsOf(result.scene.calls)).toEqual(['connections.enrollment-request.create']);
+    expect(result.scene.calls[0]?.input.label).toBe(label);
+    expect(result.fds.read).toEqual([]);
+    expect(result.stderr).toBe('label: value looks like a credential, key, or recovery code\n');
+    expect(result.stdout).not.toContain(label);
+    expect(result.stderr).not.toContain(label);
+  });
+});
+
+describe('stendar connections flag values', () => {
+  it.each([
+    [
+      ['connections', 'add', 'coinbase', '--rail', 'paper'],
+      '--rail must be live_rail or verification_fixture.',
+    ],
+    [
+      ['connections', 'add', 'coinbase', '--settlement-asset', 'EUR'],
+      '--settlement-asset must be USD, USDC, or detect.',
+    ],
+    [
+      ['connections', 'fulfill', requestId, '--key-fd', 'seven'],
+      '--key-fd must be a file descriptor number.',
+    ],
+    [
+      ['connections', 'add', 'coinbase', '--key-fd', '3', '--secret-fd', '3'],
+      '--key-fd and --secret-fd must name different descriptors.',
+    ],
+  ])('rejects %j with exit 2 before connecting', async (argv, message) => {
+    const result = await parseWithoutConnecting(argv);
+
+    expect(result.exitCode).toBe(2);
+    expect(result.connected).not.toHaveBeenCalled();
+    expect(result.stderr).toBe(`${message}\n`);
+  });
+
+  it('creates the request on the verification fixture rail when --rail verification_fixture is given', async () => {
+    const result = await runWithDescriptorKey(
+      ['connections', 'add', 'coinbase', '--rail', 'verification_fixture', '--key-name', keyName],
+      enrollmentResponses(),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.scene.calls[0]?.input.rail).toBe('verification_fixture');
+  });
+});
+
+describe('stendar connections piped key', () => {
+  const pipedRun = async (stdin: PipedInput) => {
+    const scene = world(enrollmentResponses());
+    const { input } = nonTerminal({}, stdin);
+    const result = await run({
+      argv: [
+        'connections',
+        'add',
+        'coinbase',
+        '--key-name',
+        keyName,
+        '--secret-fd',
+        String(loginFd),
+      ],
+      scene,
+      input,
+    });
+    return { ...result, scene };
+  };
+
+  const piecesOf = (text: string, pieces: number): readonly Buffer[] => {
+    const size = Math.ceil(text.length / pieces);
+    return Array.from({ length: pieces }, (_, index) =>
+      Buffer.from(text.slice(index * size, (index + 1) * size)),
+    );
+  };
+
+  it.each([
+    ['in one chunk', 'paced', 1],
+    ['split across chunks that arrive one at a time', 'paced', 3],
+    ['split across chunks that are all waiting before the read', 'buffered', 3],
+  ] as const)(
+    'passes the key to fulfill, zeroes every stdin chunk, and leaves no copy of the key once the command ends, %s',
+    async (_shape, arrival, pieces) => {
+      const pem = syntheticPem();
+      const stdin = new PipedInput(piecesOf(pem, pieces), 'end', arrival);
+      const tracking = trackSecretBuffers(pem.slice(40, 100));
+
+      const result = await pipedRun(stdin).finally(tracking.stop);
+
+      expect(result.exitCode).toBe(0);
+      expect(result.scene.calls[2]?.input.privateKeyPem).toBe(pem);
+      expect(stdin.zeroed()).toBe(true);
+      expect(tracking.holding()).toBe(0);
+    },
+  );
+
+  const oversizedChunks = (): readonly Buffer[] =>
+    [0, 1, 2].map(() => Buffer.from(randomBytes(2_048).toString('hex')));
+
+  it.each([
+    [
+      'more than 8,192 bytes arrive one chunk at a time',
+      oversizedChunks,
+      'end',
+      'paced',
+      'The private key is longer than 8,192 bytes.',
+    ],
+    [
+      'more than 8,192 bytes are all waiting before the read',
+      oversizedChunks,
+      'end',
+      'buffered',
+      'The private key is longer than 8,192 bytes.',
+    ],
+    [
+      'stdin fails after one chunk',
+      () => [Buffer.from(randomBytes(32).toString('hex'))],
+      'fail',
+      'paced',
+      'The private key could not be read. Pass the private key with --key-fd <fd>.',
+    ],
+    [
+      'stdin fails after chunks that were all waiting before the read',
+      () => [0, 1, 2].map(() => Buffer.from(randomBytes(32).toString('hex'))),
+      'fail',
+      'buffered',
+      'The private key could not be read. Pass the private key with --key-fd <fd>.',
+    ],
+  ] as const)(
+    'refuses the key when %s, sends no fulfillment, zeroes every stdin chunk, and leaves no copy of it',
+    async (_case, chunksOf, after, arrival, message) => {
+      const chunks = chunksOf();
+      const stdin = new PipedInput(chunks, after, arrival);
+      const tracking = trackSecretBuffers(chunks[0]!.toString('utf8').slice(0, 64));
+
+      const result = await pipedRun(stdin).finally(tracking.stop);
+
+      expect(result.exitCode).toBe(2);
+      expect(operationsOf(result.scene.calls)).not.toContain(
+        'connections.enrollment-request.fulfill',
+      );
+      expect(result.stderr).toBe(`${message}\n`);
+      expect(stdin.zeroed()).toBe(true);
+      expect(tracking.holding()).toBe(0);
+    },
+  );
+
+  it('refuses an empty stdin and sends no fulfillment', async () => {
+    const result = await pipedRun(new PipedInput([], 'end'));
+
+    expect(result.exitCode).toBe(2);
+    expect(operationsOf(result.scene.calls)).not.toContain(
+      'connections.enrollment-request.fulfill',
+    );
+    expect(result.stderr).toBe('No private key was given.\n');
+  });
+
+  it.each([
+    ['one chunk at a time', 'paced'],
+    ['all waiting before the read', 'buffered'],
+  ] as const)(
+    'stops reading a stdin that does not end once more than 8,192 bytes arrived %s, and zeroes every chunk',
+    async (_shape, arrival) => {
+      const chunks = oversizedChunks();
+      const stdin = new PipedInput(chunks, 'wait', arrival);
+      const tracking = trackSecretBuffers(chunks[0]!.toString('utf8').slice(0, 64));
+
+      const result = await pipedRun(stdin).finally(tracking.stop);
+
+      expect(result.exitCode).toBe(2);
+      expect(operationsOf(result.scene.calls)).not.toContain(
+        'connections.enrollment-request.fulfill',
+      );
+      expect(result.stderr).toBe('The private key is longer than 8,192 bytes.\n');
+      expect(stdin.destroyed).toBe(true);
+      expect(stdin.zeroed()).toBe(true);
+      expect(tracking.holding()).toBe(0);
+    },
+  );
+});
+
+describe('stendar connections output order', () => {
+  it('emits the connection human view before each warning line across stdout and stderr', async () => {
+    const result = await runWithDescriptorKey(
+      ['connections', 'add', 'coinbase', '--key-name', keyName],
+      enrollmentResponses(fulfilled(['key_can_transfer', 'shared_key_risk'])),
+    );
+
+    expect(result.exitCode).toBe(0);
+    const view = result.channels.findIndex(
+      (entry) => entry.startsWith('stdout:') && entry.includes(connectionId),
+    );
+    const transfer = result.channels.indexOf(`stderr:${keyCanTransferLine}\n`);
+    const shared = result.channels.indexOf(`stderr:${sharedKeyRiskLine}\n`);
+    expect(view).toBeGreaterThanOrEqual(0);
+    expect(transfer).toBeGreaterThan(view);
+    expect(shared).toBeGreaterThan(transfer);
+  });
+});
+
+describe('stendar connections command recognition', () => {
+  it('recognizes exactly the registered connections command kinds among curated commands', () => {
+    const key = {
+      keyName,
+      settlement: 'USD',
+      keyFd: undefined,
+      loginFromDescriptor: true,
+      acceptWithdrawalRisk: false,
+    } as const;
+    const connectionsCommands: readonly ConnectionsCommand[] = [
+      { kind: 'connections-add', label: undefined, rail: 'live_rail', key },
+      { kind: 'connections-fulfill', requestId, key },
+      { kind: 'connections-requests', limit: undefined, cursor: undefined },
+      { kind: 'connections-decline', requestId },
+      { kind: 'connections-list', limit: undefined, cursor: undefined },
+      { kind: 'connections-show', connectionId },
+      { kind: 'connections-refresh', connectionId },
+      { kind: 'connections-disconnect', connectionId, acknowledgeOutstanding: undefined },
+    ];
+    const otherCommands: readonly CuratedCommand[] = [
+      { kind: 'books-list', operationId: 'books.orders.list', limit: undefined, cursor: undefined },
+      { kind: 'books-balances', connectionId, limit: undefined, cursor: undefined },
+      { kind: 'credential-list' },
+      { kind: 'requests-show', requestId },
+    ];
+    for (const command of connectionsCommands) expect(isConnectionsCommand(command)).toBe(true);
+    for (const command of otherCommands) expect(isConnectionsCommand(command)).toBe(false);
+  });
+});
+
+describe('stendar connections delayed line feed', () => {
+  const delayed = ({
+    afterSettlementPrompt,
+    atConfirmation,
+  }: {
+    readonly afterSettlementPrompt: readonly string[];
+    readonly atConfirmation?: readonly string[];
+  }) =>
+    runOnTerminal({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+      typed: [Buffer.from('passphrase\r')],
+      typedAtPrompt: new Map([
+        [settlementPrompt, afterSettlementPrompt.map((value) => Buffer.from(value))],
+        ...(atConfirmation === undefined
+          ? []
+          : [[confirmationPrompt, atConfirmation.map((value) => Buffer.from(value))] as const]),
+      ]),
+    });
+
+  it.each(['USD', 'USDC'] as const)(
+    'treats %s typed after a delayed line feed as the explicit settlement correction, not as key input',
+    async (asset) => {
+      const pem = syntheticPem();
+      const result = await runOnTerminal({
+        argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+        typed: [Buffer.from('passphrase\r')],
+        typedAtPrompt: new Map([
+          [settlementPrompt, [Buffer.from(`\n${asset}\n`)]],
+          [keyPrompt, [Buffer.from(pem)]],
+        ]),
+      });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.terminal.events).toContain(`stderr:${confirmationPrompt}`);
+      expect(result.scene.calls[2]?.input).toMatchObject({
+        confirmedSettlementAsset: asset,
+        privateKeyPem: pem,
+      });
+    },
+  );
+
+  it('fails closed before any call or key read when a delayed line feed is followed directly by a PEM', async () => {
+    const pem = syntheticPem();
+    const result = await delayed({ afterSettlementPrompt: [`\n${pem}`] });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.scene.calls).toEqual([]);
+    expect(result.terminal.events).not.toContain(`stderr:${keyPrompt}`);
+    expect(result.stderr).toContain('The answer is too long.\n');
+    expectNoKeyIn(result, pem);
+  });
+
+  it('fails closed before any call after three empty confirmation answers', async () => {
+    const result = await delayed({ afterSettlementPrompt: ['\n'], atConfirmation: ['\n'] });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.scene.calls).toEqual([]);
+    expect(
+      result.terminal.events.filter((event) => event === `stderr:${confirmationPrompt}`),
+    ).toHaveLength(3);
+    expect(result.stderr).toContain(notConfirmedLine);
+  });
+
+  it('fails closed before any call when stdin ends at the confirmation prompt', async () => {
+    const result = await runOnTerminal({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+      typed: [Buffer.from('passphrase\r')],
+      typedAtPrompt: new Map([[settlementPrompt, [Buffer.from('\n')]]]),
+      endsAtPrompt: confirmationPrompt,
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.scene.calls).toEqual([]);
+    expect(result.stderr).toContain(inputEndedLine);
+  });
+
+  it('fails closed before any call when the confirmation is cancelled', async () => {
+    const result = await delayed({ afterSettlementPrompt: ['\n'], atConfirmation: ['\u0003'] });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.scene.calls).toEqual([]);
+    expect(result.stderr).toContain('The secret input was cancelled.\n');
+  });
+
+  it('fails closed before any call on an invalid confirmation without echoing it', async () => {
+    const result = await delayed({
+      afterSettlementPrompt: ['\n'],
+      atConfirmation: ['EURO-PROBE\n'],
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.scene.calls).toEqual([]);
+    expect(result.stderr).toContain('Answer USD, USDC, or detect.\n');
+    expect(result.stderr).not.toContain('EURO-PROBE');
+    expect(result.stdout).not.toContain('EURO-PROBE');
+  });
+
+  it('refuses a first key line that is not the PEM BEGIN line and sends no fulfillment', async () => {
+    const pem = syntheticPem();
+    const result = await runOnTerminal({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName, '--settlement-asset', 'USD'],
+      typed: [Buffer.from('passphrase\r')],
+      typedAtPrompt: new Map([[keyPrompt, [Buffer.from(`not a key\n${pem}`)]]]),
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(operationsOf(result.scene.calls)).not.toContain(
+      'connections.enrollment-request.fulfill',
+    );
+    expect(result.stderr).toContain('The private key must start with its BEGIN line.\n');
+    expect(result.stderr).not.toContain('not a key');
+    expect(result.terminal.isRaw).toBe(false);
+    expectNoKeyIn(result, pem);
+  });
+});
+
+const nothingBuffered = Symbol('nothing buffered');
+
+const laterRead = async (stream: Readable) => {
+  const read = readProtectedLine(stream, 8_192);
+  const settled = await Promise.race([
+    read,
+    new Promise<typeof nothingBuffered>((resolve) => setImmediate(() => resolve(nothingBuffered))),
+  ]);
+  return Buffer.isBuffer(settled) ? settled.toString('utf8') : settled;
+};
+
+describe('stendar connections settlement answers at end of input', () => {
+  const tokens = ['USD', 'USDC', 'detect'] as const;
+
+  it.each(tokens)(
+    'accepts %s at the initial prompt when a line ending terminates it',
+    async (token) => {
+      const pem = syntheticPem();
+      const result = await runOnTerminal({
+        argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+        typed: [Buffer.from('passphrase\r')],
+        typedAtPrompt: new Map([
+          [settlementPrompt, [Buffer.from(`${token}\n`)]],
+          [keyPrompt, [Buffer.from(pem)]],
+        ]),
+      });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.scene.calls[2]?.input.privateKeyPem).toBe(pem);
+    },
+  );
+
+  it.each(tokens)(
+    'fails closed before any call when %s at the initial prompt is cut off by end of input',
+    async (token) => {
+      const result = await runOnTerminal({
+        argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+        typed: [Buffer.from('passphrase\r')],
+        typedAtPrompt: new Map([[settlementPrompt, [Buffer.from(token)]]]),
+        endsAtPrompt: settlementPrompt,
+      });
+
+      expect(result.exitCode).toBe(2);
+      expect(result.scene.calls).toEqual([]);
+      expect(result.stderr).toContain(inputEndedLine);
+    },
+  );
+
+  it.each(tokens)(
+    'fails closed before any call when %s at the confirmation prompt is cut off by end of input',
+    async (token) => {
+      const result = await runOnTerminal({
+        argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+        typed: [Buffer.from('passphrase\r')],
+        typedAtPrompt: new Map([
+          [settlementPrompt, [Buffer.from('\n')]],
+          [confirmationPrompt, [Buffer.from(token)]],
+        ]),
+        endsAtPrompt: confirmationPrompt,
+      });
+
+      expect(result.exitCode).toBe(2);
+      expect(result.scene.calls).toEqual([]);
+      expect(result.stderr).toContain(inputEndedLine);
+    },
+  );
+});
+
+describe('stendar connections blank confirmation accounting', () => {
+  it.each([
+    ['one coalesced chunk', (value: string) => [Buffer.from(value)]],
+    ['one chunk per byte', bytewise],
+  ])(
+    'counts every blank from %s, so an initial blank and three confirmation blanks fail closed before a following token',
+    async (_name, chunked) => {
+      const result = await runOnTerminal({
+        argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+        typed: [Buffer.from('passphrase\r'), ...chunked('\n\n\n\nUSD\n')],
+      });
+
+      expect(result.exitCode).toBe(2);
+      expect(result.scene.calls).toEqual([]);
+      expect(
+        result.terminal.events.filter((event) => event === `stderr:${confirmationPrompt}`),
+      ).toHaveLength(3);
+      expect(result.stderr).toContain(notConfirmedLine);
+    },
+  );
+});
+
+describe('stendar connections terminal input cleanup', () => {
+  const failing = (atConfirmation: string) =>
+    runOnTerminal({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+      typed: [Buffer.from('passphrase\r')],
+      typedAtPrompt: new Map([
+        [settlementPrompt, [Buffer.from('\n')]],
+        [confirmationPrompt, [Buffer.from(atConfirmation)]],
+      ]),
+    });
+
+  it.each([
+    ['cancellation', '\u0003leftover-after-cancel\n'],
+    ['an invalid answer', 'EURO-PROBE\nleftover-after-invalid\n'],
+  ])('leaves no unread terminal bytes for a later read after %s', async (_name, typed) => {
+    const result = await failing(typed);
+
+    expect(result.exitCode).toBe(2);
+    expect(result.scene.calls).toEqual([]);
+    expect(await laterRead(result.terminal)).toBe(nothingBuffered);
+    for (const chunk of result.terminal.released)
+      expect(chunk.every((byte) => byte === 0)).toBe(true);
+  });
+
+  it('zeroes and drops a multi-line PEM pasted after a delayed line feed, so a later read finds none of it', async () => {
+    const pem = syntheticPem();
+    const result = await runOnTerminal({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+      typed: [Buffer.from('passphrase\r')],
+      typedAtPrompt: new Map([[settlementPrompt, [Buffer.from(`\n${pem}`)]]]),
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.scene.calls).toEqual([]);
+    expect(await laterRead(result.terminal)).toBe(nothingBuffered);
+    for (const chunk of result.terminal.released)
+      expect(chunk.every((byte) => byte === 0)).toBe(true);
+    expectNoKeyIn(result, pem);
+  });
+
+  it('leaves no unread terminal bytes for a later read after a successful enrollment', async () => {
+    const pem = syntheticPem();
+    const result = await runOnTerminal({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName, '--settlement-asset', 'USD'],
+      typed: [Buffer.from('passphrase\r')],
+      typedAtPrompt: new Map([[keyPrompt, [Buffer.from(`${pem}trailing-line\n`)]]]),
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.scene.calls[2]?.input.privateKeyPem).toBe(pem);
+    expect(await laterRead(result.terminal)).toBe(nothingBuffered);
+    for (const chunk of result.terminal.released)
+      expect(chunk.every((byte) => byte === 0)).toBe(true);
+  });
+});
+
+describe('stendar connections command guard typing', () => {
+  it('narrows a broad command type only by its kind and keeps its payload type', () => {
+    const broad: { readonly kind: string; readonly payload: number } = {
+      kind: 'connections-add',
+      payload: 7,
+    };
+    const unionKind: {
+      readonly kind: 'connections-decline' | 'books-list';
+      readonly note: string;
+    } = { kind: 'connections-decline', note: 'kept' };
+    const other: { readonly kind: string; readonly payload: number } = {
+      kind: 'connections-other',
+      payload: 1,
+    };
+
+    const narrowed: readonly [ConnectionsCommand['kind'], number] | undefined =
+      isConnectionsCommand(broad) ? [broad.kind, broad.payload] : undefined;
+    const narrowedUnion: readonly ['connections-decline', string] | undefined =
+      isConnectionsCommand(unionKind) ? [unionKind.kind, unionKind.note] : undefined;
+
+    expect(narrowed).toEqual(['connections-add', 7]);
+    expect(narrowedUnion).toEqual(['connections-decline', 'kept']);
+    expect(isConnectionsCommand(other)).toBe(false);
+  });
+});
+
+const settleTurns = async (turns: number) => {
+  for (let turn = 0; turn < turns; turn += 1) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+};
+
+const consumed = async (terminal: Terminal) => {
+  for (let turn = 0; turn < 50; turn += 1) {
+    if (terminal.released.every((chunk) => chunk.every((byte) => byte === 0))) return;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  throw new Error('the terminal chunks were never consumed');
+};
+
+const forkOnTerminal = (input: {
+  readonly command: ConnectionsCommand;
+  readonly terminal: Terminal;
+}) => {
+  const stdout = capture();
+  const stderr = capture((text) => input.terminal.observe(text));
+  const scene = world(enrollmentResponses());
+  const fiber = Effect.runFork(
+    runConnectionsCommand(
+      input.command,
+      {
+        stdout: stdout.stream,
+        stderr: stderr.stream,
+        input: terminalInput(input.terminal),
+        connect: () => scene.client,
+        writeDescriptor: () => undefined,
+        afterOutput: (text) => stderr.stream.write(text),
+      },
+      scene.client,
+    ),
+  );
+  return { fiber, scene, stdout, stderr };
+};
+
+const addOnTerminal = (settlement: 'USD' | undefined): ConnectionsCommand => ({
+  kind: 'connections-add',
+  label: undefined,
+  rail: 'live_rail',
+  key: {
+    keyName,
+    settlement,
+    keyFd: undefined,
+    loginFromDescriptor: false,
+    acceptWithdrawalRisk: false,
+  },
+});
+
+describe('stendar connections interrupted terminal reads', () => {
+  it('settles and abandons a pending settlement read on interruption, so later input stays for a later read and nothing repopulates the reader', async () => {
+    const terminal = new Terminal({ typed: [] });
+    const shown = terminal.shown(settlementPrompt);
+    const run = forkOnTerminal({ command: addOnTerminal(undefined), terminal });
+    await shown;
+    terminal.arrive('US');
+    await consumed(terminal);
+
+    await Effect.runPromise(Fiber.interrupt(run.fiber));
+    terminal.arrive('LATER-INPUT\n');
+    await settleTurns(3);
+
+    expect(await laterRead(terminal)).toBe('LATER-INPUT');
+    expect(await laterRead(terminal)).toBe(nothingBuffered);
+    expect(run.scene.calls).toEqual([]);
+    for (const chunk of terminal.released.slice(0, 1)) {
+      expect(chunk.every((byte) => byte === 0)).toBe(true);
+    }
+  });
+
+  it('abandons a key read interrupted after PEM lines accumulated, restores the terminal mode, and leaves later input for a later read', async () => {
+    const pem = syntheticPem();
+    const [begin, second] = pem.split('\n');
+    const terminal = new Terminal({ typed: [] });
+    const shown = terminal.shown(keyPrompt);
+    const run = forkOnTerminal({ command: addOnTerminal('USD'), terminal });
+    await shown;
+    terminal.arrive(`${begin}\n${second}\n`);
+    await consumed(terminal);
+
+    await Effect.runPromise(Fiber.interrupt(run.fiber));
+    terminal.arrive('LATER-INPUT\n');
+    await settleTurns(3);
+
+    expect(terminal.isRaw).toBe(false);
+    expect(operationsOf(run.scene.calls)).not.toContain('connections.enrollment-request.fulfill');
+    expect(await laterRead(terminal)).toBe('LATER-INPUT');
+    expect(await laterRead(terminal)).toBe(nothingBuffered);
+    expectNoKeyIn({ stdout: run.stdout.value(), stderr: run.stderr.value() }, pem);
+  });
+});
+
+describe('stendar connections terminal failures', () => {
+  it('refuses the key without showing its prompt or reading the terminal when raw mode does not take effect', async () => {
+    const terminal = new (class extends UnreadInput {
+      isRaw = false;
+
+      setRawMode(): this {
+        return this;
+      }
+    })();
+    const scene = world(enrollmentResponses());
+
+    const result = await run({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName, '--settlement-asset', 'USD'],
+      scene,
+      input: {
+        stdin: terminal,
+        stdinIsTTY: true,
+        readFileDescriptor: () => {
+          throw new Error('this ceremony uses the terminal');
+        },
+      },
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain(
+      'A protected terminal is required. Pass the private key with --key-fd <fd>.',
+    );
+    expect(result.stderr).not.toContain(keyPrompt);
+    expect(terminal.reads).toBe(0);
+    expect(operationsOf(scene.calls)).not.toContain('connections.enrollment-request.fulfill');
+  });
+
+  it('refuses a PEM returned while its terminal fails, wipes the consumed bytes and restores raw mode without fulfilling', async () => {
+    const pem = syntheticPem();
+    const bytes = Buffer.from(pem);
+    const terminal = new (class extends Readable implements SecretInputStream {
+      isRaw = false;
+      readonly modes: boolean[] = [];
+
+      override _read(): void {
+        this.push(bytes);
+        this.destroy(new Error('terminal failed during its read'));
+      }
+
+      setRawMode(mode: boolean): this {
+        this.isRaw = mode;
+        this.modes.push(mode);
+        return this;
+      }
+    })();
+    const scene = world(enrollmentResponses());
+
+    const result = await run({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName, '--settlement-asset', 'USD'],
+      scene,
+      input: {
+        stdin: terminal,
+        stdinIsTTY: true,
+        readFileDescriptor: () => {
+          throw new Error('this ceremony uses the terminal');
+        },
+      },
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(result.exitCode).toBe(2);
+    expect(terminal.isRaw).toBe(false);
+    expect(terminal.modes).toEqual([true, false]);
+    expect(bytes.every((byte) => byte === 0)).toBe(true);
+    expect(operationsOf(scene.calls)).not.toContain('connections.enrollment-request.fulfill');
+    expect(terminal.listenerCount('error')).toBe(0);
+    expectNoKeyIn(result, pem);
+  });
+
+  it('leaves no unread login bytes for a later read when authentication fails after the passphrase is read', async () => {
+    const terminal = new Terminal({
+      typed: [Buffer.from('wrong-passphrase\rLEFTOVER-AFTER-LOGIN\n')],
+    });
+    const scene = world(enrollmentResponses(), async () => {
+      await terminalLogin(terminal, [])();
+      throw new Error('authentication was rejected');
+    });
+
+    const result = await run({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+      scene,
+      input: terminalInput(terminal),
+    });
+
+    expect(result.exitCode).toBe(3);
+    expect(scene.calls).toEqual([]);
+    expect(await laterRead(terminal)).toBe(nothingBuffered);
+  });
+
+  it('fails closed before any call when the terminal stream errors during an answer', async () => {
+    const terminal = new Terminal({ typed: [Buffer.from('passphrase\r')] });
+    const shown = terminal.shown(settlementPrompt);
+    const passphrases: string[] = [];
+    const scene = world(enrollmentResponses(), terminalLogin(terminal, passphrases));
+    const running = run({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+      scene,
+      input: terminalInput(terminal),
+      observe: (text) => terminal.observe(text),
+    });
+    await shown;
+    terminal.arrive('US');
+    await consumed(terminal);
+    terminal.destroy(new Error('terminal failed'));
+
+    const result = await running;
+    expect(result.exitCode).toBe(2);
+    expect(scene.calls).toEqual([]);
+    expect(result.stderr).toContain(
+      'The terminal input could not be read. Pass the private key with --key-fd <fd>.\n',
+    );
+    for (const chunk of terminal.released) expect(chunk.every((byte) => byte === 0)).toBe(true);
+  });
+});
+
+const zeroed = async (chunk: Buffer) => {
+  for (let turn = 0; turn < 50; turn += 1) {
+    if (chunk.every((byte) => byte === 0)) return;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  throw new Error('the chunk was never consumed');
+};
+
+describe('stendar connections interrupted piped key read', () => {
+  it('settles a piped key read on interruption, zeroes every chunk it took and its own copy, and leaves later stdin for a later read', async () => {
+    const pem = syntheticPem();
+    const stdin = new Readable({ read() {} });
+    const scene = world(enrollmentResponses());
+    const claimed = new Promise<void>((resolve) => {
+      const check = () =>
+        operationsOf(scene.calls).includes('connections.enrollment-request.claim')
+          ? resolve()
+          : setImmediate(check);
+      check();
+    });
+    const tracking = trackSecretBuffers(pem.slice(10, 110));
+    const fiber = Effect.runFork(
+      runConnectionsCommand(
+        {
+          kind: 'connections-add',
+          label: undefined,
+          rail: 'live_rail',
+          key: {
+            keyName,
+            settlement: 'USD',
+            keyFd: undefined,
+            loginFromDescriptor: true,
+            acceptWithdrawalRisk: false,
+          },
+        },
+        {
+          stdout: capture().stream,
+          stderr: capture().stream,
+          input: {
+            stdin,
+            stdinIsTTY: false,
+            readFileDescriptor: () => {
+              throw new Error('a piped run reads no descriptor');
+            },
+          },
+          connect: () => scene.client,
+          writeDescriptor: () => undefined,
+          afterOutput: () => undefined,
+        },
+        scene.client,
+      ),
+    );
+    await claimed;
+    const chunks = [0, 40, 80].map((from) => Buffer.from(pem.slice(from, from + 40)));
+    for (const chunk of chunks) stdin.push(chunk);
+    await zeroed(chunks[2]!);
+
+    await Effect.runPromise(Fiber.interrupt(fiber)).finally(tracking.stop);
+    stdin.push(Buffer.from('LATER-INPUT\n'));
+    await settleTurns(3);
+
+    expect(operationsOf(scene.calls)).not.toContain('connections.enrollment-request.fulfill');
+    expect(tracking.holding()).toBe(0);
+    for (const chunk of chunks) expect(chunk.every((byte) => byte === 0)).toBe(true);
+    expect(await laterRead(stdin)).toBe('LATER-INPUT');
+  });
+});
+
+describe('stendar connections closed and failed terminal streams', () => {
+  const onTerminal = (input: {
+    readonly settlement: 'USD' | undefined;
+    readonly afterLogin?: (terminal: Terminal) => Promise<void>;
+  }) => {
+    const terminal = new Terminal({ typed: [Buffer.from('passphrase\r')] });
+    const scene = world(enrollmentResponses(), async () => {
+      await terminalLogin(terminal, [])();
+      await input.afterLogin?.(terminal);
+    });
+    const running = run({
+      argv: [
+        'connections',
+        'add',
+        'coinbase',
+        '--key-name',
+        keyName,
+        ...(input.settlement === undefined ? [] : ['--settlement-asset', input.settlement]),
+      ],
+      scene,
+      input: terminalInput(terminal),
+      observe: (text) => terminal.observe(text),
+    });
+    return { terminal, scene, running };
+  };
+
+  it('fails closed before any call when the terminal is destroyed without an error during the settlement read', async () => {
+    const { terminal, scene, running } = onTerminal({ settlement: undefined });
+    const shown = terminal.shown(settlementPrompt);
+    await shown;
+    terminal.destroy();
+
+    const result = await running;
+    expect(result.exitCode).toBe(2);
+    expect(scene.calls).toEqual([]);
+    expect(result.stderr).toContain(inputEndedLine);
+  });
+
+  it('fails closed before any call when the settlement read begins on an already closed terminal', async () => {
+    const { scene, running } = onTerminal({
+      settlement: undefined,
+      afterLogin: async (terminal) => {
+        const closed = new Promise<void>((resolve) => terminal.once('close', () => resolve()));
+        terminal.destroy();
+        await closed;
+        await settleTurns(2);
+      },
+    });
+
+    const result = await running;
+    expect(result.exitCode).toBe(2);
+    expect(scene.calls).toEqual([]);
+    expect(result.stderr).toContain(inputEndedLine);
+  });
+
+  it('fails closed before any call when the settlement read begins on an already failed terminal', async () => {
+    const { scene, running } = onTerminal({
+      settlement: undefined,
+      afterLogin: async (terminal) => {
+        const closed = new Promise<void>((resolve) => terminal.once('close', () => resolve()));
+        const failed = new Promise<void>((resolve) => terminal.once('error', () => resolve()));
+        terminal.destroy(new Error('terminal failed'));
+        await failed;
+        await closed;
+        await settleTurns(2);
+      },
+    });
+
+    const result = await running;
+    expect(result.exitCode).toBe(2);
+    expect(scene.calls).toEqual([]);
+    expect(result.stderr).toContain(
+      'The terminal input could not be read. Pass the private key with --key-fd <fd>.\n',
+    );
+  });
+
+  it('restores the terminal mode and sends no fulfillment when the terminal is destroyed after PEM lines accumulated', async () => {
+    const pem = syntheticPem();
+    const [begin, second] = pem.split('\n');
+    const { terminal, scene, running } = onTerminal({ settlement: 'USD' });
+    await terminal.shown(keyPrompt);
+    terminal.arrive(`${begin}\n${second}\n`);
+    await consumed(terminal);
+    terminal.destroy();
+
+    const result = await running;
+    expect(result.exitCode).toBe(2);
+    expect(terminal.isRaw).toBe(false);
+    expect(operationsOf(scene.calls)).not.toContain('connections.enrollment-request.fulfill');
+    expect(result.stderr).toContain(inputEndedLine);
+    expectNoKeyIn(result, pem);
+  });
+
+  it('fails closed without fulfilling when restoring the terminal mode throws after the PEM was read', async () => {
+    const pem = syntheticPem();
+    const { terminal, scene, running } = onTerminal({ settlement: 'USD' });
+    await terminal.shown(keyPrompt);
+    terminal.failsNextRestore = true;
+    terminal.arrive(pem);
+
+    const result = await running;
+    expect(result.exitCode).toBe(3);
+    expect(operationsOf(scene.calls)).not.toContain('connections.enrollment-request.fulfill');
+    expectNoKeyIn(result, pem);
+    for (const chunk of terminal.released) expect(chunk.every((byte) => byte === 0)).toBe(true);
+  });
+
+  it('leaves no copy of the PEM body in memory when restoring the terminal mode throws after the PEM was read', async () => {
+    const pem = syntheticPem();
+    const body = pemBodyLines(pem)[0] ?? '';
+    const { terminal, running } = onTerminal({ settlement: 'USD' });
+    await terminal.shown(keyPrompt);
+    const tracking = trackSecretAllocations(body);
+    terminal.failsNextRestore = true;
+    terminal.arrive(pem);
+
+    const result = await running.finally(tracking.stop);
+    expect(result.exitCode).toBe(3);
+    expect(tracking.counts().tracked).toBeGreaterThan(0);
+    expect(tracking.counts().unwiped).toBe(0);
+  });
+});
+
+describe('stendar connections list', () => {
+  it('reads connections.list once with the given limit and cursor and no durable identity, prints the page, and exits 0', async () => {
+    const page = {
+      kind: 'listed',
+      view: 'human',
+      items: [connectionView(['shared_key_risk'])],
+      nextCursor: 'c2',
+    };
+    const scene = world(() => page);
+
+    const result = await run({
+      argv: [
+        'connections',
+        'list',
+        '--limit',
+        '5',
+        '--cursor',
+        'c1',
+        '--secret-fd',
+        String(loginFd),
+      ],
+      scene,
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(scene.calls).toEqual([
+      {
+        operationId: 'connections.list',
+        input: { limit: 5, cursor: 'c1' },
+        identity: undefined,
+      },
+    ]);
+    expect(JSON.parse(result.stdout)).toEqual(page);
+    expect(result.stderr).toBe('');
+  });
+});
+
+const observedView = () => ({
+  ...connectionView(['shared_key_risk']),
+  observation: {
+    connectionId,
+    health: 'healthy',
+    lastAttemptAt: '2026-11-07T10:05:00.000Z',
+    lastSuccessAt: '2026-11-07T10:05:00.000Z',
+    lastFailureAt: null,
+    lastFailureReason: null,
+    consecutiveFailures: 0,
+    nextRunAtMilliseconds: null,
+    refreshRequestedAtMilliseconds: null,
+    updatedAt: '2026-11-07T10:05:00.000Z',
+  },
+});
+
+describe('stendar connections show', () => {
+  it('reads connections.read for the named connection without a durable identity and prints its state, rail, account, settlement asset, permissions, warnings, and last observation', async () => {
+    const visible = { kind: 'visible', view: 'human', connection: observedView() };
+    const scene = world(() => visible);
+
+    const result = await run({
+      argv: ['connections', 'show', connectionId, '--secret-fd', String(loginFd)],
+      scene,
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(scene.calls).toEqual([
+      { operationId: 'connections.read', input: { connectionId }, identity: undefined },
+    ]);
+    const printed = printedField(result.stdout, 'connection');
+    expect(printed).toMatchObject({
+      state: 'active',
+      rail: 'live_rail',
+      accountBinding: { providerAccountRef: 'portfolio-1', accountKind: 'DEFAULT' },
+      settlementAsset: 'USD',
+      permissions: { canView: true, canTrade: true, canTransfer: false },
+      warnings: ['shared_key_risk'],
+      observation: { health: 'healthy', lastSuccessAt: '2026-11-07T10:05:00.000Z' },
+    });
+  });
+
+  it('prints an unknown connection and exits 2', async () => {
+    const scene = world(() => ({ kind: 'unknown' }));
+
+    const result = await run({ argv: ['connections', 'show', connectionId], scene });
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'unknown' }));
+  });
+
+  it('refuses to print a response that carries a secret-shaped field and exits 3', async () => {
+    const scene = world(() => ({
+      kind: 'visible',
+      view: 'human',
+      connection: { ...observedView(), clientSecret: 'leaked-value' },
+    }));
+
+    const result = await run({ argv: ['connections', 'show', connectionId], scene });
+
+    expect(result.exitCode).toBe(3);
+    expect(result.stdout).not.toContain('leaked-value');
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+    );
+  });
+
+  it('refuses a second operand as a possible secret before connecting', async () => {
+    const result = await parseWithoutConnecting(['connections', 'show', connectionId, 'extra']);
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toBe(`${forbiddenSecretMessage}\n`);
+    expect(result.connected).not.toHaveBeenCalled();
+  });
+});
+
+const connectionReference = {
+  revision: 'durable-record-reference.v1',
+  kind: 'durable-record-reference',
+  recordType: 'connection',
+  recordId: connectionId,
+};
+
+const refreshAccepted = {
+  kind: 'accepted',
+  record: connectionReference,
+  version: { revision: 'record-version.v1', kind: 'record-version', value: 2 },
+  replayed: false,
+};
+
+const losingFirst =
+  (count: number, answer: unknown): Responder =>
+  () => {
+    if (count > 0) {
+      count -= 1;
+      throw transportLostAfterWrite();
+    }
+    return answer;
+  };
+
+describe('stendar connections refresh', () => {
+  it('requests one observation through connections.observe with a fresh durable identity per run', async () => {
+    const runs = [];
+    for (let index = 0; index < 2; index += 1) {
+      const scene = world(() => refreshAccepted);
+      const result = await run({
+        argv: ['connections', 'refresh', connectionId, '--secret-fd', String(loginFd)],
+        scene,
+      });
+      expect(result.exitCode).toBe(0);
+      expect(operationsOf(scene.calls)).toEqual(['connections.observe']);
+      const [call] = scene.calls;
+      expect(call?.input).toEqual({ ...identityOf(call), connectionId });
+      runs.push(identityOf(call));
+    }
+    expect(runs[0]?.idempotencyKey).not.toBe(runs[1]?.idempotencyKey);
+    expect(runs[0]?.callerRequestId).not.toBe(runs[1]?.callerRequestId);
+  });
+
+  it('prints the accepted refresh result and exits 0', async () => {
+    const scene = world(() => refreshAccepted);
+
+    const result = await run({ argv: ['connections', 'refresh', connectionId], scene });
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(refreshAccepted);
+  });
+
+  it('prints a rejected refresh of an inactive connection and exits 2', async () => {
+    const rejected = { kind: 'rejected', reason: 'not_active' };
+    const scene = world(() => rejected);
+
+    const result = await run({ argv: ['connections', 'refresh', connectionId], scene });
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(rejected));
+  });
+
+  it('reports a refresh lost twice as outcome-unknown with its idempotency key and the recovery command, and exits 6', async () => {
+    const scene = world(losingFirst(2, refreshAccepted));
+
+    const result = await run({ argv: ['connections', 'refresh', connectionId], scene });
+
+    expect(operationsOf(scene.calls)).toEqual(['connections.observe', 'connections.observe']);
+    expectOutcomeUnknown(result, {
+      answer: connectionLostAnswer,
+      operationId: 'connections.observe',
+      idempotencyKey: identityOf(scene.calls[0]).idempotencyKey,
+      next: operationRecover,
+    });
+  });
+});
+
+const revocationLine =
+  'Stendar attempts to remove its copy of the key. Cleanup may still be pending. The key still works at Coinbase until you delete it in your Coinbase Developer Platform settings.\n';
+
+const disconnected = {
+  kind: 'accepted',
+  record: connectionReference,
+  version: { revision: 'record-version.v1', kind: 'record-version', value: 3 },
+  connection: { ...connectionView([]), state: 'disconnected', version: 3 },
+  providerRevocation: 'required_by_human',
+  replayed: false,
+};
+
+describe('stendar connections disconnect', () => {
+  it('warns that local key cleanup may still be pending after an accepted disconnection and requires revocation at Coinbase', async () => {
+    const scene = world(() => disconnected);
+
+    const result = await run({ argv: ['connections', 'disconnect', connectionId], scene });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain('Stendar attempts to remove its copy of the key.');
+    expect(result.stderr).toContain('Cleanup may still be pending.');
+    expect(result.stderr).toContain(
+      'The key still works at Coinbase until you delete it in your Coinbase Developer Platform settings.',
+    );
+    expect(result.stderr).not.toContain('Stendar removed its copy of the key.');
+  });
+
+  it('disconnects through connections.disconnect with a fresh durable identity, prints the connection view, then the Coinbase revocation instruction', async () => {
+    const scene = world(() => disconnected);
+
+    const result = await run({
+      argv: ['connections', 'disconnect', connectionId, '--secret-fd', String(loginFd)],
+      scene,
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(operationsOf(scene.calls)).toEqual(['connections.disconnect']);
+    const [call] = scene.calls;
+    expect(call?.input).toEqual({ ...identityOf(call), connectionId });
+    expect(identityOf(call).idempotencyKey).toMatch(/^connections-disconnect-[0-9a-f]{32}$/u);
+    expect(JSON.parse(result.stdout)).toEqual(disconnected);
+    expect(result.stderr).toBe(revocationLine);
+    const view = result.channels.findIndex(
+      (entry) => entry.startsWith('stdout:') && entry.includes('"disconnected"'),
+    );
+    expect(view).toBeGreaterThanOrEqual(0);
+    expect(result.channels.indexOf(`stderr:${revocationLine}`)).toBeGreaterThan(view);
+  });
+
+  it('prints a rejected disconnection without the revocation instruction and exits 2', async () => {
+    const rejected = { kind: 'rejected', reason: 'already_disconnected' };
+    const scene = world(() => rejected);
+
+    const result = await run({ argv: ['connections', 'disconnect', connectionId], scene });
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(rejected));
+    expect(result.stderr).toBe('');
+  });
+
+  it.each([
+    { name: 'missing connection view', response: { kind: 'accepted' } },
+    { name: 'null connection view', response: { ...disconnected, connection: null } },
+    {
+      name: 'incomplete connection view',
+      response: { ...disconnected, connection: { state: 'disconnected' } },
+    },
+    {
+      name: 'invalid connection version',
+      response: { ...disconnected, connection: { ...disconnected.connection, version: 0 } },
+    },
+    {
+      name: 'rejected kind with an accepted flag',
+      response: { ...disconnected, kind: 'rejected', accepted: true },
+    },
+    {
+      name: 'accepted flag without an accepted kind',
+      response: { ...disconnected, kind: undefined, accepted: true },
+    },
+    {
+      name: 'accepted kind with a contradictory flag',
+      response: { ...disconnected, accepted: false },
+    },
+  ])('rejects a $name without claiming the key was removed', async ({ response }) => {
+    const scene = world(() => response);
+
+    const result = await run({ argv: ['connections', 'disconnect', connectionId], scene });
+
+    expect(result.exitCode).toBe(3);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+    );
+    expect(result.stderr).toBe('malformed runtime response\n');
+  });
+
+  it('prints no revocation instruction when the disconnection response carries a secret-shaped field, and exits 3', async () => {
+    const scene = world(() => ({ ...disconnected, clientSecret: 'leaked-value' }));
+
+    const result = await run({ argv: ['connections', 'disconnect', connectionId], scene });
+
+    expect(result.exitCode).toBe(3);
+    expect(result.stdout).not.toContain('leaked-value');
+    expect(result.stderr).toBe('malformed runtime response\n');
+  });
+
+  it('prints no revocation instruction when the disconnection response is lost twice, reports outcome-unknown, and exits 6', async () => {
+    const scene = world(losingFirst(2, disconnected));
+
+    const result = await run({ argv: ['connections', 'disconnect', connectionId], scene });
+
+    expectOutcomeUnknown(result, {
+      answer: connectionLostAnswer,
+      operationId: 'connections.disconnect',
+      idempotencyKey: identityOf(scene.calls[0]).idempotencyKey,
+      next: operationRecover,
+    });
+    expect(result.stderr).not.toContain(revocationLine);
+  });
+});
+
+const openActions = [
+  { actionId: `act_${'1'.repeat(32)}`, state: 'scheduled' },
+  { actionId: `act_${'2'.repeat(32)}`, state: 'reconciliation_required' },
+];
+
+const shownAcknowledgment = 'a'.repeat(64);
+
+const outstanding = {
+  kind: 'rejected',
+  reason: 'outstanding_obligations',
+  actions: openActions,
+  openActionCount: 2,
+  acknowledgment: shownAcknowledgment,
+};
+
+describe('stendar connections disconnect with outstanding obligations', () => {
+  it('lists each open action with its state, the re-run instruction, and the warning that the flag gives up automatic recovery, and exits 2', async () => {
+    const scene = world(() => outstanding);
+
+    const result = await run({ argv: ['connections', 'disconnect', connectionId], scene });
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(outstanding));
+    expect(result.stderr).toBe(
+      [
+        'This connection has open actions. Disconnecting stops automatic reconciliation for them:',
+        `  act_${'1'.repeat(32)} (scheduled)`,
+        `  act_${'2'.repeat(32)} (reconciliation_required)`,
+        `To disconnect anyway, run: stendar connections disconnect ${connectionId} --acknowledge-outstanding ${shownAcknowledgment}`,
+        '--acknowledge-outstanding gives up automatic recovery for these actions. Their exposure stays reserved until provider evidence or an uncertainty allowance restores it.',
+        'The acknowledgment covers the open actions listed and counted above. If any of them change before you run it, Stendar refuses and lists them again.',
+        '',
+      ].join('\n'),
+    );
+    expect(result.stderr).not.toContain(revocationLine);
+  });
+
+  it('says how many open actions the rejection left out when the open-action count exceeds the listed actions', async () => {
+    const cut = { ...outstanding, openActionCount: 5 };
+    const scene = world(() => cut);
+
+    const result = await run({ argv: ['connections', 'disconnect', connectionId], scene });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toBe(
+      [
+        'This connection has open actions. Disconnecting stops automatic reconciliation for them:',
+        `  act_${'1'.repeat(32)} (scheduled)`,
+        `  act_${'2'.repeat(32)} (reconciliation_required)`,
+        '  and 3 more open actions not shown',
+        `To disconnect anyway, run: stendar connections disconnect ${connectionId} --acknowledge-outstanding ${shownAcknowledgment}`,
+        '--acknowledge-outstanding gives up automatic recovery for these actions. Their exposure stays reserved until provider evidence or an uncertainty allowance restores it.',
+        'The acknowledgment covers the open actions listed and counted above. If any of them change before you run it, Stendar refuses and lists them again.',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it('says one more open action was left out in the singular when the open-action count exceeds the listed actions by one', async () => {
+    const scene = world(() => ({ ...outstanding, openActionCount: 3 }));
+
+    const result = await run({ argv: ['connections', 'disconnect', connectionId], scene });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr.split('\n')).toContain('  and 1 more open action not shown');
+  });
+
+  it('sends the acknowledgment given to --acknowledge-outstanding with the durable identity', async () => {
+    const scene = world(() => disconnected);
+
+    const result = await run({
+      argv: [
+        'connections',
+        'disconnect',
+        connectionId,
+        '--acknowledge-outstanding',
+        shownAcknowledgment,
+      ],
+      scene,
+    });
+
+    expect(result.exitCode).toBe(0);
+    const [call] = scene.calls;
+    expect(call?.input).toEqual({
+      ...identityOf(call),
+      connectionId,
+      acknowledgeOutstanding: shownAcknowledgment,
+    });
+    expect(result.stderr).toBe(revocationLine);
+  });
+
+  it.each([
+    { name: 'no actions', response: { ...outstanding, actions: [] } },
+    {
+      name: 'a malformed action ID',
+      response: { ...outstanding, actions: [{ actionId: 'act_1', state: 'scheduled' }] },
+    },
+    {
+      name: 'a missing action list',
+      response: { kind: 'rejected', reason: 'outstanding_obligations', openActionCount: 2 },
+    },
+    {
+      name: 'a missing open-action count',
+      response: { kind: 'rejected', reason: 'outstanding_obligations', actions: openActions },
+    },
+    {
+      name: 'a missing acknowledgment',
+      response: {
+        kind: 'rejected',
+        reason: 'outstanding_obligations',
+        actions: openActions,
+        openActionCount: 2,
+      },
+    },
+    {
+      name: 'an open-action count below the listed actions',
+      response: { ...outstanding, openActionCount: 1 },
+    },
+  ])(
+    'prints an outstanding_obligations rejection with $name without the re-run instruction',
+    async ({ response }) => {
+      const scene = world(() => response);
+
+      const result = await run({ argv: ['connections', 'disconnect', connectionId], scene });
+
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(response));
+      expect(result.stderr).toBe('');
+    },
+  );
+});
+
+const stateChangingConnectionsCommands = [
+  {
+    command: 'connections add coinbase',
+    write: 'connections.enrollment-request.create',
+    next: operationRecover,
+    respond: enrollmentResponses(),
+    runWith: (respond: Responder) =>
+      runWithDescriptorKey(['connections', 'add', 'coinbase', '--key-name', keyName], respond),
+  },
+  {
+    command: 'connections fulfill',
+    write: 'connections.enrollment-request.claim',
+    next: operationRecover,
+    requestId,
+    respond: replacing('new_connection'),
+    runWith: (respond: Responder) =>
+      runWithDescriptorKey(['connections', 'fulfill', requestId, '--key-name', keyName], respond),
+  },
+  {
+    command: 'connections fulfill, at its fulfill step',
+    write: 'connections.enrollment-request.fulfill',
+    next: operationRecover,
+    requestId,
+    respond: replacing('new_connection'),
+    runWith: (respond: Responder) =>
+      runWithDescriptorKey(['connections', 'fulfill', requestId, '--key-name', keyName], respond),
+  },
+  {
+    command: 'connections decline',
+    write: 'connections.enrollment-request.decline',
+    next: operationRecover,
+    requestId,
+    respond: (() => created) as Responder,
+    runWith: async (respond: Responder) => {
+      const scene = world(respond);
+      return { ...(await run({ argv: ['connections', 'decline', requestId], scene })), scene };
+    },
+  },
+  {
+    command: 'connections refresh',
+    write: 'connections.observe',
+    next: operationRecover,
+    respond: (() => refreshAccepted) as Responder,
+    runWith: async (respond: Responder) => {
+      const scene = world(respond);
+      return {
+        ...(await run({
+          argv: ['connections', 'refresh', connectionId, '--secret-fd', String(loginFd)],
+          scene,
+        })),
+        scene,
+      };
+    },
+  },
+  {
+    command: 'connections disconnect',
+    write: 'connections.disconnect',
+    next: operationRecover,
+    respond: (() => disconnected) as Responder,
+    runWith: async (respond: Responder) => {
+      const scene = world(respond);
+      return {
+        ...(await run({ argv: ['connections', 'disconnect', connectionId], scene })),
+        scene,
+      };
+    },
+  },
+];
+
+const failingWrite = (
+  write: string,
+  respond: Responder,
+  failure: (attempt: number) => WriteFailure,
+) => {
+  const writeKeys: (string | undefined)[] = [];
+  const responder: Responder = (operationId, values) => {
+    if (operationId !== write) return respond(operationId, values);
+    const idempotencyKey =
+      typeof values.idempotencyKey === 'string' ? values.idempotencyKey : undefined;
+    writeKeys.push(idempotencyKey);
+    throw failure(writeKeys.length)(
+      operationId,
+      idempotencyKey === undefined ? undefined : { idempotencyKey },
+    );
+  };
+  return { responder, writeKeys };
+};
+
+outcomeUnknownCases(
+  stateChangingConnectionsCommands,
+  async (row, failWrite) => {
+    const daemon = failingWrite(row.write, row.respond, () => failWrite);
+    const result = await row.runWith(daemon.responder);
+    return {
+      exitCode: result.exitCode,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      writeKeys: daemon.writeKeys,
+    };
+  },
+  2,
+);
+
+const lostTransport: WriteFailure = (operationId, identity) =>
+  outcomeUnknownAt(connectionLostAnswer, operationId, identity, true);
+
+const timedOutWrite: WriteFailure = (operationId, identity) =>
+  outcomeUnknownAt(timedOutAnswer, operationId, identity, true);
+
+describe.each(stateChangingConnectionsCommands)(
+  '$command whose two tries fail in different ways',
+  ({ write, respond, runWith, ...row }) => {
+    it.each([
+      {
+        first: 'a 503 REQUEST_TIMEOUT',
+        second: 'a 429 refusal',
+        failures: [timedOutWrite, refusedBeforeHandler],
+      },
+      {
+        first: 'a 503 REQUEST_TIMEOUT',
+        second: 'a lost connection',
+        failures: [timedOutWrite, lostTransport],
+      },
+      {
+        first: 'a lost connection',
+        second: 'a 503 REQUEST_TIMEOUT',
+        failures: [lostTransport, timedOutWrite],
+      },
+      {
+        first: 'a 429 refusal',
+        second: 'a 503 REQUEST_TIMEOUT',
+        failures: [refusedBeforeHandler, timedOutWrite],
+      },
+    ])(
+      'reports $first then $second as outcome-unknown, because the change may still complete, and exits 6',
+      async ({ failures }) => {
+        const daemon = failingWrite(
+          write,
+          respond,
+          (attempt) => failures[attempt - 1] ?? lostTransport,
+        );
+
+        const result = await runWith(daemon.responder);
+
+        expect(daemon.writeKeys).toHaveLength(2);
+        expectOutcomeUnknown(result, {
+          answer: timedOutAnswer,
+          operationId: write,
+          idempotencyKey: daemon.writeKeys[0] ?? null,
+          next: operationRecover,
+          ...('requestId' in row ? { requestId: row.requestId } : {}),
+        });
+      },
+    );
+
+    it.each([
+      {
+        first: 'a lost connection',
+        second: 'a 429 refusal',
+        failures: [lostTransport, refusedBeforeHandler],
+      },
+      {
+        first: 'a 429 refusal',
+        second: 'a lost connection',
+        failures: [refusedBeforeHandler, lostTransport],
+      },
+    ])(
+      'reports $first then $second as outcome-unknown with how to recover, because the lost try may have committed, and exits 6',
+      async ({ failures }) => {
+        const daemon = failingWrite(
+          write,
+          respond,
+          (attempt) => failures[attempt - 1] ?? lostTransport,
+        );
+
+        const result = await runWith(daemon.responder);
+
+        const idempotencyKey = daemon.writeKeys[0];
+        expect(daemon.writeKeys).toEqual([idempotencyKey, idempotencyKey]);
+        expectOutcomeUnknown(result, {
+          answer: connectionLostAnswer,
+          operationId: write,
+          idempotencyKey: idempotencyKey ?? null,
+          next: operationRecover,
+          ...('requestId' in row ? { requestId: row.requestId } : {}),
+        });
+      },
+    );
+  },
+);

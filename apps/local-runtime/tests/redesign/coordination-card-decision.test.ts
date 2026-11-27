@@ -1,0 +1,410 @@
+import { createHash } from 'node:crypto';
+import { Effect } from 'effect';
+import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import type { PlanDraft } from '@stendar/control/actions';
+import { readActionRow, type ActionRow } from '@stendar/control/actions/assembly';
+import {
+  APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS,
+  CARD_APPROVAL_CAP_PERSISTENCE_DEFINITIONS,
+  setCardApprovalCap,
+} from '@stendar/control/authority/approval-settings/assembly';
+import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
+import {
+  ACTIONS_APPROVE_ON_CARD_SCOPE,
+  type CardAnswer,
+  type DecisionMaterialBuilder,
+} from '@stendar/control/authority/proposals';
+import {
+  PROPOSAL_DECISION_TABLE_DEFINITIONS,
+  readProposalDecision,
+} from '@stendar/control/authority/proposals/assembly';
+import { DecimalSchema, EffectFactsSchema } from '@stendar/control/contracts';
+import {
+  NonHumanCredentialPrincipalContextSchema,
+  type NonHumanCredentialPrincipalContext,
+} from '@stendar/control/contracts/domain-envelopes';
+import {
+  makeProposalCards,
+  type ProposalCard,
+  type ProposalCards,
+} from '@stendar/control/coordination/card-decision';
+import { mcpClientDefaultScopes } from '../../../../interfaces/cli/src/integration/index.ts';
+import { makePlanStorage } from '@stendar/control/coordination/plan-storage';
+import { makeProposalAcceptance } from '@stendar/control/coordination/proposal-acceptance';
+import {
+  createCredentialOwner,
+  decisionReference,
+} from '@stendar/control/identity/credentials/assembly';
+import type { PassphraseDerivationResource } from '@stendar/control/resources';
+import {
+  enrolledHuman,
+  financialStart,
+  removeFinancialDatabases,
+  withFinancialDatabase,
+  type FinancialHarness,
+} from './coordination-financial-harness.js';
+import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
+
+const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
+const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
+const day = 86_400_000;
+const runtime = 'runtime-card-decision';
+const host = { name: 'claude-code', version: '2.1.0' };
+const proposeScopes = ['actions:propose', ACTIONS_APPROVE_ON_CARD_SCOPE];
+
+const order = {
+  envelope: { side: 'buy', quantity: '10', accountId: 'venue-account-1' },
+  digest: sha256('{"accountId":"venue-account-1","quantity":"10","side":"buy"}'),
+};
+
+const exchangeMaterial: DecisionMaterialBuilder = (source) => ({
+  revision: 'decision-material.v1',
+  effectType: source.effectType,
+  title: 'Buy VTK',
+  lines: [{ label: 'Account', value: source.effectFacts.accountId, disclosureClass: 'identifier' }],
+  consequences: 'Debits venue-account-1',
+  feeExplanation: 'No fee',
+  expiresAt: source.validUntil,
+});
+
+const draft: PlanDraft = {
+  effectType: 'exchange',
+  envelope: order.envelope,
+  digest: order.digest,
+  effectFacts: EffectFactsSchema.parse({
+    effectType: 'exchange',
+    workspaceId: 'default',
+    accountId: 'venue-account-1',
+    instrumentIds: ['VTK-USD'],
+    side: 'buy',
+    executionPosture: 'verification_fixture',
+    bindingId: 'verification-venue',
+    bindingRevision: 1,
+    capabilityDigest: 'b'.repeat(64),
+    recoveryStrength: 'conclusive_lookup',
+    worstCaseNotional: '100.5',
+    count: 1,
+  }),
+  preview: { summary: 'Buy VTK' },
+  executionPosture: 'verification_fixture',
+  validUntil: iso(financialStart + 900_000),
+};
+
+const derivation: PassphraseDerivationResource = {
+  derive: ({ normalizedSecret, salt }) =>
+    Effect.succeed({
+      kind: 'derived',
+      verifier: new Uint8Array(createHash('sha256').update(normalizedSecret).update(salt).digest()),
+    }),
+};
+
+interface CardHarness {
+  readonly financial: FinancialHarness;
+  readonly cards: ProposalCards;
+  readonly agent: NonHumanCredentialPrincipalContext;
+  readonly agentWithout: NonHumanCredentialPrincipalContext;
+}
+
+const agentPrincipal = (
+  credentialId: string,
+  scopes: readonly string[],
+): NonHumanCredentialPrincipalContext =>
+  NonHumanCredentialPrincipalContextSchema.parse({
+    kind: 'non-human-credential',
+    principalId: 'agent-1',
+    principalKind: 'agent',
+    credentialId,
+    expiresAt: iso(financialStart + day),
+    revocationVersion: 1,
+    workspaceId: 'default',
+    scopes,
+  });
+
+const withCards = <A>(run: (harness: CardHarness) => Promise<A>): Promise<A> =>
+  withFinancialDatabase(async (financial) => {
+    await financial.write((context) => {
+      for (const definition of [
+        ...APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS,
+        ...PROPOSAL_DECISION_TABLE_DEFINITIONS,
+        ...CARD_APPROVAL_CAP_PERSISTENCE_DEFINITIONS,
+      ]) {
+        financial.access.execute(context, definition.createStatement);
+      }
+      commitEnrollmentGlobalRoute(context, {
+        access: financial.access,
+        choice: 'global',
+        humanId: enrolledHuman,
+        attemptId: 'card-decision-route',
+      });
+    });
+    await Effect.runPromise(
+      commitEnrolledPassphrase({
+        resource: financial.resource,
+        access: financial.access,
+        derivation,
+        humanId: enrolledHuman,
+        secret: 'abcdefghijklmno',
+      }),
+    );
+    const credential = await financial.write((context) => {
+      const issued = createCredentialOwner({
+        access: financial.access,
+        scopes: proposeScopes,
+      }).issueCredential(context, {
+        kind: 'agent',
+        displayName: 'Trading agent',
+        decidingHumanId: enrolledHuman,
+        decisionReference: decisionReference('decision-agent'),
+        scopes: proposeScopes,
+        issuedAt: iso(financialStart),
+        expiresAt: iso(financialStart + day),
+      });
+      if (issued.kind !== 'issued') throw new Error(`expected an issued credential ${issued.kind}`);
+      return issued.credential.id;
+    });
+    return run({
+      financial,
+      cards: makeProposalCards({
+        resource: financial.resource,
+        access: financial.access,
+        clock: financial.clock,
+      }),
+      agent: agentPrincipal(credential, proposeScopes),
+      agentWithout: agentPrincipal(credential, mcpClientDefaultScopes('unattended')),
+    });
+  });
+
+const routedProposal = async (harness: CardHarness): Promise<ActionRow> => {
+  const { financial, agent } = harness;
+  const stored = await Effect.runPromise(
+    makePlanStorage({
+      resource: financial.resource,
+      access: financial.access,
+      clock: financial.clock,
+    })(agent, () => ({ kind: 'plan', draft })),
+  );
+  if (stored.kind !== 'stored') throw new Error(`expected a stored plan ${stored.kind}`);
+  const result = await Effect.runPromise(
+    makeProposalAcceptance({
+      resource: financial.resource,
+      access: financial.access,
+      clock: financial.clock,
+      materialBuilders: { exchange: exchangeMaterial },
+      runtimeInstanceId: runtime,
+    }).acceptProposal({
+      principal: agent,
+      body: {
+        planId: stored.plan.id,
+        planDigest: stored.plan.digest,
+        idempotencyKey: 'proposal-key-1',
+        callerRequestId: 'caller-proposal-key-1',
+        explanation: null,
+        operationContractDigest: 'e'.repeat(64),
+      },
+    }),
+  );
+  if (result.kind !== 'accepted' || result.action.record.state !== 'awaiting_approval') {
+    throw new Error('expected a proposal routed for approval');
+  }
+  return result.action;
+};
+
+const cardOf = async (harness: CardHarness, action: ActionRow): Promise<ProposalCard> => {
+  const read = await Effect.runPromise(
+    harness.cards.readProposalCard({ principal: harness.agent, actionId: action.record.id }),
+  );
+  if (read.kind !== 'asking') throw new Error(`expected a card ${read.kind}`);
+  return read.card;
+};
+
+const answer = (
+  harness: CardHarness,
+  action: ActionRow,
+  card: ProposalCard,
+  input: { readonly answer: CardAnswer; readonly materialDigest?: string },
+) =>
+  Effect.runPromise(
+    harness.cards.answerProposalCard({
+      principal: harness.agent,
+      actionId: action.record.id,
+      planDigest: card.planDigest,
+      materialDigest: input.materialDigest ?? card.materialDigest,
+      assignmentVersion: card.assignmentVersion,
+      answer: input.answer,
+      host,
+    }),
+  );
+
+const storedState = async (harness: CardHarness, action: ActionRow) =>
+  harness.financial.write(
+    (context) => readActionRow(context, harness.financial.access, action.record.id)?.record.state,
+  );
+
+const capAt = (harness: CardHarness, amount: string) =>
+  harness.financial.write((context) =>
+    setCardApprovalCap(context, {
+      access: harness.financial.access,
+      humanId: enrolledHuman,
+      cap: { kind: 'bounded', amount: DecimalSchema.parse(amount) },
+      expectedVersion: 0,
+      recordedAt: iso(financialStart),
+      appendAudit: () => undefined,
+    }),
+  );
+
+afterEach(removeFinancialDatabases);
+
+describe('approval cards in the agent app', () => {
+  it('approves a proposal as its assigned human with the card proof, and audits the app', async () => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      const card = await cardOf(harness, action);
+      expect(card).toMatchObject({ planDigest: action.record.planDigest, approve: 'offered' });
+      expect(card.material.title).toBe('Buy VTK');
+
+      const result = await answer(harness, action, card, { answer: 'approve' });
+
+      expect(result).toMatchObject({ kind: 'decided', outcome: 'approved_once' });
+      expect(await storedState(harness, action)).toBe('scheduled');
+      const decision = await harness.financial.write((context) =>
+        readProposalDecision(context, {
+          access: harness.financial.access,
+          actionId: action.record.id,
+        }),
+      );
+      expect(decision).toMatchObject({
+        humanId: enrolledHuman,
+        materialDigest: card.materialDigest,
+        proof: {
+          kind: 'agent_app_card',
+          credentialId: harness.agent.credentialId,
+          host,
+          methodClass: 'agent-app-card',
+        },
+      });
+      const audits = await harness.financial.query(
+        'SELECT actor_id, evidence_json FROM stendar_audit_records WHERE event_type = ?',
+        ['authority.proposal-decision.decided'],
+      );
+      expect(audits).toHaveLength(1);
+      expect(audits[0]?.actor_id).toBe(enrolledHuman);
+      expect(
+        z.record(z.string(), z.unknown()).parse(JSON.parse(String(audits[0]?.evidence_json))),
+      ).toMatchObject({
+        outcome: 'approved_once',
+        methodClass: 'agent-app-card',
+        credentialId: harness.agent.credentialId,
+        hostName: host.name,
+        hostVersion: host.version,
+      });
+    });
+  });
+
+  it('rejects a proposal from the card', async () => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      const card = await cardOf(harness, action);
+
+      expect(await answer(harness, action, card, { answer: 'reject' })).toMatchObject({
+        kind: 'decided',
+        outcome: 'rejected',
+      });
+      expect(await storedState(harness, action)).toBe('denied');
+    });
+  });
+
+  it('decides nothing for an answer bound to other terms, and the proposal still waits', async () => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      const card = await cardOf(harness, action);
+
+      expect(
+        await answer(harness, action, card, { answer: 'approve', materialDigest: 'f'.repeat(64) }),
+      ).toMatchObject({ kind: 'stale' });
+      expect(await storedState(harness, action)).toBe('awaiting_approval');
+    });
+  });
+
+  it('answers unknown to the credential of a client set up as unattended, which has no card scope', async () => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      const card = await cardOf(harness, action);
+
+      await expect(
+        Effect.runPromise(
+          harness.cards.readProposalCard({
+            principal: harness.agentWithout,
+            actionId: action.record.id,
+          }),
+        ),
+      ).resolves.toEqual({ kind: 'unknown' });
+      await expect(
+        Effect.runPromise(
+          harness.cards.answerProposalCard({
+            principal: harness.agentWithout,
+            actionId: action.record.id,
+            planDigest: card.planDigest,
+            materialDigest: card.materialDigest,
+            assignmentVersion: card.assignmentVersion,
+            answer: 'approve',
+            host,
+          }),
+        ),
+      ).resolves.toEqual({ kind: 'unknown' });
+      expect(await storedState(harness, action)).toBe('awaiting_approval');
+    });
+  });
+
+  it('refuses an approval above the cap and leaves the proposal waiting for the human route', async () => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      await capAt(harness, '100');
+      const card = await cardOf(harness, action);
+      expect(card.approve).toBe('above_cap');
+
+      expect(await answer(harness, action, card, { answer: 'approve' })).toMatchObject({
+        kind: 'above_cap',
+      });
+      expect(await storedState(harness, action)).toBe('awaiting_approval');
+    });
+  });
+
+  it('takes a rejection above the cap', async () => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      await capAt(harness, '100');
+      const card = await cardOf(harness, action);
+
+      expect(await answer(harness, action, card, { answer: 'reject' })).toMatchObject({
+        kind: 'decided',
+        outcome: 'rejected',
+      });
+    });
+  });
+
+  it('approves at the cap', async () => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      await capAt(harness, '100.5');
+      const card = await cardOf(harness, action);
+
+      expect(await answer(harness, action, card, { answer: 'approve' })).toMatchObject({
+        kind: 'decided',
+        outcome: 'approved_once',
+      });
+    });
+  });
+
+  it('stops asking once the proposal is decided', async () => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      const card = await cardOf(harness, action);
+      await answer(harness, action, card, { answer: 'approve' });
+
+      expect(await answer(harness, action, card, { answer: 'approve' })).toMatchObject({
+        kind: 'not_asking',
+      });
+    });
+  });
+});

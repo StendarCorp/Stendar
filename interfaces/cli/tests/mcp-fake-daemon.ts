@@ -1,0 +1,119 @@
+import { Writable } from 'node:stream';
+import { record, text, type CuratedConnection } from '../src/integration/curated-support.js';
+import type { WriteFailure } from './outcome-unknown.js';
+
+export const credentialId = (digit: string) => `ncr_${digit.repeat(32)}`;
+export const secretFor = (id: string) => `stendar_credential_${id}_${'S'.repeat(43)}`;
+export const newId = credentialId('1');
+
+export const capture = () => {
+  let value = '';
+  return {
+    stream: new Writable({
+      write(chunk, _encoding, done) {
+        value += String(chunk);
+        done();
+      },
+    }),
+    value: () => value,
+  };
+};
+
+export interface FakeDaemon {
+  readonly invoked: { readonly operationId: string; readonly input: unknown }[];
+  readonly connection: CuratedConnection;
+}
+
+export const fakeDaemon = (
+  options: {
+    readonly assignedHumanId?: string | null;
+    readonly reveal?: () => unknown;
+    readonly revoke?: (credentialId: string) => unknown;
+    readonly issued?: readonly string[];
+    readonly beforeCreate?: () => Promise<void>;
+    readonly failAt?: { readonly operationId: string; readonly failure: WriteFailure };
+    readonly lastRequestId?: string;
+    readonly credentials?: () => unknown;
+    readonly channels?: readonly unknown[];
+  } = {},
+): FakeDaemon => {
+  const invoked: { operationId: string; input: unknown }[] = [];
+  const issued = [...(options.issued ?? [newId])];
+  let current = newId;
+  const digest = 'a'.repeat(64);
+  const assignedHumanId =
+    options.assignedHumanId === undefined ? 'human-1' : options.assignedHumanId;
+  const invoke: CuratedConnection['invoke'] = async (operationId, input, identity) => {
+    invoked.push({ operationId, input });
+    if (operationId === options.failAt?.operationId) {
+      throw options.failAt.failure(operationId, identity);
+    }
+    if (operationId === 'authority.control-change.create') {
+      await options.beforeCreate?.();
+      return {
+        kind: 'accepted',
+        request: {
+          id: `ccr_${'7'.repeat(32)}`,
+          recordVersion: 1,
+          revisionDigest: digest,
+          decisionEpoch: 1,
+          proposal: (input as { readonly proposal: unknown }).proposal,
+          assignment:
+            assignedHumanId === null
+              ? null
+              : { version: 1, assignedHumanId, humanAuthorityEpoch: 2 },
+        },
+      };
+    }
+    if (operationId === 'authority.decision.begin') {
+      return {
+        kind: 'begun',
+        challengeId: 'challenge-1',
+        challenge: 'Y2hhbGxlbmdl',
+        materialVersions: { recordVersion: 1, assignmentVersion: 1 },
+        prompt: {
+          kind: 'decision-prompt',
+          requestVersion: 1,
+          revisionDigest: digest,
+          route: { assignmentVersion: 1 },
+        },
+      };
+    }
+    if (operationId === 'authority.decision.accept') {
+      current = issued.shift() ?? current;
+      return { kind: 'decided', outcome: 'accepted', credentialId: current };
+    }
+    if (operationId === 'authority.issuance-secret.reveal') {
+      return (
+        options.reveal?.() ?? {
+          kind: 'revealed',
+          credentialId: current,
+          secret: secretFor(current),
+        }
+      );
+    }
+    if (operationId === 'identity.credentials.list') {
+      return options.credentials?.() ?? { kind: 'credentials', credentials: [] };
+    }
+    if (operationId === 'messaging.channels.read' && options.channels !== undefined) {
+      return { kind: 'channels', channels: options.channels };
+    }
+    if (operationId === 'identity.credential.revoke') {
+      const id = text(record(input)?.credentialId) ?? '';
+      return options.revoke?.(id) ?? { kind: 'revoked', credentialId: id, revocationVersion: 1 };
+    }
+    return { kind: 'unknown' };
+  };
+  return {
+    invoked,
+    connection: {
+      capabilities: async () => ({ kind: 'capabilities' }),
+      invoke,
+      beginFreshChallenge: async () => ({ kind: 'unused' }),
+      decisionSignature: () => 'decision-signature',
+      lastRequestId: () => options.lastRequestId,
+      sessionProof: () => ({}),
+      session: { humanId: 'human-1', sessionId: 'session-1', runtimeInstanceId: 'runtime-1' },
+    },
+  };
+};

@@ -1,0 +1,51 @@
+{
+  "name": "@stendar/cli",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Command-line interface for the Stendar daemon and offline audit evidence verification.",
+  "license": "AGPL-3.0-only",
+  "bin": {
+    "stendar": "./dist/bin/stendar.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "typecheck": "tsc -p tests/tsconfig.json",
+    "clean": "rm -rf dist coverage"
+  },
+  "dependencies": {
+    "@stendar/client-protocol": "workspace:*",
+    "@stendar/connections": "workspace:*",
+    "@stendar/control": "workspace:*",
+    "@stendar/feature-exchange": "workspace:*",
+    "commander": "^14.0.3",
+    "effect": "4.0.0-rc.112",
+    "local-runtime": "workspace:*",
+    "qr": "0.7.2"
+  },
+  "devDependencies": {
+    "@stendar/typescript-config": "workspace:*",
+    "@types/node": "^22.10.0",
+    "fast-check": "4.10.0",
+    "smol-toml": "^1.6.1",
+    "tsx": "^4.22.4",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

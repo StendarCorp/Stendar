@@ -1,0 +1,908 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "import", "promise", "node", "unicorn", "oxc"],
+  "jsPlugins": [
+    { "name": "test-policy", "specifier": "./scripts/lint/test-policy.ts" },
+    { "name": "suppression-policy", "specifier": "./scripts/lint/suppression-policy.ts" },
+    { "name": "logging-policy", "specifier": "./scripts/lint/logging-policy.ts" },
+    { "name": "input-policy", "specifier": "./scripts/lint/input-policy.ts" },
+    { "name": "evidence-order", "specifier": "./scripts/lint/evidence-order.ts" },
+    { "name": "outcome-policy", "specifier": "./scripts/lint/outcome-policy.ts" },
+    { "name": "time-policy", "specifier": "./scripts/lint/time-policy.ts" },
+    { "name": "file-write-policy", "specifier": "./scripts/lint/file-write-policy.ts" },
+    { "name": "stored-json", "specifier": "./scripts/lint/stored-json.ts" },
+    { "name": "signal-policy", "specifier": "./scripts/lint/signal-policy.ts" },
+    { "name": "process-signal-policy", "specifier": "./scripts/lint/process-signal-policy.ts" },
+    { "name": "exit-policy", "specifier": "./scripts/lint/exit-policy.ts" },
+    { "name": "pnpm-policy", "specifier": "./scripts/lint/pnpm-policy.ts" }
+  ],
+  "env": {
+    "builtin": true,
+    "node": true
+  },
+  "categories": {
+    "correctness": "error",
+    "suspicious": "error",
+    "perf": "error",
+    "pedantic": "error",
+    "style": "warn"
+  },
+  "ignorePatterns": [
+    "**/dist/**",
+    "**/coverage/**",
+    "**/node_modules/**",
+    ".turbo/**",
+    "**/.next/**",
+    "**/out/**",
+    "**/.astro/**",
+    "**/.wrangler/**",
+    "**/*.astro",
+    ".agents/skills/poteto-mode/scripts/**",
+    ".agents/skills/statechart/scripts/**",
+    ".claude/skills/**"
+  ],
+  "rules": {
+    "no-console": "warn",
+    "suppression-policy/no-suppression": "error",
+    "input-policy/bounded-regex-repeat": "error",
+    "pnpm-policy/pinned-pnpm": "error",
+    "no-unused-vars": [
+      "error",
+      { "args": "all", "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }
+    ],
+    "prefer-const": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/await-thenable": "error",
+    "typescript/consistent-return": "off",
+    "typescript/no-base-to-string": "error",
+    "typescript/no-confusing-void-expression": "off",
+    "typescript/no-deprecated": "error",
+    "typescript/no-misused-spread": "off",
+    "typescript/no-unnecessary-boolean-literal-compare": "off",
+    "typescript/no-unnecessary-type-assertion": "error",
+    "typescript/no-unnecessary-type-conversion": "off",
+    "typescript/no-unnecessary-type-parameters": "error",
+    "typescript/no-unsafe-argument": "error",
+    "typescript/no-unsafe-assignment": "error",
+    "typescript/no-unsafe-call": "error",
+    "typescript/no-unsafe-member-access": "error",
+    "typescript/no-unsafe-return": "error",
+    "typescript/no-unsafe-type-assertion": "off",
+    "typescript/prefer-nullish-coalescing": "off",
+    "typescript/prefer-readonly-parameter-types": "off",
+    "typescript/require-array-sort-compare": "off",
+    "typescript/require-await": "error",
+    "typescript/restrict-template-expressions": "error",
+    "typescript/strict-boolean-expressions": "off",
+    "typescript/strict-void-return": "off",
+    "typescript/unbound-method": "off",
+    "eslint/array-callback-return": "off",
+    "eslint/max-classes-per-file": "off",
+    "eslint/max-depth": "off",
+    "eslint/max-lines": "off",
+    "eslint/max-lines-per-function": "off",
+    "eslint/no-await-in-loop": "off",
+    "eslint/no-control-regex": "off",
+    "eslint/no-inline-comments": "off",
+    "eslint/no-loop-func": "off",
+    "eslint/no-negated-condition": "off",
+    "eslint/no-promise-executor-return": "off",
+    "eslint/no-shadow": "off",
+    "eslint/no-underscore-dangle": "off",
+    "eslint/no-useless-constructor": "off",
+    "eslint/no-useless-return": "off",
+    "eslint/require-await": "off",
+    "eslint/require-unicode-regexp": "off",
+    "import/max-dependencies": "off",
+    "oxc/no-map-spread": "off",
+    "promise/always-return": "off",
+    "promise/no-multiple-resolved": "off",
+    "typescript/ban-types": "off",
+    "unicorn/consistent-function-scoping": "off",
+    "unicorn/escape-case": "off",
+    "unicorn/explicit-length-check": "off",
+    "unicorn/no-array-callback-reference": "off",
+    "unicorn/no-array-reverse": "off",
+    "unicorn/no-array-sort": "off",
+    "unicorn/no-hex-escape": "off",
+    "unicorn/no-immediate-mutation": "off",
+    "unicorn/no-lonely-if": "off",
+    "unicorn/no-negated-condition": "off",
+    "unicorn/no-new-array": "off",
+    "unicorn/no-object-as-default-parameter": "off",
+    "unicorn/no-useless-spread": "off",
+    "unicorn/no-useless-switch-case": "off",
+    "unicorn/no-useless-undefined": "off",
+    "unicorn/prefer-at": "off",
+    "unicorn/prefer-code-point": "off",
+    "unicorn/prefer-import-meta-properties": "off",
+    "unicorn/prefer-event-target": "off",
+    "unicorn/prefer-math-trunc": "off",
+    "unicorn/prefer-native-coercion-functions": "off",
+    "unicorn/prefer-number-coercion": "off",
+    "unicorn/prefer-set-has": "off",
+    "unicorn/prefer-single-call": "off",
+    "unicorn/prefer-string-replace-all": "off",
+    "unicorn/prefer-top-level-await": "off",
+    "unicorn/prefer-type-error": "off"
+  },
+  "settings": {
+    "react": {
+      "version": "19.2.7"
+    }
+  },
+  "overrides": [
+    {
+      "files": [
+        "ai/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "apps/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "control/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "features/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "harness/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "interfaces/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "sdk/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "tooling/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["**/planning-v2.js", "**/planning-v2"],
+                "importNames": ["planExchangeV2"],
+                "message": "Plan an exchange through the exchange.plan operation, which refuses live limit orders while they are paused."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["features/exchange/src/operations.ts"],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
+    },
+    {
+      "files": ["control/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["@stendar/feature-*", "@stendar/feature-*/**", "**/features/**"],
+                "message": "Control code never depends on a feature. Give control an interface the feature implements, and wire the feature in from the composition root."
+              },
+              {
+                "group": ["**/planning-v2.js", "**/planning-v2"],
+                "importNames": ["planExchangeV2"],
+                "message": "Plan an exchange through the exchange.plan operation, which refuses live limit orders while they are paused."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["docs/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "env": {
+        "browser": true,
+        "worker": true,
+        "serviceworker": true
+      }
+    },
+    {
+      "files": [
+        "sdk/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "ai/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "interfaces/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "apps/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "harness/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "control/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "features/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"
+      ],
+      "rules": {
+        "no-console": "error",
+        "logging-policy/no-global-console": "error"
+      }
+    },
+    {
+      "files": ["interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "input-policy/terminal-through-helper": [
+          "error",
+          {
+            "owners": ["interfaces/cli/src/integration/secret-input.ts"],
+            "restrictedImports": [
+              {
+                "from": "interfaces/cli/src/integration/secret-input.ts",
+                "names": [
+                  "drainTypedAhead",
+                  "echoedAnswerAfterPrompt",
+                  "inRawTerminalMode",
+                  "readRawTerminalLine"
+                ],
+                "importers": ["interfaces/cli/src/integration/consent-prompt.ts"]
+              },
+              {
+                "from": "interfaces/cli/src/integration/secret-input.ts",
+                "names": ["openControllingTerminal"],
+                "importers": ["interfaces/cli/src/integration/login-passphrase.ts"]
+              },
+              {
+                "from": "interfaces/cli/src/integration/secret-input.ts",
+                "names": ["processSecretInput", "processStdinIsTerminal"],
+                "importers": ["interfaces/cli/src/integration/register.ts"]
+              }
+            ]
+          }
+        ],
+        "input-policy/terminal-reads-released": "error",
+        "input-policy/secret-through-reader": [
+          "error",
+          {
+            "owners": [
+              "interfaces/cli/src/integration/credential-store.ts",
+              "interfaces/cli/src/integration/secret-input.ts"
+            ],
+            "restrictedImports": [
+              {
+                "from": "interfaces/cli/src/integration/secret-input.ts",
+                "names": ["readBounded", "readOwnedProtectedLine", "withProtectedTerminalPrompt"],
+                "importers": ["interfaces/cli/src/integration/curated-connections.ts"]
+              },
+              {
+                "from": "interfaces/cli/src/integration/secret-input.ts",
+                "names": ["claimCallerDescriptors"],
+                "importers": [
+                  "interfaces/cli/src/integration/credential-writer.ts",
+                  "interfaces/cli/src/integration/register.ts"
+                ]
+              },
+              {
+                "from": "interfaces/cli/src/integration/secret-input.ts",
+                "names": ["readOpenedFile"],
+                "importers": ["interfaces/cli/src/integration/curated-support.ts"]
+              },
+              {
+                "from": "interfaces/cli/src/integration/secret-input.ts",
+                "names": ["readOwnedChunk", "readProtectedLine"],
+                "importers": []
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "ai/mcp/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"
+      ],
+      "rules": {
+        "outcome-policy/classify-lost-answers": [
+          "error",
+          {
+            "owners": ["interfaces/cli/src/integration/outcome-unknown.ts"]
+          }
+        ],
+        "outcome-policy/invoke-through-state-change": [
+          "error",
+          {
+            "owners": [
+              "interfaces/cli/src/integration/ceremony.ts",
+              "interfaces/cli/src/integration/curated.ts"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "{ai,features,interfaces,sdk,tooling}/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "control/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "{apps,harness}/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"
+      ],
+      "rules": {
+        "time-policy/owned-timers": [
+          "error",
+          {
+            "context": "source",
+            "owners": [
+              {
+                "path": "apps/local-runtime/src/adapters/client-protocol-listener.ts",
+                "reason": "bounds each client request and closes a stalled socket on its deadline"
+              },
+              {
+                "path": "apps/local-runtime/src/adapters/enrollment-admission.ts",
+                "reason": "waits out the trusted clock retry interval and bounds the admission request"
+              },
+              {
+                "path": "apps/local-runtime/src/adapters/provider-http-transport.ts",
+                "reason": "bounds each provider DNS lookup and HTTP exchange with its deadline"
+              },
+              {
+                "path": "apps/local-runtime/src/composition/daemon.ts",
+                "reason": "runs the trusted time refresh tick"
+              },
+              {
+                "path": "apps/local-runtime/src/composition/messaging-delivery.ts",
+                "reason": "paces chat delivery, honours retry-after, and schedules the delivery, poll and sweep passes"
+              },
+              {
+                "path": "apps/local-runtime/src/composition/relay-links.ts",
+                "reason": "waits out the relay reconnect backoff and ends an open pairing at its expiry"
+              },
+              {
+                "path": "apps/phone-page/src/clock.ts",
+                "reason": "waits out the phone page's relay reconnect backoff and bounds each wait for an answer from Stendar"
+              },
+              {
+                "path": "apps/relay/src/clock.ts",
+                "reason": "schedules each relay connection's registration and idle deadlines"
+              },
+              {
+                "path": "control/src/contracts/assembly.ts",
+                "reason": "polls a record version observer until the version moves or the wait ends"
+              },
+              {
+                "path": "control/src/coordination/action-worker.ts",
+                "reason": "idles between action worker passes"
+              },
+              {
+                "path": "control/src/coordination/outcome-recording.ts",
+                "reason": "bounds each action port call"
+              },
+              {
+                "path": "control/src/coordination/reconciliation.ts",
+                "reason": "bounds reconciliation port calls and spaces reconciliation passes"
+              },
+              {
+                "path": "control/src/coordination/restart-classification.ts",
+                "reason": "bounds the restart classification port call"
+              },
+              {
+                "path": "control/src/resources/process-signal.ts",
+                "reason": "polls a stopping process and escalates to SIGKILL after its grace period"
+              },
+              {
+                "path": "control/src/lifecycle/disclosure-diagnostics-file.ts",
+                "reason": "waits while another running process holds the diagnostics file lock"
+              },
+              {
+                "path": "control/src/resources/termination.ts",
+                "reason": "ends the process once the cleanup limit after a signal passes and bounds the output drain before exit"
+              },
+              {
+                "path": "harness/client-protocol/src/installation.ts",
+                "reason": "bounds the enrollment admission response"
+              },
+              {
+                "path": "harness/connections/src/fiber.ts",
+                "reason": "idles between connections fiber passes"
+              },
+              {
+                "path": "harness/connections/src/observation-programs.ts",
+                "reason": "bounds each connection observation read"
+              },
+              {
+                "path": "interfaces/cli/src/integration/curated-messaging.ts",
+                "reason": "pauses between reads while following a lost reply"
+              },
+              {
+                "path": "interfaces/cli/src/integration/curated-relay.ts",
+                "reason": "pauses between reads while it waits for the phone to join a pairing"
+              },
+              {
+                "path": "interfaces/cli/src/integration/daemon-launch.ts",
+                "reason": "polls daemon startup, drains startup output, and gives a stopping daemon its exit grace"
+              },
+              {
+                "path": "interfaces/cli/src/integration/host-platform.ts",
+                "reason": "bounds each host tool run with a deadline"
+              },
+              {
+                "path": "interfaces/cli/src/integration/human-session.ts",
+                "reason": "bounds human session cleanup with a deadline"
+              },
+              {
+                "path": "interfaces/cli/src/integration/process-lock.ts",
+                "reason": "waits between process lock attempts"
+              },
+              {
+                "path": "interfaces/cli/src/integration/secret-input.ts",
+                "reason": "detects a quiet terminal, bounds a descriptor read, and rechecks stream destruction"
+              },
+              {
+                "path": "sdk/core/src/logger-node.ts",
+                "reason": "waits while a diagnostic descriptor is not writable"
+              },
+              {
+                "path": "tooling/verification-venue/src/binding.ts",
+                "reason": "delays a venue delivery that a test asked to arrive late"
+              },
+              {
+                "path": "tooling/verification-venue/src/telegram/transport.ts",
+                "reason": "simulates Telegram long polling and its request timeout"
+              },
+              {
+                "path": "tooling/verify-stendar/src/bounded-io.ts",
+                "reason": "gives scenarios one abortable delay for polling a running product"
+              },
+              {
+                "path": "tooling/verify-stendar/src/daemon-http.ts",
+                "reason": "bounds each daemon HTTP call"
+              },
+              {
+                "path": "tooling/verify-stendar/src/mcp-stdio-client.ts",
+                "reason": "bounds the wait for the MCP child to exit"
+              },
+              {
+                "path": "tooling/verify-stendar/src/process-ownership.ts",
+                "reason": "polls whether an owned process has exited"
+              },
+              {
+                "path": "tooling/verify-stendar/src/product-command.ts",
+                "reason": "bounds product commands"
+              },
+              {
+                "path": "tooling/verify-stendar/src/terminal-driver.ts",
+                "reason": "bounds a terminal session and releases its streams"
+              }
+            ]
+          }
+        ],
+        "typescript/prefer-nullish-coalescing": "error",
+        "typescript/require-array-sort-compare": "error",
+        "typescript/unbound-method": "error",
+        "typescript/no-unsafe-type-assertion": "error",
+        "typescript/strict-boolean-expressions": "error",
+        "typescript/strict-void-return": "error"
+      }
+    },
+    {
+      "files": [
+        "{ai,features,interfaces,sdk}/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "control/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "{apps,harness}/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"
+      ],
+      "rules": {
+        "file-write-policy/state-file-helper": [
+          "error",
+          {
+            "owners": [
+              {
+                "path": "apps/local-runtime/src/composition/lifecycle-activation.ts",
+                "reason": "copies the database and its SQLite companion files into a private temporary directory to read the schema, and database files are outside this rule"
+              },
+              {
+                "path": "control/src/resources/state-file.ts",
+                "reason": "is the state-file helper, which writes a temporary file in full, syncs it, renames or links it into place, and syncs the directory"
+              },
+              {
+                "path": "harness/client-protocol/src/daemon-log.ts",
+                "reason": "empties the append-only daemon log in place, because the running daemon keeps writing to the same file"
+              },
+              {
+                "path": "interfaces/cli/src/integration/daemon-launch.ts",
+                "reason": "opens the append-only daemon log in append mode as the daemon's standard error"
+              },
+              {
+                "path": "interfaces/cli/src/integration/release-install.ts",
+                "reason": "copies a release tree into a staged directory that it then renames into place, and writes no state file"
+              },
+              {
+                "path": "interfaces/cli/src/integration/secret-input.ts",
+                "reason": "opens the controlling terminal for the passphrase prompt and probes whether a descriptor accepts writes, and writes no file"
+              },
+              {
+                "path": "sdk/core/src/logger-node.ts",
+                "reason": "writes diagnostic lines to standard error with its own partial-write loop"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "{ai,features,interfaces,sdk,tooling}/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "control/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "{apps,harness}/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "scripts/**/*.{js,mjs,cjs,ts,mts,cts}"
+      ],
+      "rules": {
+        "signal-policy/termination-owner": [
+          "error",
+          {
+            "owners": [
+              {
+                "path": "control/src/resources/termination.ts",
+                "reason": "owns the SIGINT, SIGTERM and SIGHUP handlers and the exit after cleanup"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "process-signal-policy/signal-owner": [
+          "error",
+          {
+            "owners": [
+              {
+                "path": "control/src/resources/process-signal.ts",
+                "reason": "reads the process state, checks a recorded start time, and is the only linted code that sends a signal by PID or process group"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "control/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "features/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "sdk/provider-coinbase/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "tooling/verification-venue/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"
+      ],
+      "rules": {
+        "evidence-order/one-owner": "error"
+      }
+    },
+    {
+      "files": ["control/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "stored-json/one-owner": "error"
+      }
+    },
+    {
+      "files": ["**/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "exit-policy/inspect-cause": "error"
+      }
+    },
+    {
+      "files": ["control/src/contracts/canonical-json.ts"],
+      "rules": {
+        "stored-json/one-owner": "off"
+      }
+    },
+    {
+      "files": ["control/src/contracts/observation-order.ts", "control/src/actions/index.ts"],
+      "rules": {
+        "evidence-order/one-owner": "off"
+      }
+    },
+    {
+      "files": ["sdk/core/src/logger.ts", "interfaces/cli/src/output.ts"],
+      "rules": {
+        "no-console": "off",
+        "logging-policy/no-global-console": "off"
+      }
+    },
+    {
+      "files": [
+        "**/*.test.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "**/*.spec.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "**/tests/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"
+      ],
+      "plugins": ["typescript", "import", "promise", "node", "unicorn", "oxc", "vitest"],
+      "env": {
+        "browser": true,
+        "node": true,
+        "vitest": true
+      },
+      "rules": {
+        "no-console": "error",
+        "logging-policy/no-global-console": "off",
+        "input-policy/bounded-regex-repeat": "off",
+        "vitest/no-conditional-in-test": "off",
+        "vitest/no-standalone-expect": "off",
+        "vitest/require-mock-type-parameters": "off",
+        "typescript/require-await": "off",
+        "vitest/valid-expect": [
+          "error",
+          {
+            "maxArgs": 2
+          }
+        ],
+        "vitest/valid-title": "off",
+        "vitest/no-focused-tests": "error",
+        "vitest/no-disabled-tests": "error",
+        "vitest/expect-expect": [
+          "error",
+          {
+            "assertFunctionNames": [
+              "expect",
+              "expectTypeOf",
+              "assert",
+              "assertType",
+              "expectBackupError",
+              "expectRejectedKeyError",
+              "expectCommerceError",
+              "expectActionError",
+              "expectActionErrorAsync",
+              "expectBytes",
+              "expectWebSocketUpgradeRejected",
+              "expectRawWebSocketUpgradeRejected",
+              "expectInvalidDefinitionError",
+              "expectInvalidPermitConfig",
+              "expectCreateMappingErrorHandle",
+              "waitForHealth"
+            ]
+          }
+        ],
+        "vitest/warn-todo": "error",
+        "test-policy/runtime-contract": "error",
+        "test-policy/typed-matchers": "error",
+        "test-policy/cli-tree-once": "error",
+        "suppression-policy/no-suppression": [
+          "error",
+          {
+            "context": "runtime-test"
+          }
+        ],
+        "time-policy/owned-timers": [
+          "error",
+          {
+            "context": "test",
+            "owners": [
+              {
+                "path": "apps/local-runtime/tests/fixtures/redesign/client-protocol-fixture.ts",
+                "reason": "implements the protocol record wait, which ends at its requested duration"
+              },
+              {
+                "path": "apps/local-runtime/tests/redesign/client-protocol-listener.test.ts",
+                "reason": "trickles and pipelines on intervals, resumes reading a set time into the closing window, and bounds each close against the listener's real request and closing deadlines"
+              },
+              {
+                "path": "apps/local-runtime/tests/redesign/connection-lifecycle-coinbase.test.ts",
+                "reason": "checks that the connections fiber stays idle over two real poll intervals"
+              },
+              {
+                "path": "apps/local-runtime/tests/redesign/connection-lifecycle-operations.test.ts",
+                "reason": "sleeps 150 ms so an agent wait is in flight before the human declines, because the daemon emits no event when it registers a wait"
+              },
+              {
+                "path": "apps/local-runtime/tests/redesign/connections-fiber.test.ts",
+                "reason": "checks that the connections fiber stays idle over real poll intervals"
+              },
+              {
+                "path": "apps/local-runtime/tests/redesign/evidence-signing-lineage.test.ts",
+                "reason": "a stand-in secret store answers after a delay so concurrent signers overlap"
+              },
+              {
+                "path": "apps/local-runtime/tests/redesign/exchange-lifecycle-worker.test.ts",
+                "reason": "waits out the real trusted-time window and reconciliation interval of a running daemon"
+              },
+              {
+                "path": "apps/local-runtime/tests/redesign/identity-recovery.test.ts",
+                "reason": "holds real overlap windows so a limiter that admits too many recovery calls shows up, and waits a set time to show verification derives nothing"
+              },
+              {
+                "path": "apps/local-runtime/tests/redesign/messaging-channel.test.ts",
+                "reason": "polls a running daemon for messaging state and delays fixture Telegram polls"
+              },
+              {
+                "path": "apps/local-runtime/tests/redesign/provider-http-transport.test.ts",
+                "reason": "answers after the real default request deadline to prove a longer deadline holds"
+              },
+              {
+                "path": "apps/local-runtime/tests/redesign/sqlite-product-database.test.ts",
+                "reason": "holds a transaction open for a set time so a concurrent one overlaps it"
+              },
+              {
+                "path": "apps/phone-page/tests/paired-link.test.ts",
+                "reason": "waits out several reconnect backoffs to show that a link stopped by a failure does not connect again"
+              },
+              {
+                "path": "control/tests/audit-operations.test.ts",
+                "reason": "waits a set time to show that a second export stays blocked behind the first"
+              },
+              {
+                "path": "interfaces/cli/tests/capability-controls-terminal-exit.test.ts",
+                "reason": "rechecks on a short timer until the typed byte reaches the held harness, and kills the terminal if it has not exited by a deadline"
+              },
+              {
+                "path": "interfaces/cli/tests/consent-pty-harness.ts",
+                "reason": "holds and stalls a real terminal for set times"
+              },
+              {
+                "path": "interfaces/cli/tests/consent-terminal-fuzz.test.ts",
+                "reason": "types each answer after the delay and in the gaps that fast-check generates, since answer timing is the fuzzed input"
+              },
+              {
+                "path": "interfaces/cli/tests/curated-daemon.test.ts",
+                "reason": "a stand-in daemon child emits exit on a timer, under vi.useFakeTimers in the stop tests and after 20 ms of real time in the admission-exit tests"
+              },
+              {
+                "path": "interfaces/cli/tests/integration-commands.test.ts",
+                "reason": "runs a fixture handler past its real deadline, and polls and bounds spawned CLI processes"
+              },
+              {
+                "path": "interfaces/cli/tests/integration-spawn-harness.ts",
+                "reason": "keeps a spawned stand-in process alive until the test kills it"
+              },
+              {
+                "path": "interfaces/cli/tests/protected-prompt-pty-harness.ts",
+                "reason": "stalls a real terminal for a set time"
+              },
+              {
+                "path": "interfaces/cli/tests/protected-terminal-prompt.test.ts",
+                "reason": "lets an interrupted read run for a set time before it checks that late input is ignored"
+              },
+              {
+                "path": "interfaces/cli/tests/pty-driver.ts",
+                "reason": "rechecks on a short timer until the command waits for input or a hold can be released, kills the child at a bound, stalls the test process for a set time, and gives a hang-up a set time to take effect"
+              },
+              {
+                "path": "interfaces/cli/tests/pty-streamer.ts",
+                "reason": "streams input into a real terminal on an interval from its own process, so a busy test process cannot pause it"
+              },
+              {
+                "path": "interfaces/cli/tests/streaming-terminal.ts",
+                "reason": "streams input on an interval, and stops it after a set time, under the fake timers fakeStreamingTimers installs"
+              },
+              {
+                "path": "interfaces/cli/tests/type-ahead-pty-harness.ts",
+                "reason": "mirrors the CLI quiet window to count pauses in streamed input until the test ends the count, within a bound, and stalls after a prompt to reproduce a late drain"
+              },
+              {
+                "path": "interfaces/cli/tests/type-ahead-terminal.test.ts",
+                "reason": "blocks the test process for longer than the quiet window to show that streamed input keeps arriving without it"
+              },
+              {
+                "path": "interfaces/cli/tests/unlock-descriptor-harness.ts",
+                "reason": "exits a stand-in process after a delay"
+              },
+              {
+                "path": "interfaces/cli/tests/unlock-descriptor.test.ts",
+                "reason": "writes an unlock descriptor in timed pieces and bounds the child"
+              },
+              {
+                "path": "scripts/security/forbidden-paths.test.ts",
+                "reason": "writes stdin after the checker starts reading an empty pipe"
+              },
+              {
+                "path": "tests/integration/coinbase-exchange-harness.ts",
+                "reason": "polls a built daemon process or bounds it with a kill timer"
+              },
+              {
+                "path": "tests/integration/connection-lifecycle-built-process.test.ts",
+                "reason": "polls a built daemon process or bounds it with a kill timer"
+              },
+              {
+                "path": "tests/integration/connection-lifecycle-entrypoints.test.ts",
+                "reason": "polls a built daemon process or bounds it with a kill timer"
+              },
+              {
+                "path": "tests/integration/connection-lifecycle-flow.test.ts",
+                "reason": "polls a built daemon process or bounds it with a kill timer"
+              },
+              {
+                "path": "tests/integration/connection-lifecycle-harness.ts",
+                "reason": "polls a built daemon process or bounds it with a kill timer"
+              },
+              {
+                "path": "tests/integration/connection-lifecycle-restart-claim.test.ts",
+                "reason": "polls a built daemon process or bounds it with a kill timer"
+              },
+              {
+                "path": "tests/integration/daemon-readiness.ts",
+                "reason": "polls a built daemon process or bounds it with a kill timer"
+              },
+              {
+                "path": "tests/integration/exchange-lifecycle-built-process.test.ts",
+                "reason": "polls a built daemon process or bounds it with a kill timer"
+              },
+              {
+                "path": "tests/integration/exchange-lifecycle-disclosure.test.ts",
+                "reason": "polls a built daemon process or bounds it with a kill timer"
+              },
+              {
+                "path": "tests/integration/exchange-lifecycle-harness.ts",
+                "reason": "polls a built daemon process or bounds it with a kill timer"
+              },
+              {
+                "path": "tests/integration/exchange-lifecycle-races.test.ts",
+                "reason": "polls a built daemon process or bounds it with a kill timer"
+              },
+              {
+                "path": "tooling/verification-venue/tests/entrypoint.test.ts",
+                "reason": "polls a built venue entry until it is ready"
+              },
+              {
+                "path": "tooling/verify-stendar/tests/composed-client.test.ts",
+                "reason": "polls a hanging socket until it accepts the liveness probe"
+              },
+              {
+                "path": "tooling/verify-stendar/tests/fake-daemon.ts",
+                "reason": "stands in for a daemon that starts listening late"
+              },
+              {
+                "path": "tooling/verify-stendar/tests/lifetime-harness.ts",
+                "reason": "stands in for a long-running process"
+              },
+              {
+                "path": "tooling/verify-stendar/tests/runner.test.ts",
+                "reason": "polls pid files and /proc, which emit no event"
+              },
+              {
+                "path": "tooling/verify-stendar/tests/terminal-driver.test.ts",
+                "reason": "checks the terminal driver against a real process"
+              }
+            ]
+          }
+        ],
+        "vitest/no-restricted-matchers": [
+          "error",
+          {
+            "toMatchSnapshot": null,
+            "toMatchInlineSnapshot": null,
+            "toThrowErrorMatchingSnapshot": null,
+            "toThrowErrorMatchingInlineSnapshot": null,
+            "toMatchFileSnapshot": null,
+            "not.toMatchSnapshot": null,
+            "not.toMatchInlineSnapshot": null,
+            "not.toThrowErrorMatchingSnapshot": null,
+            "not.toThrowErrorMatchingInlineSnapshot": null,
+            "not.toMatchFileSnapshot": null,
+            "resolves.toMatchSnapshot": null,
+            "resolves.toMatchInlineSnapshot": null,
+            "resolves.toThrowErrorMatchingSnapshot": null,
+            "resolves.toThrowErrorMatchingInlineSnapshot": null,
+            "resolves.toMatchFileSnapshot": null,
+            "rejects.toMatchSnapshot": null,
+            "rejects.toMatchInlineSnapshot": null,
+            "rejects.toThrowErrorMatchingSnapshot": null,
+            "rejects.toThrowErrorMatchingInlineSnapshot": null,
+            "rejects.toMatchFileSnapshot": null,
+            "resolves.not.toMatchSnapshot": null,
+            "resolves.not.toMatchInlineSnapshot": null,
+            "resolves.not.toThrowErrorMatchingSnapshot": null,
+            "resolves.not.toThrowErrorMatchingInlineSnapshot": null,
+            "resolves.not.toMatchFileSnapshot": null,
+            "rejects.not.toMatchSnapshot": null,
+            "rejects.not.toMatchInlineSnapshot": null,
+            "rejects.not.toThrowErrorMatchingSnapshot": null,
+            "rejects.not.toThrowErrorMatchingInlineSnapshot": null,
+            "rejects.not.toMatchFileSnapshot": null
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "*/*/tests/fixtures/*-compile-fail/**/*.ts",
+        "control/tests/fixtures/*-compile-fail/**/*.ts",
+        "apps/local-runtime/tests/fixtures/redesign/compile-fail/**/*.ts"
+      ],
+      "rules": {
+        "typescript/no-unsafe-argument": "off",
+        "typescript/no-unsafe-assignment": "off",
+        "typescript/no-unsafe-call": "off",
+        "typescript/no-unsafe-member-access": "off",
+        "typescript/no-unsafe-return": "off"
+      }
+    },
+    {
+      "files": ["apps/local-runtime/tests/redesign/assert-native-bindings-load.ts"],
+      "rules": {
+        "no-console": "off"
+      }
+    },
+    {
+      "files": ["ai/mcp/src/connection-client-identity.ts"],
+      "rules": {
+        "typescript/no-deprecated": "off"
+      }
+    }
+  ]
+}

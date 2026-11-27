@@ -1,0 +1,28 @@
+Additional permission under section 7 of the GNU Affero General Public License, version 3
+
+Stendar is licensed under the GNU Affero General Public License, version 3 only (the "License"), whose text is in the file LICENSE. As the copyright holder of Stendar, and under the licences its contributors grant it, Stendar Corp. gives you the following additional permission under section 7 of the License.
+
+1. Permission
+
+   If a program interacts with Stendar only through one or more of the following interfaces, you may license, convey, and run that program on terms of your choice. The License does not require you to license that program under the License or to provide its source code:
+
+   a) the Model Context Protocol (MCP) server that Stendar provides;
+   b) the `stendar` command-line interface, run as a separate process; or
+   c) the local client protocol that Stendar's documentation describes, over the local socket that Stendar opens.
+
+   This holds whether or not the program runs on the same computer as Stendar, and whether or not it is distributed together with Stendar.
+
+2. Limits
+
+   This permission does not apply to:
+
+   a) code copied from Stendar, or any other work based on Stendar, including a modified version of Stendar; or
+   b) a connector, plugin, or other module that Stendar loads and runs in its own process.
+
+   Those remain subject to all the terms of the License.
+
+3. Modified versions
+
+   If you modify Stendar, you may extend this permission to your version, but you are not obliged to. If you do not wish to, delete this permission from your version.
+
+This permission adds to the rights that the License grants. It removes none of them.

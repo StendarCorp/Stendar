@@ -1,0 +1,8 @@
+{
+  "extends": ["../tsconfig.json", "@stendar/typescript-config/test.json"],
+  "compilerOptions": {
+    "types": ["node", "vitest/globals"]
+  },
+  "include": ["../src", "."],
+  "exclude": ["../node_modules", "../dist", "fixtures/*-compile-fail"]
+}

@@ -1,0 +1,171 @@
+---
+name: formal-model
+description: >-
+  Change, check or explain the TLA+ model of money-moving actions in formal/.
+  Use when a change touches kernel code the model describes (formal/drift.ts
+  lists it), when the model check or the conformance traces fail, or when
+  someone asks what the model proves and assumes.
+---
+
+# Formal model of money-moving actions
+
+`MoneyActions.tla` is a TLA+ model of the kernel lifecycle that every money-moving action goes through. Transfers, exchange orders and spends all take the same path: a proposal is accepted, a human or a standing authorization covers it, execution starts and reserves capacity, a commitment records the submission attempt, the action worker sends the one order, and reconciliation and cancellation finish it. The TLC model checker explores every order of these steps for small configurations, including a daemon restart between any two steps and a venue that loses, delays or rejects requests.
+
+Each kernel step in the model is one storage transaction in `control/src/coordination`. Each venue step is something the provider does on its own.
+
+## Steps and the code they describe
+
+| Model operator                     | Code                                                                                                                                                                                        |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Propose`                          | `proposal-acceptance.ts` `initialDecision` and `holdSchedule`. The proposer is an agent.                                                                                                    |
+| `Decide`                           | `proposal-decision.ts`. A human decides through an authenticated session.                                                                                                                   |
+| `ShowTerms`                        | The CLI's terms confirmation and the trade-approval terminal rule: the terms for the action and plan digest are shown at a terminal and answered. An approval needs it.                     |
+| `EmergencyStop`                    | `emergency-stop.ts` `stopOnContext`. Unstarted actions in scope end.                                                                                                                        |
+| `RequestCancel`                    | `cancellation.ts` `cancelOnContext`.                                                                                                                                                        |
+| `Start`                            | `execution-start.ts` `startOnContext`, one transaction. Its `blocked` branch is an exhausted capability control: the action releases what it held and stays scheduled.                      |
+| `StartCoverage`                    | `selectCoverage`: the coverage the start lands on, or `reroute` to human approval.                                                                                                          |
+| `PrepareUnavailable`               | The port's prepare reports unavailable: `releaseExecutionStart`.                                                                                                                            |
+| `PrepareStale`                     | The port's prepare reports the plan out of envelope: `abandonBeforeAttempt`.                                                                                                                |
+| `Commit`, `CommitRefusal`          | `commitment.ts` `commitOnContext`, the last check before money can move. The recorded attempt fixes the request's acceptance deadline, so `vacc` opens here.                                |
+| `Submit`                           | The port's `submit` call in `action-worker.ts`, the only sender.                                                                                                                            |
+| `SubmitReturns`                    | The submit call returns and its outcome is committed.                                                                                                                                       |
+| `RecordOutcome`                    | `outcome-recording.ts` `commitOutcome`. On a terminal action it is `recordAfterTerminal`, which charges any resolved fill above what was already charged.                                   |
+| `Lookup`, `LookupWith`             | `reconciliation.ts` `reconcileTarget`, for an action with no port call in flight. The proven-absence branch is `closeProvenAbsentOnContext`: nothing is charged and everything is released. |
+| `ProvesAbsence`                    | `proveAbsence` in `control/src/actions/submission-proofs.ts`.                                                                                                                               |
+| `ApplyAllowance`                   | `expiry.ts` `allowOnContext`, the uncertainty allowance.                                                                                                                                    |
+| `Expire`                           | `expiry.ts` `endOnContext`.                                                                                                                                                                 |
+| `CancelAttempt`                    | `cancellation.ts` `attemptCancellation`.                                                                                                                                                    |
+| `CancelReturns`                    | The cancel call reaches the venue, then its outcome is committed.                                                                                                                           |
+| `Restart`                          | A daemon restart: in-memory work is lost and `restart-classification.ts` runs.                                                                                                              |
+| `CanReserve`, `Reserve`            | `reserveCapacity` in `control/src/authority/reservations/assembly.ts`: all or nothing, and a reservation already held is kept.                                                              |
+| `Consume`                          | `commitActualUsage`: every active reservation is consumed and charged.                                                                                                                      |
+| `CountedNotional`, `CountedOrders` | `windowTotals` with an all-time window: usage plus active reservations. An exempt reservation (`Exempt`, the uncertainty allowance) stops counting its notional.                            |
+| `Unresolved`                       | `readUnresolvedCancellationRequest`: a cancellation request an outcome can still answer.                                                                                                    |
+
+## State the model keeps
+
+- `CancelStates`: `awaiting` and `attempted` are open (`OpenCancel`). A request is `ambiguous` when its cancel call gave no answer. It no longer counts as open, so a new request can be recorded, but an outcome can still answer it. `stopped` and `final` are resolved.
+- `proc` and `procGen` are the daemon's in-memory work. A restart loses all of it.
+- `vacc` is whether the venue still accepts a request for the action's correlation. `AcceptanceCloses` is the recorded attempt's acceptance deadline passing, whether or not its request was ever sent. A conclusive venue rejects a request that lands after that. A `none` venue, such as Coinbase, may accept it at any time.
+- `Reports` is what the venue's state lets an honest port report. `uncertain` is always possible: a timeout, a defect or contradicting evidence.
+- `LookupResults`: a `not_found` carries what the binding says about acceptance. A conclusive binding tells the truth (`open` or `closed`). A `none` binding may claim anything when `NoneBindingClaims` is set.
+- `StateView` is the view TLC fingerprints states by. It leaves out `step` and `emitted`, because the step label and the audit events of the last step describe a transition, not a state.
+
+## Constants
+
+| Constant                     | Meaning                                                                                                                                                                                                                                      |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Actions`                    | Action identifiers.                                                                                                                                                                                                                          |
+| `Worst`                      | The worst-case notional of every action.                                                                                                                                                                                                     |
+| `GrantLimit`                 | The standing authorization's notional limit.                                                                                                                                                                                                 |
+| `GrantCountLimit`            | The standing authorization's order-count limit.                                                                                                                                                                                              |
+| `BudgetLimit`                | A policy rolling budget, reserved under every coverage.                                                                                                                                                                                      |
+| `ControlLimit`               | A capability control's rolling notional limit.                                                                                                                                                                                               |
+| `AllowanceKind`              | The uncertainty allowance: `none`, `bounded` or `unbounded`.                                                                                                                                                                                 |
+| `AllowanceBound`             | The notional a bounded allowance may exempt.                                                                                                                                                                                                 |
+| `AllowanceFreesCount`        | `FALSE` frees notional only, as the code does. `TRUE` reproduces the older code, which also freed the order count.                                                                                                                           |
+| `Recovery`                   | The binding's recovery strength: `conclusive` or `none`.                                                                                                                                                                                     |
+| `NoneBindingClaims`          | A non-conclusive binding may report anything about acceptance.                                                                                                                                                                               |
+| `CloseNeedsConclusive`       | The kernel closes an unaccepted submission only on a conclusive lookup.                                                                                                                                                                      |
+| `CloseNeedsAcceptanceClosed` | ...and only once the venue has closed acceptance for it. With both flags `FALSE`, `ProvesAbsence` is the older code, where a `not_found` inside the idempotency window, from any binding, closed an attempt that had a cancellation request. |
+| `MaxGeneration`              | The restarts TLC explores: execution generations `1..MaxGeneration`.                                                                                                                                                                         |
+| `Events`                     | The outside events a configuration explores.                                                                                                                                                                                                 |
+| `InitPolicies`               | The policy decisions a run may start with.                                                                                                                                                                                                   |
+| `InitGrantLive`              | Whether the standing authorization may start live, revoked or either.                                                                                                                                                                        |
+
+## What it checks
+
+### Safety
+
+| Property                             | What it means                                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LedgerCoversVenue`                  | Whatever the venue has filled or may still fill for an action is charged or reserved in the ledger. A request still in transit counts as a possible order unless the venue will reject it.                                                                                                                                            |
+| `SpendWithinLimits`                  | What venues can spend across all actions stays within each limit (the standing authorization, the policy budget and the capability control), plus a bounded uncertainty allowance.                                                                                                                                                    |
+| `LedgerWithinLimits`                 | The ledger never admits notional or orders past a limit.                                                                                                                                                                                                                                                                              |
+| `OrdersWithinGrantCount`             | Orders a venue may hold or has filled stay within the standing authorization's order count. The uncertainty allowance frees notional only, never the count.                                                                                                                                                                           |
+| `EndedHoldsNothing`                  | An action in a terminal state holds no reservation.                                                                                                                                                                                                                                                                                   |
+| `NoOrderWithoutAttempt`              | No request or order exists for an action that never recorded a submission attempt.                                                                                                                                                                                                                                                    |
+| `SubmissionsAuthorized`              | Every submission was recorded under live authority: the plan was live, no emergency stop applied, the policy did not deny it, no cancellation was requested, its budget and control reservations were active, and its coverage still held. Authority is checked again in the transaction that records the attempt, not only at start. |
+| `HumanCoverageHasDecision`           | A submission covered by human approval carries that human's decision.                                                                                                                                                                                                                                                                 |
+| `ApprovalFollowsShownTerms`          | No human approval is recorded before the terms for that action and plan were shown at a terminal and answered.                                                                                                                                                                                                                        |
+| `AuditEveryMove`, `AuditEveryCharge` | Every change of action state, and every charge or release of capacity, writes an audit record in the same step.                                                                                                                                                                                                                       |
+
+The model also has `TypeOK`, which checks that every variable stays in its declared range.
+
+There is one sender. Only `action-worker.ts` calls a port's `submit`, and the model has one `Submit` step. A recorded attempt can never be sent again. When a request's outcome is lost, the action waits in `reconciliation_required` with its exposure reserved. It leaves that state only on provider evidence, a proven absence, a cancellation, or the uncertainty allowance.
+
+An attempt closes as never accepted only on a proven absence. That needs a binding with conclusive lookup, and a `not_found` that the venue gives after it has closed acceptance for the request's correlation. Before that, a request in transit could still land. `proveAbsence` in `control/src/actions/submission-proofs.ts` is the only code that creates a `ProvenAbsence`. `closeProvenAbsentOnContext` accepts nothing else and checks at run time that `proveAbsence` made the value, that the attempt is still open, and that no venue answer for it is on record.
+
+### Liveness
+
+| Property               | What it means                                                                |
+| ---------------------- | ---------------------------------------------------------------------------- |
+| `ActionsEnd`           | Every proposed action eventually reaches a terminal state.                   |
+| `CancellationsResolve` | Every cancellation request that waits for an attempt is eventually resolved. |
+| `CapacityReturns`      | Capacity an action holds is eventually consumed or released.                 |
+
+These properties assume weak fairness for the following:
+
+- the kernel loops: start, commit, submit, submit outcome, expiry, the cancellation attempt and its outcome;
+- the venue landing or dropping a request in transit, and closing an open order;
+- the venue closing acceptance for a correlation;
+- plan and approval expiry, in configurations that include them.
+
+Lookups are strongly fair. The reconciliation loop looks up an action each time no port call for it is in flight, so a lookup that keeps becoming possible eventually runs, even while cancellation attempts keep starting. The properties also assume that a lookup eventually gets a determinate answer. That is strong fairness on found results that are not uncertain. Nothing assumes the world moves: a policy change, a revocation, a stop or a human decision may never happen.
+
+Each liveness property excuses one state, `Unknowable`. It holds when the binding has no conclusive lookup, the venue holds no order, and no request is in transit. On Coinbase that state is real: a request that never landed looks the same as one that might still land. No lookup can prove which is true. The action then holds its capacity until a person acts or the uncertainty allowance applies. A conclusive binding has no such state, so on one the properties hold without the exception.
+
+## Configurations
+
+`node formal/check.ts` runs every configuration in `configs/`:
+
+| Configuration               | What it explores                                                                                       | Expected                                                        |
+| --------------------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| `conclusive.cfg`            | One action on a conclusive-lookup binding, every outside event and one restart                         | All safety and liveness properties hold                         |
+| `coinbase.cfg`              | The same on a binding without conclusive lookup, whose `not_found` may claim anything about acceptance | All safety properties hold; liveness holds outside `Unknowable` |
+| `limits.cfg`                | Two actions sharing every limit, with a standing authorization that admits one order                   | The money and audit safety properties hold                      |
+| `repro-weak-close.cfg`      | The older close that trusted a `not_found` from any binding                                            | `LedgerCoversVenue` fails                                       |
+| `repro-early-close.cfg`     | A close on a conclusive `not_found` while the venue still accepts the request                          | `LedgerCoversVenue` fails                                       |
+| `repro-allowance-count.cfg` | An uncertainty allowance that also frees the order count                                               | `OrdersWithinGrantCount` fails                                  |
+
+A configuration that `reproducedViolations` in `check.ts` names passes only when TLC reports exactly the violation listed for it. The three reproductions keep the bugs this model found from coming back. Every other configuration passes only when TLC finds no error.
+
+No venue binding gives the strict absence proof today. Coinbase and the verification venue report `acceptanceClosed: false` on every `not_found`, so on them an attempt with a lost outcome never closes as never accepted. Only test ports close one. A binding that rejects late requests for a correlation, and says so in its lookup, would let the kernel close such an attempt.
+
+## Conformance with the code
+
+The model describes the code only while the two agree. Two checks keep them together:
+
+- `node formal/drift.ts <base> <head>` fails when a change touches modelled kernel code (`MODELLED_PATHS` lists it) but not `MoneyActions.tla`. A change that keeps the model accurate carries a `Model-Unchanged: <reason>` trailer on one of its commits instead.
+- `conformance/generate.ts` walks `conformance/replay.cfg` at random from a fixed seed and writes `conformance/traces.json`. That configuration is narrower than the checked ones: one action under a standing authorization on a conclusive-lookup binding, cancellation requests, and no restart, approval or policy change. The script keeps the walks the harness can drive. It drops a walk with a found lookup that the port could only call uncertain, because that has no single evidence shape. It then picks walks greedily by how many new kernel steps, outcomes and resulting states each adds, shorter walks first on a tie, until no walk adds anything. The repository formatter owns the layout of `traces.json`, so `--check` compares values, not bytes. The `conformance with the model's walks` tests in `apps/local-runtime/tests/redesign/coordination-reconciliation.test.ts` replay each walk against the real kernel. After every step the test compares the action's state, its standing authorization reservation and its cancellation request with the model. `--check` regenerates the walks and fails when the committed file differs.
+
+The replay drives a worker pass for each start-to-outcome run and for each cancellation attempt with its outcome, because the worker runs those in one pass. It skips the states inside a pass. Venue steps decide what the scripted port reports next.
+
+Pull requests run all three in the `pull-request-model` job. The model check and the trace check run only when the change touches `formal/` or modelled kernel code.
+
+## What the model leaves out
+
+- **Decimal arithmetic.** Amounts are small whole numbers and every action has the same worst case. `control/tests/decimal-properties.test.ts` covers decimal arithmetic.
+- **Rolling windows.** Usage never ages out of a window, which only makes the limits stricter.
+- **The policy algebra.** A policy decision is one of allow, approval or deny.
+- **Evidence interpretation.** A port reports one of the outcomes an honest port could give for the venue's state, or `uncertain`. How provider evidence becomes that outcome is tested per binding.
+- **A cancel the venue reports as pending or rejects while the order is open.** In the model, a cancel call either closes the open order or gives no answer.
+- **Emergency stop scopes.** The kernel stops work by workspace, binding or principal. The model has one stop that covers every action, which is the widest scope.
+- **Who may act.** Authentication, credentials, the CLI terminal and the trade-approval terminal rule are outside the model. It assumes a decision step is a human's when the code says so.
+- **The audit hash chain.** The model checks that each step writes an audit record, not how records are chained or stored.
+- **Trusted time.** The model treats the clock as trusted. Clock checks refuse work while time is uncertain, and their own tests cover them.
+
+## Running the checks
+
+TLC needs Java 11 or later. The scripts download `tla2tools.jar` version 1.7.4 (MIT licence) from the TLA+ project's GitHub release once. They check it against a pinned SHA-256 and cache it under `~/.cache/stendar`. Set `STENDAR_TLA2TOOLS_JAR` to use a local copy of the same file. The jar is a tool, not a package dependency.
+
+```sh
+node formal/check.ts                         # every configuration
+node formal/check.ts conclusive limits       # the named ones
+node formal/conformance/generate.ts          # rewrite traces.json after a model change
+node formal/conformance/generate.ts --check  # fail if traces.json is out of date
+node formal/check.ts --if-changed <base> <head>                      # every configuration, only when the change touches formal/ or MODELLED_PATHS
+node formal/conformance/generate.ts --check --if-changed <base> <head>  # the trace check, under the same condition
+```
+
+When you change modelled kernel code, change the model in the same pull request. Then run the configurations and regenerate the traces.

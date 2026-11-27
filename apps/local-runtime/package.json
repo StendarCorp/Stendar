@@ -1,0 +1,67 @@
+{
+  "name": "local-runtime",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Stendar's local daemon. It holds the user's secrets, evaluates policy and approvals, executes approved actions, and writes the audit log.",
+  "license": "AGPL-3.0-only",
+  "bin": {
+    "stendar-local-runtime": "./dist/composition/executable-entry.js"
+  },
+  "files": [
+    "dist",
+    ".generated"
+  ],
+  "type": "module",
+  "main": "./dist/composition/executable-entry.js",
+  "types": "./dist/composition/executable-entry.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/composition/executable-entry.d.ts",
+      "import": "./dist/composition/executable-entry.js",
+      "default": "./dist/composition/executable-entry.js"
+    },
+    "./composition": {
+      "types": "./dist/composition/index.d.ts",
+      "import": "./dist/composition/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc && node scripts/build-native.ts && node ../../scripts/ci/registration-inventory.ts .generated/registration-inventory.json",
+    "start": "node dist/composition/executable-entry.js",
+    "dev": "tsx watch src/composition/executable-entry.ts",
+    "typecheck": "tsc -p tests/tsconfig.json",
+    "test": "vitest run",
+    "clean": "node -e \"const fs=require('node:fs');fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('coverage',{recursive:true,force:true})\""
+  },
+  "dependencies": {
+    "@stendar/client-protocol": "workspace:*",
+    "@stendar/connections": "workspace:*",
+    "@stendar/control": "workspace:*",
+    "@stendar/core": "workspace:*",
+    "@stendar/feature-exchange": "workspace:*",
+    "@stendar/messaging": "workspace:*",
+    "@stendar/paired-phone-protocol": "workspace:*",
+    "@stendar/provider-coinbase": "workspace:*",
+    "@stendar/relay-channel": "workspace:*",
+    "@stendar/relay-protocol": "workspace:*",
+    "better-sqlite3-multiple-ciphers": "13.0.3",
+    "effect": "4.0.0-rc.112",
+    "ws": "8.21.0",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@stendar/relay": "workspace:*",
+    "@stendar/typescript-config": "workspace:*",
+    "@types/node": "22.19.17",
+    "@types/ws": "8.18.1",
+    "better-sqlite3": "npm:better-sqlite3-multiple-ciphers@13.0.3",
+    "esbuild": "^0.28.1",
+    "fast-check": "4.10.0",
+    "tsx": "^4.22.4",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "optionalDependencies": {
+    "keytar": "^7.9.0"
+  }
+}

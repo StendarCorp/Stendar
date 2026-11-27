@@ -1,0 +1,1640 @@
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { Readable, Writable } from 'node:stream';
+import {
+  installationProfileRecordPath,
+  installationProfileRecordText,
+  setupReleaseRecordPath,
+  setupReleaseRecordText,
+} from '@stendar/control/lifecycle';
+import { afterEach, describe, expect, it } from 'vitest';
+import cliPackage from '../package.json' with { type: 'json' };
+import type { HostFacts } from '../src/integration/host-platform.js';
+import { HeldProcessLock } from '../src/integration/process-lock.js';
+import { systemPaths, type SystemHost } from '../src/integration/system-install.js';
+import {
+  runIntegrationArgv,
+  type ReleaseStamp,
+  type SecretInputStream,
+} from '../src/integration/index.js';
+
+const roots: string[] = [];
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+const commit = '0123456789abcdef0123456789abcdef01234567';
+const recordedBoot = '3aefaee4-d987-42b5-9c93-5f2f9627b829';
+const recordedPid = 4321;
+const recordedTicks = '100';
+
+const workspace = () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'stendar-cli-release-install-'));
+  roots.push(root);
+  const home = path.join(root, 'home');
+  mkdirSync(home, { mode: 0o700 });
+  return { root, home };
+};
+
+const unpackedRelease = (root: string, beta: number) => {
+  const version = `0.1.0-beta.${String(beta)}`;
+  const releaseRoot = path.join(root, `unpacked-${String(beta)}`, `stendar-${version}`);
+  for (const directory of ['bin', 'node/bin', 'lib/cli/dist', 'lib/cli/node_modules/tool']) {
+    mkdirSync(path.join(releaseRoot, directory), { recursive: true });
+  }
+  writeFileSync(path.join(releaseRoot, 'bin', 'stendar'), '#!/bin/sh\necho stendar\n');
+  writeFileSync(path.join(releaseRoot, 'bin', 'stendar-mcp-http'), '#!/bin/sh\necho mcp-http\n');
+  writeFileSync(path.join(releaseRoot, 'bin', 'stendar-mcp-stdio'), '#!/bin/sh\necho mcp\n');
+  writeFileSync(path.join(releaseRoot, 'node', 'bin', 'node'), '#!/bin/sh\necho node\n');
+  writeFileSync(
+    path.join(releaseRoot, 'lib', 'cli', 'dist', 'entry.js'),
+    `export const beta = ${String(beta)};\n`,
+  );
+  writeFileSync(path.join(releaseRoot, 'lib', 'cli', 'node_modules', 'tool', 'run.js'), 'run\n');
+  mkdirSync(path.join(releaseRoot, 'lib', 'cli', 'node_modules', '.bin'));
+  symlinkSync(
+    '../tool/run.js',
+    path.join(releaseRoot, 'lib', 'cli', 'node_modules', '.bin', 'tool'),
+  );
+  writeFileSync(
+    path.join(releaseRoot, 'lib', 'cli', 'release.json'),
+    `${JSON.stringify({ version, commit })}\n`,
+  );
+  for (const launcher of [
+    'bin/stendar',
+    'bin/stendar-mcp-http',
+    'bin/stendar-mcp-stdio',
+    'node/bin/node',
+  ]) {
+    chmodSync(path.join(releaseRoot, launcher), 0o777);
+  }
+  chmodSync(path.join(releaseRoot, 'lib', 'cli', 'dist', 'entry.js'), 0o666);
+  chmodSync(path.join(releaseRoot, 'lib', 'cli', 'dist'), 0o777);
+  const stamp: ReleaseStamp = { kind: 'release', version, commit };
+  return { version, releaseRoot, root: releaseRoot, stamp };
+};
+
+const host = (overrides: Partial<HostFacts> = {}): HostFacts => ({
+  kernelRelease: () => '6.8.0-45-generic',
+  mountTable: () => '/dev/sdc / ext4 rw,relatime 0 0\n',
+  linuxUser: () => 'ada',
+  nodeVersion: () => 'v22.22.2',
+  windowsProfileDirectory: async () => ({ kind: 'unavailable', reason: 'not used' }),
+  wslVersion: async () => ({ kind: 'unavailable', reason: 'not used' }),
+  bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
+  processStartTime: () => undefined,
+  ...overrides,
+});
+
+const run = async (
+  argv: readonly string[],
+  input: {
+    readonly env: NodeJS.ProcessEnv;
+    readonly release?: { readonly root: string; readonly stamp: ReleaseStamp };
+    readonly host?: HostFacts;
+    readonly systemHost?: SystemHost;
+  },
+) => {
+  let stdout = '';
+  let stderr = '';
+  const sink = (append: (chunk: string) => void) =>
+    new Writable({
+      write(chunk, _encoding, callback) {
+        append(String(chunk));
+        callback();
+      },
+    });
+  const code = await runIntegrationArgv(argv, {
+    stdin: Readable.from([]) as SecretInputStream,
+    stdout: sink((chunk) => {
+      stdout += chunk;
+    }),
+    stderr: sink((chunk) => {
+      stderr += chunk;
+    }),
+    env: input.env,
+    platform: 'linux',
+    stdinIsTTY: false,
+    host: input.host ?? host(),
+    nodeEngineRange: cliPackage.engines.node,
+    ...(input.release === undefined ? {} : { release: input.release }),
+    ...(input.systemHost === undefined ? {} : { systemHost: input.systemHost }),
+  });
+  const line = stdout.trim().split('\n').at(-1) ?? '';
+  const parsed: unknown = line.length === 0 ? undefined : JSON.parse(line);
+  const envelope =
+    typeof parsed === 'object' && parsed !== null && 'result' in parsed ? parsed.result : parsed;
+  return { code, result: envelope as Record<string, unknown> | undefined, stdout, stderr };
+};
+
+const treeEntries = (root: string, prefix = ''): string[] =>
+  readdirSync(root)
+    .flatMap((name) => {
+      const entry = path.join(prefix, name);
+      const info = lstatSync(path.join(root, name));
+      return info.isDirectory() && !info.isSymbolicLink()
+        ? [entry, ...treeEntries(path.join(root, name), entry)]
+        : [entry];
+    })
+    .sort();
+
+const treeSnapshot = (root: string): string[] =>
+  treeEntries(root).map((entry) => {
+    const location = path.join(root, entry);
+    const info = lstatSync(location);
+    if (info.isSymbolicLink()) return `${entry} -> ${readlinkSync(location)}`;
+    return info.isDirectory() ? entry : `${entry}: ${readFileSync(location, 'utf8')}`;
+  });
+
+const groupOrOtherWritable = (root: string): string[] =>
+  [root, ...treeEntries(root).map((entry) => path.join(root, entry))].filter((entry) => {
+    const info = lstatSync(entry);
+    return !info.isSymbolicLink() && (info.mode & 0o022) !== 0;
+  });
+
+const layout = (home: string, dataHome = path.join(home, '.local', 'share')) => {
+  const data = path.join(dataHome, 'stendar');
+  return {
+    data,
+    releases: path.join(data, 'releases'),
+    current: path.join(data, 'current'),
+    bin: path.join(home, '.local', 'bin'),
+  };
+};
+
+const baseEnv = (home: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
+  HOME: home,
+  PATH: '/usr/bin:/bin',
+  ...extra,
+});
+
+const hardLinkedCurrent = (root: string, paths: ReturnType<typeof layout>, version: string) => {
+  const outside = path.join(root, 'outside');
+  const data = path.join(outside, 'releases', version);
+  mkdirSync(data, { recursive: true });
+  writeFileSync(path.join(data, 'product.sqlite'), 'keep me\n');
+  const retained = path.join(outside, 'retained-link');
+  linkSync(paths.current, retained);
+  expect(lstatSync(retained).ino).toBe(lstatSync(paths.current).ino);
+  expect(realpathSync(retained)).toBe(realpathSync(data));
+  return retained;
+};
+
+describe('stendar install', () => {
+  it('copies the release into ~/.local/share/stendar/releases/<version> with no group or other write permission, points current at it, and links every command in ~/.local/bin to the launchers under current', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3);
+    const paths = layout(home);
+
+    const installed = await run(['install'], { env: baseEnv(home), release });
+
+    expect(installed.code).toBe(0);
+    expect(installed.result).toMatchObject({ kind: 'installed', version: release.version });
+    const target = path.join(paths.releases, release.version);
+    expect(treeEntries(target)).toEqual(treeEntries(release.releaseRoot));
+    expect(readFileSync(path.join(target, 'lib', 'cli', 'dist', 'entry.js'), 'utf8')).toBe(
+      'export const beta = 3;\n',
+    );
+    expect(readlinkSync(path.join(target, 'lib', 'cli', 'node_modules', '.bin', 'tool'))).toBe(
+      '../tool/run.js',
+    );
+    expect(groupOrOtherWritable(target)).toEqual([]);
+    expect(lstatSync(path.join(target, 'bin', 'stendar')).mode & 0o100).toBe(0o100);
+    expect(realpathSync(paths.current)).toBe(realpathSync(target));
+    for (const name of ['stendar', 'stendar-mcp-http', 'stendar-mcp-stdio']) {
+      const link = path.join(paths.bin, name);
+      expect(lstatSync(link).isSymbolicLink()).toBe(true);
+      expect(readlinkSync(link)).toBe(path.join(paths.current, 'bin', name));
+      expect(realpathSync(link)).toBe(realpathSync(path.join(target, 'bin', name)));
+    }
+  });
+
+  it('installs under XDG_DATA_HOME when it names an absolute directory and ignores a relative one', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3);
+    const dataHome = path.join(root, 'data-home');
+
+    const absolute = await run(['install'], {
+      env: baseEnv(home, { XDG_DATA_HOME: dataHome }),
+      release,
+    });
+    expect(absolute.code).toBe(0);
+    expect(existsSync(path.join(layout(home, dataHome).releases, release.version))).toBe(true);
+    expect(existsSync(layout(home).data)).toBe(false);
+
+    const otherHome = path.join(root, 'other-home');
+    mkdirSync(otherHome);
+    const relative = await run(['install'], {
+      env: baseEnv(otherHome, { XDG_DATA_HOME: 'relative/data' }),
+      release,
+    });
+    expect(relative.code).toBe(0);
+    expect(existsSync(path.join(layout(otherHome).releases, release.version))).toBe(true);
+  });
+
+  it('tells the user to add ~/.local/bin to PATH only when PATH lacks it', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3);
+    const { bin } = layout(home);
+
+    const missing = await run(['install'], { env: baseEnv(home), release });
+    expect(missing.code).toBe(0);
+    expect(missing.stderr).toContain(`Add ${bin} to PATH`);
+
+    const present = await run(['install'], {
+      env: baseEnv(home, { PATH: `/usr/bin:${bin}/:/bin` }),
+      release,
+    });
+    expect(present.code).toBe(0);
+    expect(present.stderr).not.toContain('to PATH');
+  });
+
+  it('creates nothing outside the release directories and the command links, so no state, config, or daemon record exists after install', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3);
+
+    const installed = await run(['install'], { env: baseEnv(home), release });
+
+    expect(installed.code).toBe(0);
+    expect(
+      treeEntries(home).filter((entry) => !entry.startsWith('.local/share/stendar/releases/')),
+    ).toEqual([
+      '.local',
+      '.local/bin',
+      '.local/bin/stendar',
+      '.local/bin/stendar-mcp-http',
+      '.local/bin/stendar-mcp-stdio',
+      '.local/share',
+      '.local/share/stendar',
+      '.local/share/stendar/current',
+      '.local/share/stendar/releases',
+    ]);
+  });
+
+  it('reinstalls the files of the installed version, restoring a changed file and dropping a stray one', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3);
+    const paths = layout(home);
+    expect((await run(['install'], { env: baseEnv(home), release })).code).toBe(0);
+    const target = path.join(paths.releases, release.version);
+    writeFileSync(path.join(target, 'lib', 'cli', 'dist', 'entry.js'), 'tampered\n');
+    rmSync(path.join(target, 'bin', 'stendar-mcp-stdio'));
+    writeFileSync(path.join(target, 'stray.txt'), 'left behind\n');
+
+    const reinstalled = await run(['install'], { env: baseEnv(home), release });
+
+    expect(reinstalled.code).toBe(0);
+    expect(reinstalled.result).toMatchObject({ kind: 'reinstalled', version: release.version });
+    expect(treeEntries(target)).toEqual(treeEntries(release.releaseRoot));
+    expect(readFileSync(path.join(target, 'lib', 'cli', 'dist', 'entry.js'), 'utf8')).toBe(
+      'export const beta = 3;\n',
+    );
+    expect(readdirSync(paths.releases)).toEqual([release.version]);
+    expect(realpathSync(path.join(paths.bin, 'stendar-mcp-stdio'))).toBe(
+      realpathSync(path.join(target, 'bin', 'stendar-mcp-stdio')),
+    );
+  });
+
+  it('refuses a version older than the installed one and leaves the installation unchanged', async () => {
+    const { root, home } = workspace();
+    const newer = unpackedRelease(root, 10);
+    const older = unpackedRelease(root, 9);
+    const paths = layout(home);
+    expect((await run(['install'], { env: baseEnv(home), release: newer })).code).toBe(0);
+    const before = treeEntries(layout(home).data);
+
+    const refused = await run(['install'], { env: baseEnv(home), release: older });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toMatchObject({
+      kind: 'install-refused',
+      reason: 'older-version',
+      installed: newer.version,
+      release: older.version,
+    });
+    expect(refused.stderr).toContain(
+      `${newer.version} is installed. Stendar does not downgrade to ${older.version}.`,
+    );
+    expect(treeEntries(paths.data)).toEqual(before);
+    expect(realpathSync(paths.current)).toBe(
+      realpathSync(path.join(paths.releases, newer.version)),
+    );
+  });
+
+  it.each(['install', 'uninstall'] as const)(
+    'refuses %s while another install or uninstall holds the install lock, and leaves the installation unchanged',
+    async (command) => {
+      const { root, home } = workspace();
+      const installed = unpackedRelease(root, 10);
+      const paths = layout(home);
+      expect((await run(['install'], { env: baseEnv(home), release: installed })).code).toBe(0);
+      const before = treeEntries(paths.data);
+      const lock = await HeldProcessLock.acquire(path.join(home, '.stendar-install.lock'), {
+        label: 'test install lock',
+        holder: 'test',
+        held: () => new Error('held'),
+      });
+      try {
+        const refused = await run([command], { env: baseEnv(home), release: installed });
+
+        expect(refused.code).toBe(2);
+        expect(refused.result).toEqual({ kind: `${command}-refused`, reason: 'in-progress' });
+        expect(refused.stderr).toContain('Another stendar install or uninstall is running.');
+        expect(treeEntries(paths.data)).toEqual(before);
+      } finally {
+        await lock.release();
+      }
+    },
+  );
+
+  it('refuses a newer version while upgrades are unavailable and leaves the installation unchanged', async () => {
+    const { root, home } = workspace();
+    const installedRelease = unpackedRelease(root, 3);
+    const newer = unpackedRelease(root, 4);
+    const paths = layout(home);
+    expect((await run(['install'], { env: baseEnv(home), release: installedRelease })).code).toBe(
+      0,
+    );
+    const before = treeEntries(paths.data);
+
+    const refused = await run(['install'], { env: baseEnv(home), release: newer });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toMatchObject({
+      kind: 'install-refused',
+      reason: 'upgrade-unavailable',
+      installed: installedRelease.version,
+      release: newer.version,
+    });
+    expect(treeEntries(paths.data)).toEqual(before);
+  });
+
+  it('refuses to run from a build without a release stamp and creates nothing', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3);
+
+    const refused = await run(['install'], {
+      env: baseEnv(home),
+      release: { root: release.releaseRoot, stamp: { kind: 'development' } },
+    });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toMatchObject({ kind: 'install-refused', reason: 'not-a-release' });
+    expect(readdirSync(home)).toEqual([]);
+  });
+
+  it('refuses a release directory that lacks a launcher or the bundled Node and creates nothing', async () => {
+    for (const missing of [
+      'bin/stendar',
+      'bin/stendar-mcp-http',
+      'bin/stendar-mcp-stdio',
+      'node/bin/node',
+    ]) {
+      const { root, home } = workspace();
+      const release = unpackedRelease(root, 3);
+      rmSync(path.join(release.releaseRoot, missing));
+
+      const refused = await run(['install'], { env: baseEnv(home), release });
+
+      expect(refused.code, missing).toBe(2);
+      expect(refused.result, missing).toMatchObject({
+        kind: 'install-refused',
+        reason: 'not-a-release',
+      });
+      expect(readdirSync(home), missing).toEqual([]);
+    }
+  });
+
+  it('refuses to replace a ~/.local/bin entry that is not a link and changes nothing', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3);
+    const paths = layout(home);
+    mkdirSync(paths.bin, { recursive: true });
+    writeFileSync(path.join(paths.bin, 'stendar-mcp-stdio'), 'user file\n');
+
+    const refused = await run(['install'], { env: baseEnv(home), release });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toMatchObject({
+      kind: 'install-refused',
+      reason: 'unexpected-entry',
+      path: path.join(paths.bin, 'stendar-mcp-stdio'),
+    });
+    expect(readFileSync(path.join(paths.bin, 'stendar-mcp-stdio'), 'utf8')).toBe('user file\n');
+    expect(readdirSync(paths.bin)).toEqual(['stendar-mcp-stdio']);
+    expect(existsSync(paths.data)).toBe(false);
+  });
+
+  it('refuses to replace a ~/.local/bin link that points somewhere other than the Stendar launcher and changes nothing', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3);
+    const paths = layout(home);
+    const elsewhere = path.join(root, 'other-stendar');
+    writeFileSync(elsewhere, 'other program\n');
+    mkdirSync(paths.bin, { recursive: true });
+    symlinkSync(elsewhere, path.join(paths.bin, 'stendar'));
+
+    const refused = await run(['install'], { env: baseEnv(home), release });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toMatchObject({
+      kind: 'install-refused',
+      reason: 'unexpected-entry',
+      path: path.join(paths.bin, 'stendar'),
+    });
+    expect(readlinkSync(path.join(paths.bin, 'stendar'))).toBe(elsewhere);
+    expect(readdirSync(paths.bin)).toEqual(['stendar']);
+    expect(existsSync(paths.data)).toBe(false);
+  });
+
+  it('refuses a reinstall that would replace the release holding the configured state directory', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3);
+    const paths = layout(home);
+    expect((await run(['install'], { env: baseEnv(home), release })).code).toBe(0);
+    const nested = path.join(paths.releases, release.version, 'fixture-state');
+    mkdirSync(nested);
+    writeFileSync(path.join(nested, 'product.sqlite'), 'keep me\n');
+    const before = treeEntries(home);
+
+    const refused = await run(['install'], {
+      env: baseEnv(home, { STENDAR_LOCAL_RUNTIME_STATE_DIR: nested }),
+      release,
+    });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toEqual({
+      kind: 'install-refused',
+      reason: 'data-inside-program',
+      path: nested,
+    });
+    expect(refused.stderr).toContain(nested);
+    expect(readFileSync(path.join(nested, 'product.sqlite'), 'utf8')).toBe('keep me\n');
+    expect(treeEntries(home)).toEqual(before);
+  });
+
+  it.each([
+    [
+      'state',
+      'STENDAR_LOCAL_RUNTIME_STATE_DIR',
+      { STENDAR_LOCAL_RUNTIME_CONFIG_DIR: 'relative/path' },
+    ],
+    [
+      'config',
+      'STENDAR_LOCAL_RUNTIME_CONFIG_DIR',
+      { STENDAR_LOCAL_RUNTIME_STATE_DIR: 'relative/path' },
+    ],
+    ['state', 'STENDAR_LOCAL_RUNTIME_STATE_DIR', { STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '' }],
+    ['config', 'STENDAR_LOCAL_RUNTIME_CONFIG_DIR', { STENDAR_LOCAL_RUNTIME_STATE_DIR: '' }],
+    ['state', 'STENDAR_LOCAL_RUNTIME_STATE_DIR', { XDG_CONFIG_HOME: 'relative-config' }],
+    ['config', 'STENDAR_LOCAL_RUNTIME_CONFIG_DIR', { XDG_STATE_HOME: 'relative-state' }],
+  ] as const)(
+    'fails before replacing the release when the configured %s directory (%s) lies inside it and %j makes the other path invalid',
+    async (_kind, variable, invalid) => {
+      const { root, home } = workspace();
+      const release = unpackedRelease(root, 3);
+      const paths = layout(home);
+      expect((await run(['install'], { env: baseEnv(home), release })).code).toBe(0);
+      const nested = path.join(paths.releases, release.version, 'fixture-data');
+      mkdirSync(nested);
+      writeFileSync(path.join(nested, 'product.sqlite'), 'keep me\n');
+      const before = treeSnapshot(home);
+
+      const failed = await run(['install'], {
+        env: baseEnv(home, { [variable]: nested, ...invalid }),
+        release,
+      });
+
+      expect(failed.code).toBe(3);
+      expect(failed.result).toEqual({ kind: 'command-failed', code: 'INVALID_INSTALLATION_PATHS' });
+      expect(failed.stderr).toContain('give each one an absolute path');
+      expect(readFileSync(path.join(nested, 'product.sqlite'), 'utf8')).toBe('keep me\n');
+      expect(treeSnapshot(home)).toEqual(before);
+    },
+  );
+
+  it.each(['STENDAR_LOCAL_RUNTIME_STATE_DIR', 'STENDAR_LOCAL_RUNTIME_CONFIG_DIR'])(
+    'fails, names the variables to fix, and creates nothing when %s is not an absolute path',
+    async (variable) => {
+      const { root, home } = workspace();
+      const release = unpackedRelease(root, 3);
+
+      const failed = await run(['install'], {
+        env: baseEnv(home, { [variable]: 'relative/path' }),
+        release,
+      });
+
+      expect(failed.code).toBe(3);
+      expect(failed.result).toEqual({
+        kind: 'command-failed',
+        code: 'INVALID_INSTALLATION_PATHS',
+      });
+      expect(failed.stderr).toContain(variable);
+      expect(failed.stderr).toContain('Then run stendar install again');
+      expect(treeEntries(home)).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['state', 'STENDAR_LOCAL_RUNTIME_STATE_DIR', 'repaired'],
+    ['config', 'STENDAR_LOCAL_RUNTIME_CONFIG_DIR', 'reinstalled'],
+  ] as const)(
+    'reinstalls when the configured %s directory is a hard link to the current link kept outside the program files',
+    async (_kind, variable, kind) => {
+      const { root, home } = workspace();
+      const release = unpackedRelease(root, 3);
+      const paths = layout(home);
+      expect((await run(['install'], { env: baseEnv(home), release })).code).toBe(0);
+      const retained = hardLinkedCurrent(root, paths, release.version);
+      const config = path.join(home, '.config', 'stendar');
+      mkdirSync(config, { recursive: true, mode: 0o700 });
+      writeFileSync(
+        setupReleaseRecordPath(config),
+        setupReleaseRecordText({ release: release.version, stateDirectory: retained }),
+      );
+
+      const reinstalled = await run(['install'], {
+        env: baseEnv(home, { [variable]: retained }),
+        release,
+      });
+
+      expect(reinstalled.code).toBe(0);
+      expect(reinstalled.result).toMatchObject({ kind });
+      expect(readFileSync(path.join(retained, 'product.sqlite'), 'utf8')).toBe('keep me\n');
+    },
+  );
+
+  it.each([
+    ['state', 'STENDAR_LOCAL_RUNTIME_STATE_DIR'],
+    ['config', 'STENDAR_LOCAL_RUNTIME_CONFIG_DIR'],
+  ] as const)(
+    'refuses a reinstall when the configured %s directory reaches an outside directory through current and a release link',
+    async (_kind, variable) => {
+      const { root, home } = workspace();
+      const release = unpackedRelease(root, 3);
+      const paths = layout(home);
+      expect((await run(['install'], { env: baseEnv(home), release })).code).toBe(0);
+      const outside = path.join(root, 'fixture-data');
+      mkdirSync(outside);
+      writeFileSync(path.join(outside, 'product.sqlite'), 'keep me\n');
+      const link = path.join(paths.releases, release.version, 'linked-data');
+      symlinkSync(outside, link);
+      const throughCurrent = path.join(paths.current, 'linked-data');
+      const before = treeSnapshot(home);
+
+      const refused = await run(['install'], {
+        env: baseEnv(home, { [variable]: throughCurrent }),
+        release,
+      });
+
+      expect(refused.code).toBe(2);
+      expect(refused.result).toEqual({
+        kind: 'install-refused',
+        reason: 'data-inside-program',
+        path: throughCurrent,
+      });
+      expect(refused.stderr).toContain(throughCurrent);
+      expect(readlinkSync(link)).toBe(outside);
+      expect(readFileSync(path.join(throughCurrent, 'product.sqlite'), 'utf8')).toBe('keep me\n');
+      expect(treeSnapshot(home)).toEqual(before);
+    },
+  );
+
+  it('fails without changing anything when the configured config path cannot be resolved', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3);
+    const loop = path.join(home, 'loop');
+    symlinkSync(loop, loop);
+    const before = treeEntries(home);
+
+    const failed = await run(['install'], {
+      env: baseEnv(home, { STENDAR_LOCAL_RUNTIME_CONFIG_DIR: path.join(loop, 'config') }),
+      release,
+    });
+
+    expect(failed.code).toBe(3);
+    expect(failed.result).toEqual({ kind: 'command-failed', code: 'INSTALL_FAILED' });
+    expect(failed.stderr).toContain('The install profile record');
+    expect(treeEntries(home)).toEqual(before);
+  });
+
+  it('refuses a current entry that is not a link to a release and changes nothing', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3);
+    const paths = layout(home);
+    mkdirSync(paths.current, { recursive: true });
+
+    const refused = await run(['install'], { env: baseEnv(home), release });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toMatchObject({
+      kind: 'install-refused',
+      reason: 'unexpected-entry',
+      path: paths.current,
+    });
+    expect(treeEntries(paths.data)).toEqual(['current']);
+    expect(existsSync(paths.bin)).toBe(false);
+  });
+
+  it('leaves no partial release, current, or link when copying the release fails', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3);
+    const dataHome = path.join(release.releaseRoot, 'data');
+    const paths = layout(home, dataHome);
+
+    const failed = await run(['install'], {
+      env: baseEnv(home, { XDG_DATA_HOME: dataHome }),
+      release,
+    });
+
+    expect(failed.code).not.toBe(0);
+    expect(readdirSync(paths.releases)).toEqual([]);
+    expect(existsSync(paths.current)).toBe(false);
+    expect(existsSync(paths.bin)).toBe(false);
+  });
+});
+
+const runRecord = (stateDirectory: string, end: unknown): void => {
+  mkdirSync(stateDirectory, { recursive: true, mode: 0o700 });
+  writeFileSync(
+    path.join(stateDirectory, 'daemon-process.json'),
+    `${JSON.stringify({
+      version: 'daemon-process.v1',
+      boot: { kind: 'known', id: recordedBoot },
+      pid: recordedPid,
+      startTimeTicks: recordedTicks,
+      startedAt: '2026-11-15T06:00:00.000Z',
+      end,
+    })}\n`,
+  );
+};
+
+const installedHome = async () => {
+  const { root, home } = workspace();
+  const release = unpackedRelease(root, 3);
+  expect((await run(['install'], { env: baseEnv(home), release })).code).toBe(0);
+  const config = path.join(home, '.config', 'stendar');
+  const state = path.join(home, '.local', 'state', 'stendar');
+  mkdirSync(config, { recursive: true, mode: 0o700 });
+  writeFileSync(path.join(config, 'custody.json'), '{}\n');
+  mkdirSync(state, { recursive: true, mode: 0o700 });
+  writeFileSync(path.join(state, 'product.sqlite'), 'state\n');
+  writeFileSync(
+    setupReleaseRecordPath(config),
+    setupReleaseRecordText({ release: release.version, stateDirectory: state }),
+  );
+  return { root, home, release, config, state, paths: layout(home) };
+};
+
+const runningDaemonHost = host({
+  processStartTime: (pid) => (pid === recordedPid ? recordedTicks : undefined),
+});
+
+const agentComputerHome = async () => {
+  const installed = await installedHome();
+  const state = path.join(installed.home, 'stendar', 'state');
+  rmSync(installed.state, { recursive: true });
+  mkdirSync(state, { recursive: true, mode: 0o700 });
+  writeFileSync(path.join(state, 'product.sqlite'), 'state\n');
+  writeFileSync(
+    installationProfileRecordPath(installed.config),
+    installationProfileRecordText({ profile: 'agent-computer', stateDirectory: state }),
+  );
+  writeFileSync(
+    setupReleaseRecordPath(installed.config),
+    setupReleaseRecordText({ release: installed.release.version, stateDirectory: state }),
+  );
+  return { ...installed, state };
+};
+
+const removeProgramFiles = (paths: ReturnType<typeof layout>): void => {
+  rmSync(paths.releases, { recursive: true });
+  rmSync(paths.current);
+  for (const name of ['stendar', 'stendar-mcp-http', 'stendar-mcp-stdio']) {
+    rmSync(path.join(paths.bin, name));
+  }
+};
+
+const removeLaunchers = (paths: ReturnType<typeof layout>): void => {
+  for (const name of ['stendar', 'stendar-mcp-http']) rmSync(path.join(paths.bin, name));
+};
+
+describe('stendar install over kept state and config', () => {
+  it.each([
+    ['the program files are gone', installedHome, removeProgramFiles],
+    ['the launchers are gone', installedHome, removeLaunchers],
+    ["the agent's own computer program files are gone", agentComputerHome, removeProgramFiles],
+  ] as const)(
+    'relinks the release and launchers when %s, keeps every state and config file, asks nothing, and says to start the daemon',
+    async (_damage, prepare, damage) => {
+      const { home, release, state, config, paths } = await prepare();
+      const stateBefore = treeSnapshot(state);
+      const configBefore = treeSnapshot(config);
+      damage(paths);
+
+      const repaired = await run(['install'], {
+        env: baseEnv(home, { PATH: `/usr/bin:${paths.bin}` }),
+        release,
+      });
+
+      expect(repaired.code).toBe(0);
+      expect(repaired.result).toMatchObject({
+        kind: 'repaired',
+        version: release.version,
+        retained: { state, config },
+      });
+      expect(treeSnapshot(state)).toEqual(stateBefore);
+      expect(treeSnapshot(config)).toEqual(configBefore);
+      for (const name of ['stendar', 'stendar-mcp-http', 'stendar-mcp-stdio']) {
+        expect(realpathSync(path.join(paths.bin, name))).toBe(
+          realpathSync(path.join(paths.releases, release.version, 'bin', name)),
+        );
+      }
+      expect(repaired.stderr).toBe(
+        `Kept Stendar state in ${state} and config in ${config}. Start the daemon with stendar daemon start.\n`,
+      );
+    },
+  );
+});
+
+describe('stendar install over kept state with no setup release record', () => {
+  it('refuses even when the same release is still linked, because nothing ties the state to it, and changes nothing', async () => {
+    const { home, release, config, paths } = await installedHome();
+    rmSync(setupReleaseRecordPath(config));
+    removeLaunchers(paths);
+    const before = treeSnapshot(home);
+
+    const refused = await run(['install'], { env: baseEnv(home), release });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toEqual({
+      kind: 'install-refused',
+      reason: 'kept-data-unknown',
+      path: setupReleaseRecordPath(config),
+    });
+    expect(treeSnapshot(home)).toEqual(before);
+  });
+});
+
+describe('stendar install over kept state whose config directory is gone', () => {
+  it('refuses, names the missing setup release record, and changes nothing', async () => {
+    const { home, release, config, paths } = await installedHome();
+    rmSync(config, { recursive: true });
+    removeProgramFiles(paths);
+    const before = treeSnapshot(home);
+
+    const refused = await run(['install'], { env: baseEnv(home), release });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toEqual({
+      kind: 'install-refused',
+      reason: 'kept-data-unknown',
+      path: setupReleaseRecordPath(config),
+    });
+    expect(refused.stderr).toContain(`${setupReleaseRecordPath(config)} is missing`);
+    expect(treeSnapshot(home)).toEqual(before);
+  });
+});
+
+describe('stendar install with no kept state', () => {
+  it('refuses when the config directory was set up by another build, and changes nothing', async () => {
+    const { home, release, state, config, paths } = await installedHome();
+    writeFileSync(
+      setupReleaseRecordPath(config),
+      setupReleaseRecordText({ release: '0.1.0-beta.2', stateDirectory: state }),
+    );
+    rmSync(state, { recursive: true });
+    removeProgramFiles(paths);
+    const before = treeSnapshot(home);
+
+    const refused = await run(['install'], { env: baseEnv(home), release });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toEqual({
+      kind: 'install-refused',
+      reason: 'upgrade-unavailable',
+      installed: '0.1.0-beta.2',
+      release: release.version,
+    });
+    expect(refused.stderr).toContain(`0.1.0-beta.2 set up the config in ${config}`);
+    expect(treeSnapshot(home)).toEqual(before);
+  });
+
+  it('refuses when the setup release record cannot be read, and changes nothing', async () => {
+    const { home, release, state, config, paths } = await installedHome();
+    writeFileSync(setupReleaseRecordPath(config), '{"version":"setup-release.v2"}\n');
+    rmSync(state, { recursive: true });
+    removeProgramFiles(paths);
+    const before = treeSnapshot(home);
+
+    const refused = await run(['install'], { env: baseEnv(home), release });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toEqual({
+      kind: 'install-refused',
+      reason: 'kept-data-unknown',
+      path: setupReleaseRecordPath(config),
+    });
+    expect(refused.stderr).toContain(`${setupReleaseRecordPath(config)} could not be read`);
+    expect(treeSnapshot(home)).toEqual(before);
+  });
+
+  it('fails without changing anything when it cannot check the state directory for a database', async () => {
+    const { home, release, state, paths } = await installedHome();
+    rmSync(state, { recursive: true });
+    symlinkSync(state, state);
+    removeProgramFiles(paths);
+    const before = treeSnapshot(path.join(home, '.local', 'share'));
+
+    const failed = await run(['install'], { env: baseEnv(home), release });
+
+    expect(failed.code).toBe(3);
+    expect(failed.result).toEqual({ kind: 'command-failed', code: 'INSTALL_FAILED' });
+    expect(failed.stderr).toContain('ELOOP');
+    expect(treeSnapshot(path.join(home, '.local', 'share'))).toEqual(before);
+    expect(existsSync(path.join(home, '.stendar-install.lock'))).toBe(false);
+  });
+});
+
+describe('stendar install on a computer that runs the system service', () => {
+  it('refuses, points to stendar install --system, and creates nothing', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3);
+
+    const refused = await run(['install'], {
+      env: baseEnv(home),
+      release,
+      systemHost: {
+        installed: () => true,
+        uid: () => 0,
+        superuser: 0,
+        arch: 'x64',
+        glibc: true,
+        paths: systemPaths,
+        run: async () => ({ code: 0, stdout: '' }),
+        chown: () => undefined,
+      },
+    });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toEqual({ kind: 'install-refused', reason: 'system-installation' });
+    expect(refused.stderr).toContain('sudo stendar install --system');
+    expect(treeEntries(home)).toEqual([]);
+  });
+});
+
+describe('stendar install over state that another build set up', () => {
+  it.each([
+    ['an older', 2, 'upgrade-unavailable'],
+    ['a newer', 4, 'older-version'],
+  ] as const)(
+    'refuses when %s build set up the kept state, and changes nothing',
+    async (_age, keptBeta, reason) => {
+      const { home, release, state, config, paths } = await installedHome();
+      const keptVersion = `0.1.0-beta.${String(keptBeta)}`;
+      writeFileSync(
+        setupReleaseRecordPath(config),
+        setupReleaseRecordText({ release: keptVersion, stateDirectory: state }),
+      );
+      removeProgramFiles(paths);
+      const before = treeSnapshot(home);
+
+      const refused = await run(['install'], { env: baseEnv(home), release });
+
+      expect(refused.code).toBe(2);
+      expect(refused.result).toEqual({
+        kind: 'install-refused',
+        reason,
+        installed: keptVersion,
+        release: release.version,
+      });
+      expect(refused.stderr).toContain(state);
+      expect(treeSnapshot(home)).toEqual(before);
+    },
+  );
+
+  it.each([
+    ['is missing', (record: string) => rmSync(record), 'is missing'],
+    [
+      'cannot be read',
+      (record: string) => writeFileSync(record, '{"release":3}\n'),
+      'could not be read',
+    ],
+    [
+      'names a development build',
+      (record: string, state: string) =>
+        writeFileSync(
+          record,
+          setupReleaseRecordText({ release: 'development', stateDirectory: state }),
+        ),
+      'names development, which is not a release',
+    ],
+    [
+      'describes another state directory',
+      (record: string) =>
+        writeFileSync(
+          record,
+          setupReleaseRecordText({ release: '0.1.0-beta.3', stateDirectory: '/elsewhere/state' }),
+        ),
+      'describes the state in /elsewhere/state instead',
+    ],
+  ] as const)(
+    'refuses when the setup release record %s and no release is linked, names the record, and changes nothing',
+    async (_problem, damageRecord, wording) => {
+      const { home, release, config, state, paths } = await installedHome();
+      damageRecord(setupReleaseRecordPath(config), state);
+      removeProgramFiles(paths);
+      const before = treeSnapshot(home);
+
+      const refused = await run(['install'], { env: baseEnv(home), release });
+
+      expect(refused.code).toBe(2);
+      expect(refused.result).toEqual({
+        kind: 'install-refused',
+        reason: 'kept-data-unknown',
+        path: setupReleaseRecordPath(config),
+      });
+      expect(refused.stderr).toContain(`${setupReleaseRecordPath(config)} ${wording}`);
+      expect(treeSnapshot(home)).toEqual(before);
+    },
+  );
+});
+
+describe('stendar install over kept state while the daemon runs', () => {
+  it('relinks and says to restart the daemon rather than start it', async () => {
+    const { home, release, state, config, paths } = await installedHome();
+    runRecord(state, { kind: 'started' });
+
+    const repaired = await run(['install'], {
+      env: baseEnv(home, { PATH: `/usr/bin:${paths.bin}` }),
+      release,
+      host: runningDaemonHost,
+    });
+
+    expect(repaired.code).toBe(0);
+    expect(repaired.result).toMatchObject({ kind: 'repaired', retained: { state, config } });
+    expect(repaired.stderr).toBe(
+      `Kept Stendar state in ${state} and config in ${config}. The daemon is running. Restart it with stendar daemon stop and then stendar daemon start, so that it runs the files just installed.\n`,
+    );
+  });
+});
+
+describe('stendar uninstall', () => {
+  it('refuses while the recorded daemon runs and removes nothing', async () => {
+    const { home, state, paths } = await installedHome();
+    runRecord(state, { kind: 'started' });
+    const before = treeEntries(home);
+
+    const refused = await run(['uninstall'], { env: baseEnv(home), host: runningDaemonHost });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toMatchObject({
+      kind: 'uninstall-refused',
+      reason: 'daemon-running',
+      pid: recordedPid,
+    });
+    expect(refused.stderr).toContain('Stop the daemon with stendar daemon stop');
+    expect(treeEntries(home)).toEqual(before);
+    expect(existsSync(paths.current)).toBe(true);
+  });
+
+  it('removes the release directories, current, and both links, keeps state and config, prints the retained paths, and tells the user to remove the stendar entry from each AI client', async () => {
+    const { home, state, config, paths } = await installedHome();
+    runRecord(state, { kind: 'stopped' });
+    const stateBefore = treeEntries(state);
+    const configBefore = treeEntries(config);
+
+    const removed = await run(['uninstall'], { env: baseEnv(home), host: runningDaemonHost });
+
+    expect(removed.code).toBe(0);
+    expect(removed.result).toMatchObject({
+      kind: 'uninstalled',
+      retained: { state, config },
+    });
+    expect(existsSync(paths.releases)).toBe(false);
+    expect(existsSync(paths.current)).toBe(false);
+    expect(existsSync(path.join(paths.bin, 'stendar'))).toBe(false);
+    expect(existsSync(path.join(paths.bin, 'stendar-mcp-http'))).toBe(false);
+    expect(existsSync(path.join(paths.bin, 'stendar-mcp-stdio'))).toBe(false);
+    expect(treeEntries(state)).toEqual(stateBefore);
+    expect(treeEntries(config)).toEqual(configBefore);
+    expect(removed.stderr).toContain(state);
+    expect(removed.stderr).toContain(config);
+    expect(removed.stderr).toContain('Remove the stendar entry from each AI client');
+  });
+
+  it.each([
+    ['state', 'STENDAR_LOCAL_RUNTIME_STATE_DIR', 'product.sqlite'],
+    ['config', 'STENDAR_LOCAL_RUNTIME_CONFIG_DIR', 'custody.json'],
+  ] as const)(
+    'refuses and removes nothing when the configured %s directory lies inside the installed release',
+    async (_kind, variable, sentinel) => {
+      const { home, release, paths } = await installedHome();
+      const nested = path.join(paths.releases, release.version, 'fixture-data');
+      mkdirSync(nested, { recursive: true });
+      writeFileSync(path.join(nested, sentinel), 'keep me\n');
+      const before = treeEntries(home);
+
+      const refused = await run(['uninstall'], { env: baseEnv(home, { [variable]: nested }) });
+
+      expect(refused.code).toBe(2);
+      expect(refused.result).toEqual({
+        kind: 'uninstall-refused',
+        reason: 'data-inside-program',
+        path: nested,
+      });
+      expect(refused.stderr).toContain(nested);
+      expect(readFileSync(path.join(nested, sentinel), 'utf8')).toBe('keep me\n');
+      expect(treeEntries(home)).toEqual(before);
+    },
+  );
+
+  it('refuses when the configured state directory reaches the release through current', async () => {
+    const { home, paths } = await installedHome();
+    const throughCurrent = path.join(paths.current, 'fixture-state');
+    mkdirSync(throughCurrent);
+    writeFileSync(path.join(throughCurrent, 'product.sqlite'), 'keep me\n');
+    const before = treeEntries(home);
+
+    const refused = await run(['uninstall'], {
+      env: baseEnv(home, { STENDAR_LOCAL_RUNTIME_STATE_DIR: throughCurrent }),
+    });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toMatchObject({ reason: 'data-inside-program', path: throughCurrent });
+    expect(readFileSync(path.join(throughCurrent, 'product.sqlite'), 'utf8')).toBe('keep me\n');
+    expect(treeEntries(home)).toEqual(before);
+  });
+
+  it.each([
+    ['state', 'STENDAR_LOCAL_RUNTIME_STATE_DIR'],
+    ['config', 'STENDAR_LOCAL_RUNTIME_CONFIG_DIR'],
+  ] as const)(
+    'refuses and removes nothing when the configured %s directory reaches an outside directory through current and a release link',
+    async (_kind, variable) => {
+      const { root, home, release, paths } = await installedHome();
+      const outside = path.join(root, 'fixture-data');
+      mkdirSync(outside);
+      writeFileSync(path.join(outside, 'product.sqlite'), 'keep me\n');
+      const link = path.join(paths.releases, release.version, 'linked-data');
+      symlinkSync(outside, link);
+      const throughCurrent = path.join(paths.current, 'linked-data');
+      const before = treeEntries(home);
+
+      const refused = await run(['uninstall'], {
+        env: baseEnv(home, { [variable]: throughCurrent }),
+      });
+
+      expect(refused.code).toBe(2);
+      expect(refused.result).toEqual({
+        kind: 'uninstall-refused',
+        reason: 'data-inside-program',
+        path: throughCurrent,
+      });
+      expect(refused.stderr).toContain(throughCurrent);
+      expect(readlinkSync(link)).toBe(outside);
+      expect(readFileSync(path.join(throughCurrent, 'product.sqlite'), 'utf8')).toBe('keep me\n');
+      expect(treeEntries(home)).toEqual(before);
+    },
+  );
+
+  it('refuses when the configured state directory reaches current through a link of its own', async () => {
+    const { root, home, release, paths } = await installedHome();
+    const outside = path.join(root, 'fixture-data');
+    mkdirSync(outside);
+    symlinkSync(outside, path.join(paths.releases, release.version, 'linked-data'));
+    symlinkSync(paths.current, path.join(home, 'program'));
+    const aliased = path.join(home, 'program', 'linked-data');
+    const before = treeEntries(home);
+
+    const refused = await run(['uninstall'], {
+      env: baseEnv(home, { STENDAR_LOCAL_RUNTIME_STATE_DIR: aliased }),
+    });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toMatchObject({ reason: 'data-inside-program', path: aliased });
+    expect(treeEntries(home)).toEqual(before);
+  });
+
+  it('fails and removes nothing when the config override is invalid and the state directory lies inside the release', async () => {
+    const { home, release, paths } = await installedHome();
+    const nested = path.join(paths.releases, release.version, 'fixture-data');
+    mkdirSync(nested);
+    writeFileSync(path.join(nested, 'product.sqlite'), 'keep me\n');
+    const before = treeEntries(home);
+
+    const failed = await run(['uninstall'], {
+      env: baseEnv(home, {
+        STENDAR_LOCAL_RUNTIME_STATE_DIR: nested,
+        STENDAR_LOCAL_RUNTIME_CONFIG_DIR: 'relative/path',
+      }),
+    });
+
+    expect(failed.code).toBe(3);
+    expect(failed.result).toEqual({ kind: 'command-failed', code: 'INVALID_INSTALLATION_PATHS' });
+    expect(failed.stderr).toContain('STENDAR_LOCAL_RUNTIME_CONFIG_DIR');
+    expect(failed.stderr).toContain('Then run stendar uninstall again');
+    expect(readFileSync(path.join(nested, 'product.sqlite'), 'utf8')).toBe('keep me\n');
+    expect(treeEntries(home)).toEqual(before);
+  });
+
+  it('fails, asks for an absolute HOME, and removes nothing when HOME is unset', async () => {
+    const { home, paths } = await installedHome();
+    const before = treeEntries(home);
+
+    const failed = await run(['uninstall'], { env: { PATH: '/usr/bin:/bin' } });
+
+    expect(failed.code).toBe(3);
+    expect(failed.result).toEqual({ kind: 'command-failed', code: 'INVALID_INSTALLATION_PATHS' });
+    expect(failed.stderr).toContain('Set HOME to an absolute path');
+    expect(failed.stderr).not.toContain('unset');
+    expect(existsSync(paths.current)).toBe(true);
+    expect(treeEntries(home)).toEqual(before);
+  });
+
+  it.each([
+    ['state', 'STENDAR_LOCAL_RUNTIME_STATE_DIR'],
+    ['config', 'STENDAR_LOCAL_RUNTIME_CONFIG_DIR'],
+  ] as const)(
+    'uninstalls and keeps the configured %s directory when it is a hard link to the current link kept outside the program files',
+    async (field, variable) => {
+      const { root, home, release, paths } = await installedHome();
+      const retained = hardLinkedCurrent(root, paths, release.version);
+
+      const removed = await run(['uninstall'], {
+        env: baseEnv(home, { [variable]: retained }),
+      });
+
+      expect(removed.code).toBe(0);
+      expect(removed.result).toMatchObject({
+        kind: 'uninstalled',
+        retained: { [field]: retained },
+      });
+      expect(existsSync(paths.current)).toBe(false);
+      expect(readFileSync(path.join(retained, 'product.sqlite'), 'utf8')).toBe('keep me\n');
+    },
+  );
+
+  it('refuses when the configured state directory goes through another hard link to current inside the data directory, which still leads into the release', async () => {
+    const { root, home, release, paths } = await installedHome();
+    const outside = path.join(root, 'fixture-data');
+    mkdirSync(outside);
+    symlinkSync(outside, path.join(paths.releases, release.version, 'linked-data'));
+    const alias = path.join(paths.data, 'current-alias');
+    linkSync(paths.current, alias);
+    const throughAlias = path.join(alias, 'linked-data');
+    const before = treeEntries(home);
+
+    const refused = await run(['uninstall'], {
+      env: baseEnv(home, { STENDAR_LOCAL_RUNTIME_STATE_DIR: throughAlias }),
+    });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toMatchObject({ reason: 'data-inside-program', path: throughAlias });
+    expect(treeEntries(home)).toEqual(before);
+  });
+
+  it('keeps a configured state directory reached through a link outside the program files', async () => {
+    const { root, home, paths } = await installedHome();
+    const outside = path.join(root, 'fixture-data');
+    mkdirSync(outside);
+    writeFileSync(path.join(outside, 'product.sqlite'), 'keep me\n');
+    const aliased = path.join(home, 'state-link');
+    symlinkSync(outside, aliased);
+
+    const removed = await run(['uninstall'], {
+      env: baseEnv(home, { STENDAR_LOCAL_RUNTIME_STATE_DIR: aliased }),
+    });
+
+    expect(removed.code).toBe(0);
+    expect(removed.result).toMatchObject({ kind: 'uninstalled', retained: { state: aliased } });
+    expect(existsSync(paths.releases)).toBe(false);
+    expect(readFileSync(path.join(aliased, 'product.sqlite'), 'utf8')).toBe('keep me\n');
+  });
+
+  it('removes only the program files when the configured state directory holds the releases tree, and keeps the state files', async () => {
+    const { home, paths } = await installedHome();
+    writeFileSync(path.join(paths.data, 'product.sqlite'), 'keep me\n');
+
+    const removed = await run(['uninstall'], {
+      env: baseEnv(home, { STENDAR_LOCAL_RUNTIME_STATE_DIR: paths.data }),
+    });
+
+    expect(removed.code).toBe(0);
+    expect(removed.result).toMatchObject({ kind: 'uninstalled', retained: { state: paths.data } });
+    expect(treeEntries(paths.data)).toEqual(['product.sqlite']);
+    expect(readFileSync(path.join(paths.data, 'product.sqlite'), 'utf8')).toBe('keep me\n');
+  });
+
+  it('refuses when the configured state directory is a link inside the release that points elsewhere', async () => {
+    const { root, home, release, paths } = await installedHome();
+    const elsewhere = path.join(root, 'outside-state');
+    mkdirSync(elsewhere);
+    writeFileSync(path.join(elsewhere, 'product.sqlite'), 'keep me\n');
+    const linked = path.join(paths.releases, release.version, 'linked-state');
+    symlinkSync(elsewhere, linked);
+    const before = treeEntries(home);
+
+    const refused = await run(['uninstall'], {
+      env: baseEnv(home, { STENDAR_LOCAL_RUNTIME_STATE_DIR: linked }),
+    });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toMatchObject({ reason: 'data-inside-program', path: linked });
+    expect(readlinkSync(linked)).toBe(elsewhere);
+    expect(treeEntries(home)).toEqual(before);
+  });
+
+  it('refuses when the configured state directory inside the release does not exist yet', async () => {
+    const { home, release, paths } = await installedHome();
+    const notYet = path.join(paths.releases, release.version, 'later', 'state');
+    const before = treeEntries(home);
+
+    const refused = await run(['uninstall'], {
+      env: baseEnv(home, { STENDAR_LOCAL_RUNTIME_STATE_DIR: notYet }),
+    });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toMatchObject({ reason: 'data-inside-program', path: notYet });
+    expect(treeEntries(home)).toEqual(before);
+  });
+
+  it('refuses when XDG_STATE_HOME places the state directory inside the release', async () => {
+    const { home, release, paths } = await installedHome();
+    const stateHome = path.join(paths.releases, release.version, 'xdg-state');
+    const before = treeEntries(home);
+
+    const refused = await run(['uninstall'], {
+      env: baseEnv(home, { XDG_STATE_HOME: stateHome }),
+    });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toMatchObject({
+      reason: 'data-inside-program',
+      path: path.join(stateHome, 'stendar'),
+    });
+    expect(treeEntries(home)).toEqual(before);
+  });
+
+  it('keeps an empty configured state directory that holds the releases tree', async () => {
+    const { home, paths } = await installedHome();
+
+    const removed = await run(['uninstall'], {
+      env: baseEnv(home, { STENDAR_LOCAL_RUNTIME_STATE_DIR: paths.data }),
+    });
+
+    expect(removed.code).toBe(0);
+    expect(removed.result).toMatchObject({ kind: 'uninstalled', retained: { state: paths.data } });
+    expect(treeEntries(paths.data)).toEqual([]);
+  });
+
+  it('fails without removing anything when the configured state path cannot be resolved', async () => {
+    const { home } = await installedHome();
+    const loop = path.join(home, 'loop');
+    symlinkSync(loop, loop);
+    const before = treeEntries(home);
+
+    const failed = await run(['uninstall'], {
+      env: baseEnv(home, { STENDAR_LOCAL_RUNTIME_STATE_DIR: path.join(loop, 'state') }),
+    });
+
+    expect(failed.code).toBe(3);
+    expect(failed.result).toEqual({ kind: 'command-failed', code: 'UNINSTALL_FAILED' });
+    expect(treeEntries(home)).toEqual(before);
+  });
+
+  it('refuses when the configured state path climbs back into the release after a link', async () => {
+    const { home, release, paths } = await installedHome();
+    const inside = path.join(paths.releases, release.version, 'lib');
+    symlinkSync(path.join(inside, 'cli'), path.join(home, 'into-release'));
+    const climbing = `${path.join(home, 'into-release')}/../fixture-state`;
+    const before = treeEntries(home);
+
+    const refused = await run(['uninstall'], {
+      env: baseEnv(home, { STENDAR_LOCAL_RUNTIME_STATE_DIR: climbing }),
+    });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toMatchObject({ reason: 'data-inside-program', path: climbing });
+    expect(treeEntries(home)).toEqual(before);
+  });
+
+  it('reports a failed uninstall as a command failure with the cause on stderr', async () => {
+    const { home, root } = await installedHome();
+    const notADirectory = path.join(root, 'data-file');
+    writeFileSync(notADirectory, 'not a directory\n');
+
+    const failed = await run(['uninstall'], {
+      env: { ...baseEnv(home), XDG_DATA_HOME: notADirectory },
+    });
+
+    expect(failed.code).toBe(3);
+    expect(failed.result).toEqual({ kind: 'command-failed', code: 'UNINSTALL_FAILED' });
+    expect(failed.stderr).toContain('stendar uninstall failed: ');
+  });
+
+  it('leaves a ~/.local/bin entry that does not point at the installed launcher', async () => {
+    const { home, root, paths } = await installedHome();
+    const elsewhere = path.join(root, 'elsewhere-stendar');
+    writeFileSync(elsewhere, '#!/bin/sh\n');
+    rmSync(path.join(paths.bin, 'stendar'));
+    symlinkSync(elsewhere, path.join(paths.bin, 'stendar'));
+
+    const removed = await run(['uninstall'], { env: baseEnv(home) });
+
+    expect(removed.code).toBe(0);
+    expect(readlinkSync(path.join(paths.bin, 'stendar'))).toBe(elsewhere);
+    expect(existsSync(path.join(paths.bin, 'stendar-mcp-stdio'))).toBe(false);
+    expect(existsSync(paths.current)).toBe(false);
+  });
+});
+
+describe('install and uninstall with an encrypted secret file override', () => {
+  const secretVariable = 'STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE';
+
+  const secretFileIn = (directory: string): string => {
+    mkdirSync(directory, { recursive: true });
+    const file = path.join(directory, 'secrets.enc.json');
+    writeFileSync(file, '{"sealed":"keep me"}\n', { mode: 0o600 });
+    return file;
+  };
+
+  it.each([
+    [
+      'inside the installed release',
+      (paths: ReturnType<typeof layout>, version: string) =>
+        path.join(paths.releases, version, 'fixture-secrets'),
+    ],
+    [
+      'reached through current',
+      (paths: ReturnType<typeof layout>) => path.join(paths.current, 'fixture-secrets'),
+    ],
+  ] as const)(
+    'refuses uninstall and reinstall and leaves the file and program files unchanged when its override lies %s',
+    async (_where, directoryOf) => {
+      const { home, release, paths } = await installedHome();
+      const file = secretFileIn(directoryOf(paths, release.version));
+      const before = treeSnapshot(home);
+
+      const uninstall = await run(['uninstall'], {
+        env: baseEnv(home, { [secretVariable]: file }),
+      });
+      const reinstall = await run(['install'], {
+        env: baseEnv(home, { [secretVariable]: file }),
+        release,
+      });
+
+      expect(uninstall.code).toBe(2);
+      expect(uninstall.result).toEqual({
+        kind: 'uninstall-refused',
+        reason: 'data-inside-program',
+        path: file,
+      });
+      expect(uninstall.stderr).toContain(secretVariable);
+      expect(reinstall.code).toBe(2);
+      expect(reinstall.result).toEqual({
+        kind: 'install-refused',
+        reason: 'data-inside-program',
+        path: file,
+      });
+      expect(reinstall.stderr).toContain(secretVariable);
+      expect(readFileSync(file, 'utf8')).toBe('{"sealed":"keep me"}\n');
+      expect(treeSnapshot(home)).toEqual(before);
+    },
+  );
+
+  it('refuses uninstall when a relative override, resolved from the state directory where the daemon runs, lies inside the release', async () => {
+    const { home, release, paths, state } = await installedHome();
+    const file = secretFileIn(path.join(paths.releases, release.version, 'fixture-secrets'));
+    const relative = path.relative(state, file);
+    const before = treeSnapshot(home);
+
+    const refused = await run(['uninstall'], {
+      env: baseEnv(home, { [secretVariable]: relative }),
+    });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toEqual({
+      kind: 'uninstall-refused',
+      reason: 'data-inside-program',
+      path: file,
+    });
+    expect(readFileSync(file, 'utf8')).toBe('{"sealed":"keep me"}\n');
+    expect(treeSnapshot(home)).toEqual(before);
+  });
+
+  it('refuses uninstall and reinstall when a relative override climbs out of a linked state directory into the release', async () => {
+    const { home, release, paths } = await installedHome();
+    const realState = path.join(paths.data, 'linked-state');
+    mkdirSync(realState, { mode: 0o700 });
+    writeFileSync(path.join(realState, 'product.sqlite'), 'state\n');
+    const linkedState = path.join(home, 'linked-state');
+    symlinkSync(realState, linkedState);
+    const file = secretFileIn(path.join(paths.releases, release.version, 'fixture-secrets'));
+    const env = baseEnv(home, {
+      STENDAR_LOCAL_RUNTIME_STATE_DIR: linkedState,
+      [secretVariable]: path.join(
+        '..',
+        'releases',
+        release.version,
+        'fixture-secrets',
+        'secrets.enc.json',
+      ),
+    });
+    const before = treeSnapshot(home);
+
+    const uninstall = await run(['uninstall'], { env });
+    const reinstall = await run(['install'], { env, release });
+
+    expect(uninstall.code).toBe(2);
+    expect(uninstall.result).toEqual({
+      kind: 'uninstall-refused',
+      reason: 'data-inside-program',
+      path: file,
+    });
+    expect(reinstall.code).toBe(2);
+    expect(reinstall.result).toEqual({
+      kind: 'install-refused',
+      reason: 'data-inside-program',
+      path: file,
+    });
+    expect(readFileSync(file, 'utf8')).toBe('{"sealed":"keep me"}\n');
+    expect(treeSnapshot(home)).toEqual(before);
+  });
+
+  it('refuses uninstall and reinstall when the linked state directory was removed but its link and the release file remain', async () => {
+    const { home, release, paths } = await installedHome();
+    const realState = path.join(paths.data, 'removed-state');
+    mkdirSync(realState, { mode: 0o700 });
+    const linkedState = path.join(home, 'linked-state');
+    symlinkSync(realState, linkedState);
+    const file = secretFileIn(path.join(paths.releases, release.version, 'fixture-secrets'));
+    rmSync(realState, { recursive: true });
+    const env = baseEnv(home, {
+      STENDAR_LOCAL_RUNTIME_STATE_DIR: linkedState,
+      [secretVariable]: path.join(
+        '..',
+        'releases',
+        release.version,
+        'fixture-secrets',
+        'secrets.enc.json',
+      ),
+    });
+    const before = treeSnapshot(home);
+
+    const uninstall = await run(['uninstall'], { env });
+    const reinstall = await run(['install'], { env, release });
+
+    expect(uninstall.code).toBe(2);
+    expect(uninstall.result).toEqual({
+      kind: 'uninstall-refused',
+      reason: 'data-inside-program',
+      path: file,
+    });
+    expect(reinstall.code).toBe(2);
+    expect(reinstall.result).toEqual({
+      kind: 'install-refused',
+      reason: 'data-inside-program',
+      path: file,
+    });
+    expect(readFileSync(file, 'utf8')).toBe('{"sealed":"keep me"}\n');
+    expect(treeSnapshot(home)).toEqual(before);
+  });
+
+  it.each([
+    [
+      'ends in a parent step',
+      (state: string) => {
+        mkdirSync(path.join(state, 'sub'));
+        return path.join(state, 'sub') + path.sep + '..';
+      },
+    ],
+    [
+      'ends in a link to itself',
+      (state: string) => {
+        symlinkSync('.', path.join(state, 'dot'));
+        return path.join(state, 'dot');
+      },
+    ],
+  ] as const)(
+    'refuses uninstall and reinstall when the state path %s and a relative override reaches the release',
+    async (_shape, stateDirectoryOf) => {
+      const { home, release, paths, state } = await installedHome();
+      const file = secretFileIn(path.join(paths.releases, release.version, 'fixture-secrets'));
+      const env = baseEnv(home, {
+        STENDAR_LOCAL_RUNTIME_STATE_DIR: stateDirectoryOf(state),
+        [secretVariable]: path.relative(state, file),
+      });
+      const before = treeSnapshot(home);
+
+      const uninstall = await run(['uninstall'], { env });
+      const reinstall = await run(['install'], { env, release });
+
+      expect(uninstall.code).toBe(2);
+      expect(uninstall.result).toEqual({
+        kind: 'uninstall-refused',
+        reason: 'data-inside-program',
+        path: file,
+      });
+      expect(reinstall.code).toBe(2);
+      expect(reinstall.result).toEqual({
+        kind: 'install-refused',
+        reason: 'data-inside-program',
+        path: file,
+      });
+      expect(readFileSync(file, 'utf8')).toBe('{"sealed":"keep me"}\n');
+      expect(treeSnapshot(home)).toEqual(before);
+    },
+  );
+
+  it('uninstalls and keeps the file when its override lies outside the program files', async () => {
+    const { root, home, paths } = await installedHome();
+    const file = secretFileIn(path.join(root, 'fixture-secrets'));
+
+    const removed = await run(['uninstall'], { env: baseEnv(home, { [secretVariable]: file }) });
+
+    expect(removed.code).toBe(0);
+    expect(removed.result).toMatchObject({ kind: 'uninstalled' });
+    expect(existsSync(paths.releases)).toBe(false);
+    expect(readFileSync(file, 'utf8')).toBe('{"sealed":"keep me"}\n');
+  });
+});
+
+describe('a fresh install', () => {
+  it('refuses and creates nothing when the configured state directory sits under a current entry that does not exist yet', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3);
+    const underCurrent = path.join(layout(home).current, 'state');
+
+    const refused = await run(['install'], {
+      env: baseEnv(home, { STENDAR_LOCAL_RUNTIME_STATE_DIR: underCurrent }),
+      release,
+    });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toEqual({
+      kind: 'install-refused',
+      reason: 'data-inside-program',
+      path: underCurrent,
+    });
+    expect(treeEntries(home)).toEqual([]);
+  });
+});
+
+describe('setup in an installed release', () => {
+  const licenseLine = (releaseRoot: string): string =>
+    `This release is licensed under the GNU Affero General Public License, version 3 only, in ${path.join(releaseRoot, 'LICENSE')}, with the additional permission in ${path.join(releaseRoot, 'LICENSE-ADDITIONAL-PERMISSION')}.`;
+
+  it('prints the path of the shipped licence before it asks for anything', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3);
+
+    const setup = await run(['setup'], { env: baseEnv(home), release });
+
+    expect(setup.stderr.split('\n')[0]).toBe(licenseLine(release.root));
+    expect(setup.stderr).toContain('Non-interactive setup requires --route and --recovery-codes.');
+  });
+
+  it('prints no licence path from a development build, which ships no licence text', async () => {
+    const { root, home } = workspace();
+
+    const setup = await run(['setup'], {
+      env: baseEnv(home),
+      release: { root, stamp: { kind: 'development' } },
+    });
+
+    expect(setup.stderr).not.toContain('GNU Affero General Public License');
+    expect(setup.stderr).toContain('Non-interactive setup requires --route and --recovery-codes.');
+  });
+
+  it('prints the licence path before the WSL keep-alive guidance under WSL', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3);
+
+    const setup = await run(['setup'], {
+      env: baseEnv(home),
+      release,
+      host: host({ kernelRelease: () => '5.15.167.4-microsoft-standard-WSL2' }),
+    });
+
+    const lines = setup.stderr.split('\n');
+    expect(lines[0]).toBe(licenseLine(release.root));
+    expect(lines.indexOf('instanceIdleTimeout=-1')).toBeGreaterThan(0);
+  });
+});

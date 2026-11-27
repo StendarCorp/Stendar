@@ -1,0 +1,399 @@
+{
+  "name": "@stendar/control",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Contracts, persistence, and coordination for Stendar's financial control modules: identity, authority, proposals, actions, books, connectors, governance, and audit.",
+  "license": "AGPL-3.0-only",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "type": "module",
+  "exports": {
+    "./contracts": {
+      "types": "./dist/contracts/index.d.ts",
+      "import": "./dist/contracts/index.js"
+    },
+    "./contracts/assembly": {
+      "types": "./dist/contracts/assembly.d.ts",
+      "import": "./dist/contracts/assembly.js"
+    },
+    "./contracts/decision-material": {
+      "types": "./dist/contracts/decision-material.d.ts",
+      "import": "./dist/contracts/decision-material.js"
+    },
+    "./contracts/domain-envelopes": {
+      "types": "./dist/contracts/domain-envelopes.d.ts",
+      "import": "./dist/contracts/domain-envelopes.js"
+    },
+    "./contracts/paired-phone": {
+      "types": "./dist/contracts/paired-phone.d.ts",
+      "import": "./dist/contracts/paired-phone.js"
+    },
+    "./contracts/persistence-checks": {
+      "types": "./dist/contracts/persistence-checks.d.ts",
+      "import": "./dist/contracts/persistence-checks.js"
+    },
+    "./contracts/relay-wire": {
+      "types": "./dist/contracts/relay-wire.d.ts",
+      "import": "./dist/contracts/relay-wire.js"
+    },
+    "./identity": {
+      "types": "./dist/identity/index.d.ts",
+      "import": "./dist/identity/index.js"
+    },
+    "./identity/assembly": {
+      "types": "./dist/identity/assembly.d.ts",
+      "import": "./dist/identity/assembly.js"
+    },
+    "./identity/throttle/assembly": {
+      "types": "./dist/identity/throttle/assembly.d.ts",
+      "import": "./dist/identity/throttle/assembly.js"
+    },
+    "./identity/sessions/assembly": {
+      "types": "./dist/identity/sessions/assembly.d.ts",
+      "import": "./dist/identity/sessions/assembly.js"
+    },
+    "./identity/credentials/assembly": {
+      "types": "./dist/identity/credentials/assembly.d.ts",
+      "import": "./dist/identity/credentials/assembly.js"
+    },
+    "./identity/enrollment/assembly": {
+      "types": "./dist/identity/enrollment/assembly.d.ts",
+      "import": "./dist/identity/enrollment/assembly.js"
+    },
+    "./identity/recovery/assembly": {
+      "types": "./dist/identity/recovery/assembly.d.ts",
+      "import": "./dist/identity/recovery/assembly.js"
+    },
+    "./identity/operations": {
+      "types": "./dist/identity/operations.d.ts",
+      "import": "./dist/identity/operations.js"
+    },
+    "./identity/ceremony": {
+      "types": "./dist/identity/ceremony.d.ts",
+      "import": "./dist/identity/ceremony.js"
+    },
+    "./audit": {
+      "types": "./dist/audit/index.d.ts",
+      "import": "./dist/audit/index.js"
+    },
+    "./audit/assembly": {
+      "types": "./dist/audit/assembly.d.ts",
+      "import": "./dist/audit/assembly.js"
+    },
+    "./authority": {
+      "types": "./dist/authority/index.d.ts",
+      "import": "./dist/authority/index.js"
+    },
+    "./authority/assembly": {
+      "types": "./dist/authority/assembly.d.ts",
+      "import": "./dist/authority/assembly.js"
+    },
+    "./authority/control-changes": {
+      "types": "./dist/authority/control-changes/index.d.ts",
+      "import": "./dist/authority/control-changes/index.js"
+    },
+    "./authority/control-changes/assembly": {
+      "types": "./dist/authority/control-changes/assembly.d.ts",
+      "import": "./dist/authority/control-changes/assembly.js"
+    },
+    "./authority/assignments/assembly": {
+      "types": "./dist/authority/assignments/assembly.d.ts",
+      "import": "./dist/authority/assignments/assembly.js"
+    },
+    "./authority/decisions": {
+      "types": "./dist/authority/decisions/index.d.ts",
+      "import": "./dist/authority/decisions/index.js"
+    },
+    "./authority/decisions/assembly": {
+      "types": "./dist/authority/decisions/assembly.d.ts",
+      "import": "./dist/authority/decisions/assembly.js"
+    },
+    "./authority/approval-settings": {
+      "types": "./dist/authority/approval-settings/index.d.ts",
+      "import": "./dist/authority/approval-settings/index.js"
+    },
+    "./authority/approval-settings/assembly": {
+      "types": "./dist/authority/approval-settings/assembly.d.ts",
+      "import": "./dist/authority/approval-settings/assembly.js"
+    },
+    "./authority/capability-controls": {
+      "types": "./dist/authority/capability-controls/index.d.ts",
+      "import": "./dist/authority/capability-controls/index.js"
+    },
+    "./authority/capability-controls/assembly": {
+      "types": "./dist/authority/capability-controls/assembly.d.ts",
+      "import": "./dist/authority/capability-controls/assembly.js"
+    },
+    "./authority/valuation-settings": {
+      "types": "./dist/authority/valuation-settings/index.d.ts",
+      "import": "./dist/authority/valuation-settings/index.js"
+    },
+    "./authority/valuation-settings/assembly": {
+      "types": "./dist/authority/valuation-settings/assembly.d.ts",
+      "import": "./dist/authority/valuation-settings/assembly.js"
+    },
+    "./authority/messaging": {
+      "types": "./dist/authority/messaging/index.d.ts",
+      "import": "./dist/authority/messaging/index.js"
+    },
+    "./authority/messaging/assembly": {
+      "types": "./dist/authority/messaging/assembly.d.ts",
+      "import": "./dist/authority/messaging/assembly.js"
+    },
+    "./authority/messaging/operations": {
+      "types": "./dist/authority/messaging/operations.d.ts",
+      "import": "./dist/authority/messaging/operations.js"
+    },
+    "./authority/emergency": {
+      "types": "./dist/authority/emergency/index.d.ts",
+      "import": "./dist/authority/emergency/index.js"
+    },
+    "./authority/emergency/assembly": {
+      "types": "./dist/authority/emergency/assembly.d.ts",
+      "import": "./dist/authority/emergency/assembly.js"
+    },
+    "./authority/policy": {
+      "types": "./dist/authority/policy/index.d.ts",
+      "import": "./dist/authority/policy/index.js"
+    },
+    "./authority/policy/assembly": {
+      "types": "./dist/authority/policy/assembly.d.ts",
+      "import": "./dist/authority/policy/assembly.js"
+    },
+    "./authority/standing-authorizations": {
+      "types": "./dist/authority/standing-authorizations/index.d.ts",
+      "import": "./dist/authority/standing-authorizations/index.js"
+    },
+    "./authority/standing-authorizations/assembly": {
+      "types": "./dist/authority/standing-authorizations/assembly.d.ts",
+      "import": "./dist/authority/standing-authorizations/assembly.js"
+    },
+    "./authority/proposals": {
+      "types": "./dist/authority/proposals/index.d.ts",
+      "import": "./dist/authority/proposals/index.js"
+    },
+    "./authority/proposals/assembly": {
+      "types": "./dist/authority/proposals/assembly.d.ts",
+      "import": "./dist/authority/proposals/assembly.js"
+    },
+    "./authority/reservations": {
+      "types": "./dist/authority/reservations/index.d.ts",
+      "import": "./dist/authority/reservations/index.js"
+    },
+    "./authority/reservations/assembly": {
+      "types": "./dist/authority/reservations/assembly.d.ts",
+      "import": "./dist/authority/reservations/assembly.js"
+    },
+    "./authority/operations": {
+      "types": "./dist/authority/operations.d.ts",
+      "import": "./dist/authority/operations.js"
+    },
+    "./authority/financial-operations": {
+      "types": "./dist/authority/financial-operations.d.ts",
+      "import": "./dist/authority/financial-operations.js"
+    },
+    "./authority/provider-operations": {
+      "types": "./dist/authority/provider-operations.d.ts",
+      "import": "./dist/authority/provider-operations.js"
+    },
+    "./actions": {
+      "types": "./dist/actions/index.d.ts",
+      "import": "./dist/actions/index.js"
+    },
+    "./actions/assembly": {
+      "types": "./dist/actions/assembly.d.ts",
+      "import": "./dist/actions/assembly.js"
+    },
+    "./actions/operations": {
+      "types": "./dist/actions/operations.d.ts",
+      "import": "./dist/actions/operations.js"
+    },
+    "./books": {
+      "types": "./dist/books/index.d.ts",
+      "import": "./dist/books/index.js"
+    },
+    "./books/assembly": {
+      "types": "./dist/books/assembly.d.ts",
+      "import": "./dist/books/assembly.js"
+    },
+    "./books/operations": {
+      "types": "./dist/books/operations.d.ts",
+      "import": "./dist/books/operations.js"
+    },
+    "./connectors": {
+      "types": "./dist/connectors/index.d.ts",
+      "import": "./dist/connectors/index.js"
+    },
+    "./connectors/assembly": {
+      "types": "./dist/connectors/assembly.d.ts",
+      "import": "./dist/connectors/assembly.js"
+    },
+    "./governance": {
+      "types": "./dist/governance/index.d.ts",
+      "import": "./dist/governance/index.js"
+    },
+    "./governance/assembly": {
+      "types": "./dist/governance/assembly.d.ts",
+      "import": "./dist/governance/assembly.js"
+    },
+    "./governance/operations": {
+      "types": "./dist/governance/operations.d.ts",
+      "import": "./dist/governance/operations.js"
+    },
+    "./coordination": {
+      "types": "./dist/coordination/index.d.ts",
+      "import": "./dist/coordination/index.js"
+    },
+    "./coordination/action-worker": {
+      "types": "./dist/coordination/action-worker.d.ts",
+      "import": "./dist/coordination/action-worker.js"
+    },
+    "./coordination/assembly": {
+      "types": "./dist/coordination/assembly.d.ts",
+      "import": "./dist/coordination/assembly.js"
+    },
+    "./coordination/cancellation": {
+      "types": "./dist/coordination/cancellation.d.ts",
+      "import": "./dist/coordination/cancellation.js"
+    },
+    "./coordination/card-decision": {
+      "types": "./dist/coordination/card-decision.d.ts",
+      "import": "./dist/coordination/card-decision.js"
+    },
+    "./coordination/commitment": {
+      "types": "./dist/coordination/commitment.d.ts",
+      "import": "./dist/coordination/commitment.js"
+    },
+    "./coordination/connection-observation": {
+      "types": "./dist/coordination/connection-observation.d.ts",
+      "import": "./dist/coordination/connection-observation.js"
+    },
+    "./coordination/connector-revisions": {
+      "types": "./dist/coordination/connector-revisions.d.ts",
+      "import": "./dist/coordination/connector-revisions.js"
+    },
+    "./coordination/emergency-stop": {
+      "types": "./dist/coordination/emergency-stop.d.ts",
+      "import": "./dist/coordination/emergency-stop.js"
+    },
+    "./coordination/expiry": {
+      "types": "./dist/coordination/expiry.d.ts",
+      "import": "./dist/coordination/expiry.js"
+    },
+    "./coordination/enrollment-commit": {
+      "types": "./dist/coordination/enrollment-commit.d.ts",
+      "import": "./dist/coordination/enrollment-commit.js"
+    },
+    "./coordination/execution-start": {
+      "types": "./dist/coordination/execution-start.d.ts",
+      "import": "./dist/coordination/execution-start.js"
+    },
+    "./coordination/financial-support": {
+      "types": "./dist/coordination/financial-support.d.ts",
+      "import": "./dist/coordination/financial-support.js"
+    },
+    "./coordination/messaging-channel": {
+      "types": "./dist/coordination/messaging-channel.d.ts",
+      "import": "./dist/coordination/messaging-channel.js"
+    },
+    "./coordination/messaging-decision": {
+      "types": "./dist/coordination/messaging-decision.d.ts",
+      "import": "./dist/coordination/messaging-decision.js"
+    },
+    "./coordination/messaging-delivery": {
+      "types": "./dist/coordination/messaging-delivery.d.ts",
+      "import": "./dist/coordination/messaging-delivery.js"
+    },
+    "./coordination/paired-phone": {
+      "types": "./dist/coordination/paired-phone.d.ts",
+      "import": "./dist/coordination/paired-phone.js"
+    },
+    "./coordination/outcome-recording": {
+      "types": "./dist/coordination/outcome-recording.d.ts",
+      "import": "./dist/coordination/outcome-recording.js"
+    },
+    "./coordination/owner-programs": {
+      "types": "./dist/coordination/owner-programs.d.ts",
+      "import": "./dist/coordination/owner-programs.js"
+    },
+    "./coordination/plan-storage": {
+      "types": "./dist/coordination/plan-storage.d.ts",
+      "import": "./dist/coordination/plan-storage.js"
+    },
+    "./coordination/proposal-acceptance": {
+      "types": "./dist/coordination/proposal-acceptance.d.ts",
+      "import": "./dist/coordination/proposal-acceptance.js"
+    },
+    "./coordination/proposal-decision": {
+      "types": "./dist/coordination/proposal-decision.d.ts",
+      "import": "./dist/coordination/proposal-decision.js"
+    },
+    "./coordination/reconciliation": {
+      "types": "./dist/coordination/reconciliation.d.ts",
+      "import": "./dist/coordination/reconciliation.js"
+    },
+    "./coordination/restart-classification": {
+      "types": "./dist/coordination/restart-classification.d.ts",
+      "import": "./dist/coordination/restart-classification.js"
+    },
+    "./doctor": {
+      "types": "./dist/doctor/index.d.ts",
+      "import": "./dist/doctor/index.js"
+    },
+    "./doctor/assembly": {
+      "types": "./dist/doctor/assembly.d.ts",
+      "import": "./dist/doctor/assembly.js"
+    },
+    "./lifecycle": {
+      "types": "./dist/lifecycle/index.d.ts",
+      "import": "./dist/lifecycle/index.js"
+    },
+    "./lifecycle/operations": {
+      "types": "./dist/lifecycle/operations.d.ts",
+      "import": "./dist/lifecycle/operations.js"
+    },
+    "./lifecycle/assembly": {
+      "types": "./dist/lifecycle/assembly.d.ts",
+      "import": "./dist/lifecycle/assembly.js"
+    },
+    "./resources": {
+      "types": "./dist/resources/index.d.ts",
+      "import": "./dist/resources/index.js"
+    },
+    "./resources/assembly": {
+      "types": "./dist/resources/assembly.d.ts",
+      "import": "./dist/resources/assembly.js"
+    },
+    "./resources/process-signal": {
+      "types": "./dist/resources/process-signal.d.ts",
+      "import": "./dist/resources/process-signal.js"
+    },
+    "./resources/state-file": {
+      "types": "./dist/resources/state-file.d.ts",
+      "import": "./dist/resources/state-file.js"
+    },
+    "./resources/termination": {
+      "types": "./dist/resources/termination.d.ts",
+      "import": "./dist/resources/termination.js"
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build-dist.ts",
+    "test": "vitest run",
+    "typecheck": "tsc -p tests/tsconfig.json",
+    "clean": "rm -rf dist coverage dist-staging-*"
+  },
+  "dependencies": {
+    "effect": "4.0.0-rc.112",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@stendar/typescript-config": "workspace:*",
+    "@types/node": "22.19.17",
+    "fast-check": "4.10.0",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

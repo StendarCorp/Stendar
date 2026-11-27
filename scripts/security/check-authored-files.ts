@@ -1,0 +1,825 @@
+import { execFileSync } from 'node:child_process';
+import { lstatSync, readFileSync } from 'node:fs';
+import { basename, dirname, extname, join, posix, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Schema } from 'effect';
+import { ParseError, parseTOML } from 'toml-eslint-parser';
+import ts from 'typescript';
+import { type CST, Composer, LineCounter, Parser, type YAMLError } from 'yaml';
+import { ModulesError, modulesPath, ownershipFailures, readModules } from '../ci/modules.ts';
+import { checkInternalReferences, readTrackedText } from './internal-references.ts';
+import {
+  type AuthoredFileClassification,
+  classifyAuthoredFilePath,
+  matchesRepositoryRoot,
+} from './authored-file-classification.ts';
+import {
+  scanAnyHashComments,
+  scanDotenvComments,
+  scanIniComments,
+  scanLineStartHashComments,
+  scanShellComments,
+} from './hash-comment-scanners.ts';
+import type { LexedScan } from './hash-comment-scanners.ts';
+import { scanCComments } from './c-comment-scanner.ts';
+import { scanTlaComments } from './tla-comment-scanner.ts';
+import { checkRepositoryPersonalEmailAddresses } from './personal-email-addresses.ts';
+
+type JsonRecord = { readonly [key: string]: unknown };
+
+export type AuthoredFileFinding = {
+  readonly file: string;
+  readonly line?: number;
+  readonly message: string;
+  readonly compliantPath: string;
+  readonly suppressionDirective?: string;
+  readonly suppressionOnly?: boolean;
+};
+
+type CommentSpan = {
+  readonly start: number;
+  readonly end: number;
+  readonly finding: AuthoredFileFinding;
+};
+
+type FindingSpan = { readonly start: number; readonly finding: AuthoredFileFinding };
+
+type FormatScan =
+  | { readonly findings: AuthoredFileFinding[]; readonly parsedSpans?: undefined }
+  | { readonly parsedSpans: CommentSpan[]; readonly findings?: undefined };
+
+type ParseDiagnostic = {
+  readonly start: number;
+  readonly messageText: string | ts.DiagnosticMessageChain;
+};
+
+const strings = Schema.Array(Schema.String);
+const markdownPlacementSchema = Schema.Struct({
+  extensions: strings,
+  allowedFiles: strings,
+  allowedRoots: strings,
+  packageReadmeName: Schema.String,
+});
+
+export type MarkdownPlacementPolicy = typeof markdownPlacementSchema.Type;
+
+const isRecord = (value: unknown): value is JsonRecord =>
+  typeof value === 'object' && value !== null;
+
+const isDiagnosticMessageChain = (value: unknown): value is ts.DiagnosticMessageChain =>
+  isRecord(value) &&
+  typeof value.messageText === 'string' &&
+  typeof value.category === 'number' &&
+  typeof value.code === 'number' &&
+  (value.next === undefined ||
+    (Array.isArray(value.next) && value.next.every(isDiagnosticMessageChain)));
+
+const isParseDiagnostic = (value: unknown): value is ParseDiagnostic =>
+  isRecord(value) &&
+  typeof value.start === 'number' &&
+  (typeof value.messageText === 'string' || isDiagnosticMessageChain(value.messageText));
+
+const { markdownPlacement } = Schema.decodeUnknownSync(
+  Schema.Struct({ markdownPlacement: markdownPlacementSchema }),
+)(JSON.parse(readFileSync(new URL('./authored-files.json', import.meta.url), 'utf8')));
+
+const scriptPath = fileURLToPath(import.meta.url);
+const maximumJsonlBytes = 1024 * 1024;
+const maximumJsonlLineBytes = 128 * 1024;
+const maximumJsonlRecords = 100_000;
+const maximumJsonlDiagnostics = 20;
+
+export function classifyAuthoredFile(file: string): AuthoredFileClassification {
+  if (
+    file.startsWith('/') ||
+    file.includes('\\') ||
+    file.split('/').some((part) => !part || part === '.' || part === '..')
+  ) {
+    throw new Error(
+      `${file}: expected a repository-relative Git path. Pass the path as git ls-files prints it.`,
+    );
+  }
+  return classifyAuthoredFilePath(file);
+}
+
+const leadingSuppressionDirectives = [
+  /^\s*((?:eslint|oxlint)-disable(?:-next-line|-line)?)(?:\s|$)/u,
+  /^[\s*]*(biome[-_]ignore)(?:-all|-start|-end)?(?:\s|$)/iu,
+  /^\s*(prettier-ignore)(?:-start|-end)?(?:\s|$)/u,
+  /^\s*(c8 ignore|istanbul ignore)(?:\s|$)/u,
+  /^\s*(shellcheck disable)=/u,
+  /^\s*(yamllint disable)(?:-line|-file)?(?:\s|$)/u,
+];
+const gitleaksAllowDirective = ['gitleaks', 'allow'].join(':');
+const gitleaksAllowMarker = new RegExp(gitleaksAllowDirective, 'gu');
+const inlineSuppressionDirectives = [
+  new RegExp(`(${gitleaksAllowDirective})`, 'u'),
+  /#\s*(noqa)\b/iu,
+];
+const shebangCompliantPath =
+  'move the interpreter directive to byte zero of a JS or TS file, or remove it';
+const syntaxCompliantPath = 'fix the syntax so the parser can prove zero comments';
+const commentCompliantPath =
+  'remove the comment or suppression; preserve required reasoning in names, types, tests, or policy documents';
+const gitleaksAllowCompliantPath =
+  'remove the gitleaks allow marker; list a synthetic fixture in scripts/security/secret-path-policy.json instead';
+const jsonlLimitCompliantPath =
+  'split the JSONL data so each file and record stays within the scan limits';
+const typeScriptLineCommentDirective =
+  /^\/?\s*@(?:(ts-expect-error|ts-ignore)|(ts-nocheck)(?=[\s:]|$))/u;
+const typeScriptBlockCommentDirective = /^[/*]*\s*@(ts-expect-error|ts-ignore)/u;
+
+function suppressionDirectiveInComment(commentText: string): string | undefined {
+  const hashComment = commentText.startsWith('#') || commentText.startsWith(';');
+  const lineComment = hashComment || commentText.startsWith('//');
+  const body = hashComment
+    ? commentText.slice(1)
+    : lineComment
+      ? commentText.slice(2)
+      : commentText.slice(2, -2);
+  const typeScript = (
+    lineComment ? typeScriptLineCommentDirective : typeScriptBlockCommentDirective
+  ).exec(body);
+  if (typeScript) return `@${typeScript[1] ?? typeScript[2]}`;
+  const inlineDirectiveText = hashComment ? commentText : body;
+  const grammars: (readonly [RegExp, string])[] = [
+    ...leadingSuppressionDirectives.map((grammar) => [grammar, body] as const),
+    ...inlineSuppressionDirectives.map((grammar) => [grammar, inlineDirectiveText] as const),
+  ];
+  for (const [grammar, text] of grammars) {
+    const match = grammar.exec(text);
+    if (match) return (match[1] ?? '').toLowerCase().replace('_', '-');
+  }
+  return undefined;
+}
+
+function commentFinding({
+  file,
+  line,
+  column,
+  commentText,
+}: {
+  readonly file: string;
+  readonly line: number;
+  readonly column: number;
+  readonly commentText: string;
+}): AuthoredFileFinding {
+  const suppressionDirective = suppressionDirectiveInComment(commentText);
+  return {
+    file,
+    line,
+    message: `${file}:${line}:${column}: ${commentCompliantPath}.`,
+    compliantPath: commentCompliantPath,
+    ...(suppressionDirective ? { suppressionDirective } : {}),
+  };
+}
+
+function gitleaksAllowMarkerSpans({
+  file,
+  source,
+  coveringComments,
+}: {
+  readonly file: string;
+  readonly source: string;
+  readonly coveringComments: readonly CommentSpan[];
+}): FindingSpan[] {
+  const spans: FindingSpan[] = [];
+  let nextCoveringComment = 0;
+  let line = 1;
+  let lineStart = 0;
+  let newlinesCountedTo = 0;
+  for (const match of source.matchAll(gitleaksAllowMarker)) {
+    const offset = match.index;
+    let coveringComment = coveringComments[nextCoveringComment];
+    while (coveringComment !== undefined && coveringComment.end <= offset) {
+      nextCoveringComment += 1;
+      coveringComment = coveringComments[nextCoveringComment];
+    }
+    if (coveringComment !== undefined && coveringComment.start <= offset) continue;
+    for (; newlinesCountedTo < offset; newlinesCountedTo += 1) {
+      if (source.charCodeAt(newlinesCountedTo) === 10) {
+        line += 1;
+        lineStart = newlinesCountedTo + 1;
+      }
+    }
+    spans.push({
+      start: offset,
+      finding: {
+        file,
+        line,
+        message: `${file}:${line}:${offset - lineStart + 1}: ${gitleaksAllowCompliantPath}.`,
+        compliantPath: gitleaksAllowCompliantPath,
+        suppressionDirective: gitleaksAllowDirective,
+        suppressionOnly: true,
+      },
+    });
+  }
+  return spans;
+}
+
+function withGitleaksAllowMarkers({
+  file,
+  source,
+  scanned,
+}: {
+  readonly file: string;
+  readonly source: string;
+  readonly scanned: FormatScan;
+}): AuthoredFileFinding[] {
+  if (scanned.findings) {
+    const markers = gitleaksAllowMarkerSpans({ file, source, coveringComments: [] });
+    return [...scanned.findings, ...markers.map((marker) => marker.finding)];
+  }
+  const parsedSpans = [...scanned.parsedSpans].sort((left, right) => left.start - right.start);
+  const markers = gitleaksAllowMarkerSpans({
+    file,
+    source,
+    coveringComments: parsedSpans.filter(
+      (span) => span.finding.suppressionDirective === gitleaksAllowDirective,
+    ),
+  });
+  return [...parsedSpans, ...markers]
+    .sort((left, right) => left.start - right.start)
+    .map((span) => span.finding);
+}
+
+function syntaxFinding({
+  file,
+  line,
+  reason,
+}: {
+  readonly file: string;
+  readonly line?: number | undefined;
+  readonly reason: string;
+}): AuthoredFileFinding {
+  return {
+    file,
+    message: `${file}: cannot prove zero comments for invalid syntax: ${reason}. Fix: ${syntaxCompliantPath}.`,
+    compliantPath: syntaxCompliantPath,
+    ...(line === undefined ? {} : { line }),
+  };
+}
+
+function yamlCommentTokens(tokens: readonly CST.Token[]): { offset: number; source: string }[] {
+  const comments: { offset: number; source: string }[] = [];
+  const pending: unknown[] = [tokens];
+  while (pending.length) {
+    const token = pending.pop();
+    if (Array.isArray(token)) {
+      const children: readonly unknown[] = token;
+      for (const child of children) pending.push(child);
+    } else if (isRecord(token)) {
+      if (token.type === 'comment') {
+        const { offset, source } = token;
+        if (typeof offset !== 'number' || typeof source !== 'string') {
+          throw new Error(
+            'yaml returned a comment token without a numeric offset and string source; update the YAML comment scan for this yaml version.',
+          );
+        }
+        comments.push({ offset, source });
+      } else for (const child of Object.values(token)) pending.push(child);
+    }
+  }
+  return comments;
+}
+
+function scanYamlFindings({
+  file,
+  source,
+}: {
+  readonly file: string;
+  readonly source: string;
+}): FormatScan {
+  const lineCounter = new LineCounter();
+  let tokens: CST.Token[];
+  let errors: YAMLError[];
+  try {
+    tokens = [...new Parser(lineCounter.addNewLine).parse(source)];
+    errors = [...new Composer().compose(tokens, true, source.length)].flatMap(
+      (document) => document.errors,
+    );
+  } catch (error) {
+    if (error instanceof RangeError)
+      return {
+        findings: [syntaxFinding({ file, reason: `the YAML parser stopped: ${error.message}` })],
+      };
+    throw error;
+  }
+  if (errors.length) {
+    return {
+      findings: errors.map((error) =>
+        syntaxFinding({
+          file,
+          line: lineCounter.linePos(error.pos[0]).line,
+          reason: error.message,
+        }),
+      ),
+    };
+  }
+  const comments = yamlCommentTokens(tokens)
+    .sort((left, right) => left.offset - right.offset)
+    .map((comment) => {
+      const { line, col } = lineCounter.linePos(comment.offset);
+      return {
+        start: comment.offset,
+        end: comment.offset + comment.source.length,
+        finding: commentFinding({ file, line, column: col, commentText: comment.source }),
+      };
+    });
+  return { parsedSpans: comments };
+}
+
+function scanTomlFindings({
+  file,
+  source,
+}: {
+  readonly file: string;
+  readonly source: string;
+}): FormatScan {
+  let program: ReturnType<typeof parseTOML>;
+  try {
+    program = parseTOML(source.replace(/^\uFEFF/u, ' '), { tomlVersion: '1.0.0' });
+  } catch (error) {
+    if (error instanceof ParseError)
+      return {
+        findings: [syntaxFinding({ file, line: error.lineNumber, reason: error.message })],
+      };
+    if (error instanceof RangeError)
+      return {
+        findings: [syntaxFinding({ file, reason: `the TOML parser stopped: ${error.message}` })],
+      };
+    throw error;
+  }
+  const comments = program.comments.map((comment) => ({
+    start: comment.range[0],
+    end: comment.range[1],
+    finding: commentFinding({
+      file,
+      line: comment.loc.start.line,
+      column: comment.loc.start.column + 1,
+      commentText: source.slice(comment.range[0], comment.range[1]),
+    }),
+  }));
+  return { parsedSpans: comments };
+}
+
+const lexedCommentScanners: Readonly<Record<string, (source: string) => LexedScan>> = {
+  shell: scanShellComments,
+  'hash-line': scanLineStartHashComments,
+  'hash-anywhere': scanAnyHashComments,
+  ini: scanIniComments,
+  dotenv: scanDotenvComments,
+  tla: scanTlaComments,
+  c: scanCComments,
+};
+
+function scanLexedCommentFindings({
+  file,
+  scanned,
+}: {
+  readonly file: string;
+  readonly scanned: LexedScan;
+}): FormatScan {
+  if (scanned.syntaxError)
+    return {
+      findings: [
+        syntaxFinding({ file, line: scanned.syntaxError.line, reason: scanned.syntaxError.reason }),
+      ],
+    };
+  return {
+    parsedSpans: scanned.comments.map((comment) => ({
+      start: comment.start,
+      end: comment.end,
+      finding: commentFinding({
+        file,
+        line: comment.line,
+        column: comment.column,
+        commentText: comment.text,
+      }),
+    })),
+  };
+}
+
+export function scanAuthoredFileFindings({
+  file,
+  source,
+  classification = classifyAuthoredFile(file),
+}: {
+  readonly file: string;
+  readonly source: string;
+  readonly classification?: AuthoredFileClassification;
+}): AuthoredFileFinding[] {
+  return withGitleaksAllowMarkers({
+    file,
+    source,
+    scanned: scanFormatFindings({ file, source, classification }),
+  });
+}
+
+function parseDiagnostics(sourceFile: ts.SourceFile): readonly ParseDiagnostic[] {
+  const diagnostics: unknown =
+    'parseDiagnostics' in sourceFile ? sourceFile.parseDiagnostics : undefined;
+  if (!Array.isArray(diagnostics)) {
+    throw new Error(
+      'typescript no longer exposes parse diagnostics on a source file; update the authored-file syntax check for this typescript version.',
+    );
+  }
+  const entries: readonly unknown[] = diagnostics;
+  if (!entries.every(isParseDiagnostic)) {
+    throw new Error(
+      'typescript returned a parse diagnostic without a numeric start and message; update the authored-file syntax check for this typescript version.',
+    );
+  }
+  return entries;
+}
+
+function scanFormatFindings({
+  file,
+  source,
+  classification,
+}: {
+  readonly file: string;
+  readonly source: string;
+  readonly classification: AuthoredFileClassification;
+}): FormatScan {
+  if (!classification.scanner || classification.scanner === 'unsupported') {
+    const format = classification.format ?? classification.category;
+    return {
+      findings: [
+        {
+          file,
+          message: `${file}: no safe comment/suppression parser for ${format}; add a ${format} format-aware parser in check-authored-files.ts and its contract tests before this file can enter the checked scope.`,
+          compliantPath: `add a ${format} format-aware parser in check-authored-files.ts and its contract tests before this file can enter the checked scope`,
+        },
+      ],
+    };
+  }
+  if (classification.scanner === 'jsonl') {
+    const sourceBytes = Buffer.byteLength(source, 'utf8');
+    if (sourceBytes > maximumJsonlBytes) {
+      return {
+        findings: [
+          {
+            file,
+            message: `${file}: JSONL exceeds the ${maximumJsonlBytes}-byte authored-file scan limit (${sourceBytes} bytes). Fix: ${jsonlLimitCompliantPath}.`,
+            compliantPath: jsonlLimitCompliantPath,
+          },
+        ],
+      };
+    }
+    const findings: AuthoredFileFinding[] = [];
+    let invalidRecords = 0;
+    let recordCount = 0;
+    let lineNumber = 1;
+    let lineStart = 0;
+    const report = (finding: AuthoredFileFinding): void => {
+      invalidRecords += 1;
+      if (findings.length < maximumJsonlDiagnostics) findings.push(finding);
+    };
+    const scanLine = (lineEnd: number): boolean => {
+      recordCount += 1;
+      if (recordCount > maximumJsonlRecords) {
+        report({
+          file,
+          message: `${file}: JSONL exceeds the ${maximumJsonlRecords}-record scan limit. Fix: ${jsonlLimitCompliantPath}.`,
+          compliantPath: jsonlLimitCompliantPath,
+        });
+        return false;
+      }
+      const contentEnd =
+        lineEnd > lineStart && source.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd;
+      const line = source.slice(lineStart, contentEnd);
+      const lineBytes = Buffer.byteLength(line, 'utf8');
+      if (lineBytes > maximumJsonlLineBytes) {
+        report({
+          file,
+          line: lineNumber,
+          message: `${file}:${lineNumber}: JSONL record exceeds the ${maximumJsonlLineBytes}-byte scan limit (${lineBytes} bytes). Fix: ${jsonlLimitCompliantPath}.`,
+          compliantPath: jsonlLimitCompliantPath,
+        });
+        return true;
+      }
+      try {
+        JSON.parse(line);
+      } catch (cause) {
+        report({
+          file,
+          line: lineNumber,
+          message: `${file}:${lineNumber}: cannot prove zero comments for invalid JSONL syntax: ${cause instanceof Error ? cause.message : String(cause)}. Fix: ${syntaxCompliantPath}.`,
+          compliantPath: syntaxCompliantPath,
+        });
+      }
+      return true;
+    };
+    if (source.length === 0) {
+      report({
+        file,
+        line: 1,
+        message: `${file}:1: cannot prove zero comments for an empty JSONL record. Fix: ${syntaxCompliantPath}.`,
+        compliantPath: syntaxCompliantPath,
+      });
+    } else {
+      for (let index = 0; index < source.length; index += 1) {
+        if (source.charCodeAt(index) !== 10) continue;
+        if (!scanLine(index)) break;
+        lineStart = index + 1;
+        lineNumber += 1;
+      }
+      if (recordCount <= maximumJsonlRecords && lineStart < source.length) scanLine(source.length);
+    }
+    if (invalidRecords > findings.length) {
+      findings.push({
+        file,
+        message: `${file}: ${invalidRecords - findings.length} additional JSONL diagnostics omitted. Fix: ${syntaxCompliantPath}.`,
+        compliantPath: syntaxCompliantPath,
+      });
+    }
+    return { findings };
+  }
+  if (classification.scanner === 'password-list') {
+    const findings: AuthoredFileFinding[] = [];
+    const lines = source.split(/\r?\n/u);
+    if (lines.at(-1) === '') lines.pop();
+    lines.forEach((line, index) => {
+      if (line.length === 0) {
+        findings.push({
+          file,
+          line: index + 1,
+          message: `${file}:${index + 1}: remove the empty password-list entry.`,
+          compliantPath: 'remove the empty password-list entry',
+        });
+      }
+      if (line.includes('\u0000')) {
+        findings.push({
+          file,
+          line: index + 1,
+          message: `${file}:${index + 1}: remove the NUL byte from password-list data.`,
+          compliantPath: 'remove the NUL byte from password-list data',
+        });
+      }
+    });
+    return { findings };
+  }
+  const lexedScanner = Object.hasOwn(lexedCommentScanners, classification.scanner)
+    ? lexedCommentScanners[classification.scanner]
+    : undefined;
+  if (lexedScanner) return scanLexedCommentFindings({ file, scanned: lexedScanner(source) });
+  if (classification.scanner === 'yaml') return scanYamlFindings({ file, source });
+  if (classification.scanner === 'toml') return scanTomlFindings({ file, source });
+  const parsed =
+    classification.scanner === 'json'
+      ? ts.parseJsonText(file, source)
+      : ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const findings = parseDiagnostics(parsed).map((diagnostic) =>
+    syntaxFinding({
+      file,
+      line: parsed.getLineAndCharacterOfPosition(diagnostic.start).line + 1,
+      reason: ts.flattenDiagnosticMessageText(diagnostic.messageText, ' '),
+    }),
+  );
+  if (findings.length) return { findings };
+  const trivia: CommentSpan[] = [];
+  const spans: [number, number][] = [];
+  function visit(node: ts.Node): void {
+    if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode)
+      return;
+    if (ts.isToken(node)) {
+      spans.push([node.getStart(parsed, false), node.end]);
+      return;
+    }
+    for (const child of node.getChildren(parsed)) visit(child);
+  }
+  visit(parsed);
+  spans.sort((left, right) => left[0] - right[0]);
+  const scanner = ts.createScanner(
+    ts.ScriptTarget.Latest,
+    false,
+    ts.LanguageVariant.Standard,
+    source,
+  );
+  function scanTrivia(start: number, end: number): void {
+    scanner.setText(source, start, end - start);
+    for (
+      let token = scanner.scan();
+      token !== ts.SyntaxKind.EndOfFileToken;
+      token = scanner.scan()
+    ) {
+      if (
+        token === ts.SyntaxKind.SingleLineCommentTrivia ||
+        token === ts.SyntaxKind.MultiLineCommentTrivia
+      ) {
+        const location = parsed.getLineAndCharacterOfPosition(scanner.getTokenStart());
+        trivia.push({
+          start: scanner.getTokenStart(),
+          end: scanner.getTokenEnd(),
+          finding: commentFinding({
+            file,
+            line: location.line + 1,
+            column: location.character + 1,
+            commentText: scanner.getTokenText(),
+          }),
+        });
+      } else if (
+        token === ts.SyntaxKind.ShebangTrivia &&
+        (scanner.getTokenStart() !== 0 || classification.scanner !== 'typescript')
+      ) {
+        trivia.push({
+          start: scanner.getTokenStart(),
+          end: scanner.getTokenEnd(),
+          finding: {
+            file,
+            line: parsed.getLineAndCharacterOfPosition(scanner.getTokenStart()).line + 1,
+            message: `${file}: only a byte-zero JS/TS interpreter shebang is supported. Fix: ${shebangCompliantPath}.`,
+            compliantPath: shebangCompliantPath,
+          },
+        });
+      }
+    }
+  }
+  let offset = 0;
+  for (const [start, end] of spans) {
+    if (start > offset) scanTrivia(offset, start);
+    offset = Math.max(offset, end);
+  }
+  if (offset < source.length) scanTrivia(offset, source.length);
+  return { parsedSpans: trivia };
+}
+
+export function scanAuthoredFile({
+  file,
+  source,
+  classification = classifyAuthoredFile(file),
+}: {
+  readonly file: string;
+  readonly source: string;
+  readonly classification?: AuthoredFileClassification;
+}): string[] {
+  return scanAuthoredFileFindings({ file, source, classification }).map(
+    (finding) => finding.message,
+  );
+}
+
+type AuthoredFileScan = {
+  findings: AuthoredFileFinding[];
+  categories: { [category: string]: number };
+  scanned: number;
+  unsupportedFormats: { [format: string]: { count: number; example: string } };
+};
+
+function scanAuthoredFiles({
+  files,
+  readSource,
+}: {
+  readonly files: readonly string[];
+  readonly readSource: (file: string) => string;
+}): AuthoredFileScan {
+  const findings: AuthoredFileFinding[] = [];
+  const categories: AuthoredFileScan['categories'] = {};
+  const unsupportedFormats: AuthoredFileScan['unsupportedFormats'] = {};
+  let scanned = 0;
+  for (const file of files) {
+    const classification = classifyAuthoredFile(file);
+    categories[classification.category] = (categories[classification.category] ?? 0) + 1;
+    if (classification.scanner === 'unsupported') {
+      const entry = unsupportedFormats[classification.format] ?? { count: 0, example: file };
+      entry.count += 1;
+      unsupportedFormats[classification.format] = entry;
+    }
+    if (classification.category === 'unclassified') {
+      findings.push({
+        file,
+        message: `${file}: unclassified tracked file; define its technical format or material category in authored-files.json. Do not add a policy exemption.`,
+        compliantPath:
+          'define its technical format or material category in authored-files.json; do not add a policy exemption',
+      });
+      continue;
+    }
+    if (classification.scanner) {
+      findings.push(
+        ...scanAuthoredFileFindings({ file, source: readSource(file), classification }),
+      );
+      scanned += 1;
+    }
+  }
+  return { findings, categories, scanned, unsupportedFormats };
+}
+
+export type AuthoredFilesResult = {
+  failures: string[];
+  categories: AuthoredFileScan['categories'];
+  scanned: number;
+  unsupportedFormats: AuthoredFileScan['unsupportedFormats'];
+};
+
+export function checkAuthoredFiles({
+  files,
+  readSource,
+}: {
+  readonly files: readonly string[];
+  readonly readSource: (file: string) => string;
+}): AuthoredFilesResult {
+  const { findings, categories, scanned, unsupportedFormats } = scanAuthoredFiles({
+    files,
+    readSource,
+  });
+  return {
+    failures: findings.map((finding) => finding.message),
+    categories,
+    scanned,
+    unsupportedFormats,
+  };
+}
+
+function markdownPlacementGuidance(policy: MarkdownPlacementPolicy): string {
+  return `keep plans, notes, status reports and handoffs outside the repository; put documentation under ${policy.allowedRoots.join(' or ')}, or in a package ${policy.packageReadmeName}`;
+}
+
+export function checkMarkdownPlacement({
+  files,
+  policy = markdownPlacement,
+}: {
+  readonly files: readonly string[];
+  readonly policy?: MarkdownPlacementPolicy;
+}): string[] {
+  const tracked = new Set(files);
+  const isMarkdown = (file: string): boolean =>
+    policy.extensions.includes(extname(file).toLowerCase());
+  const isPackageReadme = (file: string): boolean =>
+    basename(file) === policy.packageReadmeName &&
+    tracked.has(posix.join(posix.dirname(file), 'package.json'));
+  const isAllowed = (file: string): boolean =>
+    policy.allowedFiles.includes(file) ||
+    policy.allowedRoots.some((root) => matchesRepositoryRoot(file, root)) ||
+    isPackageReadme(file);
+  const isThirdPartyOrGenerated = (file: string): boolean =>
+    ['generated', 'vendored'].includes(classifyAuthoredFilePath(file).category);
+  const guidance = markdownPlacementGuidance(policy);
+  return files
+    .filter((file) => isMarkdown(file) && !isAllowed(file) && !isThirdPartyOrGenerated(file))
+    .map(
+      (file) => `${file}: markdown outside the kept documentation files and roots; ${guidance}.`,
+    );
+}
+
+function trackedRepositoryFiles(repoRoot: string): string[] {
+  const files = execFileSync('git', ['ls-files', '-z', '--cached'], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+  })
+    .split('\0')
+    .filter(Boolean);
+  return [...new Set(files)];
+}
+
+function readRepositorySource(repoRoot: string, file: string): string {
+  const fullPath = join(repoRoot, file);
+  if (!lstatSync(fullPath).isFile())
+    throw new Error(
+      `${file}: checked authored files must be regular files, not symlinks; put authored content in its owning module.`,
+    );
+  return readFileSync(fullPath, 'utf8');
+}
+
+function repositoryModuleFailures(repoRoot: string, files: readonly string[]): string[] {
+  try {
+    return ownershipFailures({ modules: readModules(repoRoot), files });
+  } catch (error) {
+    if (error instanceof ModulesError)
+      return error.failures.map((failure) => `${modulesPath}: ${failure}`);
+    throw error;
+  }
+}
+
+export function checkRepositoryAuthoredFiles(): AuthoredFilesResult {
+  const repoRoot = resolve(dirname(scriptPath), '../..');
+  const files = trackedRepositoryFiles(repoRoot);
+  const result = checkAuthoredFiles({
+    files,
+    readSource: (file) => readRepositorySource(repoRoot, file),
+  });
+  const moduleFailures = repositoryModuleFailures(repoRoot, files);
+  const addressFailures = checkRepositoryPersonalEmailAddresses(repoRoot);
+  const referenceFailures = checkInternalReferences({
+    files,
+    readSource: (file) => readTrackedText(repoRoot, file),
+  });
+  return {
+    ...result,
+    failures: [
+      ...result.failures,
+      ...moduleFailures,
+      ...addressFailures,
+      ...referenceFailures,
+      ...checkMarkdownPlacement({ files }),
+    ],
+  };
+}
+
+function main(): void {
+  if (process.argv.length > 2) throw new Error('Usage: check-authored-files.ts');
+  const result = checkRepositoryAuthoredFiles();
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  if (result.failures.length) process.exitCode = 1;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main();

@@ -1,0 +1,33 @@
+{
+  "name": "@stendar/relay-protocol",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Wire protocol of the Stendar relay: relay tokens, mailbox ID derivation, and the registration and control messages, with no I/O.",
+  "license": "AGPL-3.0-only",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "typecheck": "tsc -p tests/tsconfig.json",
+    "clean": "rm -rf dist coverage"
+  },
+  "dependencies": {
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@stendar/typescript-config": "workspace:*",
+    "@types/node": "22.19.17",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

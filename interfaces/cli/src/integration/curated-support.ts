@@ -1,0 +1,761 @@
+import type { Writable } from 'node:stream';
+import { randomBytes } from 'node:crypto';
+import { openSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
+import type { Command } from 'commander';
+import {
+  matchStateChange,
+  settleStateChange,
+  type ClientProtocolError,
+  type DescribeResult,
+  type StateChangeBranches,
+} from '@stendar/client-protocol';
+import type { ApprovalValidity } from '@stendar/control/authority/approval-settings';
+import {
+  controlChangeRequestId,
+  SECRET_MATERIAL_SHAPED_CODE,
+} from '@stendar/control/authority/control-changes';
+import {
+  CONTROL_CHANGE_ACCEPT_OPERATION,
+  decisionChallengeMaterial,
+} from '@stendar/control/authority/decisions';
+import { canonicalJsonBytes } from '@stendar/control/contracts';
+import {
+  DisclosureFailureSchema,
+  FieldIssueWireSchema,
+  InvocationRejectedSchema,
+  type InvocationRejected,
+} from '@stendar/control/contracts/domain-envelopes';
+import { CHALLENGE_BEGIN_METHOD } from '@stendar/control/identity/sessions/assembly';
+import {
+  unreadableProfileRecordText,
+  type InstallationLayoutRefusal,
+} from '@stendar/control/lifecycle';
+import { Effect } from 'effect';
+import {
+  generatedRequestId,
+  integrationExitCodes,
+  type IntegrationRuntime,
+  type NotPromise,
+} from './execute.js';
+import { isTerminalOutput } from './terminal-terms.js';
+import {
+  InvocationOutcomeUnknown,
+  outcomeUnknownResult,
+  outcomeUnknownStatement,
+} from './outcome-unknown.js';
+import { outputDescriptorWritable, readOpenedFile } from './secret-input.js';
+import type { AcceptanceProof } from './terms-confirmation.js';
+
+export interface CuratedSession {
+  readonly humanId: string;
+  readonly sessionId: string;
+  readonly runtimeInstanceId: string;
+}
+
+export interface ChallengeSignatureInput {
+  readonly challengeId: string;
+  readonly challenge: string;
+  readonly operation: string;
+  readonly materialVersions: Readonly<Record<string, number>>;
+}
+
+export interface CuratedConnection {
+  readonly session: CuratedSession;
+  readonly lastRequestId: () => string | undefined;
+  readonly capabilities: () => Promise<unknown>;
+  readonly invoke: (
+    operationId: string,
+    input?: unknown,
+    durableIdentity?: {
+      readonly idempotencyKey: string;
+      readonly callerRequestId: string;
+    },
+  ) => Promise<unknown>;
+  readonly beginFreshChallenge: (
+    operation: string,
+    materialVersions: Readonly<Record<string, number>>,
+  ) => Promise<unknown>;
+  readonly decisionSignature: (input: ChallengeSignatureInput) => string;
+  readonly sessionProof: (
+    methodId: string,
+    payload: Uint8Array,
+    requestId: string,
+  ) => Readonly<Record<string, unknown>>;
+}
+
+export interface CuratedRuntime {
+  readonly stdout: { readonly write: (text: string) => unknown };
+  readonly stderr: Writable;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly platform?: NodeJS.Platform;
+  readonly connect: () => CuratedConnection | Promise<CuratedConnection>;
+  readonly writeDescriptor: (fd: number, text: string) => void;
+}
+
+export type CuratedOutput = Pick<CuratedRuntime, 'stdout' | 'stderr'>;
+
+export type CuratedPresentation = CuratedOutput & {
+  readonly afterOutput: (text: string) => void;
+};
+
+export type CuratedBinder<C> = (
+  command: Command,
+  prepare: (...args: unknown[]) => { readonly command: C; readonly secretFd?: number | undefined },
+) => void;
+
+export type RecordValue = Readonly<Record<string, unknown>>;
+
+export type AcceptanceConfirmation =
+  | { readonly kind: 'proceed'; readonly proof: AcceptanceProof }
+  | { readonly kind: 'refused'; readonly exitCode: number };
+
+const isRecordValue = (value: unknown): value is RecordValue =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+export const record = (value: unknown): RecordValue | undefined =>
+  isRecordValue(value) ? value : undefined;
+
+export const text = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.length > 0 ? value : undefined;
+
+export const integer = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined;
+
+export const descriptor = (value: string | undefined): number | undefined => {
+  if (value === undefined || !/^[0-9]+$/u.test(value)) return undefined;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : undefined;
+};
+
+export const secretFd = (options: unknown): number | undefined =>
+  descriptor(text(record(options)?.secretFd));
+
+export const listLimit = (value: unknown): number | undefined => {
+  if (value === undefined) return undefined;
+  const parsed = descriptor(text(value));
+  if (parsed === undefined) throw new Error('--limit must be a non-negative integer.');
+  return parsed;
+};
+
+const DOCUMENT_FILE_BYTE_LIMIT = 16_384;
+
+const unreadableDocumentFile = (cause?: unknown): Error =>
+  new Error(`--file must name a readable JSON file of at most ${DOCUMENT_FILE_BYTE_LIMIT} bytes.`, {
+    cause,
+  });
+
+const notOneJsonObject = (cause?: unknown): Error =>
+  new Error('--file must contain one JSON object.', { cause });
+
+export const documentFromFile = (path: unknown): RecordValue => {
+  if (typeof path !== 'string') throw unreadableDocumentFile();
+  let bytes: Buffer;
+  try {
+    bytes = readOpenedFile({ fd: openSync(path, 'r'), limit: DOCUMENT_FILE_BYTE_LIMIT + 1 });
+  } catch (cause) {
+    throw unreadableDocumentFile(cause);
+  }
+  if (bytes.byteLength > DOCUMENT_FILE_BYTE_LIMIT) throw unreadableDocumentFile();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bytes.toString('utf8'));
+  } catch (cause) {
+    throw notOneJsonObject(cause);
+  }
+  const document = record(parsed);
+  if (document === undefined) throw notOneJsonObject();
+  return document;
+};
+
+export const durationMilliseconds = (value: string): number | undefined => {
+  const match = /^([1-9][0-9]*)(m|h|d)$/u.exec(value);
+  if (match === null) return undefined;
+  const unit = match[2] === 'm' ? 60_000 : match[2] === 'h' ? 3_600_000 : 86_400_000;
+  const milliseconds = Number(match[1]) * unit;
+  return Number.isSafeInteger(milliseconds) ? milliseconds : undefined;
+};
+
+export const durationText = (milliseconds: number): string => {
+  if (milliseconds % 86_400_000 === 0) return `${String(milliseconds / 86_400_000)}d`;
+  if (milliseconds % 3_600_000 === 0) return `${String(milliseconds / 3_600_000)}h`;
+  return `${String(milliseconds / 60_000)}m`;
+};
+
+export const approvalValidityFromText = (value: string): ApprovalValidity | undefined => {
+  if (value === 'no-expiry') return { kind: 'no_expiry' };
+  const milliseconds = durationMilliseconds(value);
+  return milliseconds === undefined ? undefined : { kind: 'milliseconds', milliseconds };
+};
+
+export const output = <T>(runtime: CuratedOutput, value: NotPromise<T>): void => {
+  runtime.stdout.write(`${JSON.stringify(value)}\n`);
+};
+
+export const commandResultLine = <T>(input: {
+  readonly exitCode: number;
+  readonly requestId: string;
+  readonly result: NotPromise<T>;
+}): string =>
+  `${JSON.stringify(input.exitCode === 0 ? input.result : { requestId: input.requestId, result: input.result })}\n`;
+
+export const reportInvalidInstallationPaths = (
+  runtime: IntegrationRuntime,
+  refusal: InstallationLayoutRefusal,
+): void => {
+  reportResult(runtime, integrationExitCodes.protocolError, {
+    kind: 'command-failed',
+    code: 'INVALID_INSTALLATION_PATHS',
+  });
+  if (refusal.kind === 'unreadable-profile-record') {
+    runtime.stderr.write(`${unreadableProfileRecordText(refusal.path)}\n`);
+  }
+};
+
+export const reportResult = (
+  runtime: IntegrationRuntime,
+  exitCode: number,
+  result: unknown,
+): void => {
+  runtime.stdout.write(commandResultLine({ exitCode, requestId: generatedRequestId(), result }));
+  runtime.setExitCode(exitCode);
+};
+
+export const containsSecretField = (value: unknown): boolean => {
+  if (Array.isArray(value)) return value.some(containsSecretField);
+  const source = record(value);
+  if (source === undefined) return false;
+  return Object.entries(source).some(
+    ([key, entry]) =>
+      key.toLowerCase().includes('secret') ||
+      key.toLowerCase().includes('passphrase') ||
+      containsSecretField(entry),
+  );
+};
+
+export const malformed = (runtime: CuratedOutput): number => {
+  output(runtime, { kind: 'command-failed', code: 'MALFORMED_RESPONSE' });
+  runtime.stderr.write('malformed runtime response\n');
+  return 3;
+};
+
+export const reportOutcomeUnknown = (
+  runtime: CuratedOutput,
+  unknown: InvocationOutcomeUnknown,
+  check: string,
+  requestId?: string,
+): number => {
+  output(runtime, outcomeUnknownResult(unknown, requestId === undefined ? {} : { requestId }));
+  runtime.stderr.write(
+    `${outcomeUnknownStatement(unknown, { check, ...(requestId === undefined ? {} : { requestId }) })}\n`,
+  );
+  return integrationExitCodes.outcomeUnknown;
+};
+
+export const writeCommandResults = (
+  stdout: CuratedOutput['stdout'],
+  input: {
+    readonly printed: readonly string[];
+    readonly exitCode: number;
+    readonly connection: Pick<CuratedConnection, 'lastRequestId'> | undefined;
+  },
+): void => {
+  const requestId = input.connection?.lastRequestId() ?? generatedRequestId();
+  for (const line of input.printed) {
+    const result: unknown = JSON.parse(line);
+    stdout.write(commandResultLine({ exitCode: input.exitCode, requestId, result }));
+  }
+};
+
+export const reportOutcomeUnknownEnvelope = (
+  runtime: CuratedOutput,
+  connection: Pick<CuratedConnection, 'lastRequestId'>,
+  unknown: InvocationOutcomeUnknown,
+  check: string,
+): number => {
+  const printed: string[] = [];
+  const exitCode = reportOutcomeUnknown(
+    { stdout: { write: (line: string) => printed.push(line) }, stderr: runtime.stderr },
+    unknown,
+    check,
+  );
+  writeCommandResults(runtime.stdout, { printed, exitCode, connection });
+  return exitCode;
+};
+
+export const resultExitCode = (value: unknown, successKinds: ReadonlySet<string>): number => {
+  const result = record(value);
+  if (result === undefined) return 3;
+  if ('accepted' in result && result.accepted === true) return 0;
+  const kind = text(result.kind);
+  return kind !== undefined && successKinds.has(kind) ? 0 : 2;
+};
+
+export const durableIdentity = (
+  prefix: string,
+): { readonly idempotencyKey: string; readonly callerRequestId: string } => ({
+  idempotencyKey: `${prefix}-${randomBytes(16).toString('hex')}`,
+  callerRequestId: `cli-${randomBytes(16).toString('hex')}`,
+});
+
+export type CuratedStateChangeBranches<A> = StateChangeBranches<
+  unknown,
+  InvocationOutcomeUnknown,
+  Effect.Effect<A, unknown>
+>;
+
+export const commandReports = {
+  refused: (refusal: ClientProtocolError) => Effect.fail(refusal),
+  outcomeUnknown: (unknown: InvocationOutcomeUnknown) => Effect.fail(unknown),
+};
+
+export const changeState = <A>(
+  connection: Pick<CuratedConnection, 'invoke'> & Partial<Pick<CuratedConnection, 'lastRequestId'>>,
+  branches: CuratedStateChangeBranches<A>,
+  ...request: Parameters<CuratedConnection['invoke']>
+): Effect.Effect<A, unknown> =>
+  Effect.tryPromise({
+    try: () =>
+      settleStateChange(() => connection.invoke(...request), {
+        unknownOf: (cause) => (cause instanceof InvocationOutcomeUnknown ? cause : undefined),
+        requestId: () => connection.lastRequestId?.(),
+      }),
+    catch: (cause) => cause,
+  }).pipe(Effect.flatMap((change) => matchStateChange(change, branches)));
+
+export const succeededOrReported = {
+  succeeded: (value: unknown) => Effect.succeed(value),
+  ...commandReports,
+};
+
+export const simple = (
+  runtime: CuratedRuntime,
+  connection: CuratedConnection,
+  operationId: string,
+  input: unknown,
+  successKinds: ReadonlySet<string>,
+  identity?: ReturnType<typeof durableIdentity>,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const result = yield* identity === undefined
+      ? changeState(connection, succeededOrReported, operationId, input)
+      : changeState(connection, succeededOrReported, operationId, input, identity);
+    if (record(result) === undefined || containsSecretField(result)) return malformed(runtime);
+    output(runtime, result);
+    return resultExitCode(result, successKinds);
+  });
+
+export const assignment = (
+  request: RecordValue,
+): { readonly assignedHumanId: string; readonly version: number } | null | undefined => {
+  if (request.assignment === null) return null;
+  const value = record(request.assignment);
+  if (value === undefined) return undefined;
+  const assignedHumanId = text(value.assignedHumanId);
+  const version = integer(value.version);
+  return assignedHumanId === undefined || version === undefined
+    ? undefined
+    : { assignedHumanId, version };
+};
+
+const challengeFacts = (
+  value: unknown,
+):
+  | {
+      readonly challengeId: string;
+      readonly challenge: string;
+      readonly prompt: RecordValue;
+    }
+  | undefined => {
+  const begun = record(value);
+  if (begun?.kind !== 'begun') return undefined;
+  const challengeId = text(begun.challengeId);
+  const challenge = text(begun.challenge);
+  const prompt = record(begun.prompt);
+  if (challengeId === undefined || challenge === undefined || prompt === undefined) {
+    return undefined;
+  }
+  return { challengeId, challenge, prompt };
+};
+
+export type RequestDecision =
+  | { readonly outcome: 'accepted'; readonly proof: AcceptanceProof }
+  | { readonly outcome: 'rejected' };
+
+export const decide = (
+  connection: CuratedConnection,
+  request: RecordValue,
+  decision: RequestDecision,
+): Effect.Effect<unknown, unknown> => {
+  if (
+    decision.outcome === 'accepted' &&
+    !isDeepStrictEqual(decision.proof.proposal, request.proposal)
+  ) {
+    return Effect.succeed({ kind: 'malformed' });
+  }
+  return decideRequest(
+    connection,
+    request,
+    decision.outcome === 'accepted'
+      ? { outcome: 'accepted', basis: decision.proof }
+      : { outcome: 'rejected' },
+  );
+};
+
+class CreatedByThisCommand {
+  readonly #requestId: string;
+  constructor(requestId: string) {
+    this.#requestId = requestId;
+  }
+  get requestId(): string {
+    return this.#requestId;
+  }
+}
+
+type AcceptanceBasis = AcceptanceProof | CreatedByThisCommand;
+
+const decideRequest = (
+  connection: CuratedConnection,
+  request: RecordValue,
+  decision:
+    | { readonly outcome: 'accepted'; readonly basis: AcceptanceBasis }
+    | { readonly outcome: 'rejected' },
+): Effect.Effect<unknown, unknown> =>
+  Effect.gen(function* () {
+    const { outcome } = decision;
+    const requestId = text(request.id);
+    const assigned = record(request.assignment);
+    const requestRevisionDigest = text(request.revisionDigest);
+    const recordVersion = integer(request.recordVersion);
+    const decisionEpoch = integer(request.decisionEpoch);
+    const assignmentVersion = integer(assigned?.version);
+    const humanAuthorityEpoch = integer(assigned?.humanAuthorityEpoch);
+    if (
+      requestId === undefined ||
+      requestRevisionDigest === undefined ||
+      recordVersion === undefined ||
+      decisionEpoch === undefined ||
+      assignmentVersion === undefined ||
+      humanAuthorityEpoch === undefined
+    ) {
+      return { kind: 'malformed' };
+    }
+    if (assignmentVersion !== 1) return { kind: 'malformed' };
+    if (decision.outcome === 'accepted' && decision.basis.requestId !== requestId) {
+      return { kind: 'malformed' };
+    }
+    let materialVersions: Readonly<Record<string, number>>;
+    try {
+      materialVersions = decisionChallengeMaterial({
+        id: controlChangeRequestId(requestId),
+        revisionDigest: requestRevisionDigest,
+        recordVersion,
+        decisionEpoch,
+        assignment: {
+          version: assignmentVersion,
+          humanAuthorityEpoch,
+        },
+      });
+    } catch {
+      return { kind: 'malformed' };
+    }
+    const proofPayload = canonicalJsonBytes({
+      materialVersions,
+      operation: 'authority.control-change.decide',
+    });
+    const proofRequestId = `decision-proof-${randomBytes(12).toString('hex')}`;
+    const begun = yield* changeState(connection, succeededOrReported, 'authority.decision.begin', {
+      requestId,
+      sessionId: connection.session.sessionId,
+      proof: connection.sessionProof(CHALLENGE_BEGIN_METHOD, proofPayload, proofRequestId),
+    });
+    const challenge = challengeFacts(begun);
+    if (challenge === undefined) return begun;
+    const promptVersion = integer(challenge.prompt.requestVersion);
+    const promptRevisionDigest = text(challenge.prompt.revisionDigest);
+    const promptAssignmentVersion = integer(record(challenge.prompt.route)?.assignmentVersion);
+    if (
+      promptVersion === undefined ||
+      promptRevisionDigest === undefined ||
+      promptAssignmentVersion === undefined
+    ) {
+      return { kind: 'malformed' };
+    }
+    const signature = connection.decisionSignature({
+      challengeId: challenge.challengeId,
+      challenge: challenge.challenge,
+      operation: 'authority.control-change.decide',
+      materialVersions,
+    });
+    const issuesCredential =
+      outcome === 'accepted' && record(request.proposal)?.kind === 'issue_credential';
+    return yield* changeState(
+      connection,
+      {
+        succeeded: Effect.succeed,
+        refused: commandReports.refused,
+        outcomeUnknown: (unknown) =>
+          Effect.fail(issuesCredential ? unknown.withCredentialRequest(requestId) : unknown),
+      },
+      outcome === 'accepted' ? CONTROL_CHANGE_ACCEPT_OPERATION : 'authority.decision.decline',
+      {
+        requestId,
+        expectedRecordVersion: promptVersion,
+        expectedRevisionDigest: promptRevisionDigest,
+        expectedAssignmentVersion: promptAssignmentVersion,
+        ...(outcome === 'accepted' ? {} : { outcome }),
+        sessionId: connection.session.sessionId,
+        challengeId: challenge.challengeId,
+        challenge: challenge.challenge,
+        signature,
+      },
+    );
+  });
+
+export type ControlChangeAcceptance =
+  | { readonly kind: 'rejected'; readonly result: RecordValue }
+  | { readonly kind: 'malformed' }
+  | {
+      readonly kind: 'pending';
+      readonly requestId: string;
+      readonly reason: 'unassigned' | 'assigned-elsewhere';
+    }
+  | { readonly kind: 'decided'; readonly requestId: string; readonly decision: unknown };
+
+export const createAndAcceptControlChange = (
+  connection: CuratedConnection,
+  input: { readonly proposal: RecordValue; readonly keyPrefix: string },
+): Effect.Effect<ControlChangeAcceptance, unknown> =>
+  Effect.gen(function* () {
+    const identity = durableIdentity(input.keyPrefix);
+    const created = yield* changeState(
+      connection,
+      succeededOrReported,
+      'authority.control-change.create',
+      { ...identity, proposal: input.proposal },
+      identity,
+    );
+    const result = record(created);
+    if (result !== undefined && result.kind !== 'accepted') return { kind: 'rejected', result };
+    const request = record(result?.request);
+    const requestId = text(request?.id);
+    if (request === undefined || requestId === undefined) return { kind: 'malformed' };
+    const assigned = assignment(request);
+    if (assigned === null) return { kind: 'pending', requestId, reason: 'unassigned' };
+    if (assigned === undefined) return { kind: 'malformed' };
+    if (assigned.assignedHumanId !== connection.session.humanId) {
+      return { kind: 'pending', requestId, reason: 'assigned-elsewhere' };
+    }
+    const decision = yield* decideRequest(connection, request, {
+      outcome: 'accepted',
+      basis: new CreatedByThisCommand(requestId),
+    }).pipe(
+      Effect.mapError((cause) =>
+        cause instanceof InvocationOutcomeUnknown ? cause.withCreatedRequest(requestId) : cause,
+      ),
+    );
+    return { kind: 'decided', requestId, decision };
+  });
+
+const flaggedFieldLines = (result: RecordValue): readonly string[] => {
+  const issues = FieldIssueWireSchema.array().safeParse(result.fieldIssues);
+  if (!issues.success) return [];
+  return issues.data
+    .filter((issue) => issue.code === SECRET_MATERIAL_SHAPED_CODE)
+    .map((issue) => `${issue.path.join('.')}: ${issue.message}`);
+};
+
+export const revealIssuanceSecret = (
+  connection: CuratedConnection,
+  credentialId: string,
+): Effect.Effect<string | undefined> =>
+  changeState(
+    connection,
+    {
+      succeeded: (revealed: unknown) => {
+        const reveal = record(revealed);
+        return Effect.succeed(reveal?.kind === 'revealed' ? text(reveal.secret) : undefined);
+      },
+      refused: () => Effect.succeed(undefined),
+      outcomeUnknown: () => Effect.succeed(undefined),
+    },
+    'authority.issuance-secret.reveal',
+    { credentialId },
+  ).pipe(Effect.catch(() => Effect.succeed(undefined)));
+
+export const refused = (runtime: CuratedOutput, result: RecordValue): number => {
+  if (containsSecretField(result)) return malformed(runtime);
+  output(runtime, result);
+  for (const line of flaggedFieldLines(result)) runtime.stderr.write(`${line}\n`);
+  return 2;
+};
+
+type RuntimeRefusal =
+  | {
+      readonly kind: 'rejected';
+      readonly result: RecordValue;
+      readonly rejection: InvocationRejected;
+    }
+  | {
+      readonly kind: 'disclosure-failed';
+      readonly result: RecordValue;
+      readonly diagnosticReference: string;
+    }
+  | { readonly kind: 'unavailable'; readonly result: RecordValue };
+
+const runtimeRefusal = (result: RecordValue, operationId: string): RuntimeRefusal | undefined => {
+  const rejected = InvocationRejectedSchema.safeParse(result);
+  if (rejected.success) return { kind: 'rejected', result, rejection: rejected.data };
+  const disclosure = DisclosureFailureSchema.safeParse(result);
+  if (disclosure.success) {
+    return {
+      kind: 'disclosure-failed',
+      result,
+      diagnosticReference: disclosure.data.diagnosticReference,
+    };
+  }
+  return result.kind === 'operation-unavailable' && result.operationId === operationId
+    ? { kind: 'unavailable', result }
+    : undefined;
+};
+
+const refusalLines = (refusal: RuntimeRefusal): string[] => {
+  switch (refusal.kind) {
+    case 'rejected':
+      return [
+        `Rejected ${refusal.rejection.code}.`,
+        ...refusal.rejection.fieldIssues.map(
+          (issue) => `  ${issue.path.join('.')}: ${issue.message}`,
+        ),
+      ];
+    case 'disclosure-failed':
+      return [`Disclosure failed. Run: stendar diagnostics show ${refusal.diagnosticReference}`];
+    case 'unavailable':
+      return [];
+  }
+};
+
+export type ContractResponse<Output> =
+  | { readonly kind: 'parsed'; readonly output: Output }
+  | { readonly kind: 'reported'; readonly exitCode: number };
+
+export const contractResponse = <Output>(
+  runtime: CuratedPresentation,
+  response: unknown,
+  contract: {
+    readonly operationId: string;
+    readonly output: {
+      readonly safeParse: (
+        value: unknown,
+      ) => { readonly success: true; readonly data: Output } | { readonly success: false };
+    };
+  },
+): ContractResponse<Output> => {
+  const result = record(response);
+  if (result === undefined || containsSecretField(result)) {
+    return { kind: 'reported', exitCode: malformed(runtime) };
+  }
+  const parsed = contract.output.safeParse(result);
+  if (parsed.success) return { kind: 'parsed', output: parsed.data };
+  const refusal = runtimeRefusal(result, contract.operationId);
+  if (refusal === undefined) return { kind: 'reported', exitCode: malformed(runtime) };
+  output(runtime, refusal.result);
+  for (const line of refusalLines(refusal)) runtime.afterOutput(`${line}\n`);
+  return { kind: 'reported', exitCode: 2 };
+};
+
+export const reportControlChangeAcceptance = (
+  runtime: CuratedRuntime,
+  acceptance: ControlChangeAcceptance,
+  report: {
+    readonly subject: string;
+    readonly pendingKind: string;
+    readonly decided: (requestId: string) => RecordValue;
+  },
+): number => {
+  if (acceptance.kind === 'pending') {
+    output(runtime, { kind: report.pendingKind, requestId: acceptance.requestId });
+    runtime.stderr.write(
+      acceptance.reason === 'unassigned'
+        ? `${report.subject} is pending. Configure a route with: stendar routes set global --primary self\n`
+        : `${report.subject} is pending for the assigned human.\n`,
+    );
+    return 0;
+  }
+  if (acceptance.kind === 'malformed') return malformed(runtime);
+  if (acceptance.kind === 'rejected') return refused(runtime, acceptance.result);
+  const decision = record(acceptance.decision);
+  if (decision === undefined || decision.kind === 'malformed') return malformed(runtime);
+  if (decision.kind !== 'decided') return refused(runtime, decision);
+  output(runtime, report.decided(acceptance.requestId));
+  return 0;
+};
+
+type OperationDescribed = Extract<DescribeResult, { readonly kind: 'operation-described' }>;
+
+export type UnavailableDiscoveryResult =
+  | { readonly kind: 'operation-unavailable'; readonly operationId: string }
+  | {
+      readonly kind: 'operation-unavailable';
+      readonly operationId: string;
+      readonly restoringUnit: OperationDescribed['restoringUnit'];
+      readonly blocker: OperationDescribed['blocker'];
+    };
+
+export const unavailableDiscoveryResult = (
+  operationId: string,
+  described: DescribeResult,
+): UnavailableDiscoveryResult | undefined => {
+  if (described.kind === 'operation-unavailable')
+    return { kind: 'operation-unavailable', operationId };
+  if (described.availability !== 'unavailable') return undefined;
+  return {
+    kind: 'operation-unavailable',
+    operationId,
+    restoringUnit: described.restoringUnit,
+    blocker: described.blocker,
+  };
+};
+
+export type SecretOutput =
+  | { readonly kind: 'descriptor'; readonly fd: number }
+  | { readonly kind: 'terminal' }
+  | { readonly kind: 'unavailable' };
+
+export const secretOutputFor = (value: unknown, stderr: Writable): SecretOutput => {
+  if (value !== undefined) {
+    const fd = descriptor(text(value));
+    if (fd === undefined) throw new Error('--output-fd must be a file descriptor number.');
+    if (!outputDescriptorWritable(fd)) {
+      throw new Error(
+        `--output-fd ${String(fd)} is not an open descriptor Stendar can write to. Nothing was changed.`,
+      );
+    }
+    return { kind: 'descriptor', fd };
+  }
+  return isTerminalOutput(stderr) ? { kind: 'terminal' } : { kind: 'unavailable' };
+};
+
+export const deliverSecret = (
+  runtime: {
+    readonly stderr: Writable;
+    readonly writeDescriptor: (fd: number, text: string) => void;
+  },
+  secret: string,
+  secretOutput: SecretOutput,
+): boolean => {
+  switch (secretOutput.kind) {
+    case 'terminal':
+      runtime.stderr.write(`${secret}\n`);
+      return true;
+    case 'descriptor':
+      try {
+        runtime.writeDescriptor(secretOutput.fd, `${secret}\n`);
+        return true;
+      } catch {
+        return false;
+      }
+    case 'unavailable':
+      return false;
+  }
+};

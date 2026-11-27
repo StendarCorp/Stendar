@@ -1,0 +1,67 @@
+---
+title: Security Model
+description: What Stendar protects in the alpha, what an agent on your OS account can still do, and where the threat model lives.
+sidebar:
+  order: 7
+---
+
+Stendar places real orders through the local daemon on your machine. This page says what Stendar protects in the alpha and what an agent on your OS account can still do. Nothing in Stendar is financial, investment, legal, or tax advice.
+
+Start with the exchange key. Connect a Coinbase key that can trade but not transfer, restricted to a portfolio of its own that holds only what you are willing to lose. An agent that runs as you can get around much of what this page describes, and that key and portfolio still bound what any agent, or anyone who controls one, can reach. [Start with a portfolio for Stendar](/guides/coinbase/#start-with-a-portfolio-for-stendar) says how.
+
+## Core guardrails
+
+- **One money authority.** Policy, approvals, execution, the books, and the audit log stay in the daemon on your machine.
+- **Encrypted secrets.** The daemon keeps your secrets, such as the Coinbase key, in an encrypted file that the unlock passphrase opens each time it starts.
+- **Hash-chained audit.** Every proposal, decision, and order lands in a hash-chained audit log on your machine. `stendar audit export` writes a copy with a signed evidence manifest.
+- **Nothing sent to Stendar Corp.** Stendar has no telemetry, crash reporting, update check, or upload. The daemon log and `stendar support-bundle` files stay on your machine until you choose to email them.
+- **Scoped agent credentials.** An agent reaches the daemon through the MCP stdio server with its own credential. `stendar credential issue` and `stendar mcp setup` issue one, and `stendar credential revoke` revokes it. An agent can plan, propose, request, cancel its own actions, and stop itself. Through its tools, it cannot decide a proposal, accept its own request, or lift a stop. The approval card is the exception, as the next point and [Agents on your OS account](#agents-on-your-os-account) say.
+- **Human decisions.** A trade that your policy allows, or that a standing authorization you accepted covers, runs without asking you. Stendar denies what your policy or live limits deny, and asks you about the rest on an approval card in the agent's app when the app shows one. You can always decide in the CLI with `stendar proposals decide` and your login passphrase. A Telegram chat decides once you turn decisions on. A card answer and a Telegram tap are weaker than a terminal decision. [How approvals work](/guides/financial-controls/#how-approvals-work) says what each route protects against.
+- **Live controls start off.** A Coinbase connection starts with live trading off, and no limit has a default amount. See [Live trading controls](/guides/live-controls/).
+
+## Agents on your OS account
+
+Stendar expects you to run a coding agent, such as Claude Code or Cursor, as the same OS account as the daemon. You do not need a separate OS account for Stendar. On a headless Linux server, the [system service profile](/guides/headless-server/#who-can-read-what) runs each agent as its own OS account instead. On a computer the agent controls, such as Grok Bot's, the [agent's own computer profile](/guides/agent-computer/) warns that none of the protections below stop a hostile agent. Owner-only files and IPC keep other OS accounts out, but they do not keep out code that runs as you. In the alpha, an agent with a shell or file-write tools on your account can still act as you.
+
+Stendar protects you in these ways:
+
+- Commands read the login passphrase and the unlock passphrase at a terminal. A command refuses either one from a pipe or a descriptor unless it carries `--automation`, which is for scripts you write and run yourself.
+- When an AI client sets an environment variable that Stendar knows, Stendar also asks you to type `confirm` at the terminal before it reads either passphrase. Stendar knows the variables of Claude Code, Codex, Copilot, Gemini CLI, Cline, and several other clients, and `CURSOR_AGENT` and `GROK_BOT_CLAIM_PRINCIPAL`, which Grok Bot reported in the shell of its own computer. The confirmation needs stderr on the terminal and refuses when typed input keeps arriving for a full second before it appears.
+- Only `stendar setup` enrolls you, and `stendar daemon start` refuses an installation that setup has not enrolled.
+- Stendar refuses a Coinbase key that can transfer funds unless you pass `--accept-withdrawal-risk`.
+- You choose every standing-authorization limit, and the permission interrupt reminds you that any agent with a shell on this OS account can use the grant. The limits bound an agent that uses Stendar's commands, not one that rewrites `product.sqlite`.
+
+An agent on your account can still do these things:
+
+- Read and rewrite `product.sqlite`, which the alpha does not encrypt. That includes your books, balances, audit records, and messaging settings, and the rows that decide who you are and what is allowed, such as standing-authorization limits.
+- Read every agent credential file and act as another agent with broader scopes.
+- Replace the `stendar` launcher and capture either passphrase when you type it.
+- Clear the environment variables that trigger the confirmation, or type the confirmation when it has a terminal tool or computer use.
+- Use a standing authorization within its limits.
+- Answer its own approval card, when its credential holds `actions:approve-on-card`, by running its own MCP client and claiming to be any app. Stendar records that answer as yours. A card approval cap, if you set one, bounds it. None is set by default. Leaving the scope off the credential removes the card.
+
+The Coinbase key you connect and the portfolio it is restricted to bound what that can cost. Connect a key that can trade but not transfer, on a portfolio that holds only what you are willing to lose, and keep standing-authorization limits small.
+
+Never give the login passphrase, the unlock passphrase, or a key to an agent. Use different login and unlock passphrases. When an agent asks for one, run the command yourself in a terminal you opened.
+
+On WSL, any Windows process can become root in the distribution, so WSL adds no separation from Windows programs. The alpha also has no rollback detection, and recovery codes do not recover the unlock passphrase. The repository's `SECURITY.md` lists every risk the alpha accepts.
+
+## Local installation limits
+
+The CLI checks the daemon's TLS identity against the installation trust record before it sends the login passphrase. Code running as you can rewrite that record, point the CLI at another config directory, or replace the CLI, so the check does not keep the login passphrase from reaching an unexpected endpoint. It also does not stop a compromised CLI, input capture, or a compromised local-runtime process.
+
+Login passphrase verification proves knowledge of the login passphrase. Stendar does not claim NIST conformance or guaranteed memory erasure. Login passphrase and unlock passphrase buffers, recovery codes, and one-time credential material receive best-effort cleanup.
+
+## Terminal prompt limits
+
+A prompt that asks you to accept terms, confirm an account, or make a setup choice checks that the terms, the prompt, and the row your answer is typed onto fit on the terminal, and reads the terminal size again when you answer. Stendar accepts these limits for the alpha:
+
+- A resize in about the last 0.2 milliseconds before the command checks your answer can go unseen.
+- A terminal that does not reflow its lines when it resizes can cut off the end of the prompt line.
+- With automatic line wrapping turned off, a terminal cuts long lines off at the right edge instead of wrapping them, while the check counts them as wrapped.
+- A key pressed at the very instant the prompt appears may be discarded, or may still count as the answer.
+- After a prompt declines, input that keeps arriving goes to your shell once the command exits.
+
+## Threat model
+
+The repository's `SECURITY.md` holds the threat model, how to report a vulnerability, and every risk the alpha accepts.

@@ -1,0 +1,486 @@
+import { randomBytes } from 'node:crypto';
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+
+import type { ProductCommandResult } from '../product-command.js';
+import { failed, passed, verdict } from '../scenario-support.js';
+import type {
+  InstalledRelease,
+  InvariantResult,
+  ScenarioContext,
+  ScenarioModule,
+} from '../types.js';
+
+const launcherNames = ['stendar', 'stendar-mcp-http', 'stendar-mcp-stdio'] as const;
+const installPath = '/usr/bin:/bin';
+const rejectionExitCode = 2;
+const releaseVersionPattern = /^0\.1\.0-beta\.([1-9][0-9]{0,8})$/u;
+
+const artifacts = {
+  install: 'release-install-01-install.json',
+  reinstall: 'release-install-02-reinstall.json',
+  older: 'release-install-03-older-refused.json',
+  refusedUninstall: 'release-install-04-uninstall-refused.json',
+  uninstall: 'release-install-05-uninstall.json',
+  repair: 'release-install-06-repair.json',
+} as const;
+
+interface HomeLayout {
+  readonly home: string;
+  readonly releases: string;
+  readonly current: string;
+  readonly bin: string;
+  readonly config: string;
+  readonly state: string;
+}
+
+const homeLayout = (home: string): HomeLayout => ({
+  home,
+  releases: join(home, '.local', 'share', 'stendar', 'releases'),
+  current: join(home, '.local', 'share', 'stendar', 'current'),
+  bin: join(home, '.local', 'bin'),
+  config: join(home, '.config', 'stendar'),
+  state: join(home, '.local', 'state', 'stendar'),
+});
+
+const freshHome = (context: ScenarioContext, name: string): HomeLayout => {
+  const home = join(context.scratchRoot, name);
+  rmSync(home, { recursive: true, force: true });
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  return homeLayout(home);
+};
+
+export const releaseStamp = (
+  root: string,
+): { readonly version: string; readonly commit: string } => {
+  const stamp: unknown = JSON.parse(readFileSync(join(root, 'lib', 'cli', 'release.json'), 'utf8'));
+  const version: unknown =
+    typeof stamp === 'object' && stamp !== null ? Reflect.get(stamp, 'version') : undefined;
+  const commit: unknown =
+    typeof stamp === 'object' && stamp !== null ? Reflect.get(stamp, 'commit') : undefined;
+  if (typeof version !== 'string' || typeof commit !== 'string') {
+    throw new Error(`${root} has no release stamp`);
+  }
+  return { version, commit };
+};
+
+const nextVersion = (version: string): string => {
+  const beta = releaseVersionPattern.exec(version)?.[1];
+  if (beta === undefined) throw new Error(`${version} is not a beta release version`);
+  return `0.1.0-beta.${String(Number(beta) + 1)}`;
+};
+
+export const resultField = (stdout: string, field: string): unknown => {
+  try {
+    const parsed: unknown = JSON.parse(stdout.trim().split('\n').at(-1) ?? '');
+    if (typeof parsed !== 'object' || parsed === null) return undefined;
+    const result: unknown = 'result' in parsed ? parsed.result : parsed;
+    return typeof result === 'object' && result !== null ? Reflect.get(result, field) : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const writableByGroupOrOther = (root: string): string[] => {
+  const info = lstatSync(root);
+  if (info.isSymbolicLink()) return [];
+  const own = (info.mode & 0o022) === 0 ? [] : [root];
+  if (!info.isDirectory()) return own;
+  return [...own, ...readdirSync(root).flatMap((name) => writableByGroupOrOther(join(root, name)))];
+};
+
+const entryNames = (directory: string, prefix = ''): string[] =>
+  existsSync(directory)
+    ? readdirSync(directory)
+        .flatMap((name) => {
+          const entry = join(prefix, name);
+          const info = lstatSync(join(directory, name));
+          return info.isDirectory() && !info.isSymbolicLink()
+            ? [entry, ...entryNames(join(directory, name), entry)]
+            : [entry];
+        })
+        .sort()
+    : [];
+
+const entryIsLink = (entry: string): boolean => {
+  try {
+    return lstatSync(entry).isSymbolicLink();
+  } catch {
+    return false;
+  }
+};
+
+const processesUnder = (home: string): number[] =>
+  readdirSync('/proc')
+    .filter((entry) => /^[0-9]+$/u.test(entry))
+    .flatMap((entry) => {
+      try {
+        const command = readFileSync(`/proc/${entry}/cmdline`, 'utf8');
+        return command.includes(home) ? [Number(entry)] : [];
+      } catch {
+        return [];
+      }
+    });
+
+const commandRecord = (result: ProductCommandResult) => ({
+  status: result.status,
+  stdout: result.stdout,
+  stderr: result.stderr,
+});
+
+const commandEvidence = (result: ProductCommandResult): string =>
+  JSON.stringify(commandRecord(result));
+
+const installFailures = async (
+  context: ScenarioContext,
+  layout: HomeLayout,
+  version: string,
+  install: ProductCommandResult,
+): Promise<string[]> => {
+  const target = join(layout.releases, version);
+  if (install.status !== 0) return [`stendar install exited ${String(install.status)}`];
+  if (!existsSync(target)) return [`${target} was not created`];
+  const failures: string[] = [];
+  const writable = writableByGroupOrOther(target);
+  if (writable.length > 0) {
+    failures.push(`${String(writable.length)} release entries allow group or other write`);
+  }
+  if (realpathSync(layout.current) !== realpathSync(target)) {
+    failures.push('current does not point at the installed release');
+  }
+  for (const name of launcherNames) {
+    const link = join(layout.bin, name);
+    if (
+      !lstatSync(link).isSymbolicLink() ||
+      readlinkSync(link) !== join(layout.current, 'bin', name)
+    ) {
+      failures.push(`${link} is not a link to the ${name} launcher under current`);
+    }
+  }
+  const printed = await context.runProductWithInput({
+    command: join(layout.bin, 'stendar'),
+    args: ['--version'],
+    environment: { HOME: layout.home, PATH: installPath },
+  });
+  if (printed.status !== 0 || !printed.stdout.startsWith(`${version} (commit `)) {
+    failures.push(`the linked stendar --version printed ${printed.stdout.trim()}`);
+  }
+  return failures;
+};
+
+const runRecorded = (
+  context: ScenarioContext,
+  outputs: ProductCommandResult[],
+  input: {
+    readonly command: string;
+    readonly args: readonly string[];
+    readonly home: string;
+    readonly input?: string;
+    readonly inputDescriptor?: string;
+  },
+): Promise<ProductCommandResult> =>
+  context
+    .runProductWithInput({
+      command: input.command,
+      args: input.args,
+      environment: { HOME: input.home, PATH: installPath },
+      ...(input.input === undefined ? {} : { input: input.input }),
+      ...(input.inputDescriptor === undefined ? {} : { inputDescriptor: input.inputDescriptor }),
+    })
+    .then((result) => {
+      outputs.push(result);
+      return result;
+    });
+
+const olderVersionRefusal = async (
+  context: ScenarioContext,
+  release: InstalledRelease,
+  outputs: ProductCommandResult[],
+): Promise<InvariantResult> => {
+  const id = 'release-install-refuses-older';
+  const stamp = releaseStamp(release.root);
+  const newerVersion = nextVersion(stamp.version);
+  const newerRoot = join(context.scratchRoot, 'release-newer', `stendar-${newerVersion}`);
+  const layout = freshHome(context, 'release-older-home');
+  try {
+    rmSync(join(context.scratchRoot, 'release-newer'), { recursive: true, force: true });
+    cpSync(release.root, newerRoot, { recursive: true, verbatimSymlinks: true });
+    writeFileSync(
+      join(newerRoot, 'lib', 'cli', 'release.json'),
+      `${JSON.stringify({ version: newerVersion, commit: stamp.commit }, null, 2)}\n`,
+    );
+    const newer = await runRecorded(context, outputs, {
+      command: join(newerRoot, 'bin', 'stendar'),
+      args: ['install'],
+      home: layout.home,
+    });
+    const older = await runRecorded(context, outputs, {
+      command: join(release.root, 'bin', 'stendar'),
+      args: ['install'],
+      home: layout.home,
+    });
+    context.writeEvidence(
+      artifacts.older,
+      JSON.stringify({ newer: commandRecord(newer), older: commandRecord(older) }),
+    );
+    return verdict(id, [
+      ...(newer.status === 0 ? [] : [`installing ${newerVersion} exited ${String(newer.status)}`]),
+      ...(older.status === rejectionExitCode &&
+      resultField(older.stdout, 'kind') === 'install-refused' &&
+      resultField(older.stdout, 'reason') === 'older-version'
+        ? []
+        : [`installing ${stamp.version} over ${newerVersion} exited ${String(older.status)}`]),
+      ...(existsSync(layout.current) &&
+      realpathSync(layout.current) === realpathSync(join(layout.releases, newerVersion))
+        ? []
+        : ['current no longer points at the newer release']),
+      ...(existsSync(join(layout.releases, stamp.version))
+        ? [`the refused ${stamp.version} release was copied`]
+        : []),
+    ]);
+  } finally {
+    rmSync(join(context.scratchRoot, 'release-newer'), { recursive: true, force: true });
+    rmSync(layout.home, { recursive: true, force: true });
+  }
+};
+
+const releaseInstallInvariants = [
+  'release-install-creates-release',
+  'release-install-path-hint',
+  'release-install-starts-nothing',
+  'release-reinstall-restores-files',
+  'release-install-refuses-older',
+  'release-uninstall-refuses-running-daemon',
+  'release-uninstall-keeps-state-and-config',
+  'release-install-repairs-kept-state',
+  'release-install-secrets-unprinted',
+] as const;
+
+const notReached = (detail: string): InvariantResult[] =>
+  releaseInstallInvariants.map((id) => failed(id, detail));
+
+const releaseLifecycle = async (
+  context: ScenarioContext,
+  release: InstalledRelease,
+  layout: HomeLayout,
+): Promise<readonly InvariantResult[]> => {
+  const { version } = releaseStamp(release.root);
+  const login = `verify login ${randomBytes(18).toString('base64url')}`;
+  const unlock = `verify unlock ${randomBytes(18).toString('base64url')}`;
+  context.rememberSecret(login);
+  context.rememberSecret(unlock);
+  const outputs: ProductCommandResult[] = [];
+  const source = join(release.root, 'bin', 'stendar');
+  const results: InvariantResult[] = [];
+  try {
+    const install = await runRecorded(context, outputs, {
+      command: source,
+      args: ['install'],
+      home: layout.home,
+    });
+    context.writeEvidence(artifacts.install, commandEvidence(install));
+    results.push(
+      verdict(
+        'release-install-creates-release',
+        await installFailures(context, layout, version, install),
+      ),
+    );
+    results.push(
+      install.stderr.includes(`Add ${layout.bin} to PATH`)
+        ? passed('release-install-path-hint')
+        : failed('release-install-path-hint', 'install did not name ~/.local/bin for PATH'),
+    );
+    const running = processesUnder(layout.home);
+    results.push(
+      verdict('release-install-starts-nothing', [
+        ...(running.length === 0 ? [] : [`${String(running.length)} processes run from the home`]),
+        ...(existsSync(layout.config) || existsSync(layout.state)
+          ? ['install created a state or config directory']
+          : []),
+      ]),
+    );
+
+    const target = join(layout.releases, version);
+    rmSync(join(target, 'bin', 'stendar-mcp-stdio'), { force: true });
+    writeFileSync(join(target, 'stray-file'), 'left behind\n');
+    const reinstall = await runRecorded(context, outputs, {
+      command: source,
+      args: ['install'],
+      home: layout.home,
+    });
+    context.writeEvidence(artifacts.reinstall, commandEvidence(reinstall));
+    results.push(
+      verdict('release-reinstall-restores-files', [
+        ...(reinstall.status === 0 && resultField(reinstall.stdout, 'kind') === 'reinstalled'
+          ? []
+          : [`reinstall exited ${String(reinstall.status)}`]),
+        ...(existsSync(join(target, 'bin', 'stendar-mcp-stdio'))
+          ? []
+          : ['reinstall did not restore the stendar-mcp-stdio launcher']),
+        ...(existsSync(join(target, 'stray-file')) ? ['reinstall kept a stray file'] : []),
+        ...(readdirSync(layout.releases).length === 1
+          ? []
+          : ['reinstall left another entry beside the release']),
+      ]),
+    );
+
+    results.push(await olderVersionRefusal(context, release, outputs));
+
+    const linked = join(layout.bin, 'stendar');
+    const setup = await runRecorded(context, outputs, {
+      command: linked,
+      args: [
+        'setup',
+        '--route',
+        'global',
+        '--recovery-codes',
+        'decline',
+        '--unlock-secret-fd',
+        '3',
+        '--automation',
+      ],
+      home: layout.home,
+      input: `${login}\n`,
+      inputDescriptor: `${unlock}\n`,
+    });
+    const refused = await runRecorded(context, outputs, {
+      command: linked,
+      args: ['uninstall'],
+      home: layout.home,
+    });
+    context.writeEvidence(artifacts.refusedUninstall, commandEvidence(refused));
+    results.push(
+      verdict('release-uninstall-refuses-running-daemon', [
+        ...(setup.status === 0
+          ? []
+          : [`setup in the installed home exited ${String(setup.status)}`]),
+        ...(refused.status === rejectionExitCode &&
+        resultField(refused.stdout, 'kind') === 'uninstall-refused' &&
+        resultField(refused.stdout, 'reason') === 'daemon-running'
+          ? []
+          : [`uninstall with a running daemon exited ${String(refused.status)}`]),
+        ...(existsSync(target) ? [] : ['the refused uninstall removed the release']),
+      ]),
+    );
+    const stopped = await runRecorded(context, outputs, {
+      command: linked,
+      args: ['daemon', 'stop'],
+      home: layout.home,
+    });
+    const stateBefore = entryNames(layout.state);
+    const configBefore = entryNames(layout.config);
+    const uninstall = await runRecorded(context, outputs, {
+      command: linked,
+      args: ['uninstall'],
+      home: layout.home,
+    });
+    context.writeEvidence(artifacts.uninstall, commandEvidence(uninstall));
+    results.push(
+      verdict('release-uninstall-keeps-state-and-config', [
+        ...(stopped.status === 0 ? [] : [`daemon stop exited ${String(stopped.status)}`]),
+        ...(uninstall.status === 0 && resultField(uninstall.stdout, 'kind') === 'uninstalled'
+          ? []
+          : [`uninstall exited ${String(uninstall.status)}`]),
+        ...[layout.releases, layout.current, ...launcherNames.map((name) => join(layout.bin, name))]
+          .filter((entry) => existsSync(entry) || entryIsLink(entry))
+          .map((entry) => `uninstall left ${entry}`),
+        ...(configBefore.includes('custody.json') ? [] : ['setup recorded no custody in config']),
+        ...(stateBefore.length > 0 ? [] : ['setup left no state']),
+        ...(JSON.stringify(entryNames(layout.state)) === JSON.stringify(stateBefore)
+          ? []
+          : ['uninstall changed the state directory']),
+        ...(JSON.stringify(entryNames(layout.config)) === JSON.stringify(configBefore)
+          ? []
+          : ['uninstall changed the config directory']),
+        ...[layout.state, layout.config]
+          .filter((entry) => !uninstall.stderr.includes(entry))
+          .map((entry) => `uninstall did not print the retained ${entry}`),
+        ...(uninstall.stderr.includes('Remove the stendar entry from each AI client')
+          ? []
+          : ['uninstall did not tell the user to remove the AI client entry']),
+      ]),
+    );
+    const repair = await runRecorded(context, outputs, {
+      command: source,
+      args: ['install'],
+      home: layout.home,
+    });
+    context.writeEvidence(artifacts.repair, commandEvidence(repair));
+    results.push(
+      verdict('release-install-repairs-kept-state', [
+        ...(repair.status === 0 && resultField(repair.stdout, 'kind') === 'repaired'
+          ? []
+          : [`install over the kept state exited ${String(repair.status)}`]),
+        ...(launcherNames.every((name) => existsSync(join(layout.bin, name)))
+          ? []
+          : ['install over the kept state did not link every launcher']),
+        ...(JSON.stringify(entryNames(layout.state)) === JSON.stringify(stateBefore)
+          ? []
+          : ['install over the kept state changed the state directory']),
+        ...(JSON.stringify(entryNames(layout.config)) === JSON.stringify(configBefore)
+          ? []
+          : ['install over the kept state changed the config directory']),
+        ...(repair.stderr.includes('Start the daemon with stendar daemon start.')
+          ? []
+          : ['install over the kept state did not say to start the daemon']),
+      ]),
+    );
+  } finally {
+    await runRecorded(context, outputs, {
+      command: source,
+      args: ['daemon', 'stop'],
+      home: layout.home,
+    });
+  }
+  const logs = ['daemon-stderr.log', 'runtime.log']
+    .map((name) => join(layout.state, name))
+    .filter((path) => existsSync(path))
+    .map((path) => readFileSync(path, 'utf8'));
+  const printed = [...outputs.flatMap((output) => [output.stdout, output.stderr]), ...logs];
+  results.push(
+    printed.some((text) => text.includes(login) || text.includes(unlock))
+      ? failed('release-install-secrets-unprinted', 'an output or log carried a passphrase')
+      : passed('release-install-secrets-unprinted'),
+  );
+  return results;
+};
+
+const mutation = async (context: ScenarioContext): Promise<readonly InvariantResult[]> => {
+  const release = context.installedRelease;
+  if (release === undefined) return notReached('the run named no installed release');
+  const layout = freshHome(context, 'release-home');
+  try {
+    return await releaseLifecycle(context, release, layout);
+  } finally {
+    rmSync(layout.home, { recursive: true, force: true });
+  }
+};
+
+export const releaseInstallScenario: ScenarioModule = {
+  name: 'release-install',
+  invariantIds: releaseInstallInvariants,
+  prerequisites: [],
+  entrypoints: ['bin/stendar', 'bin/stendar-mcp-stdio'],
+  applicability: {
+    local: true,
+    ci: ['ubuntu'],
+    build: 'installed',
+    platforms: ['linux'],
+    terminal: 'none',
+  },
+  artifacts: Object.values(artifacts),
+  ownedProcess: 'runner-daemon',
+  daemon: { kind: 'production-entry' },
+  phases: { mutation },
+};

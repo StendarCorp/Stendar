@@ -1,0 +1,191 @@
+import type { EventEmitter } from 'node:events';
+import { Readable, Writable } from 'node:stream';
+import type { ControllingTerminal } from '../src/integration/login-passphrase.js';
+import type { SecretInputStream } from '../src/integration/secret-input.js';
+
+export class UnreadInput extends Readable implements SecretInputStream {
+  reads = 0;
+  override _read(): void {
+    this.reads += 1;
+  }
+}
+
+export class StuckTerminal extends UnreadInput {
+  isRaw = false;
+  setRawMode(): this {
+    return this;
+  }
+}
+
+export class UnreadableTerminal extends UnreadInput {
+  isRaw = false;
+  setRawMode(mode: boolean): this {
+    this.isRaw = mode;
+    if (mode) setImmediate(() => this.destroy(new Error('EIO')));
+    return this;
+  }
+}
+
+export class UnrestorableTerminal extends UnreadInput {
+  isRaw = false;
+  constructor(typed: readonly string[]) {
+    super();
+    for (const line of typed) this.push(Buffer.from(`${line}\r`));
+  }
+  setRawMode(mode: boolean): this {
+    if (!mode) throw new Error('the terminal mode could not be restored');
+    this.isRaw = mode;
+    return this;
+  }
+}
+
+export const trackSecretAllocations = (secret: string) => {
+  const needle = Buffer.from(secret, 'utf8');
+  const copies: Buffer[] = [];
+  const allocate = Buffer.from;
+  const tracking = (...args: unknown[]): unknown => {
+    const made: unknown = Reflect.apply(allocate, Buffer, args);
+    if (Buffer.isBuffer(made) && made.includes(needle)) copies.push(made);
+    return made;
+  };
+  Reflect.set(Buffer, 'from', tracking);
+  return {
+    stop: (): void => {
+      Reflect.set(Buffer, 'from', allocate);
+    },
+    counts: () => ({
+      tracked: copies.length,
+      unwiped: copies.filter((copy) => copy.includes(needle)).length,
+    }),
+  };
+};
+
+export const trackSecretBuffers = (secret: string) => {
+  const needle = Buffer.from(secret, 'utf8');
+  const made: Buffer[] = [];
+  const originals = [
+    ['from', Buffer.from],
+    ['alloc', Buffer.alloc],
+    ['allocUnsafe', Buffer.allocUnsafe],
+    ['allocUnsafeSlow', Buffer.allocUnsafeSlow],
+    ['concat', Buffer.concat],
+  ] as const;
+  for (const [name, allocate] of originals) {
+    Reflect.set(Buffer, name, (...args: unknown[]): unknown => {
+      const buffer: unknown = Reflect.apply(allocate, Buffer, args);
+      if (Buffer.isBuffer(buffer) && buffer.byteLength >= needle.byteLength) made.push(buffer);
+      return buffer;
+    });
+  }
+  return {
+    stop: (): void => {
+      for (const [name, allocate] of originals) Reflect.set(Buffer, name, allocate);
+    },
+    holding: (): number => made.filter((buffer) => buffer.includes(needle)).length,
+  };
+};
+
+export class PipedInput extends Readable implements SecretInputStream {
+  private readonly pending: Buffer[];
+  constructor(
+    readonly chunks: readonly Buffer[],
+    private readonly after: 'end' | 'fail' | 'wait' = 'end',
+    arrival: 'buffered' | 'paced' = 'paced',
+  ) {
+    super();
+    this.pending = [...chunks];
+    if (arrival === 'buffered') for (const chunk of this.pending.splice(0)) this.push(chunk);
+  }
+  override _read(): void {
+    const chunk = this.pending.shift();
+    if (chunk !== undefined) this.push(chunk);
+    else if (this.after === 'end') this.push(null);
+    else if (this.after === 'fail') this.destroy(new Error('EIO'));
+  }
+  zeroed(): boolean {
+    return this.chunks.every((chunk) => chunk.every((byte) => byte === 0));
+  }
+}
+
+export class TypedTerminal extends Readable implements SecretInputStream {
+  isRaw = false;
+  readonly rawModes: boolean[] = [];
+  constructor(lines: readonly string[]) {
+    super();
+    for (const line of lines) this.push(Buffer.from(`${line}\r`));
+  }
+  override _read(): void {}
+  setRawMode(mode: boolean): this {
+    this.isRaw = mode;
+    this.rawModes.push(mode);
+    return this;
+  }
+}
+
+export const isAnswerEcho = (chunk: string): boolean => chunk.length === 1 || chunk === '\b \b';
+
+export const written = (onWrite: (chunk: string) => void = () => undefined) => {
+  let text = '';
+  const stream = new Writable({
+    write(chunk, _encoding, callback) {
+      text += String(chunk);
+      onWrite(String(chunk));
+      callback();
+    },
+  });
+  return { stream, text: () => text };
+};
+
+export const onceTheCommandReads = (stream: EventEmitter, typed: () => void): void => {
+  const reading = (event: string | symbol): void => {
+    if (event !== 'readable' && event !== 'data') return;
+    stream.off('newListener', reading);
+    setImmediate(typed);
+  };
+  stream.on('newListener', reading);
+};
+
+export class PromptedTerminal extends TypedTerminal {
+  private readonly answers: string[];
+  constructor(
+    answers: readonly string[],
+    private readonly afterLastAnswer: 'wait' | 'end' = 'wait',
+  ) {
+    super([]);
+    this.answers = [...answers];
+  }
+  answerPrompt(): void {
+    const answer = this.answers.shift();
+    onceTheCommandReads(this, () => {
+      if (answer !== undefined) this.push(Buffer.from(`${answer}\r`));
+      else if (this.afterLastAnswer === 'end') this.push(null);
+    });
+  }
+}
+
+export const terminalWritten = (onWrite: (chunk: string) => void = () => undefined) => {
+  const output = written(onWrite);
+  Object.assign(output.stream, { isTTY: true });
+  return output;
+};
+
+export const promptedTerminal = (lines: readonly string[]) => {
+  const input = new PromptedTerminal(lines);
+  const output = terminalWritten((chunk) => {
+    if (!isAnswerEcho(chunk)) input.answerPrompt();
+  });
+  return { input, output };
+};
+
+export const separateTerminal = (lines: readonly string[]) => {
+  const { input, output } = promptedTerminal(lines);
+  let released = 0;
+  const terminal: ControllingTerminal = {
+    input,
+    output: output.stream,
+    release: () => {
+      released += 1;
+    },
+  };
+  return { terminal, input, output, released: () => released };
+};

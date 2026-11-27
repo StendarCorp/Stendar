@@ -1,0 +1,2086 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawn, type ChildProcess } from 'node:child_process';
+import Database from 'better-sqlite3';
+import { Effect, Exit, Scope } from 'effect';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  LIFECYCLE_CAPABILITY_ACTIVATION,
+  LegacyStateLayout,
+  LineagePostureMismatch,
+  LineagePostureUnprepared,
+  OccupancyHeld,
+  OccupancyUnavailable,
+  defineMigrationSequence,
+  exchangeLifecycleCapabilityActivation,
+  observeTrustedTime,
+  readTrustedTime,
+  type MigrationDefinition,
+  type MigrationHistoryAuthorization,
+} from '@stendar/control/lifecycle';
+import {
+  LIFECYCLE_PERSISTENCE_DEFINITIONS,
+  LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS,
+  commitAdmissionEpoch,
+  readTrustedClockCheckpoint,
+  recordLineagePosture,
+  writeTrustedClockCheckpoint,
+} from '@stendar/control/lifecycle/assembly';
+import {
+  isObservedTrustedClockCheckpoint,
+  monotonicEpoch,
+  ResourceUnavailable,
+  StorageInitializationError,
+  StorageTransactionError,
+  type TrustedClockResource,
+} from '@stendar/control/resources';
+import {
+  PRODUCTION_PERSISTENCE_DEFINITIONS,
+  productionMigrationDefinitions,
+} from '../../src/composition/daemon.js';
+import {
+  activateLifecycle,
+  observeLifecycleTime,
+} from '../../src/composition/lifecycle-activation.js';
+import {
+  initializeFreshSqliteProductDatabase,
+  openSqliteProductDatabase,
+  type SqliteProductDatabaseResource,
+} from '../../src/adapters/sqlite-product-database.js';
+import { acquireSqliteStateDirectoryOccupancy } from '../../src/adapters/sqlite-state-occupancy.js';
+import {
+  RELEASED_MIGRATION_UNITS,
+  type ReleasedMigrationUnit,
+} from '../fixtures/redesign/released-migration-sequence.js';
+
+const temporaryDirectories: string[] = [];
+const childProcesses: ChildProcess[] = [];
+
+const temporaryState = () => {
+  const stateDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'stendar-activation-'));
+  temporaryDirectories.push(stateDirectory);
+  return {
+    stateDirectory,
+    productDatabasePath: path.join(stateDirectory, 'product.sqlite'),
+  };
+};
+
+const migrationDefinitionsFrom = (
+  resource: SqliteProductDatabaseResource,
+  definitions: readonly { readonly createStatement: string }[],
+  onApply?: () => void,
+): readonly MigrationDefinition[] =>
+  definitions.map(
+    (definition, index): MigrationDefinition => ({
+      kind: 'transactional',
+      id: `lifecycle-activation-${String(index + 1)}`,
+      compatibilityClass: 'backward_compatible',
+      semantics: 'lifecycle-activation-v1',
+      definition,
+      apply: (context) =>
+        Effect.try({
+          try: () => {
+            onApply?.();
+            resource.writeTransaction(context).execute(definition.createStatement);
+          },
+          catch: (cause) => new StorageTransactionError({ kind: 'operation-failed', cause }),
+        }),
+    }),
+  );
+
+const migrationDefinitions = (
+  resource: SqliteProductDatabaseResource,
+  onApply?: () => void,
+): readonly MigrationDefinition[] =>
+  migrationDefinitionsFrom(resource, LIFECYCLE_PERSISTENCE_DEFINITIONS, onApply);
+
+const postureMigrationDefinitions = (
+  resource: SqliteProductDatabaseResource,
+): readonly MigrationDefinition[] =>
+  migrationDefinitionsFrom(resource, [
+    ...LIFECYCLE_PERSISTENCE_DEFINITIONS,
+    ...LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS,
+  ]);
+
+const readPostureRows = (
+  databasePath: string,
+): readonly { singleton: number; posture: string; recorded_at: string }[] => {
+  const database = new Database(databasePath, { readonly: true, fileMustExist: true });
+  try {
+    const tableName = LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS[0].tableName;
+    const rows: readonly unknown[] = database
+      .prepare(`SELECT singleton, posture, recorded_at FROM ${tableName} ORDER BY singleton`)
+      .all();
+    return rows.map((row) => {
+      if (
+        typeof row !== 'object' ||
+        row === null ||
+        !('singleton' in row) ||
+        !('posture' in row) ||
+        !('recorded_at' in row) ||
+        typeof row.singleton !== 'number' ||
+        typeof row.posture !== 'string' ||
+        typeof row.recorded_at !== 'string'
+      ) {
+        throw new TypeError('invalid lineage posture row');
+      }
+      return { singleton: row.singleton, posture: row.posture, recorded_at: row.recorded_at };
+    });
+  } finally {
+    database.close();
+  }
+};
+
+const authorizationFor = (
+  sequence: Parameters<Parameters<typeof activateLifecycle>[0]['authorizeMigrations']>[0],
+): MigrationHistoryAuthorization => ({
+  rules: [null, ...sequence.heads].map((sourceHead, index) => ({
+    sourceHead,
+    targetHeads: sequence.heads.slice(index),
+    compatibilityClasses: ['backward_compatible'],
+    semantics: sequence.units.slice(index).map((unit) => unit.semantics),
+  })),
+});
+
+const clock = (
+  wallClockMilliseconds: number,
+  monotonicMilliseconds: number,
+  previous: {
+    readonly wallClockMilliseconds: number;
+    readonly monotonicMilliseconds: number;
+    readonly monotonicEpoch: ReturnType<typeof monotonicEpoch>;
+    readonly status: 'trusted' | 'clock_uncertain';
+    readonly lastTrustedWallClockMilliseconds: number;
+  } | null = null,
+  epoch = 'fixture-monotonic-epoch',
+): TrustedClockResource => ({
+  monotonicEpoch: () => Effect.succeed(monotonicEpoch(epoch)),
+  wallClockNow: () => Effect.succeed(wallClockMilliseconds),
+  monotonicNow: () => Effect.succeed(monotonicMilliseconds),
+  readCheckpoint: () => Effect.succeed(previous),
+  writeCheckpoint: () => Effect.void,
+});
+
+const digestDirectory = (directory: string): readonly { path: string; bytes: string }[] =>
+  fs
+    .readdirSync(directory, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => {
+      const relativePath = path.relative(directory, path.join(entry.parentPath, entry.name));
+      return {
+        path: relativePath,
+        bytes: fs.readFileSync(path.join(directory, relativePath)).toString('base64'),
+      };
+    })
+    .sort((left, right) => left.path.localeCompare(right.path));
+
+const digestPreexistingArtifacts = (
+  directory: string,
+): readonly { path: string; bytes: string }[] =>
+  digestDirectory(directory).filter((entry) => !entry.path.startsWith('occupancy.sqlite'));
+
+const runScoped = <A>(effect: Effect.Effect<A, unknown, Scope.Scope>): Promise<A> =>
+  Effect.runPromise(Effect.scoped(effect));
+
+const unreleasedPersistenceDefinition = {
+  factId: 'lifecycle.unreleased-fixture',
+  createStatement:
+    'CREATE TABLE IF NOT EXISTS stendar_lifecycle_unreleased_fixture (singleton INTEGER PRIMARY KEY)',
+};
+
+const releasedPrefixOf = async (
+  definitions: Parameters<typeof productionMigrationDefinitions>[0],
+): Promise<readonly ReleasedMigrationUnit[]> => {
+  const { productDatabasePath } = temporaryState();
+  await Effect.runPromise(
+    initializeFreshSqliteProductDatabase({ databasePath: productDatabasePath, busyTimeoutMs: 250 }),
+  );
+  return runScoped(
+    Effect.flatMap(
+      openSqliteProductDatabase({ databasePath: productDatabasePath, busyTimeoutMs: 250 }),
+      (resource) =>
+        resource.kind === 'healthy'
+          ? Effect.succeed(
+              defineMigrationSequence(productionMigrationDefinitions(definitions, resource))
+                .units.slice(0, RELEASED_MIGRATION_UNITS.length)
+                .flatMap(({ unitId }, index) => {
+                  const definition = definitions[index];
+                  return definition === undefined ? [] : [{ unitId, factId: definition.factId }];
+                }),
+            )
+          : Effect.fail(new Error('expected healthy product database')),
+    ),
+  );
+};
+
+afterEach(async () => {
+  for (const child of childProcesses.splice(0)) {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL');
+      await new Promise((resolve) => child.once('exit', resolve));
+    }
+  }
+  for (const directory of temporaryDirectories.splice(0)) {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+describe('lifecycle activation', () => {
+  it('restricts occupancy state before authoritative state opens', async () => {
+    const layout = temporaryState();
+    fs.mkdirSync(layout.stateDirectory, { recursive: true, mode: 0o755 });
+
+    const scope = await Effect.runPromise(Scope.make());
+    await Effect.runPromise(
+      acquireSqliteStateDirectoryOccupancy({
+        stateDirectory: layout.stateDirectory,
+        busyTimeoutMs: 250,
+      }).pipe(Effect.provideService(Scope.Scope, scope)),
+    );
+    try {
+      expect(fs.statSync(layout.stateDirectory).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(path.join(layout.stateDirectory, 'occupancy.sqlite')).mode & 0o777).toBe(
+        0o600,
+      );
+    } finally {
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+    }
+  });
+
+  it('the production migration sequence begins with the released M2 and M3 facts in their released order', async () => {
+    expect(await releasedPrefixOf(PRODUCTION_PERSISTENCE_DEFINITIONS)).toStrictEqual(
+      RELEASED_MIGRATION_UNITS,
+    );
+  });
+
+  it('a persistence definition inserted before the last released definition breaks the released migration prefix', async () => {
+    const lastReleased = RELEASED_MIGRATION_UNITS.length - 1;
+    expect(
+      await releasedPrefixOf([
+        ...PRODUCTION_PERSISTENCE_DEFINITIONS.slice(0, lastReleased),
+        unreleasedPersistenceDefinition,
+        ...PRODUCTION_PERSISTENCE_DEFINITIONS.slice(lastReleased),
+      ]),
+    ).not.toStrictEqual(RELEASED_MIGRATION_UNITS);
+  });
+
+  it('a persistence definition appended after the last released definition keeps the released migration prefix', async () => {
+    expect(
+      await releasedPrefixOf([
+        ...PRODUCTION_PERSISTENCE_DEFINITIONS,
+        unreleasedPersistenceDefinition,
+      ]),
+    ).toStrictEqual(RELEASED_MIGRATION_UNITS);
+  });
+
+  it('acquires occupancy before opening product state', async () => {
+    const state = temporaryState();
+    const events: string[] = [];
+    const storage = {
+      acquireOccupancy: (input: {
+        readonly stateDirectory: string;
+        readonly busyTimeoutMs: number;
+      }) =>
+        Effect.tap(acquireSqliteStateDirectoryOccupancy(input), () =>
+          Effect.sync(() => events.push('occupancy')),
+        ),
+      productDatabaseExists: (databasePath: string) => fs.existsSync(databasePath),
+      inspectLegacyLayout: () => Effect.succeed(false),
+      inspectLineagePosture: () =>
+        Effect.sync(() => {
+          events.push('posture');
+          return 'fresh' as const;
+        }),
+      initializeProductDatabase: initializeFreshSqliteProductDatabase,
+      openProductDatabase: (input: {
+        readonly databasePath: string;
+        readonly busyTimeoutMs: number;
+      }) =>
+        Effect.tap(openSqliteProductDatabase(input), () =>
+          Effect.sync(() => events.push('product-open')),
+        ),
+    };
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions: (resource) =>
+          migrationDefinitions(resource, () => events.push('migration')),
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.UTC(2026, 8, 21), 1_000),
+        storage,
+        mintInstanceId: () => 'ordering-instance',
+      }),
+    );
+
+    expect(events[0]).toBe('occupancy');
+    expect(events[1]).toBe('product-open');
+  });
+
+  it('commits a distinct admission epoch while retaining previous epochs as history', async () => {
+    const state = temporaryState();
+    const first = await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.UTC(2026, 8, 21), 1_000),
+        mintInstanceId: () => 'instance-one',
+      }),
+    );
+    const second = await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.UTC(2026, 8, 21, 0, 0, 1), 2_000),
+        mintInstanceId: () => 'instance-two',
+      }),
+    );
+    const rows = new Database(state.productDatabasePath, { readonly: true })
+      .prepare('SELECT epoch, instance_id FROM stendar_lifecycle_admission_epochs ORDER BY epoch')
+      .all();
+
+    expect(first.admissionEpoch).toMatchObject({ epoch: 1, instanceId: 'instance-one' });
+    expect(second.admissionEpoch).toMatchObject({ epoch: 2, instanceId: 'instance-two' });
+    expect(rows).toEqual([
+      { epoch: 1, instance_id: 'instance-one' },
+      { epoch: 2, instance_id: 'instance-two' },
+    ]);
+  });
+
+  it('records the M2 capability families as active and every unavailable family with its restoring unit', async () => {
+    const state = temporaryState();
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.UTC(2026, 8, 21), 1_000),
+        mintInstanceId: () => 'capability-instance',
+      }),
+    );
+    const database = new Database(state.productDatabasePath, { readonly: true });
+    const rows = database
+      .prepare(
+        'SELECT family, status, restoring_unit FROM stendar_lifecycle_capability_activations ORDER BY family',
+      )
+      .all();
+    database.close();
+
+    expect(rows).toEqual([
+      { family: 'access-review', status: 'unavailable', restoring_unit: 'M15' },
+      { family: 'actions', status: 'unavailable', restoring_unit: 'M3' },
+      { family: 'agent-interfaces', status: 'active', restoring_unit: null },
+      { family: 'audit', status: 'active', restoring_unit: null },
+      { family: 'authority', status: 'active', restoring_unit: null },
+      { family: 'books', status: 'unavailable', restoring_unit: 'M3' },
+      { family: 'connector-sync', status: 'unavailable', restoring_unit: 'M4' },
+      { family: 'discovery', status: 'active', restoring_unit: null },
+      { family: 'evidence-export-requests', status: 'unavailable', restoring_unit: 'M15' },
+      { family: 'governance-acknowledgment', status: 'active', restoring_unit: null },
+      { family: 'holds', status: 'unavailable', restoring_unit: 'M15' },
+      { family: 'identity', status: 'active', restoring_unit: null },
+      { family: 'lifecycle', status: 'active', restoring_unit: null },
+      { family: 'pairing-relay', status: 'unavailable', restoring_unit: 'M14' },
+      { family: 'policy', status: 'unavailable', restoring_unit: 'M3' },
+      { family: 'provider-credentials', status: 'unavailable', restoring_unit: 'M4' },
+      { family: 'standing-authorizations', status: 'unavailable', restoring_unit: 'M3' },
+      { family: 'wallets', status: 'unavailable', restoring_unit: 'M7' },
+      { family: 'workflows', status: 'unavailable', restoring_unit: 'M6' },
+    ]);
+  });
+
+  it('preserves a persisted clock_uncertain checkpoint through activation when the clock reports no previous checkpoint', async () => {
+    const state = temporaryState();
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.UTC(2026, 8, 21), 1_000),
+        mintInstanceId: () => 'trusted-instance',
+      }),
+    );
+    const seeded = new Database(state.productDatabasePath);
+    seeded
+      .prepare(
+        "UPDATE stendar_lifecycle_trusted_time_checkpoints SET status = 'clock_uncertain' WHERE singleton = 1",
+      )
+      .run();
+    seeded.close();
+
+    const activation = await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.UTC(2026, 8, 21, 0, 0, 2), 50, null, 'new-process-epoch'),
+        mintInstanceId: () => 'restart-instance',
+      }),
+    );
+    const database = new Database(state.productDatabasePath, { readonly: true });
+    const checkpoint = database
+      .prepare(
+        'SELECT status, monotonic_epoch, last_trusted_wall_clock_milliseconds FROM stendar_lifecycle_trusted_time_checkpoints WHERE singleton = 1',
+      )
+      .get();
+    database.close();
+
+    expect(activation.trustedTime.status).toBe('clock_uncertain');
+    expect(activation.trustedTime.timeDrivenAuthorityTransitionsAllowed).toBe(false);
+    expect(checkpoint).toEqual({
+      status: 'clock_uncertain',
+      monotonic_epoch: 'new-process-epoch',
+      last_trusted_wall_clock_milliseconds: Date.UTC(2026, 8, 21),
+    });
+  });
+
+  it('does not advance the trusted-time checkpoint when admission epoch persistence fails', async () => {
+    const state = temporaryState();
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.UTC(2026, 8, 21), 1_000),
+        mintInstanceId: () => 'duplicate-instance',
+      }),
+    );
+    const result = await runScoped(
+      Effect.result(
+        activateLifecycle({
+          ...state,
+          busyTimeoutMs: 100,
+          migrationDefinitions,
+          authorizeMigrations: authorizationFor,
+          clock: clock(Date.UTC(2026, 8, 21, 0, 0, 5), 5_000, {
+            wallClockMilliseconds: Date.UTC(2026, 8, 21),
+            monotonicMilliseconds: 1_000,
+            monotonicEpoch: monotonicEpoch('fixture-monotonic-epoch'),
+            status: 'trusted',
+            lastTrustedWallClockMilliseconds: Date.UTC(2026, 8, 21),
+          }),
+          mintInstanceId: () => 'duplicate-instance',
+        }),
+      ),
+    );
+    const database = new Database(state.productDatabasePath, { readonly: true });
+    const checkpoint = database
+      .prepare(
+        'SELECT wall_clock_milliseconds, monotonic_milliseconds FROM stendar_lifecycle_trusted_time_checkpoints WHERE singleton = 1',
+      )
+      .get();
+    database.close();
+
+    expect(result._tag).toBe('Failure');
+    expect(checkpoint).toEqual({
+      wall_clock_milliseconds: Date.UTC(2026, 8, 21),
+      monotonic_milliseconds: 1_000,
+    });
+  });
+
+  it('keeps a stored high-water mark when a later checkpoint write is lower', async () => {
+    const state = temporaryState();
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(5_000, 10),
+        mintInstanceId: () => 'high-water-instance',
+      }),
+    );
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const opened = yield* openSqliteProductDatabase({
+            databasePath: state.productDatabasePath,
+            busyTimeoutMs: 100,
+          });
+          if (opened.kind !== 'healthy') throw new Error('product database is damaged');
+          const access = {
+            queryRows: (
+              context: Parameters<typeof opened.readTransaction>[0],
+              sql: string,
+              parameters?: readonly unknown[],
+            ) => opened.readTransaction(context).queryRows(sql, parameters),
+            execute: (
+              context: Parameters<typeof opened.writeTransaction>[0],
+              sql: string,
+              parameters?: readonly unknown[],
+            ) => opened.writeTransaction(context).execute(sql, parameters),
+          };
+          const lower = observeTrustedTime({
+            previous: null,
+            wallClockMilliseconds: 1_000,
+            monotonicMilliseconds: 20,
+            monotonicEpoch: monotonicEpoch('later-epoch'),
+          });
+          yield* opened.write((context) =>
+            Effect.sync(() => {
+              writeTrustedClockCheckpoint(context, { access, checkpoint: lower.checkpoint });
+            }),
+          );
+          const row = yield* opened.read((context) =>
+            Effect.sync(() => readTrustedClockCheckpoint(context, { access })),
+          );
+          if (row === null) throw new Error('trusted clock checkpoint is missing');
+          expect(row.wallClockMilliseconds).toBe(1_000);
+          expect(row.monotonicMilliseconds).toBe(20);
+          expect(row.lastTrustedWallClockMilliseconds).toBe(5_000);
+          expect(row.status).toBe('trusted');
+        }),
+      ),
+    );
+  });
+
+  it('leaves the trusted-time row unchanged when the checkpoint read fails', async () => {
+    const state = temporaryState();
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(8_000, 40),
+        mintInstanceId: () => 'failed-read-instance',
+      }),
+    );
+    const database = new Database(state.productDatabasePath, { readonly: true });
+    const before = database
+      .prepare(
+        'SELECT wall_clock_milliseconds, monotonic_milliseconds, monotonic_epoch, status, last_trusted_wall_clock_milliseconds FROM stendar_lifecycle_trusted_time_checkpoints WHERE singleton = 1',
+      )
+      .get();
+    database.close();
+    const observation = await Effect.runPromise(
+      readTrustedTime({
+        ...clock(9_000, 80),
+        readCheckpoint: () =>
+          Effect.fail(
+            new ResourceUnavailable({
+              resource: 'trusted-clock-checkpoint',
+              cause: 'checkpoint read failed',
+            }),
+          ),
+      }),
+    );
+    const afterDatabase = new Database(state.productDatabasePath, { readonly: true });
+    const after = afterDatabase
+      .prepare(
+        'SELECT wall_clock_milliseconds, monotonic_milliseconds, monotonic_epoch, status, last_trusted_wall_clock_milliseconds FROM stendar_lifecycle_trusted_time_checkpoints WHERE singleton = 1',
+      )
+      .get();
+    afterDatabase.close();
+    expect(observation).toMatchObject({
+      status: 'clock_uncertain',
+      uncertainty: 'stabilizing',
+      retryAfterMilliseconds: 60_000,
+      checkpoint: {
+        wallClockMilliseconds: 0,
+        monotonicMilliseconds: 0,
+        lastTrustedWallClockMilliseconds: 0,
+      },
+    });
+    expect(isObservedTrustedClockCheckpoint(observation.checkpoint)).toBe(false);
+    expect(after).toEqual(before);
+  });
+
+  it('rejects an unsealed copy of an observed checkpoint', async () => {
+    const state = temporaryState();
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(4_000, 15),
+        mintInstanceId: () => 'unsealed-instance',
+      }),
+    );
+    const sealed = observeTrustedTime({
+      previous: null,
+      wallClockMilliseconds: 3_000,
+      monotonicMilliseconds: 12,
+      monotonicEpoch: monotonicEpoch('copy-epoch'),
+    }).checkpoint;
+    const copy = { ...sealed };
+    expect(isObservedTrustedClockCheckpoint(sealed)).toBe(true);
+    expect(isObservedTrustedClockCheckpoint(copy)).toBe(false);
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const opened = yield* openSqliteProductDatabase({
+            databasePath: state.productDatabasePath,
+            busyTimeoutMs: 100,
+          });
+          if (opened.kind !== 'healthy') throw new Error('product database is damaged');
+          const access = {
+            queryRows: (
+              context: Parameters<typeof opened.readTransaction>[0],
+              sql: string,
+              parameters?: readonly unknown[],
+            ) => opened.readTransaction(context).queryRows(sql, parameters),
+            execute: (
+              context: Parameters<typeof opened.writeTransaction>[0],
+              sql: string,
+              parameters?: readonly unknown[],
+            ) => opened.writeTransaction(context).execute(sql, parameters),
+          };
+          const refused = yield* Effect.exit(
+            opened.write((context) =>
+              Effect.try({
+                try: () => {
+                  writeTrustedClockCheckpoint(context, { access, checkpoint: copy });
+                },
+                catch: (cause) => cause,
+              }),
+            ),
+          );
+          expect(refused._tag).toBe('Failure');
+        }),
+      ),
+    );
+    const database = new Database(state.productDatabasePath, { readonly: true });
+    const row = database
+      .prepare(
+        'SELECT wall_clock_milliseconds, last_trusted_wall_clock_milliseconds FROM stendar_lifecycle_trusted_time_checkpoints WHERE singleton = 1',
+      )
+      .get();
+    database.close();
+    expect(row).toEqual({
+      wall_clock_milliseconds: 4_000,
+      last_trusted_wall_clock_milliseconds: 4_000,
+    });
+  });
+
+  it('applies trusted-time observation on periodic ticks and persists the resulting checkpoint', async () => {
+    let written:
+      | {
+          readonly wallClockMilliseconds: number;
+          readonly monotonicMilliseconds: number;
+          readonly monotonicEpoch: string;
+          readonly status: 'trusted' | 'clock_uncertain';
+          readonly lastTrustedWallClockMilliseconds: number;
+        }
+      | undefined;
+    const observation = await Effect.runPromise(
+      observeLifecycleTime({
+        clock: {
+          ...clock(71_000, 63_000, {
+            wallClockMilliseconds: 10_000,
+            monotonicMilliseconds: 2_000,
+            monotonicEpoch: monotonicEpoch('fixture-monotonic-epoch'),
+            status: 'trusted',
+            lastTrustedWallClockMilliseconds: 10_000,
+          }),
+          writeCheckpoint: (checkpoint) =>
+            Effect.sync(() => {
+              written = checkpoint;
+            }),
+        },
+      }),
+    );
+
+    expect(observation.hostResumed).toBe(true);
+    expect(written).toEqual(observation.checkpoint);
+  });
+
+  it.each(['database', 'jsonl', 'runtime-state'] as const)(
+    'refuses a legacy %s layout without changing pre-existing directory artifacts',
+    async (kind) => {
+      const state = temporaryState();
+      if (kind === 'database') {
+        const database = new Database(state.productDatabasePath);
+        database.exec('CREATE TABLE legacy_accounts (id TEXT PRIMARY KEY)');
+        database.close();
+      } else if (kind === 'jsonl') {
+        fs.writeFileSync(path.join(state.stateDirectory, 'audit.v1.jsonl'), '{"legacy":true}\n');
+      } else {
+        const database = new Database(path.join(state.stateDirectory, 'runtime-state.v1.sqlite'));
+        database.exec('CREATE TABLE users (id TEXT PRIMARY KEY)');
+        database.close();
+      }
+      const before = digestPreexistingArtifacts(state.stateDirectory);
+      const result = await runScoped(
+        Effect.result(
+          activateLifecycle({
+            ...state,
+            busyTimeoutMs: 100,
+            migrationDefinitions: () => [
+              {
+                kind: 'transactional',
+                id: 'unreached',
+                compatibilityClass: 'backward_compatible',
+                semantics: 'unreached-v1',
+                definition: {},
+                apply: () => Effect.void,
+              },
+            ],
+            authorizeMigrations: () => ({
+              rules: [
+                {
+                  sourceHead: null,
+                  targetHeads: [],
+                  compatibilityClasses: [],
+                  semantics: [],
+                },
+              ],
+            }),
+            clock: clock(Date.UTC(2026, 8, 21), 1_000),
+          }),
+        ),
+      );
+
+      expect(result._tag).toBe('Failure');
+      if (result._tag === 'Failure') {
+        expect(result.failure).toBeInstanceOf(LegacyStateLayout);
+      }
+      expect(digestPreexistingArtifacts(state.stateDirectory)).toEqual(before);
+      expect(fs.existsSync(state.productDatabasePath)).toBe(kind === 'database');
+    },
+  );
+
+  it('refuses a legacy database when exchangeLifecycle is set and leaves pre-existing files unchanged', async () => {
+    const state = temporaryState();
+    const database = new Database(state.productDatabasePath);
+    database.exec('CREATE TABLE legacy_accounts (id TEXT PRIMARY KEY)');
+    database.close();
+    const before = digestPreexistingArtifacts(state.stateDirectory);
+    const result = await runScoped(
+      Effect.result(
+        activateLifecycle({
+          ...state,
+          busyTimeoutMs: 100,
+          migrationDefinitions: postureMigrationDefinitions,
+          authorizeMigrations: authorizationFor,
+          clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+          mintInstanceId: () => 'verification-instance',
+          exchangeLifecycle: { lineagePosture: 'verification_fixture' },
+        }),
+      ),
+    );
+
+    expect(result._tag).toBe('Failure');
+    if (result._tag === 'Failure') {
+      expect(result.failure).toBeInstanceOf(LegacyStateLayout);
+    }
+    expect(digestPreexistingArtifacts(state.stateDirectory)).toEqual(before);
+    const opened = new Database(state.productDatabasePath, { readonly: true });
+    try {
+      expect(
+        opened
+          .prepare(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+          )
+          .all(),
+      ).toEqual([{ name: 'legacy_accounts' }]);
+    } finally {
+      opened.close();
+    }
+  });
+
+  it('refuses activation over an orphan product WAL with the typed storage error and creates no product database', async () => {
+    const state = temporaryState();
+    const source = temporaryState();
+    const sourceDatabase = new Database(source.productDatabasePath);
+    try {
+      sourceDatabase.pragma('journal_mode = WAL');
+      sourceDatabase.pragma('wal_autocheckpoint = 0');
+      sourceDatabase.exec('CREATE TABLE committed_values (id INTEGER PRIMARY KEY)');
+      sourceDatabase.exec('INSERT INTO committed_values (id) VALUES (1)');
+      fs.copyFileSync(`${source.productDatabasePath}-wal`, `${state.productDatabasePath}-wal`);
+    } finally {
+      sourceDatabase.close();
+    }
+    const before = digestPreexistingArtifacts(state.stateDirectory);
+
+    const result = await runScoped(
+      Effect.result(
+        activateLifecycle({
+          ...state,
+          busyTimeoutMs: 100,
+          migrationDefinitions,
+          authorizeMigrations: authorizationFor,
+          clock: clock(Date.UTC(2026, 8, 21), 1_000),
+        }),
+      ),
+    );
+
+    expect(result._tag).toBe('Failure');
+    if (result._tag === 'Failure') {
+      expect(result.failure).toBeInstanceOf(StorageInitializationError);
+      expect(result.failure).toMatchObject({
+        reason: 'already-exists',
+        path: `${state.productDatabasePath}-wal`,
+      });
+    }
+    expect(fs.existsSync(state.productDatabasePath)).toBe(false);
+    expect(digestPreexistingArtifacts(state.stateDirectory)).toEqual(before);
+  });
+
+  it('reports unreadable product state as an occupancy dependency failure instead of legacy layout', async () => {
+    const state = temporaryState();
+    fs.mkdirSync(state.productDatabasePath);
+    const result = await runScoped(
+      Effect.result(
+        activateLifecycle({
+          ...state,
+          busyTimeoutMs: 100,
+          migrationDefinitions,
+          authorizeMigrations: authorizationFor,
+          clock: clock(Date.UTC(2026, 8, 21), 1_000),
+        }),
+      ),
+    );
+
+    expect(result._tag).toBe('Failure');
+    if (result._tag === 'Failure') {
+      expect(result.failure).toBeInstanceOf(OccupancyUnavailable);
+    }
+  });
+
+  it('reports OccupancyHeld to a second process and reacquires immediately after SIGKILL', async () => {
+    const state = temporaryState();
+    const moduleUrl = new URL('../../dist/adapters/sqlite-state-occupancy.js', import.meta.url);
+    const child = spawn(
+      process.execPath,
+      [
+        '--input-type=module',
+        '--eval',
+        `import { Effect } from 'effect'; import { acquireSqliteStateDirectoryOccupancy } from ${JSON.stringify(moduleUrl.href)}; const timer = setInterval(() => {}, 1000); await Effect.runPromise(Effect.scoped(Effect.flatMap(acquireSqliteStateDirectoryOccupancy({ stateDirectory: ${JSON.stringify(state.stateDirectory)}, busyTimeoutMs: 100 }), () => Effect.flatMap(Effect.sync(() => process.stdout.write('locked\\n')), () => Effect.promise(() => new Promise(() => {})))))); clearInterval(timer);`,
+      ],
+      {
+        cwd: path.dirname(fileURLToPath(import.meta.url)),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+    childProcesses.push(child);
+    await new Promise<void>((resolve, reject) => {
+      let stderr = '';
+      child.stderr?.on('data', (chunk) => {
+        stderr += String(chunk);
+      });
+      child.stdout?.once('data', () => resolve());
+      child.once('error', reject);
+      child.once('exit', (code) =>
+        reject(new Error(`occupancy child exited early: ${String(code)} ${stderr}`)),
+      );
+    });
+    const held = await Effect.runPromise(
+      Effect.result(
+        Effect.scoped(
+          acquireSqliteStateDirectoryOccupancy({
+            stateDirectory: state.stateDirectory,
+            busyTimeoutMs: 50,
+          }),
+        ),
+      ),
+    );
+    child.kill('SIGKILL');
+    await new Promise((resolve) => child.once('exit', resolve));
+    const acquired = await Effect.runPromise(
+      Effect.scoped(
+        acquireSqliteStateDirectoryOccupancy({
+          stateDirectory: state.stateDirectory,
+          busyTimeoutMs: 100,
+        }),
+      ),
+    );
+
+    expect(held._tag).toBe('Failure');
+    if (held._tag === 'Failure') {
+      expect(held.failure).toBeInstanceOf(OccupancyHeld);
+    }
+    expect(acquired.databasePath).toBe(path.join(state.stateDirectory, 'occupancy.sqlite'));
+  });
+
+  it('reports OccupancyHeld without unlinking occupancy.sqlite while the first acquire holds its scope', async () => {
+    const state = temporaryState();
+    const occupancyPath = path.join(state.stateDirectory, 'occupancy.sqlite');
+    let releaseWinner!: () => void;
+    const winnerHeld = new Promise<void>((resolve) => {
+      releaseWinner = resolve;
+    });
+    const winner = Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(
+          acquireSqliteStateDirectoryOccupancy({
+            stateDirectory: state.stateDirectory,
+            busyTimeoutMs: 100,
+          }),
+          () => Effect.promise(() => winnerHeld),
+        ),
+      ),
+    );
+    try {
+      const loser = await Effect.runPromise(
+        Effect.result(
+          Effect.scoped(
+            acquireSqliteStateDirectoryOccupancy({
+              stateDirectory: state.stateDirectory,
+              busyTimeoutMs: 50,
+            }),
+          ),
+        ),
+      );
+      const third = await Effect.runPromise(
+        Effect.result(
+          Effect.scoped(
+            acquireSqliteStateDirectoryOccupancy({
+              stateDirectory: state.stateDirectory,
+              busyTimeoutMs: 50,
+            }),
+          ),
+        ),
+      );
+
+      expect(loser._tag).toBe('Failure');
+      if (loser._tag === 'Failure') {
+        expect(loser.failure).toBeInstanceOf(OccupancyHeld);
+      }
+      expect(third._tag).toBe('Failure');
+      if (third._tag === 'Failure') {
+        expect(third.failure).toBeInstanceOf(OccupancyHeld);
+      }
+      expect(fs.existsSync(occupancyPath)).toBe(true);
+    } finally {
+      releaseWinner();
+      await winner;
+    }
+  });
+
+  it('retains occupancy artifacts after successful activation', async () => {
+    const activated = temporaryState();
+    await runScoped(
+      activateLifecycle({
+        ...activated,
+        busyTimeoutMs: 100,
+        migrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.UTC(2026, 8, 21), 1_000),
+      }),
+    );
+
+    expect(fs.existsSync(path.join(activated.stateDirectory, 'occupancy.sqlite'))).toBe(true);
+  });
+
+  it('keeps occupancy.sqlite after activation refusal so a later acquire locks the same inode', async () => {
+    const refused = temporaryState();
+    fs.writeFileSync(path.join(refused.stateDirectory, 'audit.v1.jsonl'), '{"legacy":true}\n');
+    await runScoped(
+      Effect.result(
+        activateLifecycle({
+          ...refused,
+          busyTimeoutMs: 100,
+          migrationDefinitions,
+          authorizeMigrations: authorizationFor,
+          clock: clock(Date.UTC(2026, 8, 21), 1_000),
+        }),
+      ),
+    );
+    const occupancyPath = path.join(refused.stateDirectory, 'occupancy.sqlite');
+    expect(fs.existsSync(occupancyPath)).toBe(true);
+    const firstInode = fs.statSync(occupancyPath).ino;
+    const acquired = await Effect.runPromise(
+      Effect.scoped(
+        acquireSqliteStateDirectoryOccupancy({
+          stateDirectory: refused.stateDirectory,
+          busyTimeoutMs: 100,
+        }),
+      ),
+    );
+
+    expect(acquired.databasePath).toBe(occupancyPath);
+    expect(fs.statSync(occupancyPath).ino).toBe(firstInode);
+  });
+
+  it('rejects duplicate capability families before committing an admission epoch', async () => {
+    const state = temporaryState();
+    await Effect.runPromise(
+      initializeFreshSqliteProductDatabase({
+        databasePath: state.productDatabasePath,
+        busyTimeoutMs: 100,
+      }),
+    );
+    const result = await Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(
+          openSqliteProductDatabase({
+            databasePath: state.productDatabasePath,
+            busyTimeoutMs: 100,
+          }),
+          (resource) => {
+            if (resource.kind !== 'healthy') {
+              return Effect.fail(new Error('expected healthy product database'));
+            }
+            return Effect.flatMap(
+              resource.write((context) =>
+                Effect.sync(() => {
+                  for (const definition of LIFECYCLE_PERSISTENCE_DEFINITIONS) {
+                    resource.writeTransaction(context).execute(definition.createStatement);
+                  }
+                }),
+              ),
+              () =>
+                Effect.result(
+                  resource.write((context) =>
+                    Effect.try({
+                      try: () =>
+                        commitAdmissionEpoch(context, {
+                          access: {
+                            queryValue: (transactionContext, sql, parameters) =>
+                              resource
+                                .writeTransaction(transactionContext)
+                                .queryValue(sql, parameters),
+                            execute: (transactionContext, sql, parameters) =>
+                              resource
+                                .writeTransaction(transactionContext)
+                                .execute(sql, parameters),
+                          },
+                          instanceId: 'duplicate-family-instance',
+                          recordedAt: '2026-09-21T00:00:00.000Z',
+                          activations: [
+                            LIFECYCLE_CAPABILITY_ACTIVATION[0],
+                            LIFECYCLE_CAPABILITY_ACTIVATION[0],
+                          ],
+                        }),
+                      catch: (cause) =>
+                        new StorageTransactionError({ kind: 'operation-failed', cause }),
+                    }),
+                  ),
+                ),
+            );
+          },
+        ),
+      ),
+    );
+
+    expect(result._tag).toBe('Failure');
+    const database = new Database(state.productDatabasePath, { readonly: true });
+    expect(
+      database.prepare('SELECT COUNT(*) AS count FROM stendar_lifecycle_admission_epochs').get(),
+    ).toEqual({ count: 0 });
+    database.close();
+  });
+
+  it('records verification_fixture on a fresh lineage and leaves that row unchanged when the same posture activates again', async () => {
+    const state = temporaryState();
+    const recordedAt = '2026-09-21T00:00:00.000Z';
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions: postureMigrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.parse(recordedAt), 1_000),
+        mintInstanceId: () => 'verification-instance',
+        exchangeLifecycle: { lineagePosture: 'verification_fixture' },
+      }),
+    );
+
+    expect(readPostureRows(state.productDatabasePath)).toEqual([
+      { singleton: 1, posture: 'verification_fixture', recorded_at: recordedAt },
+    ]);
+
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions: postureMigrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.parse('2026-09-21T00:01:00.000Z'), 61_000),
+        mintInstanceId: () => 'verification-instance-again',
+        exchangeLifecycle: { lineagePosture: 'verification_fixture' },
+      }),
+    );
+
+    expect(readPostureRows(state.productDatabasePath)).toEqual([
+      { singleton: 1, posture: 'verification_fixture', recorded_at: recordedAt },
+    ]);
+  });
+
+  it('rejects a verification lineage activated as ordinary and leaves pre-existing files unchanged', async () => {
+    const state = temporaryState();
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions: postureMigrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+        mintInstanceId: () => 'verification-instance',
+        exchangeLifecycle: { lineagePosture: 'verification_fixture' },
+      }),
+    );
+    const before = digestPreexistingArtifacts(state.stateDirectory);
+    const result = await runScoped(
+      Effect.result(
+        activateLifecycle({
+          ...state,
+          busyTimeoutMs: 100,
+          migrationDefinitions: postureMigrationDefinitions,
+          authorizeMigrations: authorizationFor,
+          clock: clock(Date.parse('2026-09-21T00:01:00.000Z'), 61_000),
+          mintInstanceId: () => 'ordinary-instance',
+          exchangeLifecycle: { lineagePosture: 'ordinary' },
+        }),
+      ),
+    );
+
+    expect(result._tag).toBe('Failure');
+    if (result._tag === 'Failure') {
+      expect(result.failure).toBeInstanceOf(LineagePostureMismatch);
+      if (result.failure instanceof LineagePostureMismatch) {
+        expect(result.failure.requested).toBe('ordinary');
+        expect(result.failure.recorded).toBe('verification_fixture');
+        expect(result.failure.stateDirectory).toBe(state.stateDirectory);
+      }
+    }
+    expect(digestPreexistingArtifacts(state.stateDirectory)).toEqual(before);
+    expect(readPostureRows(state.productDatabasePath)).toEqual([
+      {
+        singleton: 1,
+        posture: 'verification_fixture',
+        recorded_at: '2026-09-21T00:00:00.000Z',
+      },
+    ]);
+  });
+
+  it('rejects an ordinary lineage activated as verification_fixture and leaves pre-existing files unchanged', async () => {
+    const state = temporaryState();
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions: postureMigrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+        mintInstanceId: () => 'ordinary-instance',
+        exchangeLifecycle: { lineagePosture: 'ordinary' },
+      }),
+    );
+    const before = digestPreexistingArtifacts(state.stateDirectory);
+    const result = await runScoped(
+      Effect.result(
+        activateLifecycle({
+          ...state,
+          busyTimeoutMs: 100,
+          migrationDefinitions: postureMigrationDefinitions,
+          authorizeMigrations: authorizationFor,
+          clock: clock(Date.parse('2026-09-21T00:01:00.000Z'), 61_000),
+          mintInstanceId: () => 'verification-instance',
+          exchangeLifecycle: { lineagePosture: 'verification_fixture' },
+        }),
+      ),
+    );
+
+    expect(result._tag).toBe('Failure');
+    if (result._tag === 'Failure') {
+      expect(result.failure).toBeInstanceOf(LineagePostureMismatch);
+      if (result.failure instanceof LineagePostureMismatch) {
+        expect(result.failure.requested).toBe('verification_fixture');
+        expect(result.failure.recorded).toBe('ordinary');
+      }
+    }
+    expect(digestPreexistingArtifacts(state.stateDirectory)).toEqual(before);
+  });
+
+  it('records ordinary for a lineage with migration history and no posture table once the posture definition is appended', async () => {
+    const state = temporaryState();
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+        mintInstanceId: () => 'm2-instance',
+      }),
+    );
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions: postureMigrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.parse('2026-09-21T00:02:00.000Z'), 120_000),
+        mintInstanceId: () => 'ordinary-instance',
+        exchangeLifecycle: { lineagePosture: 'ordinary' },
+      }),
+    );
+
+    expect(readPostureRows(state.productDatabasePath)).toEqual([
+      { singleton: 1, posture: 'ordinary', recorded_at: '2026-09-21T00:02:00.000Z' },
+    ]);
+  });
+
+  it('rejects a lineage with migration history and no posture table when activated as verification_fixture before writing the posture table', async () => {
+    const state = temporaryState();
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+        mintInstanceId: () => 'm2-instance',
+      }),
+    );
+    const before = digestPreexistingArtifacts(state.stateDirectory);
+    const result = await runScoped(
+      Effect.result(
+        activateLifecycle({
+          ...state,
+          busyTimeoutMs: 100,
+          migrationDefinitions: postureMigrationDefinitions,
+          authorizeMigrations: authorizationFor,
+          clock: clock(Date.parse('2026-09-21T00:02:00.000Z'), 120_000),
+          mintInstanceId: () => 'verification-instance',
+          exchangeLifecycle: { lineagePosture: 'verification_fixture' },
+        }),
+      ),
+    );
+
+    expect(result._tag).toBe('Failure');
+    if (result._tag === 'Failure') {
+      expect(result.failure).toBeInstanceOf(LineagePostureMismatch);
+      if (result.failure instanceof LineagePostureMismatch) {
+        expect(result.failure.recorded).toBe('ordinary');
+        expect(result.failure.requested).toBe('verification_fixture');
+      }
+    }
+    expect(digestPreexistingArtifacts(state.stateDirectory)).toEqual(before);
+    const database = new Database(state.productDatabasePath, { readonly: true });
+    try {
+      expect(
+        database
+          .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = ?")
+          .all(LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS[0].tableName),
+      ).toEqual([]);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('does not inspect or create the lineage posture table when exchangeLifecycle is omitted', async () => {
+    const state = temporaryState();
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+        mintInstanceId: () => 'm2-instance',
+        storage: {
+          acquireOccupancy: acquireSqliteStateDirectoryOccupancy,
+          productDatabaseExists: (databasePath: string) => fs.existsSync(databasePath),
+          inspectLegacyLayout: () => Effect.succeed(false),
+          inspectLineagePosture: () => Effect.die(new Error('lineage posture was inspected')),
+          initializeProductDatabase: initializeFreshSqliteProductDatabase,
+          openProductDatabase: openSqliteProductDatabase,
+        },
+      }),
+    );
+    const database = new Database(state.productDatabasePath, { readonly: true });
+    try {
+      expect(
+        database
+          .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = ?")
+          .all(LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS[0].tableName),
+      ).toEqual([]);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('fails closed with LineagePostureUnprepared and commits no admission epoch when the posture table is missing', async () => {
+    const state = temporaryState();
+    const result = await runScoped(
+      Effect.result(
+        activateLifecycle({
+          ...state,
+          busyTimeoutMs: 100,
+          migrationDefinitions,
+          authorizeMigrations: authorizationFor,
+          clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+          mintInstanceId: () => 'unprepared-instance',
+          exchangeLifecycle: { lineagePosture: 'verification_fixture' },
+        }),
+      ),
+    );
+
+    expect(result._tag).toBe('Failure');
+    if (result._tag === 'Failure') {
+      expect(result.failure).toBeInstanceOf(LineagePostureUnprepared);
+      if (result.failure instanceof LineagePostureUnprepared) {
+        expect(result.failure.factId).toBe('lifecycle.lineage-posture');
+      }
+    }
+    const database = new Database(state.productDatabasePath, { readonly: true });
+    try {
+      expect(
+        database
+          .prepare(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('stendar_lifecycle_admission_epochs', 'stendar_lifecycle_trusted_time_checkpoints')",
+          )
+          .all(),
+      ).toEqual([]);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('does not publish migration history when a verification activation is unprepared, so a later verification activation records verification_fixture', async () => {
+    const state = temporaryState();
+    const failed = await runScoped(
+      Effect.result(
+        activateLifecycle({
+          ...state,
+          busyTimeoutMs: 100,
+          migrationDefinitions,
+          authorizeMigrations: authorizationFor,
+          clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+          mintInstanceId: () => 'unprepared-verification-instance',
+          exchangeLifecycle: { lineagePosture: 'verification_fixture' },
+        }),
+      ),
+    );
+
+    expect(failed._tag).toBe('Failure');
+    if (failed._tag === 'Failure') {
+      expect(failed.failure).toBeInstanceOf(LineagePostureUnprepared);
+    }
+    const historyTables = fs.existsSync(state.productDatabasePath)
+      ? new Database(state.productDatabasePath, { readonly: true, fileMustExist: true })
+      : undefined;
+    try {
+      expect(
+        historyTables === undefined
+          ? []
+          : historyTables
+              .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = ?")
+              .all('stendar_lifecycle_migration_history'),
+      ).toEqual([]);
+    } finally {
+      historyTables?.close();
+    }
+
+    const recordedAt = '2026-09-21T00:03:00.000Z';
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions: postureMigrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.parse(recordedAt), 180_000),
+        mintInstanceId: () => 'verification-instance',
+        exchangeLifecycle: { lineagePosture: 'verification_fixture' },
+      }),
+    );
+
+    expect(readPostureRows(state.productDatabasePath)).toEqual([
+      { singleton: 1, posture: 'verification_fixture', recorded_at: recordedAt },
+    ]);
+  });
+
+  it('rolls back the admission epoch when the lineage posture insert hits a storage fault and records it on retry', async () => {
+    const state = temporaryState();
+    const postureTable = LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS[0].tableName;
+    const faultingDefinitions = (
+      resource: SqliteProductDatabaseResource,
+    ): readonly MigrationDefinition[] =>
+      postureMigrationDefinitions(resource).map((definition) => {
+        const persisted = definition.definition;
+        const tableName =
+          typeof persisted === 'object' &&
+          persisted !== null &&
+          'tableName' in persisted &&
+          persisted.tableName === postureTable
+            ? postureTable
+            : undefined;
+        if (tableName === undefined) return definition;
+        return {
+          ...definition,
+          apply: (context) =>
+            Effect.try({
+              try: () => {
+                resource
+                  .writeTransaction(context)
+                  .execute(LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS[0].createStatement);
+                resource
+                  .writeTransaction(context)
+                  .execute(
+                    `CREATE TRIGGER lineage_posture_insert_fault BEFORE INSERT ON ${postureTable} BEGIN SELECT RAISE(ABORT, 'injected storage fault'); END`,
+                  );
+              },
+              catch: (cause) => new StorageTransactionError({ kind: 'operation-failed', cause }),
+            }),
+        };
+      });
+    const failed = await runScoped(
+      Effect.result(
+        activateLifecycle({
+          ...state,
+          busyTimeoutMs: 100,
+          migrationDefinitions: faultingDefinitions,
+          authorizeMigrations: authorizationFor,
+          clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+          mintInstanceId: () => 'fault-instance',
+          exchangeLifecycle: { lineagePosture: 'verification_fixture' },
+        }),
+      ),
+    );
+    expect(failed._tag).toBe('Failure');
+    const duringFault = new Database(state.productDatabasePath);
+    try {
+      expect(
+        duringFault
+          .prepare('SELECT COUNT(*) AS count FROM stendar_lifecycle_admission_epochs')
+          .get(),
+      ).toEqual({ count: 0 });
+      expect(duringFault.prepare(`SELECT COUNT(*) AS count FROM ${postureTable}`).get()).toEqual({
+        count: 0,
+      });
+      expect(
+        duringFault
+          .prepare('SELECT COUNT(*) AS count FROM stendar_lifecycle_trusted_time_checkpoints')
+          .get(),
+      ).toEqual({ count: 0 });
+      duringFault.exec('DROP TRIGGER lineage_posture_insert_fault');
+    } finally {
+      duringFault.close();
+    }
+
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions: postureMigrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.parse('2026-09-21T00:03:00.000Z'), 180_000),
+        mintInstanceId: () => 'retry-instance',
+        exchangeLifecycle: { lineagePosture: 'verification_fixture' },
+      }),
+    );
+
+    expect(readPostureRows(state.productDatabasePath)).toEqual([
+      {
+        singleton: 1,
+        posture: 'verification_fixture',
+        recorded_at: '2026-09-21T00:03:00.000Z',
+      },
+    ]);
+    const database = new Database(state.productDatabasePath, { readonly: true });
+    try {
+      expect(
+        database.prepare('SELECT COUNT(*) AS count FROM stendar_lifecycle_admission_epochs').get(),
+      ).toEqual({ count: 1 });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('rejects a different posture write without changing the stored row', async () => {
+    const state = temporaryState();
+    const recordedAt = '2026-09-21T00:00:00.000Z';
+    const scope = await Effect.runPromise(Scope.make());
+    try {
+      const activated = await Effect.runPromise(
+        activateLifecycle({
+          ...state,
+          busyTimeoutMs: 100,
+          migrationDefinitions: postureMigrationDefinitions,
+          authorizeMigrations: authorizationFor,
+          clock: clock(Date.parse(recordedAt), 1_000),
+          mintInstanceId: () => 'verification-instance',
+          exchangeLifecycle: { lineagePosture: 'verification_fixture' },
+        }).pipe(Effect.provideService(Scope.Scope, scope)),
+      );
+      const conflict = await Effect.runPromise(
+        Effect.result(
+          activated.resource.write((context) =>
+            Effect.try({
+              try: () =>
+                recordLineagePosture(context, {
+                  access: {
+                    queryValue: (transactionContext, sql, parameters) =>
+                      activated.resource
+                        .writeTransaction(transactionContext)
+                        .queryValue(sql, parameters),
+                    queryRows: (transactionContext, sql, parameters) =>
+                      activated.resource
+                        .writeTransaction(transactionContext)
+                        .queryRows(sql, parameters),
+                    execute: (transactionContext, sql, parameters) =>
+                      activated.resource
+                        .writeTransaction(transactionContext)
+                        .execute(sql, parameters),
+                  },
+                  posture: 'ordinary',
+                  recordedAt: '2026-09-22T00:00:00.000Z',
+                }),
+              catch: (cause) => cause,
+            }),
+          ),
+        ),
+      );
+      expect(conflict._tag).toBe('Failure');
+      if (conflict._tag === 'Failure') {
+        expect(conflict.failure).toBeInstanceOf(TypeError);
+      }
+    } finally {
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+    }
+    expect(readPostureRows(state.productDatabasePath)).toEqual([
+      { singleton: 1, posture: 'verification_fixture', recorded_at: recordedAt },
+    ]);
+  });
+
+  it('rejects a posture outside the closed set without changing the stored row', async () => {
+    const state = temporaryState();
+    const recordedAt = '2026-09-21T00:00:00.000Z';
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions: postureMigrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.parse(recordedAt), 1_000),
+        mintInstanceId: () => 'verification-instance',
+        exchangeLifecycle: { lineagePosture: 'verification_fixture' },
+      }),
+    );
+    const postureTable = LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS[0].tableName;
+    const database = new Database(state.productDatabasePath);
+    try {
+      expect(() =>
+        database.prepare(`UPDATE ${postureTable} SET posture = 'live_rail'`).run(),
+      ).toThrow();
+    } finally {
+      database.close();
+    }
+    expect(readPostureRows(state.productDatabasePath)).toEqual([
+      { singleton: 1, posture: 'verification_fixture', recorded_at: recordedAt },
+    ]);
+  });
+
+  it('inspects lineage posture after legacy layout and does not open product state on mismatch', async () => {
+    const state = temporaryState();
+    const events: string[] = [];
+    const result = await runScoped(
+      Effect.result(
+        activateLifecycle({
+          ...state,
+          busyTimeoutMs: 100,
+          migrationDefinitions: postureMigrationDefinitions,
+          authorizeMigrations: authorizationFor,
+          clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+          mintInstanceId: () => 'ordering-instance',
+          exchangeLifecycle: { lineagePosture: 'ordinary' },
+          storage: {
+            acquireOccupancy: (input) =>
+              Effect.tap(acquireSqliteStateDirectoryOccupancy(input), () =>
+                Effect.sync(() => events.push('occupancy')),
+              ),
+            productDatabaseExists: (databasePath: string) => fs.existsSync(databasePath),
+            inspectLegacyLayout: () =>
+              Effect.sync(() => {
+                events.push('legacy');
+                return false;
+              }),
+            inspectLineagePosture: () =>
+              Effect.sync(() => {
+                events.push('posture');
+                return 'verification_fixture' as const;
+              }),
+            initializeProductDatabase: initializeFreshSqliteProductDatabase,
+            openProductDatabase: (input) =>
+              Effect.tap(openSqliteProductDatabase(input), () =>
+                Effect.sync(() => events.push('product-open')),
+              ),
+          },
+        }),
+      ),
+    );
+
+    expect(result._tag).toBe('Failure');
+    if (result._tag === 'Failure') {
+      expect(result.failure).toBeInstanceOf(LineagePostureMismatch);
+    }
+    expect(events).toEqual(['occupancy', 'legacy', 'posture']);
+    expect(fs.existsSync(state.productDatabasePath)).toBe(false);
+  });
+
+  it('holds the recorded posture against a second activation and releases it when the scope closes', async () => {
+    const state = temporaryState();
+    const recordedAt = '2026-09-21T00:00:00.000Z';
+    const scope = await Effect.runPromise(Scope.make());
+    const first = await Effect.runPromise(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions: postureMigrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.parse(recordedAt), 1_000),
+        mintInstanceId: () => 'holder-instance',
+        exchangeLifecycle: { lineagePosture: 'verification_fixture' },
+      }).pipe(Effect.provideService(Scope.Scope, scope)),
+    );
+    const blocked = await runScoped(
+      Effect.result(
+        activateLifecycle({
+          ...state,
+          busyTimeoutMs: 50,
+          migrationDefinitions: postureMigrationDefinitions,
+          authorizeMigrations: authorizationFor,
+          clock: clock(Date.parse('2026-09-21T00:01:00.000Z'), 61_000),
+          mintInstanceId: () => 'contender-instance',
+          exchangeLifecycle: { lineagePosture: 'verification_fixture' },
+        }),
+      ),
+    );
+    const visible = await Effect.runPromise(
+      first.resource.read((context) =>
+        Effect.sync(() =>
+          first.resource
+            .readTransaction(context)
+            .queryRows(
+              `SELECT posture, recorded_at FROM ${LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS[0].tableName}`,
+            ),
+        ),
+      ),
+    );
+    expect(blocked._tag).toBe('Failure');
+    if (blocked._tag === 'Failure') {
+      expect(blocked.failure).toBeInstanceOf(OccupancyHeld);
+    }
+    expect(visible).toEqual([{ posture: 'verification_fixture', recorded_at: recordedAt }]);
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+
+    const released = await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions: postureMigrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.parse('2026-09-21T00:04:00.000Z'), 240_000),
+        mintInstanceId: () => 'released-instance',
+        exchangeLifecycle: { lineagePosture: 'verification_fixture' },
+      }),
+    );
+
+    expect(released.admissionEpoch.epoch).toBe(2);
+    expect(readPostureRows(state.productDatabasePath)).toEqual([
+      { singleton: 1, posture: 'verification_fixture', recorded_at: recordedAt },
+    ]);
+  });
+
+  it('releases a killed activation process and keeps the committed lineage posture', async () => {
+    const state = temporaryState();
+    const activationUrl = new URL('../../src/composition/lifecycle-activation.ts', import.meta.url);
+    const recordedAt = '2026-09-21T00:00:00.000Z';
+    const child = spawn(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        '--input-type=module',
+        '--eval',
+        `
+          import { Effect, Scope } from 'effect';
+          import { StorageTransactionError, monotonicEpoch } from '@stendar/control/resources';
+          import { LIFECYCLE_PERSISTENCE_DEFINITIONS, LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS } from '@stendar/control/lifecycle/assembly';
+          import { activateLifecycle } from ${JSON.stringify(activationUrl.href)};
+          const stateDirectory = ${JSON.stringify(state.stateDirectory)};
+          const productDatabasePath = ${JSON.stringify(state.productDatabasePath)};
+          const migrationDefinitions = (resource) => [...LIFECYCLE_PERSISTENCE_DEFINITIONS, ...LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS].map((definition, index) => ({
+            kind: 'transactional',
+            id: 'lifecycle-activation-' + String(index + 1),
+            compatibilityClass: 'backward_compatible',
+            semantics: 'lifecycle-activation-v1',
+            definition,
+            apply: (context) => Effect.try({
+              try: () => { resource.writeTransaction(context).execute(definition.createStatement); },
+              catch: (cause) => new StorageTransactionError({ kind: 'operation-failed', cause }),
+            }),
+          }));
+          const authorizationFor = (sequence) => ({
+            rules: [null, ...sequence.heads].map((sourceHead, index) => ({
+              sourceHead,
+              targetHeads: sequence.heads.slice(index),
+              compatibilityClasses: ['backward_compatible'],
+              semantics: sequence.units.slice(index).map((unit) => unit.semantics),
+            })),
+          });
+          const clock = {
+            monotonicEpoch: () => Effect.succeed(monotonicEpoch('fixture-monotonic-epoch')),
+            wallClockNow: () => Effect.succeed(${JSON.stringify(Date.parse(recordedAt))}),
+            monotonicNow: () => Effect.succeed(1_000),
+            readCheckpoint: () => Effect.succeed(null),
+            writeCheckpoint: () => Effect.void,
+          };
+          const scope = await Effect.runPromise(Scope.make());
+          await Effect.runPromise(activateLifecycle({
+            stateDirectory,
+            productDatabasePath,
+            busyTimeoutMs: 100,
+            migrationDefinitions,
+            authorizeMigrations: authorizationFor,
+            clock,
+            mintInstanceId: () => 'killed-instance',
+            exchangeLifecycle: { lineagePosture: 'verification_fixture' },
+          }).pipe(Effect.provideService(Scope.Scope, scope)));
+          process.stdout.write('ready\\n');
+          await new Promise(() => {});
+        `,
+      ],
+      {
+        cwd: path.dirname(fileURLToPath(import.meta.url)),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+    childProcesses.push(child);
+    await new Promise<void>((resolve, reject) => {
+      let stderr = '';
+      child.stderr?.on('data', (chunk) => {
+        stderr += String(chunk);
+      });
+      child.stdout?.on('data', (chunk) => {
+        if (String(chunk).includes('ready')) resolve();
+      });
+      child.once('error', reject);
+      child.once('exit', (code) =>
+        reject(new Error(`activation child exited early: ${String(code)} ${stderr}`)),
+      );
+    });
+    child.kill('SIGKILL');
+    await new Promise((resolve) => child.once('exit', resolve));
+
+    const restarted = await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions: postureMigrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.parse('2026-09-21T00:05:00.000Z'), 300_000),
+        mintInstanceId: () => 'restarted-instance',
+        exchangeLifecycle: { lineagePosture: 'verification_fixture' },
+      }),
+    );
+
+    expect(restarted.admissionEpoch.epoch).toBe(2);
+    expect(readPostureRows(state.productDatabasePath)).toEqual([
+      { singleton: 1, posture: 'verification_fixture', recorded_at: recordedAt },
+    ]);
+  });
+});
+
+const M3_CAPABILITY_TABLE_BEFORE_EXCHANGE_EXECUTION = [
+  { family: 'identity', status: 'active', restoringUnit: null },
+  { family: 'authority', status: 'active', restoringUnit: null },
+  { family: 'governance-acknowledgment', status: 'active', restoringUnit: null },
+  { family: 'audit', status: 'active', restoringUnit: null },
+  { family: 'lifecycle', status: 'active', restoringUnit: null },
+  { family: 'discovery', status: 'active', restoringUnit: null },
+  { family: 'actions', status: 'active', restoringUnit: null },
+  { family: 'workflows', status: 'unavailable', restoringUnit: 'M6' },
+  { family: 'policy', status: 'active', restoringUnit: null },
+  { family: 'standing-authorizations', status: 'active', restoringUnit: null },
+  { family: 'books', status: 'active', restoringUnit: null },
+] as const;
+
+const M3_CAPABILITY_TABLE_AFTER_EXCHANGE_EXECUTION = [
+  { family: 'connector-sync', status: 'unavailable', restoringUnit: 'M4' },
+  { family: 'provider-credentials', status: 'unavailable', restoringUnit: 'M4' },
+  { family: 'agent-interfaces', status: 'active', restoringUnit: null },
+  { family: 'pairing-relay', status: 'unavailable', restoringUnit: 'M14' },
+  { family: 'access-review', status: 'unavailable', restoringUnit: 'M15' },
+  { family: 'holds', status: 'unavailable', restoringUnit: 'M15' },
+  { family: 'evidence-export-requests', status: 'unavailable', restoringUnit: 'M15' },
+  { family: 'wallets', status: 'unavailable', restoringUnit: 'M7' },
+] as const;
+
+const exchangeActivation = (executionBindingCount: number) => ({
+  lineagePosture: 'verification_fixture' as const,
+  capabilityActivations: exchangeLifecycleCapabilityActivation({ executionBindingCount }),
+});
+
+const readRows = (databasePath: string, sql: string): readonly unknown[] => {
+  const database = new Database(databasePath, { readonly: true, fileMustExist: true });
+  try {
+    return database.prepare(sql).all();
+  } finally {
+    database.close();
+  }
+};
+
+const readExecutionGenerations = (databasePath: string): readonly unknown[] =>
+  readRows(
+    databasePath,
+    'SELECT generation, owner_id, recorded_at FROM stendar_lifecycle_execution_generations ORDER BY generation',
+  );
+
+const readAdmissionEpochs = (databasePath: string): readonly unknown[] =>
+  readRows(
+    databasePath,
+    'SELECT epoch, instance_id, recorded_at FROM stendar_lifecycle_admission_epochs ORDER BY epoch',
+  );
+
+const readCapabilityActivations = (databasePath: string, epoch: number): readonly unknown[] =>
+  readRows(
+    databasePath,
+    `SELECT family, status, restoring_unit FROM stendar_lifecycle_capability_activations WHERE admission_epoch = ${String(epoch)} ORDER BY family`,
+  );
+
+const durableRowsSortedByFamily = (
+  table: readonly {
+    readonly family: string;
+    readonly status: string;
+    readonly restoringUnit: string | null;
+  }[],
+) =>
+  table
+    .map((row) => ({ family: row.family, status: row.status, restoring_unit: row.restoringUnit }))
+    .sort((left, right) => (left.family < right.family ? -1 : 1));
+
+describe('exchange lifecycle activation', () => {
+  it('advances the execution generation once per activation, owned by that activation instance and recorded with its admission epoch', async () => {
+    const state = temporaryState();
+    const activations = [
+      { instanceId: 'exchange-instance-one', recordedAt: '2026-09-21T00:00:00.000Z' },
+      { instanceId: 'exchange-instance-two', recordedAt: '2026-09-21T00:01:00.000Z' },
+      { instanceId: 'exchange-instance-three', recordedAt: '2026-09-21T00:02:00.000Z' },
+    ];
+    const generations: (number | null)[] = [];
+    for (const [index, activation] of activations.entries()) {
+      const result = await runScoped(
+        activateLifecycle({
+          ...state,
+          busyTimeoutMs: 100,
+          migrationDefinitions: postureMigrationDefinitions,
+          authorizeMigrations: authorizationFor,
+          clock: clock(Date.parse(activation.recordedAt), 1_000 + index * 60_000),
+          mintInstanceId: () => activation.instanceId,
+          exchangeLifecycle: exchangeActivation(0),
+        }),
+      );
+      generations.push(result.executionGeneration);
+    }
+
+    expect(generations).toEqual([1, 2, 3]);
+    expect(readExecutionGenerations(state.productDatabasePath)).toEqual([
+      { generation: 1, owner_id: 'exchange-instance-one', recorded_at: '2026-09-21T00:00:00.000Z' },
+      { generation: 2, owner_id: 'exchange-instance-two', recorded_at: '2026-09-21T00:01:00.000Z' },
+      {
+        generation: 3,
+        owner_id: 'exchange-instance-three',
+        recorded_at: '2026-09-21T00:02:00.000Z',
+      },
+    ]);
+    expect(readAdmissionEpochs(state.productDatabasePath)).toEqual([
+      { epoch: 1, instance_id: 'exchange-instance-one', recorded_at: '2026-09-21T00:00:00.000Z' },
+      { epoch: 2, instance_id: 'exchange-instance-two', recorded_at: '2026-09-21T00:01:00.000Z' },
+      { epoch: 3, instance_id: 'exchange-instance-three', recorded_at: '2026-09-21T00:02:00.000Z' },
+    ]);
+  });
+
+  it('leaves neither a new admission epoch nor a new execution generation when the generation insert hits a storage fault', async () => {
+    const state = temporaryState();
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions: postureMigrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+        mintInstanceId: () => 'committed-instance',
+        exchangeLifecycle: exchangeActivation(1),
+      }),
+    );
+    await runScoped(
+      Effect.flatMap(
+        openSqliteProductDatabase({
+          databasePath: state.productDatabasePath,
+          busyTimeoutMs: 100,
+        }),
+        (resource) => {
+          if (resource.kind !== 'healthy') {
+            return Effect.fail(new Error('expected healthy product database'));
+          }
+          return resource.write((context) =>
+            Effect.sync(() =>
+              resource
+                .writeTransaction(context)
+                .execute(
+                  "CREATE TRIGGER execution_generation_insert_fault BEFORE INSERT ON stendar_lifecycle_execution_generations BEGIN SELECT RAISE(ABORT, 'injected storage fault'); END",
+                ),
+            ),
+          );
+        },
+      ),
+    );
+
+    const failed = await runScoped(
+      Effect.result(
+        activateLifecycle({
+          ...state,
+          busyTimeoutMs: 100,
+          migrationDefinitions: postureMigrationDefinitions,
+          authorizeMigrations: authorizationFor,
+          clock: clock(Date.parse('2026-09-21T00:01:00.000Z'), 61_000),
+          mintInstanceId: () => 'faulted-instance',
+          exchangeLifecycle: exchangeActivation(1),
+        }),
+      ),
+    );
+
+    expect(failed._tag).toBe('Failure');
+    expect(readAdmissionEpochs(state.productDatabasePath)).toEqual([
+      { epoch: 1, instance_id: 'committed-instance', recorded_at: '2026-09-21T00:00:00.000Z' },
+    ]);
+    expect(readExecutionGenerations(state.productDatabasePath)).toEqual([
+      { generation: 1, owner_id: 'committed-instance', recorded_at: '2026-09-21T00:00:00.000Z' },
+    ]);
+    expect(readCapabilityActivations(state.productDatabasePath, 2)).toEqual([]);
+  });
+
+  it.each([
+    {
+      executionBindingCount: 0,
+      exchangeExecution: {
+        family: 'exchange-execution',
+        status: 'unavailable',
+        restoringUnit: 'M5',
+      },
+    },
+    {
+      executionBindingCount: 1,
+      exchangeExecution: { family: 'exchange-execution', status: 'active', restoringUnit: null },
+    },
+  ] as const)(
+    'records the M3 capability table for the new epoch with exchange-execution after books when $executionBindingCount execution bindings are supplied',
+    async ({ executionBindingCount, exchangeExecution }) => {
+      const state = temporaryState();
+      const expected = [
+        ...M3_CAPABILITY_TABLE_BEFORE_EXCHANGE_EXECUTION,
+        exchangeExecution,
+        ...M3_CAPABILITY_TABLE_AFTER_EXCHANGE_EXECUTION,
+      ];
+      const capabilityActivations = exchangeLifecycleCapabilityActivation({
+        executionBindingCount,
+      });
+
+      const result = await runScoped(
+        activateLifecycle({
+          ...state,
+          busyTimeoutMs: 100,
+          migrationDefinitions: postureMigrationDefinitions,
+          authorizeMigrations: authorizationFor,
+          clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+          mintInstanceId: () => 'm3-table-instance',
+          exchangeLifecycle: { lineagePosture: 'verification_fixture', capabilityActivations },
+        }),
+      );
+
+      expect(capabilityActivations).toEqual(expected);
+      expect(
+        readCapabilityActivations(state.productDatabasePath, result.admissionEpoch.epoch),
+      ).toEqual(durableRowsSortedByFamily(expected));
+    },
+  );
+
+  it('writes no execution generation and records exactly the M2 capability rows when exchangeLifecycle is omitted', async () => {
+    const state = temporaryState();
+    const result = await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+        mintInstanceId: () => 'm2-instance',
+      }),
+    );
+
+    expect(result.executionGeneration).toBeNull();
+    expect(readExecutionGenerations(state.productDatabasePath)).toEqual([]);
+    expect(readCapabilityActivations(state.productDatabasePath, 1)).toEqual(
+      durableRowsSortedByFamily(LIFECYCLE_CAPABILITY_ACTIVATION),
+    );
+  });
+
+  it('writes no execution generation and records the M2 capability rows when exchangeLifecycle supplies lineage posture without capability activations', async () => {
+    const state = temporaryState();
+    const result = await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions: postureMigrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+        mintInstanceId: () => 'posture-only-instance',
+        exchangeLifecycle: { lineagePosture: 'verification_fixture' },
+      }),
+    );
+
+    expect(result.executionGeneration).toBeNull();
+    expect(readExecutionGenerations(state.productDatabasePath)).toEqual([]);
+    expect(readAdmissionEpochs(state.productDatabasePath)).toEqual([
+      {
+        epoch: 1,
+        instance_id: 'posture-only-instance',
+        recorded_at: '2026-09-21T00:00:00.000Z',
+      },
+    ]);
+    expect(readCapabilityActivations(state.productDatabasePath, 1)).toEqual(
+      durableRowsSortedByFamily(LIFECYCLE_CAPABILITY_ACTIVATION),
+    );
+  });
+
+  it('rejects a capability family that the capability family schema refuses and commits neither an admission epoch nor an execution generation', async () => {
+    const state = temporaryState();
+    const failed = await runScoped(
+      Effect.result(
+        activateLifecycle({
+          ...state,
+          busyTimeoutMs: 100,
+          migrationDefinitions: postureMigrationDefinitions,
+          authorizeMigrations: authorizationFor,
+          clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+          mintInstanceId: () => 'malformed-family-instance',
+          exchangeLifecycle: {
+            lineagePosture: 'verification_fixture',
+            capabilityActivations: [
+              { family: 'Exchange Execution', status: 'active', restoringUnit: null },
+            ],
+          },
+        }),
+      ),
+    );
+
+    expect(failed._tag).toBe('Failure');
+    expect(readAdmissionEpochs(state.productDatabasePath)).toEqual([]);
+    expect(readExecutionGenerations(state.productDatabasePath)).toEqual([]);
+  });
+
+  it.each([-1, 0.5, Number.NaN])(
+    'refuses an execution binding count of %s because the M3 table requires a nonnegative integer count',
+    (executionBindingCount) => {
+      expect(() => exchangeLifecycleCapabilityActivation({ executionBindingCount })).toThrow(
+        TypeError,
+      );
+    },
+  );
+});

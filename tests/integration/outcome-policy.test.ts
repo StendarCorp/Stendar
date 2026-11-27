@@ -1,0 +1,223 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+import { describe, expect, it } from 'vitest';
+
+const repositoryRoot = resolve(import.meta.dirname, '../..');
+const rule = 'outcome-policy(classify-lost-answers)';
+
+function lintFiles(files: string[]) {
+  const result = spawnSync('corepack', ['pnpm', 'lint', ...files], {
+    cwd: repositoryRoot,
+    encoding: 'utf8',
+  });
+  return { status: result.status, output: result.stdout + result.stderr };
+}
+
+function lintFixture(source: string, root = 'interfaces/cli/src/integration') {
+  const directory = mkdtempSync(join(repositoryRoot, root, 'outcome-policy-fixture-'));
+  try {
+    const file = join(directory, 'command.ts');
+    writeFileSync(file, source);
+    return lintFiles([file]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+describe('integration: lost answers classified only by the shared classifier', () => {
+  it.each([
+    [
+      'a timeout code check in a command',
+      'interfaces/cli/src/integration',
+      "export const lost = (error: { code: string }) => error.code === 'REQUEST_TIMEOUT';",
+    ],
+    [
+      'a socket reset check in a command',
+      'interfaces/cli/src/integration',
+      "export const lost = (code: string) => 'ECONNRESET' !== code;",
+    ],
+    [
+      'a lost-answer switch case in an MCP tool',
+      'ai/mcp/src',
+      "export const lost = (code: string) => { switch (code) { case 'MALFORMED_RESPONSE': return true; default: return false; } };",
+    ],
+    [
+      'a socket code set in an MCP tool',
+      'ai/mcp/src',
+      "const lossCodes = new Set(['EPIPE']); export const lost = (code: string) => lossCodes.has(code);",
+    ],
+    [
+      'a membership test against a socket code',
+      'interfaces/cli/src/integration',
+      "export const lost = (codes: readonly string[]) => codes.includes('ETIMEDOUT');",
+    ],
+    [
+      'a TLS code prefix check',
+      'interfaces/cli/src/integration',
+      "export const lost = (code: string) => code.startsWith('ERR_SSL_');",
+    ],
+    [
+      'an HTTP status threshold',
+      'interfaces/cli/src/integration',
+      'export const refused = (error: { status: number }) => error.status >= 400;',
+    ],
+    [
+      'an HTTP status switch in an MCP tool',
+      'ai/mcp/src',
+      'export const lost = (response: { statusCode: number }) => { switch (response.statusCode) { case 504: return true; default: return false; } };',
+    ],
+    [
+      'a socket code held in a constant',
+      'interfaces/cli/src/integration',
+      "const reset = 'ECONNRESET'; export const lost = (code: string) => code === reset;",
+    ],
+    [
+      'a socket code in a template literal',
+      'interfaces/cli/src/integration',
+      'export const lost = (code: string) => code === `EPIPE`;',
+    ],
+    [
+      'a socket code lookup object',
+      'interfaces/cli/src/integration',
+      'export const lost = (code: string) => code in { ECONNRESET: true };',
+    ],
+    [
+      'an optional-chained HTTP status',
+      'interfaces/cli/src/integration',
+      'export const lost = (error: { response?: { status: number } }) => error.response?.status === 503;',
+    ],
+    [
+      'a destructured HTTP status',
+      'ai/mcp/src',
+      'export const lost = ({ status }: { status: number }) => status === 504;',
+    ],
+  ])('rejects %s', (_name, root, source) => {
+    const result = lintFixture(source, root);
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain(rule);
+  });
+
+  it('names the shared classifier and refuses suppression as the fix', () => {
+    const result = lintFixture(
+      "export const lost = (error: { code: string }) => error.code === 'REQUEST_TIMEOUT';",
+    );
+    expect(result.output).toContain('classifyClientProtocolFailure');
+    expect(result.output).toContain('outcomeUnknownAfter');
+    expect(result.output).toContain('a suppression comment is not the fix');
+  });
+
+  it('accepts lost-answer codes in the CLI classifier module', () => {
+    const result = lintFiles(['interfaces/cli/src/integration/outcome-unknown.ts']);
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('accepts reporting a lost-answer code, filesystem codes and process exit status in a command', () => {
+    const result = lintFixture(`
+      export const report = () => ({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' });
+      export const missing = (code: string) => code === 'ENOENT';
+      export const exited = (run: { status: number | null }) => run.status === null;
+      export const succeeded = (run: { status: number | null }) => run.status === 0;
+      export const exitKind = (child: { status: number }) => {
+        switch (child.status) {
+          case 0:
+            return 'ok';
+          default:
+            return 'failed';
+        }
+      };
+    `);
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('leaves transport codes to packages outside the CLI and MCP', () => {
+    const result = lintFixture(
+      "export const lost = (code: string) => code === 'ECONNRESET';",
+      'control/src',
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+});
+
+describe('integration: operation invokes settle through one state-change type', () => {
+  const invokeRule = 'outcome-policy(invoke-through-state-change)';
+
+  it.each([
+    [
+      'a raw invoke in a command',
+      'interfaces/cli/src/integration',
+      'export const run = (client: { invoke: (input: unknown) => Promise<unknown> }) => client.invoke({});',
+    ],
+    [
+      'a raw invoke in an MCP tool',
+      'ai/mcp/src',
+      'export const run = async (client: { invoke: (input: unknown) => Promise<unknown> }) => await client.invoke({});',
+    ],
+    [
+      'a computed invoke',
+      'interfaces/cli/src/integration',
+      "export const run = (client: { invoke: (input: unknown) => Promise<unknown> }) => client['invoke']({});",
+    ],
+    [
+      'an invoke forwarded with call',
+      'interfaces/cli/src/integration',
+      'export const run = (client: { invoke: (input: unknown) => Promise<unknown> }) => client.invoke.call(client, {});',
+    ],
+    [
+      'an invoke taken out by destructuring',
+      'interfaces/cli/src/integration',
+      'export const run = ({ invoke }: { invoke: (input: unknown) => Promise<unknown> }) => invoke({});',
+    ],
+    [
+      'an invoke inside a local function named settleStateChange',
+      'interfaces/cli/src/integration',
+      'const settleStateChange = (attempt: () => Promise<unknown>) => attempt(); export const run = (client: { invoke: (input: unknown) => Promise<unknown> }) => settleStateChange(() => client.invoke({}));',
+    ],
+    [
+      'an invoke in the settlement rather than the attempt',
+      'interfaces/cli/src/integration',
+      "import { settleStateChange } from '@stendar/client-protocol'; export const run = (client: { invoke: (input: unknown) => Promise<unknown> }) => settleStateChange(async () => 1, { unknownOf: () => { void client.invoke({}); return undefined; }, requestId: () => undefined });",
+    ],
+  ])('rejects %s', (_name, root, source) => {
+    const result = lintFixture(source, root);
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain(invokeRule);
+  });
+
+  it('names changeState and refuses suppression as the fix', () => {
+    const result = lintFixture(
+      'export const run = (client: { invoke: (input: unknown) => Promise<unknown> }) => client.invoke({});',
+    );
+    expect(result.output).toContain('changeState');
+    expect(result.output).toContain('matchStateChange');
+    expect(result.output).toContain('a suppression comment is not the fix');
+  });
+
+  it('accepts an invoke inside the shared settleStateChange attempt, even when renamed', () => {
+    const result = lintFixture(`
+      import { settleStateChange as settle, readSettlement } from '@stendar/client-protocol';
+      export const run = (client: { invoke: (input: unknown) => Promise<unknown> }) =>
+        settle(async () => {
+          const answer = await client.invoke({});
+          return answer;
+        }, readSettlement);
+    `);
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('accepts a command name that happens to be invoke', () => {
+    const result = lintFixture(
+      "const commands = { invoke: 'invoke' }; export const name = (): string => commands.invoke;",
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('leaves invokes to packages outside the CLI and MCP', () => {
+    const result = lintFixture(
+      'export const run = (client: { invoke: (input: unknown) => Promise<unknown> }) => client.invoke({});',
+      'control/src',
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+});

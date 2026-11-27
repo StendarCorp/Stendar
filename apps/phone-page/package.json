@@ -1,0 +1,31 @@
+{
+  "name": "@stendar/phone-page",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Static web page that the relay serves to a paired phone: it pairs with Stendar over the encrypted relay channel and shows the proposals that wait for the person's decision.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "build": "tsx scripts/build.ts dist",
+    "test": "vitest run",
+    "typecheck": "tsc -p tests/tsconfig.json",
+    "clean": "rm -rf dist coverage"
+  },
+  "dependencies": {
+    "@stendar/control": "workspace:*",
+    "@stendar/paired-phone-protocol": "workspace:*",
+    "@stendar/relay-channel": "workspace:*",
+    "@stendar/relay-protocol": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@stendar/core": "workspace:*",
+    "@stendar/relay": "workspace:*",
+    "@stendar/typescript-config": "workspace:*",
+    "@types/node": "22.19.17",
+    "esbuild": "^0.28.1",
+    "tsx": "^4.22.4",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

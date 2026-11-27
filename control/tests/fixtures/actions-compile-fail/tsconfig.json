@@ -1,0 +1,16 @@
+{
+  "extends": "@stendar/typescript-config/base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": [
+    "action-access-literal.ts",
+    "action-access-rescoped.ts",
+    "proven-absence-literal.ts",
+    "read-only-access-rebound.ts",
+    "read-only-access-to-action-access.ts",
+    "submission-authorization-literal.ts",
+    "submission-without-authorization.ts"
+  ]
+}

@@ -1,0 +1,1296 @@
+import { randomUUID } from 'node:crypto';
+import { Buffer } from 'node:buffer';
+import { Effect } from 'effect';
+import { z } from 'zod';
+import { canonicalJsonSha256, parseJsonAnySpelling } from './canonical-json.js';
+import {
+  containsSecretMaterial,
+  containsSubmittedSecret,
+  ISSUANCE_SECRET_SINGLE_REVEAL_PROFILE,
+  secretMaterialPaths,
+  submittedSecretPaths,
+  submittedSecretValues,
+  type SecretMaterialPath,
+} from './secret-material.js';
+import {
+  DISCLOSURE_DIAGNOSTIC_REVISION,
+  DisclosureDiagnosticSchema,
+  DisclosureFailureSchema,
+  InvocationRejectedSchema,
+  MAX_DIAGNOSTIC_ERROR_TYPE_LENGTH,
+  MAX_FIELD_ISSUE_PATH_SEGMENT_LENGTH,
+  MAX_FIELD_ISSUE_PATH_SEGMENTS,
+  MAX_FIELD_ISSUES,
+  NormalizedInvocationResultSchema,
+  OperationIdSchema,
+  OperationReferenceSchema,
+  type DisclosureDiagnostic,
+  type DurableRecordReference,
+  type InvocationDispatcher,
+  type InvocationDispatchRequest,
+  type InvocationDispatchResult,
+  type OperationReference,
+  type RecordVersion,
+  type TraceCorrelation,
+  type VerifiedPrincipalContext,
+} from './domain-envelopes.js';
+import {
+  assessOperationAvailability,
+  principalCanSeeOperation,
+  type CapabilityActivationRecord,
+  type OperationAvailabilityBlocker,
+  type OperationAvailabilityDecision,
+} from './availability.js';
+export { assessOperationAvailability, principalCanSeeOperation };
+export type {
+  CapabilityActivationRecord,
+  OperationAvailabilityBlocker,
+  OperationAvailabilityDecision,
+};
+import {
+  DISPATCHER_INVOCATION_REJECTION_CODES,
+  OperationContractBoundarySchema,
+  type OperationContract,
+  type OperationDefinition,
+} from './operation-contract.js';
+
+export const DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION = 'stendar.disclosureDiagnostic';
+
+const REDACTED_DIAGNOSTIC_TEXT = '[redacted]';
+
+const JsonSchemaNodeSchema = z
+  .object({
+    properties: z.record(z.string(), z.unknown()).optional(),
+    additionalProperties: z.unknown().optional(),
+    items: z.unknown().optional(),
+    prefixItems: z.array(z.unknown()).optional(),
+    anyOf: z.array(z.unknown()).optional(),
+    oneOf: z.array(z.unknown()).optional(),
+    allOf: z.array(z.unknown()).optional(),
+  })
+  .loose();
+
+type JsonSchemaNode = z.infer<typeof JsonSchemaNodeSchema>;
+
+const schemaBranches = (schema: unknown): readonly JsonSchemaNode[] => {
+  const node = JsonSchemaNodeSchema.safeParse(schema);
+  if (!node.success) return [];
+  return [
+    node.data,
+    ...[...(node.data.anyOf ?? []), ...(node.data.oneOf ?? []), ...(node.data.allOf ?? [])].flatMap(
+      schemaBranches,
+    ),
+  ];
+};
+
+const safeDiagnosticText = (
+  text: string,
+  maximumLength: number,
+  submittedSecrets: readonly string[] = [],
+): boolean =>
+  text.length > 0 &&
+  text.length <= maximumLength &&
+  !containsSecretMaterial(text) &&
+  !containsSubmittedSecret(text, submittedSecrets);
+
+const diagnosticFieldPath =
+  (outputJsonSchema: unknown, submittedSecrets: readonly string[] = []) =>
+  (path: SecretMaterialPath): SecretMaterialPath => {
+    let schemas: readonly unknown[] = [outputJsonSchema];
+    const segments = path.map((segment) => {
+      const branches = schemas.flatMap(schemaBranches);
+      if (typeof segment === 'number') {
+        schemas = branches.map((branch) => branch.prefixItems?.[segment] ?? branch.items);
+        return segment;
+      }
+      const declared = branches.flatMap((branch) =>
+        branch.properties !== undefined && Object.hasOwn(branch.properties, segment)
+          ? [branch.properties[segment]]
+          : [],
+      );
+      schemas =
+        declared.length > 0 ? declared : branches.map((branch) => branch.additionalProperties);
+      return declared.length > 0 &&
+        safeDiagnosticText(segment, MAX_FIELD_ISSUE_PATH_SEGMENT_LENGTH, submittedSecrets)
+        ? segment
+        : REDACTED_DIAGNOSTIC_TEXT;
+    });
+    return ['output', ...segments].slice(0, MAX_FIELD_ISSUE_PATH_SEGMENTS);
+  };
+
+const readableErrorType = (thrown: unknown): string | null => {
+  if (thrown === null || thrown === undefined) return null;
+  const value: object = new Object(thrown);
+  const tag: unknown = Reflect.get(value, '_tag');
+  if (typeof tag === 'string') return tag;
+  const constructor: unknown = Reflect.get(value, 'constructor');
+  if (typeof constructor !== 'function') return null;
+  const name: unknown = Reflect.get(constructor, 'name');
+  return typeof name === 'string' ? name : null;
+};
+
+const diagnosticErrorType = (thrown: unknown): string | null => {
+  let type: string | null;
+  try {
+    type = readableErrorType(thrown);
+  } catch {
+    return null;
+  }
+  if (type === null) return null;
+  return safeDiagnosticText(type, MAX_DIAGNOSTIC_ERROR_TYPE_LENGTH)
+    ? type
+    : REDACTED_DIAGNOSTIC_TEXT;
+};
+
+type OperationId = z.infer<typeof OperationIdSchema>;
+const CatalogRevisionSchema = z
+  .string()
+  .regex(/^catalog(?:[_-][A-Za-z0-9][A-Za-z0-9._-]{0,255})$/)
+  .brand<'CatalogRevision'>();
+type CatalogRevision = z.infer<typeof CatalogRevisionSchema>;
+type OperationRegistryRule =
+  | 'aliases-forbidden'
+  | 'compatibility-range-invalid'
+  | 'duplicate-operation-id'
+  | 'duplicate-required-scope'
+  | 'duplicate-shared-envelope-revision'
+  | 'duplicate-stable-rejection-code'
+  | 'durable-bounded-wait-requires-recovery'
+  | 'handler-required'
+  | 'human-decision-requires-human-audience'
+  | 'human-principal-audience-conflict'
+  | 'malformed-contract'
+  | 'missing-dispatcher-rejection-code'
+  | 'non-human-principal-audience-conflict'
+  | 'owner-conflict'
+  | 'presence-requires-human-audience'
+  | 'read-must-be-immediate'
+  | 'secret-input-field-not-string'
+  | 'secret-input-field-unknown'
+  | 'single-reveal-contract-invalid'
+  | 'unsupported-input-schema'
+  | 'unsupported-output-schema';
+
+export interface PublishedOperationContract {
+  readonly operationId: OperationId;
+  readonly owner: string;
+  readonly contractVersion: number;
+  readonly inputDigest: string;
+  readonly outputDigest: string;
+  readonly contractDigest: string;
+  readonly inputJsonSchema: Readonly<Record<string, unknown>>;
+  readonly outputJsonSchema: Readonly<Record<string, unknown>>;
+  readonly artifact: Readonly<Record<string, unknown>>;
+}
+
+export interface PublishedOperationRegistration {
+  readonly operationId: OperationId;
+  readonly owner: string;
+  readonly contractVersion: number;
+  readonly inputDigest: string;
+  readonly outputDigest: string;
+  readonly contractDigest: string;
+}
+
+export interface OperationRegistrySnapshot {
+  readonly catalogRevision: CatalogRevision;
+  readonly operations: readonly PublishedOperationRegistration[];
+}
+
+export interface OperationRegistry {
+  readonly snapshot: OperationRegistrySnapshot;
+  readonly describe: (operationId: OperationId) => PublishedOperationContract | undefined;
+  readonly resolve: (operationId: OperationId) => Readonly<OperationDefinition> | undefined;
+}
+
+export class OperationRegistryValidationError extends Error {
+  readonly operationId: string;
+  readonly rule: OperationRegistryRule;
+
+  constructor(operationId: string, rule: OperationRegistryRule, message: string) {
+    super(`${operationId}: ${message}`);
+    this.name = 'OperationRegistryValidationError';
+    this.operationId = operationId;
+    this.rule = rule;
+  }
+}
+
+const registryError = (
+  operationId: string,
+  rule: OperationRegistryRule,
+  message: string,
+): never => {
+  throw new OperationRegistryValidationError(operationId, rule, message);
+};
+
+const isUnknownRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === 'object' && value !== null;
+
+const hasLossySchemaBehavior = (schema: z.ZodType, seen = new Set<object>()): boolean => {
+  if (seen.has(schema)) return false;
+  seen.add(schema);
+  const definition: unknown = schema._zod.def;
+  if (!isUnknownRecord(definition)) return false;
+  if (
+    definition.coerce === true ||
+    definition.type === 'transform' ||
+    definition.type === 'catch' ||
+    definition.type === 'pipe' ||
+    definition.type === 'default' ||
+    definition.type === 'prefault'
+  ) {
+    return true;
+  }
+  const checks = Array.isArray(definition.checks) ? definition.checks : [];
+  if (
+    checks.some((check) => {
+      if (!isUnknownRecord(check)) return false;
+      const internals = check._zod;
+      const checkDefinition =
+        isUnknownRecord(internals) && isUnknownRecord(internals.def) ? internals.def : undefined;
+      return (
+        checkDefinition?.check === 'custom' ||
+        checkDefinition?.check === 'overwrite' ||
+        checkDefinition?.normalize !== undefined
+      );
+    })
+  ) {
+    return true;
+  }
+  const children: z.ZodType[] = [];
+  const collectSchemas = (value: unknown): void => {
+    if (value instanceof z.ZodType) {
+      children.push(value);
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach(collectSchemas);
+      return;
+    }
+    if (typeof value === 'object' && value !== null) {
+      Object.values(value).forEach(collectSchemas);
+    }
+  };
+  Object.values(definition).forEach(collectSchemas);
+  return children.some((child) => hasLossySchemaBehavior(child, seen));
+};
+
+const schemaArtifact = (
+  operationId: string,
+  schema: z.ZodType,
+  direction: 'input' | 'output',
+): Readonly<Record<string, unknown>> => {
+  if (hasLossySchemaBehavior(schema)) {
+    return registryError(
+      operationId,
+      `unsupported-${direction}-schema`,
+      `${direction} schema contains a custom refinement that JSON Schema cannot preserve`,
+    );
+  }
+  try {
+    return z.toJSONSchema(schema, {
+      target: 'draft-2020-12',
+      unrepresentable: 'throw',
+      reused: 'inline',
+      cycles: 'throw',
+    });
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : 'schema conversion failed';
+    return registryError(
+      operationId,
+      `unsupported-${direction}-schema`,
+      `${direction} schema has no lossless restricted JSON Schema form: ${detail}`,
+    );
+  }
+};
+
+const markSecretInputFields = (
+  inputJsonSchema: Readonly<Record<string, unknown>>,
+  secretInputFields: readonly string[] | undefined,
+): Readonly<Record<string, unknown>> => {
+  if (secretInputFields === undefined) return inputJsonSchema;
+  const properties = JsonSchemaNodeSchema.parse(inputJsonSchema).properties ?? {};
+  return {
+    ...inputJsonSchema,
+    properties: Object.fromEntries(
+      Object.entries(properties).map(([name, property]) => [
+        name,
+        secretInputFields.includes(name)
+          ? { ...JsonSchemaNodeSchema.parse(property), writeOnly: true }
+          : property,
+      ]),
+    ),
+  };
+};
+
+const deepFreeze = <Value>(value: Value): Value => {
+  if (value instanceof z.ZodType) return value;
+  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const entry of Object.values(value)) {
+      deepFreeze(entry);
+    }
+  }
+  return value;
+};
+
+const normativeArtifact = (
+  contract: OperationContract,
+  inputJsonSchema: Readonly<Record<string, unknown>>,
+  outputJsonSchema: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> => ({
+  operationId: contract.operationId,
+  owner: contract.owner,
+  contractVersion: contract.contractVersion,
+  inputSchema: inputJsonSchema,
+  outputSchema: outputJsonSchema,
+  sharedEnvelopeRevisions: [...contract.sharedEnvelopeRevisions].sort(),
+  compatibility: contract.compatibility,
+  execution: contract.execution,
+  stateEffect: contract.stateEffect,
+  authorityEffect: contract.authorityEffect,
+  access: {
+    ...contract.access,
+    requiredScopes: [...contract.access.requiredScopes].sort(),
+    ...(contract.access.secretInputFields === undefined
+      ? {}
+      : { secretInputFields: [...contract.access.secretInputFields].sort() }),
+  },
+  lifecycle: {
+    ...contract.lifecycle,
+    stableInvocationRejectionCodes: [...contract.lifecycle.stableInvocationRejectionCodes].sort(),
+  },
+  ...(typeof contract.capabilityFamily === 'string'
+    ? { capabilityFamily: contract.capabilityFamily }
+    : {}),
+});
+
+const validateCombination = (contract: OperationContract): void => {
+  const rejectDuplicates = (
+    values: readonly string[],
+    rule: OperationRegistryRule,
+    label: string,
+  ): void => {
+    if (new Set(values).size !== values.length) {
+      registryError(contract.operationId, rule, `${label} must not contain duplicates`);
+    }
+  };
+  rejectDuplicates(
+    contract.sharedEnvelopeRevisions,
+    'duplicate-shared-envelope-revision',
+    'shared envelope revisions',
+  );
+  rejectDuplicates(contract.access.requiredScopes, 'duplicate-required-scope', 'required scopes');
+  rejectDuplicates(
+    contract.lifecycle.stableInvocationRejectionCodes,
+    'duplicate-stable-rejection-code',
+    'stable invocation rejection codes',
+  );
+  const missingDispatcherCode = DISPATCHER_INVOCATION_REJECTION_CODES.find(
+    (code) => !contract.lifecycle.stableInvocationRejectionCodes.includes(code),
+  );
+  if (missingDispatcherCode !== undefined) {
+    registryError(
+      contract.operationId,
+      'missing-dispatcher-rejection-code',
+      `stable invocation rejection codes must include ${missingDispatcherCode}`,
+    );
+  }
+  if (
+    contract.compatibility.kind === 'reviewed-range' &&
+    contract.compatibility.minimumVersion > contract.compatibility.maximumVersion
+  ) {
+    registryError(
+      contract.operationId,
+      'compatibility-range-invalid',
+      'reviewed compatibility minimum must not exceed its maximum',
+    );
+  }
+  if (contract.stateEffect.kind === 'read' && contract.execution.kind !== 'immediate') {
+    registryError(
+      contract.operationId,
+      'read-must-be-immediate',
+      'read operations must use immediate execution',
+    );
+  }
+  if (
+    contract.execution.kind === 'durable' &&
+    contract.lifecycle.wait.kind === 'bounded-record-observation' &&
+    contract.lifecycle.recovery.kind !== 'idempotency-binding'
+  ) {
+    registryError(
+      contract.operationId,
+      'durable-bounded-wait-requires-recovery',
+      'durable operations with a bounded record wait require idempotency-binding recovery',
+    );
+  }
+  if (contract.stateEffect.kind === 'human-decision' && contract.access.audience !== 'human') {
+    registryError(
+      contract.operationId,
+      'human-decision-requires-human-audience',
+      'human-decision operations require a human audience',
+    );
+  }
+  if (
+    contract.access.principalClass === 'human-session' &&
+    contract.access.audience === 'non-human'
+  ) {
+    registryError(
+      contract.operationId,
+      'human-principal-audience-conflict',
+      'human session principals cannot use a non-human audience',
+    );
+  }
+  if (
+    contract.access.principalClass === 'agent-or-automation' &&
+    contract.access.audience === 'human'
+  ) {
+    registryError(
+      contract.operationId,
+      'non-human-principal-audience-conflict',
+      'agent or automation principals cannot use a human audience',
+    );
+  }
+  if (contract.access.presence === 'fresh-human-presence' && contract.access.audience !== 'human') {
+    registryError(
+      contract.operationId,
+      'presence-requires-human-audience',
+      'fresh human presence requires a human audience',
+    );
+  }
+  if (
+    contract.access.disclosureProfile === ISSUANCE_SECRET_SINGLE_REVEAL_PROFILE &&
+    (contract.access.audience !== 'human' ||
+      contract.access.principalClass !== 'human-session' ||
+      contract.execution.kind !== 'immediate' ||
+      contract.lifecycle.recovery.kind !== 'not-applicable' ||
+      contract.lifecycle.wait.kind !== 'not-applicable')
+  ) {
+    registryError(
+      contract.operationId,
+      'single-reveal-contract-invalid',
+      'single-reveal disclosure requires an immediate human session with recovery and wait not applicable',
+    );
+  }
+};
+
+const validateSecretInputFields = (contract: OperationContract): void => {
+  for (const name of contract.access.secretInputFields ?? []) {
+    const property: unknown =
+      contract.input instanceof z.ZodObject && Object.hasOwn(contract.input.shape, name)
+        ? contract.input.shape[name]
+        : undefined;
+    if (property === undefined) {
+      return registryError(
+        contract.operationId,
+        'secret-input-field-unknown',
+        `secret input field is not a property of the object input schema: ${name}`,
+      );
+    }
+    const required: unknown = property instanceof z.ZodOptional ? property.unwrap() : property;
+    if (!(required instanceof z.ZodString)) {
+      return registryError(
+        contract.operationId,
+        'secret-input-field-not-string',
+        `secret input field must be a string property: ${name}`,
+      );
+    }
+  }
+};
+
+const accept = (
+  definition: OperationDefinition,
+): {
+  readonly contract: OperationContract;
+  readonly published: PublishedOperationContract;
+} => {
+  const candidate = definition as OperationDefinition & {
+    readonly contract?: unknown;
+    readonly handler?: unknown;
+  };
+  const rawOperationId =
+    typeof candidate.contract === 'object' &&
+    candidate.contract !== null &&
+    'operationId' in candidate.contract &&
+    typeof candidate.contract.operationId === 'string'
+      ? candidate.contract.operationId
+      : '<unknown-operation>';
+  const parsed = OperationContractBoundarySchema.safeParse(candidate.contract);
+  if (!parsed.success) {
+    return registryError(
+      rawOperationId,
+      'malformed-contract',
+      'contract failed boundary validation',
+    );
+  }
+  const contract = parsed.data;
+  if (contract.aliases !== undefined) {
+    registryError(contract.operationId, 'aliases-forbidden', 'operation aliases are forbidden');
+  }
+  if (typeof candidate.handler !== 'function') {
+    registryError(contract.operationId, 'handler-required', 'operation handler is required');
+  }
+  validateCombination(contract);
+  validateSecretInputFields(contract);
+  const inputJsonSchema = markSecretInputFields(
+    schemaArtifact(contract.operationId, contract.input, 'input'),
+    contract.access.secretInputFields,
+  );
+  const outputJsonSchema = schemaArtifact(contract.operationId, contract.output, 'output');
+  const artifact = normativeArtifact(contract, inputJsonSchema, outputJsonSchema);
+  const published = {
+    operationId: contract.operationId,
+    owner: contract.owner,
+    contractVersion: contract.contractVersion,
+    inputDigest: canonicalJsonSha256(inputJsonSchema),
+    outputDigest: canonicalJsonSha256(outputJsonSchema),
+    contractDigest: canonicalJsonSha256(artifact),
+    inputJsonSchema,
+    outputJsonSchema,
+    artifact,
+  };
+  OperationReferenceSchema.parse({
+    revision: 'operation-reference.v1',
+    kind: 'operation-reference',
+    operationId: published.operationId,
+    contractVersion: published.contractVersion,
+    inputDigest: published.inputDigest,
+    outputDigest: published.outputDigest,
+    contractDigest: published.contractDigest,
+  });
+  return {
+    contract,
+    published: deepFreeze(published),
+  };
+};
+
+export const makeOperationRegistry = (
+  definitions: readonly OperationDefinition[],
+  options: {
+    readonly mintCatalogRevision?: () => string;
+  } = {},
+): OperationRegistry => {
+  const byId = new Map<OperationId, Readonly<OperationDefinition>>();
+  const descriptions = new Map<OperationId, PublishedOperationContract>();
+  const owners = new Map<OperationId, string>();
+  const published: PublishedOperationRegistration[] = [];
+  for (const definition of definitions) {
+    const accepted = accept(definition);
+    const entry = accepted.published;
+    const existing = byId.get(entry.operationId);
+    if (existing !== undefined) {
+      const rule =
+        owners.get(entry.operationId) === accepted.contract.owner
+          ? 'duplicate-operation-id'
+          : 'owner-conflict';
+      registryError(entry.operationId, rule, 'operation ID must have exactly one owner');
+    }
+    byId.set(
+      entry.operationId,
+      deepFreeze({ contract: accepted.contract, handler: definition.handler }),
+    );
+    owners.set(entry.operationId, accepted.contract.owner);
+    descriptions.set(entry.operationId, entry);
+    published.push(
+      deepFreeze({
+        operationId: entry.operationId,
+        owner: entry.owner,
+        contractVersion: entry.contractVersion,
+        inputDigest: entry.inputDigest,
+        outputDigest: entry.outputDigest,
+        contractDigest: entry.contractDigest,
+      }),
+    );
+  }
+  published.sort((left, right) => left.operationId.localeCompare(right.operationId));
+  const snapshot = deepFreeze({
+    catalogRevision: CatalogRevisionSchema.parse(
+      options.mintCatalogRevision?.() ?? `catalog_${randomUUID()}`,
+    ),
+    operations: published,
+  });
+  return {
+    snapshot,
+    describe: (operationId) => descriptions.get(operationId),
+    resolve: (operationId) => byId.get(operationId),
+  };
+};
+
+const operationReference = (contract: PublishedOperationContract): OperationReference =>
+  OperationReferenceSchema.parse({
+    revision: 'operation-reference.v1',
+    kind: 'operation-reference',
+    operationId: contract.operationId,
+    contractVersion: contract.contractVersion,
+    inputDigest: contract.inputDigest,
+    outputDigest: contract.outputDigest,
+    contractDigest: contract.contractDigest,
+  });
+
+const queryRequestFieldPath = (
+  path: readonly (string | number)[],
+): readonly (string | number)[] => {
+  if (path.length === 1 && path[0] === 'input') return ['arguments'];
+  if (path.length === 1 && path[0] === 'operation') return ['queryKind'];
+  return path;
+};
+
+const withQueryRequestFields = (result: InvocationDispatchResult): InvocationDispatchResult => {
+  if (result.kind !== 'invocation-rejected') return result;
+  return InvocationRejectedSchema.parse({
+    revision: result.revision,
+    kind: result.kind,
+    code: result.code,
+    retryable: result.retryable,
+    fieldIssues: result.fieldIssues.map((issue) => ({
+      revision: issue.revision,
+      kind: issue.kind,
+      path: [...queryRequestFieldPath(issue.path)],
+      code: issue.code,
+      message: issue.message,
+    })),
+    ...(result.currentContract === undefined ? {} : { currentContract: result.currentContract }),
+    nextActions: result.nextActions,
+    trace: result.trace,
+  });
+};
+
+const reject = (input: {
+  readonly trace: TraceCorrelation;
+  readonly code: string;
+  readonly path: readonly (string | number)[];
+  readonly message: string;
+  readonly currentContract?: OperationReference;
+}): InvocationDispatchResult =>
+  InvocationRejectedSchema.parse({
+    revision: 'invocation-rejected.v1',
+    kind: 'invocation-rejected',
+    code: input.code,
+    retryable: false,
+    fieldIssues: [
+      {
+        revision: 'field-issue.v1',
+        kind: 'field-issue',
+        path: [...input.path],
+        code: input.code,
+        message: input.message,
+      },
+    ],
+    currentContract: input.currentContract,
+    nextActions:
+      input.currentContract === undefined
+        ? []
+        : [
+            {
+              revision: 'safe-next-action.v1',
+              kind: 'refresh-contract',
+              operation: input.currentContract,
+            },
+          ],
+    trace: input.trace,
+  });
+
+export type RecordVersionObserver = (
+  record: DurableRecordReference,
+) => Promise<number | RecordVersion>;
+
+export type DisclosureProfileBuilder = (
+  output: unknown,
+  principal: VerifiedPrincipalContext,
+) => unknown;
+
+export type RecordVersionWaitResult =
+  | {
+      readonly kind: 'record-changed';
+      readonly record: DurableRecordReference;
+      readonly version: RecordVersion;
+    }
+  | {
+      readonly kind: 'record-unchanged';
+      readonly record: DurableRecordReference;
+      readonly version: RecordVersion;
+      readonly continuationAfterMs: number;
+    };
+
+export interface OperationDispatcher extends InvocationDispatcher {
+  readonly admits: (principal: VerifiedPrincipalContext) => boolean;
+  readonly describe: (
+    operationId: string,
+    principal: VerifiedPrincipalContext,
+  ) => PublishedOperationContract | undefined;
+  readonly waitForRecordVersion: (input: {
+    readonly record: DurableRecordReference;
+    readonly lastObservedVersion: RecordVersion;
+    readonly durationMs: number;
+  }) => Effect.Effect<RecordVersionWaitResult>;
+  readonly invocationExecutionShape: (
+    operation: OperationReference,
+    principal: VerifiedPrincipalContext,
+  ) => 'immediate' | 'durable' | 'contract-mismatch' | undefined;
+  readonly query: (request: {
+    readonly principal: VerifiedPrincipalContext;
+    readonly queryKind: string;
+    readonly contractVersion: number;
+    readonly contractDigest: string;
+    readonly arguments: unknown;
+    readonly cursor?: string;
+    readonly trace: TraceCorrelation;
+  }) => Effect.Effect<InvocationDispatchResult>;
+}
+
+const queryHandlerInput = (
+  queryArguments: unknown,
+  cursor: string | undefined,
+  pagination: OperationContract['lifecycle']['pagination']['kind'],
+):
+  | { readonly kind: 'accepted'; readonly input: unknown }
+  | { readonly kind: 'rejected'; readonly path: readonly string[]; readonly message: string } => {
+  if (cursor === undefined) return { kind: 'accepted', input: queryArguments };
+  if (pagination !== 'opaque-cursor') {
+    return {
+      kind: 'rejected',
+      path: ['cursor'],
+      message: 'query cursor requires opaque-cursor pagination',
+    };
+  }
+  if (
+    typeof queryArguments !== 'object' ||
+    queryArguments === null ||
+    Array.isArray(queryArguments)
+  ) {
+    return {
+      kind: 'rejected',
+      path: ['arguments'],
+      message: 'query arguments must be an object to carry a cursor',
+    };
+  }
+  if (Object.hasOwn(queryArguments, 'cursor')) {
+    return {
+      kind: 'rejected',
+      path: ['arguments', 'cursor'],
+      message: 'query arguments must not carry a cursor field',
+    };
+  }
+  return { kind: 'accepted', input: { ...queryArguments, cursor } };
+};
+
+const asVersion = (value: number | RecordVersion): RecordVersion =>
+  typeof value === 'number'
+    ? {
+        revision: 'record-version.v1',
+        kind: 'record-version',
+        value,
+      }
+    : value;
+
+export const makeOperationDispatcher = (input: {
+  readonly registry: OperationRegistry;
+  readonly recordVersionObservers?: Readonly<Record<string, RecordVersionObserver>>;
+  readonly waitPollIntervalMs?: number;
+  readonly diagnosticReference?: () => string;
+  readonly now?: () => number;
+  readonly handlerContext?: (request: InvocationDispatchRequest) => unknown;
+  readonly admitsPrincipal?: (principal: VerifiedPrincipalContext) => boolean;
+  readonly disclosureProfiles: Readonly<Record<string, DisclosureProfileBuilder>>;
+  readonly capabilityActivations?: readonly CapabilityActivationRecord[];
+}): OperationDispatcher => {
+  for (const operation of input.registry.snapshot.operations) {
+    const definition = input.registry.resolve(operation.operationId);
+    if (
+      definition !== undefined &&
+      input.disclosureProfiles[definition.contract.access.disclosureProfile] === undefined
+    ) {
+      throw new Error(
+        `disclosure profile is not registered: ${definition.contract.access.disclosureProfile}`,
+      );
+    }
+  }
+  const admits = (principal: VerifiedPrincipalContext): boolean =>
+    input.admitsPrincipal?.(principal) !== false;
+  const admittedAndVisible = (
+    principal: VerifiedPrincipalContext,
+    contract: OperationContract,
+  ): boolean => admits(principal) && principalCanSeeOperation(principal, contract);
+  const describe = (
+    operationId: string,
+    principal: VerifiedPrincipalContext,
+  ): PublishedOperationContract | undefined => {
+    const parsedId = OperationIdSchema.safeParse(operationId);
+    if (!parsedId.success) return undefined;
+    const definition = input.registry.resolve(parsedId.data);
+    if (definition === undefined || !admittedAndVisible(principal, definition.contract)) {
+      return undefined;
+    }
+    return input.registry.describe(parsedId.data);
+  };
+
+  const now = input.now ?? Date.now;
+  const disclosureFailure = (failure: {
+    readonly request: InvocationDispatchRequest;
+    readonly published: PublishedOperationContract;
+    readonly definition: Readonly<OperationDefinition>;
+    readonly entry:
+      | { readonly phase: 'handler'; readonly thrown: unknown }
+      | {
+          readonly phase: Exclude<DisclosureDiagnostic['phase'], 'handler'>;
+          readonly fieldPaths: readonly SecretMaterialPath[];
+        };
+    readonly record: (diagnostic: DisclosureDiagnostic) => void;
+  }): InvocationDispatchResult => {
+    const diagnosticReference =
+      input.diagnosticReference?.() ?? `diagnostic_${randomUUID().replaceAll('-', '')}`;
+    failure.record(
+      DisclosureDiagnosticSchema.parse({
+        revision: DISCLOSURE_DIAGNOSTIC_REVISION,
+        diagnosticReference,
+        operationId: failure.published.operationId,
+        contractVersion: failure.published.contractVersion,
+        disclosureProfile: failure.definition.contract.access.disclosureProfile,
+        outputDigest: failure.published.outputDigest,
+        ...(failure.entry.phase === 'handler'
+          ? {
+              phase: failure.entry.phase,
+              fieldPaths: [],
+              recordedAt: new Date(now()).toISOString(),
+              errorType: diagnosticErrorType(failure.entry.thrown),
+            }
+          : { phase: failure.entry.phase, fieldPaths: failure.entry.fieldPaths }),
+      }),
+    );
+    return DisclosureFailureSchema.parse({
+      revision: 'disclosure-failure.v1',
+      kind: 'disclosure-failure',
+      code: 'DISCLOSURE_FAILED',
+      diagnosticReference,
+      trace: failure.request.trace,
+    });
+  };
+
+  const execute = async (
+    request: InvocationDispatchRequest,
+    published: PublishedOperationContract,
+    definition: Readonly<OperationDefinition>,
+    record: (diagnostic: DisclosureDiagnostic) => void,
+  ): Promise<InvocationDispatchResult> => {
+    if (input.capabilityActivations !== undefined) {
+      const availability = assessOperationAvailability(
+        request.principal,
+        definition.contract,
+        input.capabilityActivations,
+      );
+      if (availability.kind === 'hidden') {
+        return reject({
+          trace: request.trace,
+          code: 'OPERATION_UNKNOWN',
+          path: ['operation'],
+          message: 'operation is not available',
+        });
+      }
+      if (availability.kind === 'unavailable') {
+        return reject({
+          trace: request.trace,
+          code: 'OPERATION_UNAVAILABLE',
+          path: ['operation'],
+          message: availability.blocker?.message ?? 'operation is unavailable',
+        });
+      }
+    }
+    const missingScope = definition.contract.access.requiredScopes.find(
+      (scope) => !request.principal.scopes.some((candidate) => candidate === scope),
+    );
+    if (missingScope !== undefined) {
+      return reject({
+        trace: request.trace,
+        code: 'MISSING_SCOPE',
+        path: ['principal', 'scopes'],
+        message: `required scope is missing: ${missingScope}`,
+      });
+    }
+    let encodedInput: string;
+    try {
+      const serialized = JSON.stringify(request.input);
+      if (serialized === undefined) {
+        return reject({
+          trace: request.trace,
+          code: 'INPUT_INVALID',
+          path: ['input'],
+          message: 'operation input cannot be encoded',
+        });
+      }
+      encodedInput = serialized;
+    } catch {
+      return reject({
+        trace: request.trace,
+        code: 'INPUT_INVALID',
+        path: ['input'],
+        message: 'operation input cannot be encoded',
+      });
+    }
+    const inputBytes = Buffer.byteLength(encodedInput);
+    if (inputBytes > definition.contract.access.sizeBounds.inputBytes) {
+      return reject({
+        trace: request.trace,
+        code: 'INPUT_TOO_LARGE',
+        path: ['input'],
+        message: 'operation input exceeds its size bound',
+      });
+    }
+    const inputSnapshot: unknown = parseJsonAnySpelling(encodedInput);
+    const parsedInput = definition.contract.input.safeParse(inputSnapshot);
+    if (!parsedInput.success) {
+      return reject({
+        trace: request.trace,
+        code: 'INPUT_INVALID',
+        path: ['input'],
+        message: 'operation input does not match the accepted contract',
+      });
+    }
+    let output: unknown;
+    try {
+      output = await definition.handler(
+        parsedInput.data,
+        input.handlerContext?.(request) ?? request.principal,
+      );
+    } catch (thrown) {
+      return disclosureFailure({
+        request,
+        published,
+        definition,
+        entry: { phase: 'handler', thrown },
+        record,
+      });
+    }
+    let shapedOutput: unknown;
+    try {
+      shapedOutput = input.disclosureProfiles[definition.contract.access.disclosureProfile]?.(
+        output,
+        request.principal,
+      );
+    } catch {
+      return disclosureFailure({
+        request,
+        published,
+        definition,
+        entry: { phase: 'disclosure-profile', fieldPaths: [] },
+        record,
+      });
+    }
+    const parsedOutput = definition.contract.output.safeParse(shapedOutput);
+    if (!parsedOutput.success) {
+      return reject({
+        trace: request.trace,
+        code: 'OUTPUT_INVALID',
+        path: ['output'],
+        message: 'operation output does not match the accepted contract',
+      });
+    }
+    const secretPaths = secretMaterialPaths(
+      parsedOutput.data,
+      definition.contract.access.disclosureProfile,
+    );
+    if (secretPaths.length > 0) {
+      return disclosureFailure({
+        request,
+        published,
+        definition,
+        entry: {
+          phase: 'secret-scan',
+          fieldPaths: secretPaths
+            .slice(0, MAX_FIELD_ISSUES)
+            .map(diagnosticFieldPath(published.outputJsonSchema)),
+        },
+        record,
+      });
+    }
+    const submittedSecrets = submittedSecretValues(
+      definition.contract.access.secretInputFields,
+      parsedInput.data,
+    );
+    const echoedSecretPaths = submittedSecretPaths(parsedOutput.data, submittedSecrets);
+    if (echoedSecretPaths.length > 0) {
+      return disclosureFailure({
+        request,
+        published,
+        definition,
+        entry: {
+          phase: 'secret-scan',
+          fieldPaths: echoedSecretPaths
+            .slice(0, MAX_FIELD_ISSUES)
+            .map(diagnosticFieldPath(published.outputJsonSchema, submittedSecrets)),
+        },
+        record,
+      });
+    }
+    if (
+      (() => {
+        try {
+          return (
+            Buffer.byteLength(JSON.stringify(parsedOutput.data)) >
+            definition.contract.access.sizeBounds.outputBytes
+          );
+        } catch {
+          return true;
+        }
+      })()
+    ) {
+      return reject({
+        trace: request.trace,
+        code: 'OUTPUT_TOO_LARGE',
+        path: ['output'],
+        message: 'operation output exceeds its size bound',
+      });
+    }
+    return NormalizedInvocationResultSchema.parse({
+      revision: 'normalized-invocation-result.v1',
+      kind: 'normalized-result',
+      output: parsedOutput.data,
+      trace: request.trace,
+    });
+  };
+
+  const emittingDiagnostics = <A>(
+    run: (record: (diagnostic: DisclosureDiagnostic) => void) => Promise<A>,
+  ): Effect.Effect<A> =>
+    Effect.suspend(() => {
+      const recorded: DisclosureDiagnostic[] = [];
+      return Effect.promise(() =>
+        run((diagnostic) => {
+          recorded.push(diagnostic);
+        }),
+      ).pipe(
+        Effect.tap(() =>
+          Effect.forEach(
+            recorded,
+            (diagnostic) =>
+              Effect.logWarning('disclosure failed').pipe(
+                Effect.annotateLogs(DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION, diagnostic),
+              ),
+            { discard: true },
+          ),
+        ),
+      );
+    });
+
+  const dispatch = (request: InvocationDispatchRequest): Effect.Effect<InvocationDispatchResult> =>
+    emittingDiagnostics(async (record) => {
+      const published = input.registry.describe(request.operation.operationId);
+      const definition = input.registry.resolve(request.operation.operationId);
+      if (
+        published === undefined ||
+        definition === undefined ||
+        !admittedAndVisible(request.principal, definition.contract)
+      ) {
+        return reject({
+          trace: request.trace,
+          code: 'OPERATION_UNKNOWN',
+          path: ['operation'],
+          message: 'operation is not available',
+        });
+      }
+      const currentContract = operationReference(published);
+      if (request.operation.contractVersion !== currentContract.contractVersion) {
+        return reject({
+          trace: request.trace,
+          code: 'OPERATION_VERSION_STALE',
+          path: ['operation', 'contractVersion'],
+          message: 'operation contract version is stale',
+          currentContract,
+        });
+      }
+      if (
+        request.operation.contractDigest !== currentContract.contractDigest ||
+        request.operation.inputDigest !== currentContract.inputDigest ||
+        request.operation.outputDigest !== currentContract.outputDigest
+      ) {
+        return reject({
+          trace: request.trace,
+          code: 'OPERATION_DIGEST_STALE',
+          path: ['operation', 'contractDigest'],
+          message: 'operation contract digest is stale',
+          currentContract,
+        });
+      }
+      return execute(request, published, definition, record);
+    });
+
+  const query: OperationDispatcher['query'] = (request) =>
+    emittingDiagnostics(async (record) => {
+      const queryKind = OperationIdSchema.safeParse(request.queryKind);
+      const published = queryKind.success ? input.registry.describe(queryKind.data) : undefined;
+      const definition = queryKind.success ? input.registry.resolve(queryKind.data) : undefined;
+      if (
+        published === undefined ||
+        definition === undefined ||
+        !admittedAndVisible(request.principal, definition.contract) ||
+        definition.contract.stateEffect.kind !== 'read'
+      ) {
+        return reject({
+          trace: request.trace,
+          code: 'OPERATION_UNKNOWN',
+          path: ['queryKind'],
+          message: 'query kind is not available',
+        });
+      }
+      const currentContract = operationReference(published);
+      if (request.contractVersion !== currentContract.contractVersion) {
+        return reject({
+          trace: request.trace,
+          code: 'OPERATION_VERSION_STALE',
+          path: ['contractVersion'],
+          message: 'query contract version is stale',
+          currentContract,
+        });
+      }
+      if (request.contractDigest !== currentContract.contractDigest) {
+        return reject({
+          trace: request.trace,
+          code: 'OPERATION_DIGEST_STALE',
+          path: ['contractDigest'],
+          message: 'query contract digest is stale',
+          currentContract,
+        });
+      }
+      const handlerInput = queryHandlerInput(
+        request.arguments,
+        request.cursor,
+        definition.contract.lifecycle.pagination.kind,
+      );
+      if (handlerInput.kind === 'rejected') {
+        return reject({
+          trace: request.trace,
+          code: 'INPUT_INVALID',
+          path: handlerInput.path,
+          message: handlerInput.message,
+        });
+      }
+      return withQueryRequestFields(
+        await execute(
+          {
+            principal: request.principal,
+            operation: currentContract,
+            input: handlerInput.input,
+            trace: request.trace,
+          },
+          published,
+          definition,
+          record,
+        ),
+      );
+    });
+
+  const waitForRecordVersion = (waitInput: {
+    readonly record: DurableRecordReference;
+    readonly lastObservedVersion: RecordVersion;
+    readonly durationMs: number;
+  }): Effect.Effect<RecordVersionWaitResult> =>
+    Effect.promise(async () => {
+      const observer = input.recordVersionObservers?.[waitInput.record.recordType];
+      if (observer === undefined) {
+        throw new Error(`record owner is not registered: ${waitInput.record.recordType}`);
+      }
+      const startedAt = Date.now();
+      const interval = input.waitPollIntervalMs ?? 10;
+      let current = asVersion(await observer(waitInput.record));
+      if (current.value < waitInput.lastObservedVersion.value) {
+        throw new Error('record version observer returned a regressed version');
+      }
+      while (
+        current.value <= waitInput.lastObservedVersion.value &&
+        Date.now() - startedAt < waitInput.durationMs
+      ) {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, Math.min(interval, waitInput.durationMs));
+        });
+        current = asVersion(await observer(waitInput.record));
+        if (current.value < waitInput.lastObservedVersion.value) {
+          throw new Error('record version observer returned a regressed version');
+        }
+      }
+      return current.value > waitInput.lastObservedVersion.value
+        ? {
+            kind: 'record-changed',
+            record: waitInput.record,
+            version: current,
+          }
+        : {
+            kind: 'record-unchanged',
+            record: waitInput.record,
+            version: current,
+            continuationAfterMs: waitInput.durationMs,
+          };
+    });
+
+  const invocationExecutionShape = (
+    operation: OperationReference,
+    principal: VerifiedPrincipalContext,
+  ): 'immediate' | 'durable' | 'contract-mismatch' | undefined => {
+    const definition = input.registry.resolve(operation.operationId);
+    const published = input.registry.describe(operation.operationId);
+    if (
+      definition === undefined ||
+      published === undefined ||
+      !admittedAndVisible(principal, definition.contract)
+    ) {
+      return undefined;
+    }
+    const current = operationReference(published);
+    if (
+      operation.contractVersion !== current.contractVersion ||
+      operation.inputDigest !== current.inputDigest ||
+      operation.outputDigest !== current.outputDigest ||
+      operation.contractDigest !== current.contractDigest
+    ) {
+      return 'contract-mismatch';
+    }
+    return definition.contract.execution.kind;
+  };
+
+  return { admits, describe, dispatch, invocationExecutionShape, query, waitForRecordVersion };
+};
+
+export interface ScopedOperationDescription {
+  readonly operationId: OperationId;
+  readonly availability: Exclude<OperationAvailabilityDecision['kind'], 'hidden'>;
+  readonly restoringUnit: string | null;
+  readonly blocker: OperationAvailabilityDecision['blocker'];
+  readonly published: PublishedOperationContract;
+}
+
+export const describeScopedOperation = (
+  registry: OperationRegistry,
+  operationId: string,
+  principal: VerifiedPrincipalContext,
+  activations: readonly CapabilityActivationRecord[],
+): ScopedOperationDescription | undefined => {
+  const parsedId = OperationIdSchema.safeParse(operationId);
+  if (!parsedId.success) return undefined;
+  const definition = registry.resolve(parsedId.data);
+  const published = registry.describe(parsedId.data);
+  if (definition === undefined || published === undefined) return undefined;
+  const availability = assessOperationAvailability(principal, definition.contract, activations);
+  if (availability.kind === 'hidden') return undefined;
+  return {
+    operationId: parsedId.data,
+    availability: availability.kind,
+    restoringUnit: availability.restoringUnit,
+    blocker: availability.blocker,
+    published,
+  };
+};
+
+export const listScopedOperations = (
+  registry: OperationRegistry,
+  principal: VerifiedPrincipalContext,
+  activations: readonly CapabilityActivationRecord[],
+): readonly ScopedOperationDescription[] =>
+  registry.snapshot.operations.flatMap((operation) => {
+    const described = describeScopedOperation(
+      registry,
+      operation.operationId,
+      principal,
+      activations,
+    );
+    return described === undefined ? [] : [described];
+  });
+
+export type ContractsAssembly = OperationRegistry & OperationDispatcher;

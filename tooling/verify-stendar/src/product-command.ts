@@ -1,0 +1,189 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import type { Readable, Writable } from 'node:stream';
+
+import { stopChild, stopProcess } from '@stendar/control/resources/process-signal';
+
+import type { ProcessIdentity } from './process-ownership.js';
+
+export const terminationGraceMs = 2_000;
+
+const stoppingChildren = new WeakSet<ChildProcess>();
+
+export function terminateChild(
+  child: ChildProcess,
+  onFailure: (error: Error) => void,
+): Promise<void> {
+  if (stoppingChildren.has(child)) return Promise.resolve();
+  stoppingChildren.add(child);
+  return stopChild(child, { group: true, graceMilliseconds: terminationGraceMs }).then(
+    () => undefined,
+    (error: unknown) => {
+      onFailure(new Error(`child ${String(child.pid)} could not be stopped`, { cause: error }));
+    },
+  );
+}
+
+const stoppingOwned = new WeakSet<ProcessIdentity>();
+
+export function terminateOwnedProcess(
+  owned: ProcessIdentity,
+  options: { readonly group: boolean },
+  onSignalFailure: (error: Error) => void,
+): Promise<void> {
+  if (stoppingOwned.has(owned)) return Promise.resolve();
+  stoppingOwned.add(owned);
+  return stopProcess(owned, { group: options.group, graceMilliseconds: terminationGraceMs }).then(
+    (stopped) => {
+      if (!stopped)
+        onSignalFailure(new Error(`owned process ${owned.pid} still runs after SIGKILL`));
+    },
+    (error: unknown) => {
+      onSignalFailure(
+        new Error(`owned process ${owned.pid} could not be stopped`, { cause: error }),
+      );
+    },
+  );
+}
+
+const maximumStdoutBytes = 1_048_576;
+const unreadInputClosureCodes: ReadonlySet<string> = new Set(['EPIPE', 'ECONNRESET']);
+
+type InputChannel = 'stdin' | 'descriptor 3';
+
+function commandClosedInputUnread(error: NodeJS.ErrnoException): boolean {
+  return error.code !== undefined && unreadInputClosureCodes.has(error.code);
+}
+
+export interface ProductCommandResult {
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly descriptor: string;
+}
+
+export type CommandOutput = Pick<ProductCommandResult, 'status' | 'stdout' | 'stderr'>;
+
+export type ProductCommandDescriptor =
+  | { readonly kind: 'output' }
+  | { readonly kind: 'input'; readonly content: string };
+
+export async function runProductCommand(options: {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly input?: string | undefined;
+  readonly descriptor?: ProductCommandDescriptor;
+  readonly onStdout?: (text: string) => void;
+  readonly signal: AbortSignal;
+  readonly timeoutMs?: number | undefined;
+}): Promise<ProductCommandResult> {
+  const child = spawn(options.command, [...options.args], {
+    cwd: options.cwd,
+    env: options.env,
+    stdio: ['pipe', 'pipe', 'pipe', options.descriptor === undefined ? 'ignore' : 'pipe'],
+    detached: true,
+  });
+  const stdout: Buffer[] = [];
+  const stderr: Buffer[] = [];
+  const descriptor: Buffer[] = [];
+  let stdoutBytes = 0;
+  let stderrBytes = 0;
+  let descriptorBytes = 0;
+  let overflow = false;
+  const termination: { failure?: Error } = {};
+  const stops: Promise<void>[] = [];
+  const terminate = () => {
+    stops.push(
+      terminateChild(child, (error) => {
+        termination.failure ??= error;
+      }),
+    );
+  };
+  let inputFailure:
+    | { readonly channel: InputChannel; readonly error: NodeJS.ErrnoException }
+    | undefined;
+  const watchInput = (channel: InputChannel, stream: Readable | Writable | null | undefined) => {
+    stream?.on('error', (error: NodeJS.ErrnoException) => {
+      if (commandClosedInputUnread(error)) return;
+      inputFailure ??= { channel, error };
+      terminate();
+    });
+  };
+  watchInput('stdin', child.stdin);
+  if (options.descriptor?.kind === 'input') watchInput('descriptor 3', child.stdio[3]);
+  child.stdout!.on('data', (chunk: Buffer) => {
+    stdoutBytes += chunk.byteLength;
+    if (stdoutBytes > maximumStdoutBytes) {
+      overflow = true;
+      terminate();
+      return;
+    }
+    stdout.push(chunk);
+    options.onStdout?.(chunk.toString('utf8'));
+  });
+  child.stderr!.on('data', (chunk: Buffer) => {
+    stderrBytes += chunk.byteLength;
+    if (stderrBytes > maximumStdoutBytes) {
+      overflow = true;
+      terminate();
+      return;
+    }
+    stderr.push(chunk);
+  });
+  const descriptorStream = child.stdio[3];
+  if (
+    options.descriptor?.kind === 'output' &&
+    descriptorStream !== undefined &&
+    descriptorStream !== null &&
+    'on' in descriptorStream
+  ) {
+    descriptorStream.on('data', (chunk: Buffer) => {
+      descriptorBytes += chunk.byteLength;
+      if (descriptorBytes > maximumStdoutBytes) {
+        overflow = true;
+        terminate();
+        return;
+      }
+      descriptor.push(chunk);
+    });
+  }
+  if (
+    options.descriptor?.kind === 'input' &&
+    descriptorStream !== undefined &&
+    descriptorStream !== null &&
+    'end' in descriptorStream
+  ) {
+    descriptorStream.end(options.descriptor.content);
+  }
+  const onAbort = () => terminate();
+  const timeout =
+    options.timeoutMs === undefined ? undefined : setTimeout(terminate, options.timeoutMs);
+  if (options.signal.aborted) onAbort();
+  else options.signal.addEventListener('abort', onAbort, { once: true });
+  if (options.input !== undefined) child.stdin!.end(options.input);
+  else child.stdin!.end();
+  const status = await new Promise<number | null>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code) => resolve(code));
+  });
+  options.signal.removeEventListener('abort', onAbort);
+  if (timeout !== undefined) clearTimeout(timeout);
+  await Promise.all(stops);
+  if (termination.failure !== undefined) throw termination.failure;
+  if (overflow) {
+    throw new Error('product command output exceeded the byte limit');
+  }
+  if (inputFailure !== undefined) {
+    throw new Error(
+      `product command ${inputFailure.channel} input failed: ${inputFailure.error.message}`,
+      { cause: inputFailure.error },
+    );
+  }
+  return {
+    status,
+    stdout: Buffer.concat(stdout).toString('utf8'),
+    stderr: Buffer.concat(stderr).toString('utf8'),
+    descriptor: Buffer.concat(descriptor).toString('utf8'),
+  };
+}

@@ -1,0 +1,1379 @@
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
+import {
+  appendFileSync,
+  chmodSync,
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir, homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+
+import { readDaemonRunRecord } from '@stendar/client-protocol/installation';
+import { readVenueExternalRecord } from '@stendar/verification-venue';
+import {
+  COINBASE_FIXTURE_CONFIGURATION_VARIABLE,
+  readCoinbaseFixtureOrders,
+  readCoinbaseFixtureRecord,
+} from '@stendar/verification-venue/coinbase';
+import {
+  TELEGRAM_FIXTURE_CONFIGURATION_VARIABLE,
+  TelegramFixtureConfigurationSchema,
+  openTelegramFixtureControl,
+  readTelegramFixtureRecord,
+  type TelegramFixtureControl,
+} from '@stendar/verification-venue/telegram';
+import { Effect } from 'effect';
+import {
+  processRunning,
+  recordProcess,
+  signalProcess,
+} from '@stendar/control/resources/process-signal';
+
+import { delay } from './bounded-io.js';
+import { readComposedLiveness } from './composed-client.js';
+import { readDaemonHealth } from './daemon-http.js';
+import {
+  admitThroughDescriptor,
+  enrollThroughDescriptor,
+  type DescriptorAdmission,
+} from './descriptor-enrollment.js';
+import { runProductCommand } from './product-command.js';
+import {
+  ownershipMatches,
+  processCommandLine,
+  waitForProcessGone,
+  type OwnedDaemonProof,
+} from './process-ownership.js';
+import { productionScenarios } from './scenarios/registry.js';
+import { defaultScriptCommand, utilLinuxScriptAvailable } from './terminal-driver.js';
+import { inheritedProcessEnvironment } from './process-environment.js';
+import {
+  createRunSecrets,
+  createScenarioTools,
+  localRuntimeBindings,
+  prepareScratchLayout,
+  verifierAdmissionDescriptor,
+  verifierSetupArguments,
+  verifierUnlockDescriptor,
+  verifierUnlockPassphrase,
+} from './scenario-support.js';
+import {
+  evidenceContainsSecret,
+  fileContainsSecret,
+  redactEvidenceTree,
+  redactText,
+  rememberExactSecrets,
+} from './evidence-redaction.js';
+import {
+  scenarioSkip,
+  scenarioNamePattern,
+  summarySchema,
+  type InstalledRelease,
+  type InvariantResult,
+  type ProductLaunch,
+  type RequiredEndState,
+  type RunVerifierInput,
+  type RunVerifierResult,
+  type ScenarioContext,
+  type ScenarioModule,
+  type VerifierSummary,
+  builtCliEntry,
+  builtDaemonEntry,
+  builtMcpEntry,
+  builtVerificationDaemonEntry,
+} from './types.js';
+
+interface DaemonHandle extends OwnedDaemonProof {
+  readonly scratchRoot: string;
+  readonly protocol: 'composed-ipc' | 'test-http';
+}
+
+type ProductEntrypoints =
+  | {
+      readonly kind: 'resolved';
+      readonly cli: ProductLaunch;
+      readonly mcp: ProductLaunch;
+      readonly daemon: ProductLaunch;
+      readonly installedRelease?: InstalledRelease;
+    }
+  | { readonly kind: 'refused'; readonly detail: string };
+
+type ResolvedEntrypoints = Extract<ProductEntrypoints, { readonly kind: 'resolved' }>;
+
+const present = (value: string | undefined): value is string => value !== undefined && value !== '';
+
+const scriptExtensions = ['.js', '.mjs', '.cjs', '.ts'] as const;
+
+function entryLaunch(entry: string): ProductLaunch {
+  return scriptExtensions.some((extension) => entry.endsWith(extension))
+    ? { command: process.execPath, args: [entry] }
+    : { command: entry, args: [] };
+}
+
+function launchedEntry(launch: ProductLaunch): string {
+  return launch.args[0] ?? launch.command;
+}
+
+function installedDaemonLaunch(releaseRoot: string): ProductLaunch {
+  return {
+    command: join(releaseRoot, 'node', 'bin', 'node'),
+    args: [createRequire(join(releaseRoot, 'lib', 'cli', 'package.json')).resolve('local-runtime')],
+  };
+}
+
+function resolvedPath(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function commandLineEntry(pid: number, expected: string): string | undefined {
+  const target = resolvedPath(expected);
+  if (target === undefined) return undefined;
+  return processCommandLine(pid)?.find(
+    (argument) => isAbsolute(argument) && resolvedPath(argument) === target,
+  );
+}
+
+function causeMessage(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+function installedEntrypoints(input: RunVerifierInput): ProductEntrypoints {
+  const refused = (reason: string): ProductEntrypoints => ({
+    kind: 'refused',
+    detail: `an installed build needs STENDAR_VERIFY_INSTALLED_BIN to name the bin directory of an installed release: ${reason}`,
+  });
+  const bin = input.installedBin;
+  if (bin === undefined || !isAbsolute(bin)) return refused('it is not an absolute path');
+  const cli = join(bin, 'stendar');
+  const mcp = join(bin, 'stendar-mcp-stdio');
+  let releaseRoot: string;
+  try {
+    releaseRoot = dirname(dirname(realpathSync(cli)));
+    realpathSync(mcp);
+  } catch (cause) {
+    return refused(
+      `${bin} holds no stendar and stendar-mcp-stdio launchers (${causeMessage(cause)})`,
+    );
+  }
+  let daemon: ProductLaunch;
+  try {
+    daemon =
+      input.daemonEntry === undefined
+        ? installedDaemonLaunch(releaseRoot)
+        : entryLaunch(resolve(input.root, input.daemonEntry));
+  } catch (cause) {
+    return refused(
+      `${releaseRoot} has no local-runtime entry beside its CLI (${causeMessage(cause)})`,
+    );
+  }
+  return {
+    kind: 'resolved',
+    cli: { command: cli, args: [] },
+    mcp: { command: mcp, args: [] },
+    daemon,
+    installedRelease: { bin, root: releaseRoot },
+  };
+}
+
+function productEntrypoints(input: RunVerifierInput): ProductEntrypoints {
+  if ((input.build ?? 'workspace') === 'installed') return installedEntrypoints(input);
+  return {
+    kind: 'resolved',
+    cli: {
+      command: process.execPath,
+      args: [resolve(input.root, input.cliEntry ?? builtCliEntry)],
+    },
+    mcp: { command: process.execPath, args: [resolve(input.root, builtMcpEntry)] },
+    daemon: entryLaunch(resolve(input.root, input.daemonEntry ?? builtDaemonEntry)),
+  };
+}
+
+interface ReleaseState {
+  refusedSignals: number[];
+  leftRunning: number[];
+  acquired: boolean;
+}
+
+interface DaemonSlot {
+  current: DaemonHandle;
+}
+
+function ordered(
+  scenarios: readonly ScenarioModule[],
+  registry: readonly ScenarioModule[],
+): ScenarioModule[] {
+  const position = new Map(registry.map((scenario, index) => [scenario.name, index]));
+  return [...scenarios].sort(
+    (left, right) =>
+      (position.get(left.name) ?? registry.length) - (position.get(right.name) ?? registry.length),
+  );
+}
+
+function executionScenarios(
+  selected: readonly ScenarioModule[],
+  registry: readonly ScenarioModule[],
+): ScenarioModule[] {
+  const names = new Set(selected.map((scenario) => scenario.name));
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const scenario of registry) {
+      if (!names.has(scenario.name)) continue;
+      for (const prerequisite of scenario.prerequisites) {
+        if (!names.has(prerequisite)) {
+          names.add(prerequisite);
+          changed = true;
+        }
+      }
+    }
+  }
+  return ordered(
+    registry.filter((scenario) => names.has(scenario.name)),
+    registry,
+  );
+}
+
+function reservePort(): Promise<number> {
+  return new Promise((resolvePort, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      if (address === null || typeof address === 'string') {
+        server.close();
+        reject(new Error('loopback port was unavailable'));
+        return;
+      }
+      server.close(() => resolvePort(address.port));
+    });
+  });
+}
+
+export function scenarioDeclarationFailures(registry: readonly ScenarioModule[]): string[] {
+  const kinds = new Map(registry.map((scenario) => [scenario.name, scenario.daemon.kind]));
+  return registry.flatMap((scenario) => [
+    ...(scenario.daemon.kind === 'verification-entry' &&
+    scenario.applicability.build !== 'workspace'
+      ? [
+          `${scenario.name} launches the verification entry and must declare workspace build applicability`,
+        ]
+      : []),
+    ...(scenario.daemon.kind === 'verification-entry' && scenario.prerequisites.length > 0
+      ? [`${scenario.name} launches the verification entry and must declare no prerequisites`]
+      : []),
+    ...scenario.prerequisites
+      .filter((prerequisite) => {
+        const kind = kinds.get(prerequisite);
+        return kind !== undefined && kind !== scenario.daemon.kind;
+      })
+      .map(
+        (prerequisite) =>
+          `${scenario.name} names prerequisite ${prerequisite} that launches another daemon kind`,
+      ),
+  ]);
+}
+
+export function selectScenarios(input: RunVerifierInput): {
+  readonly registry: readonly ScenarioModule[];
+  readonly selected: readonly ScenarioModule[];
+  readonly skipped: readonly { readonly name: string; readonly reason: string }[];
+  readonly unmetPlatform: boolean;
+  readonly missingPseudoTerminal: ReadonlySet<string>;
+  readonly unknown: readonly string[];
+  readonly context: 'local' | 'ci';
+  readonly os: string;
+  readonly build: NonNullable<RunVerifierInput['build']>;
+} {
+  const registry = input.scenarios ?? productionScenarios;
+  const os = input.os ?? process.platform;
+  const context = input.context ?? (present(process.env.GITHUB_ACTIONS) ? 'ci' : 'local');
+  const requested = input.scenarioNames;
+  const build = input.build ?? 'workspace';
+  const candidates = ordered(
+    requested ? registry.filter((scenario) => requested.includes(scenario.name)) : registry,
+    registry,
+  );
+  const verdicts = candidates.map((scenario) => ({
+    scenario,
+    skip: scenarioSkip(scenario, context, os, build),
+  }));
+  const selected = verdicts.flatMap(({ scenario, skip }) => (skip ? [] : [scenario]));
+  const needsPseudoTerminal = selected.filter(
+    (scenario) => scenario.applicability.terminal === 'pseudo-terminal',
+  );
+  const missingPseudoTerminal = new Set(
+    needsPseudoTerminal.length > 0 &&
+      !utilLinuxScriptAvailable(input.scriptCommand ?? defaultScriptCommand)
+      ? needsPseudoTerminal.map((scenario) => scenario.name)
+      : [],
+  );
+  return {
+    registry,
+    selected,
+    skipped: verdicts.flatMap(({ scenario, skip }) =>
+      skip ? [{ name: scenario.name, reason: skip.reason }] : [],
+    ),
+    unmetPlatform: verdicts.some(({ skip }) => skip?.kind === 'unmet-platform'),
+    missingPseudoTerminal,
+    unknown: requested
+      ? requested.filter(
+          (name) =>
+            !scenarioNamePattern.test(name) || !registry.some((scenario) => scenario.name === name),
+        )
+      : [],
+    context,
+    os,
+    build,
+  };
+}
+
+function requiredEndStateFailures(
+  requiredEndStates: readonly RequiredEndState[],
+  selection: ReturnType<typeof selectScenarios>,
+): NonNullable<VerifierSummary['gateFailures']> {
+  return requiredEndStates.flatMap((entry): NonNullable<VerifierSummary['gateFailures']> => {
+    if (!selection.registry.some((scenario) => scenario.name === entry.name)) {
+      return [{ name: entry.name, reason: 'not-registered' }];
+    }
+    if (
+      entry.builds.includes(selection.build) &&
+      entry.platforms.some((platform) => platform === selection.os) &&
+      !selection.selected.some((scenario) => scenario.name === entry.name)
+    ) {
+      return [{ name: entry.name, reason: 'skipped' }];
+    }
+    return [];
+  });
+}
+
+function evidenceParent(): string {
+  if (present(process.env.STENDAR_VERIFY_EVIDENCE_DIR))
+    return process.env.STENDAR_VERIFY_EVIDENCE_DIR;
+  const state = process.env.XDG_STATE_HOME ?? join(homedir(), '.local', 'state');
+  return join(state, 'stendar', 'verification');
+}
+
+function ensureEvidenceParent(): string {
+  const parent = evidenceParent();
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  return parent;
+}
+
+function removeOwnedScratch(scratchRoot: string): void {
+  if (!existsSync(scratchRoot)) return;
+  const info = lstatSync(scratchRoot);
+  if (info.isSymbolicLink() || !info.isDirectory()) return;
+  if (!basename(scratchRoot).startsWith('verify-stendar.')) return;
+  const real = realpathSync(scratchRoot);
+  if (real !== resolve(scratchRoot)) return;
+  if (dirname(real) !== realpathSync(dirname(scratchRoot))) return;
+  rmSync(scratchRoot, { recursive: true, force: true });
+}
+
+const daemonShutdownMilliseconds = 10_000;
+
+export const verifierCleanupLimitMilliseconds = 2 * daemonShutdownMilliseconds;
+
+async function releaseDaemon(
+  daemon: DaemonHandle,
+  state: ReleaseState,
+  shutdownTimeoutMs: number,
+  signal: AbortSignal,
+  readStartTime: (pid: number) => string | undefined,
+): Promise<void> {
+  if (!processRunning(daemon.pid)) return;
+  const deadline = Date.now() + 1_000;
+  let liveness = await readOwnedLiveness(daemon, signal);
+  while (!liveness && Date.now() < deadline && processRunning(daemon.pid) && !signal.aborted) {
+    await delay(20, signal);
+    liveness = await readOwnedLiveness(daemon, signal);
+  }
+  const proved = ownershipMatches(daemon, liveness?.startupNonce, readStartTime);
+  if (!proved) {
+    state.refusedSignals.push(daemon.pid);
+    return;
+  }
+  if (signalProcess(daemon, 'SIGTERM') === 'gone') return;
+  const exited = await waitForProcessGone(daemon, shutdownTimeoutMs);
+  if (!exited) state.leftRunning.push(daemon.pid);
+}
+
+function blankSummary(
+  selection: ReturnType<typeof selectScenarios>,
+  detail: string,
+): VerifierSummary {
+  return {
+    schemaVersion: 1,
+    result: 'failed',
+    scenarios: selection.selected.map((scenario) => ({
+      name: scenario.name,
+      invariants: scenario.invariantIds.map((id) => ({ id, status: 'failed' as const, detail })),
+    })),
+    skipped: [...selection.skipped],
+    refusedSignals: [],
+    cleanup: 'not-acquired',
+    runtime: { daemonPid: null, startupNonce: null, baseUrl: null },
+  };
+}
+
+function writeSummaryFiles(
+  evidenceRoot: string,
+  summary: VerifierSummary,
+  scenarioResults: ReadonlyMap<string, readonly InvariantResult[]>,
+  secrets: readonly string[],
+): VerifierSummary {
+  const redacted = summarySchema.parse(
+    JSON.parse(
+      redactText(
+        JSON.stringify({
+          ...summary,
+          scenarios: summary.scenarios.map((scenario) => ({
+            ...scenario,
+            invariants: scenario.invariants.map((invariant) => ({
+              ...invariant,
+              detail: present(invariant.detail) ? redactText(invariant.detail, secrets) : undefined,
+            })),
+          })),
+        }),
+        secrets,
+      ),
+    ),
+  );
+  writeFileSync(join(evidenceRoot, 'summary.json'), `${JSON.stringify(redacted, null, 2)}\n`, {
+    mode: 0o600,
+  });
+  for (const [name, invariants] of scenarioResults) {
+    writeFileSync(
+      join(evidenceRoot, `${name}.result.json`),
+      `${JSON.stringify({ name, invariants }, null, 2)}\n`,
+      { mode: 0o600 },
+    );
+  }
+  writeFileSync(
+    join(evidenceRoot, 'manifest.json'),
+    `${JSON.stringify(
+      {
+        schemaVersion: 1,
+        runId: basename(evidenceRoot),
+        recordedAt: new Date().toISOString(),
+        result: redacted.result,
+        runtime: {
+          baseUrl: redacted.runtime.baseUrl,
+          daemonPid: redacted.runtime.daemonPid,
+          startupNonce: redacted.runtime.startupNonce,
+        },
+        verificationRuntimes: redacted.verificationRuntimes,
+        coveredFeatures: redacted.scenarios.map((scenario) => scenario.name),
+        invariants: redacted.scenarios.flatMap((scenario) => scenario.invariants),
+        secrets: { includedInEvidence: false },
+      },
+      null,
+      2,
+    )}\n`,
+    { mode: 0o600 },
+  );
+  return redacted;
+}
+
+function finishSummary(
+  evidenceRoot: string,
+  scratchRoots: readonly string[],
+  summary: VerifierSummary,
+  scenarioResults: ReadonlyMap<string, readonly InvariantResult[]>,
+  secrets: readonly string[],
+): VerifierSummary {
+  let next = writeSummaryFiles(evidenceRoot, summary, scenarioResults, secrets);
+  const leaked =
+    evidenceContainsSecret(evidenceRoot, secrets) ||
+    scratchRoots.some((root) => {
+      const runtimeLog = join(root, 'state', 'runtime.log');
+      return existsSync(runtimeLog) && fileContainsSecret(runtimeLog, secrets);
+    });
+  if (leaked) {
+    next = writeSummaryFiles(
+      evidenceRoot,
+      {
+        ...next,
+        result: 'failed',
+        scenarios: next.scenarios.map((scenario) => ({
+          ...scenario,
+          invariants: scenario.invariants.map((invariant) =>
+            invariant.status === 'failed'
+              ? invariant
+              : { ...invariant, status: 'failed', detail: 'generated secret remained in evidence' },
+          ),
+        })),
+      },
+      scenarioResults,
+      secrets,
+    );
+  }
+  redactEvidenceTree(evidenceRoot, secrets);
+  return next;
+}
+
+export async function runVerifier(input: RunVerifierInput): Promise<RunVerifierResult> {
+  const selection = selectScenarios(input);
+  const declarationFailures = scenarioDeclarationFailures(selection.registry);
+  const entrypoints = productEntrypoints(input);
+  const evidenceRoot = input.evidenceRoot ?? mkdtempSync(join(ensureEvidenceParent(), 'run-'));
+  mkdirSync(evidenceRoot, { recursive: true, mode: 0o700 });
+  chmodSync(evidenceRoot, 0o700);
+  const releaseScratch = input.releaseScratch ?? !present(input.scratchRoot);
+  const scratchRoot =
+    input.scratchRoot ?? mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'verify-stendar.'));
+  mkdirSync(scratchRoot, { recursive: true, mode: 0o700 });
+  chmodSync(scratchRoot, 0o700);
+  const secrets = createRunSecrets();
+  const secretValues = [secrets.daemonToken, secrets.passphrase, verifierUnlockPassphrase];
+  const state: ReleaseState = { refusedSignals: [], leftRunning: [], acquired: false };
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (input.signal?.aborted === true) abort();
+  else input.signal?.addEventListener('abort', abort, { once: true });
+  const scenarioResults = new Map<string, InvariantResult[]>();
+  let summary: VerifierSummary;
+  try {
+    if (declarationFailures.length > 0) {
+      summary = blankSummary(selection, declarationFailures.join(', '));
+    } else if (
+      selection.unknown.length > 0 ||
+      (input.scenarioNames && selection.selected.length === 0)
+    ) {
+      summary =
+        selection.unknown.length > 0
+          ? { ...blankSummary(selection, 'unknown scenario'), detail: 'unknown scenario' }
+          : blankSummary(selection, 'scenario is not applicable');
+    } else if (selection.selected.length === 0) {
+      summary = {
+        schemaVersion: 1,
+        result: 'passed',
+        scenarios: [],
+        skipped: [...selection.skipped],
+        refusedSignals: [],
+        cleanup: 'not-acquired',
+        runtime: { daemonPid: null, startupNonce: null, baseUrl: null },
+      };
+    } else if (entrypoints.kind === 'refused') {
+      summary = { ...blankSummary(selection, entrypoints.detail), detail: entrypoints.detail };
+    } else {
+      summary = await Effect.runPromise(
+        runProgram(
+          input,
+          entrypoints,
+          selection,
+          evidenceRoot,
+          scratchRoot,
+          secrets,
+          secretValues,
+          state,
+          controller.signal,
+          scenarioResults,
+        ),
+        {
+          signal: controller.signal,
+        },
+      );
+    }
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'verifier failed';
+    summary = blankSummary(selection, detail);
+    summary = {
+      ...summary,
+      runtime: {
+        daemonPid: state.refusedSignals[0] ?? null,
+        startupNonce: secrets.startupNonce,
+        baseUrl: summary.runtime.baseUrl,
+      },
+    };
+  } finally {
+    input.signal?.removeEventListener('abort', abort);
+  }
+  if (selection.selected.length === 0 && selection.unmetPlatform) {
+    summary = {
+      ...summary,
+      result: 'failed',
+      detail: [
+        summary.detail,
+        `no scenarios ran: no applicable scenario supports platform ${selection.os}`,
+      ]
+        .filter((part) => part !== undefined)
+        .join('; '),
+    };
+  }
+  if (input.requiredEndStates && !input.scenarioNames) {
+    const gateFailures = requiredEndStateFailures(input.requiredEndStates, selection);
+    summary = {
+      ...summary,
+      result: gateFailures.length > 0 ? 'failed' : summary.result,
+      gateFailures,
+    };
+  }
+  if (state.refusedSignals.length > 0 || state.leftRunning.length > 0) {
+    summary = {
+      ...summary,
+      result: 'failed',
+      refusedSignals: state.refusedSignals,
+      cleanup: state.leftRunning.length > 0 ? 'left-running' : 'refused-signal',
+      runtime: {
+        ...summary.runtime,
+        daemonPid: summary.runtime.daemonPid ?? state.refusedSignals[0] ?? null,
+      },
+    };
+  }
+  summary = finishSummary(
+    evidenceRoot,
+    [
+      scratchRoot,
+      ...selection.selected
+        .filter((scenario) => scenario.daemon.kind === 'verification-entry')
+        .map((scenario) => join(scratchRoot, scenario.name)),
+    ],
+    summary,
+    scenarioResults,
+    rememberExactSecrets(secretValues),
+  );
+  if (releaseScratch) removeOwnedScratch(scratchRoot);
+  if (input.suppressMarker !== true && process.env.STENDAR_VERIFY_SUPPRESS_MARKER !== '1') {
+    process.stdout.write(`VERIFY_STENDAR_EVIDENCE=${evidenceRoot}\n`);
+  }
+  return {
+    exitCode: summary.result === 'passed' ? 0 : 1,
+    evidenceRoot,
+    summary,
+    refusedSignals: state.refusedSignals,
+  };
+}
+
+const scenarioTelegram = (input: {
+  readonly scenarioScratch: string;
+  readonly stateDirectory: string;
+  readonly configuration: unknown;
+}):
+  | {
+      readonly configurationPath: string;
+      readonly context: NonNullable<ScenarioContext['telegram']>;
+    }
+  | undefined => {
+  if (input.configuration === undefined) return undefined;
+  const configuration = TelegramFixtureConfigurationSchema.parse(input.configuration);
+  const configurationPath = join(input.scenarioScratch, 'telegram.json');
+  writeFileSync(configurationPath, JSON.stringify(configuration), { mode: 0o600 });
+  const withControl = <A, E>(use: (control: TelegramFixtureControl) => Effect.Effect<A, E>) =>
+    Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(
+          Effect.acquireRelease(
+            openTelegramFixtureControl({
+              stateDirectory: input.stateDirectory,
+              configuration,
+              clock: () => new Date(),
+            }),
+            (control) => control.close(),
+          ),
+          use,
+        ),
+      ),
+    );
+  return {
+    configurationPath,
+    context: {
+      sendStart: (start) =>
+        withControl((control) =>
+          Effect.map(control.sendStart(start), ({ updateId }) => ({ updateId })),
+        ),
+      tapButton: (tap) => withControl((control) => control.tapButton(tap)),
+      setWebhook: (webhook) => withControl((control) => control.setWebhook(webhook)),
+      deleteWebhook: () => withControl((control) => control.deleteWebhook()),
+      readRecord: () => Effect.runPromise(readTelegramFixtureRecord(input.stateDirectory)),
+    },
+  };
+};
+
+type DaemonStart = 'create' | 'restart';
+
+const releasedDaemonReapMs = 10_000;
+
+const setupArguments = [...verifierSetupArguments, '--unlock-secret-fd', '3'] as const;
+
+const daemonStartArguments = [
+  'daemon',
+  'start',
+  '--unlock-secret-fd',
+  '3',
+  '--automation',
+] as const;
+
+interface LaunchGroup {
+  readonly kind: ScenarioModule['daemon']['kind'];
+  readonly scenarios: readonly ScenarioModule[];
+  readonly scratchRoot: string;
+  readonly launch: ProductLaunch;
+  readonly protocol: DaemonHandle['protocol'];
+  readonly logName: string;
+  readonly startupNonce: string;
+  readonly environment: Readonly<Record<string, string>>;
+  readonly readVenueRecord?: ScenarioContext['readVenueRecord'];
+  readonly readCoinbaseRecord?: ScenarioContext['readCoinbaseRecord'];
+  readonly readCoinbaseOrders?: ScenarioContext['readCoinbaseOrders'];
+  readonly telegram?: ScenarioContext['telegram'];
+}
+
+interface GroupRun {
+  readonly input: RunVerifierInput;
+  readonly entrypoints: ResolvedEntrypoints;
+  readonly evidenceRoot: string;
+  readonly secrets: ReturnType<typeof createRunSecrets>;
+  readonly secretValues: string[];
+  readonly state: ReleaseState;
+  readonly signal: AbortSignal;
+  readonly scenarioResults: Map<string, InvariantResult[]>;
+  readonly selectedNames: ReadonlySet<string>;
+  readonly readStartTime: (pid: number) => string | undefined;
+}
+
+function runGroup(run: GroupRun, group: LaunchGroup) {
+  return Effect.gen(function* () {
+    const outcome = yield* runGroupDaemon(run, group);
+    const { context } = outcome;
+    if (context !== undefined) {
+      yield* Effect.promise(() =>
+        runAfterStop(
+          group.scenarios,
+          run.selectedNames,
+          context,
+          outcome.daemon.pid,
+          run.scenarioResults,
+        ),
+      );
+    }
+    return outcome;
+  });
+}
+
+function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
+  const { input, state, signal, readStartTime } = run;
+  return Effect.scoped(
+    Effect.gen(function* () {
+      const testHttp = group.protocol === 'test-http';
+      const port = testHttp ? yield* Effect.promise(() => reservePort()) : 0;
+      const baseUrl = testHttp ? `http://127.0.0.1:${port}` : 'local-ipc';
+      const launcherEnvironment = (startupNonce: string): NodeJS.ProcessEnv => ({
+        ...inheritedProcessEnvironment(),
+        ...input.daemonEnvironment,
+        ...localRuntimeBindings({ scratchRoot: group.scratchRoot, startupNonce }),
+        ...(testHttp
+          ? { STENDAR_LOCAL_RUNTIME_PORT: String(port), STENDAR_LOCAL_RUNTIME_BASE_URL: baseUrl }
+          : {}),
+        ...group.environment,
+      });
+      const daemonEnvironment = (startupNonce: string): NodeJS.ProcessEnv => ({
+        ...launcherEnvironment(startupNonce),
+        ...(testHttp ? { STENDAR_LOCAL_RUNTIME_TOKEN: run.secrets.daemonToken } : {}),
+      });
+      const handle = (
+        pid: number,
+        startTime: string,
+        startupNonce: string,
+        entry: string = launchedEntry(group.launch),
+      ): DaemonHandle => {
+        state.acquired = true;
+        return {
+          pid,
+          startTime,
+          entry,
+          startupNonce,
+          baseUrl,
+          scratchRoot: group.scratchRoot,
+          protocol: group.protocol,
+        };
+      };
+      let admission: DescriptorAdmission | undefined;
+      const launchVerificationEntry = async (
+        startupNonce: string,
+        start: DaemonStart,
+      ): Promise<DaemonHandle> => {
+        const stdoutFd = openSync(
+          join(run.evidenceRoot, `${group.logName}.stdout.log`),
+          'a',
+          0o600,
+        );
+        const stderrFd = openSync(
+          join(run.evidenceRoot, `${group.logName}.stderr.log`),
+          'a',
+          0o600,
+        );
+        try {
+          const child = spawn(group.launch.command, [...group.launch.args], {
+            cwd: input.root,
+            env: {
+              ...daemonEnvironment(startupNonce),
+              STENDAR_UNLOCK_PASSPHRASE_FD: String(verifierUnlockDescriptor),
+              ...(start === 'create'
+                ? { STENDAR_ENROLLMENT_ADMISSION_FD: String(verifierAdmissionDescriptor) }
+                : {}),
+            },
+            stdio: ['ignore', stdoutFd, stderrFd, 'pipe', start === 'create' ? 'pipe' : 'ignore'],
+            detached: true,
+          });
+          const unlock = child.stdio[verifierUnlockDescriptor];
+          if (unlock !== null && unlock !== undefined && 'end' in unlock) {
+            unlock.on('error', () => undefined);
+            unlock.once('finish', () => {
+              unlock.destroy();
+            });
+            unlock.end(verifierUnlockPassphrase);
+          }
+          if (child.pid === undefined || child.pid === 0)
+            throw new Error('daemon pid was not captured');
+          if (start === 'create') {
+            admission = admitThroughDescriptor(child.stdio[verifierAdmissionDescriptor]);
+          }
+          child.unref();
+          const startTime = await waitForStartTime(child.pid, signal, readStartTime);
+          if (!present(startTime)) {
+            state.refusedSignals.push(child.pid);
+            throw new Error('daemon start time was not proved');
+          }
+          return handle(child.pid, startTime, startupNonce);
+        } finally {
+          closeSync(stdoutFd);
+          closeSync(stderrFd);
+        }
+      };
+      const launchThroughCli = async (
+        startupNonce: string,
+        start: DaemonStart,
+      ): Promise<DaemonHandle> => {
+        const launcher = start === 'create' ? setupArguments : daemonStartArguments;
+        const result = await runProductCommand({
+          command: run.entrypoints.cli.command,
+          args: [...run.entrypoints.cli.args, ...launcher],
+          cwd: input.root,
+          env: launcherEnvironment(startupNonce),
+          ...(start === 'create' ? { input: `${run.secrets.passphrase}\n` } : {}),
+          descriptor: { kind: 'input', content: `${verifierUnlockPassphrase}\n` },
+          signal,
+        });
+        appendFileSync(join(run.evidenceRoot, `${group.logName}.stdout.log`), result.stdout, {
+          mode: 0o600,
+        });
+        appendFileSync(join(run.evidenceRoot, `${group.logName}.stderr.log`), result.stderr, {
+          mode: 0o600,
+        });
+        const recorded = readDaemonRunRecord(join(group.scratchRoot, 'state'));
+        const launched =
+          recorded.kind === 'present' &&
+          'pid' in recorded.record &&
+          recorded.record.end.kind === 'started'
+            ? recorded.record
+            : undefined;
+        if (result.status !== 0) {
+          if (launched !== undefined && processRunning(launched.pid)) {
+            state.refusedSignals.push(launched.pid);
+          }
+          throw new Error(
+            `stendar ${start === 'create' ? 'setup' : 'daemon start'} exited ${String(result.status)}`,
+          );
+        }
+        if (launched === undefined) throw new Error('the launcher recorded no started daemon');
+        const startTime = readStartTime(launched.pid);
+        if (startTime === undefined || startTime !== launched.startTimeTicks) {
+          state.refusedSignals.push(launched.pid);
+          throw new Error('daemon start time was not proved');
+        }
+        const entry = commandLineEntry(launched.pid, launchedEntry(group.launch));
+        if (entry === undefined) {
+          state.refusedSignals.push(launched.pid);
+          throw new Error('the recorded daemon does not run the expected entry');
+        }
+        return handle(launched.pid, startTime, startupNonce, entry);
+      };
+      const launchDaemon =
+        group.kind === 'production-entry' ? launchThroughCli : launchVerificationEntry;
+      const daemon = yield* Effect.acquireRelease(
+        Effect.promise(async () => ({
+          current: await launchDaemon(group.startupNonce, 'create'),
+        })),
+        (slot) =>
+          Effect.promise(() =>
+            releaseDaemon(
+              slot.current,
+              state,
+              input.shutdownTimeoutMs ?? daemonShutdownMilliseconds,
+              AbortSignal.timeout(2_000),
+              readStartTime,
+            ),
+          ),
+      );
+      const ready = yield* Effect.promise(() =>
+        waitForReady(
+          daemon.current,
+          input.startupTimeoutMs ?? 20_000,
+          input.startupIntervalMs ?? 250,
+          signal,
+        ),
+      );
+      if (!ready) return { ready, daemon: daemon.current, baseUrl, context: undefined };
+      const createdAdmission = admission;
+      const context = createScenarioTools({
+        root: input.root,
+        scratchRoot: group.scratchRoot,
+        evidenceRoot: run.evidenceRoot,
+        baseUrl,
+        port,
+        daemonPid: daemon.current.pid,
+        startupNonce: group.startupNonce,
+        daemonToken: run.secrets.daemonToken,
+        passphrase: run.secrets.passphrase,
+        signal,
+        cli: run.entrypoints.cli,
+        mcp: run.entrypoints.mcp,
+        ...(run.entrypoints.installedRelease === undefined
+          ? {}
+          : { installedRelease: run.entrypoints.installedRelease }),
+        secrets: run.secretValues,
+        scriptCommand: input.scriptCommand ?? defaultScriptCommand,
+        readVenueRecord: group.readVenueRecord,
+        readCoinbaseRecord: group.readCoinbaseRecord,
+        readCoinbaseOrders: group.readCoinbaseOrders,
+        telegram: group.telegram,
+        ...(createdAdmission === undefined
+          ? {}
+          : {
+              enrollThroughDescriptor: () =>
+                enrollThroughDescriptor({
+                  admission: createdAdmission,
+                  scratchRoot: group.scratchRoot,
+                  passphrase: run.secrets.passphrase,
+                  signal,
+                }),
+            }),
+        restartDaemon: async () => {
+          const refusedBefore = state.refusedSignals.length;
+          const leftBefore = state.leftRunning.length;
+          await releaseDaemon(
+            daemon.current,
+            state,
+            input.shutdownTimeoutMs ?? daemonShutdownMilliseconds,
+            AbortSignal.timeout(2_000),
+            readStartTime,
+          );
+          if (
+            state.refusedSignals.length !== refusedBefore ||
+            state.leftRunning.length !== leftBefore ||
+            processRunning(daemon.current.pid)
+          ) {
+            throw new Error('owned daemon did not release for restart');
+          }
+          if (!(await waitForProcessGone(daemon.current, releasedDaemonReapMs))) {
+            throw new Error('the released daemon was not reaped before restart');
+          }
+          const replacement = await launchDaemon(randomUUID(), 'restart');
+          const replacementReady = await waitForReady(
+            replacement,
+            input.startupTimeoutMs ?? 20_000,
+            input.startupIntervalMs ?? 250,
+            signal,
+          );
+          if (!replacementReady) {
+            daemon.current = replacement;
+            throw new Error('replacement daemon did not reach nonce-bound liveness');
+          }
+          daemon.current = replacement;
+        },
+      });
+      yield* Effect.promise(() =>
+        runPhases(group.scenarios, run.selectedNames, context, daemon, run.scenarioResults),
+      );
+      return { ready, daemon: daemon.current, baseUrl, context };
+    }),
+  );
+}
+
+function runProgram(
+  input: RunVerifierInput,
+  entrypoints: ResolvedEntrypoints,
+  selection: ReturnType<typeof selectScenarios>,
+  evidenceRoot: string,
+  scratchRoot: string,
+  secrets: ReturnType<typeof createRunSecrets>,
+  secretValues: string[],
+  state: ReleaseState,
+  signal: AbortSignal,
+  scenarioResults: Map<string, InvariantResult[]>,
+) {
+  return Effect.gen(function* () {
+    prepareScratchLayout(scratchRoot);
+    const readStartTime =
+      input.readProcessStartTime ?? ((pid: number) => recordProcess(pid)?.startTime);
+    if (!present(readStartTime(process.pid))) {
+      return {
+        ...blankSummary(selection, 'this host cannot prove daemon process start time'),
+        verificationRuntimes: [],
+      };
+    }
+    for (const scenario of selection.selected) scenarioResults.set(scenario.name, []);
+    for (const scenario of selection.selected) {
+      if (selection.missingPseudoTerminal.has(scenario.name)) {
+        failScenario(
+          scenario,
+          'util-linux script is not available for the pseudo-terminal',
+          scenarioResults,
+          true,
+        );
+      }
+    }
+    const executing = executionScenarios(selection.selected, selection.registry);
+    const runnable = executing.filter(
+      (scenario) => !selection.missingPseudoTerminal.has(scenario.name),
+    );
+    const selectedNames = new Set(selection.selected.map((scenario) => scenario.name));
+    const run: GroupRun = {
+      input,
+      entrypoints,
+      evidenceRoot,
+      secrets,
+      secretValues,
+      state,
+      signal,
+      scenarioResults,
+      selectedNames,
+      readStartTime,
+    };
+    const productionGroup = runnable.filter(
+      (scenario) => scenario.daemon.kind === 'production-entry',
+    );
+    let runtime: VerifierSummary['runtime'] = {
+      daemonPid: null,
+      startupNonce: null,
+      baseUrl: null,
+    };
+    if (productionGroup.length > 0) {
+      const production = yield* runGroup(run, {
+        kind: 'production-entry',
+        scenarios: productionGroup,
+        scratchRoot,
+        launch: entrypoints.daemon,
+        protocol: input.daemonEntry === undefined ? 'composed-ipc' : 'test-http',
+        logName: 'daemon',
+        startupNonce: secrets.startupNonce,
+        environment: {},
+      });
+      if (!production.ready) {
+        return {
+          ...blankSummary(selection, 'startup nonce did not match the captured daemon'),
+          verificationRuntimes: [],
+        };
+      }
+      runtime = {
+        daemonPid: production.daemon.pid,
+        startupNonce: production.daemon.startupNonce,
+        baseUrl: production.baseUrl,
+      };
+    }
+    const verificationRuntimes: NonNullable<VerifierSummary['verificationRuntimes']> = [];
+    for (const scenario of runnable) {
+      if (scenario.daemon.kind !== 'verification-entry') continue;
+      const scenarioScratch = join(scratchRoot, scenario.name);
+      mkdirSync(scenarioScratch, { recursive: true, mode: 0o700 });
+      prepareScratchLayout(scenarioScratch);
+      const configurationPath = join(scenarioScratch, 'venue.json');
+      writeFileSync(configurationPath, JSON.stringify(scenario.daemon.venueConfiguration), {
+        mode: 0o600,
+      });
+      const stateDirectory = join(scenarioScratch, 'state');
+      const telegram = scenarioTelegram({
+        scenarioScratch,
+        stateDirectory,
+        configuration: scenario.daemon.telegramConfiguration,
+      });
+      const coinbaseConfigurationPath =
+        scenario.daemon.coinbaseConfiguration === undefined
+          ? undefined
+          : join(scenarioScratch, 'coinbase.json');
+      if (coinbaseConfigurationPath !== undefined) {
+        writeFileSync(
+          coinbaseConfigurationPath,
+          JSON.stringify(scenario.daemon.coinbaseConfiguration),
+          { mode: 0o600 },
+        );
+      }
+      const verification = yield* runGroup(run, {
+        kind: 'verification-entry',
+        scenarios: [scenario],
+        scratchRoot: scenarioScratch,
+        launch: entryLaunch(
+          resolve(input.root, input.verificationDaemonEntry ?? builtVerificationDaemonEntry),
+        ),
+        protocol: input.verificationDaemonEntry === undefined ? 'composed-ipc' : 'test-http',
+        logName: `${scenario.name}.daemon`,
+        startupNonce: randomUUID(),
+        environment: {
+          STENDAR_VERIFICATION_VENUE_CONFIG: configurationPath,
+          ...(telegram === undefined
+            ? {}
+            : { [TELEGRAM_FIXTURE_CONFIGURATION_VARIABLE]: telegram.configurationPath }),
+          ...(coinbaseConfigurationPath === undefined
+            ? {}
+            : { [COINBASE_FIXTURE_CONFIGURATION_VARIABLE]: coinbaseConfigurationPath }),
+        },
+        readVenueRecord: () => Effect.runPromise(readVenueExternalRecord({ stateDirectory })),
+        ...(coinbaseConfigurationPath === undefined
+          ? {}
+          : {
+              readCoinbaseRecord: () =>
+                Effect.runPromise(readCoinbaseFixtureRecord(stateDirectory)),
+              readCoinbaseOrders: () =>
+                Effect.runPromise(readCoinbaseFixtureOrders(stateDirectory)),
+            }),
+        ...(telegram === undefined ? {} : { telegram: telegram.context }),
+      });
+      verificationRuntimes.push({
+        scenario: scenario.name,
+        daemonPid: verification.daemon.pid,
+        startupNonce: verification.daemon.startupNonce,
+      });
+      if (!verification.ready) {
+        failScenario(
+          scenario,
+          'verification daemon did not reach nonce-bound liveness',
+          scenarioResults,
+          true,
+        );
+      }
+    }
+    const scenarios = executing.flatMap((scenario) => {
+      const selected = selectedNames.has(scenario.name);
+      const recorded = scenarioResults.get(scenario.name);
+      if (!selected && !recorded) return [];
+      const invariants = completeInvariants(scenario, recorded ?? []);
+      if (!selected && invariants.every((invariant) => invariant.status === 'passed')) return [];
+      return [{ name: scenario.name, invariants }];
+    });
+    for (const scenario of scenarios) {
+      if (scenario.invariants.every((invariant) => invariant.status === 'passed')) {
+        assertArtifacts(scenario.name, selection.registry, evidenceRoot);
+      }
+    }
+    const passed = scenarios.every((scenario) =>
+      scenario.invariants.every((invariant) => invariant.status === 'passed'),
+    );
+    return {
+      schemaVersion: 1 as const,
+      result: passed ? ('passed' as const) : ('failed' as const),
+      scenarios,
+      skipped: [...selection.skipped],
+      refusedSignals: [],
+      cleanup: 'released' as const,
+      runtime,
+      verificationRuntimes,
+    };
+  });
+}
+
+async function waitForStartTime(
+  pid: number,
+  signal: AbortSignal,
+  readStartTime: (pid: number) => string | undefined,
+): Promise<string | undefined> {
+  const deadline = Date.now() + 1_000;
+  while (Date.now() < deadline) {
+    const startTime = readStartTime(pid);
+    if (present(startTime)) return startTime;
+    if (signal.aborted || !processRunning(pid)) return undefined;
+    await delay(20, signal);
+  }
+  return readStartTime(pid);
+}
+
+async function waitForReady(
+  daemon: DaemonHandle,
+  timeoutMs: number,
+  intervalMs: number,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (signal.aborted || !processRunning(daemon.pid)) return false;
+    const liveness = await readOwnedLiveness(daemon, signal);
+    if (liveness?.startupNonce === daemon.startupNonce) return true;
+    await delay(intervalMs, signal);
+  }
+  return false;
+}
+
+async function readOwnedLiveness(
+  daemon: DaemonHandle,
+  signal: AbortSignal,
+): Promise<{ readonly startupNonce?: string | undefined } | undefined> {
+  if (daemon.protocol === 'composed-ipc') return readComposedLiveness(daemon.scratchRoot, signal);
+  return readDaemonHealth(daemon.baseUrl, signal);
+}
+
+async function runPhases(
+  executing: readonly ScenarioModule[],
+  selectedNames: ReadonlySet<string>,
+  context: ReturnType<typeof createScenarioTools>,
+  daemon: DaemonSlot,
+  scenarioResults: Map<string, InvariantResult[]>,
+): Promise<void> {
+  const phases = ['beforeMutation', 'mutation', 'afterMutation'] as const;
+  for (const phase of phases) {
+    for (const scenario of executing) {
+      const run = scenario.phases[phase];
+      if (!run) continue;
+      const record = selectedNames.has(scenario.name);
+      if (phase !== 'mutation' && !record) continue;
+      if (
+        scenario.prerequisites.some(
+          (name) =>
+            scenarioResults.get(name)?.some((result) => result.status === 'failed') === true,
+        )
+      ) {
+        failScenario(scenario, 'prerequisite failed', scenarioResults, record);
+        continue;
+      }
+      if (!processRunning(daemon.current.pid)) {
+        failScenario(scenario, 'daemon exited before the scenario finished', scenarioResults, true);
+        if (!record) {
+          failDependents(
+            scenario.name,
+            executing,
+            selectedNames,
+            scenarioResults,
+            'prerequisite failed',
+          );
+        }
+        continue;
+      }
+      try {
+        const produced = await run(context);
+        const current = scenarioResults.get(scenario.name) ?? [];
+        current.push(...produced);
+        scenarioResults.set(scenario.name, current);
+        if (!record && produced.some((result) => result.status === 'failed')) {
+          failDependents(
+            scenario.name,
+            executing,
+            selectedNames,
+            scenarioResults,
+            'prerequisite failed',
+          );
+        }
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : 'scenario failed';
+        failScenario(scenario, detail, scenarioResults, true);
+        if (!record) {
+          failDependents(scenario.name, executing, selectedNames, scenarioResults, detail);
+        }
+      }
+    }
+  }
+}
+
+async function runAfterStop(
+  scenarios: readonly ScenarioModule[],
+  selectedNames: ReadonlySet<string>,
+  context: ScenarioContext,
+  daemonPid: number,
+  scenarioResults: Map<string, InvariantResult[]>,
+): Promise<void> {
+  for (const scenario of scenarios) {
+    const run = scenario.phases.afterStop;
+    if (!run || !selectedNames.has(scenario.name)) continue;
+    if (processRunning(daemonPid)) {
+      failScenario(
+        scenario,
+        'the scenario daemon was still running when afterStop was due',
+        scenarioResults,
+        true,
+      );
+      continue;
+    }
+    try {
+      const produced = await run(context);
+      const current = scenarioResults.get(scenario.name) ?? [];
+      const failedEarlier = new Set(
+        current.filter((result) => result.status === 'failed').map((result) => result.id),
+      );
+      current.push(...produced.filter((result) => !failedEarlier.has(result.id)));
+      scenarioResults.set(scenario.name, current);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'scenario failed';
+      failScenario(scenario, detail, scenarioResults, true);
+    }
+  }
+}
+
+function failScenario(
+  scenario: ScenarioModule,
+  detail: string,
+  scenarioResults: Map<string, InvariantResult[]>,
+  record: boolean,
+): void {
+  if (!record) return;
+  const current = scenarioResults.get(scenario.name) ?? [];
+  const seen = new Set(current.map((result) => result.id));
+  for (const id of scenario.invariantIds) {
+    if (!seen.has(id)) current.push({ id, status: 'failed', detail });
+  }
+  scenarioResults.set(scenario.name, current);
+}
+
+function failDependents(
+  prerequisite: string,
+  executing: readonly ScenarioModule[],
+  selectedNames: ReadonlySet<string>,
+  scenarioResults: Map<string, InvariantResult[]>,
+  detail: string,
+): void {
+  for (const scenario of executing) {
+    if (!selectedNames.has(scenario.name)) continue;
+    if (!scenario.prerequisites.includes(prerequisite)) continue;
+    failScenario(scenario, detail, scenarioResults, true);
+  }
+}
+
+function completeInvariants(
+  scenario: ScenarioModule,
+  results: readonly InvariantResult[],
+): InvariantResult[] {
+  const byId = new Map(results.map((result) => [result.id, result]));
+  return scenario.invariantIds.map(
+    (id) => byId.get(id) ?? { id, status: 'failed', detail: 'invariant was not proved' },
+  );
+}
+
+function assertArtifacts(
+  name: string,
+  registry: readonly ScenarioModule[],
+  evidenceRoot: string,
+): void {
+  const scenario = registry.find((entry) => entry.name === name);
+  if (!scenario) return;
+  for (const artifact of scenario.artifacts) {
+    if (!existsSync(join(evidenceRoot, artifact))) {
+      throw new Error(`missing evidence artifact ${artifact}`);
+    }
+  }
+}
+
+export function readSummary(evidenceRoot: string): VerifierSummary {
+  return summarySchema.parse(JSON.parse(readFileSync(join(evidenceRoot, 'summary.json'), 'utf8')));
+}

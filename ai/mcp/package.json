@@ -1,0 +1,49 @@
+{
+  "name": "@stendar/mcp",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Stendar MCP server for agents on the local client protocol, over stdio or localhost HTTP.",
+  "license": "AGPL-3.0-only",
+  "bin": {
+    "stendar-mcp-http": "./dist/bin/streamable-http.js",
+    "stendar-mcp-stdio": "./dist/bin/stdio.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "typecheck": "tsc -p tests/tsconfig.json",
+    "clean": "rm -rf dist coverage"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "^2.0.0",
+    "@modelcontextprotocol/server": "^2.0.0",
+    "@stendar/client-protocol": "workspace:*",
+    "@stendar/connections": "workspace:*",
+    "@stendar/control": "workspace:*",
+    "@stendar/core": "workspace:*",
+    "@stendar/feature-exchange": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@stendar/typescript-config": "workspace:*",
+    "@types/node": "^22.10.0",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

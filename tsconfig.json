@@ -1,0 +1,19 @@
+{
+  "extends": ["@stendar/typescript-config/base.json", "@stendar/typescript-config/test.json"],
+  "compilerOptions": {
+    "rootDir": ".",
+    "types": ["node"],
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true
+  },
+  "include": [
+    "tests",
+    "scripts",
+    "formal",
+    "control/scripts",
+    "*/*/scripts",
+    "control/vitest.config.ts",
+    "*/*/vitest.config.ts"
+  ],
+  "exclude": ["node_modules", "archive"]
+}

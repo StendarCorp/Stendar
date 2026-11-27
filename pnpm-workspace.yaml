@@ -1,0 +1,118 @@
+packages:
+  - 'control'
+  - 'features/*'
+  - 'sdk/*'
+  - 'ai/*'
+  - 'interfaces/*'
+  - 'tooling/*'
+  - 'harness/*'
+  - 'apps/*'
+  - 'docs'
+
+catalog:
+  '@changesets/cli': ^2.27.9
+  '@stryker-mutator/core': 10.1.1
+  '@stryker-mutator/vitest-runner': 10.1.1
+  '@vitest/coverage-v8': 4.1.8
+  oxlint: 1.71.0
+  oxlint-tsgolint: 0.23.0
+  oxfmt: 0.56.0
+  turbo: ^2.9.16
+  typescript: ^6.0.3
+  vitest: ^4.1.8
+  zod: ^4.4.1
+
+overrides:
+  '@types/node': 22.19.17
+  '@ungap/structured-clone': 1.3.2
+  devalue: 5.8.1
+  'astro@<6.4.6': 6.4.6
+  esbuild: 0.28.1
+  'js-yaml@>=3.0.0 <3.15.0': 3.15.1
+  'js-yaml@>=4.0.0 <4.3.0': 4.3.1
+  'nanoid@>=3.0.0 <3.3.16': 3.3.18
+  postcss: 8.5.26
+  'qs@<6.15.3': 6.15.4
+  sharp: 0.35.5
+  'svgo@>=4.0.0 <4.0.2': 4.0.2
+  'undici@>=7.0.0 <7.29.0': 7.29.0
+  'vite@>=7.0.0 <=7.3.4': 7.3.5
+  'ws@>=7.0.0 <7.5.11': 7.5.11
+  'ws@>=8.0.0 <8.21.0': 8.21.0
+
+shamefullyHoist: false
+engineStrict: true
+verifyStoreIntegrity: true
+strictStorePkgContentCheck: true
+
+minimumReleaseAge: 4320
+minimumReleaseAgeExclude:
+  - '@astrojs/starlight@0.39.3'
+  - '@clack/core@1.4.1'
+  - '@clack/prompts@1.5.1'
+  - '@vitest/expect@4.1.8'
+  - '@vitest/mocker@4.1.8'
+  - '@vitest/pretty-format@4.1.8'
+  - '@vitest/runner@4.1.8'
+  - '@vitest/snapshot@4.1.8'
+  - '@vitest/spy@4.1.8'
+  - '@vitest/utils@4.1.8'
+  - 'i18next@26.3.1'
+  - 'vitest@4.1.8'
+
+strictDepBuilds: true
+blockExoticSubdeps: true
+
+ignoredOptionalDependencies:
+  - '@rolldown/binding-wasm32-wasi'
+
+allowBuilds:
+  better-sqlite3-multiple-ciphers: true
+  esbuild: true
+  sharp: true
+  keytar: true
+  msgpackr: false
+  bufferutil: false
+  utf-8-validate: false
+  msgpackr-extract: false
+  '@ctrl/tinycolor': false
+  '@tybys/wasm-util': false
+  acorn: false
+  astring: false
+  balanced-match: false
+  brace-expansion: false
+  ci-info: false
+  common-ancestor-path: false
+  cookie: false
+  css-select: false
+  css-what: false
+  dom-serializer: false
+  domelementtype: false
+  domhandler: false
+  domutils: false
+  entities: false
+  eventsource: false
+  i18next: false
+  inline-style-parser: false
+  istanbul-reports: false
+  jsdom: false
+  lightningcss: false
+  lru-cache: false
+  minimatch: false
+  nth-check: false
+  postcss-selector-parser: false
+  regex-utilities: false
+  rollup: false
+  signal-exit: false
+  sitemap: false
+  style-to-js: false
+  style-to-object: false
+  terser: false
+  tinyexec: false
+  undici: false
+  whatwg-url: false
+  yargs-parser: false
+  zod: false
+
+patchedDependencies:
+  better-sqlite3-multiple-ciphers@13.0.3: patches/better-sqlite3-multiple-ciphers@13.0.3.patch

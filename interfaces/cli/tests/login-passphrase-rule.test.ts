@@ -1,0 +1,450 @@
+import { Readable, Writable } from 'node:stream';
+import { Effect } from 'effect';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { aiClientMarkers } from '../src/integration/ai-client-markers.js';
+import {
+  automationFlag,
+  loginPassphraseReadLimit,
+  controllingTerminalFor,
+  loginPassphraseRefusals,
+  markerConfirmationPhrase,
+  markerConfirmationPrompt,
+  readLoginPassphrase,
+  terminalPromptWaitMilliseconds,
+  type LoginPassphrasePurpose,
+  type PassphraseSource,
+} from '../src/integration/login-passphrase.js';
+import {
+  PromptedTerminal,
+  promptedTerminal,
+  separateTerminal,
+  StuckTerminal,
+  TypedTerminal,
+  UnreadableTerminal,
+  UnreadInput,
+  terminalWritten,
+  written,
+} from './passphrase-terminal-harness.js';
+import type { SecretInputStream, SecretRead } from '../src/integration/secret-input.js';
+
+const passphrase = 'login-rule-passphrase-4471';
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const source = (overrides: Partial<PassphraseSource> = {}) => {
+  const stderr = written();
+  const descriptorReads: number[] = [];
+  const value: PassphraseSource = {
+    stdin: Readable.from([Buffer.from(`${passphrase}\n`)]) as SecretInputStream,
+    stderr: stderr.stream,
+    stdinIsTTY: false,
+    readFileDescriptor: ({ fd }) => {
+      descriptorReads.push(fd);
+      return Buffer.from(`${passphrase}\n`);
+    },
+    env: {},
+    platform: 'linux',
+    ...(overrides.platform === 'win32' ? {} : { controllingTerminal: () => undefined }),
+    ...overrides,
+  };
+  return { value, stderr: stderr.text, descriptorReads };
+};
+
+const read = (input: {
+  readonly source: PassphraseSource;
+  readonly automation: boolean;
+  readonly secretFd?: number;
+  readonly purpose?: LoginPassphrasePurpose;
+}): Promise<SecretRead> =>
+  Effect.runPromise(
+    readLoginPassphrase({
+      source: input.source,
+      purpose: input.purpose ?? 'login',
+      secretFd: input.secretFd,
+      readLimit: loginPassphraseReadLimit,
+      automation: input.automation,
+    }),
+  );
+
+const valueOf = (result: SecretRead): string =>
+  result.kind === 'secret' ? result.reveal((text) => text) : `rejected: ${result.message}`;
+
+const marked = { CLAUDECODE: '1' } as const;
+
+describe('the login passphrase terminal rule', () => {
+  it('refuses a piped login passphrase without the automation flag and leaves stdin unread', async () => {
+    const stdin = new UnreadInput();
+    const result = await read({ source: source({ stdin }).value, automation: false });
+    expect(result).toEqual({ kind: 'rejected', message: loginPassphraseRefusals.terminalRequired });
+    expect(stdin.reads).toBe(0);
+  });
+
+  it('refuses a login passphrase descriptor without the automation flag and leaves it unread', async () => {
+    const input = source();
+    const result = await read({ source: input.value, automation: false, secretFd: 3 });
+    expect(result).toEqual({ kind: 'rejected', message: loginPassphraseRefusals.terminalRequired });
+    expect(input.descriptorReads).toEqual([]);
+  });
+
+  it('accepts a piped login passphrase with the automation flag when no marker is set', async () => {
+    expect(valueOf(await read({ source: source().value, automation: true }))).toBe(passphrase);
+  });
+
+  it('accepts a login passphrase descriptor with the automation flag when no marker is set', async () => {
+    const input = source();
+    expect(valueOf(await read({ source: input.value, automation: true, secretFd: 3 }))).toBe(
+      passphrase,
+    );
+    expect(input.descriptorReads).toEqual([3]);
+  });
+
+  it('never names the automation flag in a refusal', () => {
+    for (const message of Object.values(loginPassphraseRefusals)) {
+      expect(message).not.toContain(automationFlag);
+      expect(message).not.toContain('automation');
+    }
+  });
+
+  it.each(aiClientMarkers)(
+    'refuses a piped login passphrase with the automation flag when %s is set and no terminal can confirm it',
+    async (marker) => {
+      const stdin = new UnreadInput();
+      const result = await read({
+        source: source({ stdin, env: { [marker]: 'set' } }).value,
+        automation: true,
+      });
+      expect(result).toEqual({
+        kind: 'rejected',
+        message: loginPassphraseRefusals.confirmationUnavailable,
+      });
+      expect(stdin.reads).toBe(0);
+    },
+  );
+
+  it('asks the human to type exactly the word confirm', () => {
+    expect(markerConfirmationPhrase).toBe('confirm');
+    expect(markerConfirmationPrompt).toBe(
+      'An AI agent may have started this command. If you are running it yourself, type "confirm" to continue: ',
+    );
+  });
+
+  it('refuses a terminal stdin that cannot hide typing with the terminal refusal, not advice to pipe the passphrase', async () => {
+    const stdin = new UnreadInput();
+    const result = await read({
+      source: source({ stdin, stdinIsTTY: true }).value,
+      automation: false,
+    });
+    expect(result).toEqual({ kind: 'rejected', message: loginPassphraseRefusals.terminalRequired });
+    expect(stdin.reads).toBe(0);
+  });
+
+  it('refuses a terminal whose raw mode does not take effect with the terminal refusal, without a prompt or a read', async () => {
+    const stdin = new StuckTerminal();
+    const input = source({ stdin, stdinIsTTY: true });
+    const result = await read({ source: input.value, automation: false });
+    expect(result).toEqual({ kind: 'rejected', message: loginPassphraseRefusals.terminalRequired });
+    expect(input.stderr()).toBe('');
+    expect(stdin.reads).toBe(0);
+  });
+
+  it('refuses with the terminal rule, not advice to pipe the passphrase, when the terminal read itself fails', async () => {
+    const stdin = new UnreadableTerminal();
+    const result = await read({
+      source: source({ stdin, stdinIsTTY: true }).value,
+      automation: false,
+    });
+    expect(result).toEqual({
+      kind: 'rejected',
+      message: loginPassphraseRefusals.terminalUnreadable,
+    });
+    expect(loginPassphraseRefusals.terminalUnreadable).not.toContain('--secret-fd');
+  });
+
+  it('treats a marker with an empty value as unset', async () => {
+    const result = await read({
+      source: source({ env: { CLAUDECODE: '' } }).value,
+      automation: true,
+    });
+    expect(valueOf(result)).toBe(passphrase);
+  });
+
+  it('reads the piped passphrase with the automation flag once the human types the confirmation at the controlling terminal', async () => {
+    const confirming = separateTerminal([markerConfirmationPhrase]);
+    const result = await read({
+      source: source({ env: marked, controllingTerminal: () => confirming.terminal }).value,
+      automation: true,
+    });
+    expect(valueOf(result)).toBe(passphrase);
+    expect(confirming.output.text()).toBe(markerConfirmationPrompt);
+    expect(confirming.input.rawModes).toEqual([true, false]);
+    expect(confirming.released()).toBe(1);
+  });
+
+  it('shows the confirmation prompt only after the controlling terminal reports raw mode', async () => {
+    const input = new PromptedTerminal([markerConfirmationPhrase]);
+    const states: { readonly text: string; readonly raw: boolean }[] = [];
+    const output = new Writable({
+      write(chunk, _encoding, callback) {
+        states.push({ text: String(chunk), raw: input.isRaw });
+        input.answerPrompt();
+        callback();
+      },
+    });
+    Object.assign(output, { isTTY: true });
+    const result = await read({
+      source: source({
+        env: marked,
+        controllingTerminal: () => ({ input, output, release: () => undefined }),
+      }).value,
+      automation: true,
+    });
+    expect(valueOf(result)).toBe(passphrase);
+    expect(states).toEqual([{ text: markerConfirmationPrompt, raw: true }]);
+    expect(input.rawModes).toEqual([true, false]);
+  });
+
+  it.each([
+    ['leaves the terminal mode unchanged', () => undefined],
+    [
+      'throws',
+      () => {
+        throw new Error('the terminal mode could not be changed');
+      },
+    ],
+  ])(
+    'refuses the confirmation, writes no prompt, leaves stdin unread, and releases the terminal when switching to raw mode %s',
+    async (_name, onRaw) => {
+      class UnprotectedTerminal extends UnreadInput {
+        isRaw = false;
+        setRawMode(mode: boolean): this {
+          if (mode) onRaw();
+          return this;
+        }
+      }
+      const confirming = new UnprotectedTerminal();
+      const output = terminalWritten();
+      const stdin = new UnreadInput();
+      let released = 0;
+      const result = await read({
+        source: source({
+          stdin,
+          env: marked,
+          controllingTerminal: () => ({
+            input: confirming,
+            output: output.stream,
+            release: () => {
+              released += 1;
+            },
+          }),
+        }).value,
+        automation: true,
+      });
+      expect(result).toEqual({
+        kind: 'rejected',
+        message: loginPassphraseRefusals.confirmationUnavailable,
+      });
+      expect(output.text()).toBe('');
+      expect(confirming.reads).toBe(0);
+      expect(stdin.reads).toBe(0);
+      expect(released).toBe(1);
+    },
+  );
+
+  it('refuses a confirm typed before its prompt appeared, even when the human then types something else', async () => {
+    const confirming = separateTerminal(['no']);
+    confirming.input.push(Buffer.from(`${markerConfirmationPhrase}\r`));
+    const stdin = new UnreadInput();
+    const result = await read({
+      source: source({ stdin, env: marked, controllingTerminal: () => confirming.terminal }).value,
+      automation: true,
+    });
+    expect(result).toEqual({
+      kind: 'rejected',
+      message: loginPassphraseRefusals.confirmationMismatch,
+    });
+    expect(confirming.output.text()).toBe(markerConfirmationPrompt);
+    expect(stdin.reads).toBe(0);
+    expect(confirming.released()).toBe(1);
+  });
+
+  it('cancels on a Ctrl-C typed before the confirmation prompt, as at the prompt, and lets go of the terminal', async () => {
+    const confirming = separateTerminal([markerConfirmationPhrase]);
+    confirming.input.push(Buffer.from('\u0003'));
+    const stdin = new UnreadInput();
+    const result = await read({
+      source: source({ stdin, env: marked, controllingTerminal: () => confirming.terminal }).value,
+      automation: true,
+    });
+    expect(result).toEqual({ kind: 'rejected', message: 'The secret input was cancelled.' });
+    expect(confirming.output.text()).toBe('');
+    expect(confirming.input.destroyed).toBe(true);
+    expect(stdin.reads).toBe(0);
+    expect(confirming.released()).toBe(1);
+  });
+
+  it('refuses a mistyped confirmation, leaves stdin unread, and releases the controlling terminal', async () => {
+    const confirming = separateTerminal(['confirmed']);
+    const stdin = new UnreadInput();
+    const result = await read({
+      source: source({ stdin, env: marked, controllingTerminal: () => confirming.terminal }).value,
+      automation: true,
+    });
+    expect(result).toEqual({
+      kind: 'rejected',
+      message: loginPassphraseRefusals.confirmationMismatch,
+    });
+    expect(stdin.reads).toBe(0);
+    expect(confirming.released()).toBe(1);
+  });
+
+  it('asks for the confirmation before the passphrase on the same terminal when stdin is the terminal', async () => {
+    const terminal = promptedTerminal([markerConfirmationPhrase, passphrase]);
+    const input = source({
+      stdin: terminal.input,
+      stderr: terminal.output.stream,
+      stdinIsTTY: true,
+      env: marked,
+    });
+    const result = await read({ source: input.value, automation: false });
+    expect(valueOf(result)).toBe(passphrase);
+    expect(terminal.output.text()).toBe(`${markerConfirmationPrompt}Login passphrase: `);
+  });
+
+  it('asks for the confirmation once in a command, not again for the repeated new passphrase', async () => {
+    const terminal = promptedTerminal([markerConfirmationPhrase, passphrase, passphrase]);
+    const input = source({
+      stdin: terminal.input,
+      stderr: terminal.output.stream,
+      stdinIsTTY: true,
+      env: marked,
+    });
+    expect(valueOf(await read({ source: input.value, automation: false, purpose: 'new' }))).toBe(
+      passphrase,
+    );
+    expect(
+      valueOf(await read({ source: input.value, automation: false, purpose: 'confirm-new' })),
+    ).toBe(passphrase);
+    expect(terminal.output.text()).toBe(
+      `${markerConfirmationPrompt}Login passphrase: Confirm login passphrase: `,
+    );
+  });
+
+  it('gives up on a terminal passphrase prompt that receives no input after the fixed wait', async () => {
+    vi.useFakeTimers();
+    const terminal = new TypedTerminal([]);
+    let settled = false;
+    const pending = read({
+      source: source({ stdin: terminal, stdinIsTTY: true }).value,
+      automation: false,
+    }).then((result) => {
+      settled = true;
+      return result;
+    });
+    await vi.advanceTimersByTimeAsync(terminalPromptWaitMilliseconds - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toEqual({
+      kind: 'rejected',
+      message: loginPassphraseRefusals.terminalTimeout,
+    });
+    expect(terminal.isRaw).toBe(false);
+  });
+
+  it('pauses stdin after a terminal prompt gives up, so the waiting read no longer holds the process open', async () => {
+    vi.useFakeTimers();
+    const terminal = new TypedTerminal([]);
+    let pauses = 0;
+    terminal.on('pause', () => {
+      pauses += 1;
+    });
+    const pending = read({
+      source: source({ stdin: terminal, stdinIsTTY: true }).value,
+      automation: false,
+    });
+    await vi.advanceTimersByTimeAsync(terminalPromptWaitMilliseconds);
+    expect(await pending).toEqual({
+      kind: 'rejected',
+      message: loginPassphraseRefusals.terminalTimeout,
+    });
+    expect(pauses).toBe(1);
+  });
+
+  it('gives up on a marker confirmation prompt that receives no input after the fixed wait and releases the terminal', async () => {
+    vi.useFakeTimers();
+    const confirming = separateTerminal([]);
+    const stdin = new UnreadInput();
+    const pending = read({
+      source: source({ stdin, env: marked, controllingTerminal: () => confirming.terminal }).value,
+      automation: true,
+    });
+    for (let step = 0; step < 200 && confirming.output.text() === ''; step += 1) {
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    expect(confirming.output.text()).toBe(markerConfirmationPrompt);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(terminalPromptWaitMilliseconds);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toEqual({
+      kind: 'rejected',
+      message: loginPassphraseRefusals.terminalTimeout,
+    });
+    expect(stdin.reads).toBe(0);
+    expect(confirming.released()).toBe(1);
+  });
+});
+
+describe('the login passphrase terminal rule on native Windows', () => {
+  const windows = (overrides: Partial<PassphraseSource> = {}) =>
+    source({ platform: 'win32', ...overrides }).value;
+
+  it('opens no console beside stdin on native Windows', () => {
+    expect(controllingTerminalFor('win32')()).toBeUndefined();
+  });
+
+  it('refuses a command without a console instead of waiting on its input', async () => {
+    const stdin = new UnreadInput();
+    const result = await read({ source: windows({ stdin }), automation: false });
+    expect(result).toEqual({ kind: 'rejected', message: loginPassphraseRefusals.terminalRequired });
+    expect(stdin.reads).toBe(0);
+  });
+
+  it('refuses a command without a console when a marker is set, even with the automation flag', async () => {
+    const stdin = new UnreadInput();
+    const result = await read({ source: windows({ stdin, env: marked }), automation: true });
+    expect(result).toEqual({
+      kind: 'rejected',
+      message: loginPassphraseRefusals.confirmationUnavailable,
+    });
+    expect(stdin.reads).toBe(0);
+  });
+
+  it('reads --secret-fd 0 with redirected stdin only with the automation flag', async () => {
+    const refused = source({ platform: 'win32' });
+    expect(await read({ source: refused.value, automation: false, secretFd: 0 })).toEqual({
+      kind: 'rejected',
+      message: loginPassphraseRefusals.terminalRequired,
+    });
+    expect(refused.descriptorReads).toEqual([]);
+    const accepted = source({ platform: 'win32' });
+    expect(valueOf(await read({ source: accepted.value, automation: true, secretFd: 0 }))).toBe(
+      passphrase,
+    );
+    expect(accepted.descriptorReads).toEqual([0]);
+  });
+
+  it('confirms a marker and reads the passphrase at the console when stdin is the console', async () => {
+    const terminal = promptedTerminal([markerConfirmationPhrase, passphrase]);
+    const result = await read({
+      source: windows({
+        stdin: terminal.input,
+        stderr: terminal.output.stream,
+        stdinIsTTY: true,
+        env: marked,
+      }),
+      automation: false,
+    });
+    expect(valueOf(result)).toBe(passphrase);
+  });
+});

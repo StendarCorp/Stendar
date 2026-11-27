@@ -1,0 +1,1822 @@
+import { randomUUID } from 'node:crypto';
+import { release } from 'node:os';
+
+import { inputRequired, McpServer, type ServerContext } from '@modelcontextprotocol/server';
+import {
+  CapabilitiesSchema,
+  ClientProtocolError,
+  ClientProtocolTransportNotSent,
+  ClientProtocolTransportUncertain,
+  classifyClientProtocolFailure,
+  matchStateChange,
+  OUTCOME_UNKNOWN_PROTOCOL_CODES,
+  ScopedOperationSchema,
+  readSettlement,
+  settleStateChange,
+  WaitRequestSchema,
+  type Capabilities,
+  type ClientProtocolClient,
+  type InvocationResult,
+} from '@stendar/client-protocol';
+import {
+  createInstallationClient,
+  daemonRunStates,
+  isWsl,
+  readDaemonRunRecord,
+  readHostBootIdentity,
+  readProcessStartTime,
+  reportDaemonRun,
+  type DaemonRunHost,
+  type DaemonRunState,
+  systemInstallationPresent,
+  systemRuntimeLocked,
+  readInstallationProfileRecord,
+} from '@stendar/client-protocol/installation';
+import { enrollmentRequestCreateContract } from '@stendar/connections';
+import { actionCancelContract, actionProposeContract } from '@stendar/control/actions/operations';
+import {
+  emergencyStopContract,
+  proposalCardAnswerContract,
+} from '@stendar/control/authority/financial-operations';
+import { controlChangeCreateContract } from '@stendar/control/authority/operations';
+import { isPostHandlerInvocationRejectionCode } from '@stendar/control/contracts';
+import {
+  BlockerSchema,
+  DURABLE_RECORD_REFERENCE_ENVELOPE_REVISION,
+  DurableRecordReferenceSchema,
+  FIELD_ISSUE_ENVELOPE_REVISION,
+  RECORD_VERSION_ENVELOPE_REVISION,
+  InvocationRejectedSchema,
+  OperationIdSchema,
+  RecordVersionSchema,
+  SafePrincipalSummarySchema,
+  type InvocationRejected,
+  type OperationReference,
+} from '@stendar/control/contracts/domain-envelopes';
+import { DOCTOR_SECRET_STEP_TEXT } from '@stendar/control/doctor';
+import { identitySelfReadContract } from '@stendar/control/identity/operations';
+import { resolveInstallationLayout, systemAgentConfigDirectory } from '@stendar/control/lifecycle';
+import { lifecycleStatusContract } from '@stendar/control/lifecycle/operations';
+import { ResourceUnavailable } from '@stendar/control/resources';
+import { exchangePlanContract } from '@stendar/feature-exchange/assembly';
+import { z } from 'zod';
+
+import { ownAccountHome } from './account-home.js';
+import { APP_CARD_HTML } from './approval-card-app.js';
+import {
+  APP_CARD_ANSWER_TOOL,
+  APP_CARD_MIME_TYPE,
+  APP_CARD_URI,
+  AppCardAnswerSchema,
+  appCardMeta,
+  appCardState,
+  CARD_INPUT_KEY,
+  CardOutcomeSchema,
+  cardChoice,
+  cardHost,
+  cardRequest,
+  cardState,
+  createCardVerifier,
+  readCard,
+  relayCardAnswer,
+  showsApps,
+  type AppCardAnswer,
+  type CardChoice,
+  type CardInvocation,
+  type CardOutcome,
+  type CardRelay,
+  type CardShown,
+  type CardState,
+} from './approval-card.js';
+import {
+  CredentialFileReasonSchema,
+  readAgentCredential,
+  type CredentialName,
+} from './credential.js';
+
+export type InstallationConnector = (
+  input: Parameters<typeof createInstallationClient>[0],
+) => ClientProtocolClient;
+
+export interface MCPServerHost extends DaemonRunHost {
+  readonly kernelRelease: () => string;
+}
+
+export interface MCPServerConfig {
+  readonly credentialName: CredentialName | undefined;
+  readonly platform: NodeJS.Platform;
+  readonly env: NodeJS.ProcessEnv;
+  readonly connect?: InstallationConnector;
+  readonly systemInstallation?: () => boolean;
+  readonly runtimeLocked?: () => boolean;
+  readonly accountHome?: () => string;
+  readonly host?: MCPServerHost;
+  readonly now?: () => Date;
+  readonly name?: string;
+  readonly version?: string;
+}
+
+const SERVER_INSTRUCTIONS = [
+  'Plan before proposing.',
+  'Plans are inert.',
+  'A proposal may execute at once.',
+  'Only local-runtime approves, executes, and writes audit.',
+  'A proposal that waits for a human may ask the human on an approval card in this app. Only the human answers the card, never the agent.',
+  'stendar_query handles state, recovery, and waits.',
+  'Follow the continuation timing.',
+].join('\n');
+
+const SUPPORTED_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'];
+const ONE_HOUR_PRIVATE = { ttlMs: 3_600_000, cacheScope: 'private' } as const;
+const CAPABILITIES_TOOL = 'stendar_capabilities';
+const CAPABILITIES_FACILITY = 'capabilities';
+const QUERY_TOOL = 'stendar_query';
+const QUERY_FACILITY = 'query';
+const EXCHANGE_PLAN_TOOL = 'stendar_exchange_plan';
+const PLAN_PROPOSE_TOOL = 'stendar_plan_propose';
+const CONTROL_REQUEST_TOOL = 'stendar_control_request_create';
+const CONNECTION_REQUEST_TOOL = 'stendar_connection_request_create';
+const ACTION_CANCEL_TOOL = 'stendar_action_cancel';
+const EMERGENCY_STOP_TOOL = 'stendar_emergency_stop';
+const RETRYABLE_PROTOCOL_CODES: readonly unknown[] = [
+  'RATE_LIMITED',
+  ...OUTCOME_UNKNOWN_PROTOCOL_CODES,
+];
+const TRUST_FAILURE_CODES: readonly unknown[] = [
+  'INSTALLATION_TRUST_UNAVAILABLE',
+  'INSTALLATION_IDENTITY_MISMATCH',
+];
+
+const ToolNameSchema = z.enum([
+  CAPABILITIES_TOOL,
+  QUERY_TOOL,
+  EXCHANGE_PLAN_TOOL,
+  PLAN_PROPOSE_TOOL,
+  CONTROL_REQUEST_TOOL,
+  CONNECTION_REQUEST_TOOL,
+  ACTION_CANCEL_TOOL,
+  EMERGENCY_STOP_TOOL,
+]);
+
+type ToolName = z.infer<typeof ToolNameSchema>;
+
+const SecretGuidanceSchema = z.literal(DOCTOR_SECRET_STEP_TEXT).optional();
+
+const NextStepSchema = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('human-command'),
+      command: z.string().min(1).max(256),
+      secretGuidance: SecretGuidanceSchema,
+    })
+    .strict(),
+  z.object({ kind: z.literal('refresh-contract'), tool: ToolNameSchema }).strict(),
+  z
+    .object({
+      kind: z.literal('human-step'),
+      command: z.string().min(1).max(256),
+      guidance: z.string().min(1).max(1024),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('human-steps'),
+      commands: z.array(z.string().min(1).max(512)).length(2),
+      guidance: z.string().min(1).max(1024),
+      secretGuidance: SecretGuidanceSchema,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('retry-tool'),
+      tool: ToolNameSchema,
+      idempotencyKey: z.string().min(1).max(256),
+    })
+    .strict(),
+]);
+
+const ToolEntrySchema = ScopedOperationSchema.omit({ operationId: true })
+  .extend({
+    tool: ToolNameSchema,
+    operation: z.union([z.enum([CAPABILITIES_FACILITY, QUERY_FACILITY]), OperationIdSchema]),
+  })
+  .strict();
+
+const CapabilitiesResultSchema = z
+  .object({
+    protocol: z
+      .object({
+        major: CapabilitiesSchema.shape.selectedMajor,
+        catalogRevision: CapabilitiesSchema.shape.catalogRevision,
+        maximumWaitMs: CapabilitiesSchema.shape.limits.shape.maximumWaitMs,
+      })
+      .strict(),
+    principal: SafePrincipalSummarySchema,
+    tools: z.array(ToolEntrySchema),
+    families: lifecycleStatusContract.output.shape.families,
+  })
+  .strict();
+
+const BlockerErrorSchema = z.union([
+  z
+    .object({
+      code: z.literal('credential_file_invalid'),
+      reason: CredentialFileReasonSchema,
+      retryable: z.literal(false),
+    })
+    .strict(),
+  z
+    .object({
+      code: z.literal('runtime_unreachable'),
+      runState: z.enum(daemonRunStates).optional(),
+      retryable: z.literal(false),
+    })
+    .strict(),
+  z
+    .object({
+      code: z.enum(['credential_not_configured', 'runtime_trust_invalid', 'runtime_locked']),
+      retryable: z.literal(false),
+    })
+    .strict(),
+]);
+
+const RejectionErrorSchema = z
+  .object({
+    code: InvocationRejectedSchema.shape.code,
+    retryable: z.boolean(),
+    fieldIssues: InvocationRejectedSchema.shape.fieldIssues,
+  })
+  .strict();
+
+const BlockedSchema = z
+  .object({ outcome: z.literal('blocked'), error: BlockerErrorSchema, next: NextStepSchema })
+  .strict();
+
+const RejectedSchema = z
+  .object({
+    outcome: z.literal('rejected'),
+    error: RejectionErrorSchema,
+    next: NextStepSchema.nullable(),
+  })
+  .strict();
+
+const UnavailableSchema = z
+  .object({
+    outcome: z.literal('unavailable'),
+    error: z
+      .object({
+        code: BlockerSchema.shape.code,
+        retryable: BlockerSchema.shape.retryable,
+        message: BlockerSchema.shape.message,
+        restoringUnit: ScopedOperationSchema.shape.restoringUnit,
+      })
+      .strict(),
+    next: z.null(),
+  })
+  .strict();
+
+const LostSchema = z
+  .object({
+    outcome: z.literal('lost'),
+    error: z.object({ code: z.literal('response_lost'), retryable: z.literal(true) }).strict(),
+    next: NextStepSchema,
+  })
+  .strict();
+
+const UnkeyedLostSchema = z
+  .object({
+    outcome: z.literal('lost'),
+    error: z.object({ code: z.literal('response_lost'), retryable: z.literal(false) }).strict(),
+    next: z.null(),
+  })
+  .strict();
+
+const capabilitiesIdentity = {
+  tool: z.literal(CAPABILITIES_TOOL),
+  operation: z.literal(CAPABILITIES_FACILITY),
+};
+
+const CapabilitiesSucceededSchema = z
+  .object({
+    outcome: z.literal('succeeded'),
+    result: CapabilitiesResultSchema,
+    next: NextStepSchema.nullable(),
+  })
+  .strict();
+
+const CapabilitiesEnvelopeSchema = z.discriminatedUnion('outcome', [
+  CapabilitiesSucceededSchema.extend(capabilitiesIdentity),
+  BlockedSchema.extend(capabilitiesIdentity),
+  RejectedSchema.extend(capabilitiesIdentity),
+]);
+
+const recordFields = {
+  recordType: DurableRecordReferenceSchema.shape.recordType,
+  recordId: DurableRecordReferenceSchema.shape.recordId,
+};
+
+const QueryWaitSchema = z
+  .object({
+    ...recordFields,
+    lastObservedVersion: RecordVersionSchema.shape.value,
+    durationMs: WaitRequestSchema.shape.durationMs.min(1),
+  })
+  .strict();
+
+const QueryInputSchema = z
+  .object({
+    kind: OperationIdSchema,
+    arguments: z.record(z.string(), z.unknown()).default({}),
+    wait: QueryWaitSchema.optional(),
+  })
+  .strict();
+
+const WaitOutcomeSchema = z
+  .object({
+    kind: z.enum(['record-changed', 'record-unchanged']),
+    ...recordFields,
+    version: RecordVersionSchema.shape.value,
+  })
+  .strict();
+
+const maximumWaitMs = CapabilitiesSchema.shape.limits.shape.maximumWaitMs;
+
+const QueryContinuationSchema = z
+  .object({
+    notBefore: z.iso.datetime(),
+    suggestedWaitMs: maximumWaitMs,
+    maximumWaitMs,
+    wait: QueryWaitSchema,
+  })
+  .strict();
+
+const QueryOutputSchema = z.record(z.string(), z.unknown());
+
+const QuerySucceededSchema = z
+  .object({
+    outcome: z.literal('succeeded'),
+    result: QueryOutputSchema,
+    wait: WaitOutcomeSchema.nullable(),
+    continuation: QueryContinuationSchema.nullable(),
+    next: NextStepSchema.nullable(),
+  })
+  .strict();
+
+const queryIdentity = { tool: z.literal(QUERY_TOOL), operation: OperationIdSchema };
+
+const QueryEnvelopeSchema = z.discriminatedUnion('outcome', [
+  QuerySucceededSchema.extend(queryIdentity),
+  BlockedSchema.extend(queryIdentity),
+  RejectedSchema.extend(queryIdentity),
+]);
+
+const QUERY_DESCRIPTION = [
+  'Read any Stendar state this agent can see.',
+  'Pass a read operation ID as kind and its arguments.',
+  "To read the next page, call stendar_query again with the same kind and arguments and pass the result's nextCursor as arguments.cursor.",
+  'Common kinds: action.read, action.list, authority.control-change.read, connections.enrollment-request.read, authority.standing-authorization.list, authority.policy.read, authority.emergency.list, books.orders.list, books.fills.list, audit.read, audit.verify, and doctor.read.',
+  'With wait, it first waits up to the runtime maximum for one durable record to change after lastObservedVersion, then reads.',
+  'Creates no state.',
+  'To keep following a record, call stendar_query again with continuation.wait no earlier than continuation.notBefore.',
+].join(' ');
+
+const operationIdentity = <Tool extends ToolName>(
+  tool: Tool,
+  operation: OperationReference['operationId'],
+) => ({ tool: z.literal(tool), operation: z.literal(operation) });
+
+type Outcome = 'succeeded' | 'refused';
+
+interface OperationContract<Output> {
+  readonly operationId: OperationReference['operationId'];
+  readonly output: z.ZodType<Output>;
+}
+
+type KindedOutput = { readonly kind: string };
+type Outcomes<Output extends KindedOutput> = Readonly<Record<Output['kind'], Outcome>>;
+type ContractOutput<Contract> = Contract extends OperationContract<infer Output> ? Output : never;
+
+const EXCHANGE_PLAN_OUTCOMES = {
+  planned: 'succeeded',
+  blocked: 'refused',
+  clock_uncertain: 'refused',
+} as const satisfies Outcomes<ContractOutput<typeof exchangePlanContract>>;
+
+const PLAN_PROPOSE_OUTCOMES = {
+  accepted: 'succeeded',
+  rejected: 'refused',
+} as const satisfies Outcomes<ContractOutput<typeof actionProposeContract>>;
+
+const CONTROL_REQUEST_OUTCOMES = {
+  accepted: 'succeeded',
+  rejected: 'refused',
+} as const satisfies Outcomes<ContractOutput<typeof controlChangeCreateContract>>;
+
+const CONNECTION_REQUEST_OUTCOMES = {
+  accepted: 'succeeded',
+  rejected: 'refused',
+} as const satisfies Outcomes<ContractOutput<typeof enrollmentRequestCreateContract>>;
+
+const ACTION_CANCEL_OUTCOMES = {
+  stopped: 'succeeded',
+  requested: 'succeeded',
+  already_open: 'succeeded',
+  terminal: 'refused',
+  unknown: 'refused',
+  rejected: 'refused',
+} as const satisfies Outcomes<ContractOutput<typeof actionCancelContract>>;
+
+const EMERGENCY_STOP_OUTCOMES = {
+  stopped: 'succeeded',
+  forbidden: 'refused',
+  unknown: 'refused',
+  rejected: 'refused',
+} as const satisfies Outcomes<ContractOutput<typeof emergencyStopContract>>;
+
+const operationOutcome = (outcomes: Readonly<Record<string, Outcome>>, kind: string): Outcome =>
+  outcomes[kind] === 'succeeded' ? 'succeeded' : 'refused';
+
+const optionKinds = (option: unknown): readonly unknown[] => {
+  if (!(option instanceof z.ZodObject)) return [];
+  const kind: unknown = option.shape.kind;
+  if (kind instanceof z.ZodLiteral) return [...kind.values];
+  if (kind instanceof z.ZodEnum) return kind.options;
+  return [];
+};
+
+const outcomeResult = <Output extends KindedOutput>(
+  contract: OperationContract<Output>,
+  outcomes: Outcomes<Output>,
+  outcome: Outcome,
+) => {
+  const { operationId, output } = contract;
+  if (!(output instanceof z.ZodUnion)) {
+    throw new TypeError(`${operationId} output must be a union of result kinds`);
+  }
+  const table = new Map<unknown, Outcome>(Object.entries<Outcome>(outcomes));
+  const kept = output.options.filter((option) => {
+    const classes = new Set(optionKinds(option).map((kind) => table.get(kind)));
+    const [only] = classes;
+    if (classes.size !== 1 || only === undefined) {
+      throw new TypeError(`${operationId} output option must have kinds of one outcome`);
+    }
+    return only === outcome;
+  });
+  return z.union(kept);
+};
+
+const operationVariants = <Identity extends z.ZodRawShape, Output extends KindedOutput>(
+  identity: Identity,
+  contract: OperationContract<Output>,
+  outcomes: Outcomes<Output>,
+) =>
+  [
+    z
+      .object({
+        outcome: z.literal('succeeded'),
+        result: outcomeResult(contract, outcomes, 'succeeded'),
+        next: NextStepSchema.nullable(),
+      })
+      .strict()
+      .extend(identity),
+    z
+      .object({
+        outcome: z.literal('refused'),
+        result: outcomeResult(contract, outcomes, 'refused'),
+        next: z.null(),
+      })
+      .strict()
+      .extend(identity),
+    UnavailableSchema.extend(identity),
+    BlockedSchema.extend(identity),
+    RejectedSchema.extend(identity),
+  ] as const;
+
+const exchangePlanIdentity = operationIdentity(
+  EXCHANGE_PLAN_TOOL,
+  exchangePlanContract.operationId,
+);
+
+const ExchangePlanEnvelopeSchema = z.discriminatedUnion('outcome', [
+  ...operationVariants(exchangePlanIdentity, exchangePlanContract, EXCHANGE_PLAN_OUTCOMES),
+  UnkeyedLostSchema.extend(exchangePlanIdentity),
+]);
+
+const planProposeIdentity = operationIdentity(PLAN_PROPOSE_TOOL, actionProposeContract.operationId);
+
+const [planProposeSucceeded, ...planProposeOtherVariants] = operationVariants(
+  planProposeIdentity,
+  actionProposeContract,
+  PLAN_PROPOSE_OUTCOMES,
+);
+
+const PlanProposeEnvelopeSchema = z.discriminatedUnion('outcome', [
+  planProposeSucceeded.extend({ card: CardOutcomeSchema.optional() }),
+  ...planProposeOtherVariants,
+  LostSchema.extend(planProposeIdentity),
+]);
+
+const controlRequestIdentity = operationIdentity(
+  CONTROL_REQUEST_TOOL,
+  controlChangeCreateContract.operationId,
+);
+
+const ControlRequestEnvelopeSchema = z.discriminatedUnion('outcome', [
+  ...operationVariants(
+    controlRequestIdentity,
+    controlChangeCreateContract,
+    CONTROL_REQUEST_OUTCOMES,
+  ),
+  LostSchema.extend(controlRequestIdentity),
+]);
+
+const connectionRequestIdentity = operationIdentity(
+  CONNECTION_REQUEST_TOOL,
+  enrollmentRequestCreateContract.operationId,
+);
+
+const ConnectionRequestEnvelopeSchema = z.discriminatedUnion('outcome', [
+  ...operationVariants(
+    connectionRequestIdentity,
+    enrollmentRequestCreateContract,
+    CONNECTION_REQUEST_OUTCOMES,
+  ),
+  LostSchema.extend(connectionRequestIdentity),
+]);
+
+const actionCancelIdentity = operationIdentity(
+  ACTION_CANCEL_TOOL,
+  actionCancelContract.operationId,
+);
+
+const ActionCancelEnvelopeSchema = z.discriminatedUnion('outcome', [
+  ...operationVariants(actionCancelIdentity, actionCancelContract, ACTION_CANCEL_OUTCOMES),
+  LostSchema.extend(actionCancelIdentity),
+]);
+
+const emergencyStopIdentity = operationIdentity(
+  EMERGENCY_STOP_TOOL,
+  emergencyStopContract.operationId,
+);
+
+const EmergencyStopEnvelopeSchema = z.discriminatedUnion('outcome', [
+  ...operationVariants(emergencyStopIdentity, emergencyStopContract, EMERGENCY_STOP_OUTCOMES),
+  LostSchema.extend(emergencyStopIdentity),
+]);
+
+const withoutCallerRequestId = (contract: {
+  readonly operationId: OperationReference['operationId'];
+  readonly input: z.ZodType;
+}) => {
+  if (!(contract.input instanceof z.ZodObject)) {
+    throw new TypeError(`${contract.operationId} input must be an object schema`);
+  }
+  return contract.input.omit({ callerRequestId: true });
+};
+
+const variantsWithoutCallerRequestId = (contract: {
+  readonly operationId: OperationReference['operationId'];
+  readonly input: z.ZodType;
+}) => {
+  const { input } = contract;
+  if (!(input instanceof z.ZodDiscriminatedUnion)) {
+    throw new TypeError(`${contract.operationId} input must be a discriminated union`);
+  }
+  const [first, ...rest] = input.options.map((option) => {
+    if (!(option instanceof z.ZodObject)) {
+      throw new TypeError(`${contract.operationId} input variants must be object schemas`);
+    }
+    return option.omit({ callerRequestId: true });
+  });
+  if (first === undefined) {
+    throw new TypeError(`${contract.operationId} input must have at least one variant`);
+  }
+  return z.discriminatedUnion(input.def.discriminator, [first, ...rest]);
+};
+
+const PlanProposeInputSchema = withoutCallerRequestId(actionProposeContract);
+const ControlRequestInputSchema = withoutCallerRequestId(controlChangeCreateContract);
+const ConnectionRequestInputSchema = variantsWithoutCallerRequestId(
+  enrollmentRequestCreateContract,
+);
+const ActionCancelInputSchema = withoutCallerRequestId(actionCancelContract);
+const EmergencyStopInputSchema = withoutCallerRequestId(emergencyStopContract);
+
+const EXCHANGE_PLAN_DESCRIPTION = [
+  'Plan an exchange order on an execution binding.',
+  'Returns an inert plan with its planId, planDigest, preview, validity, and the informative policy expectation.',
+  'Creates an inert plan and moves no money.',
+  'Show the user the preview, then call stendar_plan_propose with the planId and planDigest.',
+  'If the answer is lost after the request was sent, the result is outcome lost with retryable false, because the runtime may have stored a plan.',
+  'That plan stays inert and moves no money, and another call stores another plan, so propose only a planId you received.',
+].join(' ');
+
+const APP_CARD_ANSWER_DESCRIPTION = [
+  "Stendar's approval card app calls this tool when the human presses Approve or Reject on the card.",
+  'An agent never calls it. It decides nothing without the card that Stendar showed in this app.',
+].join(' ');
+
+const AppCardAnswerEnvelopeSchema = z
+  .object({
+    tool: z.literal(APP_CARD_ANSWER_TOOL),
+    operation: z.literal(proposalCardAnswerContract.operationId),
+    outcome: z.literal('succeeded'),
+    card: CardOutcomeSchema,
+    next: NextStepSchema.nullable(),
+  })
+  .strict();
+
+const APP_CARD_TOOL_UI = { resourceUri: APP_CARD_URI };
+
+const PLAN_PROPOSE_DESCRIPTION = [
+  'Propose one stored plan, named by its planId and planDigest, as an action.',
+  'Creates an action, which may execute at once inside a standing authorization.',
+  'Give your own idempotencyKey. Reuse an idempotencyKey only to retry this same call.',
+  'When the action waits for a human and this app shows approval cards, the human may be asked on a card here, and card reports the answer.',
+  'Otherwise next names where the human decides.',
+  'Follow the action with stendar_query.',
+].join(' ');
+
+const CONTROL_REQUEST_DESCRIPTION = [
+  'Ask a human for a control change, such as a standing authorization or a policy change.',
+  'Creates an inert control-change request, which grants nothing until a human accepts it.',
+  'Give your own idempotencyKey. Reuse an idempotencyKey only to retry this same call.',
+  'While the request is pending, next names where the human decides.',
+  'Follow the request with stendar_query.',
+].join(' ');
+
+const CONNECTION_REQUEST_DESCRIPTION = [
+  'Ask a human to connect a provider account, such as Coinbase, for a connector and rail.',
+  'Creates an inert enrollment request, which holds no secret and grants nothing.',
+  'A human enters the key in the Stendar CLI. Never ask for, receive, or relay the key.',
+  'Give your own idempotencyKey. Reuse an idempotencyKey only to retry this same call.',
+  'While the request is pending, next names the CLI command the human runs and the setup guide when the connector has one.',
+  'Follow the request with stendar_query of connections.enrollment-request.read.',
+].join(' ');
+
+const ACTION_CANCEL_DESCRIPTION = [
+  'Request cancellation of one action this agent can see, named by its actionId, including an action that waits for approval.',
+  'Creates a cancellation request. The runtime cancels an action that has not started, and work already sent to a venue may still finish.',
+  'Give your own idempotencyKey. Reuse an idempotencyKey only to retry this same call.',
+  'Follow the action with stendar_query.',
+].join(' ');
+
+const EMERGENCY_STOP_DESCRIPTION = [
+  'Stop new and unstarted financial work at an emergency scope this agent may stop, such as its own self scope built from the principal that stendar_capabilities reports.',
+  'Creates an emergency stop that cancels unstarted work and denies new proposals at that scope.',
+  'Only a human lifts the stop, in the CLI, and next names the commands the human runs.',
+  'Give your own idempotencyKey. Reuse an idempotencyKey only to retry this same call.',
+  'Follow the stop with stendar_query of authority.emergency.list.',
+].join(' ');
+
+type NextStep = z.infer<typeof NextStepSchema>;
+type BlockerError = z.infer<typeof BlockerErrorSchema>;
+type RejectionError = z.infer<typeof RejectionErrorSchema>;
+type Failure = z.infer<typeof BlockedSchema> | z.infer<typeof RejectedSchema>;
+
+const CAPABILITIES_IDENTITY = {
+  tool: CAPABILITIES_TOOL,
+  operation: CAPABILITIES_FACILITY,
+} as const;
+
+const humanCommand = (command: string): NextStep => ({ kind: 'human-command', command });
+const secretHumanCommand = (command: string): NextStep => ({
+  kind: 'human-command',
+  command,
+  secretGuidance: DOCTOR_SECRET_STEP_TEXT,
+});
+const SETUP_STEP = humanCommand('stendar mcp setup <client>');
+const DAEMON_START_STEP = secretHumanCommand('stendar daemon start');
+const DOCTOR_STEP = secretHumanCommand('stendar doctor');
+const DAEMON_UNLOCK_STEP = secretHumanCommand('sudo stendar daemon unlock');
+const SETUP_OR_DAEMON_START_STEP: NextStep = {
+  kind: 'human-steps',
+  commands: ['stendar setup', 'stendar daemon start'],
+  guidance: 'Run `stendar setup` before enrollment, or `stendar daemon start` after it.',
+  secretGuidance: DOCTOR_SECRET_STEP_TEXT,
+};
+
+const defaultHost: MCPServerHost = {
+  kernelRelease: release,
+  bootIdentity: readHostBootIdentity,
+  processStartTime: readProcessStartTime,
+};
+
+const queryAvailability = (
+  facilities: Capabilities['facilities'],
+): z.infer<typeof ToolEntrySchema>['availability'] => {
+  if (!facilities.includes('describe') || !facilities.includes(QUERY_FACILITY)) {
+    return 'unavailable';
+  }
+  return facilities.includes('wait') ? 'available' : 'limited';
+};
+
+const scopedOperation = (
+  capabilities: Capabilities,
+  operationId: OperationReference['operationId'],
+) => capabilities.operations.find((entry) => entry.operationId === operationId);
+
+const operationEntry = (
+  capabilities: Capabilities,
+  tool: ToolName,
+  operation: OperationReference['operationId'],
+): z.infer<typeof ToolEntrySchema> => {
+  const scoped = scopedOperation(capabilities, operation);
+  return {
+    tool,
+    operation,
+    availability: scoped?.availability ?? 'unavailable',
+    restoringUnit: scoped?.restoringUnit ?? null,
+    blocker: scoped?.blocker ?? null,
+  };
+};
+
+const blocked = (error: BlockerError, next: NextStep): Failure => ({
+  outcome: 'blocked',
+  error,
+  next,
+});
+
+const rejected = (error: RejectionError, next: NextStep | null): Failure => ({
+  outcome: 'rejected',
+  error,
+  next,
+});
+
+const untrustedRuntimeUnreachable = blocked(
+  { code: 'runtime_unreachable', retryable: false },
+  DOCTOR_STEP,
+);
+const runtimeTrustInvalid = blocked(
+  { code: 'runtime_trust_invalid', retryable: false },
+  DOCTOR_STEP,
+);
+
+const errorCode = (error: unknown): unknown =>
+  typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+
+const isUnpublishedTrustRecord = (error: ClientProtocolError): boolean =>
+  error.code === 'INSTALLATION_TRUST_UNAVAILABLE' &&
+  error.cause instanceof ResourceUnavailable &&
+  errorCode(error.cause.cause) === 'ENOENT';
+
+const unreachableStep = (runState: DaemonRunState): NextStep => {
+  switch (runState) {
+    case 'never_started':
+      return SETUP_OR_DAEMON_START_STEP;
+    case 'not_started_since_restart':
+    case 'stopped':
+      return DAEMON_START_STEP;
+    case 'running':
+    case 'exited_unexpectedly':
+    case 'failed_to_start':
+    case 'not_responding':
+    case 'record_unreadable':
+      return DOCTOR_STEP;
+  }
+};
+
+interface UnreachableRuntime {
+  readonly stateDirectory: string;
+  readonly platform: NodeJS.Platform;
+  readonly host: MCPServerHost;
+}
+
+const runtimeUnreachable = (runtime: UnreachableRuntime): Failure => {
+  const { runState } = reportDaemonRun({
+    record: readDaemonRunRecord(runtime.stateDirectory),
+    live: false,
+    host: runtime.host,
+  });
+  const wsl = isWsl({ platform: runtime.platform, kernelRelease: runtime.host.kernelRelease() });
+  return blocked(
+    { code: 'runtime_unreachable', runState, retryable: false },
+    wsl ? DOCTOR_STEP : unreachableStep(runState),
+  );
+};
+
+const notSentFailure = (
+  error: ClientProtocolTransportNotSent,
+  runtime: UnreachableRuntime,
+): Failure => {
+  switch (error.reason) {
+    case 'tls':
+      return runtimeTrustInvalid;
+    case 'connect':
+      return runtimeUnreachable(runtime);
+    case 'request_invalid':
+      throw error;
+  }
+};
+
+const uncertainFailure = (
+  error: ClientProtocolTransportUncertain,
+  runtime: UnreachableRuntime,
+): Failure => {
+  switch (error.reason) {
+    case 'reset':
+    case 'response_invalid':
+      return runtimeUnreachable(runtime);
+  }
+};
+
+const transportFailure = (error: unknown, runtime: UnreachableRuntime): Failure => {
+  if (error instanceof ClientProtocolError) {
+    if (isUnpublishedTrustRecord(error)) return untrustedRuntimeUnreachable;
+    if (TRUST_FAILURE_CODES.includes(error.code)) return runtimeTrustInvalid;
+    const authentication =
+      error.code === 'AUTHENTICATION_REJECTED' || error.code === 'AUTHENTICATION_REQUIRED';
+    return rejected(
+      {
+        code: error.code,
+        retryable: RETRYABLE_PROTOCOL_CODES.includes(error.code),
+        fieldIssues: [],
+      },
+      authentication ? SETUP_STEP : null,
+    );
+  }
+  if (error instanceof ClientProtocolTransportNotSent) return notSentFailure(error, runtime);
+  if (error instanceof ClientProtocolTransportUncertain) return uncertainFailure(error, runtime);
+  throw error;
+};
+
+type Read<T> =
+  | { readonly kind: 'read'; readonly value: T }
+  | { readonly kind: 'stopped'; readonly failure: Failure };
+
+interface DescribedContracts {
+  catalogRevision: string | undefined;
+  readonly contracts: Map<string, OperationReference>;
+}
+
+interface ReadSession {
+  readonly tool: ToolName;
+  readonly client: ClientProtocolClient;
+  readonly described: DescribedContracts;
+  readonly catalogRevision: string;
+}
+
+const stopped = (failure: Failure) => ({ kind: 'stopped', failure }) as const;
+
+const openSession = async (
+  tool: ToolName,
+  client: ClientProtocolClient,
+  described: DescribedContracts,
+) => {
+  const capabilities = await client.capabilities();
+  if (described.catalogRevision !== capabilities.catalogRevision) {
+    described.catalogRevision = capabilities.catalogRevision;
+    described.contracts.clear();
+  }
+  const session: ReadSession = {
+    tool,
+    client,
+    described,
+    catalogRevision: capabilities.catalogRevision,
+  };
+  return { capabilities, session };
+};
+
+type Description =
+  | { readonly kind: 'described'; readonly contract: OperationReference }
+  | { readonly kind: 'undescribed' };
+
+const describedContract = async (
+  session: ReadSession,
+  operationId: OperationReference['operationId'],
+): Promise<Description> => {
+  const { described } = session;
+  const cacheMatchesSession = () => described.catalogRevision === session.catalogRevision;
+  const cached = cacheMatchesSession() ? described.contracts.get(operationId) : undefined;
+  if (cached !== undefined) return { kind: 'described', contract: cached };
+  const description = await session.client.describe(operationId);
+  if (description.kind !== 'operation-described') return { kind: 'undescribed' };
+  if (cacheMatchesSession()) described.contracts.set(operationId, description.contract);
+  return { kind: 'described', contract: description.contract };
+};
+
+const rejectionError = (rejection: InvocationRejected): RejectionError => ({
+  code: rejection.code,
+  retryable: rejection.retryable,
+  fieldIssues: rejection.fieldIssues,
+});
+
+const invocationRejection = (
+  session: ReadSession,
+  operationId: OperationReference['operationId'],
+  rejection: InvocationRejected,
+): Failure => {
+  const refresh = rejection.nextActions.some((action) => action.kind === 'refresh-contract');
+  if (refresh) session.described.contracts.delete(operationId);
+  return rejected(
+    rejectionError(rejection),
+    refresh ? { kind: 'refresh-contract', tool: session.tool } : null,
+  );
+};
+
+const invocationFailure = (
+  session: ReadSession,
+  operationId: OperationReference['operationId'],
+  result: Exclude<InvocationResult, { readonly kind: 'normalized-result' }>,
+): Failure =>
+  result.kind === 'disclosure-failure'
+    ? rejected({ code: result.code, retryable: false, fieldIssues: [] }, null)
+    : invocationRejection(session, operationId, result);
+
+const readOperation = async <T>(
+  session: ReadSession,
+  contract: OperationContract<T>,
+): Promise<Read<T>> => {
+  const description = await describedContract(session, contract.operationId);
+  if (description.kind === 'undescribed') {
+    return stopped(
+      rejected({ code: 'OPERATION_UNAVAILABLE', retryable: false, fieldIssues: [] }, null),
+    );
+  }
+  const change = await settleStateChange(
+    () => session.client.invoke({ operation: description.contract, input: {} }),
+    readSettlement,
+  );
+  return matchStateChange(change, {
+    succeeded: (result): Read<T> =>
+      result.kind === 'normalized-result'
+        ? { kind: 'read', value: contract.output.parse(result.output) }
+        : stopped(invocationFailure(session, contract.operationId, result)),
+    refused: (refusal) => {
+      throw refusal;
+    },
+    outcomeUnknown: (unknown) => unknown,
+  });
+};
+
+const reportCapabilities = async (
+  client: ClientProtocolClient,
+  described: DescribedContracts,
+): Promise<z.infer<typeof CapabilitiesSucceededSchema> | Failure> => {
+  const { capabilities, session } = await openSession(CAPABILITIES_TOOL, client, described);
+  const self = await readOperation(session, identitySelfReadContract);
+  if (self.kind === 'stopped') return self.failure;
+  const status = await readOperation(session, lifecycleStatusContract);
+  if (status.kind === 'stopped') return status.failure;
+  return {
+    outcome: 'succeeded',
+    result: {
+      protocol: {
+        major: capabilities.selectedMajor,
+        catalogRevision: capabilities.catalogRevision,
+        maximumWaitMs: capabilities.limits.maximumWaitMs,
+      },
+      principal: SafePrincipalSummarySchema.parse(self.value.principal),
+      tools: [
+        {
+          ...CAPABILITIES_IDENTITY,
+          availability: 'available',
+          restoringUnit: null,
+          blocker: null,
+        },
+        {
+          tool: QUERY_TOOL,
+          operation: QUERY_FACILITY,
+          availability: queryAvailability(capabilities.facilities),
+          restoringUnit: null,
+          blocker: null,
+        },
+        operationEntry(capabilities, EXCHANGE_PLAN_TOOL, exchangePlanContract.operationId),
+        operationEntry(capabilities, PLAN_PROPOSE_TOOL, actionProposeContract.operationId),
+        operationEntry(capabilities, CONTROL_REQUEST_TOOL, controlChangeCreateContract.operationId),
+        operationEntry(
+          capabilities,
+          CONNECTION_REQUEST_TOOL,
+          enrollmentRequestCreateContract.operationId,
+        ),
+        operationEntry(capabilities, ACTION_CANCEL_TOOL, actionCancelContract.operationId),
+        operationEntry(capabilities, EMERGENCY_STOP_TOOL, emergencyStopContract.operationId),
+      ],
+      families: status.value.families,
+    },
+    next: null,
+  };
+};
+
+type QueryInput = z.infer<typeof QueryInputSchema>;
+
+const unknownQueryKind = rejected(
+  {
+    code: 'OPERATION_UNKNOWN',
+    retryable: false,
+    fieldIssues: [
+      {
+        revision: FIELD_ISSUE_ENVELOPE_REVISION,
+        kind: 'field-issue',
+        path: ['kind'],
+        code: 'OPERATION_UNKNOWN',
+        message: 'query kind is not available',
+      },
+    ],
+  },
+  null,
+);
+
+const renameQueryKindIssues = (result: InvocationResult): InvocationResult =>
+  result.kind === 'invocation-rejected'
+    ? {
+        ...result,
+        fieldIssues: result.fieldIssues.map((issue) =>
+          issue.path[0] === 'queryKind'
+            ? { ...issue, path: ['kind', ...issue.path.slice(1)] }
+            : issue,
+        ),
+      }
+    : result;
+
+type QuerySucceeded = z.infer<typeof QuerySucceededSchema>;
+
+const awaitRecord = async (input: {
+  readonly client: ClientProtocolClient;
+  readonly wait: NonNullable<QueryInput['wait']>;
+  readonly maximumWaitMs: number;
+  readonly requestId: string;
+  readonly now: () => Date;
+}): Promise<
+  | InvocationRejected
+  | ({ readonly kind: 'observed' } & Pick<QuerySucceeded, 'wait' | 'continuation'>)
+> => {
+  const { recordType, recordId } = input.wait;
+  const waited = await input.client.wait({
+    record: {
+      revision: DURABLE_RECORD_REFERENCE_ENVELOPE_REVISION,
+      kind: 'durable-record-reference',
+      recordType,
+      recordId,
+    },
+    lastObservedVersion: {
+      revision: RECORD_VERSION_ENVELOPE_REVISION,
+      kind: 'record-version',
+      value: input.wait.lastObservedVersion,
+    },
+    durationMs: Math.min(input.wait.durationMs, input.maximumWaitMs),
+    requestId: input.requestId,
+  });
+  if (waited.kind === 'invocation-rejected') return waited;
+  const delayMs = waited.kind === 'record-unchanged' ? waited.continuationAfterMs : 0;
+  const record = { recordType: waited.record.recordType, recordId: waited.record.recordId };
+  const { maximumWaitMs } = input;
+  return {
+    kind: 'observed',
+    wait: { kind: waited.kind, ...record, version: waited.version.value },
+    continuation: {
+      notBefore: new Date(input.now().getTime() + delayMs).toISOString(),
+      suggestedWaitMs: maximumWaitMs,
+      maximumWaitMs,
+      wait: { ...record, lastObservedVersion: waited.version.value, durationMs: maximumWaitMs },
+    },
+  };
+};
+
+const runQuery = async (
+  client: ClientProtocolClient,
+  described: DescribedContracts,
+  input: QueryInput,
+  now: () => Date,
+): Promise<QuerySucceeded | Failure> => {
+  const { capabilities, session } = await openSession(QUERY_TOOL, client, described);
+  const description = await describedContract(session, input.kind);
+  if (description.kind === 'undescribed') return unknownQueryKind;
+  const requestId = randomUUID();
+  const observed =
+    input.wait === undefined
+      ? ({ kind: 'observed', wait: null, continuation: null } as const)
+      : await awaitRecord({
+          client,
+          wait: input.wait,
+          maximumWaitMs: capabilities.limits.maximumWaitMs,
+          requestId,
+          now,
+        });
+  if (observed.kind === 'invocation-rejected') return rejected(rejectionError(observed), null);
+  const result = renameQueryKindIssues(
+    await client.query({
+      queryKind: input.kind,
+      contractVersion: description.contract.contractVersion,
+      contractDigest: description.contract.contractDigest,
+      arguments: input.arguments,
+      requestId,
+    }),
+  );
+  if (result.kind !== 'normalized-result') return invocationFailure(session, input.kind, result);
+  return {
+    outcome: 'succeeded',
+    result: QueryOutputSchema.parse(result.output),
+    wait: observed.wait,
+    continuation: observed.continuation,
+    next: null,
+  };
+};
+
+type Lost = z.infer<typeof LostSchema>;
+type UnkeyedLost = z.infer<typeof UnkeyedLostSchema>;
+type Unavailable = z.infer<typeof UnavailableSchema>;
+
+const unavailableOperation = (
+  capabilities: Capabilities,
+  operationId: OperationReference['operationId'],
+): Unavailable | null => {
+  const scoped = scopedOperation(capabilities, operationId);
+  if (scoped?.availability !== 'unavailable' || scoped.blocker === null) return null;
+  const { code, retryable, message } = scoped.blocker;
+  return {
+    outcome: 'unavailable',
+    error: { code, retryable, message, restoringUnit: scoped.restoringUnit },
+    next: null,
+  };
+};
+
+const answerLost = (error: unknown): boolean =>
+  classifyClientProtocolFailure(error) === 'uncertain';
+
+const answeredAfterHandler = (
+  result: Exclude<InvocationResult, { readonly kind: 'normalized-result' }>,
+): boolean => {
+  switch (result.kind) {
+    case 'disclosure-failure':
+      return true;
+    case 'invocation-rejected':
+      return isPostHandlerInvocationRejectionCode(result.code);
+  }
+};
+
+const unkeyedResponseLost: UnkeyedLost = {
+  outcome: 'lost',
+  error: { code: 'response_lost', retryable: false },
+  next: null,
+};
+
+const responseLost = (tool: ToolName, idempotencyKey: string): Lost => ({
+  outcome: 'lost',
+  error: { code: 'response_lost', retryable: true },
+  next: { kind: 'retry-tool', tool, idempotencyKey },
+});
+
+const humanStep = (command: string, guidance: string): NextStep => ({
+  kind: 'human-step',
+  command,
+  guidance,
+});
+
+const proposalNext = (
+  proposal: z.infer<typeof actionProposeContract.output>,
+  shownInApp = false,
+): NextStep | null => {
+  if (proposal.kind !== 'accepted' || proposal.action.state !== 'awaiting_approval') return null;
+  const actionId = proposal.action.id;
+  switch (proposal.action.pendingReason) {
+    case null: {
+      const command = `stendar proposals decide ${actionId}`;
+      return humanStep(
+        command,
+        shownInApp
+          ? `A human decides on the approval card shown in this app, with \`${command}\`, or in a messaging channel if one offers this decision.`
+          : `A human decides with \`${command}\`, or in a messaging channel if one offers this decision.`,
+      );
+    }
+    case 'approval_destination_unavailable':
+    case 'approval_route_conflict': {
+      const command = `stendar proposals retry-routing ${actionId}`;
+      return humanStep(command, `A human sets a route, then runs \`${command}\`.`);
+    }
+  }
+};
+
+const controlRequestNext = (
+  created: z.infer<typeof controlChangeCreateContract.output>,
+): NextStep | null => {
+  if (created.kind !== 'accepted' || created.request.state !== 'pending') return null;
+  const command = `stendar requests decide ${created.request.id}`;
+  return humanStep(command, `A human decides with \`${command}\`.`);
+};
+
+const connectionRequestNext = (
+  created: z.infer<typeof enrollmentRequestCreateContract.output>,
+): NextStep | null => {
+  if (created.kind !== 'accepted' || created.request.state !== 'pending') return null;
+  const command = `stendar connections fulfill ${created.request.requestId}`;
+  const guide =
+    created.setupGuideUrl === null
+      ? []
+      : [`The setup guide at ${created.setupGuideUrl} shows how to create the key.`];
+  return humanStep(
+    command,
+    [
+      `A human claims and fulfills it with \`${command}\` and enters the key only at that command's protected prompt, never in chat.`,
+      ...guide,
+    ].join(' '),
+  );
+};
+
+const emergencyStopNext = (stop: z.infer<typeof emergencyStopContract.output>): NextStep | null => {
+  if (stop.kind !== 'stopped') return null;
+  const authority = `stendar emergency authority --capability resume --scope ${stop.scopeKey}`;
+  const resume = `stendar emergency resume --scope ${stop.scopeKey}`;
+  return {
+    kind: 'human-steps',
+    commands: [authority, resume],
+    guidance: `A human obtains resume authority with \`${authority}\` if needed, then runs \`${resume}\`.`,
+  };
+};
+
+const durableInvocation =
+  <Input extends { readonly idempotencyKey: string }>(
+    contract: { readonly input: z.ZodType<Input> },
+    input: object,
+  ) =>
+  (requestId: string) => {
+    const parsed = contract.input.parse({ ...input, callerRequestId: requestId });
+    return { input: parsed, idempotencyKey: parsed.idempotencyKey };
+  };
+
+type OperationRun<Output> =
+  | { readonly outcome: 'succeeded'; readonly result: Output; readonly next: NextStep | null }
+  | { readonly outcome: 'refused'; readonly result: Output; readonly next: null }
+  | Failure
+  | Unavailable
+  | Lost
+  | UnkeyedLost;
+
+const runOperation = async <Output extends KindedOutput>(request: {
+  readonly tool: ToolName;
+  readonly client: ClientProtocolClient;
+  readonly described: DescribedContracts;
+  readonly contract: OperationContract<Output>;
+  readonly invocation: (requestId: string) => {
+    readonly input: unknown;
+    readonly idempotencyKey?: string;
+  };
+  readonly outcomes: NoInfer<Outcomes<Output>>;
+  readonly next: (output: Output) => NextStep | null;
+}): Promise<OperationRun<Output>> => {
+  const { capabilities, session } = await openSession(
+    request.tool,
+    request.client,
+    request.described,
+  );
+  const { operationId } = request.contract;
+  const unavailable = unavailableOperation(capabilities, operationId);
+  if (unavailable !== null) return unavailable;
+  const description = await describedContract(session, operationId);
+  if (description.kind === 'undescribed') {
+    return rejected({ code: 'OPERATION_UNAVAILABLE', retryable: false, fieldIssues: [] }, null);
+  }
+  const requestId = randomUUID();
+  const invocation = request.invocation(requestId);
+  const change = await settleStateChange(
+    async () => {
+      const result = await request.client.invoke({
+        operation: description.contract,
+        requestId,
+        ...invocation,
+      });
+      return result.kind === 'normalized-result'
+        ? { kind: 'output' as const, output: request.contract.output.parse(result.output) }
+        : { kind: 'rejected' as const, result };
+    },
+    { unknownOf: (error) => (answerLost(error) ? error : undefined), requestId: () => requestId },
+  );
+  return matchStateChange(change, {
+    succeeded: (answered): OperationRun<Output> => {
+      if (answered.kind === 'rejected') {
+        return invocation.idempotencyKey === undefined && answeredAfterHandler(answered.result)
+          ? unkeyedResponseLost
+          : invocationFailure(session, operationId, answered.result);
+      }
+      const { output } = answered;
+      return operationOutcome(request.outcomes, output.kind) === 'succeeded'
+        ? { outcome: 'succeeded' as const, result: output, next: request.next(output) }
+        : { outcome: 'refused' as const, result: output, next: null };
+    },
+    refused: (refusal) => {
+      throw refusal;
+    },
+    outcomeUnknown: (): OperationRun<Output> =>
+      invocation.idempotencyKey === undefined
+        ? unkeyedResponseLost
+        : responseLost(request.tool, invocation.idempotencyKey),
+  });
+};
+
+const withRuntime = async <T>(
+  config: MCPServerConfig,
+  signal: AbortSignal,
+  call: (client: ClientProtocolClient) => Promise<T | Failure>,
+): Promise<T | Failure> => {
+  if (config.credentialName === undefined) {
+    return blocked({ code: 'credential_not_configured', retryable: false }, SETUP_STEP);
+  }
+  const layout = resolveInstallationLayout({
+    platform: config.platform,
+    env: config.env,
+    systemInstallation: config.systemInstallation ?? systemInstallationPresent,
+    profileRecord: readInstallationProfileRecord,
+  });
+  if (layout.kind !== 'located') return runtimeTrustInvalid;
+  if (layout.profile === 'system' && (config.runtimeLocked ?? systemRuntimeLocked)()) {
+    return blocked({ code: 'runtime_locked', retryable: false }, DAEMON_UNLOCK_STEP);
+  }
+  const credential = await readAgentCredential({
+    configDirectory:
+      layout.profile === 'system'
+        ? systemAgentConfigDirectory((config.accountHome ?? ownAccountHome)())
+        : layout.configDirectory,
+    name: config.credentialName,
+  });
+  if (credential.kind === 'invalid') {
+    return blocked(
+      { code: 'credential_file_invalid', reason: credential.reason, retryable: false },
+      SETUP_STEP,
+    );
+  }
+  const connect = config.connect ?? createInstallationClient;
+  const client = connect({
+    socketPath: layout.socketPath,
+    trustRecordPath: layout.trustRecordPath,
+    credential: { kind: 'non-human-credential', secret: credential.secret },
+    signal,
+  });
+  try {
+    return await call(client);
+  } catch (error) {
+    return transportFailure(error, {
+      stateDirectory: layout.stateDirectory,
+      platform: config.platform,
+      host: config.host ?? defaultHost,
+    });
+  }
+};
+
+const DEEPEST_SUMMARIZED_LEVEL = 1;
+const REASON_FIELDS: readonly string[] = ['code', 'reason'];
+
+const isEmptyContainer = (value: object): boolean => Object.keys(value).length === 0;
+
+const projectValue = (value: unknown, level: number, keepScalar: boolean): readonly unknown[] => {
+  if (typeof value !== 'object' || value === null) return keepScalar ? [value] : [];
+  const projected = projectContainer(value, level);
+  return level <= DEEPEST_SUMMARIZED_LEVEL || !isEmptyContainer(projected) ? [projected] : [];
+};
+
+const projectContainer = (value: object, level: number): object => {
+  const summarized = level <= DEEPEST_SUMMARIZED_LEVEL;
+  if (Array.isArray(value)) {
+    return value.flatMap((item: unknown) => projectValue(item, level, summarized));
+  }
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([name, item]) =>
+      REASON_FIELDS.includes(name)
+        ? [[name, item]]
+        : projectValue(item, level + 1, summarized).map((kept) => [name, kept]),
+    ),
+  );
+};
+
+type QueryEnvelope = z.infer<typeof QueryEnvelopeSchema>;
+
+const queryText = (envelope: QueryEnvelope): unknown => {
+  if (envelope.outcome !== 'succeeded') return envelope;
+  if (envelope.wait?.kind === 'record-unchanged') {
+    const { result: _result, ...unchanged } = envelope;
+    return unchanged;
+  }
+  return { ...envelope, result: projectContainer(envelope.result, 0) };
+};
+
+const operationText = (envelope: {
+  readonly outcome: string;
+  readonly result?: unknown;
+}): unknown =>
+  (envelope.outcome === 'succeeded' || envelope.outcome === 'refused') &&
+  typeof envelope.result === 'object' &&
+  envelope.result !== null
+    ? { ...envelope, result: projectContainer(envelope.result, 0) }
+    : envelope;
+
+const toolResult = <E extends { readonly outcome: string }>(structured: E, text: unknown) => ({
+  content: [{ type: 'text' as const, text: JSON.stringify(text) }],
+  structuredContent: structured,
+  ...(structured.outcome === 'succeeded' ? {} : { isError: true }),
+});
+
+const ProposeKeySchema = z.object({ idempotencyKey: z.string().min(1).max(256) }).loose();
+
+const isProtocolFailure = (error: unknown): boolean =>
+  error instanceof ClientProtocolError ||
+  error instanceof ClientProtocolTransportNotSent ||
+  error instanceof ClientProtocolTransportUncertain;
+
+const cardRelay =
+  (session: ReadSession): CardRelay =>
+  async (contract, input) => {
+    try {
+      const description = await describedContract(session, contract.operationId);
+      if (description.kind === 'undescribed') return { kind: 'not_sent' };
+      const requestId = randomUUID();
+      const change = await settleStateChange(
+        () => session.client.invoke({ operation: description.contract, requestId, input }),
+        {
+          unknownOf: (error) => (isProtocolFailure(error) && answerLost(error) ? error : undefined),
+          requestId: () => requestId,
+        },
+      );
+      return matchStateChange(change, {
+        succeeded: (result): CardInvocation => {
+          if (result.kind === 'normalized-result') {
+            return { kind: 'answered', output: result.output };
+          }
+          return answeredAfterHandler(result) ? { kind: 'outcome_unknown' } : { kind: 'not_sent' };
+        },
+        refused: (): CardInvocation => ({ kind: 'not_sent' }),
+        outcomeUnknown: (): CardInvocation => ({ kind: 'outcome_unknown' }),
+      });
+    } catch (error) {
+      if (!isProtocolFailure(error)) throw error;
+      return answerLost(error) ? { kind: 'outcome_unknown' } : { kind: 'not_sent' };
+    }
+  };
+
+export function createMCPServer(config: MCPServerConfig): McpServer {
+  const cardStates = createCardVerifier();
+  const server = new McpServer(
+    { name: config.name ?? 'stendar', version: config.version ?? '0.1.0' },
+    {
+      supportedProtocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
+      capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
+      cacheHints: { 'tools/list': ONE_HOUR_PRIVATE, 'server/discover': ONE_HOUR_PRIVATE },
+      instructions: SERVER_INSTRUCTIONS,
+      requestState: { verify: (state, context) => cardStates.verify(state, context) },
+    },
+  );
+  const described: DescribedContracts = { catalogRevision: undefined, contracts: new Map() };
+  const cardSession = async (client: ClientProtocolClient) =>
+    cardRelay((await openSession(PLAN_PROPOSE_TOOL, client, described)).session);
+  const relayedCard = async (
+    state: CardState,
+    choice: CardChoice,
+    signal: AbortSignal,
+  ): Promise<CardOutcome> => {
+    const relayed = await withRuntime(config, signal, async (client) =>
+      relayCardAnswer({ relay: await cardSession(client), state, choice }),
+    );
+    return 'kind' in relayed ? relayed : { kind: 'not_decided', reason: 'not_sent' };
+  };
+  const answeredCard = async (state: CardState, context: ServerContext) => {
+    const card = await relayedCard(
+      state,
+      cardChoice(context.mcpReq.inputResponses),
+      context.mcpReq.signal,
+    );
+    return {
+      outcome: 'succeeded' as const,
+      result: state.proposal,
+      next: card.kind === 'decided' ? null : proposalNext(state.proposal),
+      card,
+    };
+  };
+  const answeredAppCard = async (answer: AppCardAnswer, context: ServerContext) => {
+    const identity = {
+      tool: APP_CARD_ANSWER_TOOL,
+      operation: proposalCardAnswerContract.operationId,
+      outcome: 'succeeded' as const,
+    };
+    const state = showsApps(server, context)
+      ? appCardState(await cardStates.verify(answer.card, context), answer)
+      : null;
+    if (state === null) {
+      return {
+        ...identity,
+        card: { kind: 'not_decided' as const, reason: 'not_shown' as const },
+        next: null,
+      };
+    }
+    const card = await relayedCard(
+      state,
+      { kind: 'answer', answer: answer.decision },
+      context.mcpReq.signal,
+    );
+    return {
+      ...identity,
+      card,
+      next: card.kind === 'decided' ? null : proposalNext(state.proposal, true),
+    };
+  };
+  server.registerTool(
+    CAPABILITIES_TOOL,
+    {
+      description:
+        'Report what this agent can use now: the Stendar protocol facts, its principal, each Stendar tool with its availability, restoring unit, and blocker, and the capability family statuses. Creates no state. Call it first, then use the tools it reports as available.',
+      inputSchema: z.object({}).strict(),
+      outputSchema: CapabilitiesEnvelopeSchema,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (_input, context) => {
+      const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+        reportCapabilities(client, described),
+      );
+      const envelope = { ...CAPABILITIES_IDENTITY, ...outcome };
+      return toolResult(envelope, envelope);
+    },
+  );
+  server.registerTool(
+    QUERY_TOOL,
+    {
+      description: QUERY_DESCRIPTION,
+      inputSchema: QueryInputSchema,
+      outputSchema: QueryEnvelopeSchema,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input, context) => {
+      const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+        runQuery(client, described, input, config.now ?? (() => new Date())),
+      );
+      const envelope: QueryEnvelope = { tool: QUERY_TOOL, operation: input.kind, ...outcome };
+      return toolResult(envelope, queryText(envelope));
+    },
+  );
+  server.registerTool(
+    EXCHANGE_PLAN_TOOL,
+    {
+      description: EXCHANGE_PLAN_DESCRIPTION,
+      inputSchema: exchangePlanContract.input,
+      outputSchema: ExchangePlanEnvelopeSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async (input, context) => {
+      const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+        runOperation({
+          tool: EXCHANGE_PLAN_TOOL,
+          client,
+          described,
+          contract: exchangePlanContract,
+          invocation: () => ({ input }),
+          outcomes: EXCHANGE_PLAN_OUTCOMES,
+          next: () => null,
+        }),
+      );
+      const envelope = {
+        tool: EXCHANGE_PLAN_TOOL,
+        operation: exchangePlanContract.operationId,
+        ...outcome,
+      };
+      return toolResult(envelope, operationText(envelope));
+    },
+  );
+  server.registerTool(
+    PLAN_PROPOSE_TOOL,
+    {
+      description: PLAN_PROPOSE_DESCRIPTION,
+      inputSchema: PlanProposeInputSchema,
+      outputSchema: PlanProposeEnvelopeSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+      _meta: { ui: APP_CARD_TOOL_UI },
+    },
+    async (input, context) => {
+      const identity = { tool: PLAN_PROPOSE_TOOL, operation: actionProposeContract.operationId };
+      const { idempotencyKey } = ProposeKeySchema.parse(input);
+      const state = cardState(context, idempotencyKey);
+      if (state !== null) {
+        const envelope = { ...identity, ...(await answeredCard(state, context)) };
+        return toolResult(envelope, operationText(envelope));
+      }
+      const shown = cardHost(server, context);
+      const asked: { card: CardShown | null } = { card: null };
+      const outcome = await withRuntime(config, context.mcpReq.signal, async (client) => {
+        const proposed = await runOperation({
+          tool: PLAN_PROPOSE_TOOL,
+          client,
+          described,
+          contract: actionProposeContract,
+          invocation: durableInvocation(actionProposeContract, input),
+          outcomes: PLAN_PROPOSE_OUTCOMES,
+          next: proposalNext,
+        });
+        if (shown !== null && proposed.outcome === 'succeeded') {
+          asked.card = await readCard({
+            relay: await cardSession(client),
+            proposal: proposed.result,
+            idempotencyKey,
+            host: shown.host,
+          });
+        }
+        return proposed;
+      });
+      if (asked.card !== null && shown?.surface === 'form') {
+        return inputRequired({
+          inputRequests: { [CARD_INPUT_KEY]: cardRequest(asked.card) },
+          requestState: await cardStates.mint(asked.card.state),
+        });
+      }
+      if (asked.card !== null && outcome.outcome === 'succeeded') {
+        const envelope = {
+          ...identity,
+          ...outcome,
+          next: proposalNext(outcome.result, true),
+        };
+        return {
+          ...toolResult(envelope, operationText(envelope)),
+          _meta: appCardMeta(asked.card, await cardStates.mint(asked.card.state)),
+        };
+      }
+      const envelope = { ...identity, ...outcome };
+      return toolResult(envelope, operationText(envelope));
+    },
+  );
+  server.registerTool(
+    CONTROL_REQUEST_TOOL,
+    {
+      description: CONTROL_REQUEST_DESCRIPTION,
+      inputSchema: ControlRequestInputSchema,
+      outputSchema: ControlRequestEnvelopeSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input, context) => {
+      const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+        runOperation({
+          tool: CONTROL_REQUEST_TOOL,
+          client,
+          described,
+          contract: controlChangeCreateContract,
+          invocation: durableInvocation(controlChangeCreateContract, input),
+          outcomes: CONTROL_REQUEST_OUTCOMES,
+          next: controlRequestNext,
+        }),
+      );
+      const envelope = {
+        tool: CONTROL_REQUEST_TOOL,
+        operation: controlChangeCreateContract.operationId,
+        ...outcome,
+      };
+      return toolResult(envelope, operationText(envelope));
+    },
+  );
+  server.registerTool(
+    CONNECTION_REQUEST_TOOL,
+    {
+      description: CONNECTION_REQUEST_DESCRIPTION,
+      inputSchema: ConnectionRequestInputSchema,
+      outputSchema: ConnectionRequestEnvelopeSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input, context) => {
+      const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+        runOperation({
+          tool: CONNECTION_REQUEST_TOOL,
+          client,
+          described,
+          contract: enrollmentRequestCreateContract,
+          invocation: durableInvocation(enrollmentRequestCreateContract, input),
+          outcomes: CONNECTION_REQUEST_OUTCOMES,
+          next: connectionRequestNext,
+        }),
+      );
+      const envelope = {
+        tool: CONNECTION_REQUEST_TOOL,
+        operation: enrollmentRequestCreateContract.operationId,
+        ...outcome,
+      };
+      return toolResult(envelope, operationText(envelope));
+    },
+  );
+  server.registerTool(
+    ACTION_CANCEL_TOOL,
+    {
+      description: ACTION_CANCEL_DESCRIPTION,
+      inputSchema: ActionCancelInputSchema,
+      outputSchema: ActionCancelEnvelopeSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input, context) => {
+      const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+        runOperation({
+          tool: ACTION_CANCEL_TOOL,
+          client,
+          described,
+          contract: actionCancelContract,
+          invocation: durableInvocation(actionCancelContract, input),
+          outcomes: ACTION_CANCEL_OUTCOMES,
+          next: () => null,
+        }),
+      );
+      const envelope = {
+        tool: ACTION_CANCEL_TOOL,
+        operation: actionCancelContract.operationId,
+        ...outcome,
+      };
+      return toolResult(envelope, operationText(envelope));
+    },
+  );
+  server.registerTool(
+    EMERGENCY_STOP_TOOL,
+    {
+      description: EMERGENCY_STOP_DESCRIPTION,
+      inputSchema: EmergencyStopInputSchema,
+      outputSchema: EmergencyStopEnvelopeSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input, context) => {
+      const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+        runOperation({
+          tool: EMERGENCY_STOP_TOOL,
+          client,
+          described,
+          contract: emergencyStopContract,
+          invocation: durableInvocation(emergencyStopContract, input),
+          outcomes: EMERGENCY_STOP_OUTCOMES,
+          next: emergencyStopNext,
+        }),
+      );
+      const envelope = {
+        tool: EMERGENCY_STOP_TOOL,
+        operation: emergencyStopContract.operationId,
+        ...outcome,
+      };
+      return toolResult(envelope, operationText(envelope));
+    },
+  );
+  server.registerResource(
+    'stendar_approval_card',
+    APP_CARD_URI,
+    {
+      title: 'Stendar approval card',
+      description:
+        "Shows Stendar's terms for a proposal that waits for the human, with Approve and Reject.",
+      mimeType: APP_CARD_MIME_TYPE,
+    },
+    (uri) => ({
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: APP_CARD_MIME_TYPE,
+          text: APP_CARD_HTML,
+          _meta: { ui: { prefersBorder: true } },
+        },
+      ],
+    }),
+  );
+  server.registerTool(
+    APP_CARD_ANSWER_TOOL,
+    {
+      description: APP_CARD_ANSWER_DESCRIPTION,
+      inputSchema: AppCardAnswerSchema,
+      outputSchema: AppCardAnswerEnvelopeSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+      _meta: { ui: { ...APP_CARD_TOOL_UI, visibility: ['app'] } },
+    },
+    async (input, context) => {
+      const envelope = await answeredAppCard(input, context);
+      return toolResult(envelope, envelope);
+    },
+  );
+  return server;
+}

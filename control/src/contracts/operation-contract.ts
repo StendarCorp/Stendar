@@ -1,0 +1,225 @@
+import { fileURLToPath } from 'node:url';
+import { getCallSites } from 'node:util';
+import { z } from 'zod';
+import { OperationIdSchema } from './domain-envelopes.js';
+
+export const OperationOwnerSchema = z
+  .string()
+  .regex(/^[a-z][a-z0-9]*(?:[.-][a-z][a-z0-9]*)+$/)
+  .max(256);
+export const SharedEnvelopeRevisionSchema = z
+  .string()
+  .regex(/^[a-z][a-z0-9-]*\.v[1-9][0-9]*$/)
+  .max(128);
+export const OperationScopeSchema = z
+  .string()
+  .regex(/^[a-z][a-z0-9]*(?:[.:_-][a-z0-9]+)*$/)
+  .max(256);
+export const DisclosureProfileSchema = z
+  .string()
+  .regex(/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+$/)
+  .max(256);
+export const CapabilityFamilySchema = z
+  .string()
+  .regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/)
+  .max(64);
+
+export const DISPATCHER_INVOCATION_REJECTION_CODES = [
+  'INPUT_INVALID',
+  'INPUT_TOO_LARGE',
+  'MISSING_SCOPE',
+  'OPERATION_DIGEST_STALE',
+  'OPERATION_UNAVAILABLE',
+  'OPERATION_UNKNOWN',
+  'OPERATION_VERSION_STALE',
+  'OUTPUT_INVALID',
+  'OUTPUT_TOO_LARGE',
+] as const;
+
+export const POST_HANDLER_INVOCATION_REJECTION_CODES = [
+  'OUTPUT_INVALID',
+  'OUTPUT_TOO_LARGE',
+] as const satisfies readonly (typeof DISPATCHER_INVOCATION_REJECTION_CODES)[number][];
+export type PostHandlerInvocationRejectionCode =
+  (typeof POST_HANDLER_INVOCATION_REJECTION_CODES)[number];
+const postHandlerInvocationRejectionCodes: ReadonlySet<string> = new Set(
+  POST_HANDLER_INVOCATION_REJECTION_CODES,
+);
+export const isPostHandlerInvocationRejectionCode = (
+  code: string,
+): code is PostHandlerInvocationRejectionCode => postHandlerInvocationRejectionCodes.has(code);
+
+export const OperationCompatibilitySchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('exact') }).strict(),
+  z
+    .object({
+      kind: z.literal('reviewed-range'),
+      minimumVersion: z.number().int().positive(),
+      maximumVersion: z.number().int().positive(),
+    })
+    .strict(),
+]);
+
+export const OperationExecutionSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('immediate') }).strict(),
+  z
+    .object({
+      kind: z.literal('durable'),
+      idempotencyKey: z.literal('required'),
+      callerRequestId: z.literal('required'),
+    })
+    .strict(),
+]);
+
+export const OperationStateEffectSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('read') }).strict(),
+  z.object({ kind: z.literal('inert-create') }).strict(),
+  z.object({ kind: z.literal('mutation') }).strict(),
+  z.object({ kind: z.literal('human-decision') }).strict(),
+  z.object({ kind: z.literal('authority-change') }).strict(),
+]);
+
+export const OperationAuthorityEffectSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('grants') }).strict(),
+  z.object({ kind: z.literal('uses') }).strict(),
+  z.object({ kind: z.literal('reduces') }).strict(),
+  z.object({ kind: z.literal('neither') }).strict(),
+]);
+
+export const OperationAccessSchema = z
+  .object({
+    audience: z.enum(['human', 'non-human', 'any']),
+    principalClass: z.enum(['verified', 'human-session', 'agent-or-automation']),
+    requiredScopes: z.array(OperationScopeSchema).max(128),
+    presence: z.enum(['none', 'fresh-human-presence']),
+    disclosureProfile: DisclosureProfileSchema,
+    sizeBounds: z
+      .object({
+        inputBytes: z.number().int().positive(),
+        outputBytes: z.number().int().positive(),
+      })
+      .strict(),
+    secretInputFields: z
+      .array(z.string().regex(/^[a-z][A-Za-z0-9]{0,63}$/))
+      .min(1)
+      .max(8)
+      .refine((names) => new Set(names).size === names.length)
+      .optional(),
+  })
+  .strict();
+
+const NotApplicableSchema = z.object({ kind: z.literal('not-applicable') }).strict();
+
+export const OperationLifecycleSchema = z
+  .object({
+    recovery: z.discriminatedUnion('kind', [
+      NotApplicableSchema,
+      z
+        .object({
+          kind: z.literal('idempotency-binding'),
+          binding: z.literal('principal-operation-key'),
+          mismatch: z.literal('reject'),
+        })
+        .strict(),
+    ]),
+    wait: z.discriminatedUnion('kind', [
+      NotApplicableSchema,
+      z
+        .object({
+          kind: z.literal('bounded-record-observation'),
+          maximumDurationMs: z.number().int().positive(),
+          disconnectEffect: z.literal('none'),
+        })
+        .strict(),
+    ]),
+    pagination: z.discriminatedUnion('kind', [
+      NotApplicableSchema,
+      z
+        .object({
+          kind: z.literal('opaque-cursor'),
+          scopedToPrincipal: z.literal(true),
+          expiring: z.literal(true),
+        })
+        .strict(),
+    ]),
+    freshness: z.discriminatedUnion('kind', [
+      NotApplicableSchema,
+      z
+        .object({
+          kind: z.literal('observed-at'),
+          staleAfter: z.enum(['not-applicable', 'included']),
+        })
+        .strict(),
+    ]),
+    cancellationRequest: z.discriminatedUnion('kind', [
+      NotApplicableSchema,
+      z
+        .object({
+          kind: z.literal('request-only'),
+          providerConfirmationRequired: z.literal(true),
+        })
+        .strict(),
+    ]),
+    stableInvocationRejectionCodes: z
+      .array(z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/))
+      .min(1)
+      .max(128),
+  })
+  .strict();
+
+export const OperationContractBoundarySchema = z
+  .object({
+    operationId: OperationIdSchema,
+    owner: OperationOwnerSchema,
+    contractVersion: z.number().int().positive(),
+    description: z.string().min(1).max(1024).optional(),
+    input: z.instanceof(z.ZodType),
+    output: z.instanceof(z.ZodType),
+    sharedEnvelopeRevisions: z.array(SharedEnvelopeRevisionSchema).min(1).max(64),
+    compatibility: OperationCompatibilitySchema,
+    execution: OperationExecutionSchema,
+    stateEffect: OperationStateEffectSchema,
+    authorityEffect: OperationAuthorityEffectSchema,
+    access: OperationAccessSchema,
+    lifecycle: OperationLifecycleSchema,
+    capabilityFamily: CapabilityFamilySchema.optional(),
+    aliases: z.array(OperationIdSchema).optional(),
+  })
+  .strict();
+
+export type OperationContract = z.infer<typeof OperationContractBoundarySchema>;
+export type OperationHandler<Input = unknown, Output = unknown, Context = undefined> = (
+  input: Input,
+  context: Context,
+) => Promise<Output>;
+
+type RegisteredHandler<Input, Output, Context> = {
+  register(input: Input, context: Context): Promise<Output>;
+}['register'];
+
+export interface OperationDefinition<Input = unknown, Output = unknown, Context = unknown> {
+  readonly contract: OperationContract & {
+    readonly input: z.ZodType<Input>;
+    readonly output: z.ZodType<Output>;
+  };
+  readonly handler: RegisteredHandler<Input, Output, Context>;
+}
+
+const handlerOrigins = new WeakMap<object, string>();
+
+const callerModulePath = (): string => {
+  const scriptName = getCallSites(3)[2]?.scriptName ?? '';
+  return scriptName.startsWith('file:') ? fileURLToPath(scriptName) : scriptName;
+};
+
+export const operationOrigin = (definition: { readonly handler: object }): string | undefined =>
+  handlerOrigins.get(definition.handler);
+
+export const defineOperation = <Input, Output, Context = unknown>(
+  definition: OperationDefinition<Input, Output, Context>,
+): OperationDefinition<Input, Output, Context> => {
+  if (!handlerOrigins.has(definition.handler)) {
+    handlerOrigins.set(definition.handler, callerModulePath());
+  }
+  return definition;
+};

@@ -1,0 +1,299 @@
+import { Effect } from 'effect';
+import {
+  readRestartHoldSetting,
+  setRestartHold,
+  type RestartHoldSetResult,
+  type RestartHoldSetting,
+} from '../actions/assembly.js';
+import {
+  readApprovalSettings,
+  readCardApprovalCap,
+  setApprovalSetting,
+  setCardApprovalCap,
+} from '../authority/approval-settings/assembly.js';
+import type {
+  ApprovalSettingValue,
+  CardApprovalCap,
+} from '../authority/approval-settings/index.js';
+import type { EmergencyScope, EmergencySelfScope } from '../authority/emergency/index.js';
+import {
+  configureSelfStop,
+  listActiveRestrictions,
+  listEmergencyGrants,
+  readSelfStopSetting,
+  resumeScope,
+} from '../authority/emergency/assembly.js';
+import { readActivePolicy, readPolicyRevision } from '../authority/policy/assembly.js';
+import {
+  listStandingAuthorizationsForPrincipal,
+  revokeStandingAuthorization,
+  type StandingAuthorizationPageRequest,
+} from '../authority/standing-authorizations/assembly.js';
+import type { StandingAuthorizationId } from '../authority/standing-authorizations/index.js';
+import type { VerifiedPrincipalContext } from '../contracts/domain-envelopes.js';
+import { humanId, type HumanId } from '../identity/index.js';
+import type { ClockUncertaintyReport } from '../lifecycle/index.js';
+import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
+import { emergencyPrincipal } from './emergency-stop.js';
+import { asStorageError, type AppendAudit } from './execution-start.js';
+import {
+  financialAuditAppender,
+  financialNow,
+  type FinancialCoordinationDependencies,
+  type FinancialNow,
+} from './financial-support.js';
+import { makeProposalCards } from './card-decision.js';
+
+export interface SingleOwnerClockUncertain {
+  readonly kind: 'clock_uncertain';
+  readonly clock: ClockUncertaintyReport;
+}
+
+export type SingleOwnerWrite<A> = (
+  context: TransactionContext,
+  support: {
+    readonly recordedAt: string;
+    readonly appendAudit: AppendAudit;
+    readonly now: FinancialNow;
+  },
+) => A;
+
+export interface SingleOwnerWriteRunner {
+  <A>(request: {
+    readonly requireTrustedTime: true;
+    readonly write: SingleOwnerWrite<A>;
+  }): Effect.Effect<A | SingleOwnerClockUncertain, StorageTransactionError>;
+  <A>(request: {
+    readonly requireTrustedTime: false;
+    readonly write: SingleOwnerWrite<A>;
+  }): Effect.Effect<A, StorageTransactionError>;
+}
+
+export const makeSingleOwnerWrite = ({
+  resource,
+  access,
+  clock,
+}: FinancialCoordinationDependencies): SingleOwnerWriteRunner => {
+  const appendAudit = financialAuditAppender({ resource, access });
+  function runSingleOwnerWrite<A>(request: {
+    readonly requireTrustedTime: true;
+    readonly write: SingleOwnerWrite<A>;
+  }): Effect.Effect<A | SingleOwnerClockUncertain, StorageTransactionError>;
+  function runSingleOwnerWrite<A>(request: {
+    readonly requireTrustedTime: false;
+    readonly write: SingleOwnerWrite<A>;
+  }): Effect.Effect<A, StorageTransactionError>;
+  function runSingleOwnerWrite<A>(request: {
+    readonly requireTrustedTime: boolean;
+    readonly write: SingleOwnerWrite<A>;
+  }): Effect.Effect<A | SingleOwnerClockUncertain, StorageTransactionError> {
+    return resource.write((context) =>
+      Effect.gen(function* () {
+        const now = yield* financialNow(context, { clock, access });
+        if (request.requireTrustedTime && now.kind === 'clock_uncertain') {
+          return { kind: 'clock_uncertain', clock: now.clock } satisfies SingleOwnerClockUncertain;
+        }
+        return yield* Effect.try({
+          try: () => request.write(context, { recordedAt: now.recordedAt, appendAudit, now }),
+          catch: asStorageError,
+        });
+      }),
+    );
+  }
+  return runSingleOwnerWrite;
+};
+
+export interface RestartHoldPrograms {
+  readonly read: () => Effect.Effect<RestartHoldSetting, StorageTransactionError>;
+  readonly set: (input: {
+    readonly humanId: string;
+    readonly held: boolean;
+    readonly expectedVersion: number;
+  }) => Effect.Effect<RestartHoldSetResult, StorageTransactionError>;
+}
+
+export const makeRestartHoldPrograms = (
+  dependencies: FinancialCoordinationDependencies,
+): RestartHoldPrograms => {
+  const { resource, access } = dependencies;
+  const runSingleOwnerWrite = makeSingleOwnerWrite(dependencies);
+  return {
+    read: () =>
+      resource.read((context) => Effect.sync(() => readRestartHoldSetting(context, { access }))),
+    set: ({ humanId, held, expectedVersion }) =>
+      runSingleOwnerWrite({
+        requireTrustedTime: false,
+        write: (context, { recordedAt, appendAudit }) =>
+          setRestartHold(context, {
+            access,
+            held,
+            expectedVersion,
+            humanId,
+            recordedAt,
+            appendAudit,
+          }),
+      }),
+  };
+};
+
+const visibleToNonHuman = (
+  scope: EmergencyScope,
+  principal: Extract<VerifiedPrincipalContext, { readonly kind: 'non-human-credential' }>,
+): boolean => {
+  switch (scope.kind) {
+    case 'global':
+    case 'connector':
+      return true;
+    case 'workspace':
+      return scope.workspaceId === principal.workspaceId;
+    case 'self':
+      return (
+        scope.principalKind === principal.principalKind &&
+        scope.principalId === principal.principalId
+      );
+  }
+};
+
+export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinationDependencies) => {
+  const { resource, access, clock } = dependencies;
+  const runSingleOwnerWrite = makeSingleOwnerWrite(dependencies);
+  return {
+    ...makeProposalCards(dependencies),
+    readCardApprovalCap: () =>
+      resource.read((context) => Effect.sync(() => readCardApprovalCap(context, { access }))),
+    setCardApprovalCap: (input: {
+      readonly humanId: HumanId;
+      readonly cap: CardApprovalCap;
+      readonly expectedVersion: number;
+    }) =>
+      runSingleOwnerWrite({
+        requireTrustedTime: false,
+        write: (context, { recordedAt, appendAudit }) =>
+          setCardApprovalCap(context, { access, ...input, recordedAt, appendAudit }),
+      }),
+    listStandingAuthorizations: (request: StandingAuthorizationPageRequest) =>
+      resource.read((context) =>
+        Effect.gen(function* () {
+          const now = yield* financialNow(context, { clock, access });
+          if (now.kind === 'clock_uncertain') {
+            return {
+              kind: 'clock_uncertain',
+              clock: now.clock,
+            } satisfies SingleOwnerClockUncertain;
+          }
+          return {
+            kind: 'listed' as const,
+            ...listStandingAuthorizationsForPrincipal(context, {
+              ...request,
+              access,
+              now: now.nowMilliseconds,
+            }),
+          };
+        }),
+      ),
+    listEmergency: (principal: VerifiedPrincipalContext) =>
+      resource.read((context) =>
+        Effect.sync(() => {
+          const restrictions = listActiveRestrictions(context, { access });
+          if (principal.kind === 'human-session') {
+            return {
+              restrictions,
+              grants: listEmergencyGrants(context, {
+                access,
+                holderHumanId: humanId(principal.humanId),
+              }).filter((grant) => grant.status === 'active'),
+              selfStop: null,
+            };
+          }
+          const setting = readSelfStopSetting(context, {
+            access,
+            principalKind: principal.principalKind,
+            principalId: principal.principalId,
+          });
+          return {
+            restrictions: restrictions.filter((restriction) =>
+              visibleToNonHuman(restriction.scope, principal),
+            ),
+            grants: [],
+            selfStop: { enabled: setting.enabled },
+          };
+        }),
+      ),
+    configureSelfStop: (input: {
+      readonly humanId: HumanId;
+      readonly principalKind: EmergencySelfScope['principalKind'];
+      readonly principalId: string;
+      readonly enabled: boolean;
+      readonly expectedVersion: number;
+    }) =>
+      runSingleOwnerWrite({
+        requireTrustedTime: false,
+        write: (context, { recordedAt, appendAudit }) =>
+          configureSelfStop(context, { access, ...input, recordedAt, appendAudit }),
+      }),
+    readApprovalSettings: () =>
+      resource.read((context) => Effect.sync(() => readApprovalSettings(context, { access }))),
+    setApprovalSetting: (input: {
+      readonly humanId: HumanId;
+      readonly settingKey: string;
+      readonly value: ApprovalSettingValue;
+      readonly expectedVersion: number;
+    }) =>
+      runSingleOwnerWrite({
+        requireTrustedTime: false,
+        write: (context, { recordedAt, appendAudit }) =>
+          setApprovalSetting(context, { access, ...input, recordedAt, appendAudit }),
+      }),
+    readPolicy: (input: { readonly revision: number | undefined }) =>
+      resource.read((context) =>
+        Effect.sync(() => {
+          const active = readActivePolicy(context, { access });
+          if (input.revision === undefined || input.revision === active.revision) {
+            return {
+              kind: 'policy' as const,
+              revision: active.revision,
+              active: true,
+              document: active.document,
+            };
+          }
+          const document = readPolicyRevision(context, { access, revision: input.revision });
+          if (document === null) return { kind: 'unknown' as const };
+          return { kind: 'policy' as const, revision: input.revision, active: false, document };
+        }),
+      ),
+    revokeStandingAuthorization: (input: {
+      readonly humanId: HumanId;
+      readonly id: StandingAuthorizationId;
+      readonly expectedVersion: number;
+    }) =>
+      runSingleOwnerWrite({
+        requireTrustedTime: false,
+        write: (context, { recordedAt, appendAudit }) =>
+          revokeStandingAuthorization(context, { access, ...input, recordedAt, appendAudit }),
+      }),
+    resumeScope: (input: {
+      readonly principal: VerifiedPrincipalContext;
+      readonly scope: EmergencyScope;
+      readonly idempotencyKey: string;
+      readonly callerRequestId: string;
+      readonly operationContractDigest: string;
+    }) =>
+      runSingleOwnerWrite({
+        requireTrustedTime: false,
+        write: (context, { recordedAt, appendAudit }) =>
+          resumeScope(context, {
+            access,
+            principal: emergencyPrincipal(input.principal),
+            scope: input.scope,
+            idempotency: {
+              workspaceId: input.principal.workspaceId,
+              operationContractDigest: input.operationContractDigest,
+              idempotencyKey: input.idempotencyKey,
+              callerRequestId: input.callerRequestId,
+            },
+            recordedAt,
+            appendAudit,
+          }),
+      }),
+  };
+};

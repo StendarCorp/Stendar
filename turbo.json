@@ -1,0 +1,55 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "tasks": {
+    "//#test:integration": {
+      "dependsOn": ["^build", "local-runtime#build"],
+      "env": ["STENDAR_TEST_LANE", "STENDAR_PROPERTY_SEED"],
+      "passThroughEnv": ["VITEST_MAX_WORKERS"],
+      "cache": false
+    },
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**", ".next/**"]
+    },
+    "local-runtime#build": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/pnpm-workspace.yaml",
+        "$TURBO_ROOT$/scripts/ci/modules.json",
+        "$TURBO_ROOT$/scripts/ci/modules.ts",
+        "$TURBO_ROOT$/scripts/ci/registration-inventory.ts",
+        "$TURBO_ROOT$/scripts/ci/repository-facts.ts",
+        "$TURBO_ROOT$/scripts/open-source/check-readiness-classifications.ts"
+      ],
+      "outputs": ["dist/**", ".generated/**"]
+    },
+    "typecheck": {
+      "dependsOn": ["build", "^build"],
+      "cache": false
+    },
+    "//#typecheck:repository": {
+      "dependsOn": ["^build"],
+      "cache": false
+    },
+    "test": {
+      "dependsOn": ["build", "^build"],
+      "env": ["STENDAR_TEST_LANE", "STENDAR_PROPERTY_SEED"],
+      "passThroughEnv": ["VITEST_MAX_WORKERS"],
+      "cache": false
+    },
+    "@stendar/verify-stendar#test": {
+      "dependsOn": ["build", "^build", "@stendar/cli#build"],
+      "env": ["STENDAR_TEST_LANE", "STENDAR_PROPERTY_SEED"],
+      "passThroughEnv": ["VITEST_MAX_WORKERS"],
+      "cache": false
+    },
+    "dev": {
+      "cache": false,
+      "persistent": true
+    },
+    "clean": {
+      "cache": false
+    }
+  }
+}

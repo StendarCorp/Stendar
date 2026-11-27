@@ -1,0 +1,292 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { onTestFinished, vi } from 'vitest';
+import { stopChild } from '../control/src/resources/process-signal.js';
+
+export const browserExecutables = [
+  'google-chrome',
+  'google-chrome-stable',
+  'chromium',
+  'chromium-browser',
+];
+
+export const browserPath = (process.env.PATH ?? '')
+  .split(delimiter)
+  .flatMap((directory) => browserExecutables.map((name) => join(directory, name)))
+  .find((candidate) => existsSync(candidate));
+
+export const noBrowser =
+  'no google-chrome, google-chrome-stable, chromium, or chromium-browser executable on PATH';
+
+const needsNoSandbox = process.getuid?.() === 0 || process.env.CI === 'true';
+
+const hasField = <Name extends string>(
+  value: unknown,
+  name: Name,
+): value is Readonly<Record<Name, unknown>> =>
+  typeof value === 'object' && value !== null && name in value;
+
+export const field = (value: unknown, name: string): unknown =>
+  hasField(value, name) ? value[name] : undefined;
+
+export const textField = (value: unknown, name: string): string => {
+  const found = field(value, name);
+  if (typeof found !== 'string') {
+    throw new Error(`expected a string ${name} in ${JSON.stringify(value)}`);
+  }
+  return found;
+};
+
+const hostResolverRules = (resolvedHosts: readonly string[]): string =>
+  [
+    ...['localhost', ...resolvedHosts].map((host) => `MAP ${host} 127.0.0.1`),
+    'MAP * ~NOTFOUND',
+    'EXCLUDE 127.0.0.1',
+  ].join(', ');
+
+const chromeArguments = (profile: string, resolvedHosts: readonly string[]): readonly string[] => [
+  '--headless=new',
+  ...(needsNoSandbox ? ['--no-sandbox'] : []),
+  '--no-first-run',
+  '--no-default-browser-check',
+  '--disable-background-networking',
+  '--disable-component-update',
+  '--disable-default-apps',
+  '--disable-domain-reliability',
+  '--disable-extensions',
+  '--disable-sync',
+  '--metrics-recording-only',
+  '--no-pings',
+  '--no-proxy-server',
+  `--host-resolver-rules=${hostResolverRules(resolvedHosts)}`,
+  '--remote-debugging-port=0',
+  `--user-data-dir=${profile}`,
+  'about:blank',
+];
+
+const devtoolsEndpoint = (browser: ChildProcess, output: () => string): Promise<string> =>
+  new Promise((settle, fail) => {
+    browser.stderr?.on('data', () => {
+      const match = /DevTools listening on ws:\/\/([^/\s]+)\//u.exec(output());
+      if (match?.[1] !== undefined) settle(match[1]);
+    });
+    browser.once('exit', () => {
+      fail(new Error(`the browser exited before it listened for DevTools:\n${output()}`));
+    });
+  });
+
+const pageDebuggerUrl = async (endpoint: string, output: () => string): Promise<string> =>
+  vi.waitFor(
+    async () => {
+      const targets: unknown = await (await fetch(`http://${endpoint}/json/list`)).json();
+      const candidates: readonly unknown[] = Array.isArray(targets) ? targets : [];
+      const target = candidates.find((candidate) => field(candidate, 'type') === 'page');
+      if (target === undefined) {
+        throw new Error(`the browser has opened no page target yet:\n${output()}`);
+      }
+      return textField(target, 'webSocketDebuggerUrl');
+    },
+    { timeout: 20_000, interval: 50 },
+  );
+
+const recordViolations = `
+globalThis.__stendarViolations = [];
+addEventListener('securitypolicyviolation', (event) => {
+  globalThis.__stendarViolations.push(event.violatedDirective + ' ' + event.blockedURI);
+});`;
+
+export interface PageResponse {
+  readonly url: string;
+  readonly headers: Readonly<Record<string, unknown>>;
+}
+
+export interface ChromePage {
+  readonly navigate: (url: string) => Promise<void>;
+  readonly load: (url: string) => Promise<void>;
+  readonly evaluate: (expression: string) => Promise<unknown>;
+  readonly click: (selector: string) => Promise<void>;
+  readonly text: () => Promise<string>;
+  readonly waitForText: (expected: string) => Promise<void>;
+  readonly requestedUrls: () => readonly string[];
+  readonly sentWebSocketFrames: () => readonly string[];
+  readonly responses: () => readonly PageResponse[];
+  readonly violations: () => Promise<unknown>;
+  readonly exceptions: () => readonly string[];
+  readonly addPlatformAuthenticator: (options: { readonly verifiesUser: boolean }) => Promise<void>;
+  readonly credentialCount: () => Promise<number>;
+  readonly clearStorage: (origin: string) => Promise<void>;
+}
+
+const connectToPage = async (endpoint: string, output: () => string): Promise<ChromePage> => {
+  const socket = new WebSocket(await pageDebuggerUrl(endpoint, output));
+  await once(socket, 'open');
+  let lastId = 0;
+  const pending = new Map<
+    number,
+    { readonly settle: (message: unknown) => void; readonly fail: (error: Error) => void }
+  >();
+  const events = new Map<string, () => void>();
+  const requestedUrls: string[] = [];
+  const sentWebSocketFrames: string[] = [];
+  const responses: PageResponse[] = [];
+  const exceptions: string[] = [];
+  socket.addEventListener('message', (event) => {
+    const message: unknown = JSON.parse(String(event.data));
+    const id = field(message, 'id');
+    if (typeof id === 'number') pending.get(id)?.settle(message);
+    const method = field(message, 'method');
+    const params = field(message, 'params');
+    if (method === 'Network.requestWillBeSent') {
+      const request = field(params, 'request');
+      const fragment = field(request, 'urlFragment');
+      requestedUrls.push(
+        `${textField(request, 'url')}${typeof fragment === 'string' ? fragment : ''}`,
+      );
+    }
+    if (method === 'Network.webSocketCreated') requestedUrls.push(textField(params, 'url'));
+    if (method === 'Network.webSocketFrameSent') {
+      sentWebSocketFrames.push(textField(field(params, 'response'), 'payloadData'));
+    }
+    if (method === 'Network.responseReceived') {
+      const response = field(params, 'response');
+      const headers = field(response, 'headers');
+      responses.push({
+        url: textField(response, 'url'),
+        headers: typeof headers === 'object' && headers !== null ? { ...headers } : {},
+      });
+    }
+    if (method === 'Runtime.exceptionThrown') exceptions.push(JSON.stringify(params));
+    if (typeof method === 'string') events.get(method)?.();
+  });
+  socket.addEventListener('close', () => {
+    for (const reply of pending.values()) {
+      reply.fail(new Error(`the browser closed the DevTools connection:\n${output()}`));
+    }
+  });
+  const send = async (method: string, params: object = {}): Promise<unknown> => {
+    lastId += 1;
+    const id = lastId;
+    const reply = new Promise<unknown>((settle, fail) => pending.set(id, { settle, fail }));
+    socket.send(JSON.stringify({ id, method, params }));
+    const message = await reply;
+    const error = field(message, 'error');
+    if (error !== undefined) throw new Error(`${method} failed: ${JSON.stringify(error)}`);
+    return field(message, 'result');
+  };
+  await send('Page.enable');
+  await send('Runtime.enable');
+  await send('Network.enable');
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: recordViolations });
+  const evaluate = async (expression: string): Promise<unknown> => {
+    const result = await send('Runtime.evaluate', {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+      userGesture: true,
+    });
+    const exception = field(result, 'exceptionDetails');
+    if (exception !== undefined) {
+      throw new Error(`the page threw: ${JSON.stringify(exception)}\n${output()}`);
+    }
+    return field(field(result, 'result'), 'value');
+  };
+  const pageText = async (): Promise<string> => {
+    const shown = await evaluate('document.body.innerText');
+    return typeof shown === 'string' ? shown : '';
+  };
+  onTestFinished(() => {
+    socket.close();
+  });
+  const navigate = async (url: string): Promise<void> => {
+    const loaded = new Promise<void>((settle) => events.set('Page.loadEventFired', settle));
+    const navigated = await send('Page.navigate', { url });
+    const failure = field(navigated, 'errorText');
+    if (typeof failure === 'string') throw new Error(`${url} did not load: ${failure}`);
+    if (field(navigated, 'loaderId') === undefined) return;
+    await loaded;
+  };
+  let authenticatorId: unknown;
+  return {
+    navigate,
+    load: async (url) => {
+      await navigate('about:blank');
+      await navigate(url);
+    },
+    evaluate,
+    click: async (selector) => {
+      await vi.waitFor(
+        async () => {
+          const clicked = await evaluate(
+            `(() => { const target = document.querySelector(${JSON.stringify(selector)}); if (target === null) return false; target.click(); return true; })()`,
+          );
+          if (clicked !== true) throw new Error(`no ${selector} on the page:\n${await pageText()}`);
+        },
+        { timeout: 15_000, interval: 50 },
+      );
+    },
+    text: pageText,
+    waitForText: async (expected) => {
+      await vi.waitFor(
+        async () => {
+          const shown = await pageText();
+          if (!shown.includes(expected)) {
+            throw new Error(`the page does not show ${JSON.stringify(expected)}:\n${shown}`);
+          }
+        },
+        { timeout: 15_000, interval: 50 },
+      );
+    },
+    requestedUrls: () => [...requestedUrls],
+    sentWebSocketFrames: () => [...sentWebSocketFrames],
+    responses: () => [...responses],
+    violations: () => evaluate('globalThis.__stendarViolations'),
+    exceptions: () => [...exceptions],
+    addPlatformAuthenticator: async ({ verifiesUser }) => {
+      await send('WebAuthn.enable', { enableUI: false });
+      const added = await send('WebAuthn.addVirtualAuthenticator', {
+        options: {
+          protocol: 'ctap2',
+          transport: 'internal',
+          hasResidentKey: true,
+          hasUserVerification: true,
+          isUserVerified: verifiesUser,
+          automaticPresenceSimulation: true,
+        },
+      });
+      authenticatorId = field(added, 'authenticatorId');
+    },
+    credentialCount: async () => {
+      const listed = field(
+        await send('WebAuthn.getCredentials', { authenticatorId }),
+        'credentials',
+      );
+      return Array.isArray(listed) ? listed.length : 0;
+    },
+    clearStorage: async (origin) => {
+      await send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' });
+    },
+  };
+};
+
+export const openChromePage = async (options: {
+  readonly profilePrefix: string;
+  readonly resolvedHosts?: readonly string[];
+}): Promise<ChromePage> => {
+  const profile = mkdtempSync(join(tmpdir(), options.profilePrefix));
+  const browser = spawn(browserPath ?? '', chromeArguments(profile, options.resolvedHosts ?? []), {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    detached: true,
+  });
+  onTestFinished(async () => {
+    await stopChild(browser, { group: true, signal: 'SIGKILL' });
+    rmSync(profile, { recursive: true, force: true, maxRetries: 10 });
+  });
+  let stderr = '';
+  browser.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr += chunk;
+  });
+  return connectToPage(await devtoolsEndpoint(browser, () => stderr), () => stderr);
+};

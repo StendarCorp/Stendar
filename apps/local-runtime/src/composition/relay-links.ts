@@ -1,0 +1,1260 @@
+import { Buffer } from 'node:buffer';
+import { randomBytes as nodeRandomBytes } from 'node:crypto';
+import {
+  Cause,
+  Data,
+  Deferred,
+  Effect,
+  FiberSet,
+  Option,
+  Semaphore,
+  type Fiber,
+  type Scope,
+} from 'effect';
+import {
+  MAXIMUM_OPEN_PAIRED_PHONES,
+  PAIRED_PHONE_PAIRING_LIFETIME_MILLISECONDS,
+  PairedPhoneKeySchema,
+  RelayPairingIdSchema,
+  RelayUrlSchema,
+  STENDAR_OPERATED_RELAY_URL,
+  type MessagingChannelId,
+  type RelayAdmissionState,
+  type RelayConnectionState,
+  type RelayEndpoint,
+  type RelayOperationPrograms,
+  type RelayPairingConfirmOutcome,
+  type RelayPairingEndReason,
+  type RelayPairingId,
+  type RelayPairingView,
+  type RelayRefusal,
+  type RelaySettings,
+} from '@stendar/control/authority/messaging';
+import { secretMaterialPaths } from '@stendar/control/contracts';
+import type {
+  ActivePairedPhoneLink,
+  PairedPhonePrograms,
+  PhoneRead,
+} from '@stendar/control/coordination/paired-phone';
+import type { HumanId } from '@stendar/control/identity';
+import type { ResourceUnavailable, StorageTransactionError } from '@stendar/control/resources';
+import {
+  PAIRED_PHONE_PROTOCOL_VERSION,
+  encodeRuntimeMessage,
+  pairedPhonePrologue,
+  pairingLink,
+  parsePhoneRequest,
+  relayPageUrl,
+  type PairedPhoneErrorCode,
+  type RuntimeMessage,
+} from '@stendar/paired-phone-protocol';
+import {
+  MAX_FRAME_BYTES,
+  StaticKey,
+  createPairingResponder,
+  frameKind,
+  respondToHandshake,
+  x25519PublicKey,
+  type HandshakeFailed,
+  type PairingCandidate,
+  type PairingResponder,
+  type ResponderEstablished,
+  type Session,
+} from '@stendar/relay-channel';
+import {
+  RELAY_REFUSAL_CLOSE_CODES,
+  RelayRefusalCodeSchema,
+  RelayTokenSchema,
+  createRelayRegistration,
+  createRelayToken,
+  deriveMailboxId,
+  hashRelayToken,
+  parseRelayNotice,
+  type MailboxId,
+  type RelayRefusalCode,
+  type RelayToken,
+  type RelayTokenHash,
+} from '@stendar/relay-protocol';
+import type { RelaySocket, RelayTransport } from '../adapters/relay-websocket.js';
+
+export const RELAY_RECONNECT_BASE_MILLISECONDS = 1_000;
+export const RELAY_RECONNECT_CAP_MILLISECONDS = 60_000;
+export const RELAY_STABLE_LINK_MILLISECONDS = 30_000;
+export const RELAY_TEXT_MAXIMUM_LENGTH = 4_096;
+export const RELAY_LINK_QUEUE_DEPTH = 32;
+export const PHONE_INITIATIONS_PER_MINUTE = 6;
+export const PHONE_REQUESTS_PER_MINUTE = 60;
+export const PHONE_CONTACT_WRITE_INTERVAL_MILLISECONDS = 60_000;
+export const PAIRING_LINK_MINT_ATTEMPTS = 8;
+export const PAIRING_CONFIRM_HANDSHAKE_MILLISECONDS = 30_000;
+const minuteMilliseconds = 60_000;
+const maximumBackoffExponent = 16;
+const maximumRememberedPairings = 16;
+const localCloseCode = 1_000;
+
+export const relayReconnectDelay = (attempt: number, random: () => number): number =>
+  Math.floor(
+    random() *
+      Math.min(
+        RELAY_RECONNECT_CAP_MILLISECONDS,
+        RELAY_RECONNECT_BASE_MILLISECONDS * 2 ** Math.min(attempt, maximumBackoffExponent),
+      ),
+  );
+
+export class PairingLinkUnavailable extends Data.TaggedError('PairingLinkUnavailable')<{
+  readonly attempts: number;
+}> {}
+
+export class RelayStaticKeyUnavailable extends Data.TaggedError('RelayStaticKeyUnavailable')<{
+  readonly cause: unknown;
+}> {}
+
+export const mintPairingLink = (input: {
+  readonly relayUrl: string;
+  readonly key: StaticKey;
+  readonly runtimeTokenHash: RelayTokenHash;
+  readonly randomBytes: (size: number) => Uint8Array;
+}): Effect.Effect<
+  {
+    readonly link: string;
+    readonly responder: PairingResponder;
+    readonly deviceTokenHash: RelayTokenHash;
+  },
+  PairingLinkUnavailable
+> =>
+  Effect.gen(function* () {
+    for (let attempt = 0; attempt < PAIRING_LINK_MINT_ATTEMPTS; attempt += 1) {
+      const deviceToken = createRelayToken();
+      const pairingSecret = input.randomBytes(32);
+      const link = pairingLink({
+        relayUrl: input.relayUrl,
+        deviceToken,
+        runtimeTokenHash: input.runtimeTokenHash,
+        responderKey: input.key.publicKey,
+        pairingSecret,
+      });
+      if (secretMaterialPaths(link).length === 0) {
+        const responder = createPairingResponder({ pairingSecret, staticKey: input.key });
+        pairingSecret.fill(0);
+        const deviceTokenHash = yield* Effect.promise(() => hashRelayToken(deviceToken));
+        return { link, responder, deviceTokenHash };
+      }
+      pairingSecret.fill(0);
+    }
+    return yield* new PairingLinkUnavailable({ attempts: PAIRING_LINK_MINT_ATTEMPTS });
+  });
+
+export interface RelayLinksDependencies {
+  readonly programs: PairedPhonePrograms;
+  readonly transport: RelayTransport;
+  readonly loadStaticKey: () => Effect.Effect<CryptoKey, ResourceUnavailable>;
+  readonly now: () => number;
+  readonly logWarning: (message: string) => void;
+  readonly sleep?: (milliseconds: number) => Effect.Effect<void>;
+  readonly random?: () => number;
+  readonly randomBytes?: (size: number) => Uint8Array;
+  readonly confirmHandshakeMilliseconds?: number;
+}
+
+export interface RelayLinks extends RelayOperationPrograms {
+  readonly supervise: Effect.Effect<number, StorageTransactionError, Scope.Scope>;
+}
+
+type RunFork = (effect: Effect.Effect<void>) => Fiber.Fiber<void>;
+
+type InboxEvent =
+  | { readonly kind: 'open' }
+  | { readonly kind: 'text'; readonly text: string }
+  | { readonly kind: 'binary'; readonly bytes: Uint8Array }
+  | { readonly kind: 'closed'; readonly code: number };
+
+const makeInbox = (capacity: number) => {
+  const items: Exclude<InboxEvent, { readonly kind: 'closed' }>[] = [];
+  let closedWith: number | null = null;
+  let wake: (() => void) | null = null;
+  const notify = (): void => {
+    const waiting = wake;
+    wake = null;
+    waiting?.();
+  };
+  return {
+    push: (item: Exclude<InboxEvent, { readonly kind: 'closed' }>): boolean => {
+      if (closedWith !== null) return true;
+      if (items.length >= capacity) return false;
+      items.push(item);
+      notify();
+      return true;
+    },
+    close: (code: number): void => {
+      closedWith ??= code;
+      notify();
+    },
+    take: Effect.callback<InboxEvent>((resume) => {
+      const next = (): void => {
+        const item = items.shift();
+        if (item !== undefined) resume(Effect.succeed(item));
+        else if (closedWith !== null) resume(Effect.succeed({ kind: 'closed', code: closedWith }));
+        else wake = next;
+      };
+      next();
+      return Effect.sync(() => {
+        wake = null;
+      });
+    }),
+  };
+};
+
+type LinkKind = 'phone' | 'pairing';
+
+interface LinkEvents {
+  readonly registration: Effect.Effect<string | null>;
+  readonly onFrame: (frame: Uint8Array) => Effect.Effect<void>;
+  readonly onPeer: (online: boolean) => void;
+  readonly onLost: () => void;
+}
+
+interface Link {
+  readonly kind: LinkKind;
+  readonly url: string;
+  readonly reconnect: boolean;
+  readonly events: LinkEvents;
+  socket: RelaySocket | null;
+  dropConnection: (reason: string) => void;
+  registered: boolean;
+  registeredAt: number | null;
+  peerOnline: boolean;
+  closed: boolean;
+  attempt: number;
+  fiber: Fiber.Fiber<void> | null;
+}
+
+type PhoneSessionState =
+  | { readonly kind: 'none' }
+  | {
+      readonly kind: 'handshaking';
+      readonly readCompletion: (
+        frame: Uint8Array,
+      ) => Promise<ResponderEstablished | HandshakeFailed>;
+    }
+  | { readonly kind: 'established'; readonly session: Session };
+
+interface PhoneLink {
+  readonly phone: ActivePairedPhoneLink;
+  readonly link: Link;
+  readonly established: Deferred.Deferred<boolean>;
+  mailboxId: MailboxId | null;
+  session: PhoneSessionState;
+  initiationTimes: number[];
+  lastContactWriteAt: number | null;
+  requestTimes: number[];
+}
+
+type PairingState =
+  | { readonly kind: 'waiting'; readonly responder: PairingResponder }
+  | {
+      readonly kind: 'handshaking';
+      readonly readCompletion: (frame: Uint8Array) => Promise<PairingCandidate | HandshakeFailed>;
+    }
+  | { readonly kind: 'awaiting_confirmation'; readonly candidate: PairingCandidate }
+  | { readonly kind: 'confirming'; readonly sas: string }
+  | { readonly kind: 'assigned'; readonly sas: string; readonly channelId: MessagingChannelId }
+  | { readonly kind: 'paired'; readonly channelId: MessagingChannelId }
+  | { readonly kind: 'ended'; readonly reason: RelayPairingEndReason };
+
+interface Pairing {
+  readonly pairingId: RelayPairingId;
+  readonly humanId: HumanId;
+  readonly expiresAt: number;
+  state: PairingState;
+  link: Link | null;
+  cancelExpiry: () => void;
+}
+
+type EnabledSettings = Extract<RelaySettings, { readonly state: 'enabled' }>;
+
+const terminal = (state: PairingState): boolean =>
+  state.kind === 'paired' || state.kind === 'ended';
+
+const textOf = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
+const bytesOf = (text: string): Uint8Array => new TextEncoder().encode(text);
+const isoAt = (milliseconds: number): string => new Date(milliseconds).toISOString();
+
+const refusalOfClose = (code: number): RelayRefusalCode | undefined =>
+  RelayRefusalCodeSchema.options.find((refusal) => RELAY_REFUSAL_CLOSE_CODES[refusal] === code);
+
+const stendarOperatedEndpoint = (): RelayEndpoint => ({
+  kind: 'stendar-operated',
+  url: RelayUrlSchema.parse(STENDAR_OPERATED_RELAY_URL),
+});
+
+const errorMessage = (requestId: string | null, code: PairedPhoneErrorCode): RuntimeMessage => ({
+  version: PAIRED_PHONE_PROTOCOL_VERSION,
+  type: 'error',
+  requestId,
+  code,
+});
+
+export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks => {
+  const { programs, transport, now, logWarning } = dependencies;
+  const sleep = dependencies.sleep ?? ((milliseconds: number) => Effect.sleep(milliseconds));
+  const random = dependencies.random ?? Math.random;
+  const randomBytes = dependencies.randomBytes ?? nodeRandomBytes;
+  const confirmHandshakeMilliseconds =
+    dependencies.confirmHandshakeMilliseconds ?? PAIRING_CONFIRM_HANDSHAKE_MILLISECONDS;
+  const phoneLinks = new Map<MessagingChannelId, PhoneLink>();
+  const pairings = new Map<RelayPairingId, Pairing>();
+  const ready = Deferred.makeUnsafe<RunFork>();
+  const lifecycle = Semaphore.makeUnsafe(1);
+  const locked = lifecycle.withPermits(1);
+  let staticKey: StaticKey | null = null;
+  let stopped = false;
+  let lastRefusal: RelayRefusal | null = null;
+  let admissionState: RelayAdmissionState = 'none';
+
+  const staticKeyOf: Effect.Effect<StaticKey, RelayStaticKeyUnavailable> = Effect.suspend(() =>
+    staticKey === null
+      ? dependencies.loadStaticKey().pipe(
+          Effect.mapError((cause) => new RelayStaticKeyUnavailable({ cause })),
+          Effect.flatMap((key) =>
+            Effect.tryPromise({
+              try: () => StaticKey.fromPrivateKey(key),
+              catch: (cause) => new RelayStaticKeyUnavailable({ cause }),
+            }),
+          ),
+          Effect.tap((key) =>
+            Effect.sync(() => {
+              staticKey = key;
+            }),
+          ),
+        )
+      : Effect.succeed(staticKey),
+  );
+
+  const recordRefusal = (link: Link, code: RelayRefusalCode): void => {
+    lastRefusal = { code, at: isoAt(now()) };
+    logWarning(`the relay refused a ${link.kind} link with ${code}`);
+  };
+
+  const send = (link: Link, frame: Uint8Array): boolean =>
+    link.registered && link.socket !== null && link.socket.sendBinary(frame);
+
+  const handleText = (link: Link, text: string): void => {
+    const parsed = parseRelayNotice(text);
+    if (parsed.kind !== 'notice') {
+      logWarning(`the relay sent an unreadable notice on a ${link.kind} link`);
+      return;
+    }
+    const { notice } = parsed;
+    switch (notice.type) {
+      case 'registered':
+        link.registered = true;
+        link.registeredAt = now();
+        link.peerOnline = notice.peer === 'online';
+        link.events.onPeer(link.peerOnline);
+        return;
+      case 'peer':
+        link.peerOnline = notice.peer === 'online';
+        link.events.onPeer(link.peerOnline);
+        return;
+      case 'error':
+        if (notice.code === 'PEER_OFFLINE') {
+          logWarning(`the relay could not deliver a frame on a ${link.kind} link (PEER_OFFLINE)`);
+          link.peerOnline = false;
+          link.events.onPeer(false);
+          return;
+        }
+        recordRefusal(link, notice.code);
+        return;
+    }
+  };
+
+  const connectOnce = (link: Link): Effect.Effect<void> =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const inbox = makeInbox(RELAY_LINK_QUEUE_DEPTH);
+        let socket: RelaySocket | null = null;
+        const drop = (reason: string): void => {
+          logWarning(`${reason}; the relay ${link.kind} connection closes`);
+          socket?.close();
+          inbox.close(localCloseCode);
+        };
+        const accept = (event: Exclude<InboxEvent, { readonly kind: 'closed' }>): void => {
+          if (!inbox.push(event)) drop('the relay sent more messages than a link queues');
+        };
+        socket = transport.connect(link.url, {
+          onOpen: () => {
+            accept({ kind: 'open' });
+          },
+          onText: (text) => {
+            if (text.length > RELAY_TEXT_MAXIMUM_LENGTH) drop('the relay sent an oversized notice');
+            else accept({ kind: 'text', text });
+          },
+          onBinary: (bytes) => {
+            if (bytes.length > MAX_FRAME_BYTES) drop('the relay sent an oversized frame');
+            else accept({ kind: 'binary', bytes });
+          },
+          onClose: (code) => {
+            inbox.close(code);
+          },
+        });
+        link.socket = socket;
+        link.dropConnection = drop;
+        return { socket, inbox };
+      }),
+      ({ socket, inbox }) =>
+        Effect.gen(function* () {
+          let open = true;
+          while (open && !link.closed) {
+            const event = yield* inbox.take;
+            switch (event.kind) {
+              case 'closed': {
+                const refusal = refusalOfClose(event.code);
+                if (refusal !== undefined) recordRefusal(link, refusal);
+                open = false;
+                break;
+              }
+              case 'open': {
+                const registration = yield* link.events.registration;
+                if (registration === null || !socket.sendText(registration)) {
+                  link.dropConnection('the relay registration was not sent');
+                }
+                break;
+              }
+              case 'text':
+                handleText(link, event.text);
+                break;
+              case 'binary':
+                if (link.registered) yield* link.events.onFrame(event.bytes);
+                break;
+            }
+          }
+        }),
+      ({ socket }) =>
+        Effect.sync(() => {
+          socket.close();
+          if (link.socket === socket) link.socket = null;
+          link.registered = false;
+          link.peerOnline = false;
+          link.events.onLost();
+        }),
+    );
+
+  const runLink = (link: Link): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      while (!link.closed) {
+        link.registeredAt = null;
+        yield* connectOnce(link);
+        if (link.closed || !link.reconnect) return;
+        if (
+          link.registeredAt !== null &&
+          now() - link.registeredAt >= RELAY_STABLE_LINK_MILLISECONDS
+        ) {
+          link.attempt = 0;
+        }
+        const delay = relayReconnectDelay(link.attempt, random);
+        link.attempt += 1;
+        yield* sleep(delay);
+      }
+    }).pipe(
+      Effect.tapCause((cause) =>
+        Effect.sync(() => {
+          if (!Cause.hasInterruptsOnly(cause)) {
+            logWarning(`a relay ${link.kind} link stopped: ${Cause.pretty(cause)}`);
+          }
+        }),
+      ),
+    );
+
+  const makeLink = (kind: LinkKind, url: string, reconnect: boolean, events: LinkEvents): Link => ({
+    kind,
+    url,
+    reconnect,
+    events,
+    socket: null,
+    dropConnection: () => {},
+    registered: false,
+    registeredAt: null,
+    peerOnline: false,
+    closed: false,
+    attempt: 0,
+    fiber: null,
+  });
+
+  const closeLink = (link: Link | null): void => {
+    if (link === null || link.closed) return;
+    link.closed = true;
+    const { socket, fiber } = link;
+    link.socket = null;
+    link.registered = false;
+    link.peerOnline = false;
+    socket?.close();
+    fiber?.interruptUnsafe();
+  };
+
+  const startLink = (link: Link): Effect.Effect<void> =>
+    Effect.map(Deferred.await(ready), (runFork) => {
+      if (stopped) {
+        closeLink(link);
+        return;
+      }
+      link.fiber = runFork(runLink(link));
+    });
+
+  const forkTimer = (milliseconds: number, task: () => void): Effect.Effect<() => void> =>
+    Effect.map(Deferred.await(ready), (runFork) => {
+      const fiber = runFork(sleep(milliseconds).pipe(Effect.andThen(Effect.sync(task))));
+      return () => {
+        fiber.interruptUnsafe();
+      };
+    });
+
+  const runtimeRegistration = (input: {
+    readonly settings: EnabledSettings;
+    readonly token: RelayToken;
+    readonly peerTokenHash: RelayTokenHash;
+  }): Effect.Effect<string | null> =>
+    Effect.gen(function* () {
+      const admission = yield* programs.readRelayAdmission(input.settings);
+      admissionState = admission.kind;
+      if (admission.kind === 'missing') {
+        logWarning('the relay admission secret is missing from custody; run stendar relay enable');
+        return null;
+      }
+      const registration = yield* Effect.promise(() =>
+        createRelayRegistration({
+          role: 'runtime',
+          token: input.token,
+          peerTokenHash: input.peerTokenHash,
+          ...(admission.kind === 'held' ? { admission: admission.value } : {}),
+        }),
+      );
+      return JSON.stringify(registration);
+    }).pipe(
+      Effect.catchTag('ResourceUnavailable', (error) =>
+        Effect.sync(() => {
+          logWarning(`the relay admission secret could not be read (${error._tag})`);
+          return null;
+        }),
+      ),
+    );
+
+  const answerRead = <A>(
+    requestId: string,
+    read: Effect.Effect<PhoneRead<A>, StorageTransactionError>,
+    answer: (value: A) => RuntimeMessage,
+  ): Effect.Effect<RuntimeMessage> =>
+    read.pipe(
+      Effect.map((result) => {
+        switch (result.kind) {
+          case 'read':
+            return answer(result.value);
+          case 'not-found':
+            return errorMessage(requestId, 'not-found');
+          case 'relay-disabled':
+          case 'unavailable':
+            return errorMessage(requestId, 'unavailable');
+        }
+      }),
+      Effect.catchTag('StorageTransactionError', (error) =>
+        Effect.sync(() => {
+          logWarning(`a paired phone read failed (${error._tag} ${error.kind})`);
+          return errorMessage(requestId, 'unavailable');
+        }),
+      ),
+    );
+
+  const answerRequest = (
+    phone: PhoneLink,
+    settings: EnabledSettings,
+    text: string,
+  ): Effect.Effect<RuntimeMessage> => {
+    const parsed = parsePhoneRequest(text);
+    if (parsed.kind === 'refusal') {
+      return Effect.succeed(errorMessage(parsed.requestId, parsed.code));
+    }
+    const { request } = parsed;
+    const { channelId } = phone.phone;
+    const { requestId } = request;
+    switch (request.type) {
+      case 'list-waiting-proposals':
+        return answerRead(requestId, programs.listWaitingProposals({ channelId }), (proposals) => ({
+          version: PAIRED_PHONE_PROTOCOL_VERSION,
+          type: 'waiting-proposals',
+          requestId,
+          proposals: [...proposals],
+        }));
+      case 'read-decision-material':
+        return answerRead(
+          requestId,
+          programs.readDecisionMaterial({ channelId, actionId: request.actionId }),
+          (material) => ({
+            version: PAIRED_PHONE_PROTOCOL_VERSION,
+            type: 'decision-material',
+            requestId,
+            actionId: request.actionId,
+            material,
+          }),
+        );
+      case 'list-recent-decisions':
+        return answerRead(requestId, programs.listRecentDecisions({ channelId }), (decisions) => ({
+          version: PAIRED_PHONE_PROTOCOL_VERSION,
+          type: 'recent-decisions',
+          requestId,
+          decisions: [...decisions],
+        }));
+      case 'register-passkey': {
+        if (request.origin !== new URL(relayPageUrl(settings.endpoint.url)).origin) {
+          return Effect.succeed(errorMessage(requestId, 'invalid-request'));
+        }
+        const { credentialId, publicKey, algorithm, origin } = request;
+        return programs
+          .registerPasskey({ channelId, passkey: { credentialId, publicKey, algorithm, origin } })
+          .pipe(
+            Effect.map((registered): RuntimeMessage => {
+              switch (registered.kind) {
+                case 'changed':
+                  return {
+                    version: PAIRED_PHONE_PROTOCOL_VERSION,
+                    type: 'passkey-registered',
+                    requestId,
+                  };
+                case 'passkey_already_registered':
+                  return errorMessage(requestId, 'passkey-already-registered');
+                case 'not_active':
+                case 'unknown':
+                  return errorMessage(requestId, 'not-found');
+              }
+            }),
+            Effect.catchTag('StorageTransactionError', (error) =>
+              Effect.sync(() => {
+                logWarning(`a paired phone passkey was not stored (${error._tag} ${error.kind})`);
+                return errorMessage(requestId, 'unavailable');
+              }),
+            ),
+          );
+      }
+    }
+  };
+
+  const encodeAnswer = (answer: RuntimeMessage): Effect.Effect<string> =>
+    Effect.try({
+      try: () => encodeRuntimeMessage(answer),
+      catch: (cause) => cause,
+    }).pipe(
+      Effect.catch(() =>
+        Effect.sync(() => {
+          logWarning(`a paired phone answer did not fit the protocol (${answer.type})`);
+          return encodeRuntimeMessage(
+            errorMessage('requestId' in answer ? answer.requestId : null, 'unavailable'),
+          );
+        }),
+      ),
+    );
+
+  const recordContact = (phone: PhoneLink): Effect.Effect<void> => {
+    const at = now();
+    if (
+      phone.lastContactWriteAt !== null &&
+      at - phone.lastContactWriteAt < PHONE_CONTACT_WRITE_INTERVAL_MILLISECONDS
+    ) {
+      return Effect.void;
+    }
+    phone.lastContactWriteAt = at;
+    return programs
+      .recordContact({ channelId: phone.phone.channelId, contactedAt: isoAt(at) })
+      .pipe(
+        Effect.catchTag('StorageTransactionError', (error) =>
+          Effect.sync(() => {
+            logWarning(`a paired phone contact was not recorded (${error._tag} ${error.kind})`);
+          }),
+        ),
+      );
+  };
+
+  const withinMinuteCap = (times: number[], cap: number): number[] | null => {
+    const at = now();
+    const recent = times.filter((time) => at - time < minuteMilliseconds);
+    return recent.length >= cap ? null : [...recent, at];
+  };
+
+  const withinRequestCap = (phone: PhoneLink): boolean => {
+    const times = withinMinuteCap(phone.requestTimes, PHONE_REQUESTS_PER_MINUTE);
+    if (times === null) return false;
+    phone.requestTimes = times;
+    return true;
+  };
+
+  const phoneInitiation = (phone: PhoneLink, frame: Uint8Array): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const times = withinMinuteCap(phone.initiationTimes, PHONE_INITIATIONS_PER_MINUTE);
+      if (times === null) return;
+      phone.initiationTimes = times;
+      phone.session = { kind: 'none' };
+      const { mailboxId } = phone;
+      if (mailboxId === null) return;
+      const key = yield* staticKeyOf;
+      const answered = yield* Effect.promise(() =>
+        respondToHandshake({
+          frame,
+          prologue: pairedPhonePrologue(mailboxId),
+          staticKey: key,
+          initiatorKey: x25519PublicKey(Buffer.from(phone.phone.phoneKey, 'base64url')),
+        }),
+      );
+      if (answered.kind === 'failed') return;
+      phone.session = { kind: 'handshaking', readCompletion: answered.readCompletion };
+      send(phone.link, answered.frame);
+    }).pipe(
+      Effect.catchTag('RelayStaticKeyUnavailable', (error) =>
+        Effect.sync(() => {
+          logWarning(`the relay static key is unavailable (${error._tag})`);
+        }),
+      ),
+    );
+
+  const phoneFrame = (
+    phone: PhoneLink,
+    settings: EnabledSettings,
+    frame: Uint8Array,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (frameKind(frame) === 'initiation') {
+        yield* phoneInitiation(phone, frame);
+        return;
+      }
+      const state = phone.session;
+      switch (state.kind) {
+        case 'none':
+          return;
+        case 'handshaking': {
+          const established = yield* Effect.promise(() => state.readCompletion(frame));
+          if (established.kind === 'failed') {
+            phone.session = { kind: 'none' };
+            return;
+          }
+          phone.session = { kind: 'established', session: established.session };
+          phone.requestTimes = [];
+          yield* Deferred.succeed(phone.established, true);
+          yield* recordContact(phone);
+          return;
+        }
+        case 'established': {
+          const opened = yield* Effect.promise(() => state.session.open(frame));
+          if (opened.kind !== 'opened') {
+            phone.session = { kind: 'none' };
+            return;
+          }
+          if (!withinRequestCap(phone)) {
+            phone.session = { kind: 'none' };
+            phone.link.dropConnection('a paired phone sent more requests than a session allows');
+            return;
+          }
+          yield* recordContact(phone);
+          const answer = yield* answerRequest(phone, settings, textOf(opened.plaintext));
+          const encoded = yield* encodeAnswer(answer);
+          const sealed = yield* Effect.promise(() => state.session.seal(bytesOf(encoded)));
+          if (sealed.kind !== 'sealed' || !send(phone.link, sealed.frame)) {
+            phone.session = { kind: 'none' };
+          }
+          return;
+        }
+      }
+    });
+
+  const closePhoneLink = (channelId: MessagingChannelId): void => {
+    const phone = phoneLinks.get(channelId);
+    phoneLinks.delete(channelId);
+    if (phone === undefined) return;
+    phone.session = { kind: 'none' };
+    Deferred.doneUnsafe(phone.established, Effect.succeed(false));
+    closeLink(phone.link);
+  };
+
+  const phoneRegistration = (
+    phone: PhoneLink,
+    settings: EnabledSettings,
+  ): Effect.Effect<string | null> =>
+    Effect.gen(function* () {
+      const token = yield* programs.readRuntimeToken({
+        handle: phone.phone.relayCredentialHandle,
+      });
+      const runtimeToken = RelayTokenSchema.parse(token);
+      const runtimeTokenHash = yield* Effect.promise(() => hashRelayToken(runtimeToken));
+      phone.mailboxId = yield* Effect.promise(() =>
+        deriveMailboxId({ runtimeTokenHash, deviceTokenHash: phone.phone.deviceTokenHash }),
+      );
+      return yield* runtimeRegistration({
+        settings,
+        token: runtimeToken,
+        peerTokenHash: phone.phone.deviceTokenHash,
+      });
+    }).pipe(
+      Effect.catchTags({
+        ResourceUnavailable: (error) =>
+          Effect.sync(() => {
+            logWarning(`a paired phone relay token could not be read (${error._tag})`);
+            return null;
+          }),
+        StorageTransactionError: (error) =>
+          Effect.sync(() => {
+            logWarning(
+              `a paired phone relay token could not be read (${error._tag} ${error.kind})`,
+            );
+            return null;
+          }),
+      }),
+    );
+
+  const openPhoneLink = (
+    active: ActivePairedPhoneLink,
+    settings: EnabledSettings,
+  ): Effect.Effect<PhoneLink> => {
+    closePhoneLink(active.channelId);
+    const phone: PhoneLink = {
+      phone: active,
+      established: Deferred.makeUnsafe<boolean>(),
+      mailboxId: null,
+      session: { kind: 'none' },
+      initiationTimes: [],
+      lastContactWriteAt: null,
+      requestTimes: [],
+      link: makeLink('phone', settings.endpoint.url, true, {
+        registration: Effect.suspend(() => phoneRegistration(phone, settings)),
+        onFrame: (frame) => phoneFrame(phone, settings, frame),
+        onPeer: (online) => {
+          if (!online) phone.session = { kind: 'none' };
+        },
+        onLost: () => {
+          phone.session = { kind: 'none' };
+        },
+      }),
+    };
+    phoneLinks.set(active.channelId, phone);
+    return Effect.as(startLink(phone.link), phone);
+  };
+
+  const endPairing = (pairing: Pairing, reason: RelayPairingEndReason): void => {
+    if (terminal(pairing.state)) return;
+    pairing.state = { kind: 'ended', reason };
+    pairing.cancelExpiry();
+    closeLink(pairing.link);
+    pairing.link = null;
+  };
+
+  const expireIfDue = (pairing: Pairing): void => {
+    if (!terminal(pairing.state) && now() >= pairing.expiresAt) endPairing(pairing, 'expired');
+  };
+
+  const rememberPairing = (pairing: Pairing): void => {
+    pairings.set(pairing.pairingId, pairing);
+    const ended = [...pairings.values()].filter((entry) => terminal(entry.state));
+    for (const old of ended.slice(0, Math.max(0, pairings.size - maximumRememberedPairings))) {
+      pairings.delete(old.pairingId);
+    }
+  };
+
+  const pairingFrame = (pairing: Pairing, frame: Uint8Array): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      expireIfDue(pairing);
+      const state = pairing.state;
+      switch (state.kind) {
+        case 'waiting': {
+          const answered = yield* Effect.promise(() => state.responder.readInitiation(frame));
+          if (answered.kind === 'failed') {
+            endPairing(pairing, 'failed');
+            return;
+          }
+          pairing.state = { kind: 'handshaking', readCompletion: answered.readCompletion };
+          if (pairing.link === null || !send(pairing.link, answered.frame)) {
+            endPairing(pairing, 'failed');
+          }
+          return;
+        }
+        case 'handshaking': {
+          const candidate = yield* Effect.promise(() => state.readCompletion(frame));
+          if (candidate.kind === 'failed') {
+            endPairing(pairing, 'failed');
+            return;
+          }
+          pairing.state = { kind: 'awaiting_confirmation', candidate };
+          return;
+        }
+        case 'awaiting_confirmation':
+        case 'confirming':
+        case 'assigned':
+        case 'paired':
+        case 'ended':
+          return;
+      }
+    });
+
+  const pairingLost = (pairing: Pairing): void => {
+    const { kind } = pairing.state;
+    if (kind === 'handshaking' || kind === 'awaiting_confirmation' || kind === 'confirming') {
+      endPairing(pairing, 'failed');
+    }
+  };
+
+  const closeEverything = (reason: RelayPairingEndReason): void => {
+    for (const channelId of [...phoneLinks.keys()]) closePhoneLink(channelId);
+    for (const pairing of pairings.values()) endPairing(pairing, reason);
+  };
+
+  const startLinks: Effect.Effect<number, StorageTransactionError> = Effect.gen(function* () {
+    const settings = yield* programs.readRelaySettings();
+    if (settings.state !== 'enabled') return 0;
+    admissionState = settings.admissionHandle === null ? 'none' : 'held';
+    const active = yield* programs.listActiveLinks();
+    for (const phone of active) yield* openPhoneLink(phone, settings);
+    return active.length;
+  });
+
+  const ownPairing = (humanId: HumanId, pairingId: RelayPairingId): Pairing | null => {
+    const pairing = pairings.get(pairingId);
+    return pairing === undefined || pairing.humanId !== humanId ? null : pairing;
+  };
+
+  const startPairing: RelayOperationPrograms['startPairing'] = ({ humanId }) =>
+    locked(
+      Effect.gen(function* () {
+        const settings = yield* programs.readRelaySettings();
+        if (settings.state !== 'enabled') return { kind: 'relay_disabled' as const };
+        if ((yield* programs.countOpenPhones({ humanId })) >= MAXIMUM_OPEN_PAIRED_PHONES) {
+          return { kind: 'too_many_phones' as const };
+        }
+        const key = yield* staticKeyOf.pipe(
+          Effect.catchTag('RelayStaticKeyUnavailable', () => Effect.succeed(null)),
+        );
+        if (key === null) return { kind: 'custody_unavailable' as const };
+        const runtimeToken = createRelayToken();
+        const runtimeTokenHash = yield* Effect.promise(() => hashRelayToken(runtimeToken));
+        const minted = yield* mintPairingLink({
+          relayUrl: settings.endpoint.url,
+          key,
+          runtimeTokenHash,
+          randomBytes,
+        }).pipe(Effect.catchTag('PairingLinkUnavailable', () => Effect.succeed(null)));
+        if (minted === null) return { kind: 'link_unavailable' as const };
+        for (const previous of pairings.values()) {
+          if (previous.humanId === humanId) endPairing(previous, 'replaced');
+        }
+        const pairingId = RelayPairingIdSchema.parse(
+          `rpr_${Buffer.from(randomBytes(16)).toString('hex')}`,
+        );
+        const expiresAt = now() + PAIRED_PHONE_PAIRING_LIFETIME_MILLISECONDS;
+        yield* programs.recordPairingAudit({
+          humanId,
+          event: 'started',
+          pairingId,
+          expiresAt: isoAt(expiresAt),
+        });
+        const pairing: Pairing = {
+          pairingId,
+          humanId,
+          expiresAt,
+          state: { kind: 'waiting', responder: minted.responder },
+          link: null,
+          cancelExpiry: () => {},
+        };
+        rememberPairing(pairing);
+        pairing.cancelExpiry = yield* forkTimer(Math.max(0, expiresAt - now()), () => {
+          expireIfDue(pairing);
+        });
+        const link = makeLink('pairing', settings.endpoint.url, true, {
+          registration: runtimeRegistration({
+            settings,
+            token: runtimeToken,
+            peerTokenHash: minted.deviceTokenHash,
+          }),
+          onFrame: (frame) => pairingFrame(pairing, frame),
+          onPeer: (online) => {
+            if (!online) pairingLost(pairing);
+          },
+          onLost: () => {
+            pairingLost(pairing);
+          },
+        });
+        pairing.link = link;
+        yield* startLink(link);
+        return {
+          kind: 'started' as const,
+          pairingId,
+          link: minted.link,
+          expiresAt: isoAt(expiresAt),
+        };
+      }),
+    );
+
+  const pairingView = (pairing: Pairing): RelayPairingView => {
+    const { pairingId } = pairing;
+    const expiresAt = isoAt(pairing.expiresAt);
+    const state = pairing.state;
+    switch (state.kind) {
+      case 'waiting':
+      case 'handshaking':
+        return { kind: 'waiting', pairingId, expiresAt };
+      case 'awaiting_confirmation':
+        return { kind: 'awaiting_confirmation', pairingId, expiresAt, sas: state.candidate.sas };
+      case 'confirming':
+      case 'assigned':
+        return { kind: 'awaiting_confirmation', pairingId, expiresAt, sas: state.sas };
+      case 'paired':
+        return { kind: 'paired', pairingId, channelId: state.channelId };
+      case 'ended':
+        return { kind: 'ended', pairingId, reason: state.reason };
+    }
+  };
+
+  const abandonPhone = (
+    pairing: Pairing,
+    humanId: HumanId,
+    channelId: MessagingChannelId,
+  ): Effect.Effect<RelayPairingConfirmOutcome, StorageTransactionError> =>
+    locked(
+      Effect.gen(function* () {
+        endPairing(pairing, 'failed');
+        yield* programs.revokePhone({ humanId, channelId });
+        closePhoneLink(channelId);
+        return { kind: 'relay_unavailable' as const };
+      }),
+    );
+
+  const abandonUnlessPaired = (
+    pairing: Pairing,
+    humanId: HumanId,
+    channelId: MessagingChannelId,
+    finish: Effect.Effect<RelayPairingConfirmOutcome, StorageTransactionError>,
+  ): Effect.Effect<RelayPairingConfirmOutcome, StorageTransactionError> =>
+    finish.pipe(
+      Effect.catchTag('StorageTransactionError', () => abandonPhone(pairing, humanId, channelId)),
+      Effect.onError((cause) =>
+        Cause.hasFails(cause)
+          ? Effect.void
+          : abandonPhone(pairing, humanId, channelId).pipe(
+              Effect.catchTag('StorageTransactionError', (error) =>
+                Effect.sync(() => {
+                  logWarning(
+                    `a paired phone stayed stored after a pairing that stopped (${error.kind})`,
+                  );
+                }),
+              ),
+            ),
+      ),
+    );
+
+  const completeConfirmation = (
+    pairing: Pairing,
+    candidate: PairingCandidate,
+    name: Parameters<RelayOperationPrograms['confirmPairing']>[0]['name'],
+  ): Effect.Effect<RelayPairingConfirmOutcome, StorageTransactionError> =>
+    Effect.gen(function* () {
+      const { humanId } = pairing;
+      const session = candidate.confirm();
+      const runtimeToken = createRelayToken();
+      const deviceToken = createRelayToken();
+      const runtimeTokenHash = yield* Effect.promise(() => hashRelayToken(runtimeToken));
+      const deviceTokenHash = yield* Effect.promise(() => hashRelayToken(deviceToken));
+      const stored = yield* programs.storePairedPhone({
+        humanId,
+        name,
+        phoneKey: PairedPhoneKeySchema.parse(
+          Buffer.from(candidate.initiatorKey).toString('base64url'),
+        ),
+        deviceTokenHash,
+        runtimeToken,
+      });
+      if (stored.kind !== 'paired') return { kind: stored.kind };
+      const { channelId } = stored.channel;
+      return yield* abandonUnlessPaired(
+        pairing,
+        humanId,
+        channelId,
+        Effect.gen(function* () {
+          const sealed = yield* Effect.promise(() =>
+            session.seal(
+              bytesOf(
+                encodeRuntimeMessage({
+                  version: PAIRED_PHONE_PROTOCOL_VERSION,
+                  type: 'mailbox-assignment',
+                  deviceToken,
+                  runtimeTokenHash,
+                }),
+              ),
+            ),
+          );
+          const sent =
+            sealed.kind === 'sealed' &&
+            pairing.state.kind === 'confirming' &&
+            pairing.link !== null &&
+            send(pairing.link, sealed.frame);
+          if (!sent) return yield* abandonPhone(pairing, humanId, channelId);
+          pairing.state = { kind: 'assigned', sas: candidate.sas, channelId };
+          closeLink(pairing.link);
+          pairing.link = null;
+          const phone = yield* locked(
+            Effect.gen(function* () {
+              const settings = yield* programs.readRelaySettings();
+              const active = yield* programs.readActiveLink({ channelId });
+              return settings.state === 'enabled' && active !== null
+                ? yield* openPhoneLink(active, settings)
+                : null;
+            }),
+          );
+          if (phone === null) return yield* abandonPhone(pairing, humanId, channelId);
+          const established = yield* Deferred.await(phone.established).pipe(
+            Effect.timeoutOption(confirmHandshakeMilliseconds),
+          );
+          if (!Option.getOrElse(established, () => false) || pairing.state.kind !== 'assigned') {
+            return yield* abandonPhone(pairing, humanId, channelId);
+          }
+          pairing.state = { kind: 'paired', channelId };
+          pairing.cancelExpiry();
+          return { kind: 'paired' as const, channelId };
+        }),
+      );
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          const { kind } = pairing.state;
+          if (kind === 'confirming' || kind === 'assigned') endPairing(pairing, 'failed');
+        }),
+      ),
+    );
+
+  const confirmPairing: RelayOperationPrograms['confirmPairing'] = ({
+    humanId,
+    pairingId,
+    sas,
+    name,
+  }) =>
+    Effect.suspend((): Effect.Effect<RelayPairingConfirmOutcome, StorageTransactionError> => {
+      const pairing = ownPairing(humanId, pairingId);
+      if (pairing === null) return Effect.succeed({ kind: 'unknown' as const });
+      expireIfDue(pairing);
+      const state = pairing.state;
+      if (state.kind !== 'awaiting_confirmation') {
+        return Effect.succeed({ kind: 'not_awaiting_confirmation' as const });
+      }
+      const { candidate } = state;
+      if (sas !== candidate.sas) {
+        endPairing(pairing, 'failed');
+        return Effect.succeed({ kind: 'sas_mismatch' as const });
+      }
+      if (pairing.link?.registered !== true || !pairing.link.peerOnline) {
+        endPairing(pairing, 'failed');
+        return Effect.succeed({ kind: 'relay_unavailable' as const });
+      }
+      pairing.state = { kind: 'confirming', sas: candidate.sas };
+      return completeConfirmation(pairing, candidate, name);
+    });
+
+  const connectionState = (): RelayConnectionState => {
+    const links = [
+      ...[...phoneLinks.values()].map((phone) => phone.link),
+      ...[...pairings.values()].flatMap((pairing) => (pairing.link === null ? [] : [pairing.link])),
+    ];
+    if (links.length === 0) return 'idle';
+    return links.every((link) => link.registered) ? 'connected' : 'connecting';
+  };
+
+  return {
+    supervise: Effect.gen(function* () {
+      const runFork = yield* FiberSet.makeRuntime<never, void, never>();
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          stopped = true;
+          closeEverything('cancelled');
+        }),
+      );
+      yield* Deferred.succeed(ready, runFork);
+      return yield* locked(startLinks);
+    }),
+    enable: ({ humanId, relay, admission }) =>
+      locked(
+        Effect.gen(function* () {
+          const endpoint = relay.kind === 'stendar-operated' ? stendarOperatedEndpoint() : relay;
+          const key = yield* staticKeyOf.pipe(
+            Effect.catchTag('RelayStaticKeyUnavailable', () => Effect.succeed(null)),
+          );
+          if (key === null) return { kind: 'custody_unavailable' as const };
+          const enabled = yield* programs.enableRelay({ humanId, endpoint, admission });
+          if (enabled.kind !== 'enabled') return enabled;
+          closeEverything('cancelled');
+          lastRefusal = null;
+          yield* startLinks;
+          return { kind: 'enabled' as const, relay: endpoint };
+        }),
+      ),
+    disable: ({ humanId }) =>
+      locked(
+        Effect.gen(function* () {
+          const disabled = yield* programs.disableRelay({ humanId });
+          closeEverything('cancelled');
+          lastRefusal = null;
+          return { kind: disabled.kind };
+        }),
+      ),
+    status: ({ humanId }) =>
+      Effect.gen(function* () {
+        const settings = yield* programs.readRelaySettings();
+        const phones = yield* programs.listOpenPhones({ humanId });
+        return {
+          kind: 'status' as const,
+          relay:
+            settings.state === 'enabled'
+              ? {
+                  state: 'enabled' as const,
+                  endpoint: settings.endpoint,
+                  connection: connectionState(),
+                  admission: admissionState,
+                  lastRefusal,
+                }
+              : { state: 'disabled' as const },
+          phones: phones.map((phone) => ({
+            channelId: phone.channelId,
+            name: phone.name,
+            lastContactAt: phone.lastContactAt,
+            connected: phoneLinks.get(phone.channelId)?.link.peerOnline ?? false,
+          })),
+        };
+      }),
+    startPairing,
+    readPairing: ({ humanId, pairingId }) =>
+      Effect.sync(() => {
+        const pairing = ownPairing(humanId, pairingId);
+        if (pairing === null) return { kind: 'unknown' as const };
+        expireIfDue(pairing);
+        return pairingView(pairing);
+      }),
+    confirmPairing,
+    cancelPairing: ({ humanId, pairingId }) =>
+      Effect.gen(function* () {
+        const pairing = ownPairing(humanId, pairingId);
+        if (pairing === null) return { kind: 'unknown' as const };
+        expireIfDue(pairing);
+        if (terminal(pairing.state)) return { kind: 'not_open' as const };
+        endPairing(pairing, 'cancelled');
+        yield* programs.recordPairingAudit({
+          humanId,
+          event: 'cancelled',
+          pairingId,
+          expiresAt: isoAt(pairing.expiresAt),
+        });
+        return { kind: 'cancelled' as const };
+      }),
+    renameDevice: ({ humanId, channelId, name }) =>
+      Effect.map(programs.renamePhone({ humanId, channelId, name }), (renamed) =>
+        renamed.kind === 'changed'
+          ? { kind: 'changed' as const, channelId, version: renamed.channel.version }
+          : renamed,
+      ),
+    revokeDevice: ({ humanId, channelId }) =>
+      locked(
+        Effect.map(programs.revokePhone({ humanId, channelId }), (revoked) => {
+          if (revoked.kind !== 'changed') return revoked;
+          closePhoneLink(channelId);
+          return { kind: 'changed' as const, channelId, version: revoked.channel.version };
+        }),
+      ),
+  };
+};

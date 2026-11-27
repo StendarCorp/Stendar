@@ -1,0 +1,515 @@
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it, vi } from 'vitest';
+import { requireLane } from '../../../tests/applicability.js';
+import {
+  loginPassphraseRefusals,
+  markerConfirmationPrompt,
+} from '../src/integration/login-passphrase.js';
+import { noLimitPhrasePrompt } from '../src/integration/no-limit-confirmation.js';
+import { stillArrivingMessage } from '../src/integration/secret-input.js';
+import {
+  answerInOrder,
+  processWaitingOrGone,
+  pythonTerminalWaitsForInput,
+  realTerminalReason,
+  runHarnessAtTerminal,
+  scriptAvailable,
+  streamedInputArgument,
+  streamingStartsMarker,
+  streamCadenceEnds,
+  typingOnceWaiting,
+  type PtyRun,
+} from './pty-driver.js';
+import { matching } from '../../../tests/matchers.js';
+
+const harness = fileURLToPath(new URL('./type-ahead-pty-harness.ts', import.meta.url));
+const standingPrompt = 'Accept this standing authorization? Type yes to continue: ';
+const runBoundMilliseconds = 15_000;
+const testBoundMilliseconds = 30_000;
+
+const answerAtTerminal = (input: {
+  readonly prompt: 'standing-authorization' | 'standing-authorization-no-limit' | 'marker';
+  readonly shownPrompt: string;
+  readonly typedAhead: string;
+  readonly afterPrompt: string;
+  readonly env?: Readonly<Record<string, string>>;
+}): Promise<PtyRun> =>
+  runHarnessAtTerminal({
+    harness,
+    args: (reportPath) => [input.prompt, reportPath],
+    boundMilliseconds: runBoundMilliseconds,
+    typedAhead: input.typedAhead,
+    ...(input.env === undefined ? {} : { env: input.env }),
+    onTranscript: answerInOrder([{ after: input.shownPrompt, type: input.afterPrompt }]),
+  });
+
+describe('a typed confirmation on a real terminal counts only when typed after its prompt', () => {
+  it(
+    'does not accept a standing authorization on a yes typed before its terms and prompt appeared',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await answerAtTerminal({
+        prompt: 'standing-authorization',
+        shownPrompt: standingPrompt,
+        typedAhead: 'yes\r',
+        afterPrompt: 'no\r',
+      });
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report).toEqual({ exitCode: 2, decisionCalls: [] });
+      expect(run.transcript).toContain('Standing authorization');
+    },
+    testBoundMilliseconds,
+  );
+
+  it(
+    'accepts a standing authorization on a yes typed after its prompt appeared',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await answerAtTerminal({
+        prompt: 'standing-authorization',
+        shownPrompt: standingPrompt,
+        typedAhead: '',
+        afterPrompt: 'yes\r',
+      });
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report).toEqual({
+        exitCode: 0,
+        decisionCalls: ['authority.decision.begin', 'authority.decision.accept'],
+      });
+    },
+    testBoundMilliseconds,
+  );
+
+  it(
+    'does not allow no per-action limit on a standing authorization on the phrase typed before its prompt appeared',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await answerAtTerminal({
+        prompt: 'standing-authorization-no-limit',
+        shownPrompt: noLimitPhrasePrompt('perActionNotional'),
+        typedAhead: 'no per-action limit\r',
+        afterPrompt: 'no\r',
+      });
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report).toEqual({ exitCode: 2, decisionCalls: [] });
+      expect(run.transcript).not.toContain(standingPrompt);
+    },
+    testBoundMilliseconds,
+  );
+
+  it(
+    'does not pass the AI-agent marker gate on a confirm typed before its prompt appeared',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await answerAtTerminal({
+        prompt: 'marker',
+        shownPrompt: markerConfirmationPrompt,
+        typedAhead: 'confirm\r',
+        afterPrompt: 'no\r',
+      });
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report).toEqual({
+        kind: 'rejected',
+        message: loginPassphraseRefusals.confirmationMismatch,
+      });
+    },
+    testBoundMilliseconds,
+  );
+
+  it(
+    'passes the AI-agent marker gate on a confirm typed after its prompt appeared',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await answerAtTerminal({
+        prompt: 'marker',
+        shownPrompt: markerConfirmationPrompt,
+        typedAhead: '',
+        afterPrompt: 'confirm\r',
+      });
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report).toEqual({ kind: 'confirmed' });
+    },
+    testBoundMilliseconds,
+  );
+
+  it(
+    'types a confirm only once the command reads again after stalling right after writing the marker prompt, so the marker gate passes',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await answerAtTerminal({
+        prompt: 'marker',
+        shownPrompt: markerConfirmationPrompt,
+        typedAhead: '',
+        afterPrompt: 'confirm\r',
+        env: { STENDAR_HARNESS_STALL_AFTER_PROMPT_MILLISECONDS: '300' },
+      });
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report).toEqual({ kind: 'confirmed' });
+    },
+    testBoundMilliseconds,
+  );
+});
+
+const requestPrompt = 'Accept this request? Type yes to continue: ';
+const ptyStreamIntervalMilliseconds = 5;
+const testBlockedMilliseconds = 600;
+
+const streamedAtTerminal = (
+  prompt: 'standing-authorization' | 'valuation' | 'emergency' | 'policy' | 'marker',
+  typed: string,
+): Promise<PtyRun> =>
+  runHarnessAtTerminal({
+    harness,
+    args: (reportPath) => [prompt, reportPath, streamedInputArgument],
+    boundMilliseconds: runBoundMilliseconds,
+    streamed: { text: typed, everyMilliseconds: ptyStreamIntervalMilliseconds },
+    onTranscript: () => undefined,
+  });
+
+describe('a typed confirmation on a real terminal is refused while typed-ahead input keeps arriving for over a second without a pause', () => {
+  it(
+    'does not accept a standing authorization or show its prompt while a yes keeps arriving',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await streamedAtTerminal('standing-authorization', 'yes\r');
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report, run.transcript).toEqual({ exitCode: 2, decisionCalls: [] });
+      expect(run.transcript).not.toContain(standingPrompt);
+    },
+    testBoundMilliseconds,
+  );
+
+  it(
+    'does not accept a valuation request or show its terms and prompt while a yes keeps arriving',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await streamedAtTerminal('valuation', 'yes\r');
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report, run.transcript).toEqual({ exitCode: 2, decisionCalls: [] });
+      expect(run.transcript).not.toContain('Proposed valuation setting');
+      expect(run.transcript).not.toContain(requestPrompt);
+    },
+    testBoundMilliseconds,
+  );
+
+  it(
+    'does not accept an emergency authority grant or show its terms and prompt while a yes keeps arriving',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await streamedAtTerminal('emergency', 'yes\r');
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report, run.transcript).toEqual({ exitCode: 2, decisionCalls: [] });
+      expect(run.transcript).not.toContain('Proposed emergency authority');
+      expect(run.transcript).not.toContain(requestPrompt);
+    },
+    testBoundMilliseconds,
+  );
+
+  it(
+    'does not accept a policy change or show its terms and prompt while a yes keeps arriving',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await streamedAtTerminal('policy', 'yes\r');
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report, run.transcript).toEqual({ exitCode: 2, decisionCalls: [] });
+      expect(run.transcript).not.toContain('Proposed policy');
+      expect(run.transcript).not.toContain(requestPrompt);
+    },
+    testBoundMilliseconds,
+  );
+
+  it(
+    'does not pass the AI-agent marker gate or show its prompt while a confirm keeps arriving',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await streamedAtTerminal('marker', 'confirm\r');
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report, run.transcript).toEqual({
+        kind: 'rejected',
+        message: stillArrivingMessage,
+      });
+      expect(run.transcript).not.toContain(markerConfirmationPrompt);
+    },
+    testBoundMilliseconds,
+  );
+});
+
+const wakingProcessSource =
+  'const pause = new Int32Array(new SharedArrayBuffer(4)); process.stdout.write("looping"); for (;;) { Atomics.wait(pause, 0, 0, 1); const end = Date.now() + 1; while (Date.now() < end); }';
+
+const startedLooping = async (child: ChildProcess): Promise<void> => {
+  const exited = once(child, 'exit').then(() => {
+    throw new Error('the sampled process exited before it started');
+  });
+  await Promise.race([once(child.stdout ?? child, 'data'), exited]);
+  exited.catch(() => undefined);
+};
+
+const idleProcessSource = 'setInterval(() => undefined, 1000); process.stdout.write("looping");';
+
+const waitingSamples = 5000;
+
+const closedRecheckWindowMilliseconds = 50;
+
+const sampledPid = 4242;
+
+const sleepingStat = `${String(sampledPid)} (sampled) S 1 1 0 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 777`;
+
+const sleepOutsideFutex = 'do_select';
+
+const contextSwitchStatus = (voluntary: number): string =>
+  `Name:\tsampled\nvoluntary_ctxt_switches:\t${String(voluntary)}\nnonvoluntary_ctxt_switches:\t3\n`;
+
+const sleepOutsideFutexReads = (switchesAfter: 'stat' | 'wchan' | undefined) => {
+  let voluntary = 10;
+  return (path: string): string => {
+    if (path.endsWith('/status')) return contextSwitchStatus(voluntary);
+    const file = path.slice(path.lastIndexOf('/') + 1);
+    if (file === switchesAfter) voluntary += 1;
+    return file === 'stat' ? sleepingStat : sleepOutsideFutex;
+  };
+};
+
+const pythonSleepOutsideFutexReads = `
+import json
+def _scripted_reads(switches_after):
+    voluntary = [10]
+    def read(path):
+        if path.endswith('/status'):
+            return 'Name:\\tsampled\\nvoluntary_ctxt_switches:\\t%d\\nnonvoluntary_ctxt_switches:\\t3\\n' % voluntary[0]
+        file = path[path.rindex('/') + 1:]
+        if file == switches_after:
+            voluntary[0] += 1
+        return ${JSON.stringify(sleepingStat)} if file == 'stat' else ${JSON.stringify(sleepOutsideFutex)}
+    return read
+sampled = {}
+for name, switches_after in (('switchedAfterState', 'stat'), ('switchedAfterWaitChannel', 'wchan'), ('stayedAsleep', None)):
+    _read_of_live_process = _scripted_reads(switches_after)
+    sampled[name] = _process_waiting_or_gone(${String(sampledPid)})
+print(json.dumps(sampled))
+`;
+
+const sampledAsWaiting = {
+  switchedAfterState: false,
+  switchedAfterWaitChannel: false,
+  stayedAsleep: true,
+};
+
+const recordedReading = (path: string, value: string | undefined): string => {
+  if (value === undefined) return `${path} gone`;
+  if (path.endsWith('/status')) return (value.match(/ctxt_switches:\s*\d+/gu) ?? []).join(' ');
+  if (path.endsWith('/stat'))
+    return `state ${value.slice(value.lastIndexOf(')') + 2).split(' ')[0] ?? ''}`;
+  return `wchan ${value}`;
+};
+
+describe('the real-terminal driver', () => {
+  it('never takes a process that keeps waking from a futex wait as waiting for input', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: process.platform === 'linux',
+      reason: 'the driver reads process state from /proc',
+    });
+    const waking = spawn(process.execPath, ['-e', wakingProcessSource], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    try {
+      const { pid } = waking;
+      if (pid === undefined) throw new Error('the waking process did not start');
+      await startedLooping(waking);
+      const readings: string[] = [];
+      const recordingRead = (path: string): string | undefined => {
+        const value = readFileSync(path, 'utf8');
+        readings.push(recordedReading(path, value));
+        return value;
+      };
+      const takenAsWaiting: (readonly string[])[] = [];
+      for (let sample = 0; sample < waitingSamples; sample += 1) {
+        readings.length = 0;
+        if (processWaitingOrGone(pid, recordingRead)) takenAsWaiting.push([...readings]);
+      }
+
+      expect(takenAsWaiting).toEqual([]);
+    } finally {
+      waking.kill('SIGKILL');
+    }
+  });
+  it('takes a process sleeping outside a futex as waiting only when it did not switch between its first and last state read', () => {
+    expect({
+      switchedAfterState: processWaitingOrGone(sampledPid, sleepOutsideFutexReads('stat')),
+      switchedAfterWaitChannel: processWaitingOrGone(sampledPid, sleepOutsideFutexReads('wchan')),
+      stayedAsleep: processWaitingOrGone(sampledPid, sleepOutsideFutexReads(undefined)),
+    }).toEqual(sampledAsWaiting);
+  });
+  it('takes a process sleeping outside a futex as waiting in the Python driver only when it did not switch between its first and last state read', () => {
+    const sampled = spawnSync(
+      'python3',
+      ['-I', '-c', `${pythonTerminalWaitsForInput}${pythonSleepOutsideFutexReads}`],
+      { encoding: 'utf8' },
+    );
+
+    expect(sampled.stderr).toBe('');
+    expect(JSON.parse(sampled.stdout)).toEqual(sampledAsWaiting);
+  });
+  it('stops rechecking and drops a queued write once the terminal has closed', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: process.platform === 'linux',
+      reason: 'the driver reads process state from /proc',
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const terminal = spawn(process.execPath, ['-e', wakingProcessSource], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      let terminalClosed = false;
+      const closing = once(terminal, 'close').then(() => {
+        terminalClosed = true;
+      });
+      const written: string[] = [];
+      const type = typingOnceWaiting({
+        terminalPid: terminal.pid,
+        write: (text) => written.push(text),
+        closed: () => terminalClosed,
+      });
+      await startedLooping(terminal);
+      type('never typed');
+      const rechecksWhileRunning = vi.getTimerCount();
+      terminal.kill('SIGKILL');
+      await closing;
+      vi.advanceTimersByTime(closedRecheckWindowMilliseconds);
+
+      expect({ rechecksWhileRunning, written, rechecksOnceClosed: vi.getTimerCount() }).toEqual({
+        rechecksWhileRunning: 1,
+        written: [],
+        rechecksOnceClosed: 0,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('takes an idle process that waits in its event loop as waiting for input', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: process.platform === 'linux',
+      reason: 'the driver reads process state from /proc',
+    });
+    const idle = spawn(process.execPath, ['-e', idleProcessSource], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    try {
+      const { pid } = idle;
+      if (pid === undefined) throw new Error('the idle process did not start');
+      await startedLooping(idle);
+
+      await expect.poll(() => processWaitingOrGone(pid), { interval: 5 }).toBe(true);
+    } finally {
+      idle.kill('SIGKILL');
+    }
+  });
+
+  it(
+    'keeps streamed input arriving without a pause as long as the widened quiet window while the test process is blocked for longer',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+      let blocked = false;
+
+      const run = await runHarnessAtTerminal({
+        harness,
+        args: (reportPath) => ['stream-cadence', reportPath],
+        boundMilliseconds: runBoundMilliseconds,
+        streamed: { text: 'yes\r', everyMilliseconds: ptyStreamIntervalMilliseconds },
+        onTranscript: (transcript, type) => {
+          if (blocked || !transcript.includes(streamingStartsMarker)) return;
+          blocked = true;
+          setTimeout(() => {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, testBlockedMilliseconds);
+            type(streamCadenceEnds);
+          }, ptyStreamIntervalMilliseconds * 10);
+        },
+      });
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report, run.transcript).toEqual({
+        arrivals: matching.any(Number),
+        quietPeriods: 0,
+        endSeen: true,
+      });
+      expect((run.report as { arrivals: number }).arrivals).toBeGreaterThan(0);
+    },
+    testBoundMilliseconds,
+  );
+});

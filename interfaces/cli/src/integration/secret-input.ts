@@ -1,0 +1,1584 @@
+import { isUtf8 } from 'node:buffer';
+import { execFileSync } from 'node:child_process';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readSync,
+  readdirSync,
+  writeSync,
+  type Stats,
+} from 'node:fs';
+import { finished, type Readable, type Writable } from 'node:stream';
+import { ReadStream, WriteStream } from 'node:tty';
+import { Secret } from '@stendar/control/resources';
+import { recordedInstallationProfiles } from '@stendar/control/lifecycle';
+import { exitingOnTermination } from '@stendar/control/resources/termination';
+import { Effect, type Exit } from 'effect';
+
+export const secretReadLimit = 12289;
+export const forbiddenSecretMessage =
+  'Pass the secret on stdin or with --secret-fd. Flags and environment variables are not accepted.';
+
+export interface SecretInputStream extends Readable {
+  isRaw?: boolean;
+  setRawMode?(mode: boolean): this;
+}
+
+export interface SecretRejection {
+  readonly kind: 'rejected';
+  readonly message: string;
+}
+
+export type SecretRead = Secret | SecretRejection;
+
+export const integrationCommands = {
+  capabilities: 'capabilities',
+  describe: 'describe',
+  invoke: 'invoke',
+  query: 'query',
+  recover: 'operation-recover',
+  wait: 'wait',
+  setup: 'setup',
+  status: 'status',
+} as const;
+
+const integrationCommandNames = new Set<string>(Object.values(integrationCommands));
+
+export const commandTokens = (
+  argv: readonly string[] | undefined,
+  options: { readonly from?: string } | undefined,
+): readonly string[] => {
+  if (argv === undefined) return process.argv.slice(2);
+  if (options?.from === 'user') return [...argv];
+  return [...argv].slice(2);
+};
+
+const commandName = (tokens: readonly string[]): string | undefined => {
+  for (const token of tokens) {
+    if (token === '--') continue;
+    if (!token.startsWith('-')) return token;
+  }
+  return undefined;
+};
+
+export const unreadableSecretDescriptorMessage =
+  'The secret descriptor could not be read. Pass the secret on stdin or with --secret-fd.';
+
+export const integrationOptions = {
+  login: '--login',
+  secretFd: '--secret-fd',
+  requestId: '--request-id',
+  input: '--input',
+  contractVersion: '--contract-version',
+  inputDigest: '--input-digest',
+  outputDigest: '--output-digest',
+  contractDigest: '--contract-digest',
+  idempotencyKey: '--idempotency-key',
+  arguments: '--arguments',
+  after: '--after',
+  for: '--for',
+  route: '--route',
+  recoveryCodes: '--recovery-codes',
+  acceptLoginPassphrase: '--accept-login-passphrase',
+  acceptUnlockPassphrase: '--accept-unlock-passphrase',
+  unlockSecretFd: '--unlock-secret-fd',
+  receipt: '--receipt',
+  attempt: '--attempt',
+  human: '--human',
+  system: '--system',
+  unlockSource: '--unlock-source',
+  profile: '--profile',
+} as const;
+
+export const integrationOptionDefinitions = {
+  login: {
+    syntax: integrationOptions.login,
+    description: 'Establish a human session from a passphrase prompt',
+    acceptsValue: false,
+  },
+  secretFd: {
+    syntax: `${integrationOptions.secretFd} <fd>`,
+    description: 'Read the secret from a file descriptor',
+    acceptsValue: true,
+  },
+  requestId: {
+    syntax: `${integrationOptions.requestId} <id>`,
+    description: 'Protocol request identifier',
+    acceptsValue: true,
+  },
+  input: {
+    syntax: `${integrationOptions.input} <json>`,
+    description: 'JSON input',
+    acceptsValue: true,
+  },
+  contractVersion: {
+    syntax: `${integrationOptions.contractVersion} <version>`,
+    description: 'Contract version',
+    acceptsValue: true,
+  },
+  inputDigest: {
+    syntax: `${integrationOptions.inputDigest} <digest>`,
+    description: 'Input contract digest',
+    acceptsValue: true,
+  },
+  outputDigest: {
+    syntax: `${integrationOptions.outputDigest} <digest>`,
+    description: 'Output contract digest',
+    acceptsValue: true,
+  },
+  contractDigest: {
+    syntax: `${integrationOptions.contractDigest} <digest>`,
+    description: 'Contract digest',
+    acceptsValue: true,
+  },
+  idempotencyKey: {
+    syntax: `${integrationOptions.idempotencyKey} <key>`,
+    description: 'Idempotency key',
+    acceptsValue: true,
+  },
+  arguments: {
+    syntax: `${integrationOptions.arguments} <json>`,
+    description: 'JSON query arguments',
+    acceptsValue: true,
+  },
+  after: {
+    syntax: `${integrationOptions.after} <version>`,
+    description: 'Last observed version',
+    acceptsValue: true,
+  },
+  for: {
+    syntax: `${integrationOptions.for} <duration>`,
+    description: 'Wait duration in milliseconds, or a ms or s suffix',
+    acceptsValue: true,
+  },
+  route: {
+    syntax: `${integrationOptions.route} <global|decline>`,
+    description: 'Global route choice for otherwise unmatched approvals',
+    acceptsValue: true,
+  },
+  recoveryCodes: {
+    syntax: `${integrationOptions.recoveryCodes} <create|decline>`,
+    description: 'Recovery code choice',
+    acceptsValue: true,
+  },
+  acceptLoginPassphrase: {
+    syntax: integrationOptions.acceptLoginPassphrase,
+    description: 'Accept a login passphrase the daemon reports as weak',
+    acceptsValue: false,
+  },
+  acceptUnlockPassphrase: {
+    syntax: integrationOptions.acceptUnlockPassphrase,
+    description: 'Accept an unlock passphrase that setup reports as weak',
+    acceptsValue: false,
+  },
+  unlockSecretFd: {
+    syntax: `${integrationOptions.unlockSecretFd} <fd>`,
+    description: 'Read the unlock passphrase from a file descriptor',
+    acceptsValue: true,
+  },
+  receipt: {
+    syntax: integrationOptions.receipt,
+    description: 'Print the committed enrollment receipt for this process key',
+    acceptsValue: false,
+  },
+  attempt: {
+    syntax: `${integrationOptions.attempt} <id>`,
+    description: 'Enrollment attempt identifier',
+    acceptsValue: true,
+  },
+  human: {
+    syntax: `${integrationOptions.human} <id>`,
+    description: 'Enrolled human identifier',
+    acceptsValue: true,
+  },
+  system: {
+    syntax: integrationOptions.system,
+    description: 'Set up the system service install on a headless Linux server, as root',
+    acceptsValue: false,
+  },
+  unlockSource: {
+    syntax: `${integrationOptions.unlockSource} <unattended|passphrase>`,
+    description:
+      'With --system, start unattended with a systemd-creds unlock key, or wait for the unlock passphrase at each start',
+    acceptsValue: true,
+  },
+  profile: {
+    syntax: `${integrationOptions.profile} <${recordedInstallationProfiles.join('|')}>`,
+    description:
+      'Record the install profile: same-user, or agent-computer when an AI agent controls this computer',
+    acceptsValue: true,
+  },
+} as const;
+
+type IntegrationOptionKey = keyof typeof integrationOptionDefinitions;
+
+interface CommandOption {
+  readonly key: IntegrationOptionKey;
+  readonly description?: string;
+}
+
+const option = (key: IntegrationOptionKey, description?: string): CommandOption =>
+  description === undefined ? { key } : { key, description };
+
+const sharedCommandOptions = [
+  option('login'),
+  option('secretFd'),
+  option('requestId'),
+] as const satisfies readonly CommandOption[];
+
+export const integrationCommandOptions = {
+  capabilities: sharedCommandOptions,
+  describe: sharedCommandOptions,
+  invoke: [
+    ...sharedCommandOptions,
+    option('input'),
+    option('contractVersion', 'Operation contract version'),
+    option('inputDigest'),
+    option('outputDigest'),
+    option('contractDigest'),
+    option('idempotencyKey'),
+  ],
+  query: [
+    ...sharedCommandOptions,
+    option('contractVersion', 'Query contract version'),
+    option('contractDigest'),
+    option('arguments'),
+  ],
+  'operation-recover': sharedCommandOptions,
+  wait: [...sharedCommandOptions, option('after'), option('for')],
+  setup: [
+    option('secretFd'),
+    option('requestId'),
+    option('route'),
+    option('recoveryCodes'),
+    option('acceptLoginPassphrase'),
+    option('acceptUnlockPassphrase'),
+    option('unlockSecretFd'),
+    option('receipt'),
+    option('attempt'),
+    option('system'),
+    option('unlockSource'),
+    option('profile'),
+  ],
+  status: [...sharedCommandOptions, option('human')],
+} as const satisfies Record<
+  (typeof integrationCommands)[keyof typeof integrationCommands],
+  readonly CommandOption[]
+>;
+
+const isIntegrationCommand = (command: string): command is keyof typeof integrationCommandOptions =>
+  Object.hasOwn(integrationCommandOptions, command);
+
+const isIntegrationOptionKey = (key: string): key is IntegrationOptionKey =>
+  Object.hasOwn(integrationOptionDefinitions, key);
+
+const inlineValueFlags = (command: string): ReadonlySet<string> => {
+  if (!isIntegrationCommand(command)) return new Set();
+  const options = integrationCommandOptions[command];
+  return new Set(
+    options
+      .filter((entry) => integrationOptionDefinitions[entry.key].acceptsValue)
+      .map((entry) => integrationOptions[entry.key]),
+  );
+};
+
+const integrationValueFlags = new Set<string>(
+  Object.keys(integrationOptionDefinitions)
+    .filter(isIntegrationOptionKey)
+    .filter((key) => integrationOptionDefinitions[key].acceptsValue)
+    .map((key) => integrationOptions[key]),
+);
+
+const secretInlineNames = new Set<string>(['--passphrase', '--secret', '--password', '--login']);
+
+const inlineFlagName = (token: string): string | undefined => {
+  if (!token.startsWith('-') || !token.includes('=')) return undefined;
+  return token.slice(0, token.indexOf('='));
+};
+
+const bareSecretFlag = (token: string): boolean =>
+  token === '--passphrase' || token === '--secret' || token === '--password';
+
+const inlineValueOutsideCommandOptions = (
+  tokens: readonly string[],
+  allowed: ReadonlySet<string> | undefined,
+): boolean => {
+  let seenCommand = false;
+  let ended = false;
+  for (const token of tokens) {
+    if (!seenCommand) {
+      if (token === '--') continue;
+      if (!token.startsWith('-')) {
+        seenCommand = true;
+        continue;
+      }
+    } else if (token === '--') {
+      ended = true;
+      continue;
+    }
+    const name = inlineFlagName(token);
+    if (name === undefined) continue;
+    if (secretInlineNames.has(name)) return true;
+    const inWindow = seenCommand && !ended;
+    if (inWindow && allowed?.has(name) === true) continue;
+    if (allowed !== undefined || integrationValueFlags.has(name)) return true;
+  }
+  return false;
+};
+
+const forbiddenEnvironment = (env: NodeJS.ProcessEnv): boolean =>
+  env.STENDAR_PASSPHRASE !== undefined ||
+  env.STENDAR_SECRET !== undefined ||
+  env.STENDAR_PASSWORD !== undefined ||
+  env.STENDAR_LOCAL_RUNTIME_SECRET_STORE_PASSPHRASE !== undefined;
+
+const helpRequested = (tokens: readonly string[]): boolean =>
+  tokens.includes('--help') || tokens.includes('-h');
+
+export const rejectsSecretChannel = (
+  tokens: readonly string[],
+  env: NodeJS.ProcessEnv,
+): boolean => {
+  const command = commandName(tokens);
+  if (command === undefined && tokens.some((token) => inlineFlagName(token) !== undefined)) {
+    return true;
+  }
+  const allowed =
+    command !== undefined && integrationCommandNames.has(command)
+      ? inlineValueFlags(command)
+      : undefined;
+  if (allowed !== undefined && tokens.some(bareSecretFlag)) return true;
+  if (inlineValueOutsideCommandOptions(tokens, allowed)) return true;
+  return allowed !== undefined && !helpRequested(tokens) && forbiddenEnvironment(env);
+};
+
+export type DescriptorIdentity = Readonly<Pick<Stats, 'dev' | 'ino' | 'mode' | 'rdev'>>;
+
+export type DescriptorStats = Pick<
+  Stats,
+  'isFile' | 'isFIFO' | 'isSocket' | 'dev' | 'ino' | 'mode' | 'rdev'
+>;
+
+export interface DescriptorFacts {
+  readonly platform: NodeJS.Platform;
+  readonly openedAtClaim: ReadonlyMap<number, DescriptorIdentity> | undefined;
+  readonly stat: (fd: number) => DescriptorStats;
+  readonly openDescriptors: () => readonly number[] | undefined;
+  readonly writable: (fd: number) => boolean;
+  readonly pipeListing: () => string | undefined;
+}
+
+type ProcessDescriptors = Omit<DescriptorFacts, 'openedAtClaim'>;
+
+const openDescriptorDirectory = '/dev/fd';
+const darwinOpenFileLister = '/usr/sbin/lsof';
+const darwinListingBoundMilliseconds = 10_000;
+const darwinListingByteLimit = 1 << 20;
+const darwinPipePeerPattern = /^->(0x[0-9a-f]+)(?:,|$)/u;
+
+const identityOf = (stats: DescriptorStats): DescriptorIdentity => ({
+  dev: stats.dev,
+  ino: stats.ino,
+  mode: stats.mode,
+  rdev: stats.rdev,
+});
+
+const sameIdentity = (left: DescriptorIdentity, right: DescriptorIdentity): boolean =>
+  left.dev === right.dev &&
+  left.ino === right.ino &&
+  (left.mode & constants.S_IFMT) === (right.mode & constants.S_IFMT) &&
+  left.rdev === right.rdev;
+
+const listOpenDescriptors = (): readonly number[] | undefined => {
+  try {
+    return readdirSync(openDescriptorDirectory)
+      .filter((entry) => /^\d+$/u.test(entry))
+      .map(Number);
+  } catch {
+    return undefined;
+  }
+};
+
+const snapshotOpenDescriptors = (): ReadonlyMap<number, DescriptorIdentity> | undefined => {
+  const descriptors = listOpenDescriptors();
+  if (descriptors === undefined) return undefined;
+  const snapshot = new Map<number, DescriptorIdentity>();
+  for (const fd of descriptors) {
+    try {
+      snapshot.set(fd, identityOf(fstatSync(fd)));
+    } catch {
+      continue;
+    }
+  }
+  return snapshot;
+};
+
+const isWritableDescriptor = (fd: number): boolean => {
+  try {
+    writeSync(fd, Buffer.alloc(0));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export const outputDescriptorWritable = (fd: number): boolean => isWritableDescriptor(fd);
+
+const darwinPipeListing = (): string | undefined => {
+  try {
+    return execFileSync(
+      darwinOpenFileLister,
+      ['-w', '-n', '-P', '-p', String(process.pid), '-F', 'ftdn'],
+      {
+        encoding: 'utf8',
+        env: {},
+        maxBuffer: darwinListingByteLimit,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: darwinListingBoundMilliseconds,
+      },
+    );
+  } catch {
+    return undefined;
+  }
+};
+
+const processDescriptors: ProcessDescriptors = {
+  platform: process.platform,
+  stat: fstatSync,
+  openDescriptors: listOpenDescriptors,
+  writable: isWritableDescriptor,
+  pipeListing: darwinPipeListing,
+};
+
+const currentDescriptorFacts = (): DescriptorFacts => ({
+  ...processDescriptors,
+  openedAtClaim: snapshotOpenDescriptors(),
+});
+
+interface ListedFile {
+  readonly type: string | undefined;
+  readonly device: string | undefined;
+  readonly name: string | undefined;
+}
+
+const listedFiles = (listing: string): ReadonlyMap<number, ListedFile> => {
+  const files = new Map<number, ListedFile>();
+  let current: { fd: number | undefined; type?: string; device?: string; name?: string } = {
+    fd: undefined,
+  };
+  const flush = () => {
+    if (current.fd === undefined) return;
+    files.set(current.fd, { type: current.type, device: current.device, name: current.name });
+  };
+  for (const line of listing.split('\n')) {
+    const field = line.slice(0, 1);
+    const value = line.slice(1);
+    if (field === 'p') {
+      flush();
+      current = { fd: undefined };
+    } else if (field === 'f') {
+      flush();
+      current = { fd: /^\d+$/u.test(value) ? Number(value) : undefined };
+    } else if (field === 't') current.type = value;
+    else if (field === 'd') current.device = value;
+    else if (field === 'n') current.name = value;
+  }
+  flush();
+  return files;
+};
+
+const darwinPipeWrittenHere = (fd: number, listing: string | undefined): boolean => {
+  if (listing === undefined) return true;
+  const files = listedFiles(listing);
+  const named = files.get(fd);
+  if (named === undefined) return true;
+  if (named.type === 'FIFO') return false;
+  if (named.type !== 'PIPE') return true;
+  const peer = darwinPipePeerPattern.exec(named.name ?? '')?.[1];
+  if (peer === undefined) return false;
+  for (const [other, file] of files) {
+    if (other !== fd && file.type === 'PIPE' && file.device === peer) return true;
+  }
+  return false;
+};
+
+const sameInodePipeWrittenHere = (
+  fd: number,
+  pipe: DescriptorStats,
+  facts: ProcessDescriptors,
+): boolean => {
+  if (facts.writable(fd)) return true;
+  const descriptors = facts.openDescriptors();
+  if (descriptors === undefined) return true;
+  for (const other of descriptors) {
+    if (other === fd) continue;
+    let stats: DescriptorStats;
+    try {
+      stats = facts.stat(other);
+    } catch {
+      continue;
+    }
+    if (stats.isFIFO() && stats.dev === pipe.dev && stats.ino === pipe.ino) {
+      if (facts.writable(other)) return true;
+    }
+  }
+  return false;
+};
+
+const tracksOpenDescriptors = (platform: NodeJS.Platform): boolean =>
+  platform === 'linux' || platform === 'darwin';
+
+const contentRefusal = (
+  fd: number,
+  descriptor: DescriptorStats,
+  facts: ProcessDescriptors,
+): string | undefined => {
+  if (!descriptor.isFile() && !descriptor.isFIFO() && !descriptor.isSocket()) {
+    return 'The secret input descriptor must name a file, pipe, or socket';
+  }
+  if (!descriptor.isFIFO()) return undefined;
+  if (sameInodePipeWrittenHere(fd, descriptor, facts)) {
+    return 'The secret input descriptor names a pipe this process writes';
+  }
+  if (facts.platform === 'darwin' && darwinPipeWrittenHere(fd, facts.pipeListing())) {
+    return 'The secret input descriptor names a pipe this process writes';
+  }
+  return undefined;
+};
+
+const namesStandardStreams = (descriptor: DescriptorStats, facts: DescriptorFacts): boolean =>
+  [1, 2].some((stream) => {
+    try {
+      return sameIdentity(identityOf(facts.stat(stream)), identityOf(descriptor));
+    } catch {
+      return false;
+    }
+  });
+
+export const callerDescriptorRefusal = (fd: number, facts: DescriptorFacts): string | undefined => {
+  let descriptor: DescriptorStats;
+  try {
+    descriptor = facts.stat(fd);
+  } catch {
+    return 'The secret input descriptor is not open';
+  }
+  if (tracksOpenDescriptors(facts.platform)) {
+    const claimed = facts.openedAtClaim?.get(fd);
+    if (claimed === undefined || !sameIdentity(claimed, identityOf(descriptor))) {
+      return 'The secret input descriptor was opened after the command started';
+    }
+  }
+  const refusal = contentRefusal(fd, descriptor, facts);
+  if (refusal !== undefined) return refusal;
+  if (fd !== 0 && namesStandardStreams(descriptor, facts)) {
+    return 'The secret input descriptor names standard output or standard error';
+  }
+  return undefined;
+};
+
+const readDescriptorBytes = (fd: number, limit: number): Buffer => {
+  const chunks: Buffer[] = [];
+  const scratch = Buffer.alloc(4096);
+  let total = 0;
+  try {
+    while (total < limit) {
+      const count = readSync(fd, scratch, 0, Math.min(scratch.length, limit - total), null);
+      if (count === 0) break;
+      chunks.push(Buffer.from(scratch.subarray(0, count)));
+      total += count;
+    }
+    return Buffer.concat(chunks);
+  } finally {
+    scratch.fill(0);
+    for (const chunk of chunks) chunk.fill(0);
+  }
+};
+
+const closeAfterRead = (fd: number, bytes: Buffer): Buffer => {
+  try {
+    closeSync(fd);
+  } catch (cause) {
+    bytes.fill(0);
+    throw cause;
+  }
+  return bytes;
+};
+
+export type ReadFileDescriptor = (input: { readonly fd: number; readonly limit: number }) => Buffer;
+
+export const claimCallerDescriptors =
+  (facts: DescriptorFacts = currentDescriptorFacts()): ReadFileDescriptor =>
+  (input) => {
+    const refusal = callerDescriptorRefusal(input.fd, facts);
+    if (refusal !== undefined) throw new Error(refusal);
+    const bytes = readDescriptorBytes(input.fd, input.limit);
+    return input.fd > 2 ? closeAfterRead(input.fd, bytes) : bytes;
+  };
+
+export const readOpenedFile = (input: { readonly fd: number; readonly limit: number }): Buffer => {
+  let bytes: Buffer;
+  try {
+    const refusal = contentRefusal(input.fd, fstatSync(input.fd), processDescriptors);
+    if (refusal !== undefined) throw new Error(refusal);
+    bytes = readDescriptorBytes(input.fd, input.limit);
+  } catch (cause) {
+    try {
+      closeSync(input.fd);
+    } catch {
+      throw cause;
+    }
+    throw cause;
+  }
+  return closeAfterRead(input.fd, bytes);
+};
+
+export const stripOneNewline = (buffer: Buffer): Buffer =>
+  buffer.byteLength > 0 && buffer[buffer.byteLength - 1] === 0x0a
+    ? buffer.subarray(0, buffer.byteLength - 1)
+    : buffer;
+
+export const invalidUnicodeSecretMessage = 'invalid-secret: invalid-unicode';
+
+export const decodeNewPassphrase = (bytes: Buffer): string | undefined =>
+  isUtf8(bytes) ? bytes.toString('utf8') : undefined;
+
+const finish = (input: {
+  readonly value: Buffer;
+  readonly owned: Buffer;
+  readonly newPassphrase: boolean;
+}): SecretRead => {
+  if (input.newPassphrase && !isUtf8(input.value)) {
+    input.owned.fill(0);
+    return { kind: 'rejected', message: invalidUnicodeSecretMessage };
+  }
+  const held = Secret.adopt(Buffer.from(input.value));
+  input.owned.fill(0);
+  return held;
+};
+
+const chunkBytes = (chunk: unknown): Buffer =>
+  Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+
+export const readBounded = (
+  stream: Readable,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<Buffer> =>
+  new Promise((resolve, reject) => {
+    const owned = Buffer.alloc(limit);
+    let total = 0;
+    const take = (chunk: unknown): void => {
+      const bytes = chunkBytes(chunk);
+      total += bytes.copy(owned, total);
+      bytes.fill(0);
+      if (total >= limit) stream.destroy();
+    };
+    const abandon = (): void => {
+      stopWatching();
+      stream.off('data', take);
+      stream.pause();
+      owned.fill(0);
+      reject(new Error('the read was abandoned'));
+    };
+    stream.on('data', take);
+    const stopWatching = finished(stream, (error) => {
+      signal?.removeEventListener('abort', abandon);
+      stream.off('data', take);
+      if (total >= limit) resolve(owned);
+      else if (error === undefined || error === null) resolve(owned.subarray(0, total));
+      else {
+        owned.fill(0);
+        reject(error);
+      }
+    });
+    signal?.addEventListener('abort', abandon, { once: true });
+    stream.resume();
+  });
+
+const interruptByte = 0x03;
+const backspaceBytes = new Set([0x08, 0x7f]);
+
+const dropLastUtf8Character = (bytes: number[]): void => {
+  if (bytes.length === 0) return;
+  let index = bytes.length - 1;
+  while (index > 0 && (bytes[index]! & 0xc0) === 0x80) {
+    index -= 1;
+  }
+  bytes.length = index;
+};
+
+export const tooLongSecretMessage = 'invalid-secret: too-long';
+
+const cancelledSecret: SecretRejection = {
+  kind: 'rejected',
+  message: 'The secret input was cancelled.',
+};
+
+export const stillArrivingMessage =
+  'Typed input kept arriving at the prompt, so none of it was taken as the answer. Run the command again and type the answer after the prompt appears.';
+
+const stillArrivingSecret: SecretRejection = { kind: 'rejected', message: stillArrivingMessage };
+
+const unreadTerminalBytes = new WeakMap<Readable, Buffer>();
+
+const openPromptCounts = new WeakMap<Readable, number>();
+
+const pauseOnceNoReaderRemains = (stream: Readable): void => {
+  process.nextTick(() => {
+    if (
+      !openPromptCounts.has(stream) &&
+      stream.listenerCount('readable') === 0 &&
+      stream.listenerCount('data') === 0
+    ) {
+      stream.pause();
+    }
+  });
+};
+
+export const answerCallerRequestLines = async (
+  limit: number,
+  answer: (line: string) => Promise<void>,
+): Promise<void> => {
+  const stream: Readable = process.stdin;
+  if (stream instanceof ReadStream) return;
+  let buffered = Buffer.alloc(0);
+  try {
+    for await (const chunk of stream.iterator({ destroyOnReturn: false })) {
+      buffered = Buffer.concat([buffered, chunkBytes(chunk)]);
+      for (let newline = buffered.indexOf(0x0a); newline !== -1; newline = buffered.indexOf(0x0a)) {
+        const line = buffered.subarray(0, newline).toString('utf8');
+        buffered = buffered.subarray(newline + 1);
+        await answer(line);
+      }
+      if (buffered.byteLength > limit) return;
+    }
+  } finally {
+    pauseOnceNoReaderRemains(stream);
+  }
+};
+
+const nextTerminalChunk = async (stream: Readable): Promise<Buffer | undefined> => {
+  const iterator = stream.iterator({ destroyOnReturn: false });
+  try {
+    const next = await iterator.next();
+    return next.done === true ? undefined : chunkBytes(next.value);
+  } finally {
+    try {
+      await iterator.return?.();
+    } finally {
+      pauseOnceNoReaderRemains(stream);
+    }
+  }
+};
+
+const keepUnread = (stream: Readable, bytes: Buffer, from: number): void => {
+  if (from < bytes.byteLength) unreadTerminalBytes.set(stream, Buffer.from(bytes.subarray(from)));
+  bytes.fill(0);
+};
+
+export type ProtectedLineResult =
+  | { readonly kind: 'line'; readonly bytes: Buffer }
+  | { readonly kind: 'ended'; readonly bytes: Buffer }
+  | { readonly kind: 'limit'; readonly bytes: Buffer }
+  | { readonly kind: 'cancelled' };
+
+export type OwnedChunk =
+  | { readonly kind: 'chunk'; readonly bytes: Buffer }
+  | { readonly kind: 'ended' }
+  | { readonly kind: 'abandoned' };
+
+export const readOwnedChunk = (input: {
+  readonly stream: Readable;
+  readonly signal: AbortSignal;
+}): Promise<OwnedChunk> =>
+  new Promise((resolve, reject) => {
+    const { stream, signal } = input;
+    let settled = false;
+    let terminalEventObserved = false;
+    let deferredCleanup: NodeJS.Immediate | undefined;
+    let destructionCheck: NodeJS.Timeout | undefined;
+    const releaseTerminalListeners = () => {
+      if (deferredCleanup !== undefined) clearImmediate(deferredCleanup);
+      if (destructionCheck !== undefined) clearTimeout(destructionCheck);
+      deferredCleanup = undefined;
+      destructionCheck = undefined;
+      stream.off('close', onClosed);
+      stream.off('error', onError);
+    };
+    const observeDestruction = () => {
+      if (destructionCheck !== undefined || deferredCleanup !== undefined) return;
+      if (!stream.closed && (!settled || stream.destroyed)) {
+        destructionCheck = setTimeout(() => {
+          destructionCheck = undefined;
+          observeDestruction();
+        }, 10);
+        if (settled) destructionCheck.unref();
+        return;
+      }
+      if (!settled) {
+        onEnded();
+        return;
+      }
+      deferredCleanup = setImmediate(releaseTerminalListeners);
+    };
+    const settle = (finish: () => void) => {
+      if (settled) return;
+      settled = true;
+      destructionCheck?.unref();
+      stream.off('readable', onReadable);
+      stream.off('end', onEnded);
+      signal.removeEventListener('abort', onAbort);
+      pauseOnceNoReaderRemains(stream);
+      if (terminalEventObserved || (!stream.destroyed && stream.errored === null)) {
+        releaseTerminalListeners();
+      } else observeDestruction();
+      finish();
+    };
+    const take = () => {
+      if (settled) return;
+      try {
+        const chunk: unknown = stream.read();
+        if (chunk === null) {
+          observeDestruction();
+          return;
+        }
+        const bytes = chunkBytes(chunk);
+        if (settled) {
+          bytes.fill(0);
+          return;
+        }
+        const failure = stream.errored;
+        if (failure !== null) {
+          bytes.fill(0);
+          settle(() => reject(failure));
+          return;
+        }
+        if (stream.destroyed) {
+          bytes.fill(0);
+          observeDestruction();
+          return;
+        }
+        settle(() => resolve({ kind: 'chunk', bytes }));
+      } catch (cause) {
+        settle(() => reject(cause));
+      }
+    };
+    const onReadable = () => {
+      take();
+    };
+    const onEnded = () => {
+      if (stream.destroyed && !stream.closed) {
+        observeDestruction();
+        return;
+      }
+      const failure = stream.errored;
+      settle(() => (failure === null ? resolve({ kind: 'ended' }) : reject(failure)));
+    };
+    const onClosed = () => {
+      terminalEventObserved = true;
+      releaseTerminalListeners();
+      onEnded();
+    };
+    const onError = (cause: unknown) => {
+      terminalEventObserved = true;
+      releaseTerminalListeners();
+      settle(() => reject(cause));
+    };
+    const onAbort = () => settle(() => resolve({ kind: 'abandoned' }));
+    stream.on('error', onError);
+    stream.on('close', onClosed);
+    stream.on('end', onEnded);
+    stream.on('readable', onReadable);
+    signal.addEventListener('abort', onAbort);
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    if (stream.errored !== null) {
+      settle(() => reject(stream.errored));
+      return;
+    }
+    if (stream.destroyed || stream.readableEnded) {
+      onEnded();
+      return;
+    }
+    take();
+  });
+
+const scanProtectedLine = async (
+  stream: Readable,
+  limit: number,
+  owned: { readonly signal: AbortSignal } | undefined,
+): Promise<ProtectedLineResult> => {
+  const collected: number[] = [];
+  const taken = (kind: 'line' | 'ended' | 'limit'): ProtectedLineResult => {
+    const result = { kind, bytes: Buffer.from(collected) };
+    if (owned !== undefined) collected.fill(0);
+    return result;
+  };
+  let bytes = unreadTerminalBytes.get(stream) ?? Buffer.alloc(0);
+  unreadTerminalBytes.delete(stream);
+  try {
+    for (;;) {
+      for (let index = 0; index < bytes.byteLength; index += 1) {
+        const value = bytes[index]!;
+        if (value === interruptByte) {
+          bytes.fill(0);
+          collected.fill(0);
+          return { kind: 'cancelled' };
+        }
+        if (value === 0x0a || value === 0x0d) {
+          keepUnread(stream, bytes, index + 1);
+          return taken('line');
+        }
+        if (backspaceBytes.has(value)) {
+          dropLastUtf8Character(collected);
+          continue;
+        }
+        collected.push(value);
+        if (collected.length >= limit) {
+          if (owned === undefined) keepUnread(stream, bytes, index + 1);
+          else bytes.fill(0);
+          return taken('limit');
+        }
+      }
+      bytes.fill(0);
+      if (owned === undefined) {
+        const chunk = await nextTerminalChunk(stream);
+        if (chunk === undefined) return taken('ended');
+        bytes = chunk;
+        continue;
+      }
+      const next = await readOwnedChunk({ stream, signal: owned.signal });
+      if (next.kind === 'abandoned') {
+        collected.fill(0);
+        return { kind: 'cancelled' };
+      }
+      if (next.kind === 'ended') return taken('ended');
+      bytes = next.bytes;
+    }
+  } catch (cause) {
+    if (owned !== undefined) {
+      bytes.fill(0);
+      collected.fill(0);
+    }
+    throw cause;
+  }
+};
+
+export const readProtectedLine = async (
+  stream: Readable,
+  limit: number,
+  interrupted?: AbortSignal,
+): Promise<Buffer | typeof cancelledSecret> => {
+  const scanned = await scanProtectedLine(
+    stream,
+    limit,
+    interrupted === undefined ? undefined : { signal: interrupted },
+  );
+  return scanned.kind === 'cancelled' ? cancelledSecret : scanned.bytes;
+};
+
+export const readOwnedProtectedLine = (input: {
+  readonly stream: Readable;
+  readonly limit: number;
+  readonly signal: AbortSignal;
+}): Promise<ProtectedLineResult> =>
+  scanProtectedLine(input.stream, input.limit, { signal: input.signal });
+
+export const discardUnreadTerminalBytes = (stream: Readable): void => {
+  unreadTerminalBytes.get(stream)?.fill(0);
+  unreadTerminalBytes.delete(stream);
+};
+
+const unreadableSecretMessage =
+  'The secret could not be read. Pass the secret on stdin or with --secret-fd.';
+
+export interface TerminalRefusals {
+  readonly unavailable: string;
+  readonly unreadable: string;
+}
+
+const secretOptionRefusals: TerminalRefusals = {
+  unavailable: 'A protected terminal is required. Pass the secret on stdin or with --secret-fd.',
+  unreadable: unreadableSecretMessage,
+};
+
+export interface InputRefusals {
+  readonly descriptorUnreadable: string;
+  readonly stdinUnreadable: string;
+}
+
+const secretInputRefusals: InputRefusals = {
+  descriptorUnreadable: unreadableSecretDescriptorMessage,
+  stdinUnreadable: unreadableSecretMessage,
+};
+
+export interface TerminalWait {
+  readonly milliseconds: number;
+  readonly message: string;
+}
+
+const readWaitedLine = async (
+  stream: Readable,
+  limit: number,
+  wait: TerminalWait,
+  interrupted: AbortSignal,
+): Promise<Buffer | SecretRejection> => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), wait.milliseconds);
+  const abort = (): void => controller.abort();
+  interrupted.addEventListener('abort', abort, { once: true });
+  try {
+    const scanned = await readOwnedProtectedLine({ stream, limit, signal: controller.signal });
+    if (scanned.kind !== 'cancelled') return scanned.bytes;
+    if (!controller.signal.aborted) return cancelledSecret;
+    return { kind: 'rejected', message: wait.message };
+  } finally {
+    clearTimeout(timer);
+    interrupted.removeEventListener('abort', abort);
+  }
+};
+
+const readTerminalLine = (input: {
+  readonly stream: Readable;
+  readonly limit: number;
+  readonly wait: TerminalWait | undefined;
+  readonly unreadable: SecretRejection;
+}): Effect.Effect<Buffer | SecretRejection> =>
+  Effect.callback<Buffer | SecretRejection>((resume) => {
+    const interrupted = new AbortController();
+    const read = (
+      input.wait === undefined
+        ? readProtectedLine(input.stream, input.limit, interrupted.signal)
+        : readWaitedLine(input.stream, input.limit, input.wait, interrupted.signal)
+    ).catch((): SecretRejection => input.unreadable);
+    void read.then((line) => resume(Effect.succeed(line)));
+    return Effect.promise(async () => {
+      interrupted.abort();
+      const late = await read;
+      if (Buffer.isBuffer(late)) late.fill(0);
+    });
+  });
+
+const readBuffer = (
+  read: () => Promise<Buffer | SecretRead>,
+  unreadable: string,
+): Effect.Effect<Buffer | SecretRead> =>
+  Effect.matchEffect(
+    Effect.tryPromise({
+      try: read,
+      catch: (): SecretRead => ({ kind: 'rejected', message: unreadable }),
+    }),
+    {
+      onFailure: (failure) => Effect.succeed(failure),
+      onSuccess: (buffer) => Effect.succeed(buffer),
+    },
+  );
+
+export const wipedOnFailure =
+  (held: { readonly wipe: () => void }) =>
+  <A>(next: Effect.Effect<A>): Effect.Effect<A> =>
+    next.pipe(
+      Effect.onExit((exit) =>
+        Effect.sync(() => {
+          if (exit._tag === 'Failure') held.wipe();
+        }),
+      ),
+    );
+
+export const rawTerminalAvailable = (stream: SecretInputStream): boolean =>
+  typeof stream.setRawMode === 'function';
+
+export const processSecretInput = (): SecretInputStream => {
+  const stream = process.stdin;
+  if (stream.isTTY === true && typeof stream.setRawMode !== 'function') {
+    throw new TypeError('stdin cannot disable echo');
+  }
+  return stream as SecretInputStream;
+};
+
+export const processStdinIsTerminal = (): boolean => process.stdin.isTTY === true;
+
+export interface ControllingTerminal {
+  readonly input: SecretInputStream;
+  readonly output: Writable;
+  readonly release: () => void;
+}
+
+export type OpenControllingTerminal = () => ControllingTerminal | undefined;
+
+const controllingTerminalPath = '/dev/tty';
+
+const openTerminalDescriptor = (flags: number): number | undefined => {
+  try {
+    return openSync(controllingTerminalPath, flags);
+  } catch {
+    return undefined;
+  }
+};
+
+export const openControllingTerminal: OpenControllingTerminal = () => {
+  const readable = openTerminalDescriptor(constants.O_RDONLY);
+  if (readable === undefined) return undefined;
+  const writable = openTerminalDescriptor(constants.O_WRONLY);
+  if (writable === undefined) {
+    closeSync(readable);
+    return undefined;
+  }
+  let input: ReadStream;
+  try {
+    input = new ReadStream(readable);
+  } catch {
+    closeSync(readable);
+    closeSync(writable);
+    return undefined;
+  }
+  let output: WriteStream;
+  try {
+    output = new WriteStream(writable);
+  } catch {
+    input.destroy();
+    closeSync(writable);
+    return undefined;
+  }
+  return {
+    input,
+    output,
+    release: () => {
+      input.destroy();
+      output.destroy();
+    },
+  };
+};
+
+const terminalModeSwitched = (stream: SecretInputStream, raw: boolean): boolean => {
+  if (!rawTerminalAvailable(stream)) return false;
+  try {
+    stream.setRawMode?.(raw);
+  } catch {
+    return false;
+  }
+  return stream.isRaw === raw;
+};
+
+const whileTerminalPromptOpen = <A>(stream: Readable, use: Effect.Effect<A>): Effect.Effect<A> =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      openPromptCounts.set(stream, (openPromptCounts.get(stream) ?? 0) + 1);
+    }),
+    () => use,
+    () =>
+      Effect.sync(() => {
+        const open = (openPromptCounts.get(stream) ?? 0) - 1;
+        if (open > 0) openPromptCounts.set(stream, open);
+        else openPromptCounts.delete(stream);
+        pauseOnceNoReaderRemains(stream);
+      }),
+  );
+
+const inRawModeUntilTermination = <A>(input: {
+  readonly stream: SecretInputStream;
+  readonly restore: 'required' | 'checked';
+  readonly use: (raw: boolean) => Effect.Effect<A>;
+  readonly settled: (exit: Exit.Exit<A>) => void;
+}): Effect.Effect<A> =>
+  Effect.suspend(() => {
+    const { stream } = input;
+    const prior = stream.isRaw === true;
+    return exitingOnTermination(
+      Effect.acquireUseRelease(
+        Effect.sync(() => terminalModeSwitched(stream, true)),
+        input.use,
+        (raw) =>
+          Effect.sync(() => {
+            if (raw && input.restore === 'required') stream.setRawMode?.(prior);
+            else terminalModeSwitched(stream, prior);
+          }),
+      ).pipe(Effect.onExit((exit) => Effect.sync(() => input.settled(exit)))),
+    );
+  });
+
+type UnsettledDrain = 'interrupted' | 'still-arriving';
+
+type TypedAhead<B> =
+  | { readonly kind: 'keep' }
+  | { readonly kind: 'discard'; readonly refused: (drained: UnsettledDrain) => B };
+
+interface PromptedRead<A> {
+  readonly kind: 'read' | 'interrupted-before-prompt';
+  readonly value: A;
+}
+
+const loopTurn = Effect.promise(
+  () =>
+    new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    }),
+);
+
+const zeroedBuffered = (stream: Readable): 'settled' | 'interrupted' => {
+  discardUnreadTerminalBytes(stream);
+  let interrupted = false;
+  for (let chunk: unknown = stream.read(); chunk !== null; chunk = stream.read()) {
+    const bytes = chunkBytes(chunk);
+    if (bytes.includes(interruptByte)) interrupted = true;
+    bytes.fill(0);
+  }
+  return interrupted ? 'interrupted' : 'settled';
+};
+
+const promptedRead = <A, B>(input: {
+  readonly stream: SecretInputStream;
+  readonly output: Writable;
+  readonly prompt: string;
+  readonly typedAhead: TypedAhead<B>;
+  readonly read: Effect.Effect<A>;
+}): Effect.Effect<PromptedRead<A | B>> => {
+  const write = Effect.sync(() => {
+    input.output.write(input.prompt);
+  });
+  const read = Effect.map(input.read, (value): PromptedRead<A | B> => ({ kind: 'read', value }));
+  const { typedAhead } = input;
+  if (typedAhead.kind === 'keep') return Effect.andThen(write, read);
+  const refused = (drained: UnsettledDrain): PromptedRead<A | B> => ({
+    kind: 'interrupted-before-prompt',
+    value: typedAhead.refused(drained),
+  });
+  discardUnreadTerminalBytes(input.stream);
+  return Effect.flatMap(zeroedUntilQuiet(input.stream), (drained) =>
+    drained === 'settled'
+      ? Effect.andThen(
+          Effect.andThen(write, loopTurn),
+          Effect.suspend(() =>
+            zeroedBuffered(input.stream) === 'settled'
+              ? read
+              : Effect.succeed(refused('interrupted')),
+          ),
+        )
+      : Effect.succeed(refused(drained)),
+  );
+};
+
+export const withProtectedTerminalPrompt = <A, B>(input: {
+  readonly stream: SecretInputStream;
+  readonly output: Writable;
+  readonly prompt: string;
+  readonly refusal: B;
+  readonly typedAhead: TypedAhead<B>;
+  readonly read: Effect.Effect<A>;
+  readonly discard: (read: A) => void;
+}): Effect.Effect<A | B> =>
+  Effect.suspend(() => {
+    const { stream } = input;
+    let completed: { readonly read: A } | undefined;
+    return whileTerminalPromptOpen(
+      stream,
+      inRawModeUntilTermination({
+        stream,
+        restore: 'required',
+        use: (raw): Effect.Effect<PromptedRead<A | B>> =>
+          raw
+            ? promptedRead({
+                ...input,
+                read: Effect.tap(input.read, (read) =>
+                  Effect.sync(() => {
+                    completed = { read };
+                  }),
+                ),
+              })
+            : Effect.succeed({ kind: 'read', value: input.refusal }),
+        settled: (exit) => {
+          if (exit._tag !== 'Failure') return;
+          discardUnreadTerminalBytes(stream);
+          if (completed !== undefined) input.discard(completed.read);
+        },
+      }),
+    ).pipe(
+      Effect.map((prompted): A | B => {
+        if (prompted.kind === 'interrupted-before-prompt') stream.destroy();
+        return prompted.value;
+      }),
+    );
+  });
+
+export type EchoedAnswer =
+  | { readonly kind: 'answered'; readonly answer: string }
+  | { readonly kind: 'declined' }
+  | { readonly kind: 'unreadable' };
+
+const endOfInputByte = 0x04;
+const lineEndBytes = new Set([0x0a, 0x0d]);
+
+const printableByte = (value: number): boolean => value >= 0x20 && value <= 0x7e;
+
+const echoedLine = (input: {
+  readonly stream: Readable;
+  readonly output: Writable;
+  readonly echoLimit: number;
+  readonly byteLimit: number;
+}): Effect.Effect<EchoedAnswer> =>
+  Effect.callback<EchoedAnswer>((resume) => {
+    const controller = new AbortController();
+    const collected: number[] = [];
+    let echoed = 0;
+    let overflowed = false;
+    const finished = (): EchoedAnswer => {
+      input.output.write('\n');
+      const whole = !overflowed && echoed === collected.length;
+      const answer = Buffer.from(collected).toString('utf8').trim();
+      collected.fill(0);
+      return whole ? { kind: 'answered', answer } : { kind: 'declined' };
+    };
+    const declined = (): EchoedAnswer => {
+      input.output.write('\n');
+      collected.fill(0);
+      return { kind: 'declined' };
+    };
+    const taken = (value: number): EchoedAnswer | undefined => {
+      if (value === interruptByte || value === endOfInputByte) return declined();
+      if (lineEndBytes.has(value)) return finished();
+      if (backspaceBytes.has(value)) {
+        if (collected.pop() !== undefined && echoed > collected.length) {
+          echoed -= 1;
+          input.output.write('\b \b');
+        }
+        return undefined;
+      }
+      if (collected.length >= input.byteLimit) {
+        overflowed = true;
+        return undefined;
+      }
+      collected.push(value);
+      if (printableByte(value) && echoed === collected.length - 1 && echoed < input.echoLimit) {
+        echoed += 1;
+        input.output.write(String.fromCharCode(value));
+      }
+      return undefined;
+    };
+    const read = (async (): Promise<EchoedAnswer> => {
+      for (;;) {
+        const next = await readOwnedChunk({ stream: input.stream, signal: controller.signal });
+        if (next.kind !== 'chunk') {
+          collected.fill(0);
+          return { kind: 'declined' };
+        }
+        try {
+          for (const value of next.bytes) {
+            const answer = taken(value);
+            if (answer !== undefined) return answer;
+          }
+        } finally {
+          next.bytes.fill(0);
+        }
+      }
+    })().catch((): EchoedAnswer => {
+      collected.fill(0);
+      return { kind: 'unreadable' };
+    });
+    void read.then((answer) => resume(Effect.succeed(answer)));
+    return Effect.promise(async () => {
+      controller.abort();
+      await read;
+    });
+  });
+
+export const inRawTerminalMode = <A>(
+  stream: SecretInputStream,
+  unavailable: A,
+  use: Effect.Effect<A>,
+): Effect.Effect<A> =>
+  Effect.suspend(() => {
+    const prior = stream.isRaw === true;
+    return whileTerminalPromptOpen(
+      stream,
+      inRawModeUntilTermination({
+        stream,
+        restore: 'checked',
+        use: (raw) => (raw ? use : Effect.succeed(unavailable)),
+        settled: () => undefined,
+      }),
+    ).pipe(Effect.map((result) => ((stream.isRaw === true) === prior ? result : unavailable)));
+  });
+
+export const drainTypedAhead = (stream: SecretInputStream): Effect.Effect<DrainedTerminal> =>
+  Effect.suspend(() => {
+    discardUnreadTerminalBytes(stream);
+    return zeroedUntilQuiet(stream);
+  });
+
+export const echoedAnswerAfterPrompt = (input: {
+  readonly stream: SecretInputStream;
+  readonly output: Writable;
+  readonly prompt: string;
+  readonly echoLimit: number;
+  readonly byteLimit: number;
+}): Effect.Effect<EchoedAnswer> =>
+  Effect.andThen(
+    Effect.andThen(
+      Effect.sync(() => {
+        input.output.write(input.prompt);
+      }),
+      loopTurn,
+    ),
+    Effect.suspend(() =>
+      zeroedBuffered(input.stream) === 'settled'
+        ? echoedLine(input)
+        : Effect.sync((): EchoedAnswer => {
+            input.stream.destroy();
+            return { kind: 'declined' };
+          }),
+    ),
+  );
+
+export const readRawTerminalLine = (input: {
+  readonly stream: SecretInputStream;
+  readonly output: Writable;
+  readonly prompt: string;
+  readonly limit: number;
+  readonly wait: TerminalWait | undefined;
+  readonly refusals: TerminalRefusals;
+  readonly typedAhead: 'keep' | 'discard';
+}): Effect.Effect<Buffer | SecretRejection> =>
+  withProtectedTerminalPrompt({
+    stream: input.stream,
+    output: input.output,
+    prompt: input.prompt,
+    refusal: { kind: 'rejected', message: input.refusals.unavailable } satisfies SecretRejection,
+    typedAhead:
+      input.typedAhead === 'keep'
+        ? { kind: 'keep' }
+        : {
+            kind: 'discard',
+            refused: (drained) =>
+              drained === 'still-arriving' ? stillArrivingSecret : cancelledSecret,
+          },
+    read: readTerminalLine({
+      stream: input.stream,
+      limit: input.limit,
+      wait: input.wait,
+      unreadable: { kind: 'rejected', message: input.refusals.unreadable },
+    }),
+    discard: (read) => {
+      if (Buffer.isBuffer(read)) read.fill(0);
+    },
+  });
+
+const leastTerminalQuietMilliseconds = 50;
+const terminalSettleLimitMilliseconds = 1000;
+let terminalQuietMilliseconds = leastTerminalQuietMilliseconds;
+
+export const widenTerminalQuietWindow = (milliseconds: number): void => {
+  if (!Number.isFinite(milliseconds)) throw new RangeError('the quiet window must be finite');
+  terminalQuietMilliseconds = Math.min(
+    Math.max(milliseconds, leastTerminalQuietMilliseconds),
+    terminalSettleLimitMilliseconds / 2,
+  );
+};
+
+type TerminalInputDrain = 'settled' | 'interrupted' | 'still-arriving' | 'unreadable';
+
+export type DrainedTerminal = Exclude<TerminalInputDrain, 'unreadable'>;
+
+const zeroedUntilQuiet = (stream: Readable): Effect.Effect<DrainedTerminal> =>
+  Effect.callback<DrainedTerminal>((resume) => {
+    let interrupted = false;
+    let quiet: NodeJS.Timeout | undefined;
+    const stop = (): void => {
+      clearTimeout(quiet);
+      clearTimeout(limit);
+      stream.off('readable', drain);
+      stream.off('error', settle);
+      stream.off('end', settle);
+      pauseOnceNoReaderRemains(stream);
+    };
+    const finish = (drained: DrainedTerminal): void => {
+      stop();
+      resume(Effect.succeed(interrupted ? 'interrupted' : drained));
+    };
+    const settle = (): void => finish('settled');
+    const drain = (): void => {
+      for (let chunk: unknown = stream.read(); chunk !== null; chunk = stream.read()) {
+        const bytes = chunkBytes(chunk);
+        if (bytes.includes(interruptByte)) interrupted = true;
+        bytes.fill(0);
+      }
+      clearTimeout(quiet);
+      quiet = setTimeout(() => {
+        quiet = setTimeout(settle, 0);
+      }, terminalQuietMilliseconds);
+    };
+    const limit = setTimeout(() => finish('still-arriving'), terminalSettleLimitMilliseconds);
+    stream.on('error', settle);
+    stream.on('end', settle);
+    stream.on('readable', drain);
+    drain();
+    return Effect.sync(stop);
+  });
+
+export const readCommandSecret = (input: {
+  readonly stdin: SecretInputStream;
+  readonly stderr: Writable;
+  readonly stdinIsTTY: boolean;
+  readonly secretFd: number | undefined;
+  readonly login: boolean;
+  readonly newPassphrase?: boolean;
+  readonly prompt?: string;
+  readonly readFileDescriptor: ReadFileDescriptor;
+  readonly readLimit: number;
+  readonly terminalWait?: TerminalWait;
+  readonly terminalRefusals?: TerminalRefusals;
+  readonly inputRefusals?: InputRefusals;
+}): Effect.Effect<SecretRead> =>
+  Effect.gen(function* () {
+    const newPassphrase = input.newPassphrase === true;
+    const inputRefusals = input.inputRefusals ?? secretInputRefusals;
+    const overflow = (owned: Buffer): SecretRead => {
+      owned.fill(0);
+      return {
+        kind: 'rejected',
+        message: input.login
+          ? tooLongSecretMessage
+          : 'The credential is not accepted by the protocol.',
+      };
+    };
+    if (input.secretFd !== undefined) {
+      const secretFd = input.secretFd;
+      return yield* Effect.sync(() => {
+        try {
+          const owned = input.readFileDescriptor({ fd: secretFd, limit: input.readLimit + 1 });
+          if (owned.byteLength > input.readLimit) return overflow(owned);
+          return finish({ value: stripOneNewline(owned), owned, newPassphrase });
+        } catch {
+          return {
+            kind: 'rejected' as const,
+            message: inputRefusals.descriptorUnreadable,
+          };
+        }
+      });
+    }
+    if (input.stdinIsTTY) {
+      const owned = yield* readRawTerminalLine({
+        stream: input.stdin,
+        output: input.stderr,
+        prompt: input.prompt ?? 'Credential: ',
+        limit: input.readLimit + 1,
+        wait: input.terminalWait,
+        typedAhead: 'keep',
+        refusals: input.terminalRefusals ?? secretOptionRefusals,
+      });
+      if (!Buffer.isBuffer(owned)) return owned;
+      if (owned.byteLength > input.readLimit) return overflow(owned);
+      return finish({ value: owned, owned, newPassphrase });
+    }
+    const owned = yield* readBuffer(
+      () => readBounded(input.stdin, input.readLimit + 1),
+      inputRefusals.stdinUnreadable,
+    );
+    if (Buffer.isBuffer(owned) && owned.byteLength > input.readLimit) return overflow(owned);
+    return Buffer.isBuffer(owned)
+      ? finish({ value: stripOneNewline(owned), owned, newPassphrase })
+      : owned;
+  });

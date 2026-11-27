@@ -1,0 +1,142 @@
+import { Effect } from 'effect';
+import type { ProductDatabaseResource, StorageTransactionError } from '@stendar/control/resources';
+import { readEnrollmentClaim } from './claims.js';
+import { lookupConnectionsIdempotencyBinding } from './idempotency.js';
+import {
+  CONNECTION_ENROLLMENT_REQUEST_RECORD_TYPE,
+  CONNECTION_RECORD_TYPE,
+  ConnectionIdSchema,
+  ConnectionsStoredFactError,
+  EnrollmentRequestIdSchema,
+  type ConnectionsPrincipal,
+} from './index.js';
+import type { ConnectionsPersistenceAccess } from './persistence.js';
+import type { ConnectionReads } from './read-programs.js';
+import { requesterOf, type EnrollmentRequests } from './request-programs.js';
+import { readEnrollmentRequest } from './requests.js';
+
+export const CONNECTIONS_RECORD_TYPES = [
+  CONNECTION_ENROLLMENT_REQUEST_RECORD_TYPE,
+  CONNECTION_RECORD_TYPE,
+] as const;
+
+export type ConnectionsRecordType = (typeof CONNECTIONS_RECORD_TYPES)[number];
+
+export const isConnectionsRecordType = (recordType: string): recordType is ConnectionsRecordType =>
+  CONNECTIONS_RECORD_TYPES.some((candidate) => candidate === recordType);
+
+export interface ConnectionsRecordReference {
+  readonly recordType: ConnectionsRecordType;
+  readonly recordId: string;
+}
+
+export type ConnectionsRecoveryResult =
+  | ({ readonly kind: 'recovered'; readonly version: number } & ConnectionsRecordReference)
+  | { readonly kind: 'unknown' };
+
+export interface ConnectionsRecovery {
+  readonly recover: (input: {
+    readonly principal: ConnectionsPrincipal;
+    readonly operationId: string;
+    readonly operationContractDigest: string;
+    readonly idempotencyKey: string;
+  }) => Effect.Effect<ConnectionsRecoveryResult, StorageTransactionError>;
+  readonly visibleVersion: (input: {
+    readonly principal: ConnectionsPrincipal;
+    readonly record: ConnectionsRecordReference;
+  }) => Effect.Effect<number | null, StorageTransactionError>;
+  readonly observeRecordVersion: (record: {
+    readonly recordType: string;
+    readonly recordId: string;
+  }) => Effect.Effect<number, StorageTransactionError>;
+}
+
+export const makeConnectionsRecovery = (dependencies: {
+  readonly resource: ProductDatabaseResource;
+  readonly access: ConnectionsPersistenceAccess;
+  readonly requests: Pick<EnrollmentRequests, 'read'>;
+  readonly reads: Pick<ConnectionReads, 'read' | 'currentVersion'>;
+}): ConnectionsRecovery => {
+  const { resource, access, requests, reads } = dependencies;
+
+  const boundRecord = (input: Parameters<ConnectionsRecovery['recover']>[0]) =>
+    resource.read((context) =>
+      Effect.sync((): ConnectionsRecordReference | null => {
+        const binding = lookupConnectionsIdempotencyBinding(context, {
+          access,
+          principal: requesterOf(input.principal),
+          workspaceId: input.principal.workspaceId,
+          operationContractDigest: input.operationContractDigest,
+          idempotencyKey: input.idempotencyKey,
+        });
+        if (binding === null || binding.operationId !== input.operationId) return null;
+        const target = binding.target;
+        switch (target.kind) {
+          case 'enrollment_request':
+            return { recordType: CONNECTION_ENROLLMENT_REQUEST_RECORD_TYPE, recordId: target.id };
+          case 'claim': {
+            const claim = readEnrollmentClaim(context, { access, claimId: target.id });
+            if (claim === null) {
+              throw new ConnectionsStoredFactError({
+                fact: 'idempotency_binding',
+                id: input.idempotencyKey,
+              });
+            }
+            return {
+              recordType: CONNECTION_ENROLLMENT_REQUEST_RECORD_TYPE,
+              recordId: claim.requestId,
+            };
+          }
+          case 'connection':
+            return { recordType: CONNECTION_RECORD_TYPE, recordId: target.id };
+          default: {
+            const unexpected: never = target;
+            throw new TypeError(`unexpected idempotency target: ${JSON.stringify(unexpected)}`);
+          }
+        }
+      }),
+    );
+
+  const visibleVersion: ConnectionsRecovery['visibleVersion'] = ({ principal, record }) =>
+    record.recordType === CONNECTION_ENROLLMENT_REQUEST_RECORD_TYPE
+      ? Effect.map(
+          requests.read({ principal, requestId: record.recordId }),
+          (request) => request?.version ?? null,
+        )
+      : Effect.map(reads.read({ principal, connectionId: record.recordId }), (connection) =>
+          connection.kind === 'unknown' ? null : connection.connection.version,
+        );
+
+  const recover: ConnectionsRecovery['recover'] = (input) =>
+    Effect.gen(function* () {
+      const record = yield* boundRecord(input);
+      if (record === null) return { kind: 'unknown' as const };
+      const version = yield* visibleVersion({ principal: input.principal, record });
+      return version === null
+        ? { kind: 'unknown' as const }
+        : { kind: 'recovered' as const, ...record, version };
+    });
+
+  const observeRecordVersion: ConnectionsRecovery['observeRecordVersion'] = (record) => {
+    if (record.recordType === CONNECTION_RECORD_TYPE) {
+      const connectionId = ConnectionIdSchema.safeParse(record.recordId);
+      return connectionId.success
+        ? Effect.map(
+            reads.currentVersion({ connectionId: connectionId.data }),
+            (version) => version ?? 0,
+          )
+        : Effect.succeed(0);
+    }
+    const requestId = EnrollmentRequestIdSchema.safeParse(record.recordId);
+    if (record.recordType !== CONNECTION_ENROLLMENT_REQUEST_RECORD_TYPE || !requestId.success) {
+      return Effect.succeed(0);
+    }
+    return resource.read((context) =>
+      Effect.sync(
+        () => readEnrollmentRequest(context, { access, requestId: requestId.data })?.version ?? 0,
+      ),
+    );
+  };
+
+  return { recover, visibleVersion, observeRecordVersion };
+};

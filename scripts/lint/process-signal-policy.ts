@@ -1,0 +1,293 @@
+import { listedOwner, reasonedOwnerSchema } from './owner-modules.ts';
+import {
+  firstOption,
+  type Node,
+  type NodeOf,
+  type Plugin,
+  type SourceCode,
+  type Variable,
+} from './plugin-api.ts';
+import {
+  binding,
+  fileUrl,
+  globalIdentifier,
+  memberName,
+  moduleName,
+  outermost,
+  specifierName,
+  staticString,
+  unwrapped,
+  valueReference,
+} from './scope-binding.ts';
+
+const processModules: ReadonlySet<unknown> = new Set(['process', 'node:process']);
+const globalObjects = ['globalThis', 'global'];
+const loaderMembers: ReadonlySet<unknown> = new Set(['require', 'getBuiltinModule']);
+const forwarders: ReadonlySet<unknown> = new Set(['call', 'apply']);
+const loaderProperties: ReadonlySet<unknown> = new Set(['resolve', 'cache', 'main']);
+const loaderOwners = ['module', ...globalObjects];
+const exportedGlobals = ['process', ...globalObjects];
+const processMembers: ReadonlySet<unknown> = new Set([
+  'kill',
+  'default',
+  'getBuiltinModule',
+  'mainModule',
+]);
+const globalMembers: ReadonlySet<unknown> = new Set(['process']);
+const propertyReaders: ReadonlySet<unknown> = new Set([
+  'spyOn',
+  'vi.spyOn',
+  'Object.defineProperty',
+  'Object.getOwnPropertyDescriptor',
+  'Reflect.defineProperty',
+  'Reflect.deleteProperty',
+  'Reflect.get',
+  'Reflect.getOwnPropertyDescriptor',
+  'Reflect.has',
+  'Reflect.set',
+]);
+
+const messages = {
+  signal:
+    'Found {{what}} outside the process-signal owner. Use processRunning, signalProcess, signalProcessGroup, stopProcess or stopChild from @stendar/control/resources/process-signal: they read the process state instead of signal 0, which a zombie still answers, signal only a process whose recorded start time still matches, signal a group only while it is still ours, and never signal a child by PID after its exit was seen. A suppression comment is not the fix.',
+};
+
+type Property = Extract<NodeOf<'ObjectPattern'>['properties'][number], { type: 'Property' }>;
+
+function propertyKey(property: Property, sourceCode: SourceCode): string | null | undefined {
+  if (!property.computed && property.key.type === 'Identifier') return property.key.name;
+  return staticString(property.key, sourceCode);
+}
+
+function calleePath(node: Node | null | undefined): string | undefined {
+  const callee = unwrapped(node);
+  if (callee?.type === 'Identifier') return callee.name;
+  if (callee?.type !== 'MemberExpression' || callee.computed) return undefined;
+  const object = unwrapped(callee.object);
+  if (object?.type !== 'Identifier' || callee.property.type !== 'Identifier') return undefined;
+  return `${object.name}.${callee.property.name}`;
+}
+
+const plugin: Plugin = {
+  meta: { name: 'process-signal-policy' },
+  rules: {
+    'signal-owner': {
+      meta: { type: 'problem', schema: [reasonedOwnerSchema], messages },
+      create(context) {
+        if (listedOwner(firstOption(context)?.owners, context.filename)) return {};
+        const sourceCode = context.sourceCode;
+        const processBindings = new Set<Variable>();
+        const report = (node: Node, what: string) =>
+          context.report({ node, messageId: 'signal', data: { what } });
+        const processReference = (node: Node | null | undefined): boolean => {
+          if (globalIdentifier(node, ['process'], sourceCode)) return true;
+          if (node?.type !== 'Identifier') return false;
+          const variable = binding(node, sourceCode);
+          return variable !== undefined && processBindings.has(variable);
+        };
+        const checkPattern = (
+          pattern: NodeOf<'ObjectPattern'>,
+          owner: string,
+          forbidden: ReadonlySet<unknown>,
+        ) => {
+          for (const property of pattern.properties) {
+            if (property.type !== 'Property') {
+              report(property, `a rest copy of ${owner}`);
+              continue;
+            }
+            const key = propertyKey(property, sourceCode);
+            if (key === undefined) report(property, `a ${owner} member this rule cannot read`);
+            else if (forbidden.has(key)) report(property, `${key} taken out of ${owner}`);
+          }
+        };
+        const checkReader = (
+          call: NodeOf<'CallExpression'>,
+          owner: string,
+          forbidden: ReadonlySet<unknown>,
+        ) => {
+          const key =
+            call.arguments[1] === undefined
+              ? undefined
+              : staticString(call.arguments[1], sourceCode);
+          if (key === undefined) report(call, `a ${owner} member this rule cannot read`);
+          else if (forbidden.has(key))
+            report(call, `${owner}.${String(key)} read by ${String(calleePath(call.callee))}`);
+        };
+        const checkUse = (
+          node: Node,
+          owner: string,
+          forbidden: ReadonlySet<unknown>,
+          onMember: (member: NodeOf<'MemberExpression'>, name: string) => void,
+        ) => {
+          const outer = outermost(node);
+          const parent = outer.parent;
+          if (parent?.type === 'MemberExpression' && parent.object === outer) {
+            const name = memberName(parent, sourceCode);
+            if (name === undefined) report(parent, `a ${owner} member this rule cannot read`);
+            else if (typeof name === 'string' && forbidden.has(name)) onMember(parent, name);
+            return;
+          }
+          if (parent?.type === 'UnaryExpression' && parent.operator === 'typeof') return;
+          if (
+            parent?.type === 'VariableDeclarator' &&
+            parent.init === outer &&
+            parent.id.type === 'ObjectPattern'
+          ) {
+            checkPattern(parent.id, owner, forbidden);
+            return;
+          }
+          if (
+            parent?.type === 'CallExpression' &&
+            parent.arguments[0] === outer &&
+            propertyReaders.has(calleePath(parent.callee))
+          ) {
+            checkReader(parent, owner, forbidden);
+            return;
+          }
+          report(outer, `${owner} used as a value`);
+        };
+        const requireMaker = (node: Node | null | undefined): boolean => {
+          const current = unwrapped(node);
+          return (
+            current?.type === 'CallExpression' &&
+            calleePath(current.callee)?.split('.').at(-1) === 'createRequire'
+          );
+        };
+        const loaderMember = (node: Node | null | undefined): node is NodeOf<'MemberExpression'> =>
+          node?.type === 'MemberExpression' &&
+          loaderMembers.has(memberName(node, sourceCode)) &&
+          (globalIdentifier(unwrapped(node.object), loaderOwners, sourceCode) ||
+            processReference(unwrapped(node.object)));
+        const moduleLoader = (node: Node | null | undefined): boolean => {
+          if (requireMaker(node) || loaderMember(node)) return true;
+          if (node?.type !== 'Identifier') return false;
+          if (globalIdentifier(node, ['require'], sourceCode)) return true;
+          const variable = binding(node, sourceCode);
+          if (variable === undefined) return false;
+          return (
+            variable.defs.some(
+              (definition) =>
+                definition.type === 'Variable' &&
+                definition.node.type === 'VariableDeclarator' &&
+                requireMaker(definition.node.init),
+            ) || variable.references.some((reference) => requireMaker(reference.writeExpr))
+          );
+        };
+        const checkLoaderUse = (node: Node) => {
+          const outer = outermost(node);
+          const parent = outer.parent;
+          if (parent?.type === 'CallExpression' && parent.callee === outer) return;
+          if (parent?.type === 'VariableDeclarator' && parent.id === outer) return;
+          if (parent?.type === 'AssignmentExpression' && parent.left === outer) return;
+          if (parent?.type === 'UnaryExpression' && parent.operator === 'typeof') return;
+          if (parent?.type === 'MemberExpression' && parent.object === outer) {
+            const name = memberName(parent, sourceCode);
+            if (forwarders.has(name) || loaderProperties.has(name)) return;
+          }
+          report(outer, 'a module loader used as a value');
+        };
+        const checkProcess = (node: Node) =>
+          checkUse(node, 'process', processMembers, (member, name) =>
+            report(member, `process.${name}`),
+          );
+        const checkGlobal = (node: NodeOf<'Identifier'>) =>
+          checkUse(node, node.name, globalMembers, (member) => checkProcess(member));
+        return {
+          ImportDeclaration(node) {
+            if (!processModules.has(node.source.value) || node.importKind === 'type') return;
+            for (const specifier of node.specifiers) {
+              if (specifier.type === 'ImportSpecifier' && specifier.importKind === 'type') continue;
+              const named =
+                specifier.type === 'ImportSpecifier'
+                  ? specifierName(specifier.imported)
+                  : undefined;
+              if (named !== undefined && processMembers.has(named)) {
+                report(specifier, `an import of process.${named}`);
+                continue;
+              }
+              if (named !== undefined && named !== 'default') continue;
+              const [variable] = sourceCode.getDeclaredVariables(specifier);
+              if (variable !== undefined) processBindings.add(variable);
+            }
+          },
+          ExportNamedDeclaration(node) {
+            if (!node.source) {
+              for (const specifier of node.specifiers) {
+                const local = specifier.local;
+                if (
+                  local.type === 'Identifier' &&
+                  (processReference(local) || globalIdentifier(local, exportedGlobals, sourceCode))
+                )
+                  report(specifier, `an export of ${local.name}`);
+              }
+              return;
+            }
+            if (!processModules.has(node.source.value)) return;
+            for (const specifier of node.specifiers) {
+              const local = specifierName(specifier.local);
+              if (local === 'kill' || local === 'default')
+                report(specifier, `a re-export of process ${local}`);
+            }
+          },
+          ExportAllDeclaration(node) {
+            if (processModules.has(node.source.value))
+              report(node, `a re-export of ${String(node.source.value)}`);
+          },
+          ImportExpression(node) {
+            if (fileUrl(node.source, sourceCode)) return;
+            const name = moduleName(node.source, sourceCode);
+            if (name === undefined) report(node, 'an import this rule cannot follow');
+            else if (processModules.has(name)) report(node, 'a dynamic import of process');
+          },
+          TSImportEqualsDeclaration(node) {
+            const reference = node.moduleReference;
+            if (
+              reference.type === 'TSExternalModuleReference' &&
+              processModules.has(moduleName(reference.expression, sourceCode))
+            )
+              report(node, 'a require of process');
+          },
+          CallExpression(node) {
+            const callee = unwrapped(node.callee);
+            const forwarded =
+              callee?.type === 'MemberExpression' &&
+              forwarders.has(memberName(callee, sourceCode)) &&
+              moduleLoader(unwrapped(callee.object))
+                ? callee
+                : undefined;
+            const forwarding =
+              forwarded === undefined ? undefined : memberName(forwarded, sourceCode);
+            const loader = forwarded !== undefined || moduleLoader(callee);
+            const target = forwarded === undefined ? callee : unwrapped(forwarded.object);
+            if (
+              target?.type === 'MemberExpression' &&
+              processReference(unwrapped(target.object)) &&
+              memberName(target, sourceCode) === 'getBuiltinModule'
+            )
+              return;
+            const loaded =
+              forwarding === 'apply' ? undefined : node.arguments[forwarding === 'call' ? 1 : 0];
+            const name = loaded === undefined ? undefined : moduleName(loaded, sourceCode);
+            if (loader && name === undefined && !fileUrl(loaded, sourceCode)) {
+              report(node, 'a module load this rule cannot follow');
+              return;
+            }
+            if (loader && processModules.has(name)) report(node, 'a load of process');
+          },
+          MemberExpression(node) {
+            if (loaderMember(node) && !processReference(unwrapped(node.object)))
+              checkLoaderUse(node);
+          },
+          'Identifier:exit'(node) {
+            if (!valueReference(node)) return;
+            if (moduleLoader(node)) checkLoaderUse(node);
+            if (processReference(node)) checkProcess(node);
+            else if (globalIdentifier(node, globalObjects, sourceCode)) checkGlobal(node);
+          },
+        };
+      },
+    },
+  },
+};
+
+export default plugin;

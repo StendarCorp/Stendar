@@ -1,0 +1,238 @@
+import { ownedByConfiguredModule, ownerModulesSchema } from './owner-modules.ts';
+import type { Node, Plugin, SourceCode } from './plugin-api.ts';
+import { binding, nameOrValue, staticString, unwrapped } from './scope-binding.ts';
+
+const transportCodes: ReadonlySet<string> = new Set([
+  'EADDRNOTAVAIL',
+  'EAI_AGAIN',
+  'ECONNABORTED',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTDOWN',
+  'EHOSTUNREACH',
+  'ENETDOWN',
+  'ENETRESET',
+  'ENETUNREACH',
+  'ENOTCONN',
+  'ENOTFOUND',
+  'EPROTO',
+  'EAI_FAIL',
+  'ERR_STREAM_DESTROYED',
+  'EPIPE',
+  'ESHUTDOWN',
+  'ESOCKETTIMEDOUT',
+  'ETIMEDOUT',
+  'ERR_STREAM_PREMATURE_CLOSE',
+]);
+const transportCodePrefixes = [
+  'ERR_HTTP_',
+  'ERR_HTTP2_',
+  'ERR_SOCKET_',
+  'ERR_SSL_',
+  'ERR_TLS_',
+  'UND_ERR_',
+];
+const lostAnswerCodes: ReadonlySet<string> = new Set([
+  'ANSWER_LOST',
+  'CONNECTION_LOST',
+  'MALFORMED_RESPONSE',
+  'REQUEST_TIMEOUT',
+]);
+const equalityOperators: ReadonlySet<string> = new Set(['==', '!=', '===', '!==']);
+const comparisonOperators: ReadonlySet<string> = new Set([
+  ...equalityOperators,
+  '<',
+  '<=',
+  '>',
+  '>=',
+]);
+const membershipMethods: ReadonlySet<string> = new Set([
+  'includes',
+  'has',
+  'indexOf',
+  'startsWith',
+]);
+const statusProperties: ReadonlySet<unknown> = new Set(['status', 'statusCode']);
+
+function codeKind(value: string | null | undefined): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (lostAnswerCodes.has(value)) return `the lost-answer code ${value}`;
+  if (transportCodes.has(value) || transportCodePrefixes.some((prefix) => value.startsWith(prefix)))
+    return `the transport error code ${value}`;
+  return undefined;
+}
+
+function statusRead(node: Node | null | undefined): boolean {
+  const current = unwrapped(node);
+  if (current?.type === 'Identifier') return statusProperties.has(current.name);
+  if (current?.type !== 'MemberExpression') return false;
+  const name = current.computed
+    ? 'value' in current.property
+      ? current.property.value
+      : undefined
+    : current.property.name;
+  return statusProperties.has(name);
+}
+
+function httpStatus(node: Node | null | undefined): boolean {
+  const current = unwrapped(node);
+  return (
+    current?.type === 'Literal' &&
+    typeof current.value === 'number' &&
+    current.value >= 100 &&
+    current.value <= 599
+  );
+}
+
+function membershipCall(node: Node | null | undefined): boolean {
+  if (node?.type !== 'CallExpression') return false;
+  const callee = unwrapped(node.callee);
+  return (
+    callee?.type === 'MemberExpression' &&
+    !callee.computed &&
+    membershipMethods.has(callee.property.name)
+  );
+}
+
+function settlesStateChange(callee: Node, sourceCode: SourceCode): boolean {
+  const current = unwrapped(callee);
+  if (current?.type !== 'Identifier') return false;
+  const definition = binding(current, sourceCode)?.defs[0];
+  return (
+    definition?.type === 'ImportBinding' &&
+    definition.node.type === 'ImportSpecifier' &&
+    definition.parent?.type === 'ImportDeclaration' &&
+    definition.parent.source.value === '@stendar/client-protocol' &&
+    nameOrValue(definition.node.imported) === 'settleStateChange'
+  );
+}
+
+function insideSettledAttempt(node: Node, sourceCode: SourceCode): boolean {
+  let child = node;
+  for (let current: Node | null = node.parent; current; current = current.parent) {
+    if (
+      current.type === 'CallExpression' &&
+      current.arguments[0] === child &&
+      settlesStateChange(current.callee, sourceCode)
+    )
+      return true;
+    child = current;
+  }
+  return false;
+}
+
+function namesInvoke(key: Node, computed: boolean, sourceCode: SourceCode): boolean {
+  if (!computed) return key.type === 'Identifier' && key.name === 'invoke';
+  return staticString(key, sourceCode) === 'invoke';
+}
+
+const forwardingMethods: ReadonlySet<string> = new Set(['apply', 'bind', 'call']);
+
+function invokedMember(node: Node): boolean {
+  let current = node;
+  while (current.parent && unwrapped(current.parent) !== current.parent) current = current.parent;
+  const { parent } = current;
+  if (parent === null) return false;
+  if (parent.type === 'CallExpression') return parent.callee === current;
+  return (
+    parent.type === 'MemberExpression' &&
+    parent.object === current &&
+    !parent.computed &&
+    forwardingMethods.has(parent.property.name)
+  );
+}
+
+const plugin: Plugin = {
+  meta: { name: 'outcome-policy' },
+  rules: {
+    'invoke-through-state-change': {
+      meta: {
+        type: 'problem',
+        schema: ownerModulesSchema,
+        messages: {
+          raw: 'Found an operation invoke outside settleStateChange. A lost answer to it can only surface as a thrown error, so a command can ignore it. In the CLI call changeState from interfaces/cli/src/integration/curated-support.ts; elsewhere wrap the invoke in settleStateChange from @stendar/client-protocol and read the result with matchStateChange. Handle succeeded, refused and outcomeUnknown; a suppression comment is not the fix.',
+        },
+      },
+      create(context) {
+        if (ownedByConfiguredModule(context)) return {};
+        const { sourceCode } = context;
+        return {
+          MemberExpression(node) {
+            if (
+              namesInvoke(node.property, node.computed, sourceCode) &&
+              invokedMember(node) &&
+              !insideSettledAttempt(node, sourceCode)
+            )
+              context.report({ node, messageId: 'raw' });
+          },
+          Property(node) {
+            if (
+              node.parent.type === 'ObjectPattern' &&
+              namesInvoke(node.key, node.computed, sourceCode) &&
+              !insideSettledAttempt(node, sourceCode)
+            )
+              context.report({ node, messageId: 'raw' });
+          },
+        };
+      },
+    },
+    'classify-lost-answers': {
+      meta: {
+        type: 'problem',
+        schema: ownerModulesSchema,
+        messages: {
+          local:
+            'Found a check against {{what}} outside the shared lost-answer classifier. Decide whether a failed call may still have taken effect with classifyClientProtocolFailure from @stendar/client-protocol, or with outcomeUnknownAfter or outcomeUnknownAfterAttempts in interfaces/cli/src/integration/outcome-unknown.ts, then branch on InvocationOutcomeUnknown. A local check reports a lost answer as a failure or advises a rerun that can repeat the change. Move the decision into the classifier; a suppression comment is not the fix.',
+        },
+      },
+      create(context) {
+        if (ownedByConfiguredModule(context)) return {};
+        const report = (node: Node, what: string) =>
+          context.report({ node, messageId: 'local', data: { what } });
+        const reportCode = (node: Node | null, value = staticString(node, context.sourceCode)) => {
+          const what = codeKind(value);
+          if (what !== undefined && node) report(node, what);
+        };
+        return {
+          BinaryExpression(node) {
+            if (equalityOperators.has(node.operator)) {
+              reportCode(node.left);
+              reportCode(node.right);
+            }
+            const lookup = unwrapped(node.right);
+            if (node.operator === 'in' && lookup?.type === 'ObjectExpression') {
+              for (const property of lookup.properties) {
+                if (property.type !== 'Property') continue;
+                if (!property.computed && property.key.type === 'Identifier')
+                  reportCode(property.key, property.key.name);
+                else reportCode(property.key);
+              }
+            }
+            if (
+              comparisonOperators.has(node.operator) &&
+              ((statusRead(node.left) && httpStatus(node.right)) ||
+                (statusRead(node.right) && httpStatus(node.left)))
+            )
+              report(node, 'an HTTP status value');
+          },
+          SwitchStatement(node) {
+            const onStatus = statusRead(node.discriminant);
+            for (const branch of node.cases) {
+              if (branch.test === null) continue;
+              reportCode(branch.test);
+              if (onStatus && httpStatus(branch.test)) report(branch.test, 'an HTTP status value');
+            }
+          },
+          CallExpression(node) {
+            if (membershipCall(node)) for (const argument of node.arguments) reportCode(argument);
+          },
+          ArrayExpression(node) {
+            for (const element of node.elements) reportCode(element);
+          },
+        };
+      },
+    },
+  },
+};
+
+export default plugin;

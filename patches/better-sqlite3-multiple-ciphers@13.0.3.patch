@@ -1,0 +1,48 @@
+diff --git a/package.json b/package.json
+index 52eea5f2de8d9a0c6644e87009b4db1bebe173a1..063d142e1da6e1f38e3f3f4dfdf1501208f3fd3c 100644
+--- a/package.json
++++ b/package.json
+@@ -10,7 +10,10 @@
+   },
+   "main": "lib/index.js",
+   "exports": {
+-    ".": "./lib/index.js",
++    ".": {
++      "types": "./index.d.ts",
++      "default": "./lib/index.js"
++    },
+     "./linux-x64": "./lib/linux-x64.js",
+     "./linux-arm64": "./lib/linux-arm64.js",
+     "./linuxmusl-x64": "./lib/linuxmusl-x64.js",
+@@ -30,6 +33,6 @@
+     "deps/**",
+     "prebuilds/**"
+   ],
+-  "gypfile": false,
++  "gypfile": true,
+   "engines": {
+     "node": ">=22"
+diff --git a/prebuilds/darwin-arm64.node b/prebuilds/darwin-arm64.node
+deleted file mode 100644
+index c064b416f70edbbbde6353b39ba85a0045b7ed9f..0000000000000000000000000000000000000000
+diff --git a/prebuilds/darwin-x64.node b/prebuilds/darwin-x64.node
+deleted file mode 100644
+index 71093f959535cf48ce1f0a733d0821eceb36dbc3..0000000000000000000000000000000000000000
+diff --git a/prebuilds/linux-arm64.node b/prebuilds/linux-arm64.node
+deleted file mode 100644
+index 99966a3298b779d15e5fba1ccb82c6262dddb9f3..0000000000000000000000000000000000000000
+diff --git a/prebuilds/linux-x64.node b/prebuilds/linux-x64.node
+deleted file mode 100644
+index 24034291b20cac8498287053c58570be84a5e0be..0000000000000000000000000000000000000000
+diff --git a/prebuilds/linuxmusl-arm64.node b/prebuilds/linuxmusl-arm64.node
+deleted file mode 100644
+index e4d6f29a87fb7fbab4c7e1bdfe3610a12b5e409b..0000000000000000000000000000000000000000
+diff --git a/prebuilds/linuxmusl-x64.node b/prebuilds/linuxmusl-x64.node
+deleted file mode 100644
+index f5972a962092d6ca58c9183d0c4f5a7c107ae8f4..0000000000000000000000000000000000000000
+diff --git a/prebuilds/win32-arm64.node b/prebuilds/win32-arm64.node
+deleted file mode 100644
+index aec7c027bbcb12e0dab5ba54b9f53f75c7e24167..0000000000000000000000000000000000000000
+diff --git a/prebuilds/win32-x64.node b/prebuilds/win32-x64.node
+deleted file mode 100644
+index 9541eea2a7a47ea8df9af3b02bac403920e13d34..0000000000000000000000000000000000000000

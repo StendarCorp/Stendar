@@ -1,0 +1,712 @@
+import { EventEmitter } from 'node:events';
+import type { ChildProcess } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { createServer, Socket, type Server } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { Readable, Writable } from 'node:stream';
+import { Effect } from 'effect';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readDaemonRunRecord, writeEnrollmentClient } from '@stendar/client-protocol/installation';
+import cliPackage from '../package.json' with { type: 'json' };
+import {
+  prepareDaemonAdmission,
+  startCollectingStartupFailure,
+  startRecordedDaemon,
+  stopRecordedDaemon,
+  stopRecordedDaemonUnderRetainedLock,
+  type RetainedStartLock,
+} from '../src/integration/daemon-launch.js';
+import type { HostFacts } from '../src/integration/host-platform.js';
+import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
+import { matching } from '../../../tests/matchers.js';
+import { processRunning, signalProcess } from '@stendar/control/resources/process-signal';
+
+const lockRemoval = vi.hoisted(() => ({
+  lockFileName: 'composed-daemon-start.lock',
+  fault: undefined as Error | undefined,
+  failuresLeft: Number.POSITIVE_INFINITY,
+}));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    rm: async (...args: Parameters<typeof actual.rm>): Promise<void> => {
+      const [target] = args;
+      if (
+        lockRemoval.fault !== undefined &&
+        lockRemoval.failuresLeft > 0 &&
+        String(target).endsWith(lockRemoval.lockFileName)
+      ) {
+        lockRemoval.failuresLeft -= 1;
+        throw lockRemoval.fault;
+      }
+      await actual.rm(...args);
+    },
+  };
+});
+
+const ioError = (): Error =>
+  Object.assign(new Error('EIO: i/o error, unlink'), { code: 'EIO', errno: -5, syscall: 'unlink' });
+
+const releaseFailedDetail =
+  'daemon start lock could not be released (EIO); run `stendar daemon status` to see whether the daemon runs';
+
+const roots: string[] = [];
+const servers: Server[] = [];
+
+afterEach(async () => {
+  lockRemoval.fault = undefined;
+  lockRemoval.failuresLeft = Number.POSITIVE_INFINITY;
+  await Promise.all(
+    servers.splice(0).map((server) => new Promise((resolve) => server.close(resolve))),
+  );
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+const recordedBoot = '3aefaee4-d987-42b5-9c93-5f2f9627b829';
+
+const host = (overrides: Partial<HostFacts> = {}): HostFacts => ({
+  kernelRelease: () => '6.8.0-45-generic',
+  mountTable: () => '/dev/sdc / ext4 rw,relatime 0 0\n',
+  linuxUser: () => 'ada',
+  nodeVersion: () => 'v22.22.2',
+  windowsProfileDirectory: async () => ({ kind: 'unavailable', reason: 'not used' }),
+  wslVersion: async () => ({ kind: 'unavailable', reason: 'not used' }),
+  bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
+  processStartTime: (pid) => (pid === 4321 ? '100' : undefined),
+  ...overrides,
+});
+
+const installation = () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'stendar-start-lock-release-'));
+  roots.push(root);
+  const stateDirectory = path.join(root, 'state');
+  const configDirectory = path.join(root, 'config');
+  mkdirSync(path.join(root, 'home'), { mode: 0o700 });
+  mkdirSync(stateDirectory, { mode: 0o700 });
+  mkdirSync(configDirectory, { mode: 0o700 });
+  return {
+    root,
+    stateDirectory,
+    configDirectory,
+    lockPath: path.join(stateDirectory, lockRemoval.lockFileName),
+    env: {
+      HOME: path.join(root, 'home'),
+      STENDAR_LOCAL_RUNTIME_CONFIG_DIR: configDirectory,
+      STENDAR_LOCAL_RUNTIME_STATE_DIR: stateDirectory,
+    } satisfies NodeJS.ProcessEnv,
+  };
+};
+
+const enroll = (configDirectory: string): void => {
+  writeEnrollmentClient(configDirectory, {
+    version: 'enrollment-client.v1',
+    attemptId: 'enr_start_lock_release',
+    receipt: { kind: 'enrolled' },
+  });
+};
+
+const writeRunRecord = (stateDirectory: string): void => {
+  writeFileSync(
+    path.join(stateDirectory, 'daemon-process.json'),
+    `${JSON.stringify({
+      version: 'daemon-process.v1',
+      boot: { kind: 'known', id: recordedBoot },
+      pid: 4321,
+      startTimeTicks: '100',
+      startedAt: '2026-09-26T12:00:00.000Z',
+      end: { kind: 'started' },
+    })}\n`,
+  );
+};
+
+const unlocked = Effect.sync(() => ({
+  kind: 'unlock' as const,
+  bytes: Buffer.from('start-lock-release-unlock-passphrase'),
+}));
+
+const launchedChild = (stdio: readonly unknown[] = []): ChildProcess => {
+  const child = Object.assign(new EventEmitter(), {
+    pid: 4321,
+    exitCode: null,
+    signalCode: null,
+    stdio,
+    unref: vi.fn(),
+    kill: vi.fn((signal: NodeJS.Signals) => {
+      setImmediate(() => {
+        Object.assign(child, { signalCode: signal });
+        child.emit('exit', null, signal);
+      });
+      return true;
+    }),
+  });
+  return child as unknown as ChildProcess;
+};
+
+const admittingDescriptor = async (root: string): Promise<Socket> => {
+  const socketPath = path.join(root, 'admission.sock');
+  const client = new Socket();
+  const server = createServer((peer) => {
+    peer.on('error', () => undefined);
+    peer.once('data', () => {
+      peer.write(
+        `${JSON.stringify({
+          version: 'enrollment-admission.v1',
+          kind: 'admitted',
+          attemptId: 'attempt-release',
+        })}\n`,
+      );
+    });
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+  client.on('error', () => undefined);
+  await new Promise<void>((resolve) => client.connect(socketPath, resolve));
+  return client;
+};
+
+const sink = (append: (chunk: string) => void) =>
+  new Writable({
+    write(chunk, _encoding, callback) {
+      append(String(chunk));
+      callback();
+    },
+  });
+
+const runCli = async (argv: readonly string[], env: NodeJS.ProcessEnv) => {
+  let out = '';
+  let err = '';
+  const code = await runIntegrationArgv(argv, {
+    stdin: Readable.from([]) as SecretInputStream,
+    stdout: sink((chunk) => {
+      out += chunk;
+    }),
+    stderr: sink((chunk) => {
+      err += chunk;
+    }),
+    env,
+    platform: 'linux',
+    stdinIsTTY: false,
+    host: host(),
+    nodeEngineRange: cliPackage.engines.node,
+  });
+  const parsed: unknown = JSON.parse(out.trim().split('\n').at(-1) ?? '');
+  const result =
+    typeof parsed === 'object' && parsed !== null && 'result' in parsed ? parsed.result : parsed;
+  return { code, result, err };
+};
+
+const emptyUnlockDescriptor = (root: string): string => {
+  const file = path.join(root, 'unlock');
+  writeFileSync(file, '', { mode: 0o600 });
+  return String(openSync(file, 'r'));
+};
+
+const stackFrame = /^\s+at /mu;
+
+describe('stendar daemon start, daemon stop, and setup when removing the start lock fails', () => {
+  it.each([
+    ['stop', 'not-running', ['daemon', 'stop']],
+    ['start', 'not_set_up', ['daemon', 'start', '--automation']],
+  ] as const)(
+    'stendar daemon %s exits 3 with start_lock_release_failed, writes only its message, and keeps the lock file instead of reporting %s',
+    async (_command, _replaced, argv) => {
+      const installed = installation();
+      lockRemoval.fault = ioError();
+
+      const outcome = await runCli(argv, installed.env);
+
+      expect(outcome).toEqual({
+        code: 3,
+        result: {
+          kind: 'command-failed',
+          code: 'start_lock_release_failed',
+          message: releaseFailedDetail,
+        },
+        err: `${releaseFailedDetail}\n`,
+      });
+      expect(existsSync(installed.lockPath)).toBe(true);
+    },
+  );
+
+  it('stendar setup exits 4 with the release error message and no stack trace on stderr, instead of refusing the unlock passphrase, and keeps the lock file', async () => {
+    const installed = installation();
+    lockRemoval.fault = ioError();
+
+    const outcome = await runCli(
+      [
+        'setup',
+        '--route',
+        'global',
+        '--recovery-codes',
+        'decline',
+        '--unlock-secret-fd',
+        emptyUnlockDescriptor(installed.root),
+        '--automation',
+      ],
+      installed.env,
+    );
+
+    expect(outcome.code, outcome.err).toBe(4);
+    expect(outcome.result).toEqual({
+      kind: 'command-failed',
+      code: 'CONNECTION_FAILURE',
+      message: releaseFailedDetail,
+    });
+    expect(outcome.err).not.toMatch(stackFrame);
+    expect(existsSync(installed.lockPath)).toBe(true);
+  });
+});
+
+describe('daemon lifecycle when releasing the start lock fails', () => {
+  it('reports the release failure instead of started, keeps the started daemon running with its started run record, and keeps the lock file when the start lock cannot be removed after a daemon start', async () => {
+    const installed = installation();
+    enroll(installed.configDirectory);
+    const child = launchedChild();
+    lockRemoval.fault = ioError();
+
+    const started = await Effect.runPromise(
+      startRecordedDaemon({
+        readUnlockPassphrase: unlocked,
+        platform: 'linux',
+        env: installed.env,
+        host: host(),
+        dependencies: {
+          spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)),
+          probeSocket: () => Effect.succeed(false),
+          waitForReady: () => Effect.succeed(true),
+        },
+      }),
+    );
+
+    expect(started).toEqual({ kind: 'start-lock-release-failed', detail: releaseFailedDetail });
+    expect(readDaemonRunRecord(installed.stateDirectory)).toMatchObject({
+      kind: 'present',
+      record: { pid: 4321, startTimeTicks: '100', end: { kind: 'started' } },
+    });
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(existsSync(installed.lockPath)).toBe(true);
+  });
+
+  it('reports the release failure with the error code and leaves the path in place when the start lock was replaced by a directory during a stop', async () => {
+    const installed = installation();
+    writeRunRecord(installed.stateDirectory);
+
+    const stopped = await Effect.runPromise(
+      stopRecordedDaemon({
+        stateDirectory: installed.stateDirectory,
+        dependencies: {
+          bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
+          readStartTimeTicks: () => {
+            rmSync(installed.lockPath);
+            mkdirSync(installed.lockPath);
+            return undefined;
+          },
+          signal: vi.fn(),
+        },
+      }),
+    );
+
+    expect(stopped).toEqual({
+      kind: 'start-lock-release-failed',
+      detail:
+        'daemon start lock could not be released (EISDIR); run `stendar daemon status` to see whether the daemon runs',
+    });
+    expect(existsSync(installed.lockPath)).toBe(true);
+  });
+
+  it('keeps a daemon stop release error without an error code as a defect instead of a typed result', async () => {
+    const installed = installation();
+    const defect = new TypeError('release received an invalid path');
+    lockRemoval.fault = defect;
+
+    const stopped = Effect.runPromise(
+      stopRecordedDaemon({ stateDirectory: installed.stateDirectory }),
+    );
+
+    await expect(stopped).rejects.toBe(defect);
+  });
+
+  it('reports a start in progress and sends no signal when the same process stops again after its start lock could not be removed', async () => {
+    const installed = installation();
+    writeRunRecord(installed.stateDirectory);
+    lockRemoval.fault = ioError();
+    const failedRelease = await Effect.runPromise(
+      stopRecordedDaemon({
+        stateDirectory: installed.stateDirectory,
+        dependencies: { readStartTimeTicks: () => undefined, signal: vi.fn() },
+      }),
+    );
+    lockRemoval.fault = undefined;
+    const signal = vi.fn();
+
+    const stopped = await Effect.runPromise(
+      stopRecordedDaemon({
+        stateDirectory: installed.stateDirectory,
+        dependencies: {
+          bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
+          readStartTimeTicks: (pid) => (pid === 4321 ? '100' : undefined),
+          alive: () => true,
+          signal,
+        },
+      }),
+    );
+
+    expect([failedRelease.kind, stopped]).toEqual([
+      'start-lock-release-failed',
+      { kind: 'unavailable', detail: 'another daemon start is in progress' },
+    ]);
+    expect(signal).not.toHaveBeenCalled();
+  });
+
+  it('reports setup admission as unavailable with the release error when the start lock cannot be removed after an unlock refusal', async () => {
+    const installed = installation();
+    const spawnDaemon = vi.fn(() => Effect.succeed(startCollectingStartupFailure(launchedChild())));
+    lockRemoval.fault = ioError();
+
+    const prepared = await Effect.runPromise(
+      prepareDaemonAdmission({
+        readUnlockPassphrase: Effect.succeed({ kind: 'rejected', message: 'refused' }),
+        platform: 'linux',
+        env: installed.env,
+        publicKey: new Uint8Array(32),
+        host: host(),
+        dependencies: { spawnDaemon, waitForReady: () => Effect.succeed(true) },
+      }),
+    );
+
+    expect(prepared).toEqual({
+      spawned: false,
+      admission: { kind: 'unavailable', detail: releaseFailedDetail },
+      child: undefined,
+    });
+    expect(spawnDaemon).not.toHaveBeenCalled();
+  });
+
+  it('reports setup admission as a start-lock release failure with the release error, hands the kept daemon back to setup, and hands back the start lock that still names this process', async () => {
+    const installed = installation();
+    const child = launchedChild([null, null, null, await admittingDescriptor(installed.root)]);
+    lockRemoval.fault = ioError();
+
+    const prepared = await Effect.runPromise(
+      prepareDaemonAdmission({
+        readUnlockPassphrase: unlocked,
+        platform: 'linux',
+        env: installed.env,
+        publicKey: new Uint8Array(32),
+        host: host(),
+        dependencies: {
+          spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)),
+          waitForReady: () => Effect.succeed(true),
+        },
+      }),
+    );
+
+    expect(prepared.admission).toEqual({
+      kind: 'start-lock-release-failed',
+      detail: releaseFailedDetail,
+      retainedStartLock: {
+        stateDirectory: installed.stateDirectory,
+        release: matching.any(Function),
+      },
+    });
+    expect(prepared.spawned).toBe(true);
+    expect(prepared.child).toBe(child);
+    expect(readFileSync(installed.lockPath, 'utf8')).toBe(lockNamingThisProcess());
+  });
+});
+
+describe('daemon lifecycle when another holder replaced the start lock', () => {
+  it('keeps a replacement holder lock and reports the stop result when another holder replaced the start lock during a stop', async () => {
+    const installed = installation();
+    writeRunRecord(installed.stateDirectory);
+    const replacement = `${JSON.stringify({ pid: 999_999 })}\n`;
+
+    const stopped = await Effect.runPromise(
+      stopRecordedDaemon({
+        stateDirectory: installed.stateDirectory,
+        dependencies: {
+          bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
+          readStartTimeTicks: () => {
+            writeFileSync(installed.lockPath, replacement);
+            return undefined;
+          },
+          signal: vi.fn(),
+        },
+      }),
+    );
+
+    expect(stopped).toEqual({ kind: 'not-running' });
+    expect(readFileSync(installed.lockPath, 'utf8')).toBe(replacement);
+  });
+});
+
+const setupLoginPassphrase = randomBytes(18).toString('base64url');
+
+const setupInstallation = () => {
+  const installed = installation();
+  const tmp = path.join(installed.root, 'tmp');
+  mkdirSync(tmp, { mode: 0o700 });
+  const unlockFile = path.join(installed.root, 'setup-unlock');
+  writeFileSync(unlockFile, randomBytes(18).toString('base64url'), { mode: 0o600 });
+  return {
+    ...installed,
+    unlockFile,
+    env: {
+      ...installed.env,
+      TMPDIR: tmp,
+      STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE: path.join(
+        installed.stateDirectory,
+        'protected-secrets.enc.json',
+      ),
+      PATH: process.env.PATH,
+    } satisfies NodeJS.ProcessEnv,
+  };
+};
+
+const runRealSetup = async (installed: ReturnType<typeof setupInstallation>) => {
+  let out = '';
+  let err = '';
+  const code = await runIntegrationArgv(
+    [
+      'setup',
+      '--route',
+      'global',
+      '--recovery-codes',
+      'decline',
+      '--unlock-secret-fd',
+      String(openSync(installed.unlockFile, 'r')),
+      '--automation',
+    ],
+    {
+      stdin: Readable.from([Buffer.from(`${setupLoginPassphrase}\n`)]) as SecretInputStream,
+      stdout: sink((chunk) => {
+        out += chunk;
+      }),
+      stderr: sink((chunk) => {
+        err += chunk;
+      }),
+      env: installed.env,
+      platform: 'linux',
+      stdinIsTTY: false,
+    },
+  );
+  const line = out
+    .trim()
+    .split('\n')
+    .find((entry) => entry.startsWith('{'));
+  const parsed: unknown = JSON.parse(line ?? 'null');
+  const result =
+    typeof parsed === 'object' && parsed !== null && 'result' in parsed ? parsed.result : parsed;
+  return { code, result, err };
+};
+
+const recordedDaemonPidIfAny = (stateDirectory: string): number | undefined => {
+  const stored = readDaemonRunRecord(stateDirectory);
+  return stored.kind === 'present' && 'pid' in stored.record ? stored.record.pid : undefined;
+};
+
+const recordedDaemonPid = (stateDirectory: string): number => {
+  const pid = recordedDaemonPidIfAny(stateDirectory);
+  if (pid === undefined) throw new Error('setup recorded no daemon process');
+  return pid;
+};
+
+const ownStartTime = (): string => {
+  const stat = readFileSync('/proc/self/stat', 'utf8');
+  return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? '';
+};
+
+const lockNamingThisProcess = (): string =>
+  `${JSON.stringify({ pid: process.pid, startTime: ownStartTime() })}\n`;
+
+const killRecordedDaemon = (stateDirectory: string): void => {
+  const stored = readDaemonRunRecord(stateDirectory);
+  if (stored.kind === 'present' && 'pid' in stored.record)
+    signalProcess({ pid: stored.record.pid, startTime: stored.record.startTimeTicks }, 'SIGKILL');
+};
+
+const failedSetupResult = {
+  kind: 'command-failed',
+  code: 'CONNECTION_FAILURE',
+  message: releaseFailedDetail,
+};
+
+const withSetupFailingLockRemoval = async (
+  failures: number,
+  check: (
+    installed: ReturnType<typeof setupInstallation>,
+    failed: Awaited<ReturnType<typeof runRealSetup>>,
+  ) => Promise<void> | void,
+): Promise<void> => {
+  const installed = setupInstallation();
+  try {
+    lockRemoval.fault = ioError();
+    lockRemoval.failuresLeft = failures;
+    await check(installed, await runRealSetup(installed));
+  } finally {
+    killRecordedDaemon(installed.stateDirectory);
+  }
+};
+
+describe('stendar setup cleanup of the daemon it started when only the first start-lock removal fails', () => {
+  it('exits 4 with the release error and stops the admitted daemon it kept, without reporting that it could not be stopped', async () => {
+    await withSetupFailingLockRemoval(1, (installed, failed) => {
+      const daemonPid = recordedDaemonPid(installed.stateDirectory);
+
+      expect([failed.code, failed.result], failed.err).toEqual([4, failedSetupResult]);
+      expect(failed.err).not.toContain('could not be stopped');
+      expect(processRunning(daemonPid)).toBe(false);
+      expect(readDaemonRunRecord(installed.stateDirectory)).toMatchObject({
+        kind: 'present',
+        record: { pid: daemonPid, end: { kind: 'stopped' } },
+      });
+    });
+  }, 240_000);
+
+  it('removes the start lock on its retried release, so the next setup enrolls', async () => {
+    await withSetupFailingLockRemoval(1, async (installed) => {
+      const lockRemoved = !existsSync(installed.lockPath);
+
+      const again = await runRealSetup(installed);
+
+      expect(lockRemoved).toBe(true);
+      expect(again.code, again.err).toBe(0);
+      expect(again.result).toMatchObject({ kind: 'enrolled' });
+    });
+  }, 240_000);
+});
+
+describe('stendar setup cleanup of the daemon it started when every start-lock removal fails', () => {
+  it('exits 4 with the release error and no stack trace, and stops the admitted daemon it kept without reporting that it could not be stopped', async () => {
+    await withSetupFailingLockRemoval(Number.POSITIVE_INFINITY, (installed, failed) => {
+      const daemonPid = recordedDaemonPid(installed.stateDirectory);
+
+      expect([failed.code, failed.result], failed.err).toEqual([4, failedSetupResult]);
+      expect(failed.err).not.toContain('could not be stopped');
+      expect(failed.err).not.toMatch(stackFrame);
+      expect(processRunning(daemonPid)).toBe(false);
+    });
+  }, 240_000);
+
+  it('leaves the start lock naming only this process for the next command to reclaim after it exits', async () => {
+    await withSetupFailingLockRemoval(Number.POSITIVE_INFINITY, (installed) => {
+      expect(readFileSync(installed.lockPath, 'utf8')).toBe(lockNamingThisProcess());
+    });
+  }, 240_000);
+});
+
+const failedReleaseRetainedLock = async (
+  installed: ReturnType<typeof installation>,
+): Promise<RetainedStartLock> => {
+  const child = launchedChild([null, null, null, await admittingDescriptor(installed.root)]);
+  lockRemoval.fault = ioError();
+  lockRemoval.failuresLeft = 1;
+  const prepared = await Effect.runPromise(
+    prepareDaemonAdmission({
+      readUnlockPassphrase: unlocked,
+      platform: 'linux',
+      env: installed.env,
+      publicKey: new Uint8Array(32),
+      host: host(),
+      dependencies: {
+        spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)),
+        waitForReady: () => Effect.succeed(true),
+      },
+    }),
+  );
+  if (prepared.admission.kind !== 'start-lock-release-failed') {
+    throw new Error(`no retained start lock: ${prepared.admission.kind}`);
+  }
+  return prepared.admission.retainedStartLock;
+};
+
+const stopUnderRetainedLock = async (
+  installed: ReturnType<typeof installation>,
+  retained: RetainedStartLock,
+) => {
+  let running = true;
+  const signal = vi.fn(() => {
+    running = false;
+  });
+  const stopped = await Effect.runPromise(
+    stopRecordedDaemonUnderRetainedLock(
+      {
+        stateDirectory: installed.stateDirectory,
+        dependencies: {
+          bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
+          readStartTimeTicks: (pid) => (pid === 4321 && running ? '100' : undefined),
+          alive: () => running,
+          signal,
+        },
+      },
+      retained,
+    ),
+  );
+  return { stopped, signal };
+};
+
+const retainedLockWithRecordedDaemon = async () => {
+  const installed = installation();
+  const retained = await failedReleaseRetainedLock(installed);
+  writeRunRecord(installed.stateDirectory);
+  return { installed, retained };
+};
+
+describe('setup cleanup stop under the start lock that this process could not release', () => {
+  it('stops the recorded daemon and removes the start lock while the lock still names this process', async () => {
+    const { installed, retained } = await retainedLockWithRecordedDaemon();
+
+    const { stopped, signal } = await stopUnderRetainedLock(installed, retained);
+
+    expect(stopped).toEqual({ kind: 'stopped', pid: 4321 });
+    expect(signal).toHaveBeenCalledWith({ pid: 4321, startTime: '100' }, 'SIGTERM');
+    expect(existsSync(installed.lockPath)).toBe(false);
+  });
+
+  it('sends no signal, reports a start in progress, and keeps the replacement lock when another live process holds the start lock', async () => {
+    const { installed, retained } = await retainedLockWithRecordedDaemon();
+    const replacement = `${JSON.stringify({ pid: process.ppid })}\n`;
+    rmSync(installed.lockPath);
+    writeFileSync(installed.lockPath, replacement);
+
+    const { stopped, signal } = await stopUnderRetainedLock(installed, retained);
+
+    expect(stopped).toEqual({ kind: 'unavailable', detail: 'another daemon start is in progress' });
+    expect(signal).not.toHaveBeenCalled();
+    expect(readFileSync(installed.lockPath, 'utf8')).toBe(replacement);
+  });
+
+  it('takes the start lock again and stops the recorded daemon when the lock file is gone', async () => {
+    const { installed, retained } = await retainedLockWithRecordedDaemon();
+    rmSync(installed.lockPath);
+
+    const { stopped } = await stopUnderRetainedLock(installed, retained);
+
+    expect(stopped).toEqual({ kind: 'stopped', pid: 4321 });
+    expect(existsSync(installed.lockPath)).toBe(false);
+  });
+
+  it('reports a start-lock path it cannot read as start-lock-unavailable and sends no signal', async () => {
+    const { installed, retained } = await retainedLockWithRecordedDaemon();
+    rmSync(installed.lockPath);
+    mkdirSync(installed.lockPath);
+
+    const { stopped, signal } = await stopUnderRetainedLock(installed, retained);
+
+    expect(stopped).toMatchObject({ kind: 'start-lock-unavailable' });
+    expect(signal).not.toHaveBeenCalled();
+    expect(existsSync(installed.lockPath)).toBe(true);
+  });
+});

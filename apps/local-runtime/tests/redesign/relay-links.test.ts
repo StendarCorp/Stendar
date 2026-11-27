@@ -1,0 +1,852 @@
+import { Buffer } from 'node:buffer';
+import { Deferred, Effect, Fiber } from 'effect';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  MessagingChannelIdSchema,
+  PairedPhoneDeviceTokenHashSchema,
+  PairedPhoneKeySchema,
+  PairedPhoneNameSchema,
+  RelayCredentialHandleSchema,
+  RelayPairingIdSchema,
+  RelayUrlSchema,
+  type PairedPhoneChannel,
+  type RelaySettings,
+} from '@stendar/control/authority/messaging';
+import type {
+  ActivePairedPhoneLink,
+  PairedPhonePrograms,
+} from '@stendar/control/coordination/paired-phone';
+import { humanId } from '@stendar/control/identity';
+import { StorageTransactionError } from '@stendar/control/resources';
+import {
+  encodePhoneMessage,
+  pairedPhonePrologue,
+  parsePairingLink,
+  parseRuntimeMessage,
+  type RecentDecision,
+} from '@stendar/paired-phone-protocol';
+import {
+  MAX_FRAME_BYTES,
+  StaticKey,
+  initiateHandshake,
+  initiatePairingHandshake,
+  x25519PublicKey,
+} from '@stendar/relay-channel';
+import {
+  RelayTokenSchema,
+  createRelayToken,
+  deriveMailboxId,
+  hashRelayToken,
+} from '@stendar/relay-protocol';
+import type {
+  RelaySocket,
+  RelaySocketEvents,
+  RelayTransport,
+} from '../../src/adapters/relay-websocket.js';
+import {
+  PAIRING_LINK_MINT_ATTEMPTS,
+  PHONE_INITIATIONS_PER_MINUTE,
+  PHONE_REQUESTS_PER_MINUTE,
+  RELAY_LINK_QUEUE_DEPTH,
+  RELAY_RECONNECT_CAP_MILLISECONDS,
+  RELAY_TEXT_MAXIMUM_LENGTH,
+  makeRelayLinks,
+  mintPairingLink,
+  relayReconnectDelay,
+  type RelayLinksDependencies,
+} from '../../src/composition/relay-links.js';
+
+const owner = humanId('human-1');
+const relayUrl = RelayUrlSchema.parse('wss://relay.example.test/relay');
+const enabled: RelaySettings = {
+  state: 'enabled',
+  endpoint: { kind: 'user-operated', url: relayUrl },
+  admissionHandle: null,
+  version: 1,
+};
+const disabled: RelaySettings = { state: 'disabled', version: 2 };
+
+const phone: ActivePairedPhoneLink = {
+  channelId: MessagingChannelIdSchema.parse(`mch_${'a'.repeat(32)}`),
+  humanId: owner,
+  phoneKey: PairedPhoneKeySchema.parse(`${'A'.repeat(42)}A`),
+  deviceTokenHash: PairedPhoneDeviceTokenHashSchema.parse(`${'b'.repeat(42)}A`),
+  relayCredentialHandle: RelayCredentialHandleSchema.parse(`rcr_${'c'.repeat(32)}`),
+};
+
+const storedPhone = (channelId = phone.channelId): PairedPhoneChannel => ({
+  kind: 'paired-phone',
+  channelId,
+  humanId: owner,
+  version: 1,
+  createdAt: '2026-11-23T12:00:00.000Z',
+  updatedAt: '2026-11-23T12:00:00.000Z',
+  name: PairedPhoneNameSchema.parse('Ada phone'),
+  lastContactAt: null,
+  status: {
+    state: 'active',
+    settings: { kind: 'notify' },
+    link: {
+      phoneKey: phone.phoneKey,
+      deviceTokenHash: phone.deviceTokenHash,
+      relayCredentialHandle: phone.relayCredentialHandle,
+    },
+    passkey: null,
+  },
+});
+
+const unused = () => Effect.die(new Error('not used by this test'));
+
+const programsWith = (
+  settings: { current: RelaySettings },
+  overrides: Partial<PairedPhonePrograms> = {},
+): PairedPhonePrograms => ({
+  readRelaySettings: () => Effect.sync(() => settings.current),
+  readRelayAdmission: () => Effect.succeed({ kind: 'none' }),
+  listActiveLinks: () => Effect.succeed([phone]),
+  readRuntimeToken: () => Effect.succeed('A'.repeat(43)),
+  enableRelay: unused,
+  disableRelay: () =>
+    Effect.sync(() => {
+      settings.current = disabled;
+      return { kind: 'disabled', version: 2 } as const;
+    }),
+  recordPairingAudit: () => Effect.void,
+  listOpenPhones: () => Effect.succeed([]),
+  countOpenPhones: () => Effect.succeed(0),
+  storePairedPhone: () => Effect.succeed({ kind: 'paired', channel: storedPhone() }),
+  renamePhone: unused,
+  revokePhone: () => Effect.succeed({ kind: 'changed', channel: storedPhone() }),
+  registerPasskey: unused,
+  recordContact: () => Effect.void,
+  readActiveLink: () => Effect.succeed(phone),
+  recoverAtStartup: unused,
+  listWaitingProposals: unused,
+  readDecisionMaterial: unused,
+  listRecentDecisions: unused,
+  ...overrides,
+});
+
+interface FakeConnection {
+  readonly url: string;
+  readonly events: RelaySocketEvents;
+  readonly texts: string[];
+  readonly frames: Uint8Array[];
+  closed: boolean;
+  refuseSends: boolean;
+}
+
+const fakeTransport = () => {
+  const connections: FakeConnection[] = [];
+  const transport: RelayTransport = {
+    connect: (url, events): RelaySocket => {
+      const connection: FakeConnection = {
+        url,
+        events,
+        texts: [],
+        frames: [],
+        closed: false,
+        refuseSends: false,
+      };
+      connections.push(connection);
+      return {
+        sendText: (text) => {
+          if (connection.closed) return false;
+          connection.texts.push(text);
+          return true;
+        },
+        sendBinary: (bytes) => {
+          if (connection.closed || connection.refuseSends) return false;
+          connection.frames.push(bytes);
+          return true;
+        },
+        close: () => {
+          if (connection.closed) return;
+          connection.closed = true;
+          queueMicrotask(() => {
+            events.onClose(1_000);
+          });
+        },
+      };
+    },
+  };
+  return { transport, connections };
+};
+
+const relayCloses = (connection: FakeConnection | undefined, code = 1_006): void => {
+  if (connection === undefined) throw new Error('no such connection');
+  connection.closed = true;
+  connection.events.onClose(code);
+};
+
+interface ManualWait {
+  readonly milliseconds: number;
+  readonly wake: () => void;
+  interrupted: boolean;
+}
+
+const manualSleep = () => {
+  const waits: ManualWait[] = [];
+  const sleep = (milliseconds: number) =>
+    Effect.callback<void>((resume) => {
+      const wait: ManualWait = {
+        milliseconds,
+        wake: () => {
+          resume(Effect.void);
+        },
+        interrupted: false,
+      };
+      waits.push(wait);
+      return Effect.sync(() => {
+        wait.interrupted = true;
+      });
+    });
+  return { waits, sleep };
+};
+
+const linksWith = (
+  options: {
+    readonly settings?: RelaySettings;
+    readonly random?: () => number;
+    readonly programs?: Partial<PairedPhonePrograms>;
+    readonly dependencies?: Partial<RelayLinksDependencies>;
+    readonly staticKey?: StaticKey;
+  } = {},
+) => {
+  const settings = { current: options.settings ?? enabled };
+  const { transport, connections } = fakeTransport();
+  const timers = manualSleep();
+  const clock = { now: 0 };
+  const warnings: string[] = [];
+  const links = makeRelayLinks({
+    programs: programsWith(settings, options.programs),
+    transport,
+    loadStaticKey: () =>
+      Effect.promise(async () => (options.staticKey ?? (await StaticKey.generate())).privateKey),
+    now: () => clock.now,
+    sleep: timers.sleep,
+    logWarning: (message) => {
+      warnings.push(message);
+    },
+    random: options.random ?? (() => 0.5),
+    ...options.dependencies,
+  });
+  const supervised = Effect.runFork(
+    Effect.scoped(links.supervise.pipe(Effect.andThen(Effect.never))),
+  );
+  return { links, connections, timers, clock, warnings, settings, supervised };
+};
+
+const connectionAt = (connections: readonly FakeConnection[], index: number) =>
+  vi.waitFor(() => {
+    const connection = connections[index];
+    if (connection === undefined) throw new Error(`no connection ${String(index)} yet`);
+    return connection;
+  });
+
+const waitAt = (waits: readonly ManualWait[], index: number) =>
+  vi.waitFor(() => {
+    const wait = waits[index];
+    if (wait === undefined) throw new Error(`no wait ${String(index)} yet`);
+    return wait;
+  });
+
+const registered = (connection: FakeConnection, peer: 'online' | 'offline' = 'offline'): void => {
+  connection.events.onText(JSON.stringify({ type: 'registered', peer }));
+};
+
+describe('relay reconnect backoff', () => {
+  it('draws each delay from zero up to a doubling bound that stops at one minute', () => {
+    expect(
+      [0, 1, 2, 3, 5, 6, 10, 40].map((attempt) => relayReconnectDelay(attempt, () => 1)),
+    ).toEqual([1_000, 2_000, 4_000, 8_000, 32_000, 60_000, 60_000, 60_000]);
+    expect(relayReconnectDelay(4, () => 0)).toBe(0);
+    expect(relayReconnectDelay(4, () => 0.5)).toBe(8_000);
+    expect(relayReconnectDelay(9, () => 0.25)).toBe(RELAY_RECONNECT_CAP_MILLISECONDS / 4);
+  });
+
+  it('opens nothing while the relay is off', async () => {
+    const { connections, supervised } = linksWith({ settings: disabled });
+
+    await vi.waitFor(() => {
+      expect(supervised.pollUnsafe()).toBeUndefined();
+    });
+    await Effect.runPromise(Fiber.interrupt(supervised));
+
+    expect(connections).toEqual([]);
+  });
+
+  it('reconnects with a growing jittered delay, and starts over only after a link stayed registered for thirty seconds', async () => {
+    const { connections, timers, clock, supervised } = linksWith();
+
+    relayCloses(await connectionAt(connections, 0));
+    (await waitAt(timers.waits, 0)).wake();
+    relayCloses(await connectionAt(connections, 1));
+    (await waitAt(timers.waits, 1)).wake();
+    const briefly = await connectionAt(connections, 2);
+    registered(briefly);
+    clock.now = 10_000;
+    relayCloses(briefly);
+    (await waitAt(timers.waits, 2)).wake();
+    const steady = await connectionAt(connections, 3);
+    registered(steady);
+    clock.now = 45_000;
+    relayCloses(steady);
+    await waitAt(timers.waits, 3);
+
+    expect(timers.waits.map((wait) => wait.milliseconds)).toEqual([500, 1_000, 2_000, 500]);
+    expect(new Set(connections.map((connection) => connection.url))).toEqual(new Set([relayUrl]));
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+});
+
+describe('the daemon-owned relay links fiber', () => {
+  it('leaves no pending reconnect and no open connection once it is interrupted', async () => {
+    const { connections, timers, supervised } = linksWith();
+    relayCloses(await connectionAt(connections, 0));
+    const pending = await waitAt(timers.waits, 0);
+
+    await Effect.runPromise(Fiber.interrupt(supervised));
+
+    expect(pending.interrupted).toBe(true);
+    expect(connections.every((connection) => connection.closed)).toBe(true);
+    expect(connections).toHaveLength(1);
+  });
+
+  it('closes a connection that is up when it is interrupted', async () => {
+    const { connections, timers, supervised } = linksWith();
+    const connection = await connectionAt(connections, 0);
+    registered(connection);
+
+    await Effect.runPromise(Fiber.interrupt(supervised));
+
+    expect(connection.closed).toBe(true);
+    expect(timers.waits).toEqual([]);
+  });
+
+  it('opens no phone link after a disable that waited for a start reading the active phones', async () => {
+    const gate = Deferred.makeUnsafe<void>();
+    let listing = false;
+    const { links, connections, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () =>
+          Effect.suspend(() => {
+            listing = true;
+            return Effect.as(Deferred.await(gate), [phone]);
+          }),
+      },
+    });
+    await vi.waitFor(() => {
+      expect(listing).toBe(true);
+    });
+
+    const disabling = Effect.runPromise(links.disable({ humanId: owner }));
+    Deferred.doneUnsafe(gate, Effect.void);
+
+    await expect(disabling).resolves.toEqual({ kind: 'disabled' });
+    await vi.waitFor(() => {
+      expect(connections.every((connection) => connection.closed)).toBe(true);
+    });
+    expect(supervised.pollUnsafe()).toBeUndefined();
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+});
+
+describe('what the relay sends a link', () => {
+  it.each([
+    [
+      'a binary message larger than a relay channel frame',
+      (connection: FakeConnection) => {
+        connection.events.onBinary(new Uint8Array(MAX_FRAME_BYTES + 1));
+      },
+    ],
+    [
+      'a notice longer than four KiB',
+      (connection: FakeConnection) => {
+        connection.events.onText('x'.repeat(RELAY_TEXT_MAXIMUM_LENGTH + 1));
+      },
+    ],
+    [
+      'more messages than the link queues while it prepares its registration',
+      (connection: FakeConnection) => {
+        connection.events.onOpen();
+        for (let index = 0; index <= RELAY_LINK_QUEUE_DEPTH + 1; index += 1) {
+          connection.events.onBinary(new Uint8Array(4));
+        }
+      },
+    ],
+  ])('closes the connection on %s', async (_name, send) => {
+    const { connections, warnings, supervised } = linksWith();
+    const connection = await connectionAt(connections, 0);
+
+    send(connection);
+
+    await vi.waitFor(() => {
+      expect(connection.closed).toBe(true);
+    });
+    expect(warnings.some((warning) => warning.includes('connection closes'))).toBe(true);
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('logs the code of a refusal and shows the last one in the relay status', async () => {
+    const { links, connections, warnings, clock, supervised } = linksWith();
+    const connection = await connectionAt(connections, 0);
+    clock.now = Date.parse('2026-11-23T12:00:30.000Z');
+
+    connection.events.onText(JSON.stringify({ type: 'error', code: 'ADMISSION_REFUSED' }));
+
+    await vi.waitFor(async () => {
+      await expect(Effect.runPromise(links.status({ humanId: owner }))).resolves.toMatchObject({
+        relay: {
+          state: 'enabled',
+          admission: 'none',
+          lastRefusal: { code: 'ADMISSION_REFUSED', at: '2026-11-23T12:00:30.000Z' },
+        },
+      });
+    });
+    expect(warnings).toContain('the relay refused a phone link with ADMISSION_REFUSED');
+    relayCloses(connection, 4_003);
+    await vi.waitFor(async () => {
+      await expect(Effect.runPromise(links.status({ humanId: owner }))).resolves.toMatchObject({
+        relay: { lastRefusal: { code: 'MAILBOX_NOT_OPEN' } },
+      });
+    });
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('does not register, and says why, when the relay admission secret is missing from custody', async () => {
+    const { connections, warnings, supervised } = linksWith({
+      programs: { readRelayAdmission: () => Effect.succeed({ kind: 'missing' }) },
+    });
+    const connection = await connectionAt(connections, 0);
+
+    connection.events.onOpen();
+
+    await vi.waitFor(() => {
+      expect(connection.closed).toBe(true);
+    });
+    expect(connection.texts).toEqual([]);
+    expect(warnings).toContain(
+      'the relay admission secret is missing from custody; run stendar relay enable',
+    );
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+});
+
+describe('minting a pairing link', () => {
+  it('stops after a bounded number of links that all look like secret material, with a typed failure', async () => {
+    const key = await StaticKey.generate();
+
+    const failure = await Effect.runPromise(
+      Effect.flip(
+        mintPairingLink({
+          relayUrl: 'wss://relay.example.test/0123456789abcdef0123/relay',
+          key,
+          runtimeTokenHash: await hashRelayToken(createRelayToken()),
+          randomBytes: (size) => new Uint8Array(size),
+        }),
+      ),
+    );
+
+    expect(failure).toMatchObject({
+      _tag: 'PairingLinkUnavailable',
+      attempts: PAIRING_LINK_MINT_ATTEMPTS,
+    });
+  });
+});
+
+const pairToConfirmation = async (
+  links: ReturnType<typeof linksWith>['links'],
+  connections: readonly FakeConnection[],
+) => {
+  const started = await Effect.runPromise(links.startPairing({ humanId: owner }));
+  if (started.kind !== 'started') throw new Error(`the pairing did not start: ${started.kind}`);
+  const code = parsePairingLink(started.link);
+  if (code.kind !== 'pairing-code') throw new Error('the link holds no pairing code');
+  const connection = await vi.waitFor(() => {
+    const last = connections.at(-1);
+    if (last === undefined) throw new Error('no pairing connection yet');
+    return last;
+  });
+  connection.events.onOpen();
+  registered(connection, 'online');
+  const awaiting = await initiatePairingHandshake({
+    pairingSecret: code.code.pairingSecret,
+    staticKey: await StaticKey.generate(),
+    responderKey: x25519PublicKey(code.code.responderKey),
+  });
+  connection.events.onBinary(awaiting.frame);
+  const response = await vi.waitFor(() => {
+    const frame = connection.frames[0];
+    if (frame === undefined) throw new Error('no handshake response yet');
+    return frame;
+  });
+  const established = await awaiting.readResponse(response);
+  if (established.kind !== 'established') throw new Error('the phone side did not establish');
+  connection.events.onBinary(established.frame);
+  await vi.waitFor(async () => {
+    await expect(
+      Effect.runPromise(links.readPairing({ humanId: owner, pairingId: started.pairingId })),
+    ).resolves.toMatchObject({ kind: 'awaiting_confirmation', sas: established.sas });
+  });
+  return { pairingId: started.pairingId, connection, sas: established.sas };
+};
+
+describe('confirming a pairing', () => {
+  const name = PairedPhoneNameSchema.parse('Ada phone');
+
+  it('stores nothing and ends the pairing when the digits the person confirmed are not the digits the daemon shows', async () => {
+    let stored = 0;
+    const { links, connections, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () => Effect.succeed([]),
+        storePairedPhone: () =>
+          Effect.sync(() => {
+            stored += 1;
+            return { kind: 'paired', channel: storedPhone() } as const;
+          }),
+      },
+    });
+    const pairing = await pairToConfirmation(links, connections);
+
+    await expect(
+      Effect.runPromise(
+        links.confirmPairing({
+          humanId: owner,
+          pairingId: pairing.pairingId,
+          sas: pairing.sas === '000000' ? '111111' : '000000',
+          name,
+        }),
+      ),
+    ).resolves.toEqual({ kind: 'sas_mismatch' });
+
+    expect(stored).toBe(0);
+    await expect(
+      Effect.runPromise(links.readPairing({ humanId: owner, pairingId: pairing.pairingId })),
+    ).resolves.toMatchObject({ kind: 'ended', reason: 'failed' });
+    expect(pairing.connection.closed).toBe(true);
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('revokes the stored phone and answers relay_unavailable when the mailbox assignment cannot be sent', async () => {
+    const revoked: string[] = [];
+    const { links, connections, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () => Effect.succeed([]),
+        revokePhone: ({ channelId }) =>
+          Effect.sync(() => {
+            revoked.push(channelId);
+            return { kind: 'changed', channel: storedPhone(channelId) } as const;
+          }),
+      },
+    });
+    const pairing = await pairToConfirmation(links, connections);
+    pairing.connection.refuseSends = true;
+
+    await expect(
+      Effect.runPromise(
+        links.confirmPairing({
+          humanId: owner,
+          pairingId: pairing.pairingId,
+          sas: pairing.sas,
+          name,
+        }),
+      ),
+    ).resolves.toEqual({ kind: 'relay_unavailable' });
+
+    expect(revoked).toEqual([phone.channelId]);
+    await expect(
+      Effect.runPromise(links.readPairing({ humanId: owner, pairingId: pairing.pairingId })),
+    ).resolves.toMatchObject({ kind: 'ended', reason: 'failed' });
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('revokes the stored phone and answers relay_unavailable when the phone never opens its permanent mailbox', async () => {
+    const revoked: string[] = [];
+    const { links, connections, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () => Effect.succeed([]),
+        revokePhone: ({ channelId }) =>
+          Effect.sync(() => {
+            revoked.push(channelId);
+            return { kind: 'changed', channel: storedPhone(channelId) } as const;
+          }),
+      },
+      dependencies: { confirmHandshakeMilliseconds: 50 },
+    });
+    const pairing = await pairToConfirmation(links, connections);
+
+    await expect(
+      Effect.runPromise(
+        links.confirmPairing({
+          humanId: owner,
+          pairingId: pairing.pairingId,
+          sas: pairing.sas,
+          name,
+        }),
+      ),
+    ).resolves.toEqual({ kind: 'relay_unavailable' });
+
+    expect(pairing.connection.frames).toHaveLength(2);
+    expect(revoked).toEqual([phone.channelId]);
+    expect(connections.every((connection) => connection.closed)).toBe(true);
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('revokes the stored phone and answers relay_unavailable when the storage fails after the phone is stored', async () => {
+    const revoked: string[] = [];
+    const { links, connections, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () => Effect.succeed([]),
+        readActiveLink: () =>
+          Effect.fail(new StorageTransactionError({ kind: 'operation-failed' })),
+        revokePhone: ({ channelId }) =>
+          Effect.sync(() => {
+            revoked.push(channelId);
+            return { kind: 'changed', channel: storedPhone(channelId) } as const;
+          }),
+      },
+    });
+    const pairing = await pairToConfirmation(links, connections);
+
+    await expect(
+      Effect.runPromise(
+        links.confirmPairing({
+          humanId: owner,
+          pairingId: pairing.pairingId,
+          sas: pairing.sas,
+          name,
+        }),
+      ),
+    ).resolves.toEqual({ kind: 'relay_unavailable' });
+
+    expect(revoked).toEqual([phone.channelId]);
+    await expect(
+      Effect.runPromise(links.readPairing({ humanId: owner, pairingId: pairing.pairingId })),
+    ).resolves.toMatchObject({ kind: 'ended', reason: 'failed' });
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('revokes the stored phone when the confirmation is interrupted after the phone is stored', async () => {
+    const revoked: string[] = [];
+    const { links, connections, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () => Effect.succeed([]),
+        revokePhone: ({ channelId }) =>
+          Effect.sync(() => {
+            revoked.push(channelId);
+            return { kind: 'changed', channel: storedPhone(channelId) } as const;
+          }),
+      },
+    });
+    const pairing = await pairToConfirmation(links, connections);
+    const confirming = Effect.runFork(
+      links.confirmPairing({
+        humanId: owner,
+        pairingId: pairing.pairingId,
+        sas: pairing.sas,
+        name,
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(pairing.connection.frames).toHaveLength(2);
+    });
+
+    await Effect.runPromise(Fiber.interrupt(confirming));
+
+    expect(revoked).toEqual([phone.channelId]);
+    await expect(
+      Effect.runPromise(links.readPairing({ humanId: owner, pairingId: pairing.pairingId })),
+    ).resolves.toMatchObject({ kind: 'ended', reason: 'failed' });
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('ends a pairing whose phone left the pairing mailbox before the person confirmed', async () => {
+    const { links, connections, supervised } = linksWith({
+      programs: { listActiveLinks: () => Effect.succeed([]) },
+    });
+    const pairing = await pairToConfirmation(links, connections);
+
+    pairing.connection.events.onText(JSON.stringify({ type: 'peer', peer: 'offline' }));
+
+    await vi.waitFor(async () => {
+      await expect(
+        Effect.runPromise(
+          links.confirmPairing({
+            humanId: owner,
+            pairingId: RelayPairingIdSchema.parse(pairing.pairingId),
+            sas: pairing.sas,
+            name,
+          }),
+        ),
+      ).resolves.toEqual({ kind: 'not_awaiting_confirmation' });
+    });
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+});
+
+describe('a paired phone session', () => {
+  const establish = async (options: {
+    readonly contacts: string[];
+    readonly recentDecisions?: readonly RecentDecision[];
+  }) => {
+    const daemonKey = await StaticKey.generate();
+    const phoneKey = await StaticKey.generate();
+    const runtimeToken = RelayTokenSchema.parse(createRelayToken());
+    const active: ActivePairedPhoneLink = {
+      ...phone,
+      phoneKey: PairedPhoneKeySchema.parse(Buffer.from(phoneKey.publicKey).toString('base64url')),
+    };
+    const harness = linksWith({
+      staticKey: daemonKey,
+      programs: {
+        listActiveLinks: () => Effect.succeed([active]),
+        readRuntimeToken: () => Effect.succeed(runtimeToken),
+        listRecentDecisions: () =>
+          Effect.succeed({ kind: 'read', value: [...(options.recentDecisions ?? [])] }),
+        recordContact: ({ contactedAt }) =>
+          Effect.sync(() => {
+            options.contacts.push(contactedAt);
+          }),
+      },
+    });
+    const connection = await connectionAt(harness.connections, 0);
+    connection.events.onOpen();
+    await vi.waitFor(() => {
+      expect(connection.texts).toHaveLength(1);
+    });
+    registered(connection, 'online');
+    const mailboxId = await deriveMailboxId({
+      runtimeTokenHash: await hashRelayToken(runtimeToken),
+      deviceTokenHash: active.deviceTokenHash,
+    });
+    const awaiting = await initiateHandshake({
+      prologue: pairedPhonePrologue(mailboxId),
+      staticKey: phoneKey,
+      responderKey: daemonKey.publicKey,
+    });
+    connection.events.onBinary(awaiting.frame);
+    const response = await vi.waitFor(() => {
+      const frame = connection.frames[0];
+      if (frame === undefined) throw new Error('no handshake response yet');
+      return frame;
+    });
+    const established = await awaiting.readResponse(response);
+    if (established.kind !== 'established') throw new Error('the pinned handshake failed');
+    connection.events.onBinary(established.frame);
+    const request = async (requestId: string) => {
+      const sealed = await established.session.seal(
+        new TextEncoder().encode(
+          encodePhoneMessage({ version: 1, type: 'list-recent-decisions', requestId }),
+        ),
+      );
+      if (sealed.kind !== 'sealed') throw new Error('the phone session closed');
+      connection.events.onBinary(sealed.frame);
+    };
+    const initiate = async () => {
+      const next = await initiateHandshake({
+        prologue: pairedPhonePrologue(mailboxId),
+        staticKey: phoneKey,
+        responderKey: daemonKey.publicKey,
+      });
+      connection.events.onBinary(next.frame);
+    };
+    const answerAt = async (index: number) => {
+      const frame = await vi.waitFor(() => {
+        const sent = connection.frames[index];
+        if (sent === undefined) throw new Error('no answer yet');
+        return sent;
+      });
+      const opened = await established.session.open(frame);
+      if (opened.kind !== 'opened') throw new Error('the answer did not open');
+      return parseRuntimeMessage(new TextDecoder().decode(opened.plaintext));
+    };
+    return { ...harness, connection, request, initiate, answerAt };
+  };
+
+  it('writes the last contact of a phone at most once a minute', async () => {
+    const contacts: string[] = [];
+    const { connection, request, clock, supervised } = await establish({ contacts });
+    await vi.waitFor(() => {
+      expect(contacts).toHaveLength(1);
+    });
+
+    clock.now = 30_000;
+    await request('r1');
+    await vi.waitFor(() => {
+      expect(connection.frames).toHaveLength(2);
+    });
+    clock.now = 61_000;
+    await request('r2');
+    await vi.waitFor(() => {
+      expect(connection.frames).toHaveLength(3);
+    });
+
+    expect(contacts).toEqual([new Date(0).toISOString(), new Date(61_000).toISOString()]);
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('answers at most six handshakes in a minute on one phone mailbox, and ignores the others', async () => {
+    const { connection, initiate, clock, supervised } = await establish({ contacts: [] });
+
+    for (let index = 1; index < PHONE_INITIATIONS_PER_MINUTE; index += 1) {
+      await initiate();
+      await vi.waitFor(() => {
+        expect(connection.frames).toHaveLength(index + 1);
+      });
+    }
+    await initiate();
+    clock.now = 60_000;
+    await initiate();
+
+    await vi.waitFor(() => {
+      expect(connection.frames).toHaveLength(PHONE_INITIATIONS_PER_MINUTE + 1);
+    });
+    expect(connection.closed).toBe(false);
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('answers unavailable, and says which answer, when an answer does not fit the protocol', async () => {
+    const unfit: RecentDecision = {
+      actionId: `act_${'0'.repeat(32)}`,
+      outcome: 'approved_once',
+      decidedAt: 'yesterday',
+      title: null,
+    };
+    const { request, answerAt, warnings, supervised } = await establish({
+      contacts: [],
+      recentDecisions: [unfit],
+    });
+
+    await request('r1');
+
+    await expect(answerAt(1)).resolves.toEqual({
+      kind: 'message',
+      message: { version: 1, type: 'error', requestId: 'r1', code: 'unavailable' },
+    });
+    expect(warnings).toContain('a paired phone answer did not fit the protocol (recent-decisions)');
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('closes the connection of a session that sends more requests in a minute than it may', async () => {
+    const { connection, request, warnings, supervised } = await establish({ contacts: [] });
+
+    for (let index = 0; index < PHONE_REQUESTS_PER_MINUTE; index += 1) {
+      await request(`r${String(index)}`);
+      await vi.waitFor(() => {
+        expect(connection.frames).toHaveLength(index + 2);
+      });
+    }
+    expect(connection.closed).toBe(false);
+    await request('one-too-many');
+
+    await vi.waitFor(() => {
+      expect(connection.closed).toBe(true);
+    });
+    expect(connection.frames).toHaveLength(PHONE_REQUESTS_PER_MINUTE + 1);
+    expect(warnings).toContain(
+      'a paired phone sent more requests than a session allows; the relay phone connection closes',
+    );
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+});

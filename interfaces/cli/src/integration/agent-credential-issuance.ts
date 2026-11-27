@@ -1,0 +1,471 @@
+import { FORMATTED_CREDENTIAL_SECRET_PATTERN } from '@stendar/control/contracts';
+import { DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS } from '@stendar/control/identity';
+import type { AgentCredentialFile, AgentCredentialName } from '@stendar/control/lifecycle';
+import { exitingOnTermination } from '@stendar/control/resources/termination';
+import { Effect } from 'effect';
+import {
+  changeState,
+  createAndAcceptControlChange,
+  type CuratedConnection,
+  type CuratedOutput,
+  durationMilliseconds,
+  malformed,
+  output,
+  record,
+  refused,
+  reportOutcomeUnknownEnvelope,
+  revealIssuanceSecret,
+  succeededOrReported,
+  text,
+} from './curated-support.js';
+import {
+  bindingTo,
+  listedCredentials,
+  type AccountBinding,
+  type ListedCredential,
+} from './listed-credentials.js';
+import { integrationExitCodes } from './execute.js';
+import {
+  challengeLifetimeText,
+  credentialReceiptSteps,
+  InvocationOutcomeUnknown,
+  outcomeUnknownAfter,
+  outcomeUnknownStatement,
+} from './outcome-unknown.js';
+import {
+  setupLockPath,
+  type CredentialStore,
+  type DirectorySync,
+  type PreviousFile,
+  type UnreadableReason,
+} from './credential-store.js';
+
+export interface AgentIssuanceRuntime extends CuratedOutput {
+  readonly connection: CuratedConnection;
+  readonly now: () => number;
+}
+
+export const approveOnCardScope = 'actions:approve-on-card';
+
+export const agentClientDefaultScopes: readonly string[] = Object.freeze([
+  approveOnCardScope,
+  'actions:cancel',
+  'actions:propose',
+  'actions:read',
+  'audit:read',
+  'audit:verify',
+  'books:read',
+  'connections:request',
+  'exchange:plan',
+  'standing-authorizations:read',
+]);
+
+const dayMilliseconds = 86_400_000;
+
+export const requestedScopes = (
+  value: unknown,
+  defaults: readonly string[] = agentClientDefaultScopes,
+): readonly string[] => {
+  if (value === undefined) return defaults;
+  const requested = new Set(
+    Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : [],
+  );
+  if (
+    requested.size === 0 ||
+    [...requested].some((scope) => !agentClientDefaultScopes.includes(scope))
+  ) {
+    throw new Error(
+      `--scope must name scopes from the default set: ${agentClientDefaultScopes.join(', ')}.`,
+    );
+  }
+  return agentClientDefaultScopes.filter((scope) => requested.has(scope));
+};
+
+export const requestedLifetime = (value: unknown): number => {
+  if (value === undefined) return DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS;
+  const milliseconds = durationMilliseconds(text(value) ?? '');
+  if (milliseconds === undefined || milliseconds > DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS) {
+    throw new Error(
+      `--expires-in must be a positive m, h, or d duration of at most ${DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS / dayMilliseconds}d.`,
+    );
+  }
+  return milliseconds;
+};
+
+export type RevokeOutcome =
+  | { readonly kind: 'revoked' | 'not-found' | 'revoke-failed' }
+  | { readonly kind: 'revoke-unknown'; readonly unknown: InvocationOutcomeUnknown };
+
+export const revoke = (
+  connection: CuratedConnection,
+  credentialId: string,
+): Effect.Effect<RevokeOutcome> =>
+  changeState(
+    connection,
+    {
+      succeeded: (result: unknown) => {
+        const revoked = record(result);
+        if (revoked?.kind === 'revoked') return Effect.succeed<RevokeOutcome>({ kind: 'revoked' });
+        return Effect.succeed<RevokeOutcome>({
+          kind:
+            revoked?.kind === 'rejected' && revoked.reason === 'missing'
+              ? 'not-found'
+              : 'revoke-failed',
+        });
+      },
+      refused: () => Effect.succeed<RevokeOutcome>({ kind: 'revoke-failed' }),
+      outcomeUnknown: (unknown) =>
+        Effect.succeed<RevokeOutcome>({ kind: 'revoke-unknown', unknown }),
+    },
+    'identity.credential.revoke',
+    { credentialId },
+  ).pipe(
+    Effect.catch((cause) => {
+      const unknown = outcomeUnknownAfter(cause, { operationId: 'identity.credential.revoke' });
+      return Effect.succeed<RevokeOutcome>(
+        unknown === undefined ? { kind: 'revoke-failed' } : { kind: 'revoke-unknown', unknown },
+      );
+    }),
+  );
+
+export const revokeMayStillComplete = (
+  revocation: Extract<RevokeOutcome, { readonly kind: 'revoke-unknown' }>,
+  credentialId: string,
+): string =>
+  outcomeUnknownStatement(revocation.unknown, {
+    check: `If stendar credential list still lists ${credentialId}, revoke it with: stendar credential revoke ${credentialId}.`,
+  });
+
+export const failure = (
+  runtime: CuratedOutput,
+  input: { readonly result: unknown; readonly message: string; readonly exitCode: number },
+): number => {
+  output(runtime, input.result);
+  runtime.stderr.write(`${input.message}\n`);
+  return input.exitCode;
+};
+
+const secretFor = (secret: string | undefined, credentialId: string): string | undefined =>
+  secret !== undefined && FORMATTED_CREDENTIAL_SECRET_PATTERN.exec(secret)?.[1] === credentialId
+    ? secret
+    : undefined;
+
+export type PreviousCredential =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'unreadable'; readonly reason: UnreadableReason }
+  | {
+      readonly kind: 'not-bound';
+      readonly credentialId: string;
+      readonly account: string;
+      readonly binding: Exclude<AccountBinding, 'bound'>;
+    }
+  | (RevokeOutcome & { readonly credentialId: string });
+
+export const listAgentCredentials = (
+  connection: CuratedConnection,
+): Effect.Effect<readonly ListedCredential[] | undefined, unknown> =>
+  changeState(connection, succeededOrReported, 'identity.credentials.list', {}).pipe(
+    Effect.map(listedCredentials),
+  );
+
+export const credentialBoundTo = (
+  connection: CuratedConnection,
+  credentialId: string,
+  osAccount: OsAccountBinding,
+): Effect.Effect<AccountBinding> =>
+  listAgentCredentials(connection).pipe(
+    Effect.map((credentials) => bindingTo(credentials, credentialId, osAccount.uid)),
+    Effect.orElseSucceed((): AccountBinding => 'list-unavailable'),
+  );
+
+const revokePrevious = (
+  connection: CuratedConnection,
+  previous: PreviousFile,
+  issued: string,
+  osAccount: OsAccountBinding | undefined,
+): Effect.Effect<PreviousCredential> =>
+  Effect.gen(function* () {
+    if (previous.kind === 'unreadable') return previous;
+    if (previous.kind === 'absent' || previous.credentialId === issued) {
+      return { kind: 'none' } as const;
+    }
+    const { credentialId } = previous;
+    if (osAccount !== undefined) {
+      const binding = yield* credentialBoundTo(connection, credentialId, osAccount);
+      if (binding !== 'bound') {
+        return { kind: 'not-bound', credentialId, account: osAccount.name, binding } as const;
+      }
+    }
+    const revocation = yield* revoke(connection, credentialId);
+    return { ...revocation, credentialId };
+  });
+
+const bindingReasons: Readonly<Record<Exclude<AccountBinding, 'bound'>, string>> = {
+  'other-account': 'the daemon binds it to another account or to none',
+  unlisted: 'the daemon does not list it',
+  'list-unavailable': 'the daemon did not answer the credential list',
+};
+
+export const notBoundNotice = (
+  path: string,
+  credentialId: string,
+  account: string,
+  binding: Exclude<AccountBinding, 'bound'>,
+): string =>
+  `${path} named the credential ${credentialId}, which Stendar could not confirm is bound to the account ${account} (${bindingReasons[binding]}), so it revoked none. Check it with: stendar credential list, and revoke it with: stendar credential revoke ${credentialId} if no other agent uses it.`;
+
+export const previousCredentialNotice = (
+  path: string,
+  previous: PreviousCredential,
+): string | undefined => {
+  switch (previous.kind) {
+    case 'unreadable':
+      return `Stendar could not read a credential from what ${path} held before (${previous.reason}), so it revoked none. Find a credential you no longer use with: stendar credential list, and revoke it with: stendar credential revoke <credential id>`;
+    case 'revoke-failed':
+      return `The credential that ${path} held before could not be revoked. Revoke it with: stendar credential revoke ${previous.credentialId}`;
+    case 'revoke-unknown':
+      return `The credential that ${path} held before may not be revoked yet. ${revokeMayStillComplete(previous, previous.credentialId)}`;
+    case 'not-bound':
+      return notBoundNotice(path, previous.credentialId, previous.account, previous.binding);
+    case 'none':
+    case 'revoked':
+    case 'not-found':
+      return undefined;
+  }
+};
+
+export const issuedExitCode = (
+  runtime: CuratedOutput,
+  issuance: AgentIssuance,
+  input: IssuedAgentCredential,
+): number => {
+  const notice = previousCredentialNotice(issuance.credentialFile.path, input.previousCredential);
+  if (notice !== undefined) runtime.stderr.write(`${notice}\n`);
+  if (input.directorySync.kind === 'failed') {
+    runtime.stderr.write(
+      `The new credential file is in place, but its directory could not be synced to disk (${input.directorySync.code}). If the system restarts before the disk catches up, revoke the new credential with: stendar credential revoke ${input.credentialId}, then run ${issuance.rerun} again.\n`,
+    );
+  }
+  if (
+    input.previousCredential.kind === 'revoke-failed' ||
+    input.previousCredential.kind === 'not-bound' ||
+    input.directorySync.kind === 'failed'
+  ) {
+    return integrationExitCodes.protocolError;
+  }
+  return input.previousCredential.kind === 'revoke-unknown'
+    ? integrationExitCodes.outcomeUnknown
+    : integrationExitCodes.success;
+};
+
+export const fileUnwritable = (
+  runtime: CuratedOutput,
+  target: string,
+  reason: string,
+  consequence: string,
+): number =>
+  failure(runtime, {
+    result: { kind: 'command-failed', code: 'CREDENTIAL_FILE_UNWRITABLE' },
+    message: `${target} could not be written (${reason}). ${consequence}`,
+    exitCode: integrationExitCodes.protocolError,
+  });
+
+export interface CredentialLockSubject {
+  readonly name: AgentCredentialName;
+  readonly credentialFile: AgentCredentialFile;
+  readonly unchanged: string;
+}
+
+const inProgress = (runtime: CuratedOutput, subject: CredentialLockSubject): number =>
+  failure(runtime, {
+    result: { kind: 'command-failed', code: 'MCP_SETUP_IN_PROGRESS' },
+    message: `Another stendar mcp command for ${subject.name} is running. ${subject.unchanged} Wait for it to finish, then run this again. If none is running, remove ${setupLockPath(subject.credentialFile)} first.`,
+    exitCode: integrationExitCodes.rejection,
+  });
+
+const lockUnavailable = (
+  runtime: CuratedOutput,
+  subject: CredentialLockSubject,
+  code: string,
+): number =>
+  failure(runtime, {
+    result: { kind: 'command-failed', code: 'MCP_SETUP_LOCK_UNAVAILABLE' },
+    message: `The stendar mcp lock at ${setupLockPath(subject.credentialFile)} could not be taken (${code}). ${subject.unchanged}`,
+    exitCode: integrationExitCodes.protocolError,
+  });
+
+const lockUnreadable = (
+  runtime: CuratedOutput,
+  subject: CredentialLockSubject,
+  message: string,
+): number =>
+  failure(runtime, {
+    result: { kind: 'command-failed', code: 'MCP_SETUP_LOCK_UNREADABLE' },
+    message: `${message}. ${subject.unchanged}`,
+    exitCode: integrationExitCodes.protocolError,
+  });
+
+export const withCredentialStore = <Store extends CredentialStore>(
+  subject: CredentialLockSubject,
+  runtime: CuratedOutput,
+  makeStore: () => Store,
+  body: (store: Store, previous: PreviousFile) => Effect.Effect<number, unknown>,
+): Effect.Effect<number, unknown> =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const store = yield* Effect.acquireRelease(Effect.sync(makeStore), (held) =>
+        Effect.promise(() => held.close()),
+      );
+      const opened = yield* Effect.promise(() => store.open());
+      switch (opened.kind) {
+        case 'unsafe':
+          return fileUnwritable(
+            runtime,
+            subject.credentialFile.path,
+            opened.message,
+            subject.unchanged,
+          );
+        case 'busy':
+          return inProgress(runtime, subject);
+        case 'lock-unreadable':
+          return lockUnreadable(runtime, subject, opened.message);
+        case 'lock-failed':
+          return lockUnavailable(runtime, subject, opened.code);
+        case 'ready':
+          return yield* body(store, opened.previous);
+        default:
+          return opened satisfies never;
+      }
+    }),
+  );
+
+export interface AgentIssuance extends CredentialLockSubject {
+  readonly scopes: readonly string[];
+  readonly lifetimeMilliseconds: number;
+  readonly rerun: string;
+  readonly osAccount?: OsAccountBinding;
+}
+
+export interface OsAccountBinding {
+  readonly uid: number;
+  readonly name: string;
+}
+
+export interface IssuedAgentCredential {
+  readonly credentialId: string;
+  readonly expiresAt: string;
+  readonly previousCredential: PreviousCredential;
+  readonly directorySync: DirectorySync;
+}
+
+const issueUnderLock = (
+  issuance: AgentIssuance,
+  runtime: AgentIssuanceRuntime,
+  store: CredentialStore,
+  previous: PreviousFile,
+  finish: (issued: IssuedAgentCredential) => Effect.Effect<number, unknown>,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const { connection } = runtime;
+    const expiresAt = new Date(runtime.now() + issuance.lifetimeMilliseconds).toISOString();
+    const acceptance = yield* createAndAcceptControlChange(connection, {
+      proposal: {
+        kind: 'issue_credential',
+        principalKind: 'agent',
+        displayName: issuance.name,
+        scopes: [...issuance.scopes],
+        expiresAt,
+        ...(issuance.osAccount === undefined ? {} : { osAccount: issuance.osAccount }),
+      },
+      keyPrefix: 'mcp-setup',
+    });
+    if (acceptance.kind === 'malformed') return malformed(runtime);
+    if (acceptance.kind === 'rejected') return refused(runtime, acceptance.result);
+    if (acceptance.kind === 'pending') {
+      return failure(runtime, {
+        result: { kind: 'mcp-setup-pending', requestId: acceptance.requestId },
+        message:
+          acceptance.reason === 'unassigned'
+            ? `Credential issuance is pending and no file was written. Configure a route with: stendar routes set global --primary self, then run ${issuance.rerun} again.`
+            : 'Credential issuance is pending for the assigned human and no file was written.',
+        exitCode: integrationExitCodes.rejection,
+      });
+    }
+    const decided = record(acceptance.decision);
+    const credentialId = text(decided?.credentialId);
+    if (decided === undefined || decided.kind === 'malformed') return malformed(runtime);
+    if (decided.kind !== 'decided' || credentialId === undefined) return refused(runtime, decided);
+    const secret = secretFor(yield* revealIssuanceSecret(connection, credentialId), credentialId);
+    if (secret === undefined) {
+      return failure(runtime, {
+        result: { kind: 'credential-reveal-failed', credentialId },
+        message: `The credential secret could not be revealed and no file was written. Revoke the credential with: stendar credential revoke ${credentialId}`,
+        exitCode: integrationExitCodes.protocolError,
+      });
+    }
+    const written = yield* Effect.promise(() => store.write(secret));
+    if (written.kind === 'unwritable') {
+      const revoked = yield* revoke(connection, credentialId);
+      return fileUnwritable(
+        runtime,
+        issuance.credentialFile.path,
+        written.message,
+        revoked.kind === 'revoked'
+          ? 'The new credential was revoked, and the old file is unchanged.'
+          : revoked.kind === 'revoke-unknown'
+            ? `The old file is unchanged. ${revokeMayStillComplete(revoked, credentialId)}`
+            : `The old file is unchanged. Revoke the new credential with: stendar credential revoke ${credentialId}`,
+      );
+    }
+    const previousCredential = yield* revokePrevious(
+      connection,
+      previous,
+      credentialId,
+      issuance.osAccount,
+    );
+    return yield* finish({
+      credentialId,
+      expiresAt,
+      previousCredential,
+      directorySync: written.directorySync,
+    });
+  });
+
+const lostIssuanceCheck = (issuance: AgentIssuance, unknown: InvocationOutcomeUnknown): string => {
+  const rerun = issuance.rerun;
+  const createdRequestId = unknown.createdRequestId;
+  if (createdRequestId === undefined) {
+    return `No file was written, and this command sent no accept, so no credential was issued. Check whether it created a request with: stendar requests list. If it shows a pending request to issue a credential that this command created just now, reject it with: stendar requests decide <request-id> --reject. Run ${rerun} again only once no such request is pending.`;
+  }
+  if (unknown.credentialRequestId === undefined) {
+    return `No file was written. This command created request ${createdRequestId} and sent no accept, so no credential was issued. Do not run ${rerun} again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${createdRequestId}. If it is still pending, reject it with: stendar requests decide ${createdRequestId} --reject. Run ${rerun} again only once the request is rejected.`;
+  }
+  return `No file was written. This command created request ${createdRequestId}, and the change can still complete for up to ${challengeLifetimeText}, while the decision challenge for this request lives. Do not run ${rerun} again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${createdRequestId}. If it is still pending, reject it with: stendar requests decide ${createdRequestId} --reject. If it was accepted, it issued an agent credential whose secret this command did not write. ${credentialReceiptSteps(createdRequestId)} Run ${rerun} again only once the request is rejected or that credential is revoked.`;
+};
+
+export const reportOutcomeUnknownWith =
+  (
+    runtime: CuratedOutput & { readonly connection: CuratedConnection },
+    check: (unknown: InvocationOutcomeUnknown) => string,
+  ) =>
+  (cause: unknown): Effect.Effect<number, unknown> =>
+    cause instanceof InvocationOutcomeUnknown
+      ? Effect.sync(() =>
+          reportOutcomeUnknownEnvelope(runtime, runtime.connection, cause, check(cause)),
+        )
+      : Effect.fail(cause);
+
+export const runAgentCredentialIssuance = <Store extends CredentialStore>(
+  issuance: AgentIssuance,
+  runtime: AgentIssuanceRuntime,
+  makeStore: () => Store,
+  finish: (issued: IssuedAgentCredential, store: Store) => Effect.Effect<number, unknown>,
+): Effect.Effect<number, unknown> =>
+  withCredentialStore(issuance, runtime, makeStore, (store, previous) =>
+    issueUnderLock(issuance, runtime, store, previous, (issued) => finish(issued, store)),
+  ).pipe(
+    Effect.catch(
+      reportOutcomeUnknownWith(runtime, (unknown) => lostIssuanceCheck(issuance, unknown)),
+    ),
+    exitingOnTermination,
+  );

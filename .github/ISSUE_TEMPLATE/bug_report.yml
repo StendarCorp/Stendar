@@ -1,0 +1,61 @@
+name: Bug report
+description: Report a bug that you can reproduce.
+title: '[Bug]: '
+labels: ['bug', 'needs-triage']
+assignees: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Complete every section that applies.
+        Never include a passphrase, a recovery code, an API key, a bot token, an agent credential, a private key, or an account identifier.
+        Do not report a security vulnerability here. Email support@stendar.com, as SECURITY.md describes.
+  - type: input
+    id: summary
+    attributes:
+      label: Summary
+      description: A short description of the issue.
+      placeholder: Something is broken when...
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Provide clear steps to reproduce the behavior.
+      placeholder: |
+        1. Run ...
+        2. Call ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What should have happened?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What actually happened?
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the platform and the Stendar version. For a source build, include the Node.js and pnpm versions.
+      placeholder: |
+        - OS and version, and whether it runs in WSL 2:
+        - Output of `stendar --version`:
+        - Node.js and pnpm, for a source build:
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and doctor output
+      description: Paste relevant logs, stack traces, or the output of `stendar doctor`. Review them for secrets before you paste.

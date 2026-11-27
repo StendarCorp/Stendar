@@ -1,0 +1,77 @@
+diff --git a/.agents/skills/poteto-mode/playbooks/bug-fix.md b/.agents/skills/poteto-mode/playbooks/bug-fix.md
+index 2d3aea7..b1530de 100644
+--- a/.agents/skills/poteto-mode/playbooks/bug-fix.md
++++ b/.agents/skills/poteto-mode/playbooks/bug-fix.md
+@@ -8,7 +8,7 @@ Be scientific. Every shipped line traces to runtime evidence. Belt-and-suspender
+ 2. Binary-search the cause. Form the candidate hypotheses, then rule them out until one survives. Seed them with a trace of the affected subsystem and the **why** skill for regression history. Each pass, take the split that cuts the most remaining problem space, get runtime evidence, eliminate. When program state is unclear, add instrumentation or logging and read it as the code runs. Don't guess. Drive a long or stubborn hunt with Cursor's `/loop` command. Confirm the surviving _mechanism_ with runtime evidence before step 3's `architect` or an `interrogate` fan-out.
+ 3. Plan the fix. If it crosses a function boundary, `architect` first. Delegate implementation to a subagent using your configured bug-fix model (default `claude-opus-5-5-xhigh-fast`) with a specific scope.
+ 4. Verify on the same surface. The original repro now passes. "Inconclusive" or wrong-surface is not a pass. Flag it. Unit tests show branch behavior, not bug absence.
+-5. Stage the commits so the failing repro lands before the fix in git history. See the **tdd** skill for the failing-test-first cadence when the bug has a cheap local test path. Skip it when the test would be expensive, integration-heavy, or unclear.
++5. Stage the commits so the failing repro lands before the fix in git history. Follow the **tdd** skill for the failing-test-first cadence.
+    This is the canonical **sequence-verifiable-units** principle skill, the failing test first and the fix on top.
+ 6. Run **Opening a PR**.
+ 
+diff --git a/.agents/skills/tdd/SKILL.md b/.agents/skills/tdd/SKILL.md
+index 228217b..bd5ccde 100644
+--- a/.agents/skills/tdd/SKILL.md
++++ b/.agents/skills/tdd/SKILL.md
+@@ -1,42 +1,39 @@
+ ---
+ name: tdd
+-description: 'Use only when the user explicitly asks for TDD, a failing test, or a regression test, OR when the bug has an obvious cheap local test target. Skip when the test path is unclear, expensive, integration-heavy, or not requested.'
+-disable-model-invocation: true
++description: 'Test first for every behavior change in Stendar: features and bug fixes. Write the smallest test that fails for the intended reason, then the change that makes it pass. Use whenever code changes behavior.'
+ ---
+ 
+-# TDD Bug Fix
++# TDD
+ 
+-When fixing a bug with a clear, cheap test path, make the broken behavior executable before changing production code. The goal is a focused regression test that fails before the fix and passes after it.
++Stendar works test first on every behavior change, not only bug fixes. The test contract lives in root `AGENTS.md` under Tests prove contracts; this skill is the red-to-green procedure. For a feature, treat each slice as the behavior to make executable, and run the workflow below once per slice. For a bug, the slice is the broken behavior. The goal is a focused test that fails before the change and passes after it.
+ 
+-Do not force a test when it would be impractical. If the available test would require broad harness setup, brittle mocks, slow end-to-end infrastructure, production-only state, vague reproduction steps, or large unrelated fixture churn, skip adding a new test and use the closest useful verification instead.
++Every slice needs proof. Missing proof is unfinished work, not a reason to skip the test. Integration-heavy setup does not make a promised integration contract disposable: a multi-step flow still gets its integration test. Only a `verify-stendar` feature-map entry that meets the "Valid proof and banned tests" terms in `AGENTS.md` can stand in for a focused test. Manual commands and walkthroughs can add evidence but never replace a test. When a slice cannot be test-first, name the slice and the reason in the PR description.
+ 
+ ## Workflow
+ 
+-1. **Understand the bug.** Identify the intended behavior, current behavior, affected path, and smallest observable reproduction.
+-2. **Choose the narrowest executable check.** Prefer the closest unit, component, integration, or regression test already used for that codepath. If no practical test path is obvious, do not create one from scratch just to satisfy the workflow.
+-3. **Write the failing test first.** Add the smallest focused test that would have caught the bug. The test should encode intended behavior, not mirror the current implementation.
+-4. **Run the new test before fixing.** Confirm it fails for the intended reason. If it passes or fails for an unrelated reason, correct the test or reproduction before editing the implementation.
+-5. **Fix the bug.** Make the smallest production change that satisfies the intended behavior while preserving nearby contracts.
+-6. **Rerun the regression test.** Confirm the test now passes.
++1. **Understand the behavior.** Identify the intended behavior, current behavior, affected path, and smallest observable check. For a bug, that is the smallest reproduction.
++2. **Choose the narrowest executable check.** Prefer the closest unit, component, integration, or regression test already used for that codepath. When no test path exists yet, make the seam testable rather than reaching for a broad harness.
++3. **Write the failing test first.** Add the smallest focused test for the slice, or the one that would have caught the bug. The test should encode intended behavior, not mirror the current implementation.
++4. **Run the new test before the change.** Confirm it fails for the intended reason. If it passes or fails for an unrelated reason, correct the test before editing the implementation.
++5. **Make the change.** Make the smallest production change that satisfies the intended behavior while preserving nearby contracts.
++6. **Rerun the test.** Confirm it now passes.
+ 
+-## If a Failing Test Is Impractical
++## Bad tests
+ 
+-Use the closest executable regression check instead: a targeted script, manual reproduction command, browser automation, snapshot comparison, log assertion, or focused integration check.
+-
+-Prefer no new test over a bad test. A bad test is one that mostly tests mocks, encodes current implementation details, depends on timing or unrelated global state, needs expensive infrastructure for a small fix, or would be deleted immediately after proving the fix.
++Prefer a better seam over a bad test. A bad test is one that mostly tests mocks, encodes current implementation details, depends on timing or unrelated global state, or would be deleted immediately after proving the change. When the only test you can write is a bad one, change the seam so a good test fits, or use a qualifying `verify-stendar` entry.
+ 
+ ## Guardrails
+ 
+ - Do not change tests merely to match a wrong implementation.
+ - Do not weaken existing assertions unless the expected behavior has genuinely changed and the reason is clear.
+-- Keep the regression test focused on the bug. Avoid broad fixture churn or unrelated coverage expansion.
+-- If the bug is flaky, make the test deterministic where possible and document the signal being locked down.
+-- If the bug exposes a broader class of failures, first land the focused regression path, then consider additional sibling coverage.
++- Keep each test focused on its slice. Avoid broad fixture churn or unrelated coverage expansion.
++- If the behavior depends on timing, make the test deterministic and name the signal it locks down.
++- If a finding exposes a class of failures, follow "Fix bug classes at the source" in `AGENTS.md` in the same PR.
+ 
+ ## Final Response
+ 
+ Report the evidence, not just the outcome:
+ 
+-- Name the failing-before test or executable check and the failure it produced.
++- Name each failing-before test and the failure it produced.
+ - Name the passing-after test run and any nearby validation performed.
+-- If failing-before evidence could not be demonstrated, state why and describe the closest regression check used instead.
++- Name any slice that could not be test-first, the reason, and the qualifying proof used instead.

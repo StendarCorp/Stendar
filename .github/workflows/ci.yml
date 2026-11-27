@@ -1,0 +1,864 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      extended_checks:
+        description: Run opt-in Ubuntu Socket Firewall and dependency audit checks
+        type: boolean
+        default: false
+      coverage:
+        description: Collect unit-test coverage and publish the coverage baseline, as the nightly run does
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: none
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+env:
+  TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
+  TURBO_SCM_HEAD: ${{ github.event.pull_request.head.sha }}
+
+jobs:
+  scope:
+    if: github.event_name != 'pull_request' && (github.event_name != 'schedule' || github.repository == 'StendarCorp/Stendar')
+    name: Select affected work
+    runs-on: ubuntu-slim
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    outputs:
+      affected: ${{ steps.scope.outputs.affected }}
+      packages: ${{ steps.scope.outputs.packages }}
+      runtime: ${{ steps.scope.outputs.runtime }}
+    steps:
+      - name: Start the job clock
+        run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+      - name: Install selection tools
+        run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - name: Select work
+        id: scope
+        run: node scripts/ci/select-scope.ts
+
+      - name: Check the job stayed inside its time budget
+        run: node scripts/ci/job-time-budget.ts 10
+
+  secret-scan:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-slim
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - name: Start the job clock
+        run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js for security helpers
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+
+      - name: Check generated secret-path policy
+        run: node scripts/security/check-secret-path-policy.ts
+
+      - name: Check tracked forbidden filenames
+        shell: bash
+        run: |
+          set -euo pipefail
+          git ls-files -z | node scripts/security/check-forbidden-paths.ts --stdin0 --context tracked
+
+      - name: Check open-source readiness classifications
+        timeout-minutes: 2
+        run: node scripts/open-source/check-readiness-classifications.ts
+
+      - name: Scan pnpm patches for build triggers
+        timeout-minutes: 2
+        run: node scripts/security/scan-supply-chain-ioc.ts --patches
+
+      - name: Check tracked files for personal mailbox addresses
+        timeout-minutes: 2
+        run: node scripts/security/personal-email-addresses.ts
+
+      - name: Check that every skill an instruction file names exists
+        timeout-minutes: 2
+        run: node scripts/skills/check-skill-references.ts
+
+      - name: Resolve pinned gitleaks
+        shell: bash
+        run: node scripts/security/gitleaks-artifact.ts linux_x64 --env >> "$GITHUB_ENV"
+
+      - name: Install pinned gitleaks
+        shell: bash
+        run: |
+          set -euo pipefail
+          install_dir="${RUNNER_TEMP}/gitleaks-${GITLEAKS_VERSION}"
+          mkdir -p "${install_dir}"
+          cd "${install_dir}"
+          curl --retry 3 --retry-max-time 60 --connect-timeout 10 --max-time 30 \
+            -fsSLo gitleaks.tar.gz "${GITLEAKS_URL}"
+          printf '%s  %s\n' "${GITLEAKS_SHA256}" gitleaks.tar.gz | sha256sum -c -
+          tar -xzf gitleaks.tar.gz gitleaks
+          chmod 0755 gitleaks
+          ./gitleaks version
+          echo "${install_dir}" >> "${GITHUB_PATH}"
+
+      - name: Check gitleaks scans every tracked file but its config and the lockfile
+        run: node scripts/security/check-gitleaks-coverage.ts
+
+      - name: Scan git history
+        shell: bash
+        run: |
+          set -euo pipefail
+          gitleaks git --config .gitleaks.toml --redact --ignore-gitleaks-allow --no-banner --log-opts="--all"
+
+      - name: Scan working tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          tracked_tree="${RUNNER_TEMP}/tracked-tree"
+          mkdir -p "${tracked_tree}"
+          git ls-files -z | tar --null -T - -cf - | tar -C "${tracked_tree}" -xf -
+          gitleaks dir "${tracked_tree}" --config "${GITHUB_WORKSPACE}/.gitleaks.toml" --redact --ignore-gitleaks-allow --no-banner
+
+      - name: Check the job stayed inside its time budget
+        run: node scripts/ci/job-time-budget.ts 15
+
+  pull-request-static:
+    if: github.event_name == 'pull_request'
+    name: Pull request static checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - name: Start the job clock
+        run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install Linux native dependency headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/google-chrome.list
+          sudo apt-get update
+          sudo apt-get install -y libsecret-1-0 libsecret-1-dev pkg-config
+
+      - name: Locate the pnpm store
+        id: pnpm-store
+        shell: bash
+        run: |
+          store_path="$(corepack pnpm store path --silent)"
+          echo "path=${store_path}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the pnpm store
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install dependencies
+        run: corepack pnpm install --frozen-lockfile
+
+      - name: Select affected work
+        id: scope
+        run: node scripts/ci/select-scope.ts
+
+      - name: Check workflow hardening
+        run: corepack pnpm check:workflow-hardening
+
+      - name: Check public intake
+        run: corepack pnpm check:public-intake
+
+      - name: Check agent reads
+        run: corepack pnpm check:agent-reads
+
+      - name: Test the workflow hardening, public intake and agent reads checks
+        run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/security/check-workflow-hardening.test.ts scripts/security/check-public-intake.test.ts scripts/security/check-agent-reads.test.ts
+
+      - name: Test the verifier diagnostics catalog
+        run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/security/verification-diagnostics.test.ts
+
+      - name: Test the Oxc lint and format configuration
+        run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/oxc-tooling.test.ts
+
+      - name: Test the lockfile overrides and remediated release floors
+        run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/pnpm-lockfile-overrides.test.ts
+
+      - name: Scan the repository for supply-chain IOCs
+        run: corepack pnpm security:ioc
+
+      - name: Lint workspace
+        run: node scripts/ci/select-scope.ts --check lint
+
+      - name: Format workspace
+        run: node scripts/ci/select-scope.ts --check format
+
+      - name: Typecheck affected packages
+        env:
+          CI_AFFECTED: ${{ steps.scope.outputs.affected }}
+          CI_PACKAGES: ${{ steps.scope.outputs.packages }}
+        run: node scripts/ci/select-scope.ts --turbo typecheck
+
+      - name: Lint type-aware affected packages
+        env:
+          CI_AFFECTED: ${{ steps.scope.outputs.affected }}
+        run: node scripts/ci/select-scope.ts --check lint:types
+
+      - name: Check test discovery
+        run: corepack pnpm check:test-discovery
+
+      - name: Check browser test timeouts
+        run: corepack pnpm check:browser-test-timeout
+
+      - name: Check dependency licences
+        run: corepack pnpm check:licenses
+
+      - name: Check agent skill sources
+        run: corepack pnpm skills:check-sources
+
+      - name: Check agent instructions for the names and phrases the pstack manifest forbids
+        run: corepack pnpm skills:check-wording
+
+      - name: Test the agent skill sources check
+        run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/skills/check-skill-sources.test.ts
+
+      - name: Check the job stayed inside its time budget
+        run: node scripts/ci/job-time-budget.ts 30
+
+  pull-request-unit-tests:
+    if: github.event_name == 'pull_request'
+    name: Pull request unit tests (${{ matrix.shard }}/3)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    env:
+      VITEST_MAX_WORKERS: 2
+      STENDAR_TEST_LANE: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - name: Start the job clock
+        run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install Linux native dependency headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/google-chrome.list
+          sudo apt-get update
+          sudo apt-get install -y libsecret-1-0 libsecret-1-dev pkg-config
+
+      - name: Locate the pnpm store
+        id: pnpm-store
+        shell: bash
+        run: |
+          store_path="$(corepack pnpm store path --silent)"
+          echo "path=${store_path}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the pnpm store
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install dependencies
+        run: corepack pnpm install --frozen-lockfile
+
+      - name: Select affected work
+        id: scope
+        run: node scripts/ci/select-scope.ts
+
+      - name: Run unit tests
+        env:
+          CI_AFFECTED: ${{ steps.scope.outputs.affected }}
+          CI_PACKAGES: ${{ steps.scope.outputs.packages }}
+        run: node scripts/ci/select-scope.ts --turbo test --concurrency=2 -- --shard=${{ matrix.shard }}/3 --passWithNoTests
+
+      - name: Check the job stayed inside its time budget
+        run: node scripts/ci/job-time-budget.ts 45
+
+  pull-request-model:
+    if: github.event_name == 'pull_request'
+    name: Pull request model check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    steps:
+      - name: Start the job clock
+        run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+
+      - name: Check the money-moving model changed with the code it describes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node formal/drift.ts "$BASE_SHA" "$HEAD_SHA"
+
+      - name: Model-check money-moving actions when the model or modelled code changed
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node formal/check.ts --if-changed "$BASE_SHA" "$HEAD_SHA"
+
+      - name: Check the conformance traces match the model
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node formal/conformance/generate.ts --check --if-changed "$BASE_SHA" "$HEAD_SHA"
+
+      - name: Check the job stayed inside its time budget
+        run: node scripts/ci/job-time-budget.ts 45
+
+  pull-request-checks:
+    if: always() && github.event_name == 'pull_request'
+    name: Pull request checks
+    needs: [pull-request-static, pull-request-unit-tests, pull-request-model]
+    runs-on: ubuntu-slim
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Require every fast-lane job to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Fast-lane results: ${RESULTS}"
+          if [ -z "${RESULTS}" ]; then
+            exit 1
+          fi
+          for result in ${RESULTS}; do
+            if [ "${result}" != success ]; then
+              exit 1
+            fi
+          done
+
+  static-analysis:
+    name: Static analysis
+    env:
+      CI_AFFECTED: ${{ needs.scope.outputs.affected }}
+    needs: scope
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    steps:
+      - name: Start the job clock
+        run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+
+      - name: Check open-source readiness classifications
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/open-source/check-readiness-classifications.ts
+
+      - name: Install Linux native dependency headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/google-chrome.list
+          sudo apt-get update
+          sudo apt-get install -y libsecret-1-0 libsecret-1-dev pkg-config
+
+      - name: Locate the pnpm store
+        id: pnpm-store
+        shell: bash
+        run: |
+          store_path="$(corepack pnpm store path --silent)"
+          echo "path=${store_path}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the pnpm store
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install dependencies
+        run: corepack pnpm install --frozen-lockfile
+
+      - name: Save the pnpm store from main
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Check authored file inventory and new-tree comments
+        run: corepack pnpm check:authored-files
+
+      - name: Check workflow hardening
+        run: corepack pnpm check:workflow-hardening
+
+      - name: Check public intake
+        run: corepack pnpm check:public-intake
+
+      - name: Check agent reads
+        run: corepack pnpm check:agent-reads
+
+      - name: Lint workspace
+        run: node scripts/ci/select-scope.ts --check lint
+
+      - name: Format workspace
+        run: node scripts/ci/select-scope.ts --check format
+
+      - name: Typecheck workspace
+        env:
+          CI_PACKAGES: ${{ needs.scope.outputs.packages }}
+        run: node scripts/ci/select-scope.ts --turbo typecheck
+
+      - name: Lint type-aware workspace
+        run: node scripts/ci/select-scope.ts --check lint:types
+
+      - name: Check the job stayed inside its time budget
+        run: node scripts/ci/job-time-budget.ts 45
+
+  build-test:
+    name: Build and test (${{ matrix.os }})
+    needs: scope
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    env:
+      VITEST_MAX_WORKERS: 2
+      STENDAR_TEST_LANE: ${{ matrix.os }}
+      STENDAR_PROPERTY_SEED: ${{ github.event_name == 'schedule' && 'random' || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+    steps:
+      - name: Start the job clock
+        run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install Linux native dependency headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/google-chrome.list
+          sudo apt-get update
+          sudo apt-get install -y libsecret-1-0 libsecret-1-dev pkg-config
+
+      - name: Locate the pnpm store
+        id: pnpm-store
+        shell: bash
+        run: |
+          store_path="$(corepack pnpm store path --silent)"
+          echo "path=${store_path}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the pnpm store
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install dependencies
+        run: corepack pnpm install --frozen-lockfile
+
+      - name: Restore the Turbo build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .turbo/cache
+          key: turbo-build-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            turbo-build-${{ runner.os }}-
+
+      - name: Build workspace
+        env:
+          TURBO_CACHE_MAX_AGE: 7d
+        run: corepack pnpm turbo build ${{ needs.scope.outputs.affected == 'true' && '--affected' || '' }}
+
+      - name: Assert native bindings load
+        if: needs.scope.outputs.runtime == 'true'
+        run: corepack pnpm --filter local-runtime exec node tests/redesign/assert-native-bindings-load.ts
+
+      - name: Run unit tests
+        if: github.event_name != 'schedule' && !inputs.coverage
+        run: corepack pnpm turbo test --concurrency=2 ${{ needs.scope.outputs.affected == 'true' && '--affected' || '' }}
+
+      - name: Run unit tests with coverage
+        id: coverage
+        if: github.event_name == 'schedule' || inputs.coverage
+        run: node scripts/ci/coverage-baseline.ts --out "$RUNNER_TEMP/coverage-baseline" --collect --concurrency=2
+
+      - name: Upload coverage baseline
+        if: ${{ !cancelled() && (steps.coverage.outcome == 'success' || steps.coverage.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: coverage-baseline
+          path: ${{ runner.temp }}/coverage-baseline/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Check test discovery
+        if: runner.os == 'Linux'
+        run: corepack pnpm check:test-discovery
+
+      - name: Check browser test timeouts
+        if: runner.os == 'Linux'
+        run: corepack pnpm check:browser-test-timeout
+
+      - name: Verify Stendar end states
+        id: verify_stendar
+        if: runner.os == 'Linux'
+        env:
+          STENDAR_VERIFY_EVIDENCE_DIR: ${{ runner.temp }}/stendar-verifier-evidence
+        shell: bash
+        run: |
+          set +e
+          started=$SECONDS
+          helper_output=$(mktemp "$RUNNER_TEMP/stendar-verifier-output.XXXXXXXX" 2>/dev/null) || helper_output=/dev/null
+          bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --gate >"$helper_output" 2>&1
+          verifier_exit=$?
+          node scripts/ci/verification-diagnostics.ts --record-execution "$verifier_exit" "$(((SECONDS - started) * 1000))" 2>/dev/null
+          record_exit=$?
+          if [ "$verifier_exit" -ne 0 ]; then
+            node scripts/ci/verification-diagnostics.ts --classify-helper-output "$verifier_exit" <"$helper_output" 2>/dev/null
+          fi
+          if [ "$helper_output" != /dev/null ]; then
+            rm -f -- "$helper_output"
+          fi
+          set -e
+          if [ "$verifier_exit" -ne 0 ]; then
+            exit "$verifier_exit"
+          fi
+          exit "$record_exit"
+
+      - name: Publish allowlisted verifier diagnostics
+        id: verifier_diagnostics
+        if: always() && runner.os == 'Linux'
+        env:
+          VERIFIER_OUTCOME: ${{ steps.verify_stendar.outcome }}
+        shell: bash
+        run: node scripts/ci/verification-diagnostics.ts 2>/dev/null
+
+      - name: Upload allowlisted verifier diagnostics
+        if: always() && runner.os == 'Linux' && steps.verifier_diagnostics.outputs.sanitized == '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: verifier-diagnostics-ubuntu
+          path: ${{ runner.temp }}/stendar-verifier-diagnostics/summary.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Save the Turbo build cache from main
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .turbo/cache
+          key: turbo-build-${{ runner.os }}-${{ github.sha }}
+
+      - name: Check the job stayed inside its time budget
+        run: node scripts/ci/job-time-budget.ts 60
+
+  integration-test:
+    name: Integration tests (ubuntu-latest)
+    needs: scope
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    env:
+      VITEST_MAX_WORKERS: 2
+      STENDAR_TEST_LANE: ubuntu-latest
+    steps:
+      - name: Start the job clock
+        run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install Linux native dependency headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/google-chrome.list
+          sudo apt-get update
+          sudo apt-get install -y libsecret-1-0 libsecret-1-dev pkg-config
+
+      - name: Locate the pnpm store
+        id: pnpm-store
+        shell: bash
+        run: |
+          store_path="$(corepack pnpm store path --silent)"
+          echo "path=${store_path}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the pnpm store
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install dependencies
+        run: corepack pnpm install --frozen-lockfile
+
+      - name: Restore the Turbo build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .turbo/cache
+          key: turbo-build-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            turbo-build-${{ runner.os }}-
+
+      - name: Build workspace
+        env:
+          TURBO_CACHE_MAX_AGE: 7d
+        run: corepack pnpm turbo build
+
+      - name: Run integration contracts and mock money paths
+        run: corepack pnpm turbo run test:integration
+
+      - name: Check the job stayed inside its time budget
+        run: node scripts/ci/job-time-budget.ts 60
+
+  release-installed:
+    name: Install the release tarball and verify it
+    needs: scope
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    env:
+      RELEASE_COMMIT: ${{ github.sha }}
+      RELEASE_BETA: '1'
+    steps:
+      - name: Start the job clock
+        run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install Linux native dependency headers
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/google-chrome.list
+          sudo apt-get update
+          sudo apt-get install -y libsecret-1-0 libsecret-1-dev pkg-config
+
+      - name: Install dependencies
+        run: corepack pnpm install --frozen-lockfile
+
+      - name: Build the release tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/ci/release-tarball.ts --commit "$RELEASE_COMMIT" --beta "$RELEASE_BETA" --out "$RUNNER_TEMP/release"
+
+      - name: Check the release tarball contents
+        shell: bash
+        env:
+          STENDAR_TEST_LANE: release-tarball
+        run: |
+          set -euo pipefail
+          STENDAR_RELEASE_TARBALL="$RUNNER_TEMP/release/stendar-0.1.0-beta.${RELEASE_BETA}-linux-x64.tar.gz" corepack pnpm test:release-contents
+
+      - name: Install the tarball into a temporary home
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release-unpacked" "$RUNNER_TEMP/release-installed-home"
+          tar -xzf "$RUNNER_TEMP/release/stendar-0.1.0-beta.${RELEASE_BETA}-linux-x64.tar.gz" -C "$RUNNER_TEMP/release-unpacked"
+          HOME="$RUNNER_TEMP/release-installed-home" PATH=/usr/bin:/bin "$RUNNER_TEMP/release-unpacked/stendar-0.1.0-beta.${RELEASE_BETA}/bin/stendar" install
+
+      - name: Verify Stendar end states against the installed release
+        env:
+          STENDAR_VERIFY_BUILD: installed
+          STENDAR_VERIFY_INSTALLED_BIN: ${{ runner.temp }}/release-installed-home/.local/bin
+          STENDAR_VERIFY_EVIDENCE_DIR: ${{ runner.temp }}/stendar-installed-verifier-evidence
+        shell: bash
+        run: bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --gate
+
+      - name: Check the job stayed inside its time budget
+        run: node scripts/ci/job-time-budget.ts 60
+
+  supply-chain-firewall:
+    if: github.event_name == 'workflow_dispatch' && inputs.extended_checks
+    needs: scope
+    name: Socket Firewall install gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - name: Start the job clock
+        run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+
+      - name: Setup Socket Firewall
+        uses: socketdev/action@ba6de6cc0565af1f42295590380973573297e31f
+        with:
+          mode: firewall-free
+
+      - name: Install dependencies through Socket Firewall
+        run: sfw pnpm install --frozen-lockfile
+
+      - name: Check the job stayed inside its time budget
+        run: node scripts/ci/job-time-budget.ts 20
+
+  dependency-audit:
+    if: github.event_name == 'workflow_dispatch' && inputs.extended_checks
+    needs: scope
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - name: Start the job clock
+        run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+
+      - name: Locate the pnpm store
+        id: pnpm-store
+        shell: bash
+        run: |
+          store_path="$(corepack pnpm store path --silent)"
+          echo "path=${store_path}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the pnpm store
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install dependencies
+        run: corepack pnpm install --frozen-lockfile
+
+      - name: Audit dependencies
+        run: corepack pnpm audit --audit-level=high
+
+      - name: Check the job stayed inside its time budget
+        run: node scripts/ci/job-time-budget.ts 20

@@ -1,0 +1,482 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { Cause, Effect, Exit } from 'effect';
+import { describe, expect, it } from 'vitest';
+import { observeTrustedTime, readTrustedTime } from '../src/lifecycle/index.js';
+import {
+  ResourceUnavailable,
+  monotonicEpoch,
+  type TrustedClockResource,
+} from '../src/resources/index.js';
+
+const sourceFiles = (root: string): string[] => {
+  const found: string[] = [];
+  const visit = (directory: string) => {
+    for (const entry of readdirSync(directory)) {
+      const candidate = path.join(directory, entry);
+      if (statSync(candidate).isDirectory()) {
+        if (entry === 'node_modules' || entry === 'dist') continue;
+        visit(candidate);
+        continue;
+      }
+      if (candidate.endsWith('.ts')) found.push(candidate);
+    }
+  };
+  visit(root);
+  return found;
+};
+
+describe('lifecycle trusted time', () => {
+  it('enters clock uncertainty on a one-hour wall-clock rollback and records the uncertain checkpoint', () => {
+    const previous = {
+      wallClockMilliseconds: 10_000_000,
+      monotonicMilliseconds: 5_000,
+      monotonicEpoch: monotonicEpoch('epoch-one'),
+      status: 'trusted' as const,
+      lastTrustedWallClockMilliseconds: 10_000_000,
+    };
+
+    expect(
+      observeTrustedTime({
+        previous,
+        wallClockMilliseconds: previous.wallClockMilliseconds - 3_600_000,
+        monotonicMilliseconds: previous.monotonicMilliseconds + 1_000,
+        monotonicEpoch: monotonicEpoch('epoch-one'),
+      }),
+    ).toEqual({
+      status: 'clock_uncertain',
+      checkpoint: {
+        wallClockMilliseconds: previous.wallClockMilliseconds - 3_600_000,
+        monotonicMilliseconds: previous.monotonicMilliseconds + 1_000,
+        monotonicEpoch: monotonicEpoch('epoch-one'),
+        status: 'clock_uncertain',
+        lastTrustedWallClockMilliseconds: 10_000_000,
+      },
+      hostResumed: false,
+      timeDrivenAuthorityTransitionsAllowed: false,
+      sessionsAndChallengesValid: false,
+      uncertainty: 'behind-last-trusted',
+      retryAfterMilliseconds: 3_600_000,
+    });
+  });
+
+  it('accepts a forward wall-clock jump fully accounted for by monotonic progress', () => {
+    expect(
+      observeTrustedTime({
+        previous: {
+          wallClockMilliseconds: 10_000,
+          monotonicMilliseconds: 2_000,
+          monotonicEpoch: monotonicEpoch('epoch-one'),
+          status: 'trusted',
+          lastTrustedWallClockMilliseconds: 10_000,
+        },
+        wallClockMilliseconds: 71_000,
+        monotonicMilliseconds: 63_000,
+        monotonicEpoch: monotonicEpoch('epoch-one'),
+      }),
+    ).toEqual({
+      status: 'trusted',
+      checkpoint: {
+        wallClockMilliseconds: 71_000,
+        monotonicMilliseconds: 63_000,
+        monotonicEpoch: monotonicEpoch('epoch-one'),
+        status: 'trusted',
+        lastTrustedWallClockMilliseconds: 71_000,
+      },
+      hostResumed: true,
+      timeDrivenAuthorityTransitionsAllowed: true,
+      sessionsAndChallengesValid: false,
+      uncertainty: null,
+      retryAfterMilliseconds: 0,
+    });
+  });
+
+  it('enters clock uncertainty when wall-clock progress exceeds monotonic progress', () => {
+    expect(
+      observeTrustedTime({
+        previous: {
+          wallClockMilliseconds: 10_000,
+          monotonicMilliseconds: 2_000,
+          monotonicEpoch: monotonicEpoch('epoch-one'),
+          status: 'trusted',
+          lastTrustedWallClockMilliseconds: 10_000,
+        },
+        wallClockMilliseconds: 21_001,
+        monotonicMilliseconds: 12_000,
+        monotonicEpoch: monotonicEpoch('epoch-one'),
+      }).status,
+    ).toBe('clock_uncertain');
+  });
+
+  it('enters clock uncertainty when wall time steps back five seconds inside a thirty-second monotonic interval', () => {
+    expect(
+      observeTrustedTime({
+        previous: {
+          wallClockMilliseconds: 10_000,
+          monotonicMilliseconds: 2_000,
+          monotonicEpoch: monotonicEpoch('epoch-one'),
+          status: 'trusted',
+          lastTrustedWallClockMilliseconds: 10_000,
+        },
+        wallClockMilliseconds: 35_000,
+        monotonicMilliseconds: 32_000,
+        monotonicEpoch: monotonicEpoch('epoch-one'),
+      }),
+    ).toMatchObject({
+      status: 'clock_uncertain',
+      hostResumed: false,
+      sessionsAndChallengesValid: false,
+      timeDrivenAuthorityTransitionsAllowed: false,
+      checkpoint: { lastTrustedWallClockMilliseconds: 10_000 },
+    });
+  });
+
+  it('accepts bounded forward clock skew without entering uncertainty', () => {
+    expect(
+      observeTrustedTime({
+        previous: {
+          wallClockMilliseconds: 10_000,
+          monotonicMilliseconds: 2_000,
+          monotonicEpoch: monotonicEpoch('epoch-one'),
+          status: 'trusted',
+          lastTrustedWallClockMilliseconds: 10_000,
+        },
+        wallClockMilliseconds: 20_500,
+        monotonicMilliseconds: 12_000,
+        monotonicEpoch: monotonicEpoch('epoch-one'),
+      }).status,
+    ).toBe('trusted');
+  });
+
+  it('does not report host resume at exactly the sixty-second monotonic boundary', () => {
+    const previous = {
+      wallClockMilliseconds: 10_000,
+      monotonicMilliseconds: 2_000,
+      monotonicEpoch: monotonicEpoch('epoch-one'),
+      status: 'trusted' as const,
+      lastTrustedWallClockMilliseconds: 10_000,
+    };
+
+    expect(
+      observeTrustedTime({
+        previous,
+        wallClockMilliseconds: 70_000,
+        monotonicMilliseconds: 62_000,
+        monotonicEpoch: monotonicEpoch('epoch-one'),
+      }).hostResumed,
+    ).toBe(false);
+  });
+
+  it('starts a new monotonic epoch after restart in clock uncertainty', () => {
+    expect(
+      observeTrustedTime({
+        previous: {
+          wallClockMilliseconds: 10_000,
+          monotonicMilliseconds: 7_200_000,
+          monotonicEpoch: monotonicEpoch('old-process'),
+          status: 'trusted',
+          lastTrustedWallClockMilliseconds: 10_000,
+        },
+        wallClockMilliseconds: 11_000,
+        monotonicMilliseconds: 100,
+        monotonicEpoch: monotonicEpoch('new-process'),
+      }),
+    ).toEqual({
+      status: 'clock_uncertain',
+      checkpoint: {
+        wallClockMilliseconds: 11_000,
+        monotonicMilliseconds: 100,
+        monotonicEpoch: monotonicEpoch('new-process'),
+        status: 'clock_uncertain',
+        lastTrustedWallClockMilliseconds: 10_000,
+      },
+      hostResumed: false,
+      timeDrivenAuthorityTransitionsAllowed: false,
+      sessionsAndChallengesValid: false,
+      uncertainty: 'stabilizing',
+      retryAfterMilliseconds: 60_000,
+    });
+  });
+
+  it('returns to trusted at the sixty second stability window and not one millisecond earlier', () => {
+    const previous = {
+      wallClockMilliseconds: 11_000,
+      monotonicMilliseconds: 100,
+      monotonicEpoch: monotonicEpoch('new-process'),
+      status: 'clock_uncertain' as const,
+      lastTrustedWallClockMilliseconds: 11_000,
+    };
+    const beforeWindow = observeTrustedTime({
+      previous,
+      wallClockMilliseconds: 11_000 + 59_999,
+      monotonicMilliseconds: 100 + 59_999,
+      monotonicEpoch: monotonicEpoch('new-process'),
+    });
+    const atWindow = observeTrustedTime({
+      previous,
+      wallClockMilliseconds: 11_000 + 60_000,
+      monotonicMilliseconds: 100 + 60_000,
+      monotonicEpoch: monotonicEpoch('new-process'),
+    });
+
+    expect(beforeWindow.status).toBe('clock_uncertain');
+    expect(beforeWindow.uncertainty).toBe('stabilizing');
+    expect(beforeWindow.retryAfterMilliseconds).toBe(1);
+    expect(beforeWindow.checkpoint).toMatchObject({
+      wallClockMilliseconds: previous.wallClockMilliseconds,
+      monotonicMilliseconds: previous.monotonicMilliseconds,
+      lastTrustedWallClockMilliseconds: previous.lastTrustedWallClockMilliseconds,
+    });
+    expect(atWindow).toMatchObject({
+      status: 'trusted',
+      uncertainty: null,
+      hostResumed: false,
+      checkpoint: {
+        wallClockMilliseconds: 71_000,
+        monotonicMilliseconds: 60_100,
+        status: 'trusted',
+        lastTrustedWallClockMilliseconds: 71_000,
+      },
+    });
+  });
+
+  it('accepts one second of skew at the stability window and re-anchors when skew exceeds that', () => {
+    const previous = {
+      wallClockMilliseconds: 11_000,
+      monotonicMilliseconds: 100,
+      monotonicEpoch: monotonicEpoch('new-process'),
+      status: 'clock_uncertain' as const,
+      lastTrustedWallClockMilliseconds: 11_000,
+    };
+    const withinTolerance = observeTrustedTime({
+      previous,
+      wallClockMilliseconds: 11_000 + 61_000,
+      monotonicMilliseconds: 100 + 60_000,
+      monotonicEpoch: monotonicEpoch('new-process'),
+    });
+    const beyondTolerance = observeTrustedTime({
+      previous,
+      wallClockMilliseconds: 11_000 + 61_001,
+      monotonicMilliseconds: 100 + 60_000,
+      monotonicEpoch: monotonicEpoch('new-process'),
+    });
+
+    expect(withinTolerance.status).toBe('trusted');
+    expect(withinTolerance.checkpoint.lastTrustedWallClockMilliseconds).toBe(72_000);
+    expect(beyondTolerance).toMatchObject({
+      status: 'clock_uncertain',
+      uncertainty: 'stabilizing',
+      retryAfterMilliseconds: 60_000,
+      checkpoint: {
+        wallClockMilliseconds: 72_001,
+        monotonicMilliseconds: 60_100,
+        lastTrustedWallClockMilliseconds: 11_000,
+      },
+    });
+  });
+
+  it('stays behind the high-water mark after the stability window until wall time catches up', () => {
+    const rolledBack = observeTrustedTime({
+      previous: {
+        wallClockMilliseconds: 10_000_000,
+        monotonicMilliseconds: 5_000,
+        monotonicEpoch: monotonicEpoch('epoch-one'),
+        status: 'trusted',
+        lastTrustedWallClockMilliseconds: 10_000_000,
+      },
+      wallClockMilliseconds: 6_400_000,
+      monotonicMilliseconds: 6_000,
+      monotonicEpoch: monotonicEpoch('epoch-one'),
+    });
+    const stillBehind = observeTrustedTime({
+      previous: rolledBack.checkpoint,
+      wallClockMilliseconds: 6_460_000,
+      monotonicMilliseconds: 66_000,
+      monotonicEpoch: monotonicEpoch('epoch-one'),
+    });
+    const corrected = observeTrustedTime({
+      previous: rolledBack.checkpoint,
+      wallClockMilliseconds: 10_000_000,
+      monotonicMilliseconds: 7_000,
+      monotonicEpoch: monotonicEpoch('epoch-one'),
+    });
+    const trustedAgain = observeTrustedTime({
+      previous: corrected.checkpoint,
+      wallClockMilliseconds: 10_060_000,
+      monotonicMilliseconds: 67_000,
+      monotonicEpoch: monotonicEpoch('epoch-one'),
+    });
+
+    expect(stillBehind).toMatchObject({
+      status: 'clock_uncertain',
+      uncertainty: 'behind-last-trusted',
+      retryAfterMilliseconds: 3_540_000,
+      checkpoint: {
+        wallClockMilliseconds: 6_400_000,
+        monotonicMilliseconds: 6_000,
+        lastTrustedWallClockMilliseconds: 10_000_000,
+      },
+    });
+    expect(corrected).toMatchObject({
+      status: 'clock_uncertain',
+      uncertainty: 'stabilizing',
+      retryAfterMilliseconds: 60_000,
+      checkpoint: {
+        wallClockMilliseconds: 10_000_000,
+        monotonicMilliseconds: 7_000,
+        lastTrustedWallClockMilliseconds: 10_000_000,
+      },
+    });
+    expect(trustedAgain).toMatchObject({
+      status: 'trusted',
+      uncertainty: null,
+      checkpoint: {
+        wallClockMilliseconds: 10_060_000,
+        lastTrustedWallClockMilliseconds: 10_060_000,
+      },
+    });
+  });
+
+  it('keeps the previous high-water mark when a forward jump is not matched by monotonic progress', () => {
+    const jumped = observeTrustedTime({
+      previous: {
+        wallClockMilliseconds: 10_000,
+        monotonicMilliseconds: 2_000,
+        monotonicEpoch: monotonicEpoch('epoch-one'),
+        status: 'trusted',
+        lastTrustedWallClockMilliseconds: 10_000,
+      },
+      wallClockMilliseconds: 71_000,
+      monotonicMilliseconds: 3_000,
+      monotonicEpoch: monotonicEpoch('epoch-one'),
+    });
+    const trusted = observeTrustedTime({
+      previous: jumped.checkpoint,
+      wallClockMilliseconds: 131_000,
+      monotonicMilliseconds: 63_000,
+      monotonicEpoch: monotonicEpoch('epoch-one'),
+    });
+
+    expect(jumped).toMatchObject({
+      status: 'clock_uncertain',
+      uncertainty: 'stabilizing',
+      retryAfterMilliseconds: 60_000,
+      checkpoint: {
+        wallClockMilliseconds: 71_000,
+        monotonicMilliseconds: 3_000,
+        lastTrustedWallClockMilliseconds: 10_000,
+      },
+    });
+    expect(trusted).toMatchObject({
+      status: 'trusted',
+      checkpoint: { lastTrustedWallClockMilliseconds: 131_000 },
+    });
+  });
+
+  it('reports a restarted clock behind the high-water mark without treating monotonic progress as stability', () => {
+    expect(
+      observeTrustedTime({
+        previous: {
+          wallClockMilliseconds: 10_000,
+          monotonicMilliseconds: 7_200_000,
+          monotonicEpoch: monotonicEpoch('old-process'),
+          status: 'trusted',
+          lastTrustedWallClockMilliseconds: 10_000,
+        },
+        wallClockMilliseconds: 9_000,
+        monotonicMilliseconds: 100,
+        monotonicEpoch: monotonicEpoch('new-process'),
+      }),
+    ).toMatchObject({
+      status: 'clock_uncertain',
+      uncertainty: 'behind-last-trusted',
+      retryAfterMilliseconds: 60_000,
+      hostResumed: false,
+      checkpoint: {
+        wallClockMilliseconds: 9_000,
+        monotonicMilliseconds: 100,
+        monotonicEpoch: monotonicEpoch('new-process'),
+        lastTrustedWallClockMilliseconds: 10_000,
+      },
+    });
+  });
+
+  const clockReading = (
+    readCheckpoint: TrustedClockResource['readCheckpoint'],
+  ): TrustedClockResource => ({
+    monotonicEpoch: () => Effect.succeed(monotonicEpoch('epoch-one')),
+    monotonicNow: () => Effect.succeed(5_000),
+    wallClockNow: () => Effect.succeed(10_000_000),
+    readCheckpoint,
+    writeCheckpoint: () => Effect.void,
+  });
+
+  it('reads clock uncertainty when the checkpoint cannot be read, and lets a defect in the read propagate', async () => {
+    const unreadable = await Effect.runPromise(
+      readTrustedTime(
+        clockReading(() =>
+          Effect.fail(
+            new ResourceUnavailable({ resource: 'trusted-clock-checkpoint', cause: 'injected' }),
+          ),
+        ),
+      ),
+    );
+    expect(unreadable.status).toBe('clock_uncertain');
+
+    const defect = new Error('defect while reading the checkpoint');
+    const exit = await Effect.runPromiseExit(
+      readTrustedTime(clockReading(() => Effect.die(defect))),
+    );
+    expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBe(defect);
+  });
+
+  it('seals an observed checkpoint only inside the clock resource', () => {
+    const assertion = ['as', 'ObservedTrustedClockCheckpoint'].join(' ');
+    const guard = ['is', 'ObservedTrustedClockCheckpoint'].join(' ');
+    const call = ['observedTrustedClockCheckpoint', '('].join('');
+    const definition = ['observedTrustedClockCheckpoint', ' ='].join('');
+    const roots = [
+      path.resolve('src'),
+      path.resolve('tests'),
+      path.resolve('../apps/local-runtime/src'),
+      path.resolve('../apps/local-runtime/tests'),
+    ];
+    const matches = roots.flatMap((root) =>
+      sourceFiles(root).flatMap((file) => {
+        const source = readFileSync(file, 'utf8');
+        return [
+          ...(source.includes(assertion) ? [[file, assertion] as const] : []),
+          ...(source.includes(guard) ? [[file, guard] as const] : []),
+          ...(source.includes(call) ? [[file, call] as const] : []),
+          ...(source.includes(definition) ? [[file, definition] as const] : []),
+        ];
+      }),
+    );
+    expect(matches.filter(([, needle]) => needle === assertion).map(([file]) => file)).toEqual([]);
+    expect(matches.filter(([, needle]) => needle === guard).map(([file]) => file)).toEqual([
+      path.resolve('src/resources/index.ts'),
+    ]);
+    expect(
+      matches
+        .filter(([, needle]) => needle === call)
+        .map(([file]) => path.relative(path.resolve('..'), file)),
+    ).toEqual(['control/src/lifecycle/index.ts']);
+    expect(matches.filter(([, needle]) => needle === definition).map(([file]) => file)).toEqual([
+      path.resolve('src/resources/index.ts'),
+    ]);
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, -1])(
+    'refuses malformed current clock readings: %s',
+    (value) => {
+      expect(() =>
+        observeTrustedTime({
+          previous: null,
+          wallClockMilliseconds: value,
+          monotonicMilliseconds: 0,
+          monotonicEpoch: monotonicEpoch('epoch-one'),
+        }),
+      ).toThrow(TypeError);
+    },
+  );
+});

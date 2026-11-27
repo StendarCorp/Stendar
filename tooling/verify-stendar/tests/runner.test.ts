@@ -1,0 +1,2588 @@
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { createHash, createPublicKey, generateKeyPairSync } from 'node:crypto';
+
+import { readDaemonRunRecord } from '@stendar/client-protocol/installation';
+import { openVenueStore } from '@stendar/verification-venue';
+import {
+  openCoinbaseFixture,
+  CoinbaseFixtureConfigurationSchema,
+  type CoinbaseFixtureConfigurationInput,
+} from '@stendar/verification-venue/coinbase';
+import { Effect, Schema } from 'effect';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { requireLane } from '../../../tests/applicability.js';
+import { healthSchema } from '../src/daemon-http.js';
+import { inheritedProcessEnvironment } from '../src/process-environment.js';
+import { runVerifier, scenarioDeclarationFailures, selectScenarios } from '../src/runner.js';
+import { connectionEnrollmentObservationScenario } from '../src/scenarios/connection-enrollment-observation.js';
+import { productionScenarios } from '../src/scenarios/registry.js';
+import { defaultScriptCommand, utilLinuxScriptAvailable } from '../src/terminal-driver.js';
+import { scenarioApplies, type InvariantResult, type ScenarioModule } from '../src/types.js';
+import { matching } from '../../../tests/matchers.js';
+import {
+  processRunning,
+  recordProcess,
+  signalProcess,
+  type RecordedProcess,
+} from '@stendar/control/resources/process-signal';
+
+const packageRoot = join(import.meta.dirname, '..');
+const fakeDaemon = join(packageRoot, 'tests', 'fake-daemon.ts');
+const fakeCli = join(packageRoot, 'tests', 'fake-cli.ts');
+const daemonStartMilliseconds = 15_000;
+const dirs: string[] = [];
+const pids: RecordedProcess[] = [];
+
+function temporaryDirectory(): string {
+  const directory = mkdtempSync(join(tmpdir(), 'verify-stendar-test-'));
+  dirs.push(directory);
+  return directory;
+}
+
+function remember(pid: number | undefined): void {
+  const owned = pid === undefined ? undefined : recordProcess(pid);
+  if (owned !== undefined) pids.push(owned);
+}
+
+function scenario(
+  name: string,
+  invariantIds: readonly string[],
+  mutation: NonNullable<ScenarioModule['phases']['mutation']>,
+  prerequisites: readonly string[] = [],
+): ScenarioModule {
+  return {
+    name,
+    invariantIds,
+    prerequisites,
+    entrypoints: ['fake-daemon'],
+    applicability: {
+      local: true,
+      ci: ['ubuntu'],
+      build: 'any',
+      platforms: ['linux'],
+      terminal: 'none',
+    },
+    artifacts: [],
+    ownedProcess: 'runner-daemon',
+    daemon: { kind: 'production-entry' },
+    phases: { mutation },
+  };
+}
+
+type VenueConfiguration = Extract<
+  ScenarioModule['daemon'],
+  { kind: 'verification-entry' }
+>['venueConfiguration'];
+
+const venueConfiguration: VenueConfiguration = {
+  revision: 'verification-venue-config.v1',
+  accounts: [
+    {
+      accountId: 'venue-account-1',
+      cash: [{ asset: 'USD', amount: '1000' }],
+      holdings: [{ asset: 'VTK', quantity: '5' }],
+    },
+  ],
+  instruments: [{ baseAsset: 'VTK', quoteAsset: 'USD', bid: '0.99', ask: '1.01' }],
+  feePerFill: '0.05',
+  maximumFillsPerOrder: 4,
+};
+
+function verificationScenario(
+  name: string,
+  invariantIds: readonly string[],
+  mutation: NonNullable<ScenarioModule['phases']['mutation']>,
+  configuration: VenueConfiguration = venueConfiguration,
+): ScenarioModule {
+  return {
+    ...scenario(name, invariantIds, mutation),
+    applicability: {
+      local: true,
+      ci: ['ubuntu'],
+      build: 'workspace',
+      platforms: ['linux'],
+      terminal: 'none',
+    },
+    daemon: { kind: 'verification-entry', venueConfiguration: configuration },
+  };
+}
+
+function readEnvironmentLog(
+  path: string,
+): { readonly pid: number; readonly config: string; readonly coinbaseConfig: string }[] {
+  if (!existsSync(path)) return [];
+  return readFileSync(path, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const [pid = '', config = '', coinbaseConfig = ''] = line.split(' ');
+      return { pid: Number(pid), config, coinbaseConfig };
+    });
+}
+
+function passed(id: string): InvariantResult {
+  return { id, status: 'passed' };
+}
+
+async function reservePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      if (!address || typeof address === 'string') {
+        reject(new Error('port unavailable'));
+        return;
+      }
+      const { port } = address;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+function positivePidIn(path: string): number | undefined {
+  if (!existsSync(path)) return undefined;
+  const pid = Number(readFileSync(path, 'utf8').trim());
+  return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+}
+
+function readPid(path: string): number {
+  const pid = positivePidIn(path);
+  if (pid === undefined) throw new Error(`${path} holds no positive pid`);
+  return pid;
+}
+
+const pidFileBudgetMs = 10_000;
+
+async function waitForPid(path: string, child?: ChildProcess): Promise<number> {
+  const started = Date.now();
+  let pid = positivePidIn(path);
+  while (pid === undefined) {
+    if (child !== undefined && (child.exitCode !== null || child.signalCode !== null)) {
+      throw new Error(
+        `process ${String(child.pid)} exited (${String(child.exitCode ?? child.signalCode)}) before ${path} held a positive pid`,
+      );
+    }
+    if (Date.now() - started > pidFileBudgetMs) {
+      throw new Error(
+        `${path} held no positive pid within ${pidFileBudgetMs} ms; an empty or non-numeric pid file is rejected, because an empty file reads as 0 and signalling PID 0 would signal the process group`,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    pid = positivePidIn(path);
+  }
+  return pid;
+}
+
+afterEach(() => {
+  for (const owned of pids.splice(0)) {
+    signalProcess(owned, 'SIGKILL');
+  }
+  for (const directory of dirs.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
+
+function baseInput(root: string, evidence: string, scratch: string) {
+  return {
+    root,
+    evidenceRoot: evidence,
+    scratchRoot: scratch,
+    releaseScratch: false,
+    daemonEntry: fakeDaemon,
+    cliEntry: fakeCli,
+    startupIntervalMs: 20,
+    suppressMarker: true,
+    os: 'linux' as const,
+    context: 'local' as const,
+  };
+}
+
+function fakeInstalledRelease(): { readonly bin: string; readonly root: string } {
+  const home = temporaryDirectory();
+  const root = join(home, '.local', 'share', 'stendar', 'releases', '0.1.0-beta.7');
+  mkdirSync(join(root, 'bin'), { recursive: true });
+  mkdirSync(join(root, 'node', 'bin'), { recursive: true });
+  const launcher = `case "$1" in setup|daemon) exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeCli)} "$@" ;; esac\n`;
+  for (const [name, marker, launches] of [
+    ['stendar', 'installed-cli', launcher],
+    ['stendar-mcp-stdio', 'installed-mcp', ''],
+  ] as const) {
+    writeFileSync(join(root, 'bin', name), `#!/bin/sh\n${launches}echo ${marker} "$@"\n`);
+    chmodSync(join(root, 'bin', name), 0o755);
+  }
+  symlinkSync(process.execPath, join(root, 'node', 'bin', 'node'));
+  symlinkSync('releases/0.1.0-beta.7', join(home, '.local', 'share', 'stendar', 'current'));
+  const bin = join(home, '.local', 'bin');
+  mkdirSync(bin, { recursive: true });
+  for (const name of ['stendar', 'stendar-mcp-stdio']) {
+    symlinkSync(join(home, '.local', 'share', 'stendar', 'current', 'bin', name), join(bin, name));
+  }
+  return { bin, root: realpathSync(root) };
+}
+
+const harnessSteadyStateBudgetMs = 20_000;
+const neverMatchedStartupTimeoutMs = 1_000;
+const lateListenMs = 1_500;
+const delayedListenMs = 6_000;
+const slowDaemonStopMs = 7_000;
+
+function spawnLifetimeHarness(input: {
+  readonly evidence: string;
+  readonly scratch: string;
+  readonly ready: string;
+  readonly daemonEnvironment: Record<string, string>;
+}): {
+  readonly child: ReturnType<typeof spawn>;
+  readonly output: () => string;
+  readonly exitLabel: () => string | undefined;
+} {
+  let output = '';
+  let exitLabel: string | undefined;
+  const child = spawn(process.execPath, [join(packageRoot, 'tests', 'lifetime-harness.ts')], {
+    cwd: packageRoot,
+    env: {
+      ...inheritedProcessEnvironment(),
+      STENDAR_VERIFY_HARNESS_READY: input.ready,
+      STENDAR_VERIFY_HARNESS_INPUT: JSON.stringify({
+        ...baseInput(packageRoot, input.evidence, input.scratch),
+        startupTimeoutMs: harnessSteadyStateBudgetMs,
+        daemonEnvironment: input.daemonEnvironment,
+      }),
+    },
+  });
+  child.stdout?.setEncoding('utf8');
+  child.stderr?.setEncoding('utf8');
+  child.stdout?.on('data', (chunk: string) => {
+    output += chunk;
+  });
+  child.stderr?.on('data', (chunk: string) => {
+    output += chunk;
+  });
+  child.once('exit', (code, signal) => {
+    exitLabel = String(code ?? signal);
+  });
+  if (child.exitCode !== null || child.signalCode !== null) {
+    exitLabel = String(child.exitCode ?? child.signalCode);
+  }
+  return { child, output: () => output, exitLabel: () => exitLabel };
+}
+
+async function waitForHarnessSteadyState(
+  harness: ReturnType<typeof spawnLifetimeHarness>,
+  readyPath: string,
+): Promise<void> {
+  const started = Date.now();
+  while (!existsSync(readyPath)) {
+    const exitLabel = harness.exitLabel();
+    if (exitLabel !== undefined) {
+      throw new Error(`runner exited before steady state (${exitLabel}): ${harness.output()}`);
+    }
+    if (Date.now() - started > harnessSteadyStateBudgetMs) {
+      throw new Error(`runner did not reach steady state: ${harness.output()}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+describe('verify-stendar scenario runner', () => {
+  it('lists every selected invariant as passed', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [
+        scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')]),
+        scenario('beta', ['beta-ready'], async () => [passed('beta-ready')]),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    remember(readPid(pidFile));
+    expect(result.exitCode).toBe(0);
+    expect(result.summary.scenarios.map((entry) => entry.name)).toEqual(['alpha', 'beta']);
+    expect(
+      result.summary.scenarios.flatMap((entry) =>
+        entry.invariants.map((invariant) => invariant.id),
+      ),
+    ).toEqual(['alpha-ready', 'beta-ready']);
+    expect(
+      result.summary.scenarios.every((entry) =>
+        entry.invariants.every((invariant) => invariant.status === 'passed'),
+      ),
+    ).toBe(true);
+  });
+
+  it('restarts the owned daemon on the same scratch state and releases the replacement', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    let firstPid = 0;
+    let secondPid = 0;
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [
+        scenario('restart', ['replacement-ready'], async (context) => {
+          firstPid = readPid(pidFile);
+          remember(firstPid);
+          await context.restartDaemon();
+          secondPid = readPid(pidFile);
+          remember(secondPid);
+          return [passed('replacement-ready')];
+        }),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    expect(result.exitCode).toBe(0);
+    expect(secondPid).not.toBe(firstPid);
+    expect(processRunning(firstPid)).toBe(false);
+    expect(processRunning(secondPid)).toBe(false);
+  });
+
+  it.each([
+    { build: 'workspace', installed: () => ({}) },
+    {
+      build: 'installed',
+      installed: () => ({ build: 'installed' as const, installedBin: fakeInstalledRelease().bin }),
+    },
+  ])(
+    'creates the $build production installation through setup and restarts it through daemon start',
+    async ({ installed }) => {
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const pidFile = join(evidence, 'daemon.pid');
+      const launchLog = join(evidence, 'launches.log');
+      const result = await runVerifier({
+        ...baseInput(packageRoot, evidence, scratch),
+        ...installed(),
+        scenarios: [
+          scenario('restart', ['restarted'], async (context) => {
+            remember(context.daemonPid);
+            await context.restartDaemon();
+            remember(readPid(pidFile));
+            return [passed('restarted')];
+          }),
+        ],
+        daemonEnvironment: {
+          STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+          STENDAR_VERIFY_FAKE_CLI_LOG: launchLog,
+        },
+      });
+      expect(result.exitCode).toBe(0);
+      expect(
+        readFileSync(launchLog, 'utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map((line): unknown => JSON.parse(line)),
+      ).toEqual([
+        {
+          launcher: [
+            'setup',
+            '--route',
+            'global',
+            '--recovery-codes',
+            'decline',
+            '--automation',
+            '--unlock-secret-fd',
+            '3',
+          ],
+          unlock: true,
+          enrollment: true,
+        },
+        {
+          launcher: ['daemon', 'start', '--unlock-secret-fd', '3', '--automation'],
+          unlock: true,
+          enrollment: false,
+        },
+      ]);
+    },
+  );
+
+  it('adopts the daemon that the setup run record names', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    let recordedPid: number | undefined;
+    let adoptedPid: number | undefined;
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [
+        scenario('adopt', ['adopted'], async (context) => {
+          remember(context.daemonPid);
+          adoptedPid = context.daemonPid;
+          const recorded = readDaemonRunRecord(join(context.scratchRoot, 'state'));
+          recordedPid =
+            recorded.kind === 'present' && 'pid' in recorded.record
+              ? recorded.record.pid
+              : undefined;
+          return [passed('adopted')];
+        }),
+      ],
+    });
+    expect(result.exitCode).toBe(0);
+    expect(adoptedPid).toBeDefined();
+    expect(recordedPid).toBe(adoptedPid);
+  });
+
+  it('fails the run and signals nothing when setup exits nonzero after it started a daemon', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const signalLog = join(evidence, 'signals.log');
+    let ran = false;
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [
+        scenario('alpha', ['alpha-ready'], async () => {
+          ran = true;
+          return [passed('alpha-ready')];
+        }),
+      ],
+      daemonEnvironment: {
+        STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+        STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signalLog,
+        STENDAR_VERIFY_FAKE_CLI_EXIT: '4',
+      },
+    });
+    const daemonPid = await waitForPid(pidFile);
+    remember(daemonPid);
+    expect(result.exitCode).not.toBe(0);
+    expect(ran).toBe(false);
+    expect(result.summary.cleanup).toBe('refused-signal');
+    expect(result.refusedSignals).toContain(daemonPid);
+    expect(existsSync(signalLog)).toBe(false);
+  });
+
+  it('offers descriptor enrollment only to a verification scenario', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const offered: Record<string, boolean> = {};
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      verificationDaemonEntry: fakeDaemon,
+      scenarios: [
+        scenario('production', ['production-ready'], async (context) => {
+          remember(context.daemonPid);
+          offered.production = context.enrollThroughDescriptor !== undefined;
+          return [passed('production-ready')];
+        }),
+        verificationScenario('verification', ['verification-ready'], async (context) => {
+          remember(context.daemonPid);
+          offered.verification = context.enrollThroughDescriptor !== undefined;
+          return [passed('verification-ready')];
+        }),
+      ],
+    });
+    expect(result.exitCode).toBe(0);
+    expect(offered).toEqual({ production: false, verification: true });
+  });
+
+  it('signals only the captured daemon', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const signalLog = join(evidence, 'signals.log');
+    const decoyLog = join(evidence, 'decoy.log');
+    const decoyPidFile = join(evidence, 'decoy.pid');
+    const decoyPort = await reservePort();
+    const decoy = spawn(process.execPath, [fakeDaemon], {
+      env: {
+        ...inheritedProcessEnvironment(),
+        STENDAR_LOCAL_RUNTIME_PORT: String(decoyPort),
+        STENDAR_LOCAL_RUNTIME_STARTUP_NONCE: 'decoy-nonce',
+        STENDAR_VERIFY_DAEMON_PID_FILE: decoyPidFile,
+        STENDAR_VERIFY_DAEMON_SIGNAL_LOG: decoyLog,
+      },
+    });
+    remember(decoy.pid);
+    const decoyPid = await waitForPid(decoyPidFile, decoy);
+    const alpha = scenario('alpha', ['alpha-ready'], async (context) => {
+      const response = await fetch(`${context.baseUrl}/local/health`);
+      const health = healthSchema.parse(await response.json());
+      if (health.startupNonce !== context.startupNonce) {
+        return [
+          { id: 'alpha-ready', status: 'failed', detail: 'nonce mismatch during steady state' },
+        ];
+      }
+      return [passed('alpha-ready')];
+    });
+    const beta = scenario('beta', ['beta-ready'], async () => [passed('beta-ready')]);
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [alpha, beta],
+      daemonEnvironment: {
+        STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+        STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signalLog,
+      },
+    });
+    expect(result.exitCode).toBe(0);
+    const daemonPid = readPid(pidFile);
+    remember(daemonPid);
+    expect(result.summary.runtime.daemonPid).toBe(daemonPid);
+    expect(readFileSync(signalLog, 'utf8')).toContain(`SIGTERM ${daemonPid}`);
+    expect(processRunning(daemonPid)).toBe(false);
+    expect(existsSync(decoyLog) ? readFileSync(decoyLog, 'utf8') : '').not.toContain('SIGTERM');
+    expect(processRunning(decoyPid)).toBe(true);
+    expect(readFileSync(join(evidence, 'summary.json'), 'utf8')).toContain('"result": "passed"');
+  });
+
+  it('reports only the named scenario', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarioNames: ['beta'],
+      scenarios: [
+        scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')]),
+        scenario('beta', ['beta-ready'], async () => [passed('beta-ready')]),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    remember(readPid(pidFile));
+    expect(result.exitCode).toBe(0);
+    expect(result.summary.scenarios).toEqual([
+      { name: 'beta', invariants: [{ id: 'beta-ready', status: 'passed' }] },
+    ]);
+  });
+
+  it('names a failed invariant in the summary and still releases the daemon', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const signalLog = join(evidence, 'signals.log');
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [
+        scenario('alpha', ['alpha-ready'], async () => [
+          { id: 'alpha-ready', status: 'failed', detail: 'deliberate assertion failure' },
+        ]),
+      ],
+      daemonEnvironment: {
+        STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+        STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signalLog,
+      },
+    });
+    const daemonPid = readPid(pidFile);
+    remember(daemonPid);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.summary.scenarios[0]?.invariants).toEqual([
+      { id: 'alpha-ready', status: 'failed', detail: 'deliberate assertion failure' },
+    ]);
+    expect(readFileSync(signalLog, 'utf8')).toContain(`SIGTERM ${daemonPid}`);
+    expect(processRunning(daemonPid)).toBe(false);
+  });
+
+  it('runs its scenario within the default startup timeout when the daemon listens well after it starts', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const listenFile = join(evidence, 'listen');
+    writeFileSync(listenFile, '1');
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
+      daemonEnvironment: {
+        STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+        STENDAR_VERIFY_LISTEN_FILE: listenFile,
+        STENDAR_VERIFY_LISTEN_DELAY_MS: String(lateListenMs),
+      },
+    });
+    remember(readPid(pidFile));
+    expect(result.exitCode, JSON.stringify(result.summary)).toBe(0);
+  });
+
+  it('refuses to signal a daemon whose health nonce never matched', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const signalLog = join(evidence, 'signals.log');
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      startupTimeoutMs: neverMatchedStartupTimeoutMs,
+      scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
+      daemonEnvironment: {
+        STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+        STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signalLog,
+        STENDAR_VERIFY_HEALTH_NONCE: 'wrong-nonce',
+      },
+    });
+    const daemonPid = readPid(pidFile);
+    remember(daemonPid);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.summary.refusedSignals).toContain(daemonPid);
+    expect(existsSync(signalLog)).toBe(false);
+    expect(processRunning(daemonPid)).toBe(true);
+    expect(result.summary.scenarios[0]?.invariants[0]?.id).toBe('alpha-ready');
+    expect(result.summary.scenarios[0]?.invariants[0]?.status).toBe('failed');
+  });
+
+  it('refuses to signal when the startup nonce changes before release', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const signalLog = join(evidence, 'signals.log');
+    const control = join(evidence, 'control.txt');
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [
+        scenario('alpha', ['alpha-ready'], async () => {
+          writeFileSync(control, 'mismatch\n');
+          return [passed('alpha-ready')];
+        }),
+      ],
+      daemonEnvironment: {
+        STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+        STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signalLog,
+        STENDAR_VERIFY_DAEMON_CONTROL: control,
+      },
+    });
+    const daemonPid = readPid(pidFile);
+    remember(daemonPid);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.summary.cleanup).toBe('refused-signal');
+    expect(result.refusedSignals).toContain(daemonPid);
+    expect(existsSync(signalLog)).toBe(false);
+    expect(processRunning(daemonPid)).toBe(true);
+  });
+
+  it('leaves a daemon running when SIGTERM does not stop it and does not escalate', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const signalLog = join(evidence, 'signals.log');
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      shutdownTimeoutMs: 200,
+      scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
+      daemonEnvironment: {
+        STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+        STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signalLog,
+        STENDAR_VERIFY_IGNORE_SIGTERM: '1',
+      },
+    });
+    const daemonPid = readPid(pidFile);
+    remember(daemonPid);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.summary.cleanup).toBe('left-running');
+    expect(readFileSync(signalLog, 'utf8')).toBe(`SIGTERM ${daemonPid}\n`);
+    expect(processRunning(daemonPid)).toBe(true);
+  });
+
+  it('fails the run and removes a generated secret from evidence', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [
+        scenario('alpha', ['alpha-ready'], async (context) => {
+          context.writeEvidence('leak.txt', context.daemonToken);
+          return [passed('alpha-ready')];
+        }),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    remember(readPid(pidFile));
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.scenarios[0]?.invariants[0]).toMatchObject({
+      status: 'failed',
+      detail: 'generated secret remained in evidence',
+    });
+    expect(readFileSync(join(evidence, 'leak.txt'), 'utf8')).not.toContain(
+      result.summary.runtime.startupNonce ?? 'missing',
+    );
+    expect(readFileSync(join(evidence, 'leak.txt'), 'utf8')).toContain('[redacted]');
+    expect(readFileSync(join(evidence, 'leak.txt'), 'utf8')).not.toMatch(/[A-Za-z0-9_-]{32,}/);
+  });
+
+  it('fails the run when the runtime log contains a generated secret', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [
+        scenario('alpha', ['alpha-ready'], async (context) => {
+          writeFileSync(join(context.scratchRoot, 'state', 'runtime.log'), context.daemonToken);
+          return [passed('alpha-ready')];
+        }),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    remember(readPid(pidFile));
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.scenarios[0]?.invariants[0]).toMatchObject({
+      status: 'failed',
+      detail: 'generated secret remained in evidence',
+    });
+  });
+
+  it('scans the runtime log before removing runner-owned scratch state', async () => {
+    const evidence = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    let scratchRoot = '';
+    const result = await runVerifier({
+      root: packageRoot,
+      evidenceRoot: evidence,
+      daemonEntry: fakeDaemon,
+      cliEntry: fakeCli,
+      startupIntervalMs: 20,
+      suppressMarker: true,
+      os: 'linux',
+      context: 'local',
+      scenarios: [
+        scenario('alpha', ['alpha-ready'], async (context) => {
+          scratchRoot = context.scratchRoot;
+          writeFileSync(join(context.scratchRoot, 'state', 'runtime.log'), context.daemonToken);
+          return [passed('alpha-ready')];
+        }),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    remember(readPid(pidFile));
+    expect(result.exitCode).toBe(1);
+    expect(existsSync(scratchRoot)).toBe(false);
+  });
+
+  it('rejects an evidence name that escapes the evidence directory', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const parent = join(evidence, '..');
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [
+        scenario('alpha', ['alpha-ready'], async (context) => {
+          context.writeEvidence('../outside.json', 'nope');
+          return [passed('alpha-ready')];
+        }),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    remember(readPid(pidFile));
+    expect(result.exitCode).not.toBe(0);
+    expect(result.summary.scenarios[0]?.invariants[0]?.status).toBe('failed');
+    expect(existsSync(join(parent, 'outside.json'))).toBe(false);
+  });
+
+  it('does not start a daemon for an unknown scenario name', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarioNames: ['../daemon'],
+      scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
+    });
+    expect(result.exitCode).not.toBe(0);
+    expect(result.summary.runtime.daemonPid).toBeNull();
+    expect(result.summary.scenarios).toEqual([]);
+  });
+
+  it('names a failed prerequisite invariant in the summary', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarioNames: ['beta'],
+      scenarios: [
+        scenario('alpha', ['alpha-ready'], async () => [
+          { id: 'alpha-ready', status: 'failed', detail: 'prerequisite assertion failed' },
+        ]),
+        scenario('beta', ['beta-ready'], async () => [passed('beta-ready')], ['alpha']),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    remember(readPid(pidFile));
+    expect(result.exitCode).not.toBe(0);
+    expect(result.summary.scenarios).toEqual([
+      {
+        name: 'alpha',
+        invariants: [
+          { id: 'alpha-ready', status: 'failed', detail: 'prerequisite assertion failed' },
+        ],
+      },
+      {
+        name: 'beta',
+        invariants: [{ id: 'beta-ready', status: 'failed', detail: 'prerequisite failed' }],
+      },
+    ]);
+  });
+
+  it('does not spawn a daemon when this host cannot prove process start time', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+      readProcessStartTime: () => undefined,
+    });
+    expect(result.exitCode).not.toBe(0);
+    expect(result.summary.cleanup).toBe('not-acquired');
+    expect(result.summary.runtime.daemonPid).toBeNull();
+    expect(existsSync(pidFile)).toBe(false);
+  });
+
+  it('records a refused signal when the captured daemon start time cannot be proved', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const signalLog = join(evidence, 'signals.log');
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
+      daemonEnvironment: {
+        STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+        STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signalLog,
+      },
+      readProcessStartTime: (pid) => (pid === process.pid ? 'host' : undefined),
+    });
+    const daemonPid = await waitForPid(pidFile);
+    remember(daemonPid);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.summary.cleanup).toBe('refused-signal');
+    expect(result.refusedSignals).toContain(daemonPid);
+    expect(existsSync(signalLog)).toBe(false);
+    expect(processRunning(daemonPid)).toBe(true);
+  });
+
+  it('refuses to signal when the daemon start time changes before release', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const signalLog = join(evidence, 'signals.log');
+    const seen = new Set<number>();
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
+      daemonEnvironment: {
+        STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+        STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signalLog,
+      },
+      readProcessStartTime: (pid) => {
+        const startTime = recordProcess(pid)?.startTime;
+        if (!startTime || pid === process.pid) return startTime;
+        if (!seen.has(pid)) {
+          seen.add(pid);
+          return startTime;
+        }
+        return `${startTime}:moved`;
+      },
+    });
+    const daemonPid = readPid(pidFile);
+    remember(daemonPid);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.summary.cleanup).toBe('refused-signal');
+    expect(existsSync(signalLog)).toBe(false);
+    expect(processRunning(daemonPid)).toBe(true);
+  });
+
+  it('refuses to signal when the daemon command line no longer contains the spawned entry', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const signalLog = join(evidence, 'signals.log');
+    const shellPath = join(evidence, 'daemon.sh');
+    writeFileSync(
+      shellPath,
+      `#!/bin/bash\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeDaemon)}\n`,
+    );
+    chmodSync(shellPath, 0o700);
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      daemonEntry: shellPath,
+      scenarios: [
+        scenario('alpha', ['alpha-ready'], async (context) => {
+          const deadline = Date.now() + 2_000;
+          while (Date.now() < deadline) {
+            const command = readFileSync(`/proc/${context.daemonPid}/cmdline`, 'utf8');
+            if (!command.includes(shellPath)) return [passed('alpha-ready')];
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          }
+          return [
+            {
+              id: 'alpha-ready',
+              status: 'failed',
+              detail: 'daemon entry stayed on the command line',
+            },
+          ];
+        }),
+      ],
+      daemonEnvironment: {
+        STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+        STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signalLog,
+        STENDAR_VERIFY_FAKE_DAEMON_ENTRY: shellPath,
+      },
+    });
+    const daemonPid = await waitForPid(pidFile);
+    remember(daemonPid);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.summary.cleanup).toBe('refused-signal');
+    expect(existsSync(signalLog)).toBe(false);
+    expect(processRunning(daemonPid)).toBe(true);
+  });
+
+  it('signals the captured daemon when startup is aborted before health is reachable', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const signalLog = join(evidence, 'signals.log');
+    const listenFile = join(evidence, 'listen');
+    const controller = new AbortController();
+    const running = runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      signal: controller.signal,
+      startupTimeoutMs: 20_000,
+      startupIntervalMs: 5_000,
+      scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
+      daemonEnvironment: {
+        STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+        STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signalLog,
+        STENDAR_VERIFY_LISTEN_FILE: listenFile,
+        STENDAR_VERIFY_LISTEN_DELAY_MS: '200',
+      },
+    });
+    const daemonPid = await waitForPid(pidFile);
+    remember(daemonPid);
+    const started = Date.now();
+    while (!recordProcess(daemonPid)?.startTime) {
+      if (Date.now() - started > daemonStartMilliseconds) {
+        throw new Error('daemon start time was not proved');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    writeFileSync(listenFile, '1');
+    controller.abort();
+    const result = await running;
+    expect(existsSync(signalLog) ? readFileSync(signalLog, 'utf8') : '').toContain(
+      `SIGTERM ${daemonPid}`,
+    );
+    expect(processRunning(daemonPid)).toBe(false);
+    expect(result.summary.refusedSignals).not.toContain(daemonPid);
+  }, 60_000);
+
+  it('creates a missing evidence parent before allocating a run directory', async () => {
+    const scratch = temporaryDirectory();
+    const pidFile = join(scratch, 'daemon.pid');
+    const parent = join(temporaryDirectory(), 'missing-evidence');
+    const previous = process.env.STENDAR_VERIFY_EVIDENCE_DIR;
+    process.env.STENDAR_VERIFY_EVIDENCE_DIR = parent;
+    try {
+      const result = await runVerifier({
+        root: packageRoot,
+        scratchRoot: scratch,
+        releaseScratch: false,
+        daemonEntry: fakeDaemon,
+        cliEntry: fakeCli,
+        startupIntervalMs: 20,
+        suppressMarker: true,
+        os: 'linux',
+        context: 'local',
+        scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
+        daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+      });
+      remember(readPid(pidFile));
+      dirs.push(result.evidenceRoot);
+      expect(result.exitCode).toBe(0);
+      expect(result.evidenceRoot.startsWith(parent)).toBe(true);
+      expect(existsSync(result.evidenceRoot)).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.STENDAR_VERIFY_EVIDENCE_DIR;
+      else process.env.STENDAR_VERIFY_EVIDENCE_DIR = previous;
+    }
+  });
+
+  it('records the unmet platform of a scenario on a local run on another platform', () => {
+    const alpha = scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')]);
+    const beta = scenario('beta', ['beta-ready'], async () => [passed('beta-ready')]);
+    const selected = selectScenarios({
+      root: packageRoot,
+      context: 'local',
+      os: 'darwin',
+      scenarios: [
+        alpha,
+        { ...beta, applicability: { ...beta.applicability, platforms: ['linux', 'darwin'] } },
+      ],
+    });
+    expect(selected.selected.map((entry) => entry.name)).toEqual(['beta']);
+    expect(selected.skipped).toEqual([
+      { name: 'alpha', reason: 'unmet platform: requires linux, this run is darwin' },
+    ]);
+  });
+
+  it('keeps the unknown scenario detail beside the platform detail in a run selected by name', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      os: 'darwin',
+      scenarioNames: ['alpha', 'ghost'],
+      scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.detail).toBe(
+      'unknown scenario; no scenarios ran: no applicable scenario supports platform darwin',
+    );
+  });
+
+  it('names the platform when a scenario selected by name requires another platform', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      os: 'darwin',
+      scenarioNames: ['alpha'],
+      scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.runtime.daemonPid).toBeNull();
+    expect(result.summary.detail).toBe(
+      'no scenarios ran: no applicable scenario supports platform darwin',
+    );
+  });
+
+  it('fails a run in which no scenario ran because the scenarios require another platform', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      os: 'darwin',
+      scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.result).toBe('failed');
+    expect(result.summary.scenarios).toEqual([]);
+    expect(result.summary.detail).toBe(
+      'no scenarios ran: no applicable scenario supports platform darwin',
+    );
+    expect(readJsonRecord(join(evidence, 'manifest.json')).result).toBe('failed');
+  });
+});
+
+function readJsonRecord(path: string): Readonly<Record<string, unknown>> {
+  return Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(
+    JSON.parse(readFileSync(path, 'utf8')),
+  );
+}
+
+function ciOnlyScenario(name: string): ScenarioModule {
+  return {
+    ...scenario(name, [`${name}-ready`], async () => [passed(`${name}-ready`)]),
+    applicability: {
+      local: false,
+      ci: ['ubuntu'],
+      build: 'any',
+      platforms: ['linux'],
+      terminal: 'none',
+    },
+  };
+}
+
+describe('verify-stendar gate mode', () => {
+  it('fails a gate run that lists an unregistered scenario for any build and platform and names it', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [ciOnlyScenario('alpha')],
+      requiredEndStates: [{ name: 'ghost', builds: ['installed'], platforms: ['win32'] }],
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.result).toBe('failed');
+    expect(result.summary.gateFailures).toEqual([{ name: 'ghost', reason: 'not-registered' }]);
+    expect(readJsonRecord(join(evidence, 'summary.json')).gateFailures).toEqual([
+      { name: 'ghost', reason: 'not-registered' },
+    ]);
+    expect(readJsonRecord(join(evidence, 'manifest.json')).result).toBe('failed');
+  });
+
+  it('runs and records the selected scenarios before a gate failure fails the run', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [scenario('beta', ['beta-ready'], async () => [passed('beta-ready')])],
+      requiredEndStates: [{ name: 'ghost', builds: ['workspace'], platforms: ['linux'] }],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    remember(readPid(pidFile));
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.scenarios).toEqual([
+      { name: 'beta', invariants: [{ id: 'beta-ready', status: 'passed' }] },
+    ]);
+    expect(result.summary.cleanup).toBe('released');
+    expect(result.summary.gateFailures).toEqual([{ name: 'ghost', reason: 'not-registered' }]);
+  });
+
+  it('fails a gate run that skips a scenario the list requires for its build and platform', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [ciOnlyScenario('alpha')],
+      requiredEndStates: [{ name: 'alpha', builds: ['workspace'], platforms: ['linux'] }],
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.skipped).toEqual([{ name: 'alpha', reason: 'not-applicable' }]);
+    expect(result.summary.gateFailures).toEqual([{ name: 'alpha', reason: 'skipped' }]);
+  });
+
+  it('passes a gate run that skips a scenario listed only for another platform', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [ciOnlyScenario('alpha')],
+      requiredEndStates: [{ name: 'alpha', builds: ['workspace'], platforms: ['win32'] }],
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.summary.skipped).toEqual([{ name: 'alpha', reason: 'not-applicable' }]);
+    expect(result.summary.gateFailures).toEqual([]);
+  });
+
+  it('passes an installed gate run that skips a scenario listed only for the workspace build', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      build: 'installed',
+      installedBin: fakeInstalledRelease().bin,
+      scenarios: [
+        {
+          ...scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')]),
+          applicability: {
+            local: true,
+            ci: ['ubuntu'],
+            build: 'workspace',
+            platforms: ['linux'],
+            terminal: 'none',
+          },
+        },
+      ],
+      requiredEndStates: [{ name: 'alpha', builds: ['workspace'], platforms: ['linux'] }],
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.summary.skipped).toEqual([{ name: 'alpha', reason: 'not-applicable' }]);
+    expect(result.summary.gateFailures).toEqual([]);
+  });
+
+  it('ignores the list in a run that selects scenarios by name', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarioNames: ['beta'],
+      scenarios: [
+        ciOnlyScenario('alpha'),
+        scenario('beta', ['beta-ready'], async () => [passed('beta-ready')]),
+      ],
+      requiredEndStates: [
+        { name: 'ghost', builds: ['workspace'], platforms: ['linux'] },
+        { name: 'alpha', builds: ['workspace'], platforms: ['linux'] },
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    remember(readPid(pidFile));
+    expect(result.exitCode).toBe(0);
+    expect(result.summary.scenarios).toEqual([
+      { name: 'beta', invariants: [{ id: 'beta-ready', status: 'passed' }] },
+    ]);
+    expect(result.summary.gateFailures).toBeUndefined();
+  });
+});
+
+function groupInput(root: string, evidence: string, scratch: string) {
+  return { ...baseInput(root, evidence, scratch), verificationDaemonEntry: fakeDaemon };
+}
+
+describe('verify-stendar installed build', () => {
+  it('runs an any-build scenario against the stendar and stendar-mcp-stdio launchers that the installed bin directory links to', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const release = fakeInstalledRelease();
+    const pidFile = join(evidence, 'daemon.pid');
+    const observed: Record<string, unknown> = {};
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      build: 'installed',
+      installedBin: release.bin,
+      scenarios: [
+        scenario('alpha', ['alpha-launchers'], async (context) => {
+          observed.cli = context.cli;
+          observed.mcp = context.mcp;
+          observed.installedRelease = context.installedRelease;
+          observed.cliOutput = (await context.runCliResult(['status'])).stdout;
+          observed.mcpOutput = (
+            await context.runProduct(context.mcp.command, [...context.mcp.args, '--probe'])
+          ).stdout;
+          return [passed('alpha-launchers')];
+        }),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    remember(readPid(pidFile));
+    expect(result.exitCode).toBe(0);
+    expect(observed).toEqual({
+      cli: { command: join(release.bin, 'stendar'), args: [] },
+      mcp: { command: join(release.bin, 'stendar-mcp-stdio'), args: [] },
+      installedRelease: { bin: release.bin, root: release.root },
+      cliOutput: 'installed-cli status\n',
+      mcpOutput: 'installed-mcp --probe\n',
+    });
+  });
+
+  it.each([
+    { case: 'no installed bin directory', bin: (): string | undefined => undefined },
+    {
+      case: 'a bin directory without the installed launchers',
+      bin: (): string | undefined => temporaryDirectory(),
+    },
+  ])(
+    'fails an installed build run with $case before it launches a daemon and names STENDAR_VERIFY_INSTALLED_BIN',
+    async ({ bin }) => {
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const pidFile = join(evidence, 'daemon.pid');
+      const installedBin = bin();
+      const result = await runVerifier({
+        ...baseInput(packageRoot, evidence, scratch),
+        build: 'installed',
+        ...(installedBin === undefined ? {} : { installedBin }),
+        scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
+        daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+      });
+      if (existsSync(pidFile)) remember(readPid(pidFile));
+      expect(result.exitCode).toBe(1);
+      expect(existsSync(pidFile)).toBe(false);
+      expect(result.summary.scenarios).toEqual([
+        {
+          name: 'alpha',
+          invariants: [
+            {
+              id: 'alpha-ready',
+              status: 'failed',
+              detail: matching.stringContaining('STENDAR_VERIFY_INSTALLED_BIN'),
+            },
+          ],
+        },
+      ]);
+    },
+  );
+
+  it('applies an installed-only scenario to installed builds and records it as not applicable on a workspace build', () => {
+    const installedOnly: ScenarioModule = {
+      ...scenario('installed-only', ['installed-ready'], async () => [passed('installed-ready')]),
+      applicability: {
+        local: true,
+        ci: ['ubuntu'],
+        build: 'installed',
+        platforms: ['linux'],
+        terminal: 'none',
+      },
+    };
+    expect(scenarioApplies(installedOnly, 'ci', 'linux', 'installed')).toBe(true);
+    expect(scenarioApplies(installedOnly, 'local', 'linux', 'installed')).toBe(true);
+    expect(scenarioApplies(installedOnly, 'ci', 'linux', 'workspace')).toBe(false);
+    expect(
+      selectScenarios({ root: packageRoot, scenarios: [installedOnly], os: 'linux', context: 'ci' })
+        .skipped,
+    ).toEqual([{ name: 'installed-only', reason: 'not-applicable' }]);
+  });
+});
+
+describe('verify-stendar verification launch groups', () => {
+  it('skips a workspace-only scenario on an installed build and still runs the production group', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const environmentLog = join(evidence, 'environment.log');
+    let ran = false;
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, scratch),
+      build: 'installed',
+      installedBin: fakeInstalledRelease().bin,
+      scenarios: [
+        scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')]),
+        verificationScenario('venue', ['venue-ready'], async () => {
+          ran = true;
+          return [passed('venue-ready')];
+        }),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_ENV_LOG: environmentLog },
+    });
+    const launched = readEnvironmentLog(environmentLog);
+    for (const entry of launched) remember(entry.pid);
+    expect(result.exitCode).toBe(0);
+    expect(result.summary.skipped).toEqual([{ name: 'venue', reason: 'not-applicable' }]);
+    expect(result.summary.scenarios.map((entry) => entry.name)).toEqual(['alpha']);
+    expect(ran).toBe(false);
+    expect(launched.map((entry) => entry.config)).toEqual(['']);
+  });
+
+  it.each([
+    {
+      violation: 'a verification scenario without workspace build applicability',
+      registry: (): ScenarioModule[] => [
+        {
+          ...verificationScenario('venue', ['venue-ready'], async () => [passed('venue-ready')]),
+          applicability: {
+            local: true,
+            ci: ['ubuntu'],
+            build: 'any',
+            platforms: ['linux'],
+            terminal: 'none',
+          },
+        },
+      ],
+      detail:
+        'venue launches the verification entry and must declare workspace build applicability',
+    },
+    {
+      violation: 'a verification scenario with a prerequisite',
+      registry: (): ScenarioModule[] => [
+        verificationScenario('venue', ['venue-ready'], async () => [passed('venue-ready')]),
+        {
+          ...verificationScenario('venue-two', ['venue-two-ready'], async () => [
+            passed('venue-two-ready'),
+          ]),
+          prerequisites: ['venue'],
+        },
+      ],
+      detail: 'venue-two launches the verification entry and must declare no prerequisites',
+    },
+    {
+      violation: 'a production scenario whose prerequisite launches the verification entry',
+      registry: (): ScenarioModule[] => [
+        verificationScenario('venue', ['venue-ready'], async () => [passed('venue-ready')]),
+        scenario('beta', ['beta-ready'], async () => [passed('beta-ready')], ['venue']),
+      ],
+      detail: 'beta names prerequisite venue that launches another daemon kind',
+    },
+  ])('fails the run without launching a daemon for $violation', async ({ registry, detail }) => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, scratch),
+      scenarios: registry(),
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    if (existsSync(pidFile)) remember(readPid(pidFile));
+    expect(result.exitCode).toBe(1);
+    expect(existsSync(pidFile)).toBe(false);
+    const invariants = result.summary.scenarios.flatMap((entry) => entry.invariants);
+    expect(invariants.length).toBeGreaterThan(0);
+    expect(invariants.map((invariant) => invariant.detail)).toEqual(invariants.map(() => detail));
+  });
+
+  it('finds no declaration violation in the production registry', () => {
+    expect(scenarioDeclarationFailures(productionScenarios)).toEqual([]);
+  });
+
+  it('runs the production group first and then each verification scenario on its own released daemon', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const environmentLog = join(evidence, 'environment.log');
+    const calls: { name: string; pid: number; scratchRoot: string; earlierAlive: boolean[] }[] = [];
+    const record =
+      (name: string, id: string): NonNullable<ScenarioModule['phases']['mutation']> =>
+      async (context) => {
+        calls.push({
+          name,
+          pid: context.daemonPid,
+          scratchRoot: context.scratchRoot,
+          earlierAlive: calls.map((call) => processRunning(call.pid)),
+        });
+        return processRunning(context.daemonPid)
+          ? [passed(id)]
+          : [{ id, status: 'failed', detail: 'scenario daemon was not running' }];
+      };
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, scratch),
+      scenarios: [
+        verificationScenario(
+          'venue-one',
+          ['venue-one-ready'],
+          record('venue-one', 'venue-one-ready'),
+        ),
+        scenario('alpha', ['alpha-ready'], record('alpha', 'alpha-ready')),
+        verificationScenario(
+          'venue-two',
+          ['venue-two-ready'],
+          record('venue-two', 'venue-two-ready'),
+        ),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_ENV_LOG: environmentLog },
+    });
+    for (const entry of readEnvironmentLog(environmentLog)) remember(entry.pid);
+    expect(result.exitCode).toBe(0);
+    expect(calls.map((call) => call.name)).toEqual(['alpha', 'venue-one', 'venue-two']);
+    expect(calls.map((call) => call.scratchRoot)).toEqual([
+      scratch,
+      join(scratch, 'venue-one'),
+      join(scratch, 'venue-two'),
+    ]);
+    expect(new Set(calls.map((call) => call.pid)).size).toBe(3);
+    expect(calls.map((call) => call.earlierAlive)).toEqual([[], [false], [false, false]]);
+    expect(calls.map((call) => processRunning(call.pid))).toEqual([false, false, false]);
+  });
+
+  it('launches no production daemon when only a verification scenario is selected', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const environmentLog = join(evidence, 'environment.log');
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, scratch),
+      scenarioNames: ['venue'],
+      scenarios: [
+        scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')]),
+        verificationScenario('venue', ['venue-ready'], async () => [passed('venue-ready')]),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_ENV_LOG: environmentLog },
+    });
+    const launched = readEnvironmentLog(environmentLog);
+    for (const entry of launched) remember(entry.pid);
+    expect(result.exitCode).toBe(0);
+    expect(launched).toHaveLength(1);
+    expect(result.summary.runtime.daemonPid).toBeNull();
+    expect(result.summary.scenarios.map((entry) => entry.name)).toEqual(['venue']);
+  });
+
+  it('hands each verification daemon a private copy of its declared venue configuration', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const environmentLog = join(evidence, 'environment.log');
+    const secondConfiguration = { ...venueConfiguration, feePerFill: '0.25' };
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, scratch),
+      scenarios: [
+        verificationScenario('venue-one', ['venue-one-ready'], async () => [
+          passed('venue-one-ready'),
+        ]),
+        verificationScenario(
+          'venue-two',
+          ['venue-two-ready'],
+          async () => [passed('venue-two-ready')],
+          secondConfiguration,
+        ),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_ENV_LOG: environmentLog },
+    });
+    const launched = readEnvironmentLog(environmentLog);
+    for (const entry of launched) remember(entry.pid);
+    expect(result.exitCode).toBe(0);
+    expect(launched.map((entry) => entry.config)).toEqual([
+      join(scratch, 'venue-one', 'venue.json'),
+      join(scratch, 'venue-two', 'venue.json'),
+    ]);
+    expect(JSON.parse(readFileSync(join(scratch, 'venue-one', 'venue.json'), 'utf8'))).toEqual(
+      venueConfiguration,
+    );
+    expect(JSON.parse(readFileSync(join(scratch, 'venue-two', 'venue.json'), 'utf8'))).toEqual(
+      secondConfiguration,
+    );
+    expect(statSync(join(scratch, 'venue-one', 'venue.json')).mode & 0o777).toBe(0o600);
+    expect(statSync(join(scratch, 'venue-one')).mode & 0o777).toBe(0o700);
+  });
+
+  it('restarts a verification daemon with the same venue configuration and releases both', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const environmentLog = join(evidence, 'environment.log');
+    const pids: number[] = [];
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, scratch),
+      scenarios: [
+        verificationScenario('venue', ['venue-restarted'], async (context) => {
+          pids.push(context.daemonPid);
+          await context.restartDaemon();
+          return [passed('venue-restarted')];
+        }),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_ENV_LOG: environmentLog },
+    });
+    const launched = readEnvironmentLog(environmentLog);
+    for (const entry of launched) remember(entry.pid);
+    expect(result.exitCode).toBe(0);
+    expect(launched).toHaveLength(2);
+    expect(launched[0]?.pid).toBe(pids[0]);
+    expect(launched[1]?.pid).not.toBe(launched[0]?.pid);
+    expect(launched.map((entry) => entry.config)).toEqual([
+      join(scratch, 'venue', 'venue.json'),
+      join(scratch, 'venue', 'venue.json'),
+    ]);
+    expect(launched.map((entry) => processRunning(entry.pid))).toEqual([false, false]);
+  });
+
+  it('fails only the verification scenarios whose daemon never proves its nonce', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, scratch),
+      verificationDaemonEntry: join(evidence, 'missing-verification-entry.mjs'),
+      scenarios: [
+        scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')]),
+        verificationScenario('venue-one', ['venue-one-ready'], async () => [
+          passed('venue-one-ready'),
+        ]),
+        verificationScenario('venue-two', ['venue-two-ready'], async () => [
+          passed('venue-two-ready'),
+        ]),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    remember(readPid(pidFile));
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.scenarios).toEqual([
+      { name: 'alpha', invariants: [{ id: 'alpha-ready', status: 'passed' }] },
+      {
+        name: 'venue-one',
+        invariants: [
+          {
+            id: 'venue-one-ready',
+            status: 'failed',
+            detail: 'verification daemon did not reach nonce-bound liveness',
+          },
+        ],
+      },
+      {
+        name: 'venue-two',
+        invariants: [
+          {
+            id: 'venue-two-ready',
+            status: 'failed',
+            detail: 'verification daemon did not reach nonce-bound liveness',
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('reads the venue record from the verification scenario state and offers no reader to production scenarios', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const openedAt = '2026-10-13T00:00:00.000Z';
+    let productionReader = 'unset';
+    let venueOpens: readonly string[] = [];
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, scratch),
+      scenarios: [
+        scenario('alpha', ['alpha-ready'], async (context) => {
+          productionReader = typeof context.readVenueRecord;
+          return [passed('alpha-ready')];
+        }),
+        verificationScenario('venue', ['venue-record'], async (context) => {
+          const store = await Effect.runPromise(
+            openVenueStore({
+              stateDirectory: join(context.scratchRoot, 'state'),
+              configuration: venueConfiguration,
+              clock: () => new Date(openedAt),
+            }),
+          );
+          await Effect.runPromise(store.close());
+          const reader = context.readVenueRecord;
+          if (!reader) return [{ id: 'venue-record', status: 'failed', detail: 'no reader' }];
+          venueOpens = (await reader()).opens.map((open) => open.openedAt);
+          return [passed('venue-record')];
+        }),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    remember(readPid(pidFile));
+    expect(result.summary.scenarios.flatMap((entry) => entry.invariants)).toEqual([
+      passed('alpha-ready'),
+      passed('venue-record'),
+    ]);
+    expect(productionReader).toBe('undefined');
+    expect(venueOpens).toEqual([openedAt]);
+  });
+
+  it('records the last daemon of each verification scenario in the summary and manifest', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const environmentLog = join(evidence, 'environment.log');
+    const observed: { scenario: string; daemonPid: number; startupNonce: string }[] = [];
+    const observe = async (
+      name: string,
+      context: Parameters<NonNullable<ScenarioModule['phases']['mutation']>>[0],
+    ) => {
+      const response = await fetch(`${context.baseUrl}/local/health`);
+      const health = healthSchema.parse(await response.json());
+      const launched = readEnvironmentLog(environmentLog).filter((entry) =>
+        entry.config.startsWith(join(scratch, name)),
+      );
+      observed.push({
+        scenario: name,
+        daemonPid: launched.at(-1)?.pid ?? 0,
+        startupNonce: health.startupNonce ?? '',
+      });
+    };
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, scratch),
+      scenarios: [
+        scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')]),
+        verificationScenario('venue-one', ['venue-one-ready'], async (context) => {
+          await context.restartDaemon();
+          await observe('venue-one', context);
+          return [passed('venue-one-ready')];
+        }),
+        verificationScenario('venue-two', ['venue-two-ready'], async (context) => {
+          await observe('venue-two', context);
+          return [passed('venue-two-ready')];
+        }),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_ENV_LOG: environmentLog },
+    });
+    for (const entry of readEnvironmentLog(environmentLog)) remember(entry.pid);
+    expect(result.exitCode).toBe(0);
+    expect(observed.every((entry) => entry.daemonPid > 0 && entry.startupNonce !== '')).toBe(true);
+    expect(result.summary.verificationRuntimes).toEqual(observed);
+    const manifest: unknown = JSON.parse(readFileSync(join(evidence, 'manifest.json'), 'utf8'));
+    expect(manifest).toMatchObject({ verificationRuntimes: observed });
+  });
+
+  it('fails the run when a verification runtime log contains a generated secret', async () => {
+    const evidence = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    let scenarioScratch = '';
+    const result = await runVerifier({
+      root: packageRoot,
+      evidenceRoot: evidence,
+      daemonEntry: fakeDaemon,
+      cliEntry: fakeCli,
+      verificationDaemonEntry: fakeDaemon,
+      startupIntervalMs: 20,
+      suppressMarker: true,
+      os: 'linux',
+      context: 'local',
+      scenarios: [
+        verificationScenario('venue', ['venue-ready'], async (context) => {
+          scenarioScratch = context.scratchRoot;
+          writeFileSync(join(context.scratchRoot, 'state', 'runtime.log'), context.daemonToken);
+          return [passed('venue-ready')];
+        }),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    remember(readPid(pidFile));
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.scenarios[0]?.invariants[0]).toMatchObject({
+      status: 'failed',
+      detail: 'generated secret remained in evidence',
+    });
+    expect(scenarioScratch).not.toBe('');
+    expect(existsSync(scenarioScratch)).toBe(false);
+  });
+
+  it('applies a workspace-only scenario to workspace builds locally and on linux ci', () => {
+    const venue = verificationScenario('venue', ['venue-ready'], async () => [
+      passed('venue-ready'),
+    ]);
+    expect(scenarioApplies(venue, 'local', 'linux', 'workspace')).toBe(true);
+    expect(scenarioApplies(venue, 'ci', 'linux', 'workspace')).toBe(true);
+    expect(scenarioApplies(venue, 'local', 'linux', 'installed')).toBe(false);
+    expect(scenarioApplies(venue, 'ci', 'linux', 'installed')).toBe(false);
+  });
+});
+
+const coinbaseConfiguration = (): CoinbaseFixtureConfigurationInput => ({
+  keys: [
+    {
+      keyName: 'organizations/runner-test/apiKeys/runner-test',
+      publicKeyPem: generateKeyPairSync('ec', { namedCurve: 'P-256' })
+        .publicKey.export({ format: 'pem', type: 'spki' })
+        .toString(),
+    },
+  ],
+  portfolio: { uuid: '3c9f1a52-7d4e-4b8a-9e61-2f0d8c4b7a13', type: 'DEFAULT' },
+  permissions: { canView: true, canTrade: true, canTransfer: false },
+  balances: [[{ currency: 'USD', available: '10', hold: '0' }]],
+});
+
+function coinbaseScenario(
+  name: string,
+  invariantIds: readonly string[],
+  phases: ScenarioModule['phases'],
+  configuration: CoinbaseFixtureConfigurationInput | undefined = coinbaseConfiguration(),
+): ScenarioModule {
+  const base = verificationScenario(name, invariantIds, async () => []);
+  return {
+    ...base,
+    daemon: {
+      kind: 'verification-entry',
+      venueConfiguration,
+      ...(configuration === undefined ? {} : { coinbaseConfiguration: configuration }),
+    },
+    phases,
+  };
+}
+
+describe('verify-stendar Coinbase fixture handoff', () => {
+  it('hands a verification daemon a private coinbase.json copy of its declared Coinbase fixture configuration and names it in STENDAR_VERIFICATION_COINBASE_CONFIG, and names none for a scenario that declares none', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const environmentLog = join(evidence, 'environment.log');
+    const declared = coinbaseConfiguration();
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, scratch),
+      scenarios: [
+        coinbaseScenario(
+          'with-fixture',
+          ['with-fixture-ready'],
+          { mutation: async () => [passed('with-fixture-ready')] },
+          declared,
+        ),
+        verificationScenario('without-fixture', ['without-fixture-ready'], async () => [
+          passed('without-fixture-ready'),
+        ]),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_ENV_LOG: environmentLog },
+    });
+    const launched = readEnvironmentLog(environmentLog);
+    for (const entry of launched) remember(entry.pid);
+    const copy = join(scratch, 'with-fixture', 'coinbase.json');
+    expect(result.exitCode).toBe(0);
+    expect(launched.map((entry) => entry.coinbaseConfig)).toEqual([copy, '']);
+    expect(JSON.parse(readFileSync(copy, 'utf8'))).toEqual(declared);
+    expect(statSync(copy).mode & 0o777).toBe(0o600);
+    expect(existsSync(join(scratch, 'without-fixture', 'coinbase.json'))).toBe(false);
+  });
+
+  it('reads the Coinbase fixture record from the scenario state only for a scenario that declares the fixture', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const declared = coinbaseConfiguration();
+    let readerWithoutFixture = 'unset';
+    let counters: unknown;
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, scratch),
+      scenarios: [
+        verificationScenario('venue', ['venue-ready'], async (context) => {
+          readerWithoutFixture = typeof context.readCoinbaseRecord;
+          return [passed('venue-ready')];
+        }),
+        coinbaseScenario(
+          'coinbase',
+          ['coinbase-record'],
+          {
+            mutation: async (context) => {
+              const fixture = await Effect.runPromise(
+                openCoinbaseFixture({
+                  stateDirectory: join(context.scratchRoot, 'state'),
+                  configuration: CoinbaseFixtureConfigurationSchema.parse(declared),
+                  clock: () => new Date(),
+                }),
+              );
+              await Effect.runPromise(fixture.close());
+              const reader = context.readCoinbaseRecord;
+              if (!reader)
+                return [{ id: 'coinbase-record', status: 'failed', detail: 'no reader' }];
+              counters = (await reader()).counters;
+              return [passed('coinbase-record')];
+            },
+          },
+          declared,
+        ),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    remember(readPid(pidFile));
+    expect(result.summary.scenarios.flatMap((entry) => entry.invariants)).toEqual([
+      passed('venue-ready'),
+      passed('coinbase-record'),
+    ]);
+    expect(readerWithoutFixture).toBe('undefined');
+    expect(counters).toEqual({ keyPermissions: 0, accounts: 0, snapshotsStarted: 0 });
+  });
+});
+
+describe('connection-enrollment-observation without its Coinbase fixture', () => {
+  it('fails every invariant with the missing-fixture prerequisite message and releases its daemon when the scenario declares no Coinbase fixture configuration', async () => {
+    const evidence = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const { daemon } = connectionEnrollmentObservationScenario;
+    if (daemon.kind !== 'verification-entry')
+      throw new Error('expected a verification-entry scenario');
+    const result = await runVerifier({
+      root: packageRoot,
+      evidenceRoot: evidence,
+      daemonEntry: fakeDaemon,
+      cliEntry: fakeCli,
+      verificationDaemonEntry: fakeDaemon,
+      startupIntervalMs: 20,
+      suppressMarker: true,
+      os: 'linux',
+      context: 'local',
+      scenarios: [
+        {
+          ...connectionEnrollmentObservationScenario,
+          daemon: { kind: 'verification-entry', venueConfiguration: daemon.venueConfiguration },
+        },
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    const pid = readPid(pidFile);
+    remember(pid);
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.cleanup).toBe('released');
+    expect(processRunning(pid)).toBe(false);
+    expect(result.summary.scenarios).toEqual([
+      {
+        name: 'connection-enrollment-observation',
+        invariants: [
+          'connection-request-inert',
+          'connection-transfer-key-refused',
+          'connection-fulfillment-atomic',
+          'connection-transfer-override-recorded',
+          'connection-observation-coherent-snapshot',
+          'connection-observation-idempotent',
+          'connection-observation-change-publishes-once',
+          'connection-agent-view-limited',
+          'connection-disconnect-removes-key',
+          'audit-intact',
+          'connection-custody-empty',
+        ].map((id) => ({
+          id,
+          status: 'failed',
+          detail:
+            'connection-enrollment-observation needs the Coinbase fixture: its verification-entry daemon declares no coinbaseConfiguration',
+        })),
+      },
+    ]);
+  });
+});
+
+describe('connection-enrollment-observation final evidence', () => {
+  it('keeps the runtime key, key name, handle, fingerprint and JWT out of final connection evidence and releases its built daemon', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: process.platform === 'linux',
+      reason: 'the built connection scenario applies to Linux workspace verification',
+    });
+    const evidence = temporaryDirectory();
+    const { daemon } = connectionEnrollmentObservationScenario;
+    if (daemon.kind !== 'verification-entry')
+      throw new Error('expected a verification-entry scenario');
+    const fixtureKey = CoinbaseFixtureConfigurationSchema.parse(daemon.coinbaseConfiguration)
+      .keys[0];
+    if (!fixtureKey) throw new Error('the connection fixture has no public key');
+    const fingerprint = createHash('sha256')
+      .update(createPublicKey(fixtureKey.publicKeyPem).export({ type: 'spki', format: 'der' }))
+      .digest('hex');
+
+    const result = await runVerifier({
+      root: join(packageRoot, '../..'),
+      evidenceRoot: evidence,
+      scenarios: [connectionEnrollmentObservationScenario],
+      suppressMarker: true,
+      context: 'local',
+      os: 'linux',
+    });
+
+    for (const runtime of result.summary.verificationRuntimes ?? []) {
+      remember(runtime.daemonPid);
+      expect(processRunning(runtime.daemonPid)).toBe(false);
+    }
+    expect(result.summary.cleanup).toBe('released');
+    expect(result.exitCode).toBe(0);
+    expect(
+      result.summary.scenarios.map((entry) => ({
+        name: entry.name,
+        passed: entry.invariants.every((invariant) => invariant.status === 'passed'),
+      })),
+    ).toEqual([{ name: 'connection-enrollment-observation', passed: true }]);
+    expect(
+      result.summary.verificationRuntimes?.some(
+        (runtime) => runtime.scenario === 'connection-enrollment-observation',
+      ),
+    ).toBe(true);
+
+    const text = evidenceText(evidence);
+    expect({
+      privateKeyExcluded: !/-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----/u.test(text),
+      keyNameExcluded: !text.includes(fixtureKey.keyName),
+      handleExcluded: !/\bpcr_[0-9a-f]{32}\b/u.test(text),
+      fingerprintExcluded: !text.includes(fingerprint),
+      jwtExcluded: !/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/u.test(text),
+    }).toEqual({
+      privateKeyExcluded: true,
+      keyNameExcluded: true,
+      handleExcluded: true,
+      fingerprintExcluded: true,
+      jwtExcluded: true,
+    });
+    expect(JSON.parse(readFileSync(join(evidence, 'connection-13-custody.json'), 'utf8'))).toEqual({
+      handleCount: 0,
+    });
+  }, 180_000);
+});
+
+describe('verify-stendar afterStop phase', () => {
+  it.each([
+    {
+      kind: 'production',
+      make: (phases: ScenarioModule['phases']) => ({
+        ...scenario('owned', ['owned-stopped'], async () => []),
+        phases,
+      }),
+    },
+    {
+      kind: 'verification',
+      make: (phases: ScenarioModule['phases']) => ({
+        ...verificationScenario('owned', ['owned-stopped'], async () => []),
+        phases,
+      }),
+    },
+  ])(
+    'runs afterStop on a $kind scenario only after every daemon it launched, the restarted one included, has exited, while its scratch state still exists, and records its result',
+    async ({ make }) => {
+      const evidence = temporaryDirectory();
+      const environmentLog = join(evidence, 'environment.log');
+      const launchedDuringMutation: number[] = [];
+      let observed: { readonly alive: readonly boolean[]; readonly scratch: boolean } | undefined;
+      let scratchRoot = '';
+      const result = await runVerifier({
+        root: packageRoot,
+        evidenceRoot: evidence,
+        daemonEntry: fakeDaemon,
+        cliEntry: fakeCli,
+        verificationDaemonEntry: fakeDaemon,
+        startupIntervalMs: 20,
+        suppressMarker: true,
+        os: 'linux',
+        context: 'local',
+        scenarios: [
+          make({
+            mutation: async (context) => {
+              await context.restartDaemon();
+              launchedDuringMutation.push(
+                ...readEnvironmentLog(environmentLog).map((entry) => entry.pid),
+              );
+              return [];
+            },
+            afterStop: async (context) => {
+              scratchRoot = context.scratchRoot;
+              observed = {
+                alive: readEnvironmentLog(environmentLog).map((entry) => processRunning(entry.pid)),
+                scratch: existsSync(join(context.scratchRoot, 'state')),
+              };
+              return [passed('owned-stopped')];
+            },
+          }),
+        ],
+        daemonEnvironment: { STENDAR_VERIFY_DAEMON_ENV_LOG: environmentLog },
+      });
+      for (const entry of readEnvironmentLog(environmentLog)) remember(entry.pid);
+      expect(launchedDuringMutation).toHaveLength(2);
+      expect(observed).toEqual({ alive: [false, false], scratch: true });
+      expect(result.summary.scenarios).toEqual([
+        { name: 'owned', invariants: [passed('owned-stopped')] },
+      ]);
+      expect(result.exitCode).toBe(0);
+      expect(existsSync(scratchRoot)).toBe(false);
+    },
+  );
+
+  it('does not run afterStop while the daemon ignores SIGTERM, and fails the invariants afterStop would have proved', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    let ran = false;
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, scratch),
+      shutdownTimeoutMs: 200,
+      scenarios: [
+        {
+          ...verificationScenario('owned', ['owned-mutated', 'owned-stopped'], async () => []),
+          phases: {
+            mutation: async () => [passed('owned-mutated')],
+            afterStop: async () => {
+              ran = true;
+              return [passed('owned-stopped')];
+            },
+          },
+        },
+      ],
+      daemonEnvironment: {
+        STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+        STENDAR_VERIFY_IGNORE_SIGTERM: '1',
+      },
+    });
+    remember(readPid(pidFile));
+    expect(ran).toBe(false);
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.cleanup).toBe('left-running');
+    expect(result.summary.scenarios).toEqual([
+      {
+        name: 'owned',
+        invariants: [
+          passed('owned-mutated'),
+          {
+            id: 'owned-stopped',
+            status: 'failed',
+            detail: 'the scenario daemon was still running when afterStop was due',
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('fails the unrecorded invariants with the afterStop error when afterStop throws, and keeps the earlier mutation results', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, scratch),
+      scenarios: [
+        {
+          ...verificationScenario('owned', ['owned-mutated', 'owned-stopped'], async () => []),
+          phases: {
+            mutation: async () => [passed('owned-mutated')],
+            afterStop: async () => {
+              throw new Error('custody could not be listed');
+            },
+          },
+        },
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    remember(readPid(pidFile));
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.cleanup).toBe('released');
+    expect(result.summary.scenarios).toEqual([
+      {
+        name: 'owned',
+        invariants: [
+          passed('owned-mutated'),
+          { id: 'owned-stopped', status: 'failed', detail: 'custody could not be listed' },
+        ],
+      },
+    ]);
+  });
+
+  it('keeps an invariant failed by an earlier phase failed even when afterStop reports it passed', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, scratch),
+      scenarios: [
+        {
+          ...verificationScenario('owned', ['owned-mutated', 'owned-stopped'], async () => []),
+          phases: {
+            mutation: async () => {
+              throw new Error('the fixture configuration is missing');
+            },
+            afterStop: async () => [passed('owned-stopped')],
+          },
+        },
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    remember(readPid(pidFile));
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.scenarios[0]?.invariants).toEqual([
+      { id: 'owned-mutated', status: 'failed', detail: 'the fixture configuration is missing' },
+      { id: 'owned-stopped', status: 'failed', detail: 'the fixture configuration is missing' },
+    ]);
+  });
+});
+
+const scriptAvailable =
+  process.platform === 'linux' && utilLinuxScriptAvailable(defaultScriptCommand);
+const scriptReason = 'util-linux script drives the pseudo-terminal on linux';
+const typedSecret = 'typed verifier passphrase value';
+const echoPassphrase = `
+process.stderr.write('Passphrase: ');
+process.stdin.setEncoding('utf8');
+let value = '';
+process.stdin.on('data', (chunk) => {
+  value += chunk;
+  if (!value.includes('\\n')) return;
+  process.stdout.write('accepted ' + value.trim() + '\\n');
+  process.exit(0);
+});
+`;
+
+function terminalScenario(
+  name: string,
+  mutation: NonNullable<ScenarioModule['phases']['mutation']>,
+): ScenarioModule {
+  return {
+    ...scenario(name, [`${name}-typed`], mutation),
+    applicability: {
+      local: true,
+      ci: ['ubuntu'],
+      build: 'any',
+      platforms: ['linux'],
+      terminal: 'pseudo-terminal',
+    },
+  };
+}
+
+function evidenceText(evidence: string): string {
+  return readdirSync(evidence)
+    .map((name) => readFileSync(join(evidence, name), 'utf8'))
+    .join('\n');
+}
+
+describe('verify-stendar terminal scenarios', () => {
+  it('drives a short command through the pseudo-terminal and keeps the typed secret out of the evidence', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [
+        terminalScenario('typed', async (scenarioContext) => {
+          const terminal = await scenarioContext.runTerminal({
+            command: process.execPath,
+            args: ['-e', echoPassphrase],
+            steps: [{ prompt: 'Passphrase: ', input: typedSecret, secret: true }],
+          });
+          scenarioContext.writeEvidence('typed-terminal.txt', terminal.transcript);
+          return [passed('typed-typed')];
+        }),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    remember(readPid(pidFile));
+    expect(result.exitCode).toBe(0);
+    expect(readFileSync(join(evidence, 'typed-terminal.txt'), 'utf8')).toContain(
+      'Passphrase: [redacted]',
+    );
+    expect(evidenceText(evidence)).not.toContain(typedSecret);
+  });
+
+  it('fails the run and redacts the evidence when a command repeats the typed secret on stdout', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [
+        terminalScenario('typed', async (scenarioContext) => {
+          const terminal = await scenarioContext.runTerminal({
+            command: process.execPath,
+            args: ['-e', echoPassphrase],
+            steps: [{ prompt: 'Passphrase: ', input: typedSecret, secret: true }],
+          });
+          scenarioContext.writeEvidence('typed-stdout.txt', terminal.stdout);
+          return [passed('typed-typed')];
+        }),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    remember(readPid(pidFile));
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.scenarios[0]?.invariants[0]).toMatchObject({
+      status: 'failed',
+      detail: 'generated secret remained in evidence',
+    });
+    expect(readFileSync(join(evidence, 'typed-stdout.txt'), 'utf8')).toBe('accepted [redacted]\n');
+    expect(evidenceText(evidence)).not.toContain(typedSecret);
+  });
+});
+
+describe('verify-stendar pseudo-terminal availability', () => {
+  it('fails a pseudo-terminal scenario on a ci linux run when util-linux script is missing and runs the others', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    let typedRan = false;
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      context: 'ci',
+      scriptCommand: join(scratch, 'missing-script'),
+      scenarios: [
+        scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')]),
+        terminalScenario('typed', async () => {
+          typedRan = true;
+          return [passed('typed-typed')];
+        }),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    remember(readPid(pidFile));
+    expect(result.exitCode).toBe(1);
+    expect(typedRan).toBe(false);
+    expect(result.summary.skipped).toEqual([]);
+    expect(result.summary.scenarios).toEqual([
+      { name: 'alpha', invariants: [{ id: 'alpha-ready', status: 'passed' }] },
+      {
+        name: 'typed',
+        invariants: [
+          {
+            id: 'typed-typed',
+            status: 'failed',
+            detail: 'util-linux script is not available for the pseudo-terminal',
+          },
+        ],
+      },
+    ]);
+  });
+});
+
+const detachedHarnessResultSchema = Schema.Struct({
+  runner: Schema.String,
+  command: Schema.String,
+  daemonTerminal: Schema.Number,
+  mcp: Schema.Struct({ terminal: Schema.String, environment: Schema.Array(Schema.String) }),
+  mcpEnvironmentGiven: Schema.Array(Schema.String),
+});
+
+function runDetachedHarness(): {
+  readonly runner: string;
+  readonly command: string;
+  readonly daemonTerminal: number;
+  readonly mcp: { readonly terminal: string; readonly environment: readonly string[] };
+  readonly mcpEnvironmentGiven: readonly string[];
+} {
+  const evidence = temporaryDirectory();
+  const scratch = temporaryDirectory();
+  const pidFile = join(evidence, 'daemon.pid');
+  const resultPath = join(scratch, 'harness-result.json');
+  const harness = spawnSync(
+    'script',
+    [
+      '-q',
+      '-e',
+      '-c',
+      `exec '${process.execPath}' '${join(packageRoot, 'tests', 'terminal-harness.ts')}'`,
+      '/dev/null',
+    ],
+    {
+      cwd: packageRoot,
+      encoding: 'utf8',
+      timeout: 25_000,
+      env: {
+        ...inheritedProcessEnvironment(),
+        TERM: 'xterm',
+        CLAUDECODE: '1',
+        AI_AGENT: 'verify-stendar-harness',
+        STENDAR_VERIFY_HARNESS_RESULT: resultPath,
+        STENDAR_VERIFY_HARNESS_INPUT: JSON.stringify({
+          ...baseInput(packageRoot, evidence, scratch),
+          daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+        }),
+      },
+    },
+  );
+  remember(readPid(pidFile));
+  expect(harness.status, harness.stdout + harness.stderr).toBe(0);
+  return Schema.decodeUnknownSync(detachedHarnessResultSchema)(
+    JSON.parse(readFileSync(resultPath, 'utf8')),
+  );
+}
+
+describe('verify-stendar detached product processes', () => {
+  it(
+    'starts the daemon, a product command, and the MCP stdio child without the runner terminal',
+    { timeout: 30_000 },
+    (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: scriptAvailable,
+        reason: scriptReason,
+      });
+      const probed = runDetachedHarness();
+      expect(probed.runner).toBe('opened');
+      expect(probed.command).toBe('ENXIO');
+      expect(probed.daemonTerminal).toBe(0);
+      expect(probed.mcp.terminal).toBe('ENXIO');
+    },
+  );
+
+  it(
+    'starts the MCP stdio child with exactly the allowlisted environment it was given and no AI client marker',
+    { timeout: 30_000 },
+    (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: scriptAvailable,
+        reason: scriptReason,
+      });
+      const probed = runDetachedHarness();
+      expect(probed.mcp.environment).toEqual(probed.mcpEnvironmentGiven);
+      expect(probed.mcp.environment).toContain('STENDAR_VERIFY_MCP_BINDING');
+      expect(probed.mcp.environment).not.toContain('CLAUDECODE');
+      expect(probed.mcp.environment).not.toContain('AI_AGENT');
+      expect(probed.mcp.environment).not.toContain('TERM');
+    },
+  );
+});
+
+describe('verify-stendar runner process release', () => {
+  it('releases the daemon when the runner receives SIGTERM', { timeout: 30_000 }, async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const signalLog = join(evidence, 'signals.log');
+    const ready = join(evidence, 'ready');
+    const harness = spawnLifetimeHarness({
+      evidence,
+      scratch,
+      ready,
+      daemonEnvironment: {
+        STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+        STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signalLog,
+      },
+    });
+    remember(harness.child.pid);
+    await waitForHarnessSteadyState(harness, ready);
+    const daemonPid = readPid(pidFile);
+    remember(daemonPid);
+    harness.child.kill('SIGTERM');
+    const termExit = await new Promise<number | null>((resolve) =>
+      harness.child.once('exit', resolve),
+    );
+    expect(termExit).not.toBeNull();
+    expect(readFileSync(signalLog, 'utf8')).toContain(`SIGTERM ${daemonPid}`);
+    expect(processRunning(daemonPid)).toBe(false);
+  });
+
+  it(
+    'waits past the default cleanup limit for a daemon that takes longer to stop after the runner receives SIGTERM',
+    { timeout: 40_000 },
+    async () => {
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const pidFile = join(evidence, 'daemon.pid');
+      const signalLog = join(evidence, 'signals.log');
+      const ready = join(evidence, 'ready');
+      const harness = spawnLifetimeHarness({
+        evidence,
+        scratch,
+        ready,
+        daemonEnvironment: {
+          STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+          STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signalLog,
+          STENDAR_VERIFY_SIGTERM_EXIT_DELAY_MS: String(slowDaemonStopMs),
+        },
+      });
+      remember(harness.child.pid);
+      await waitForHarnessSteadyState(harness, ready);
+      const daemonPid = readPid(pidFile);
+      remember(daemonPid);
+      harness.child.kill('SIGTERM');
+      const termExit = await new Promise<number | null>((resolve) =>
+        harness.child.once('exit', resolve),
+      );
+
+      expect({
+        daemonAlive: processRunning(daemonPid),
+        signalled: readFileSync(signalLog, 'utf8').includes(`SIGTERM ${daemonPid}`),
+        exited: termExit !== null,
+      }).toEqual({ daemonAlive: false, signalled: true, exited: true });
+    },
+  );
+
+  it(
+    'releases the detached daemon when the runner terminal hangs up',
+    { timeout: 30_000 },
+    async () => {
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const pidFile = join(evidence, 'daemon.pid');
+      const signalLog = join(evidence, 'signals.log');
+      const ready = join(evidence, 'ready');
+      const harness = spawnLifetimeHarness({
+        evidence,
+        scratch,
+        ready,
+        daemonEnvironment: {
+          STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+          STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signalLog,
+        },
+      });
+      remember(harness.child.pid);
+      await waitForHarnessSteadyState(harness, ready);
+      const daemonPid = readPid(pidFile);
+      remember(daemonPid);
+      harness.child.kill('SIGHUP');
+      const hangupExit = await new Promise<number | null>((resolve) =>
+        harness.child.once('exit', resolve),
+      );
+      expect(hangupExit).not.toBeNull();
+      expect(existsSync(signalLog) ? readFileSync(signalLog, 'utf8') : '').toContain(
+        `SIGTERM ${daemonPid}`,
+      );
+      expect(processRunning(daemonPid)).toBe(false);
+    },
+  );
+
+  it('reaches runner steady state when daemon listen is delayed', { timeout: 30_000 }, async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const ready = join(evidence, 'ready');
+    const listenFile = join(evidence, 'listen');
+    writeFileSync(listenFile, '1');
+    const harness = spawnLifetimeHarness({
+      evidence,
+      scratch,
+      ready,
+      daemonEnvironment: {
+        STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+        STENDAR_VERIFY_LISTEN_FILE: listenFile,
+        STENDAR_VERIFY_LISTEN_DELAY_MS: String(delayedListenMs),
+      },
+    });
+    remember(harness.child.pid);
+    await waitForHarnessSteadyState(harness, ready);
+    const daemonPid = readPid(pidFile);
+    remember(daemonPid);
+    expect(existsSync(ready)).toBe(true);
+    expect(processRunning(daemonPid)).toBe(true);
+  });
+
+  it(
+    'does not signal a daemon after the runner is stopped with SIGKILL',
+    { timeout: 30_000 },
+    async () => {
+      const killedEvidence = temporaryDirectory();
+      const killedScratch = temporaryDirectory();
+      const killedPid = join(killedEvidence, 'daemon.pid');
+      const killedLog = join(killedEvidence, 'signals.log');
+      const killedReady = join(killedEvidence, 'ready');
+      const killed = spawnLifetimeHarness({
+        evidence: killedEvidence,
+        scratch: killedScratch,
+        ready: killedReady,
+        daemonEnvironment: {
+          STENDAR_VERIFY_DAEMON_PID_FILE: killedPid,
+          STENDAR_VERIFY_DAEMON_SIGNAL_LOG: killedLog,
+        },
+      });
+      remember(killed.child.pid);
+      await waitForHarnessSteadyState(killed, killedReady);
+      const orphanPid = readPid(killedPid);
+      remember(orphanPid);
+      killed.child.kill('SIGKILL');
+      await new Promise((resolve) => killed.child.once('exit', resolve));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(existsSync(killedLog)).toBe(false);
+      expect(processRunning(orphanPid)).toBe(true);
+      const followUp = temporaryDirectory();
+      const followScratch = temporaryDirectory();
+      const followPid = join(followUp, 'daemon.pid');
+      const follow = await runVerifier({
+        ...baseInput(packageRoot, followUp, followScratch),
+        scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
+        daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: followPid },
+      });
+      remember(readPid(followPid));
+      expect(follow.exitCode).toBe(0);
+      expect(follow.summary.runtime.daemonPid).not.toBe(orphanPid);
+      expect(existsSync(killedLog)).toBe(false);
+      expect(processRunning(orphanPid)).toBe(true);
+    },
+  );
+});
+
+describe('verify-stendar runner process exit', () => {
+  async function exitCodeFor(
+    input: ReturnType<typeof baseInput> & Record<string, unknown>,
+  ): Promise<number | null> {
+    const child = spawn(process.execPath, [join(packageRoot, 'tests', 'exit-harness.ts')], {
+      cwd: packageRoot,
+      env: {
+        ...inheritedProcessEnvironment(),
+        STENDAR_VERIFY_HARNESS_INPUT: JSON.stringify(input),
+      },
+    });
+    remember(child.pid);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        resolve(null);
+      }, 8_000);
+      child.once('exit', (code) => {
+        clearTimeout(timer);
+        resolve(code);
+      });
+    });
+  }
+
+  it('exits while a daemon with a mismatched startup nonce is still running', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const code = await exitCodeFor({
+      ...baseInput(packageRoot, evidence, scratch),
+      startupTimeoutMs: neverMatchedStartupTimeoutMs,
+      scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
+      daemonEnvironment: {
+        STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+        STENDAR_VERIFY_HEALTH_NONCE: 'wrong-nonce',
+      },
+    });
+    const daemonPid = readPid(pidFile);
+    remember(daemonPid);
+    expect(code).toBe(1);
+    expect(processRunning(daemonPid)).toBe(true);
+  });
+
+  it('exits while a daemon that ignores SIGTERM is still running', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const code = await exitCodeFor({
+      ...baseInput(packageRoot, evidence, scratch),
+      shutdownTimeoutMs: 200,
+      scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
+      daemonEnvironment: {
+        STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+        STENDAR_VERIFY_IGNORE_SIGTERM: '1',
+      },
+    });
+    const daemonPid = readPid(pidFile);
+    remember(daemonPid);
+    expect(code).toBe(1);
+    expect(processRunning(daemonPid)).toBe(true);
+  });
+});
+
+describe('verify-stendar shell preparation', () => {
+  it('keeps the helper executable', () => {
+    const helper = join(
+      packageRoot,
+      '../../.agents/skills/verify-stendar/helpers/verify-stendar.sh',
+    );
+    const stat = spawnSync('test', ['-x', helper]);
+    expect(stat.status).toBe(0);
+  });
+});

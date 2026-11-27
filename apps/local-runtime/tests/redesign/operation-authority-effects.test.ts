@@ -1,0 +1,217 @@
+import { Buffer } from 'node:buffer';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { ClientProtocolError, QueryRequestSchema } from '@stendar/client-protocol';
+import {
+  connectionOperationScopeSources,
+  requestOperationScopeSources,
+} from '@stendar/connections/assembly';
+import { providerAuthorityOperationScopeSources } from '@stendar/control/authority/provider-operations';
+import { booksBalanceOperationScopeSources } from '@stendar/control/books/operations';
+import { OperationContractBoundarySchema } from '@stendar/control/contracts';
+import { OperationIdSchema } from '@stendar/control/contracts/domain-envelopes';
+import { DAEMON_CLIENT_PROTOCOL_LIMITS } from '../../src/composition/daemon.js';
+import {
+  authedClient,
+  authenticateHuman,
+  cleanupCompositionHarness,
+  emittedRegistrationInventory,
+  startInProcessDaemon,
+  temporaryLayout,
+} from './composition-harness.js';
+import { agentClient, issueAgent } from './exchange-lifecycle-flow.js';
+
+afterEach(() => cleanupCompositionHarness());
+
+const productionRegistrationModuleIds = [
+  'local-runtime-composition',
+  'local-runtime-exchange-lifecycle',
+  'local-runtime-connections',
+];
+
+const declared = OperationContractBoundarySchema.shape;
+
+const ClassifiedContractSchema = z
+  .object({
+    stateEffect: declared.stateEffect,
+    authorityEffect: declared.authorityEffect,
+    access: z.object({ audience: declared.access.shape.audience }).loose(),
+  })
+  .loose();
+
+type ClassifiedContract = z.infer<typeof ClassifiedContractSchema>;
+
+const ruleViolation = (contract: ClassifiedContract): string | undefined => {
+  const authority = contract.authorityEffect.kind;
+  if (contract.stateEffect.kind === 'read' && authority !== 'neither') {
+    return 'a read must declare neither';
+  }
+  if (contract.stateEffect.kind === 'human-decision' && authority === 'neither') {
+    return 'a human decision must not declare neither';
+  }
+  if (contract.stateEffect.kind === 'authority-change' && authority !== 'grants') {
+    return 'an authority change must declare grants';
+  }
+  if (authority === 'grants' && contract.access.audience !== 'human') {
+    return 'only a human-audience operation may declare grants';
+  }
+  return undefined;
+};
+
+const violationsOf = (operationId: string, candidate: unknown): readonly string[] => {
+  const parsed = ClassifiedContractSchema.safeParse(candidate);
+  if (!parsed.success) return [`${operationId}: no valid authority effect`];
+  const violation = ruleViolation(parsed.data);
+  return violation === undefined ? [] : [`${operationId}: ${violation}`];
+};
+
+const AGENT_ONLY_SCOPES = ['actions:approve-on-card'];
+
+const RATE_LIMIT_WINDOWS_AWAITED = 4;
+
+const rateLimited = (cause: unknown): boolean =>
+  cause instanceof ClientProtocolError && cause.code === 'RATE_LIMITED';
+
+const pastTheListenerRateLimit = async <A>(request: () => Promise<A>): Promise<A> => {
+  const outcome = await vi.waitFor(
+    async (): Promise<
+      | { readonly kind: 'answered'; readonly answer: A }
+      | { readonly kind: 'refused'; readonly cause: unknown }
+    > => {
+      try {
+        return { kind: 'answered', answer: await request() };
+      } catch (cause) {
+        if (rateLimited(cause)) throw cause;
+        return { kind: 'refused', cause };
+      }
+    },
+    {
+      timeout: DAEMON_CLIENT_PROTOCOL_LIMITS.rateLimitWindowMs * RATE_LIMIT_WINDOWS_AWAITED,
+      interval: DAEMON_CLIENT_PROTOCOL_LIMITS.rateLimitWindowMs,
+    },
+  );
+  if (outcome.kind === 'refused') throw outcome.cause;
+  return outcome.answer;
+};
+
+const describedProductionOperations = async (label: string) => {
+  const daemon = await startInProcessDaemon({ layout: temporaryLayout() });
+  const human = await authenticateHuman(daemon, 'global');
+  const humanClient = (requestId: string) =>
+    authedClient(daemon, human.privateKey, human.session, Buffer.from('{}'), requestId);
+  const agent = agentClient(
+    daemon,
+    (await issueAgent(daemon, human, `${label}-agent`, AGENT_ONLY_SCOPES)).credentialSecret,
+  );
+  const humanDiscovered = (
+    await humanClient(`${label}-capabilities`).capabilities()
+  ).operations.map((operation) => operation.operationId);
+  const agentOnly: readonly string[] = (await agent.capabilities()).operations
+    .map((operation) => operation.operationId)
+    .filter((operationId) => !humanDiscovered.includes(operationId));
+  const discovered: readonly string[] = [...humanDiscovered, ...agentOnly].sort();
+  const client = (requestId: string, operationId: string) =>
+    agentOnly.includes(operationId) ? agent : humanClient(requestId);
+  const registered = emittedRegistrationInventory()
+    .registrations.filter((registration) =>
+      productionRegistrationModuleIds.includes(registration.registeredByModuleId),
+    )
+    .map((registration) => registration.namespace)
+    .sort();
+  const coverageViolations = [
+    ...registered
+      .filter((operationId) => !discovered.includes(operationId))
+      .map(
+        (operationId) => `${operationId}: registered but not discovered by the human or an agent`,
+      ),
+    ...discovered
+      .filter((operationId) => !registered.includes(operationId))
+      .map((operationId) => `${operationId}: discovered but not registered in production`),
+  ];
+  const described: { readonly operationId: string; readonly artifact: unknown }[] = [];
+  for (const operationId of discovered) {
+    const result = await pastTheListenerRateLimit(() =>
+      client(`${label}-describe-${operationId}`, operationId).describe(
+        OperationIdSchema.parse(operationId),
+      ),
+    );
+    if (result.kind === 'operation-described') {
+      described.push({ operationId, artifact: result.artifact });
+    } else {
+      coverageViolations.push(`${operationId}: not described to the human or an agent`);
+    }
+  }
+  return { described, coverageViolations };
+};
+
+const PaginatedArtifactSchema = z.looseObject({
+  lifecycle: z.looseObject({ pagination: z.looseObject({ kind: z.string() }) }),
+  inputSchema: z.unknown(),
+});
+
+const CursorBoundSchema = z.looseObject({
+  properties: z.looseObject({
+    cursor: z.looseObject({ maxLength: z.number().int().positive() }),
+  }),
+});
+
+const cursorBoundViolations = (operationId: string, artifact: unknown): readonly string[] => {
+  const paginated = PaginatedArtifactSchema.safeParse(artifact);
+  if (!paginated.success) return [`${operationId}: no published lifecycle`];
+  if (paginated.data.lifecycle.pagination.kind !== 'opaque-cursor') return [];
+  const bound = CursorBoundSchema.safeParse(paginated.data.inputSchema);
+  if (!bound.success) return [`${operationId}: no declared cursor bound`];
+  const characters = bound.data.properties.cursor.maxLength;
+  const fits = QueryRequestSchema.safeParse({
+    queryKind: operationId,
+    contractVersion: 1,
+    contractDigest: 'a'.repeat(64),
+    arguments: {},
+    cursor: '0'.repeat(characters),
+    requestId: 'cursor-bound',
+  }).success;
+  return fits
+    ? []
+    : [
+        `${operationId}: a ${String(characters)}-character cursor does not fit the query cursor field`,
+      ];
+};
+
+describe('operation authority effects', () => {
+  it('every operation contract declares the authority effect its state effect and audience permit: reads change no authority, human decisions always change it, authority changes grant, and only human-only operations grant', async () => {
+    const { described, coverageViolations } =
+      await describedProductionOperations('authority-effects');
+    const violations = [...coverageViolations];
+    for (const { operationId, artifact } of described) {
+      violations.push(...violationsOf(operationId, artifact));
+    }
+    for (const contract of [
+      ...requestOperationScopeSources,
+      ...providerAuthorityOperationScopeSources,
+    ]) {
+      violations.push(...violationsOf(contract.operationId, contract));
+    }
+    expect(violations).toEqual([]);
+  }, 180_000);
+
+  it('every opaque-cursor operation contract declares a cursor bound that the client protocol query cursor field accepts, so a cursor of that length pages through the query route', async () => {
+    const { described, coverageViolations } = await describedProductionOperations('cursor-bounds');
+    const violations = [...coverageViolations];
+    for (const { operationId, artifact } of described) {
+      violations.push(...cursorBoundViolations(operationId, artifact));
+    }
+    for (const contract of [
+      ...requestOperationScopeSources,
+      ...connectionOperationScopeSources,
+      ...booksBalanceOperationScopeSources,
+    ]) {
+      violations.push(
+        ...cursorBoundViolations(contract.operationId, {
+          lifecycle: contract.lifecycle,
+          inputSchema: z.toJSONSchema(contract.input),
+        }),
+      );
+    }
+    expect(violations).toEqual([]);
+  }, 180_000);
+});

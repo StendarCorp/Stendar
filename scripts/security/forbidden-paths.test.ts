@@ -1,0 +1,453 @@
+import { spawn, spawnSync } from 'node:child_process';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { Schema } from 'effect';
+import { describe, expect, it } from 'vitest';
+
+import { findForbiddenPaths, isForbiddenPath } from './check-forbidden-paths.ts';
+import { findFixtureProblems, renderSecretPathConfigs } from './check-secret-path-policy.ts';
+
+const CHECKER_CLI_PATH = fileURLToPath(new URL('./check-forbidden-paths.ts', import.meta.url));
+const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const RELATIVE_CHECKER_PATH = 'scripts/security/check-forbidden-paths.ts';
+const PRE_COMMIT_HOOK = fileURLToPath(new URL('../../.githooks/pre-commit', import.meta.url));
+const PRE_MERGE_COMMIT_HOOK = fileURLToPath(
+  new URL('../../.githooks/pre-merge-commit', import.meta.url),
+);
+const CI_WORKFLOW = fileURLToPath(new URL('../../.github/workflows/ci.yml', import.meta.url));
+const ROOT_PACKAGE_JSON = fileURLToPath(new URL('../../package.json', import.meta.url));
+
+describe('generated secret filename policy', () => {
+  it('agrees across the CLI, Git ignore rules, and Gitleaks on edge filenames without broadening template exceptions', () => {
+    const forbidden = [
+      'nested/.ENV.',
+      'nested/.env.example.backup',
+      'nested/.env.example.json.md',
+      'nested/.env.samples',
+      'nested/.env.examples',
+      'nested/.env.samplE.txt',
+      'nested/.env.example\n',
+      'nested/Wallet-.JSON',
+      'nested/-KEYPAIR.json',
+      'nested/pre-Service_Account-copy.JSON',
+      'nested/prefixClient_Secret-copy.json',
+      'nested/other-ADMInSdk-prod.json',
+      'nested/secrets.',
+      'nested/.PEM',
+      'nested/id_ECDSA',
+      '.gitleaksignore',
+      'nested/.GitLeaksIgnore',
+    ];
+    const allowed = [
+      '.ENV.EXAMPLE',
+      'new/component/.Env.sAmPlE',
+      'wallet/package.json',
+      'nested/wallets.json',
+      'nested/wallet.json.bak',
+      'nested/service-account.ts',
+      'nested/id_rsa.pub',
+      'nested/secrets-guide.md',
+    ];
+    const paths = [...forbidden, ...allowed];
+    const workDir = mkdtempSync(join(tmpdir(), 'secret-path-contract-'));
+    try {
+      copyFileSync(join(REPO_ROOT, '.gitignore'), join(workDir, '.gitignore'));
+      expect(spawnSync('git', ['init', '--quiet', workDir]).status).toBe(0);
+      const ignored = spawnSync('git', ['check-ignore', '--no-index', '-z', '--stdin'], {
+        cwd: workDir,
+        encoding: 'utf8',
+        input: paths.join('\0') + '\0',
+      });
+      expect(ignored.status, ignored.stderr).toBe(0);
+      expect(ignored.stdout.split('\0').filter(Boolean)).toEqual(forbidden);
+      expect(findForbiddenPaths(paths)).toEqual(forbidden);
+      const config = readFileSync(join(REPO_ROOT, '.gitleaks.toml'), 'utf8');
+      const rules = config.split('[[rules]]');
+      const ruleExpression = (id: string) => {
+        const rule = rules.find((value) => value.includes(`id = "${id}"`));
+        const expression = rule?.match(/^path = '''(.+)'''$/m)?.[1];
+        if (!expression) throw new Error(`Missing Gitleaks filename rule ${id}`);
+        return { rule: rule ?? '', expression: new RegExp(`${expression}(?![\\s\\S])`) };
+      };
+      const sensitive = ruleExpression('stendar-sensitive-json-or-key-file');
+      const environment = ruleExpression('stendar-forbidden-env-file');
+      const templateExpression = environment.rule.match(
+        /^paths = \[\s*'''([^\n]+)''',?\s*\]$/m,
+      )?.[1];
+      expect(environment.rule).toContain('[[rules.allowlists]]');
+      if (!templateExpression) throw new Error('Missing rule-scoped template exemption');
+      const template = new RegExp(`${templateExpression}(?![\\s\\S])`);
+      expect(
+        paths.filter(
+          (path) =>
+            sensitive.expression.test(path) ||
+            (environment.expression.test(path) && !template.test(path)),
+        ),
+      ).toEqual(forbidden);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('generates all of .gitleaks.toml and the leading block of .gitignore while keeping the rest of .gitignore', () => {
+    const gitignore = readFileSync(join(REPO_ROOT, '.gitignore'), 'utf8');
+    const committed = {
+      gitignore,
+      gitleaks: readFileSync(join(REPO_ROOT, '.gitleaks.toml'), 'utf8'),
+    };
+    expect(renderSecretPathConfigs({ gitignore })).toEqual(committed);
+    expect(renderSecretPathConfigs({ gitignore: `incorrect-pattern\n${gitignore}` })).toEqual(
+      committed,
+    );
+    expect(renderSecretPathConfigs({ gitignore: `${gitignore}unrelated-build-output/\n` })).toEqual(
+      {
+        ...committed,
+        gitignore: `${gitignore}unrelated-build-output/\n`,
+      },
+    );
+  });
+
+  it('refuses a .gitignore with no blank line after the generated block', () => {
+    const gitignore = readFileSync(join(REPO_ROOT, '.gitignore'), 'utf8');
+    expect(gitignore).not.toContain('#');
+    expect(() =>
+      renderSecretPathConfigs({ gitignore: gitignore.replaceAll('\n\n', '\n') }),
+    ).toThrow('.gitignore has no blank line after its generated secret policy block');
+  });
+
+  it('accepts each scanner and credential fixture only in a tracked file that holds its secret', () => {
+    const policy = JSON.parse(
+      readFileSync(join(REPO_ROOT, 'scripts/security/secret-path-policy.json'), 'utf8'),
+    ) as {
+      credentialSecretFixtures: { path: string; matchParts: string[] }[];
+      scannerFixtures: { paths: string[]; matchParts: string[] }[];
+    };
+    const contents = new Map<string, string>([
+      ...policy.credentialSecretFixtures.map((fixture): [string, string] => [
+        fixture.path,
+        fixture.matchParts.join(''),
+      ]),
+      ...policy.scannerFixtures.flatMap((fixture) =>
+        fixture.paths.map((path): [string, string] => [
+          path,
+          `value = '${fixture.matchParts.join('')}'`,
+        ]),
+      ),
+    ]);
+    const read = (path: string) => contents.get(path) ?? '';
+    const [missing, emptied] = [...contents.keys()];
+    if (!missing || !emptied) throw new Error('The policy names fewer than two fixture files');
+    expect(findFixtureProblems({ files: [...contents.keys()], read })).toEqual([]);
+    expect(
+      findFixtureProblems({
+        files: [...contents.keys()].filter((path) => path !== missing),
+        read: (path: string) => (path === emptied ? 'nothing\n' : read(path)),
+      }),
+    ).toEqual([
+      `${missing} is not a tracked file. Point the fixture at the files that hold its secret, or remove it`,
+      `${emptied} does not hold the secret its fixture names. Update the fixture's paths or matchParts, or remove it`,
+    ]);
+  });
+
+  it('fails the parity CLI on drift or a dead fixture and repairs only generated configuration when requested', () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'secret-path-parity-'));
+    try {
+      const policyPath = 'scripts/security/secret-path-policy.json';
+      const policy = JSON.parse(readFileSync(join(REPO_ROOT, policyPath), 'utf8')) as {
+        credentialSecretFixtures: { path: string }[];
+        scannerFixtures: { paths: string[] }[];
+      };
+      const fixtures = [
+        ...policy.credentialSecretFixtures.map((fixture) => fixture.path),
+        ...policy.scannerFixtures.flatMap((fixture) => fixture.paths),
+      ];
+      for (const path of [
+        'scripts/security/check-secret-path-policy.ts',
+        policyPath,
+        ...fixtures,
+      ]) {
+        mkdirSync(join(workDir, path, '..'), { recursive: true });
+        copyFileSync(join(REPO_ROOT, path), join(workDir, path));
+      }
+      const ignore = readFileSync(join(REPO_ROOT, '.gitignore'), 'utf8');
+      const leaks = readFileSync(join(REPO_ROOT, '.gitleaks.toml'), 'utf8');
+      writeFileSync(join(workDir, '.gitignore'), `incorrect-pattern\n${ignore}`);
+      writeFileSync(
+        join(workDir, '.gitleaks.toml'),
+        `${leaks}\n[[allowlists]]\npaths = ['''.*''']\n`,
+      );
+      copyFileSync(join(REPO_ROOT, '.oxfmtrc.json'), join(workDir, '.oxfmtrc.json'));
+      expect(spawnSync('git', ['init', '--quiet', workDir]).status).toBe(0);
+      expect(spawnSync('git', ['add', '-A'], { cwd: workDir }).status).toBe(0);
+      const script = join(workDir, 'scripts/security/check-secret-path-policy.ts');
+      const drift = spawnSync(process.execPath, [script], { encoding: 'utf8' });
+      expect(drift.status).toBe(1);
+      expect(drift.stderr).toContain(
+        '.gitignore drifted from scripts/security/secret-path-policy.json',
+      );
+      expect(drift.stderr).toContain(
+        '.gitleaks.toml drifted from scripts/security/secret-path-policy.json. The policy generates the whole file',
+      );
+      expect(spawnSync(process.execPath, [script, '--write']).status).toBe(0);
+      expect(readFileSync(join(workDir, '.gitignore'), 'utf8')).toBe(ignore);
+      expect(readFileSync(join(workDir, '.gitleaks.toml'), 'utf8')).toBe(leaks);
+      expect(spawnSync(process.execPath, [script]).status).toBe(0);
+      const [dead] = fixtures;
+      if (!dead) throw new Error('The policy names no fixture file');
+      expect(spawnSync('git', ['rm', '--quiet', '--force', dead], { cwd: workDir }).status).toBe(0);
+      const missing = spawnSync(process.execPath, [script], { encoding: 'utf8' });
+      expect(missing.status).toBe(1);
+      expect(missing.stderr).toContain(`Secret path policy: ${dead} is not a tracked file.`);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [
+      'a quote in a credential fixture part',
+      'credentialSecretFixtures',
+      'matchParts',
+      ["x''', ", "'''"],
+    ],
+    ['a quote in a scanner fixture part', 'scannerFixtures', 'matchParts', ['x"', 'y']],
+    ['one scanner fixture part', 'scannerFixtures', 'matchParts', ['withdraw-key-1']],
+    ['a space in a scanner fixture part', 'scannerFixtures', 'matchParts', ['a b', 'c']],
+    ['a parent path segment', 'scannerFixtures', 'paths', ['control/../.npmrc']],
+    ['a quote in a description', 'scannerFixtures', 'description', 'x" regexTarget = "line'],
+    ['an extra scanner fixture key', 'scannerFixtures', 'regexTarget', 'line'],
+    ['an extra credential fixture key', 'credentialSecretFixtures', 'regexTarget', 'line'],
+  ])('refuses a policy with %s before it writes any configuration', (_case, field, key, value) => {
+    const workDir = mkdtempSync(join(tmpdir(), 'secret-path-refusal-'));
+    try {
+      const scriptDir = join(workDir, 'scripts/security');
+      mkdirSync(scriptDir, { recursive: true });
+      copyFileSync(
+        join(REPO_ROOT, 'scripts/security/check-secret-path-policy.ts'),
+        join(scriptDir, 'check-secret-path-policy.ts'),
+      );
+      const policy = Schema.decodeUnknownSync(
+        Schema.Record(Schema.String, Schema.Array(Schema.Unknown)),
+      )(
+        JSON.parse(
+          readFileSync(join(REPO_ROOT, 'scripts/security/secret-path-policy.json'), 'utf8'),
+        ),
+      );
+      const [first, ...others] = policy[field] ?? [];
+      if (first === undefined) throw new Error(`The policy has no ${field}`);
+      const fixture = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(first);
+      writeFileSync(
+        join(scriptDir, 'secret-path-policy.json'),
+        JSON.stringify({ ...policy, [field]: [{ ...fixture, [key]: value }, ...others] }),
+      );
+      const result = spawnSync(
+        process.execPath,
+        [join(scriptDir, 'check-secret-path-policy.ts'), '--write'],
+        { cwd: workDir, encoding: 'utf8' },
+      );
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('Secret path policy requires');
+      expect(readdirSync(workDir)).toEqual(['scripts']);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('forbidden path checks', () => {
+  it('rejects forbidden secret-bearing filenames by path alone', () => {
+    const paths = [
+      '.env',
+      '.ENV',
+      '.Env.production',
+      'apps/api/.env.production',
+      'wallet.json',
+      'fixtures/Empty-Wallet.JSON',
+      'service-account-prod.json',
+      'config/client_secret_oauth.JSON',
+      'keys/id_ed25519',
+      'certs/signing.PEM',
+      'ops/secrets.local',
+    ];
+
+    expect(findForbiddenPaths(paths)).toEqual(paths);
+  });
+
+  it('allows documented env templates and normal package config files', () => {
+    expect(isForbiddenPath('.env.example')).toBe(false);
+    expect(isForbiddenPath('internal/.env.sample')).toBe(false);
+    expect(isForbiddenPath('.ENV.example')).toBe(false);
+    expect(isForbiddenPath('.env.EXAMPLE')).toBe(false);
+    expect(isForbiddenPath('.ENV.SAMPLE')).toBe(false);
+    expect(isForbiddenPath('.Env.production')).toBe(true);
+    expect(isForbiddenPath('package.json')).toBe(false);
+    expect(isForbiddenPath('sdk/core/tsconfig.json')).toBe(false);
+    expect(isForbiddenPath('docs/public-wallet-guide.md')).toBe(false);
+  });
+
+  it('fails the CLI for empty forbidden files supplied over NUL-delimited stdin', () => {
+    const result = spawnSync(
+      process.execPath,
+      [CHECKER_CLI_PATH, '--stdin0', '--context', 'test'],
+      {
+        encoding: 'utf8',
+        input: 'empty/wallet.json\0empty/.env.local\0safe/package.json\0',
+      },
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Forbidden test file path: empty/wallet.json');
+    expect(result.stderr).toContain('Forbidden test file path: empty/.env.local');
+    expect(result.stderr).not.toContain('safe/package.json');
+  });
+
+  it('runs the checker when invoked by a relative path (CI and git hook invocation)', () => {
+    const result = spawnSync(
+      process.execPath,
+      [RELATIVE_CHECKER_PATH, '--stdin0', '--context', 'tracked'],
+      {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        input: 'wallet.json\0package.json\0',
+      },
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Forbidden tracked file path: wallet.json');
+    expect(result.stderr).not.toContain('Forbidden tracked file path: package.json');
+  });
+
+  it('does not fail open when invoked from a path containing spaces', () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'forbidden-paths-'));
+
+    try {
+      const spacedDir = join(workDir, 'dir with spaces');
+      mkdirSync(spacedDir, { recursive: true });
+      const spacedScript = join(spacedDir, 'check-forbidden-paths.ts');
+      copyFileSync(CHECKER_CLI_PATH, spacedScript);
+      for (const dependency of ['check-secret-path-policy.ts', 'secret-path-policy.json']) {
+        copyFileSync(join(REPO_ROOT, 'scripts/security', dependency), join(spacedDir, dependency));
+      }
+
+      const result = spawnSync(
+        process.execPath,
+        [spacedScript, '--stdin0', '--context', 'tracked'],
+        {
+          encoding: 'utf8',
+          input: 'wallet.json\0package.json\0',
+        },
+      );
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('Forbidden tracked file path: wallet.json');
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads a delayed NUL-delimited pipe without failing open on EAGAIN', async () => {
+    const child = spawn(process.execPath, [CHECKER_CLI_PATH, '--stdin0', '--context', 'test'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    const stderrPromise = new Promise<{ code: number | null; stderr: string }>(
+      (resolve, reject) => {
+        let stderr = '';
+        child.stderr.setEncoding('utf8');
+        child.stderr.on('data', (chunk) => {
+          stderr += chunk;
+        });
+        child.on('error', reject);
+        child.on('close', (code) => {
+          resolve({ code, stderr });
+        });
+      },
+    );
+
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    child.stdin.write('wallet.json\0package.json\0');
+    child.stdin.end();
+
+    const result = await stderrPromise;
+    expect(result.code).toBe(1);
+    expect(result.stderr).not.toContain('EAGAIN');
+    expect(result.stderr).toContain('Forbidden test file path: wallet.json');
+    expect(result.stderr).not.toContain('package.json');
+  });
+
+  it('reads a live git ls-files pipe the way CI does', () => {
+    const result = spawnSync(
+      'bash',
+      [
+        '-c',
+        `git ls-files -z | ${JSON.stringify(process.execPath)} ${JSON.stringify(RELATIVE_CHECKER_PATH)} --stdin0 --context tracked`,
+      ],
+      {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+      },
+    );
+
+    expect(result.error).toBeUndefined();
+    expect(result.stderr).not.toContain('EAGAIN');
+    expect(result.status).toBe(0);
+  });
+
+  it('wires hooks and CI to the shared forbidden path checker', () => {
+    const preCommit = readFileSync(PRE_COMMIT_HOOK, 'utf8');
+    const preMergeCommit = readFileSync(PRE_MERGE_COMMIT_HOOK, 'utf8');
+    const ciWorkflow = readFileSync(CI_WORKFLOW, 'utf8');
+
+    expect(preCommit).toContain('check_forbidden_staged_paths');
+    expect(preCommit).toContain('scripts/security/check-forbidden-paths.ts');
+    expect(preMergeCommit).toContain('source "${HOOK_DIR}/pre-commit"');
+    expect(preMergeCommit).toContain('main "$@"');
+    expect(ciWorkflow).toContain('Check tracked forbidden filenames');
+    expect(ciWorkflow).toContain(
+      'git ls-files -z | node scripts/security/check-forbidden-paths.ts --stdin0 --context tracked',
+    );
+  });
+
+  it('lists workflow hardening but not build-dependent publish hardening in test:security, and builds before integration tests in ci.yml integration-test', () => {
+    const packageJson = JSON.parse(readFileSync(ROOT_PACKAGE_JSON, 'utf8')) as {
+      scripts?: Record<string, string>;
+    };
+    const ciLines = readFileSync(CI_WORKFLOW, 'utf8').split('\n');
+    const integrationTestStart = ciLines.indexOf('  integration-test:');
+    const integrationTestEnd = ciLines.findIndex(
+      (line, index) => index > integrationTestStart && /^ {2}[\w-]+:/.test(line),
+    );
+    const integrationTestLines = ciLines
+      .slice(integrationTestStart, integrationTestEnd < 0 ? undefined : integrationTestEnd)
+      .map((line) => line.trim());
+    const buildStepIndex = integrationTestLines.findIndex((line) =>
+      line.startsWith('run: corepack pnpm turbo build'),
+    );
+    const integrationStepIndex = integrationTestLines.findIndex((line) =>
+      line.startsWith('run: corepack pnpm turbo run test:integration'),
+    );
+
+    expect(packageJson.scripts?.['test:security']).toContain(
+      'tests/integration/workflow-hardening.test.ts',
+    );
+    expect(packageJson.scripts?.['test:security']).not.toContain(
+      'tests/integration/publish-hardening.test.ts',
+    );
+    expect(integrationTestStart).toBeGreaterThanOrEqual(0);
+    expect(buildStepIndex).toBeGreaterThanOrEqual(0);
+    expect(integrationStepIndex).toBeGreaterThan(buildStepIndex);
+  });
+});

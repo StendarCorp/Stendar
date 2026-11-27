@@ -1,0 +1,1115 @@
+{
+  "modules": [
+    {
+      "id": "package-mcp",
+      "roots": ["ai/mcp"]
+    },
+    {
+      "id": "package-docs",
+      "roots": ["docs"]
+    },
+    {
+      "id": "package-cli",
+      "roots": [
+        "interfaces/cli/README.md",
+        "interfaces/cli/package.json",
+        "interfaces/cli/tsconfig.json",
+        "interfaces/cli/vitest.config.ts",
+        "interfaces/cli/src/bin",
+        "interfaces/cli/src/commands",
+        "interfaces/cli/src/cli.ts",
+        "interfaces/cli/src/evidence-verify.ts",
+        "interfaces/cli/src/index.ts",
+        "interfaces/cli/src/output.ts",
+        "interfaces/cli/tests"
+      ]
+    },
+    {
+      "id": "cli-integration",
+      "roots": ["interfaces/cli/src/integration"],
+      "custody": true
+    },
+    {
+      "id": "package-local-runtime",
+      "roots": [
+        "apps/local-runtime/README.md",
+        "apps/local-runtime/package.json",
+        "apps/local-runtime/tsconfig.json",
+        "apps/local-runtime/tests/tsconfig.json",
+        "apps/local-runtime/vitest.config.ts"
+      ]
+    },
+    {
+      "id": "package-core",
+      "roots": ["sdk/core"]
+    },
+    {
+      "id": "package-typescript-config",
+      "roots": ["tooling/typescript-config"],
+      "tooling": true
+    },
+    {
+      "id": "package-verify-stendar",
+      "roots": ["tooling/verify-stendar"],
+      "tooling": true
+    },
+    {
+      "id": "package-verification-venue",
+      "roots": ["tooling/verification-venue"],
+      "tooling": true,
+      "registrations": [
+        {
+          "namespace": "binding.verification-venue",
+          "sourcePath": "tooling/verification-venue/src/binding.ts",
+          "targetInterface": "tooling/verification-venue/src/index.ts",
+          "registeredByModuleId": "package-verification-venue"
+        }
+      ]
+    },
+    {
+      "id": "repository-ci-tooling",
+      "roots": [".github", "scripts/ci"],
+      "tooling": true
+    },
+    {
+      "id": "repository-lint-tooling",
+      "roots": ["scripts/lint"],
+      "tooling": true
+    },
+    {
+      "id": "formal-model",
+      "roots": ["formal"],
+      "tooling": true
+    },
+    {
+      "id": "repository-security-tooling",
+      "roots": ["scripts/security"],
+      "tooling": true
+    },
+    {
+      "id": "repository-open-source-tooling",
+      "roots": ["scripts/open-source"],
+      "tooling": true
+    },
+    {
+      "id": "repository-integration-tests",
+      "roots": ["tests"],
+      "tooling": true
+    },
+    {
+      "id": "repository-agent-skills",
+      "roots": [".agents", "scripts/skills"],
+      "tooling": true
+    },
+    {
+      "id": "repository-claude-tooling",
+      "roots": [".claude"],
+      "tooling": true
+    },
+    {
+      "id": "repository-root-tooling",
+      "roots": [
+        ".git-blame-ignore-revs",
+        ".gitignore",
+        ".gitleaks.toml",
+        ".npmrc",
+        ".nvmrc",
+        ".oxfmtrc.json",
+        ".oxlintrc.json",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "CONTRIBUTING.md",
+        "LICENSE",
+        "LICENSE-ADDITIONAL-PERMISSION",
+        "README.md",
+        "SECURITY.md",
+        "package.json",
+        "patches",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+        "tsconfig.json",
+        "turbo.json"
+      ],
+      "tooling": true
+    },
+    {
+      "id": "repository-hooks-tooling",
+      "roots": [".githooks"],
+      "tooling": true
+    },
+    {
+      "id": "repository-changeset-tooling",
+      "roots": [".changeset"],
+      "tooling": true
+    },
+    {
+      "id": "package-control",
+      "roots": [
+        "control/README.md",
+        "control/package.json",
+        "control/scripts/build-dist.ts",
+        "control/scripts/publish-built-output.ts",
+        "control/tsconfig.json",
+        "control/tests/tsconfig.json",
+        "control/vitest.config.ts",
+        "control/tests/canonical-json.test.ts",
+        "control/tests/contract-entrypoints.test.ts",
+        "control/tests/dispatcher-interface.test.ts",
+        "control/tests/dispatcher-query.test.ts",
+        "control/tests/domain-envelopes.test.ts",
+        "control/tests/lifecycle-trusted-time.test.ts",
+        "control/tests/operation-availability.test.ts",
+        "control/tests/operation-registry.test.ts",
+        "control/tests/publish-built-output.test.ts",
+        "control/tests/fixtures/dispatcher-interface.ts",
+        "control/tests/fixtures/tsconfig.json"
+      ]
+    },
+    {
+      "id": "control-doctor",
+      "roots": [
+        "control/src/doctor",
+        "control/tests/doctor-report.test.ts",
+        "control/tests/doctor-views.test.ts"
+      ],
+      "registrations": [
+        {
+          "namespace": "doctor.read",
+          "sourcePath": "control/src/doctor/operations.ts",
+          "targetInterface": "control/src/doctor/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        }
+      ]
+    },
+    {
+      "id": "control-identity",
+      "roots": ["control/src/identity", "control/tests/identity-operations.test.ts"],
+      "moneyPath": true,
+      "registrations": [
+        {
+          "namespace": "identity.self.read",
+          "sourcePath": "control/src/identity/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.principals.list",
+          "sourcePath": "control/src/identity/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.credentials.list",
+          "sourcePath": "control/src/identity/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.credential.revoke",
+          "sourcePath": "control/src/identity/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.recovery-codes.replace",
+          "sourcePath": "control/src/identity/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.recovery-codes.invalidate",
+          "sourcePath": "control/src/identity/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.session-lifetime.read",
+          "sourcePath": "control/src/identity/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.session-lifetime.change",
+          "sourcePath": "control/src/identity/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        }
+      ]
+    },
+    {
+      "id": "control-lifecycle",
+      "roots": [
+        "control/src/lifecycle",
+        "control/tests/disclosure-diagnostics-file.test.ts",
+        "control/tests/installation-layout.test.ts",
+        "control/tests/lifecycle-operations.test.ts"
+      ],
+      "registrations": [
+        {
+          "namespace": "lifecycle.status",
+          "sourcePath": "control/src/lifecycle/operations.ts",
+          "targetInterface": "control/src/lifecycle/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "workflow.run",
+          "sourcePath": "control/src/lifecycle/operations.ts",
+          "targetInterface": "control/src/lifecycle/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "wallet.custody",
+          "sourcePath": "control/src/lifecycle/operations.ts",
+          "targetInterface": "control/src/lifecycle/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "pairing.relay",
+          "sourcePath": "control/src/lifecycle/operations.ts",
+          "targetInterface": "control/src/lifecycle/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "governance.review",
+          "sourcePath": "control/src/lifecycle/operations.ts",
+          "targetInterface": "control/src/lifecycle/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        }
+      ]
+    },
+    {
+      "id": "control-authority",
+      "roots": [
+        "control/src/authority",
+        "control/tests/authority-capability-controls.test.ts",
+        "control/tests/authority-emergency-contract.test.ts",
+        "control/tests/authority-financial-operations.test.ts",
+        "control/tests/authority-messaging.test.ts",
+        "control/tests/authority-policy-evaluator.test.ts",
+        "control/tests/authority-policy-properties.test.ts",
+        "control/tests/authority-proposal-decision-contract.test.ts",
+        "control/tests/authority-proposal-operations.test.ts",
+        "control/tests/authority-reservation-properties.test.ts",
+        "control/tests/authority-standing-model.test.ts",
+        "control/tests/authority-capacity-properties.test.ts",
+        "control/tests/control-change-requests.test.ts",
+        "control/tests/decision-challenge-encoding.test.ts",
+        "control/tests/fixtures/read-snapshot-compile-fail"
+      ],
+      "moneyPath": true,
+      "registrations": [
+        {
+          "namespace": "authority.control-change.create",
+          "sourcePath": "control/src/authority/operations.ts",
+          "targetInterface": "control/src/authority/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "authority.control-change.read",
+          "sourcePath": "control/src/authority/operations.ts",
+          "targetInterface": "control/src/authority/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "authority.control-change.list",
+          "sourcePath": "control/src/authority/operations.ts",
+          "targetInterface": "control/src/authority/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "authority.control-change.withdraw",
+          "sourcePath": "control/src/authority/operations.ts",
+          "targetInterface": "control/src/authority/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "authority.decision.begin",
+          "sourcePath": "control/src/authority/operations.ts",
+          "targetInterface": "control/src/authority/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "authority.decision.accept",
+          "sourcePath": "control/src/authority/operations.ts",
+          "targetInterface": "control/src/authority/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "authority.decision.decline",
+          "sourcePath": "control/src/authority/operations.ts",
+          "targetInterface": "control/src/authority/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "authority.issuance-secret.reveal",
+          "sourcePath": "control/src/authority/operations.ts",
+          "targetInterface": "control/src/authority/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "authority.control-change.credential-receipt",
+          "sourcePath": "control/src/authority/operations.ts",
+          "targetInterface": "control/src/authority/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "authority.routing.retry",
+          "sourcePath": "control/src/authority/operations.ts",
+          "targetInterface": "control/src/authority/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "authority.routes.list",
+          "sourcePath": "control/src/authority/operations.ts",
+          "targetInterface": "control/src/authority/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "authority.routes.history",
+          "sourcePath": "control/src/authority/operations.ts",
+          "targetInterface": "control/src/authority/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "authority.routes.replace",
+          "sourcePath": "control/src/authority/operations.ts",
+          "targetInterface": "control/src/authority/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "authority.grants.read",
+          "sourcePath": "control/src/authority/operations.ts",
+          "targetInterface": "control/src/authority/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "authority.proposal-decision.begin",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.proposal-decision.approve",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.proposal-decision.decline",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.proposal-routing.retry",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.proposal-assignments.list",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.emergency.stop",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.emergency.resume",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.emergency.list",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.emergency.self-stop.enable",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.emergency.self-stop.disable",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.approval-settings.read",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.approval-settings.set",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "messaging.channel.connect",
+          "sourcePath": "control/src/authority/messaging/operations.ts",
+          "targetInterface": "control/src/authority/messaging/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "messaging.channel.confirm",
+          "sourcePath": "control/src/authority/messaging/operations.ts",
+          "targetInterface": "control/src/authority/messaging/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "messaging.channel.cancel",
+          "sourcePath": "control/src/authority/messaging/operations.ts",
+          "targetInterface": "control/src/authority/messaging/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "messaging.channel.credential.replace",
+          "sourcePath": "control/src/authority/messaging/operations.ts",
+          "targetInterface": "control/src/authority/messaging/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "messaging.channel.disconnect",
+          "sourcePath": "control/src/authority/messaging/operations.ts",
+          "targetInterface": "control/src/authority/messaging/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "messaging.channel.decision-settings.change",
+          "sourcePath": "control/src/authority/messaging/operations.ts",
+          "targetInterface": "control/src/authority/messaging/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "messaging.channel.decision-settings.reduce",
+          "sourcePath": "control/src/authority/messaging/operations.ts",
+          "targetInterface": "control/src/authority/messaging/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "messaging.channels.read",
+          "sourcePath": "control/src/authority/messaging/operations.ts",
+          "targetInterface": "control/src/authority/messaging/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "relay.enable",
+          "sourcePath": "control/src/authority/messaging/operations.ts",
+          "targetInterface": "control/src/authority/messaging/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "relay.disable",
+          "sourcePath": "control/src/authority/messaging/operations.ts",
+          "targetInterface": "control/src/authority/messaging/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "relay.status.read",
+          "sourcePath": "control/src/authority/messaging/operations.ts",
+          "targetInterface": "control/src/authority/messaging/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "relay.pairing.start",
+          "sourcePath": "control/src/authority/messaging/operations.ts",
+          "targetInterface": "control/src/authority/messaging/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "relay.pairing.read",
+          "sourcePath": "control/src/authority/messaging/operations.ts",
+          "targetInterface": "control/src/authority/messaging/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "relay.pairing.confirm",
+          "sourcePath": "control/src/authority/messaging/operations.ts",
+          "targetInterface": "control/src/authority/messaging/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "relay.pairing.cancel",
+          "sourcePath": "control/src/authority/messaging/operations.ts",
+          "targetInterface": "control/src/authority/messaging/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "relay.device.rename",
+          "sourcePath": "control/src/authority/messaging/operations.ts",
+          "targetInterface": "control/src/authority/messaging/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "relay.device.revoke",
+          "sourcePath": "control/src/authority/messaging/operations.ts",
+          "targetInterface": "control/src/authority/messaging/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "authority.policy.read",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.standing-authorization.list",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.standing-authorization.revoke",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.proposal-card.read",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.proposal-card.answer",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.card-approval-cap.read",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.card-approval-cap.set",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.capability-controls.read",
+          "sourcePath": "control/src/authority/provider-operations.ts",
+          "targetInterface": "control/src/authority/provider-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.capability-controls.narrow",
+          "sourcePath": "control/src/authority/provider-operations.ts",
+          "targetInterface": "control/src/authority/provider-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.valuation-settings.read",
+          "sourcePath": "control/src/authority/provider-operations.ts",
+          "targetInterface": "control/src/authority/provider-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.valuation-settings.disable-parity",
+          "sourcePath": "control/src/authority/provider-operations.ts",
+          "targetInterface": "control/src/authority/provider-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        }
+      ]
+    },
+    {
+      "id": "control-actions",
+      "roots": [
+        "control/src/actions",
+        "control/tests/actions-contract.test.ts",
+        "control/tests/fixtures/actions-compile-fail",
+        "control/tests/actions-operations.test.ts"
+      ],
+      "moneyPath": true,
+      "registrations": [
+        {
+          "namespace": "action.propose",
+          "sourcePath": "control/src/actions/operations.ts",
+          "targetInterface": "control/src/actions/index.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "action.read",
+          "sourcePath": "control/src/actions/operations.ts",
+          "targetInterface": "control/src/actions/index.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "action.list",
+          "sourcePath": "control/src/actions/operations.ts",
+          "targetInterface": "control/src/actions/index.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "action.cancel",
+          "sourcePath": "control/src/actions/operations.ts",
+          "targetInterface": "control/src/actions/index.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "action.withdraw",
+          "sourcePath": "control/src/actions/operations.ts",
+          "targetInterface": "control/src/actions/index.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "action.restart-hold.read",
+          "sourcePath": "control/src/actions/operations.ts",
+          "targetInterface": "control/src/actions/index.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "action.restart-hold.set",
+          "sourcePath": "control/src/actions/operations.ts",
+          "targetInterface": "control/src/actions/index.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "action.restart-hold.clear",
+          "sourcePath": "control/src/actions/operations.ts",
+          "targetInterface": "control/src/actions/index.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        }
+      ]
+    },
+    {
+      "id": "control-books",
+      "roots": [
+        "control/src/books",
+        "control/tests/books-balance-operations.test.ts",
+        "control/tests/books-operations.test.ts"
+      ],
+      "moneyPath": true,
+      "registrations": [
+        {
+          "namespace": "books.balances.list",
+          "sourcePath": "control/src/books/operations.ts",
+          "targetInterface": "control/src/books/index.ts",
+          "registeredByModuleId": "local-runtime-connections"
+        },
+        {
+          "namespace": "books.orders.list",
+          "sourcePath": "control/src/books/operations.ts",
+          "targetInterface": "control/src/books/index.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "books.fills.list",
+          "sourcePath": "control/src/books/operations.ts",
+          "targetInterface": "control/src/books/index.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "books.acquisitions.list",
+          "sourcePath": "control/src/books/operations.ts",
+          "targetInterface": "control/src/books/index.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "books.fees.list",
+          "sourcePath": "control/src/books/operations.ts",
+          "targetInterface": "control/src/books/index.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "books.observations.list",
+          "sourcePath": "control/src/books/operations.ts",
+          "targetInterface": "control/src/books/index.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        }
+      ]
+    },
+    {
+      "id": "control-audit",
+      "roots": [
+        "control/src/audit",
+        "control/tests/audit.test.ts",
+        "control/tests/audit-export-directory-windows.test.ts",
+        "control/tests/audit-operations.test.ts",
+        "control/tests/audit-chain-properties.test.ts"
+      ],
+      "registrations": [
+        {
+          "namespace": "audit.read",
+          "sourcePath": "control/src/audit/operations.ts",
+          "targetInterface": "control/src/audit/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "audit.verify",
+          "sourcePath": "control/src/audit/operations.ts",
+          "targetInterface": "control/src/audit/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "audit.export",
+          "sourcePath": "control/src/audit/operations.ts",
+          "targetInterface": "control/src/audit/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        }
+      ]
+    },
+    {
+      "id": "control-governance",
+      "roots": [
+        "control/src/governance",
+        "control/tests/governance.test.ts",
+        "control/tests/governance-type-contract.test.ts",
+        "control/tests/governance-operations.test.ts",
+        "control/tests/fixtures/governance-compile-fail"
+      ],
+      "registrations": [
+        {
+          "namespace": "governance.acknowledgments.list",
+          "sourcePath": "control/src/governance/operations.ts",
+          "targetInterface": "control/src/governance/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        }
+      ]
+    },
+    {
+      "id": "control-connectors",
+      "roots": ["control/src/connectors", "control/tests/connector-definitions.test.ts"]
+    },
+    {
+      "id": "control-coordination",
+      "roots": ["control/src/coordination", "control/tests/financial-support.test.ts"],
+      "moneyPath": true
+    },
+    {
+      "id": "control-resources",
+      "roots": [
+        "control/src/resources",
+        "control/tests/secret-effects.test.ts",
+        "control/tests/read-snapshot.test.ts",
+        "control/tests/secret-holder.test.ts",
+        "control/tests/process-signal.test.ts",
+        "control/tests/state-file.test.ts",
+        "control/tests/termination.test.ts"
+      ],
+      "custody": true
+    },
+    {
+      "id": "control-domain-envelopes",
+      "roots": [
+        "control/src/contracts",
+        "control/tests/decimal-contracts.test.ts",
+        "control/tests/decimal-properties.test.ts",
+        "control/tests/property-runs.test.ts",
+        "control/tests/support",
+        "control/tests/canonical-json-properties.test.ts",
+        "control/tests/valuation.test.ts",
+        "control/tests/dispatcher-secret-input.test.ts",
+        "control/tests/secret-material-paths.test.ts",
+        "control/tests/decision-material-rows.test.ts",
+        "control/tests/relay-wire.test.ts"
+      ]
+    },
+    {
+      "id": "package-feature-exchange",
+      "roots": [
+        "features/exchange/README.md",
+        "features/exchange/package.json",
+        "features/exchange/tsconfig.json",
+        "features/exchange/tests/tsconfig.json",
+        "features/exchange/vitest.config.ts",
+        "features/exchange/tests/contract-entrypoints.test.ts"
+      ]
+    },
+    {
+      "id": "feature-exchange",
+      "roots": [
+        "features/exchange/src",
+        "features/exchange/tests/binding.test.ts",
+        "features/exchange/tests/coinbase-binding.test.ts",
+        "features/exchange/tests/decision-material.test.ts",
+        "features/exchange/tests/envelope-v2.test.ts",
+        "features/exchange/tests/envelope.test.ts",
+        "features/exchange/tests/execution-port.test.ts",
+        "features/exchange/tests/interpretation.test.ts",
+        "features/exchange/tests/operations.test.ts",
+        "features/exchange/tests/planning-v2.test.ts"
+      ],
+      "moneyPath": true,
+      "registrations": [
+        {
+          "namespace": "exchange.plan",
+          "sourcePath": "features/exchange/src/operations.ts",
+          "targetInterface": "features/exchange/src/index.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        }
+      ]
+    },
+    {
+      "id": "package-connections",
+      "roots": [
+        "harness/connections/package.json",
+        "harness/connections/tsconfig.json",
+        "harness/connections/tests/tsconfig.json",
+        "harness/connections/vitest.config.ts",
+        "harness/connections/README.md",
+        "harness/connections/tests/contract-entrypoints.test.ts",
+        "harness/connections/tests/disconnect-proof.test.ts"
+      ]
+    },
+    {
+      "id": "connections",
+      "roots": [
+        "harness/connections/src",
+        "harness/connections/tests/fixtures/disconnect-compile-fail"
+      ],
+      "moneyPath": true,
+      "registrations": [
+        {
+          "namespace": "connections.disconnect",
+          "sourcePath": "harness/connections/src/operations/connections.ts",
+          "targetInterface": "harness/connections/src/index.ts",
+          "registeredByModuleId": "local-runtime-connections"
+        },
+        {
+          "namespace": "connections.enrollment-request.claim",
+          "sourcePath": "harness/connections/src/operations/requests.ts",
+          "targetInterface": "harness/connections/src/index.ts",
+          "registeredByModuleId": "local-runtime-connections"
+        },
+        {
+          "namespace": "connections.enrollment-request.create",
+          "sourcePath": "harness/connections/src/operations/requests.ts",
+          "targetInterface": "harness/connections/src/index.ts",
+          "registeredByModuleId": "local-runtime-connections"
+        },
+        {
+          "namespace": "connections.enrollment-request.decline",
+          "sourcePath": "harness/connections/src/operations/requests.ts",
+          "targetInterface": "harness/connections/src/index.ts",
+          "registeredByModuleId": "local-runtime-connections"
+        },
+        {
+          "namespace": "connections.enrollment-request.fulfill",
+          "sourcePath": "harness/connections/src/operations/fulfillment.ts",
+          "targetInterface": "harness/connections/src/index.ts",
+          "registeredByModuleId": "local-runtime-connections"
+        },
+        {
+          "namespace": "connections.enrollment-request.list",
+          "sourcePath": "harness/connections/src/operations/requests.ts",
+          "targetInterface": "harness/connections/src/index.ts",
+          "registeredByModuleId": "local-runtime-connections"
+        },
+        {
+          "namespace": "connections.enrollment-request.read",
+          "sourcePath": "harness/connections/src/operations/requests.ts",
+          "targetInterface": "harness/connections/src/index.ts",
+          "registeredByModuleId": "local-runtime-connections"
+        },
+        {
+          "namespace": "connections.enrollment-request.withdraw",
+          "sourcePath": "harness/connections/src/operations/requests.ts",
+          "targetInterface": "harness/connections/src/index.ts",
+          "registeredByModuleId": "local-runtime-connections"
+        },
+        {
+          "namespace": "connections.list",
+          "sourcePath": "harness/connections/src/operations/connections.ts",
+          "targetInterface": "harness/connections/src/index.ts",
+          "registeredByModuleId": "local-runtime-connections"
+        },
+        {
+          "namespace": "connections.observe",
+          "sourcePath": "harness/connections/src/operations/connections.ts",
+          "targetInterface": "harness/connections/src/index.ts",
+          "registeredByModuleId": "local-runtime-connections"
+        },
+        {
+          "namespace": "connections.read",
+          "sourcePath": "harness/connections/src/operations/connections.ts",
+          "targetInterface": "harness/connections/src/index.ts",
+          "registeredByModuleId": "local-runtime-connections"
+        }
+      ]
+    },
+    {
+      "id": "package-provider-coinbase",
+      "roots": [
+        "sdk/provider-coinbase/package.json",
+        "sdk/provider-coinbase/tsconfig.json",
+        "sdk/provider-coinbase/tests/tsconfig.json",
+        "sdk/provider-coinbase/vitest.config.ts",
+        "sdk/provider-coinbase/README.md",
+        "sdk/provider-coinbase/tests/contract-entrypoints.test.ts"
+      ]
+    },
+    {
+      "id": "provider-coinbase",
+      "roots": [
+        "sdk/provider-coinbase/src",
+        "sdk/provider-coinbase/tests/host-table.test.ts",
+        "sdk/provider-coinbase/tests/jwt.test.ts",
+        "sdk/provider-coinbase/tests/connector-definition.test.ts",
+        "sdk/provider-coinbase/tests/enrollment-verification.test.ts",
+        "sdk/provider-coinbase/tests/balance-snapshot.test.ts",
+        "sdk/provider-coinbase/tests/fixtures/complete-listing-compile-fail",
+        "sdk/provider-coinbase/tests/read-client.test.ts",
+        "sdk/provider-coinbase/tests/order-submission.test.ts",
+        "sdk/provider-coinbase/tests/order-reads.test.ts"
+      ],
+      "moneyPath": true
+    },
+    {
+      "id": "package-messaging",
+      "roots": [
+        "harness/messaging/package.json",
+        "harness/messaging/tsconfig.json",
+        "harness/messaging/tests/tsconfig.json",
+        "harness/messaging/vitest.config.ts",
+        "harness/messaging/README.md",
+        "harness/messaging/tests/contract-entrypoints.test.ts"
+      ]
+    },
+    {
+      "id": "messaging",
+      "roots": ["harness/messaging/src", "harness/messaging/tests/telegram.test.ts"]
+    },
+    {
+      "id": "package-relay-protocol",
+      "roots": [
+        "harness/relay-protocol/package.json",
+        "harness/relay-protocol/tsconfig.json",
+        "harness/relay-protocol/tests/tsconfig.json",
+        "harness/relay-protocol/vitest.config.ts",
+        "harness/relay-protocol/README.md",
+        "harness/relay-protocol/tests/contract-entrypoints.test.ts"
+      ]
+    },
+    {
+      "id": "relay-protocol",
+      "roots": ["harness/relay-protocol/src", "harness/relay-protocol/tests/protocol.test.ts"]
+    },
+    {
+      "id": "package-paired-phone-protocol",
+      "roots": [
+        "harness/paired-phone-protocol/package.json",
+        "harness/paired-phone-protocol/tsconfig.json",
+        "harness/paired-phone-protocol/tests/tsconfig.json",
+        "harness/paired-phone-protocol/vitest.config.ts",
+        "harness/paired-phone-protocol/README.md",
+        "harness/paired-phone-protocol/tests/contract-entrypoints.test.ts"
+      ]
+    },
+    {
+      "id": "paired-phone-protocol",
+      "roots": [
+        "harness/paired-phone-protocol/src",
+        "harness/paired-phone-protocol/tests/protocol.test.ts"
+      ]
+    },
+    {
+      "id": "package-relay-channel",
+      "roots": [
+        "harness/relay-channel/package.json",
+        "harness/relay-channel/tsconfig.json",
+        "harness/relay-channel/tests/tsconfig.json",
+        "harness/relay-channel/vitest.config.ts",
+        "harness/relay-channel/README.md",
+        "harness/relay-channel/tests/contract-entrypoints.test.ts"
+      ]
+    },
+    {
+      "id": "relay-channel",
+      "roots": [
+        "harness/relay-channel/src",
+        "harness/relay-channel/tests/noise.test.ts",
+        "harness/relay-channel/tests/channel.test.ts",
+        "harness/relay-channel/tests/browser.test.ts",
+        "harness/relay-channel/tests/fixtures"
+      ]
+    },
+    {
+      "id": "package-relay",
+      "roots": [
+        "apps/relay/package.json",
+        "apps/relay/tsconfig.json",
+        "apps/relay/vitest.config.ts",
+        "apps/relay/README.md",
+        "apps/relay/Dockerfile",
+        "apps/relay/Dockerfile.dockerignore"
+      ]
+    },
+    {
+      "id": "relay",
+      "roots": ["apps/relay/src", "apps/relay/tests"]
+    },
+    {
+      "id": "package-phone-page",
+      "roots": [
+        "apps/phone-page/package.json",
+        "apps/phone-page/tsconfig.json",
+        "apps/phone-page/vitest.config.ts",
+        "apps/phone-page/README.md"
+      ]
+    },
+    {
+      "id": "phone-page",
+      "roots": ["apps/phone-page/src", "apps/phone-page/scripts", "apps/phone-page/tests"]
+    },
+    {
+      "id": "client-protocol",
+      "roots": ["harness/client-protocol"]
+    },
+    {
+      "id": "local-runtime-composition",
+      "roots": ["apps/local-runtime/src/composition"],
+      "custody": true
+    },
+    {
+      "id": "local-runtime-exchange-lifecycle",
+      "roots": ["apps/local-runtime/src/exchange-lifecycle"],
+      "moneyPath": true
+    },
+    {
+      "id": "local-runtime-connections",
+      "roots": ["apps/local-runtime/src/connections"],
+      "moneyPath": true
+    },
+    {
+      "id": "local-runtime-adapters",
+      "roots": ["apps/local-runtime/src/adapters", "apps/local-runtime/scripts"],
+      "custody": true
+    },
+    {
+      "id": "local-runtime-redesign-tests",
+      "roots": ["apps/local-runtime/tests/redesign"]
+    },
+    {
+      "id": "local-runtime-redesign-fixtures",
+      "roots": ["apps/local-runtime/tests/fixtures/redesign"],
+      "testOnly": true,
+      "registrations": [
+        {
+          "namespace": "fixture.account.read",
+          "sourcePath": "apps/local-runtime/tests/fixtures/redesign/client-protocol-fixture.ts",
+          "targetInterface": "control/src/contracts/assembly.ts",
+          "registeredByModuleId": "local-runtime-redesign-fixtures"
+        },
+        {
+          "namespace": "fixture.action.create",
+          "sourcePath": "apps/local-runtime/tests/fixtures/redesign/client-protocol-fixture.ts",
+          "targetInterface": "control/src/contracts/assembly.ts",
+          "registeredByModuleId": "local-runtime-redesign-fixtures"
+        }
+      ]
+    }
+  ]
+}
