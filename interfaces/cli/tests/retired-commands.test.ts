@@ -16,7 +16,7 @@ const runCli = async (args: string[]): Promise<void> => {
 const RETIRED_TOP_LEVEL_COMMANDS = ['quote', 'balance', 'positions'] as const;
 
 const retiredMoneyMessage = (commandName: string): string =>
-  `stendar ${commandName} was removed. Use \`stendar local\` to talk to the local-runtime control plane.`;
+  `stendar ${commandName} was removed. Read balances with \`stendar books balances\`, and orders and fills with \`stendar books orders\` and \`stendar books fills\`.`;
 
 const cliSrcRoot = join(dirname(fileURLToPath(import.meta.url)), '../src');
 

@@ -85,21 +85,21 @@ stendar books balances --connection <connectionId>
 
 [Connections](/guides/connections/) explains requests, claims, observation, health, and disconnection. [Connect Coinbase](/guides/coinbase/) explains the key Stendar accepts, the warnings, and the settlement asset.
 
-The retired `stendar local connector` and `stendar local setup` commands, including `stendar local setup credential-requests`, exit `2` and point at `stendar connections`.
+The retired local connector and setup commands exit `2`. The connector commands and the setup credential-requests command point at `stendar connections`, the setup status command points at `stendar status`, and the setup secret-store commands report only that they were retired.
 
 ## Financial controls
 
-Eight command groups decide agent proposals and manage the controls around them.
+Eight command groups decide agent proposals and manage the controls around them. Each group lists its commands with `--help`.
 
 ```bash
-stendar proposals
-stendar actions
-stendar restart-hold
-stendar standing-authorizations
-stendar policy
-stendar emergency
-stendar approval-settings
-stendar books
+stendar proposals --help
+stendar actions --help
+stendar restart-hold --help
+stendar standing-authorizations --help
+stendar policy --help
+stendar emergency --help
+stendar approval-settings --help
+stendar books --help
 ```
 
 See [Financial controls](/guides/financial-controls/) for each command and what it does. To decide several waiting proposals after one login, run `stendar proposals review`, which [Decide several proposals at once](/guides/financial-controls/#decide-several-proposals-at-once) describes.
@@ -193,8 +193,6 @@ stendar doctor --secret-fd <fd>
 Stdout carries the report as one JSON line, `{"kind":"doctor","parts":[...]}`. Each part has its `kind`, `state`, typed `cause`, and `needsAction`, and a part with a next step carries one `step`. A part can also carry `subjectId`, `subjectLabel`, `count`, and `ageSeconds`. Stderr carries one `<kind> <cause>: <step>` line for each part that needs action, without the step when the part has none, then `Review this report before you send it to anyone.` A report longer than 4,000 characters adds a line that suggests email to support@stendar.com instead of the contact form.
 
 Doctor exits `0` only when it read the daemon's parts and no part needs action. Otherwise it exits `5` and prints the report as the `result` of the `{"requestId", "result"}` envelope. A daemon that is down always gives `5`, because doctor cannot read its parts.
-
-`stendar doctor --live` has not shipped. The CLI rejects the flag as an unknown option and exits `1`. Until it ships, run `stendar connections refresh <connectionId>` to check a connection with its provider.
 
 [Troubleshooting](/guides/troubleshooting/) lists every cause with its next step, explains the run states, and describes how to share the report with support.
 

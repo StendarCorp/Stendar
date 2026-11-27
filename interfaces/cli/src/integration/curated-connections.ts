@@ -29,6 +29,7 @@ import {
   succeededOrReported,
   text,
 } from './curated-support.js';
+import { automationRequested } from './login-passphrase.js';
 import { outcomeUnknownAfterAttempts } from './outcome-unknown.js';
 import { agentComputerBrowserAdvice, onAgentComputer } from './agent-computer.js';
 
@@ -40,6 +41,7 @@ interface KeyInputChoice {
   readonly acceptWithdrawalRisk: boolean;
   readonly keyFd: number | undefined;
   readonly loginFromDescriptor: boolean;
+  readonly inputArguments: readonly string[];
 }
 
 export type ConnectionsCommand =
@@ -125,6 +127,11 @@ const keyInputChoice = (source: Readonly<Record<string, unknown>>): KeyInputChoi
     acceptWithdrawalRisk: source.acceptWithdrawalRisk === true,
     keyFd,
     loginFromDescriptor: loginFd !== undefined,
+    inputArguments: [
+      ...(keyFd === undefined ? [] : ['--key-fd', '<key fd>']),
+      ...(loginFd === undefined ? [] : ['--secret-fd', '<passphrase fd>']),
+      ...(automationRequested(source) ? ['--automation'] : []),
+    ],
   };
 };
 
@@ -329,18 +336,47 @@ const riskNoticeLines = [
   'Stendar shows this notice once, for the first live connection of this installation.',
 ].join('\n');
 
-const transferRefusalLine = (requestId: string): string =>
-  `This key can move funds out of Coinbase, so Stendar did not connect it. The request stays pending. Connect a view-and-trade key with: stendar connections fulfill ${requestId}. To connect this key anyway, run: stendar connections fulfill ${requestId} --accept-withdrawal-risk`;
+const printableKeyName =
+  /^(?:organizations\/[\w-]{1,64}\/apiKeys\/[\w-]{1,64}|[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})$/u;
 
-const failureLine = (input: { readonly requestId: string; readonly reason: unknown }): string => {
-  const { requestId, reason } = input;
+interface FulfillmentRetry {
+  readonly requestId: string;
+  readonly answers: EnrollmentAnswers;
+  readonly inputArguments: readonly string[];
+}
+
+const fulfillCommand = (requestId: string, options: readonly string[]): string =>
+  ['stendar connections fulfill', requestId, ...options].join(' ');
+
+const settlementArguments = ({ settlement }: EnrollmentAnswers): readonly string[] =>
+  settlement === 'detect' ? [] : ['--settlement-asset', settlement];
+
+const sameKeyCommand = ({ requestId, answers, inputArguments }: FulfillmentRetry): string =>
+  fulfillCommand(requestId, [
+    '--key-name',
+    printableKeyName.test(answers.keyName) ? answers.keyName : '<key name>',
+    ...settlementArguments(answers),
+    ...inputArguments,
+  ]);
+
+const otherKeyCommand = ({ requestId, answers, inputArguments }: FulfillmentRetry): string =>
+  fulfillCommand(requestId, [
+    ...(inputArguments.length === 0 ? [] : ['--key-name', '<key name>']),
+    ...settlementArguments(answers),
+    ...inputArguments,
+  ]);
+
+const transferRefusalLine = (retry: FulfillmentRetry): string =>
+  `This key can move funds out of Coinbase, so Stendar did not connect it. The request stays pending. Connect a view-and-trade key with: ${otherKeyCommand(retry)}. To connect this key anyway, run: ${sameKeyCommand(retry)} --accept-withdrawal-risk`;
+
+const failureLine = (retry: FulfillmentRetry, reason: unknown): string => {
   switch (reason) {
     case 'settlement_asset_unknown':
       return settlementUnknownLine;
     case 'credential_can_transfer':
-      return transferRefusalLine(requestId);
+      return transferRefusalLine(retry);
     default:
-      return `The key was not accepted: ${text(reason) ?? 'unknown'}. The request stays pending. Retry with: stendar connections fulfill ${requestId}`;
+      return `The key was not accepted: ${text(reason) ?? 'unknown'}. The request stays pending. Retry with: ${sameKeyCommand(retry)}`;
   }
 };
 
@@ -710,7 +746,7 @@ const printUnaccepted = (runtime: CuratedRuntime, value: unknown): number => {
 
 const reportFulfillment = (
   runtime: CommandRuntime,
-  { requestId, value }: { readonly requestId: string; readonly value: unknown },
+  { value, ...retry }: FulfillmentRetry & { readonly value: unknown },
 ): number => {
   const result = record(value);
   if (result === undefined || containsSecretField(result)) return malformed(runtime);
@@ -727,7 +763,7 @@ const reportFulfillment = (
   }
   output(runtime, result);
   if (result.kind === 'failed') {
-    runtime.stderr.write(`${failureLine({ requestId, reason: result.reason })}\n`);
+    runtime.stderr.write(`${failureLine(retry, result.reason)}\n`);
   }
   return 2;
 };
@@ -740,6 +776,7 @@ const claimAndFulfill = (
     readonly answers: EnrollmentAnswers;
     readonly source: KeySource;
     readonly acceptWithdrawalRisk: boolean;
+    readonly inputArguments: readonly string[];
   },
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
@@ -770,7 +807,12 @@ const claimAndFulfill = (
         ...(input.acceptWithdrawalRisk ? { acceptWithdrawalRisk: true } : {}),
       },
     }).pipe(Effect.ensuring(Effect.sync(key.wipe)));
-    return reportFulfillment(runtime, { requestId: input.requestId, value: result });
+    return reportFulfillment(runtime, {
+      requestId: input.requestId,
+      answers: input.answers,
+      inputArguments: input.inputArguments,
+      value: result,
+    });
   });
 
 const addCoinbase = (
@@ -812,6 +854,7 @@ const addCoinbase = (
       answers,
       source,
       acceptWithdrawalRisk: command.key.acceptWithdrawalRisk,
+      inputArguments: command.key.inputArguments,
     });
   });
 
@@ -849,6 +892,7 @@ const fulfillRequest = (
       answers,
       source,
       acceptWithdrawalRisk: command.key.acceptWithdrawalRisk,
+      inputArguments: command.key.inputArguments,
     });
   });
 

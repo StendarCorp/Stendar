@@ -38,15 +38,9 @@ A step that needs the login passphrase, the unlock passphrase, or a key ends wit
 | `0`       | Doctor read the daemon's parts, and no part needs action.         |
 | `5`       | A part needs action, or doctor could not read the daemon's parts. |
 
-With exit code `0`, stdout prints the report alone. With exit code `5`, stdout prints it as the `result` of the `{"requestId", "result"}` envelope. Doctor does not use exit code `3`, which other CLI commands use for a protocol error. An unknown option, such as `--live` today, prints `error: unknown option.` and exits `1` before doctor runs any check.
+With exit code `0`, stdout prints the report alone. With exit code `5`, stdout prints it as the `result` of the `{"requestId", "result"}` envelope. Doctor does not use exit code `3`, which other CLI commands use for a protocol error. An unknown option prints `error: unknown option.` and exits `1` before doctor runs any check.
 
 Doctor exits `5` whenever the daemon is down, even when you stopped it on purpose, because it cannot read the daemon's parts. When the daemon starts after a reboot, or when the system clock changed while the daemon was stopped, the clock needs about one minute to stabilize. Logins are refused until then, so doctor reports `login_refused` and exits `5`. Run it again after a minute.
-
-## `stendar doctor --live`
-
-`--live` has not shipped yet. Today the CLI rejects `stendar doctor --live` as an unknown option and exits `1`. The `connection_unobserved` and `provider_unreachable` steps already name it.
-
-Where a step names it, run `stendar connections refresh <connectionId>` to check the connection with its provider, then run `stendar doctor` again. The [connections guide](/guides/connections/) explains refresh.
 
 ## Run states
 
@@ -225,8 +219,8 @@ Doctor counts the active capability families in one `family_active` part. Each f
 | Cause                                  | Needs action | Next step                                                                                                                                                                                                                                                    | Needs a secret |
 | -------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------- |
 | `connection_healthy`                   | No           | None                                                                                                                                                                                                                                                         | No             |
-| `connection_unobserved`                | No           | Run `stendar doctor --live`.                                                                                                                                                                                                                                 | Yes            |
-| `provider_unreachable`                 | Yes          | Check this machine's network, then run `stendar doctor --live`.                                                                                                                                                                                              | Yes            |
+| `connection_unobserved`                | No           | Run `stendar connections refresh <connection ID>`, then run `stendar doctor` again.                                                                                                                                                                          | Yes            |
+| `provider_unreachable`                 | Yes          | Check this machine's network, then run `stendar connections refresh <connection ID>`, then run `stendar doctor` again.                                                                                                                                       | Yes            |
 | `snapshot_too_large`                   | Yes          | Send this report to support.                                                                                                                                                                                                                                 | No             |
 | `observation_clock_uncertain`          | No           | The clock part gives the step.                                                                                                                                                                                                                               | No             |
 | `credential_rejected`                  | Yes          | Run `stendar connections disconnect <connection ID>`, then `stendar connections add coinbase` with a new key.                                                                                                                                                | Yes            |

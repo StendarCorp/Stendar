@@ -23,6 +23,7 @@ import {
   type ReleaseStamp,
   type SecretInputStream,
 } from '../src/integration/index.js';
+import { HeldProcessLock } from '../src/integration/process-lock.js';
 import {
   offHostRouteNotice,
   prepareSetupUnlock,
@@ -463,6 +464,31 @@ const installedSystem = (): FakeSystem => {
   }
   return system;
 };
+
+describe('a system service command while another one runs', () => {
+  it.each([
+    [['install', '--system'], fakeSystem],
+    [['uninstall', '--system'], installedSystem],
+    [['daemon', 'start'], installedSystem],
+  ] as const)('refuses %j and advises the same command again', async (argv, prepared) => {
+    const system = prepared();
+    const release = unpackedRelease(path.dirname(system.paths.programDirectory), 1);
+    mkdirSync(system.paths.programDirectory, { recursive: true });
+    const lock = await HeldProcessLock.acquire(
+      path.join(system.paths.programDirectory, '.install.lock'),
+      { label: 'test system lock', holder: 'test', held: () => new Error('held') },
+    );
+    try {
+      const refused = await run(argv, { system, release });
+      const advised = /Run sudo stendar (.+) again when it finishes\./u.exec(refused.stderr);
+
+      expect(refused.result).toMatchObject({ reason: 'in-progress' });
+      expect(advised?.[1]?.split(' ')).toEqual(argv);
+    } finally {
+      await lock.release();
+    }
+  });
+});
 
 const lockedSystem = (): FakeSystem => {
   const system = installedSystem();
