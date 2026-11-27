@@ -9,6 +9,7 @@ import {
   childExit,
   processRunning,
   processStat,
+  readProcessEntry,
   recordProcess,
   signalProcess,
   signalProcessGroup,
@@ -97,6 +98,20 @@ describe('processRunning', () => {
       parentPid: process.pid,
     });
     expect(processRunning(pid)).toBe(true);
+  });
+});
+
+describe('readProcessEntry', () => {
+  it('reads a gone process as absent and throws any other read failure', async (context) => {
+    requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
+    const child = start('echo $$; exec sleep 30');
+    const pid = await printedPid(child);
+    await stopChild(child);
+
+    expect(readProcessEntry(pid, 'cmdline')).toBeUndefined();
+    expect(() => readProcessEntry(process.pid, 'task')).toThrow(
+      matching.objectContaining({ code: 'EISDIR' }),
+    );
   });
 });
 

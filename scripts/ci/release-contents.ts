@@ -192,12 +192,13 @@ class ReleaseTree {
   json(path: string): Manifest | undefined {
     const entry = this.file(path);
     if (entry === undefined) return undefined;
+    let value: unknown;
     try {
-      const value: unknown = JSON.parse(entry.data.toString('utf8'));
-      return isManifest(value) ? value : undefined;
-    } catch {
-      return undefined;
+      value = JSON.parse(entry.data.toString('utf8'));
+    } catch (cause) {
+      throw new Error(`${path} in the release is not JSON`, { cause });
     }
+    return isManifest(value) ? value : undefined;
   }
 
   resolvePackage(fromDirectory: string, name: string): string | undefined {

@@ -151,8 +151,8 @@ const run = async (
 
 const tokenRecord = () => {
   const parsed = parseAgentRemoteTokenRecord(readFileSync(files().tokenFile.path, 'utf8'));
-  if (parsed === undefined) throw new Error('expected a readable token record');
-  return parsed;
+  if (parsed.kind === 'malformed') throw new Error('expected a readable token record');
+  return parsed.record;
 };
 
 const accepts = (token: string | undefined) =>

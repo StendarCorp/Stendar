@@ -108,7 +108,7 @@ describe('local disclosure diagnostics file', () => {
         stateDirectory: directory,
         diagnosticReference: entry.diagnosticReference,
       }),
-    ).toEqual(entry);
+    ).toEqual({ kind: 'found', diagnostic: entry });
   });
 
   it('keeps only the newest 1,000 diagnostics', () => {
@@ -123,9 +123,9 @@ describe('local disclosure diagnostics file', () => {
       appendDisclosureDiagnostic({ stateDirectory: directory, diagnostic: recorded(index) });
     }
 
-    expect(find(0)).toBeUndefined();
-    expect(find(1)).toEqual(recorded(1));
-    expect(find(1000)).toEqual(recorded(1000));
+    expect(find(0)).toEqual({ kind: 'absent' });
+    expect(find(1)).toEqual({ kind: 'found', diagnostic: recorded(1) });
+    expect(find(1000)).toEqual({ kind: 'found', diagnostic: recorded(1000) });
   }, 30_000);
 
   it('leaves the diagnostics file readable and writable only by its owner, even over a wider existing file', () => {
@@ -137,7 +137,7 @@ describe('local disclosure diagnostics file', () => {
     expect(lstatSync(disclosureDiagnosticsPath(directory)).mode & 0o777).toBe(0o600);
   });
 
-  it('skips a corrupt or foreign line and still finds the diagnostics around it', () => {
+  it('finds the diagnostics around a corrupt or foreign line and reports a missing reference as unreadable, not absent', () => {
     const directory = stateDirectory();
     appendDisclosureDiagnostic({ stateDirectory: directory, diagnostic: recorded(1) });
     appendFileSync(
@@ -151,9 +151,9 @@ describe('local disclosure diagnostics file', () => {
         stateDirectory: directory,
         diagnosticReference: recorded(index).diagnosticReference,
       });
-    expect(find(1)).toEqual(recorded(1));
-    expect(find(2)).toBeUndefined();
-    expect(find(3)).toEqual(recorded(3));
+    expect(find(1)).toEqual({ kind: 'found', diagnostic: recorded(1) });
+    expect(find(2)).toEqual({ kind: 'unreadable' });
+    expect(find(3)).toEqual({ kind: 'found', diagnostic: recorded(3) });
   });
 
   it('finds nothing before any diagnostic is recorded', () => {
@@ -162,7 +162,7 @@ describe('local disclosure diagnostics file', () => {
         stateDirectory: stateDirectory(),
         diagnosticReference: recorded(1).diagnosticReference,
       }),
-    ).toBeUndefined();
+    ).toEqual({ kind: 'absent' });
   });
 
   it('clears every recorded diagnostic and accepts a repeated clear', () => {
@@ -179,7 +179,7 @@ describe('local disclosure diagnostics file', () => {
           stateDirectory: directory,
           diagnosticReference: recorded(index).diagnosticReference,
         }),
-      ).toBeUndefined();
+      ).toEqual({ kind: 'absent' });
     }
   });
 

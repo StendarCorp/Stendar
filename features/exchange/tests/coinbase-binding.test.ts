@@ -778,26 +778,31 @@ describe('Coinbase exchange binding quote', () => {
       binding.quote(readOnlyAccess, { accountId: marketBuy.accountId, instrumentId: 'BTC-USD' }),
     );
     expect(quote).toStrictEqual({
-      instrumentId: 'BTC-USD',
-      bid: '6265.15',
-      ask: '6267.71',
-      observedAt: '2020-03-20T00:22:57.833Z',
-      sourceSequence: 86326522,
+      kind: 'quote',
+      quote: {
+        instrumentId: 'BTC-USD',
+        bid: '6265.15',
+        ask: '6267.71',
+        observedAt: '2020-03-20T00:22:57.833Z',
+        sourceSequence: 86326522,
+      },
     });
     expect(callsTo(calls, 'ticker')).toStrictEqual(['BTC-USD']);
   });
 
   it.each([
-    ['the ticker read fails', Effect.fail(requestFailed('provider_error', 503))],
+    ['the ticker read fails', Effect.fail(requestFailed('provider_error', 503)), 'unavailable'],
     [
       'the ticker reports a zero bid',
       Effect.succeed({ bid: '0', ask: '6267.71', time: '2020-03-20T00:22:57.833Z', tradeId: 1 }),
+      'malformed',
     ],
     [
       'the ticker reports a negative trade ID',
       Effect.succeed({ bid: '1', ask: '2', time: '2020-03-20T00:22:57.833Z', tradeId: -1 }),
+      'malformed',
     ],
-  ])('returns no quote when %s', async (_label, ticker) => {
+  ])('returns no quote when %s', async (_label, ticker, kind) => {
     const { binding } = recordingBinding({
       replies: { ticker: ticker as ReturnType<CoinbaseBindingClient['ticker']> },
     });
@@ -805,7 +810,7 @@ describe('Coinbase exchange binding quote', () => {
       await Effect.runPromise(
         binding.quote(readOnlyAccess, { accountId: marketBuy.accountId, instrumentId: 'BTC-USD' }),
       ),
-    ).toBeNull();
+    ).toStrictEqual({ kind });
   });
 });
 

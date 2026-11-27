@@ -14,7 +14,8 @@
     { "name": "signal-policy", "specifier": "./scripts/lint/signal-policy.ts" },
     { "name": "process-signal-policy", "specifier": "./scripts/lint/process-signal-policy.ts" },
     { "name": "exit-policy", "specifier": "./scripts/lint/exit-policy.ts" },
-    { "name": "pnpm-policy", "specifier": "./scripts/lint/pnpm-policy.ts" }
+    { "name": "pnpm-policy", "specifier": "./scripts/lint/pnpm-policy.ts" },
+    { "name": "parse-policy", "specifier": "./scripts/lint/parse-policy.ts" }
   ],
   "env": {
     "builtin": true,
@@ -516,6 +517,7 @@
         "scripts/**/*.{js,mjs,cjs,ts,mts,cts}"
       ],
       "rules": {
+        "parse-policy/failure-not-default": "error",
         "signal-policy/termination-owner": [
           "error",
           {

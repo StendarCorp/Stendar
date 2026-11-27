@@ -17,6 +17,7 @@ import {
 } from '../src/integration/curated.ts';
 import { runRelayCommand } from '../src/integration/curated-relay.ts';
 import { registerCapabilityControlsCommands } from '../src/integration/curated-capability-controls.ts';
+import { standingRequestCommand } from '../src/integration/curated-standing-authorizations.ts';
 import {
   runMessagingCommand,
   type MessagingCommand,
@@ -684,12 +685,7 @@ const exitCodeOf = (current: ConsentSite): Promise<number> => {
       return enableLive();
     case 'standing-authorization-request':
       return executeCuratedCommand(
-        {
-          kind: 'standing-authorizations-request',
-          document: standingDocument,
-          expiryFilled: false,
-          confirmedNoLimit: new Set(),
-        },
+        standingRequestCommand({ document: standingDocument, expiryFilled: false }, new Set()),
         curatedRuntime,
       );
     case 'telegram-connect':

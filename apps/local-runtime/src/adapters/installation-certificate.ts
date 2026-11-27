@@ -111,56 +111,51 @@ const extensions = (): Uint8Array =>
     ),
   );
 
+interface DerElement {
+  readonly tag: number;
+  readonly offset: number;
+  readonly contentOffset: number;
+  readonly endOffset: number;
+}
+
+const derElementAt = (bytes: Uint8Array, offset: number): DerElement | 'truncated' => {
+  const tag = bytes[offset];
+  const firstLength = bytes[offset + 1];
+  if (tag === undefined || firstLength === undefined) return 'truncated';
+  const lengthByteCount = firstLength & 0x80 ? firstLength & 0x7f : 0;
+  if (lengthByteCount > 4 || offset + 2 + lengthByteCount > bytes.length) return 'truncated';
+  let contentLength = lengthByteCount === 0 ? firstLength : 0;
+  for (let index = 0; index < lengthByteCount; index += 1) {
+    contentLength = contentLength * 256 + bytes[offset + 2 + index]!;
+  }
+  const contentOffset = offset + 2 + lengthByteCount;
+  const endOffset = contentOffset + contentLength;
+  if (endOffset > bytes.length) return 'truncated';
+  return { tag, offset, contentOffset, endOffset };
+};
+
 export const hasFixedInstallationCertificateExtensions = (certificateDer: Uint8Array): boolean => {
-  const readElement = (bytes: Uint8Array, offset: number) => {
-    const tag = bytes[offset];
-    const firstLength = bytes[offset + 1];
-    if (tag === undefined || firstLength === undefined) {
-      throw new TypeError('certificate DER is truncated');
-    }
-    const lengthByteCount = firstLength & 0x80 ? firstLength & 0x7f : 0;
-    if (lengthByteCount > 4 || offset + 2 + lengthByteCount > bytes.length) {
-      throw new TypeError('certificate DER length is invalid');
-    }
-    let contentLength = lengthByteCount === 0 ? firstLength : 0;
-    for (let index = 0; index < lengthByteCount; index += 1) {
-      contentLength = contentLength * 256 + bytes[offset + 2 + index]!;
-    }
-    const contentOffset = offset + 2 + lengthByteCount;
-    const endOffset = contentOffset + contentLength;
-    if (endOffset > bytes.length) {
-      throw new TypeError('certificate DER content is truncated');
-    }
-    return { tag, offset, contentOffset, endOffset };
-  };
-  try {
-    const certificate = readElement(certificateDer, 0);
-    if (certificate.tag !== 0x30 || certificate.endOffset !== certificateDer.length) {
-      return false;
-    }
-    const tbsCertificate = readElement(certificateDer, certificate.contentOffset);
-    if (tbsCertificate.tag !== 0x30) {
-      return false;
-    }
-    const extensionElements: { readonly offset: number; readonly endOffset: number }[] = [];
-    for (let offset = tbsCertificate.contentOffset; offset < tbsCertificate.endOffset; ) {
-      const element = readElement(certificateDer, offset);
-      if (element.tag === 0xa3) {
-        extensionElements.push(element);
-      }
-      offset = element.endOffset;
-    }
-    if (extensionElements.length !== 1) {
-      return false;
-    }
-    const actual = certificateDer.slice(
-      extensionElements[0]!.offset,
-      extensionElements[0]!.endOffset,
-    );
-    return Buffer.from(actual).equals(Buffer.from(extensions()));
-  } catch {
+  const certificate = derElementAt(certificateDer, 0);
+  if (
+    certificate === 'truncated' ||
+    certificate.tag !== 0x30 ||
+    certificate.endOffset !== certificateDer.length
+  ) {
     return false;
   }
+  const tbsCertificate = derElementAt(certificateDer, certificate.contentOffset);
+  if (tbsCertificate === 'truncated' || tbsCertificate.tag !== 0x30) return false;
+  const extensionElements: DerElement[] = [];
+  for (let offset = tbsCertificate.contentOffset; offset < tbsCertificate.endOffset; ) {
+    const element = derElementAt(certificateDer, offset);
+    if (element === 'truncated') return false;
+    if (element.tag === 0xa3) extensionElements.push(element);
+    offset = element.endOffset;
+  }
+  const [extension] = extensionElements;
+  if (extensionElements.length !== 1 || extension === undefined) return false;
+  const actual = certificateDer.slice(extension.offset, extension.endOffset);
+  return Buffer.from(actual).equals(Buffer.from(extensions()));
 };
 
 export const encodeInstallationCertificate = async (input: {

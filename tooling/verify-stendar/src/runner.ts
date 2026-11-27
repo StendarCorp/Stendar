@@ -1223,7 +1223,8 @@ async function readOwnedLiveness(
   signal: AbortSignal,
 ): Promise<{ readonly startupNonce?: string | undefined } | undefined> {
   if (daemon.protocol === 'composed-ipc') return readComposedLiveness(daemon.scratchRoot, signal);
-  return readDaemonHealth(daemon.baseUrl, signal);
+  const read = await readDaemonHealth(daemon.baseUrl, signal);
+  return read.kind === 'health' ? read.health : undefined;
 }
 
 async function runPhases(

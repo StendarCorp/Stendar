@@ -1,0 +1,538 @@
+import type { Node, NodeOf, Plugin, SourceCode } from './plugin-api.ts';
+import { binding, memberName, specifierName, staticString, unwrapped } from './scope-binding.ts';
+
+const decoders: ReadonlySet<unknown> = new Set([
+  'parse',
+  'decode',
+  'decodeSync',
+  'decodeUnknown',
+  'decodeUnknownSync',
+  'json',
+  'parseJsonAnySpelling',
+  'parseCanonicalJson',
+]);
+const fileReaders: ReadonlySet<unknown> = new Set([
+  'readFile',
+  'readFileSync',
+  'readdir',
+  'readdirSync',
+]);
+const readerName = /^(?:parse|decode|read|load)[A-Z]/u;
+const absentCase = /ENOENT|ENOTDIR|ESRCH|absent|missing|notfound/iu;
+const errorCodes = /\bE[A-Z0-9]{2}[A-Z0-9]*\b/gu;
+const absentCodes: ReadonlySet<unknown> = new Set(['ENOENT', 'ENOTDIR', 'ESRCH']);
+const loggingMethods: ReadonlySet<unknown> = new Set([
+  'warn',
+  'warning',
+  'info',
+  'debug',
+  'trace',
+  'log',
+  'logWarning',
+  'logError',
+  'logInfo',
+  'logDebug',
+]);
+const loggingObjects = /^(?:console|logger|log)$/u;
+const safeDecoders: ReadonlySet<unknown> = new Set(['safeParse', 'safeDecode']);
+const succeedingHandlers: ReadonlySet<unknown> = new Set([
+  'orElseSucceed',
+  'catchCause',
+  'catchTags',
+]);
+const failedReadTag = /parse|decode|read|schema|invalid|malformed/iu;
+const emptyConstructors: ReadonlySet<unknown> = new Set([
+  'Map',
+  'Set',
+  'Array',
+  'Object',
+  'WeakMap',
+  'WeakSet',
+]);
+const functionTypes: ReadonlySet<unknown> = new Set([
+  'FunctionDeclaration',
+  'FunctionExpression',
+  'ArrowFunctionExpression',
+]);
+
+type FunctionNode = NodeOf<
+  'FunctionDeclaration' | 'FunctionExpression' | 'ArrowFunctionExpression'
+>;
+type Walk = { readonly intoFunctions: boolean; readonly intoTries: boolean };
+
+function astNode(value: unknown): value is Node {
+  return (
+    typeof value === 'object' && value !== null && 'type' in value && typeof value.type === 'string'
+  );
+}
+
+function functionNode(node: Node | null | undefined): node is FunctionNode {
+  return node !== null && node !== undefined && functionTypes.has(node.type);
+}
+
+function some(value: unknown, test: (node: Node) => boolean, options: Walk): boolean {
+  if (Array.isArray(value)) return value.some((item: unknown) => some(item, test, options));
+  if (!astNode(value)) return false;
+  if (test(value)) return true;
+  if (!options.intoFunctions && functionNode(value)) return false;
+  if (!options.intoTries && value.type === 'TryStatement') return false;
+  return Object.entries(value).some(
+    ([key, child]: [string, unknown]) => key !== 'parent' && some(child, test, options),
+  );
+}
+
+function siblings(
+  node: Node,
+): { readonly body: readonly Node[]; readonly index: number } | undefined {
+  const parent = node.parent;
+  if (parent?.type !== 'BlockStatement' && parent?.type !== 'Program') return undefined;
+  const body: readonly Node[] = parent.body;
+  return { body, index: body.indexOf(node) };
+}
+
+function policy(sourceCode: SourceCode) {
+  const nameOf = (callee: Node | null | undefined): string | null | undefined => {
+    const current = unwrapped(callee);
+    if (current?.type === 'Identifier') {
+      const definition = binding(current, sourceCode)?.defs[0];
+      const specifier = definition?.type === 'ImportBinding' ? definition.node : undefined;
+      return specifier?.type === 'ImportSpecifier'
+        ? specifierName(specifier.imported)
+        : current.name;
+    }
+    if (current?.type === 'MemberExpression') return memberName(current, sourceCode);
+    return undefined;
+  };
+
+  const isReader = (name: string | null | undefined): boolean =>
+    typeof name === 'string' &&
+    (decoders.has(name) || fileReaders.has(name) || readerName.test(name));
+
+  const reads = (work: unknown): boolean =>
+    some(work, (node) => node.type === 'CallExpression' && isReader(nameOf(node.callee)), {
+      intoFunctions: true,
+      intoTries: true,
+    });
+
+  const constant = (identifier: NodeOf<'Identifier'>): Node | null | undefined => {
+    const definition = binding(identifier, sourceCode)?.defs[0];
+    return definition?.type === 'Variable' &&
+      definition.parent?.type === 'VariableDeclaration' &&
+      definition.parent.kind === 'const' &&
+      definition.node.type === 'VariableDeclarator' &&
+      definition.node.id.type === 'Identifier'
+      ? definition.node.init
+      : undefined;
+  };
+
+  const describe = (
+    node: Node | null | undefined,
+    seen: Set<Node> = new Set(),
+  ): string | undefined => {
+    const current = unwrapped(node);
+    if (current === null || current === undefined) return 'an early return';
+    if (seen.has(current)) return undefined;
+    seen.add(current);
+    if (current.type === 'ArrayExpression' && current.elements.length === 0) return 'an empty list';
+    if (current.type === 'ObjectExpression' && current.properties.length === 0)
+      return 'an empty object';
+    if (current.type === 'Identifier' && current.name === 'undefined') return 'undefined';
+    if (current.type === 'TemplateLiteral' && current.expressions.length === 0)
+      return current.quasis[0]?.value.cooked === '' ? 'an empty string' : undefined;
+    if (
+      current.type === 'CallExpression' &&
+      current.callee.type === 'MemberExpression' &&
+      memberName(current.callee, sourceCode) === 'freeze' &&
+      current.arguments.length === 1
+    )
+      return describe(current.arguments[0], seen);
+    if (current.type === 'Identifier') {
+      const value = constant(current);
+      return value ? describe(value, seen) : undefined;
+    }
+    if (current.type === 'UnaryExpression' && current.operator === 'void') return 'undefined';
+    if (current.type === 'Literal') {
+      if (current.value === null && !('regex' in current && current.regex)) return 'null';
+      if (current.value === '') return 'an empty string';
+      if (typeof current.value === 'boolean') return String(current.value);
+      if (typeof current.value === 'number') return `the number ${String(current.value)}`;
+    }
+    if (
+      current.type === 'NewExpression' &&
+      current.callee.type === 'Identifier' &&
+      emptyConstructors.has(current.callee.name) &&
+      current.arguments.length === 0
+    )
+      return `an empty ${current.callee.name}`;
+    if (current.type === 'MemberExpression' && memberName(current, sourceCode) === 'void')
+      return 'a success with no value';
+    if (current.type === 'CallExpression' && current.callee.type === 'MemberExpression') {
+      const name = memberName(current.callee, sourceCode);
+      if (name === 'none' && current.arguments.length === 0) return 'an empty Option';
+      if (name === 'succeed' && current.arguments.length <= 1) {
+        const inner =
+          current.arguments.length === 0 ? 'no value' : describe(current.arguments[0], seen);
+        return inner === undefined ? undefined : `a success with ${inner}`;
+      }
+    }
+    return undefined;
+  };
+
+  const returned = (statement: Node | undefined): string | undefined =>
+    statement?.type === 'ReturnStatement' ? describe(statement.argument) : undefined;
+
+  const namesOnlyAbsent = (test: Node): boolean => {
+    const text = sourceCode.getText(test);
+    const codes = text.match(errorCodes) ?? [];
+    return absentCase.test(text) && codes.every((code) => absentCodes.has(code));
+  };
+
+  const throws = (statement: Node | null | undefined): boolean =>
+    statement?.type === 'ThrowStatement' ||
+    (statement?.type === 'BlockStatement' && statement.body.at(-1)?.type === 'ThrowStatement');
+
+  const rethrownFirst = (statement: Node): boolean => {
+    if (statement.parent?.type !== 'BlockStatement') return false;
+    const place = siblings(statement);
+    return (
+      place !== undefined &&
+      place.body
+        .slice(0, place.index)
+        .some(
+          (earlier) =>
+            earlier.type === 'IfStatement' &&
+            !earlier.alternate &&
+            throws(earlier.consequent) &&
+            namesOnlyAbsent(earlier.test),
+        )
+    );
+  };
+
+  const guardedAsAbsent = (node: Node, root: Node): boolean => {
+    for (
+      let current: Node | null | undefined = node;
+      current && current !== root;
+      current = current.parent
+    ) {
+      const parent: Node | null | undefined = current.parent;
+      if (
+        parent?.type === 'IfStatement' &&
+        parent.consequent === current &&
+        namesOnlyAbsent(parent.test)
+      )
+        return true;
+      if (
+        parent?.type === 'SwitchCase' &&
+        parent.test &&
+        parent.consequent.length > 0 &&
+        namesOnlyAbsent(parent.test)
+      )
+        return true;
+      if (rethrownFirst(current)) return true;
+    }
+    return false;
+  };
+
+  const logged = (statement: Node | undefined): boolean => {
+    if (statement?.type !== 'ExpressionStatement') return false;
+    const call = unwrapped(statement.expression);
+    if (call?.type !== 'CallExpression') return false;
+    const callee = unwrapped(call.callee);
+    if (callee?.type !== 'MemberExpression') return false;
+    const object = unwrapped(callee.object);
+    return (
+      loggingMethods.has(memberName(callee, sourceCode)) ||
+      (object?.type === 'Identifier' && loggingObjects.test(object.name))
+    );
+  };
+
+  const reportedFirst = (statement: Node): boolean => {
+    if (statement.parent?.type !== 'BlockStatement') return false;
+    const place = siblings(statement);
+    return place !== undefined && place.index > 0 && !logged(place.body[place.index - 1]);
+  };
+
+  const returnDefault = (
+    statement: NodeOf<'ReturnStatement'>,
+    root: Node,
+    absentAllowed: boolean,
+  ): string | undefined => {
+    if (!statement.argument && reportedFirst(statement)) return undefined;
+    if (absentAllowed && guardedAsAbsent(statement, root)) return undefined;
+    return describe(statement.argument);
+  };
+
+  const bodyDefault = (
+    body: NodeOf<'BlockStatement'>,
+    absentAllowed: boolean,
+  ): string | undefined => {
+    if (body.body.length === 0) return 'nothing, so the failure is dropped';
+    let found: string | undefined;
+    some(
+      body,
+      (node) => {
+        if (found === undefined && node.type === 'ReturnStatement')
+          found = returnDefault(node, body, absentAllowed);
+        return found !== undefined;
+      },
+      { intoFunctions: false, intoTries: true },
+    );
+    return found;
+  };
+
+  const branchDefault = (branch: Node | null | undefined): string | undefined => {
+    if (branch?.type === 'ReturnStatement') return describe(branch.argument);
+    return branch?.type === 'BlockStatement' ? bodyDefault(branch, false) : undefined;
+  };
+
+  const handlerDefault = (handler: Node | null | undefined): string | undefined => {
+    const current = unwrapped(handler);
+    if (!current) return undefined;
+    if (!functionNode(current)) return describe(current);
+    const body = current.body;
+    if (body?.type === 'BlockStatement') return bodyDefault(body, true);
+    return astNode(body) ? describe(body) : undefined;
+  };
+
+  const safeDecoded = (node: Node | null | undefined, seen: Set<Node> = new Set()): boolean => {
+    const current = unwrapped(node);
+    if (!current || seen.has(current)) return false;
+    seen.add(current);
+    if (current.type === 'CallExpression') return safeDecoders.has(nameOf(current.callee));
+    if (current.type !== 'Identifier') return false;
+    const value = constant(current);
+    return value !== undefined && safeDecoded(value, seen);
+  };
+
+  const destructured = (identifier: NodeOf<'Identifier'>, key: string): boolean => {
+    const definition = binding(identifier, sourceCode)?.defs[0];
+    if (
+      definition?.type !== 'Variable' ||
+      definition.node.type !== 'VariableDeclarator' ||
+      definition.node.id.type !== 'ObjectPattern'
+    )
+      return false;
+    const property = definition.node.id.properties.find(
+      (entry) => entry.type === 'Property' && entry.value === definition.name,
+    );
+    return (
+      property?.type === 'Property' &&
+      !property.computed &&
+      property.key.type === 'Identifier' &&
+      property.key.name === key &&
+      safeDecoded(definition.node.init)
+    );
+  };
+
+  const resultMember = (node: Node | null | undefined, key: string): boolean => {
+    const current = unwrapped(node);
+    if (current?.type === 'Identifier') return destructured(current, key);
+    return current?.type === 'MemberExpression' && memberName(current, sourceCode) === key;
+  };
+
+  const comparedSuccess = (test: Node | null | undefined): boolean | undefined => {
+    const current = unwrapped(test);
+    if (current?.type !== 'BinaryExpression' || !resultMember(current.left, 'success'))
+      return undefined;
+    const right = unwrapped(current.right);
+    if (right?.type !== 'Literal' || typeof right.value !== 'boolean') return undefined;
+    const equal = current.operator === '===' || current.operator === '==';
+    const unequal = current.operator === '!==' || current.operator === '!=';
+    if (!equal && !unequal) return undefined;
+    return equal === right.value;
+  };
+
+  const successTest = (test: Node | null | undefined): boolean =>
+    resultMember(test, 'success') || comparedSuccess(test) === true;
+
+  const failedTest = (test: Node | null | undefined): boolean => {
+    const current = unwrapped(test);
+    if (current?.type === 'UnaryExpression' && current.operator === '!')
+      return resultMember(current.argument, 'success');
+    if (comparedSuccess(current) === false) return true;
+    if (current?.type === 'LogicalExpression' && current.operator === '||')
+      return failedTest(current.left) || failedTest(current.right);
+    return false;
+  };
+
+  const following = (node: Node): string | undefined => {
+    const place = siblings(node);
+    if (place === undefined) return undefined;
+    const next = place.body[place.index + 1];
+    if (next) return returned(next);
+    const parent = node.parent;
+    return parent?.type === 'BlockStatement' && functionNode(parent.parent)
+      ? 'undefined, because the function ends'
+      : undefined;
+  };
+
+  const endsInReturn = (branch: Node): boolean =>
+    branch.type === 'ReturnStatement' ||
+    (branch.type === 'BlockStatement' && branch.body.at(-1)?.type === 'ReturnStatement');
+
+  const decodedData = (node: Node | null | undefined): boolean => {
+    const current = unwrapped(node);
+    if (current?.type === 'Identifier') return destructured(current, 'data');
+    return (
+      current?.type === 'MemberExpression' &&
+      memberName(current, sourceCode) === 'data' &&
+      safeDecoded(current.object)
+    );
+  };
+
+  const safelyDecoded = (node: Node | null | undefined): boolean => {
+    let current = unwrapped(node);
+    if (decodedData(current)) return true;
+    while (current?.type === 'CallExpression' || current?.type === 'MemberExpression') {
+      const inner = current.type === 'CallExpression' ? current.callee : current.object;
+      if (current.optional && decodedData(inner)) return true;
+      current = unwrapped(inner);
+    }
+    return false;
+  };
+
+  const zodRooted = (node: Node | null | undefined): boolean => {
+    let current = unwrapped(node);
+    while (current?.type === 'CallExpression' || current?.type === 'MemberExpression') {
+      current = unwrapped(current.type === 'CallExpression' ? current.callee : current.object);
+    }
+    return current?.type === 'Identifier' && current.name === 'z';
+  };
+
+  const earlierArguments = (call: NodeOf<'CallExpression'>, node: Node): readonly Node[] => {
+    const all: readonly Node[] = call.arguments;
+    return all.slice(0, all.indexOf(node));
+  };
+
+  const handledWork = (
+    node: NodeOf<'CallExpression'>,
+    callee: NodeOf<'MemberExpression'>,
+  ): unknown => {
+    const receiver = unwrapped(callee.object);
+    if (receiver?.type !== 'Identifier' || receiver.name !== 'Effect') return receiver;
+    const parent = node.parent;
+    if (
+      parent?.type === 'CallExpression' &&
+      parent.callee.type === 'MemberExpression' &&
+      memberName(parent.callee, sourceCode) === 'pipe'
+    )
+      return [parent.callee.object, ...earlierArguments(parent, node)];
+    if (parent?.type === 'CallExpression' && nameOf(parent.callee) === 'pipe')
+      return earlierArguments(parent, node);
+    return node.arguments.length > 1 ? node.arguments[0] : undefined;
+  };
+
+  return {
+    caught(node: NodeOf<'CatchClause'>): string | undefined {
+      const attempt = node.parent;
+      return attempt?.type === 'TryStatement' && reads(attempt.block)
+        ? bodyDefault(node.body, true)
+        : undefined;
+    },
+    handled(node: NodeOf<'CallExpression'>): string | undefined {
+      const callee = node.callee;
+      if (callee.type !== 'MemberExpression') return undefined;
+      const name = memberName(callee, sourceCode);
+      if (name === 'catch' && node.arguments.length === 1 && zodRooted(callee.object))
+        return handlerDefault(node.arguments[0]);
+      if (!reads(handledWork(node, callee))) return undefined;
+      if (name === 'then')
+        return node.arguments.length === 2 ? handlerDefault(node.arguments[1]) : undefined;
+      if (name === 'catch')
+        return node.arguments.length === 1 ? handlerDefault(node.arguments[0]) : undefined;
+      if (name === 'catchTag') {
+        const tag = staticString(node.arguments[0], sourceCode);
+        return typeof tag === 'string' && failedReadTag.test(tag)
+          ? handlerDefault(node.arguments.at(-1))
+          : undefined;
+      }
+      return succeedingHandlers.has(name) ? handlerDefault(node.arguments.at(-1)) : undefined;
+    },
+    branched(node: NodeOf<'IfStatement'>): string | undefined {
+      if (failedTest(node.test)) return branchDefault(node.consequent);
+      if (!successTest(node.test)) return undefined;
+      if (node.alternate) return branchDefault(node.alternate);
+      return endsInReturn(node.consequent) ? following(node) : undefined;
+    },
+    chosen(node: NodeOf<'ConditionalExpression'>): string | undefined {
+      if (successTest(node.test)) return describe(node.alternate);
+      if (failedTest(node.test)) return describe(node.consequent);
+      return undefined;
+    },
+    ignored(node: NodeOf<'MemberExpression'>): string | undefined {
+      const object = unwrapped(node.object);
+      if (
+        memberName(node, sourceCode) !== 'ignore' ||
+        object?.type !== 'Identifier' ||
+        object.name !== 'Effect'
+      )
+        return undefined;
+      const parent = node.parent;
+      if (parent?.type !== 'CallExpression') return undefined;
+      const work =
+        parent.callee === node
+          ? parent.arguments[0]
+          : [
+              ...(parent.callee.type === 'MemberExpression' ? [parent.callee.object] : []),
+              ...earlierArguments(parent, node),
+            ];
+      return reads(work) ? 'nothing, so the failure is dropped' : undefined;
+    },
+    patterned(node: NodeOf<'VariableDeclarator'>): string | undefined {
+      if (node.id.type !== 'ObjectPattern' || !safeDecoded(node.init)) return undefined;
+      for (const property of node.id.properties) {
+        if (
+          property.type === 'Property' &&
+          !property.computed &&
+          property.key.type === 'Identifier' &&
+          property.key.name === 'data' &&
+          property.value.type === 'AssignmentPattern'
+        )
+          return describe(property.value.right);
+      }
+      return undefined;
+    },
+    defaulted(node: NodeOf<'LogicalExpression'>): string | undefined {
+      return (node.operator === '??' || node.operator === '||') && safelyDecoded(node.left)
+        ? describe(node.right)
+        : undefined;
+    },
+  };
+}
+
+const advice =
+  'A record, file, input or answer that cannot be read is an error the caller must handle. Return a typed failure such as { kind: "invalid" } or { kind: "unreadable" }, throw, or handle only the case that really means absent (such as ENOENT) and rethrow the rest.';
+
+const plugin: Plugin = {
+  meta: { name: 'parse-policy' },
+  rules: {
+    'failure-not-default': {
+      meta: {
+        type: 'problem',
+        schema: [],
+        messages: {
+          caught: `This catch turns a failed read into {{value}}. ${advice}`,
+          handled: `This handler turns a failure into {{value}}. ${advice}`,
+          decoded: `A failed parse here gives {{value}}, so invalid input reads as empty or permitted. ${advice}`,
+        },
+      },
+      create(context) {
+        const rules = policy(context.sourceCode);
+        const check = (node: Node, messageId: string, value: string | undefined) => {
+          if (value !== undefined) context.report({ node, messageId, data: { value } });
+        };
+        return {
+          CatchClause: (node) => check(node, 'caught', rules.caught(node)),
+          CallExpression: (node) => check(node, 'handled', rules.handled(node)),
+          IfStatement: (node) => check(node, 'decoded', rules.branched(node)),
+          ConditionalExpression: (node) => check(node, 'decoded', rules.chosen(node)),
+          LogicalExpression: (node) => check(node, 'decoded', rules.defaulted(node)),
+          VariableDeclarator: (node) => check(node, 'decoded', rules.patterned(node)),
+          MemberExpression: (node) => check(node, 'handled', rules.ignored(node)),
+        };
+      },
+    },
+  },
+};
+
+export default plugin;

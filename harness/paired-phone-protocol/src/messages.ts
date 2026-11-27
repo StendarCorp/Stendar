@@ -136,11 +136,10 @@ export type PhoneRequestParse =
 
 export const parsePhoneRequest = (text: string): PhoneRequestParse => {
   const json = parseJson(text);
-  const envelope = json.kind === 'json' ? EnvelopeSchema.safeParse(json.value) : undefined;
-  const requestId = envelope?.success === true ? (envelope.data.requestId ?? null) : null;
-  if (json.kind === 'invalid' || envelope?.success !== true) {
-    return { kind: 'refusal', code: 'invalid-request', requestId };
-  }
+  if (json.kind === 'invalid') return { kind: 'refusal', code: 'invalid-request', requestId: null };
+  const envelope = EnvelopeSchema.safeParse(json.value);
+  if (!envelope.success) return { kind: 'refusal', code: 'invalid-request', requestId: null };
+  const requestId = envelope.data.requestId ?? null;
   if (envelope.data.version !== PAIRED_PHONE_PROTOCOL_VERSION) {
     return { kind: 'refusal', code: 'unsupported-version', requestId };
   }

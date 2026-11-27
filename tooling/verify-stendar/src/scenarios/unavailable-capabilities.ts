@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { buyPlanInput, issueAgent } from '../financial-support.js';
 import type { McpToolCallEvidence } from '../mcp-stdio-client.js';
 import type { CommandOutput } from '../product-command.js';
-import { failed, passed } from '../scenario-support.js';
+import { failed, passed, isUnparsed, unparsed } from '../scenario-support.js';
 import type { ScenarioModule } from '../types.js';
 import { builtCliEntry, builtDaemonEntry, builtMcpEntry } from '../types.js';
 import { exchangeProtocol, runSession, writeCredentialFile } from './mcp-stdio-slice.js';
@@ -81,20 +81,25 @@ const retiredCommands: readonly RetiredCommand[] = [
   },
 ];
 
-const envelopeResult = (stdout: string): RetiredCommandResult | null => {
+const envelopeResult = (stdout: string): RetiredCommandResult | typeof unparsed => {
+  let decoded: unknown;
   try {
-    const parsed = retiredResultSchema.safeParse(JSON.parse(stdout.split('\n')[0] ?? ''));
-    return parsed.success ? parsed.data.result : null;
+    decoded = JSON.parse(stdout.split('\n')[0] ?? '');
   } catch {
-    return null;
+    return unparsed;
   }
+  const parsed = retiredResultSchema.safeParse(decoded);
+  return parsed.success ? parsed.data.result : unparsed;
 };
 
 const retirementPhrase = (result: RetiredCommandResult): string =>
   result.kind === 'retired' ? 'was retired' : `unavailable until ${result.restoringUnit}`;
 
-const sameResult = (left: RetiredCommandResult | null, right: RetiredCommandResult): boolean =>
-  left !== null &&
+const sameResult = (
+  left: RetiredCommandResult | typeof unparsed,
+  right: RetiredCommandResult,
+): boolean =>
+  !isUnparsed(left) &&
   left.kind === right.kind &&
   (left.kind === 'retired' ||
     (right.kind === 'unavailable' && left.restoringUnit === right.restoringUnit));

@@ -34,7 +34,7 @@ import {
   type TermsText,
 } from './terminal-terms.js';
 
-type StandingDocument = ReturnType<typeof StandingAuthorizationDocumentWireSchema.parse>;
+export type StandingDocument = ReturnType<typeof StandingAuthorizationDocumentWireSchema.parse>;
 
 const agentShellUseSentence = literal(
   'Any agent with a shell on this OS account can use this standing authorization.',
@@ -188,9 +188,27 @@ export type PermissionInterruptRefusal = Exclude<
   { readonly kind: 'confirmed' | 'shown-without-terminal' }
 >;
 
-export const standingAuthorizationDocument = (value: unknown): StandingDocument | undefined => {
+export type StandingDocumentRead =
+  | { readonly kind: 'document'; readonly document: StandingDocument }
+  | { readonly kind: 'invalid'; readonly fields: readonly string[] };
+
+export const standingAuthorizationDocument = (value: unknown): StandingDocumentRead => {
   const parsed = StandingAuthorizationDocumentWireSchema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
+  if (parsed.success) return { kind: 'document', document: parsed.data };
+  const fields = parsed.error.issues.map((issue) =>
+    issue.path.length === 0 ? 'document' : issue.path.join('.'),
+  );
+  return { kind: 'invalid', fields: [...new Set(fields)] };
+};
+
+export const requireStandingAuthorizationDocument = (document: RecordValue): StandingDocument => {
+  const read = standingAuthorizationDocument(document);
+  if (read.kind === 'invalid') {
+    throw new Error(
+      `The standing authorization file is not a valid standing authorization at ${read.fields.join(', ')}.`,
+    );
+  }
+  return read.document;
 };
 
 export const standingAuthorizationPermissionInterrupt = (input: {

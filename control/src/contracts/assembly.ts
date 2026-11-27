@@ -73,11 +73,11 @@ const JsonSchemaNodeSchema = z
 type JsonSchemaNode = z.infer<typeof JsonSchemaNodeSchema>;
 
 const schemaBranches = (schema: unknown): readonly JsonSchemaNode[] => {
-  const node = JsonSchemaNodeSchema.safeParse(schema);
-  if (!node.success) return [];
+  if (typeof schema !== 'object' || schema === null) return [];
+  const node = JsonSchemaNodeSchema.parse(schema);
   return [
-    node.data,
-    ...[...(node.data.anyOf ?? []), ...(node.data.oneOf ?? []), ...(node.data.allOf ?? [])].flatMap(
+    node,
+    ...[...(node.anyOf ?? []), ...(node.oneOf ?? []), ...(node.allOf ?? [])].flatMap(
       schemaBranches,
     ),
   ];
@@ -199,8 +199,8 @@ export interface OperationRegistrySnapshot {
 
 export interface OperationRegistry {
   readonly snapshot: OperationRegistrySnapshot;
-  readonly describe: (operationId: OperationId) => PublishedOperationContract | undefined;
-  readonly resolve: (operationId: OperationId) => Readonly<OperationDefinition> | undefined;
+  readonly describe: (operationId: string) => PublishedOperationContract | undefined;
+  readonly resolve: (operationId: string) => Readonly<OperationDefinition> | undefined;
 }
 
 export class OperationRegistryValidationError extends Error {
@@ -570,8 +570,8 @@ export const makeOperationRegistry = (
     readonly mintCatalogRevision?: () => string;
   } = {},
 ): OperationRegistry => {
-  const byId = new Map<OperationId, Readonly<OperationDefinition>>();
-  const descriptions = new Map<OperationId, PublishedOperationContract>();
+  const byId = new Map<string, Readonly<OperationDefinition>>();
+  const descriptions = new Map<string, PublishedOperationContract>();
   const owners = new Map<OperationId, string>();
   const published: PublishedOperationRegistration[] = [];
   for (const definition of definitions) {
@@ -815,13 +815,11 @@ export const makeOperationDispatcher = (input: {
     operationId: string,
     principal: VerifiedPrincipalContext,
   ): PublishedOperationContract | undefined => {
-    const parsedId = OperationIdSchema.safeParse(operationId);
-    if (!parsedId.success) return undefined;
-    const definition = input.registry.resolve(parsedId.data);
+    const definition = input.registry.resolve(operationId);
     if (definition === undefined || !admittedAndVisible(principal, definition.contract)) {
       return undefined;
     }
-    return input.registry.describe(parsedId.data);
+    return input.registry.describe(operationId);
   };
 
   const now = input.now ?? Date.now;
@@ -1115,9 +1113,8 @@ export const makeOperationDispatcher = (input: {
 
   const query: OperationDispatcher['query'] = (request) =>
     emittingDiagnostics(async (record) => {
-      const queryKind = OperationIdSchema.safeParse(request.queryKind);
-      const published = queryKind.success ? input.registry.describe(queryKind.data) : undefined;
-      const definition = queryKind.success ? input.registry.resolve(queryKind.data) : undefined;
+      const published = input.registry.describe(request.queryKind);
+      const definition = input.registry.resolve(request.queryKind);
       if (
         published === undefined ||
         definition === undefined ||
@@ -1262,15 +1259,13 @@ export const describeScopedOperation = (
   principal: VerifiedPrincipalContext,
   activations: readonly CapabilityActivationRecord[],
 ): ScopedOperationDescription | undefined => {
-  const parsedId = OperationIdSchema.safeParse(operationId);
-  if (!parsedId.success) return undefined;
-  const definition = registry.resolve(parsedId.data);
-  const published = registry.describe(parsedId.data);
+  const definition = registry.resolve(operationId);
+  const published = registry.describe(operationId);
   if (definition === undefined || published === undefined) return undefined;
   const availability = assessOperationAvailability(principal, definition.contract, activations);
   if (availability.kind === 'hidden') return undefined;
   return {
-    operationId: parsedId.data,
+    operationId: definition.contract.operationId,
     availability: availability.kind,
     restoringUnit: availability.restoringUnit,
     blocker: availability.blocker,

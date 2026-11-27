@@ -135,11 +135,12 @@ const readUnlockPassphrase = (descriptor: number): Secret | undefined => {
       const read = readSync(descriptor, buffer, length, buffer.length - length, null);
       if (read === 0) break;
       length += read;
-      if (length > unlockPassphraseReadLimit) return undefined;
+      if (length > unlockPassphraseReadLimit)
+        throw new RangeError(
+          `The unlock passphrase is longer than ${String(unlockPassphraseReadLimit)} bytes`,
+        );
     }
     return length === 0 ? undefined : Secret.adopt(Uint8Array.from(buffer.subarray(0, length)));
-  } catch {
-    return undefined;
   } finally {
     buffer.fill(0);
     closeUnlockDescriptor(descriptor);

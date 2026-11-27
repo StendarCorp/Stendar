@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { Effect } from 'effect';
 import { z } from 'zod';
 import { METHOD_CLASSES, SESSION_METHOD_CLASSES } from '../../contracts/domain-envelopes.js';
@@ -7,6 +7,7 @@ import {
   canonicalJsonBytes,
   canonicalJsonStringify,
   parseJsonAnySpelling,
+  signedCursors,
 } from '../../contracts/index.js';
 import { generatedIdCheck, sqlList } from '../../contracts/persistence-checks.js';
 import { readHumanAuthority } from '../../identity/assembly.js';
@@ -878,19 +879,28 @@ type PositionCursor = z.infer<typeof PositionCursorSchema>;
 const encodeOpaque = (claims: object): string =>
   Buffer.from(canonicalJsonStringify(claims), 'utf8').toString('base64url');
 
-const decodeOpaque = (token: string): unknown => {
-  if (!/^[A-Za-z0-9_-]+$/u.test(token)) return undefined;
-  try {
-    return parseJsonAnySpelling(Buffer.from(token, 'base64url').toString('utf8'));
-  } catch {
-    return undefined;
-  }
-};
+const invalidPosition = { kind: 'invalid' } as const;
 
-const decodePosition = (token: string, human: HumanId): PositionCursor | undefined => {
-  const parsed = PositionCursorSchema.safeParse(decodeOpaque(token));
-  if (!parsed.success || parsed.data.human !== humanBinding(human)) return undefined;
-  return encodeOpaque(parsed.data) === token ? parsed.data : undefined;
+const decodePosition = (
+  token: string,
+  human: HumanId,
+): { readonly kind: 'position'; readonly position: PositionCursor } | typeof invalidPosition => {
+  if (!/^[A-Za-z0-9_-]+$/u.test(token)) return invalidPosition;
+  let decoded: unknown;
+  try {
+    decoded = parseJsonAnySpelling(Buffer.from(token, 'base64url').toString('utf8'));
+  } catch {
+    return invalidPosition;
+  }
+  const parsed = PositionCursorSchema.safeParse(decoded);
+  if (
+    !parsed.success ||
+    parsed.data.human !== humanBinding(human) ||
+    encodeOpaque(parsed.data) !== token
+  ) {
+    return invalidPosition;
+  }
+  return { kind: 'position', position: parsed.data };
 };
 
 const listedAssignment = (record: ProposalAssignmentRecord): ListedProposalAssignment => ({
@@ -921,8 +931,12 @@ export const listActiveProposalAssignmentsForHuman = (
   ) {
     return { kind: 'invalid-request' };
   }
-  const position = input.cursor === null ? null : decodePosition(input.cursor, input.humanId);
-  if (position === undefined) return { kind: 'invalid-request' };
+  let position: PositionCursor | null = null;
+  if (input.cursor !== null) {
+    const decoded = decodePosition(input.cursor, input.humanId);
+    if (decoded.kind === 'invalid') return { kind: 'invalid-request' };
+    position = decoded.position;
+  }
   const rows = input.access.queryRows(
     context,
     `SELECT ${recordColumns} FROM ${assignmentsTable} WHERE assigned_human_id = ? AND status = 'active' AND (? IS NULL OR assigned_at < ? OR (assigned_at = ? AND action_id < ?)) ORDER BY assigned_at DESC, action_id DESC LIMIT ?`,
@@ -956,42 +970,12 @@ export const createProposalAssignmentReader = (input: {
   readonly access: ProposalPersistenceAccess;
   readonly now: () => number;
 }) => {
-  const cursorKey = randomBytes(32);
-  const seal = (human: HumanId, payload: string): Buffer =>
-    createHmac('sha256', cursorKey)
-      .update(humanBinding(human))
-      .update('.')
-      .update(payload)
-      .digest();
-  const sealCursor = (human: HumanId, cursor: string, now: number): string => {
-    const payload = Buffer.from(
-      canonicalJsonStringify({ cursor, expiresAt: now + listCursorWindowMilliseconds }),
-      'utf8',
-    ).toString('hex');
-    return `${payload}.${seal(human, payload).toString('hex')}`;
-  };
-  const openCursor = (human: HumanId, token: string, now: number): string | undefined => {
-    const separator = token.indexOf('.');
-    if (separator <= 0 || separator !== token.lastIndexOf('.')) return undefined;
-    const payload = token.slice(0, separator);
-    const provided = Buffer.from(token.slice(separator + 1), 'utf8');
-    const expected = Buffer.from(seal(human, payload).toString('hex'), 'utf8');
-    if (provided.byteLength !== expected.byteLength || !timingSafeEqual(provided, expected)) {
-      return undefined;
-    }
-    const claims = z
-      .object({ cursor: z.string().min(1), expiresAt: z.number().int() })
-      .strict()
-      .safeParse(parseJsonAnySpelling(Buffer.from(payload, 'hex').toString('utf8')));
-    if (
-      !claims.success ||
-      claims.data.expiresAt <= now ||
-      claims.data.expiresAt > now + listCursorWindowMilliseconds
-    ) {
-      return undefined;
-    }
-    return claims.data.cursor;
-  };
+  const cursors = signedCursors({
+    claims: z
+      .object({ cursor: z.string().min(1), binding: z.string(), expiresAt: z.number().int() })
+      .strict(),
+    windowMilliseconds: listCursorWindowMilliseconds,
+  });
   return {
     list: (request: {
       readonly humanId: HumanId;
@@ -1003,10 +987,16 @@ export const createProposalAssignmentReader = (input: {
         if (!Number.isSafeInteger(now)) {
           return Effect.succeed({ kind: 'invalid-request' } satisfies ProposalAssignmentPage);
         }
-        const cursor =
-          request.cursor === null ? null : openCursor(request.humanId, request.cursor, now);
-        if (cursor === undefined) {
-          return Effect.succeed({ kind: 'invalid-request' } satisfies ProposalAssignmentPage);
+        let cursor: string | null = null;
+        if (request.cursor !== null) {
+          const opened = cursors.open(request.cursor, now);
+          if (
+            opened.kind === 'invalid' ||
+            opened.claims.binding !== humanBinding(request.humanId)
+          ) {
+            return Effect.succeed({ kind: 'invalid-request' } satisfies ProposalAssignmentPage);
+          }
+          cursor = opened.claims.cursor;
         }
         return input.resource.read((context) =>
           Effect.try({
@@ -1018,7 +1008,14 @@ export const createProposalAssignmentReader = (input: {
                 limit: request.limit,
               });
               if (page.kind !== 'listed' || page.nextCursor === null) return page;
-              return { ...page, nextCursor: sealCursor(request.humanId, page.nextCursor, now) };
+              return {
+                ...page,
+                nextCursor: cursors.seal({
+                  cursor: page.nextCursor,
+                  binding: humanBinding(request.humanId),
+                  expiresAt: now + listCursorWindowMilliseconds,
+                }),
+              };
             },
             catch: (cause) =>
               cause instanceof StorageTransactionError

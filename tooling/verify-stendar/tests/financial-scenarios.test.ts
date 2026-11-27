@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { scenarioDeclarationFailures } from '../src/runner.js';
 import { productionScenarios } from '../src/scenarios/registry.js';
+import { unparsed } from '../src/scenario-support.js';
 import {
   exchangeLifecycleInvariants,
   exchangeLifecycleScenario,
@@ -835,6 +836,11 @@ const decisionP4 = `act_${'f'.repeat(32)}`;
 const reviewedP3 = detailedAction(decisionP3, 'succeeded', { version: 5, ...filledFourOnce });
 const reviewedP4 = detailedAction(decisionP4, 'denied', { version: 2, terminalCause: 'rejected' });
 
+const passingDecided = [
+  { actionId: decisionP3, outcome: 'approved_once' },
+  { actionId: decisionP4, outcome: 'rejected' },
+];
+
 const passingDecision: ProposalDecisionObservation = {
   initialAuditVerified: true,
   p1: {
@@ -853,10 +859,7 @@ const passingDecision: ProposalDecisionObservation = {
   p2: { rejectKind: 'decided', read: rejectedP2 },
   review: {
     kind: 'reviewed',
-    decided: [
-      { actionId: decisionP3, outcome: 'approved_once' },
-      { actionId: decisionP4, outcome: 'rejected' },
-    ],
+    decided: passingDecided,
     p3: { id: decisionP3, final: reviewedP3 },
     p4: { id: decisionP4, read: reviewedP4 },
   },
@@ -1010,7 +1013,7 @@ const failingDecision: readonly {
       ...passingDecision,
       review: {
         ...passingDecision.review,
-        decided: passingDecision.review.decided?.slice(0, 1) ?? null,
+        decided: passingDecided.slice(0, 1),
       },
     },
     detail: 'proposals review decided',
@@ -1064,7 +1067,7 @@ const failingDecision: readonly {
       ...passingDecision,
       review: {
         ...passingDecision.review,
-        decided: [...(passingDecision.review.decided ?? [])].reverse(),
+        decided: [...passingDecided].reverse(),
       },
     },
     detail: 'proposals review decided',
@@ -2242,8 +2245,15 @@ const failingMcp: readonly {
   },
   {
     id: 'mcp-exchange-human-runs-named-decision-command',
-    observation: withExchange({ decision: { kind: 'ran', printed: 'exit 2', actionId: null } }),
+    observation: withExchange({ decision: { kind: 'ran', printed: 'exit 2', actionId: unparsed } }),
     detail: 'printed exit 2, expected decided',
+  },
+  {
+    id: 'mcp-exchange-human-runs-named-decision-command',
+    observation: withExchange({
+      decision: { kind: 'ran', printed: 'decided', actionId: unparsed },
+    }),
+    detail: `human decided nothing readable, expected the proposed action ${proposedActionId}`,
   },
   {
     id: 'mcp-exchange-human-runs-named-decision-command',

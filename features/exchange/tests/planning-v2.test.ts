@@ -22,6 +22,7 @@ import {
   type ExchangePlanningContext,
   type ExchangeProviderPreview,
   type ExchangeQuote,
+  type ExchangeQuoteRead,
   type ExchangeReadinessEntry,
 } from '@stendar/feature-exchange';
 import { planExchangeV2 } from '../src/planning-v2.js';
@@ -114,6 +115,9 @@ const parityRuleReader = (parityEnabled: boolean) => {
   return { reader, requests };
 };
 
+const quoteRead = (quote: ExchangeQuote | null): ExchangeQuoteRead =>
+  quote === null ? { kind: 'unavailable' } : { kind: 'quote', quote };
+
 const btcQuote = ExchangeQuoteSchema.parse({
   instrumentId: 'BTC-USD',
   bid: '59990',
@@ -143,7 +147,7 @@ const connectionBinding = ({
     quote: () =>
       Effect.sync(() => {
         events.push('quote');
-        return btcQuote;
+        return { kind: 'quote' as const, quote: btcQuote };
       }),
     observe: () => Effect.die(new Error('planning never observes')),
     submit: () => Effect.die(new Error('planning never submits')),
@@ -173,7 +177,7 @@ const venueBinding = (events: string[]): ExchangeExecutionBinding => ({
   quote: () =>
     Effect.sync(() => {
       events.push('quote');
-      return null;
+      return { kind: 'unavailable' as const };
     }),
   observe: () => Effect.die(new Error('planning never observes')),
   submit: () => Effect.die(new Error('planning never submits')),
@@ -788,7 +792,7 @@ describe('version 2 exchange planning on a static binding', () => {
 
   const quotingVenue = (quote: ExchangeQuote | null): ExchangeExecutionBinding => ({
     ...venueBinding([]),
-    quote: () => Effect.succeed(quote),
+    quote: () => Effect.succeed(quoteRead(quote)),
   });
   const vtkQuote = ExchangeQuoteSchema.parse({
     instrumentId: 'VTK-USD',
@@ -819,6 +823,14 @@ describe('version 2 exchange planning on a static binding', () => {
       const result = planned(await prepare({ binding: quotingVenue(quote), input: venueLimitBuy }));
       expect(result.preview).toMatchObject({ estimatedPrice: null, quoteObservedAt: null });
     }
+  });
+
+  it('blocks a buy with QUOTE_UNAVAILABLE when the venue answers a quote that cannot be read', async () => {
+    const result = await prepare({
+      binding: { ...venueBinding([]), quote: () => Effect.succeed({ kind: 'malformed' }) },
+      input: venueLimitBuy,
+    });
+    expect(result).toMatchObject({ kind: 'blocked', blocker: { code: 'QUOTE_UNAVAILABLE' } });
   });
 
   it('gives two plans from the same input and time with different quotes the same digest and different previews', async () => {
@@ -1085,7 +1097,7 @@ describe('version 2 exchange planning values a sell at no less than the venue bi
     for (const quote of [null, otherInstrument]) {
       const { binding } = connectionBinding({ events: [] });
       const preparation = await prepare({
-        binding: { ...binding, quote: () => Effect.succeed(quote) },
+        binding: { ...binding, quote: () => Effect.succeed(quoteRead(quote)) },
         input: btcLimitSell('0.01', '59000'),
       });
       expect(preparation).toEqual({
@@ -1125,13 +1137,15 @@ describe('version 2 exchange planning values a sell at no less than the venue bi
           ...venueBinding([]),
           quote: () =>
             Effect.succeed(
-              ExchangeQuoteSchema.parse({
-                instrumentId: 'VTK-USD',
-                bid: '1.01',
-                ask: '1.03',
-                observedAt: '2026-11-14T14:59:30.000Z',
-                sourceSequence: 7,
-              }),
+              quoteRead(
+                ExchangeQuoteSchema.parse({
+                  instrumentId: 'VTK-USD',
+                  bid: '1.01',
+                  ask: '1.03',
+                  observedAt: '2026-11-14T14:59:30.000Z',
+                  sourceSequence: 7,
+                }),
+              ),
             ),
         },
         controls: null,

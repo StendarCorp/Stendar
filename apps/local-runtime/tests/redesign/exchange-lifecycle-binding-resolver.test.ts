@@ -199,14 +199,17 @@ const venue = () => {
         Effect.sync(() => {
           calls.quotes.push(access.bindingId);
           return script.quoteAvailable
-            ? ExchangeQuoteSchema.parse({
-                instrumentId: 'VTK-USD',
-                bid: '0.99',
-                ask: '1',
-                observedAt: iso(financialStart),
-                sourceSequence: 1,
-              })
-            : null;
+            ? {
+                kind: 'quote' as const,
+                quote: ExchangeQuoteSchema.parse({
+                  instrumentId: 'VTK-USD',
+                  bid: '0.99',
+                  ask: '1',
+                  observedAt: iso(financialStart),
+                  sourceSequence: 1,
+                }),
+              }
+            : { kind: 'unavailable' as const };
         }),
       observe: () => Effect.succeed(null),
       submit: (access) =>

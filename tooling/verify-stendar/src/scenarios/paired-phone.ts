@@ -144,13 +144,19 @@ const devicesSchema = z
   })
   .loose();
 
-const parsedLine = (line: string): unknown => {
+type PrintedLine =
+  | { readonly kind: 'json'; readonly value: unknown }
+  | { readonly kind: 'not-json' };
+
+const notJson: PrintedLine = { kind: 'not-json' };
+
+const parsedLine = (line: string): PrintedLine => {
   const text = line.trim();
-  if (text.length === 0) return undefined;
+  if (text.length === 0) return notJson;
   try {
-    return JSON.parse(text);
+    return { kind: 'json', value: JSON.parse(text) };
   } catch {
-    return undefined;
+    return notJson;
   }
 };
 
@@ -158,10 +164,19 @@ const lastPrinted = (stdout: string): unknown =>
   stdout
     .split('\n')
     .flatMap((line) => {
-      const value = parsedLine(line);
-      return value === undefined ? [] : [value];
+      const printed = parsedLine(line);
+      return printed.kind === 'json' ? [printed.value] : [];
     })
     .at(-1);
+
+const printedDevices = (output: CommandOutput) =>
+  devicesSchema.safeParse(lastPrinted(output.stdout)).data?.devices;
+
+export const noStoredPhoneFailures = (devices: CommandOutput, stored: string): string[] => {
+  const listed = printedDevices(devices);
+  if (listed === undefined) return ['relay devices list printed no readable list'];
+  return listed.length === 0 ? [] : [stored];
+};
 
 const withoutColorCodes = (row: string): string => row.replace(colorCodePattern, '');
 
@@ -523,9 +538,9 @@ const servedFailures = (input: {
   readonly channelId: string;
 }): string[] => {
   const phones = input.status.status?.phones ?? [];
-  const devices = devicesSchema.safeParse(lastPrinted(input.devices.stdout)).data?.devices ?? [];
+  const devices = printedDevices(input.devices);
   const listed = phones.find((phone) => phone.channelId === input.channelId);
-  const device = devices.find((entry) => entry.channelId === input.channelId);
+  const device = devices?.find((entry) => entry.channelId === input.channelId);
   return [
     ...exitFailures(input.status.result, 0),
     ...exitFailures(input.devices, 0),
@@ -539,7 +554,7 @@ const servedFailures = (input: {
     ...(listed?.connected === true && listed.lastContactAt !== null
       ? []
       : ['relay status did not show the phone connected with a last contact time']),
-    ...(devices.length === 1 && device?.state === 'active'
+    ...(devices?.length === 1 && device?.state === 'active'
       ? []
       : ['relay devices list did not show that one active paired phone']),
   ];
@@ -577,8 +592,6 @@ interface RevokeObservation {
 
 const revokedFailures = (observation: RevokeObservation, channelId: string): string[] => {
   const changed = changedSchema.safeParse(lastPrinted(observation.revoke.stdout)).data;
-  const devices =
-    devicesSchema.safeParse(lastPrinted(observation.devices.stdout)).data?.devices ?? [];
   return [
     ...exitFailures(observation.revoke, 0),
     ...exitFailures(observation.beforeRefusal.result, 0),
@@ -594,7 +607,7 @@ const revokedFailures = (observation: RevokeObservation, channelId: string): str
     ...(observation.status.status?.phones.length === 0
       ? []
       : ['relay status still lists a paired phone']),
-    ...(devices.length === 0 ? [] : ['relay devices list still shows a paired phone']),
+    ...noStoredPhoneFailures(observation.devices, 'relay devices list still shows a paired phone'),
   ];
 };
 
@@ -606,7 +619,6 @@ const declinedFailures = (input: {
   readonly devices: CommandOutput;
 }): string[] => {
   const declined = declinedSchema.safeParse(lastPrinted(input.pairing.run?.stdout ?? '')).data;
-  const devices = devicesSchema.safeParse(lastPrinted(input.devices.stdout)).data?.devices ?? [];
   return [
     ...(input.pairing.detail === undefined ? [] : [input.pairing.detail]),
     ...(input.pairing.run === undefined ? [] : exitFailures(input.pairing.run, declinedExitCode)),
@@ -625,7 +637,7 @@ const declinedFailures = (input: {
     ...refusalFailures('the cancelled pairing code', input.rejoined),
     ...relayLinkIdleFailures(input.status, 'once the cancelled pairing code had been refused'),
     ...exitFailures(input.status.result, 0),
-    ...(devices.length === 0 ? [] : ['a declined pairing stored a phone']),
+    ...noStoredPhoneFailures(input.devices, 'a declined pairing stored a phone'),
   ];
 };
 

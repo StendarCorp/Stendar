@@ -10,7 +10,13 @@ import { z } from 'zod';
 
 import { delay } from '../bounded-io.js';
 import { readComposedLiveness } from '../composed-client.js';
-import { failed, passed, verifierSetupArguments } from '../scenario-support.js';
+import {
+  failed,
+  passed,
+  isUnparsed,
+  unparsed,
+  verifierSetupArguments,
+} from '../scenario-support.js';
 import type { CommandOutput } from '../product-command.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 import { builtCliEntry, builtDaemonEntry } from '../types.js';
@@ -46,19 +52,23 @@ const healthyCauses = ['trust_record_valid', 'running', 'enrolled'] as const;
 const doctorReportOf = (run: {
   readonly status: number | null;
   readonly stdout: string;
-}): DoctorReport | undefined => {
+}): DoctorReport | typeof unparsed => {
   let parsed: unknown;
   try {
     parsed = JSON.parse(run.stdout);
   } catch {
-    return undefined;
+    return unparsed;
   }
-  if (run.status === 0) return doctorReportSchema.safeParse(parsed).data;
-  return doctorEnvelopeSchema.safeParse(parsed).data?.result;
+  if (run.status === 0) {
+    const report = doctorReportSchema.safeParse(parsed);
+    return report.success ? report.data : unparsed;
+  }
+  const envelope = doctorEnvelopeSchema.safeParse(parsed);
+  return envelope.success ? envelope.data.result : unparsed;
 };
 
-const refusedLogin = (report: DoctorReport | undefined): boolean =>
-  report?.parts.some((part) => part.cause === 'login_refused') === true;
+const refusedLogin = (report: DoctorReport | typeof unparsed): boolean =>
+  !isUnparsed(report) && report.parts.some((part) => part.cause === 'login_refused');
 
 const doctorVerdict = async (input: {
   readonly run: { readonly status: number | null; readonly stdout: string };
@@ -69,7 +79,7 @@ const doctorVerdict = async (input: {
   const id = 'daemon-doctor-trust-match';
   if (input.run.status !== 0) return failed(id, `doctor exited ${String(input.run.status)}`);
   const report = doctorReportOf(input.run);
-  if (report === undefined) return failed(id, 'doctor did not print a doctor report');
+  if (isUnparsed(report)) return failed(id, 'doctor did not print a doctor report');
   const missing = healthyCauses.filter(
     (cause) => !report.parts.some((part) => part.cause === cause),
   );
@@ -120,12 +130,11 @@ const createdInstallation = (status: CommandOutput): InvariantResult => {
 const custodyInstallation = 'custody-installation';
 const rejectionExitCode = 2;
 
-const lastJsonLine = (stdout: string): object | undefined => {
+const lastJsonLine = (stdout: string): unknown => {
   try {
-    const parsed: unknown = JSON.parse(stdout.trim().split('\n').at(-1) ?? '');
-    return typeof parsed === 'object' && parsed !== null ? parsed : undefined;
+    return JSON.parse(stdout.trim().split('\n').at(-1) ?? '');
   } catch {
-    return undefined;
+    return unparsed;
   }
 };
 
@@ -136,7 +145,10 @@ const fieldOf = (value: unknown, field: string): unknown =>
 
 const resultKind = (stdout: string): unknown => {
   const parsed = lastJsonLine(stdout);
-  return fieldOf(parsed !== undefined && 'result' in parsed ? parsed.result : parsed, 'kind');
+  return fieldOf(
+    typeof parsed === 'object' && parsed !== null && 'result' in parsed ? parsed.result : parsed,
+    'kind',
+  );
 };
 
 const daemonRunState = (stdout: string): unknown => fieldOf(lastJsonLine(stdout), 'runState');

@@ -65,20 +65,24 @@ export const agentRemoteTokenDigest = (token: string): string =>
 export const formatAgentRemoteTokenRecord = (record: AgentRemoteTokenRecord): string =>
   `${JSON.stringify(AgentRemoteTokenRecordSchema.parse(record))}\n`;
 
-export const parseAgentRemoteTokenRecord = (
-  contents: string,
-): AgentRemoteTokenRecord | undefined => {
+export type ParsedAgentRemoteTokenRecord =
+  | { readonly kind: 'record'; readonly record: AgentRemoteTokenRecord }
+  | { readonly kind: 'malformed' };
+
+const malformedRecord: ParsedAgentRemoteTokenRecord = { kind: 'malformed' };
+
+export const parseAgentRemoteTokenRecord = (contents: string): ParsedAgentRemoteTokenRecord => {
   let parsed: unknown;
   try {
     parsed = parseJsonAnySpelling(contents);
   } catch {
-    return undefined;
+    return malformedRecord;
   }
   const result = AgentRemoteTokenRecordSchema.safeParse(parsed);
-  if (!result.success) return undefined;
+  if (!result.success) return malformedRecord;
   return Date.parse(result.data.expiresAt) > Date.parse(result.data.createdAt)
-    ? result.data
-    : undefined;
+    ? { kind: 'record', record: result.data }
+    : malformedRecord;
 };
 
 export type AgentRemoteTokenCheck = 'accepted' | 'mismatch' | 'expired';

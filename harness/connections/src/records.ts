@@ -159,16 +159,24 @@ export interface ConnectionListing {
   readonly unreadable: readonly string[];
 }
 
-const readableConnection = (row: Readonly<Record<string, unknown>>): ConnectionRecord | null => {
+type StoredConnection =
+  | { readonly kind: 'readable'; readonly record: ConnectionRecord }
+  | { readonly kind: 'unreadable'; readonly connectionId: string };
+
+const storedConnection = (row: Readonly<Record<string, unknown>>): StoredConnection => {
+  const connectionId = typeof row.connection_id === 'string' ? row.connection_id : 'unknown';
   try {
-    return parseStored(
-      'connection',
-      typeof row.connection_id === 'string' ? row.connection_id : 'unknown',
-      ConnectionRecordSchema,
-      connectionFromRow(row),
-    );
+    return {
+      kind: 'readable',
+      record: parseStored(
+        'connection',
+        connectionId,
+        ConnectionRecordSchema,
+        connectionFromRow(row),
+      ),
+    };
   } catch {
-    return null;
+    return { kind: 'unreadable', connectionId };
   }
 };
 
@@ -183,12 +191,9 @@ export const listConnectionsForBinding = (
     `SELECT ${connectionColumns} FROM ${CONNECTIONS_TABLES.records} ORDER BY created_at, connection_id`,
     [],
   )) {
-    const record = readableConnection(row);
-    if (record === null) {
-      unreadable.push(typeof row.connection_id === 'string' ? row.connection_id : 'unknown');
-    } else {
-      readable.push(record);
-    }
+    const stored = storedConnection(row);
+    if (stored.kind === 'unreadable') unreadable.push(stored.connectionId);
+    else readable.push(stored.record);
   }
   return { readable, unreadable };
 };

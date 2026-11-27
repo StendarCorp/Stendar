@@ -3103,6 +3103,33 @@ describe('stendar_plan_propose approval card', () => {
     });
   });
 
+  it('proposes again and asks on a fresh card when the call returns a card state this server did not issue', async () => {
+    const ready = cardServer();
+    const { client, asked } = await connectCardClient(ready.config, {
+      action: 'accept',
+      content: { decision: 'approve' },
+    });
+
+    const echoed = {
+      name: 'stendar_plan_propose',
+      arguments: PROPOSE_INPUT,
+      requestState: 'a-card-state-this-server-did-not-issue',
+    };
+    const result = await client.callTool(echoed);
+
+    expect(result.isError).not.toBe(true);
+    expect(asked).toHaveLength(1);
+    expect(result.structuredContent).toMatchObject({
+      outcome: 'succeeded',
+      card: { kind: 'decided', outcome: 'approved_once' },
+    });
+    expect(operationIdsOf(ready.daemon.requests)).toEqual([
+      'action.propose',
+      'authority.proposal-card.read',
+      'authority.proposal-card.answer',
+    ]);
+  });
+
   it('shows no card for an action that runs at once', async () => {
     const ready = proposingServer();
     const { client, asked } = await connectCardClient(ready.config, {

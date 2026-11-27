@@ -30,7 +30,7 @@ import {
   writeScratchJson,
   type AgentSession,
 } from '../financial-support.js';
-import { verdict } from '../scenario-support.js';
+import { isUnparsed, unparsed, verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 import { builtCliEntry, builtVerificationDaemonEntry } from '../types.js';
 
@@ -108,7 +108,7 @@ export interface MessagingDisconnectObservation {
   readonly disconnectExitCode: number | null;
   readonly disconnectKind: string;
   readonly noticeAfterDisconnect: MessagingNoticeObservation | null;
-  readonly channelsAfter: number | null;
+  readonly channelsAfter: number | typeof unparsed | null;
   readonly handlesLeft: number | null;
   readonly laterTapAnswered: boolean;
   readonly stateAfterLaterTap: string | null;
@@ -226,7 +226,7 @@ const messagingStatus = async (context: ScenarioContext) => {
   const channels = channelsSchema.safeParse(output);
   return {
     evidence: commandEvidence(result),
-    channel: channels.success ? (channels.data.channels[0] ?? null) : null,
+    channel: channels.success ? (channels.data.channels[0] ?? null) : unparsed,
   };
 };
 
@@ -573,7 +573,7 @@ const enrolledNotices = (record: TelegramFixtureRecord): readonly MessagingNotic
 const proposeAndDecide = async (
   context: ScenarioContext,
   telegram: NonNullable<ScenarioContext['telegram']>,
-  channelState: string | undefined,
+  channelState: string | null,
 ): Promise<{
   readonly notice: MessagingDecisionObservation['proposalNotice'];
   readonly session: AgentSession | null;
@@ -682,7 +682,7 @@ export const enrolledMessages = async (
     projection: ReturnType<typeof createMessagingObserverProjection>;
     previousMessageId: number;
     phase?: 'observer' | 'before_token_replace';
-    channel?: Readonly<Record<string, unknown>> | null;
+    channel?: Readonly<Record<string, unknown>> | null | typeof unparsed;
   },
 ): Promise<readonly FixtureMessage[]> => {
   const startedAt = capture === undefined ? 0 : Date.now();
@@ -794,7 +794,7 @@ export const createMessagingObserverProjection = (
       startedAt: number;
       finishedAt: number;
       phase?: 'observer' | 'before_token_replace' | undefined;
-      channel?: Readonly<Record<string, unknown>> | null | undefined;
+      channel?: Readonly<Record<string, unknown>> | null | typeof unparsed | undefined;
     }): void => {
       sequence += 1;
       clockUncertain ||=
@@ -823,7 +823,7 @@ export const createMessagingObserverProjection = (
           throw new Error('invalid fixture condition');
         webhookPresent = record.conditions.webhookUrl !== null;
         if (phase === 'before_token_replace') {
-          if (channel === undefined || channel === null) {
+          if (channel === undefined || channel === null || isUnparsed(channel)) {
             runtimeConflict = { kind: 'unavailable' };
             uncertain = true;
           } else {
@@ -972,17 +972,16 @@ const exportedAudit = async (
     .object({ exportFileReference: z.string() })
     .loose()
     .safeParse(JSON.parse(exported.stdout || '{}'));
-  if (exported.status !== 0 || !reference.success) return [];
+  if (exported.status !== 0 || !reference.success) {
+    throw new Error('stendar audit export did not name an export file');
+  }
   return readFileSync(
     join(context.scratchRoot, 'state', 'audit-exports', reference.data.exportFileReference),
     'utf8',
   )
     .split('\n')
     .filter((line) => line.length > 0)
-    .flatMap((line) => {
-      const parsed = exportedRecordSchema.safeParse(JSON.parse(line));
-      return parsed.success ? [parsed.data] : [];
-    });
+    .map((line) => exportedRecordSchema.parse(JSON.parse(line)));
 };
 
 const submitsFor = async (context: ScenarioContext, actionId: string): Promise<number> =>
@@ -1258,13 +1257,24 @@ const emptyConflict: MessagingConflictObservation = {
   terminalCause: null,
 };
 
-const conflictReasonOf = (channel: Readonly<Record<string, unknown>> | null): string | null => {
+const conflictReasonOf = (
+  channel: Readonly<Record<string, unknown>> | null | typeof unparsed,
+): string | null => {
+  if (isUnparsed(channel)) return 'unparsed';
+  if (channel?.conflict === undefined || channel.conflict === null) return null;
   const conflict = z
     .object({ kind: z.string(), reason: z.string().optional() })
     .loose()
-    .safeParse(channel?.conflict);
-  if (!conflict.success) return null;
+    .safeParse(channel.conflict);
+  if (!conflict.success) return 'unparsed';
   return conflict.data.kind === 'detected' ? (conflict.data.reason ?? null) : conflict.data.kind;
+};
+
+const channelState = (
+  channel: Readonly<Record<string, unknown>> | null | typeof unparsed,
+): string | null => {
+  if (isUnparsed(channel)) return 'unparsed';
+  return typeof channel?.state === 'string' ? channel.state : null;
 };
 
 const pausedObservationMilliseconds = 5_000;
@@ -1443,7 +1453,7 @@ const disconnectAndTapLater = async (
     disconnectExitCode: disconnected.result.status,
     disconnectKind: commandOutputKind(disconnected) ?? 'unparsed',
     noticeAfterDisconnect: noticeOf(edited ?? undefined),
-    channelsAfter: channels.success ? channels.data.channels.length : null,
+    channelsAfter: channels.success ? channels.data.channels.length : unparsed,
     handlesLeft: audit.some((record) => record.eventType === 'messaging.channel.disconnected')
       ? handlesLeftIn(audit)
       : null,
@@ -1503,7 +1513,7 @@ const runMessagingDecision = async (
     context.writeEvidence('messaging-02-status-after-stranger.json', afterStranger.evidence);
     stranger = {
       updateConfirmed: confirmed === true,
-      stateAfter: afterStranger.channel?.state ?? null,
+      stateAfter: channelState(afterStranger.channel),
     };
     await telegram.sendStart({ user: enrolledUser.name, payload: startLink.code });
   }
@@ -1517,7 +1527,7 @@ const runMessagingDecision = async (
     JSON.stringify(record.requests.map((request) => request.method)),
   );
   const repliesSent = record.counters.sendMessage ?? 0;
-  const proposed = await proposeAndDecide(context, telegram, afterConfirm.channel?.state);
+  const proposed = await proposeAndDecide(context, telegram, channelState(afterConfirm.channel));
   const decisions = await decideFromTelegram(context, telegram, proposed.session);
   const restart = await decideAfterRestart(context, telegram, proposed.session);
   const conflict = await pauseOnWebhookAndReplaceToken(context, telegram, proposed.session);
@@ -1534,8 +1544,10 @@ const runMessagingDecision = async (
     connectExitCode: connected.status,
     connectFinalKind: lastLineKind(connected.stdout),
     statusAfterConfirm: {
-      state: afterConfirm.channel?.state ?? null,
-      lastSuccessfulPollAt: afterConfirm.channel?.lastSuccessfulPollAt ?? null,
+      state: channelState(afterConfirm.channel),
+      lastSuccessfulPollAt: isUnparsed(afterConfirm.channel)
+        ? 'unparsed'
+        : (afterConfirm.channel?.lastSuccessfulPollAt ?? null),
     },
     repliesSent,
     proposalNotice: proposed.notice,

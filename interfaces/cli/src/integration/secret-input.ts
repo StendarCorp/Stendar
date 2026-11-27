@@ -361,11 +361,15 @@ export type DescriptorStats = Pick<
   'isFile' | 'isFIFO' | 'isSocket' | 'dev' | 'ino' | 'mode' | 'rdev'
 >;
 
+export type DescriptorListing =
+  | { readonly kind: 'listed'; readonly descriptors: readonly number[] }
+  | { readonly kind: 'unlisted' };
+
 export interface DescriptorFacts {
   readonly platform: NodeJS.Platform;
   readonly openedAtClaim: ReadonlyMap<number, DescriptorIdentity> | undefined;
   readonly stat: (fd: number) => DescriptorStats;
-  readonly openDescriptors: () => readonly number[] | undefined;
+  readonly openDescriptors: () => DescriptorListing;
   readonly writable: (fd: number) => boolean;
   readonly pipeListing: () => string | undefined;
 }
@@ -391,21 +395,22 @@ const sameIdentity = (left: DescriptorIdentity, right: DescriptorIdentity): bool
   (left.mode & constants.S_IFMT) === (right.mode & constants.S_IFMT) &&
   left.rdev === right.rdev;
 
-const listOpenDescriptors = (): readonly number[] | undefined => {
+const listOpenDescriptors = (): DescriptorListing => {
   try {
-    return readdirSync(openDescriptorDirectory)
+    const descriptors = readdirSync(openDescriptorDirectory)
       .filter((entry) => /^\d+$/u.test(entry))
       .map(Number);
+    return { kind: 'listed', descriptors };
   } catch {
-    return undefined;
+    return { kind: 'unlisted' };
   }
 };
 
 const snapshotOpenDescriptors = (): ReadonlyMap<number, DescriptorIdentity> | undefined => {
-  const descriptors = listOpenDescriptors();
-  if (descriptors === undefined) return undefined;
+  const listing = listOpenDescriptors();
+  if (listing.kind === 'unlisted') return undefined;
   const snapshot = new Map<number, DescriptorIdentity>();
-  for (const fd of descriptors) {
+  for (const fd of listing.descriptors) {
     try {
       snapshot.set(fd, identityOf(fstatSync(fd)));
     } catch {
@@ -504,15 +509,17 @@ const darwinPipeWrittenHere = (fd: number, listing: string | undefined): boolean
   return false;
 };
 
-const sameInodePipeWrittenHere = (
+type PipeWriters = 'written-here' | 'not-written-here' | 'unchecked';
+
+const sameInodePipeWriters = (
   fd: number,
   pipe: DescriptorStats,
   facts: ProcessDescriptors,
-): boolean => {
-  if (facts.writable(fd)) return true;
-  const descriptors = facts.openDescriptors();
-  if (descriptors === undefined) return true;
-  for (const other of descriptors) {
+): PipeWriters => {
+  if (facts.writable(fd)) return 'written-here';
+  const listing = facts.openDescriptors();
+  if (listing.kind === 'unlisted') return 'unchecked';
+  for (const other of listing.descriptors) {
     if (other === fd) continue;
     let stats: DescriptorStats;
     try {
@@ -521,10 +528,10 @@ const sameInodePipeWrittenHere = (
       continue;
     }
     if (stats.isFIFO() && stats.dev === pipe.dev && stats.ino === pipe.ino) {
-      if (facts.writable(other)) return true;
+      if (facts.writable(other)) return 'written-here';
     }
   }
-  return false;
+  return 'not-written-here';
 };
 
 const tracksOpenDescriptors = (platform: NodeJS.Platform): boolean =>
@@ -539,8 +546,12 @@ const contentRefusal = (
     return 'The secret input descriptor must name a file, pipe, or socket';
   }
   if (!descriptor.isFIFO()) return undefined;
-  if (sameInodePipeWrittenHere(fd, descriptor, facts)) {
+  const writers = sameInodePipeWriters(fd, descriptor, facts);
+  if (writers === 'written-here') {
     return 'The secret input descriptor names a pipe this process writes';
+  }
+  if (writers === 'unchecked') {
+    return 'The secret input descriptor names a pipe, and the open descriptors of this process cannot be listed to show that it does not write that pipe';
   }
   if (facts.platform === 'darwin' && darwinPipeWrittenHere(fd, facts.pipeListing())) {
     return 'The secret input descriptor names a pipe this process writes';

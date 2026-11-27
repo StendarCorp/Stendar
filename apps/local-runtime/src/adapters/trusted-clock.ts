@@ -10,13 +10,21 @@ const bootIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 
 const readKernelBootId = (): string => readFileSync('/proc/sys/kernel/random/boot_id', 'utf8');
 
-const bootClockEpoch = (readBootId: () => string): string | undefined => {
+type BootClockEpoch =
+  | { readonly kind: 'epoch'; readonly epoch: string }
+  | { readonly kind: 'malformed' }
+  | { readonly kind: 'unreadable' };
+
+const bootClockEpoch = (readBootId: () => string): BootClockEpoch => {
+  let id: string;
   try {
-    const id = readBootId().trim();
-    return bootIdPattern.test(id) ? `boot-monotonic:${id}` : undefined;
+    id = readBootId().trim();
   } catch {
-    return undefined;
+    return { kind: 'unreadable' };
   }
+  return bootIdPattern.test(id)
+    ? { kind: 'epoch', epoch: `boot-monotonic:${id}` }
+    : { kind: 'malformed' };
 };
 
 const nanosecondsPerMillisecond = 1_000_000;
@@ -26,6 +34,6 @@ export const systemClockReadings = (readBootId: () => string = readKernelBootId)
   return {
     monotonicNow: () => Number(process.hrtime.bigint()) / nanosecondsPerMillisecond,
     wallClockNow: () => Date.now(),
-    ...(epoch === undefined ? {} : { monotonicEpoch: epoch }),
+    ...(epoch.kind === 'epoch' ? { monotonicEpoch: epoch.epoch } : {}),
   };
 };

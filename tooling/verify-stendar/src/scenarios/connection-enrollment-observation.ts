@@ -14,13 +14,20 @@ import {
   enroll,
   freshIdentity,
   outputKind,
-  parsedStdoutOrUndefined,
+  observedStdout,
   runHuman,
   trustedClockDeadlineMilliseconds,
   waitForTrustedClock,
   type AgentSession,
 } from '../financial-support.js';
-import { localRuntimeBindings, verdict, verifierUnlockPassphrase } from '../scenario-support.js';
+import {
+  localRuntimeBindings,
+  recordOf,
+  isUnparsed,
+  unparsed,
+  verdict,
+  verifierUnlockPassphrase,
+} from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 import { builtCliEntry, builtVerificationDaemonEntry } from '../types.js';
 import { delay } from '../bounded-io.js';
@@ -77,25 +84,25 @@ export interface ConnectionEnrollmentObservation {
   readonly initialAuditVerified: boolean;
   readonly request: {
     readonly kind: string;
-    readonly state: string | null;
-    readonly humanConnections: number | null;
+    readonly state: string | typeof unparsed;
+    readonly humanConnections: number | typeof unparsed;
   };
   readonly transferRefusal: {
     readonly exitCode: number | null;
     readonly kind: string;
     readonly reason: string | null;
-    readonly requestState: string | null;
-    readonly humanConnections: number | null;
+    readonly requestState: string | typeof unparsed;
+    readonly humanConnections: number | typeof unparsed;
   };
   readonly fulfillment: {
     readonly exitCode: number | null;
     readonly kind: string;
-    readonly transferOverride: boolean | null;
-    readonly warnings: readonly string[];
-    readonly connectionState: string | null;
-    readonly providerAccountRef: string | null;
-    readonly accountKind: string | null;
-    readonly requestState: string | null;
+    readonly transferOverride: boolean | typeof unparsed;
+    readonly warnings: readonly string[] | typeof unparsed;
+    readonly connectionState: string | typeof unparsed;
+    readonly providerAccountRef: string | typeof unparsed;
+    readonly accountKind: string | typeof unparsed;
+    readonly requestState: string | typeof unparsed;
     readonly requestConnectionMatches: boolean;
   };
   readonly enrollmentBalances: readonly BalanceView[];
@@ -182,7 +189,9 @@ const transferRefusalFailures = ({
 ];
 
 const transferOverrideFailures = ({ fulfillment }: ConnectionEnrollmentObservation): string[] =>
-  fulfillment.transferOverride === true && fulfillment.warnings.includes(transferWarning)
+  fulfillment.transferOverride === true &&
+  !isUnparsed(fulfillment.warnings) &&
+  fulfillment.warnings.includes(transferWarning)
     ? []
     : [
         `the connection made with --accept-withdrawal-risk recorded transferOverride ${String(fulfillment.transferOverride)} with warnings ${serialized(fulfillment.warnings)}, expected true with ${transferWarning}`,
@@ -331,7 +340,6 @@ const observationPollMilliseconds = 500;
 const observationWaitMilliseconds = 30_000;
 const fiberSettleMilliseconds = 3_000;
 
-const recordSchema = z.record(z.string(), z.unknown());
 const listedSchema = z.object({ kind: z.literal('listed'), items: z.array(z.unknown()) }).loose();
 const balanceListSchema = z.object({
   kind: z.literal('listed'),
@@ -378,11 +386,6 @@ const requestSchema = z
   })
   .loose();
 
-const recordOf = (value: unknown): Readonly<Record<string, unknown>> | undefined => {
-  const parsed = recordSchema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
-};
-
 const textOf = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 
 const issueConnectionsAgent = async (
@@ -410,7 +413,7 @@ const issueConnectionsAgent = async (
   );
   const secret = issued.descriptor.trim();
   context.rememberSecret(secret);
-  const credentialId = textOf(recordOf(parsedStdoutOrUndefined(issued))?.credentialId);
+  const credentialId = textOf(recordOf(observedStdout(issued))?.credentialId);
   if (issued.status !== 0 || credentialId === null) throw new Error('credential issue failed');
   return { credentialId, secret };
 };
@@ -555,8 +558,8 @@ const runConnectionEnrollmentObservation = async (
   const humanListed = listedSchema.safeParse(humanList.output);
   const request = {
     kind: textOf(created?.kind) ?? 'unparsed',
-    state: createdRequest.success ? createdRequest.data.state : null,
-    humanConnections: humanListed.success ? humanListed.data.items.length : null,
+    state: createdRequest.success ? createdRequest.data.state : unparsed,
+    humanConnections: humanListed.success ? humanListed.data.items.length : unparsed,
   };
   context.writeEvidence('connection-04-request.json', serialized(request));
   if (!createdRequest.success) throw new Error('the agent request was not created');
@@ -578,7 +581,7 @@ const runConnectionEnrollmentObservation = async (
     inputDescriptor: generatedKey.privateKeyPem,
   };
   const refused = await context.startCli(fulfillArguments, keyInput).result;
-  const refusedResult = recordOf(recordOf(parsedStdoutOrUndefined(refused))?.result);
+  const refusedResult = recordOf(recordOf(observedStdout(refused))?.result);
   const refusedRead = recordOf(
     await agentOutput(session, 'connections.enrollment-request.read', { requestId }),
   );
@@ -590,17 +593,16 @@ const runConnectionEnrollmentObservation = async (
     exitCode: refused.status,
     kind: textOf(refusedResult?.kind) ?? `exit ${String(refused.status)}`,
     reason: textOf(refusedResult?.reason),
-    requestState: refusedRequest.success ? refusedRequest.data.state : null,
-    humanConnections: refusedList.success ? refusedList.data.items.length : null,
+    requestState: refusedRequest.success ? refusedRequest.data.state : unparsed,
+    humanConnections: refusedList.success ? refusedList.data.items.length : unparsed,
   };
   context.writeEvidence('connection-05-transfer-refusal.json', serialized(transferRefusal));
   const fulfilled = await context.startCli(
     [...fulfillArguments, '--accept-withdrawal-risk'],
     keyInput,
   ).result;
-  const fulfilledOutput = recordOf(parsedStdoutOrUndefined(fulfilled));
+  const fulfilledOutput = recordOf(observedStdout(fulfilled));
   const connection = connectionSchema.safeParse(fulfilledOutput?.connection);
-  const connectionId = connection.success ? connection.data.connectionId : null;
   const requestRead = recordOf(
     await agentOutput(session, 'connections.enrollment-request.read', { requestId }),
   );
@@ -614,24 +616,25 @@ const runConnectionEnrollmentObservation = async (
   const fulfillment = {
     exitCode: fulfilled.status,
     kind: textOf(fulfilledOutput?.kind) ?? `exit ${String(fulfilled.status)}`,
-    transferOverride: connection.success ? connection.data.transferOverride : null,
-    warnings: connection.success ? connection.data.warnings : [],
-    connectionState: connection.success ? connection.data.state : null,
+    transferOverride: connection.success ? connection.data.transferOverride : unparsed,
+    warnings: connection.success ? connection.data.warnings : unparsed,
+    connectionState: connection.success ? connection.data.state : unparsed,
     providerAccountRef: connection.success
       ? connection.data.accountBinding.providerAccountRef
-      : null,
-    accountKind: connection.success ? connection.data.accountBinding.accountKind : null,
-    requestState: requestAfter.success ? requestAfter.data.state : null,
+      : unparsed,
+    accountKind: connection.success ? connection.data.accountBinding.accountKind : unparsed,
+    requestState: requestAfter.success ? requestAfter.data.state : unparsed,
     requestConnectionMatches:
-      connectionId !== null &&
+      connection.success &&
       requestAfter.success &&
-      requestAfter.data.fulfilledConnectionId === connectionId,
+      requestAfter.data.fulfilledConnectionId === connection.data.connectionId,
   };
   context.writeEvidence(
     'connection-06-fulfillment.json',
     serialized({ ...fulfillment, fixtureRequests }),
   );
-  if (connectionId === null) throw new Error('the human fulfillment activated no connection');
+  if (!connection.success) throw new Error('the human fulfillment activated no connection');
+  const { connectionId } = connection.data;
 
   const enrolledAt = await waitForObservationAfter(context, {
     connectionId,

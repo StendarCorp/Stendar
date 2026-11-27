@@ -452,6 +452,34 @@ describe('curated command presentation', () => {
     expect(`${result.stdout.value()}${result.stderr.value()}`).not.toContain(name);
   });
 
+  it('credential issue reports a rejection whose field issues do not parse as a malformed response', async () => {
+    const result = runtime(
+      connection(async () => ({
+        kind: 'rejected',
+        reason: 'invalid-request',
+        fieldIssues: [{ path: 'proposal.displayName', code: 'SECRET_MATERIAL_SHAPED' }],
+      })),
+    );
+
+    const code = await executeCuratedCommand(
+      {
+        kind: 'credential-issue',
+        principalKind: 'agent',
+        name: 'MarketDataSyncAgent2',
+        scopes: ['account:read'],
+        expiresIn: undefined,
+        secretOutput: { kind: 'terminal' },
+      },
+      result.value,
+    );
+
+    expect(code).toBe(3);
+    expect(JSON.parse(result.stdout.value())).toMatchObject(
+      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+    );
+    expect(result.stderr.value()).toBe('malformed runtime response\n');
+  });
+
   it('credential issue writes the secret to the requested descriptor and no other channel', async () => {
     const secret = 'stendar_secret_descriptor';
     const client = connection(async (operationId) => {

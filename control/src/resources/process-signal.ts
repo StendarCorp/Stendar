@@ -39,22 +39,29 @@ const errorCode = (cause: unknown): unknown =>
 
 const validPid = (pid: number): boolean => Number.isSafeInteger(pid) && pid > 0;
 
-export type ProcessFileRead = (path: string) => string;
+export type ProcessFileRead = (path: string) => string | undefined;
 
-const readProcessFile: ProcessFileRead = (path) => readFileSync(path, 'utf8');
+const readPresent = (path: string): Buffer | undefined => {
+  try {
+    return readFileSync(path);
+  } catch (cause) {
+    if (absentCodes.has(errorCode(cause))) return undefined;
+    throw cause;
+  }
+};
+
+export const readProcessEntry = (pid: number, entry: string): Buffer | undefined =>
+  readPresent(`/proc/${String(pid)}/${entry}`);
+
+export const readProcessFile: ProcessFileRead = (path) => readPresent(path)?.toString('utf8');
 
 export const processStat = (
   pid: number,
   read: ProcessFileRead = readProcessFile,
 ): ProcessStat | undefined => {
   if (!validPid(pid)) return undefined;
-  let stat: string;
-  try {
-    stat = read(`/proc/${String(pid)}/stat`);
-  } catch (cause) {
-    if (absentCodes.has(errorCode(cause))) return undefined;
-    throw cause;
-  }
+  const stat = read(`/proc/${String(pid)}/stat`);
+  if (stat === undefined) return undefined;
   const end = stat.lastIndexOf(')');
   if (end < 0) return undefined;
   const fields = stat

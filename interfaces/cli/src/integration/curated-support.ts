@@ -557,14 +557,6 @@ export const createAndAcceptControlChange = (
     return { kind: 'decided', requestId, decision };
   });
 
-const flaggedFieldLines = (result: RecordValue): readonly string[] => {
-  const issues = FieldIssueWireSchema.array().safeParse(result.fieldIssues);
-  if (!issues.success) return [];
-  return issues.data
-    .filter((issue) => issue.code === SECRET_MATERIAL_SHAPED_CODE)
-    .map((issue) => `${issue.path.join('.')}: ${issue.message}`);
-};
-
 export const revealIssuanceSecret = (
   connection: CuratedConnection,
   credentialId: string,
@@ -584,9 +576,13 @@ export const revealIssuanceSecret = (
   ).pipe(Effect.catch(() => Effect.succeed(undefined)));
 
 export const refused = (runtime: CuratedOutput, result: RecordValue): number => {
-  if (containsSecretField(result)) return malformed(runtime);
+  const issues = FieldIssueWireSchema.array().default([]).safeParse(result.fieldIssues);
+  if (containsSecretField(result) || !issues.success) return malformed(runtime);
   output(runtime, result);
-  for (const line of flaggedFieldLines(result)) runtime.stderr.write(`${line}\n`);
+  for (const issue of issues.data) {
+    if (issue.code === SECRET_MATERIAL_SHAPED_CODE)
+      runtime.stderr.write(`${issue.path.join('.')}: ${issue.message}\n`);
+  }
   return 2;
 };
 

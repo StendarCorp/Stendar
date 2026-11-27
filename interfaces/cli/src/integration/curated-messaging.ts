@@ -48,6 +48,7 @@ import {
   messagingDecisionSettingsMaterial,
   messagingDecisionSettingsIsReduction,
   messagingWeaknessStatement,
+  type MessagingChannelId,
   type MessagingDecisionSettings,
 } from '@stendar/control/authority/messaging';
 
@@ -456,18 +457,40 @@ const decisionModes: Readonly<Record<string, MessagingDecisionSettings['kind']>>
     MESSAGING_DECISION_MODES.map((mode) => [MESSAGING_DECISION_MODE_FLAGS[mode], mode]),
   );
 
-const activeTelegramChannel = (read: RecordValue | undefined) => {
-  const channel = Array.isArray(read?.channels)
-    ? read.channels
-        .map((entry) => record(entry))
-        .find((entry) => entry?.channelKind === 'telegram' && entry.state === 'active')
-    : undefined;
-  const channelId = MessagingChannelIdSchema.safeParse(channel?.channelId);
-  const version = integer(channel?.version);
-  const settings = MessagingDecisionSettingsSchema.safeParse(channel?.decisionSettings);
+const listedChannels = (read: RecordValue | undefined): readonly RecordValue[] | 'malformed' => {
+  if (!Array.isArray(read?.channels)) return 'malformed';
+  const channels: RecordValue[] = [];
+  for (const entry of read.channels) {
+    const channel = record(entry);
+    if (channel === undefined) return 'malformed';
+    channels.push(channel);
+  }
+  return channels;
+};
+
+type ActiveTelegramChannelRead =
+  | {
+      readonly kind: 'channel';
+      readonly channelId: MessagingChannelId;
+      readonly version: number;
+      readonly settings: MessagingDecisionSettings;
+    }
+  | { readonly kind: 'none' }
+  | { readonly kind: 'malformed' };
+
+const activeTelegramChannel = (read: RecordValue | undefined): ActiveTelegramChannelRead => {
+  const channels = listedChannels(read);
+  if (channels === 'malformed') return { kind: 'malformed' };
+  const channel = channels.find(
+    (entry) => entry.channelKind === 'telegram' && entry.state === 'active',
+  );
+  if (channel === undefined) return { kind: 'none' };
+  const channelId = MessagingChannelIdSchema.safeParse(channel.channelId);
+  const version = integer(channel.version);
+  const settings = MessagingDecisionSettingsSchema.safeParse(channel.decisionSettings);
   return channelId.success && version !== undefined && settings.success
-    ? { channelId: channelId.data, version, settings: settings.data }
-    : undefined;
+    ? { kind: 'channel', channelId: channelId.data, version, settings: settings.data }
+    : { kind: 'malformed' };
 };
 
 const weaknessAccepted = (
@@ -519,7 +542,8 @@ const decisions = (
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
     const channel = activeTelegramChannel(yield* invoke(runtime, 'messaging.channels.read', {}));
-    if (channel === undefined) {
+    if (channel.kind === 'malformed') return malformedResponse(runtime);
+    if (channel.kind === 'none') {
       line(runtime, { kind: 'command-failed', code: 'NO_ACTIVE_MESSAGING_CHANNEL' });
       return rejectedExitCode;
     }
@@ -584,20 +608,27 @@ const decisions = (
     return resultExitCode(result, new Set(['changed']));
   });
 
-const openTelegramChannel = (read: RecordValue | undefined) => {
-  const channel = Array.isArray(read?.channels)
-    ? read.channels
-        .map((entry) => record(entry))
-        .find((entry) => entry?.channelKind === 'telegram' && entry.state !== 'disconnected')
-    : undefined;
-  const channelId = MessagingChannelIdSchema.safeParse(channel?.channelId);
-  return channelId.success
-    ? {
-        channelId: channelId.data,
-        state: channel?.state,
-        version: integer(channel?.version),
-      }
-    : undefined;
+type TelegramChannelRead =
+  | {
+      readonly kind: 'channel';
+      readonly channelId: string;
+      readonly state: unknown;
+      readonly version: number;
+    }
+  | { readonly kind: 'none' }
+  | { readonly kind: 'malformed' };
+
+const openTelegramChannel = (read: RecordValue | undefined): TelegramChannelRead => {
+  const channels = listedChannels(read);
+  if (channels === 'malformed') return { kind: 'malformed' };
+  const channel = channels.find(
+    (entry) => entry.channelKind === 'telegram' && entry.state !== 'disconnected',
+  );
+  if (channel === undefined) return { kind: 'none' };
+  const channelId = MessagingChannelIdSchema.safeParse(channel.channelId);
+  const version = integer(channel.version);
+  if (!channelId.success || version === undefined) return { kind: 'malformed' };
+  return { kind: 'channel', channelId: channelId.data, state: channel.state, version };
 };
 
 const followAfterLostReply = (
@@ -689,7 +720,8 @@ const tokenReplace = (
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
     const channel = openTelegramChannel(yield* invoke(runtime, 'messaging.channels.read', {}));
-    if (channel?.state !== 'active') {
+    if (channel.kind === 'malformed') return malformedResponse(runtime);
+    if (channel.kind === 'none' || channel.state !== 'active') {
       line(runtime, { kind: 'command-failed', code: 'NO_ACTIVE_MESSAGING_CHANNEL' });
       return rejectedExitCode;
     }
@@ -725,7 +757,7 @@ const tokenReplace = (
       const followed = yield* followAfterLostReply(
         runtime,
         channel.channelId,
-        channel.version ?? 0,
+        channel.version,
         (stored) =>
           stored.state === 'active' && stored.credentialReplaceRequestId === replaceRequestId,
       );
@@ -756,7 +788,8 @@ const tokenReplace = (
 const disconnect = (runtime: MessagingRuntime): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
     const channel = openTelegramChannel(yield* invoke(runtime, 'messaging.channels.read', {}));
-    if (channel === undefined) {
+    if (channel.kind === 'malformed') return malformedResponse(runtime);
+    if (channel.kind === 'none') {
       line(runtime, { kind: 'command-failed', code: 'NO_MESSAGING_CHANNEL' });
       return rejectedExitCode;
     }
@@ -774,7 +807,7 @@ const disconnect = (runtime: MessagingRuntime): Effect.Effect<number, unknown> =
       const followed = yield* followAfterLostReply(
         runtime,
         channel.channelId,
-        channel.version ?? 0,
+        channel.version,
         (stored) => stored.state === 'disconnected' && record(stored.end)?.kind === expectedEnd,
       );
       if (followed.settled) {

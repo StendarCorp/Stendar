@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { Effect } from 'effect';
 import { z } from 'zod';
 import {
@@ -29,12 +29,11 @@ import {
 } from '../contracts/domain-envelopes.js';
 import {
   canonicalJsonSha256,
-  canonicalJsonStringify,
   containsSecretMaterial,
   CREDENTIAL_ID_PATTERN,
   FORMATTED_CREDENTIAL_SECRET_PATTERN,
   ISSUANCE_SECRET_SINGLE_REVEAL_PROFILE,
-  parseJsonAnySpelling,
+  signedCursors,
 } from '../contracts/index.js';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
@@ -88,14 +87,22 @@ export const AUTHORITY_CONTROL_CHANGE_RECORD_TYPE = 'authority.control-change-re
 export const ISSUANCE_SECRET_REVEAL_OPERATION = 'authority.issuance-secret.reveal';
 export const ISSUANCE_SECRET_REVEALED_EVENT = 'authority.issuance-secret.revealed';
 export const ISSUANCE_SECRET_REVEAL_WINDOW_MILLISECONDS = 120_000;
-const isClaimsRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const waitMaximumDurationMs = 30_000;
 const routeHistoryLimit = 64;
 const outputByteBudget = 65_536;
 const cursorByteReserve = 1_024;
 const listCursorWindowMs = 600_000;
+
+const ListCursorClaimsSchema = z
+  .object({
+    phase: z.enum(['pending', 'terminal']),
+    afterRowid: z.number().int().min(1).nullable(),
+    binding: z.string(),
+    expiresAt: z.number().int(),
+  })
+  .strict()
+  .refine((claims) => claims.phase === 'terminal' || claims.afterRowid !== null);
 const invocationRejectionCodes = [...DISPATCHER_INVOCATION_REJECTION_CODES];
 const category = z.enum(CONTROL_CHANGE_CATEGORIES);
 const token = z.string().min(1).max(256);
@@ -566,12 +573,12 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
     const current = await Effect.runPromise(dependencies.sessions.readSession(input.sessionId));
     if (current.kind !== 'session') releaseIssuanceForSession(input.sessionId);
   };
-  const principal = (context: unknown): VerifiedPrincipalContext | undefined => {
+  const principal = (
+    context: unknown,
+  ): VerifiedPrincipalContext | { readonly kind: 'unverified' } => {
     const parsed = VerifiedPrincipalContextSchema.safeParse(context);
-    return parsed.success ? parsed.data : undefined;
+    return parsed.success ? parsed.data : { kind: 'unverified' };
   };
-  const cursorKey = randomBytes(32);
-  const listCursorClaims = ['afterRowid', 'binding', 'expiresAt', 'phase'];
   const listBinding = (caller: VerifiedPrincipalContext): string =>
     canonicalJsonSha256(
       caller.kind === 'human-session'
@@ -586,66 +593,10 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
             workspaceId: caller.workspaceId,
           },
     );
-  const encodeListCursor = (claims: {
-    readonly afterRowid: number | null;
-    readonly binding: string;
-    readonly expiresAt: number;
-    readonly phase: 'pending' | 'terminal';
-  }): string => {
-    const payload = Buffer.from(canonicalJsonStringify(claims), 'utf8').toString('hex');
-    const mac = createHmac('sha256', cursorKey).update(payload).digest('hex');
-    return `${payload}.${mac}`;
-  };
-  const decodeListCursor = (
-    token: string,
-    binding: string,
-    now: number,
-  ): { readonly phase: 'pending' | 'terminal'; readonly afterRowid: number | null } | undefined => {
-    const separator = token.indexOf('.');
-    if (separator <= 0 || separator !== token.lastIndexOf('.')) return undefined;
-    const payload = token.slice(0, separator);
-    const expected = Buffer.from(
-      createHmac('sha256', cursorKey).update(payload).digest('hex'),
-      'utf8',
-    );
-    const provided = Buffer.from(token.slice(separator + 1), 'utf8');
-    if (provided.byteLength !== expected.byteLength || !timingSafeEqual(provided, expected)) {
-      return undefined;
-    }
-    let parsed: unknown;
-    try {
-      parsed = parseJsonAnySpelling(Buffer.from(payload, 'hex').toString('utf8'));
-    } catch {
-      return undefined;
-    }
-    if (!isClaimsRecord(parsed)) return undefined;
-    const claims = parsed;
-    if (Object.keys(claims).sort().join() !== listCursorClaims.join()) return undefined;
-    const afterRowid = claims.afterRowid;
-    const expiresAt = claims.expiresAt;
-    const phase = claims.phase;
-    if (phase !== 'pending' && phase !== 'terminal') return undefined;
-    if (phase === 'pending' && afterRowid === null) return undefined;
-    if (
-      afterRowid !== null &&
-      (typeof afterRowid !== 'number' || !Number.isSafeInteger(afterRowid) || afterRowid < 1)
-    ) {
-      return undefined;
-    }
-    if (
-      typeof expiresAt !== 'number' ||
-      !Number.isSafeInteger(expiresAt) ||
-      expiresAt <= now ||
-      expiresAt > now + listCursorWindowMs ||
-      claims.binding !== binding
-    ) {
-      return undefined;
-    }
-    return {
-      phase,
-      afterRowid: afterRowid === null ? null : Number(afterRowid),
-    };
-  };
+  const listCursors = signedCursors({
+    claims: ListCursorClaimsSchema,
+    windowMilliseconds: listCursorWindowMs,
+  });
   const holdsRoutingGrant = async (human: VerifiedPrincipalContext): Promise<boolean> => {
     if (human.kind !== 'human-session') return false;
     const grants = await Effect.runPromise(
@@ -726,7 +677,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
         if (view === undefined) return { kind: 'unknown' as const };
         const caller = principal(context);
         const prompt =
-          caller !== undefined && assignedHuman(caller, result.request)
+          caller.kind !== 'unverified' && assignedHuman(caller, result.request)
             ? contract.renderReadPrompt(controlChangeReadPrompt(result.request))
             : null;
         return {
@@ -774,14 +725,20 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
       },
       handler: async (input, context) => {
         const caller = principal(context);
-        if (caller === undefined) return { kind: 'invalid-request' as const };
+        if (caller.kind === 'unverified') return { kind: 'invalid-request' as const };
         const now = dependencies.now();
         if (!Number.isSafeInteger(now)) return { kind: 'invalid-request' as const };
-        const position =
-          input.cursor === undefined
-            ? { phase: 'pending' as const, afterRowid: null }
-            : decodeListCursor(input.cursor, listBinding(caller), now);
-        if (position === undefined) return { kind: 'invalid-request' as const };
+        let position: {
+          readonly phase: 'pending' | 'terminal';
+          readonly afterRowid: number | null;
+        } = { phase: 'pending', afterRowid: null };
+        if (input.cursor !== undefined) {
+          const opened = listCursors.open(input.cursor, now);
+          if (opened.kind === 'invalid' || opened.claims.binding !== listBinding(caller)) {
+            return { kind: 'invalid-request' as const };
+          }
+          position = { phase: opened.claims.phase, afterRowid: opened.claims.afterRowid };
+        }
         const result = await Effect.runPromise(
           dependencies.controlChanges.listVisible(context, {
             ...position,
@@ -816,7 +773,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
         const nextCursor =
           continuation === null
             ? null
-            : encodeListCursor({
+            : listCursors.seal({
                 binding: listBinding(caller),
                 ...continuation,
                 expiresAt: now + listCursorWindowMs,
@@ -1016,7 +973,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
       if (result.kind === 'decided') {
         const caller = principal(context);
         if (result.secret !== null && result.credentialId !== null) {
-          if (caller?.kind === 'human-session' && caller.sessionId === input.sessionId) {
+          if (caller.kind === 'human-session' && caller.sessionId === input.sessionId) {
             await parkIssuanceSecret({
               credentialId: result.credentialId,
               humanId: caller.humanId,
@@ -1294,11 +1251,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
     },
     handler: async (input, context) => {
       const caller = principal(context);
-      if (
-        caller === undefined ||
-        caller.kind !== 'human-session' ||
-        !(await holdsRoutingGrant(caller))
-      ) {
+      if (caller.kind !== 'human-session' || !(await holdsRoutingGrant(caller))) {
         return { kind: 'forbidden' as const };
       }
       if ((await dependencies.readClock()) !== 'trusted')
@@ -1422,7 +1375,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
     },
     handler: async (_input, context) => {
       const caller = principal(context);
-      if (caller === undefined || caller.kind !== 'human-session') {
+      if (caller.kind !== 'human-session') {
         throw new TypeError('approval-routing grants are read for a human session');
       }
       const grants = await Effect.runPromise(
@@ -1482,8 +1435,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
     handler: async (input, context) =>
       enqueueReveal(async () => {
         const caller = principal(context);
-        if (caller === undefined || caller.kind !== 'human-session')
-          return { kind: 'unknown' as const };
+        if (caller.kind !== 'human-session') return { kind: 'unknown' as const };
         const now = await dependencies.monotonicNow();
         sweepExpiredIssuanceSecrets(now);
         const parked = pendingIssuanceSecrets.get(input.credentialId);

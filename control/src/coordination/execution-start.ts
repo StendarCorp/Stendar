@@ -805,11 +805,10 @@ const ownUncommittedStart = (
   },
 ): boolean => {
   const { access } = input.dependencies;
-  const identity = ActionRecordSchema.shape.id.safeParse(input.actionId);
-  if (!identity.success) return false;
-  const action = readActionRow(context, access, identity.data);
+  const identity = ActionRecordSchema.shape.id.parse(input.actionId);
+  const action = readActionRow(context, access, identity);
   if (action === null || action.record.state !== 'scheduled') return false;
-  const claim = readActiveClaim(context, { access, actionId: identity.data });
+  const claim = readActiveClaim(context, { access, actionId: identity });
   if (
     claim === null ||
     claim.instanceId !== input.abandonedBy.instanceId ||
@@ -818,9 +817,7 @@ const ownUncommittedStart = (
   ) {
     return false;
   }
-  const attempts = readActionAttempts(context, { access, actionIds: [identity.data] }).get(
-    identity.data,
-  );
+  const attempts = readActionAttempts(context, { access, actionIds: [identity] }).get(identity);
   return (attempts ?? []).every((attempt) => attempt.kind !== 'submission');
 };
 

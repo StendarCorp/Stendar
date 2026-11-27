@@ -435,12 +435,13 @@ export const makePairedPhonePrograms = (
       }),
     );
 
-  const found = <A>(value: A | null): PhoneRead<A> =>
-    value === null ? { kind: 'not-found' } : { kind: 'read', value };
-
-  const materialOf = (material: unknown): DecisionMaterial | null => {
+  const materialOf = (
+    material: unknown,
+  ):
+    | { readonly kind: 'material'; readonly material: DecisionMaterial }
+    | { readonly kind: 'malformed' } => {
     const parsed = DecisionMaterialSchema.safeParse(material);
-    return parsed.success ? parsed.data : null;
+    return parsed.success ? { kind: 'material', material: parsed.data } : { kind: 'malformed' };
   };
 
   const enableRelay: PairedPhonePrograms['enableRelay'] = ({ humanId, endpoint, admission }) =>
@@ -799,8 +800,9 @@ export const makePairedPhonePrograms = (
         if (page.kind !== 'listed') return { kind: 'unavailable' };
         const summaries: WaitingProposalSummary[] = [];
         for (const proposal of page.proposals) {
-          const material = materialOf(proposal.material);
-          if (material === null) return { kind: 'unavailable' };
+          const read = materialOf(proposal.material);
+          if (read.kind === 'malformed') return { kind: 'unavailable' };
+          const { material } = read;
           summaries.push({
             actionId: proposal.actionId,
             title: material.title,
@@ -814,32 +816,36 @@ export const makePairedPhonePrograms = (
     readDecisionMaterial: ({ channelId, actionId }) =>
       readForPhone(channelId, (context, phone) => {
         const assignment = readActiveProposalAssignment(context, { access, actionId });
-        return found(
-          assignment === null || assignment.assignedHumanId !== phone.humanId
-            ? null
-            : materialOf(assignment.material),
-        );
+        if (assignment === null || assignment.assignedHumanId !== phone.humanId) {
+          return { kind: 'not-found' };
+        }
+        const read = materialOf(assignment.material);
+        return read.kind === 'material'
+          ? { kind: 'read', value: read.material }
+          : { kind: 'unavailable' };
       }),
     listRecentDecisions: ({ channelId }) =>
-      readForPhone(channelId, (context, phone) =>
-        found(
-          listRecentProposalDecisionsForHuman(context, {
+      readForPhone(channelId, (context, phone): PhoneRead<readonly RecentDecision[]> => {
+        const decisions: RecentDecision[] = [];
+        for (const decision of listRecentProposalDecisionsForHuman(context, {
+          access,
+          humanId: phone.humanId,
+          limit: PAIRED_PHONE_LIST_LIMIT,
+        })) {
+          const latest = readLatestProposalAssignment(context, {
             access,
-            humanId: phone.humanId,
-            limit: PAIRED_PHONE_LIST_LIMIT,
-          }).map((decision): RecentDecision => {
-            const latest = readLatestProposalAssignment(context, {
-              access,
-              actionId: decision.actionId,
-            });
-            return {
-              actionId: decision.actionId,
-              outcome: decision.outcome,
-              decidedAt: decision.recordedAt,
-              title: latest === null ? null : (materialOf(latest.material)?.title ?? null),
-            };
-          }),
-        ),
-      ),
+            actionId: decision.actionId,
+          });
+          const read = latest === null ? null : materialOf(latest.material);
+          if (read?.kind === 'malformed') return { kind: 'unavailable' };
+          decisions.push({
+            actionId: decision.actionId,
+            outcome: decision.outcome,
+            decidedAt: decision.recordedAt,
+            title: read === null ? null : read.material.title,
+          });
+        }
+        return { kind: 'read', value: decisions };
+      }),
   };
 };

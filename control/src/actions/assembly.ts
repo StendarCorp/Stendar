@@ -809,11 +809,6 @@ const parseActionRow = (row: Row): ActionRow => {
   return parseStored('action', id, ActionRowSchema, actionFromRow(row, id));
 };
 
-const optionalActionId = (value: unknown): ActionId | null => {
-  const parsed = ActionRecordSchema.shape.id.safeParse(value);
-  return parsed.success ? parsed.data : null;
-};
-
 type ActionLifecycleFields = Pick<ActionRecord, 'state' | 'terminalCause' | 'pendingReason'>;
 
 type ActionMutableFields = ActionLifecycleFields &
@@ -1111,8 +1106,9 @@ export const readActionForPrincipal = (
     readonly actionId: unknown;
   },
 ): ActionReadResult => {
-  const id = optionalActionId(input.actionId);
-  if (id === null) return { kind: 'unknown' };
+  const parsed = ActionRecordSchema.shape.id.safeParse(input.actionId);
+  if (!parsed.success) return { kind: 'unknown' };
+  const id = parsed.data;
   const caller = actionCaller(input.principal);
   const row = singleRow(
     input.access.queryRows(
@@ -1136,11 +1132,15 @@ export type ActionListPage =
 
 const listStateFilter = (
   states: readonly unknown[] | undefined,
-): readonly ActionState[] | null | undefined => {
-  if (states === undefined) return null;
+):
+  | { readonly kind: 'filter'; readonly states: readonly ActionState[] | null }
+  | { readonly kind: 'invalid' } => {
+  if (states === undefined) return { kind: 'filter', states: null };
   const parsed = z.array(z.enum(ACTION_STATES)).min(1).max(ACTION_STATES.length).safeParse(states);
-  if (!parsed.success || new Set(parsed.data).size !== parsed.data.length) return undefined;
-  return ACTION_STATES.filter((state) => parsed.data.includes(state));
+  if (!parsed.success || new Set(parsed.data).size !== parsed.data.length) {
+    return { kind: 'invalid' };
+  }
+  return { kind: 'filter', states: ACTION_STATES.filter((state) => parsed.data.includes(state)) };
 };
 
 const sameStateFilter = (
@@ -1175,8 +1175,9 @@ export const listActionsForPrincipal = (
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > ACTION_LIST_MAXIMUM_LIMIT) {
     return { kind: 'invalid-request' };
   }
-  const states = listStateFilter(input.states);
-  if (states === undefined) return { kind: 'invalid-request' };
+  const filter = listStateFilter(input.states);
+  if (filter.kind === 'invalid') return { kind: 'invalid-request' };
+  const { states } = filter;
   const caller = actionCaller(input.principal);
   const cursor = input.cursor;
   if (cursor !== null && !cursorBelongsTo(cursor, caller, states)) {
@@ -1218,10 +1219,9 @@ export const listActionsForPrincipal = (
 
 export const readActionVersion = (
   context: TransactionContext,
-  input: { readonly access: ActionsPersistenceAccess; readonly actionId: unknown },
+  input: { readonly access: ActionsPersistenceAccess; readonly actionId: ActionId },
 ): number | null => {
-  const id = optionalActionId(input.actionId);
-  if (id === null) return null;
+  const id = input.actionId;
   const row = singleRow(
     input.access.queryRows(context, `SELECT version FROM ${recordsTable} WHERE id = ?`, [id]),
     'action',
@@ -1367,12 +1367,10 @@ export const readFencedClaim = (
     readonly claim: ActionClaim;
   },
 ): ActionClaim | null => {
-  const presented = ActionClaimSchema.safeParse(input.claim);
-  if (!presented.success) return null;
   const stored = readActiveClaim(context, { access: input.access, actionId: input.actionId });
   return stored !== null &&
-    sameClaim(stored, presented.data) &&
-    sameFence(presented.data, readAdvancementFence(context, input.access))
+    sameClaim(stored, input.claim) &&
+    sameFence(input.claim, readAdvancementFence(context, input.access))
     ? stored
     : null;
 };
@@ -1441,18 +1439,17 @@ export const releaseClaim = (
   },
 ): void => {
   const recordedAt = requireRecordedAt(input.recordedAt);
-  const claim = ActionClaimSchema.safeParse(input.claim);
-  if (!claim.success) return;
+  const { claim } = input;
   input.access.execute(
     context,
     `UPDATE ${claimsTable} SET status = 'released', released_at = ? WHERE action_id = ? AND admission_epoch = ? AND execution_generation = ? AND instance_id = ? AND claimed_at = ? AND status = 'active'`,
     [
       recordedAt,
-      claim.data.actionId,
-      claim.data.admissionEpoch,
-      claim.data.executionGeneration,
-      claim.data.instanceId,
-      claim.data.claimedAt,
+      claim.actionId,
+      claim.admissionEpoch,
+      claim.executionGeneration,
+      claim.instanceId,
+      claim.claimedAt,
     ],
   );
 };
@@ -2527,7 +2524,9 @@ export const createActionsOwner = (input: {
     ): Effect.Effect<number, ActionsReadInputError | StorageTransactionError> =>
       input.resource.read((context) =>
         Effect.suspend(() => {
-          const version = readActionVersion(context, { access: input.access, actionId: recordId });
+          const id = ActionRecordSchema.shape.id.safeParse(recordId);
+          if (!id.success) return Effect.fail(new ActionsReadInputError({ field: 'actionId' }));
+          const version = readActionVersion(context, { access: input.access, actionId: id.data });
           return version === null
             ? Effect.fail(new ActionsReadInputError({ field: 'actionId' }))
             : Effect.succeed(version);

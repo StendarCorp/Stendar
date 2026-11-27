@@ -9,6 +9,7 @@ import {
 } from 'node:crypto';
 import { createSecureContext, type SecureContext } from 'node:tls';
 import { ExecutionPostureSchema } from '@stendar/control/contracts';
+import { z } from 'zod';
 import {
   ProtectedSecretAlreadyExists,
   ProtectedSecretMissing,
@@ -274,25 +275,16 @@ const parseHandleIndex = (
           : Effect.fail(malformedRecord()),
       );
 
-const parseBearerDestination = (value: unknown): ProtectedBearerDestination | null => {
-  if (typeof value !== 'object' || value === null || !('kind' in value)) return null;
-  if (value.kind === 'telegram') return { kind: 'telegram' };
-  if (value.kind === 'relay') return { kind: 'relay' };
-  if (
-    value.kind !== 'connector_rail' ||
-    !('connectorId' in value) ||
-    typeof value.connectorId !== 'string' ||
-    !('slot' in value) ||
-    typeof value.slot !== 'string' ||
-    !('rail' in value)
-  ) {
-    return null;
-  }
-  const rail = ExecutionPostureSchema.safeParse(value.rail);
-  return rail.success
-    ? { kind: 'connector_rail', connectorId: value.connectorId, rail: rail.data, slot: value.slot }
-    : null;
-};
+const BearerDestinationSchema = z.union([
+  z.object({ kind: z.literal('telegram') }),
+  z.object({ kind: z.literal('relay') }),
+  z.object({
+    kind: z.literal('connector_rail'),
+    connectorId: z.string(),
+    rail: ExecutionPostureSchema,
+    slot: z.string(),
+  }),
+]) satisfies z.ZodType<ProtectedBearerDestination>;
 
 const parseHandleEntry = (
   purpose: ProtectedHandlePurpose,
@@ -310,15 +302,16 @@ const parseHandleEntry = (
         return Effect.fail(malformedRecord());
       }
       if ('kind' in parsed) {
-        const destination =
-          'destination' in parsed ? parseBearerDestination(parsed.destination) : null;
+        const destination = BearerDestinationSchema.safeParse(
+          'destination' in parsed ? parsed.destination : undefined,
+        );
         return parsed.kind === 'opaque_bearer' &&
           'value' in parsed &&
           typeof parsed.value === 'string' &&
-          destination !== null
+          destination.success
           ? Effect.succeed({
               kind: 'opaque_bearer',
-              entry: { kind: 'opaque_bearer', value: parsed.value, destination },
+              entry: { kind: 'opaque_bearer', value: parsed.value, destination: destination.data },
             })
           : Effect.fail(malformedRecord());
       }

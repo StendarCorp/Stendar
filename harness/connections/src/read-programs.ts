@@ -90,24 +90,30 @@ export const toConnectionHumanView = (
   };
 };
 
+type ConnectionLookup =
+  | { readonly kind: 'connection'; readonly connection: ConnectionRecord }
+  | { readonly kind: 'unknown' };
+
 export const makeConnectionReads = (dependencies: {
   readonly resource: ProductDatabaseResource;
   readonly access: ConnectionsPersistenceAccess;
 }): ConnectionReads => {
   const { resource, access } = dependencies;
-  const connectionById = (
-    context: TransactionContext,
-    connectionId: string,
-  ): ConnectionRecord | null => {
+  const connectionById = (context: TransactionContext, connectionId: string): ConnectionLookup => {
     const parsed = ConnectionIdSchema.safeParse(connectionId);
-    return parsed.success ? readConnection(context, { access, connectionId: parsed.data }) : null;
+    if (!parsed.success) return { kind: 'unknown' };
+    const connection = readConnection(context, { access, connectionId: parsed.data });
+    return connection === null ? { kind: 'unknown' } : { kind: 'connection', connection };
   };
   const connectionInWorkspace = (
     context: TransactionContext,
     input: { readonly principal: ConnectionsPrincipal; readonly connectionId: string },
   ): ConnectionRecord | null => {
-    const connection = connectionById(context, input.connectionId);
-    return connection?.workspaceId === input.principal.workspaceId ? connection : null;
+    const found = connectionById(context, input.connectionId);
+    return found.kind === 'connection' &&
+      found.connection.workspaceId === input.principal.workspaceId
+      ? found.connection
+      : null;
   };
   const read: ConnectionReads['read'] = (input) =>
     resource.read((context) =>
@@ -143,7 +149,10 @@ export const makeConnectionReads = (dependencies: {
 
   const currentVersion: ConnectionReads['currentVersion'] = (input) =>
     resource.read((context) =>
-      Effect.sync(() => connectionById(context, input.connectionId)?.version ?? null),
+      Effect.sync(() => {
+        const found = connectionById(context, input.connectionId);
+        return found.kind === 'connection' ? found.connection.version : null;
+      }),
     );
 
   const positionOf: ConnectionReads['positionOf'] = (input) =>

@@ -484,7 +484,7 @@ describe('daemon startup failure handoff', () => {
       version: 'daemon-startup-failure.v1',
       reason,
     });
-    expect(parseDaemonStartupFailure(frame)).toBe(reason);
+    expect(parseDaemonStartupFailure(frame)).toStrictEqual({ kind: 'reason', reason });
   });
 
   const valid = (reason: unknown, extra: Record<string, unknown> = {}): Buffer =>
@@ -531,7 +531,7 @@ describe('daemon startup failure handoff', () => {
     { name: 'a JSON array', bytes: Buffer.from('["unlock_passphrase_rejected"]\n') },
     { name: 'invalid UTF-8', bytes: Buffer.from([0xff, 0xfe, 0x0a]) },
   ])('reads no reason code from $name', ({ bytes }) => {
-    expect(parseDaemonStartupFailure(bytes)).toBeUndefined();
+    expect(parseDaemonStartupFailure(bytes)).toStrictEqual({ kind: 'malformed' });
   });
 });
 

@@ -7,7 +7,13 @@ import { forbiddenEvidenceMaterial } from '../evidence-redaction.js';
 import { driveMcpStdio, type McpToolCallEvidence } from '../mcp-stdio-client.js';
 import { inheritedProcessEnvironment } from '../process-environment.js';
 import type { ProductCommandResult } from '../product-command.js';
-import { failed, localRuntimeBindings, verdict } from '../scenario-support.js';
+import {
+  failed,
+  localRuntimeBindings,
+  isUnparsed,
+  unparsed,
+  verdict,
+} from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 
 const client = 'claude-code';
@@ -53,15 +59,15 @@ export interface PrintedLaunch {
   readonly args: readonly string[];
 }
 
-const reportedSetup = (stdout: string): z.infer<typeof setupResultSchema> | undefined => {
+const reportedSetup = (stdout: string): z.infer<typeof setupResultSchema> | typeof unparsed => {
   let parsed: unknown;
   try {
     parsed = JSON.parse(stdout);
   } catch {
-    return undefined;
+    return unparsed;
   }
   const result = setupResultSchema.safeParse(parsed);
-  return result.success ? result.data : undefined;
+  return result.success ? result.data : unparsed;
 };
 
 const bareShellCharacter = /^[A-Za-z0-9_./:=@%+,-]$/u;
@@ -125,7 +131,7 @@ const shellWords = (text: string): readonly string[] | undefined => {
 
 export const printedLinuxLaunch = (stdout: string): PrintedLaunch | undefined => {
   const reported = reportedSetup(stdout);
-  if (reported === undefined) return undefined;
+  if (isUnparsed(reported)) return undefined;
   const commands = reported.entries.filter(
     (entry) => entry.form === 'linux' && entry.format === 'command',
   );
@@ -160,7 +166,8 @@ const fileFailures = (observed: McpSetupObservation): string[] => {
   if (observed.setup.status !== 0) {
     failures.push(`stendar mcp setup ${client} exited ${observed.setup.status ?? 'null'}`);
   }
-  if (reportedSetup(observed.setup.stdout)?.credentialFile !== observed.expectedCredentialFile) {
+  const reported = reportedSetup(observed.setup.stdout);
+  if (isUnparsed(reported) || reported.credentialFile !== observed.expectedCredentialFile) {
     failures.push(`setup did not report ${observed.expectedCredentialFile} as the credential file`);
   }
   const file = observed.credentialFile;

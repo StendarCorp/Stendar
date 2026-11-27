@@ -18,6 +18,7 @@ import {
   type ExchangeEnvelopeV2,
   type ExchangeExecutionBinding,
   type ExchangeQuote,
+  type ExchangeQuoteRead,
 } from '@stendar/feature-exchange';
 import * as assemblyEntrypoint from '@stendar/feature-exchange/assembly';
 import { exchangeExecutionPort } from '@stendar/feature-exchange/assembly';
@@ -76,6 +77,9 @@ const planFor = (envelope: ExchangeEnvelopeV2, fields: Record<string, unknown> =
     createdAt: '2026-10-07T16:45:00.000Z',
     ...fields,
   });
+
+const quoteRead = (quote: ExchangeQuote | null): ExchangeQuoteRead =>
+  quote === null ? { kind: 'unavailable' } : { kind: 'quote', quote };
 
 const quoteOf = (bid: string, ask: string, instrumentId = 'VTK-USD'): ExchangeQuote =>
   ExchangeQuoteSchema.parse({
@@ -161,7 +165,7 @@ const recordingBinding = (world: Partial<BindingWorld> = {}) => {
     quote: (access, request) =>
       recorded(
         { method: 'quote', access, request },
-        Effect.succeed(world.quote === undefined ? quoteOf('1', '1.01') : world.quote),
+        Effect.succeed(quoteRead(world.quote === undefined ? quoteOf('1', '1.01') : world.quote)),
       ),
     observe: (access) =>
       recorded({ method: 'observe', access, request: null }, Effect.succeed(null)),

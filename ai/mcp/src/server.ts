@@ -75,7 +75,7 @@ import {
   cardChoice,
   cardHost,
   cardRequest,
-  cardState,
+  returnedCard,
   createCardVerifier,
   readCard,
   relayCardAnswer,
@@ -1485,16 +1485,17 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
       operation: proposalCardAnswerContract.operationId,
       outcome: 'succeeded' as const,
     };
-    const state = showsApps(server, context)
+    const read = showsApps(server, context)
       ? appCardState(await cardStates.verify(answer.card, context), answer)
       : null;
-    if (state === null) {
+    if (read?.kind !== 'card') {
       return {
         ...identity,
         card: { kind: 'not_decided' as const, reason: 'not_shown' as const },
         next: null,
       };
     }
+    const { state } = read;
     const card = await relayedCard(
       state,
       { kind: 'answer', answer: answer.decision },
@@ -1599,12 +1600,13 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
     async (input, context) => {
       const identity = { tool: PLAN_PROPOSE_TOOL, operation: actionProposeContract.operationId };
       const { idempotencyKey } = ProposeKeySchema.parse(input);
-      const state = cardState(context, idempotencyKey);
-      if (state !== null) {
-        const envelope = { ...identity, ...(await answeredCard(state, context)) };
+      const returned = returnedCard(context, idempotencyKey);
+      if (returned.kind === 'card') {
+        const envelope = { ...identity, ...(await answeredCard(returned.state, context)) };
         return toolResult(envelope, operationText(envelope));
       }
-      const shown = cardHost(server, context);
+      const hostRead = cardHost(server, context);
+      const shown = hostRead.kind === 'host' ? hostRead.host : null;
       const asked: { card: CardShown | null } = { card: null };
       const outcome = await withRuntime(config, context.mcpReq.signal, async (client) => {
         const proposed = await runOperation({
@@ -1617,12 +1619,13 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
           next: proposalNext,
         });
         if (shown !== null && proposed.outcome === 'succeeded') {
-          asked.card = await readCard({
+          const card = await readCard({
             relay: await cardSession(client),
             proposal: proposed.result,
             idempotencyKey,
             host: shown.host,
           });
+          if (card.kind === 'ask') asked.card = card.card;
         }
         return proposed;
       });

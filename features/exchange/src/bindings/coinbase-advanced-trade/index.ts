@@ -41,7 +41,7 @@ import {
   type ExchangeOrderRequest,
   type ExchangePlanningContext,
   type ExchangeProviderPreview,
-  type ExchangeQuote,
+  type ExchangeQuoteRead,
 } from '../../binding.js';
 
 export type CoinbaseBindingClientError = { readonly _tag: string; readonly reason?: string };
@@ -367,7 +367,7 @@ export const makeCoinbaseExchangeBinding = (input: {
     quote: (access, request) => {
       requireBinding(access);
       return client.ticker(request.instrumentId).pipe(
-        Effect.map((ticker): ExchangeQuote | null => {
+        Effect.map((ticker): ExchangeQuoteRead => {
           const quote = ExchangeQuoteSchema.safeParse({
             instrumentId: request.instrumentId,
             bid: ticker.bid,
@@ -375,9 +375,9 @@ export const makeCoinbaseExchangeBinding = (input: {
             observedAt: ticker.time,
             sourceSequence: ticker.tradeId,
           });
-          return quote.success ? quote.data : null;
+          return quote.success ? { kind: 'quote', quote: quote.data } : { kind: 'malformed' };
         }),
-        Effect.catch(() => Effect.succeed(null)),
+        Effect.catch(() => Effect.succeed({ kind: 'unavailable' } as const)),
       );
     },
     planningContext: (access, request) => {

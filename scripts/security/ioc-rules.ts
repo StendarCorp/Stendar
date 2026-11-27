@@ -321,8 +321,8 @@ export function scanPatchesForIocs(repoRoot: string): IocScanResult<{ readonly r
   const root = path.resolve(repoRoot);
   const relativePath = 'pnpm-workspace.yaml';
   const findings: IocFinding[] = [];
-  const text = safeReadText(path.join(root, relativePath));
-  const workspace = text === null ? null : readPackageFreePatchedDependencies(text);
+  const read = safeReadText(path.join(root, relativePath));
+  const workspace = read.kind === 'read' ? readPackageFreePatchedDependencies(read.text) : null;
   if (workspace === null) {
     findings.push(createConfigurationUnreadableFinding(relativePath));
   } else if (workspace.kind === 'unreadable') {
@@ -578,7 +578,8 @@ function scanPackageManifests(root: string): IocFinding[] {
 
   for (const packageJsonPath of packageJsonFiles.files) {
     const relativePath = toRepoPath(root, packageJsonPath);
-    const manifest = readJsonFile(packageJsonPath);
+    const read = readJsonFile(packageJsonPath);
+    const manifest = read.kind === 'json' ? read.value : undefined;
     if (!isRecord(manifest)) {
       findings.push(
         createFinding({
@@ -674,14 +675,15 @@ function scanWorkspaceDependencies(root: string): {
 } {
   const relativePath = 'pnpm-workspace.yaml';
   const findings: IocFinding[] = [];
-  const text = safeReadText(path.join(root, relativePath));
-  const workspace = readDependencyConfiguration(text, relativePath, findings);
+  const read = safeReadText(path.join(root, relativePath));
+  const configuration = readDependencyConfiguration(read, relativePath, findings);
+  const workspace = configuration.kind === 'read' ? configuration.configuration : null;
   if (workspace) {
     findings.push(...detectGitAndTarballDependencies(relativePath, workspace));
   }
   const patchTargets = readPatchedDependencyTargets(root, workspace, relativePath, findings);
-  if (workspace && text !== null) {
-    findings.push(...crossCheckPackageFreeReader(text, workspace, relativePath));
+  if (workspace && read.kind === 'read') {
+    findings.push(...crossCheckPackageFreeReader(read.text, workspace, relativePath));
   }
   return { findings, patchTargets };
 }
@@ -722,20 +724,24 @@ function sameTargets(left: readonly string[], right: readonly string[]): boolean
   );
 }
 
+type ConfigurationRead =
+  | { readonly kind: 'read'; readonly configuration: JsonRecord }
+  | { readonly kind: 'unreadable' };
+
 function readDependencyConfiguration(
-  text: string | null,
+  text: TextRead,
   relativePath: string,
   findings: IocFinding[],
-): JsonRecord | null {
-  if (text === null) {
+): ConfigurationRead {
+  if (text.kind === 'unreadable') {
     findings.push(createConfigurationUnreadableFinding(relativePath));
-    return null;
+    return text;
   }
   try {
-    return parseDependencyConfiguration(text);
+    return { kind: 'read', configuration: parseDependencyConfiguration(text.text) };
   } catch {
     findings.push(createConfigurationUnreadableFinding(relativePath));
-    return null;
+    return unreadable;
   }
 }
 
@@ -784,10 +790,11 @@ function scanLockfile(root: string): IocFinding[] {
   const lockfilePath = path.join(root, 'pnpm-lock.yaml');
   const findings: IocFinding[] = [];
   const relativePath = toRepoPath(root, lockfilePath);
-  const lockfileText = readRequiredLockfile(lockfilePath, relativePath, findings);
-  if (lockfileText === null) {
+  const lockfileRead = readRequiredLockfile(lockfilePath, relativePath, findings);
+  if (lockfileRead.kind === 'unreadable') {
     return findings;
   }
+  const lockfileText = lockfileRead.text;
 
   for (const rule of PACKAGE_IOC_RULES) {
     for (const version of rule.affectedVersions) {
@@ -827,9 +834,9 @@ function scanLockfile(root: string): IocFinding[] {
     }
   }
 
-  const lockfile = readDependencyConfiguration(lockfileText, relativePath, findings);
-  if (lockfile) {
-    findings.push(...detectLockfileExoticResolutions(lockfile, relativePath));
+  const lockfile = readDependencyConfiguration(lockfileRead, relativePath, findings);
+  if (lockfile.kind === 'read') {
+    findings.push(...detectLockfileExoticResolutions(lockfile.configuration, relativePath));
   }
 
   return dedupeFindings(findings);
@@ -839,7 +846,7 @@ function readRequiredLockfile(
   lockfilePath: string,
   relativePath: string,
   findings: IocFinding[],
-): string | null {
+): TextRead {
   let stat: fs.Stats;
   try {
     stat = fs.statSync(lockfilePath);
@@ -862,7 +869,7 @@ function readRequiredLockfile(
             message: `pnpm-lock.yaml could not be read for repository IOC scanning (${code})`,
           }),
     );
-    return null;
+    return unreadable;
   }
 
   if (!stat.isFile()) {
@@ -875,7 +882,7 @@ function readRequiredLockfile(
         message: 'pnpm-lock.yaml is required for repository IOC scanning but is not a file',
       }),
     );
-    return null;
+    return unreadable;
   }
 
   if (stat.size > LOCKFILE_LIMIT_BYTES) {
@@ -889,11 +896,11 @@ function readRequiredLockfile(
         details: { limitBytes: LOCKFILE_LIMIT_BYTES, sizeBytes: stat.size },
       }),
     );
-    return null;
+    return unreadable;
   }
 
   try {
-    return fs.readFileSync(lockfilePath, 'utf8');
+    return { kind: 'read', text: fs.readFileSync(lockfilePath, 'utf8') };
   } catch {
     findings.push(
       createFinding({
@@ -904,7 +911,7 @@ function readRequiredLockfile(
         message: 'pnpm-lock.yaml could not be read for repository IOC scanning',
       }),
     );
-    return null;
+    return unreadable;
   }
 }
 
@@ -933,11 +940,12 @@ function scanDropperSurfaces(root: string, patchTargets: readonly string[]): Ioc
 
   for (const filePath of new Set([...taskFiles, ...agentConfigFiles, ...repoScriptFiles])) {
     const relativePath = toRepoPath(root, filePath);
-    const text = safeReadText(filePath);
-    if (text === null) {
+    const read = safeReadText(filePath);
+    if (read.kind === 'unreadable') {
       findings.push(createUnreadableSurfaceFinding(relativePath));
       continue;
     }
+    const { text } = read;
 
     findings.push(...dropperPatternFindings(text, relativePath));
 
@@ -968,11 +976,12 @@ function scanPatchFiles(root: string, patchTargets: readonly string[]): IocFindi
 
   for (const filePath of new Set([...patchEntries.files, ...patchTargets])) {
     const relativePath = toRepoPath(root, filePath);
-    const bytes = safeReadFile(filePath);
-    if (bytes === null) {
+    const read = safeReadFile(filePath);
+    if (read.kind === 'unreadable') {
       findings.push(createUnreadableSurfaceFinding(relativePath));
       continue;
     }
+    const { bytes } = read;
 
     const text = bytes.toString('utf8');
     const reviewed = reviewedHashes.has(createHash('sha256').update(bytes).digest('hex'));
@@ -998,11 +1007,12 @@ function scanPatchFiles(root: string, patchTargets: readonly string[]): IocFindi
 }
 
 function readReviewedPatchHashes(root: string): Set<string> {
-  const text = safeReadText(path.join(root, 'SECURITY.md'));
+  const read = safeReadText(path.join(root, 'SECURITY.md'));
   const hashes = new Set<string>();
-  if (text === null) {
+  if (read.kind === 'unreadable') {
     return hashes;
   }
+  const { text } = read;
   const sections = text.replace(/\r\n/g, '\n').split(/^## /m);
   const reviews = sections.slice(1).filter((section) => section.startsWith('Dependency reviews\n'));
   if (reviews.length !== 1) {
@@ -1204,13 +1214,13 @@ function findChangedBuildTriggerKeys(tokens: readonly HunkToken[]): string[] {
     if (key === undefined || !isKeyAt(tokens, index)) {
       continue;
     }
-    const name = decodeJsonString(key.token);
+    const decoded = decodeJsonString(key.token);
     if (
-      name !== null &&
-      (PATCH_REPORTED_KEYS.includes(name) || name === 'gypfile') &&
+      decoded.kind === 'string' &&
+      (PATCH_REPORTED_KEYS.includes(decoded.value) || decoded.value === 'gypfile') &&
       [key, colon, value].some((part) => part?.changed)
     ) {
-      names.push(name);
+      names.push(decoded.value);
     }
   }
   return names;
@@ -1221,13 +1231,16 @@ function isKeyAt(tokens: readonly HunkToken[], index: number): boolean {
   return current !== undefined && current.token.startsWith('"') && tokens[index + 1]?.token === ':';
 }
 
-function decodeJsonString(token: string): string | null {
+function decodeJsonString(
+  token: string,
+): { readonly kind: 'string'; readonly value: string } | { readonly kind: 'not-string' } {
+  let decoded: unknown;
   try {
-    const decoded: unknown = JSON.parse(token);
-    return typeof decoded === 'string' ? decoded : null;
+    decoded = JSON.parse(token);
   } catch {
-    return null;
+    return { kind: 'not-string' };
   }
+  return typeof decoded === 'string' ? { kind: 'string', value: decoded } : { kind: 'not-string' };
 }
 
 function parsePatchSections(
@@ -1406,7 +1419,8 @@ function scanLifecycleScriptDrift(root: string, options: LifecycleDriftOptions =
   }
 
   const workspaceYaml = safeReadText(workspaceYamlPath);
-  const reviewedBuildScripts = workspaceYaml ? parseAllowBuilds(workspaceYaml) : new Set<string>();
+  const reviewedBuildScripts =
+    workspaceYaml.kind === 'read' ? parseAllowBuilds(workspaceYaml.text) : new Set<string>();
   const locked = lockedPackageVersions(
     safeReadText(path.join(root, 'pnpm-lock.yaml'), LOCKFILE_LIMIT_BYTES),
   );
@@ -1422,7 +1436,8 @@ function scanLifecycleScriptDrift(root: string, options: LifecycleDriftOptions =
   const seenPackageNames = new Set<string>();
 
   for (const packageJsonPath of packageJsonFiles.files) {
-    const manifest = readJsonFile(packageJsonPath);
+    const read = readJsonFile(packageJsonPath);
+    const manifest = read.kind === 'json' ? read.value : undefined;
     if (!isRecord(manifest)) {
       findings.push(
         createFinding({
@@ -1447,10 +1462,10 @@ function scanLifecycleScriptDrift(root: string, options: LifecycleDriftOptions =
     const packageName =
       typeof manifest.name === 'string' ? manifest.name : derivePackageName(packageJsonPath);
     if (
-      locked !== null &&
+      locked.kind === 'locked' &&
       packageName &&
       typeof manifest.version === 'string' &&
-      !locked.has(`${packageName}@${manifest.version}`)
+      !locked.versions.has(`${packageName}@${manifest.version}`)
     ) {
       notInLockfile.add(`${packageName}@${manifest.version}`);
       continue;
@@ -1616,13 +1631,19 @@ function isRegistryResolution({
   );
 }
 
-function lockedPackageVersions(lockfileText: string | null): Set<string> | null {
-  if (lockfileText === null || installedJsYaml === null) return null;
+type LockedVersions =
+  | { readonly kind: 'locked'; readonly versions: Set<string> }
+  | { readonly kind: 'unchecked' };
+
+const unchecked: LockedVersions = { kind: 'unchecked' };
+
+function lockedPackageVersions(lockfileText: TextRead): LockedVersions {
+  if (lockfileText.kind === 'unreadable' || installedJsYaml === null) return unchecked;
   let lockfile: unknown;
   try {
-    lockfile = parseDependencyConfiguration(lockfileText);
+    lockfile = parseDependencyConfiguration(lockfileText.text);
   } catch {
-    return null;
+    return unchecked;
   }
   const packages = fieldOf(lockfile, 'packages') ?? {};
   if (
@@ -1630,16 +1651,16 @@ function lockedPackageVersions(lockfileText: string | null): Set<string> | null 
     typeof packages !== 'object' ||
     Array.isArray(packages)
   )
-    return null;
+    return unchecked;
   const locked = new Set<string>();
   for (const [key, entry] of Object.entries(packages)) {
     const packageName = parseLockfilePackageKeyName(key);
-    if (packageName === null || key.startsWith('/')) return null;
+    if (packageName === null || key.startsWith('/')) return unchecked;
     locked.add(`${packageName}@${key.slice(packageName.length + 1).replace(/\(.*$/, '')}`);
     const version = fieldOf(entry, 'version');
     if (typeof version === 'string') locked.add(`${packageName}@${version}`);
   }
-  return locked;
+  return { kind: 'locked', versions: locked };
 }
 
 function parseLockfilePackageKeyName(key: string): string | null {
@@ -1801,12 +1822,13 @@ function scanHostConfigPath(
     return;
   }
 
-  const text = safeReadText(configPath);
-  if (text === null) {
+  const read = safeReadText(configPath);
+  if (read.kind === 'unreadable') {
     metadata.skipped.push(`${configPath} unreadable or too large`);
     pushHostScanIncomplete(configPath, findings);
     return;
   }
+  const { text } = read;
 
   pushHostDropperFindings(configPath, text, findings);
   pushHostMcpConfigFindings(configPath, text, findings);
@@ -1838,11 +1860,12 @@ function scanHostDirectory(
   findings.push(...hostConfigFiles.unreadable.map(hostPathUnreadable));
 
   for (const filePath of hostConfigFiles.files) {
-    const text = safeReadText(filePath);
-    if (text === null) {
+    const read = safeReadText(filePath);
+    if (read.kind === 'unreadable') {
       pushHostScanIncomplete(filePath, findings);
       continue;
     }
+    const { text } = read;
 
     pushHostDropperFindings(filePath, text, findings);
     pushHostMcpConfigFindings(filePath, text, findings);
@@ -2156,33 +2179,41 @@ function repoIgnoreDirectory(dirName: string): boolean {
   return ['.git', 'node_modules', 'dist', 'build', 'coverage', '.turbo'].includes(dirName);
 }
 
-function safeReadText(filePath: string, maxBytes = TEXT_FILE_LIMIT_BYTES): string | null {
-  return safeReadFile(filePath, maxBytes)?.toString('utf8') ?? null;
+type FileRead = { readonly kind: 'read'; readonly bytes: Buffer } | { readonly kind: 'unreadable' };
+type TextRead = { readonly kind: 'read'; readonly text: string } | { readonly kind: 'unreadable' };
+type JsonRead =
+  | { readonly kind: 'json'; readonly value: unknown }
+  | { readonly kind: 'unreadable' };
+
+const unreadable = { kind: 'unreadable' } as const;
+
+function safeReadText(filePath: string, maxBytes = TEXT_FILE_LIMIT_BYTES): TextRead {
+  const read = safeReadFile(filePath, maxBytes);
+  return read.kind === 'read' ? { kind: 'read', text: read.bytes.toString('utf8') } : read;
 }
 
-function safeReadFile(filePath: string, maxBytes = TEXT_FILE_LIMIT_BYTES): Buffer | null {
+function safeReadFile(filePath: string, maxBytes = TEXT_FILE_LIMIT_BYTES): FileRead {
   try {
     const stat = fs.statSync(filePath);
     if (!stat.isFile() || stat.size > maxBytes) {
-      return null;
+      return unreadable;
     }
-    return fs.readFileSync(filePath);
+    return { kind: 'read', bytes: fs.readFileSync(filePath) };
   } catch {
-    return null;
+    return unreadable;
   }
 }
 
-function readJsonFile(filePath: string): unknown {
-  const text = safeReadText(filePath);
-  if (text === null) {
-    return null;
+function readJsonFile(filePath: string): JsonRead {
+  const read = safeReadText(filePath);
+  if (read.kind === 'unreadable') {
+    return read;
   }
 
   try {
-    const parsed: unknown = JSON.parse(text);
-    return parsed;
+    return { kind: 'json', value: JSON.parse(read.text) };
   } catch {
-    return null;
+    return unreadable;
   }
 }
 
