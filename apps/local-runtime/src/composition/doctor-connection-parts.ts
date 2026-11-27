@@ -34,6 +34,13 @@ const stepNeedingLogin = (text: string): DoctorCauseRow['step'] => ({
   reverses: false,
 });
 
+const refreshStep = (lead: string): DoctorCauseRow['step'] => ({
+  text: `${lead}\`stendar connections refresh <connection ID>\`, then run \`stendar doctor\` again.`,
+  secret: true,
+  reverses: false,
+  placeholders: { '<connection ID>': 'subjectId' },
+});
+
 const reconnectStep: DoctorCauseRow['step'] = {
   text: 'Run `stendar connections disconnect <connection ID>`, then `stendar connections add coinbase` with a new key.',
   secret: true,
@@ -67,11 +74,11 @@ const keyPermissionsRow = (cause: string, step: DoctorCauseRow['step']): DoctorC
 
 const rows = [
   connectionRow('connection_healthy', false, null),
-  connectionRow('connection_unobserved', false, stepNeedingLogin('Run `stendar doctor --live`.')),
+  connectionRow('connection_unobserved', false, refreshStep('Run ')),
   connectionRow(
     'provider_unreachable',
     true,
-    stepNeedingLogin("Check this machine's network, then run `stendar doctor --live`."),
+    refreshStep("Check this machine's network, then run "),
   ),
   connectionRow('snapshot_too_large', true, {
     text: 'Send this report to support.',

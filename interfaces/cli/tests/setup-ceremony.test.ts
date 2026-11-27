@@ -62,6 +62,8 @@ import {
 } from '@stendar/client-protocol/installation';
 import { setupReleaseRecordPath, setupReleaseRecordText } from '@stendar/control/lifecycle';
 import { encodeInstallationCertificate } from '../../../apps/local-runtime/src/adapters/installation-certificate.ts';
+import { createCli } from '../src/cli.ts';
+import { setupAgainFor } from '../src/integration/ceremony.ts';
 import { consentRefusalText } from '../src/integration/consent-prompt.ts';
 import { openInstallationClient } from '../src/integration/execute.ts';
 import {
@@ -758,6 +760,9 @@ const recordingCeremony =
 const jsonField = (value: unknown, key: string): unknown =>
   typeof value === 'object' && value !== null ? new Map(Object.entries(value)).get(key) : undefined;
 
+const setupAgain =
+  'stendar setup --route global --recovery-codes decline --unlock-secret-fd <unlock fd> --automation';
+
 const setupArgs = (extra: readonly string[] = []): string[] => [
   'setup',
   '--route',
@@ -1250,10 +1255,8 @@ describe('setup and login ceremonies', () => {
     `The enrollment record ${path} cannot be read. Repair or remove it, then run \`stendar setup\`.`;
   const notSetUpStep = (): string => 'This installation is not set up. Run `stendar setup`.';
   const overlongHumanId = `human_${'x'.repeat(123)}`;
-  const humanIdNotRestoredStep =
-    'Setup could not restore the enrolled human ID, so commands that log in refuse. Run `stendar daemon stop`, then `stendar setup` again.';
-  const humanIdUnverifiedStep =
-    "The enrollment record's human ID is unverified. Setup kept it, but the daemon did not confirm it. If commands that log in are refused, run `stendar daemon stop`, then `stendar setup` again.";
+  const humanIdNotRestoredStep = `Setup could not restore the enrolled human ID, so commands that log in refuse. Run \`stendar daemon stop\`, then \`${setupAgain}\` again.`;
+  const humanIdUnverifiedStep = `The enrollment record's human ID is unverified. Setup kept it, but the daemon did not confirm it. If commands that log in are refused, run \`stendar daemon stop\`, then \`${setupAgain}\` again.`;
   const malformedEnrollmentRecords: ReadonlyArray<
     readonly [string, (record: PlantedRecord) => Promise<void>, (path: string) => string]
   > = [
@@ -1855,7 +1858,7 @@ describe('setup and login ceremonies', () => {
     }
   }, 180_000);
 
-  const rerunSetup = 'Run `stendar setup` again with a different login passphrase.';
+  const rerunSetup = `Run \`${setupAgain}\` again with a different login passphrase.`;
 
   it.each([
     { input: 'an ended input', stdin: '', reason: 'empty', typed: [] },
@@ -3326,7 +3329,7 @@ describe('setup and login ceremonies', () => {
           code: 'enrollment_record_unwritable',
         });
         expect(again.err).toContain(
-          `The enrollment record ${recordPath} could not be written (EISDIR). Repair or remove it, then run \`stendar setup\` again.`,
+          `The enrollment record ${recordPath} could not be written (EISDIR). Repair or remove it, then run \`${setupAgain}\` again.`,
         );
         const running = await run(['daemon', 'status'], {
           env: paths.env,
@@ -3418,7 +3421,7 @@ describe('setup and login ceremonies', () => {
           operationId: 'identity.enrollment.complete',
         });
         expect(ended.err).toContain(
-          'Stendar did not get an answer to identity.enrollment.complete, so the change may still complete. Run stendar setup again to see whether it completed',
+          'Stendar did not get an answer to identity.enrollment.complete, so the change may still complete. Run stendar setup --route global --recovery-codes decline --unlock-secret-fd <unlock fd> --automation again to see whether it completed',
         );
         expect({
           results: ended.out.split('\n').filter((line) => line.includes('"outcome-unknown"'))
@@ -3684,18 +3687,24 @@ describe('setup and login ceremonies', () => {
           });
           expect(methods).toContain('identity.enrollment.receipt');
           expect(lost.err).toContain(
-            `${lostAnswerStatement(lostAnswer, 'identity.enrollment.complete')} Run stendar setup again to see whether it completed: when it did, setup answers Already initialized and enrolls no second human.`,
+            `${lostAnswerStatement(lostAnswer, 'identity.enrollment.complete')} Run stendar setup --route global --recovery-codes ${recovery} --unlock-secret-fd <unlock fd> --automation again to see whether it completed: when it did, setup answers Already initialized and enrolls no second human.`,
           );
           if (codes === undefined) {
             expect(lost.err).not.toContain('stendar recovery-codes replace');
           } else {
             expect(lost.err).toContain(codes);
           }
+          const advised = /Run stendar (setup .+?) again to see whether it completed/u.exec(
+            lost.err,
+          );
 
-          const again = await run(setupArgs(), {
-            env: paths.env,
-            stdin: secretStdin(`${strongPassphrase}\n`),
-          });
+          const again = await run(
+            advised?.[1]?.replace('<unlock fd>', unlockFd()).split(' ') ?? [],
+            {
+              env: paths.env,
+              stdin: secretStdin(`${strongPassphrase}\n`),
+            },
+          );
           expect(again.code, again.err).toBe(0);
           expect(envelope(again.out).result).toMatchObject({ kind: 'enrolled' });
         } finally {
@@ -4176,6 +4185,78 @@ describe("the agent's own computer profile", () => {
       await release(paths);
     }
   }, 180_000);
+});
+
+describe('setup advice to run setup again', () => {
+  const parsedSetup = async (argv: readonly string[]): Promise<Record<string, unknown>> => {
+    const cli = createCli();
+    const parsed = new Error('parsed');
+    let options: Record<string, unknown> = {};
+    cli.hook('preAction', (_program, action) => {
+      options = action.opts();
+      throw parsed;
+    });
+    await expect(cli.parseAsync([...argv], { from: 'user' })).rejects.toBe(parsed);
+    return options;
+  };
+
+  const descriptor = (value: unknown): number | undefined =>
+    typeof value === 'string' ? Number(value) : undefined;
+
+  it.each([
+    [
+      'user',
+      [
+        'setup',
+        '--route',
+        'global',
+        '--recovery-codes',
+        'create',
+        '--accept-login-passphrase',
+        '--secret-fd',
+        '4',
+        '--unlock-secret-fd',
+        '3',
+        '--automation',
+      ],
+      [],
+    ],
+    [
+      'system',
+      [
+        'setup',
+        '--system',
+        '--unlock-source',
+        'passphrase',
+        '--route',
+        'decline',
+        '--accept-unlock-passphrase',
+      ],
+      ['sudo'],
+    ],
+  ] as const)(
+    'advises a %s setup that parses back to every option it was given',
+    async (profile, argv, prefix) => {
+      const given = await parsedSetup(argv);
+      const again = setupAgainFor(profile, {
+        route: given.route as 'global' | 'decline' | undefined,
+        recoveryCodes: given.recoveryCodes as 'create' | 'decline' | undefined,
+        unlockSource: given.unlockSource as 'unattended' | 'passphrase' | undefined,
+        acceptLoginPassphrase: given.acceptLoginPassphrase === true,
+        acceptUnlockPassphrase: given.acceptUnlockPassphrase === true,
+        secretFd: descriptor(given.secretFd),
+        unlockSecretFd: descriptor(given.unlockSecretFd),
+        automation: given.automation === true,
+      });
+      const words = again.setup
+        .replace('<passphrase fd>', String(given.secretFd))
+        .replace('<unlock fd>', String(given.unlockSecretFd))
+        .split(' ');
+
+      expect(words.slice(0, prefix.length + 1)).toEqual([...prefix, 'stendar']);
+      expect(await parsedSetup(words.slice(prefix.length + 1))).toEqual(given);
+    },
+  );
 });
 
 describe('setup custody and the unlock passphrase', () => {

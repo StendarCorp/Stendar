@@ -102,6 +102,7 @@ function repository() {
     lintRunner: lintRunner(),
     typecheckRunner: typecheckRunner(),
     typeAwareLintRunner: typeAwareLintRunner(),
+    advisedCommandsRunner: advisedCommandsRunner(),
   };
 }
 
@@ -205,6 +206,10 @@ function typeAwareLintRunner(options: StepOptions = {}) {
   return stepRunner({ ...options, log: 'type-aware-lint.log' });
 }
 
+function advisedCommandsRunner(options: StepOptions = {}) {
+  return stepRunner({ ...options, log: 'advised-commands.log' });
+}
+
 function recordingStep(calls: string[], name: string) {
   return () => {
     calls.push(name);
@@ -253,6 +258,7 @@ const fixtureRootPackage = (fields: Record<string, unknown> = {}) =>
       format: 'oxfmt --check',
       lint: 'oxlint --quiet',
       'lint:types': 'oxlint --type-aware --quiet',
+      'check:advised-commands': 'true',
       'typecheck:repository': 'tsc --noEmit -p tsconfig.json',
     },
     ...fields,
@@ -548,14 +554,16 @@ describe('change verification binds decisions to a clean committed comparison', 
     pinnedPnpm = spawnSync('corepack', ['install'], { cwd: workspaceRoot, encoding: 'utf8' });
   });
 
-  it('skips only a plain documentation change and retains the resolved comparison', () => {
+  it('skips only a plain documentation change after its advised commands parse, and retains the resolved comparison', () => {
     const repo = repository();
     repo.write('docs/src/content/docs/guide/start.md');
     const head = repo.commit();
     let runs = 0;
+    const advised = advisedCommandsRunner();
     const result = verifyChange({
       ...repo,
       head,
+      advisedCommandsRunner: advised,
       runner: () => {
         runs += 1;
         return { status: 0 };
@@ -569,7 +577,35 @@ describe('change verification binds decisions to a clean committed comparison', 
       reason: 'plain-documentation-only',
     });
     expect(runs).toBe(0);
+    expect(advised.calls.map(({ cwd }) => cwd)).toEqual([repo.cwd]);
     expect(JSON.parse(readFileSync(evidencePath(result.evidence.summary), 'utf8'))).toEqual(result);
+  });
+
+  it('fails a plain documentation change whose advised commands do not parse', () => {
+    const repo = repository();
+    repo.write('docs/src/content/docs/guide/start.md');
+    const result = verifyChange({
+      ...repo,
+      head: repo.commit(),
+      advisedCommandsRunner: advisedCommandsRunner({ status: 1 }),
+    });
+
+    expect(result).toMatchObject({ status: 'failed', reason: 'advised-commands-failed' });
+    expect(result.evidence.advisedCommands).toMatch(/advised-commands\.log$/u);
+  });
+
+  it('reports a checkout that changed while a plain documentation change ran its advised commands as not clean', () => {
+    const repo = repository();
+    repo.write('docs/src/content/docs/guide/start.md');
+    const result = verifyChange({
+      ...repo,
+      head: repo.commit(),
+      advisedCommandsRunner: advisedCommandsRunner({
+        onRun: ({ cwd }) => writeFileSync(join(cwd, 'docs/src/content/docs/guide/start.md'), 'x\n'),
+      }),
+    });
+
+    expect(result).toMatchObject({ status: 'failed', reason: 'checkout-not-clean' });
   });
 
   it('runs the full verifier for every path outside the narrow Markdown allowance', () => {
@@ -1050,6 +1086,9 @@ describe('change verification typechecks the merge of the base and the head', ()
       typeAwareLintRunner: typeAwareLintRunner({
         onRun: ({ cwd }) => observe('type-aware-lint', cwd),
       }),
+      advisedCommandsRunner: advisedCommandsRunner({
+        onRun: ({ cwd }) => observe('advised-commands', cwd),
+      }),
       staticChecksRunner: staticChecks,
       runner: ({ cwd }: { cwd: string }) => {
         observe('full-verifier', cwd);
@@ -1064,6 +1103,7 @@ describe('change verification typechecks the merge of the base and the head', ()
       'lint',
       'typecheck',
       'type-aware-lint',
+      'advised-commands',
       'static-checks',
       'full-verifier',
     ]);
@@ -1098,6 +1138,7 @@ describe('change verification typechecks the merge of the base and the head', ()
     expect(typecheck.calls).toEqual([]);
     expect(repo.git('worktree', 'list', '--porcelain')).toBe(worktrees);
     expect(readdirSync(dirname(evidencePath(result.evidence.summary))).sort()).toEqual([
+      'advised-commands.log',
       'feature-verification-report.json',
       'summary.json',
     ]);
@@ -1469,6 +1510,7 @@ describe('change verification checks formatting and lint on the merged tree', ()
       lintRunner: lintRunner({ onRun: () => order.push('lint') }),
       typecheckRunner: typecheckRunner({ onRun: () => order.push('typecheck') }),
       typeAwareLintRunner: typeAwareLintRunner({ onRun: () => order.push('type-aware-lint') }),
+      advisedCommandsRunner: advisedCommandsRunner({ onRun: () => order.push('advised-commands') }),
       staticChecksRunner: staticChecksRunner({ onRun: () => order.push('static-checks') }),
       runner: () => {
         order.push('full-verifier');
@@ -1481,6 +1523,7 @@ describe('change verification checks formatting and lint on the merged tree', ()
       'lint',
       'typecheck',
       'type-aware-lint',
+      'advised-commands',
       'static-checks',
       'full-verifier',
     ]);
@@ -1490,12 +1533,20 @@ describe('change verification checks formatting and lint on the merged tree', ()
       lint: join(evidenceDirectory, 'lint.log'),
       typecheck: join(evidenceDirectory, 'typecheck.log'),
       typeAwareLint: join(evidenceDirectory, 'type-aware-lint.log'),
+      advisedCommands: join(evidenceDirectory, 'advised-commands.log'),
       staticChecks: join(evidenceDirectory, 'static-checks.log'),
     });
   });
 
   it('stops at the first failing check with its own reason and runs no later check', () => {
-    const steps = ['format', 'lint', 'typecheck', 'type-aware-lint', 'static-checks'] as const;
+    const steps = [
+      'format',
+      'lint',
+      'typecheck',
+      'type-aware-lint',
+      'advised-commands',
+      'static-checks',
+    ] as const;
     for (const failing of steps) {
       const repo = repository();
       repo.write('runtime.ts', 'changed\n');
@@ -1509,6 +1560,7 @@ describe('change verification checks formatting and lint on the merged tree', ()
         lintRunner: step('lint', lintRunner),
         typecheckRunner: step('typecheck', typecheckRunner),
         typeAwareLintRunner: step('type-aware-lint', typeAwareLintRunner),
+        advisedCommandsRunner: step('advised-commands', advisedCommandsRunner),
         staticChecksRunner: step('static-checks', staticChecksRunner),
         runner: () => {
           order.push('full-verifier');
@@ -1631,6 +1683,39 @@ describe('change verification checks formatting and lint on the merged tree', ()
     expect(log).toContain('lib/src/pause.ts');
     expect(log).toContain('no-debugger');
   }, 60_000);
+
+  it('runs the root advised-commands script after the type-aware lint and fails the change when it fails', () => {
+    const repo = typescriptRepository();
+    repo.write(
+      'package.json',
+      fixtureRootPackage({
+        scripts: {
+          build: 'turbo run build',
+          format: 'oxfmt --check',
+          lint: 'oxlint --quiet',
+          'lint:types': 'oxlint --type-aware --quiet',
+          'check:advised-commands': 'echo advised-commands-ran && exit 4',
+          'typecheck:repository': 'tsc --noEmit -p tsconfig.json',
+        },
+      }),
+    );
+    let verifierRuns = 0;
+    const result = verifyChange({
+      ...repo,
+      ...realFormatAndLint,
+      advisedCommandsRunner: undefined,
+      head: repo.commit(),
+      runner: () => {
+        verifierRuns += 1;
+        return passingRunner(repo)();
+      },
+    });
+    expect(result).toMatchObject({ status: 'failed', reason: 'advised-commands-failed' });
+    expect(verifierRuns).toBe(0);
+    expect(readFileSync(evidencePath(result.evidence.advisedCommands), 'utf8')).toContain(
+      'advised-commands-ran',
+    );
+  }, 120_000);
 
   it('fails a change that breaks a type-aware lint rule and names the rule in the type-aware lint log', () => {
     const repo = typescriptRepository();

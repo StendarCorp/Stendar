@@ -456,11 +456,69 @@ type RestoredRecord =
   | { readonly kind: 'recorded-with-unverified-human-id' }
   | { readonly kind: 'unwritable'; readonly cause: unknown };
 
-const humanIdNotRestoredMessage =
-  'Setup could not restore the enrolled human ID, so commands that log in refuse. Run `stendar daemon stop`, then `stendar setup` again.';
+type SetupCommand = Extract<PreparedCommand['command'], { kind: 'setup' }>;
 
-const humanIdUnverifiedMessage =
-  "The enrollment record's human ID is unverified. Setup kept it, but the daemon did not confirm it. If commands that log in are refused, run `stendar daemon stop`, then `stendar setup` again.";
+export interface SetupAgain {
+  readonly setup: string;
+  readonly daemonStop: string;
+}
+
+export type SetupAgainInput = Pick<
+  SetupCommand,
+  | 'route'
+  | 'recoveryCodes'
+  | 'unlockSource'
+  | 'unlockSecretFd'
+  | 'acceptLoginPassphrase'
+  | 'acceptUnlockPassphrase'
+> &
+  Pick<PreparedCommand, 'secretFd' | 'automation'>;
+
+const descriptorOption = (flag: string, fd: number | undefined, name: string): readonly string[] =>
+  fd === undefined ? [] : [flag, `<${name}>`];
+
+export const setupAgainFor = (profile: 'user' | 'system', given: SetupAgainInput): SetupAgain => {
+  const sudo = profile === 'system' ? ['sudo'] : [];
+  return {
+    setup: [
+      ...sudo,
+      'stendar setup',
+      ...(given.route === undefined ? [] : ['--route', given.route]),
+      ...(given.recoveryCodes === undefined ? [] : ['--recovery-codes', given.recoveryCodes]),
+      ...(profile === 'system' ? ['--system'] : []),
+      ...(given.unlockSource === undefined ? [] : ['--unlock-source', given.unlockSource]),
+      ...(given.acceptLoginPassphrase ? ['--accept-login-passphrase'] : []),
+      ...(given.acceptUnlockPassphrase ? ['--accept-unlock-passphrase'] : []),
+      ...descriptorOption('--secret-fd', given.secretFd, 'passphrase fd'),
+      ...descriptorOption('--unlock-secret-fd', given.unlockSecretFd, 'unlock fd'),
+      ...(given.automation ? ['--automation'] : []),
+    ].join(' '),
+    daemonStop: [...sudo, 'stendar daemon stop'].join(' '),
+  };
+};
+
+const setupAgainOf = (runtime: IntegrationRuntime, prepared: PreparedCommand): SetupAgain =>
+  setupAgainFor(
+    installationProfileOf(runtime) === 'system' ? 'system' : 'user',
+    prepared.command.kind === 'setup'
+      ? { ...prepared.command, secretFd: prepared.secretFd, automation: prepared.automation }
+      : {
+          route: undefined,
+          recoveryCodes: undefined,
+          unlockSource: undefined,
+          unlockSecretFd: undefined,
+          acceptLoginPassphrase: false,
+          acceptUnlockPassphrase: false,
+          secretFd: prepared.secretFd,
+          automation: prepared.automation,
+        },
+  );
+
+const humanIdNotRestoredMessage = (again: SetupAgain): string =>
+  `Setup could not restore the enrolled human ID, so commands that log in refuse. Run \`${again.daemonStop}\`, then \`${again.setup}\` again.`;
+
+const humanIdUnverifiedMessage = (again: SetupAgain): string =>
+  `The enrollment record's human ID is unverified. Setup kept it, but the daemon did not confirm it. If commands that log in are refused, run \`${again.daemonStop}\`, then \`${again.setup}\` again.`;
 
 const receiptNamesAnotherHuman = (receipt: unknown, humanId: string | undefined): boolean =>
   humanId !== undefined &&
@@ -479,14 +537,15 @@ const daemonHumanOf = (admission: PreparedDaemon['admission']): DaemonHuman =>
 
 const humanIdStep = (
   restored: Exclude<RestoredRecord, { readonly kind: 'unwritable' }>,
+  again: SetupAgain,
 ): string | undefined => {
   switch (restored.kind) {
     case 'recorded':
       return undefined;
     case 'recorded-without-human-id':
-      return humanIdNotRestoredMessage;
+      return humanIdNotRestoredMessage(again);
     case 'recorded-with-unverified-human-id':
-      return humanIdUnverifiedMessage;
+      return humanIdUnverifiedMessage(again);
     default: {
       const unhandled: never = restored;
       return unhandled;
@@ -533,6 +592,7 @@ const answerSettledEnrollment = (input: {
   readonly configDirectory: string;
   readonly state: EnrollmentState | undefined;
   readonly daemonHuman: DaemonHuman;
+  readonly again: SetupAgain;
 }): number | undefined => {
   const { runtime, requestId, state } = input;
   if (state === 'initialized') {
@@ -541,11 +601,11 @@ const answerSettledEnrollment = (input: {
       return reportCommandFailure(
         runtime,
         integrationExitCodes.rejection,
-        `The enrollment record ${enrollmentClientPath(input.configDirectory)} could not be written${errnoSuffix(restored.cause)}. Repair or remove it, then run \`stendar setup\` again.`,
+        `The enrollment record ${enrollmentClientPath(input.configDirectory)} could not be written${errnoSuffix(restored.cause)}. Repair or remove it, then run \`${input.again.setup}\` again.`,
         { requestId, failureCode: 'enrollment_record_unwritable' },
       );
     }
-    const step = humanIdStep(restored);
+    const step = humanIdStep(restored, input.again);
     if (step !== undefined) {
       runtime.stderr.write(`${step}\n`);
     }
@@ -594,6 +654,7 @@ const answerWhileDaemonRuns = (input: {
   readonly requestId: string;
   readonly configDirectory: string;
   readonly whenUnreachable: 'report-transport-error' | 'refuse';
+  readonly again: SetupAgain;
 }): Effect.Effect<number> =>
   readRunningEnrollment(input.runtime, input.endpoint).pipe(
     Effect.map((running) => {
@@ -615,6 +676,7 @@ const answerWhileDaemonRuns = (input: {
           configDirectory: input.configDirectory,
           state: running.state,
           daemonHuman: { kind: 'unreported' },
+          again: input.again,
         }) ?? refuseWhileDaemonRuns(input.runtime, input.requestId)
       );
     }),
@@ -836,6 +898,7 @@ const readSetupPassphrase = (input: {
   readonly secretFd: number | undefined;
   readonly automation: boolean;
   readonly markerGate: MarkerGate;
+  readonly again: SetupAgain;
 }) => {
   input.runtime.stderr.write(`${authorityExplanation}\n`);
   return Effect.map(
@@ -846,23 +909,25 @@ const readSetupPassphrase = (input: {
       confirm: input.runtime.stdinIsTTY && input.secretFd === undefined,
       markerGate: input.markerGate,
     }),
-    encodableSetupPassphrase,
+    encodableSetupPassphrase(input.again),
   );
 };
 
-const encodableSetupPassphrase = (secret: SecretRead): SecretRead => {
-  if (secret.kind === 'rejected') return secret;
-  const encoded = secret.reveal(encodePassphrase);
-  if (encoded.kind === 'encoded') {
-    encoded.bytes.fill(0);
-    return secret;
-  }
-  secret.wipe();
-  return {
-    kind: 'rejected',
-    message: `invalid-secret: ${encoded.reason}. Run \`stendar setup\` again with a different login passphrase.`,
+const encodableSetupPassphrase =
+  (again: SetupAgain) =>
+  (secret: SecretRead): SecretRead => {
+    if (secret.kind === 'rejected') return secret;
+    const encoded = secret.reveal(encodePassphrase);
+    if (encoded.kind === 'encoded') {
+      encoded.bytes.fill(0);
+      return secret;
+    }
+    secret.wipe();
+    return {
+      kind: 'rejected',
+      message: `invalid-secret: ${encoded.reason}. Run \`${again.setup}\` again with a different login passphrase.`,
+    };
   };
-};
 
 const passphraseStrengthSubject = {
   heading: 'Login passphrase',
@@ -929,6 +994,7 @@ const setupPassphraseReads = (
 ): SetupPassphraseReads => {
   const gate = markerGate();
   const preset = runtime.setupUnlockPassphrase;
+  const again = setupAgainOf(runtime, prepared);
   return {
     unlock: (unlockSecretFd) =>
       preset !== undefined
@@ -946,6 +1012,7 @@ const setupPassphraseReads = (
         secretFd: prepared.secretFd,
         automation: prepared.automation,
         markerGate: gate,
+        again,
       }),
   };
 };
@@ -1024,6 +1091,7 @@ const executeSetup = (
       );
     }
     const acceptLoginPassphrase = prepared.command.acceptLoginPassphrase;
+    const again = setupAgainOf(runtime, prepared);
     const endpoint = endpointOf(runtime);
     const layout = layoutOf(runtime);
     if (endpoint.kind !== 'located' || layout.kind !== 'located') {
@@ -1075,6 +1143,7 @@ const executeSetup = (
         requestId,
         configDirectory: layout.configDirectory,
         whenUnreachable: 'report-transport-error',
+        again,
       });
     }
     const licenseLine = shippedLicenseLine(runtime);
@@ -1134,6 +1203,7 @@ const executeSetup = (
         requestId,
         configDirectory: layout.configDirectory,
         whenUnreachable: 'refuse',
+        again,
       });
     }
     if (
@@ -1186,6 +1256,7 @@ const executeSetup = (
       configDirectory: layout.configDirectory,
       state: settledState(begunState, admitted.admission),
       daemonHuman: daemonHumanOf(admitted.admission),
+      again,
     });
     if (settled !== undefined) return settled;
     if (admitted.admission.kind !== 'admitted') {
@@ -1212,6 +1283,7 @@ const executeSetup = (
       unlockDigest,
       passphraseReadBeforeStart,
       readLogin: reads.login,
+      again,
     });
   }).pipe(
     Effect.onExit((exit) => {
@@ -1247,6 +1319,7 @@ const completeAdmittedAttempt = (input: {
   readonly unlockDigest: Buffer | undefined;
   readonly passphraseReadBeforeStart: SetupSecret | undefined;
   readonly readLogin: () => Effect.Effect<SecretRead>;
+  readonly again: SetupAgain;
 }): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
     const {
@@ -1259,6 +1332,7 @@ const completeAdmittedAttempt = (input: {
       choices,
       acceptLoginPassphrase,
       unlockDigest,
+      again,
     } = input;
     const secret = input.passphraseReadBeforeStart ?? (yield* input.readLogin());
     if (secret.kind === 'rejected') {
@@ -1344,7 +1418,7 @@ const completeAdmittedAttempt = (input: {
             requestId,
             unknown,
             check: [
-              'Run stendar setup again to see whether it completed: when it did, setup answers Already initialized and enrolls no second human.',
+              `Run ${again.setup} again to see whether it completed: when it did, setup answers Already initialized and enrolls no second human.`,
               ...(choices.recoveryCodes === 'create'
                 ? [
                     'If this enrollment completed, the recovery codes it created were in the lost answer, so replace them with: stendar recovery-codes replace.',
