@@ -52,30 +52,30 @@ const heldLocks = new Set<string>();
 
 type LockHolder =
   | { readonly kind: 'holder'; readonly pid: number; readonly startTime: string | undefined }
-  | { readonly kind: 'unreadable' };
+  | { readonly kind: 'names-no-holder' };
 
-const unreadableHolder: LockHolder = { kind: 'unreadable' };
+const namesNoHolder: LockHolder = { kind: 'names-no-holder' };
 
 const lockHolder = (contents: string): LockHolder => {
   let parsed: unknown;
   try {
     parsed = parseJsonAnySpelling(contents);
   } catch {
-    return unreadableHolder;
+    return namesNoHolder;
   }
-  if (typeof parsed !== 'object' || parsed === null) return unreadableHolder;
+  if (typeof parsed !== 'object' || parsed === null) return namesNoHolder;
   const pid: unknown = Reflect.get(parsed, 'pid');
   const startTime: unknown = Reflect.get(parsed, 'startTime');
-  if (startTime !== undefined && typeof startTime !== 'string') return unreadableHolder;
+  if (startTime !== undefined && typeof startTime !== 'string') return namesNoHolder;
   return typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0
     ? { kind: 'holder', pid, startTime }
-    : unreadableHolder;
+    : namesNoHolder;
 };
 
 const lockHolderIsRunning = (contents: string): boolean => {
   if (heldLocks.has(contents)) return true;
   const holder = lockHolder(contents);
-  if (holder.kind === 'unreadable' || holder.pid === process.pid) return false;
+  if (holder.kind === 'names-no-holder' || holder.pid === process.pid) return false;
   return typeof holder.startTime === 'string'
     ? processRunning({ pid: holder.pid, startTime: holder.startTime })
     : processRunning(holder.pid);

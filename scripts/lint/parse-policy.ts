@@ -18,9 +18,12 @@ const fileReaders: ReadonlySet<unknown> = new Set([
   'readdirSync',
 ]);
 const readerName = /^(?:parse|decode|read|load)[A-Z]/u;
-const absentCase = /ENOENT|ENOTDIR|ESRCH|absent|missing|notfound/iu;
+const parsedConstructors: ReadonlySet<unknown> = new Set(['URL']);
+const absentCodeNames = ['ENOENT', 'ENOTDIR', 'ESRCH'] as const;
+const absentCodes: ReadonlySet<unknown> = new Set(absentCodeNames);
+const absentWords = /absent|missing|notfound|nosuchelement/iu;
+const absentCase = new RegExp(`${absentCodeNames.join('|')}|${absentWords.source}`, 'iu');
 const errorCodes = /\bE[A-Z0-9]{2}[A-Z0-9]*\b/gu;
-const absentCodes: ReadonlySet<unknown> = new Set(['ENOENT', 'ENOTDIR', 'ESRCH']);
 const loggingMethods: ReadonlySet<unknown> = new Set([
   'warn',
   'warning',
@@ -34,13 +37,29 @@ const loggingMethods: ReadonlySet<unknown> = new Set([
   'logDebug',
 ]);
 const loggingObjects = /^(?:console|logger|log)$/u;
-const safeDecoders: ReadonlySet<unknown> = new Set(['safeParse', 'safeDecode']);
+const safeDecoders: ReadonlySet<unknown> = new Set([
+  'safeParse',
+  'safeParseAsync',
+  'safeDecode',
+  'safeDecodeAsync',
+]);
 const succeedingHandlers: ReadonlySet<unknown> = new Set([
+  'orElse',
   'orElseSucceed',
+  'catchAll',
+  'catchAllCause',
   'catchCause',
   'catchTags',
+  'getOrElse',
 ]);
 const failedReadTag = /parse|decode|read|schema|invalid|malformed/iu;
+const matchers: ReadonlySet<unknown> = new Set(['match', 'matchEffect']);
+const droppingCombinators: ReadonlyMap<unknown, string> = new Map([
+  ['ignore', 'nothing, so the failure is dropped'],
+  ['getOrUndefined', 'undefined'],
+  ['getOrNull', 'null'],
+]);
+const effectModules: ReadonlySet<unknown> = new Set(['Effect', 'Option', 'Either']);
 const emptyConstructors: ReadonlySet<unknown> = new Set([
   'Map',
   'Set',
@@ -109,10 +128,15 @@ function policy(sourceCode: SourceCode) {
     (decoders.has(name) || fileReaders.has(name) || readerName.test(name));
 
   const reads = (work: unknown): boolean =>
-    some(work, (node) => node.type === 'CallExpression' && isReader(nameOf(node.callee)), {
-      intoFunctions: true,
-      intoTries: true,
-    });
+    some(
+      work,
+      (node) =>
+        (node.type === 'CallExpression' && isReader(nameOf(node.callee))) ||
+        (node.type === 'NewExpression' &&
+          node.callee.type === 'Identifier' &&
+          parsedConstructors.has(node.callee.name)),
+      { intoFunctions: true, intoTries: true },
+    );
 
   const constant = (identifier: NodeOf<'Identifier'>): Node | null | undefined => {
     const definition = binding(identifier, sourceCode)?.defs[0];
@@ -187,6 +211,31 @@ function policy(sourceCode: SourceCode) {
     return absentCase.test(text) && codes.every((code) => absentCodes.has(code));
   };
 
+  const operands = (node: Node, operator: '||' | '&&'): readonly Node[] => {
+    const current = unwrapped(node);
+    if (current?.type === 'LogicalExpression' && current.operator === operator)
+      return [...operands(current.left, operator), ...operands(current.right, operator)];
+    return current ? [current] : [];
+  };
+
+  const namesAbsentCase = (node: Node): boolean => {
+    if (node.type === 'UnaryExpression' && node.operator === '!') return false;
+    if (node.type === 'BinaryExpression' && (node.operator === '!==' || node.operator === '!='))
+      return false;
+    const text = sourceCode.getText(node);
+    const codes = text.match(errorCodes) ?? [];
+    return codes.length > 0 ? codes.every((code) => absentCodes.has(code)) : absentWords.test(text);
+  };
+
+  const namesNoOtherCode = (node: Node): boolean =>
+    (sourceCode.getText(node).match(errorCodes) ?? []).every((code) => absentCodes.has(code));
+
+  const meansAbsent = (test: Node): boolean =>
+    operands(test, '||').every((disjunct) => {
+      const parts = operands(disjunct, '&&');
+      return parts.some(namesAbsentCase) && parts.every(namesNoOtherCode);
+    });
+
   const throws = (statement: Node | null | undefined): boolean =>
     statement?.type === 'ThrowStatement' ||
     (statement?.type === 'BlockStatement' && statement.body.at(-1)?.type === 'ThrowStatement');
@@ -218,14 +267,14 @@ function policy(sourceCode: SourceCode) {
       if (
         parent?.type === 'IfStatement' &&
         parent.consequent === current &&
-        namesOnlyAbsent(parent.test)
+        meansAbsent(parent.test)
       )
         return true;
       if (
         parent?.type === 'SwitchCase' &&
         parent.test &&
         parent.consequent.length > 0 &&
-        namesOnlyAbsent(parent.test)
+        meansAbsent(parent.test)
       )
         return true;
       if (rethrownFirst(current)) return true;
@@ -233,9 +282,8 @@ function policy(sourceCode: SourceCode) {
     return false;
   };
 
-  const logged = (statement: Node | undefined): boolean => {
-    if (statement?.type !== 'ExpressionStatement') return false;
-    const call = unwrapped(statement.expression);
+  const loggingCall = (expression: Node | null | undefined): boolean => {
+    const call = unwrapped(expression);
     if (call?.type !== 'CallExpression') return false;
     const callee = unwrapped(call.callee);
     if (callee?.type !== 'MemberExpression') return false;
@@ -246,18 +294,35 @@ function policy(sourceCode: SourceCode) {
     );
   };
 
-  const reportedFirst = (statement: Node): boolean => {
+  const handles = (statement: Node | undefined): boolean => {
+    if (statement?.type !== 'ExpressionStatement') return false;
+    let expression = unwrapped(statement.expression);
+    if (expression?.type === 'AwaitExpression') expression = unwrapped(expression.argument);
+    if (expression?.type === 'CallExpression') return !loggingCall(expression);
+    return (
+      expression?.type === 'AssignmentExpression' &&
+      expression.left.type === 'MemberExpression' &&
+      memberName(expression.left, sourceCode) === 'exitCode'
+    );
+  };
+
+  const handledFirst = (statement: Node): boolean => {
     if (statement.parent?.type !== 'BlockStatement') return false;
     const place = siblings(statement);
-    return place !== undefined && place.index > 0 && !logged(place.body[place.index - 1]);
+    return place !== undefined && place.index > 0 && handles(place.body[place.index - 1]);
   };
+
+  const onlyLogs = (body: NodeOf<'BlockStatement'>): boolean =>
+    body.body.every(
+      (statement) => statement.type === 'ExpressionStatement' && loggingCall(statement.expression),
+    );
 
   const returnDefault = (
     statement: NodeOf<'ReturnStatement'>,
     root: Node,
     absentAllowed: boolean,
   ): string | undefined => {
-    if (!statement.argument && reportedFirst(statement)) return undefined;
+    if (!statement.argument && handledFirst(statement)) return undefined;
     if (absentAllowed && guardedAsAbsent(statement, root)) return undefined;
     return describe(statement.argument);
   };
@@ -267,6 +332,7 @@ function policy(sourceCode: SourceCode) {
     absentAllowed: boolean,
   ): string | undefined => {
     if (body.body.length === 0) return 'nothing, so the failure is dropped';
+    if (onlyLogs(body)) return 'nothing but a log line, so the failure is dropped';
     let found: string | undefined;
     some(
       body,
@@ -291,6 +357,7 @@ function policy(sourceCode: SourceCode) {
     if (!functionNode(current)) return describe(current);
     const body = current.body;
     if (body?.type === 'BlockStatement') return bodyDefault(body, true);
+    if (loggingCall(body)) return 'nothing but a log line, so the failure is dropped';
     return astNode(body) ? describe(body) : undefined;
   };
 
@@ -298,6 +365,7 @@ function policy(sourceCode: SourceCode) {
     const current = unwrapped(node);
     if (!current || seen.has(current)) return false;
     seen.add(current);
+    if (current.type === 'AwaitExpression') return safeDecoded(current.argument, seen);
     if (current.type === 'CallExpression') return safeDecoders.has(nameOf(current.callee));
     if (current.type !== 'Identifier') return false;
     const value = constant(current);
@@ -399,6 +467,21 @@ function policy(sourceCode: SourceCode) {
     return current?.type === 'Identifier' && current.name === 'z';
   };
 
+  const failureHandler = (options: Node | null | undefined): Node | undefined => {
+    const current = unwrapped(options);
+    if (current?.type !== 'ObjectExpression') return undefined;
+    for (const property of current.properties) {
+      if (
+        property.type === 'Property' &&
+        !property.computed &&
+        property.key.type === 'Identifier' &&
+        property.key.name === 'onFailure'
+      )
+        return property.value;
+    }
+    return undefined;
+  };
+
   const earlierArguments = (call: NodeOf<'CallExpression'>, node: Node): readonly Node[] => {
     const all: readonly Node[] = call.arguments;
     return all.slice(0, all.indexOf(node));
@@ -409,7 +492,7 @@ function policy(sourceCode: SourceCode) {
     callee: NodeOf<'MemberExpression'>,
   ): unknown => {
     const receiver = unwrapped(callee.object);
-    if (receiver?.type !== 'Identifier' || receiver.name !== 'Effect') return receiver;
+    if (receiver?.type !== 'Identifier' || !effectModules.has(receiver.name)) return receiver;
     const parent = node.parent;
     if (
       parent?.type === 'CallExpression' &&
@@ -446,6 +529,7 @@ function policy(sourceCode: SourceCode) {
           ? handlerDefault(node.arguments.at(-1))
           : undefined;
       }
+      if (matchers.has(name)) return handlerDefault(failureHandler(node.arguments.at(-1)));
       return succeedingHandlers.has(name) ? handlerDefault(node.arguments.at(-1)) : undefined;
     },
     branched(node: NodeOf<'IfStatement'>): string | undefined {
@@ -461,11 +545,8 @@ function policy(sourceCode: SourceCode) {
     },
     ignored(node: NodeOf<'MemberExpression'>): string | undefined {
       const object = unwrapped(node.object);
-      if (
-        memberName(node, sourceCode) !== 'ignore' ||
-        object?.type !== 'Identifier' ||
-        object.name !== 'Effect'
-      )
+      const dropped = droppingCombinators.get(memberName(node, sourceCode));
+      if (dropped === undefined || object?.type !== 'Identifier' || !effectModules.has(object.name))
         return undefined;
       const parent = node.parent;
       if (parent?.type !== 'CallExpression') return undefined;
@@ -476,7 +557,7 @@ function policy(sourceCode: SourceCode) {
               ...(parent.callee.type === 'MemberExpression' ? [parent.callee.object] : []),
               ...earlierArguments(parent, node),
             ];
-      return reads(work) ? 'nothing, so the failure is dropped' : undefined;
+      return reads(work) ? dropped : undefined;
     },
     patterned(node: NodeOf<'VariableDeclarator'>): string | undefined {
       if (node.id.type !== 'ObjectPattern' || !safeDecoded(node.init)) return undefined;

@@ -194,6 +194,50 @@ const rejected = [
     'an Effect pipe that ignores the failure of parsing work',
     'export const names = (read: () => Effect.Effect<unknown, Error>) =>\n  read().pipe(\n    Effect.map((value) => Schema.parse(value)),\n    Effect.ignore,\n  );',
   ],
+  [
+    'a catch around a file read that only logs',
+    "export const read = (path: string, logger: { warn: (cause: unknown) => void }): string | undefined => {\n  let text: string | undefined;\n  try {\n    text = readFileSync(path, 'utf8');\n  } catch (cause) {\n    logger.warn(cause);\n  }\n  return text;\n};",
+  ],
+  [
+    'a promise catch around a read whose handler only logs',
+    'export const names = (readNames: () => Promise<unknown>, logger: { warn: (cause: unknown) => void }) =>\n  readNames().catch((cause: unknown) => {\n    logger.warn(cause);\n  });',
+  ],
+  [
+    'an Effect catchAll that succeeds with an empty list after a decode',
+    'export const names = (read: () => Effect.Effect<unknown, Error>) =>\n  read().pipe(\n    Effect.map((value) => Schema.parse(value)),\n    Effect.catchAll(() => Effect.succeed([])),\n  );',
+  ],
+  [
+    'an Effect orElse that succeeds with an empty list after a decode',
+    'export const names = (read: () => Effect.Effect<unknown, Error>) =>\n  read().pipe(\n    Effect.map((value) => Schema.parse(value)),\n    Effect.orElse(() => Effect.succeed([])),\n  );',
+  ],
+  [
+    'an Effect match whose failure branch answers an empty list after a decode',
+    'export const names = (read: () => Effect.Effect<unknown, Error>) =>\n  read().pipe(\n    Effect.map((value) => Schema.parse(value)),\n    Effect.match({ onFailure: () => [], onSuccess: (names) => names }),\n  );',
+  ],
+  [
+    'an Option getter that turns a failed decode into undefined',
+    'export const names = (decodeNames: (value: unknown) => Option.Option<readonly string[]>, value: unknown) =>\n  Option.getOrUndefined(decodeNames(value));',
+  ],
+  [
+    'an awaited async safeParse whose data defaults to an empty list',
+    'export const list = async (value: unknown): Promise<readonly string[]> => {\n  const { data = [] } = await Schema.safeParseAsync(value);\n  return data;\n};',
+  ],
+  [
+    'a file read that treats ENOENT or any other test as absent',
+    "export const read = (path: string, malformed: (cause: unknown) => boolean): string | undefined => {\n  try {\n    return readFileSync(path, 'utf8');\n  } catch (error) {\n    if ((error instanceof Error && 'code' in error && error.code === 'ENOENT') || malformed(error)) return undefined;\n    throw error;\n  }\n};",
+  ],
+  [
+    'a URL parse whose failure answers false',
+    "export const secure = (text: string): boolean => {\n  try {\n    return new URL(text).protocol === 'https:';\n  } catch {\n    return false;\n  }\n};",
+  ],
+  [
+    'a failed safeParse that only counts the failure before it skips the work',
+    'export const apply = (value: unknown, tally: { failures: number }, write: (names: readonly string[]) => void): void => {\n  const parsed = Schema.safeParse(value);\n  if (!parsed.success) {\n    tally.failures += 1;\n    return;\n  }\n  write(parsed.data);\n};',
+  ],
+  [
+    'a catch around a read that logs the failure before it returns nothing',
+    'export const run = (value: unknown, logger: { warn: (cause: unknown) => void }): void => {\n  try {\n    Schema.parse(value);\n  } catch (cause) {\n    logger.warn(cause);\n    return;\n  }\n};',
+  ],
 ] as const;
 
 const accepted = [
@@ -208,10 +252,6 @@ const accepted = [
   [
     'a failed safeParse that returns a typed failure',
     "export const list = (value: unknown) => {\n  const parsed = Schema.safeParse(value);\n  if (!parsed.success) return { kind: 'invalid' as const, issues: parsed.error.issues };\n  return { kind: 'valid' as const, names: parsed.data };\n};",
-  ],
-  [
-    'a catch that reports the failure before it returns',
-    'export const run = (value: unknown, report: (cause: unknown) => void): void => {\n  try {\n    Schema.parse(value);\n  } catch (cause) {\n    report(cause);\n    return;\n  }\n};',
   ],
   [
     'a catch around work that reads no input',
@@ -240,6 +280,18 @@ const accepted = [
   [
     'an optional field read after a success check',
     "const Batch = z.object({ names: z.array(z.string()).optional() });\nexport const list = (value: unknown) => {\n  const batch = Batch.safeParse(value);\n  if (!batch.success) return { kind: 'invalid' as const };\n  return { kind: 'valid' as const, names: batch.data.names ?? [] };\n};",
+  ],
+  [
+    'a file read that treats ENOENT or ENOTDIR as absent and rethrows the rest',
+    "export const read = (path: string): string | undefined => {\n  try {\n    return readFileSync(path, 'utf8');\n  } catch (error) {\n    const code = error instanceof Error && 'code' in error ? error.code : undefined;\n    if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;\n    throw error;\n  }\n};",
+  ],
+  [
+    'a catch that reports the failure before it returns',
+    'export const run = (value: unknown, report: (cause: unknown) => void): void => {\n  try {\n    Schema.parse(value);\n  } catch (cause) {\n    report(cause);\n    return;\n  }\n};',
+  ],
+  [
+    'a failed safeParse that reports the failure before it skips the work',
+    'export const apply = (value: unknown, note: (text: string) => void, write: (names: readonly string[]) => void): void => {\n  const parsed = Schema.safeParse(value);\n  if (!parsed.success) {\n    note(parsed.error.message);\n    return;\n  }\n  write(parsed.data);\n};',
   ],
 ] as const;
 

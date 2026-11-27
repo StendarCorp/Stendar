@@ -624,6 +624,41 @@ describe('configured protected secret custody', () => {
     },
   );
 
+  it('configures keychain custody, which needs no passphrase, when the unlock descriptor cannot be read', async () => {
+    const descriptor = unlockDescriptor('descriptor-unlock-passphrase');
+    fs.closeSync(descriptor);
+
+    const configured = await Effect.runPromise(
+      configuredProtectedSecretCustody({
+        env: {},
+        configDirectory: recordMode('keychain'),
+        stateDirectory: temporaryDirectory(),
+        unlockPassphraseDescriptor: descriptor,
+        installationScope,
+        loadKeychain: async () => recordingKeychain().module,
+      }),
+    );
+
+    expect(configured.kind).toBe('keychain');
+  });
+
+  it('refuses encrypted-file custody as unable to read the passphrase when the unlock descriptor cannot be read', async () => {
+    const descriptor = unlockDescriptor('descriptor-unlock-passphrase');
+    fs.closeSync(descriptor);
+
+    const failure = await typedFailure(
+      configuredProtectedSecretCustody({
+        env: {},
+        configDirectory: recordedConfigDirectory(),
+        stateDirectory: temporaryDirectory(),
+        unlockPassphraseDescriptor: descriptor,
+        installationScope,
+      }),
+    );
+
+    expect(failure).toMatchObject(custodyUnavailable('The unlock passphrase could not be read'));
+  });
+
   it('closes the unlock descriptor when the configuration records keychain custody', async () => {
     const descriptor = unlockDescriptor('descriptor-unlock-passphrase');
 

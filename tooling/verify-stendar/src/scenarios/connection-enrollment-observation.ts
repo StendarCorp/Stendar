@@ -19,6 +19,7 @@ import {
   trustedClockDeadlineMilliseconds,
   waitForTrustedClock,
   type AgentSession,
+  rejectionSuffix,
 } from '../financial-support.js';
 import {
   localRuntimeBindings,
@@ -427,7 +428,7 @@ const agentOutput = async (
   const invoked = await session.invoke(operationId, input, identity);
   if (invoked.output === undefined) {
     throw new Error(
-      `${operationId} returned no normalized result${invoked.rejectionCode === undefined ? '' : `, rejected with ${invoked.rejectionCode}`}`,
+      `${operationId} returned no normalized result${rejectionSuffix(invoked.rejection)}`,
     );
   }
   return invoked.output;

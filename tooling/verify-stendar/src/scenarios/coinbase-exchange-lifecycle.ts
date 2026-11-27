@@ -33,6 +33,8 @@ import {
   writeScratchJson,
   type Action,
   type AgentSession,
+  rejectionSuffix,
+  rejectionText,
 } from '../financial-support.js';
 import { recordOf, runCliAtTerminal, isUnparsed, unparsed, verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
@@ -654,7 +656,7 @@ const agentOutput = async (
   const invoked = await session.invoke(operationId, input, identity);
   if (invoked.output === undefined) {
     throw new Error(
-      `${operationId} returned no normalized result${invoked.rejectionCode === undefined ? '' : `, rejected with ${invoked.rejectionCode}`}`,
+      `${operationId} returned no normalized result${rejectionSuffix(invoked.rejection)}`,
     );
   }
   return invoked.output;
@@ -1017,7 +1019,7 @@ const partialFillFlow = async (
     decisionOutcome: decision.outcome,
     cancellationKind: outputKind(
       cancellation.output,
-      `rejected ${cancellation.rejectionCode ?? 'without output'}`,
+      `returned ${rejectionText(cancellation.rejection)}`,
     ),
     finalState: final.state,
     filledQuantity: final.financialResult?.filledQuantity ?? null,

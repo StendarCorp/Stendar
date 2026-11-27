@@ -34,6 +34,8 @@ import {
   type ActionDetail,
   type Proposal,
   type VenueRequestView,
+  unknownOperation,
+  type Rejection,
 } from '../financial-support.js';
 
 interface ReviewedDecision {
@@ -50,9 +52,9 @@ export interface ProposalDecisionObservation {
     readonly final: ActionDetail;
   };
   readonly agentRejections: {
-    readonly beginBefore: string | undefined;
-    readonly decideBefore: string | undefined;
-    readonly decideAfter: string | undefined;
+    readonly beginBefore: Rejection;
+    readonly decideBefore: Rejection;
+    readonly decideAfter: Rejection;
   };
   readonly wait: { readonly kind: string; readonly version: number | null };
   readonly approveKind: string;
@@ -91,10 +93,10 @@ const agentCannotDecideFailures = ({ agentRejections }: ProposalDecisionObservat
       ['decide after the human decision', agentRejections.decideAfter],
     ] as const
   )
-    .filter(([, code]) => code !== 'OPERATION_UNKNOWN')
+    .filter(([, rejection]) => !unknownOperation(rejection))
     .map(
-      ([label, code]) =>
-        `agent ${label} returned ${rejectionText(code)}, expected OPERATION_UNKNOWN`,
+      ([label, rejection]) =>
+        `agent ${label} returned ${rejectionText(rejection)}, expected OPERATION_UNKNOWN`,
     );
 
 const waitFailures = ({ wait, p1 }: ProposalDecisionObservation): string[] =>
@@ -413,9 +415,9 @@ const runProposalDecision = async (context: ScenarioContext): Promise<InvariantR
       final: p1Final,
     },
     agentRejections: {
-      beginBefore: beginBefore.rejectionCode,
-      decideBefore: decideBefore.rejectionCode,
-      decideAfter: decideAfter.rejectionCode,
+      beginBefore: beginBefore.rejection,
+      decideBefore: decideBefore.rejection,
+      decideAfter: decideAfter.rejection,
     },
     wait: parsedWait(waited),
     approveKind: commandOutputKind(approved),

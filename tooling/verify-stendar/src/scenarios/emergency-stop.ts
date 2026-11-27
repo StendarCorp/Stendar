@@ -28,6 +28,8 @@ import {
   type ProposedDetail,
   type AgentInvocation,
   type VenueRequestView,
+  unknownOperation,
+  type Rejection,
 } from '../financial-support.js';
 
 export interface EmergencyStopObservation {
@@ -44,7 +46,7 @@ export interface EmergencyStopObservation {
     readonly cancelledActionIds: readonly string[] | null;
   };
   readonly p2: { readonly proposed: ProposedDetail; readonly read: ActionDetail | null };
-  readonly agentResumeRejection: string | undefined;
+  readonly agentResumeRejection: Rejection;
   readonly human: {
     readonly authority: {
       readonly kind: string;
@@ -131,7 +133,7 @@ const newProposalDeniedFailures = ({ p2, principalId }: EmergencyStopObservation
 };
 
 const agentResumeFailures = ({ agentResumeRejection }: EmergencyStopObservation): string[] =>
-  agentResumeRejection === 'OPERATION_UNKNOWN'
+  unknownOperation(agentResumeRejection)
     ? []
     : [`agent resume returned ${rejectionText(agentResumeRejection)}, expected OPERATION_UNKNOWN`];
 
@@ -223,9 +225,9 @@ const stopView = (invoked: AgentInvocation): EmergencyStopObservation['stop'] =>
   if (parsed.success) return parsed.data;
   return {
     kind:
-      invoked.rejectionCode === undefined
+      invoked.rejection.kind === 'not-rejected'
         ? commandOutputKind(invoked)
-        : `rejected ${invoked.rejectionCode}`,
+        : rejectionText(invoked.rejection),
     scopeKey: null,
     cancelledActionIds: null,
   };
@@ -334,7 +336,7 @@ const runEmergencyStop = async (context: ScenarioContext): Promise<InvariantResu
     p1: { proposed: p1.action, afterStop: p1AfterStop, afterResume: p1AfterResume },
     stop: stopView(stopped),
     p2: { proposed: p2.proposed, read: p2Read },
-    agentResumeRejection: agentResume.rejectionCode,
+    agentResumeRejection: agentResume.rejection,
     human: {
       authority: {
         kind: commandOutputKind(authority),

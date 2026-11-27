@@ -352,9 +352,9 @@ const ownField = (value: unknown, key: string): unknown =>
 
 type WriterLine =
   | { readonly kind: 'message'; readonly message: unknown }
-  | { readonly kind: 'no-message' };
+  | { readonly kind: 'no-readable-answer' };
 
-const noMessage: WriterLine = { kind: 'no-message' };
+const noMessage: WriterLine = { kind: 'no-readable-answer' };
 
 const writerLine = (line: string | undefined): WriterLine => {
   if (line === undefined) return noMessage;
@@ -390,7 +390,7 @@ const currentOf = (line: string | undefined): PreviousFile | undefined => {
 
 const openedOf = (line: string | undefined): CredentialStoreOpen | undefined => {
   const read = writerLine(line);
-  if (read.kind === 'no-message') return undefined;
+  if (read.kind === 'no-readable-answer') return undefined;
   const { message } = read;
   const kind = ownField(message, 'kind');
   const text = shortText(ownField(message, 'message'));
@@ -415,7 +415,7 @@ const directorySyncOf = (value: unknown): DirectorySync | undefined => {
 
 const writtenOf = (line: string | undefined): CredentialStoreWrite | undefined => {
   const read = writerLine(line);
-  if (read.kind === 'no-message') return undefined;
+  if (read.kind === 'no-readable-answer') return undefined;
   const { message } = read;
   const kind = ownField(message, 'kind');
   if (kind === 'written') {
@@ -426,7 +426,7 @@ const writtenOf = (line: string | undefined): CredentialStoreWrite | undefined =
   return kind === 'unwritable' && text !== undefined ? { kind, message: text } : undefined;
 };
 
-const writerStopped = 'the credential writer for that account stopped';
+const writerStopped = 'the credential writer for that account stopped without a readable answer';
 const writerLineLimit = 4096;
 
 const lineReader = (stream: Readable): (() => Promise<string | undefined>) => {
@@ -504,7 +504,7 @@ export const accountCredentialStore = (
 
 const fileRemovalOf = (line: string | undefined): FileRemoval | undefined => {
   const read = writerLine(line);
-  if (read.kind === 'no-message') return undefined;
+  if (read.kind === 'no-readable-answer') return undefined;
   const { message } = read;
   const kind = ownField(message, 'kind');
   if (kind === 'absent') return { kind: 'absent' };
@@ -518,7 +518,7 @@ const fileRemovalOf = (line: string | undefined): FileRemoval | undefined => {
 
 const replacementOf = (line: string | undefined): TokenReplacement | undefined => {
   const read = writerLine(line);
-  if (read.kind === 'no-message') return undefined;
+  if (read.kind === 'no-readable-answer') return undefined;
   const { message } = read;
   const kind = ownField(message, 'kind');
   if (kind === 'replaced') {

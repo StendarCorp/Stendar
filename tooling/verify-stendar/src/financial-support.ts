@@ -118,10 +118,15 @@ export type ProposedDetail =
 export type PolicyExpectation = Planned['policyExpectation'];
 export type Identity = ReturnType<typeof freshIdentity>;
 
+export type Rejection =
+  | { readonly kind: 'rejected'; readonly code: string }
+  | { readonly kind: 'not-rejected' }
+  | { readonly kind: 'unparsed' };
+
 export interface AgentInvocation {
   readonly result: CommandOutput;
   readonly output: unknown;
-  readonly rejectionCode: string | undefined;
+  readonly rejection: Rejection;
 }
 
 export interface AgentSession {
@@ -166,7 +171,7 @@ export const liveSmokeGrantDocument = (grant: {
 export const commandEvidence = (result: CommandOutput): string =>
   JSON.stringify({ status: result.status, stdout: result.stdout, stderr: result.stderr });
 
-const requiredJsonStdout = (result: Pick<CommandOutput, 'stdout'>): unknown => {
+const jsonStdoutWhenPrinted = (result: Pick<CommandOutput, 'stdout'>): unknown => {
   if (result.stdout.trim().length === 0) return undefined;
   try {
     return JSON.parse(result.stdout);
@@ -198,12 +203,19 @@ const parsedEnvelope = (result: CommandOutput): ParsedEnvelope => {
     : { kind: 'unparsed' };
 };
 
+const rejectionOf = (envelope: ParsedEnvelope): Rejection => {
+  if (envelope.kind === 'unparsed') return envelope;
+  return envelope.result.kind === 'invocation-rejected'
+    ? { kind: 'rejected', code: envelope.result.code }
+    : { kind: 'not-rejected' };
+};
+
 export const runHuman = async (
   context: Pick<ScenarioContext, 'runCliResult' | 'passphrase'>,
   args: readonly string[],
 ): Promise<{ readonly result: CommandOutput; readonly output: unknown }> => {
   const result = await context.runCliResult([...args, '--automation'], `${context.passphrase}\n`);
-  return { result, output: requiredJsonStdout(result) };
+  return { result, output: jsonStdoutWhenPrinted(result) };
 };
 
 export const proposalApprovalPrompt = 'Approve this proposal? Type yes to continue: ';
@@ -222,7 +234,7 @@ export const approveAtTerminal = async (
     pagePrompt: proposalPagePrompt,
   });
   const result = { status: run.status, stdout: run.stdout, stderr: run.transcript };
-  return { result, output: requiredJsonStdout(result) };
+  return { result, output: jsonStdoutWhenPrinted(result) };
 };
 
 export const proposalReviewPrompt =
@@ -241,7 +253,7 @@ export const reviewAtTerminal = async (
     pagePrompt: proposalPagePrompt,
   });
   const result = { status: run.status, stdout: run.stdout, stderr: run.transcript };
-  return { result, output: requiredJsonStdout(result) };
+  return { result, output: jsonStdoutWhenPrinted(result) };
 };
 
 export const commandOutputKind = (command: Awaited<ReturnType<typeof runHuman>>): string =>
@@ -329,11 +341,13 @@ export const createAgentSession = (context: ScenarioContext, secret: string): Ag
         `${secret}\n`,
       );
       const envelope = parsedEnvelope(result);
-      const outcome = envelope.kind === 'envelope' ? envelope.result : envelope;
       return {
         result,
-        output: outcome.kind === 'normalized-result' ? outcome.output : undefined,
-        rejectionCode: outcome.kind === 'invocation-rejected' ? outcome.code : undefined,
+        output:
+          envelope.kind === 'envelope' && envelope.result.kind === 'normalized-result'
+            ? envelope.result.output
+            : undefined,
+        rejection: rejectionOf(envelope),
       };
     },
   };
@@ -341,13 +355,23 @@ export const createAgentSession = (context: ScenarioContext, secret: string): Ag
 
 export interface GuessedInvocation {
   readonly result: CommandOutput;
-  readonly rejectionCode: string | undefined;
+  readonly rejection: Rejection;
 }
 
 const guessedDigest = (character: string): string => character.repeat(64);
 
-export const rejectionText = (code: string | undefined): string =>
-  code === undefined ? 'no rejection' : `rejection ${code}`;
+export const rejectionText = (rejection: Rejection): string => {
+  if (rejection.kind === 'rejected') return `rejection ${rejection.code}`;
+  return rejection.kind === 'unparsed' ? 'output that is not an invocation result' : 'no rejection';
+};
+
+export const rejectionSuffix = (rejection: Rejection): string => {
+  if (rejection.kind === 'rejected') return `, rejected with ${rejection.code}`;
+  return rejection.kind === 'unparsed' ? `, with ${rejectionText(rejection)}` : '';
+};
+
+export const unknownOperation = (rejection: Rejection): boolean =>
+  rejection.kind === 'rejected' && rejection.code === 'OPERATION_UNKNOWN';
 
 export const invokeGuessed = async (
   context: ScenarioContext,
@@ -370,14 +394,7 @@ export const invokeGuessed = async (
     ],
     `${guess.secret}\n`,
   );
-  const envelope = parsedEnvelope(result);
-  return {
-    result,
-    rejectionCode:
-      envelope.kind === 'envelope' && envelope.result.kind === 'invocation-rejected'
-        ? envelope.result.code
-        : undefined,
-  };
+  return { result, rejection: rejectionOf(parsedEnvelope(result)) };
 };
 
 const invokedOutput = async (
@@ -389,7 +406,7 @@ const invokedOutput = async (
   const invoked = await session.invoke(operationId, input, identity);
   if (invoked.output === undefined) {
     throw new Error(
-      `${operationId} exited ${invoked.result.status ?? 'null'} without a normalized result${invoked.rejectionCode === undefined ? '' : `, rejected with ${invoked.rejectionCode}`}`,
+      `${operationId} exited ${invoked.result.status ?? 'null'} without a normalized result${rejectionSuffix(invoked.rejection)}`,
     );
   }
   return invoked.output;

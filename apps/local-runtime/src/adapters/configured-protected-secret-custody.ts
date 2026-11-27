@@ -147,6 +147,23 @@ const readUnlockPassphrase = (descriptor: number): Secret | undefined => {
   }
 };
 
+type UnlockPassphrase =
+  | { readonly kind: 'given'; readonly secret: Secret }
+  | { readonly kind: 'not-given' }
+  | { readonly kind: 'unreadable'; readonly cause: unknown };
+
+const notGiven: UnlockPassphrase = { kind: 'not-given' };
+
+const unlockPassphraseFrom = (descriptor: number | undefined): UnlockPassphrase => {
+  if (descriptor === undefined) return notGiven;
+  try {
+    const secret = readUnlockPassphrase(descriptor);
+    return secret === undefined ? notGiven : { kind: 'given', secret };
+  } catch (cause) {
+    return { kind: 'unreadable', cause };
+  }
+};
+
 const unreadableCustody = (cause?: unknown): CustodyUnavailable =>
   new CustodyUnavailable('Encrypted protected custody is unreadable', { cause });
 
@@ -488,14 +505,7 @@ export const configuredProtectedSecretCustody = (input: {
   readonly encryptedFileExpected?: boolean;
 }): Effect.Effect<ConfiguredProtectedSecretCustody, ResourceUnavailable> =>
   Effect.gen(function* () {
-    const descriptor = input.unlockPassphraseDescriptor;
-    const passphrase =
-      descriptor === undefined
-        ? undefined
-        : yield* Effect.try({
-            try: () => readUnlockPassphrase(descriptor),
-            catch: (cause) => unavailableCustody('The unlock passphrase could not be read', cause),
-          });
+    const unlock = unlockPassphraseFrom(input.unlockPassphraseDescriptor);
     return yield* Effect.gen(function* () {
       const recorded = readCustodyRecord(input.configDirectory);
       if (recorded.kind === 'absent') {
@@ -509,11 +519,17 @@ export const configuredProtectedSecretCustody = (input: {
         );
       }
       if (recorded.mode === 'encrypted-file') {
-        if (passphrase === undefined) {
+        if (unlock.kind === 'unreadable') {
+          return yield* Effect.fail(
+            unavailableCustody('The unlock passphrase could not be read', unlock.cause),
+          );
+        }
+        if (unlock.kind === 'not-given') {
           return yield* Effect.fail(
             unavailableCustody('Encrypted protected custody requires the unlock passphrase'),
           );
         }
+        const passphrase = unlock.secret;
         const realStateDirectory = yield* Effect.try({
           try: () => realpathSync.native(input.stateDirectory),
           catch: (cause) => unavailableCustody('The state directory could not be resolved', cause),
@@ -566,5 +582,11 @@ export const configuredProtectedSecretCustody = (input: {
           keychainStore(keytar, keychainCustodyService(input.env), input.installationScope),
         ),
       } satisfies ConfiguredProtectedSecretCustody;
-    }).pipe(Effect.ensuring(Effect.sync(() => passphrase?.wipe())));
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (unlock.kind === 'given') unlock.secret.wipe();
+        }),
+      ),
+    );
   });

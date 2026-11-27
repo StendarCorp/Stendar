@@ -18,6 +18,7 @@ import {
   EXECUTION_PORT_BLOCKERS,
   type ActionClaim,
   type ActionCoverage,
+  type ActionId,
   type EffectExecutionPort,
   type ExecutionPortBlocker,
   type ExecutionPortCatalog,
@@ -796,7 +797,7 @@ const ownUncommittedStart = (
   context: TransactionContext,
   input: {
     readonly dependencies: ExecutionStartDependencies;
-    readonly actionId: string;
+    readonly actionId: ActionId;
     readonly abandonedBy: {
       readonly instanceId: string;
       readonly admissionEpoch: number;
@@ -805,7 +806,7 @@ const ownUncommittedStart = (
   },
 ): boolean => {
   const { access } = input.dependencies;
-  const identity = ActionRecordSchema.shape.id.parse(input.actionId);
+  const identity = input.actionId;
   const action = readActionRow(context, access, identity);
   if (action === null || action.record.state !== 'scheduled') return false;
   const claim = readActiveClaim(context, { access, actionId: identity });
@@ -826,15 +827,14 @@ const releaseOnContext = (
   input: {
     readonly dependencies: ExecutionStartDependencies;
     readonly appendAudit: AppendAudit;
-    readonly actionId: string;
+    readonly actionId: ActionId;
     readonly recordedAt: string;
   },
 ): ExecutionReleaseResult => {
   const { dependencies, recordedAt } = input;
   const { access } = dependencies;
-  const identity = ActionRecordSchema.shape.id.safeParse(input.actionId);
-  if (!identity.success) return { kind: 'not_eligible' };
-  const action = readActionRow(context, access, identity.data);
+  const identity = input.actionId;
+  const action = readActionRow(context, access, identity);
   if (action === null || action.record.state !== 'scheduled') return { kind: 'not_eligible' };
   const plan = readStoredPlan(context, access, action.record.planId);
   if (plan === null) return { kind: 'not_eligible' };
@@ -885,16 +885,24 @@ export const makeExecutionStart = (dependencies: ExecutionStartDependencies): Ex
           const now = yield* financialNow(context, { clock, access });
           return yield* Effect.try({
             try: () => {
+              const identity = ActionRecordSchema.shape.id.safeParse(actionId);
+              if (!identity.success) {
+                return { kind: 'not_eligible' } satisfies ExecutionReleaseResult;
+              }
               if (
                 abandonedBy !== undefined &&
-                !ownUncommittedStart(context, { dependencies, actionId, abandonedBy })
+                !ownUncommittedStart(context, {
+                  dependencies,
+                  actionId: identity.data,
+                  abandonedBy,
+                })
               ) {
                 return { kind: 'not_eligible' } satisfies ExecutionReleaseResult;
               }
               return releaseOnContext(context, {
                 dependencies,
                 appendAudit,
-                actionId,
+                actionId: identity.data,
                 recordedAt: now.recordedAt,
               });
             },
