@@ -25,7 +25,7 @@ function lintSource(source: string) {
 
 const withImports = (source: string): string => {
   const uses = (name: string) => new RegExp(`\\b${name}\\b`, 'u').test(source);
-  const effectNames = ['Effect', 'Option'].filter(uses);
+  const effectNames = ['Effect', 'Option', 'Either'].filter(uses);
   return [
     ...(source.includes("from 'node:fs'")
       ? []
@@ -237,6 +237,26 @@ const rejected = [
   [
     'a catch around a read that logs the failure before it returns nothing',
     'export const run = (value: unknown, logger: { warn: (cause: unknown) => void }): void => {\n  try {\n    Schema.parse(value);\n  } catch (cause) {\n    logger.warn(cause);\n    return;\n  }\n};',
+  ],
+  [
+    'a catch that rethrows only ENOENT and returns undefined for every other error',
+    "export const read = (path: string): string | undefined => {\n  try {\n    return readFileSync(path, 'utf8');\n  } catch (cause) {\n    if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') throw cause;\n    return undefined;\n  }\n};",
+  ],
+  [
+    'an absent guard compared with false that returns undefined',
+    "export const read = (path: string, isMissing: (cause: unknown) => boolean): string | undefined => {\n  try {\n    return readFileSync(path, 'utf8');\n  } catch (cause) {\n    if (isMissing(cause) === false) return undefined;\n    throw cause;\n  }\n};",
+  ],
+  [
+    'an Either match whose left branch answers an empty list after a parse',
+    'export const names = (parseNames: (value: unknown) => Either.Either<readonly string[], Error>, value: unknown): readonly string[] =>\n  Either.match(parseNames(value), { onLeft: () => [], onRight: (names) => names });',
+  ],
+  [
+    'a catch that returns only for ENOENT and falls through to a default for every other error',
+    "export const read = (path: string): readonly string[] => {\n  try {\n    return Schema.parse(JSON.parse(readFileSync(path, 'utf8')));\n  } catch (cause) {\n    if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') return [];\n  }\n  return [];\n};",
+  ],
+  [
+    'a catch around a read that logs through a member logger before it returns nothing',
+    'export class Reader {\n  constructor(private readonly logger: { error: (cause: unknown) => void }) {}\n  run(value: unknown): void {\n    try {\n      Schema.parse(value);\n    } catch (cause) {\n      this.logger.error(cause);\n      return;\n    }\n  }\n}',
   ],
 ] as const;
 

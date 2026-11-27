@@ -452,10 +452,7 @@ const runExchangeLifecycle = async (context: ScenarioContext): Promise<Invariant
     cancelIdentity,
   );
   context.writeEvidence('exchange-08-cancel.json', commandEvidence(cancellation.result));
-  const cancellationKind = outputKind(
-    cancellation.output,
-    `returned ${rejectionText(cancellation.rejection)}`,
-  );
+  const cancellationKind = outputKind(cancellation.output, rejectionText(cancellation.rejection));
   const p1Final = await waitForAction(session, p1Id, ['partially_succeeded']);
   context.writeEvidence('exchange-09-final-action.json', JSON.stringify(p1Final));
 

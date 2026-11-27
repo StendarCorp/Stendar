@@ -1017,10 +1017,7 @@ const partialFillFlow = async (
   return {
     decisionKind: decision.kind,
     decisionOutcome: decision.outcome,
-    cancellationKind: outputKind(
-      cancellation.output,
-      `returned ${rejectionText(cancellation.rejection)}`,
-    ),
+    cancellationKind: outputKind(cancellation.output, rejectionText(cancellation.rejection)),
     finalState: final.state,
     filledQuantity: final.financialResult?.filledQuantity ?? null,
     books: {
