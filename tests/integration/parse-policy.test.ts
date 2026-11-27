@@ -282,6 +282,10 @@ const rejected = [
     'a successful safeParse compared with the literal first whose fall-through is an empty list',
     'export const list = (value: unknown): readonly string[] => {\n  const parsed = Schema.safeParse(value);\n  if (true === parsed.success) return parsed.data;\n  return [];\n};',
   ],
+  [
+    'a catch that rethrows only one other failure and lets the rest end the function',
+    'export const load = (value: unknown): readonly string[] | undefined => {\n  try {\n    return Schema.parse(value);\n  } catch (cause) {\n    if (cause instanceof RangeError) throw cause;\n  }\n};',
+  ],
 ] as const;
 
 const accepted = [
@@ -364,6 +368,14 @@ const accepted = [
   [
     'a catch that reports the failure before a later return',
     'export const scan = (line: string, report: (cause: unknown) => void): boolean => {\n  try {\n    Schema.parse(line);\n  } catch (cause) {\n    report(cause);\n  }\n  return true;\n};',
+  ],
+  [
+    'a catch that rethrows every failure but the absent one before a later empty list',
+    'export const listEntries = (dir: string, isMissing: (cause: unknown) => boolean): readonly string[] => {\n  try {\n    return readdirSync(dir);\n  } catch (cause) {\n    if (!isMissing(cause)) throw cause;\n  }\n  return [];\n};',
+  ],
+  [
+    'a catch that answers undefined when the failure kind names absence',
+    "export const read = (path: string, kindOf: (cause: unknown) => { readonly kind: string }): string | undefined => {\n  try {\n    return readFileSync(path, 'utf8');\n  } catch (cause) {\n    if (kindOf(cause).kind === 'absent') return undefined;\n    throw cause;\n  }\n};",
   ],
 ] as const;
 

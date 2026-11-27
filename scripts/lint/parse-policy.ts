@@ -22,6 +22,7 @@ const parsedConstructors: ReadonlySet<unknown> = new Set(['URL']);
 const absentCodeNames = ['ENOENT', 'ENOTDIR', 'ESRCH'] as const;
 const absentCodes: ReadonlySet<unknown> = new Set(absentCodeNames);
 const absentWords = /absent|missing|notfound|nosuchelement/iu;
+const absentKinds = /^(?:absent|missing|not[-_ ]?found)$/iu;
 const errorCodes = /\bE[A-Z0-9]{2}[A-Z0-9]*\b/gu;
 const loggingMethods: ReadonlySet<unknown> = new Set([
   'warn',
@@ -246,7 +247,9 @@ function policy(sourceCode: SourceCode) {
       .map((side) => unwrapped(side))
       .find(
         (side) =>
-          side?.type === 'Literal' && typeof side.value === 'string' && absentCodes.has(side.value),
+          side?.type === 'Literal' &&
+          typeof side.value === 'string' &&
+          (absentCodes.has(side.value) || absentKinds.test(side.value)),
       );
     return literal === undefined ? undefined : equal;
   };
@@ -528,15 +531,17 @@ function policy(sourceCode: SourceCode) {
 
   const fallenThrough = (body: NodeOf<'BlockStatement'>, attempt: Node): string | undefined => {
     if (!completes(body) || callsOrSetsExitCode(body.body.at(-1))) return undefined;
+    const rethrowsAllButAbsent = body.body.some(
+      (statement) =>
+        statement.type === 'IfStatement' &&
+        !statement.alternate &&
+        throws(statement.consequent) &&
+        excludesAbsent(statement.test),
+    );
+    if (rethrowsAllButAbsent) return undefined;
     const place = siblings(attempt);
     const next = place?.body[place.index + 1];
-    if (next !== undefined) return returned(next);
-    const exitsWhenAbsent = some(
-      body,
-      (node) => node.type === 'ReturnStatement' && guardedAsAbsent(node, body),
-      { intoFunctions: false, intoTries: true },
-    );
-    return exitsWhenAbsent ? following(attempt) : undefined;
+    return next === undefined ? following(attempt) : returned(next);
   };
 
   const endsInReturn = (branch: Node): boolean =>
