@@ -36,6 +36,7 @@ import { expireActionWhenDue } from './expiry.js';
 import type {
   FinancialCoordinationAccess,
   FinancialCoordinationDependencies,
+  TrustedFinancialNow,
 } from './financial-support.js';
 import { commitProposalDecision, proposalDecisionPreconditions } from './proposal-decision.js';
 
@@ -106,12 +107,11 @@ export const decideMessagingTap = (
     readonly runtimeInstanceId: string;
     readonly channel: TelegramChannel;
     readonly tap: MessagingTap;
-    readonly nowMilliseconds: number;
-    readonly hostResumed: boolean;
-    readonly recordedAt: string;
+    readonly now: TrustedFinancialNow;
   },
 ): MessagingTapDecision => {
-  const { dependencies, channel, tap, nowMilliseconds, recordedAt } = input;
+  const { dependencies, channel, tap, now } = input;
+  const { nowMilliseconds, recordedAt } = now;
   const { access } = dependencies;
   if (channel.status.state !== 'active') return refused('not_enrolled_user');
   const { account, settings } = channel.status;
@@ -124,7 +124,7 @@ export const decideMessagingTap = (
     checkpoint === null ||
     nowMilliseconds - checkpoint.wallClockMilliseconds >
       TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS ||
-    input.hostResumed ||
+    now.hostResumed ||
     !messagingChannelPolledRecently(context, {
       access,
       channelId: channel.channelId,
@@ -160,8 +160,7 @@ export const decideMessagingTap = (
     dependencies,
     appendAudit: input.appendAudit,
     actionId: reference.actionId,
-    nowMilliseconds,
-    recordedAt,
+    now,
   });
   if (reference.state === 'consumed') return decidedNothing('already_decided');
   if (

@@ -45,8 +45,7 @@ import {
   messagingChannelPaused,
   MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION,
   MESSAGING_START_CODE_LIFETIME_MILLISECONDS,
-  MESSAGING_WEAKNESS_STATEMENT_REVISION,
-  messagingChannelKindDecides,
+  messagingWeaknessStatementRevision,
   messagingDecisionSettingsMaterial,
   messagingDecisionSettingsIsReduction,
   messagingSettingsAllowOutcome,
@@ -652,6 +651,7 @@ export const makeMessagingChannelPrograms = (
           state: 'active',
           decisionSettings: channel.status.settings,
           passkeyRegistered: channel.status.passkey !== null,
+          passkeyRegisteredAt: channel.status.passkey?.registeredAt ?? null,
         };
       case 'disconnected':
         return {
@@ -660,6 +660,7 @@ export const makeMessagingChannelPrograms = (
           end: channel.status.end,
           decisionSettings: null,
           passkeyRegistered: false,
+          passkeyRegisteredAt: null,
         };
     }
   };
@@ -1013,9 +1014,7 @@ export const makeMessagingChannelPrograms = (
             runtimeInstanceId,
             channel,
             tap,
-            nowMilliseconds,
-            hostResumed: now.kind !== 'trusted' || now.hostResumed,
-            recordedAt,
+            now,
           });
           if (decided.refusedReason !== null) {
             incrementMessagingRefusedTaps(context, {
@@ -1171,11 +1170,8 @@ export const makeMessagingChannelPrograms = (
     if (channel === null || channel.humanId !== input.humanId) return { kind: 'unknown' };
     if (channel.status.state !== 'active') return { kind: 'not_active' };
     if (channel.version !== input.expectedVersion) return { kind: 'channel_changed' };
-    if (input.weaknessRevision !== MESSAGING_WEAKNESS_STATEMENT_REVISION) {
+    if (input.weaknessRevision !== messagingWeaknessStatementRevision(channel.kind)) {
       return { kind: 'weakness_revision_stale' };
-    }
-    if (input.settings.kind !== 'notify' && !messagingChannelKindDecides(channel.kind)) {
-      return { kind: 'channel_cannot_decide' };
     }
     if (
       input.operation === MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION &&

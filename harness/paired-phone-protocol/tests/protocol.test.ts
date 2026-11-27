@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { RelayTokenHashSchema, RelayTokenSchema, MailboxIdSchema } from '@stendar/relay-protocol';
 import { describe, expect, it } from 'vitest';
 
@@ -11,10 +12,13 @@ import {
   parsePairingLink,
   parsePhoneRequest,
   parseRuntimeMessage,
+  PAIRED_PHONE_ERROR_CODES,
+  PhoneStopIdSchema,
   type PairingCode,
   type PhoneRequest,
   type RuntimeMessage,
 } from '../src/index.js';
+import { PHONE_REQUEST_TYPES, RUNTIME_MESSAGE_TYPES } from '../src/messages.js';
 
 const base64urlOf = (bytes: Uint8Array): string =>
   btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''))
@@ -24,6 +28,8 @@ const base64urlOf = (bytes: Uint8Array): string =>
 const fieldOf = (first: number): string =>
   base64urlOf(Uint8Array.from({ length: 32 }, (_, index) => first + index));
 
+const challengeId = (digit: string): string => `ppc_${digit.repeat(32)}`;
+const stopIdOf = (first: number) => PhoneStopIdSchema.parse(fieldOf(first));
 const deviceToken = RelayTokenSchema.parse(fieldOf(32));
 const runtimeTokenHash = RelayTokenHashSchema.parse(fieldOf(96));
 const responderKey = Uint8Array.from({ length: 32 }, (_, index) => index + 64);
@@ -112,7 +118,7 @@ describe('pinned handshake prologue', () => {
 });
 
 describe('phone requests', () => {
-  it('reads the three read requests and a passkey registration', () => {
+  it('reads the read requests, the passkey registration, the decision and the stop', () => {
     const requests: readonly PhoneRequest[] = [
       { version: 1, type: 'list-waiting-proposals', requestId: 'r1' },
       {
@@ -122,25 +128,66 @@ describe('phone requests', () => {
         actionId: `act_${'a'.repeat(32)}`,
       },
       { version: 1, type: 'list-recent-decisions', requestId: 'r3' },
+      { version: 1, type: 'begin-passkey-registration', requestId: 'r4' },
       {
         version: 1,
         type: 'register-passkey',
-        requestId: 'r4',
+        requestId: 'r5',
+        challengeId: challengeId('a'),
         credentialId: 'AAEC',
-        publicKey: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQc',
-        algorithm: -7,
-        origin: 'https://relay.example.test',
+        clientDataJSON: 'AAEC',
+        attestationObject: 'AAEC',
       },
+      {
+        version: 1,
+        type: 'begin-decision',
+        requestId: 'r6',
+        actionId: `act_${'a'.repeat(32)}`,
+        outcome: 'approve',
+      },
+      {
+        version: 1,
+        type: 'decide',
+        requestId: 'r7',
+        challengeId: challengeId('b'),
+        assertion: {
+          credentialId: 'AAEC',
+          clientDataJSON: 'AAEC',
+          authenticatorData: 'AAEC',
+          signature: 'AAEC',
+        },
+      },
+      { version: 1, type: 'decide', requestId: 'r9', challengeId: challengeId('c') },
+      { version: 1, type: 'emergency-stop', requestId: 'r8', stopId: stopIdOf(128) },
     ];
     for (const request of requests) {
       expect(parsePhoneRequest(encodePhoneMessage(request))).toEqual({ kind: 'request', request });
     }
   });
 
+  it('refuses a stop whose id a request counter could produce, and takes 32 random bytes', () => {
+    const stopWith = (stopId: string): string =>
+      JSON.stringify({ version: 1, type: 'emergency-stop', requestId: 'r8', stopId });
+    const counters = ['r1', 'r8', '1', '', 'stop-once'];
+
+    expect(counters.map((counter) => parsePhoneRequest(stopWith(counter)))).toEqual(
+      counters.map(() => ({ kind: 'refusal', code: 'invalid-request', requestId: 'r8' })),
+    );
+    expect(parsePhoneRequest(stopWith(fieldOf(160))).kind).toBe('request');
+    expect(() =>
+      encodePhoneMessage({
+        version: 1,
+        type: 'emergency-stop',
+        requestId: 'r8',
+        stopId: 'r1',
+      } as unknown as PhoneRequest),
+    ).toThrow();
+  });
+
   it('refuses a request type it does not define as unsupported, and answers to its request ID', () => {
     expect(
       parsePhoneRequest(
-        JSON.stringify({ version: 1, type: 'decide', requestId: 'r9', actionId: 'x' }),
+        JSON.stringify({ version: 1, type: 'approve', requestId: 'r9', actionId: 'x' }),
       ),
     ).toEqual({ kind: 'refusal', code: 'unsupported-request', requestId: 'r9' });
   });
@@ -168,7 +215,7 @@ describe('phone requests', () => {
     ).toEqual({ kind: 'refusal', code: 'invalid-request', requestId: 'r1' });
   });
 
-  it('refuses a passkey whose origin is not an HTTPS origin', () => {
+  it('refuses a registration or a decision that names no challenge of its own', () => {
     expect(
       parsePhoneRequest(
         JSON.stringify({
@@ -176,12 +223,32 @@ describe('phone requests', () => {
           type: 'register-passkey',
           requestId: 'r1',
           credentialId: 'AAEC',
-          publicKey: 'AAEC',
-          algorithm: -7,
-          origin: 'http://relay.example.test',
+          clientDataJSON: 'AAEC',
+          attestationObject: 'AAEC',
         }),
       ),
     ).toEqual({ kind: 'refusal', code: 'invalid-request', requestId: 'r1' });
+    expect(
+      parsePhoneRequest(
+        JSON.stringify({
+          version: 1,
+          type: 'decide',
+          requestId: 'r2',
+          challengeId: 'ppc_not-a-challenge',
+        }),
+      ),
+    ).toEqual({ kind: 'refusal', code: 'invalid-request', requestId: 'r2' });
+    expect(
+      parsePhoneRequest(
+        JSON.stringify({
+          version: 1,
+          type: 'begin-decision',
+          requestId: 'r3',
+          actionId: `act_${'a'.repeat(32)}`,
+          outcome: 'stop',
+        }),
+      ),
+    ).toEqual({ kind: 'refusal', code: 'invalid-request', requestId: 'r3' });
   });
 });
 
@@ -210,6 +277,7 @@ describe('runtime messages', () => {
         requestId: 'r2',
         actionId: `act_${'a'.repeat(32)}`,
         material,
+        outcomes: ['approve', 'reject'],
       },
       {
         version: 1,
@@ -224,6 +292,55 @@ describe('runtime messages', () => {
           },
         ],
       },
+      {
+        version: 1,
+        type: 'passkey-registration-challenge',
+        requestId: 'r4',
+        challengeId: challengeId('a'),
+        challenge: fieldOf(32),
+        expiresAt: '2026-11-23T12:02:00.000Z',
+        relyingPartyId: 'relay.example.test',
+        algorithm: -7,
+      },
+      {
+        version: 1,
+        type: 'decision-challenge',
+        requestId: 'r6',
+        challengeId: challengeId('b'),
+        challenge: fieldOf(64),
+        expiresAt: '2026-11-23T12:02:00.000Z',
+        credentialId: 'AAEC',
+        relyingPartyId: 'relay.example.test',
+        actionId: `act_${'a'.repeat(32)}`,
+        outcome: 'approve',
+      },
+      {
+        version: 1,
+        type: 'decision-challenge',
+        requestId: 'r9',
+        challengeId: challengeId('c'),
+        challenge: fieldOf(64),
+        expiresAt: '2026-11-23T12:02:00.000Z',
+        credentialId: null,
+        relyingPartyId: 'relay.example.test',
+        actionId: `act_${'a'.repeat(32)}`,
+        outcome: 'reject',
+      },
+      {
+        version: 1,
+        type: 'decided',
+        requestId: 'r7',
+        actionId: `act_${'a'.repeat(32)}`,
+        outcome: 'approved_once',
+        title: material.title,
+      },
+      {
+        version: 1,
+        type: 'stopped',
+        requestId: 'r8',
+        cancelled: 4_096,
+      },
+      { version: 1, type: 'already-stopped', requestId: 'r9' },
       { version: 1, type: 'error', requestId: null, code: 'unsupported-request' },
       { version: 1, type: 'error', requestId: 'p1', code: 'passkey-already-registered' },
     ];
@@ -241,5 +358,28 @@ describe('runtime messages', () => {
         JSON.stringify({ version: 2, type: 'passkey-registered', requestId: 'r' }),
       ),
     ).toEqual({ kind: 'invalid' });
+  });
+});
+
+describe('the package README message table', () => {
+  it('names every message type the protocol defines, each under the side that sends it', async () => {
+    const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
+    const rows = [...readme.matchAll(/^\| (Phone|Daemon) +\| `([a-z-]+)` +\|/gmu)].map(
+      ([, sender, type]) => `${String(sender)} ${String(type)}`,
+    );
+
+    expect(rows.toSorted()).toEqual(
+      [
+        ...PHONE_REQUEST_TYPES.map((type) => `Phone ${type}`),
+        ...RUNTIME_MESSAGE_TYPES.map((type) => `Daemon ${type}`),
+      ].toSorted(),
+    );
+  });
+
+  it('names every error code the protocol defines, once each', async () => {
+    const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
+    const codes = [...readme.matchAll(/^\| `([a-z-]+)` +\| /gmu)].map(([, code]) => String(code));
+
+    expect(codes.toSorted()).toEqual([...PAIRED_PHONE_ERROR_CODES].toSorted());
   });
 });

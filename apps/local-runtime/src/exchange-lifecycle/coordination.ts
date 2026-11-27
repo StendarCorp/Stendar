@@ -17,6 +17,7 @@ import {
   makeFinancialAuthorityPrograms,
   makeRestartHoldPrograms,
 } from '@stendar/control/coordination/owner-programs';
+import { makePairedPhoneDecisionPrograms } from '@stendar/control/coordination/paired-phone-decision';
 import { makePlanStorage } from '@stendar/control/coordination/plan-storage';
 import {
   makeProposalAcceptance,
@@ -53,6 +54,7 @@ export const makeExchangeLifecycleCoordination = (
     clock: dependencies.clock,
   };
   const { liveControls } = dependencies;
+  const stop = makeEmergencyStop(financial);
   const routing = {
     ...financial,
     materialBuilders: dependencies.materialBuilders,
@@ -101,7 +103,8 @@ export const makeExchangeLifecycleCoordination = (
     retryProposalRouting: makeProposalRoutingRetry(routing).retryProposalRouting,
     requestCancellation: cancellation.requestCancellation,
     withdrawProposal: cancellation.withdrawProposal,
-    emergencyStop: makeEmergencyStop(financial).emergencyStop,
+    emergencyStop: stop.emergencyStop,
+    pairedPhoneDecisions: makePairedPhoneDecisionPrograms({ ...financial, stop }),
     restartHold: makeRestartHoldPrograms(financial),
     financialAuthority: makeFinancialAuthorityPrograms(financial),
     startExecution: executionStart.startExecution,

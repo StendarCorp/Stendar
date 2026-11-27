@@ -6,6 +6,11 @@ import {
   safeTokenCheck,
   sqlList,
 } from '../../contracts/persistence-checks.js';
+import {
+  PairedPhoneChallengeIdSchema,
+  type PairedPhoneChallengeId,
+} from '../../contracts/paired-phone.js';
+import { signCountAdvances } from '../../contracts/webauthn.js';
 import { humanId, type HumanId } from '../../identity/index.js';
 import {
   SECRET_EFFECT_KINDS,
@@ -70,6 +75,7 @@ import {
   type MessagingConflict,
   type MessagingConflictReason,
   type MessagingCredentialHandle,
+  type MessagingDecisionOutcome,
   type MessagingDecisionSettings,
   type MessagingDelivery,
   type MessagingDeliveryFailure,
@@ -92,6 +98,7 @@ export const MESSAGING_FACT_IDS = {
   references: 'authority.messaging-references',
   refusedTaps: 'authority.messaging-refused-taps',
   secretEffects: 'authority.messaging-secret-effects',
+  pairedPhoneChallenges: 'authority.paired-phone-challenges',
 } as const;
 
 export const MESSAGING_AUDIT_EVENTS = {
@@ -149,6 +156,9 @@ type SecretEffectPurpose = (typeof SECRET_EFFECT_PURPOSES)[number];
 const referencesTable = 'stendar_authority_messaging_references';
 const refusedTapsTable = 'stendar_authority_messaging_refused_taps';
 const relaySettingsTable = 'stendar_authority_relay_settings';
+const pairedPhoneChallengesTable = 'stendar_authority_paired_phone_challenges';
+const PAIRED_PHONE_CHALLENGE_PURPOSES = ['registration', 'decision'] as const;
+const PAIRED_PHONE_CHALLENGE_STATES = ['open', 'used'] as const;
 const relaySettingsRowId = 'relay';
 
 const positiveIntegerCheck = (column: string): string =>
@@ -183,6 +193,7 @@ const pairedPhoneColumns = [
   'passkey_algorithm',
   'passkey_origin',
   'passkey_registered_at',
+  'passkey_sign_count',
   'last_contact_at',
 ] as const;
 const noDecisionSettings =
@@ -201,7 +212,7 @@ const telegramShape = `${nullColumns(pairedPhoneColumns)} AND bot_user_id IS NOT
 const pairedPhoneLinkColumns =
   '(phone_key IS NULL) = (device_token_hash IS NULL) AND (phone_key IS NULL) = (relay_credential_handle IS NULL)';
 const passkeyColumns =
-  '(passkey_credential_id IS NULL) = (passkey_public_key IS NULL) AND (passkey_credential_id IS NULL) = (passkey_algorithm IS NULL) AND (passkey_credential_id IS NULL) = (passkey_origin IS NULL) AND (passkey_credential_id IS NULL) = (passkey_registered_at IS NULL) AND (passkey_credential_id IS NULL OR phone_key IS NOT NULL)';
+  '(passkey_credential_id IS NULL) = (passkey_public_key IS NULL) AND (passkey_credential_id IS NULL) = (passkey_algorithm IS NULL) AND (passkey_credential_id IS NULL) = (passkey_origin IS NULL) AND (passkey_credential_id IS NULL) = (passkey_registered_at IS NULL) AND (passkey_credential_id IS NULL) = (passkey_sign_count IS NULL) AND (passkey_credential_id IS NULL OR phone_key IS NOT NULL)';
 const pairedPhoneState = `(state = 'active' AND phone_key IS NOT NULL AND decision_mode IS NOT NULL AND end_kind IS NULL) OR (state = 'disconnected' AND phone_key IS NULL AND ${noDecisionSettings} AND end_kind IN (${sqlList(PAIRED_PHONE_CHANNEL_END_KINDS)}))`;
 const pairedPhoneShape = `${nullColumns(telegramColumns)} AND name IS NOT NULL AND state IN (${sqlList(PAIRED_PHONE_CHANNEL_STATES)}) AND ${pairedPhoneLinkColumns} AND ${passkeyColumns} AND (${pairedPhoneState})`;
 
@@ -234,6 +245,7 @@ export const MESSAGING_PERSISTENCE_DEFINITIONS: readonly MessagingPersistenceDef
       "passkey_algorithm INTEGER CHECK (passkey_algorithm IS NULL OR typeof(passkey_algorithm) = 'integer')",
       'passkey_origin TEXT CHECK (passkey_origin IS NULL OR length(passkey_origin) BETWEEN 1 AND 2048)',
       `passkey_registered_at TEXT CHECK (passkey_registered_at IS NULL OR ${nonEmptyCheck('passkey_registered_at')})`,
+      "passkey_sign_count INTEGER CHECK (passkey_sign_count IS NULL OR (typeof(passkey_sign_count) = 'integer' AND passkey_sign_count >= 0 AND passkey_sign_count <= 4294967295))",
       `last_contact_at TEXT CHECK (last_contact_at IS NULL OR ${nonEmptyCheck('last_contact_at')})`,
       `decision_mode TEXT CHECK (decision_mode IS NULL OR decision_mode IN (${sqlList(MESSAGING_DECISION_MODES)}))`,
       `approve_cap_kind TEXT CHECK (approve_cap_kind IS NULL OR approve_cap_kind IN (${sqlList(MESSAGING_APPROVE_CAP_KINDS)}))`,
@@ -362,6 +374,40 @@ export const RELAY_SETTINGS_PERSISTENCE_DEFINITIONS: readonly MessagingPersisten
   },
 ];
 
+export const PAIRED_PHONE_CHALLENGE_PERSISTENCE_DEFINITIONS: readonly MessagingPersistenceDefinition[] =
+  [
+    {
+      factId: MESSAGING_FACT_IDS.pairedPhoneChallenges,
+      tableName: pairedPhoneChallengesTable,
+      createStatement: `CREATE TABLE IF NOT EXISTS ${pairedPhoneChallengesTable} (${[
+        `challenge_id TEXT PRIMARY KEY CHECK ${generatedIdCheck('challenge_id', 'ppc')}`,
+        `channel_id TEXT NOT NULL REFERENCES ${channelsTable} (channel_id)`,
+        `purpose TEXT NOT NULL CHECK (purpose IN (${sqlList(PAIRED_PHONE_CHALLENGE_PURPOSES)}))`,
+        `challenge TEXT NOT NULL UNIQUE CHECK ${base64url32Check('challenge')}`,
+        `human_id TEXT NOT NULL CHECK ${safeTokenCheck('human_id')}`,
+        `action_id TEXT CHECK (action_id IS NULL OR ${generatedIdCheck('action_id', 'act')})`,
+        `action_version INTEGER CHECK (action_version IS NULL OR ${positiveIntegerCheck('action_version')})`,
+        `plan_digest TEXT CHECK (plan_digest IS NULL OR ${hashCheck('plan_digest')})`,
+        `material_digest TEXT CHECK (material_digest IS NULL OR ${hashCheck('material_digest')})`,
+        `assignment_version INTEGER CHECK (assignment_version IS NULL OR ${positiveIntegerCheck('assignment_version')})`,
+        `decision_epoch INTEGER CHECK (decision_epoch IS NULL OR ${positiveIntegerCheck('decision_epoch')})`,
+        `human_authority_epoch INTEGER CHECK (human_authority_epoch IS NULL OR ${positiveIntegerCheck('human_authority_epoch')})`,
+        `outcome TEXT CHECK (outcome IS NULL OR outcome IN (${sqlList(MESSAGING_DECISION_OUTCOMES)}))`,
+        `state TEXT NOT NULL CHECK (state IN (${sqlList(PAIRED_PHONE_CHALLENGE_STATES)}))`,
+        `issued_at TEXT NOT NULL CHECK ${nonEmptyCheck('issued_at')}`,
+        `expires_at TEXT NOT NULL CHECK ${nonEmptyCheck('expires_at')}`,
+        `used_at TEXT CHECK (used_at IS NULL OR ${nonEmptyCheck('used_at')})`,
+        "CHECK ((state = 'used') = (used_at IS NOT NULL))",
+        "CHECK ((purpose = 'decision' AND action_id IS NOT NULL AND action_version IS NOT NULL AND plan_digest IS NOT NULL AND material_digest IS NOT NULL AND assignment_version IS NOT NULL AND decision_epoch IS NOT NULL AND human_authority_epoch IS NOT NULL AND outcome IS NOT NULL) OR (purpose = 'registration' AND action_id IS NULL AND action_version IS NULL AND plan_digest IS NULL AND material_digest IS NULL AND assignment_version IS NULL AND decision_epoch IS NULL AND human_authority_epoch IS NULL AND outcome IS NULL))",
+      ].join(', ')})`,
+    },
+    {
+      factId: MESSAGING_FACT_IDS.pairedPhoneChallenges,
+      tableName: pairedPhoneChallengesTable,
+      createStatement: `CREATE INDEX IF NOT EXISTS stendar_authority_paired_phone_challenges_channel ON ${pairedPhoneChallengesTable} (channel_id)`,
+    },
+  ];
+
 export class MessagingStoredFactError extends Data.TaggedError('MessagingStoredFactError')<{
   readonly fact:
     | 'channel'
@@ -370,7 +416,8 @@ export class MessagingStoredFactError extends Data.TaggedError('MessagingStoredF
     | 'poll_position'
     | 'delivery'
     | 'reference'
-    | 'refused_tap';
+    | 'refused_tap'
+    | 'paired_phone_challenge';
   readonly id: string;
   readonly cause?: unknown;
 }> {}
@@ -489,6 +536,7 @@ const pairedPhoneRowSchema = z.object({
   passkey_algorithm: z.number().nullable(),
   passkey_origin: z.string().nullable(),
   passkey_registered_at: z.string().nullable(),
+  passkey_sign_count: z.number().nullable(),
   last_contact_at: storedTime.nullable(),
   decision_mode: z.enum(MESSAGING_DECISION_MODES).nullable(),
   approve_cap_kind: z.enum(MESSAGING_APPROVE_CAP_KINDS).nullable(),
@@ -614,6 +662,7 @@ const pairedPhoneStatus = (row: PairedPhoneRow): PairedPhoneStatus => {
                 publicKey: row.passkey_public_key,
                 algorithm: row.passkey_algorithm,
                 origin: row.passkey_origin,
+                signCount: row.passkey_sign_count,
                 registeredAt: row.passkey_registered_at,
               }),
       };
@@ -1364,12 +1413,13 @@ export const recordPairedPhonePasskey = (
     access: input.access,
     channel: input.channel,
     assignments:
-      'passkey_credential_id = ?, passkey_public_key = ?, passkey_algorithm = ?, passkey_origin = ?, passkey_registered_at = ?',
+      'passkey_credential_id = ?, passkey_public_key = ?, passkey_algorithm = ?, passkey_origin = ?, passkey_sign_count = ?, passkey_registered_at = ?',
     parameters: [
       input.passkey.credentialId,
       input.passkey.publicKey,
       input.passkey.algorithm,
       input.passkey.origin,
+      input.passkey.signCount,
       input.recordedAt,
     ],
     recordedAt: input.recordedAt,
@@ -1387,6 +1437,234 @@ export const recordPairedPhoneContact = (
     context,
     `UPDATE ${channelsTable} SET last_contact_at = ? WHERE channel_id = ? AND kind = 'paired-phone' AND state = 'active' AND (last_contact_at IS NULL OR last_contact_at < ?)`,
     [input.contactedAt, input.channelId, input.contactedAt],
+  );
+};
+
+export type PairedPhonePasskeyUse = 'recorded' | 'counter_not_increasing' | 'not_found';
+
+export const recordPairedPhonePasskeyUse = (
+  context: TransactionContext,
+  input: {
+    readonly access: MessagingPersistenceAccess;
+    readonly channelId: MessagingChannelId;
+    readonly credentialId: string;
+    readonly signCount: number;
+  },
+): PairedPhonePasskeyUse => {
+  const stored = input.access.queryRows(
+    context,
+    `SELECT passkey_sign_count AS stored_sign_count FROM ${channelsTable} WHERE channel_id = ? AND kind = 'paired-phone' AND state = 'active' AND passkey_credential_id = ?`,
+    [input.channelId, input.credentialId],
+  )[0]?.stored_sign_count;
+  if (typeof stored !== 'number') return 'not_found';
+  if (!signCountAdvances(stored, input.signCount)) return 'counter_not_increasing';
+  input.access.execute(
+    context,
+    `UPDATE ${channelsTable} SET passkey_sign_count = ? WHERE channel_id = ? AND kind = 'paired-phone' AND state = 'active' AND passkey_credential_id = ? AND passkey_sign_count = ?`,
+    [input.signCount, input.channelId, input.credentialId, stored],
+  );
+  return 'recorded';
+};
+
+export interface PairedPhoneChallengeBinding {
+  readonly actionId: string;
+  readonly actionVersion: number;
+  readonly planDigest: string;
+  readonly materialDigest: string;
+  readonly assignmentVersion: number;
+  readonly decisionEpoch: number;
+  readonly humanAuthorityEpoch: number;
+  readonly outcome: MessagingDecisionOutcome;
+}
+
+export type PairedPhoneChallengeRecord = {
+  readonly challengeId: PairedPhoneChallengeId;
+  readonly channelId: MessagingChannelId;
+  readonly challenge: string;
+  readonly humanId: HumanId;
+  readonly state: (typeof PAIRED_PHONE_CHALLENGE_STATES)[number];
+  readonly issuedAt: string;
+  readonly expiresAt: string;
+} & (
+  | { readonly purpose: 'registration' }
+  | ({ readonly purpose: 'decision' } & PairedPhoneChallengeBinding)
+);
+
+const challengeColumns =
+  'challenge_id, channel_id, purpose, challenge, human_id, action_id, action_version, plan_digest, material_digest, assignment_version, decision_epoch, human_authority_epoch, outcome, state, issued_at, expires_at';
+
+const storedChallengeSchema = z
+  .object({
+    challenge_id: PairedPhoneChallengeIdSchema,
+    channel_id: MessagingChannelIdSchema,
+    challenge: z.string(),
+    human_id: z.string().min(1).max(128),
+    state: z.enum(PAIRED_PHONE_CHALLENGE_STATES),
+    issued_at: storedTime,
+    expires_at: storedTime,
+  })
+  .and(
+    z.discriminatedUnion('purpose', [
+      z.object({
+        purpose: z.literal('registration'),
+        action_id: z.null(),
+        action_version: z.null(),
+        plan_digest: z.null(),
+        material_digest: z.null(),
+        assignment_version: z.null(),
+        decision_epoch: z.null(),
+        human_authority_epoch: z.null(),
+        outcome: z.null(),
+      }),
+      z.object({
+        purpose: z.literal('decision'),
+        action_id: z.string().regex(/^act_[0-9a-f]{32}$/u),
+        action_version: positiveVersion,
+        plan_digest: z.string().regex(/^[0-9a-f]{64}$/u),
+        material_digest: z.string().regex(/^[0-9a-f]{64}$/u),
+        assignment_version: positiveVersion,
+        decision_epoch: positiveVersion,
+        human_authority_epoch: positiveVersion,
+        outcome: z.enum(MESSAGING_DECISION_OUTCOMES),
+      }),
+    ]),
+  );
+
+const storedChallenge = (row: unknown, id: string): PairedPhoneChallengeRecord => {
+  const stored = parseStored('paired_phone_challenge', id, storedChallengeSchema, row);
+  const common = {
+    challengeId: stored.challenge_id,
+    channelId: stored.channel_id,
+    challenge: stored.challenge,
+    humanId: humanId(stored.human_id),
+    state: stored.state,
+    issuedAt: stored.issued_at,
+    expiresAt: stored.expires_at,
+  };
+  return stored.purpose === 'registration'
+    ? { ...common, purpose: 'registration' }
+    : {
+        ...common,
+        purpose: 'decision',
+        actionId: stored.action_id,
+        actionVersion: stored.action_version,
+        planDigest: stored.plan_digest,
+        materialDigest: stored.material_digest,
+        assignmentVersion: stored.assignment_version,
+        decisionEpoch: stored.decision_epoch,
+        humanAuthorityEpoch: stored.human_authority_epoch,
+        outcome: stored.outcome,
+      };
+};
+
+export const recordPairedPhoneChallenge = (
+  context: TransactionContext,
+  input: {
+    readonly access: MessagingPersistenceAccess;
+    readonly challengeId: PairedPhoneChallengeId;
+    readonly channelId: MessagingChannelId;
+    readonly humanId: HumanId;
+    readonly challenge: string;
+    readonly binding: PairedPhoneChallengeBinding | null;
+    readonly expiresAt: string;
+    readonly recordedAt: string;
+  },
+): PairedPhoneChallengeRecord => {
+  const { binding } = input;
+  input.access.execute(
+    context,
+    `INSERT INTO ${pairedPhoneChallengesTable} (${challengeColumns}, used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, NULL)`,
+    [
+      input.challengeId,
+      input.channelId,
+      binding === null ? 'registration' : 'decision',
+      input.challenge,
+      input.humanId,
+      binding?.actionId ?? null,
+      binding?.actionVersion ?? null,
+      binding?.planDigest ?? null,
+      binding?.materialDigest ?? null,
+      binding?.assignmentVersion ?? null,
+      binding?.decisionEpoch ?? null,
+      binding?.humanAuthorityEpoch ?? null,
+      binding?.outcome ?? null,
+      input.recordedAt,
+      input.expiresAt,
+    ],
+  );
+  const stored = readPairedPhoneChallenge(context, input);
+  if (stored === null) {
+    throw new MessagingStoredFactError({
+      fact: 'paired_phone_challenge',
+      id: input.challengeId,
+    });
+  }
+  return stored;
+};
+
+export const readPairedPhoneChallenge = (
+  context: TransactionContext,
+  input: {
+    readonly access: MessagingPersistenceAccess;
+    readonly challengeId: string;
+  },
+): PairedPhoneChallengeRecord | null => {
+  const row = input.access.queryRows(
+    context,
+    `SELECT ${challengeColumns} FROM ${pairedPhoneChallengesTable} WHERE challenge_id = ?`,
+    [input.challengeId],
+  )[0];
+  return row === undefined ? null : storedChallenge(row, input.challengeId);
+};
+
+export const consumePairedPhoneChallenge = (
+  context: TransactionContext,
+  input: {
+    readonly access: MessagingPersistenceAccess;
+    readonly challengeId: string;
+    readonly recordedAt: string;
+  },
+): boolean => {
+  const stored = readPairedPhoneChallenge(context, input);
+  if (
+    stored === null ||
+    stored.state !== 'open' ||
+    Date.parse(stored.expiresAt) <= Date.parse(input.recordedAt)
+  ) {
+    return false;
+  }
+  input.access.execute(
+    context,
+    `UPDATE ${pairedPhoneChallengesTable} SET state = 'used', used_at = ? WHERE challenge_id = ? AND state = 'open'`,
+    [input.recordedAt, input.challengeId],
+  );
+  return true;
+};
+
+export const dropPairedPhoneChallenges = (
+  context: TransactionContext,
+  input: {
+    readonly access: MessagingPersistenceAccess;
+    readonly channelId: MessagingChannelId;
+  },
+): void => {
+  input.access.execute(context, `DELETE FROM ${pairedPhoneChallengesTable} WHERE channel_id = ?`, [
+    input.channelId,
+  ]);
+};
+
+export const dropStalePairedPhoneChallenges = (
+  context: TransactionContext,
+  input: {
+    readonly access: MessagingPersistenceAccess;
+    readonly channelId: MessagingChannelId;
+    readonly before: string;
+  },
+): void => {
+  input.access.execute(
+    context,
+    `DELETE FROM ${pairedPhoneChallengesTable} WHERE channel_id = ? AND (state = 'used' OR expires_at <= ?)`,
+    [input.channelId, input.before],
   );
 };
 
@@ -1408,6 +1686,7 @@ export const revokePairedPhone = (
   const channel = readPairedPhoneChannel(context, input);
   if (channel === null || channel.humanId !== input.humanId) return { kind: 'unknown' };
   if (channel.status.state !== 'active') return { kind: 'not_active' };
+  dropPairedPhoneChallenges(context, { access: input.access, channelId: input.channelId });
   return {
     kind: 'revoked',
     relayCredentialHandle: channel.status.link.relayCredentialHandle,
@@ -1415,7 +1694,7 @@ export const revokePairedPhone = (
       access: input.access,
       channel,
       assignments:
-        "state = 'disconnected', phone_key = NULL, device_token_hash = NULL, relay_credential_handle = NULL, passkey_credential_id = NULL, passkey_public_key = NULL, passkey_algorithm = NULL, passkey_origin = NULL, passkey_registered_at = NULL, decision_mode = NULL, approve_cap_kind = NULL, approve_cap = NULL, end_kind = 'revoked'",
+        "state = 'disconnected', phone_key = NULL, device_token_hash = NULL, relay_credential_handle = NULL, passkey_credential_id = NULL, passkey_public_key = NULL, passkey_algorithm = NULL, passkey_origin = NULL, passkey_registered_at = NULL, passkey_sign_count = NULL, decision_mode = NULL, approve_cap_kind = NULL, approve_cap = NULL, end_kind = 'revoked'",
       parameters: [],
       recordedAt: input.recordedAt,
     }),

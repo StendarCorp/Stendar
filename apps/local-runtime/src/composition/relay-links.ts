@@ -36,6 +36,10 @@ import type {
   PairedPhonePrograms,
   PhoneRead,
 } from '@stendar/control/coordination/paired-phone';
+import type {
+  PairedPhoneDecisionPrograms,
+  PhoneRefusal,
+} from '@stendar/control/coordination/paired-phone-decision';
 import type { HumanId } from '@stendar/control/identity';
 import type { ResourceUnavailable, StorageTransactionError } from '@stendar/control/resources';
 import {
@@ -44,7 +48,6 @@ import {
   pairedPhonePrologue,
   pairingLink,
   parsePhoneRequest,
-  relayPageUrl,
   type PairedPhoneErrorCode,
   type RuntimeMessage,
 } from '@stendar/paired-phone-protocol';
@@ -144,8 +147,10 @@ export const mintPairingLink = (input: {
     return yield* new PairingLinkUnavailable({ attempts: PAIRING_LINK_MINT_ATTEMPTS });
   });
 
+export type PairedPhoneLinkPrograms = PairedPhonePrograms & PairedPhoneDecisionPrograms;
+
 export interface RelayLinksDependencies {
-  readonly programs: PairedPhonePrograms;
+  readonly programs: PairedPhoneLinkPrograms;
   readonly transport: RelayTransport;
   readonly loadStaticKey: () => Effect.Effect<CryptoKey, ResourceUnavailable>;
   readonly now: () => number;
@@ -293,6 +298,27 @@ const errorMessage = (requestId: string | null, code: PairedPhoneErrorCode): Run
   requestId,
   code,
 });
+
+const refusalCode = (refusal: PhoneRefusal): PairedPhoneErrorCode => {
+  switch (refusal) {
+    case 'relay_disabled':
+      return 'unavailable';
+    case 'not_found':
+      return 'not-found';
+    case 'passkey_missing':
+      return 'passkey-missing';
+    case 'passkey_already_registered':
+      return 'passkey-already-registered';
+    case 'not_allowed':
+      return 'not-allowed';
+    case 'stale':
+      return 'stale';
+    case 'challenge_rejected':
+      return 'challenge-rejected';
+    case 'clock_uncertain':
+      return 'clock-uncertain';
+  }
+};
 
 export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks => {
   const { programs, transport, now, logWarning } = dependencies;
@@ -563,11 +589,22 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
       ),
     );
 
-  const answerRequest = (
-    phone: PhoneLink,
-    settings: EnabledSettings,
-    text: string,
-  ): Effect.Effect<RuntimeMessage> => {
+  const answerDecision = <A>(
+    requestId: string,
+    program: Effect.Effect<A, StorageTransactionError>,
+    answer: (value: A) => RuntimeMessage,
+  ): Effect.Effect<RuntimeMessage> =>
+    program.pipe(
+      Effect.map(answer),
+      Effect.catchTag('StorageTransactionError', (error) =>
+        Effect.sync(() => {
+          logWarning(`a paired phone request failed (${error._tag} ${error.kind})`);
+          return errorMessage(requestId, 'unavailable');
+        }),
+      ),
+    );
+
+  const answerRequest = (phone: PhoneLink, text: string): Effect.Effect<RuntimeMessage> => {
     const parsed = parsePhoneRequest(text);
     if (parsed.kind === 'refusal') {
       return Effect.succeed(errorMessage(parsed.requestId, parsed.code));
@@ -587,12 +624,13 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         return answerRead(
           requestId,
           programs.readDecisionMaterial({ channelId, actionId: request.actionId }),
-          (material) => ({
+          (opened) => ({
             version: PAIRED_PHONE_PROTOCOL_VERSION,
             type: 'decision-material',
             requestId,
             actionId: request.actionId,
-            material,
+            material: opened.material,
+            outcomes: [...opened.outcomes],
           }),
         );
       case 'list-recent-decisions':
@@ -602,37 +640,99 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
           requestId,
           decisions: [...decisions],
         }));
+      case 'begin-passkey-registration':
+        return answerDecision(
+          requestId,
+          programs.beginPasskeyRegistration({ channelId }),
+          (begun) =>
+            begun.kind === 'begun'
+              ? {
+                  version: PAIRED_PHONE_PROTOCOL_VERSION,
+                  type: 'passkey-registration-challenge',
+                  requestId,
+                  ...begun.challenge,
+                }
+              : errorMessage(requestId, refusalCode(begun.kind)),
+        );
       case 'register-passkey': {
-        if (request.origin !== new URL(relayPageUrl(settings.endpoint.url)).origin) {
-          return Effect.succeed(errorMessage(requestId, 'invalid-request'));
-        }
-        const { credentialId, publicKey, algorithm, origin } = request;
-        return programs
-          .registerPasskey({ channelId, passkey: { credentialId, publicKey, algorithm, origin } })
-          .pipe(
-            Effect.map((registered): RuntimeMessage => {
-              switch (registered.kind) {
-                case 'changed':
-                  return {
-                    version: PAIRED_PHONE_PROTOCOL_VERSION,
-                    type: 'passkey-registered',
-                    requestId,
-                  };
-                case 'passkey_already_registered':
-                  return errorMessage(requestId, 'passkey-already-registered');
-                case 'not_active':
-                case 'unknown':
-                  return errorMessage(requestId, 'not-found');
-              }
-            }),
-            Effect.catchTag('StorageTransactionError', (error) =>
-              Effect.sync(() => {
-                logWarning(`a paired phone passkey was not stored (${error._tag} ${error.kind})`);
-                return errorMessage(requestId, 'unavailable');
-              }),
-            ),
-          );
+        const { credentialId, clientDataJSON, attestationObject, challengeId } = request;
+        return answerDecision(
+          requestId,
+          programs.registerPasskey({
+            channelId,
+            challengeId,
+            registration: { credentialId, clientDataJSON, attestationObject },
+          }),
+          (registered) =>
+            registered.kind === 'registered'
+              ? {
+                  version: PAIRED_PHONE_PROTOCOL_VERSION,
+                  type: 'passkey-registered',
+                  requestId,
+                }
+              : registered.kind === 'assertion_rejected'
+                ? errorMessage(requestId, 'assertion-rejected')
+                : errorMessage(requestId, refusalCode(registered.kind)),
+        );
       }
+      case 'begin-decision':
+        return answerDecision(
+          requestId,
+          programs.beginDecision({
+            channelId,
+            actionId: request.actionId,
+            outcome: request.outcome,
+          }),
+          (begun) =>
+            begun.kind === 'begun'
+              ? {
+                  version: PAIRED_PHONE_PROTOCOL_VERSION,
+                  type: 'decision-challenge',
+                  requestId,
+                  ...begun.challenge,
+                }
+              : errorMessage(requestId, refusalCode(begun.kind)),
+        );
+      case 'decide': {
+        const { assertion, challengeId } = request;
+        return answerDecision(
+          requestId,
+          programs.decide({
+            channelId,
+            challengeId,
+            ...(assertion === undefined ? {} : { assertion }),
+          }),
+          (decided) =>
+            decided.kind === 'decided'
+              ? {
+                  version: PAIRED_PHONE_PROTOCOL_VERSION,
+                  type: 'decided',
+                  requestId,
+                  actionId: decided.actionId,
+                  outcome: decided.outcome,
+                  title: decided.title,
+                }
+              : decided.kind === 'assertion_rejected'
+                ? errorMessage(requestId, 'assertion-rejected')
+                : errorMessage(requestId, refusalCode(decided.kind)),
+        );
+      }
+      case 'emergency-stop':
+        return answerDecision(
+          requestId,
+          programs.stopFromPhone({ channelId, stopId: request.stopId }),
+          (stopped) =>
+            stopped.kind === 'stopped'
+              ? {
+                  version: PAIRED_PHONE_PROTOCOL_VERSION,
+                  type: 'stopped',
+                  requestId,
+                  cancelled: stopped.cancelledActionIds.length,
+                }
+              : stopped.kind === 'already_stopped'
+                ? { version: PAIRED_PHONE_PROTOCOL_VERSION, type: 'already-stopped', requestId }
+                : errorMessage(requestId, refusalCode(stopped.kind)),
+        );
     }
   };
 
@@ -712,11 +812,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
       ),
     );
 
-  const phoneFrame = (
-    phone: PhoneLink,
-    settings: EnabledSettings,
-    frame: Uint8Array,
-  ): Effect.Effect<void> =>
+  const phoneFrame = (phone: PhoneLink, frame: Uint8Array): Effect.Effect<void> =>
     Effect.gen(function* () {
       if (frameKind(frame) === 'initiation') {
         yield* phoneInitiation(phone, frame);
@@ -750,7 +846,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
             return;
           }
           yield* recordContact(phone);
-          const answer = yield* answerRequest(phone, settings, textOf(opened.plaintext));
+          const answer = yield* answerRequest(phone, textOf(opened.plaintext));
           const encoded = yield* encodeAnswer(answer);
           const sealed = yield* Effect.promise(() => state.session.seal(bytesOf(encoded)));
           if (sealed.kind !== 'sealed' || !send(phone.link, sealed.frame)) {
@@ -820,7 +916,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
       requestTimes: [],
       link: makeLink('phone', settings.endpoint.url, true, {
         registration: Effect.suspend(() => phoneRegistration(phone, settings)),
-        onFrame: (frame) => phoneFrame(phone, settings, frame),
+        onFrame: (frame) => phoneFrame(phone, frame),
         onPeer: (online) => {
           if (!online) phone.session = { kind: 'none' };
         },

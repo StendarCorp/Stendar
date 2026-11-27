@@ -1,4 +1,9 @@
 import {
+  verifyWebAuthnAssertion,
+  verifyWebAuthnRegistration,
+  type WebAuthnCredential,
+} from '@stendar/control/contracts';
+import {
   PAIRED_PHONE_PROTOCOL_VERSION,
   encodeRuntimeMessage,
   pairedPhonePrologue,
@@ -6,6 +11,7 @@ import {
   parsePhoneRequest,
   type DecisionMaterial,
   type PairedPhoneErrorCode,
+  type PhoneDecisionOutcome,
   type PhoneRequest,
   type PhoneRequestType,
   type RuntimeMessage,
@@ -37,6 +43,7 @@ const initiationFrameType = 1;
 export interface WaitingProposal {
   readonly summary: WaitingProposalSummary;
   readonly material: DecisionMaterial;
+  readonly outcomes: readonly PhoneDecisionOutcome[];
 }
 
 const sockets = new Set<RelaySocket>();
@@ -93,6 +100,11 @@ export interface ReceivedPasskey {
   readonly origin: string;
 }
 
+export interface RecordedDecision {
+  readonly actionId: string;
+  readonly outcome: 'approved_once' | 'rejected';
+}
+
 export interface PairingAttempt {
   readonly link: string;
   readonly candidate: Promise<PairingCandidate>;
@@ -115,9 +127,12 @@ export interface TestStendar {
   readonly openMailboxFor: (phoneKey: X25519PublicKey) => Promise<LinkTargetFor>;
   readonly requests: () => readonly PhoneRequest[];
   readonly passkey: Promise<ReceivedPasskey>;
+  readonly decisions: () => readonly RecordedDecision[];
+  readonly stops: () => number;
   readonly pinnedSessions: () => number;
   readonly refuse: (type: PhoneRequestType, code: PairedPhoneErrorCode) => void;
   readonly stopAnswering: () => void;
+  readonly loseAnswerAndGoOffline: (type: PhoneRequestType) => void;
   readonly stopAnsweringHandshakes: () => void;
   readonly goOffline: () => void;
   readonly comeOnline: () => Promise<void>;
@@ -166,45 +181,209 @@ export const startTestStendar = async (input: {
     settlePasskey = settle;
   });
 
-  const answer = (request: PhoneRequest): RuntimeMessage => {
+  const challenges = new Map<
+    string,
+    {
+      readonly purpose: 'registration' | 'decision';
+      readonly challenge: string;
+      readonly actionId: string;
+      readonly outcome: 'approve' | 'reject';
+    }
+  >();
+  const decisions: RecordedDecision[] = [];
+  const settled = new Set<string>();
+  let held: WebAuthnCredential | null = null;
+  let stops = 0;
+  const takenStops = new Set<string>();
+  const lostAnswers = new Set<PhoneRequestType>();
+
+  const randomBase64url = (): string =>
+    btoa(
+      Array.from(globalThis.crypto.getRandomValues(new Uint8Array(32)), (byte) =>
+        String.fromCharCode(byte),
+      ).join(''),
+    )
+      .replaceAll('+', '-')
+      .replaceAll('/', '_')
+      .replace(/=+$/u, '');
+
+  const newChallengeId = (): string =>
+    `ppc_${Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+      byte.toString(16).padStart(2, '0'),
+    ).join('')}`;
+
+  const expiresAt = (): string => new Date(Date.now() + 120_000).toISOString();
+
+  const refused = (requestId: string, code: PairedPhoneErrorCode): RuntimeMessage => ({
+    version: 1,
+    type: 'error',
+    requestId,
+    code,
+  });
+
+  const waiting = () =>
+    input.proposals.filter((proposal) => !settled.has(proposal.summary.actionId));
+
+  const answer = async (request: PhoneRequest): Promise<RuntimeMessage> => {
     const { requestId } = request;
     const refusal = refusals.get(request.type);
-    if (refusal !== undefined) return { version: 1, type: 'error', requestId, code: refusal };
+    if (refusal !== undefined) return refused(requestId, refusal);
     switch (request.type) {
       case 'list-waiting-proposals':
         return {
           version: PAIRED_PHONE_PROTOCOL_VERSION,
           type: 'waiting-proposals',
           requestId,
-          proposals: input.proposals.map((proposal) => proposal.summary),
+          proposals: waiting().map((proposal) => proposal.summary),
         };
       case 'read-decision-material': {
-        const found = input.proposals.find(
-          (proposal) => proposal.summary.actionId === request.actionId,
-        );
+        const found = waiting().find((proposal) => proposal.summary.actionId === request.actionId);
         return found === undefined
-          ? { version: 1, type: 'error', requestId, code: 'not-found' }
+          ? refused(requestId, 'not-found')
           : {
               version: 1,
               type: 'decision-material',
               requestId,
               actionId: request.actionId,
               material: found.material,
+              outcomes: [...found.outcomes],
             };
       }
-      case 'register-passkey':
-        if (request.origin !== input.pageOrigin) {
-          return { version: 1, type: 'error', requestId, code: 'invalid-request' };
-        }
+      case 'begin-passkey-registration': {
+        if (held !== null) return refused(requestId, 'passkey-already-registered');
+        const challengeId = newChallengeId();
+        const challenge = randomBase64url();
+        challenges.set(challengeId, {
+          purpose: 'registration',
+          challenge,
+          actionId: '',
+          outcome: 'reject',
+        });
+        return {
+          version: 1,
+          type: 'passkey-registration-challenge',
+          requestId,
+          challengeId,
+          challenge,
+          expiresAt: expiresAt(),
+          relyingPartyId: new URL(input.pageOrigin).hostname,
+          algorithm: -7,
+        };
+      }
+      case 'register-passkey': {
+        const open = challenges.get(request.challengeId);
+        if (open?.purpose !== 'registration') return refused(requestId, 'challenge-rejected');
+        if (held !== null) return refused(requestId, 'passkey-already-registered');
+        const checked = await verifyWebAuthnRegistration({
+          registration: {
+            credentialId: request.credentialId,
+            clientDataJSON: request.clientDataJSON,
+            attestationObject: request.attestationObject,
+          },
+          expectedChallenge: open.challenge,
+          expectedOrigin: input.pageOrigin,
+        });
+        if (checked.kind !== 'verified') return refused(requestId, 'assertion-rejected');
+        challenges.delete(request.challengeId);
+        held = checked.credential;
         settlePasskey({
-          credentialId: request.credentialId,
-          publicKey: request.publicKey,
-          algorithm: request.algorithm,
-          origin: request.origin,
+          credentialId: checked.credential.credentialId,
+          publicKey: checked.credential.publicKey,
+          algorithm: checked.credential.algorithm,
+          origin: input.pageOrigin,
         });
         return { version: 1, type: 'passkey-registered', requestId };
+      }
+      case 'begin-decision': {
+        if (held === null && request.outcome === 'approve') {
+          return refused(requestId, 'passkey-missing');
+        }
+        const found = waiting().find((proposal) => proposal.summary.actionId === request.actionId);
+        if (found === undefined) return refused(requestId, 'not-found');
+        const challengeId = newChallengeId();
+        const challenge = randomBase64url();
+        challenges.set(challengeId, {
+          purpose: 'decision',
+          challenge,
+          actionId: request.actionId,
+          outcome: request.outcome,
+        });
+        return {
+          version: 1,
+          type: 'decision-challenge',
+          requestId,
+          challengeId,
+          challenge,
+          expiresAt: expiresAt(),
+          credentialId: request.outcome === 'approve' && held !== null ? held.credentialId : null,
+          relyingPartyId: new URL(input.pageOrigin).hostname,
+          actionId: request.actionId,
+          outcome: request.outcome,
+        };
+      }
+      case 'decide': {
+        const open = challenges.get(request.challengeId);
+        if (open?.purpose !== 'decision') return refused(requestId, 'challenge-rejected');
+        const { assertion } = request;
+        const confirming = held;
+        if (assertion === undefined ? open.outcome !== 'reject' : confirming === null) {
+          return refused(requestId, 'passkey-missing');
+        }
+        const found = input.proposals.find(
+          (proposal) => proposal.summary.actionId === open.actionId,
+        );
+        if (found === undefined || settled.has(open.actionId)) {
+          return refused(requestId, 'stale');
+        }
+        const checked =
+          assertion === undefined || confirming === null
+            ? null
+            : await verifyWebAuthnAssertion({
+                assertion,
+                expectedChallenge: open.challenge,
+                expectedOrigin: input.pageOrigin,
+                credential: confirming,
+              });
+        if (checked !== null && checked.kind !== 'verified') {
+          return refused(requestId, 'assertion-rejected');
+        }
+        challenges.delete(request.challengeId);
+        held =
+          checked === null || confirming === null
+            ? held
+            : { ...confirming, signCount: checked.signCount };
+        settled.add(open.actionId);
+        const outcome = open.outcome === 'approve' ? 'approved_once' : 'rejected';
+        decisions.push({ actionId: open.actionId, outcome });
+        return {
+          version: 1,
+          type: 'decided',
+          requestId,
+          actionId: open.actionId,
+          outcome,
+          title: found.material.title,
+        };
+      }
+      case 'emergency-stop': {
+        if (takenStops.has(request.stopId)) {
+          return { version: 1, type: 'already-stopped', requestId };
+        }
+        stops += 1;
+        takenStops.add(request.stopId);
+        const cancelled = waiting().map((proposal) => proposal.summary.actionId);
+        for (const actionId of cancelled) settled.add(actionId);
+        return { version: 1, type: 'stopped', requestId, cancelled: cancelled.length };
+      }
       case 'list-recent-decisions':
         return { version: 1, type: 'recent-decisions', requestId, decisions: [] };
+    }
+  };
+
+  const goOffline = (): void => {
+    for (const mailbox of mailboxes) {
+      if (mailbox.socket !== null) sockets.delete(mailbox.socket);
+      mailbox.socket?.close();
+      mailbox.socket = null;
     }
   };
 
@@ -246,7 +425,12 @@ export const startTestStendar = async (input: {
         if (parsed.kind !== 'request') throw new Error(parsed.code);
         requests.push(parsed.request);
         if (!answering) return;
-        socket.send(await sealedFrame(state.session, answer(parsed.request)));
+        const answered = await answer(parsed.request);
+        if (lostAnswers.delete(parsed.request.type)) {
+          goOffline();
+          return;
+        }
+        socket.send(await sealedFrame(state.session, answered));
       },
     });
     mailbox.socket = socket;
@@ -346,6 +530,8 @@ export const startTestStendar = async (input: {
     openMailboxFor,
     requests: () => [...requests],
     passkey,
+    decisions: () => [...decisions],
+    stops: () => stops,
     pinnedSessions: () => pinnedSessions,
     refuse: (type, code) => {
       refusals.set(type, code);
@@ -356,13 +542,10 @@ export const startTestStendar = async (input: {
     stopAnsweringHandshakes: () => {
       answeringHandshakes = false;
     },
-    goOffline: () => {
-      for (const mailbox of mailboxes) {
-        if (mailbox.socket !== null) sockets.delete(mailbox.socket);
-        mailbox.socket?.close();
-        mailbox.socket = null;
-      }
+    loseAnswerAndGoOffline: (type) => {
+      lostAnswers.add(type);
     },
+    goOffline,
     comeOnline: async () => {
       await Promise.all(mailboxes.map(connectMailbox));
     },

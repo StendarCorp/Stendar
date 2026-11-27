@@ -1,8 +1,12 @@
-import type { DecisionMaterial, WaitingProposalSummary } from '@stendar/paired-phone-protocol';
+import type {
+  DecisionMaterial,
+  PhoneDecisionOutcomes,
+  WaitingProposalSummary,
+} from '@stendar/paired-phone-protocol';
 
 import type { LinkStatus } from './paired-link.js';
 import type { PairingFailure, PairingProgress } from './pairing.js';
-import type { PasskeyCreation } from './passkey.js';
+import type { PasskeyFailureReason } from './passkey.js';
 import { proposalTerms, waitingProposalRow } from './terms.js';
 
 const LEGAL_LINKS = [
@@ -23,10 +27,49 @@ export type ProposalList =
   | { readonly kind: 'listed'; readonly proposals: readonly WaitingProposalSummary[] };
 
 export type PasskeyFailure =
-  | Extract<PasskeyCreation, { readonly kind: 'failed' }>['reason']
+  | PasskeyFailureReason
   | 'already-registered'
+  | 'challenge-refused'
   | 'refused'
   | 'unanswered';
+
+export type DecisionOutcome = 'approve' | 'reject';
+
+export type DecisionFailure =
+  | PasskeyFailureReason
+  | 'passkey-missing'
+  | 'not-allowed-here'
+  | 'stale'
+  | 'challenge-rejected'
+  | 'assertion-rejected'
+  | 'clock-uncertain'
+  | 'refused'
+  | 'unanswered';
+
+export type DecisionView =
+  | { readonly kind: 'none' }
+  | {
+      readonly kind: 'deciding';
+      readonly actionId: string;
+      readonly outcome: DecisionOutcome;
+    }
+  | {
+      readonly kind: 'decided';
+      readonly actionId: string;
+      readonly outcome: 'approved_once' | 'rejected';
+      readonly title: string;
+    }
+  | {
+      readonly kind: 'failed';
+      readonly actionId: string;
+      readonly outcome: DecisionOutcome;
+      readonly reason: DecisionFailure;
+    };
+
+export type StopView =
+  | { readonly kind: 'none' | 'asking' | 'stopping' | 'already_stopped' }
+  | { readonly kind: 'stopped'; readonly cancelled: number }
+  | { readonly kind: 'failed'; readonly reason: 'refused' | 'unanswered' };
 
 export type PasskeyView =
   | { readonly kind: 'missing' | 'registering' | 'registered' }
@@ -37,7 +80,12 @@ export type OpenedProposal =
       readonly kind: 'reading' | 'gone' | 'unanswered' | 'unreadable';
       readonly actionId: string;
     }
-  | { readonly kind: 'shown'; readonly actionId: string; readonly material: DecisionMaterial };
+  | {
+      readonly kind: 'shown';
+      readonly actionId: string;
+      readonly material: DecisionMaterial;
+      readonly outcomes: PhoneDecisionOutcomes;
+    };
 
 export interface PairedView {
   readonly link: LinkStatus;
@@ -45,6 +93,8 @@ export interface PairedView {
   readonly passkey: PasskeyView;
   readonly proposals: ProposalList;
   readonly opened: OpenedProposal | null;
+  readonly decision: DecisionView;
+  readonly stop: StopView;
   readonly offer: LinkOffer | null;
 }
 
@@ -81,6 +131,10 @@ export interface Actions {
   readonly refresh: () => void;
   readonly openProposal: (actionId: string) => void;
   readonly closeProposal: () => void;
+  readonly decide: (actionId: string, outcome: DecisionOutcome) => void;
+  readonly askStop: () => void;
+  readonly cancelStop: () => void;
+  readonly stopEverything: () => void;
 }
 
 type Child = Node | string;
@@ -278,6 +332,7 @@ const linkNotice: Readonly<Record<LinkStatus, string | null>> = {
 
 const passkeyFailure: Readonly<Record<PasskeyFailure, string>> = {
   unsupported: 'This browser cannot make a passkey here.',
+  'challenge-refused': 'Stendar did not offer a passkey registration.',
   'not-allowed': 'The phone did not make a passkey, or you cancelled it.',
   'not-verified':
     'The phone made the passkey without checking that it is you. Turn on Face ID, Touch ID, a fingerprint or a screen lock, then try again.',
@@ -324,7 +379,165 @@ const passkeySection = (view: PairedView, actions: Actions): readonly Node[] => 
   }
 };
 
-const openedProposal = (opened: OpenedProposal, actions: Actions): readonly Node[] => {
+const decisionFailure: Readonly<Record<DecisionFailure, string>> = {
+  unsupported: 'This browser cannot use the passkey here.',
+  'not-allowed': 'The phone did not confirm, or you cancelled it.',
+  'not-verified':
+    'The phone confirmed without checking that it is you. Turn on Face ID, Touch ID, a fingerprint or a screen lock, then try again.',
+  'passkey-missing': 'This phone has no passkey registered with Stendar.',
+  'not-allowed-here':
+    'This phone may not decide this proposal. Its decision settings, or the amount, rule it out.',
+  stale: 'This proposal moved on. Open it again to see where it stands.',
+  'challenge-rejected': 'This confirmation ran out, or it was already used. Decide again.',
+  'assertion-rejected': 'Stendar did not accept the confirmation from this phone.',
+  'clock-uncertain': "Stendar's clock is uncertain, so it approves nothing right now.",
+  refused: 'Stendar refused this decision.',
+  unanswered: 'Stendar did not answer. Open the proposal again to see where it stands.',
+};
+
+const decidedText: Readonly<Record<'approved_once' | 'rejected', string>> = {
+  approved_once: 'Approved',
+  rejected: 'Rejected',
+};
+
+const decisionNotice = (decision: DecisionView, actionId: string): readonly Node[] => {
+  if (decision.kind === 'none' || decision.actionId !== actionId) return [];
+  switch (decision.kind) {
+    case 'deciding':
+      return [notice('Waiting for your phone.')];
+    case 'decided':
+      return [notice(`${decidedText[decision.outcome]}: ${decision.title}`)];
+    case 'failed':
+      return [
+        paragraph(
+          decision.outcome === 'approve'
+            ? 'This proposal was not approved.'
+            : 'This proposal was not rejected.',
+        ),
+        paragraph(decisionFailure[decision.reason]),
+      ];
+  }
+};
+
+const decisionButtons = (
+  view: PairedView,
+  opened: Extract<OpenedProposal, { readonly kind: 'shown' }>,
+  actions: Actions,
+): readonly Node[] => {
+  const { actionId, outcomes } = opened;
+  const decision = view.decision;
+  if (decision.kind === 'decided' && decision.actionId === actionId) return [];
+  if (outcomes.length === 0) {
+    return [
+      notice(
+        'This phone decides nothing. Raise what it may decide with stendar relay devices decisions, or decide this proposal at the terminal.',
+      ),
+    ];
+  }
+  const waiting = decision.kind === 'deciding' && decision.actionId === actionId;
+  const held = view.passkey.kind === 'registered';
+  const decide = (outcome: DecisionOutcome, label: string, id: string): readonly Node[] =>
+    outcomes.includes(outcome)
+      ? [
+          button(
+            () => {
+              actions.decide(actionId, outcome);
+            },
+            {
+              id,
+              ...(outcome === 'reject' ? { class: 'quiet' } : {}),
+              ...(view.link === 'connected' && (held || outcome === 'reject') && !waiting
+                ? {}
+                : { disabled: '' }),
+            },
+            label,
+          ),
+        ]
+      : [];
+  return [
+    ...(held || !outcomes.includes('approve')
+      ? []
+      : [
+          notice(
+            'Register a passkey for this phone to approve here. Rejecting needs no passkey, and the phone confirms each approval with Face ID, Touch ID, a fingerprint or its screen lock.',
+          ),
+        ]),
+    ...decide('approve', 'Approve', 'approve'),
+    ...decide('reject', 'Reject', 'reject'),
+  ];
+};
+
+const stopSection = (view: PairedView, actions: Actions): readonly Node[] => {
+  const { stop } = view;
+  const offline = view.link !== 'connected';
+  switch (stop.kind) {
+    case 'none':
+      return [
+        heading('Emergency stop'),
+        paragraph(
+          'Stop everything: Stendar cancels every action that has not started and starts nothing new until you resume it at the terminal.',
+        ),
+        button(
+          actions.askStop,
+          { id: 'ask-stop', ...(offline ? { disabled: '' } : {}) },
+          'Emergency stop',
+        ),
+      ];
+    case 'asking':
+      return [
+        heading('Emergency stop'),
+        paragraph(
+          'Stop everything now? Resume it at the terminal with ',
+          command('stendar emergency resume'),
+          '.',
+        ),
+        button(
+          actions.stopEverything,
+          { id: 'stop', ...(offline ? { disabled: '' } : {}) },
+          'Stop everything',
+        ),
+        button(actions.cancelStop, { id: 'keep-going', class: 'quiet' }, 'Keep going'),
+      ];
+    case 'stopping':
+      return [heading('Emergency stop'), notice('Stopping.')];
+    case 'stopped':
+      return [
+        heading('Emergency stop'),
+        notice(
+          stop.cancelled === 0
+            ? 'Stendar is stopped. It had nothing to cancel.'
+            : `Stendar is stopped. It cancelled ${String(stop.cancelled)} action${stop.cancelled === 1 ? '' : 's'}.`,
+        ),
+        paragraph('Resume it at the terminal with ', command('stendar emergency resume'), '.'),
+      ];
+    case 'already_stopped':
+      return [
+        heading('Emergency stop'),
+        notice(
+          'Stendar is stopped. It had already taken this stop, so it cancelled nothing more. The audit log names what that stop cancelled.',
+        ),
+        paragraph('Resume it at the terminal with ', command('stendar emergency resume'), '.'),
+      ];
+    case 'failed':
+      return [
+        heading('Emergency stop'),
+        paragraph(
+          stop.reason === 'unanswered'
+            ? 'Stendar did not answer the stop. Try again.'
+            : 'Stendar refused the stop.',
+        ),
+        button(
+          actions.askStop,
+          { id: 'ask-stop', ...(offline ? { disabled: '' } : {}) },
+          'Try again',
+        ),
+      ];
+  }
+};
+
+const openedProposal = (view: PairedView, actions: Actions): readonly Node[] => {
+  const opened = view.opened;
+  if (opened === null) return [];
   const shown = (): readonly Node[] => {
     switch (opened.kind) {
       case 'reading':
@@ -345,6 +558,8 @@ const openedProposal = (opened: OpenedProposal, actions: Actions): readonly Node
               element('dd', {}, row.value),
             ]),
           ),
+          ...decisionNotice(view.decision, opened.actionId),
+          ...decisionButtons(view, opened, actions),
         ];
     }
   };
@@ -428,13 +643,9 @@ const pairedContent = (view: PairedView, actions: Actions): readonly Node[] => {
     ...offeredLink(view.offer, actions),
     ...(view.opened === null
       ? waitingProposals(view.proposals, actions)
-      : openedProposal(view.opened, actions)),
-    notice(
-      'This phone shows proposals and their terms only. Decide with ',
-      command('stendar proposals decide'),
-      " at the terminal, or in your agent's app.",
-    ),
+      : openedProposal(view, actions)),
     ...passkeySection(view, actions),
+    ...stopSection(view, actions),
     ...(view.storageKept === false
       ? [
           notice(

@@ -1,9 +1,9 @@
-import { Buffer } from 'node:buffer';
-import { generateKeyPairSync } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { Effect, type Clock } from 'effect';
 import { TestClock } from 'effect/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExchangeQuoteSchema } from '@stendar/feature-exchange';
+import { PHONE_STOP_ID_BYTES, PhoneStopIdSchema } from '@stendar/paired-phone-protocol';
 import { RELAY_REFUSAL_CLOSE_CODES } from '@stendar/relay-protocol';
 import type { ExchangeLifecycleInput } from '../../src/exchange-lifecycle/assembly.js';
 import { testExecutionBinding } from './exchange-lifecycle-binding.js';
@@ -27,9 +27,11 @@ import {
   type DaemonEndpoints,
   type InProcessDaemon,
 } from './composition-harness.js';
+import { newPhoneAuthenticator } from './passkey-phone.js';
 import {
   connectPairedPhone,
-  joinPairingMailbox,
+  joinOpenPairingMailbox,
+  tryPairingMailbox,
   pairPhone,
   pairingCodeOf,
   recordTcpConnections,
@@ -45,12 +47,10 @@ afterEach(async () => {
   await stopRelayHarness();
 });
 
-const passkeyPublicKey = (): string =>
-  generateKeyPairSync('ec', { namedCurve: 'P-256' })
-    .publicKey.export({ type: 'spki', format: 'der' })
-    .toString('base64url');
-
 const notOpen = RELAY_REFUSAL_CLOSE_CODES.MAILBOX_NOT_OPEN;
+
+const newStopId = () =>
+  PhoneStopIdSchema.parse(randomBytes(PHONE_STOP_ID_BYTES).toString('base64url'));
 
 const verificationVenue: ExchangeLifecycleInput = {
   lineagePosture: 'verification_fixture',
@@ -438,7 +438,7 @@ describe('pairing a phone', () => {
       reason: 'expired',
     });
     await vi.waitFor(async () => {
-      await expect(joinPairingMailbox(pairingCodeOf(link))).resolves.toEqual({
+      await expect(tryPairingMailbox(pairingCodeOf(link))).resolves.toEqual({
         kind: 'refused',
         closeCode: notOpen,
       });
@@ -452,7 +452,7 @@ describe('pairing a phone', () => {
     await enableRelay(daemon, human, relay);
     const paired = await completePairing(daemon, human, relay);
 
-    await expect(joinPairingMailbox(pairingCodeOf(paired.link))).resolves.toEqual({
+    await expect(tryPairingMailbox(pairingCodeOf(paired.link))).resolves.toEqual({
       kind: 'refused',
       closeCode: notOpen,
     });
@@ -474,7 +474,7 @@ describe('pairing a phone', () => {
       reason: 'failed',
     });
     await vi.waitFor(async () => {
-      await expect(joinPairingMailbox(pairingCodeOf(link))).resolves.toEqual({
+      await expect(tryPairingMailbox(pairingCodeOf(link))).resolves.toEqual({
         kind: 'refused',
         closeCode: notOpen,
       });
@@ -488,9 +488,7 @@ describe('pairing a phone', () => {
     const human = await authenticateHuman(first);
     await enableRelay(first, human, relay);
     const { pairingId, link } = await startPairing(first, human);
-    await expect(joinPairingMailbox(pairingCodeOf(link))).resolves.toMatchObject({
-      kind: 'registered',
-    });
+    await joinOpenPairingMailbox(pairingCodeOf(link));
 
     await expect(readPairing(first, human, pairingId)).resolves.toMatchObject({ kind: 'waiting' });
     await first.stop();
@@ -499,7 +497,7 @@ describe('pairing a phone', () => {
       expect(second.logLines().some((line) => line.includes('relay links started'))).toBe(true);
     });
 
-    await expect(joinPairingMailbox(pairingCodeOf(link))).resolves.toEqual({
+    await expect(tryPairingMailbox(pairingCodeOf(link))).resolves.toEqual({
       kind: 'refused',
       closeCode: notOpen,
     });
@@ -560,6 +558,7 @@ describe('a paired phone', () => {
       requestId: 'm1',
       actionId: proposal.actionId,
       material: { revision: 'decision-material.v1', lines: matching.any(Array) },
+      outcomes: [],
     });
     await expect(
       phone.request({
@@ -571,15 +570,22 @@ describe('a paired phone', () => {
     ).resolves.toEqual({ version: 1, type: 'error', requestId: 'm2', code: 'not-found' });
 
     for (const [requestId, type] of [
-      ['d1', 'decide'],
-      ['d2', 'approve'],
-      ['d3', 'emergency-stop'],
-      ['d4', 'change-decision-settings'],
+      ['d1', 'approve'],
+      ['d2', 'change-decision-settings'],
     ] as const) {
       await expect(
         phone.request(JSON.stringify({ version: 1, type, requestId, actionId: proposal.actionId })),
       ).resolves.toEqual({ version: 1, type: 'error', requestId, code: 'unsupported-request' });
     }
+    await expect(
+      phone.request({
+        version: 1,
+        type: 'begin-decision',
+        requestId: 'd3',
+        actionId: proposal.actionId,
+        outcome: 'approve',
+      }),
+    ).resolves.toEqual({ version: 1, type: 'error', requestId: 'd3', code: 'passkey-missing' });
     await expect(
       invoke(daemon, human, 'authority.proposal-assignments.list'),
     ).resolves.toMatchObject({ proposals: [{ actionId: proposal.actionId }] });
@@ -592,37 +598,110 @@ describe('a paired phone', () => {
     await enableRelay(daemon, human, relay);
     const paired = await completePairing(daemon, human, relay);
     const phone = await paired.connect();
-    const passkey = {
+    const authenticator = await newPhoneAuthenticator();
+    const pageOrigin = new URL(relay.url.replace('ws:', 'http:')).origin;
+    const relyingPartyId = new URL(pageOrigin).hostname;
+
+    const begun = await phone.request({
       version: 1,
-      type: 'register-passkey',
-      credentialId: Buffer.from([0, 1, 2]).toString('base64url'),
-      publicKey: passkeyPublicKey(),
+      type: 'begin-passkey-registration',
+      requestId: 'c1',
+    });
+    expect(begun).toMatchObject({
+      type: 'passkey-registration-challenge',
+      requestId: 'c1',
+      relyingPartyId,
       algorithm: -7,
-    } as const;
-    const relayOrigin = new URL(relay.url.replace('ws:', 'http:')).origin;
+    });
+    if (!('challenge' in begun) || begun.type !== 'passkey-registration-challenge') {
+      throw new Error('expected the registration challenge');
+    }
+    const registration = (origin: string) =>
+      authenticator.registration({ challenge: begun.challenge, origin, relyingPartyId });
 
     await expect(
-      phone.request({ ...passkey, requestId: 'p1', origin: 'https://phishing.example.test' }),
-    ).resolves.toEqual({ version: 1, type: 'error', requestId: 'p1', code: 'invalid-request' });
-    await expect(
-      phone.request({ ...passkey, requestId: 'p2', origin: relayOrigin }),
-    ).resolves.toEqual({ version: 1, type: 'passkey-registered', requestId: 'p2' });
-    await expect(
       phone.request({
-        ...passkey,
-        requestId: 'p3',
-        publicKey: passkeyPublicKey(),
-        origin: relayOrigin,
+        version: 1,
+        type: 'register-passkey',
+        requestId: 'p1',
+        challengeId: begun.challengeId,
+        ...(await registration('https://phishing.example.test')),
       }),
     ).resolves.toEqual({
       version: 1,
       type: 'error',
-      requestId: 'p3',
+      requestId: 'p1',
+      code: 'assertion-rejected',
+    });
+    await expect(
+      phone.request({
+        version: 1,
+        type: 'register-passkey',
+        requestId: 'p2',
+        challengeId: begun.challengeId,
+        ...(await registration(pageOrigin)),
+      }),
+    ).resolves.toEqual({ version: 1, type: 'passkey-registered', requestId: 'p2' });
+    await expect(
+      phone.request({ version: 1, type: 'begin-passkey-registration', requestId: 'c2' }),
+    ).resolves.toEqual({
+      version: 1,
+      type: 'error',
+      requestId: 'c2',
       code: 'passkey-already-registered',
     });
     await expect(pairedPhoneChannels(daemon, human)).resolves.toEqual([
       matching.objectContaining({ passkeyRegistered: true }),
     ]);
+  }, 120_000);
+
+  it('stops everything on the phone key alone, with no passkey and settings that offer no decision', async () => {
+    const relay = await startTestRelay();
+    const daemon = await startDaemon(temporaryLayout(), verificationVenue);
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'proposer', M3_AGENT_SCOPES);
+    await planAndPropose(daemon, agent.credentialSecret, 'phone-stop');
+    await enableRelay(daemon, human, relay);
+    const paired = await completePairing(daemon, human, relay);
+    const phone = await paired.connect();
+
+    await expect(
+      phone.request({ version: 1, type: 'emergency-stop', requestId: 's1', stopId: newStopId() }),
+    ).resolves.toEqual({
+      version: 1,
+      type: 'stopped',
+      requestId: 's1',
+      cancelled: 1,
+    });
+
+    await expect(
+      phone.request({ version: 1, type: 'emergency-stop', requestId: 's2', stopId: newStopId() }),
+    ).resolves.toEqual({ version: 1, type: 'stopped', requestId: 's2', cancelled: 0 });
+    await expect(
+      invoke(daemon, human, 'authority.proposal-assignments.list'),
+    ).resolves.toMatchObject({ proposals: [] });
+    await expect(invoke(daemon, human, 'authority.emergency.list')).resolves.toMatchObject({
+      restrictions: [{ scope: { kind: 'global' } }],
+    });
+  }, 120_000);
+
+  it('answers a stop ID it already took as already stopped, and cancels nothing more', async () => {
+    const relay = await startTestRelay();
+    const daemon = await startDaemon(temporaryLayout(), verificationVenue);
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'proposer', M3_AGENT_SCOPES);
+    await planAndPropose(daemon, agent.credentialSecret, 'phone-stop-twice');
+    await enableRelay(daemon, human, relay);
+    const paired = await completePairing(daemon, human, relay);
+    const phone = await paired.connect();
+    const stopId = newStopId();
+
+    await expect(
+      phone.request({ version: 1, type: 'emergency-stop', requestId: 's1', stopId }),
+    ).resolves.toEqual({ version: 1, type: 'stopped', requestId: 's1', cancelled: 1 });
+    await expect(
+      phone.request({ version: 1, type: 'emergency-stop', requestId: 's2', stopId }),
+    ).resolves.toEqual({ version: 1, type: 'already-stopped', requestId: 's2' });
   }, 120_000);
 
   it('keeps its record when the relay is turned off, and is served again when it is turned back on', async () => {
