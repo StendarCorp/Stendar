@@ -258,6 +258,30 @@ const rejected = [
     'a catch around a read that logs through a member logger before it returns nothing',
     'export class Reader {\n  constructor(private readonly logger: { error: (cause: unknown) => void }) {}\n  run(value: unknown): void {\n    try {\n      Schema.parse(value);\n    } catch (cause) {\n      this.logger.error(cause);\n      return;\n    }\n  }\n}',
   ],
+  [
+    'a catch whose absent check notes the failure and falls through to a default for every error',
+    "export const load = (value: unknown, note: (cause: unknown) => void): readonly string[] => {\n  try {\n    return Schema.parse(value);\n  } catch (cause) {\n    if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') {\n      note(cause);\n    }\n  }\n  return [];\n};",
+  ],
+  [
+    'a catch that returns only for ENOENT and lets every other error end the function with undefined',
+    "export const read = (path: string): string | undefined => {\n  try {\n    return readFileSync(path, 'utf8');\n  } catch (cause) {\n    if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') return undefined;\n  }\n};",
+  ],
+  [
+    'an absent guard written with the literal first that returns undefined',
+    "export const read = (path: string, isMissing: (cause: unknown) => boolean): string | undefined => {\n  try {\n    return readFileSync(path, 'utf8');\n  } catch (cause) {\n    if (false === isMissing(cause)) return undefined;\n    throw cause;\n  }\n};",
+  ],
+  [
+    'a rethrow guard that throws only ENOENT through a comparison with false',
+    "export const read = (path: string): string | undefined => {\n  try {\n    return readFileSync(path, 'utf8');\n  } catch (error) {\n    if (error instanceof Error && 'code' in error && (error.code === 'ENOENT') !== false) throw error;\n    return undefined;\n  }\n};",
+  ],
+  [
+    'a rethrow guard whose absent part also admits another failure',
+    "export const read = (path: string, isLocked: (cause: unknown) => boolean): string | undefined => {\n  try {\n    return readFileSync(path, 'utf8');\n  } catch (error) {\n    if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || isLocked(error)))) throw error;\n    return undefined;\n  }\n};",
+  ],
+  [
+    'a successful safeParse compared with the literal first whose fall-through is an empty list',
+    'export const list = (value: unknown): readonly string[] => {\n  const parsed = Schema.safeParse(value);\n  if (true === parsed.success) return parsed.data;\n  return [];\n};',
+  ],
 ] as const;
 
 const accepted = [
@@ -312,6 +336,34 @@ const accepted = [
   [
     'a failed safeParse that reports the failure before it skips the work',
     'export const apply = (value: unknown, note: (text: string) => void, write: (names: readonly string[]) => void): void => {\n  const parsed = Schema.safeParse(value);\n  if (!parsed.success) {\n    note(parsed.error.message);\n    return;\n  }\n  write(parsed.data);\n};',
+  ],
+  [
+    'a rethrow guard that throws every code but ENOENT and ENOTDIR',
+    "export const read = (path: string): string | undefined => {\n  try {\n    return readFileSync(path, 'utf8');\n  } catch (error) {\n    const code = error instanceof Error && 'code' in error ? error.code : undefined;\n    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;\n    return undefined;\n  }\n};",
+  ],
+  [
+    'a rethrow guard that compares the absent check with false',
+    "export const read = (path: string, isMissing: (cause: unknown) => boolean): string | undefined => {\n  try {\n    return readFileSync(path, 'utf8');\n  } catch (cause) {\n    if (isMissing(cause) === false) throw cause;\n    return undefined;\n  }\n};",
+  ],
+  [
+    'a rethrow guard that compares the absent check with true',
+    "export const read = (path: string, isMissing: (cause: unknown) => boolean): string | undefined => {\n  try {\n    return readFileSync(path, 'utf8');\n  } catch (cause) {\n    if (isMissing(cause) !== true) throw cause;\n    return undefined;\n  }\n};",
+  ],
+  [
+    'a rethrow guard with the literal first',
+    "export const read = (path: string, isMissing: (cause: unknown) => boolean): string | undefined => {\n  try {\n    return readFileSync(path, 'utf8');\n  } catch (cause) {\n    if (false === isMissing(cause)) throw cause;\n    return undefined;\n  }\n};",
+  ],
+  [
+    'a negated absent check before the rethrow',
+    "export const read = (path: string, isMissing: (cause: unknown) => boolean): string | undefined => {\n  try {\n    return readFileSync(path, 'utf8');\n  } catch (cause) {\n    if (!isMissing(cause)) throw cause;\n    return undefined;\n  }\n};",
+  ],
+  [
+    'a successful safeParse compared with the literal first',
+    "export const list = (value: unknown) => {\n  const parsed = Schema.safeParse(value);\n  if (true === parsed.success) return { kind: 'valid' as const, names: parsed.data };\n  return { kind: 'invalid' as const };\n};",
+  ],
+  [
+    'a catch that reports the failure before a later return',
+    'export const scan = (line: string, report: (cause: unknown) => void): boolean => {\n  try {\n    Schema.parse(line);\n  } catch (cause) {\n    report(cause);\n  }\n  return true;\n};',
   ],
 ] as const;
 

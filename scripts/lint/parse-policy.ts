@@ -212,52 +212,88 @@ function policy(sourceCode: SourceCode) {
     return current ? [current] : [];
   };
 
-  const namesAbsentCase = (node: Node): boolean => {
-    if (node.type === 'UnaryExpression' && node.operator === '!') return false;
-    if (node.type === 'BinaryExpression' && (node.operator === '!==' || node.operator === '!='))
-      return false;
-    if (comparedFalse(node) !== undefined) return false;
-    const text = sourceCode.getText(node);
-    const codes = text.match(errorCodes) ?? [];
-    return codes.length > 0 ? codes.every((code) => absentCodes.has(code)) : absentWords.test(text);
+  const onlyAbsentCodes = (node: Node): readonly string[] | undefined => {
+    const codes = sourceCode.getText(node).match(errorCodes) ?? [];
+    return codes.every((code) => absentCodes.has(code)) ? codes : undefined;
   };
 
-  const namesNoOtherCode = (node: Node): boolean =>
-    (sourceCode.getText(node).match(errorCodes) ?? []).every((code) => absentCodes.has(code));
-
-  const comparedFalse = (node: Node): Node | undefined => {
-    if (node.type !== 'BinaryExpression' || (node.operator !== '===' && node.operator !== '=='))
-      return undefined;
-    const right = unwrapped(node.right);
-    return right?.type === 'Literal' && right.value === false ? node.left : undefined;
+  const booleanLiteral = (node: Node | null | undefined): boolean | undefined => {
+    const current = unwrapped(node);
+    return current?.type === 'Literal' && typeof current.value === 'boolean'
+      ? current.value
+      : undefined;
   };
 
-  const negatesAbsent = (test: Node): boolean => {
+  const comparedBoolean = (
+    node: Node,
+  ): { readonly subject: Node; readonly holdsWhenTrue: boolean } | undefined => {
+    if (node.type !== 'BinaryExpression') return undefined;
+    const equal = node.operator === '===' || node.operator === '==';
+    if (!equal && node.operator !== '!==' && node.operator !== '!=') return undefined;
+    const right = booleanLiteral(node.right);
+    const left = booleanLiteral(node.left);
+    const literal = right ?? left;
+    const subject = right === undefined ? node.right : node.left;
+    if (literal === undefined || (right !== undefined && left !== undefined)) return undefined;
+    return { subject, holdsWhenTrue: equal === literal };
+  };
+
+  const absentCodeComparison = (node: Node): boolean | undefined => {
+    if (node.type !== 'BinaryExpression') return undefined;
+    const equal = node.operator === '===' || node.operator === '==';
+    if (!equal && node.operator !== '!==' && node.operator !== '!=') return undefined;
+    const literal = [node.left, node.right]
+      .map((side) => unwrapped(side))
+      .find(
+        (side) =>
+          side?.type === 'Literal' && typeof side.value === 'string' && absentCodes.has(side.value),
+      );
+    return literal === undefined ? undefined : equal;
+  };
+
+  const impliesAbsent = (test: Node): boolean => {
     const current = unwrapped(test);
     if (!current) return false;
     if (current.type === 'LogicalExpression' && current.operator === '||')
-      return operands(current, '||').some(negatesAbsent);
-    if (current.type === 'LogicalExpression' && current.operator === '&&')
-      return operands(current, '&&').every(negatesAbsent);
-    if (current.type === 'UnaryExpression' && current.operator === '!')
-      return meansAbsent(current.argument);
-    const negated = comparedFalse(current);
-    if (negated !== undefined) return meansAbsent(negated);
-    if (
-      current.type === 'BinaryExpression' &&
-      (current.operator === '!==' || current.operator === '!=')
-    ) {
-      const codes = sourceCode.getText(current).match(errorCodes) ?? [];
-      return codes.length > 0 && codes.every((code) => absentCodes.has(code));
+      return operands(current, '||').every(impliesAbsent);
+    if (current.type === 'LogicalExpression' && current.operator === '&&') {
+      const parts = operands(current, '&&');
+      return (
+        parts.some(impliesAbsent) && parts.every((part) => onlyAbsentCodes(part) !== undefined)
+      );
     }
-    return false;
+    if (current.type === 'UnaryExpression' && current.operator === '!')
+      return excludesAbsent(current.argument);
+    const compared = comparedBoolean(current);
+    if (compared !== undefined)
+      return compared.holdsWhenTrue
+        ? impliesAbsent(compared.subject)
+        : excludesAbsent(compared.subject);
+    const coded = absentCodeComparison(current);
+    if (coded !== undefined) return coded;
+    if (current.type === 'BinaryExpression') return false;
+    const codes = onlyAbsentCodes(current);
+    if (codes === undefined) return false;
+    return codes.length > 0 || absentWords.test(sourceCode.getText(current));
   };
 
-  const meansAbsent = (test: Node): boolean =>
-    operands(test, '||').every((disjunct) => {
-      const parts = operands(disjunct, '&&');
-      return parts.some(namesAbsentCase) && parts.every(namesNoOtherCode);
-    });
+  const excludesAbsent = (test: Node): boolean => {
+    const current = unwrapped(test);
+    if (!current) return false;
+    if (current.type === 'LogicalExpression' && current.operator === '||')
+      return operands(current, '||').some(excludesAbsent);
+    if (current.type === 'LogicalExpression' && current.operator === '&&')
+      return operands(current, '&&').every(excludesAbsent);
+    if (current.type === 'UnaryExpression' && current.operator === '!')
+      return impliesAbsent(current.argument);
+    const compared = comparedBoolean(current);
+    if (compared !== undefined)
+      return compared.holdsWhenTrue
+        ? excludesAbsent(compared.subject)
+        : impliesAbsent(compared.subject);
+    const coded = absentCodeComparison(current);
+    return coded === false;
+  };
 
   const throws = (statement: Node | null | undefined): boolean =>
     statement?.type === 'ThrowStatement' ||
@@ -275,7 +311,7 @@ function policy(sourceCode: SourceCode) {
             earlier.type === 'IfStatement' &&
             !earlier.alternate &&
             throws(earlier.consequent) &&
-            negatesAbsent(earlier.test),
+            excludesAbsent(earlier.test),
         )
     );
   };
@@ -290,14 +326,14 @@ function policy(sourceCode: SourceCode) {
       if (
         parent?.type === 'IfStatement' &&
         parent.consequent === current &&
-        meansAbsent(parent.test)
+        impliesAbsent(parent.test)
       )
         return true;
       if (
         parent?.type === 'SwitchCase' &&
         parent.test &&
         parent.consequent.length > 0 &&
-        meansAbsent(parent.test)
+        impliesAbsent(parent.test)
       )
         return true;
       if (rethrownFirst(current)) return true;
@@ -431,14 +467,11 @@ function policy(sourceCode: SourceCode) {
 
   const comparedSuccess = (test: Node | null | undefined): boolean | undefined => {
     const current = unwrapped(test);
-    if (current?.type !== 'BinaryExpression' || !resultMember(current.left, 'success'))
-      return undefined;
-    const right = unwrapped(current.right);
-    if (right?.type !== 'Literal' || typeof right.value !== 'boolean') return undefined;
-    const equal = current.operator === '===' || current.operator === '==';
-    const unequal = current.operator === '!==' || current.operator === '!=';
-    if (!equal && !unequal) return undefined;
-    return equal === right.value;
+    if (current?.type !== 'BinaryExpression') return undefined;
+    const compared = comparedBoolean(current);
+    return compared !== undefined && resultMember(compared.subject, 'success')
+      ? compared.holdsWhenTrue
+      : undefined;
   };
 
   const successTest = (test: Node | null | undefined): boolean =>
@@ -465,16 +498,45 @@ function policy(sourceCode: SourceCode) {
       : undefined;
   };
 
+  const completes = (statement: Node | null | undefined): boolean => {
+    if (!statement) return true;
+    if (
+      statement.type === 'ReturnStatement' ||
+      statement.type === 'ThrowStatement' ||
+      statement.type === 'ContinueStatement' ||
+      statement.type === 'BreakStatement'
+    )
+      return false;
+    if (statement.type === 'BlockStatement') return statement.body.every(completes);
+    if (statement.type === 'IfStatement')
+      return completes(statement.consequent) || completes(statement.alternate);
+    if (statement.type === 'SwitchStatement') {
+      const last = statement.cases.at(-1);
+      return (
+        !statement.cases.some((entry) => entry.test === null) ||
+        some(statement.cases, (node) => node.type === 'BreakStatement', {
+          intoFunctions: false,
+          intoTries: true,
+        }) ||
+        (last?.consequent.every(completes) ?? true)
+      );
+    }
+    if (statement.type === 'TryStatement')
+      return completes(statement.block) || completes(statement.handler?.body);
+    return true;
+  };
+
   const fallenThrough = (body: NodeOf<'BlockStatement'>, attempt: Node): string | undefined => {
+    if (!completes(body) || callsOrSetsExitCode(body.body.at(-1))) return undefined;
+    const place = siblings(attempt);
+    const next = place?.body[place.index + 1];
+    if (next !== undefined) return returned(next);
     const exitsWhenAbsent = some(
       body,
       (node) => node.type === 'ReturnStatement' && guardedAsAbsent(node, body),
       { intoFunctions: false, intoTries: true },
     );
-    if (!exitsWhenAbsent) return undefined;
-    const place = siblings(attempt);
-    const next = place?.body[place.index + 1];
-    return next?.type === 'ReturnStatement' ? describe(next.argument) : undefined;
+    return exitsWhenAbsent ? following(attempt) : undefined;
   };
 
   const endsInReturn = (branch: Node): boolean =>
@@ -552,12 +614,7 @@ function policy(sourceCode: SourceCode) {
     caught(node: NodeOf<'CatchClause'>): string | undefined {
       const attempt = node.parent;
       if (attempt?.type !== 'TryStatement' || !reads(attempt.block)) return undefined;
-      const inside = bodyDefault(node.body, true);
-      if (inside !== undefined) return inside;
-      const last = node.body.body.at(-1);
-      return last?.type === 'ThrowStatement' || last?.type === 'ReturnStatement'
-        ? undefined
-        : fallenThrough(node.body, attempt);
+      return bodyDefault(node.body, true) ?? fallenThrough(node.body, attempt);
     },
     handled(node: NodeOf<'CallExpression'>): string | undefined {
       const callee = node.callee;
