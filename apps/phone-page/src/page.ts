@@ -1,9 +1,15 @@
-import { parsePairingCode, relayPageUrl, type PairingCode } from '@stendar/paired-phone-protocol';
+import {
+  parsePairingCode,
+  relayPageUrl,
+  type PairedPhoneErrorCode,
+  type PairingCode,
+  type PhoneStopId,
+} from '@stendar/paired-phone-protocol';
 import { StaticKey } from '@stendar/relay-channel';
 
 import { openPairedLink, type Answer, type PairedLink } from './paired-link.js';
 import { pairWithCode } from './pairing.js';
-import { createPasskey, newPasskeyUserId } from './passkey.js';
+import { confirmWithPasskey, createPasskey, newPasskeyUserId, newPhoneStopId } from './passkey.js';
 import {
   REMEMBERED_PAIRING_LINKS,
   loadPairing,
@@ -14,6 +20,8 @@ import {
 import {
   render,
   type Actions,
+  type DecisionFailure,
+  type DecisionOutcome,
   type LinkOffer,
   type OpenedProposal,
   type PairedView,
@@ -30,6 +38,7 @@ interface Offer {
 interface Paired {
   pairing: StoredPairing;
   view: PairedView;
+  unansweredStopId: PhoneStopId | null;
   readonly link: PairedLink;
 }
 
@@ -110,8 +119,11 @@ const startPaired = (
       passkey: { kind: pairing.passkeyCredentialId === null ? 'missing' : 'registered' },
       proposals: { kind: 'loading' },
       opened: null,
+      decision: { kind: 'none' },
+      stop: { kind: 'none' },
       offer,
     },
+    unansweredStopId: null,
     link,
   };
   opened = paired;
@@ -266,39 +278,173 @@ const passkeyRefusal = (answer: Answer): PasskeyFailure => {
     : 'refused';
 };
 
+const decisionFailureOf = (code: PairedPhoneErrorCode): DecisionFailure => {
+  switch (code) {
+    case 'passkey-missing':
+      return 'passkey-missing';
+    case 'not-allowed':
+      return 'not-allowed-here';
+    case 'stale':
+    case 'not-found':
+      return 'stale';
+    case 'challenge-rejected':
+      return 'challenge-rejected';
+    case 'assertion-rejected':
+      return 'assertion-rejected';
+    case 'clock-uncertain':
+      return 'clock-uncertain';
+    case 'invalid-request':
+    case 'unsupported-version':
+    case 'unsupported-request':
+    case 'passkey-already-registered':
+    case 'unavailable':
+      return 'refused';
+  }
+};
+
+const decisionRefusal = (answer: Answer): DecisionFailure => {
+  if (answer.kind === 'unanswered') return 'unanswered';
+  const { message } = answer;
+  return message.type === 'error' ? decisionFailureOf(message.code) : 'refused';
+};
+
 const registerPasskey = (paired: Paired): void => {
   if (paired.view.link !== 'connected' || paired.view.passkey.kind === 'registering') return;
-  const creating = createPasskey(paired.pairing.passkeyUserId);
   updatePaired(paired, { passkey: { kind: 'registering' } });
-  void creating
-    .then(async (created) => {
-      if (created.kind === 'failed') {
-        updatePaired(paired, { passkey: { kind: 'failed', reason: created.reason } });
-        return;
-      }
-      const answer = await paired.link.ask({
-        type: 'register-passkey',
-        credentialId: created.credentialId,
-        publicKey: created.publicKey,
-        algorithm: created.algorithm,
-        origin: location.origin,
+  void (async () => {
+    const begun = await paired.link.ask({ type: 'begin-passkey-registration' });
+    if (begun.kind === 'unanswered' || begun.message.type !== 'passkey-registration-challenge') {
+      updatePaired(paired, {
+        passkey: {
+          kind: 'failed',
+          reason:
+            begun.kind === 'unanswered'
+              ? 'unanswered'
+              : begun.message.type === 'error' &&
+                  begun.message.code === 'passkey-already-registered'
+                ? 'already-registered'
+                : 'challenge-refused',
+        },
       });
-      if (answer.kind === 'unanswered' || answer.message.type !== 'passkey-registered') {
-        updatePaired(paired, { passkey: { kind: 'failed', reason: passkeyRefusal(answer) } });
-        return;
-      }
-      paired.pairing = { ...paired.pairing, passkeyCredentialId: created.credentialId };
-      await savePairing(paired.pairing);
-      updatePaired(paired, { passkey: { kind: 'registered' } });
-    })
-    .catch(broken);
+      return;
+    }
+    const challenge = begun.message;
+    const created = await createPasskey({
+      userId: paired.pairing.passkeyUserId,
+      challenge: challenge.challenge,
+      relyingPartyId: challenge.relyingPartyId,
+      algorithm: challenge.algorithm,
+    });
+    if (created.kind === 'failed') {
+      updatePaired(paired, { passkey: { kind: 'failed', reason: created.reason } });
+      return;
+    }
+    const answer = await paired.link.ask({
+      type: 'register-passkey',
+      challengeId: challenge.challengeId,
+      credentialId: created.credentialId,
+      clientDataJSON: created.clientDataJSON,
+      attestationObject: created.attestationObject,
+    });
+    if (answer.kind === 'unanswered' || answer.message.type !== 'passkey-registered') {
+      updatePaired(paired, { passkey: { kind: 'failed', reason: passkeyRefusal(answer) } });
+      return;
+    }
+    paired.pairing = { ...paired.pairing, passkeyCredentialId: created.credentialId };
+    await savePairing(paired.pairing);
+    updatePaired(paired, { passkey: { kind: 'registered' } });
+  })().catch(broken);
+};
+
+const decide = (paired: Paired, actionId: string, outcome: DecisionOutcome): void => {
+  if (paired.view.link !== 'connected' || paired.view.decision.kind === 'deciding') return;
+  const refused = (reason: DecisionFailure): void => {
+    updatePaired(paired, { decision: { kind: 'failed', actionId, outcome, reason } });
+  };
+  updatePaired(paired, { decision: { kind: 'deciding', actionId, outcome } });
+  void (async () => {
+    const begun = await paired.link.ask({ type: 'begin-decision', actionId, outcome });
+    if (begun.kind === 'unanswered' || begun.message.type !== 'decision-challenge') {
+      refused(decisionRefusal(begun));
+      return;
+    }
+    const challenge = begun.message;
+    const credentialId = challenge.credentialId;
+    const confirmed =
+      credentialId === null
+        ? null
+        : await confirmWithPasskey({
+            credentialId,
+            challenge: challenge.challenge,
+            relyingPartyId: challenge.relyingPartyId,
+          });
+    if (confirmed !== null && confirmed.kind === 'failed') {
+      refused(confirmed.reason);
+      return;
+    }
+    const answer = await paired.link.ask({
+      type: 'decide',
+      challengeId: challenge.challengeId,
+      ...(confirmed === null
+        ? {}
+        : {
+            assertion: {
+              credentialId: confirmed.credentialId,
+              clientDataJSON: confirmed.clientDataJSON,
+              authenticatorData: confirmed.authenticatorData,
+              signature: confirmed.signature,
+            },
+          }),
+    });
+    if (answer.kind === 'unanswered' || answer.message.type !== 'decided') {
+      refused(decisionRefusal(answer));
+      return;
+    }
+    const { message } = answer;
+    updatePaired(paired, {
+      decision: {
+        kind: 'decided',
+        actionId: message.actionId,
+        outcome: message.outcome,
+        title: message.title,
+      },
+    });
+    await listProposals(paired);
+  })().catch(broken);
+};
+
+const stopEverything = (paired: Paired): void => {
+  if (paired.view.link !== 'connected' || paired.view.stop.kind === 'stopping') return;
+  updatePaired(paired, { stop: { kind: 'stopping' } });
+  const stopId = paired.unansweredStopId ?? newPhoneStopId();
+  paired.unansweredStopId = stopId;
+  void (async () => {
+    const answer = await paired.link.ask({ type: 'emergency-stop', stopId });
+    if (answer.kind === 'unanswered') {
+      updatePaired(paired, { stop: { kind: 'failed', reason: 'unanswered' } });
+      return;
+    }
+    paired.unansweredStopId = null;
+    const { message } = answer;
+    if (message.type !== 'stopped' && message.type !== 'already-stopped') {
+      updatePaired(paired, { stop: { kind: 'failed', reason: 'refused' } });
+      return;
+    }
+    updatePaired(paired, {
+      stop:
+        message.type === 'stopped'
+          ? { kind: 'stopped', cancelled: message.cancelled }
+          : { kind: 'already_stopped' },
+    });
+    await listProposals(paired);
+  })().catch(broken);
 };
 
 const openedFrom = (actionId: string, answer: Answer): OpenedProposal => {
   if (answer.kind === 'unanswered') return { kind: 'unanswered', actionId };
   const { message } = answer;
   if (message.type === 'decision-material' && message.actionId === actionId) {
-    return { kind: 'shown', actionId, material: message.material };
+    return { kind: 'shown', actionId, material: message.material, outcomes: message.outcomes };
   }
   if (message.type === 'error' && message.code === 'not-found') return { kind: 'gone', actionId };
   return { kind: 'unreadable', actionId };
@@ -340,7 +486,19 @@ const actions: Actions = {
     if (current !== null) void openProposal(current, actionId).catch(broken);
   },
   closeProposal: () => {
-    if (current !== null) updatePaired(current, { opened: null });
+    if (current !== null) updatePaired(current, { opened: null, decision: { kind: 'none' } });
+  },
+  decide: (actionId, outcome) => {
+    if (current !== null) decide(current, actionId, outcome);
+  },
+  askStop: () => {
+    if (current !== null) updatePaired(current, { stop: { kind: 'asking' } });
+  },
+  cancelStop: () => {
+    if (current !== null) updatePaired(current, { stop: { kind: 'none' } });
+  },
+  stopEverything: () => {
+    if (current !== null) stopEverything(current);
   },
 };
 

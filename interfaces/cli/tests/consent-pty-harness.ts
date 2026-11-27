@@ -4,7 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { Effect } from 'effect';
-import { MessagingDecisionSettingsSchema } from '@stendar/control/authority/messaging';
+import {
+  MessagingChannelIdSchema,
+  MessagingDecisionSettingsSchema,
+} from '@stendar/control/authority/messaging';
 import {
   decisionMaterialDigest,
   type DecisionMaterial,
@@ -59,6 +62,7 @@ const consentSites = [
   'standing-authorization-request',
   'telegram-connect',
   'telegram-decisions',
+  'relay-decisions',
   'relay-pair',
   'login-marker',
   'setup-route',
@@ -219,31 +223,45 @@ const pendingRequest = {
 };
 
 const telegramChannels = (current: ConsentSite) =>
-  current === 'telegram-connect'
+  current === 'relay-decisions'
     ? {
         kind: 'channels',
         channels: [
           {
             channelId,
-            channelKind: 'telegram',
-            state: 'awaiting_confirmation',
-            version: 2,
-            pendingAccount: { platformUserId: 999_001, displayName: 'Someone Else' },
-          },
-        ],
-      }
-    : {
-        kind: 'channels',
-        channels: [
-          {
-            channelId,
-            channelKind: 'telegram',
+            channelKind: 'paired-phone',
             state: 'active',
             version: 3,
+            name: 'Phone',
             decisionSettings: { kind: 'notify' },
           },
         ],
-      };
+      }
+    : current === 'telegram-connect'
+      ? {
+          kind: 'channels',
+          channels: [
+            {
+              channelId,
+              channelKind: 'telegram',
+              state: 'awaiting_confirmation',
+              version: 2,
+              pendingAccount: { platformUserId: 999_001, displayName: 'Someone Else' },
+            },
+          ],
+        }
+      : {
+          kind: 'channels',
+          channels: [
+            {
+              channelId,
+              channelKind: 'telegram',
+              state: 'active',
+              version: 3,
+              decisionSettings: { kind: 'notify' },
+            },
+          ],
+        };
 
 const unassigned = process.env.STENDAR_HARNESS_UNASSIGNED === '1';
 let routed = false;
@@ -704,6 +722,22 @@ const exitCodeOf = (current: ConsentSite): Promise<number> => {
       return Effect.runPromise(
         runRelayCommand(
           { kind: 'relay-pair', name: 'Phone' },
+          relayRuntime(integrationRuntime, connection),
+        ),
+      );
+    case 'relay-decisions':
+      return Effect.runPromise(
+        runRelayCommand(
+          {
+            kind: 'relay-devices-decisions',
+            channelId: MessagingChannelIdSchema.parse(channelId),
+            settings: MessagingDecisionSettingsSchema.parse({
+              kind: 'approve_and_reject',
+              cap: { kind: 'unbounded' },
+            }),
+            acceptWeakness: false,
+            confirmedNoLimit: new Set(),
+          },
           relayRuntime(integrationRuntime, connection),
         ),
       );

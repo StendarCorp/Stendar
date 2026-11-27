@@ -25,6 +25,7 @@ import {
   financialAuditAppender,
   financialNow,
   type FinancialCoordinationDependencies,
+  type TrustedFinancialNow,
 } from './financial-support.js';
 import {
   commitProposalDecision,
@@ -164,17 +165,16 @@ const answerOnContext = (
     readonly appendAudit: AppendAudit;
     readonly answerer: CardAnswerer;
     readonly request: ProposalCardAnswerRequest;
-    readonly nowMilliseconds: number;
-    readonly recordedAt: string;
+    readonly now: TrustedFinancialNow;
   },
 ): ProposalCardAnswerResult => {
-  const { dependencies, answerer, request, nowMilliseconds, recordedAt } = input;
+  const { dependencies, answerer, request, now } = input;
+  const { nowMilliseconds, recordedAt } = now;
   expireActionWhenDue(context, {
     dependencies,
     appendAudit: input.appendAudit,
     actionId: request.actionId,
-    nowMilliseconds,
-    recordedAt,
+    now,
   });
   const observed = observe(context, { dependencies, answerer, actionId: request.actionId });
   if (observed.kind !== 'asking') return observed;
@@ -281,8 +281,7 @@ export const makeProposalCards = (
                 appendAudit,
                 answerer,
                 request,
-                nowMilliseconds: now.nowMilliseconds,
-                recordedAt: now.recordedAt,
+                now,
               }),
             catch: asStorageError,
           });

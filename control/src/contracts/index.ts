@@ -84,3 +84,18 @@ export {
   relaySocketUrl,
 } from './relay-wire.js';
 export type { RelayRefusalCode, RelayTokenHash } from './relay-wire.js';
+export {
+  WEBAUTHN_REJECTIONS,
+  decodeBase64url,
+  encodeBase64url,
+  verifyWebAuthnAssertion,
+  verifyWebAuthnRegistration,
+} from './webauthn.js';
+export type {
+  WebAuthnAssertion,
+  WebAuthnAssertionCheck,
+  WebAuthnCredential,
+  WebAuthnRegistration,
+  WebAuthnRegistrationCheck,
+  WebAuthnRejection,
+} from './webauthn.js';

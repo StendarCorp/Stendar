@@ -114,6 +114,17 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
     echoTerminal: { rows: 15, columns: 41 },
   },
   {
+    site: 'relay-decisions',
+    row: 'A12',
+    answers: [
+      { after: 'Turn on these phone decisions? [y/N] ', type: 'y\r' },
+      { after: noPerActionLimit, type: 'no per-action limit\r' },
+    ],
+    consented: ['messaging.channel.decision-settings.change'],
+    shortTerminal: { rows: 3, columns: 80 },
+    echoTerminal: { rows: 27, columns: 41 },
+  },
+  {
     site: 'relay-pair',
     row: 'A17',
     answers: [{ after: 'the same six digits? [y/N] ', type: 'y\r' }],

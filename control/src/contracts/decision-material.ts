@@ -7,6 +7,9 @@ export const PROPOSAL_DECISION_OUTCOMES = [
 ] as const;
 export type ProposalDecisionOutcome = (typeof PROPOSAL_DECISION_OUTCOMES)[number];
 
+export const CHANNEL_DECISION_OUTCOMES = ['approve', 'reject'] as const;
+export type ChannelDecisionOutcome = (typeof CHANNEL_DECISION_OUTCOMES)[number];
+
 export const DecisionMaterialSchema = z
   .object({
     revision: z.literal('decision-material.v1'),

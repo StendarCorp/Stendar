@@ -68,6 +68,8 @@ export type FinancialNow =
       readonly recordedAt: string;
     };
 
+export type TrustedFinancialNow = Extract<FinancialNow, { readonly kind: 'trusted' }>;
+
 export const financialNow = (
   context: TransactionContext,
   input: {

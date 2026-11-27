@@ -10,13 +10,15 @@ import {
 import { ActionsStoredFactError, type ActionId } from '../actions/index.js';
 import {
   emergencyScopeWorkspace,
-  lookupEmergencyEvent,
+  lookupStopEvent,
   recordStopEvent,
   resolveStopAuthority,
+  stopAuthorityHolds,
   type EmergencyEvent,
   type EmergencyEventAuthority,
   type EmergencyRestriction,
 } from '../authority/emergency/assembly.js';
+import type { MessagingChannelId } from '../authority/messaging/index.js';
 import {
   EmergencyScopeSchema,
   emergencyScopeKey,
@@ -27,6 +29,7 @@ import {
 import { invalidateProposalAssignments } from '../authority/proposals/assembly.js';
 import { releaseReservations } from '../authority/reservations/assembly.js';
 import { canonicalJsonSha256 } from '../contracts/index.js';
+import { DEFAULT_WORKSPACE_ID, type HumanId } from '../identity/index.js';
 import {
   VerifiedPrincipalContextSchema,
   verifiedPrincipalId,
@@ -69,19 +72,39 @@ export type EmergencyStopResult =
   | { readonly kind: 'unknown' }
   | { readonly kind: 'rejected'; readonly reason: 'idempotency-mismatch' };
 
+export interface PairedPhoneStopInput {
+  readonly humanId: HumanId;
+  readonly messagingChannelId: MessagingChannelId;
+  readonly phoneName: string;
+  readonly idempotencyKey: string;
+  readonly callerRequestId: string;
+}
+
 export interface EmergencyStop {
   readonly emergencyStop: (
     input: EmergencyStopInput,
   ) => Effect.Effect<EmergencyStopResult, StorageTransactionError>;
+  readonly emergencyStopFromPairedPhone: (
+    input: PairedPhoneStopInput,
+  ) => Effect.Effect<EmergencyStopResult, StorageTransactionError>;
+}
+
+interface StopRequest {
+  readonly idempotencyKey: string;
+  readonly callerRequestId: string;
+  readonly operationContractDigest: string;
 }
 
 interface StopStep {
   readonly dependencies: EmergencyStopDependencies;
   readonly appendAudit: AppendAudit;
-  readonly principal: VerifiedPrincipalContext;
+  readonly workspaceId: string;
+  readonly actorId: string | null;
   readonly actor: EmergencyPrincipal;
   readonly scope: EmergencyScope;
-  readonly request: EmergencyStopInput;
+  readonly request: StopRequest;
+  readonly authority: EmergencyEventAuthority | null;
+  readonly phone: { readonly messagingChannelId: MessagingChannelId; readonly name: string } | null;
   readonly recordedAt: string;
 }
 
@@ -91,6 +114,12 @@ const UNSTARTED_STATES: ReadonlySet<ActionRow['record']['state']> = new Set([
   'awaiting_approval',
   'scheduled',
 ]);
+
+export const PAIRED_PHONE_STOP_CONTRACT = 'paired-phone.emergency-stop.v1' as const;
+
+export const PAIRED_PHONE_STOP_CONTRACT_DIGEST = canonicalJsonSha256({
+  route: PAIRED_PHONE_STOP_CONTRACT,
+});
 
 const unknownStop = { kind: 'unknown' } as const;
 const forbiddenStop = { kind: 'forbidden' } as const;
@@ -144,18 +173,20 @@ const cancelUnstarted = (context: TransactionContext, step: StopStep, action: Ac
 };
 
 const lookupStop = (context: TransactionContext, step: StopStep): EmergencyStopResult | null => {
-  const existing = lookupEmergencyEvent(context, {
+  const existing = lookupStopEvent(context, {
     access: step.dependencies.access,
     principal: step.actor,
-    workspaceId: step.principal.workspaceId,
+    scope: step.scope,
+    workspaceId: step.workspaceId,
     operationContractDigest: step.request.operationContractDigest,
     idempotencyKey: step.request.idempotencyKey,
   });
   if (existing === null) return null;
   const intentDigest = canonicalJsonSha256({ scopeKey: emergencyScopeKey(step.scope) });
-  return isStopEvent(existing) && existing.idempotency.intentDigest === intentDigest
-    ? { kind: 'stopped', restriction: existing, cancelledActionIds: null, replayed: true }
-    : idempotencyMismatch;
+  if (!isStopEvent(existing) || existing.idempotency.intentDigest !== intentDigest) {
+    return idempotencyMismatch;
+  }
+  return { kind: 'stopped', restriction: existing, cancelledActionIds: null, replayed: true };
 };
 
 const stopOnContext = (
@@ -170,7 +201,7 @@ const stopOnContext = (
     actor: step.actor,
     authority,
     idempotency: {
-      workspaceId: step.principal.workspaceId,
+      workspaceId: step.workspaceId,
       operationContractDigest: step.request.operationContractDigest,
       idempotencyKey: step.request.idempotencyKey,
       callerRequestId: step.request.callerRequestId,
@@ -184,11 +215,14 @@ const stopOnContext = (
     financialAuditRecord({
       scope: step.auditWorkspace,
       eventType: FINANCIAL_AUDIT_EVENTS.emergencyStopped,
-      actorId: verifiedPrincipalId(step.principal),
+      actorId: step.actorId,
       evidence: {
         restrictionId: restriction.id,
         scopeKey: restriction.scopeKey,
         authoritySource: authority.kind,
+        ...(step.phone === null
+          ? {}
+          : { messagingChannelId: step.phone.messagingChannelId, phoneName: step.phone.name }),
         cancelled: unstarted.map((action) => ({
           actionId: action.record.id,
           executionPosture: action.executionPosture,
@@ -211,12 +245,21 @@ const decideOnContext = (context: TransactionContext, step: StopStep): Emergency
     scope: step.scope,
   });
   if (auditWorkspace === null) return unknownStop;
-  const authority = resolveStopAuthority(context, {
-    access: step.dependencies.access,
-    principal: step.actor,
-    scope: step.scope,
-  });
-  if (authority.kind === 'none') {
+  const authority =
+    step.authority ??
+    resolveStopAuthority(context, {
+      access: step.dependencies.access,
+      principal: step.actor,
+      scope: step.scope,
+    });
+  if (
+    authority.kind === 'none' ||
+    !stopAuthorityHolds(context, step.dependencies.access, {
+      actor: step.actor,
+      scope: step.scope,
+      authority,
+    })
+  ) {
     return step.actor.principalKind === 'human' ? forbiddenStop : unknownStop;
   }
   return (
@@ -227,28 +270,51 @@ const decideOnContext = (context: TransactionContext, step: StopStep): Emergency
 export const makeEmergencyStop = (dependencies: EmergencyStopDependencies): EmergencyStop => {
   const { resource, access, clock } = dependencies;
   const appendAudit = financialAuditAppender({ resource, access });
-  const emergencyStop: EmergencyStop['emergencyStop'] = (request) => {
-    const principal = VerifiedPrincipalContextSchema.safeParse(request.principal);
-    const scope = EmergencyScopeSchema.safeParse(request.scope);
-    if (!principal.success || !scope.success) return Effect.succeed(unknownStop);
-    return resource.write((context) =>
+  const stop = (
+    step: (recordedAt: string) => StopStep,
+  ): Effect.Effect<EmergencyStopResult, StorageTransactionError> =>
+    resource.write((context) =>
       Effect.gen(function* () {
         const now = yield* financialNow(context, { clock, access });
         return yield* Effect.try({
-          try: () =>
-            decideOnContext(context, {
-              dependencies,
-              appendAudit,
-              principal: principal.data,
-              actor: emergencyPrincipal(principal.data),
-              scope: scope.data,
-              request,
-              recordedAt: now.recordedAt,
-            }),
+          try: () => decideOnContext(context, step(now.recordedAt)),
           catch: asStorageError,
         });
       }),
     );
+  const emergencyStop: EmergencyStop['emergencyStop'] = (request) => {
+    const principal = VerifiedPrincipalContextSchema.safeParse(request.principal);
+    const scope = EmergencyScopeSchema.safeParse(request.scope);
+    if (!principal.success || !scope.success) return Effect.succeed(unknownStop);
+    return stop((recordedAt) => ({
+      dependencies,
+      appendAudit,
+      workspaceId: principal.data.workspaceId,
+      actorId: verifiedPrincipalId(principal.data),
+      actor: emergencyPrincipal(principal.data),
+      scope: scope.data,
+      request,
+      authority: null,
+      phone: null,
+      recordedAt,
+    }));
   };
-  return { emergencyStop };
+  const emergencyStopFromPairedPhone: EmergencyStop['emergencyStopFromPairedPhone'] = (request) =>
+    stop((recordedAt) => ({
+      dependencies,
+      appendAudit,
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      actorId: request.humanId,
+      actor: { principalKind: 'human', principalId: request.humanId },
+      scope: { kind: 'global' },
+      request: {
+        idempotencyKey: request.idempotencyKey,
+        callerRequestId: request.callerRequestId,
+        operationContractDigest: PAIRED_PHONE_STOP_CONTRACT_DIGEST,
+      },
+      authority: { kind: 'paired_phone', messagingChannelId: request.messagingChannelId },
+      phone: { messagingChannelId: request.messagingChannelId, name: request.phoneName },
+      recordedAt,
+    }));
+  return { emergencyStop, emergencyStopFromPairedPhone };
 };

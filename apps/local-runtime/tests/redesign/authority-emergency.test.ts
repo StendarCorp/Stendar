@@ -33,7 +33,7 @@ import {
   activeRestrictionsForAction,
   listActiveRestrictions,
   listEmergencyGrants,
-  lookupEmergencyEvent,
+  lookupStopEvent,
   readSelfStopSetting,
   recordStopEvent,
   resolveStopAuthority,
@@ -963,9 +963,10 @@ describe('authority emergency restrictions', () => {
       });
       const lookup = (operationContractDigest: string) =>
         read(harness, (context) =>
-          lookupEmergencyEvent(context, {
+          lookupStopEvent(context, {
             access: harness.access,
             principal: human,
+            scope: connectorA,
             workspaceId: 'default',
             operationContractDigest,
             idempotencyKey: 'idem-stop',

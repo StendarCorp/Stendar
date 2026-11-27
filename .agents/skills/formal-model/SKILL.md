@@ -88,6 +88,7 @@ Each kernel step in the model is one storage transaction in `control/src/coordin
 | `SubmissionsAuthorized`              | Every submission was recorded under live authority: the plan was live, no emergency stop applied, the policy did not deny it, no cancellation was requested, its budget and control reservations were active, and its coverage still held. Authority is checked again in the transaction that records the attempt, not only at start. |
 | `HumanCoverageHasDecision`           | A submission covered by human approval carries that human's decision.                                                                                                                                                                                                                                                                 |
 | `ApprovalFollowsShownTerms`          | No human approval is recorded before the terms for that action and plan were shown at a terminal and answered.                                                                                                                                                                                                                        |
+| `ApprovalNeedsConfirmingRoute`       | No human approval is recorded unless a route that can confirm one is open: a terminal, or a paired phone that holds a registered passkey. A rejection needs only a route, because it reduces authority.                                                                                                                               |
 | `AuditEveryMove`, `AuditEveryCharge` | Every change of action state, and every charge or release of capacity, writes an audit record in the same step.                                                                                                                                                                                                                       |
 
 The model also has `TypeOK`, which checks that every variable stays in its declared range.
@@ -119,16 +120,19 @@ Each liveness property excuses one state, `Unknowable`. It holds when the bindin
 
 `node formal/check.ts` runs every configuration in `configs/`:
 
-| Configuration               | What it explores                                                                                       | Expected                                                        |
-| --------------------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
-| `conclusive.cfg`            | One action on a conclusive-lookup binding, every outside event and one restart                         | All safety and liveness properties hold                         |
-| `coinbase.cfg`              | The same on a binding without conclusive lookup, whose `not_found` may claim anything about acceptance | All safety properties hold; liveness holds outside `Unknowable` |
-| `limits.cfg`                | Two actions sharing every limit, with a standing authorization that admits one order                   | The money and audit safety properties hold                      |
-| `repro-weak-close.cfg`      | The older close that trusted a `not_found` from any binding                                            | `LedgerCoversVenue` fails                                       |
-| `repro-early-close.cfg`     | A close on a conclusive `not_found` while the venue still accepts the request                          | `LedgerCoversVenue` fails                                       |
-| `repro-allowance-count.cfg` | An uncertainty allowance that also frees the order count                                               | `OrdersWithinGrantCount` fails                                  |
+| Configuration               | What it explores                                                                                                      | Expected                                                                          |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `conclusive.cfg`            | One action on a conclusive-lookup binding, every outside event and one restart                                        | All safety and liveness properties hold                                           |
+| `coinbase.cfg`              | The same on a binding without conclusive lookup, whose `not_found` may claim anything about acceptance                | All safety properties hold; liveness holds outside `Unknowable`                   |
+| `limits.cfg`                | Two actions sharing every limit, with a standing authorization that admits one order                                  | The money and audit safety properties hold                                        |
+| `repro-weak-close.cfg`      | The older close that trusted a `not_found` from any binding                                                           | `LedgerCoversVenue` fails                                                         |
+| `repro-early-close.cfg`     | A close on a conclusive `not_found` while the venue still accepts the request                                         | `LedgerCoversVenue` fails                                                         |
+| `phone-no-passkey.cfg`      | A paired phone as the only decision route, with no passkey registered on it                                           | No human approval is ever recorded; rejections still decide and actions still end |
+| `repro-allowance-count.cfg` | An uncertainty allowance that also frees the order count                                                              | `OrdersWithinGrantCount` fails                                                    |
+| `mixed-routes.cfg`          | The terminal and a paired phone with no passkey as decision routes, with decide, reject, stop, cancel and plan expiry | Every approval comes through a confirming route, and every action ends            |
+| `repro-phone-approval.cfg`  | A paired phone that may approve without a passkey                                                                     | `ApprovalNeedsConfirmingRoute` fails                                              |
 
-A configuration that `reproducedViolations` in `check.ts` names passes only when TLC reports exactly the violation listed for it. The three reproductions keep the bugs this model found from coming back. Every other configuration passes only when TLC finds no error.
+A configuration that `reproducedViolations` in `check.ts` names passes only when TLC reports exactly the violation listed for it. The reproductions keep the bugs this model found from coming back. Every other configuration passes only when TLC finds no error.
 
 No venue binding gives the strict absence proof today. Coinbase and the verification venue report `acceptanceClosed: false` on every `not_found`, so on them an attempt with a lost outcome never closes as never accepted. Only test ports close one. A binding that rejects late requests for a correlation, and says so in its lookup, would let the kernel close such an attempt.
 
@@ -151,7 +155,7 @@ Pull requests run all three in the `pull-request-model` job. The model check and
 - **Evidence interpretation.** A port reports one of the outcomes an honest port could give for the venue's state, or `uncertain`. How provider evidence becomes that outcome is tested per binding.
 - **A cancel the venue reports as pending or rejects while the order is open.** In the model, a cancel call either closes the open order or gives no answer.
 - **Emergency stop scopes.** The kernel stops work by workspace, binding or principal. The model has one stop that covers every action, which is the widest scope.
-- **Who may act.** Authentication, credentials, the CLI terminal and the trade-approval terminal rule are outside the model. It assumes a decision step is a human's when the code says so.
+- **Who may act.** Authentication, credentials, the CLI terminal and the trade-approval terminal rule are outside the model. It assumes a decision step is a human's when the code says so. `DecisionRoutes` says which routes are open and `PhonePasskey` whether a phone could confirm an approval; the WebAuthn assertion, its binding to the proposal's digests and the channel key behind a paired phone's emergency stop are outside the model, and their own tests cover them.
 - **The audit hash chain.** The model checks that each step writes an audit record, not how records are chained or stored.
 - **Trusted time.** The model treats the clock as trusted. Clock checks refuse work while time is uncertain, and their own tests cover them.
 

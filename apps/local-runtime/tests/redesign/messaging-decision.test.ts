@@ -10,7 +10,7 @@ import { recordStopEvent } from '@stendar/control/authority/emergency/assembly';
 import {
   MESSAGING_DECISION_SETTINGS_CHANGE_OPERATION,
   MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION,
-  MESSAGING_WEAKNESS_STATEMENT_REVISION,
+  messagingWeaknessStatementRevision,
   MessagingChannelIdSchema,
   MessagingCredentialHandleSchema,
   MessagingDecisionReferenceSchema,
@@ -539,7 +539,8 @@ const changeSettings = async (
   const channelId = options.channelId ?? harness.channelId;
   const operation = options.operation ?? MESSAGING_DECISION_SETTINGS_CHANGE_OPERATION;
   const expectedVersion = options.expectedVersion ?? (await channelVersion(harness));
-  const weaknessRevision = options.weaknessRevision ?? MESSAGING_WEAKNESS_STATEMENT_REVISION;
+  const weaknessRevision =
+    options.weaknessRevision ?? messagingWeaknessStatementRevision('telegram');
   const challenge = await signedChallenge(
     harness,
     operation,
@@ -825,7 +826,10 @@ describe('messaging decision settings changes', () => {
     expect(result.audit).toHaveLength(0);
   });
 
-  it.each([MESSAGING_WEAKNESS_STATEMENT_REVISION - 1, MESSAGING_WEAKNESS_STATEMENT_REVISION + 1])(
+  it.each([
+    messagingWeaknessStatementRevision('telegram') - 1,
+    messagingWeaknessStatementRevision('telegram') + 1,
+  ])(
     'refuses a settings change that carries weakness statement revision %s and changes nothing',
     async (weaknessRevision) => {
       const result = await withHarness(async (harness) => ({
@@ -856,7 +860,7 @@ describe('messaging decision settings changes', () => {
     });
   });
 
-  it('refuses every decision setting above notify for a paired phone through the signed change operation, and changes nothing', async () => {
+  it('raises a paired phone to approvals under the phone weakness statement, and refuses the revision of the Telegram one', async () => {
     const result = await withHarness(async (harness) => {
       const phoneId = MessagingChannelIdSchema.parse(`mch_${'d'.repeat(32)}`);
       await harness.financial.write((context) => {
@@ -873,29 +877,31 @@ describe('messaging decision settings changes', () => {
           recordedAt: iso(financialStart),
         });
       });
-      const refusals = [];
-      for (const next of [settings({ kind: 'reject' }), approveUpTo('1000'), approveWithoutLimit]) {
-        refusals.push(
-          await changeSettings(harness, next, { channelId: phoneId, expectedVersion: 1 }),
-        );
-      }
+      const onTelegramRevision = await changeSettings(harness, approveUpTo('1000'), {
+        channelId: phoneId,
+        expectedVersion: 1,
+        weaknessRevision: messagingWeaknessStatementRevision('telegram'),
+      });
+      const changed = await changeSettings(harness, approveUpTo('1000'), {
+        channelId: phoneId,
+        expectedVersion: 1,
+        weaknessRevision: messagingWeaknessStatementRevision('paired-phone'),
+      });
       return {
-        refusals,
+        onTelegramRevision,
+        changed,
         view: await run(harness.channels.read({ humanId: enrolledHuman, channelId: phoneId })),
         audit: await auditRows(harness, 'messaging.channel.decision-settings-changed'),
       };
     });
 
-    expect(result.refusals).toEqual([
-      { kind: 'channel_cannot_decide' },
-      { kind: 'channel_cannot_decide' },
-      { kind: 'channel_cannot_decide' },
-    ]);
+    expect(result.onTelegramRevision).toEqual({ kind: 'weakness_revision_stale' });
+    expect(result.changed).toMatchObject({ kind: 'changed' });
     expect(result.view[0]).toMatchObject({
       channelKind: 'paired-phone',
-      decisionSettings: { kind: 'notify' },
+      decisionSettings: { kind: 'approve_and_reject', cap: { kind: 'bounded', amount: '1000' } },
     });
-    expect(result.audit).toHaveLength(0);
+    expect(result.audit).toHaveLength(1);
   });
 
   it('refuses the reduce operation for settings that allow a decision the current settings do not, and changes nothing', async () => {

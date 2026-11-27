@@ -4205,6 +4205,17 @@ describe('every CLI command in the command registry, classified by what a lost a
     'relay devices list': read,
     'relay devices rename': fixed('relay', 'devices', 'rename', pairedPhone, 'Kitchen phone'),
     'relay devices revoke': fixed('relay', 'devices', 'revoke', pairedPhone),
+    'relay devices decisions': fixed(
+      'relay',
+      'devices',
+      'decisions',
+      pairedPhone,
+      '--mode',
+      'approve-and-reject',
+      '--cap',
+      '1000',
+      '--accept-weakness',
+    ),
     'standing-authorizations list': read,
     'standing-authorizations request': {
       kind: 'change',
@@ -4441,6 +4452,20 @@ describe('every CLI command in the command registry, classified by what a lost a
     status: read,
   };
   const telegramChannel = `mch_${'c'.repeat(32)}`;
+  const activePairedPhone = {
+    kind: 'channels',
+    channels: [
+      {
+        channelId: pairedPhone,
+        channelKind: 'paired-phone',
+        state: 'active',
+        name: 'Kitchen phone',
+        version: 4,
+        decisionSettings: { kind: 'notify' },
+        passkeyRegistered: true,
+      },
+    ],
+  };
   const activeTelegram = {
     kind: 'channels',
     channels: [
@@ -4678,6 +4703,10 @@ describe('every CLI command in the command registry, classified by what a lost a
     'relay disable': { change: 'relay.disable' },
     'relay devices rename': { change: 'relay.device.rename' },
     'relay devices revoke': { change: 'relay.device.revoke' },
+    'relay devices decisions': {
+      change: 'messaging.channel.decision-settings.change',
+      reads: { 'messaging.channels.read': activePairedPhone },
+    },
     'standing-authorizations request': { change: 'authority.control-change.create' },
     'standing-authorizations revoke': {
       change: 'authority.standing-authorization.revoke',

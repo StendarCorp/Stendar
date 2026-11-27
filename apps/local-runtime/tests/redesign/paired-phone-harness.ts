@@ -210,14 +210,25 @@ export const pairingCodeOf = (link: string): PairingCode => {
   return parsed.code;
 };
 
-export const joinPairingMailbox = (code: PairingCode): Promise<DeviceRegistration> =>
+const joinPairingMailboxOnce = (code: PairingCode): Promise<DeviceRegistration> =>
   registerDevice(code.relayUrl, { token: code.deviceToken, peerTokenHash: code.runtimeTokenHash });
 
-const joinOpenPairingMailbox = (
+export type PairingMailboxTry =
+  | { readonly kind: 'refused'; readonly closeCode: number }
+  | { readonly kind: 'held-open' };
+
+export const tryPairingMailbox = async (code: PairingCode): Promise<PairingMailboxTry> => {
+  const registration = await joinPairingMailboxOnce(code);
+  if (registration.kind === 'refused') return registration;
+  registration.socket.close();
+  return { kind: 'held-open' };
+};
+
+export const joinOpenPairingMailbox = (
   code: PairingCode,
 ): Promise<Extract<DeviceRegistration, { readonly kind: 'registered' }>> =>
   vi.waitFor(async () => {
-    const registration = await joinPairingMailbox(code);
+    const registration = await joinPairingMailboxOnce(code);
     if (registration.kind !== 'registered') {
       throw new Error(`the relay refused the phone with ${String(registration.closeCode)}`);
     }

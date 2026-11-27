@@ -287,6 +287,7 @@ const loginCommands: readonly LoginCommand[] = [
   enrolled(['relay', 'status']),
   enrolled(['relay', 'pair']),
   enrolled(['relay', 'devices', 'list']),
+  enrolled(['relay', 'devices', 'decisions'], () => [pairedPhoneId, '--mode', 'notify']),
   enrolled(['relay', 'devices', 'rename'], () => [pairedPhoneId, 'Kitchen phone']),
   enrolled(['relay', 'devices', 'revoke'], () => [pairedPhoneId]),
   enrolled(['standing-authorizations', 'list']),
