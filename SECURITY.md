@@ -185,6 +185,7 @@ Every prompt that asks you to accept terms, confirm an account, or make a setup 
 - A resize in about the last 0.2 milliseconds before the command checks your answer can go unseen.
 - A terminal that does not reflow its lines when it resizes can cut off the end of the prompt line. The check counts rows at the width they were written, but it cannot see what such a terminal clipped.
 - With automatic line wrapping turned off, a terminal cuts long lines off at the right edge instead of wrapping them. The check counts them as wrapped.
+- When backspace erases a character, the command redraws only the row the cursor is on and assumes the prompt line began at the left edge. Output from another process on that row can leave the redrawn row shifted. The command still takes only the answer it showed.
 
 Two more limits come from the terminal itself. A key pressed at the very instant the prompt appears may be discarded, or may still count as the answer. After a prompt declines, input that keeps arriving goes to your shell once the command exits.
 

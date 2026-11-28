@@ -59,6 +59,7 @@ A prompt that asks you to accept terms, confirm an account, or make a setup choi
 - A resize in about the last 0.2 milliseconds before the command checks your answer can go unseen.
 - A terminal that does not reflow its lines when it resizes can cut off the end of the prompt line.
 - With automatic line wrapping turned off, a terminal cuts long lines off at the right edge instead of wrapping them, while the check counts them as wrapped.
+- When backspace erases a character, the command redraws only the row the cursor is on and assumes the prompt line began at the left edge. Output from another process on that row can leave the redrawn row shifted. The command still takes only the answer it showed.
 - A key pressed at the very instant the prompt appears may be discarded, or may still count as the answer.
 - After a prompt declines, input that keeps arriving goes to your shell once the command exits.
 
