@@ -535,6 +535,11 @@ const pair = (
             ? { kind: 'pairing-ended', pairingId, reason: followed.result.reason }
             : followed.result,
         );
+        if (followed.result.reason === 'wrong_code') {
+          runtime.stderr.write(
+            `The phone sent a wrong code ${String(TERMINAL_CODE_ATTEMPTS)} times, so Stendar ended the pairing and stored no phone. If you did not type them, someone else opened the link. Run stendar relay pair again to pair your phone.\n`,
+          );
+        }
         if (followed.result.reason === 'phone_kept') {
           runtime.stderr.write(
             `The pairing failed after Stendar stored the phone, and Stendar could not remove it. Run \`stendar relay devices list\` and revoke the phone named ${command.name}.\n`,

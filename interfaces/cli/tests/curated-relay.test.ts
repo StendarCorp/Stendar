@@ -258,6 +258,24 @@ describe('stendar relay pair', () => {
     });
   });
 
+  it('says that wrong codes ended the pairing when all three arrive between two reads', async () => {
+    const world = pairWith({
+      pairingReads: [awaiting(3), { kind: 'ended', pairingId, reason: 'wrong_code' }],
+    });
+
+    const exitCode = await world.run(pair);
+
+    expect(exitCode).toBe(2);
+    expect(world.stderr()).toContain(
+      'The phone sent a wrong code 3 times, so Stendar ended the pairing and stored no phone.',
+    );
+    expect(lines(world.stdout()).at(-1)).toEqual({
+      kind: 'pairing-ended',
+      pairingId,
+      reason: 'wrong_code',
+    });
+  });
+
   it('warns about a wrong code the phone sent before the terminal first showed the code', async () => {
     const world = pairWith({
       pairingReads: [awaiting(2), { kind: 'ended', pairingId, reason: 'expired' }],
