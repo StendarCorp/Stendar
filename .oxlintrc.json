@@ -748,11 +748,15 @@
               },
               {
                 "path": "interfaces/cli/tests/pty-driver.ts",
-                "reason": "rechecks on a short timer until the command waits for input or a hold can be released, kills the child at a bound, stalls the test process for a set time, and gives a hang-up a set time to take effect"
+                "reason": "rechecks on a short timer until the command waits for input, a hold can be released or the harness has loaded, kills the child at a load bound and a run bound, stalls the test process for a set time, and gives a hang-up a set time to take effect"
               },
               {
                 "path": "interfaces/cli/tests/pty-streamer.ts",
                 "reason": "streams input into a real terminal on an interval from its own process, so a busy test process cannot pause it"
+              },
+              {
+                "path": "interfaces/cli/tests/run-bound-harness.ts",
+                "reason": "stalls its own load for a set time, and keeps running after it loads until the run bound stops it"
               },
               {
                 "path": "interfaces/cli/tests/streaming-terminal.ts",

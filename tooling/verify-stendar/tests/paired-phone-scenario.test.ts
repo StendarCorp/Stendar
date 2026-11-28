@@ -14,6 +14,8 @@ import {
   pairingLinkIn,
   refusalFailures,
   refusalOf,
+  shownCode,
+  wrongCodeFor,
   type RefusalAttempt,
 } from '../src/scenarios/paired-phone.js';
 
@@ -32,6 +34,25 @@ describe('verify-stendar paired phone scenario link reading', () => {
     const partial = `${notice}${link.slice(0, link.length - 12)}`;
 
     expect(pairingLinkIn(`${partial}${link.slice(link.length - 12)}${after}`)).toBe(link);
+  });
+});
+
+describe('verify-stendar paired phone scenario code reading', () => {
+  it('reads the six-digit code that relay pair tells the person to type on the phone, and no code before that line', () => {
+    const shown =
+      'The phone connected. Type this code on the phone: 042 817\r\nPairing ends after 3 wrong codes.\r\n';
+
+    expect(shownCode(`${notice}${link}${after}`)).toBeUndefined();
+    expect(shownCode(`${notice}${link}${after}${shown}`)).toBe('042817');
+  });
+
+  it('types three different codes that each differ from the code the terminal shows, also at the top of the range', () => {
+    for (const code of ['000000', '042817', '999998', '999999']) {
+      const typed = [0, 1, 2].map((attempt) => wrongCodeFor(code, attempt));
+
+      expect(typed.every((entry) => /^[0-9]{6}$/u.test(entry) && entry !== code)).toBe(true);
+      expect(new Set(typed).size).toBe(3);
+    }
   });
 });
 
