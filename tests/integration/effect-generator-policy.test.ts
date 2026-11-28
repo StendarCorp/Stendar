@@ -56,6 +56,10 @@ const rejected = [
     'a finally around a yield in Effect.fnUntraced',
     "import { Effect } from 'effect';\nexport const run = Effect.fnUntraced(function* (secret: Buffer, work: Effect.Effect<number, Error>) {\n  try {\n    return yield* work;\n  } finally {\n    secret.fill(0);\n  }\n});\n",
   ],
+  [
+    'a finally around a yield in a generator passed to Effect.gen through a type assertion',
+    "import { Effect } from 'effect';\nexport const run = (secret: Buffer, work: Effect.Effect<number, Error>) => {\n  const program = function* () {\n    try {\n      return yield* work;\n    } finally {\n      secret.fill(0);\n    }\n  };\n  return Effect.gen(program as typeof program);\n};\n",
+  ],
 ] as const;
 
 const accepted = [

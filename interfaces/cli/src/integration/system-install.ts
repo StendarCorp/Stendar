@@ -984,10 +984,11 @@ const keyUnavailable: SystemRefusal = {
     'systemd-creds could not seal or open the unattended unlock key. Check systemd-creds on this host, or run sudo stendar setup --system --unlock-source passphrase.',
 };
 
-const custodyKeyUnopened = (paths: SystemPaths): SystemRefusal => ({
+const custodyKeyUnopened: SystemRefusal = {
   reason: 'unlock-key-unavailable',
-  message: `systemd-creds could not open the sealed unlock key that opens the custody this install holds. Setup keeps that key, because custody opens with no other. Check systemd-creds on this host, then run sudo stendar setup --system again. If systemd-creds can never open it again, for example after the TPM was reset, that custody is lost. To start over without it, run sudo stendar uninstall --system, remove ${paths.stateDirectory} and ${paths.configDirectory}, then install and set up again.`,
-});
+  message:
+    'systemd-creds could not open the sealed unlock key that opens the custody this install holds. Setup keeps that key, because custody opens with no other. Check systemd-creds on this host, then run sudo stendar setup --system again. If systemd-creds can never open the key again, for example after the TPM was reset, that custody cannot be opened, and setup still does not replace the key or delete the custody.',
+};
 
 const openedUnlockKey = (host: SystemHost): Effect.Effect<Buffer | undefined, LocalWorkFailed> =>
   localWork('Opening the sealed unlock key', () => readUnlockKey(host));
@@ -996,7 +997,7 @@ const custodyUnlockKey = (
   host: SystemHost,
 ): Effect.Effect<UnlockPlan | SystemRefusal, LocalWorkFailed> =>
   Effect.map(openedUnlockKey(host), (key) =>
-    key === undefined ? custodyKeyUnopened(host.paths) : { source: 'unattended', key },
+    key === undefined ? custodyKeyUnopened : { source: 'unattended', key },
   );
 
 const sealedUnlockKey = (

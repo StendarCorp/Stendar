@@ -744,7 +744,12 @@ describe('the unlock source that setup prepares', () => {
       prepareSetupUnlock(host, { requested: undefined, choose: chosen('unattended').choose }),
     );
 
-    expect(plan).toMatchObject({ reason: 'unlock-key-unavailable' });
+    expect(plan).toMatchObject({
+      reason: 'unlock-key-unavailable',
+      message: matching.stringMatching(
+        /Setup keeps that key, because custody opens with no other\./u,
+      ),
+    });
     expect(calls.some((call) => call.startsWith('systemd-creds encrypt'))).toBe(false);
     expect(readFileSync(sealed)).toEqual(before);
   });
