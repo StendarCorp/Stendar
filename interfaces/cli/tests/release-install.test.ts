@@ -1066,7 +1066,7 @@ describe('stendar install --set-aside-old-data', () => {
     expect(existsSync(config)).toBe(false);
   });
 
-  it('moves a state link whose target is gone without waiting on a daemon start lock', async () => {
+  it('moves a state link whose target is gone, unchanged, and installs fresh', async () => {
     const { root, home, release, state, config, paths } = await anotherBuildsHome();
     removeProgramFiles(paths);
     rmSync(state, { recursive: true });
@@ -1084,7 +1084,7 @@ describe('stendar install --set-aside-old-data', () => {
     expect(readlinkSync(`${state}-old`)).toBe(path.join(root, 'gone'));
   });
 
-  it('reports the moves it made before a later move failed, so the person can find the old state', async () => {
+  it('moves nothing when it cannot name a sibling for one of the directories', async () => {
     const { home, release, state, paths } = await anotherBuildsHome();
     removeProgramFiles(paths);
     const config = configOverride(home, 'c'.repeat(252), state);
@@ -1092,18 +1092,19 @@ describe('stendar install --set-aside-old-data', () => {
     const failed = await setAsideRun(home, { STENDAR_LOCAL_RUNTIME_CONFIG_DIR: config }, release);
 
     expect(failed.result).toEqual({ kind: 'command-failed', code: 'INSTALL_FAILED' });
-    expect(failed.stderr).toContain(`Moved the old state from ${state} to ${state}-old.`);
-    expect(readFileSync(path.join(`${state}-old`, 'product.sqlite'), 'utf8')).toBe('state\n');
+    expect(readFileSync(path.join(state, 'product.sqlite'), 'utf8')).toBe('state\n');
+    expect(existsSync(`${state}-old`)).toBe(false);
     expect(existsSync(config)).toBe(true);
   });
 
   it('refuses while a process answers on the old state socket, and moves nothing', async () => {
-    const { home, release, state, paths } = await anotherBuildsHome();
+    const { home, release, state, config, paths } = await anotherBuildsHome();
     removeLaunchers(paths);
     const socketPath = path.join(state, 'ipc', 'runtime.sock');
     mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
     const server = createServer((socket) => socket.end());
     await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    const configBefore = treeSnapshot(config);
 
     try {
       const refused = await setAsideRun(home, {}, release);
@@ -1116,6 +1117,7 @@ describe('stendar install --set-aside-old-data', () => {
       });
       expect(existsSync(`${state}-old`)).toBe(false);
       expect(readFileSync(path.join(state, 'product.sqlite'), 'utf8')).toBe('state\n');
+      expect(treeSnapshot(config)).toEqual(configBefore);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

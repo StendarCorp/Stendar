@@ -691,7 +691,7 @@ const setAsideHazard = (input: {
   return {
     kind: 'refused',
     refusal: { reason: 'set-aside-unsafe', path: unsafe.from },
-    message: `${unsafe.from} is or holds your home directory, the Stendar program files, or the other Stendar data directory, so Stendar moved nothing. Move the old state and config aside yourself, then run stendar install again.`,
+    message: `${unsafe.from} is or holds your home directory, the Stendar program files, the unpacked release you are installing from, or the other Stendar data directory, so Stendar moved nothing. Move the old state and config aside yourself, then run stendar install again.`,
   };
 };
 
@@ -743,15 +743,16 @@ const moveAside = (
   startLockHeld: boolean,
 ): SetAsideOutcome => ({
   kind: 'moved',
-  moves: present.map(({ directory, from }) => {
-    const to = freeSibling(from);
-    renameSync(from, to);
-    if (directory === 'state' && startLockHeld) {
-      rmSync(composedDaemonStartLockPath(to), { force: true });
-    }
-    runtime.stderr.write(`Moved the old ${directory} from ${from} to ${to}.\n`);
-    return { directory, from, to };
-  }),
+  moves: present
+    .map((entry) => ({ ...entry, to: freeSibling(entry.from) }))
+    .map(({ directory, from, to }) => {
+      renameSync(from, to);
+      if (directory === 'state' && startLockHeld) {
+        rmSync(composedDaemonStartLockPath(to), { force: true });
+      }
+      runtime.stderr.write(`Moved the old ${directory} from ${from} to ${to}.\n`);
+      return { directory, from, to };
+    }),
 });
 
 const setOldDataAside = async (input: {
@@ -770,14 +771,14 @@ const setOldDataAside = async (input: {
   if (hazard !== undefined) return hazard;
   const state = present.find(({ directory }) => directory === 'state');
   if (state === undefined || !existsSync(state.from)) {
-    return moveAside(runtime, present, false);
+    return (await socketRefusal(installation.socketPath)) ?? moveAside(runtime, present, false);
   }
   const release = await tryHoldDaemonStartLock(state.from);
   if (release === undefined) {
     return {
       kind: 'refused',
       refusal: { reason: 'daemon-starting' },
-      message: `A stendar daemon start is running on the old state in ${installation.stateDirectory}, so Stendar moved nothing. When it finishes, stop the daemon with stendar daemon stop, then run stendar install --set-aside-old-data again.`,
+      message: `A stendar daemon start is running on the old state in ${state.from}, so Stendar moved nothing. When it finishes, stop the daemon with stendar daemon stop, then run stendar install --set-aside-old-data again.`,
     };
   }
   try {
