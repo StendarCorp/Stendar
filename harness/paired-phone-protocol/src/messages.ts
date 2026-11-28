@@ -15,6 +15,8 @@ import {
   PhoneStopIdSchema,
   RecentDecisionSchema,
   RegistrationChallengeSchema,
+  TERMINAL_CODE_ATTEMPTS,
+  TerminalCodeSchema,
   WaitingProposalSummarySchema,
   type DecisionChallenge,
   type PasskeyAssertion,
@@ -24,6 +26,7 @@ import {
   type PhoneStopId,
   type RecentDecision,
   type RegistrationChallenge,
+  type TerminalCode,
   type WaitingProposalSummary,
 } from '@stendar/control/contracts/paired-phone';
 import { RelayTokenHashSchema, RelayTokenSchema } from '@stendar/relay-protocol';
@@ -43,6 +46,8 @@ export {
   PhoneStopIdSchema,
   RecentDecisionSchema,
   RegistrationChallengeSchema,
+  TERMINAL_CODE_ATTEMPTS,
+  TerminalCodeSchema,
   WaitingProposalSummarySchema,
   type DecisionChallenge,
   type DecisionMaterial,
@@ -53,6 +58,7 @@ export {
   type PhoneStopId,
   type RecentDecision,
   type RegistrationChallenge,
+  type TerminalCode,
   type WaitingProposalSummary,
 };
 
@@ -196,6 +202,15 @@ const RuntimeMessageSchema = z.discriminatedUnion('type', [
     requestId: RequestIdSchema.nullable(),
     code: z.enum(PAIRED_PHONE_ERROR_CODES),
   }),
+  z.strictObject({
+    version,
+    type: z.literal('terminal-code-refused'),
+    attemptsLeft: z
+      .number()
+      .int()
+      .min(0)
+      .max(TERMINAL_CODE_ATTEMPTS - 1),
+  }),
 ]);
 export type RuntimeMessage = z.infer<typeof RuntimeMessageSchema>;
 
@@ -267,3 +282,24 @@ export const encodePhoneMessage = (request: PhoneRequest): string =>
 
 export const encodeRuntimeMessage = (message: RuntimeMessage): string =>
   JSON.stringify(RuntimeMessageSchema.parse(message));
+
+const TerminalCodeEntrySchema = z.strictObject({
+  version,
+  type: z.literal('terminal-code'),
+  code: TerminalCodeSchema,
+});
+export type TerminalCodeEntry = z.infer<typeof TerminalCodeEntrySchema>;
+export const TERMINAL_CODE_ENTRY_TYPE: TerminalCodeEntry['type'] =
+  TerminalCodeEntrySchema.shape.type.value;
+
+export const encodeTerminalCodeEntry = (entry: TerminalCodeEntry): string =>
+  JSON.stringify(TerminalCodeEntrySchema.parse(entry));
+
+export const parseTerminalCodeEntry = (
+  text: string,
+): { readonly kind: 'entry'; readonly code: TerminalCode } | { readonly kind: 'invalid' } => {
+  const json = parseJson(text);
+  if (json.kind === 'invalid') return json;
+  const entry = TerminalCodeEntrySchema.safeParse(json.value);
+  return entry.success ? { kind: 'entry', code: entry.data.code } : { kind: 'invalid' };
+};

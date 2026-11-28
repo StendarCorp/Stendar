@@ -18,7 +18,6 @@ import {
   frameHeader,
   pairingPrologue,
   REVEAL_NONCE_BYTES,
-  shortAuthenticationString,
   type HandshakeFrameKind,
 } from '../src/channel.js';
 import { concat, startInitiator, webCryptoDh, type KeyPair } from '../src/noise.js';
@@ -288,16 +287,14 @@ const playDishonestInitiator = async (keys: {
 };
 
 describe('pairing a phone with the daemon', () => {
-  it('shows the phone static key and the same six digits on both sides, and opens the session only on confirmation', async () => {
+  it('shows the phone static key on the daemon side and gives a session that opens what the phone sealed', async () => {
     const phone = await StaticKey.generate();
     const daemon = await showPairingCode();
 
     const { phoneSide, candidate } = await runPairing({ phone, ...daemon });
 
-    expect(phoneSide.sas).toMatch(/^\d{6}$/u);
-    expect(candidate.sas).toBe(phoneSide.sas);
     expect(candidate.initiatorKey).toEqual(phone.publicKey);
-    const session = candidate.confirm();
+    const session = candidate.session();
     expect(await openText(session, await seal(phoneSide.session, 'paired'))).toBe('paired');
   });
 
@@ -386,15 +383,6 @@ describe('pairing a phone with the daemon', () => {
       await playDishonestInitiator({ committedKey, completingKey: committedKey }),
     ).toMatchObject({ kind: 'pairing-candidate', initiatorKey: committedKey.publicKey });
   });
-
-  it('derives the six digits as HMAC-SHA-256 of the handshake hash over stendar-sas-v1, the first eight bytes big-endian modulo one million, zero padded', async () => {
-    const hashes = [
-      'fcfce2a1362a253e422821176afa7ec0569e5a8763eb4380044d93de64eee21e',
-      '1b7aefb1125762aa21a252890d00af54519638b76437444538f9a52f21e2e0dc',
-    ].map((hex) => Uint8Array.from(hex.match(/../gu) ?? [], (pair) => Number.parseInt(pair, 16)));
-
-    expect(await Promise.all(hashes.map(shortAuthenticationString))).toEqual(['005342', '092793']);
-  });
 });
 
 const pairThroughRelay = async (
@@ -448,19 +436,6 @@ describe('a man in the middle on the relay', () => {
       ).toMatchObject({ kind: 'failed', reason });
     },
   );
-
-  it('leaves different digits on the phone and on the daemon when the relay gives the phone its own pairing code and pairs with the daemon under its real one', async () => {
-    const phone = await StaticKey.generate();
-    const daemon = await showPairingCode();
-    const relay = await showPairingCode();
-    const relayKey = await StaticKey.generate();
-
-    const phoneLeg = await runPairing({ phone, ...relay });
-    const daemonLeg = await runPairing({ phone: relayKey, ...daemon });
-
-    expect(daemonLeg.candidate.initiatorKey).toEqual(relayKey.publicKey);
-    expect(daemonLeg.candidate.sas).not.toBe(phoneLeg.phoneSide.sas);
-  });
 
   it.each([
     { kind: 'initiation', index: 10, side: 'phone' },
