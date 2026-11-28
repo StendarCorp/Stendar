@@ -672,7 +672,7 @@ export const stopAuthorityHolds = (
   }
 };
 
-export const lookupEmergencyEvent = (
+const lookupEmergencyEvent = (
   context: TransactionContext,
   input: {
     readonly access: EmergencyPersistenceAccess;
@@ -729,8 +729,8 @@ export const lookupStopEvent = (
     readonly workspaceId: string;
     readonly idempotencyKey: string;
   },
-): EmergencyEvent | null =>
-  lookupEmergencyEvent(context, {
+): EmergencyRestriction | null => {
+  const found = lookupEmergencyEvent(context, {
     ...input,
     event: 'stop',
     idempotencyKey: stopIdempotencyKey(context, input.access, {
@@ -738,6 +738,18 @@ export const lookupStopEvent = (
       idempotencyKey: input.idempotencyKey,
     }),
   });
+  if (found === null || isRestriction(found)) return found;
+  throw new EmergencyStoredFactError({ fact: 'restriction', id: found.id });
+};
+
+const lookupResumeEvent = (
+  context: TransactionContext,
+  input: Omit<Parameters<typeof lookupEmergencyEvent>[1], 'event'>,
+): EmergencyResumeEvent | null => {
+  const found = lookupEmergencyEvent(context, { ...input, event: 'resume' });
+  if (found === null || isResumeEvent(found)) return found;
+  throw new EmergencyStoredFactError({ fact: 'restriction', id: found.id });
+};
 
 export const recordStopEvent = (
   context: TransactionContext,
@@ -816,16 +828,14 @@ export const resumeScope = (
   if (grant === undefined) return { kind: 'forbidden' };
   const scopeKey = emergencyScopeKey(scope);
   const intentDigest = canonicalJsonSha256({ scopeKey, event: 'resume' });
-  const existing = lookupEmergencyEvent(context, {
+  const existing = lookupResumeEvent(context, {
     access,
     principal,
     workspaceId: idempotency.workspaceId,
-    event: 'resume',
     idempotencyKey: idempotency.idempotencyKey,
   });
   if (existing !== null) {
-    return isResumeEvent(existing) &&
-      existing.idempotency.intentDigest === intentDigest &&
+    return existing.idempotency.intentDigest === intentDigest &&
       existing.idempotency.operationContractDigest === idempotency.operationContractDigest
       ? { kind: 'resumed', restriction: existing }
       : { kind: 'idempotency_conflict' };

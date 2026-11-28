@@ -14,7 +14,6 @@ import {
   recordStopEvent,
   resolveStopAuthority,
   stopAuthorityHolds,
-  type EmergencyEvent,
   type EmergencyEventAuthority,
   type EmergencyRestriction,
 } from '../authority/emergency/assembly.js';
@@ -130,9 +129,6 @@ export const emergencyPrincipal = (principal: VerifiedPrincipalContext): Emergen
     ? { principalKind: 'human', principalId: principal.humanId }
     : { principalKind: principal.principalKind, principalId: principal.principalId };
 
-const isStopEvent = (event: EmergencyEvent): event is EmergencyRestriction =>
-  event.event === 'stop';
-
 const compareIds = (left: ActionId, right: ActionId): number =>
   left < right ? -1 : left > right ? 1 : 0;
 
@@ -183,7 +179,6 @@ const lookupStop = (context: TransactionContext, step: StopStep): EmergencyStopR
   if (existing === null) return null;
   const intentDigest = canonicalJsonSha256({ scopeKey: emergencyScopeKey(step.scope) });
   if (
-    !isStopEvent(existing) ||
     existing.idempotency.intentDigest !== intentDigest ||
     existing.idempotency.operationContractDigest !== step.request.operationContractDigest
   ) {

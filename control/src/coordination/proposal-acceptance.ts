@@ -468,7 +468,7 @@ const acceptOnContext = (
   }
   if (classification.kind === 'replay') {
     if (classification.target.kind !== 'action') {
-      return { kind: 'rejected', reason: 'idempotency-mismatch' };
+      throw new ActionsStoredFactError({ fact: 'idempotency_binding', id: body.idempotencyKey });
     }
     return replayedAction(context, {
       dependencies,

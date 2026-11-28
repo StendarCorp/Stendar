@@ -10,6 +10,7 @@ import {
   classifyConnectionsIdempotency,
   insertConnectionsIdempotencyBinding,
   lookupConnectionsIdempotencyBinding,
+  type ConnectionsIdempotencyBinding,
 } from './idempotency.js';
 import { generateEnrollmentRequestId } from './identifiers.js';
 import {
@@ -241,7 +242,7 @@ export const makeEnrollmentRequests = (dependencies: {
   const priorOutcome = (
     context: TransactionContext,
     input: DurableRequestInput,
-    expected: { readonly operationId: string; readonly intentDigest: string },
+    expected: Pick<ConnectionsIdempotencyBinding, 'operationId' | 'intentDigest'>,
     now: ConnectionsTrustedNow,
   ):
     | { readonly kind: 'replayed'; readonly request: EnrollmentRequest }

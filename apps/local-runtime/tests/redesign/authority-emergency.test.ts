@@ -951,7 +951,7 @@ describe('authority emergency restrictions', () => {
     });
   });
 
-  it('returns the first stop row for a repeated idempotency key under any contract digest and stores no second row for that key', async () => {
+  it('keeps one stop row per key: a repeat under another scope or contract digest fails the unique key and the key still finds the first row', async () => {
     await withDatabase(async (harness) => {
       const { grant } = await acceptEmergencyAuthority(harness, 'idem-global', 'stop', globalScope);
       const authority = { kind: 'emergency_grant', grantId: grant.id } as const;

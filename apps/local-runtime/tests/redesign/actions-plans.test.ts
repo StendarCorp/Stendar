@@ -532,7 +532,7 @@ describe('actions idempotency bindings', () => {
     ).toEqual({ kind: 'conflict' });
   });
 
-  it('classifies the same key and intent under another operation contract digest as a conflict, so a repeat after an upgrade makes no second record', async () => {
+  it('classifies the same key and intent under another operation contract digest as a conflict', async () => {
     const found = await withDatabase(async ({ resource, access }) => {
       await insertBinding(resource, access, binding());
       return lookup(resource, access);
