@@ -375,6 +375,19 @@ describe('integration: only a change the CLI began sending is classified as unce
       'export const load = (name: string) => import(name);',
     ],
     [
+      'a namespace read of the outcome-unknown module through Reflect.get',
+      "import * as outcomes from './outcome-unknown.js'; export const Lost = Reflect.get(outcomes, 'InvocationOutcomeUnknown');",
+    ],
+    [
+      'a dynamic import of the whole outcome-unknown module',
+      "export const outcomes = () => import('./outcome-unknown.js');",
+    ],
+    ['a re-export of the whole outcome-unknown module', "export * from './outcome-unknown.js';"],
+    [
+      'a new error built from the constructor of a caught failure',
+      "import { lostAnswerOf } from './outcome-unknown.js'; export const copy = (cause: unknown) => { const lost = lostAnswerOf(cause); return lost === undefined ? undefined : new lost.constructor(); };",
+    ],
+    [
       'a dynamic import of the client protocol',
       "export const protocol = () => import('@stendar/client-protocol');",
     ],
@@ -397,6 +410,13 @@ describe('integration: only a change the CLI began sending is classified as unce
   it('accepts an instanceof test and a type annotation that name InvocationOutcomeUnknown', () => {
     const result = lintFixture(
       "import { InvocationOutcomeUnknown } from './outcome-unknown.js'; export const lost = (cause: unknown): InvocationOutcomeUnknown | undefined => (cause instanceof InvocationOutcomeUnknown ? cause : undefined);",
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('accepts a type-only re-export of InvocationOutcomeUnknown', () => {
+    const result = lintFixture(
+      "export type { InvocationOutcomeUnknown as Lost } from './outcome-unknown.js';",
     );
     expect(result.status, result.output).toBe(0);
   });

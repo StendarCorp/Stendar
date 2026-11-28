@@ -1163,7 +1163,7 @@ const lostSetupRequest = `ccr_${'7'.repeat(32)}`;
 
 const lostAfterAccept = createdRequestTold(
   lostSetupRequest,
-  `No file was written. This command created request ${lostSetupRequest}, and the change can still complete for up to 2 minutes, while the decision challenge for this request lives. Do not run stendar mcp setup claude-code again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${lostSetupRequest}. If it is still pending, reject it with: stendar requests decide ${lostSetupRequest} --reject. If it was accepted, it issued an agent credential whose secret this command did not write. ${credentialReceiptSteps(lostSetupRequest)} Once the request shows rejected or that credential is revoked, it leaves no agent credential behind.`,
+  `No file was written. This command created request ${lostSetupRequest}, and the change can still complete for up to 2 minutes, while the decision challenge for this request lives. Do not run stendar mcp setup claude-code again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${lostSetupRequest}. If it is still pending, reject it with: stendar requests decide ${lostSetupRequest} --reject. If it was accepted, it issued an agent credential whose secret this command did not write. ${credentialReceiptSteps(lostSetupRequest)} Once the request shows rejected or expired, or that credential is revoked, it leaves no agent credential behind.`,
 );
 
 const lostAfterBegin = createdRequestTold(

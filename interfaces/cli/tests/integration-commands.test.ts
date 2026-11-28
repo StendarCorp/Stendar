@@ -4900,9 +4900,9 @@ describe('every CLI command in the command registry, classified by what a lost a
       cause: () =>
         new LookupFailed(
           new ClientProtocolError({
-            status: 500,
-            code: 'INTERNAL_ERROR',
-            message: 'the lookup failed',
+            status: 429,
+            code: 'RATE_LIMITED',
+            message: 'the lookup was refused',
             origin: 'daemon',
           }),
         ),
@@ -4955,6 +4955,38 @@ describe('every CLI command in the command registry, classified by what a lost a
       expect(err).not.toContain('it changed nothing');
     },
   );
+
+  it('counts a change toward the command that began it, so a change answered while a later command runs leaves that command saying it changed nothing', async () => {
+    const captured = streams();
+    const begun = await recordingChanges(() =>
+      Effect.runPromise(
+        exitingOnTermination(
+          Effect.sync(() =>
+            beginChange({ operationId: 'fixture.account.change' }, () => undefined),
+          ),
+        ),
+      ),
+    );
+    await recordingChanges(async () => {
+      begun.answered();
+      reportTransportError({
+        runtime: {
+          stdout: captured.stdout,
+          stderr: captured.stderr,
+          setExitCode: () => undefined,
+        } as unknown as IntegrationRuntime,
+        cause: new ClientProtocolTransportNotSent({
+          reason: 'connect',
+          cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+        }),
+        secret: undefined,
+        requestId: `req_${'9'.repeat(32)}`,
+        idempotencyKey: undefined,
+      });
+    });
+
+    expect(captured.text().err).toContain('The request was not sent, so it changed nothing.');
+  });
 
   it('reports a request that was never sent as a command that changed nothing when no earlier change of the same command was answered', async () => {
     const captured = streams();

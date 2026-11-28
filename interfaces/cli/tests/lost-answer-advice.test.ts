@@ -2,6 +2,7 @@ import { ClientProtocolError } from '@stendar/client-protocol';
 import { describe, expect, it } from 'vitest';
 import {
   InvocationOutcomeUnknown,
+  failedAfterChangeStatement,
   outcomeUnknownStatement,
   type LostAnswerAdvice,
 } from '../src/integration/outcome-unknown.js';
@@ -107,4 +108,21 @@ describe('lost-answer advice of every kind', () => {
       expect(repeatAdvice(statement).length).toBeGreaterThan(0);
     },
   );
+
+  it('after a later step fails once setup created its credential request, names the request, how to reject it, and its receipt, and never says that no accept was sent', () => {
+    const statement = failedAfterChangeStatement({
+      advice: {
+        kind: 'agent-credential',
+        rerun: 'stendar mcp setup codex',
+        stage: { kind: 'failed-after-create', requestId },
+      },
+      requestId,
+    });
+
+    expect(statement).toContain(`stendar requests show ${requestId}`);
+    expect(statement).toContain(`stendar requests decide ${requestId} --reject`);
+    expect(statement).toContain(`stendar requests receipt ${requestId}`);
+    expect(statement).not.toContain('no accept');
+    expect(repeatAdvice(statement)).toEqual([]);
+  });
 });

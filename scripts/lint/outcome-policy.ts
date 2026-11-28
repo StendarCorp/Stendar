@@ -60,6 +60,8 @@ interface Imported {
   readonly node: Node;
   readonly name: string | undefined;
 }
+const outcomeModule = '/outcome-unknown.js';
+
 const typePositions: ReadonlySet<string> = new Set([
   'TSTypeReference',
   'TSQualifiedName',
@@ -245,7 +247,15 @@ const plugin: Plugin = {
           const from = staticString(source ?? null, sourceCode);
           if (typeof from !== 'string') {
             for (const { node } of imported)
-              report(node, 'an import whose module is not a fixed string');
+              report(
+                node,
+                'an import whose module is not a fixed string, so this check cannot read what it imports; import the module by its fixed path',
+              );
+            return;
+          }
+          if (from.endsWith(outcomeModule)) {
+            for (const { node, name } of imported)
+              if (name === undefined) report(node, `the whole module ${from}`);
             return;
           }
           const owned = ownerOnlyImports.get(from);
@@ -258,6 +268,7 @@ const plugin: Plugin = {
         const specified = (specifiers: readonly Node[]): readonly Imported[] =>
           specifiers.flatMap((specifier): readonly Imported[] => {
             if ('importKind' in specifier && specifier.importKind === 'type') return [];
+            if ('exportKind' in specifier && specifier.exportKind === 'type') return [];
             if (specifier.type === 'ImportNamespaceSpecifier')
               return [{ node: specifier, name: undefined }];
             if (specifier.type === 'ImportSpecifier')
@@ -312,6 +323,16 @@ const plugin: Plugin = {
               ? staticString(node.property, sourceCode)
               : node.property.name;
             if (name === outcomeUnknownClass) checkUse(node);
+          },
+          NewExpression(node) {
+            const callee = unwrapped(node.callee);
+            if (
+              callee?.type === 'MemberExpression' &&
+              (callee.computed
+                ? staticString(callee.property, sourceCode)
+                : callee.property.name) === 'constructor'
+            )
+              report(node, 'a new error built from the constructor of another value');
           },
           Property(node) {
             if (
