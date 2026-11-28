@@ -899,6 +899,20 @@ describe('stendar install --set-aside-old-data', () => {
     },
   );
 
+  it('moves the config before the state, so the daemon start lock inside the state guards the move until its last rename', async () => {
+    const { home, release, state, config, paths } = await anotherBuildsHome();
+    removeProgramFiles(paths);
+
+    const installed = await setAsideRun(home, {}, release);
+
+    expect(installed.code).toBe(0);
+    const configMoved = installed.stderr.indexOf(`Moved the old config from ${config}`);
+    const stateMoved = installed.stderr.indexOf(`Moved the old state from ${state}`);
+    expect({ configMovedFirst: configMoved > -1 && configMoved < stateMoved }).toEqual({
+      configMovedFirst: true,
+    });
+  });
+
   it('picks the next free name when a directory from an earlier set-aside is in the way', async () => {
     const { home, release, state, config, paths } = await anotherBuildsHome();
     removeProgramFiles(paths);

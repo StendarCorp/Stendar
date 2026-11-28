@@ -741,19 +741,21 @@ const moveAside = (
   runtime: IntegrationRuntime,
   present: readonly { readonly directory: SetAsideMove['directory']; readonly from: string }[],
   startLockHeld: boolean,
-): SetAsideOutcome => ({
-  kind: 'moved',
-  moves: present
-    .map((entry) => ({ ...entry, to: freeSibling(entry.from) }))
-    .map(({ directory, from, to }) => {
-      renameSync(from, to);
-      if (directory === 'state' && startLockHeld) {
-        rmSync(composedDaemonStartLockPath(to), { force: true });
-      }
-      runtime.stderr.write(`Moved the old ${directory} from ${from} to ${to}.\n`);
-      return { directory, from, to };
-    }),
-});
+): SetAsideOutcome => {
+  const moves = present.map((entry) => ({ ...entry, to: freeSibling(entry.from) }));
+  const stateLast = [
+    ...moves.filter(({ directory }) => directory !== 'state'),
+    ...moves.filter(({ directory }) => directory === 'state'),
+  ];
+  for (const { directory, from, to } of stateLast) {
+    renameSync(from, to);
+    if (directory === 'state' && startLockHeld) {
+      rmSync(composedDaemonStartLockPath(to), { force: true });
+    }
+    runtime.stderr.write(`Moved the old ${directory} from ${from} to ${to}.\n`);
+  }
+  return { kind: 'moved', moves };
+};
 
 const setOldDataAside = async (input: {
   readonly runtime: IntegrationRuntime;
