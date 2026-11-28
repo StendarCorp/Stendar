@@ -11,7 +11,7 @@ import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
 import { matching } from '../../tests/matchers.js';
 
 const headingsIn = (source: string) =>
-  checkDocsStyle('docs/a.md', source).map(({ line, message }) => ({ line, message }));
+  checkDocsStyle({ file: 'docs/a.md', source }).map(({ line, message }) => ({ line, message }));
 
 const repositories: string[] = [];
 
@@ -34,9 +34,20 @@ function repositoryWith(files: Record<string, string>): string {
 }
 
 describe('docs style: headings use sentence case', () => {
-  it('refuses a heading that capitalizes a common word after its first word', () => {
+  it('refuses a heading that capitalizes a common word after its first word, and names the way to comply', () => {
     expect(headingsIn('# Intro\n\n## Run From The Repository\n')).toEqual([
       { line: 3, message: matching.stringContaining('capitalizes "From", "The", "Repository"') },
+    ]);
+    expect(headingsIn('# Run From here\n')[0]?.message).toContain(
+      'use sentence case, as AGENTS.md "Writing" asks, or add a proper name to properNames in scripts/open-source/check-docs-style.ts',
+    );
+  });
+
+  it('refuses a capitalized two-letter word that ends in s', () => {
+    expect(headingsIn('# What Is Stendar\n\n## Run As root\n\n## About Us\n')).toEqual([
+      { line: 1, message: matching.stringContaining('capitalizes "Is"') },
+      { line: 3, message: matching.stringContaining('capitalizes "As"') },
+      { line: 5, message: matching.stringContaining('capitalizes "Us"') },
     ]);
   });
 
@@ -77,17 +88,23 @@ describe('docs style: front matter titles use sentence case', () => {
     ]);
   });
 
-  it('reads a block scalar title and leaves out a YAML comment', () => {
+  it('reads a block scalar title', () => {
     expect(headingsIn('---\ntitle: >-\n  Quick Start\n---\n')).toEqual([
       { line: 2, message: matching.stringContaining('heading "Quick Start"') },
     ]);
+  });
+
+  it('leaves a YAML comment out of the title', () => {
     expect(headingsIn('---\ntitle: Quick start # Old Name\n---\n')).toEqual([]);
   });
 
-  it('reads the title only from the front matter block, whatever its line breaks', () => {
+  it('reads no title after the front matter block ends', () => {
     expect(
       headingsIn('---\nsidebar:\n  order: 1\n---\n\n```yaml\ntitle: Not A Title\n```\n'),
     ).toEqual([]);
+  });
+
+  it('finds a front matter block whose lines end in a bare carriage return', () => {
     expect(headingsIn('---\rtitle: Quick Start\r---\r\rText.\r')).toEqual([
       { line: 2, message: matching.stringContaining('heading "Quick Start"') },
     ]);

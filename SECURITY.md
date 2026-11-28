@@ -109,7 +109,7 @@ On a system service, the server runs as the agent's own OS account, never as `st
 Stendar accepts these limits:
 
 - A token and the credential behind it work until they expire or you revoke them. Anyone who copies the token from the agent's host can use it from anywhere the tunnel reaches, until you rotate it.
-- Without a second lock, the token is the only secret in a request. Tailscale Funnel or a public Cloudflare hostname without a Cloudflare Access policy puts the endpoint on the internet with only the token in front of it.
+- Without a second lock, the token is the only secret in a request. Tailscale Funnel or a public Cloudflare hostname without an Access policy puts the endpoint on the internet with only the token in front of it.
 - Through Cloudflare Tunnel, Cloudflare sees every request, including the token, because TLS ends at Cloudflare's edge. Tailscale Serve and Funnel end TLS on this machine.
 - The Tailscale login lock holds only while Serve's HTTP proxy is the one thing that forwards to the port, because any program on this machine can connect to the loopback port and set the header itself.
 

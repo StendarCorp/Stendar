@@ -99,7 +99,7 @@ stendar mcp remote add grok-bot --allowed-host stendar-host.<tailnet>.ts.net --t
 Serve sets the `Tailscale-User-Login` header for traffic from your tailnet and removes one that a client sends. It sets none for a tagged device, so this lock refuses an agent host that runs as a tagged device. The lock holds only while Serve is the one thing that forwards to the port, because any program on your machine can connect to `127.0.0.1:7341` and set the header itself.
 
 :::caution[Tailscale Funnel]
-`tailscale funnel` puts the port on the internet, open to anyone. Funnel traffic carries no identity headers, so `--tailscale-login` refuses every request through Funnel, and without it the remote token is the only secret between the internet and your agent tools. Use Serve with `--tailscale-login`, or Cloudflare Tunnel with a Cloudflare Access policy, so a request needs a second secret.
+`tailscale funnel` puts the port on the internet, open to anyone. Funnel traffic carries no identity headers, so `--tailscale-login` refuses every request through Funnel, and without it the remote token is the only secret between the internet and your agent tools. Use Serve with `--tailscale-login`, or Cloudflare Tunnel with an Access policy, so a request needs a second secret.
 :::
 
 ## Worked example: Grok Bot

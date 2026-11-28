@@ -27,14 +27,13 @@ const properNames = [
 ] as const;
 
 const skippedPrefixes = ['.agents/', '.claude/'];
-const markdownFile = /\.mdx?$/iu;
 const word = /[A-Za-z][A-Za-z0-9'.-]*/gu;
-const acronym = /^[A-Z][A-Z0-9]*s?$/u;
+const acronym = /^[A-Z](?:[A-Z0-9]+s?)?$/u;
 const innerCapital = /^[A-Za-z][a-z0-9]*[A-Z]/u;
 const escapedName = (name: string): string => name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 const properName = new RegExp(`\\b(?:${properNames.map(escapedName).join('|')})\\b`, 'gu');
 
-export interface StyleViolation {
+interface StyleViolation {
   readonly file: string;
   readonly line: number;
   readonly message: string;
@@ -53,7 +52,18 @@ function capitalizedWords(text: string): string[] {
   );
 }
 
-function headingViolation(file: string, line: number, text: string): StyleViolation[] {
+interface DocsSource {
+  readonly file: string;
+  readonly source: string;
+}
+
+interface Heading {
+  readonly file: string;
+  readonly line: number;
+  readonly text: string;
+}
+
+function headingViolation({ file, line, text }: Heading): StyleViolation[] {
   const words = capitalizedWords(text);
   if (words.length === 0) return [];
   return [
@@ -65,10 +75,12 @@ function headingViolation(file: string, line: number, text: string): StyleViolat
   ];
 }
 
-export function checkDocsStyle(file: string, source: string): StyleViolation[] {
+export function checkDocsStyle({ file, source }: DocsSource): StyleViolation[] {
   return markdownProse(source)
     .filter((block) => block.kind !== 'paragraph')
-    .flatMap((block) => headingViolation(file, block.line, proseText(block.segments)));
+    .flatMap((block) =>
+      headingViolation({ file, line: block.line, text: proseText(block.segments) }),
+    );
 }
 
 function trackedProse(root: string): string[] {
@@ -78,10 +90,7 @@ function trackedProse(root: string): string[] {
     env: withoutRepositoryEnvironment(process.env),
   })
     .split('\0')
-    .filter(
-      (file) =>
-        markdownFile.test(file) && !skippedPrefixes.some((prefix) => file.startsWith(prefix)),
-    );
+    .filter((file) => file !== '' && !skippedPrefixes.some((prefix) => file.startsWith(prefix)));
 }
 
 export function findDocsStyleViolations(root: string): StyleViolation[] {
@@ -91,7 +100,9 @@ export function findDocsStyleViolations(root: string): StyleViolation[] {
       'git ls-files found no tracked README.md, so the docs style check would read nothing; run it from the repository root',
     );
   }
-  return files.flatMap((file) => checkDocsStyle(file, readFileSync(join(root, file), 'utf8')));
+  return files.flatMap((file) =>
+    checkDocsStyle({ file, source: readFileSync(join(root, file), 'utf8') }),
+  );
 }
 
 if (isDirectInvocation(import.meta.url)) {

@@ -112,7 +112,10 @@ export interface MarkdownProse {
   readonly segments: readonly MarkdownSegment[];
 }
 
-const frontMatterBlock = /^---(?:\r\n|\r|\n)([\s\S]*?)(?:\r\n|\r|\n)---(?=\r\n|\r|\n|$)/u;
+const frontMatterBlock = new RegExp(
+  `^---(?:${lineBreak.source})([\\s\\S]*?)(?:${lineBreak.source})---(?=${lineBreak.source}|$)`,
+  'u',
+);
 
 function withoutFrontMatter(source: string): string {
   return source.replace(frontMatterBlock, (block) => block.replace(/[^\r\n]/gu, ''));
@@ -122,7 +125,7 @@ function frontMatterTitle(source: string): MarkdownProse[] {
   const body = frontMatterBlock.exec(source)?.[1];
   if (body === undefined) return [];
   const lineCounter = new LineCounter();
-  const document = parseDocument(body.replace(/\r\n?/gu, '\n'), { lineCounter });
+  const document = parseDocument(sourceLines(body).join('\n'), { lineCounter });
   if (!isMap(document.contents)) return [];
   const pair = document.contents.items.find(
     (item) => isScalar(item.key) && item.key.value === 'title',
