@@ -20,6 +20,7 @@ import { Readable, Writable } from 'node:stream';
 import {
   installationProfileRecordPath,
   installationProfileRecordText,
+  resolveInstallationLayout,
   setupReleaseRecordPath,
   setupReleaseRecordText,
 } from '@stendar/control/lifecycle';
@@ -1117,6 +1118,40 @@ describe('stendar install --set-aside-old-data', () => {
       });
       expect(existsSync(`${state}-old`)).toBe(false);
       expect(readFileSync(path.join(state, 'product.sqlite'), 'utf8')).toBe('state\n');
+      expect(treeSnapshot(config)).toEqual(configBefore);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('refuses while a process answers on a socket kept outside a missing state directory, and moves nothing', async () => {
+    const { home, release, config, paths } =
+      await oldDataToSetAside['config that another build set up, with no state']();
+    removeLaunchers(paths);
+    const env = baseEnv(home, {
+      STENDAR_LOCAL_RUNTIME_STATE_DIR: path.join(home, 's'.repeat(120)),
+    });
+    const located = resolveInstallationLayout({
+      platform: 'linux',
+      env,
+      systemInstallation: () => false,
+      profileRecord: () => ({ kind: 'absent' }),
+    });
+    if (located.kind !== 'located') throw new Error(`no installation layout: ${located.kind}`);
+    mkdirSync(path.dirname(located.socketPath), { recursive: true, mode: 0o700 });
+    const server = createServer((socket) => socket.end());
+    await new Promise<void>((resolve) => server.listen(located.socketPath, resolve));
+    const configBefore = treeSnapshot(config);
+
+    try {
+      const refused = await run(['install', '--set-aside-old-data'], { env, release });
+
+      expect(refused.result).toEqual({
+        kind: 'install-refused',
+        reason: 'socket-in-use',
+        path: located.socketPath,
+      });
+      expect(existsSync(`${config}-old`)).toBe(false);
       expect(treeSnapshot(config)).toEqual(configBefore);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
