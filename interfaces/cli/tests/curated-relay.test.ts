@@ -401,6 +401,26 @@ describe('stendar relay pair', () => {
     );
   });
 
+  it('says nothing about finishing when the phone showed the code but the pairing simply expired', async () => {
+    const world = pairWith({
+      pairingReads: [
+        ...Array.from({ length: 600 }, () => awaiting(3)),
+        { kind: 'ended', pairingId, reason: 'expired' },
+      ],
+    });
+
+    const exitCode = await world.run(pair);
+
+    expect(exitCode).toBe(2);
+    expect(lines(world.stdout()).at(-1)).toEqual({
+      kind: 'pairing-ended',
+      pairingId,
+      reason: 'expired',
+    });
+    expect(world.stderr()).not.toContain('finishing');
+    expect(world.stderr()).not.toContain('stendar relay devices list');
+  });
+
   it('tells the person to check the stored phones when the daemon never finishes the pairing, even when the cancel then fails', async () => {
     const finishing = { kind: 'finishing', pairingId, expiresAt };
     const world = pairWith({

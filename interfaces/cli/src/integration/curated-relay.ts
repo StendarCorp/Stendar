@@ -452,13 +452,13 @@ const follow = (
     for (;;) {
       const now = runtime.now();
       if (now >= expiresAt && (!open || now >= expiresAt + finishingMilliseconds)) break;
-      if (now >= expiresAt && !overtime) {
+      const read = yield* invoke(runtime, RELAY_PAIRING_READ_OPERATION, { pairingId });
+      if (read?.kind === 'finishing' && now >= expiresAt && !overtime) {
         overtime = true;
         runtime.stderr.write(
           'The pairing link expired while Stendar was finishing the pairing. Waiting up to 1 minute for Stendar to say how it ended.\n',
         );
       }
-      const read = yield* invoke(runtime, RELAY_PAIRING_READ_OPERATION, { pairingId });
       if (read?.kind === 'awaiting_code') {
         const current = codeOf(read);
         if (current.kind === 'malformed') return { kind: 'malformed' as const };
