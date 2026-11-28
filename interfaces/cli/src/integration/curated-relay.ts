@@ -19,15 +19,13 @@ import {
   RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS,
   RELAY_STATUS_READ_OPERATION,
   RelayUrlSchema,
+  TERMINAL_CODE_ATTEMPTS,
+  TerminalCodeSchema,
   type MessagingChannelId,
   type MessagingDecisionSettings,
   type PairedPhoneName,
   type RelayPairingView,
 } from '@stendar/control/authority/messaging';
-import {
-  TERMINAL_CODE_ATTEMPTS,
-  TerminalCodeSchema,
-} from '@stendar/control/contracts/paired-phone';
 import type { ConsentOutcome } from './consent-prompt.js';
 import {
   changeDecisionSettings,

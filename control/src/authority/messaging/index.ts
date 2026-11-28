@@ -8,6 +8,8 @@ import {
 } from '../../contracts/decision-material.js';
 import {
   PairedPhonePasskeySchema,
+  TERMINAL_CODE_ATTEMPTS,
+  TerminalCodeSchema,
   type PairedPhonePasskey,
   type TerminalCode,
 } from '../../contracts/paired-phone.js';
@@ -297,7 +299,12 @@ export const RelayCredentialHandleSchema =
   generatedIdentifier('rcr').brand<'RelayCredentialHandle'>();
 export type RelayCredentialHandle = z.infer<typeof RelayCredentialHandleSchema>;
 
-export { PairedPhonePasskeySchema, type PairedPhonePasskey };
+export {
+  PairedPhonePasskeySchema,
+  TERMINAL_CODE_ATTEMPTS,
+  TerminalCodeSchema,
+  type PairedPhonePasskey,
+};
 
 export interface PairedPhoneLink {
   readonly phoneKey: PairedPhoneKey;
