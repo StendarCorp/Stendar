@@ -1165,6 +1165,31 @@ describe('stendar messaging telegram disconnect', () => {
     expect(operations(harness.world)).toEqual(['messaging.channels.read']);
     expect(harness.stdout()).toContain('"code":"NO_MESSAGING_CHANNEL"');
   });
+
+  const channelOf = (read: ReturnType<typeof activeChannel>) => read.channels[0];
+  it.each([
+    {
+      name: 'a channel list with an entry that is not a channel',
+      readResult: {
+        kind: 'channels',
+        channels: ['telegram', channelOf(activeChannel(rejectOnly))],
+      },
+    },
+    {
+      name: 'an active channel without a version',
+      readResult: {
+        kind: 'channels',
+        channels: [{ ...channelOf(activeChannel(rejectOnly)), version: undefined }],
+      },
+    },
+  ])('reports a malformed response, and changes nothing, given $name', async ({ readResult }) => {
+    for (const command of [disconnectCommand, replaceCommand, decisionsCommand(rejectOnly, true)]) {
+      const harness = messagingWorld({ readResult });
+      expect(await harness.run(command)).toBe(3);
+      expect(operations(harness.world)).toEqual(['messaging.channels.read']);
+      expect(harness.stdout()).toContain('"code":"MALFORMED_RESPONSE"');
+    }
+  });
 });
 
 describe('stendar messaging status', () => {

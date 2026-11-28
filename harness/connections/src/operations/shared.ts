@@ -1,11 +1,10 @@
 import { Buffer } from 'node:buffer';
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   canonicalJsonSha256,
-  canonicalJsonStringify,
 } from '@stendar/control/contracts';
+import { signedCursors } from '@stendar/control/contracts/signed-cursor';
 import {
   DurableRecordReferenceWireSchema,
   OperationIdSchema,
@@ -207,57 +206,26 @@ export const fitPageToOutputBound = <Item, Position>(input: {
 };
 
 export const makeCursorCodec = () => {
-  const cursorKey = randomBytes(32);
-  const claimsSchema = z
-    .object({
-      after: z.string().min(1),
-      binding: z.string().regex(/^[0-9a-f]{64}$/u),
-      expiresAt: z.number().int(),
-    })
-    .strict();
-  const mac = (payload: string): string =>
-    createHmac('sha256', cursorKey).update(payload).digest('hex');
+  const cursors = signedCursors({
+    claims: z
+      .object({
+        after: z.string().min(1),
+        binding: z.string().regex(/^[0-9a-f]{64}$/u),
+        expiresAt: z.number().int(),
+      })
+      .strict(),
+    windowMilliseconds: cursorWindowMilliseconds,
+  });
   const encode = (input: {
     readonly after: string;
     readonly binding: string;
     readonly now: number;
-  }): string => {
-    const payload = Buffer.from(
-      canonicalJsonStringify({
-        after: input.after,
-        binding: input.binding,
-        expiresAt: input.now + cursorWindowMilliseconds,
-      }),
-      'utf8',
-    ).toString('hex');
-    return `${payload}.${mac(payload)}`;
-  };
-  const decode = (token: string, binding: string, now: number): string | undefined => {
-    const separator = token.indexOf('.');
-    if (separator <= 0 || separator !== token.lastIndexOf('.')) return undefined;
-    const payload = token.slice(0, separator);
-    const expected = Buffer.from(mac(payload), 'utf8');
-    const provided = Buffer.from(token.slice(separator + 1), 'utf8');
-    if (provided.byteLength !== expected.byteLength || !timingSafeEqual(provided, expected)) {
-      return undefined;
-    }
-    let decoded: unknown;
-    try {
-      decoded = JSON.parse(Buffer.from(payload, 'hex').toString('utf8'));
-    } catch {
-      return undefined;
-    }
-    const claims = claimsSchema.safeParse(decoded);
-    if (
-      !claims.success ||
-      claims.data.binding !== binding ||
-      claims.data.expiresAt <= now ||
-      claims.data.expiresAt > now + cursorWindowMilliseconds
-    ) {
-      return undefined;
-    }
-    return claims.data.after;
-  };
+  }): string =>
+    cursors.seal({
+      after: input.after,
+      binding: input.binding,
+      expiresAt: input.now + cursorWindowMilliseconds,
+    });
   const resume = async <Position>(input: {
     readonly cursor: string | undefined;
     readonly binding: string;
@@ -269,8 +237,11 @@ export const makeCursorCodec = () => {
     | { readonly kind: 'invalid' }
   > => {
     if (input.cursor === undefined) return { kind: 'start' };
-    const after = decode(input.cursor, input.binding, input.now);
-    const position = after === undefined ? null : await input.positionOf(after);
+    const opened = cursors.open(input.cursor, input.now);
+    if (opened.kind === 'invalid' || opened.claims.binding !== input.binding) {
+      return { kind: 'invalid' };
+    }
+    const position = await input.positionOf(opened.claims.after);
     return position === null ? { kind: 'invalid' } : { kind: 'after', position };
   };
   return { encode, resume };

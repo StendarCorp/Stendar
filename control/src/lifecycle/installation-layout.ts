@@ -112,19 +112,25 @@ export const installationProfileRecordText = (record: {
 
 export const installationProfileRecordMaximumBytes = 4096;
 
+export interface MalformedRecord {
+  readonly kind: 'malformed';
+}
+
+const malformedRecord: MalformedRecord = { kind: 'malformed' };
+
 export const parseInstallationProfileRecord = (
   text: string,
-): Extract<InstallationProfileRecord, { readonly kind: 'recorded' }> | undefined => {
+): Extract<InstallationProfileRecord, { readonly kind: 'recorded' }> | MalformedRecord => {
   let parsed: unknown;
   try {
     parsed = parseJsonAnySpelling(text);
   } catch {
-    return undefined;
+    return malformedRecord;
   }
   const record = InstallationProfileRecordSchema.safeParse(parsed);
   return record.success
     ? { kind: 'recorded', profile: record.data.profile, stateDirectory: record.data.stateDirectory }
-    : undefined;
+    : malformedRecord;
 };
 
 const setupReleaseRecordFile = 'setup-release.json';
@@ -161,17 +167,17 @@ export const setupReleaseRecordMaximumBytes = installationProfileRecordMaximumBy
 
 export const parseSetupReleaseRecord = (
   text: string,
-): Extract<SetupReleaseRecord, { readonly kind: 'recorded' }> | undefined => {
+): Extract<SetupReleaseRecord, { readonly kind: 'recorded' }> | MalformedRecord => {
   let parsed: unknown;
   try {
     parsed = parseJsonAnySpelling(text);
   } catch {
-    return undefined;
+    return malformedRecord;
   }
   const record = SetupReleaseRecordSchema.safeParse(parsed);
   return record.success
     ? { kind: 'recorded', release: record.data.release, stateDirectory: record.data.stateDirectory }
-    : undefined;
+    : malformedRecord;
 };
 
 export const productDatabaseFile = 'product.sqlite';

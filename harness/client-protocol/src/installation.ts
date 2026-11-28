@@ -417,13 +417,7 @@ const parseLaunchedRun = (
   };
 };
 
-const parseDaemonRunRecord = (text: string): DaemonRunRecord | undefined => {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return undefined;
-  }
+const daemonRunRecordOf = (parsed: unknown): DaemonRunRecord | undefined => {
   if (hasExactly(parsed, launchedRunKeys) && parsed.version === 'daemon-process.v1') {
     return parseLaunchedRun(parsed);
   }
@@ -431,6 +425,17 @@ const parseDaemonRunRecord = (text: string): DaemonRunRecord | undefined => {
     return parseUnlaunchedRun(parsed);
   }
   return undefined;
+};
+
+const parseDaemonRunRecord = (text: string): ReadDaemonRunRecord => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  const record = daemonRunRecordOf(parsed);
+  return record === undefined ? { kind: 'unreadable' } : { kind: 'present', record };
 };
 
 const fileErrorCode = (cause: unknown): string | undefined =>
@@ -471,8 +476,7 @@ const readBounded = (path: string, byteLimit: number): BoundedRead => {
 export const readDaemonRunRecord = (stateDirectory: string): ReadDaemonRunRecord => {
   const contents = readBounded(daemonRunRecordPath(stateDirectory), daemonRunRecordByteLimit);
   if (contents.kind !== 'read') return contents;
-  const record = parseDaemonRunRecord(contents.bytes.toString('utf8'));
-  return record === undefined ? { kind: 'unreadable' } : { kind: 'present', record };
+  return parseDaemonRunRecord(contents.bytes.toString('utf8'));
 };
 
 const writeOwnerOnlyRecord = (directory: string, target: string, record: unknown): void => {
@@ -488,11 +492,9 @@ export const readInstallationProfileRecord = (
   const path = installationProfileRecordPath(configDirectory);
   const contents = readBounded(path, installationProfileRecordMaximumBytes);
   if (contents.kind === 'absent') return contents;
-  const record =
-    contents.kind === 'read'
-      ? parseInstallationProfileRecord(contents.bytes.toString('utf8'))
-      : undefined;
-  return record ?? { kind: 'unreadable', path };
+  if (contents.kind !== 'read') return { kind: 'unreadable', path };
+  const record = parseInstallationProfileRecord(contents.bytes.toString('utf8'));
+  return record.kind === 'recorded' ? record : { kind: 'unreadable', path };
 };
 
 export const writeInstallationProfileRecord = (
@@ -516,9 +518,9 @@ export const readSetupReleaseRecord = (configDirectory: string): SetupReleaseRec
   const path = setupReleaseRecordPath(configDirectory);
   const contents = readBounded(path, setupReleaseRecordMaximumBytes);
   if (contents.kind === 'absent') return contents;
-  const record =
-    contents.kind === 'read' ? parseSetupReleaseRecord(contents.bytes.toString('utf8')) : undefined;
-  return record ?? { kind: 'unreadable', path };
+  if (contents.kind !== 'read') return { kind: 'unreadable', path };
+  const record = parseSetupReleaseRecord(contents.bytes.toString('utf8'));
+  return record.kind === 'recorded' ? record : { kind: 'unreadable', path };
 };
 
 export const writeSetupReleaseRecord = (
@@ -559,21 +561,31 @@ export const daemonStartupFailureFrame = (reason: DaemonStartupFailureReason): B
 const isDaemonStartupFailureReason = (value: unknown): value is DaemonStartupFailureReason =>
   daemonStartupFailureReasons.some((reason) => reason === value);
 
-export const parseDaemonStartupFailure = (
-  bytes: Uint8Array,
-): DaemonStartupFailureReason | undefined => {
+export type DaemonStartupFailureRead =
+  | { readonly kind: 'reason'; readonly reason: DaemonStartupFailureReason }
+  | { readonly kind: 'malformed' };
+
+const malformedStartupFailure: DaemonStartupFailureRead = { kind: 'malformed' };
+
+export const parseDaemonStartupFailure = (bytes: Uint8Array): DaemonStartupFailureRead => {
   const frame = Buffer.from(bytes);
-  if (frame.byteLength === 0 || frame.byteLength > daemonStartupFailureByteLimit) return undefined;
-  if (frame.indexOf(0x0a) !== frame.byteLength - 1 || !isUtf8(frame)) return undefined;
+  if (frame.byteLength === 0 || frame.byteLength > daemonStartupFailureByteLimit) {
+    return malformedStartupFailure;
+  }
+  if (frame.indexOf(0x0a) !== frame.byteLength - 1 || !isUtf8(frame)) {
+    return malformedStartupFailure;
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(frame.toString('utf8', 0, frame.byteLength - 1));
   } catch {
-    return undefined;
+    return malformedStartupFailure;
   }
-  if (!hasExactly(parsed, ['version', 'reason'])) return undefined;
-  if (parsed.version !== daemonStartupFailureVersion) return undefined;
-  return isDaemonStartupFailureReason(parsed.reason) ? parsed.reason : undefined;
+  if (!hasExactly(parsed, ['version', 'reason'])) return malformedStartupFailure;
+  if (parsed.version !== daemonStartupFailureVersion) return malformedStartupFailure;
+  return isDaemonStartupFailureReason(parsed.reason)
+    ? { kind: 'reason', reason: parsed.reason }
+    : malformedStartupFailure;
 };
 
 export const custodyRecordFileName = 'custody.json';

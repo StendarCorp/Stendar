@@ -78,13 +78,19 @@ export interface ProposalCards {
 
 type CardAnswerer = NonHumanCredentialPrincipalContext;
 
-const cardAnswerer = (principal: unknown): CardAnswerer | null => {
+type CardAnswererRead =
+  | { readonly kind: 'card-answerer'; readonly answerer: CardAnswerer }
+  | { readonly kind: 'not-a-card-answerer' };
+
+const notACardAnswerer: CardAnswererRead = { kind: 'not-a-card-answerer' };
+
+const cardAnswerer = (principal: unknown): CardAnswererRead => {
   const parsed = VerifiedPrincipalContextSchema.safeParse(principal);
   return parsed.success &&
     parsed.data.kind === 'non-human-credential' &&
     parsed.data.scopes.some((scope) => scope === ACTIONS_APPROVE_ON_CARD_SCOPE)
-    ? parsed.data
-    : null;
+    ? { kind: 'card-answerer', answerer: parsed.data }
+    : notACardAnswerer;
 };
 
 type Observed =
@@ -244,10 +250,11 @@ export const makeProposalCards = (
   const appendAudit = financialAuditAppender({ resource, access });
   return {
     readProposalCard: (input) => {
-      const answerer = cardAnswerer(input.principal);
-      if (answerer === null) {
+      const answererRead = cardAnswerer(input.principal);
+      if (answererRead.kind === 'not-a-card-answerer') {
         return Effect.succeed({ kind: 'unknown' } satisfies ProposalCardReadResult);
       }
+      const answerer = answererRead.answerer;
       return resource.read((context) =>
         Effect.try({
           try: (): ProposalCardReadResult => {
@@ -264,10 +271,11 @@ export const makeProposalCards = (
       );
     },
     answerProposalCard: (request) => {
-      const answerer = cardAnswerer(request.principal);
-      if (answerer === null) {
+      const answererRead = cardAnswerer(request.principal);
+      if (answererRead.kind === 'not-a-card-answerer') {
         return Effect.succeed({ kind: 'unknown' } satisfies ProposalCardAnswerResult);
       }
+      const answerer = answererRead.answerer;
       return resource.write((context) =>
         Effect.gen(function* () {
           const now = yield* financialNow(context, { clock, access });

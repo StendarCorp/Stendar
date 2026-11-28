@@ -213,19 +213,30 @@ const nestsTooDeeply = (line: string): boolean => {
   return false;
 };
 
-const structuredLine = (line: string, redactor: LogRedactor): LogLine | undefined => {
+type ReadLine =
+  | { readonly kind: 'structured'; readonly line: LogLine }
+  | { readonly kind: 'plain-text' };
+
+const plainText: ReadLine = { kind: 'plain-text' };
+
+const unredactable: ReadLine = {
+  kind: 'structured',
+  line: { kind: 'text', text: unredactableLine },
+};
+
+const structuredLine = (line: string, redactor: LogRedactor): ReadLine => {
   let parsed: unknown;
   try {
     parsed = JSON.parse(line);
   } catch {
-    return undefined;
+    return plainText;
   }
-  if (typeof parsed !== 'object' || parsed === null) return undefined;
-  if (nestsTooDeeply(line)) return { kind: 'text', text: unredactableLine };
+  if (typeof parsed !== 'object' || parsed === null) return plainText;
+  if (nestsTooDeeply(line)) return unredactable;
   try {
-    return redactedEntry(parsed, redactor);
+    return { kind: 'structured', line: redactedEntry(parsed, redactor) };
   } catch {
-    return { kind: 'text', text: unredactableLine };
+    return unredactable;
   }
 };
 
@@ -240,12 +251,12 @@ const redactedLines = (lines: readonly string[], redactor: LogRedactor): readonl
     textRun = [];
   };
   for (const line of lines) {
-    const structured = structuredLine(line, redactor);
-    if (structured === undefined) {
+    const read = structuredLine(line, redactor);
+    if (read.kind === 'plain-text') {
       textRun.push(line);
     } else {
       endTextRun();
-      redacted.push(structured);
+      redacted.push(read.line);
     }
   }
   endTextRun();

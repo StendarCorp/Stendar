@@ -9,6 +9,26 @@ import { runProductCommand } from './product-command.js';
 import { driveTerminal, type TerminalResult } from './terminal-driver.js';
 import type { InstalledRelease, InvariantResult, ProductLaunch, ScenarioContext } from './types.js';
 
+export interface Unparsed {
+  readonly kind: 'unparsed';
+  readonly toString: () => string;
+  readonly toJSON: () => string;
+}
+
+export const unparsed: Unparsed = {
+  kind: 'unparsed',
+  toString: () => 'unparsed',
+  toJSON: () => 'unparsed',
+};
+
+export const isUnparsed = (value: unknown): value is Unparsed => value === unparsed;
+
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+export const recordOf = (value: unknown): Readonly<Record<string, unknown>> | undefined =>
+  isRecord(value) ? value : undefined;
+
 const evidenceNamePattern = /^[A-Za-z0-9._-]{1,128}$/;
 export const verifierUnlockPassphrase = 'verify-stendar scratch installation custody';
 export const verifierUnlockDescriptor = 3;

@@ -148,7 +148,7 @@ const staticBinding: ExchangeExecutionBinding = {
   capabilityFacts,
   capabilityDigest: exchangeCapabilityDigest(capabilityFacts),
   executionPosture: 'live_rail',
-  quote: () => Effect.succeed(null),
+  quote: () => Effect.succeed({ kind: 'unavailable' }),
   observe: () => Effect.succeed(null),
   submit: () => Effect.succeed([]),
   lookup: () => Effect.succeed({ kind: 'unavailable' }),

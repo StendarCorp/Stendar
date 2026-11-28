@@ -127,7 +127,7 @@ const closeUnlockDescriptor = (descriptor: number): void => {
   }
 };
 
-const readUnlockPassphrase = (descriptor: number): Secret | undefined => {
+const passphraseFrom = (descriptor: number): Secret | undefined => {
   const buffer = Buffer.alloc(unlockPassphraseReadLimit + 1);
   let length = 0;
   try {
@@ -135,14 +135,48 @@ const readUnlockPassphrase = (descriptor: number): Secret | undefined => {
       const read = readSync(descriptor, buffer, length, buffer.length - length, null);
       if (read === 0) break;
       length += read;
-      if (length > unlockPassphraseReadLimit) return undefined;
+      if (length > unlockPassphraseReadLimit)
+        throw new RangeError(
+          `The unlock passphrase is longer than ${String(unlockPassphraseReadLimit)} bytes`,
+        );
     }
     return length === 0 ? undefined : Secret.adopt(Uint8Array.from(buffer.subarray(0, length)));
-  } catch {
-    return undefined;
   } finally {
     buffer.fill(0);
+  }
+};
+
+const readUnlockPassphrase = (descriptor: number): Secret | undefined => {
+  let secret: Secret | undefined;
+  try {
+    secret = passphraseFrom(descriptor);
+  } catch (cause) {
     closeUnlockDescriptor(descriptor);
+    throw cause;
+  }
+  try {
+    closeUnlockDescriptor(descriptor);
+  } catch (cause) {
+    secret?.wipe();
+    throw cause;
+  }
+  return secret;
+};
+
+type UnlockPassphrase =
+  | { readonly kind: 'given'; readonly secret: Secret }
+  | { readonly kind: 'not-given' }
+  | { readonly kind: 'unreadable'; readonly cause: unknown };
+
+const notGiven: UnlockPassphrase = { kind: 'not-given' };
+
+const unlockPassphraseFrom = (descriptor: number | undefined): UnlockPassphrase => {
+  if (descriptor === undefined) return notGiven;
+  try {
+    const secret = readUnlockPassphrase(descriptor);
+    return secret === undefined ? notGiven : { kind: 'given', secret };
+  } catch (cause) {
+    return { kind: 'unreadable', cause };
   }
 };
 
@@ -486,84 +520,89 @@ export const configuredProtectedSecretCustody = (input: {
   readonly deriveKey?: EncryptedCustodyKeyDerivation;
   readonly encryptedFileExpected?: boolean;
 }): Effect.Effect<ConfiguredProtectedSecretCustody, ResourceUnavailable> =>
-  Effect.gen(function* () {
-    const descriptor = input.unlockPassphraseDescriptor;
-    const passphrase =
-      descriptor === undefined
-        ? undefined
-        : yield* Effect.try({
-            try: () => readUnlockPassphrase(descriptor),
-            catch: (cause) => unavailableCustody('The unlock passphrase could not be read', cause),
-          });
-    return yield* Effect.gen(function* () {
-      const recorded = readCustodyRecord(input.configDirectory);
-      if (recorded.kind === 'absent') {
-        return yield* Effect.fail(
-          unavailableCustody('Protected custody is not recorded; run stendar setup'),
-        );
-      }
-      if (recorded.kind === 'unreadable') {
-        return yield* Effect.fail(
-          unavailableCustody('Protected custody record is unreadable; run stendar setup'),
-        );
-      }
-      if (recorded.mode === 'encrypted-file') {
-        if (passphrase === undefined) {
+  Effect.acquireUseRelease(
+    Effect.sync(() => unlockPassphraseFrom(input.unlockPassphraseDescriptor)),
+    (unlock) =>
+      Effect.gen(function* () {
+        const recorded = readCustodyRecord(input.configDirectory);
+        if (recorded.kind === 'absent') {
           return yield* Effect.fail(
-            unavailableCustody('Encrypted protected custody requires the unlock passphrase'),
+            unavailableCustody('Protected custody is not recorded; run stendar setup'),
           );
         }
-        const realStateDirectory = yield* Effect.try({
-          try: () => realpathSync.native(input.stateDirectory),
-          catch: (cause) => unavailableCustody('The state directory could not be resolved', cause),
+        if (recorded.kind === 'unreadable') {
+          return yield* Effect.fail(
+            unavailableCustody('Protected custody record is unreadable; run stendar setup'),
+          );
+        }
+        if (recorded.mode === 'encrypted-file') {
+          if (unlock.kind === 'unreadable') {
+            return yield* Effect.fail(
+              unavailableCustody('The unlock passphrase could not be read', unlock.cause),
+            );
+          }
+          if (unlock.kind === 'not-given') {
+            return yield* Effect.fail(
+              unavailableCustody('Encrypted protected custody requires the unlock passphrase'),
+            );
+          }
+          const passphrase = unlock.secret;
+          const realStateDirectory = yield* Effect.try({
+            try: () => realpathSync.native(input.stateDirectory),
+            catch: (cause) =>
+              unavailableCustody('The state directory could not be resolved', cause),
+          });
+          const filePath = encryptedCustodyFilePath({
+            env: input.env,
+            configDirectory: input.configDirectory,
+            realStateDirectory,
+          });
+          const deriveKey = input.deriveKey ?? deriveEncryptedPayloadKey;
+          const custodyKey = yield* Effect.tryPromise({
+            try: () =>
+              passphrase.revealBytes((bytes) =>
+                unlockEncryptedCustody({
+                  filePath,
+                  passphrase: bytes,
+                  deriveKey,
+                  fileExpected: input.encryptedFileExpected === true,
+                }),
+              ),
+            catch: unlockFailure,
+          });
+          return encryptedFileCustody({
+            filePath,
+            installationScope: input.installationScope,
+            custodyKey: () => Promise.resolve(custodyKey),
+            deriveKey,
+          });
+        }
+        if (recorded.mode !== 'keychain') {
+          return yield* Effect.fail(
+            unavailableCustody(`Unsupported protected custody mode "${recorded.mode}"`),
+          );
+        }
+        const loadKeychain = input.loadKeychain ?? (() => import('keytar'));
+        const loaded: unknown = yield* Effect.tryPromise({
+          try: loadKeychain,
+          catch: (cause) => unavailableCustody(keychainUnavailableGuidance, cause),
         });
-        const filePath = encryptedCustodyFilePath({
-          env: input.env,
-          configDirectory: input.configDirectory,
-          realStateDirectory,
-        });
-        const deriveKey = input.deriveKey ?? deriveEncryptedPayloadKey;
-        const custodyKey = yield* Effect.tryPromise({
-          try: () =>
-            passphrase.revealBytes((bytes) =>
-              unlockEncryptedCustody({
-                filePath,
-                passphrase: bytes,
-                deriveKey,
-                fileExpected: input.encryptedFileExpected === true,
-              }),
-            ),
-          catch: unlockFailure,
-        });
-        return encryptedFileCustody({
-          filePath,
-          installationScope: input.installationScope,
-          custodyKey: () => Promise.resolve(custodyKey),
-          deriveKey,
-        });
-      }
-      if (recorded.mode !== 'keychain') {
-        return yield* Effect.fail(
-          unavailableCustody(`Unsupported protected custody mode "${recorded.mode}"`),
-        );
-      }
-      const loadKeychain = input.loadKeychain ?? (() => import('keytar'));
-      const loaded: unknown = yield* Effect.tryPromise({
-        try: loadKeychain,
-        catch: (cause) => unavailableCustody(keychainUnavailableGuidance, cause),
-      });
-      const keytar =
-        typeof loaded === 'object' && loaded !== null && 'default' in loaded
-          ? loaded.default
-          : loaded;
-      if (!isKeytar(keytar)) {
-        return yield* Effect.fail(unavailableCustody(keychainUnavailableGuidance));
-      }
-      return {
-        kind: 'keychain',
-        custody: createProtectedSecretCustodyResource(
-          keychainStore(keytar, keychainCustodyService(input.env), input.installationScope),
-        ),
-      } satisfies ConfiguredProtectedSecretCustody;
-    }).pipe(Effect.ensuring(Effect.sync(() => passphrase?.wipe())));
-  });
+        const keytar =
+          typeof loaded === 'object' && loaded !== null && 'default' in loaded
+            ? loaded.default
+            : loaded;
+        if (!isKeytar(keytar)) {
+          return yield* Effect.fail(unavailableCustody(keychainUnavailableGuidance));
+        }
+        return {
+          kind: 'keychain',
+          custody: createProtectedSecretCustodyResource(
+            keychainStore(keytar, keychainCustodyService(input.env), input.installationScope),
+          ),
+        } satisfies ConfiguredProtectedSecretCustody;
+      }),
+    (unlock) =>
+      Effect.sync(() => {
+        if (unlock.kind === 'given') unlock.secret.wipe();
+      }),
+  );

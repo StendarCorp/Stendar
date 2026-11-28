@@ -478,14 +478,13 @@ const acceptOnContext = (
     });
   }
   const planIdentity = StoredPlanSchema.shape.id.safeParse(body.planId);
-  const plan = planIdentity.success
-    ? readStoredPlanForPrincipal(context, {
-        access,
-        planId: planIdentity.data,
-        principal: proposer,
-        workspaceId: principal.workspaceId,
-      })
-    : null;
+  if (!planIdentity.success) return { kind: 'rejected', reason: 'unknown-plan' };
+  const plan = readStoredPlanForPrincipal(context, {
+    access,
+    planId: planIdentity.data,
+    principal: proposer,
+    workspaceId: principal.workspaceId,
+  });
   if (plan === null || plan.digest !== body.planDigest) {
     return { kind: 'rejected', reason: 'unknown-plan' };
   }

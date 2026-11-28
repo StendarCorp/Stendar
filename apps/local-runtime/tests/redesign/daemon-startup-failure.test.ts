@@ -274,7 +274,10 @@ describe('daemon startup failure handoff', () => {
 
     expect(await exitCode(child)).toBe(78);
     const frame = await handoff;
-    expect(parseDaemonStartupFailure(frame)).toBe('unlock_passphrase_rejected');
+    expect(parseDaemonStartupFailure(frame)).toStrictEqual({
+      kind: 'reason',
+      reason: 'unlock_passphrase_rejected',
+    });
     expect(JSON.parse(frame.toString('utf8'))).toEqual({
       version: 'daemon-startup-failure.v1',
       reason: 'unlock_passphrase_rejected',
@@ -320,7 +323,7 @@ describe('daemon startup failure handoff', () => {
 
       expect(await exitCode(child)).toBe(exitStatus);
       const frame = await handoff;
-      expect(parseDaemonStartupFailure(frame)).toBe(reason);
+      expect(parseDaemonStartupFailure(frame)).toStrictEqual({ kind: 'reason', reason });
       expect(frame.toString('utf8')).toBe(
         `${JSON.stringify({ version: 'daemon-startup-failure.v1', reason })}\n`,
       );

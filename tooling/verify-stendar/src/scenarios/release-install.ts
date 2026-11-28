@@ -13,8 +13,9 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 
+import { processCommandLine } from '../process-ownership.js';
 import type { ProductCommandResult } from '../product-command.js';
-import { failed, passed, verdict } from '../scenario-support.js';
+import { failed, passed, unparsed, verdict } from '../scenario-support.js';
 import type {
   InstalledRelease,
   InvariantResult,
@@ -82,14 +83,15 @@ const nextVersion = (version: string): string => {
 };
 
 export const resultField = (stdout: string, field: string): unknown => {
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(stdout.trim().split('\n').at(-1) ?? '');
-    if (typeof parsed !== 'object' || parsed === null) return undefined;
-    const result: unknown = 'result' in parsed ? parsed.result : parsed;
-    return typeof result === 'object' && result !== null ? Reflect.get(result, field) : undefined;
+    parsed = JSON.parse(stdout.trim().split('\n').at(-1) ?? '');
   } catch {
-    return undefined;
+    return unparsed;
   }
+  if (typeof parsed !== 'object' || parsed === null) return undefined;
+  const result: unknown = 'result' in parsed ? parsed.result : parsed;
+  return typeof result === 'object' && result !== null ? Reflect.get(result, field) : undefined;
 };
 
 const writableByGroupOrOther = (root: string): string[] => {
@@ -124,14 +126,8 @@ const entryIsLink = (entry: string): boolean => {
 const processesUnder = (home: string): number[] =>
   readdirSync('/proc')
     .filter((entry) => /^[0-9]+$/u.test(entry))
-    .flatMap((entry) => {
-      try {
-        const command = readFileSync(`/proc/${entry}/cmdline`, 'utf8');
-        return command.includes(home) ? [Number(entry)] : [];
-      } catch {
-        return [];
-      }
-    });
+    .map(Number)
+    .filter((pid) => processCommandLine(pid)?.some((argument) => argument.includes(home)) === true);
 
 const commandRecord = (result: ProductCommandResult) => ({
   status: result.status,

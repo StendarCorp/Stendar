@@ -11,26 +11,39 @@ export const healthSchema = z.object({
 
 export type DaemonHealth = z.infer<typeof healthSchema>;
 
+export type DaemonHealthRead =
+  | { readonly kind: 'health'; readonly health: DaemonHealth }
+  | { readonly kind: 'unanswered' }
+  | { readonly kind: 'malformed' };
+
+const healthOf = (text: string): DaemonHealthRead => {
+  try {
+    return { kind: 'health', health: healthSchema.parse(JSON.parse(text)) };
+  } catch {
+    return { kind: 'malformed' };
+  }
+};
+
 export async function readDaemonHealth(
   baseUrl: string,
   signal: AbortSignal,
-): Promise<DaemonHealth | undefined> {
+): Promise<DaemonHealthRead> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 1_000);
   const onAbort = () => controller.abort();
   signal.addEventListener('abort', onAbort, { once: true });
+  let text: string;
   try {
     const response = await fetch(`${baseUrl}/local/health`, { signal: controller.signal });
-    if (!response.ok) return undefined;
-    const text = await readBoundedResponse(response, maximumBodyBytes);
-    const parsed = healthSchema.safeParse(JSON.parse(text));
-    return parsed.success ? parsed.data : undefined;
+    if (!response.ok) return { kind: 'unanswered' };
+    text = await readBoundedResponse(response, maximumBodyBytes);
   } catch {
-    return undefined;
+    return { kind: 'unanswered' };
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort', onAbort);
   }
+  return healthOf(text);
 }
 
 export async function readUnauthenticatedStatus(

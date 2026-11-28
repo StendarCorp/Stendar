@@ -144,14 +144,12 @@ const preparationAfterFeeRefresh = ({
   });
 };
 
-const isExchangeEvidence = (item: ProviderEvidence): boolean => {
-  const parsed = ProviderEvidenceSchema.safeParse(item);
-  if (!parsed.success) return false;
+const exchangeEvidenceFault = (item: ProviderEvidence): 'evidence_invalid' | null => {
   try {
-    parseExchangeEvidence(parsed.data);
-    return true;
+    parseExchangeEvidence(item);
+    return null;
   } catch (error) {
-    if (error instanceof TypeError) return false;
+    if (error instanceof TypeError) return 'evidence_invalid';
     throw error;
   }
 };
@@ -161,7 +159,10 @@ const evidenceFault = (
   posture: ExecutionPosture,
 ): 'evidence_invalid' | 'posture_mismatch' | null => {
   for (const item of evidence) {
-    if (!isExchangeEvidence(item)) return 'evidence_invalid';
+    const parsed = ProviderEvidenceSchema.safeParse(item);
+    if (!parsed.success) return 'evidence_invalid';
+    const fault = exchangeEvidenceFault(parsed.data);
+    if (fault !== null) return fault;
     if (item.executionPosture !== posture) return 'posture_mismatch';
   }
   return null;
@@ -272,9 +273,10 @@ export const exchangeExecutionPort = (binding: ExchangeExecutionBinding): Effect
     const instrumentId = exchangeInstrumentId(envelope);
     return Effect.flatMap(
       binding.quote(access, { accountId: envelope.accountId, instrumentId }),
-      (quote) => {
-        if (quote === null || quote.instrumentId !== instrumentId)
+      (read) => {
+        if (read.kind !== 'quote' || read.quote.instrumentId !== instrumentId)
           return Effect.succeed(unavailable);
+        const quote = read.quote;
         if (!quoteWithinPriceBound(envelope, quote)) return Effect.succeed(stale);
         return preparationAfterFeeRefresh({
           envelope,

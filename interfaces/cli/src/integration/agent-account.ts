@@ -350,12 +350,18 @@ const ownField = (value: unknown, key: string): unknown =>
     ? Object.getOwnPropertyDescriptor(value, key)?.value
     : undefined;
 
-const parsedJson = (line: string | undefined): unknown => {
-  if (line === undefined) return undefined;
+type WriterLine =
+  | { readonly kind: 'message'; readonly message: unknown }
+  | { readonly kind: 'no-readable-answer' };
+
+const noMessage: WriterLine = { kind: 'no-readable-answer' };
+
+const writerLine = (line: string | undefined): WriterLine => {
+  if (line === undefined) return noMessage;
   try {
-    return JSON.parse(line);
+    return { kind: 'message', message: JSON.parse(line) };
   } catch {
-    return undefined;
+    return noMessage;
   }
 };
 
@@ -377,8 +383,15 @@ const previousOf = (value: unknown): PreviousFile | undefined => {
     : undefined;
 };
 
+const currentOf = (line: string | undefined): PreviousFile | undefined => {
+  const read = writerLine(line);
+  return read.kind === 'message' ? previousOf(read.message) : undefined;
+};
+
 const openedOf = (line: string | undefined): CredentialStoreOpen | undefined => {
-  const message = parsedJson(line);
+  const read = writerLine(line);
+  if (read.kind === 'no-readable-answer') return undefined;
+  const { message } = read;
   const kind = ownField(message, 'kind');
   const text = shortText(ownField(message, 'message'));
   const code = shortText(ownField(message, 'code'));
@@ -401,7 +414,9 @@ const directorySyncOf = (value: unknown): DirectorySync | undefined => {
 };
 
 const writtenOf = (line: string | undefined): CredentialStoreWrite | undefined => {
-  const message = parsedJson(line);
+  const read = writerLine(line);
+  if (read.kind === 'no-readable-answer') return undefined;
+  const { message } = read;
   const kind = ownField(message, 'kind');
   if (kind === 'written') {
     const directorySync = directorySyncOf(ownField(message, 'directorySync'));
@@ -411,7 +426,7 @@ const writtenOf = (line: string | undefined): CredentialStoreWrite | undefined =
   return kind === 'unwritable' && text !== undefined ? { kind, message: text } : undefined;
 };
 
-const writerStopped = 'the credential writer for that account stopped';
+const writerStopped = 'the credential writer for that account stopped without a readable answer';
 const writerLineLimit = 4096;
 
 const lineReader = (stream: Readable): (() => Promise<string | undefined>) => {
@@ -488,7 +503,9 @@ export const accountCredentialStore = (
 };
 
 const fileRemovalOf = (line: string | undefined): FileRemoval | undefined => {
-  const message = parsedJson(line);
+  const read = writerLine(line);
+  if (read.kind === 'no-readable-answer') return undefined;
+  const { message } = read;
   const kind = ownField(message, 'kind');
   if (kind === 'absent') return { kind: 'absent' };
   if (kind === 'removed') {
@@ -500,7 +517,9 @@ const fileRemovalOf = (line: string | undefined): FileRemoval | undefined => {
 };
 
 const replacementOf = (line: string | undefined): TokenReplacement | undefined => {
-  const message = parsedJson(line);
+  const read = writerLine(line);
+  if (read.kind === 'no-readable-answer') return undefined;
+  const { message } = read;
   const kind = ownField(message, 'kind');
   if (kind === 'replaced') {
     const directorySync = directorySyncOf(ownField(message, 'directorySync'));
@@ -549,7 +568,7 @@ export const accountRemoteStore = (
       return writtenOf(await nextLine()) ?? { kind: 'unwritable', message: writerStopped };
     },
     currentCredential: async () =>
-      previousOf(parsedJson(await ask({ op: 'current' }))) ?? {
+      currentOf(await ask({ op: 'current' })) ?? {
         kind: 'unreadable',
         reason: 'read-failed',
       },

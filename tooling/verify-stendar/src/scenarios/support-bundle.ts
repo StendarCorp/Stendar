@@ -49,16 +49,25 @@ interface BundleRun {
   readonly stdout: string;
   readonly stderr: string;
   readonly file: string;
-  readonly bundle: Bundle | undefined;
+  readonly bundle: BundleRead;
 }
 
-const parsedBundle = (file: string): Bundle | undefined => {
-  if (!existsSync(file)) return undefined;
+type BundleRead =
+  | { readonly kind: 'parsed'; readonly bundle: Bundle }
+  | { readonly kind: 'unparsed' };
+
+const unparsed: BundleRead = { kind: 'unparsed' };
+
+const parsedBundle = (file: string): BundleRead => {
+  if (!existsSync(file)) return unparsed;
+  let value: unknown;
   try {
-    return bundleSchema.safeParse(JSON.parse(readFileSync(file, 'utf8'))).data;
+    value = JSON.parse(readFileSync(file, 'utf8'));
   } catch {
-    return undefined;
+    return unparsed;
   }
+  const parsed = bundleSchema.safeParse(value);
+  return parsed.success ? { kind: 'parsed', bundle: parsed.data } : unparsed;
 };
 
 const writeBundle = async (context: ScenarioContext, attempt: number): Promise<BundleRun> => {
@@ -70,8 +79,23 @@ const writeBundle = async (context: ScenarioContext, attempt: number): Promise<B
   return { ...run, file, bundle: parsedBundle(file) };
 };
 
+const bundleEvidence = (bundle: Bundle) => ({
+  kind: 'parsed',
+  doctorCauses: bundle.doctor.parts.map((part) => part.cause),
+  audit:
+    bundle.audit.kind === 'read'
+      ? { kind: 'read', records: bundle.audit.records.length }
+      : bundle.audit,
+  daemonLog:
+    bundle.daemonLog.kind === 'read'
+      ? { kind: 'read', lines: bundle.daemonLog.lines.length }
+      : bundle.daemonLog,
+});
+
 const loginRefused = (run: BundleRun): boolean =>
-  run.bundle?.audit.kind === 'not_read' && run.bundle.audit.reason === 'login_refused';
+  run.bundle.kind === 'parsed' &&
+  run.bundle.bundle.audit.kind === 'not_read' &&
+  run.bundle.bundle.audit.reason === 'login_refused';
 
 const writtenVerdict = (run: BundleRun): InvariantResult => {
   const id = 'support-bundle-written';
@@ -85,7 +109,7 @@ const writtenVerdict = (run: BundleRun): InvariantResult => {
   const result = writtenSchema.safeParse(printed);
   if (!result.success) return failed(id, 'support-bundle printed another result');
   if (result.data.file !== run.file) return failed(id, 'the result named another file');
-  if (run.bundle === undefined) return failed(id, 'the bundle file did not parse');
+  if (run.bundle.kind === 'unparsed') return failed(id, 'the bundle file did not parse');
   return (statSync(run.file).mode & 0o777) === ownerOnly
     ? passed(id)
     : failed(id, 'the bundle file is readable by other accounts');
@@ -93,8 +117,8 @@ const writtenVerdict = (run: BundleRun): InvariantResult => {
 
 const contentsVerdict = (run: BundleRun): InvariantResult => {
   const id = 'support-bundle-contents';
-  const bundle = run.bundle;
-  if (bundle === undefined) return failed(id, 'the bundle file did not parse');
+  if (run.bundle.kind === 'unparsed') return failed(id, 'the bundle file did not parse');
+  const { bundle } = run.bundle;
   const missing = healthyCauses.filter(
     (cause) => !bundle.doctor.parts.some((part) => part.cause === cause),
   );
@@ -164,19 +188,7 @@ export const supportBundleScenario: ScenarioModule = {
           status: last.status,
           stdout: last.stdout,
           stderr: last.stderr,
-          doctorCauses: last.bundle?.doctor.parts.map((part) => part.cause) ?? null,
-          audit:
-            last.bundle === undefined
-              ? null
-              : last.bundle.audit.kind === 'read'
-                ? { kind: 'read', records: last.bundle.audit.records.length }
-                : last.bundle.audit,
-          daemonLog:
-            last.bundle === undefined
-              ? null
-              : last.bundle.daemonLog.kind === 'read'
-                ? { kind: 'read', lines: last.bundle.daemonLog.lines.length }
-                : last.bundle.daemonLog,
+          bundle: last.bundle.kind === 'parsed' ? bundleEvidence(last.bundle.bundle) : last.bundle,
         }),
       );
       return [

@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { scenarioDeclarationFailures } from '../src/runner.js';
 import { productionScenarios } from '../src/scenarios/registry.js';
+import { unparsed } from '../src/scenario-support.js';
 import {
   exchangeLifecycleInvariants,
   exchangeLifecycleScenario,
@@ -627,7 +628,7 @@ const passingEmergency: EmergencyStopObservation = {
   },
   stop: { kind: 'stopped', scopeKey: selfScopeKey, cancelledActionIds: [emergencyP1] },
   p2: { proposed: { kind: 'accepted', action: deniedByStop }, read: deniedByStop },
-  agentResumeRejection: 'OPERATION_UNKNOWN',
+  agentResumeRejection: { kind: 'rejected', code: 'OPERATION_UNKNOWN' },
   human: {
     authority: { kind: 'emergency-authority-granted', capability: 'resume' },
     resumeKind: 'resumed',
@@ -729,8 +730,13 @@ const failingEmergency: readonly {
   },
   {
     id: 'emergency-agent-cannot-resume',
-    observation: { ...passingEmergency, agentResumeRejection: undefined },
+    observation: { ...passingEmergency, agentResumeRejection: { kind: 'not-rejected' } },
     detail: 'no rejection',
+  },
+  {
+    id: 'emergency-agent-cannot-resume',
+    observation: { ...passingEmergency, agentResumeRejection: { kind: 'unparsed' } },
+    detail: 'output that is not an invocation result',
   },
   {
     id: 'emergency-human-resumes',
@@ -835,6 +841,11 @@ const decisionP4 = `act_${'f'.repeat(32)}`;
 const reviewedP3 = detailedAction(decisionP3, 'succeeded', { version: 5, ...filledFourOnce });
 const reviewedP4 = detailedAction(decisionP4, 'denied', { version: 2, terminalCause: 'rejected' });
 
+const passingDecided = [
+  { actionId: decisionP3, outcome: 'approved_once' },
+  { actionId: decisionP4, outcome: 'rejected' },
+];
+
 const passingDecision: ProposalDecisionObservation = {
   initialAuditVerified: true,
   p1: {
@@ -844,19 +855,16 @@ const passingDecision: ProposalDecisionObservation = {
     final: approvedP1,
   },
   agentRejections: {
-    beginBefore: 'OPERATION_UNKNOWN',
-    decideBefore: 'OPERATION_UNKNOWN',
-    decideAfter: 'OPERATION_UNKNOWN',
+    beginBefore: { kind: 'rejected', code: 'OPERATION_UNKNOWN' },
+    decideBefore: { kind: 'rejected', code: 'OPERATION_UNKNOWN' },
+    decideAfter: { kind: 'rejected', code: 'OPERATION_UNKNOWN' },
   },
   wait: { kind: 'record-changed', version: 2 },
   approveKind: 'decided',
   p2: { rejectKind: 'decided', read: rejectedP2 },
   review: {
     kind: 'reviewed',
-    decided: [
-      { actionId: decisionP3, outcome: 'approved_once' },
-      { actionId: decisionP4, outcome: 'rejected' },
-    ],
+    decided: passingDecided,
     p3: { id: decisionP3, final: reviewedP3 },
     p4: { id: decisionP4, read: reviewedP4 },
   },
@@ -925,7 +933,10 @@ const failingDecision: readonly {
     id: 'proposal-agent-cannot-decide',
     observation: {
       ...passingDecision,
-      agentRejections: { ...passingDecision.agentRejections, decideAfter: undefined },
+      agentRejections: {
+        ...passingDecision.agentRejections,
+        decideAfter: { kind: 'not-rejected' },
+      },
     },
     detail: 'decide after the human decision returned no rejection',
   },
@@ -935,7 +946,7 @@ const failingDecision: readonly {
       ...passingDecision,
       agentRejections: {
         ...passingDecision.agentRejections,
-        beginBefore: 'AUTHENTICATION_REJECTED',
+        beginBefore: { kind: 'rejected', code: 'AUTHENTICATION_REJECTED' },
       },
     },
     detail: 'AUTHENTICATION_REJECTED',
@@ -1010,7 +1021,7 @@ const failingDecision: readonly {
       ...passingDecision,
       review: {
         ...passingDecision.review,
-        decided: passingDecision.review.decided?.slice(0, 1) ?? null,
+        decided: passingDecided.slice(0, 1),
       },
     },
     detail: 'proposals review decided',
@@ -1064,7 +1075,7 @@ const failingDecision: readonly {
       ...passingDecision,
       review: {
         ...passingDecision.review,
-        decided: [...(passingDecision.review.decided ?? [])].reverse(),
+        decided: [...passingDecided].reverse(),
       },
     },
     detail: 'proposals review decided',
@@ -2242,8 +2253,15 @@ const failingMcp: readonly {
   },
   {
     id: 'mcp-exchange-human-runs-named-decision-command',
-    observation: withExchange({ decision: { kind: 'ran', printed: 'exit 2', actionId: null } }),
+    observation: withExchange({ decision: { kind: 'ran', printed: 'exit 2', actionId: unparsed } }),
     detail: 'printed exit 2, expected decided',
+  },
+  {
+    id: 'mcp-exchange-human-runs-named-decision-command',
+    observation: withExchange({
+      decision: { kind: 'ran', printed: 'decided', actionId: unparsed },
+    }),
+    detail: `human decided nothing readable, expected the proposed action ${proposedActionId}`,
   },
   {
     id: 'mcp-exchange-human-runs-named-decision-command',
@@ -2915,7 +2933,7 @@ describe('verify-stendar financial scenario support', () => {
       operationId: 'authority.emergency.resume',
       input,
     });
-    expect(guessed).toEqual({ result, rejectionCode: 'OPERATION_UNKNOWN' });
+    expect(guessed).toEqual({ result, rejection: { kind: 'rejected', code: 'OPERATION_UNKNOWN' } });
     expect(calls).toEqual([
       {
         args: [
@@ -2937,28 +2955,34 @@ describe('verify-stendar financial scenario support', () => {
     ]);
   });
 
+  it('reports no rejection when the guessed operation answers with a normalized result', async () => {
+    const result = {
+      status: 0,
+      stdout: JSON.stringify({
+        result: { kind: 'normalized-result', output: { kind: 'resumed' } },
+      }),
+      stderr: '',
+    };
+    const guessed = await invokeGuessed(recordingContext(result).context, {
+      secret: 'agent-secret',
+      operationId: 'authority.proposal-decision.approve',
+      input: {},
+    });
+    expect(guessed).toEqual({ result, rejection: { kind: 'not-rejected' } });
+  });
+
   it.each([
-    {
-      case: 'a normalized result',
-      result: {
-        status: 0,
-        stdout: JSON.stringify({
-          result: { kind: 'normalized-result', output: { kind: 'resumed' } },
-        }),
-        stderr: '',
-      },
-    },
     { case: 'unparsable output', result: { status: 3, stdout: 'not json', stderr: '' } },
     { case: 'empty output', result: { status: 2, stdout: '', stderr: 'Rejected.' } },
   ])(
-    'returns no rejection code when the guessed operation answers with $case',
+    'reports unparsed output, not an absent rejection, when the guessed operation answers with $case',
     async ({ result }) => {
       const guessed = await invokeGuessed(recordingContext(result).context, {
         secret: 'agent-secret',
         operationId: 'authority.proposal-decision.approve',
         input: {},
       });
-      expect(guessed).toEqual({ result, rejectionCode: undefined });
+      expect(guessed).toEqual({ result, rejection: { kind: 'unparsed' } });
     },
   );
 });

@@ -1,14 +1,9 @@
 import { Buffer } from 'node:buffer';
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Effect } from 'effect';
 import { z } from 'zod';
 import { makeOperationRegistry } from '../contracts/assembly.js';
-import {
-  DecimalSchema,
-  canonicalJsonSha256,
-  canonicalJsonStringify,
-  parseJsonAnySpelling,
-} from '../contracts/index.js';
+import { DecimalSchema, canonicalJsonSha256 } from '../contracts/index.js';
+import { signedCursors } from '../contracts/signed-cursor.js';
 import {
   OperationIdSchema,
   VerifiedPrincipalContextSchema,
@@ -1409,43 +1404,10 @@ const standingAuthorizationListBinding = (principal: VerifiedPrincipalContext): 
 const standingAuthorizationListOperation = (
   dependencies: Pick<FinancialAuthorityOperationDependencies, 'listStandingAuthorizations' | 'now'>,
 ) => {
-  const cursorKey = randomBytes(32);
-  const mac = (payload: string): string =>
-    createHmac('sha256', cursorKey).update(payload).digest('hex');
-  const sealCursor = (claims: StandingAuthorizationListCursor): string => {
-    const payload = Buffer.from(canonicalJsonStringify(claims), 'utf8').toString('hex');
-    return `${payload}.${mac(payload)}`;
-  };
-  const openCursor = (
-    token: string,
-    binding: string,
-    now: number,
-  ): StandingAuthorizationListCursor | undefined => {
-    const separator = token.indexOf('.');
-    if (separator <= 0 || separator !== token.lastIndexOf('.')) return undefined;
-    const payload = token.slice(0, separator);
-    const expected = Buffer.from(mac(payload), 'utf8');
-    const provided = Buffer.from(token.slice(separator + 1), 'utf8');
-    if (provided.byteLength !== expected.byteLength || !timingSafeEqual(provided, expected)) {
-      return undefined;
-    }
-    let decoded: unknown;
-    try {
-      decoded = parseJsonAnySpelling(Buffer.from(payload, 'hex').toString('utf8'));
-    } catch {
-      return undefined;
-    }
-    const claims = StandingAuthorizationListCursorSchema.safeParse(decoded);
-    if (
-      !claims.success ||
-      claims.data.binding !== binding ||
-      claims.data.expiresAt <= now ||
-      claims.data.expiresAt > now + listCursorWindowMilliseconds
-    ) {
-      return undefined;
-    }
-    return claims.data;
-  };
+  const cursors = signedCursors({
+    claims: StandingAuthorizationListCursorSchema,
+    windowMilliseconds: listCursorWindowMilliseconds,
+  });
   return defineOperation({
     contract: standingAuthorizationListContract,
     handler: async (input, context) => {
@@ -1454,8 +1416,12 @@ const standingAuthorizationListOperation = (
       const now = dependencies.now();
       if (!Number.isSafeInteger(now)) return invalid;
       const binding = standingAuthorizationListBinding(principal);
-      const position = input.cursor === undefined ? null : openCursor(input.cursor, binding, now);
-      if (position === undefined) return invalid;
+      let position: StandingAuthorizationListCursor | null = null;
+      if (input.cursor !== undefined) {
+        const opened = cursors.open(input.cursor, now);
+        if (opened.kind === 'invalid' || opened.claims.binding !== binding) return invalid;
+        position = opened.claims;
+      }
       const result = await Effect.runPromise(
         dependencies.listStandingAuthorizations({
           principal,
@@ -1504,7 +1470,7 @@ const standingAuthorizationListOperation = (
         nextCursor:
           continuation === null
             ? null
-            : sealCursor({
+            : cursors.seal({
                 binding,
                 sequence: continuation,
                 expiresAt: now + listCursorWindowMilliseconds,

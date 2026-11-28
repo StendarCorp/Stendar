@@ -440,7 +440,10 @@ const simulatedProcess = (input: {
       if (descriptor === undefined) throw new Error('EBADF');
       return descriptor;
     },
-    openDescriptors: () => (input.listable === false ? undefined : [...current.keys()]),
+    openDescriptors: () =>
+      input.listable === false
+        ? { kind: 'unlisted' }
+        : { kind: 'listed', descriptors: [...current.keys()] },
     writable: (fd) => input.writable?.includes(fd) === true,
     pipeListing: () => input.listing,
   };
@@ -551,14 +554,16 @@ describe('the caller descriptor check', () => {
     ).toBe(pipeWrite);
   });
 
-  it('refuses a pipe when the open descriptors cannot be listed', () => {
+  it('refuses a pipe when the open descriptors cannot be listed, and says the check could not run', () => {
     const descriptors = new Map([[3, stats({ kind: 'fifo', ino: 0x91, dev: 12 })]]);
     expect(
       callerDescriptorRefusal(
         3,
         simulatedProcess({ platform: 'linux', descriptors, listable: false }),
       ),
-    ).toBe(pipeWrite);
+    ).toBe(
+      'The secret input descriptor names a pipe, and the open descriptors of this process cannot be listed to show that it does not write that pipe',
+    );
   });
 
   it('refuses a descriptor this process opened after it started, or one whose number now names another file', () => {

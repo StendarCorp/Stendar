@@ -49,7 +49,7 @@ import {
   succeededOrReported,
   text,
 } from './curated-support.js';
-import type { MessagingConsentStep } from './curated-messaging.js';
+import { listedChannels, type MessagingConsentStep } from './curated-messaging.js';
 import { checkWith, InvocationOutcomeUnknown } from './outcome-unknown.js';
 import type { SecretRead } from './secret-input.js';
 import { escaped, joined, literal } from './terminal-terms.js';
@@ -508,25 +508,29 @@ const pair = (
     );
   });
 
+type ActivePhoneRead =
+  | ({ readonly kind: 'phone' } & DecisionSettingsChannel)
+  | { readonly kind: 'none' }
+  | { readonly kind: 'malformed' };
+
 const activePhone = (
   read: RecordValue | undefined,
   channelId: MessagingChannelId,
-): DecisionSettingsChannel | undefined => {
-  const phone = Array.isArray(read?.channels)
-    ? read.channels
-        .map((entry) => record(entry))
-        .find(
-          (entry) =>
-            entry?.channelKind === 'paired-phone' &&
-            entry.channelId === channelId &&
-            entry.state === 'active',
-        )
-    : undefined;
-  const version = integer(phone?.version);
-  const settings = MessagingDecisionSettingsSchema.safeParse(phone?.decisionSettings);
+): ActivePhoneRead => {
+  const listed = listedChannels(read);
+  if (listed.kind === 'malformed') return { kind: 'malformed' };
+  const phone = listed.channels.find(
+    (entry) =>
+      entry.channelKind === 'paired-phone' &&
+      entry.channelId === channelId &&
+      entry.state === 'active',
+  );
+  if (phone === undefined) return { kind: 'none' };
+  const version = integer(phone.version);
+  const settings = MessagingDecisionSettingsSchema.safeParse(phone.decisionSettings);
   return version !== undefined && settings.success
-    ? { channelId, version, settings: settings.data }
-    : undefined;
+    ? { kind: 'phone', channelId, version, settings: settings.data }
+    : { kind: 'malformed' };
 };
 
 const phoneDecisions = (
@@ -538,7 +542,8 @@ const phoneDecisions = (
       yield* invoke(runtime, MESSAGING_CHANNELS_READ_OPERATION, {}),
       command.channelId,
     );
-    if (phone === undefined) {
+    if (phone.kind === 'malformed') return malformedResponse(runtime);
+    if (phone.kind === 'none') {
       line(runtime, { kind: 'command-failed', code: 'NO_ACTIVE_PHONE' });
       return rejectedExitCode;
     }
