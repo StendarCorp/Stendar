@@ -32,7 +32,7 @@ export function relativeReadmeLinks(readmes: readonly ShippedReadme[]): string[]
       linkedPath(file, target) === undefined
         ? []
         : [
-            `${file} line ${line} links ${target} by a relative path; link it by its https://github.com/StendarCorp/Stendar/blob/main address or its docs site address, because the release can ship this README without the file`,
+            `${file} line ${line} links ${target} by a path inside the repository; link it by its https://github.com/StendarCorp/Stendar/blob/main address or its docs site address, so the link resolves wherever the README is read`,
           ],
     ),
   );

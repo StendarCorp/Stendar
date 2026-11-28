@@ -76,7 +76,21 @@ function dependencyEntries(manifest: Record<string, unknown>) {
 }
 
 describe('integration: package distribution', () => {
-  it('links every file from a workspace package README by its absolute address, because the release can ship the README without the file', () => {
+  it('reports each README link that names a repository path, by line, and accepts anchors and web addresses', () => {
+    expect(
+      relativeReadmeLinks([
+        {
+          file: 'apps/example/README.md',
+          source: '[a](../guide.md)\n[b](/LICENSE)\n[c](#setup)\n[d](https://docs.stendar.com/)\n',
+        },
+      ]),
+    ).toEqual([
+      'apps/example/README.md line 1 links ../guide.md by a path inside the repository; link it by its https://github.com/StendarCorp/Stendar/blob/main address or its docs site address, so the link resolves wherever the README is read',
+      'apps/example/README.md line 2 links /LICENSE by a path inside the repository; link it by its https://github.com/StendarCorp/Stendar/blob/main address or its docs site address, so the link resolves wherever the README is read',
+    ]);
+  });
+
+  it('links every file from a workspace package README by its absolute address, so the link resolves wherever the README is read', () => {
     expect(
       relativeReadmeLinks(
         packagePaths
