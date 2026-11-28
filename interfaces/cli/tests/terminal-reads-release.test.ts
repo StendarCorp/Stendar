@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import {
   answerInOrder,
+  harnessTestBound,
   naturalExitCode,
   realTerminalReason,
   runHarnessAtTerminal,
@@ -12,7 +13,7 @@ import { terminalReads, type TerminalReader } from './terminal-reads.js';
 
 const harness = fileURLToPath(new URL('./terminal-reads-harness.ts', import.meta.url));
 const runBoundMilliseconds = 8_000;
-const testBoundMilliseconds = 10_000;
+const testBoundMilliseconds = Number(harnessTestBound(runBoundMilliseconds));
 
 const readAtTerminal = (reader: string, typed: (typeof terminalReads)[TerminalReader]['typed']) =>
   runHarnessAtTerminal({
