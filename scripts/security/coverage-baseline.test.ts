@@ -1,6 +1,10 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
-import { parseArguments, renderMarkdown, summarizeCoverage } from '../ci/coverage-baseline.ts';
+import { parseArguments, renderMarkdown, run, summarizeCoverage } from '../ci/coverage-baseline.ts';
 import { matching } from '../../tests/matchers.js';
 
 const repoRoot = '/repo';
@@ -235,9 +239,78 @@ describe('coverage baseline', () => {
     expect(parseArguments(['--out', 'report', '--collect', '--filter=@stendar/control'])).toEqual({
       collect: true,
       out: 'report',
+      maps: null,
+      saveMaps: null,
       turbo: ['--filter=@stendar/control'],
     });
     expect(() => parseArguments(['--filter=@stendar/control'])).toThrow('Unknown option --filter');
     expect(() => parseArguments(['--out'])).toThrow('--out needs a directory.');
+  });
+
+  it('refuses to read saved maps after collecting new ones, because the report would leave out the run it just made', () => {
+    expect(() => parseArguments(['--maps', 'saved', '--collect'])).toThrow(
+      '--maps reads maps that an earlier --save-maps run wrote',
+    );
+  });
+
+  it('reports one baseline from maps that separate runs saved, as if one run had collected them all', () => {
+    const scratch = mkdtempSync(join(tmpdir(), 'stendar-coverage-maps-'));
+    const workspace = resolve(import.meta.dirname, '../..');
+    const sourceFile = 'control/src/actions/assembly.ts';
+    const absolute = (map: Coverage): Coverage =>
+      Object.fromEntries(
+        Object.entries(map).map(([, entry]) => [
+          join(workspace, sourceFile),
+          { ...entry, path: join(workspace, sourceFile) },
+        ]),
+      ) as Coverage;
+    const writeMap = (root: string, packagePath: string, map: Coverage): void => {
+      mkdirSync(join(root, packagePath, 'coverage'), { recursive: true });
+      writeFileSync(
+        join(root, packagePath, 'coverage', 'coverage-final.json'),
+        JSON.stringify(map),
+      );
+    };
+    try {
+      const firstLeg = join(scratch, 'first-leg');
+      const secondLeg = join(scratch, 'second-leg');
+      const merged = join(scratch, 'merged');
+      writeMap(firstLeg, 'control', absolute(fileCoverage(sourceFile, { statements: [1, 0] })));
+      writeMap(
+        secondLeg,
+        'interfaces/cli',
+        absolute(fileCoverage(sourceFile, { statements: [0, 1] })),
+      );
+      for (const leg of [firstLeg, secondLeg]) {
+        const saved = run({
+          argv: ['--maps', leg, '--save-maps', merged],
+          env: {},
+          repoRoot: workspace,
+        });
+        expect(saved).toEqual({ markdown: '', exitCode: 0 });
+      }
+      const out = join(scratch, 'report');
+
+      const report = run({ argv: ['--maps', merged, '--out', out], env: {}, repoRoot: workspace });
+
+      expect(report.exitCode).toBe(0);
+      expect(existsSync(join(merged, 'control', 'coverage', 'coverage-final.json'))).toBe(true);
+      expect(existsSync(join(merged, 'interfaces/cli', 'coverage', 'coverage-final.json'))).toBe(
+        true,
+      );
+      const baseline: unknown = JSON.parse(
+        readFileSync(join(out, 'coverage-baseline.json'), 'utf8'),
+      );
+      expect(baseline).toMatchObject({
+        packages: matching.arrayContaining([
+          matching.objectContaining({
+            path: 'control',
+            lines: matching.objectContaining({ covered: 2 }),
+          }),
+        ]),
+      });
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
   });
 });

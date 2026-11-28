@@ -281,12 +281,13 @@ describe('workflow security and required CI contracts', () => {
     expect(workspacePackageImports(securitySuite)).toEqual([]);
   });
 
-  it('prepares Linux libsecret source builds before dependency installation in the fast lane, static analysis, build-test, and integration-test', () => {
+  it('prepares Linux libsecret source builds before dependency installation in the fast lane, static analysis, build-test, verify-stendar, and integration-test', () => {
     for (const name of [
       'pull-request-static',
       'pull-request-unit-tests',
       'static-analysis',
       'build-test',
+      'verify-stendar',
       'integration-test',
     ]) {
       const steps = jobSteps(name);

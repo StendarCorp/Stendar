@@ -562,16 +562,16 @@ jobs:
       - name: Run unit tests with coverage
         id: coverage
         if: github.event_name == 'schedule' || inputs.coverage
-        run: node scripts/ci/coverage-baseline.ts --out "$RUNNER_TEMP/coverage-baseline" --collect --concurrency=2 --filter=${{ matrix.packages }}
+        run: node scripts/ci/coverage-baseline.ts --save-maps "$RUNNER_TEMP/coverage-maps" --collect --concurrency=2 --filter=${{ matrix.packages }}
 
-      - name: Upload coverage baseline
+      - name: Upload coverage maps
         if: ${{ !cancelled() && (steps.coverage.outcome == 'success' || steps.coverage.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: coverage-baseline-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/coverage-baseline/
+          name: coverage-maps-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/coverage-maps/
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 1
 
       - name: Check test discovery
         if: runner.os == 'Linux'
@@ -582,7 +582,7 @@ jobs:
         run: corepack pnpm check:browser-test-timeout
 
       - name: Save the Turbo build cache from main
-        if: github.ref == 'refs/heads/main' && strategy.job-index == 0
+        if: github.ref == 'refs/heads/main' && matrix.packages == '@stendar/cli'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .turbo/cache
@@ -616,6 +616,7 @@ jobs:
           node-version-file: .nvmrc
 
       - name: Install Linux native dependency headers
+        if: runner.os == 'Linux'
         run: |
           sudo rm -f /etc/apt/sources.list.d/google-chrome.list
           sudo apt-get update
@@ -689,6 +690,54 @@ jobs:
 
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 30
+
+  coverage-baseline:
+    name: Coverage baseline
+    needs: build-test
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.coverage) }}
+    runs-on: ubuntu-slim
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - name: Start the job clock
+        run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install report tools
+        run: corepack pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Download coverage maps
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: coverage-maps-*
+          path: ${{ runner.temp }}/coverage-maps
+          merge-multiple: true
+
+      - name: Report coverage across every package's unit tests
+        run: node scripts/ci/coverage-baseline.ts --maps "$RUNNER_TEMP/coverage-maps" --out "$RUNNER_TEMP/coverage-baseline"
+
+      - name: Upload coverage baseline
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: coverage-baseline
+          path: ${{ runner.temp }}/coverage-baseline/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Check the job stayed inside its time budget
+        run: node scripts/ci/job-time-budget.ts 10
 
   integration-test:
     name: Integration tests (ubuntu-latest)
