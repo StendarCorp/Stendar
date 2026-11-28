@@ -1,3 +1,4 @@
+import { posixWords } from '@stendar/control/contracts/shell-words';
 import type { Command } from 'commander';
 import ts from 'typescript';
 
@@ -335,4 +336,11 @@ export const advisedCommandProblems = async (
     }
   }
   return problems;
+};
+
+export const adviceWords = (line: string | undefined): string[] => {
+  if (line === undefined) return [];
+  const split = posixWords(line);
+  if (split.kind !== 'words') throw new Error(`the advice ${line} is not a simple command line`);
+  return [...split.words];
 };

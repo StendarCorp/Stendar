@@ -1,7 +1,12 @@
 import { connectionOperationScopeSources } from '@stendar/connections/assembly';
 import type { Command } from 'commander';
 import { Effect } from 'effect';
-import { placeholder, posixAdvice, type Placeholder } from '@stendar/control/contracts/shell-words';
+import {
+  placeholder,
+  type Placeholder,
+  posixAdvice,
+  posixWord,
+} from '@stendar/control/contracts/shell-words';
 import {
   cancelledSecretMessage,
   discardUnreadTerminalBytes,
@@ -893,7 +898,7 @@ const fulfillRequest = (
     if (request.kind === 'credential_replacement') {
       return rejectCommand(runtime, {
         code: 'CREDENTIAL_REPLACEMENT_UNAVAILABLE',
-        message: `Credential replacement is unavailable in this beta. Decline the request with: stendar connections decline ${command.requestId}`,
+        message: `Credential replacement is unavailable in this beta. Decline the request with: stendar connections decline ${posixWord(command.requestId)}`,
       });
     }
     const answers = yield* answersFor(runtime, command.key);
@@ -940,7 +945,7 @@ const outstandingObligationsLines = (
     'This connection has open actions. Disconnecting stops automatic reconciliation for them:',
     ...rejection.actions.map((action) => `  ${action.actionId} (${action.state})`),
     ...unlistedActionsLines(rejection.openActionCount - rejection.actions.length),
-    `To disconnect anyway, run: stendar connections disconnect ${connectionId} --acknowledge-outstanding ${rejection.acknowledgment}`,
+    `To disconnect anyway, run: stendar connections disconnect ${posixWord(connectionId)} --acknowledge-outstanding ${posixWord(rejection.acknowledgment)}`,
     '--acknowledge-outstanding gives up automatic recovery for these actions. Their exposure stays reserved until provider evidence or an uncertainty allowance restores it.',
     'The acknowledgment covers the open actions listed and counted above. If any of them change before you run it, Stendar refuses and lists them again.',
     '',

@@ -67,26 +67,27 @@ import {
   APP_CARD_ANSWER_TOOL,
   APP_CARD_MIME_TYPE,
   APP_CARD_URI,
+  type AppCardAnswer,
   AppCardAnswerSchema,
   appCardMeta,
   appCardState,
   CARD_INPUT_KEY,
-  CardOutcomeSchema,
   cardChoice,
-  cardHost,
-  cardRequest,
-  returnedCard,
-  createCardVerifier,
-  readCard,
-  relayCardAnswer,
-  showsApps,
-  type AppCardAnswer,
   type CardChoice,
+  cardHost,
   type CardInvocation,
   type CardOutcome,
+  CardOutcomeSchema,
   type CardRelay,
+  cardRequest,
   type CardShown,
   type CardState,
+  createCardVerifier,
+  decideCommand,
+  readCard,
+  relayCardAnswer,
+  returnedCard,
+  showsApps,
 } from './approval-card.js';
 import {
   CredentialFileReasonSchema,
@@ -1281,7 +1282,7 @@ const proposalNext = (
   const actionId = proposal.action.id;
   switch (proposal.action.pendingReason) {
     case null: {
-      const command = posixCommand(['stendar', 'proposals', 'decide', actionId]);
+      const command = decideCommand(actionId);
       return humanStep(
         command,
         shownInApp

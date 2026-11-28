@@ -280,6 +280,7 @@ describe('POSIX shell words', () => {
 
   it('refuse a placeholder name that a reader could take for shell syntax', () => {
     expect(() => placeholder('key fd>; rm')).toThrow(RangeError);
+    expect(() => placeholder('key  fd')).toThrow(RangeError);
   });
 
   it('refuse to build a command line for a program whose name bash would read as a job', () => {
@@ -305,11 +306,16 @@ const writingCommand = (written: string): CommandWords => [
   written,
   sentinel,
 ];
+const writerWords = writingCommand('').length;
 
 const powerShellRun = (
   count: number,
   lineFor: (index: number, written: string) => string,
-): readonly { readonly line: string; readonly words: readonly string[] | undefined }[] => {
+): readonly {
+  readonly line: string;
+  readonly errors: string;
+  readonly words: readonly string[] | undefined;
+}[] => {
   const batch = mkdtempSync(path.join(workspace, 'powershell-'));
   const written = (index: number) => path.join(batch, `out-${String(index)}`);
   const lines = Array.from({ length: count }, (_, index) => lineFor(index, written(index)));
@@ -322,13 +328,15 @@ const powerShellRun = (
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      'foreach ($line in (Get-Content -Raw -LiteralPath $env:STENDAR_LINES | ConvertFrom-Json)) { try { Invoke-Expression $line } catch { } }',
+      'foreach ($line in (Get-Content -Raw -LiteralPath $env:STENDAR_LINES | ConvertFrom-Json)) { try { Invoke-Expression $line } catch { [Console]::Error.WriteLine("$line => $_") } }',
     ],
     { env: { ...shellEnvironment, STENDAR_LINES: listed } },
   );
-  expect(ran.status, ran.stderr.toString('utf8')).toBe(0);
+  const errors = ran.stderr.toString('utf8');
+  expect(ran.status, errors).toBe(0);
   return lines.map((line, index) => ({
     line,
+    errors,
     words: existsSync(written(index)) ? printedWords(readFileSync(written(index))) : undefined,
   }));
 };
@@ -380,10 +388,13 @@ describe('PowerShell words', () => {
     const printed = powerShellRun(cases.length, (index, written) =>
       powerShellCommand([...writingCommand(written), ...(cases[index] ?? [])]),
     );
-    printed.forEach(({ line, words }, index) => {
-      expect({ line, words }).toEqual({ line, words: cases[index] });
+    printed.forEach(({ line, errors, words }, index) => {
+      expect({ line, words }, errors).toEqual({ line, words: cases[index] });
       const split = powerShellWords(line);
-      expect({ line, words: split.kind === 'words' ? split.words.slice(5) : split }).toEqual({
+      expect({
+        line,
+        words: split.kind === 'words' ? split.words.slice(writerWords) : split,
+      }).toEqual({
         line,
         words: cases[index],
       });
@@ -402,9 +413,12 @@ describe('PowerShell words', () => {
       (index, written) =>
         `${powerShellCommand(writingCommand(written))}${(cases[index] ?? []).map(([blank, word]) => `${blank}${word}`).join('')}`,
     );
-    printed.forEach(({ line, words }) => {
+    printed.forEach(({ line, errors, words }) => {
       const split = powerShellWords(line);
-      expect({ line, words: split.kind === 'words' ? split.words.slice(5) : split }).toEqual({
+      expect(
+        { line, words: split.kind === 'words' ? split.words.slice(writerWords) : split },
+        errors,
+      ).toEqual({
         line,
         words,
       });

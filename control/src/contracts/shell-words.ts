@@ -62,7 +62,7 @@ export const posixCommand = ([program, ...args]: CommandWords): string => {
   ].join(' ');
 };
 
-const placeholderName = /^[a-z][a-z ]*[a-z]$/u;
+const placeholderName = /^[a-z]+(?: [a-z]+)*$/u;
 
 export const placeholder = (name: string): Placeholder => {
   if (!placeholderName.test(name)) {

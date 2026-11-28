@@ -28,6 +28,7 @@ import {
   readProtectedLine,
   type SecretInputStream,
 } from '../src/integration/secret-input.js';
+import { adviceWords } from './advised-commands.js';
 import { failureEnvelope } from './failure-envelope.js';
 import {
   connectionLostAnswer,
@@ -1534,10 +1535,9 @@ describe('stendar connections fulfill', () => {
     );
     const advised = /To connect this key anyway, run: stendar (.+)$/mu.exec(refused.stderr)?.[1];
     const retried = await runOnKeyDescriptor(
-      advised
-        ?.replace('<key fd>', String(keyFd))
-        .replace('<passphrase fd>', String(loginFd))
-        .split(' ') ?? [],
+      adviceWords(
+        advised?.replace('<key fd>', String(keyFd)).replace('<passphrase fd>', String(loginFd)),
+      ),
       replacing('new_connection'),
       pem,
     );

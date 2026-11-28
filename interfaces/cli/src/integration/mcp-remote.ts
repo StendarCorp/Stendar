@@ -2,7 +2,14 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { Writable } from 'node:stream';
 import type { Command } from 'commander';
-import { posixCommand, type CommandWords } from '@stendar/control/contracts/shell-words';
+import {
+  type CommandWords,
+  placeholder,
+  type Placeholder,
+  posixAdvice,
+  posixCommand,
+  posixWord,
+} from '@stendar/control/contracts/shell-words';
 import {
   DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS,
   OS_ACCOUNT_NAME_PATTERN,
@@ -179,7 +186,7 @@ const isSystemInstall = (facts: RemoteFacts): boolean =>
 
 const holderOf = (
   facts: RemoteFacts,
-  verb: string,
+  usage: readonly (string | Placeholder)[],
   source: Readonly<Record<string, unknown>>,
 ): RemoteHolder => {
   const forUser = source.forUser === undefined ? undefined : (text(source.forUser) ?? '');
@@ -207,7 +214,7 @@ const holderOf = (
   }
   if (forUser === undefined) {
     throw new Error(
-      `On a system install, run sudo stendar mcp remote ${verb} --for-user <account>, naming the account stendar-mcp-http runs as, so its credential and token go to that account. Nothing was changed.`,
+      `On a system install, run ${posixAdvice(['sudo', 'stendar', 'mcp', 'remote', ...usage, '--for-user', placeholder('account')])}, naming the account stendar-mcp-http runs as, so its credential and token go to that account. Nothing was changed.`,
     );
   }
   if (!OS_ACCOUNT_NAME_PATTERN.test(forUser))
@@ -345,7 +352,7 @@ export const registerMcpRemoteCommands = (
         command: {
           kind: 'mcp-remote-add',
           name: nameOf(name),
-          holder: holderOf(facts, 'add <name>', source),
+          holder: holderOf(facts, ['add', placeholder('name')], source),
           scopes: requestedScopes(source.scope, remoteAgentDefaultScopes),
           lifetimeMilliseconds: requestedTokenLifetime(source.expiresIn),
           launcher: httpLauncher(facts),
@@ -372,7 +379,7 @@ export const registerMcpRemoteCommands = (
         command: {
           kind: 'mcp-remote-rotate',
           name: nameOf(name),
-          holder: holderOf(facts, 'rotate <name>', source),
+          holder: holderOf(facts, ['rotate', placeholder('name')], source),
           lifetimeMilliseconds: requestedTokenLifetime(source.expiresIn),
           launcher: httpLauncher(facts),
           secretOutput: secretOutputFor(source.outputFd, facts.stderr),
@@ -393,7 +400,7 @@ export const registerMcpRemoteCommands = (
         command: {
           kind: 'mcp-remote-revoke',
           name: nameOf(name),
-          holder: holderOf(facts, 'revoke <name>', source),
+          holder: holderOf(facts, ['revoke', placeholder('name')], source),
         },
         secretFd: descriptor(text(source.secretFd)),
       };
@@ -408,7 +415,7 @@ export const registerMcpRemoteCommands = (
     (options) => {
       const source = record(options) ?? {};
       return {
-        command: { kind: 'mcp-remote-list', holder: holderOf(facts, 'list', source) },
+        command: { kind: 'mcp-remote-list', holder: holderOf(facts, ['list'], source) },
         secretFd: descriptor(text(source.secretFd)),
       };
     },
@@ -1105,7 +1112,7 @@ const runRevoke = (
               return integrationExitCodes.success;
             case 'revoke-failed':
               runtime.stderr.write(
-                `${tokenRefused}, but its credential ${file.credentialId} could not be revoked. Revoke it with: stendar credential revoke ${file.credentialId}\n`,
+                `${tokenRefused}, but its credential ${file.credentialId} could not be revoked. Revoke it with: stendar credential revoke ${posixWord(file.credentialId)}\n`,
               );
               return integrationExitCodes.protocolError;
             case 'revoke-unknown':

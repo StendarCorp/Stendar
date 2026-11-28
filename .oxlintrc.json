@@ -594,10 +594,6 @@
               {
                 "path": "control/src/contracts/shell-words.ts",
                 "reason": "the one module that quotes words for a POSIX shell and for PowerShell"
-              },
-              {
-                "path": "tests/integration/shell-command-policy.test.ts",
-                "reason": "holds the hand-written quoting that this rule rejects as test input"
               }
             ]
           }
@@ -609,10 +605,6 @@
               {
                 "path": "control/src/contracts/shell-words.ts",
                 "reason": "the one module that splits POSIX and PowerShell command lines into words"
-              },
-              {
-                "path": "tests/integration/shell-command-policy.test.ts",
-                "reason": "holds the hand-written splitting that this rule rejects as test input"
               }
             ]
           }

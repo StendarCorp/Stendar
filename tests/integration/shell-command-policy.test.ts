@@ -89,6 +89,26 @@ const rejected = [
     'a value placed in one of a list of commands',
     'export const steps = (scope: string) => ({ commands: [`stendar emergency resume --scope ${scope}`] });\n',
   ],
+  [
+    'no-command-concatenation',
+    'a value placed in a command that a message advises after a colon',
+    'export const revoke = (id: string): string => `Revoke it with: stendar credential revoke ${id}`;\n',
+  ],
+  [
+    'no-command-concatenation',
+    'a value placed in a command that a message advises in a code span',
+    'export const check = (id: string): string => `Run \\`stendar actions show ${id}\\` to see it.`;\n',
+  ],
+  [
+    'no-command-concatenation',
+    'a value placed in a command that a message tells the reader to run',
+    'export const again = (verb: string): string => `Run sudo stendar mcp remote ${verb} again.`;\n',
+  ],
+  [
+    'no-command-concatenation',
+    'a value placed in program words joined at blanks',
+    "export const recover = (id: string): string => ['stendar', 'operation-recover', id].join(' ');\n",
+  ],
 ] as const;
 
 const accepted = [
@@ -131,6 +151,16 @@ const accepted = [
     'no-command-concatenation',
     'a diagnostic that names a command',
     'export const failure = (status: number): string => `stendar install exited ${String(status)}`;\n',
+  ],
+  [
+    'no-command-concatenation',
+    'a value quoted into a command that a message advises',
+    `${helper('posixWord')}export const revoke = (id: string): string =>\n  \`Revoke it with: stendar credential revoke \${posixWord(id)}\`;\n`,
+  ],
+  [
+    'no-command-concatenation',
+    'a value in a sentence after an advised command ends',
+    'export const done = (id: string): string => `Run stendar status. Request ${id} is pending.`;\n',
   ],
 ] as const;
 

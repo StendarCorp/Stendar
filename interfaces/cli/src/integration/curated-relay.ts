@@ -651,5 +651,5 @@ export const runRelayCommand = (
   runtime: RelayRuntime,
 ): Effect.Effect<number, unknown> =>
   runRelay(command, runtime).pipe(
-    reportingLostAnswersFor(runtime, { advise: () => checkState('stendar relay status') }),
+    reportingLostAnswersFor(runtime, { advise: () => checkState(['stendar', 'relay', 'status']) }),
   );

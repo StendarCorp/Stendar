@@ -34,6 +34,7 @@ import {
   type SystemHost,
   type SystemPaths,
 } from '../src/integration/system-install.js';
+import { adviceWords } from './advised-commands.js';
 import { promptedTerminal } from './passphrase-terminal-harness.js';
 import { matching } from '../../../tests/matchers.js';
 
@@ -485,7 +486,7 @@ describe('a system service command while another one runs', () => {
       const advised = /Run sudo stendar (.+) again when it finishes\./u.exec(refused.stderr);
 
       expect(refused.result).toMatchObject({ reason: 'in-progress' });
-      expect(advised?.[1]?.split(' ')).toEqual(argv);
+      expect(adviceWords(advised?.[1])).toEqual(argv);
     } finally {
       await lock.release();
     }

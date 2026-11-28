@@ -25,6 +25,7 @@ import { Effect } from 'effect';
 import { parse as parseToml } from 'smol-toml';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { record, text } from '../src/integration/curated-support.js';
+import { adviceWords } from './advised-commands.js';
 import {
   createdRequestTold,
   credentialReceiptSteps,
@@ -987,7 +988,7 @@ describe('stendar mcp setup options', () => {
 
   const advisedSetups = (stderr: string): readonly (readonly string[])[] =>
     [...stderr.matchAll(/[Rr]un stendar mcp setup (.+?) again/gu)].map((match) => {
-      const words = (match[1] ?? '').split(' ');
+      const words = adviceWords(match[1]);
       expect(words.every((word) => /^[a-z0-9:-]+$/u.test(word))).toBe(true);
       return words;
     });

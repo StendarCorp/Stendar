@@ -43,6 +43,7 @@ import {
   RECORD_VERSION_ENVELOPE_REVISION,
 } from '@stendar/control/contracts/domain-envelopes';
 import { canonicalJsonBytes } from '@stendar/control/contracts';
+import { posixWord } from '@stendar/control/contracts/shell-words';
 import { Cause, Effect, type Exit, type Scope } from 'effect';
 import {
   beginHumanAuthentication,
@@ -1539,7 +1540,7 @@ const issuanceSecretShown = (
 const issuanceSecretLost = (runtime: CuratedRuntime, credentialId: string): number => {
   output(runtime, { kind: 'credential-reveal-failed', credentialId });
   runtime.stderr.write(
-    `The credential secret could not be shown. Revoke the credential with: stendar credential revoke ${credentialId}\n`,
+    `The credential secret could not be shown. Revoke the credential with: stendar credential revoke ${posixWord(credentialId)}\n`,
   );
   return integrationExitCodes.protocolError;
 };
@@ -2035,11 +2036,11 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
     case 'credential-issue':
       return { kind: 'lost-request', issuesCredential: true };
     case 'credential-revoke':
-      return checkState('stendar credential list');
+      return checkState(['stendar', 'credential', 'list']);
     case 'requests-decide':
-      return checkState(`stendar requests show ${command.requestId}`);
+      return checkState(['stendar', 'requests', 'show', command.requestId]);
     case 'routes-set-global-self':
-      return checkState('stendar routes list');
+      return checkState(['stendar', 'routes', 'list']);
     case 'recovery-codes-replace':
       return { kind: 'repeat', command: 'recovery-codes-replace' };
     case 'recovery-codes-invalidate':
@@ -2047,17 +2048,17 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
     case 'audit-export':
       return { kind: 'repeat', command: 'audit-export' };
     case 'actions-cancel':
-      return checkState(`stendar actions show ${command.actionId}`);
+      return checkState(['stendar', 'actions', 'show', command.actionId]);
     case 'restart-hold-set':
-      return checkState('stendar restart-hold show');
+      return checkState(['stendar', 'restart-hold', 'show']);
     case 'proposals-decide':
     case 'proposals-retry-routing':
-      return checkState(`stendar actions show ${command.actionId}`);
+      return checkState(['stendar', 'actions', 'show', command.actionId]);
     case 'proposals-review':
-      return checkState('stendar proposals list');
+      return checkState(['stendar', 'proposals', 'list']);
     case 'emergency-stop':
     case 'emergency-resume':
-      return checkState('stendar emergency list');
+      return checkState(['stendar', 'emergency', 'list']);
     case 'emergency-authority':
     case 'standing-authorizations-request':
     case 'policy-request':
@@ -2068,29 +2069,29 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
     case 'emergency-self-stop':
       return { kind: 'repeat', command: 'emergency-self-stop' };
     case 'approval-settings-set':
-      return checkState('stendar approval-settings show');
+      return checkState(['stendar', 'approval-settings', 'show']);
     case 'card-cap-set':
-      return checkState('stendar approval-settings card-cap show');
+      return checkState(['stendar', 'approval-settings', 'card-cap', 'show']);
     case 'standing-authorizations-revoke':
-      return checkState('stendar standing-authorizations list');
+      return checkState(['stendar', 'standing-authorizations', 'list']);
     case 'exchange-plan':
       return { kind: 'stored-plan' };
     case 'exchange-propose':
       return { kind: 'lost-action' };
     case 'capability-controls-narrow':
     case 'capability-controls-disable':
-      return checkState(`stendar capability-controls show ${command.bindingId}`);
+      return checkState(['stendar', 'capability-controls', 'show', command.bindingId]);
     case 'valuation-parity-off':
-      return checkState('stendar valuation show');
+      return checkState(['stendar', 'valuation', 'show']);
     case 'connections-add':
       return { kind: 'lost-enrollment' };
     case 'connections-fulfill':
       return { kind: 'enrollment-request', requestId: command.requestId, createdHere: false };
     case 'connections-decline':
-      return checkState('stendar connections requests');
+      return checkState(['stendar', 'connections', 'requests']);
     case 'connections-refresh':
     case 'connections-disconnect':
-      return checkState(`stendar connections show ${command.connectionId}`);
+      return checkState(['stendar', 'connections', 'show', command.connectionId]);
     case 'actions-list':
     case 'actions-show':
     case 'approval-settings-show':

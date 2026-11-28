@@ -17,8 +17,10 @@ const quotingCalls: ReadonlySet<string> = new Set(['replace', 'replaceAll']);
 
 const blankPattern = /^(?:\\s|\[ ?\\t ?\]|\[\\t ?\]| |\\t)[+*]?$/u;
 const blanks = /^[ \t]+$/u;
-const commandName = /command|cmd|script/iu;
+const commandName = /command|cmd|script|advi[cs]e/iu;
 const commandBinding = /command(?:s|line)?$/iu;
+const advisedText = /(?:`|: |\b[Rr]un )(?:sudo )?stendar\b[^`.,;!?\n]*$/u;
+const programElement = /^(?:sudo|stendar)(?: |$)/u;
 
 const quotingMessage = `Quote shell words only with posixWord, posixCommand, powerShellWord or powerShellCommand from ${helperModule}. A hand-written quoting rule misses characters that the shell treats as special.`;
 const splittingMessage = `Split a command line only with posixWords or powerShellWords from ${helperModule}. Splitting at blanks breaks a quoted word apart and keeps the quotes in it.`;
@@ -50,7 +52,7 @@ const quoteOnly = (node: Node | null | undefined): boolean => {
   return pattern !== undefined && quotePattern.test(pattern);
 };
 
-const writesQuote = (node: Node | null | undefined): boolean => {
+const mayWriteQuote = (node: Node | null | undefined): boolean => {
   const current = unwrapped(node);
   if (current?.type === 'ArrowFunctionExpression' || current?.type === 'FunctionExpression')
     return true;
@@ -66,7 +68,7 @@ const writesQuote = (node: Node | null | undefined): boolean => {
 
 const quoteSplitJoined = (node: NodeOf<'CallExpression'>): boolean => {
   const call = memberCall(node);
-  if (call?.name !== 'join' || !writesQuote(node.arguments[0])) return false;
+  if (call?.name !== 'join' || !mayWriteQuote(node.arguments[0])) return false;
   const split = unwrapped(call.receiver);
   if (split?.type !== 'CallExpression') return false;
   return memberCall(split)?.name === 'split' && quoteOnly(split.arguments[0]);
@@ -189,6 +191,11 @@ const namedCommand = (node: Node): boolean => {
   return name !== undefined && commandBinding.test(name);
 };
 
+const advisedAt = (prefix: string): boolean => advisedText.test(prefix);
+
+const programWords = (elements: readonly (Node | null)[]): boolean =>
+  elements.some((element) => programElement.test(literalString(element) ?? ''));
+
 const concatenationParts = (node: Node): readonly Node[] => {
   const current = unwrapped(node);
   if (current?.type === 'BinaryExpression' && current.operator === '+') {
@@ -215,7 +222,7 @@ const plugin: Plugin = {
               call !== undefined &&
               quotingCalls.has(call.name) &&
               quoteOnly(node.arguments[0]) &&
-              writesQuote(node.arguments[1]);
+              mayWriteQuote(node.arguments[1]);
             if (replacesQuote || quoteSplitJoined(node)) {
               context.report({ node, messageId: 'quoting' });
             }
@@ -254,27 +261,36 @@ const plugin: Plugin = {
         return {
           TemplateLiteral(node) {
             if (node.parent?.type === 'TaggedTemplateExpression') return;
-            if (node.expressions.length === 0 || !namedCommand(node)) return;
-            for (const expression of node.expressions) {
-              if (!helperCall(expression)) report(expression);
-            }
+            if (node.expressions.length === 0) return;
+            const named = namedCommand(node);
+            const texts = node.quasis.map((quasi) => quasi.value.cooked ?? '');
+            node.expressions.forEach((expression, index) => {
+              const inCommand = named || advisedAt(texts.slice(0, index + 1).join('x'));
+              if (inCommand && !helperCall(expression)) report(expression);
+            });
           },
           BinaryExpression(node) {
             if (node.operator !== '+') return;
             const parent = unwrapped(node.parent);
             if (parent?.type === 'BinaryExpression' && parent.operator === '+') return;
             const parts = concatenationParts(node);
-            if (!parts.some((part) => literalString(part) !== undefined) || !namedCommand(node))
-              return;
+            if (!parts.some((part) => literalString(part) !== undefined)) return;
+            const named = namedCommand(node);
+            let prefix = '';
             for (const part of parts) {
-              if (literalString(part) === undefined && !helperCall(part)) report(part);
+              const text = literalString(part);
+              if (text === undefined && (named || advisedAt(prefix)) && !helperCall(part)) {
+                report(part);
+              }
+              prefix += text ?? 'x';
             }
           },
           CallExpression(node) {
             const call = memberCall(node);
             if (call?.name !== 'join' || literalString(node.arguments[0]) !== ' ') return;
             const words = unwrapped(call.receiver);
-            if (words?.type !== 'ArrayExpression' || !namedCommand(node)) return;
+            if (words?.type !== 'ArrayExpression') return;
+            if (!programWords(words.elements) && !namedCommand(node)) return;
             for (const element of words.elements) {
               if (element !== null && literalString(element) === undefined && !helperCall(element))
                 report(element);

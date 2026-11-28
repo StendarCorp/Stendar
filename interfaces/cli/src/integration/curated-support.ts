@@ -26,6 +26,7 @@ import {
   InvocationRejectedSchema,
   type InvocationRejected,
 } from '@stendar/control/contracts/domain-envelopes';
+import { posixWord } from '@stendar/control/contracts/shell-words';
 import { CHALLENGE_BEGIN_METHOD } from '@stendar/control/identity/sessions/assembly';
 import {
   unreadableProfileRecordText,
@@ -637,7 +638,9 @@ const refusalLines = (refusal: RuntimeRefusal): string[] => {
         ),
       ];
     case 'disclosure-failed':
-      return [`Disclosure failed. Run: stendar diagnostics show ${refusal.diagnosticReference}`];
+      return [
+        `Disclosure failed. Run: stendar diagnostics show ${posixWord(refusal.diagnosticReference)}`,
+      ];
     case 'unavailable':
       return [];
   }
