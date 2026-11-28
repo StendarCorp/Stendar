@@ -16,12 +16,55 @@ const freshModule = async (): Promise<TerminationModule> => {
 const installedCount = (signal: (typeof signals)[number]): number =>
   process.listenerCount(signal) - (before.get(signal)?.length ?? 0);
 
+const waitTurns = 5;
+
 const turns = async (): Promise<void> => {
-  for (let turn = 0; turn < 5; turn += 1) {
+  for (let turn = 0; turn < waitTurns; turn += 1) {
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
   }
+};
+
+const drains = [{ kind: 'at once' }, { kind: 'slowly' }] as const;
+
+const slowDrainTurns = 2 * waitTurns;
+
+const drainOutput = ({ kind }: (typeof drains)[number]): void => {
+  vi.spyOn(process.stderr, 'writableLength', 'get').mockReturnValue(0);
+  switch (kind) {
+    case 'at once':
+      vi.spyOn(process.stdout, 'writableLength', 'get').mockReturnValue(0);
+      return;
+    case 'slowly':
+      drainSlowly(process.stdout);
+      return;
+    default: {
+      const unexpected: never = kind;
+      throw new Error(`unknown drain ${String(unexpected)}`);
+    }
+  }
+};
+
+const drainSlowly = (stream: NodeJS.WriteStream): void => {
+  const write = stream.write.bind(stream);
+  vi.spyOn(stream, 'writableLength', 'get').mockReturnValue(1);
+  vi.spyOn(stream, 'write').mockImplementation((chunk: unknown, ...rest: unknown[]) => {
+    const done = rest.find((value) => typeof value === 'function');
+    if (chunk !== '' || done === undefined) {
+      const written: unknown = Reflect.apply(write, stream, [chunk, ...rest]);
+      return written === true;
+    }
+    void (async () => {
+      for (let turn = 0; turn < slowDrainTurns; turn += 1) {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+      }
+      Reflect.apply(done, undefined, []);
+    })();
+    return true;
+  });
 };
 
 const gate = (): { readonly open: () => void; readonly wait: Effect.Effect<void> } => {
@@ -67,556 +110,576 @@ afterEach(async () => {
   }
 });
 
-describe('holdTermination', () => {
-  it('stops the newest hold first', async () => {
-    const { holdTermination } = await freshModule();
-    const stopped: string[] = [];
-    holdTermination(() => stopped.push('outer'));
-    holdTermination(() => stopped.push('inner'));
-
-    process.emit('SIGHUP', 'SIGHUP');
-
-    expect(stopped).toEqual(['inner', 'outer']);
+describe.each(drains)('when stdout drains $kind', (drain) => {
+  beforeEach(() => {
+    drainOutput(drain);
   });
 
-  it('ignores a repeated signal and keeps its handlers installed until cleanup finishes', async () => {
-    const { holdTermination } = await freshModule();
-    const stopped: string[] = [];
-    const hold = holdTermination((signal) => stopped.push(signal));
+  describe('holdTermination', () => {
+    it('stops the newest hold first', async () => {
+      const { holdTermination } = await freshModule();
+      const stopped: string[] = [];
+      holdTermination(() => stopped.push('outer'));
+      holdTermination(() => stopped.push('inner'));
 
-    process.emit('SIGHUP', 'SIGHUP');
-    process.emit('SIGINT', 'SIGINT');
-    process.emit('SIGHUP', 'SIGHUP');
+      process.emit('SIGHUP', 'SIGHUP');
 
-    expect({ stopped, installed: signals.map(installedCount), exits }).toEqual({
-      stopped: ['SIGHUP'],
-      installed: [1, 1, 1],
-      exits: [],
+      expect(stopped).toEqual(['inner', 'outer']);
     });
-    hold.release();
-  });
 
-  it('exits with 128 plus the signal number only once the last hold is released', async () => {
-    const { holdTermination } = await freshModule();
-    const outer = holdTermination(() => undefined);
-    const inner = holdTermination(() => undefined);
-    process.emit('SIGHUP', 'SIGHUP');
+    it('ignores a repeated signal and keeps its handlers installed until cleanup finishes', async () => {
+      const { holdTermination } = await freshModule();
+      const stopped: string[] = [];
+      const hold = holdTermination((signal) => stopped.push(signal));
 
-    inner.release();
-    await turns();
-    const exitsAfterInner = [...exits];
-    outer.release();
-    await exited;
+      process.emit('SIGHUP', 'SIGHUP');
+      process.emit('SIGINT', 'SIGINT');
+      process.emit('SIGHUP', 'SIGHUP');
 
-    expect({ exitsAfterInner, exits }).toEqual({ exitsAfterInner: [], exits: [129] });
-  });
-
-  it('exits with the code the last release gives', async () => {
-    const { holdTermination } = await freshModule();
-    const hold = holdTermination(() => undefined);
-
-    process.emit('SIGTERM', 'SIGTERM');
-    hold.release(0);
-    await exited;
-
-    expect(exits).toEqual([0]);
-  });
-
-  it('removes its handlers when the last hold is released before any signal', async () => {
-    const { holdTermination } = await freshModule();
-    const first = holdTermination(() => undefined);
-    const second = holdTermination(() => undefined);
-    const whileHeld = signals.map(installedCount);
-
-    first.release();
-    second.release();
-    second.release();
-
-    expect({ whileHeld, after: signals.map(installedCount), exits }).toEqual({
-      whileHeld: [1, 1, 1],
-      after: [0, 0, 0],
-      exits: [],
+      expect({ stopped, installed: signals.map(installedCount), exits }).toEqual({
+        stopped: ['SIGHUP'],
+        installed: [1, 1, 1],
+        exits: [],
+      });
+      hold.release();
+      await exited;
     });
-  });
 
-  it('waits for a hold taken during cleanup, without stopping it', async () => {
-    const { holdTermination } = await freshModule();
-    const first = holdTermination(() => undefined);
-    process.emit('SIGTERM', 'SIGTERM');
-    const stopped: string[] = [];
+    it('exits with 128 plus the signal number only once the last hold is released', async () => {
+      const { holdTermination } = await freshModule();
+      const outer = holdTermination(() => undefined);
+      const inner = holdTermination(() => undefined);
+      process.emit('SIGHUP', 'SIGHUP');
 
-    const cleanup = holdTermination((signal) => stopped.push(signal));
-    first.release();
-    await turns();
-    const exitsWhileCleaning = [...exits];
-    cleanup.release();
-    await exited;
+      inner.release();
+      await turns();
+      const exitsAfterInner = [...exits];
+      outer.release();
+      await exited;
 
-    expect({ stopped, exitsWhileCleaning, exits }).toEqual({
-      stopped: [],
-      exitsWhileCleaning: [],
-      exits: [143],
+      expect({ exitsAfterInner, exits }).toEqual({ exitsAfterInner: [], exits: [129] });
     });
-  });
 
-  it('stops every other hold and lets them finish before it rethrows a failed stop', async () => {
-    const { holdTermination } = await freshModule();
-    const thrown: unknown[] = [];
-    const { nextTick } = process;
-    vi.spyOn(process, 'nextTick').mockImplementation((callback, ...args: unknown[]) => {
-      nextTick(() => {
-        try {
-          Reflect.apply(callback, undefined, args);
-        } catch (cause) {
-          thrown.push(cause);
-        }
+    it('exits with the code the last release gives', async () => {
+      const { holdTermination } = await freshModule();
+      const hold = holdTermination(() => undefined);
+
+      process.emit('SIGTERM', 'SIGTERM');
+      hold.release(0);
+      await exited;
+
+      expect(exits).toEqual([0]);
+    });
+
+    it('removes its handlers when the last hold is released before any signal', async () => {
+      const { holdTermination } = await freshModule();
+      const first = holdTermination(() => undefined);
+      const second = holdTermination(() => undefined);
+      const whileHeld = signals.map(installedCount);
+
+      first.release();
+      second.release();
+      second.release();
+
+      expect({ whileHeld, after: signals.map(installedCount), exits }).toEqual({
+        whileHeld: [1, 1, 1],
+        after: [0, 0, 0],
+        exits: [],
       });
     });
-    const stopped: string[] = [];
-    const cleaning = holdTermination((signal) => stopped.push(signal));
-    const failing = holdTermination(() => {
-      throw new Error('stop failed');
+
+    it('waits for a hold taken during cleanup, without stopping it', async () => {
+      const { holdTermination } = await freshModule();
+      const first = holdTermination(() => undefined);
+      process.emit('SIGTERM', 'SIGTERM');
+      const stopped: string[] = [];
+
+      const cleanup = holdTermination((signal) => stopped.push(signal));
+      first.release();
+      await turns();
+      const exitsWhileCleaning = [...exits];
+      cleanup.release();
+      await exited;
+
+      expect({ stopped, exitsWhileCleaning, exits }).toEqual({
+        stopped: [],
+        exitsWhileCleaning: [],
+        exits: [143],
+      });
     });
 
-    process.emit('SIGINT', 'SIGINT');
-    failing.release();
-    await turns();
-    const thrownWhileCleaning = [...thrown];
-    cleaning.release();
-    await turns();
+    it('stops every other hold and lets them finish before it rethrows a failed stop', async () => {
+      const { holdTermination } = await freshModule();
+      const thrown: unknown[] = [];
+      let settleRethrown: () => void = () => undefined;
+      const rethrown = new Promise<void>((resolve) => {
+        settleRethrown = resolve;
+      });
+      const { nextTick } = process;
+      vi.spyOn(process, 'nextTick').mockImplementation((callback, ...args: unknown[]) => {
+        nextTick(() => {
+          try {
+            Reflect.apply(callback, undefined, args);
+          } catch (cause) {
+            thrown.push(cause);
+            settleRethrown();
+          }
+        });
+      });
+      const stopped: string[] = [];
+      const cleaning = holdTermination((signal) => stopped.push(signal));
+      const failing = holdTermination(() => {
+        throw new Error('stop failed');
+      });
 
-    expect({
-      stopped,
-      thrownWhileCleaning,
-      failures: thrown.map((cause) => (cause instanceof AggregateError ? cause.errors : cause)),
-      exits,
-    }).toEqual({
-      stopped: ['SIGINT'],
-      thrownWhileCleaning: [],
-      failures: [[new Error('stop failed')]],
-      exits: [],
-    });
-  });
-});
+      process.emit('SIGINT', 'SIGINT');
+      failing.release();
+      await turns();
+      const thrownWhileCleaning = [...thrown];
+      cleaning.release();
+      await Promise.race([rethrown, exited]);
+      await turns();
 
-describe('exitingOnTermination', () => {
-  it('returns the value and removes its handlers when the effect settles first', async () => {
-    const { exitingOnTermination } = await freshModule();
-
-    const value = await Effect.runPromise(exitingOnTermination(Effect.succeed('done')));
-
-    expect({ value, installed: signals.map(installedCount), exits }).toEqual({
-      value: 'done',
-      installed: [0, 0, 0],
-      exits: [],
-    });
-  });
-
-  it('passes a failure through and removes its handlers', async () => {
-    const { exitingOnTermination } = await freshModule();
-
-    const exit = await Effect.runPromise(Effect.exit(exitingOnTermination(Effect.fail('refused'))));
-
-    expect({ exit, installed: signals.map(installedCount), exits }).toEqual({
-      exit: Exit.fail('refused'),
-      installed: [0, 0, 0],
-      exits: [],
-    });
-  });
-
-  it('interrupts the effect, finishes its cleanup, then exits with the signal status', async () => {
-    const { exitingOnTermination } = await freshModule();
-    const events: string[] = [];
-    const { running, start } = started();
-    const fiber = Effect.runFork(
-      exitingOnTermination(
-        Effect.acquireUseRelease(
-          start,
-          () => Effect.never,
-          () =>
-            Effect.sync(() => {
-              events.push(`released before exit: ${String(exits.length === 0)}`);
-            }),
-        ),
-      ),
-    );
-    await running;
-
-    process.emit('SIGINT', 'SIGINT');
-    const code = await exited;
-    await Effect.runPromise(Fiber.interrupt(fiber));
-
-    expect({ events, code, exits }).toEqual({
-      events: ['released before exit: true'],
-      code: 130,
-      exits: [130],
+      expect({
+        stopped,
+        thrownWhileCleaning,
+        failures: thrown.map((cause) => (cause instanceof AggregateError ? cause.errors : cause)),
+        exits,
+      }).toEqual({
+        stopped: ['SIGINT'],
+        thrownWhileCleaning: [],
+        failures: [[new Error('stop failed')]],
+        exits: [],
+      });
     });
   });
 
-  it('runs an effect started during cleanup to completion before it exits', async () => {
-    const { exitingOnTermination, holdTermination } = await freshModule();
-    const first = holdTermination(() => undefined);
-    process.emit('SIGTERM', 'SIGTERM');
+  describe('exitingOnTermination', () => {
+    it('returns the value and removes its handlers when the effect settles first', async () => {
+      const { exitingOnTermination } = await freshModule();
 
-    const value = await Effect.runPromise(
-      exitingOnTermination(
-        Effect.andThen(
-          Effect.sync(() => {
-            first.release();
-          }),
-          Effect.andThen(
-            Effect.yieldNow,
-            Effect.sync(() => `completed before exit: ${String(exits.length === 0)}`),
+      const value = await Effect.runPromise(exitingOnTermination(Effect.succeed('done')));
+
+      expect({ value, installed: signals.map(installedCount), exits }).toEqual({
+        value: 'done',
+        installed: [0, 0, 0],
+        exits: [],
+      });
+    });
+
+    it('passes a failure through and removes its handlers', async () => {
+      const { exitingOnTermination } = await freshModule();
+
+      const exit = await Effect.runPromise(
+        Effect.exit(exitingOnTermination(Effect.fail('refused'))),
+      );
+
+      expect({ exit, installed: signals.map(installedCount), exits }).toEqual({
+        exit: Exit.fail('refused'),
+        installed: [0, 0, 0],
+        exits: [],
+      });
+    });
+
+    it('interrupts the effect, finishes its cleanup, then exits with the signal status', async () => {
+      const { exitingOnTermination } = await freshModule();
+      const events: string[] = [];
+      const { running, start } = started();
+      const fiber = Effect.runFork(
+        exitingOnTermination(
+          Effect.acquireUseRelease(
+            start,
+            () => Effect.never,
+            () =>
+              Effect.sync(() => {
+                events.push(`released before exit: ${String(exits.length === 0)}`);
+              }),
           ),
         ),
-      ),
-    );
+      );
+      await running;
 
-    await exited;
+      process.emit('SIGINT', 'SIGINT');
+      const code = await exited;
+      await Effect.runPromise(Fiber.interrupt(fiber));
 
-    expect({ value, exits }).toEqual({ value: 'completed before exit: true', exits: [143] });
-  });
+      expect({ events, code, exits }).toEqual({
+        events: ['released before exit: true'],
+        code: 130,
+        exits: [130],
+      });
+    });
 
-  it('exits once, after the enclosing cleanup, when scopes are nested', async () => {
-    const { exitingOnTermination } = await freshModule();
-    const events: string[] = [];
-    const { running, start } = started();
-    const fiber = Effect.runFork(
-      exitingOnTermination(
-        Effect.ensuring(
-          exitingOnTermination(Effect.andThen(start, Effect.never)),
-          Effect.sync(() => {
-            events.push(`outer cleanup before exit: ${String(exits.length === 0)}`);
-          }),
+    it('runs an effect started during cleanup to completion before it exits', async () => {
+      const { exitingOnTermination, holdTermination } = await freshModule();
+      const first = holdTermination(() => undefined);
+      process.emit('SIGTERM', 'SIGTERM');
+
+      const value = await Effect.runPromise(
+        exitingOnTermination(
+          Effect.andThen(
+            Effect.sync(() => {
+              first.release();
+            }),
+            Effect.andThen(
+              Effect.yieldNow,
+              Effect.sync(() => `completed before exit: ${String(exits.length === 0)}`),
+            ),
+          ),
         ),
-      ),
-    );
-    await running;
+      );
 
-    process.emit('SIGHUP', 'SIGHUP');
-    const code = await exited;
-    await Effect.runPromise(Fiber.interrupt(fiber));
+      await exited;
 
-    expect({ events, code, exits }).toEqual({
-      events: ['outer cleanup before exit: true'],
-      code: 129,
-      exits: [129],
+      expect({ value, exits }).toEqual({ value: 'completed before exit: true', exits: [143] });
     });
-  });
-});
 
-describe('a command that began a state change', () => {
-  it('finishes and returns its result before it exits with the signal status', async () => {
-    const { beginStateChange, exitingOnTermination, waitingText } = await freshModule();
-    const written: string[] = [];
-    vi.spyOn(process.stderr, 'write').mockImplementation((text) => {
-      written.push(String(text));
-      return true;
-    });
-    const reply = gate();
-    const abandoned: string[] = [];
-    const { running, start } = started();
-    const result = Effect.runPromise(
-      exitingOnTermination(
-        Effect.gen(function* () {
-          beginStateChange({ abandoned: () => abandoned.push('create') });
-          yield* start;
-          yield* reply.wait;
-          return `printed before exit: ${String(exits.length === 0)}`;
-        }),
-      ),
-    );
-    await running;
+    it('exits once, after the enclosing cleanup, when scopes are nested', async () => {
+      const { exitingOnTermination } = await freshModule();
+      const events: string[] = [];
+      const { running, start } = started();
+      const fiber = Effect.runFork(
+        exitingOnTermination(
+          Effect.ensuring(
+            exitingOnTermination(Effect.andThen(start, Effect.never)),
+            Effect.sync(() => {
+              events.push(`outer cleanup before exit: ${String(exits.length === 0)}`);
+            }),
+          ),
+        ),
+      );
+      await running;
 
-    process.emit('SIGINT', 'SIGINT');
-    await turns();
-    const exitsWhileSent = [...exits];
-    reply.open();
-    const value = await result;
-    const code = await exited;
+      process.emit('SIGHUP', 'SIGHUP');
+      const code = await exited;
+      await Effect.runPromise(Fiber.interrupt(fiber));
 
-    expect({ exitsWhileSent, value, code, abandoned, written }).toEqual({
-      exitsWhileSent: [],
-      value: 'printed before exit: true',
-      code: 130,
-      abandoned: [],
-      written: [`${waitingText('SIGINT')}\n`],
+      expect({ events, code, exits }).toEqual({
+        events: ['outer cleanup before exit: true'],
+        code: 129,
+        exits: [129],
+      });
     });
   });
 
-  it('ends a prompt it opens after the signal with TerminationReceived', async () => {
-    const { TerminationReceived, beginStateChange, exitingOnTermination } = await freshModule();
-    const { running, start } = started();
-    const prompted = Effect.runPromise(
-      exitingOnTermination(
-        Effect.gen(function* () {
-          beginStateChange({ abandoned: () => undefined });
-          return yield* Effect.exit(exitingOnTermination(Effect.andThen(start, Effect.never)));
-        }),
-      ),
-    );
-    await running;
-
-    process.emit('SIGTERM', 'SIGTERM');
-    const prompt = await prompted;
-    const code = await exited;
-    const stop = Exit.isFailure(prompt) ? Cause.squash(prompt.cause) : undefined;
-
-    expect({
-      stopped: stop instanceof TerminationReceived ? [stop.signal, stop.exitCode] : stop,
-      code,
-    }).toEqual({ stopped: ['SIGTERM', 143], code: 143 });
-  });
-
-  it('ends at once a prompt opened after the signal while a change is pending', async () => {
-    const { TerminationReceived, beginStateChange, exitingOnTermination } = await freshModule();
-    const reply = gate();
-    const { running, start } = started();
-    const prompted = Effect.runPromise(
-      exitingOnTermination(
-        Effect.gen(function* () {
-          beginStateChange({ abandoned: () => undefined });
-          yield* start;
-          yield* reply.wait;
-          return yield* Effect.exit(exitingOnTermination(Effect.never));
-        }),
-      ),
-    );
-    await running;
-
-    process.emit('SIGINT', 'SIGINT');
-    reply.open();
-    const prompt = await prompted;
-    const code = await exited;
-    const stop = Exit.isFailure(prompt) ? Cause.squash(prompt.cause) : undefined;
-
-    expect({ stopped: stop instanceof TerminationReceived ? stop.signal : stop, code }).toEqual({
-      stopped: 'SIGINT',
-      code: 130,
-    });
-  });
-
-  it('refuses to send another change after the signal', async () => {
-    const { TerminationReceived, beginStateChange, holdTermination } = await freshModule();
-    const hold = holdTermination(() => undefined);
-    process.emit('SIGHUP', 'SIGHUP');
-
-    let refusal: unknown = 'allowed';
-    try {
-      beginStateChange({ abandoned: () => undefined });
-    } catch (cause) {
-      refusal = cause instanceof TerminationReceived ? cause.signal : cause;
-    }
-    hold.release();
-
-    expect(refusal).toBe('SIGHUP');
-  });
-
-  it('reports the change as abandoned and exits once the cleanup limit passes', async () => {
-    const { beginStateChange, cleanupLimitMilliseconds, exitingOnTermination } =
-      await freshModule();
-    const abandoned: string[] = [];
-    const { running, start } = started();
-    const fiber = Effect.runFork(
-      exitingOnTermination(
-        Effect.gen(function* () {
-          beginStateChange({
-            abandoned: () => abandoned.push(`before exit: ${String(exits.length === 0)}`),
-          });
-          yield* start;
-          return yield* Effect.never;
-        }),
-      ),
-    );
-    await running;
-
-    process.emit('SIGINT', 'SIGINT');
-    vi.advanceTimersByTime(cleanupLimitMilliseconds - 1);
-    await turns();
-    const abandonedBeforeLimit = [...abandoned];
-    vi.advanceTimersByTime(1);
-    const code = await exited;
-    await Effect.runPromise(Fiber.interrupt(fiber));
-
-    expect({ abandonedBeforeLimit, abandoned, code }).toEqual({
-      abandonedBeforeLimit: [],
-      abandoned: ['before exit: true'],
-      code: 130,
-    });
-  });
-
-  it('reports the change as abandoned and exits at once on a second signal', async () => {
-    const { beginStateChange, exitingOnTermination } = await freshModule();
-    const abandoned: string[] = [];
-    const { running, start } = started();
-    const fiber = Effect.runFork(
-      exitingOnTermination(
-        Effect.gen(function* () {
-          beginStateChange({ abandoned: () => abandoned.push('accept') });
-          yield* start;
-          return yield* Effect.never;
-        }),
-      ),
-    );
-    await running;
-
-    process.emit('SIGINT', 'SIGINT');
-    process.emit('SIGTERM', 'SIGTERM');
-    process.emit('SIGINT', 'SIGINT');
-    const code = await exited;
-    await Effect.runPromise(Fiber.interrupt(fiber));
-
-    expect({ abandoned, code, exits }).toEqual({ abandoned: ['accept'], code: 130, exits: [130] });
-  });
-
-  it('reports a change once when nested scopes all hold it', async () => {
-    const { beginStateChange, exitingOnTermination } = await freshModule();
-    const abandoned: string[] = [];
-    const { running, start } = started();
-    const fiber = Effect.runFork(
-      exitingOnTermination(
+  describe('a command that began a state change', () => {
+    it('finishes and returns its result before it exits with the signal status', async () => {
+      const { beginStateChange, exitingOnTermination, waitingText } = await freshModule();
+      const written: string[] = [];
+      vi.spyOn(process.stderr, 'write').mockImplementation((text) => {
+        written.push(String(text));
+        return true;
+      });
+      const reply = gate();
+      const abandoned: string[] = [];
+      const { running, start } = started();
+      const result = Effect.runPromise(
         exitingOnTermination(
           Effect.gen(function* () {
-            beginStateChange({ abandoned: () => abandoned.push('decide') });
+            beginStateChange({ abandoned: () => abandoned.push('create') });
+            yield* start;
+            yield* reply.wait;
+            return `printed before exit: ${String(exits.length === 0)}`;
+          }),
+        ),
+      );
+      await running;
+
+      process.emit('SIGINT', 'SIGINT');
+      await turns();
+      const exitsWhileSent = [...exits];
+      reply.open();
+      const value = await result;
+      const code = await exited;
+
+      expect({ exitsWhileSent, value, code, abandoned, written }).toEqual({
+        exitsWhileSent: [],
+        value: 'printed before exit: true',
+        code: 130,
+        abandoned: [],
+        written: [`${waitingText('SIGINT')}\n`],
+      });
+    });
+
+    it('ends a prompt it opens after the signal with TerminationReceived', async () => {
+      const { TerminationReceived, beginStateChange, exitingOnTermination } = await freshModule();
+      const { running, start } = started();
+      const prompted = Effect.runPromise(
+        exitingOnTermination(
+          Effect.gen(function* () {
+            beginStateChange({ abandoned: () => undefined });
+            return yield* Effect.exit(exitingOnTermination(Effect.andThen(start, Effect.never)));
+          }),
+        ),
+      );
+      await running;
+
+      process.emit('SIGTERM', 'SIGTERM');
+      const prompt = await prompted;
+      const code = await exited;
+      const stop = Exit.isFailure(prompt) ? Cause.squash(prompt.cause) : undefined;
+
+      expect({
+        stopped: stop instanceof TerminationReceived ? [stop.signal, stop.exitCode] : stop,
+        code,
+      }).toEqual({ stopped: ['SIGTERM', 143], code: 143 });
+    });
+
+    it('ends at once a prompt opened after the signal while a change is pending', async () => {
+      const { TerminationReceived, beginStateChange, exitingOnTermination } = await freshModule();
+      const reply = gate();
+      const { running, start } = started();
+      const prompted = Effect.runPromise(
+        exitingOnTermination(
+          Effect.gen(function* () {
+            beginStateChange({ abandoned: () => undefined });
+            yield* start;
+            yield* reply.wait;
+            return yield* Effect.exit(exitingOnTermination(Effect.never));
+          }),
+        ),
+      );
+      await running;
+
+      process.emit('SIGINT', 'SIGINT');
+      reply.open();
+      const prompt = await prompted;
+      const code = await exited;
+      const stop = Exit.isFailure(prompt) ? Cause.squash(prompt.cause) : undefined;
+
+      expect({ stopped: stop instanceof TerminationReceived ? stop.signal : stop, code }).toEqual({
+        stopped: 'SIGINT',
+        code: 130,
+      });
+    });
+
+    it('refuses to send another change after the signal', async () => {
+      const { TerminationReceived, beginStateChange, holdTermination } = await freshModule();
+      const hold = holdTermination(() => undefined);
+      process.emit('SIGHUP', 'SIGHUP');
+
+      let refusal: unknown = 'allowed';
+      try {
+        beginStateChange({ abandoned: () => undefined });
+      } catch (cause) {
+        refusal = cause instanceof TerminationReceived ? cause.signal : cause;
+      }
+      hold.release();
+      await exited;
+
+      expect(refusal).toBe('SIGHUP');
+    });
+
+    it('reports the change as abandoned and exits once the cleanup limit passes', async () => {
+      const { beginStateChange, cleanupLimitMilliseconds, exitingOnTermination } =
+        await freshModule();
+      const abandoned: string[] = [];
+      const { running, start } = started();
+      const fiber = Effect.runFork(
+        exitingOnTermination(
+          Effect.gen(function* () {
+            beginStateChange({
+              abandoned: () => abandoned.push(`before exit: ${String(exits.length === 0)}`),
+            });
             yield* start;
             return yield* Effect.never;
           }),
         ),
-      ),
-    );
-    await running;
+      );
+      await running;
 
-    process.emit('SIGINT', 'SIGINT');
-    process.emit('SIGINT', 'SIGINT');
-    await exited;
-    await Effect.runPromise(Fiber.interrupt(fiber));
+      process.emit('SIGINT', 'SIGINT');
+      vi.advanceTimersByTime(cleanupLimitMilliseconds - 1);
+      await turns();
+      const abandonedBeforeLimit = [...abandoned];
+      vi.advanceTimersByTime(1);
+      const code = await exited;
+      await Effect.runPromise(Fiber.interrupt(fiber));
 
-    expect(abandoned).toEqual(['decide']);
-  });
+      expect({ abandonedBeforeLimit, abandoned, code }).toEqual({
+        abandonedBeforeLimit: [],
+        abandoned: ['before exit: true'],
+        code: 130,
+      });
+    });
 
-  it('ignores a second signal once every change is answered, and reports the answered change as cut off at the limit', async () => {
-    const { beginStateChange, cleanupLimitMilliseconds, exitingOnTermination } =
-      await freshModule();
-    const abandoned: string[] = [];
-    const { running, start } = started();
-    const fiber = Effect.runFork(
-      exitingOnTermination(
-        Effect.gen(function* () {
-          const sent = beginStateChange({ abandoned: (state) => abandoned.push(state) });
-          sent.answered();
-          yield* start;
-          return yield* Effect.never;
-        }),
-      ),
-    );
-    await running;
+    it('reports the change as abandoned and exits at once on a second signal', async () => {
+      const { beginStateChange, exitingOnTermination } = await freshModule();
+      const abandoned: string[] = [];
+      const { running, start } = started();
+      const fiber = Effect.runFork(
+        exitingOnTermination(
+          Effect.gen(function* () {
+            beginStateChange({ abandoned: () => abandoned.push('accept') });
+            yield* start;
+            return yield* Effect.never;
+          }),
+        ),
+      );
+      await running;
 
-    process.emit('SIGTERM', 'SIGTERM');
-    process.emit('SIGTERM', 'SIGTERM');
-    await turns();
-    const exitsAfterSecond = [...exits];
-    vi.advanceTimersByTime(cleanupLimitMilliseconds);
-    const code = await exited;
-    await Effect.runPromise(Fiber.interrupt(fiber));
+      process.emit('SIGINT', 'SIGINT');
+      process.emit('SIGTERM', 'SIGTERM');
+      process.emit('SIGINT', 'SIGINT');
+      const code = await exited;
+      await Effect.runPromise(Fiber.interrupt(fiber));
 
-    expect({ exitsAfterSecond, code, abandoned }).toEqual({
-      exitsAfterSecond: [],
-      code: 143,
-      abandoned: ['answered'],
+      expect({ abandoned, code, exits }).toEqual({
+        abandoned: ['accept'],
+        code: 130,
+        exits: [130],
+      });
+    });
+
+    it('reports a change once when nested scopes all hold it', async () => {
+      const { beginStateChange, exitingOnTermination } = await freshModule();
+      const abandoned: string[] = [];
+      const { running, start } = started();
+      const fiber = Effect.runFork(
+        exitingOnTermination(
+          exitingOnTermination(
+            Effect.gen(function* () {
+              beginStateChange({ abandoned: () => abandoned.push('decide') });
+              yield* start;
+              return yield* Effect.never;
+            }),
+          ),
+        ),
+      );
+      await running;
+
+      process.emit('SIGINT', 'SIGINT');
+      process.emit('SIGINT', 'SIGINT');
+      await exited;
+      await Effect.runPromise(Fiber.interrupt(fiber));
+
+      expect(abandoned).toEqual(['decide']);
+    });
+
+    it('ignores a second signal once every change is answered, and reports the answered change as cut off at the limit', async () => {
+      const { beginStateChange, cleanupLimitMilliseconds, exitingOnTermination } =
+        await freshModule();
+      const abandoned: string[] = [];
+      const { running, start } = started();
+      const fiber = Effect.runFork(
+        exitingOnTermination(
+          Effect.gen(function* () {
+            const sent = beginStateChange({ abandoned: (state) => abandoned.push(state) });
+            sent.answered();
+            yield* start;
+            return yield* Effect.never;
+          }),
+        ),
+      );
+      await running;
+
+      process.emit('SIGTERM', 'SIGTERM');
+      process.emit('SIGTERM', 'SIGTERM');
+      await turns();
+      const exitsAfterSecond = [...exits];
+      vi.advanceTimersByTime(cleanupLimitMilliseconds);
+      const code = await exited;
+      await Effect.runPromise(Fiber.interrupt(fiber));
+
+      expect({ exitsAfterSecond, code, abandoned }).toEqual({
+        exitsAfterSecond: [],
+        code: 143,
+        abandoned: ['answered'],
+      });
+    });
+
+    it('runs the cut-off reports still registered before it reports the changes and exits', async () => {
+      const { beginStateChange, exitingOnTermination, reportOnCutOff } = await freshModule();
+      const reports: string[] = [];
+      reportOnCutOff(() => reports.push('withdrawn'))();
+      reportOnCutOff(() => reports.push('earlier results'));
+      const { running, start } = started();
+      const fiber = Effect.runFork(
+        exitingOnTermination(
+          Effect.gen(function* () {
+            beginStateChange({ abandoned: (state) => reports.push(`change ${state}`) });
+            yield* start;
+            return yield* Effect.never;
+          }),
+        ),
+      );
+      await running;
+
+      process.emit('SIGINT', 'SIGINT');
+      process.emit('SIGHUP', 'SIGHUP');
+      const code = await exited;
+      await Effect.runPromise(Fiber.interrupt(fiber));
+
+      expect({ reports, code }).toEqual({
+        reports: ['earlier results', 'change unanswered'],
+        code: 130,
+      });
+    });
+
+    it('refuses a state change that no command scope holds', async () => {
+      const { UnscopedStateChange, beginStateChange } = await freshModule();
+
+      expect(() => beginStateChange({ abandoned: () => undefined })).toThrow(UnscopedStateChange);
     });
   });
 
-  it('runs the cut-off reports still registered before it reports the changes and exits', async () => {
-    const { beginStateChange, exitingOnTermination, reportOnCutOff } = await freshModule();
-    const reports: string[] = [];
-    reportOnCutOff(() => reports.push('withdrawn'))();
-    reportOnCutOff(() => reports.push('earlier results'));
-    const { running, start } = started();
-    const fiber = Effect.runFork(
-      exitingOnTermination(
-        Effect.gen(function* () {
-          beginStateChange({ abandoned: (state) => reports.push(`change ${state}`) });
-          yield* start;
-          return yield* Effect.never;
-        }),
-      ),
-    );
-    await running;
+  describe('cleanup after a signal', () => {
+    it('exits with the signal status once the cleanup limit passes, even while a hold stays taken', async () => {
+      const { cleanupLimitMilliseconds, holdTermination } = await freshModule();
+      holdTermination(() => undefined);
 
-    process.emit('SIGINT', 'SIGINT');
-    process.emit('SIGHUP', 'SIGHUP');
-    const code = await exited;
-    await Effect.runPromise(Fiber.interrupt(fiber));
+      process.emit('SIGTERM', 'SIGTERM');
+      vi.advanceTimersByTime(cleanupLimitMilliseconds - 1);
+      await turns();
+      const exitsBeforeLimit = [...exits];
+      vi.advanceTimersByTime(1);
+      const code = await exited;
 
-    expect({ reports, code }).toEqual({
-      reports: ['earlier results', 'change unanswered'],
-      code: 130,
+      expect({ exitsBeforeLimit, code }).toEqual({ exitsBeforeLimit: [], code: 143 });
     });
-  });
 
-  it('refuses a state change that no command scope holds', async () => {
-    const { UnscopedStateChange, beginStateChange } = await freshModule();
+    it('runs a process entry to its own exit status when no signal arrives', async () => {
+      const { runUntilTermination } = await freshModule();
 
-    expect(() => beginStateChange({ abandoned: () => undefined })).toThrow(UnscopedStateChange);
-  });
-});
+      void runUntilTermination(async () => 3);
+      const code = await exited;
 
-describe('cleanup after a signal', () => {
-  it('exits with the signal status once the cleanup limit passes, even while a hold stays taken', async () => {
-    const { cleanupLimitMilliseconds, holdTermination } = await freshModule();
-    holdTermination(() => undefined);
+      expect({ code, exits }).toEqual({ code: 3, exits: [3] });
+    });
 
-    process.emit('SIGTERM', 'SIGTERM');
-    vi.advanceTimersByTime(cleanupLimitMilliseconds - 1);
-    await turns();
-    const exitsBeforeLimit = [...exits];
-    vi.advanceTimersByTime(1);
-    const code = await exited;
+    it('aborts a process entry on a signal and exits with the status its run returns', async () => {
+      const { runUntilTermination } = await freshModule();
+      const aborted: boolean[] = [];
 
-    expect({ exitsBeforeLimit, code }).toEqual({ exitsBeforeLimit: [], code: 143 });
-  });
+      void runUntilTermination(
+        (signal) =>
+          new Promise<number>((resolve) => {
+            signal.addEventListener('abort', () => {
+              aborted.push(signal.aborted);
+              resolve(0);
+            });
+            process.emit('SIGTERM', 'SIGTERM');
+          }),
+      );
+      const code = await exited;
 
-  it('runs a process entry to its own exit status when no signal arrives', async () => {
-    const { runUntilTermination } = await freshModule();
+      expect({ aborted, code, exits }).toEqual({ aborted: [true], code: 0, exits: [0] });
+    });
 
-    void runUntilTermination(async () => 3);
-    const code = await exited;
+    it('waits for the longest cleanup limit a taken hold asks for before it exits', async () => {
+      const { cleanupLimitMilliseconds, holdTermination } = await freshModule();
+      const longer = 3 * cleanupLimitMilliseconds;
+      holdTermination(() => undefined);
+      holdTermination(() => undefined, { longerCleanupMilliseconds: longer });
 
-    expect({ code, exits }).toEqual({ code: 3, exits: [3] });
-  });
+      process.emit('SIGINT', 'SIGINT');
+      vi.advanceTimersByTime(longer - 1);
+      await turns();
+      const exitsBeforeLimit = [...exits];
+      vi.advanceTimersByTime(1);
+      const code = await exited;
 
-  it('aborts a process entry on a signal and exits with the status its run returns', async () => {
-    const { runUntilTermination } = await freshModule();
-    const aborted: boolean[] = [];
-
-    void runUntilTermination(
-      (signal) =>
-        new Promise<number>((resolve) => {
-          signal.addEventListener('abort', () => {
-            aborted.push(signal.aborted);
-            resolve(0);
-          });
-          process.emit('SIGTERM', 'SIGTERM');
-        }),
-    );
-    const code = await exited;
-
-    expect({ aborted, code, exits }).toEqual({ aborted: [true], code: 0, exits: [0] });
-  });
-
-  it('waits for the longest cleanup limit a taken hold asks for before it exits', async () => {
-    const { cleanupLimitMilliseconds, holdTermination } = await freshModule();
-    const longer = 3 * cleanupLimitMilliseconds;
-    holdTermination(() => undefined);
-    holdTermination(() => undefined, { longerCleanupMilliseconds: longer });
-
-    process.emit('SIGINT', 'SIGINT');
-    vi.advanceTimersByTime(longer - 1);
-    await turns();
-    const exitsBeforeLimit = [...exits];
-    vi.advanceTimersByTime(1);
-    const code = await exited;
-
-    expect({ exitsBeforeLimit, code }).toEqual({ exitsBeforeLimit: [], code: 130 });
+      expect({ exitsBeforeLimit, code }).toEqual({ exitsBeforeLimit: [], code: 130 });
+    });
   });
 });
