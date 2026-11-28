@@ -12,6 +12,8 @@
 
 ## Checklist
 
+<!-- Outside contributors tick these. Maintainers and their agents delete this section, because AGENTS.md owns their delivery. -->
+
 - [ ] I followed [CONTRIBUTING.md](https://github.com/StendarCorp/Stendar/blob/main/CONTRIBUTING.md), and this change stays outside the paths it lists as closed
-- [ ] I added or updated tests for the behavior this changes, and updated `docs/` if a command, option or message changed
+- [ ] I added or updated tests for the behavior this changes, and updated `docs/` if behavior a user sees changed
 - [ ] This change adds no secret, key, credential, or personal data
