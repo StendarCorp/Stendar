@@ -23,7 +23,6 @@ import { CONNECTION_ENROLLMENT_REQUEST_RECORD_TYPE, CONNECTION_RECORD_TYPE } fro
 import type { ConnectionsPersistenceAccess } from '../persistence.js';
 import type { ConnectionReads } from '../read-programs.js';
 import {
-  CONNECTIONS_RECORD_TYPES,
   isConnectionsRecordType,
   makeConnectionsRecovery,
   recoversOperation,
@@ -181,13 +180,6 @@ export const makeConnectionsOperationComposition = (dependencies: {
     registry,
     disclosureProfiles,
     waitPollIntervalMs: 5,
-    recordVersionObservers: Object.fromEntries(
-      CONNECTIONS_RECORD_TYPES.map((recordType) => [
-        recordType,
-        (record: { readonly recordType: string; readonly recordId: string }) =>
-          Effect.runPromise(recovery.observeRecordVersion(record)),
-      ]),
-    ),
   });
 
   const wait: ConnectionsOperationComposition['wait'] = (
@@ -221,6 +213,7 @@ export const makeConnectionsOperationComposition = (dependencies: {
         record: parsedRecord.data,
         lastObservedVersion: parsedVersion.data,
         durationMs: Math.min(durationMs, waitMaximumDurationMs),
+        observe: recovery.observeRecordVersion({ recordType, recordId: record.recordId }),
       });
     });
 

@@ -50,7 +50,11 @@ import {
   type WebAuthnRejection,
 } from '../contracts/webauthn.js';
 import { DEFAULT_WORKSPACE_ID } from '../identity/index.js';
-import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
+import {
+  defectOnRejection,
+  type StorageTransactionError,
+  type TransactionContext,
+} from '../resources/index.js';
 import { PAIRED_PHONE_STOP_CONTRACT, type EmergencyStop } from './emergency-stop.js';
 import { expireActionWhenDue } from './expiry.js';
 import {
@@ -353,7 +357,7 @@ export const makePairedPhoneDecisionPrograms = (
         }),
       );
       if (observed.kind !== 'observed') return observed;
-      const checked = yield* Effect.promise(() =>
+      const checked = yield* defectOnRejection(() =>
         verifyWebAuthnRegistration({
           registration: input.registration,
           expectedChallenge: observed.challenge,
@@ -518,7 +522,7 @@ export const makePairedPhoneDecisionPrograms = (
       const checked =
         confirmation === null
           ? null
-          : yield* Effect.promise(() =>
+          : yield* defectOnRejection(() =>
               verifyWebAuthnAssertion({
                 assertion: confirmation.assertion,
                 expectedChallenge: observed.challenge,
