@@ -298,6 +298,7 @@ interface Pairing {
   readonly expiresAt: number;
   readonly state: PairingStateCell;
   terminalReadAt: number;
+  storing: boolean;
   link: Link | null;
   cancelExpiry: () => void;
 }
@@ -1115,6 +1116,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         Effect.sync(() => {
           const { kind } = pairing.state.current();
           if (kind === 'confirming' || kind === 'assigned') endPairing(pairing, 'failed');
+          pairing.storing = false;
         }),
       ),
     );
@@ -1201,6 +1203,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
       if (sameCode(entry.code, entered.shown.code)) {
         const confirming: Confirming = { kind: 'confirming', shown: entered.shown };
         if (!pairing.state.advance(entered, confirming)) return;
+        pairing.storing = true;
         yield* forkTask(
           completeConfirmation(pairing, entered, confirming).pipe(
             Effect.catchTag('StorageTransactionError', (error) =>
@@ -1351,6 +1354,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
           expiresAt,
           state: pairingStateCell({ kind: 'waiting', responder: minted.responder }),
           terminalReadAt: monotonicNow(),
+          storing: false,
           link: null,
           cancelExpiry: () => {},
         };
@@ -1387,6 +1391,8 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
     const { pairingId } = pairing;
     const expiresAt = isoAt(pairing.expiresAt);
     const state = pairing.state.current();
+    if (pairing.storing && state.kind === 'ended')
+      return { kind: 'finishing', pairingId, expiresAt };
     switch (state.kind) {
       case 'waiting':
       case 'handshaking':

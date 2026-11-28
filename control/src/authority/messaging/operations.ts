@@ -512,6 +512,7 @@ export const relayPairingReadContract = {
     z.object({ pairingId }).strict(),
     z.discriminatedUnion('kind', [
       z.object({ kind: z.literal('waiting'), pairingId, expiresAt: timestamp }).strict(),
+      z.object({ kind: z.literal('finishing'), pairingId, expiresAt: timestamp }).strict(),
       z
         .object({
           kind: z.literal('awaiting_code'),

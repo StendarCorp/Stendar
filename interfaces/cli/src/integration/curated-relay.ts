@@ -452,7 +452,7 @@ const follow = (
         if (current.kind === 'malformed') return { kind: 'malformed' as const };
         showCode(runtime, current.shown, shown);
         shown = current.shown;
-      } else if (read?.kind !== 'waiting') {
+      } else if (read?.kind !== 'waiting' && read?.kind !== 'finishing') {
         const channelId = MessagingChannelIdSchema.safeParse(read?.channelId);
         if (read?.kind === 'paired' && channelId.success) {
           return { kind: 'paired' as const, channelId: channelId.data };
@@ -515,7 +515,7 @@ const pair = (
         );
         if (followed.result.reason === 'phone_kept') {
           runtime.stderr.write(
-            'The pairing failed after Stendar stored the phone, and Stendar could not remove it. Run `stendar relay devices list` and revoke the phone it lists.\n',
+            `The pairing failed after Stendar stored the phone, and Stendar could not remove it. Run \`stendar relay devices list\` and revoke the phone named ${command.name}.\n`,
           );
         }
         return rejectedExitCode;

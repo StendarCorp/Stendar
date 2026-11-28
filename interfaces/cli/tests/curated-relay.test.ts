@@ -267,15 +267,21 @@ describe('stendar relay pair', () => {
     expect(world.stderr()).toContain('The phone sent a wrong code, 2 tries left.');
   });
 
-  it('tells the person to revoke the phone when the pairing ended with the phone still stored', async () => {
+  it('waits while the daemon finishes the stored phone, then tells the person which phone to revoke when it stayed stored', async () => {
     const world = pairWith({
-      pairingReads: [awaiting(3), { kind: 'ended', pairingId, reason: 'phone_kept' }],
+      pairingReads: [
+        awaiting(3),
+        { kind: 'finishing', pairingId, expiresAt },
+        { kind: 'ended', pairingId, reason: 'phone_kept' },
+      ],
     });
 
     const exitCode = await world.run(pair);
 
     expect(exitCode).toBe(2);
-    expect(world.stderr()).toContain('Run `stendar relay devices list` and revoke the phone');
+    expect(world.stderr()).toContain(
+      'Run `stendar relay devices list` and revoke the phone named Ada phone.',
+    );
     expect(lines(world.stdout()).at(-1)).toEqual({
       kind: 'pairing-ended',
       pairingId,

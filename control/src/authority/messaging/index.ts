@@ -587,7 +587,11 @@ export type RelayPairingStartOutcome =
     };
 
 export type RelayPairingView =
-  | { readonly kind: 'waiting'; readonly pairingId: RelayPairingId; readonly expiresAt: string }
+  | {
+      readonly kind: 'waiting' | 'finishing';
+      readonly pairingId: RelayPairingId;
+      readonly expiresAt: string;
+    }
   | {
       readonly kind: 'awaiting_code';
       readonly pairingId: RelayPairingId;
