@@ -182,7 +182,8 @@ describe('docs style: the docs overview links every docs page', () => {
     expect(
       unlinkedDocsPages({
         pages: ['docs/src/content/docs/index.md', 'docs/src/content/docs/guides/über.md'],
-        overviewSource: '[bad](http://exa mple.com/)\n\n[Über](/guides/%C3%BCber/)\n',
+        overviewSource:
+          '[bad](http://exa mple.com/)\n\n[escape](/guides/%ZZ/)\n\n[Über](/guides/%C3%BCber/)\n',
       }),
     ).toEqual([]);
   });
