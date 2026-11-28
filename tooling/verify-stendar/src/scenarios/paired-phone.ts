@@ -87,7 +87,7 @@ const mailboxNotOpen = RELAY_REFUSAL_CLOSE_CODES.MAILBOX_NOT_OPEN;
 const peerWentOffline = 'offline';
 const linkPlaceholder = '[pairing link]';
 const transcriptPlaceholder = '[transcript withheld: it still held the pairing link]';
-const pairingLinkPattern = /https?:\/\/\S*#[A-Za-z0-9_-]+(?=\s)/u;
+const pairingLinkPattern = /https?:\/\/\S*#[A-Z2-7]+(?=\s)/u;
 
 export const pairingLinkIn = (terminal: string): string | undefined =>
   pairingLinkPattern.exec(terminal)?.[0];

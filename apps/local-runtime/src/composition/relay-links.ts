@@ -30,7 +30,6 @@ import {
   type RelayRefusal,
   type RelaySettings,
 } from '@stendar/control/authority/messaging';
-import { secretMaterialPaths } from '@stendar/control/contracts';
 import type {
   ActivePairedPhoneLink,
   PairedPhonePrograms,
@@ -88,7 +87,6 @@ export const RELAY_LINK_QUEUE_DEPTH = 32;
 export const PHONE_INITIATIONS_PER_MINUTE = 6;
 export const PHONE_REQUESTS_PER_MINUTE = 60;
 export const PHONE_CONTACT_WRITE_INTERVAL_MILLISECONDS = 60_000;
-export const PAIRING_LINK_MINT_ATTEMPTS = 8;
 export const PAIRING_CONFIRM_HANDSHAKE_MILLISECONDS = 30_000;
 const minuteMilliseconds = 60_000;
 const maximumBackoffExponent = 16;
@@ -104,47 +102,34 @@ export const relayReconnectDelay = (attempt: number, random: () => number): numb
       ),
   );
 
-export class PairingLinkUnavailable extends Data.TaggedError('PairingLinkUnavailable')<{
-  readonly attempts: number;
-}> {}
-
 export class RelayStaticKeyUnavailable extends Data.TaggedError('RelayStaticKeyUnavailable')<{
   readonly cause: unknown;
 }> {}
 
-export const mintPairingLink = (input: {
+const mintPairingLink = (input: {
   readonly relayUrl: string;
   readonly key: StaticKey;
   readonly runtimeTokenHash: RelayTokenHash;
   readonly randomBytes: (size: number) => Uint8Array;
-}): Effect.Effect<
-  {
-    readonly link: string;
-    readonly responder: PairingResponder;
-    readonly deviceTokenHash: RelayTokenHash;
-  },
-  PairingLinkUnavailable
-> =>
+}): Effect.Effect<{
+  readonly link: string;
+  readonly responder: PairingResponder;
+  readonly deviceTokenHash: RelayTokenHash;
+}> =>
   Effect.gen(function* () {
-    for (let attempt = 0; attempt < PAIRING_LINK_MINT_ATTEMPTS; attempt += 1) {
-      const deviceToken = createRelayToken();
-      const pairingSecret = input.randomBytes(32);
-      const link = pairingLink({
-        relayUrl: input.relayUrl,
-        deviceToken,
-        runtimeTokenHash: input.runtimeTokenHash,
-        responderKey: input.key.publicKey,
-        pairingSecret,
-      });
-      if (secretMaterialPaths(link).length === 0) {
-        const responder = createPairingResponder({ pairingSecret, staticKey: input.key });
-        pairingSecret.fill(0);
-        const deviceTokenHash = yield* Effect.promise(() => hashRelayToken(deviceToken));
-        return { link, responder, deviceTokenHash };
-      }
-      pairingSecret.fill(0);
-    }
-    return yield* new PairingLinkUnavailable({ attempts: PAIRING_LINK_MINT_ATTEMPTS });
+    const deviceToken = createRelayToken();
+    const pairingSecret = input.randomBytes(32);
+    const link = pairingLink({
+      relayUrl: input.relayUrl,
+      deviceToken,
+      runtimeTokenHash: input.runtimeTokenHash,
+      responderKey: input.key.publicKey,
+      pairingSecret,
+    });
+    const responder = createPairingResponder({ pairingSecret, staticKey: input.key });
+    pairingSecret.fill(0);
+    const deviceTokenHash = yield* Effect.promise(() => hashRelayToken(deviceToken));
+    return { link, responder, deviceTokenHash };
   });
 
 export type PairedPhoneLinkPrograms = PairedPhonePrograms & PairedPhoneDecisionPrograms;
@@ -1029,8 +1014,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
           key,
           runtimeTokenHash,
           randomBytes,
-        }).pipe(Effect.catchTag('PairingLinkUnavailable', () => Effect.succeed(null)));
-        if (minted === null) return { kind: 'link_unavailable' as const };
+        });
         for (const previous of pairings.values()) {
           if (previous.humanId === humanId) endPairing(previous, 'replaced');
         }

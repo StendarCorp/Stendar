@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { secretMaterialPaths } from '@stendar/control/contracts';
 import { RelayTokenHashSchema, RelayTokenSchema, MailboxIdSchema } from '@stendar/relay-protocol';
 import { describe, expect, it } from 'vitest';
 
@@ -53,17 +54,49 @@ const material: Extract<RuntimeMessage, { readonly type: 'decision-material' }>[
   expiresAt: '2026-11-23T12:10:00.000Z',
 };
 
-const bytesOf = (text: string): Uint8Array =>
+const base64urlBytes = (text: string): Uint8Array =>
   Uint8Array.from(atob(text.replaceAll('-', '+').replaceAll('_', '/')), (character) =>
     character.charCodeAt(0),
   );
 
+const base32Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+const bytesOf = (text: string): Uint8Array => {
+  const bits = [...text]
+    .map((character) => base32Alphabet.indexOf(character).toString(2).padStart(5, '0'))
+    .join('');
+  return Uint8Array.from({ length: Math.floor(bits.length / 8) }, (_, index) =>
+    Number.parseInt(bits.slice(index * 8, index * 8 + 8), 2),
+  );
+};
+
+const base32Of = (bytes: Uint8Array): string => {
+  const bits = [...bytes].map((byte) => byte.toString(2).padStart(8, '0')).join('');
+  return Array.from({ length: Math.ceil(bits.length / 5) }, (_, index) =>
+    base32Alphabet.charAt(Number.parseInt(bits.slice(index * 5, index * 5 + 5).padEnd(5, '0'), 2)),
+  ).join('');
+};
+
+const codeFromBytes = (bytes: Uint8Array, relayUrl: string): PairingCode => ({
+  relayUrl,
+  deviceToken: RelayTokenSchema.parse(base64urlOf(bytes.slice(1, 33))),
+  runtimeTokenHash: RelayTokenHashSchema.parse(base64urlOf(bytes.slice(33, 65))),
+  responderKey: bytes.slice(65, 97),
+  pairingSecret: bytes.slice(97, 129),
+});
+
 describe('pairing code', () => {
+  it('writes the code as unpadded RFC 4648 base32', () => {
+    expect(encodePairingCode(code)).toBe(
+      'AEQCCIRDEQSSMJZIFEVCWLBNFYXTAMJSGM2DKNRXHA4TUOZ4HU7D6YDBMJRWIZLGM5UGS2TLNRWW433QOFZHG5DVOZ3XQ6L2PN6H27T7IBAUEQ2EIVDEOSCJJJFUYTKOJ5IFCUSTKRKVMV2YLFNFWXC5LZP777X57T57V6PY673PL5HT6LY7B37O5XWOX2XJ5DT6NZPE4PRODYDXONZTULZPOJSWYYLZFZSXQYLNOBWGKLTUMVZXIL3SMVWGC6I',
+    );
+  });
+
   it('lays out version 1, the device token, the runtime token hash, the responder key, the pairing secret, then the relay URL', () => {
     const bytes = bytesOf(encodePairingCode(code));
     expect(bytes[0]).toBe(1);
-    expect(bytes.slice(1, 33)).toEqual(bytesOf(deviceToken));
-    expect(bytes.slice(33, 65)).toEqual(bytesOf(runtimeTokenHash));
+    expect(bytes.slice(1, 33)).toEqual(base64urlBytes(deviceToken));
+    expect(bytes.slice(33, 65)).toEqual(base64urlBytes(runtimeTokenHash));
     expect(bytes.slice(65, 97)).toEqual(responderKey);
     expect(bytes.slice(97, 129)).toEqual(pairingSecret);
     expect(new TextDecoder().decode(bytes.slice(129))).toBe(code.relayUrl);
@@ -75,20 +108,50 @@ describe('pairing code', () => {
 
   it('refuses a code of another version as unsupported, and a short code or a code with a non-WebSocket URL as invalid', () => {
     const bytes = bytesOf(encodePairingCode(code));
-    const rewritten = (changed: Uint8Array) =>
-      btoa(String.fromCharCode(...changed))
-        .replaceAll('+', '-')
-        .replaceAll('/', '_')
-        .replace(/=+$/u, '');
-    expect(parsePairingCode(rewritten(Uint8Array.of(2, ...bytes.slice(1))))).toEqual({
+    expect(parsePairingCode(base32Of(Uint8Array.of(2, ...bytes.slice(1))))).toEqual({
       kind: 'unsupported-version',
     });
-    expect(parsePairingCode(rewritten(bytes.slice(0, 128)))).toEqual({ kind: 'invalid' });
+    expect(parsePairingCode(base32Of(bytes.slice(0, 128)))).toEqual({ kind: 'invalid' });
     const httpUrl = new TextEncoder().encode('https://relay.example.test/relay');
-    expect(parsePairingCode(rewritten(Uint8Array.of(...bytes.slice(0, 129), ...httpUrl)))).toEqual({
+    expect(parsePairingCode(base32Of(Uint8Array.of(...bytes.slice(0, 129), ...httpUrl)))).toEqual({
       kind: 'invalid',
     });
-    expect(parsePairingCode('not base64url!')).toEqual({ kind: 'invalid' });
+    expect(parsePairingCode('not base32!')).toEqual({ kind: 'invalid' });
+  });
+
+  it('accepts only the spelling that encodePairingCode writes: no small letters and no stray bits after the last byte', () => {
+    const written = encodePairingCode(code);
+    expect(parsePairingCode(written.toLowerCase())).toEqual({ kind: 'invalid' });
+    const last = base32Alphabet.indexOf(written.at(-1) ?? '');
+    const respelled = `${written.slice(0, -1)}${base32Alphabet.charAt(last + 1)}`;
+    expect(bytesOf(respelled)).toEqual(bytesOf(written));
+    expect(parsePairingCode(respelled)).toEqual({ kind: 'invalid' });
+  });
+
+  it('writes a link in which no text looks like a secret, for fields whose base64url would spell a recovery code', () => {
+    const recoveryCodeShaped = `AQAA-${'A'.repeat(20)}-${'A'.repeat(146)}`;
+    const fields = codeFromBytes(base64urlBytes(recoveryCodeShaped), code.relayUrl);
+    expect(secretMaterialPaths(`#${recoveryCodeShaped}`)).not.toEqual([]);
+
+    const link = pairingLink(fields);
+
+    expect(secretMaterialPaths(link)).toEqual([]);
+    expect(parsePairingLink(link)).toEqual({ kind: 'pairing-code', code: fields });
+  });
+
+  it('writes no secret-looking text in links with random fields, on a hosted, a loopback and a hex-path relay address', () => {
+    const relayUrls = [
+      'wss://relay.stendar.com/relay',
+      'ws://127.0.0.1:43123/relay',
+      'wss://relay.example.test/0123456789abcdef012/relay',
+    ];
+    const flagged = relayUrls.flatMap((relayUrl) =>
+      Array.from({ length: 2_000 }, () =>
+        pairingLink(codeFromBytes(crypto.getRandomValues(new Uint8Array(129)), relayUrl)),
+      ).filter((link) => secretMaterialPaths(link).length > 0),
+    );
+
+    expect(flagged).toEqual([]);
   });
 
   it('puts the whole code in the fragment of a link to the page that the relay serves, which the browser sends in no request and that page reads', () => {

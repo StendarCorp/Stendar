@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { Effect } from 'effect';
 import { z } from 'zod';
 import { RelayRefusalCodeSchema } from '../../contracts/index.js';
+import { PAIRING_LINK_MAXIMUM_LENGTH } from '../../contracts/relay-wire.js';
 import {
   makeOperationDispatcher,
   makeOperationRegistry,
@@ -493,11 +494,11 @@ export const relayPairingStartContract = {
         .object({
           kind: z.literal('started'),
           pairingId,
-          link: z.url().max(4_096),
+          link: z.url().max(PAIRING_LINK_MAXIMUM_LENGTH),
           expiresAt: timestamp,
         })
         .strict(),
-      bareKinds(['relay_disabled', 'too_many_phones', 'link_unavailable', 'custody_unavailable']),
+      bareKinds(['relay_disabled', 'too_many_phones', 'custody_unavailable']),
     ]),
   ),
   stateEffect: { kind: 'mutation' as const },
