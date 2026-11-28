@@ -610,12 +610,40 @@
           {
             "owners": [
               {
+                "path": "ai/mcp/tests/bin/logger.test.ts",
+                "reason": "writes a program that logs and then exits at once, to show the MCP logger's records reach stderr before an abrupt exit"
+              },
+              {
                 "path": "interfaces/cli/tests/consent-pty-harness.ts",
                 "reason": "stops setup at once when it reaches the step after a consent, so the test sees the state at that step and nothing after it"
               },
               {
+                "path": "interfaces/cli/tests/curated-daemon.test.ts",
+                "reason": "writes stand-in daemon programs that exit after SIGTERM or a failed start, as the daemon does"
+              },
+              {
+                "path": "tests/integration/connection-lifecycle-harness.ts",
+                "reason": "writes a stand-in verification entry that ends with the run's exit code, as the real entry does once its output drains"
+              },
+              {
+                "path": "tests/integration/exit-policy.test.ts",
+                "reason": "holds the programs this rule must reject, as fixtures"
+              },
+              {
                 "path": "tooling/verify-stendar/tests/fake-daemon.ts",
                 "reason": "stands in for the daemon, which ends its process on SIGTERM once its listener has closed"
+              },
+              {
+                "path": "tooling/verify-stendar/tests/product-command.test.ts",
+                "reason": "writes a command that exits at once while a background process still holds its output, which is the case under test"
+              },
+              {
+                "path": "tooling/verify-stendar/tests/runner.test.ts",
+                "reason": "writes a stand-in product command that exits once it has read its answer, to drive the verifier's runner"
+              },
+              {
+                "path": "tooling/verify-stendar/tests/terminal-driver.test.ts",
+                "reason": "writes stand-in terminal programs that exit once they have read their answer, to drive the verifier's terminal driver"
               }
             ]
           }
@@ -784,10 +812,6 @@
               {
                 "path": "interfaces/cli/tests/type-ahead-terminal.test.ts",
                 "reason": "blocks the test process for longer than the quiet window to show that streamed input keeps arriving without it"
-              },
-              {
-                "path": "interfaces/cli/tests/unlock-descriptor-harness.ts",
-                "reason": "exits a stand-in process after a delay"
               },
               {
                 "path": "interfaces/cli/tests/unlock-descriptor.test.ts",

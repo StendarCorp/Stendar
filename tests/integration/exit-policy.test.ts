@@ -88,6 +88,21 @@ describe('integration: test code lets its process end by itself', () => {
     ['process.exit named by a string key', "process['exit'](2);\n"],
     ['process.exit taken as a value', 'export const stop = process.exit;\n'],
     ['exit destructured from process', 'const { exit } = process;\nexit(0);\n'],
+    ['exit destructured by assignment', 'let exit;\n({ exit } = process);\nexit(0);\n'],
+    ['process.exit through global', 'global.process.exit(1);\n'],
+    ['process named by a string key on globalThis', "globalThis['process'].exit(1);\n"],
+    ['process.exit on an alias of process', 'const host = process;\nhost.exit(0);\n'],
+    [
+      'process.exit on the default import of node:process',
+      "import host from 'node:process';\nhost.exit(0);\n",
+    ],
+    ['exit imported from node:process', "import { exit } from 'node:process';\nexit(0);\n"],
+    ['process.reallyExit', 'process.reallyExit(0);\n'],
+    ['process.abort', 'process.abort();\n'],
+    [
+      'process.exit in a program the test writes',
+      "export const program = `process.stdout.write('done');\\nprocess.exit(0);`;\n",
+    ],
   ])('rejects %s and names the owners list', (_name, source) => {
     const result = lintTestCode(source);
     expect(result.status, result.output).toBe(1);
@@ -98,6 +113,10 @@ describe('integration: test code lets its process end by itself', () => {
   it.each([
     ['an exit code set for a natural end', 'process.exitCode = 1;\n'],
     ['a usage error thrown', "throw new Error('usage: harness.ts <report path>');\n"],
+    [
+      'an exit code set in a program the test writes',
+      "export const program = 'process.exitCode = 2;';\n",
+    ],
     [
       'an exit method on a local value named process',
       'const process = { exit: (code: number) => code };\nexport const code = process.exit(0);\n',

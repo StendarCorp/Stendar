@@ -1,6 +1,21 @@
 import { listedOwner, reasonedOwnerSchema } from './owner-modules.ts';
-import { firstOption, type Node, type NodeOf, type Plugin, type SourceCode } from './plugin-api.ts';
-import { binding, unwrapped } from './scope-binding.ts';
+import {
+  firstOption,
+  type Node,
+  type NodeOf,
+  type Plugin,
+  type SourceCode,
+  type Variable,
+} from './plugin-api.ts';
+import {
+  binding,
+  globalIdentifier,
+  memberName as staticMemberName,
+  nameOrValue,
+  specifierName,
+  staticString,
+  unwrapped,
+} from './scope-binding.ts';
 
 const exitTests: ReadonlySet<unknown> = new Set(['isSuccess', 'isFailure']);
 const runCalls: ReadonlySet<unknown> = new Set(['runPromise', 'runSync', 'runFork']);
@@ -80,32 +95,34 @@ function referenceUse(identifier: Node): Use {
   return 'handed-on';
 }
 
-function globalProcess(node: Node | null | undefined, sourceCode: SourceCode): boolean {
+const processModules: ReadonlySet<unknown> = new Set(['process', 'node:process']);
+const endingMembers: ReadonlySet<unknown> = new Set(['exit', 'reallyExit', 'abort']);
+const endingCallText = /\bprocess\s*\.\s*(?:exit|reallyExit|abort)\s*\(/u;
+
+function processObject(
+  node: Node | null | undefined,
+  aliases: ReadonlySet<Variable>,
+  sourceCode: SourceCode,
+): boolean {
   const current = unwrapped(node);
-  if (current?.type === 'Identifier')
-    return current.name === 'process' && (binding(current, sourceCode)?.defs.length ?? 0) === 0;
+  if (current?.type === 'Identifier') {
+    if (globalIdentifier(current, ['process'], sourceCode)) return true;
+    const variable = binding(current, sourceCode);
+    return variable !== undefined && aliases.has(variable);
+  }
   return (
     current?.type === 'MemberExpression' &&
-    !current.computed &&
-    current.object.type === 'Identifier' &&
-    current.object.name === 'globalThis' &&
-    (binding(current.object, sourceCode)?.defs.length ?? 0) === 0 &&
-    current.property.type === 'Identifier' &&
-    current.property.name === 'process'
+    staticMemberName(current, sourceCode) === 'process' &&
+    globalIdentifier(current.object, ['globalThis', 'global'], sourceCode)
   );
 }
 
-function namedExit(node: NodeOf<'MemberExpression'>): boolean {
-  if (!node.computed) return node.property.type === 'Identifier' && node.property.name === 'exit';
-  return node.property.type === 'Literal' && node.property.value === 'exit';
-}
-
-function exitKey(node: Node): boolean {
-  return (
-    node.type === 'Property' &&
-    ((!node.computed && node.key.type === 'Identifier' && node.key.name === 'exit') ||
-      (node.key.type === 'Literal' && node.key.value === 'exit'))
-  );
+function endingKey(property: Node, sourceCode: SourceCode): boolean {
+  if (property.type !== 'Property') return false;
+  const key = property.computed
+    ? staticString(property.key, sourceCode)
+    : nameOrValue(property.key);
+  return endingMembers.has(key);
 }
 
 const plugin: Plugin = {
@@ -116,24 +133,55 @@ const plugin: Plugin = {
         type: 'problem',
         schema: [reasonedOwnerSchema],
         messages: {
-          exit: 'process.exit in test code ends the process even while a handle still keeps it alive, so a hang that the test should catch cannot show. Throw for a usage error, or set process.exitCode and let the process end by itself. A stand-in that must stop at once, such as one that imitates a crash, goes in the exit-policy owners in .oxlintrc.json with its reason. A suppression comment is not the fix.',
+          exit: 'process.exit, process.reallyExit or process.abort in test code, or in a program that test code writes, ends the process even while a handle still keeps it alive, so a hang that the test should catch cannot show. Throw for a usage error, or set process.exitCode and let the process end by itself. A stand-in that must stop at once, such as one that imitates a crash, goes in the exit-policy owners in .oxlintrc.json with its reason. A suppression comment is not the fix.',
         },
       },
       create(context) {
         if (listedOwner(firstOption(context)?.owners, context.filename)) return {};
         const sourceCode = context.sourceCode;
+        const aliases = new Set<Variable>();
+        const report = (node: Node) => context.report({ node, messageId: 'exit' });
+        const destructured = (pattern: Node, from: Node | null | undefined) => {
+          if (pattern.type !== 'ObjectPattern' || !processObject(from, aliases, sourceCode)) return;
+          if (pattern.properties.some((property) => endingKey(property, sourceCode)))
+            report(pattern);
+        };
+        const embedded = (node: Node, text: string | null | undefined) => {
+          if (typeof text === 'string' && endingCallText.test(text)) report(node);
+        };
         return {
-          MemberExpression(node) {
-            if (namedExit(node) && globalProcess(node.object, sourceCode))
-              context.report({ node, messageId: 'exit' });
+          ImportDeclaration(node) {
+            if (!processModules.has(node.source.value) || node.importKind === 'type') return;
+            for (const specifier of node.specifiers) {
+              if (specifier.type === 'ImportSpecifier') {
+                const named = specifierName(specifier.imported);
+                if (endingMembers.has(named)) report(specifier);
+                if (named !== 'default') continue;
+              }
+              for (const variable of sourceCode.getDeclaredVariables(specifier))
+                aliases.add(variable);
+            }
           },
           VariableDeclarator(node) {
+            destructured(node.id, node.init);
+            if (node.id.type === 'Identifier' && processObject(node.init, aliases, sourceCode))
+              for (const variable of sourceCode.getDeclaredVariables(node)) aliases.add(variable);
+          },
+          AssignmentExpression(node) {
+            destructured(node.left, node.right);
+          },
+          MemberExpression(node) {
             if (
-              node.id.type === 'ObjectPattern' &&
-              globalProcess(node.init, sourceCode) &&
-              node.id.properties.some(exitKey)
+              endingMembers.has(staticMemberName(node, sourceCode)) &&
+              processObject(node.object, aliases, sourceCode)
             )
-              context.report({ node, messageId: 'exit' });
+              report(node);
+          },
+          Literal(node) {
+            if (typeof node.value === 'string') embedded(node, node.value);
+          },
+          TemplateElement(node) {
+            embedded(node, node.value.cooked);
           },
         };
       },
