@@ -27,7 +27,7 @@ For a relay that you choose and run, a user-operated relay, pass its `wss:` addr
 stendar relay enable --url wss://relay.example.com/relay
 ```
 
-If the relay needs a shared secret, add `--shared-secret` to enter it at a prompt, or `--shared-secret-fd <fd>` to read it from an inherited file descriptor. A `ws:` address works only on this computer, at `127.0.0.1`, `[::1]` or `localhost`, for a test relay. The address must carry no user name, password, query or fragment. Stendar refuses an address that looks like a credential, key or recovery code, and an address whose page address would look like one, with `relay_url_invalid`.
+If the relay needs a shared secret, add `--shared-secret` to enter it at a prompt, or `--shared-secret-fd <fd>` to read it from an inherited file descriptor. A `ws:` address works only on this computer, at `127.0.0.1`, `[::1]` or `localhost`, for a test relay. The address must be at most 1,024 characters and carry no user name, password, query or fragment. Stendar refuses an address that looks like a credential, key or recovery code, and an address whose page address would look like one, with `relay_url_invalid`.
 
 For the Stendar-operated relay at `wss://relay.stendar.com/relay`, pass `--hosted`:
 
@@ -80,7 +80,7 @@ stendar relay pair --name "My phone"
 
 Any other answer cancels the pairing and prints `{"kind":"declined","cancelled":true}`, with `cancelled` false when the pairing had already ended. A pairing that nobody confirms within 10 minutes prints `pairing-expired` the same way. A pairing that ends another way prints `{"kind":"pairing-ended","pairingId","reason"}`, where `reason` is `expired`, `cancelled`, `replaced` or `failed`. Each of these exits `2`.
 
-The start exits `2` with `relay_disabled` while the relay is off, `too_many_phones` when 8 phones are already paired, `link_unavailable` when the daemon could not make a pairing link that holds no text that looks like a secret, and `custody_unavailable` when custody cannot hold the phone's relay token. The confirm exits `2` with `sas_mismatch` when the digits differ from the daemon's, `not_awaiting_confirmation` when the pairing no longer waits on the digits, and `relay_unavailable` when the phone is not on the relay, does not open its own mailbox in time, or the daemon could not read its own storage to finish the pairing. When the daemon had already stored the phone, `relay_unavailable` revokes it. So does a daemon that stops in the middle of a pairing. Run `stendar relay pair` again.
+The start exits `2` with `relay_disabled` while the relay is off, `too_many_phones` when 8 phones are already paired, and `custody_unavailable` when custody cannot hold the phone's relay token. The confirm exits `2` with `sas_mismatch` when the digits differ from the daemon's, `not_awaiting_confirmation` when the pairing no longer waits on the digits, and `relay_unavailable` when the phone is not on the relay, does not open its own mailbox in time, or the daemon could not read its own storage to finish the pairing. When the daemon had already stored the phone, `relay_unavailable` revokes it. So does a daemon that stops in the middle of a pairing. Run `stendar relay pair` again.
 
 ## Register a passkey on the phone
 

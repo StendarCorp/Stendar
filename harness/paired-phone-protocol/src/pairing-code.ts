@@ -1,4 +1,7 @@
 import {
+  PAIRING_CODE_FIELD_BYTES,
+  PAIRING_CODE_URL_OFFSET,
+  PAIRING_LINK_MAXIMUM_LENGTH,
   RELAY_URL_MAXIMUM_LENGTH,
   RELAY_URL_PATTERN,
   isLoopbackHost,
@@ -15,6 +18,7 @@ import {
 } from '@stendar/relay-protocol';
 
 export {
+  PAIRING_LINK_MAXIMUM_LENGTH,
   RELAY_URL_MAXIMUM_LENGTH,
   RELAY_URL_PATTERN,
   isLoopbackHost,
@@ -23,8 +27,8 @@ export {
 };
 
 const PAIRING_CODE_VERSION = 1;
-const FIELD_BYTES = 32;
-const URL_OFFSET = 1 + FIELD_BYTES * 4;
+const FIELD_BYTES = PAIRING_CODE_FIELD_BYTES;
+const URL_OFFSET = PAIRING_CODE_URL_OFFSET;
 const PROLOGUE_LABEL = 'stendar-paired-phone-v1';
 
 export interface PairingCode {
@@ -53,6 +57,48 @@ const fromBase64url = (text: string): Uint8Array | undefined => {
   return toBase64url(bytes) === text ? bytes : undefined;
 };
 
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+const BASE32_BITS = 5;
+const BYTE_BITS = 8;
+const BASE32_MASK = (1 << BASE32_BITS) - 1;
+
+const toBase32 = (bytes: Uint8Array): string => {
+  let text = '';
+  let buffer = 0;
+  let held = 0;
+  for (const byte of bytes) {
+    buffer = (buffer << BYTE_BITS) | byte;
+    held += BYTE_BITS;
+    while (held >= BASE32_BITS) {
+      held -= BASE32_BITS;
+      text += BASE32_ALPHABET.charAt((buffer >> held) & BASE32_MASK);
+    }
+    buffer &= (1 << held) - 1;
+  }
+  return held === 0
+    ? text
+    : text + BASE32_ALPHABET.charAt((buffer << (BASE32_BITS - held)) & BASE32_MASK);
+};
+
+const fromBase32 = (text: string): Uint8Array | undefined => {
+  if (!/^[A-Z2-7]*$/u.test(text)) return undefined;
+  const bytes = new Uint8Array(Math.floor((text.length * BASE32_BITS) / BYTE_BITS));
+  let buffer = 0;
+  let held = 0;
+  let written = 0;
+  for (const character of text) {
+    buffer = (buffer << BASE32_BITS) | BASE32_ALPHABET.indexOf(character);
+    held += BASE32_BITS;
+    if (held >= BYTE_BITS) {
+      held -= BYTE_BITS;
+      bytes[written] = (buffer >> held) & 0xff;
+      written += 1;
+    }
+    buffer &= (1 << held) - 1;
+  }
+  return toBase32(bytes) === text ? bytes : undefined;
+};
+
 const decodeField = (text: string): Uint8Array => {
   const bytes = fromBase64url(text);
   if (bytes?.length !== FIELD_BYTES) throw new RangeError('a pairing code field is 32 bytes');
@@ -72,11 +118,11 @@ export const encodePairingCode = (code: PairingCode): string => {
   bytes.set(code.responderKey, 1 + FIELD_BYTES * 2);
   bytes.set(code.pairingSecret, 1 + FIELD_BYTES * 3);
   bytes.set(url, URL_OFFSET);
-  return toBase64url(bytes);
+  return toBase32(bytes);
 };
 
 export const parsePairingCode = (text: string): PairingCodeParse => {
-  const bytes = fromBase64url(text);
+  const bytes = fromBase32(text);
   if (bytes === undefined || bytes.length === 0) return { kind: 'invalid' };
   if (bytes[0] !== PAIRING_CODE_VERSION) return { kind: 'unsupported-version' };
   if (bytes.length <= URL_OFFSET || bytes.length > URL_OFFSET + RELAY_URL_MAXIMUM_LENGTH) {
