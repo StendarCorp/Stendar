@@ -49,10 +49,7 @@ import {
 } from '../src/integration/execute.js';
 import { acquireOwnedHumanSession } from '../src/integration/human-session.js';
 import { type CuratedConnection } from '../src/integration/curated-support.js';
-import {
-  InvocationOutcomeUnknown,
-  outcomeUnknownAfter,
-} from '../src/integration/outcome-unknown.js';
+import { InvocationOutcomeUnknown, beginChange } from '../src/integration/outcome-unknown.js';
 import { builtCliProcessesAtOnce, mapWithAtMost } from './limited-concurrency.js';
 import { credentialReceiptCheck, credentialReceiptSteps } from './outcome-unknown.js';
 import { repeatAdvice } from '../../../scripts/lint/rerun-advice.ts';
@@ -2607,17 +2604,32 @@ describe('client protocol integration commands', () => {
     expect(result.err).not.toContain('may still complete');
   });
 
+  const lostAfterSending = (cause: unknown) =>
+    Effect.runPromise(
+      exitingOnTermination(
+        Effect.sync(() => {
+          const sent = beginChange(
+            { operationId: 'fixture.account.change' },
+            { abandoned: () => undefined },
+          );
+          try {
+            return sent.lostAfter(cause);
+          } finally {
+            sent.answered();
+          }
+        }),
+      ),
+    );
+
   it.each([
     { status: 429, code: 'RATE_LIMITED' },
     { status: 413, code: 'REQUEST_BODY_TOO_LARGE' },
   ] as const)(
     'classifies a $status $code sent before any handler ran as refused before the change, never as an unknown outcome',
-    ({ status, code }) => {
+    async ({ status, code }) => {
       const refusal = new ClientProtocolError({ status, code, message: 'refused before handling' });
 
-      expect(outcomeUnknownAfter(refusal, { operationId: 'fixture.account.change' })).toBe(
-        undefined,
-      );
+      expect(await lostAfterSending(refusal)).toBe(undefined);
       expect(classifyClientProtocolFailure(refusal)).toBe('refused');
     },
   );
@@ -2627,7 +2639,7 @@ describe('client protocol integration commands', () => {
     { status: 503, code: 'REQUEST_TIMEOUT' },
   ] as const)(
     'never classifies a $status $code as refused before the change, even before a connection wraps it',
-    ({ status, code }) => {
+    async ({ status, code }) => {
       const answer = new ClientProtocolError({
         status,
         code,
@@ -2636,9 +2648,7 @@ describe('client protocol integration commands', () => {
       });
 
       expect(classifyClientProtocolFailure(answer)).toBe('uncertain');
-      expect(outcomeUnknownAfter(answer, { operationId: 'fixture.account.change' })).toBeInstanceOf(
-        InvocationOutcomeUnknown,
-      );
+      expect(await lostAfterSending(answer)).toBeInstanceOf(InvocationOutcomeUnknown);
     },
   );
 
@@ -5290,6 +5300,31 @@ describe('every CLI command in the command registry, classified by what a lost a
         result: { kind: 'command-failed', code: 'ECONNRESET' },
       });
       expect(observed.err).toContain('The request was not sent, so it changed nothing.');
+      expect(observed.err).not.toContain('may still complete');
+    },
+    60_000,
+  );
+
+  it.each(
+    changes.filter(
+      (row) =>
+        row.change !== undefined && !recoveryCeremonies.some((ceremony) => ceremony === row.change),
+    ),
+  )(
+    '$command reports a failed lookup of its first change before sending it as a failure that changed nothing, never as an outcome-unknown change',
+    async ({ argv, change, reads }) => {
+      const observed = await runFirstChange({
+        argv,
+        reads,
+        onDescribe: (operationId) => {
+          if (operationId === change) throw new Error('fixture describe failed');
+        },
+        onChange: handlerThrew,
+      });
+
+      expect(observed.changed).not.toContain(change);
+      expect(observed.code, observed.err).not.toBe(6);
+      expect(observed.out).not.toContain('outcome-unknown');
       expect(observed.err).not.toContain('may still complete');
     },
     60_000,

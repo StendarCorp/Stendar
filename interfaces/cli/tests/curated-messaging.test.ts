@@ -138,6 +138,16 @@ const activeChannel = (decisionSettings: unknown) => ({
   ],
 });
 
+const asConnectionAnswers = (answer: Error, operationId: string): Error =>
+  answer instanceof InvocationOutcomeUnknown || answer instanceof ClientProtocolTransportNotSent
+    ? answer
+    : new InvocationOutcomeUnknown({
+        answer,
+        operationId,
+        idempotencyKey: undefined,
+        recoverable: false,
+      });
+
 const destroyedSocketReply = () =>
   new ClientProtocolError({
     status: 0,
@@ -295,7 +305,10 @@ const messagingWorld = (options: {
       world.calls.push({ operationId, input });
       world.events.push(`invoke:${operationId}`);
       if (operationId === options.dropReplyOf) {
-        throw options.lostReply?.(operationId) ?? destroyedSocketReply();
+        throw asConnectionAnswers(
+          options.lostReply?.(operationId) ?? destroyedSocketReply(),
+          operationId,
+        );
       }
       if (operationId === options.refuseReplyOf) {
         throw new ClientProtocolError({

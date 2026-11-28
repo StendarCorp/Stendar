@@ -203,13 +203,58 @@ const plugin: Plugin = {
         };
       },
     },
+    'uncertain-only-after-send': {
+      meta: {
+        type: 'problem',
+        schema: ownerModulesSchema,
+        messages: {
+          local:
+            'Found {{what}} outside the module that begins a change. A failure is uncertain only when the CLI began sending a change; a failed lookup before it, such as a describe, changed nothing. Begin the change with beginChange from interfaces/cli/src/integration/outcome-unknown.ts and classify its failure with lostAfter, and read any other failure with lostAnswerOf, which finds only an InvocationOutcomeUnknown that a change raised; a suppression comment is not the fix.',
+        },
+      },
+      create(context) {
+        if (ownedByConfiguredModule(context)) return {};
+        const { sourceCode } = context;
+        const classifies = (node: Node | null | undefined): boolean => {
+          const current = unwrapped(node);
+          if (current?.type !== 'CallExpression') return false;
+          const callee = unwrapped(current.callee);
+          return callee?.type === 'Identifier' && callee.name === 'classifyClientProtocolFailure';
+        };
+        const uncertain = (node: Node | null | undefined): boolean =>
+          staticString(node ?? null, sourceCode) === 'uncertain';
+        return {
+          BinaryExpression(node) {
+            if (
+              equalityOperators.has(node.operator) &&
+              ((classifies(node.left) && uncertain(node.right)) ||
+                (classifies(node.right) && uncertain(node.left)))
+            )
+              context.report({
+                node,
+                messageId: 'local',
+                data: { what: 'an uncertain classification of a failure' },
+              });
+          },
+          NewExpression(node) {
+            const callee = unwrapped(node.callee);
+            if (callee?.type === 'Identifier' && callee.name === 'InvocationOutcomeUnknown')
+              context.report({
+                node,
+                messageId: 'local',
+                data: { what: 'a new InvocationOutcomeUnknown' },
+              });
+          },
+        };
+      },
+    },
     'classify-lost-answers': {
       meta: {
         type: 'problem',
         schema: ownerModulesSchema,
         messages: {
           local:
-            'Found a check against {{what}} outside the shared lost-answer classifier. Decide whether a failed call may still have taken effect with classifyClientProtocolFailure from @stendar/client-protocol, or with outcomeUnknownAfter or outcomeUnknownAfterAttempts in interfaces/cli/src/integration/outcome-unknown.ts, then branch on InvocationOutcomeUnknown. A local check reports a lost answer as a failure or advises a rerun that can repeat the change. Move the decision into the classifier; a suppression comment is not the fix.',
+            'Found a check against {{what}} outside the shared lost-answer classifier. Decide whether a failed call may still have taken effect with classifyClientProtocolFailure from @stendar/client-protocol, or with beginChange and lostAnswerOf in interfaces/cli/src/integration/outcome-unknown.ts, then branch on InvocationOutcomeUnknown. A local check reports a lost answer as a failure or advises a rerun that can repeat the change. Move the decision into the classifier; a suppression comment is not the fix.',
         },
       },
       create(context) {

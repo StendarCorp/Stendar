@@ -28,7 +28,7 @@ import { integrationExitCodes } from './execute.js';
 import {
   advising,
   InvocationOutcomeUnknown,
-  outcomeUnknownAfter,
+  lostAnswerOf,
   outcomeUnknownStatement,
   type LostAnswerAdvice,
 } from './outcome-unknown.js';
@@ -121,7 +121,7 @@ export const revoke = (
     { credentialId },
   ).pipe(
     Effect.catch((cause) => {
-      const unknown = outcomeUnknownAfter(cause, { operationId: 'identity.credential.revoke' });
+      const unknown = lostAnswerOf(cause);
       return Effect.succeed<RevokeOutcome>(
         unknown === undefined ? { kind: 'revoke-failed' } : { kind: 'revoke-unknown', unknown },
       );

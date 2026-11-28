@@ -13,7 +13,6 @@ import {
   writeAllSync,
 } from '@stendar/control/resources/state-file';
 import {
-  beginStateChange,
   exitingOnTermination,
   reportOnCutOff,
   TerminationReceived,
@@ -65,8 +64,8 @@ import {
   advising,
   checkState,
   InvocationOutcomeUnknown,
+  beginChange,
   lostAnswerReport,
-  outcomeUnknownAfter,
   sendingChange,
   type LostAnswerAdvice,
   type LostCreate,
@@ -469,7 +468,8 @@ export const connectCuratedRuntime = (
                 );
               },
             };
-      const sent = change === undefined ? undefined : beginStateChange(change);
+      const sent =
+        changed === undefined || change === undefined ? undefined : beginChange(changed, change);
       latestChange = change ?? latestChange;
       const result = await openInstallationClient(
         endpoint,
@@ -484,7 +484,7 @@ export const connectCuratedRuntime = (
       )
         .invoke(invocation)
         .catch((cause: unknown) => {
-          throw (changed === undefined ? undefined : outcomeUnknownAfter(cause, changed)) ?? cause;
+          throw sent?.lostAfter(cause) ?? cause;
         })
         .finally(() => sent?.answered());
       const envelope = record(result);
@@ -1193,24 +1193,27 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
                     );
                     return yield* Effect.tryPromise({
                       try: async () => {
-                        const sent = beginStateChange({
-                          abandoned: (state) => {
-                            reportOutcomeUnknownFailure(runtime, {
-                              requestId: generatedRequestId(),
-                              unknown: abandonedOutcome(
-                                { operationId: 'identity.authenticator.recover' },
-                                state,
-                              ),
-                              advice: lostRecoveryCheck({
-                                human,
+                        const sent = beginChange(
+                          { operationId: 'identity.authenticator.recover' },
+                          {
+                            abandoned: (state) => {
+                              reportOutcomeUnknownFailure(runtime, {
+                                requestId: generatedRequestId(),
+                                unknown: abandonedOutcome(
+                                  { operationId: 'identity.authenticator.recover' },
+                                  state,
+                                ),
+                                advice: lostRecoveryCheck({
+                                  human,
+                                  attemptId,
+                                  keptKey:
+                                    clientKeyFd !== undefined || writeClientKeyFd !== undefined,
+                                }),
                                 attemptId,
-                                keptKey:
-                                  clientKeyFd !== undefined || writeClientKeyFd !== undefined,
-                              }),
-                              attemptId,
-                            });
+                              });
+                            },
                           },
-                        });
+                        );
                         return (
                           await openInstallationClient(endpoint)
                             .ceremony({
@@ -1232,13 +1235,13 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
                                 overrideStrengthWarning: source.acceptLoginPassphrase === true,
                               },
                             })
+                            .catch((cause: unknown) => {
+                              throw sent.lostAfter(cause) ?? cause;
+                            })
                             .finally(() => sent.answered())
                         ).payload;
                       },
-                      catch: (cause) =>
-                        outcomeUnknownAfter(cause, {
-                          operationId: 'identity.authenticator.recover',
-                        }) ?? cause,
+                      catch: (cause) => cause,
                     });
                   }),
               ),

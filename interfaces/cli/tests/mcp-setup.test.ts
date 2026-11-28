@@ -28,7 +28,6 @@ import {
   lostAnswers,
   outcomeUnknownAt,
   postHandlerAnswers,
-  transportLostAfterWrite,
   refusedBeforeHandler,
   timedOutAnswer,
   told,
@@ -536,10 +535,7 @@ describe('stendar mcp setup credential file', () => {
       const daemon = fakeDaemon({
         failAt: {
           operationId: 'identity.credential.revoke',
-          failure: (operationId) =>
-            answer.code === 'CONNECTION_LOST'
-              ? transportLostAfterWrite()
-              : outcomeUnknownAt(answer, operationId, undefined, false),
+          failure: (operationId) => outcomeUnknownAt(answer, operationId, undefined, false),
         },
       });
 

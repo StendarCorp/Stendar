@@ -47,7 +47,7 @@ import {
 } from '@stendar/control/lifecycle';
 import { OperationLifecycleSchema, OperationStateEffectSchema } from '@stendar/control/contracts';
 import { runtimeInstanceId } from '@stendar/control/resources';
-import { beginStateChange, TerminationReceived } from '@stendar/control/resources/termination';
+import { TerminationReceived } from '@stendar/control/resources/termination';
 import { Cause, Effect } from 'effect';
 import { locateInstallationEndpoint, type InstallationEndpoint } from './endpoints.js';
 import type { HostFacts } from './host-platform.js';
@@ -63,7 +63,8 @@ import { acquireOwnedHumanSession, humanSessionCredential } from './human-sessio
 import {
   InvocationOutcomeUnknown,
   abandonedOutcome,
-  outcomeUnknownAfter,
+  beginChange,
+  type ChangedOperation,
   outcomeUnknownResult,
   outcomeUnknownStatement,
   type LostAnswerAdvice,
@@ -837,7 +838,7 @@ export const changedOperation = (
   operationId: string,
   described: unknown,
   idempotencyKey: string | undefined,
-): Parameters<typeof outcomeUnknownAfter>[1] | undefined => {
+): ChangedOperation | undefined => {
   const artifact =
     isRecord(described) && isRecord(described.artifact) ? described.artifact : undefined;
   const stateEffect = OperationStateEffectSchema.safeParse(artifact?.stateEffect);
@@ -932,7 +933,7 @@ const continueWithSecret = (input: {
           : input.dispatchCommand.kind === 'query'
             ? input.dispatchCommand.request.queryKind
             : undefined;
-      let changed: Parameters<typeof outcomeUnknownAfter>[1] | undefined;
+      let changed: ChangedOperation | undefined;
       if (describedOperationId !== undefined) {
         const operationId = describedOperationId;
         const describeRequestId = generatedRequestId();
@@ -990,7 +991,7 @@ const continueWithSecret = (input: {
       const sent =
         changing === undefined
           ? undefined
-          : beginStateChange({
+          : beginChange(changing, {
               abandoned: (state) => {
                 reportOutcomeUnknownFailure(input.runtime, {
                   requestId: input.requestId,
@@ -1003,8 +1004,7 @@ const continueWithSecret = (input: {
       const dispatched = yield* Effect.tryPromise({
         try: () =>
           settleDispatch(input.endpoint, credential, input.dispatchCommand, {
-            unknownOf: (cause) =>
-              changed === undefined ? undefined : outcomeUnknownAfter(cause, changed),
+            unknownOf: (cause) => sent?.lostAfter(cause),
             requestId: () => input.requestId,
           }).finally(() => sent?.answered()),
         catch: (cause) => cause,

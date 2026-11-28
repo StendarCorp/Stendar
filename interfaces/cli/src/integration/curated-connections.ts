@@ -30,7 +30,7 @@ import {
   text,
 } from './curated-support.js';
 import { automationRequested } from './login-passphrase.js';
-import { knowing, outcomeUnknownAfterAttempts } from './outcome-unknown.js';
+import { knowing, lostAmong } from './outcome-unknown.js';
 import { agentComputerBrowserAdvice, onAgentComputer } from './agent-computer.js';
 
 type SettlementChoice = 'USD' | 'USDC' | 'detect';
@@ -719,15 +719,10 @@ const durableCall = (
 ): Effect.Effect<unknown, unknown> => {
   const identity = durableIdentity(prefix);
   const input = { ...identity, ...fields };
-  const lost = { operationId, idempotencyKey: identity.idempotencyKey, recoverable: true };
   const attempt = changeState(connection, succeededOrReported, operationId, input, identity);
   return attempt.pipe(
     Effect.catch((first) =>
-      attempt.pipe(
-        Effect.catch((second) =>
-          Effect.fail(outcomeUnknownAfterAttempts([second, first], lost) ?? second),
-        ),
-      ),
+      attempt.pipe(Effect.catch((second) => Effect.fail(lostAmong([second, first]) ?? second))),
     ),
   );
 };

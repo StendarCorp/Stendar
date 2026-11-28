@@ -7,7 +7,12 @@ import {
 } from '@stendar/client-protocol';
 import { challengeLifetimeMilliseconds } from '@stendar/control/identity/sessions/assembly';
 import { Effect } from 'effect';
-import { TerminationReceived, type ChangeState } from '@stendar/control/resources/termination';
+import {
+  beginStateChange,
+  TerminationReceived,
+  type ChangeState,
+  type StateChange,
+} from '@stendar/control/resources/termination';
 
 export type OutcomeUnknownCode =
   | ProtocolErrorCode
@@ -107,7 +112,7 @@ const withContext = (
   });
 };
 
-export const outcomeUnknownAfter = (
+const lostAfterSending = (
   cause: unknown,
   operation: {
     readonly operationId: string;
@@ -126,8 +131,28 @@ export const outcomeUnknownAfter = (
   });
 };
 
+export type ChangedOperation = Parameters<typeof lostAfterSending>[1];
+
+export interface ChangeInFlight {
+  readonly answered: () => void;
+  readonly lostAfter: (cause: unknown) => InvocationOutcomeUnknown | undefined;
+}
+
+export const beginChange = (operation: ChangedOperation, change: StateChange): ChangeInFlight => {
+  const sent = beginStateChange(change);
+  return {
+    answered: () => {
+      sent.answered();
+    },
+    lostAfter: (cause) => lostAfterSending(cause, operation),
+  };
+};
+
+export const lostAnswerOf = (cause: unknown): InvocationOutcomeUnknown | undefined =>
+  cause instanceof InvocationOutcomeUnknown ? cause : undefined;
+
 export const abandonedOutcome = (
-  operation: Parameters<typeof outcomeUnknownAfter>[1],
+  operation: ChangedOperation,
   state: ChangeState,
 ): InvocationOutcomeUnknown =>
   new InvocationOutcomeUnknown({
@@ -218,7 +243,7 @@ export const reportingLostAnswers =
     );
 
 export const sendingChange = (
-  operation: Parameters<typeof outcomeUnknownAfter>[1],
+  operation: ChangedOperation,
 ): ((state: ChangeState) => LostAnswerReport & { readonly unknown: InvocationOutcomeUnknown }) => {
   const scopes = [...commandScopes];
   return (state) => {
@@ -234,12 +259,9 @@ export const sendingChange = (
   };
 };
 
-export const outcomeUnknownAfterAttempts = (
-  failures: readonly unknown[],
-  operation: Parameters<typeof outcomeUnknownAfter>[1],
-): InvocationOutcomeUnknown | undefined => {
+export const lostAmong = (failures: readonly unknown[]): InvocationOutcomeUnknown | undefined => {
   const unknowns = failures.flatMap((failure) => {
-    const unknown = outcomeUnknownAfter(failure, operation);
+    const unknown = lostAnswerOf(failure);
     return unknown === undefined ? [] : [unknown];
   });
   return unknowns.find((unknown) => unknown.code !== 'CONNECTION_LOST') ?? unknowns[0];

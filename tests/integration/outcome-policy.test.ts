@@ -104,7 +104,7 @@ describe('integration: lost answers classified only by the shared classifier', (
       "export const lost = (error: { code: string }) => error.code === 'REQUEST_TIMEOUT';",
     );
     expect(result.output).toContain('classifyClientProtocolFailure');
-    expect(result.output).toContain('outcomeUnknownAfter');
+    expect(result.output).toContain('beginChange');
     expect(result.output).toContain('a suppression comment is not the fix');
   });
 
@@ -288,6 +288,45 @@ describe('integration: lost-answer advice never makes a rerun conditional', () =
     const result = lintFixture(
       "export const advice = 'Run the command again only if the change does not show.';",
       'control/src',
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+});
+
+describe('integration: only a change the CLI began sending is classified as uncertain', () => {
+  const sendRule = 'outcome-policy(uncertain-only-after-send)';
+
+  it.each([
+    [
+      'an uncertain classification of a failure',
+      "import { classifyClientProtocolFailure } from '@stendar/client-protocol'; export const lost = (cause: unknown) => classifyClientProtocolFailure(cause) === 'uncertain';",
+    ],
+    [
+      'an uncertain classification compared from the left',
+      "import { classifyClientProtocolFailure } from '@stendar/client-protocol'; export const lost = (cause: unknown) => 'uncertain' !== classifyClientProtocolFailure(cause);",
+    ],
+    [
+      'a new InvocationOutcomeUnknown',
+      "import { InvocationOutcomeUnknown } from './outcome-unknown.js'; export const lost = (cause: unknown) => new InvocationOutcomeUnknown({ answer: cause, operationId: 'x', idempotencyKey: undefined, recoverable: false });",
+    ],
+  ])('rejects %s in a command', (_name, source) => {
+    const result = lintFixture(source);
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain(sendRule);
+  });
+
+  it('names beginChange and lostAnswerOf and refuses suppression as the fix', () => {
+    const result = lintFixture(
+      "import { classifyClientProtocolFailure } from '@stendar/client-protocol'; export const lost = (cause: unknown) => classifyClientProtocolFailure(cause) === 'uncertain';",
+    );
+    expect(result.output).toContain('beginChange');
+    expect(result.output).toContain('lostAnswerOf');
+    expect(result.output).toContain('a suppression comment is not the fix');
+  });
+
+  it('accepts a refused classification in a command', () => {
+    const result = lintFixture(
+      "import { classifyClientProtocolFailure } from '@stendar/client-protocol'; export const refused = (cause: unknown) => classifyClientProtocolFailure(cause) === 'refused';",
     );
     expect(result.status, result.output).toBe(0);
   });
