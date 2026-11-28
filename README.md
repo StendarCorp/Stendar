@@ -168,6 +168,8 @@ Stendar is open source. The runtime is licensed under the GNU Affero General Pub
 
 Copyright 2026 Stendar Corp. and contributors.
 
+Stendar is a trademark of Stendar Corp. The [trademark policy](https://stendar.com/legal/trademark-policy) says how you may use the name, including for a fork or a connector.
+
 ## Contribute
 
 Development happens in the public repository [StendarCorp/Stendar](https://github.com/StendarCorp/Stendar). Its GitHub releases carry the builds: nightly builds are prereleases tagged from `main`, and stable builds are tagged releases. [CONTRIBUTING.md](https://github.com/StendarCorp/Stendar/blob/main/CONTRIBUTING.md) says which contributions are open, where to send a pull request, and how to sign the contributor licence agreement.
