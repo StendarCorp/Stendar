@@ -4,7 +4,6 @@ import process from 'node:process';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   appendFileSync,
-  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -488,6 +487,10 @@ export function parseArguments(argv: readonly string[]): CoverageOptions {
       throw new Error(`Unknown option ${name}. ${usage}`);
     }
   }
+  if (options.saveMaps !== null && options.out !== null)
+    throw new Error(
+      '--save-maps writes no report, so it takes no --out. Save maps with --save-maps DIR, then report with --maps DIR --out REPORT.',
+    );
   if (options.collect && options.maps !== null)
     throw new Error(
       '--maps reads maps that an earlier --save-maps run wrote, so it cannot follow --collect. Collect with --save-maps DIR, then report with --maps DIR.',
@@ -497,6 +500,19 @@ export function parseArguments(argv: readonly string[]): CoverageOptions {
 
 const coverageMapPath = (root: string, pkg: WorkspacePackage): string =>
   join(root, pkg.path, 'coverage', 'coverage-final.json');
+
+const withFileKeys = (
+  coverage: Readonly<Record<string, unknown>>,
+  key: (file: string) => string,
+): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.entries(coverage).map(([file, data]) => [
+      key(file),
+      typeof data === 'object' && data !== null && 'path' in data
+        ? { ...data, path: key(file) }
+        : data,
+    ]),
+  );
 
 function trackedSourceFiles(repoRoot: string, packages: readonly WorkspacePackage[]): string[] {
   const output = execFileSync(
@@ -536,22 +552,32 @@ export function run({
   for (const pkg of packages) {
     const file = coverageMapPath(mapsRoot, pkg);
     if (existsSync(file)) {
+      const coverage = Schema.decodeUnknownSync(coverageFileSchema, {
+        onExcessProperty: 'preserve',
+      })(JSON.parse(readFileSync(file, 'utf8')));
       coverageMaps.push({
         path: pkg.path,
         coverage: Schema.decodeUnknownSync(coverageFileSchema, { onExcessProperty: 'preserve' })(
-          JSON.parse(readFileSync(file, 'utf8')),
+          withFileKeys(coverage, (key) => resolve(repoRoot, key)),
         ),
       });
       if (options.saveMaps !== null) {
         const saved = coverageMapPath(resolve(repoRoot, options.saveMaps), pkg);
         mkdirSync(dirname(saved), { recursive: true });
-        copyFileSync(file, saved);
+        writeFileSync(
+          saved,
+          JSON.stringify(
+            withFileKeys(coverage, (key) => relative(repoRoot, key).split(sep).join('/')),
+          ),
+        );
       }
     }
   }
   if (coverageMaps.length === 0) {
     throw new Error(
-      'No package wrote coverage/coverage-final.json. Run with --collect, or run Vitest with the flags in COVERAGE_FLAGS first.',
+      options.maps === null
+        ? 'No package wrote coverage/coverage-final.json. Run with --collect, or run Vitest with the flags in COVERAGE_FLAGS first.'
+        : `No package map under ${options.maps}. Pass the directory that a --save-maps run wrote.`,
     );
   }
   if (options.saveMaps !== null) return { markdown: '', exitCode };

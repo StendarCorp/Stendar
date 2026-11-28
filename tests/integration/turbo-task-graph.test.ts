@@ -212,6 +212,28 @@ describe('turbo workspace task graph', () => {
     );
   });
 
+  it('reports nightly coverage from the saved maps of every build-test leg by name, so a leg that saved none fails the report', () => {
+    const legs = stringList(
+      at(ciWorkflow(), ['jobs', 'build-test', 'strategy', 'matrix', 'packages']),
+      'jobs.build-test.strategy.matrix.packages',
+    );
+    const artifactNames = (jobName: string, action: string): readonly unknown[] => {
+      const steps = at(ciWorkflow(), ['jobs', jobName, 'steps']);
+      if (!Array.isArray(steps)) throw new Error(`jobs.${jobName}.steps must be a list`);
+      return steps
+        .filter((step: unknown) => String(at(step, ['uses'])).startsWith(`actions/${action}@`))
+        .map((step: unknown) => at(step, ['with', 'name']));
+    };
+
+    expect(artifactNames('build-test', 'upload-artifact')).toContain(
+      'coverage-maps-${{ strategy.job-index }}',
+    );
+    expect(artifactNames('coverage-baseline', 'download-artifact')).toEqual(
+      legs.map((_, index) => `coverage-maps-${index}`),
+    );
+    expect(at(ciWorkflow(), ['jobs', 'coverage-baseline', 'needs'])).toBe('build-test');
+  });
+
   it('forwards every variable a test job sets to the turbo test task that job runs', () => {
     const stripped = TEST_TASK_OF_JOB.flatMap(([jobName, taskName]) => {
       const variables = jobVariables(jobName);

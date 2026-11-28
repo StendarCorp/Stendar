@@ -253,7 +253,24 @@ describe('coverage baseline', () => {
     );
   });
 
-  it('reports one baseline from maps that separate runs saved, as if one run had collected them all', () => {
+  it('refuses a report directory beside --save-maps, because saving maps writes no report', () => {
+    expect(() => parseArguments(['--save-maps', 'maps', '--out', 'report'])).toThrow(
+      '--save-maps writes no report',
+    );
+  });
+
+  it('names the --save-maps run when a --maps directory holds no map', () => {
+    const empty = mkdtempSync(join(tmpdir(), 'stendar-coverage-empty-'));
+    try {
+      expect(() =>
+        run({ argv: ['--maps', empty], env: {}, repoRoot: resolve(import.meta.dirname, '../..') }),
+      ).toThrow('Pass the directory that a --save-maps run wrote');
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
+  });
+
+  it('reports one baseline from maps that separate runs saved by repository path, as if one run had collected them all', () => {
     const scratch = mkdtempSync(join(tmpdir(), 'stendar-coverage-maps-'));
     const workspace = resolve(import.meta.dirname, '../..');
     const sourceFile = 'control/src/actions/assembly.ts';
@@ -294,10 +311,13 @@ describe('coverage baseline', () => {
       const report = run({ argv: ['--maps', merged, '--out', out], env: {}, repoRoot: workspace });
 
       expect(report.exitCode).toBe(0);
-      expect(existsSync(join(merged, 'control', 'coverage', 'coverage-final.json'))).toBe(true);
       expect(existsSync(join(merged, 'interfaces/cli', 'coverage', 'coverage-final.json'))).toBe(
         true,
       );
+      const savedControlMap: unknown = JSON.parse(
+        readFileSync(join(merged, 'control', 'coverage', 'coverage-final.json'), 'utf8'),
+      );
+      expect(savedControlMap).toEqual({ [sourceFile]: matching.anything() });
       const baseline: unknown = JSON.parse(
         readFileSync(join(out, 'coverage-baseline.json'), 'utf8'),
       );

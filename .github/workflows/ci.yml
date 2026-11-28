@@ -703,7 +703,7 @@ jobs:
   coverage-baseline:
     name: Coverage baseline
     needs: build-test
-    if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.coverage) }}
+    if: ${{ !cancelled() && needs.build-test.result != 'skipped' && (github.event_name == 'schedule' || inputs.coverage) }}
     runs-on: ubuntu-slim
     permissions:
       contents: read
@@ -727,12 +727,17 @@ jobs:
       - name: Install report tools
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
 
-      - name: Download coverage maps
+      - name: Download the coverage maps of build-test leg 0
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: coverage-maps-*
+          name: coverage-maps-0
           path: ${{ runner.temp }}/coverage-maps
-          merge-multiple: true
+
+      - name: Download the coverage maps of build-test leg 1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: coverage-maps-1
+          path: ${{ runner.temp }}/coverage-maps
 
       - name: Report coverage across every package's unit tests
         run: node scripts/ci/coverage-baseline.ts --maps "$RUNNER_TEMP/coverage-maps" --out "$RUNNER_TEMP/coverage-baseline"
