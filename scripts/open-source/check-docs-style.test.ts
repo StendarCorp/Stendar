@@ -306,6 +306,8 @@ describe('docs style: links to the docs site use the address that the site setti
         urlOf('docs.stendar.com', '/guides/mcp/'),
         urlOf('starlight.astro.build', '/getting-started/'),
         urlOf('github.com', '/StendarCorp/Stendar/blob/main/README.md'),
+        urlOf('github.com', '/withastro/starlight/tree/main/docs/src/content/docs'),
+        urlOf('github.com', '/someone/fork/blob/main/docs/src/content/docs/guides/mcp.md'),
         urlOf('example.com', '/guides/mcp/'),
         urlOf('docs.invalid', '/guides/mcp/'),
       ),
@@ -344,22 +346,42 @@ describe('docs style: links to the docs site use the address that the site setti
     ]);
   });
 
-  it('refuses a link to the source of a docs page on GitHub, and names the page on the docs site', () => {
+  it('refuses a link to the source of a docs page in the Stendar repository on GitHub, and names the page on the docs site without its GitHub anchor', () => {
     expect(
       linksIn(
-        urlOf('github.com', '/StendarCorp/Stendar/blob/main/docs/src/content/docs/guides/mcp.md'),
-        urlOf('github.com', '/StendarCorp/Stendar/tree/main/docs/src/content/docs'),
+        urlOf(
+          'github.com',
+          '/StendarCorp/Stendar/blob/main/docs/src/content/docs/guides/mcp.md#L10',
+        ),
+        urlOf('github.com', '/stendarcorp/stendar/tree/main/docs/src/content/docs'),
         urlOf('github.com', '/StendarCorp/Stendar/blob/main/docs/astro.config.ts'),
       ),
     ).toEqual([
       {
         line: 1,
         message: matching.stringContaining(
-          `links the source of the docs page /guides/mcp/ on GitHub; link ${urlOf('docs.stendar.com', '/guides/mcp/')} instead`,
+          `links the source of the docs page /guides/mcp/ on GitHub; link ${urlOf('docs.stendar.com', '/guides/mcp/')} instead,`,
         ),
       },
       { line: 2, message: matching.stringContaining('the docs page / on GitHub') },
     ]);
+  });
+
+  it('leaves the punctuation that ends a sentence or wraps emphasis out of the link, so the advice names a real page', () => {
+    expect(linksIn(`_${urlOf('stendar-docs.pages.dev', '/guides/mcp/')}_~.`)).toEqual([
+      {
+        line: 1,
+        message: matching.stringContaining(
+          `link ${urlOf('docs.stendar.com', '/guides/mcp/')} instead,`,
+        ),
+      },
+    ]);
+  });
+
+  it('reads a link that holds a long run of punctuation in linear time', () => {
+    const started = performance.now();
+    expect(linksIn(`${urlOf('elsewhere.dev', '/a')}${'.'.repeat(200_000)}b`)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 
   it('refuses the docs site over plain http', () => {
@@ -419,6 +441,13 @@ describe('docs style: links to the docs site use the address that the site setti
         message: matching.stringContaining('a Cloudflare Pages address'),
       },
     ]);
+  });
+
+  it('skips a tracked file whose folder the working tree replaced with a file', () => {
+    const root = repositoryWith({ ...siteConfiguration, ...linkedRepository, 'sub/f.txt': 'x\n' });
+    rmSync(join(root, 'sub'), { recursive: true });
+    writeFileSync(join(root, 'sub'), 'now a file\n');
+    expect(findDocsStyleViolations(root).map(({ file }) => file)).toEqual(['src/connector.ts']);
   });
 
   it('fails when docs pages are tracked without the site configuration', () => {

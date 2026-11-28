@@ -183,10 +183,11 @@ const pagesConfig = 'docs/wrangler.toml';
 const configuredSite = /^\s*site:\s*(?<quote>['"])(?<site>[^'"]+)\k<quote>,?\s*$/mu;
 const pagesProject = /^name\s*=\s*"(?<name>[^"]+)"\s*$/mu;
 const linkedAddress = /https?:\/\/[^\s"'`<>()[\]{}\\|^]+/giu;
-const trailingPunctuation = /[.,;:!?*]+$/u;
+const trailingPunctuation = new Set(['.', ',', ';', ':', '!', '?', '*', '_', '~']);
 const exampleHosts = /(?:^|\.)(?:example\.(?:com|net|org)|example|invalid|test|localhost)$/u;
+const sourceRepository = 'stendarcorp/stendar';
 const docsSourceOnGitHub =
-  /^\/[^/]+\/[^/]+\/(?:blob|tree)\/[^/]+\/(?<file>docs\/src\/content\/docs(?:\/[^?#]*)?)$/u;
+  /^\/(?<repository>[^/]+\/[^/]+)\/(?:blob|tree)\/[^/]+\/(?<file>docs\/src\/content\/docs(?:\/[^?#]*)?)$/u;
 const ownedBy = `the address that the \`site\` setting in ${siteConfig} owns`;
 
 interface DocsAddress {
@@ -235,10 +236,29 @@ const isHostOrSubdomain = (host: string, parent: string): boolean =>
   host === parent || host.endsWith(`.${parent}`);
 
 function sourceRoute(url: URL, pages: DocsPages): string | undefined {
-  const file = docsSourceOnGitHub.exec(decodedPath(url))?.groups?.['file']?.replace(/\/$/u, '');
+  const groups = docsSourceOnGitHub.exec(decodedPath(url))?.groups;
+  if (groups?.['repository']?.toLowerCase() !== sourceRepository) return undefined;
+  const file = groups['file']?.replace(/\/$/u, '');
   if (file === undefined) return undefined;
   if (file === docsPages.replace(/\/$/u, '')) return '/';
   return pages.files.has(file) ? pageRoute(file) : undefined;
+}
+
+function withoutTrailingPunctuation(target: string): string {
+  let end = target.length;
+  while (end > 0 && trailingPunctuation.has(target.charAt(end - 1))) end -= 1;
+  return target.slice(0, end);
+}
+
+function isFileAt(path: string): boolean {
+  try {
+    return lstatSync(path).isFile();
+  } catch (error) {
+    if (error instanceof Error && 'code' in error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+    }
+    throw error;
+  }
 }
 
 function addressViolation({
@@ -250,10 +270,10 @@ function addressViolation({
   readonly pages: DocsPages;
   readonly target: string;
 }): string | undefined {
-  const url = URL.parse(target.replace(trailingPunctuation, ''));
+  const url = URL.parse(withoutTrailingPunctuation(target));
   if (url === null || exampleHosts.test(url.hostname)) return undefined;
-  const owned = (path: string): string =>
-    `link ${site.origin}${path}${url.hash} instead, ${ownedBy}`;
+  const owned = (path: string, hash = url.hash): string =>
+    `link ${site.origin}${path}${hash} instead, ${ownedBy}`;
   if (url.host === site.host) {
     return url.protocol === site.protocol
       ? undefined
@@ -266,7 +286,7 @@ function addressViolation({
     const route = sourceRoute(url, pages);
     return route === undefined
       ? undefined
-      : `links the source of the docs page ${route} on GitHub; ${owned(route)}`;
+      : `links the source of the docs page ${route} on GitHub; ${owned(route, '')}`;
   }
   const route = routeOf(url);
   return isHostOrSubdomain(url.hostname, siteFamily) && route !== '/' && pages.routes.has(route)
@@ -289,7 +309,7 @@ export function misaddressedDocsLinks({ address, pages, texts }: AddressedTexts)
 
 function trackedTexts(root: string): DocsSource[] {
   return trackedFiles(root, []).flatMap((file) => {
-    if (lstatSync(join(root, file), { throwIfNoEntry: false })?.isFile() !== true) return [];
+    if (!isFileAt(join(root, file))) return [];
     const bytes = readFileSync(join(root, file));
     return bytes.includes(0) ? [] : [{ file, source: bytes.toString('utf8') }];
   });
