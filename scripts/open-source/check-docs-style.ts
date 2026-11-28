@@ -118,10 +118,6 @@ function trackedFiles(root: string, patterns: readonly string[]): string[] {
     .filter((file) => file !== '');
 }
 
-function readTracked(root: string, file: string): string {
-  return trackedFiles(root, [file]).includes(file) ? readFileSync(join(root, file), 'utf8') : '';
-}
-
 function trackedProse(root: string): string[] {
   return trackedFiles(root, ['*.md', '*.mdx']).filter(
     (file) => !skippedPrefixes.some((prefix) => file.startsWith(prefix)),
@@ -141,13 +137,17 @@ function pageRoute(file: string): string {
 
 const overviewOrigin = 'https://overview.invalid';
 
-function routeOf(url: URL): string {
-  let path = url.pathname;
+function decodedPath(url: URL): string {
   try {
-    path = decodeURI(url.pathname);
+    return decodeURI(url.pathname);
   } catch (error) {
-    if (!(error instanceof URIError)) throw error;
+    if (error instanceof URIError) return url.pathname;
+    throw error;
   }
+}
+
+function routeOf(url: URL): string {
+  const path = decodedPath(url);
   return path.endsWith('/') ? path : `${path}/`;
 }
 
@@ -180,15 +180,19 @@ export function unlinkedDocsPages({ pages, overviewSource }: OverviewLinks): Sty
 
 const siteConfig = 'docs/astro.config.ts';
 const pagesConfig = 'docs/wrangler.toml';
-const configuredSite = /^\s*site: '(?<site>[^']+)',$/mu;
-const pagesProject = /^name = "(?<name>[^"]+)"$/mu;
-const linkedAddress = /https?:\/\/[^\s"'`<>()[\]{}\\|^]+/gu;
+const configuredSite = /^\s*site:\s*(?<quote>['"])(?<site>[^'"]+)\k<quote>,?\s*$/mu;
+const pagesProject = /^name\s*=\s*"(?<name>[^"]+)"\s*$/mu;
+const linkedAddress = /https?:\/\/[^\s"'`<>()[\]{}\\|^]+/giu;
 const trailingPunctuation = /[.,;:!?*]+$/u;
 const exampleHosts = /(?:^|\.)(?:example\.(?:com|net|org)|example|invalid|test|localhost)$/u;
+const docsSourceOnGitHub =
+  /^\/[^/]+\/[^/]+\/(?:blob|tree)\/[^/]+\/(?<file>docs\/src\/content\/docs(?:\/[^?#]*)?)$/u;
+const ownedBy = `the address that the \`site\` setting in ${siteConfig} owns`;
 
 interface DocsAddress {
   readonly site: URL;
   readonly pagesHost: string;
+  readonly siteFamily: string;
 }
 
 export function docsAddress({
@@ -211,7 +215,9 @@ export function docsAddress({
       `${pagesConfig} names no Cloudflare Pages project, so links to its pages.dev address could not be found; restore its name line`,
     );
   }
-  return { site: url, pagesHost: `${name}.pages.dev` };
+  const labels = url.hostname.split('.');
+  const siteFamily = labels.length > 2 ? labels.slice(1).join('.') : url.hostname;
+  return { site: url, pagesHost: `${name}.pages.dev`, siteFamily };
 }
 
 interface AddressedTexts {
@@ -220,35 +226,60 @@ interface AddressedTexts {
   readonly texts: readonly DocsSource[];
 }
 
+interface DocsPages {
+  readonly files: ReadonlySet<string>;
+  readonly routes: ReadonlySet<string>;
+}
+
+const isHostOrSubdomain = (host: string, parent: string): boolean =>
+  host === parent || host.endsWith(`.${parent}`);
+
+function sourceRoute(url: URL, pages: DocsPages): string | undefined {
+  const file = docsSourceOnGitHub.exec(decodedPath(url))?.groups?.['file']?.replace(/\/$/u, '');
+  if (file === undefined) return undefined;
+  if (file === docsPages.replace(/\/$/u, '')) return '/';
+  return pages.files.has(file) ? pageRoute(file) : undefined;
+}
+
 function addressViolation({
-  address: { site, pagesHost },
-  routes,
+  address: { site, pagesHost, siteFamily },
+  pages,
   target,
 }: {
   readonly address: DocsAddress;
-  readonly routes: ReadonlySet<string>;
+  readonly pages: DocsPages;
   readonly target: string;
 }): string | undefined {
   const url = URL.parse(target.replace(trailingPunctuation, ''));
-  if (url === null || url.host === site.host || exampleHosts.test(url.hostname)) return undefined;
-  const path = decodeURI(url.pathname);
-  const route = path.endsWith('/') ? path : `${path}/`;
-  const owner = `link ${new URL(route, site).href} instead, the address that site in ${siteConfig} owns`;
-  if (url.host === pagesHost || url.host.endsWith(`.${pagesHost}`)) {
-    return `links ${url.origin}, a Cloudflare Pages address of the docs site; ${owner}`;
+  if (url === null || exampleHosts.test(url.hostname)) return undefined;
+  const owned = (path: string): string =>
+    `link ${site.origin}${path}${url.hash} instead, ${ownedBy}`;
+  if (url.host === site.host) {
+    return url.protocol === site.protocol
+      ? undefined
+      : `links the docs site over ${url.protocol.replace(':', '')}; ${owned(url.pathname)}`;
   }
-  return route !== '/' && routes.has(route)
-    ? `links the docs page ${route} on ${url.host}; ${owner}`
+  if (isHostOrSubdomain(url.host, pagesHost)) {
+    return `links ${url.origin}, a Cloudflare Pages address of the docs site; ${owned(url.pathname)}`;
+  }
+  if (url.hostname === 'github.com') {
+    const route = sourceRoute(url, pages);
+    return route === undefined
+      ? undefined
+      : `links the source of the docs page ${route} on GitHub; ${owned(route)}`;
+  }
+  const route = routeOf(url);
+  return isHostOrSubdomain(url.hostname, siteFamily) && route !== '/' && pages.routes.has(route)
+    ? `links the docs page ${route} on ${url.host}; ${owned(route)}`
     : undefined;
 }
 
 export function misaddressedDocsLinks({ address, pages, texts }: AddressedTexts): StyleViolation[] {
-  const routes = new Set(
-    pages.filter((page) => page.startsWith(docsPages)).map((page) => pageRoute(page)),
-  );
+  const files = new Set(pages.filter((page) => page.startsWith(docsPages)));
+  const docs = { files, routes: new Set([...files].map((page) => pageRoute(page))) };
   return texts.flatMap(({ file, source }) =>
     [...source.matchAll(linkedAddress)].flatMap((match) => {
-      const message = addressViolation({ address, routes, target: match[0] });
+      const message = addressViolation({ address, pages: docs, target: match[0] });
       return message === undefined
         ? []
         : [{ file, line: source.slice(0, match.index).split('\n').length, message }];
@@ -258,9 +289,25 @@ export function misaddressedDocsLinks({ address, pages, texts }: AddressedTexts)
 
 function trackedTexts(root: string): DocsSource[] {
   return trackedFiles(root, []).flatMap((file) => {
-    if (!lstatSync(join(root, file)).isFile()) return [];
+    if (lstatSync(join(root, file), { throwIfNoEntry: false })?.isFile() !== true) return [];
     const bytes = readFileSync(join(root, file));
     return bytes.includes(0) ? [] : [{ file, source: bytes.toString('utf8') }];
+  });
+}
+
+function addressChecks({
+  root,
+  pages,
+}: {
+  readonly root: string;
+  readonly pages: readonly string[];
+}): StyleViolation[] {
+  const texts = trackedTexts(root);
+  const sourceOf = (file: string): string => texts.find((text) => text.file === file)?.source ?? '';
+  return misaddressedDocsLinks({
+    address: docsAddress({ siteSource: sourceOf(siteConfig), pagesSource: sourceOf(pagesConfig) }),
+    pages,
+    texts,
   });
 }
 
@@ -281,14 +328,7 @@ export function findDocsStyleViolations(root: string): StyleViolation[] {
   const siteChecks = hasDocsPages
     ? [
         ...unlinkedDocsPages({ pages: files, overviewSource: read(docsOverview) }),
-        ...misaddressedDocsLinks({
-          address: docsAddress({
-            siteSource: readTracked(root, siteConfig),
-            pagesSource: readTracked(root, pagesConfig),
-          }),
-          pages: files,
-          texts: trackedTexts(root),
-        }),
+        ...addressChecks({ root, pages: files }),
       ]
     : [];
   return [...files.flatMap((file) => checkDocsStyle({ file, source: read(file) })), ...siteChecks];
