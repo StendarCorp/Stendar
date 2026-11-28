@@ -6,7 +6,7 @@ import process from 'node:process';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { checkDocsStyle, findDocsStyleViolations } from './check-docs-style.ts';
+import { checkDocsStyle, findDocsStyleViolations, unlinkedDocsPages } from './check-docs-style.ts';
 import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
 import { matching } from '../../tests/matchers.js';
 
@@ -127,6 +127,99 @@ describe('docs style: tracked prose', () => {
   it('fails when the directory has no tracked README.md, so it never reads nothing and passes', () => {
     const root = repositoryWith({ 'docs/page.md': '# Page\n' });
     expect(() => findDocsStyleViolations(root)).toThrow('found no tracked README.md');
+  });
+});
+
+describe('docs style: the docs overview links every docs page', () => {
+  const pages = [
+    'docs/src/content/docs/index.md',
+    'docs/src/content/docs/getting-started/index.md',
+    'docs/src/content/docs/guides/mcp.md',
+    'docs/src/content/docs/guides/remote-agents.mdx',
+  ];
+
+  it('accepts an overview that links each page by its absolute or relative route, by reference, with or without a fragment or trailing slash', () => {
+    expect(
+      unlinkedDocsPages({
+        pages,
+        overviewSource:
+          '- [Quick start](./getting-started/)\n- [MCP](/guides/mcp#setup)\n- [Remote][remote]\n\n[remote]: guides/remote-agents\n',
+      }),
+    ).toEqual([]);
+  });
+
+  it('names each page the overview does not link and the file to add it to', () => {
+    expect(unlinkedDocsPages({ pages, overviewSource: '- [MCP](/guides/mcp/)\n' })).toEqual([
+      {
+        file: 'docs/src/content/docs/index.md',
+        line: 1,
+        message: matching.stringContaining(
+          'links no page at /getting-started/, which docs/src/content/docs/getting-started/index.md serves; add a line that links it to docs/src/content/docs/index.md',
+        ),
+      },
+      {
+        file: 'docs/src/content/docs/index.md',
+        line: 1,
+        message: matching.stringContaining('/guides/remote-agents/'),
+      },
+    ]);
+  });
+
+  it('reads a malformed link or an encoded path without failing', () => {
+    expect(
+      unlinkedDocsPages({
+        pages: ['docs/src/content/docs/index.md', 'docs/src/content/docs/guides/über.md'],
+        overviewSource:
+          '[bad](http://exa mple.com/)\n\n[escape](/guides/%ZZ/)\n\n[Über](/guides/%C3%BCber/)\n',
+      }),
+    ).toEqual([]);
+  });
+
+  it('counts neither an image nor a link to another site as linking a page', () => {
+    expect(
+      unlinkedDocsPages({
+        pages: ['docs/src/content/docs/index.md', 'docs/src/content/docs/guides/mcp.md'],
+        overviewSource: '![MCP](/guides/mcp/)\n\n[MCP](https://example.com/guides/mcp/)\n',
+      }),
+    ).toEqual([
+      {
+        file: 'docs/src/content/docs/index.md',
+        line: 1,
+        message: matching.stringContaining('/guides/mcp/'),
+      },
+    ]);
+  });
+
+  it('reports a tracked docs page that the tracked overview does not link', () => {
+    const root = repositoryWith({
+      'README.md': '# Stendar\n',
+      'docs/src/content/docs/index.md': '# Overview\n\n- [MCP](/guides/mcp/)\n',
+      'docs/src/content/docs/guides/mcp.md': '# MCP\n',
+      'docs/src/content/docs/guides/cli.md': '# CLI\n',
+    });
+    expect(findDocsStyleViolations(root)).toEqual([
+      {
+        file: 'docs/src/content/docs/index.md',
+        line: 1,
+        message: matching.stringContaining('/guides/cli/'),
+      },
+    ]);
+  });
+
+  it('fails when docs pages are tracked without the overview, so the link check never passes on nothing', () => {
+    const root = repositoryWith({
+      'README.md': '# Stendar\n',
+      'docs/src/content/docs/guides/mcp.md': '# MCP\n',
+    });
+    expect(() => findDocsStyleViolations(root)).toThrow(
+      'no tracked docs/src/content/docs/index.md',
+    );
+  });
+
+  it('ignores files outside the docs pages', () => {
+    expect(
+      unlinkedDocsPages({ pages: ['README.md', 'docs/README.md'], overviewSource: '' }),
+    ).toEqual([]);
   });
 });
 
