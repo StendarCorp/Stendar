@@ -2,7 +2,7 @@
 
 Command-line interface for the Stendar daemon, and offline verification of exported audit evidence. The package is `private` and is not published to npm. It ships in the release tarball.
 
-## Run From The Monorepo
+## Run from the monorepo
 
 ```bash
 pnpm turbo run build --filter=@stendar/cli

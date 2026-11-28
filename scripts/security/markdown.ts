@@ -99,3 +99,41 @@ export function markdownCode(source: string): MarkdownCode[] {
   });
   return code.sort((left, right) => left.line - right.line);
 }
+
+export interface MarkdownSegment {
+  readonly code: boolean;
+  readonly value: string;
+}
+
+export interface MarkdownProse {
+  readonly kind: 'heading' | 'paragraph';
+  readonly line: number;
+  readonly segments: readonly MarkdownSegment[];
+}
+
+const frontMatterBlock = /^---\r?\n[\s\S]*?\r?\n---(?=\r?\n|$)/u;
+
+function withoutFrontMatter(source: string): string {
+  return source.replace(frontMatterBlock, (block) => block.replace(/[^\r\n]/gu, ''));
+}
+
+function segmentsOf(node: MarkdownNode): MarkdownSegment[] {
+  if (node.type === 'inlineCode') return [{ code: true, value: node.value }];
+  if (node.type === 'text') return [{ code: false, value: node.value }];
+  if (node.type === 'break') return [{ code: false, value: ' ' }];
+  if ('children' in node) return node.children.flatMap(segmentsOf);
+  return [];
+}
+
+export function markdownProse(source: string): MarkdownProse[] {
+  const prose: MarkdownProse[] = [];
+  visit(parse(withoutFrontMatter(source)), (node) => {
+    if (node.type === 'heading' || node.type === 'paragraph')
+      prose.push({
+        kind: node.type,
+        line: positionOf(node).start.line,
+        segments: segmentsOf(node),
+      });
+  });
+  return prose.sort((left, right) => left.line - right.line);
+}
