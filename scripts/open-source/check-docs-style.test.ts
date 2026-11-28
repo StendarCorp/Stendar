@@ -354,6 +354,10 @@ describe('docs style: links to the docs site use the address that the site setti
           '/StendarCorp/Stendar/blob/main/docs/src/content/docs/guides/mcp.md#L10',
         ),
         urlOf('github.com', '/stendarcorp/stendar/tree/main/docs/src/content/docs'),
+        urlOf(
+          'www.github.com',
+          '/StendarCorp/Stendar/blob/feat/a/docs/src/content/docs/guides/mcp.md',
+        ),
         urlOf('github.com', '/StendarCorp/Stendar/blob/main/docs/astro.config.ts'),
       ),
     ).toEqual([
@@ -364,7 +368,18 @@ describe('docs style: links to the docs site use the address that the site setti
         ),
       },
       { line: 2, message: matching.stringContaining('the docs page / on GitHub') },
+      { line: 3, message: matching.stringContaining('the docs page /guides/mcp/ on GitHub') },
     ]);
+  });
+
+  it('numbers the lines of many refused links in one file in linear time', () => {
+    const started = performance.now();
+    const refused = linksIn(
+      ...Array.from({ length: 50_000 }, () => urlOf('stendar-docs.pages.dev')),
+    );
+    expect(refused).toHaveLength(50_000);
+    expect(refused.at(-1)?.line).toBe(50_000);
+    expect(performance.now() - started).toBeLessThan(2000);
   });
 
   it('leaves the punctuation that ends a sentence or wraps emphasis out of the link, so the advice names a real page', () => {

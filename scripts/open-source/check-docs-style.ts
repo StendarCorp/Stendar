@@ -187,7 +187,7 @@ const trailingPunctuation = new Set(['.', ',', ';', ':', '!', '?', '*', '_', '~'
 const exampleHosts = /(?:^|\.)(?:example\.(?:com|net|org)|example|invalid|test|localhost)$/u;
 const sourceRepository = 'stendarcorp/stendar';
 const docsSourceOnGitHub =
-  /^\/(?<repository>[^/]+\/[^/]+)\/(?:blob|tree)\/[^/]+\/(?<file>docs\/src\/content\/docs(?:\/[^?#]*)?)$/u;
+  /^\/(?<repository>[^/]+\/[^/]+)\/(?:blob|tree)\/(?:[^/]+\/)+?(?<file>docs\/src\/content\/docs(?:\/[^?#]*)?)$/u;
 const ownedBy = `the address that the \`site\` setting in ${siteConfig} owns`;
 
 interface DocsAddress {
@@ -282,7 +282,7 @@ function addressViolation({
   if (isHostOrSubdomain(url.host, pagesHost)) {
     return `links ${url.origin}, a Cloudflare Pages address of the docs site; ${owned(url.pathname)}`;
   }
-  if (url.hostname === 'github.com') {
+  if (url.hostname === 'github.com' || url.hostname === 'www.github.com') {
     const route = sourceRoute(url, pages);
     return route === undefined
       ? undefined
@@ -297,14 +297,22 @@ function addressViolation({
 export function misaddressedDocsLinks({ address, pages, texts }: AddressedTexts): StyleViolation[] {
   const files = new Set(pages.filter((page) => page.startsWith(docsPages)));
   const docs = { files, routes: new Set([...files].map((page) => pageRoute(page))) };
-  return texts.flatMap(({ file, source }) =>
-    [...source.matchAll(linkedAddress)].flatMap((match) => {
+  return texts.flatMap(({ file, source }) => {
+    const violations: StyleViolation[] = [];
+    let line = 1;
+    let counted = 0;
+    for (const match of source.matchAll(linkedAddress)) {
       const message = addressViolation({ address, pages: docs, target: match[0] });
-      return message === undefined
-        ? []
-        : [{ file, line: source.slice(0, match.index).split('\n').length, message }];
-    }),
-  );
+      if (message === undefined) continue;
+      for (let at = source.indexOf('\n', counted); at !== -1 && at < match.index; ) {
+        line += 1;
+        at = source.indexOf('\n', at + 1);
+      }
+      counted = match.index;
+      violations.push({ file, line, message });
+    }
+    return violations;
+  });
 }
 
 function trackedTexts(root: string): DocsSource[] {
