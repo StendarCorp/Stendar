@@ -153,14 +153,20 @@ const lines = (text: string): readonly unknown[] =>
 const operations = (calls: readonly Call[]) => calls.map((call) => call.operationId);
 
 const started = { kind: 'started', pairingId, link, expiresAt };
-const awaiting = { kind: 'awaiting_confirmation', pairingId, expiresAt, sas: '042817' };
+const awaiting = (attemptsLeft: number) => ({
+  kind: 'awaiting_code',
+  pairingId,
+  expiresAt,
+  code: '042817',
+  attemptsLeft,
+});
+const paired = { kind: 'paired', pairingId, channelId };
 
 const pairWith = (options: Parameters<typeof relayWorld>[0]) =>
   relayWorld({
     ...options,
     answers: {
       'relay.pairing.start': started,
-      'relay.pairing.confirm': { kind: 'paired', channelId },
       'relay.pairing.cancel': { kind: 'cancelled' },
       ...options.answers,
     },
@@ -198,67 +204,84 @@ const shownQr = (stderr: string): string | undefined => {
 };
 
 describe('stendar relay pair', () => {
-  it('shows the pairing link and a QR code of it on the terminal, shows the six digits once the phone joins, and stores the phone only after the person confirms they match', async () => {
-    const world = pairWith({ pairingReads: [undefined, awaiting], answer: 'confirmed' });
+  it('shows the pairing link and a QR code of it, then the code to type on the phone once the phone joins, and reports the phone that the daemon paired, never asking a yes or no question', async () => {
+    const world = pairWith({ pairingReads: [undefined, awaiting(3), awaiting(3), paired] });
 
     const exitCode = await world.run(pair);
 
     expect(exitCode).toBe(0);
-    expect(operations(world.calls)).toEqual([
-      'relay.pairing.start',
+    expect(world.calls[0]).toEqual({
+      operationId: 'relay.pairing.start',
+      input: { name: 'Ada phone' },
+    });
+    expect(operations(world.calls).slice(1)).toEqual([
       'relay.pairing.read',
       'relay.pairing.read',
-      'relay.pairing.confirm',
+      'relay.pairing.read',
+      'relay.pairing.read',
     ]);
-    expect(world.calls.at(-1)?.input).toEqual({ pairingId, sas: '042817', name: 'Ada phone' });
     expect(shownQr(world.stderr())).toBe(link);
     expect(world.stderr()).toContain(link);
     expect(world.stderr()).toContain(expiresAt);
-    expect(world.questions).toEqual([
-      'The terminal shows 042 817. Does the phone show the same six digits? [y/N] ',
-    ]);
-    expect(world.events.indexOf('confirm')).toBeLessThan(
-      world.events.indexOf('invoke:relay.pairing.confirm'),
-    );
+    expect(world.stderr().split('Type this code on the phone: 042 817').length).toBe(2);
+    expect(world.questions).toEqual([]);
     expect(lines(world.stdout())).toEqual([
       { kind: 'pairing-started', pairingId, expiresAt },
       { kind: 'paired', channelId },
     ]);
+    expect(world.stdout()).not.toContain('042817');
     expect(world.stdout()).not.toContain(link);
   });
 
-  it('cancels the pairing and stores no phone when the person says the digits do not match', async () => {
-    const world = pairWith({ pairingReads: [awaiting], answer: 'declined' });
+  it('tells the person each time the phone sends a wrong code, with the tries left, and reports the pairing that three wrong codes ended', async () => {
+    const world = pairWith({
+      pairingReads: [
+        awaiting(3),
+        awaiting(2),
+        awaiting(1),
+        { kind: 'ended', pairingId, reason: 'wrong_code' },
+      ],
+    });
 
     const exitCode = await world.run(pair);
 
     expect(exitCode).toBe(2);
-    expect(operations(world.calls)).toEqual([
-      'relay.pairing.start',
-      'relay.pairing.read',
-      'relay.pairing.cancel',
-    ]);
-    expect(lines(world.stdout()).at(-1)).toEqual({ kind: 'declined', cancelled: true });
+    expect(world.stderr()).toContain('The phone sent a wrong code, 2 tries left.');
+    expect(world.stderr()).toContain('The phone sent a wrong code, 1 try left.');
+    expect(operations(world.calls)).not.toContain('relay.pairing.cancel');
+    expect(lines(world.stdout()).at(-1)).toEqual({
+      kind: 'pairing-ended',
+      pairingId,
+      reason: 'wrong_code',
+    });
   });
 
-  it.each(
-    ['relay.pairing.start', 'relay.pairing.confirm'].flatMap((write) =>
-      lostAnswers.map((answer) => ({ write, answer, code: answer.code })),
-    ),
-  )(
-    'reports a lost answer to $write as outcome-unknown that may still complete, names stendar relay status as the check, and exits 6',
-    async ({ write, answer, code }) => {
+  it('cancels the pairing and reports a malformed response when the daemon shows a code that is not six digits', async () => {
+    const world = pairWith({ pairingReads: [{ ...awaiting(3), code: '42817' }] });
+
+    const exitCode = await world.run(pair);
+
+    expect(exitCode).toBe(3);
+    expect(operations(world.calls).at(-1)).toBe('relay.pairing.cancel');
+    expect(world.stderr()).not.toContain('Type this code on the phone');
+    expect(lines(world.stdout()).at(-1)).toEqual({
+      kind: 'command-failed',
+      code: 'MALFORMED_RESPONSE',
+    });
+  });
+
+  it.each(lostAnswers.map((answer) => ({ answer, code: answer.code })))(
+    'reports a lost answer to relay.pairing.start as outcome-unknown that may still complete, names stendar relay status as the check, and exits 6',
+    async ({ answer, code }) => {
+      const write = 'relay.pairing.start';
       const world = pairWith({
-        pairingReads: [awaiting],
-        answer: 'confirmed',
         answers: { [write]: outcomeUnknownAt(answer, write, undefined, false) },
       });
 
       const exitCode = await world.run(pair);
 
       expect(exitCode).toBe(6);
-      expect(operations(world.calls).at(-1)).toBe(write);
-      expect(operations(world.calls)).not.toContain('relay.pairing.cancel');
+      expect(operations(world.calls)).toEqual([write]);
       expect(lines(world.stdout()).at(-1)).toMatchObject({
         result: { kind: 'outcome-unknown', code, operationId: write },
       });
@@ -269,7 +292,7 @@ describe('stendar relay pair', () => {
     },
   );
 
-  it('refuses before it opens a pairing when no terminal can confirm the six digits', async () => {
+  it('refuses before it opens a pairing when no terminal can show the code to type on the phone', async () => {
     const world = pairWith({ interactive: false });
 
     const exitCode = await world.run(pair);
@@ -285,23 +308,19 @@ describe('stendar relay pair', () => {
     ['expired', { kind: 'ended', pairingId, reason: 'expired' }],
     ['failed', { kind: 'ended', pairingId, reason: 'failed' }],
     ['replaced', { kind: 'ended', pairingId, reason: 'replaced' }],
-  ])(
-    'reports a pairing that ended as %s while it waited, and never asks or confirms',
-    async (_reason, ended) => {
-      const world = pairWith({ pairingReads: [ended], answer: 'confirmed' });
+  ])('reports a pairing that ended as %s while it waited', async (_reason, ended) => {
+    const world = pairWith({ pairingReads: [ended] });
 
-      const exitCode = await world.run(pair);
+    const exitCode = await world.run(pair);
 
-      expect(exitCode).toBe(2);
-      expect(operations(world.calls)).toEqual(['relay.pairing.start', 'relay.pairing.read']);
-      expect(world.questions).toEqual([]);
-      expect(lines(world.stdout()).at(-1)).toEqual({
-        kind: 'pairing-ended',
-        pairingId,
-        reason: ended.reason,
-      });
-    },
-  );
+    expect(exitCode).toBe(2);
+    expect(operations(world.calls)).toEqual(['relay.pairing.start', 'relay.pairing.read']);
+    expect(lines(world.stdout()).at(-1)).toEqual({
+      kind: 'pairing-ended',
+      pairingId,
+      reason: ended.reason,
+    });
+  });
 
   it('cancels the pairing when no phone joins before the code expires', async () => {
     const world = pairWith({});
@@ -310,7 +329,6 @@ describe('stendar relay pair', () => {
 
     expect(exitCode).toBe(2);
     expect(operations(world.calls).at(-1)).toBe('relay.pairing.cancel');
-    expect(world.questions).toEqual([]);
     expect(lines(world.stdout()).at(-1)).toEqual({ kind: 'pairing-expired', cancelled: true });
     expect(world.events.filter((event) => event.startsWith('pause:')).length).toBeGreaterThan(0);
   });
@@ -330,8 +348,7 @@ describe('stendar relay pair', () => {
     const longest = `${prefix}${'P'.repeat(PAIRING_LINK_MAXIMUM_LENGTH - prefix.length)}`;
     const world = pairWith({
       answers: { 'relay.pairing.start': { ...started, link: longest } },
-      pairingReads: [awaiting],
-      answer: 'confirmed',
+      pairingReads: [paired],
       terminalColumns: 400,
     });
 
@@ -341,8 +358,7 @@ describe('stendar relay pair', () => {
 
   it('shows only the link when stderr is not a terminal wide enough for the QR code', async () => {
     const world = pairWith({
-      pairingReads: [awaiting],
-      answer: 'confirmed',
+      pairingReads: [paired],
       terminalColumns: undefined,
     });
 

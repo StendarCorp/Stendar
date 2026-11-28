@@ -1,6 +1,8 @@
 import { ConsoleLogger } from '@stendar/core';
 import {
   encodePhoneMessage,
+  encodeTerminalCodeEntry,
+  PAIRED_PHONE_PROTOCOL_VERSION,
   pairedPhonePrologue,
   parsePairingLink,
   parseRuntimeMessage,
@@ -198,7 +200,7 @@ const retried = async <Outcome>(input: {
 };
 
 type Handshaken =
-  | { readonly kind: 'established'; readonly sas: string; readonly session: Session }
+  | { readonly kind: 'established'; readonly session: Session }
   | { readonly kind: 'failed'; readonly detail: string };
 
 const completeHandshake = async (input: {
@@ -219,7 +221,7 @@ const completeHandshake = async (input: {
     return { kind: 'failed', detail: `the ${input.named} handshake ended ${established.reason}` };
   }
   input.socket.send(established.frame);
-  return { kind: 'established', sas: established.sas, session: established.session };
+  return { kind: 'established', session: established.session };
 };
 
 export type DeviceRegistration =
@@ -291,9 +293,9 @@ const receiveMessage = async (
 export interface PairingPhone {
   readonly code: PairingCode;
   readonly staticKey: StaticKey;
-  readonly sas: string;
   readonly socket: PhoneSocket;
   readonly nextMessage: (milliseconds: number) => Promise<PhoneMessage>;
+  readonly enterCode: (code: string) => Promise<boolean>;
 }
 
 export type PairingAttempt =
@@ -357,9 +359,22 @@ export const pairAsPhone = async (input: {
     phone: {
       code,
       staticKey,
-      sas: handshaken.sas,
       socket,
       nextMessage: (milliseconds) => receiveMessage(socket, session, milliseconds, input.signal),
+      enterCode: async (entered) => {
+        const sealed = await session.seal(
+          new TextEncoder().encode(
+            encodeTerminalCodeEntry({
+              version: PAIRED_PHONE_PROTOCOL_VERSION,
+              type: 'terminal-code',
+              code: entered,
+            }),
+          ),
+        );
+        if (sealed.kind !== 'sealed') return false;
+        socket.send(sealed.frame);
+        return true;
+      },
     },
   };
 };

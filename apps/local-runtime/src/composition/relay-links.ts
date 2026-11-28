@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { randomBytes as nodeRandomBytes } from 'node:crypto';
+import { randomBytes as nodeRandomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import {
   Cause,
   Data,
@@ -22,8 +22,8 @@ import {
   type RelayAdmissionState,
   type RelayConnectionState,
   type RelayEndpoint,
+  type PairedPhoneName,
   type RelayOperationPrograms,
-  type RelayPairingConfirmOutcome,
   type RelayPairingEndReason,
   type RelayPairingId,
   type RelayPairingView,
@@ -43,12 +43,16 @@ import type { HumanId } from '@stendar/control/identity';
 import type { ResourceUnavailable, StorageTransactionError } from '@stendar/control/resources';
 import {
   PAIRED_PHONE_PROTOCOL_VERSION,
+  TERMINAL_CODE_ATTEMPTS,
+  TerminalCodeSchema,
   encodeRuntimeMessage,
   pairedPhonePrologue,
   pairingLink,
   parsePhoneRequest,
+  parseTerminalCodeEntry,
   type PairedPhoneErrorCode,
   type RuntimeMessage,
+  type TerminalCode,
 } from '@stendar/paired-phone-protocol';
 import {
   MAX_FRAME_BYTES,
@@ -245,15 +249,32 @@ type PairingState =
       readonly kind: 'handshaking';
       readonly readCompletion: (frame: Uint8Array) => Promise<PairingCandidate | HandshakeFailed>;
     }
-  | { readonly kind: 'awaiting_confirmation'; readonly candidate: PairingCandidate }
-  | { readonly kind: 'confirming'; readonly sas: string }
-  | { readonly kind: 'assigned'; readonly sas: string; readonly channelId: MessagingChannelId }
+  | {
+      readonly kind: 'awaiting_code';
+      readonly session: Session;
+      readonly initiatorKey: PairingCandidate['initiatorKey'];
+      readonly shown: ShownCode;
+    }
+  | { readonly kind: 'confirming'; readonly shown: ShownCode }
+  | {
+      readonly kind: 'assigned';
+      readonly shown: ShownCode;
+      readonly channelId: MessagingChannelId;
+    }
   | { readonly kind: 'paired'; readonly channelId: MessagingChannelId }
   | { readonly kind: 'ended'; readonly reason: RelayPairingEndReason };
+
+interface ShownCode {
+  readonly code: TerminalCode;
+  readonly attemptsLeft: number;
+}
+
+type AwaitingCode = Extract<PairingState, { readonly kind: 'awaiting_code' }>;
 
 interface Pairing {
   readonly pairingId: RelayPairingId;
   readonly humanId: HumanId;
+  readonly name: PairedPhoneName;
   readonly expiresAt: number;
   state: PairingState;
   link: Link | null;
@@ -268,6 +289,16 @@ const terminal = (state: PairingState): boolean =>
 const textOf = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 const bytesOf = (text: string): Uint8Array => new TextEncoder().encode(text);
 const isoAt = (milliseconds: number): string => new Date(milliseconds).toISOString();
+
+const TERMINAL_CODE_LIMIT = 1_000_000;
+
+const newTerminalCode = (): TerminalCode =>
+  TerminalCodeSchema.parse(
+    String(randomInt(TERMINAL_CODE_LIMIT)).padStart(String(TERMINAL_CODE_LIMIT - 1).length, '0'),
+  );
+
+const sameCode = (entered: TerminalCode, shown: TerminalCode): boolean =>
+  timingSafeEqual(Buffer.from(entered), Buffer.from(shown));
 
 const refusalOfClose = (code: number): RelayRefusalCode | undefined =>
   RelayRefusalCodeSchema.options.find((refusal) => RELAY_REFUSAL_CLOSE_CODES[refusal] === code);
@@ -934,6 +965,194 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
     }
   };
 
+  const forkTask = (task: Effect.Effect<void>): Effect.Effect<void> =>
+    Effect.map(Deferred.await(ready), (runFork) => {
+      runFork(task);
+    });
+
+  const abandonPhone = (
+    pairing: Pairing,
+    channelId: MessagingChannelId,
+  ): Effect.Effect<void, StorageTransactionError> =>
+    locked(
+      Effect.gen(function* () {
+        endPairing(pairing, 'failed');
+        yield* programs.revokePhone({ humanId: pairing.humanId, channelId });
+        closePhoneLink(channelId);
+      }),
+    );
+
+  const abandonUnlessPaired = (
+    pairing: Pairing,
+    channelId: MessagingChannelId,
+    finish: Effect.Effect<void, StorageTransactionError>,
+  ): Effect.Effect<void, StorageTransactionError> =>
+    finish.pipe(
+      Effect.catchTag('StorageTransactionError', () => abandonPhone(pairing, channelId)),
+      Effect.onError((cause) =>
+        Cause.hasFails(cause)
+          ? Effect.void
+          : abandonPhone(pairing, channelId).pipe(
+              Effect.catchTag('StorageTransactionError', (error) =>
+                Effect.sync(() => {
+                  logWarning(
+                    `a paired phone stayed stored after a pairing that stopped (${error.kind})`,
+                  );
+                }),
+              ),
+            ),
+      ),
+    );
+
+  const completeConfirmation = (
+    pairing: Pairing,
+    entered: AwaitingCode,
+  ): Effect.Effect<void, StorageTransactionError> =>
+    Effect.gen(function* () {
+      const { humanId, name } = pairing;
+      const { session, shown } = entered;
+      const runtimeToken = createRelayToken();
+      const deviceToken = createRelayToken();
+      const runtimeTokenHash = yield* Effect.promise(() => hashRelayToken(runtimeToken));
+      const deviceTokenHash = yield* Effect.promise(() => hashRelayToken(deviceToken));
+      const stored = yield* programs.storePairedPhone({
+        humanId,
+        name,
+        phoneKey: PairedPhoneKeySchema.parse(
+          Buffer.from(entered.initiatorKey).toString('base64url'),
+        ),
+        deviceTokenHash,
+        runtimeToken,
+      });
+      if (stored.kind !== 'paired') {
+        endPairing(pairing, stored.kind);
+        return;
+      }
+      const { channelId } = stored.channel;
+      yield* abandonUnlessPaired(
+        pairing,
+        channelId,
+        Effect.gen(function* () {
+          const sealed = yield* Effect.promise(() =>
+            session.seal(
+              bytesOf(
+                encodeRuntimeMessage({
+                  version: PAIRED_PHONE_PROTOCOL_VERSION,
+                  type: 'mailbox-assignment',
+                  deviceToken,
+                  runtimeTokenHash,
+                }),
+              ),
+            ),
+          );
+          const sent =
+            sealed.kind === 'sealed' &&
+            pairing.state.kind === 'confirming' &&
+            pairing.link !== null &&
+            send(pairing.link, sealed.frame);
+          if (!sent) return yield* abandonPhone(pairing, channelId);
+          pairing.state = { kind: 'assigned', shown, channelId };
+          closeLink(pairing.link);
+          pairing.link = null;
+          const phone = yield* locked(
+            Effect.gen(function* () {
+              const settings = yield* programs.readRelaySettings();
+              const active = yield* programs.readActiveLink({ channelId });
+              return settings.state === 'enabled' && active !== null
+                ? yield* openPhoneLink(active, settings)
+                : null;
+            }),
+          );
+          if (phone === null) return yield* abandonPhone(pairing, channelId);
+          const established = yield* Deferred.await(phone.established).pipe(
+            Effect.timeoutOption(confirmHandshakeMilliseconds),
+          );
+          if (!Option.getOrElse(established, () => false) || pairing.state.kind !== 'assigned') {
+            return yield* abandonPhone(pairing, channelId);
+          }
+          pairing.state = { kind: 'paired', channelId };
+          pairing.cancelExpiry();
+        }),
+      );
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          const { kind } = pairing.state;
+          if (kind === 'confirming' || kind === 'assigned') endPairing(pairing, 'failed');
+        }),
+      ),
+    );
+
+  const recordWrongCode = (pairing: Pairing): Effect.Effect<void> =>
+    programs
+      .recordPairingAudit({
+        humanId: pairing.humanId,
+        event: 'wrong_code',
+        pairingId: pairing.pairingId,
+        expiresAt: isoAt(pairing.expiresAt),
+      })
+      .pipe(
+        Effect.catchTag('StorageTransactionError', (error) =>
+          Effect.sync(() => {
+            logWarning(`a pairing that ended on wrong codes was not audited (${error.kind})`);
+          }),
+        ),
+      );
+
+  const codeEntered = (
+    pairing: Pairing,
+    entered: AwaitingCode,
+    frame: Uint8Array,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const opened = yield* Effect.promise(() => entered.session.open(frame));
+      const entry =
+        opened.kind === 'opened'
+          ? parseTerminalCodeEntry(textOf(opened.plaintext))
+          : { kind: 'invalid' as const };
+      if (entry.kind === 'invalid') {
+        endPairing(pairing, 'failed');
+        return;
+      }
+      if (sameCode(entry.code, entered.shown.code)) {
+        pairing.state = { kind: 'confirming', shown: entered.shown };
+        yield* forkTask(
+          completeConfirmation(pairing, entered).pipe(
+            Effect.catchTag('StorageTransactionError', (error) =>
+              Effect.sync(() => {
+                logWarning(`a pairing failed while Stendar stored the phone (${error.kind})`);
+              }),
+            ),
+          ),
+        );
+        return;
+      }
+      const attemptsLeft = entered.shown.attemptsLeft - 1;
+      const sealed = yield* Effect.promise(() =>
+        entered.session.seal(
+          bytesOf(
+            encodeRuntimeMessage({
+              version: PAIRED_PHONE_PROTOCOL_VERSION,
+              type: 'terminal-code-refused',
+              attemptsLeft,
+            }),
+          ),
+        ),
+      );
+      const sent =
+        sealed.kind === 'sealed' && pairing.link !== null && send(pairing.link, sealed.frame);
+      if (attemptsLeft === 0) {
+        yield* recordWrongCode(pairing);
+        endPairing(pairing, 'wrong_code');
+        return;
+      }
+      if (!sent) {
+        endPairing(pairing, 'failed');
+        return;
+      }
+      pairing.state = { ...entered, shown: { ...entered.shown, attemptsLeft } };
+    });
+
   const pairingFrame = (pairing: Pairing, frame: Uint8Array): Effect.Effect<void> =>
     Effect.gen(function* () {
       expireIfDue(pairing);
@@ -957,10 +1176,17 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
             endPairing(pairing, 'failed');
             return;
           }
-          pairing.state = { kind: 'awaiting_confirmation', candidate };
+          pairing.state = {
+            kind: 'awaiting_code',
+            session: candidate.confirm(),
+            initiatorKey: candidate.initiatorKey,
+            shown: { code: newTerminalCode(), attemptsLeft: TERMINAL_CODE_ATTEMPTS },
+          };
           return;
         }
-        case 'awaiting_confirmation':
+        case 'awaiting_code':
+          yield* codeEntered(pairing, state, frame);
+          return;
         case 'confirming':
         case 'assigned':
         case 'paired':
@@ -971,7 +1197,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
 
   const pairingLost = (pairing: Pairing): void => {
     const { kind } = pairing.state;
-    if (kind === 'handshaking' || kind === 'awaiting_confirmation' || kind === 'confirming') {
+    if (kind === 'handshaking' || kind === 'awaiting_code' || kind === 'confirming') {
       endPairing(pairing, 'failed');
     }
   };
@@ -995,7 +1221,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
     return pairing === undefined || pairing.humanId !== humanId ? null : pairing;
   };
 
-  const startPairing: RelayOperationPrograms['startPairing'] = ({ humanId }) =>
+  const startPairing: RelayOperationPrograms['startPairing'] = ({ humanId, name }) =>
     locked(
       Effect.gen(function* () {
         const settings = yield* programs.readRelaySettings();
@@ -1031,6 +1257,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         const pairing: Pairing = {
           pairingId,
           humanId,
+          name,
           expiresAt,
           state: { kind: 'waiting', responder: minted.responder },
           link: null,
@@ -1073,160 +1300,16 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
       case 'waiting':
       case 'handshaking':
         return { kind: 'waiting', pairingId, expiresAt };
-      case 'awaiting_confirmation':
-        return { kind: 'awaiting_confirmation', pairingId, expiresAt, sas: state.candidate.sas };
+      case 'awaiting_code':
       case 'confirming':
       case 'assigned':
-        return { kind: 'awaiting_confirmation', pairingId, expiresAt, sas: state.sas };
+        return { kind: 'awaiting_code', pairingId, expiresAt, ...state.shown };
       case 'paired':
         return { kind: 'paired', pairingId, channelId: state.channelId };
       case 'ended':
         return { kind: 'ended', pairingId, reason: state.reason };
     }
   };
-
-  const abandonPhone = (
-    pairing: Pairing,
-    humanId: HumanId,
-    channelId: MessagingChannelId,
-  ): Effect.Effect<RelayPairingConfirmOutcome, StorageTransactionError> =>
-    locked(
-      Effect.gen(function* () {
-        endPairing(pairing, 'failed');
-        yield* programs.revokePhone({ humanId, channelId });
-        closePhoneLink(channelId);
-        return { kind: 'relay_unavailable' as const };
-      }),
-    );
-
-  const abandonUnlessPaired = (
-    pairing: Pairing,
-    humanId: HumanId,
-    channelId: MessagingChannelId,
-    finish: Effect.Effect<RelayPairingConfirmOutcome, StorageTransactionError>,
-  ): Effect.Effect<RelayPairingConfirmOutcome, StorageTransactionError> =>
-    finish.pipe(
-      Effect.catchTag('StorageTransactionError', () => abandonPhone(pairing, humanId, channelId)),
-      Effect.onError((cause) =>
-        Cause.hasFails(cause)
-          ? Effect.void
-          : abandonPhone(pairing, humanId, channelId).pipe(
-              Effect.catchTag('StorageTransactionError', (error) =>
-                Effect.sync(() => {
-                  logWarning(
-                    `a paired phone stayed stored after a pairing that stopped (${error.kind})`,
-                  );
-                }),
-              ),
-            ),
-      ),
-    );
-
-  const completeConfirmation = (
-    pairing: Pairing,
-    candidate: PairingCandidate,
-    name: Parameters<RelayOperationPrograms['confirmPairing']>[0]['name'],
-  ): Effect.Effect<RelayPairingConfirmOutcome, StorageTransactionError> =>
-    Effect.gen(function* () {
-      const { humanId } = pairing;
-      const session = candidate.confirm();
-      const runtimeToken = createRelayToken();
-      const deviceToken = createRelayToken();
-      const runtimeTokenHash = yield* Effect.promise(() => hashRelayToken(runtimeToken));
-      const deviceTokenHash = yield* Effect.promise(() => hashRelayToken(deviceToken));
-      const stored = yield* programs.storePairedPhone({
-        humanId,
-        name,
-        phoneKey: PairedPhoneKeySchema.parse(
-          Buffer.from(candidate.initiatorKey).toString('base64url'),
-        ),
-        deviceTokenHash,
-        runtimeToken,
-      });
-      if (stored.kind !== 'paired') return { kind: stored.kind };
-      const { channelId } = stored.channel;
-      return yield* abandonUnlessPaired(
-        pairing,
-        humanId,
-        channelId,
-        Effect.gen(function* () {
-          const sealed = yield* Effect.promise(() =>
-            session.seal(
-              bytesOf(
-                encodeRuntimeMessage({
-                  version: PAIRED_PHONE_PROTOCOL_VERSION,
-                  type: 'mailbox-assignment',
-                  deviceToken,
-                  runtimeTokenHash,
-                }),
-              ),
-            ),
-          );
-          const sent =
-            sealed.kind === 'sealed' &&
-            pairing.state.kind === 'confirming' &&
-            pairing.link !== null &&
-            send(pairing.link, sealed.frame);
-          if (!sent) return yield* abandonPhone(pairing, humanId, channelId);
-          pairing.state = { kind: 'assigned', sas: candidate.sas, channelId };
-          closeLink(pairing.link);
-          pairing.link = null;
-          const phone = yield* locked(
-            Effect.gen(function* () {
-              const settings = yield* programs.readRelaySettings();
-              const active = yield* programs.readActiveLink({ channelId });
-              return settings.state === 'enabled' && active !== null
-                ? yield* openPhoneLink(active, settings)
-                : null;
-            }),
-          );
-          if (phone === null) return yield* abandonPhone(pairing, humanId, channelId);
-          const established = yield* Deferred.await(phone.established).pipe(
-            Effect.timeoutOption(confirmHandshakeMilliseconds),
-          );
-          if (!Option.getOrElse(established, () => false) || pairing.state.kind !== 'assigned') {
-            return yield* abandonPhone(pairing, humanId, channelId);
-          }
-          pairing.state = { kind: 'paired', channelId };
-          pairing.cancelExpiry();
-          return { kind: 'paired' as const, channelId };
-        }),
-      );
-    }).pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          const { kind } = pairing.state;
-          if (kind === 'confirming' || kind === 'assigned') endPairing(pairing, 'failed');
-        }),
-      ),
-    );
-
-  const confirmPairing: RelayOperationPrograms['confirmPairing'] = ({
-    humanId,
-    pairingId,
-    sas,
-    name,
-  }) =>
-    Effect.suspend((): Effect.Effect<RelayPairingConfirmOutcome, StorageTransactionError> => {
-      const pairing = ownPairing(humanId, pairingId);
-      if (pairing === null) return Effect.succeed({ kind: 'unknown' as const });
-      expireIfDue(pairing);
-      const state = pairing.state;
-      if (state.kind !== 'awaiting_confirmation') {
-        return Effect.succeed({ kind: 'not_awaiting_confirmation' as const });
-      }
-      const { candidate } = state;
-      if (sas !== candidate.sas) {
-        endPairing(pairing, 'failed');
-        return Effect.succeed({ kind: 'sas_mismatch' as const });
-      }
-      if (pairing.link?.registered !== true || !pairing.link.peerOnline) {
-        endPairing(pairing, 'failed');
-        return Effect.succeed({ kind: 'relay_unavailable' as const });
-      }
-      pairing.state = { kind: 'confirming', sas: candidate.sas };
-      return completeConfirmation(pairing, candidate, name);
-    });
 
   const connectionState = (): RelayConnectionState => {
     const links = [
@@ -1306,7 +1389,6 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         expireIfDue(pairing);
         return pairingView(pairing);
       }),
-    confirmPairing,
     cancelPairing: ({ humanId, pairingId }) =>
       Effect.gen(function* () {
         const pairing = ownPairing(humanId, pairingId);

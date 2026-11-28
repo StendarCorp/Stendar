@@ -64,7 +64,6 @@ const consentSites = [
   'telegram-connect',
   'telegram-decisions',
   'relay-decisions',
-  'relay-pair',
   'login-marker',
   'setup-route',
   'setup-recovery-codes',
@@ -88,7 +87,6 @@ const revisionDigest = 'a'.repeat(64);
 const botTokenFd = 7;
 const actionId = `act_${'c'.repeat(32)}`;
 const planDigest = 'b'.repeat(64);
-const pairingId = `rpr_${'d'.repeat(32)}`;
 const issuedCredentialId = `ncr_${'1'.repeat(32)}`;
 
 const decisionMaterial: DecisionMaterial = {
@@ -379,24 +377,6 @@ const answers = (operationId: string): unknown => {
       return { kind: 'cancelled', channelId, version: 3 };
     case 'messaging.channel.decision-settings.change':
       return { kind: 'changed', channelId, version: 4 };
-    case 'relay.pairing.start':
-      return {
-        kind: 'started',
-        pairingId,
-        link: `https://relay.example.test/#${'Ab0_-c9Z'.repeat(28)}`,
-        expiresAt: new Date(Date.now() + 600_000).toISOString(),
-      };
-    case 'relay.pairing.read':
-      return {
-        kind: 'awaiting_confirmation',
-        pairingId,
-        expiresAt: new Date(Date.now() + 600_000).toISOString(),
-        sas: '042817',
-      };
-    case 'relay.pairing.confirm':
-      return { kind: 'paired', channelId };
-    case 'relay.pairing.cancel':
-      return { kind: 'cancelled' };
     default:
       throw new Error(`unexpected operation ${operationId}`);
   }
@@ -712,13 +692,6 @@ const exitCodeOf = (current: ConsentSite): Promise<number> => {
         runMessagingCommand(
           messagingCommand(current),
           messagingRuntime(integrationRuntime, connection),
-        ),
-      );
-    case 'relay-pair':
-      return Effect.runPromise(
-        runRelayCommand(
-          { kind: 'relay-pair', name: 'Phone' },
-          relayRuntime(integrationRuntime, connection),
         ),
       );
     case 'relay-decisions':

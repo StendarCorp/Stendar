@@ -533,12 +533,6 @@
           "registeredByModuleId": "local-runtime-composition"
         },
         {
-          "namespace": "relay.pairing.confirm",
-          "sourcePath": "control/src/authority/messaging/operations.ts",
-          "targetInterface": "control/src/authority/messaging/operations.ts",
-          "registeredByModuleId": "local-runtime-composition"
-        },
-        {
           "namespace": "relay.pairing.cancel",
           "sourcePath": "control/src/authority/messaging/operations.ts",
           "targetInterface": "control/src/authority/messaging/operations.ts",

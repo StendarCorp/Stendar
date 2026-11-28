@@ -60,7 +60,7 @@ The daemon must do the following:
 
 - Generate a new pairing secret with `crypto.getRandomValues()` for each pairing code, and create one pairing responder for that secret.
 - Show a new pairing code after a pairing handshake fails.
-- Call `confirm()` only after the person sees the same six digits on both screens.
+- Store nothing about the phone until the person proves, over the session that `confirm()` returns, that they hold the phone and see the daemon's own screen. Stendar shows a random code at the terminal, and the phone sends it on that session. Comparing the six digits below is not that proof, because a person can answer that they match without looking, and whoever holds the phone derives them without seeing the terminal.
 
 ## Short authentication string
 

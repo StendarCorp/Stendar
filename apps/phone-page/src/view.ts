@@ -116,7 +116,7 @@ export type Screen =
   | {
       readonly kind: 'pairing-failed';
       readonly reason: PairingFailure | 'not-stored';
-      readonly digitsShown: boolean;
+      readonly codeSent: boolean;
       readonly stored: StoredState;
     }
   | { readonly kind: 'paired'; readonly view: PairedView }
@@ -125,6 +125,7 @@ export type Screen =
 export interface Actions {
   readonly useLink: (text: string) => void;
   readonly pair: () => void;
+  readonly enterCode: (text: string) => void;
   readonly pairNewLink: () => void;
   readonly resume: () => void;
   readonly registerPasskey: () => void;
@@ -247,24 +248,62 @@ const storedBeforePairing: Readonly<Record<StoredState, () => readonly Node[]>> 
   paired: () => [paragraph('This phone is paired already. Pairing again replaces that pairing.')],
 };
 
-const pairingProgress = (progress: PairingProgress): readonly Node[] => {
+const codeEntryNotice: Readonly<
+  Record<'ready' | 'checking' | 'wrong', (tries: string) => readonly Node[]>
+> = {
+  ready: (tries) => [paragraph(`You have ${tries}.`)],
+  checking: () => [notice('Checking the code with Stendar.')],
+  wrong: (tries) => [notice(`That is not the code the terminal shows. You have ${tries} left.`)],
+};
+
+const triesText = (attemptsLeft: number): string =>
+  attemptsLeft === 1 ? '1 try' : `${String(attemptsLeft)} tries`;
+
+const codeForm = (actions: Actions, checking: boolean): HTMLElement => {
+  const input = element('input', {
+    id: 'terminal-code',
+    type: 'text',
+    inputmode: 'numeric',
+    autocomplete: 'one-time-code',
+    pattern: '[0-9]{3} ?[0-9]{3}',
+    maxlength: '7',
+    required: '',
+    'aria-label': 'Code from the terminal',
+    placeholder: '000 000',
+    ...(checking ? { disabled: '' } : {}),
+  });
+  const form = element(
+    'form',
+    { id: 'code-entry' },
+    input,
+    element('button', { type: 'submit', ...(checking ? { disabled: '' } : {}) }, 'Pair'),
+  );
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (form.reportValidity()) actions.enterCode(input.value);
+  });
+  return form;
+};
+
+const pairingProgress = (progress: PairingProgress, actions: Actions): readonly Node[] => {
   switch (progress.kind) {
     case 'connecting':
       return [heading('Pairing'), paragraph('Connecting to the relay.')];
     case 'waiting-for-stendar':
       return [heading('Pairing'), paragraph('Waiting for Stendar to reach the relay.')];
-    case 'compare-digits':
+    case 'enter-code':
       return [
-        heading('Compare the digits'),
-        element(
-          'p',
-          { class: 'digits', 'aria-label': progress.sas.split('').join(' ') },
-          `${progress.sas.slice(0, 3)} ${progress.sas.slice(3)}`,
-        ),
+        heading('Type the code from the terminal'),
         paragraph(
-          'Check that the terminal shows the same six digits, then confirm there. If they differ, answer no at the terminal.',
+          'The terminal where you ran ',
+          command('stendar relay pair'),
+          ' now shows a six-digit code. Type it here.',
         ),
-        notice('Waiting for your answer at the terminal.'),
+        codeForm(actions, progress.entry === 'checking'),
+        ...codeEntryNotice[progress.entry](triesText(progress.attemptsLeft)),
+        paragraph(
+          'If no terminal shows you a code, you did not start this pairing. Close this page.',
+        ),
       ];
   }
 };
@@ -276,10 +315,15 @@ const pairingFailure: Readonly<Record<PairingFailure | 'not-stored', () => reado
     ),
   ],
   'handshake-failed': () => [paragraph('Stendar did not prove that it made this link.')],
+  'wrong-code': () => [
+    paragraph(
+      'The phone sent a wrong code 3 times, so Stendar ended the pairing and stored no phone.',
+    ),
+  ],
   'no-answer': () => [paragraph('Stendar did not answer the pairing.')],
   'ended-by-stendar': () => [
     paragraph(
-      'Stendar ended the pairing. If the digits differed, someone else may have tried to pair in your place.',
+      'Stendar ended the pairing. The link may have expired, or the pairing was stopped at the terminal.',
     ),
   ],
   'connection-lost': () => [
@@ -296,19 +340,11 @@ const pairingFailure: Readonly<Record<PairingFailure | 'not-stored', () => reado
 
 const pairingFailureAdvice = (
   reason: PairingFailure | 'not-stored',
-  digitsShown: boolean,
+  codeSent: boolean,
   stored: StoredState,
 ): readonly Node[] => {
-  if (reason === 'not-stored') return [];
-  if (digitsShown && reason === 'ended-by-stendar') {
-    return [
-      paragraph(
-        'If you confirmed at the terminal, Stendar may count this phone as paired already.',
-      ),
-      revokeAndPairAgain(),
-    ];
-  }
-  if (digitsShown) return maybePairedAlready();
+  if (reason === 'not-stored' || reason === 'wrong-code') return [];
+  if (codeSent) return maybePairedAlready();
   return reason === 'code-not-open' && stored !== 'paired' ? keyGoneIfPairedBefore() : [];
 };
 
@@ -694,12 +730,12 @@ const mainContent = (screen: Screen, actions: Actions): readonly Node[] => {
         button(actions.pair, { id: 'pair' }, 'Pair this phone'),
       ];
     case 'pairing':
-      return pairingProgress(screen.progress);
+      return pairingProgress(screen.progress, actions);
     case 'pairing-failed':
       return [
         heading('Pairing did not finish'),
         ...pairingFailure[screen.reason](),
-        ...pairingFailureAdvice(screen.reason, screen.digitsShown, screen.stored),
+        ...pairingFailureAdvice(screen.reason, screen.codeSent, screen.stored),
         paragraph('Run ', command('stendar relay pair'), ' again and open the new link.'),
         ...(screen.stored === 'paired'
           ? [button(actions.resume, { id: 'resume' }, "Back to this phone's pairing")]
