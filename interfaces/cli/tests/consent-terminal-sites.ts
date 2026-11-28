@@ -19,10 +19,12 @@ export type Size = TerminalSize;
 
 export const tooSmall = 'The terminal is too small to show';
 
+export type SiteAnswer = TypedAnswer & { readonly hidden?: true };
+
 export interface ConsentSiteCase {
   readonly site: string;
   readonly row: string;
-  readonly answers: readonly TypedAnswer[];
+  readonly answers: readonly SiteAnswer[];
   readonly consented: readonly string[];
   readonly shortTerminal: Size;
   readonly echoTerminal: Size;
@@ -160,8 +162,8 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
     site: 'setup-unlock-strength',
     row: 'A14',
     answers: [
-      { after: 'Unlock passphrase: ', type: `${weakUnlockPassphrase}\r` },
-      { after: 'Confirm unlock passphrase: ', type: `${weakUnlockPassphrase}\r` },
+      { after: 'Unlock passphrase: ', type: `${weakUnlockPassphrase}\r`, hidden: true },
+      { after: 'Confirm unlock passphrase: ', type: `${weakUnlockPassphrase}\r`, hidden: true },
       { after: unlockStrengthChoice, type: 'accept\r' },
     ],
     consented: ['setup.unlock-strength.accepted'],

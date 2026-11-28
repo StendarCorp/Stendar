@@ -1234,7 +1234,7 @@ describe('client protocol integration commands', () => {
     );
     expect(read.kind === 'secret' && read.reveal((text) => text)).toBe('ac');
     if (read.kind === 'secret') read.wipe();
-    expect(captured.text().err).toBe('Login passphrase: ');
+    expect(captured.text().err).toBe('Login passphrase: \n');
   });
 
   it('removes the last UTF-8 character from a TTY secret when backspace is pressed', async () => {
@@ -1389,7 +1389,7 @@ describe('client protocol integration commands', () => {
     expect(second.kind === 'secret' && second.reveal((text) => text)).toBe('passphrase');
     expect(stdin.destroyed).toBe(false);
     expect(stdin.isRaw).toBe(false);
-    expect(captured.text().err).toBe('Choice: Login passphrase: ');
+    expect(captured.text().err).toBe('Choice: \nLogin passphrase: \n');
   });
 
   it('rejects a TTY secret prompt cancelled with interrupt instead of authenticating the typed bytes', async () => {

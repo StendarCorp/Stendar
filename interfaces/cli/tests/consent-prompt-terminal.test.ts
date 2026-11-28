@@ -358,6 +358,18 @@ const consentRules: readonly ConsentRule[] = [
     },
   },
   {
+    rule: 'shows each answer typed after its prompt, but no passphrase, and ends that line so the next output starts on its own line',
+    timed: false,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {});
+
+      for (const answer of site.answers) {
+        const shown = answer.hidden === true ? '' : answer.type.replace(/\r$/u, '');
+        expect(run.transcript).toContain(`${answer.after}${shown}\r\n`);
+      }
+    },
+  },
+  {
     rule: 'consents on the expected answers at 80 columns by 24 rows',
     timed: false,
     holds: async (site) => {

@@ -177,7 +177,9 @@ describe('the login passphrase terminal rule', () => {
       automation: true,
     });
     expect(valueOf(result)).toBe(passphrase);
-    expect(confirming.output.text()).toBe(markerConfirmationPrompt);
+    expect(confirming.output.text()).toBe(
+      `${markerConfirmationPrompt}${markerConfirmationPhrase}\n`,
+    );
     expect(confirming.input.rawModes).toEqual([true, false]);
     expect(confirming.released()).toBe(1);
   });
@@ -201,7 +203,8 @@ describe('the login passphrase terminal rule', () => {
       automation: true,
     });
     expect(valueOf(result)).toBe(passphrase);
-    expect(states).toEqual([{ text: markerConfirmationPrompt, raw: true }]);
+    expect(states[0]).toEqual({ text: markerConfirmationPrompt, raw: true });
+    expect(states.every((state) => state.raw)).toBe(true);
     expect(input.rawModes).toEqual([true, false]);
   });
 
@@ -264,7 +267,7 @@ describe('the login passphrase terminal rule', () => {
       kind: 'rejected',
       message: loginPassphraseRefusals.confirmationMismatch,
     });
-    expect(confirming.output.text()).toBe(markerConfirmationPrompt);
+    expect(confirming.output.text()).toBe(`${markerConfirmationPrompt}no\n`);
     expect(stdin.reads).toBe(0);
     expect(confirming.released()).toBe(1);
   });
@@ -309,7 +312,9 @@ describe('the login passphrase terminal rule', () => {
     });
     const result = await read({ source: input.value, automation: false });
     expect(valueOf(result)).toBe(passphrase);
-    expect(terminal.output.text()).toBe(`${markerConfirmationPrompt}Login passphrase: `);
+    expect(terminal.output.text()).toBe(
+      `${markerConfirmationPrompt}${markerConfirmationPhrase}\nLogin passphrase: \n`,
+    );
   });
 
   it('asks for the confirmation once in a command, not again for the repeated new passphrase', async () => {
@@ -327,7 +332,7 @@ describe('the login passphrase terminal rule', () => {
       valueOf(await read({ source: input.value, automation: false, purpose: 'confirm-new' })),
     ).toBe(passphrase);
     expect(terminal.output.text()).toBe(
-      `${markerConfirmationPrompt}Login passphrase: Confirm login passphrase: `,
+      `${markerConfirmationPrompt}${markerConfirmationPhrase}\nLogin passphrase: \nConfirm login passphrase: \n`,
     );
   });
 

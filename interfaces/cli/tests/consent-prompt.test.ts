@@ -515,7 +515,7 @@ describe('askProtectedLine on a terminal', () => {
 
     expect({ typed: typedText(typed), shown: stderr.text }).toEqual({
       typed: 'global',
-      shown: choicePrompt,
+      shown: `${choicePrompt}global\n`,
     });
   });
 

@@ -100,7 +100,10 @@ describe('the protected terminal secret prompt', () => {
     const read = await readAtTerminal(terminal, output.stream);
 
     expect(read.kind === 'secret' && read.reveal((text) => text)).toBe(typedSecret);
-    expect(output.states).toEqual([{ text: 'Login passphrase: ', raw: true }]);
+    expect(output.states).toEqual([
+      { text: 'Login passphrase: ', raw: true },
+      { text: '\n', raw: true },
+    ]);
     expect(terminal.rawModes).toEqual([true, false]);
     expect(terminal.isRaw).toBe(false);
   });
@@ -203,6 +206,7 @@ const rawLine = (
       stream,
       output,
       prompt: 'Type it: ',
+      shown: { kind: 'hidden' },
       limit: 64,
       wait: undefined,
       refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
@@ -225,7 +229,7 @@ describe('a protected terminal line read that discards typed-ahead input', () =>
       onceTheCommandReads(terminal, () => terminal.push(Buffer.from('typed-after\r')));
     });
     expect(await rawLine(terminal, prompted.stream, 'discard')).toBe('typed-after');
-    expect(prompted.text()).toBe('Type it: ');
+    expect(prompted.text()).toBe('Type it: \n');
   });
 });
 
@@ -274,7 +278,7 @@ describe('a protected terminal line read while typed-ahead input keeps arriving'
     expect({ promptWhileUnread, line: await line, prompt: prompted.text() }).toEqual({
       promptWhileUnread: '',
       line: 'typed-after',
-      prompt: 'Type it: ',
+      prompt: 'Type it: \n',
     });
   });
 

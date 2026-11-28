@@ -1036,7 +1036,7 @@ describe('stendar connections key input', () => {
         privateKeyPem: pem,
         confirmedSettlementAsset: 'USDC',
       });
-      expect(result.terminal.events.slice(0, 9)).toEqual([
+      expect(result.terminal.events.slice(0, 10)).toEqual([
         'raw:true',
         'raw:false',
         `stderr:${portfolioAdvice}`,
@@ -1045,6 +1045,7 @@ describe('stendar connections key input', () => {
         `stderr:${settlementPrompt}`,
         'raw:true',
         `stderr:${keyPrompt}`,
+        'stderr:\n',
         'raw:false',
       ]);
       expect(result.terminal.isRaw).toBe(false);
@@ -1071,6 +1072,7 @@ describe('stendar connections key input', () => {
         `stderr:${settlementNotice}`,
         `stderr:${settlementPrompt}`,
         `stderr:${keyPrompt}`,
+        'stderr:\n',
         `stderr:${sharedKeyRiskLine}\n`,
       ]);
     },

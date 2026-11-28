@@ -2028,7 +2028,7 @@ describe('setup and login ceremonies', () => {
         },
       );
       expect(recovered.code, `${recovered.err}\n${recovered.out}`).toBe(0);
-      expect(recovered.err).toContain('Login passphrase: Confirm login passphrase: ');
+      expect(recovered.err).toContain('Login passphrase: \nConfirm login passphrase: \n');
       expect(recovered.err).not.toContain(replacement);
       const loggedIn = await run(['capabilities', '--login', '--automation'], {
         env: paths.env,

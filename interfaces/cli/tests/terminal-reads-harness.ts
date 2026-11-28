@@ -40,6 +40,7 @@ const rawLine = (wait: Pick<TerminalWait, 'milliseconds'> | undefined) =>
     stream,
     output: process.stderr,
     prompt: terminalReadPrompt,
+    shown: { kind: 'hidden' },
     limit: lineLimit,
     wait: wait === undefined ? undefined : { ...wait, message: 'timed out' },
     refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },

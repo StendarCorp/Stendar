@@ -278,7 +278,11 @@ export const askProtectedLine = (input: {
     const { value: typed, readable } = yield* whileReadable(
       input.output,
       shown,
-      readRawTerminalLine({ ...input, typedAhead: 'discard' }),
+      readRawTerminalLine({
+        ...input,
+        shown: { kind: 'echoed', limit: input.echo.length },
+        typedAhead: 'discard',
+      }),
     );
     if (Buffer.isBuffer(typed)) {
       if (readable) return typed;
