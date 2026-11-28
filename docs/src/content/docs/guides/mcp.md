@@ -1,5 +1,5 @@
 ---
-title: MCP Server Setup
+title: MCP server setup
 description: Connect an AI client to the local daemon through the Stendar MCP stdio server and its eight tools.
 sidebar:
   order: 2
@@ -7,7 +7,7 @@ sidebar:
 
 The `stendar-mcp-stdio` binary from `@stendar/mcp` is Stendar's MCP server. Your AI client starts it as a child process and talks to it over stdin and stdout. The server reaches the local daemon through the client protocol with the agent's own credential. Local-runtime stays the only authority that approves, executes, and writes audit. The stdio server holds no durable state and listens on no port. For an agent that runs elsewhere, `stendar-mcp-http` serves the same tools on a local HTTP port that you reach through your own tunnel, as [Reach Stendar from an agent that runs elsewhere](#reach-stendar-from-an-agent-that-runs-elsewhere) describes.
 
-`@stendar/mcp` is not published to npm. `stendar install` installs `stendar-mcp-stdio` with the CLI and daemon from the release tarball, and links it into `~/.local/bin`. [Quick Start](/getting-started/) walks through the install and `stendar mcp setup`.
+`@stendar/mcp` is not published to npm. `stendar install` installs `stendar-mcp-stdio` with the CLI and daemon from the release tarball, and links it into `~/.local/bin`. [Quick start](/getting-started/) walks through the install and `stendar mcp setup`.
 
 ## Start the server with a credential name
 

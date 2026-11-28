@@ -254,6 +254,12 @@ jobs:
       - name: Test the agent skill sources check
         run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/skills/check-skill-sources.test.ts
 
+      - name: Check documentation style
+        run: corepack pnpm check:docs-style
+
+      - name: Test the documentation style check
+        run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/open-source/check-docs-style.test.ts
+
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 30
 
@@ -464,6 +470,9 @@ jobs:
 
       - name: Check agent reads
         run: corepack pnpm check:agent-reads
+
+      - name: Check documentation style
+        run: corepack pnpm check:docs-style
 
       - name: Lint workspace
         run: node scripts/ci/select-scope.ts --check lint
