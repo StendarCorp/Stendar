@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
-import { markdownCode, markdownLinks } from './markdown.ts';
+import { markdownCode, markdownLinks, markdownProse } from './markdown.ts';
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 const scriptFile = /\.[cm]?[jt]sx?$/u;
@@ -182,6 +182,45 @@ describe('markdown reading', () => {
       { line: 1, lines: ['gh issue list'] },
       { line: 4, lines: ['gh pr view \\', '  --json state'], block: true },
       { line: 8, lines: ['indented'], block: true },
+    ]);
+  });
+
+  it('reports the front matter title, headings and paragraphs with their lines and their code spans', () => {
+    expect(
+      markdownProse(
+        [
+          '---',
+          'title: Page',
+          '---',
+          '',
+          'Setext title',
+          '============',
+          '',
+          'Run `stendar doctor`  ',
+          'with *emphasis* and [a link](./a.md).',
+          '',
+          '```sh',
+          '# not prose',
+          '```',
+        ].join('\n'),
+      ),
+    ).toEqual([
+      { kind: 'title', line: 2, segments: [{ kind: 'text', value: 'Page' }] },
+      { kind: 'heading', line: 5, segments: [{ kind: 'text', value: 'Setext title' }] },
+      {
+        kind: 'paragraph',
+        line: 8,
+        segments: [
+          { kind: 'text', value: 'Run ' },
+          { kind: 'code', value: 'stendar doctor' },
+          { kind: 'text', value: ' ' },
+          { kind: 'text', value: 'with ' },
+          { kind: 'text', value: 'emphasis' },
+          { kind: 'text', value: ' and ' },
+          { kind: 'text', value: 'a link' },
+          { kind: 'text', value: '.' },
+        ],
+      },
     ]);
   });
 

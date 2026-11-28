@@ -1,5 +1,5 @@
 ---
-title: Security Model
+title: Security model
 description: What Stendar protects in the alpha, what an agent on your OS account can still do, and where the threat model lives.
 sidebar:
   order: 7
