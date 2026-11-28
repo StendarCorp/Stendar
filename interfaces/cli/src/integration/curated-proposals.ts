@@ -61,7 +61,6 @@ import {
   confirmProposalApproval,
   refuseProposalApproval,
   reportDeclined,
-  reviewAnswerLimit,
   unavailableTerminal,
   type ApprovalProof,
   type TermsConfirmationRuntime,
@@ -822,7 +821,8 @@ const stoppedText = (reason: StopReason): string => {
     case 'clock_uncertain':
       return 'The daemon has not confirmed its clock yet. Wait a minute and run stendar proposals review again.';
     case 'stopped_by_person':
-      return `The review stopped at your answer. Ctrl-C, Ctrl-D, no at a page prompt, an answer longer than ${reviewAnswerLimit} characters, or a key that does not print stops it.`;
+      return 'The review stopped at your answer. Ctrl-C, Ctrl-D, or no at a page prompt stops it.';
+    case 'answer-not-shown':
     case 'emergency-terminal-too-small':
     case 'input-still-arriving':
     case 'no-terminal':

@@ -709,6 +709,8 @@ export const readBounded = (
   });
 
 const interruptByte = 0x03;
+const endOfInputByte = 0x04;
+const printableByte = (value: number): boolean => value >= 0x20 && value <= 0x7e;
 const backspaceBytes = new Set([0x08, 0x7f]);
 
 const dropLastUtf8Character = (bytes: number[]): void => {
@@ -720,11 +722,15 @@ const dropLastUtf8Character = (bytes: number[]): void => {
   bytes.length = index;
 };
 
-export const tooLongSecretMessage = 'invalid-secret: too-long';
+const tooLongSecretMessage = 'invalid-secret: too-long';
 
-const cancelledSecret: SecretRejection = {
+export const cancelledSecretMessage = 'The secret input was cancelled.';
+
+const cancelledSecret: SecretRejection = { kind: 'rejected', message: cancelledSecretMessage };
+
+const cancelledAnswer: SecretRejection = {
   kind: 'rejected',
-  message: 'The secret input was cancelled.',
+  message: 'The answer was cancelled, so nothing was taken.',
 };
 
 export const stillArrivingMessage =
@@ -918,10 +924,83 @@ export const readOwnedChunk = (input: {
     take();
   });
 
+export interface EchoLayout {
+  readonly limit: number;
+  readonly laidOutWidth: number;
+  readonly currentWidth: () => number;
+}
+
+type TypedLine = { readonly kind: 'hidden' } | ({ readonly kind: 'echoed' } & EchoLayout);
+
+interface TypedKeys {
+  readonly declines: (byte: number) => boolean;
+  readonly cancelled: SecretRejection;
+  readonly typed: (key: { readonly byte: number; readonly collected: number }) => void;
+  readonly erased: (length: number) => void;
+  readonly showedAll: (length: number) => boolean;
+}
+
+const endLine = (output: Writable): Effect.Effect<void> =>
+  Effect.sync(() => {
+    output.write('\n');
+  });
+
+const hiddenKeys: TypedKeys = {
+  declines: (byte) => byte === interruptByte,
+  cancelled: cancelledSecret,
+  typed: () => undefined,
+  erased: () => undefined,
+  showedAll: () => true,
+};
+
+const clearedRow = '\r\u001b[K';
+
+const shownKeys = (
+  output: Writable,
+  place: EchoLayout & { readonly prompt: string },
+): TypedKeys => {
+  const promptRow = place.prompt.slice(place.prompt.lastIndexOf('\n') + 1);
+  const cursorRow = promptRow.slice(promptRow.length - (promptRow.length % place.laidOutWidth));
+  const redrawable = (): boolean =>
+    place.currentWidth() === place.laidOutWidth &&
+    cursorRow.length + place.limit < place.laidOutWidth;
+  let shown = '';
+  let unerasable = false;
+  return {
+    declines: (byte) => byte === interruptByte || byte === endOfInputByte,
+    cancelled: cancelledAnswer,
+    typed: ({ byte, collected }) => {
+      if (
+        !unerasable &&
+        printableByte(byte) &&
+        shown.length === collected - 1 &&
+        shown.length < place.limit
+      ) {
+        shown += String.fromCharCode(byte);
+        output.write(String.fromCharCode(byte));
+      }
+    },
+    erased: (length) => {
+      if (unerasable || shown.length <= length) return;
+      if (!redrawable()) {
+        unerasable = true;
+        return;
+      }
+      shown = shown.slice(0, length);
+      output.write(`${clearedRow}${cursorRow}${shown}`);
+    },
+    showedAll: (length) => !unerasable && shown.length === length,
+  };
+};
+
+const typedKeys = (typed: TypedLine, output: Writable, prompt: string): TypedKeys =>
+  typed.kind === 'hidden' ? hiddenKeys : shownKeys(output, { ...typed, prompt });
+
 const scanProtectedLine = async (
   stream: Readable,
   limit: number,
   owned: { readonly signal: AbortSignal } | undefined,
+  echo: TypedKeys,
 ): Promise<ProtectedLineResult> => {
   const collected: number[] = [];
   const taken = (kind: 'line' | 'ended' | 'limit'): ProtectedLineResult => {
@@ -935,7 +1014,7 @@ const scanProtectedLine = async (
     for (;;) {
       for (let index = 0; index < bytes.byteLength; index += 1) {
         const value = bytes[index]!;
-        if (value === interruptByte) {
+        if (echo.declines(value)) {
           bytes.fill(0);
           collected.fill(0);
           return { kind: 'cancelled' };
@@ -946,9 +1025,11 @@ const scanProtectedLine = async (
         }
         if (backspaceBytes.has(value)) {
           dropLastUtf8Character(collected);
+          echo.erased(collected.length);
           continue;
         }
         collected.push(value);
+        echo.typed({ byte: value, collected: collected.length });
         if (collected.length >= limit) {
           if (owned === undefined) keepUnread(stream, bytes, index + 1);
           else bytes.fill(0);
@@ -983,13 +1064,15 @@ export const readProtectedLine = async (
   stream: Readable,
   limit: number,
   interrupted?: AbortSignal,
-): Promise<Buffer | typeof cancelledSecret> => {
+  echo: TypedKeys = hiddenKeys,
+): Promise<Buffer | SecretRejection> => {
   const scanned = await scanProtectedLine(
     stream,
     limit,
     interrupted === undefined ? undefined : { signal: interrupted },
+    echo,
   );
-  return scanned.kind === 'cancelled' ? cancelledSecret : scanned.bytes;
+  return scanned.kind === 'cancelled' ? echo.cancelled : scanned.bytes;
 };
 
 export const readOwnedProtectedLine = (input: {
@@ -997,7 +1080,7 @@ export const readOwnedProtectedLine = (input: {
   readonly limit: number;
   readonly signal: AbortSignal;
 }): Promise<ProtectedLineResult> =>
-  scanProtectedLine(input.stream, input.limit, { signal: input.signal });
+  scanProtectedLine(input.stream, input.limit, { signal: input.signal }, hiddenKeys);
 
 export const discardUnreadTerminalBytes = (stream: Readable): void => {
   unreadTerminalBytes.get(stream)?.fill(0);
@@ -1035,6 +1118,7 @@ export interface TerminalWait {
 const readWaitedLine = async (
   stream: Readable,
   limit: number,
+  echo: TypedKeys,
   wait: TerminalWait,
   interrupted: AbortSignal,
 ): Promise<Buffer | SecretRejection> => {
@@ -1043,9 +1127,9 @@ const readWaitedLine = async (
   const abort = (): void => controller.abort();
   interrupted.addEventListener('abort', abort, { once: true });
   try {
-    const scanned = await readOwnedProtectedLine({ stream, limit, signal: controller.signal });
+    const scanned = await scanProtectedLine(stream, limit, { signal: controller.signal }, echo);
     if (scanned.kind !== 'cancelled') return scanned.bytes;
-    if (!controller.signal.aborted) return cancelledSecret;
+    if (!controller.signal.aborted) return echo.cancelled;
     return { kind: 'rejected', message: wait.message };
   } finally {
     clearTimeout(timer);
@@ -1053,19 +1137,34 @@ const readWaitedLine = async (
   }
 };
 
+export const unshownAnswerMessage =
+  'Stendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.';
+
+const shownWhole = (line: Buffer | SecretRejection, echo: TypedKeys): Buffer | SecretRejection => {
+  if (!Buffer.isBuffer(line) || echo.showedAll(line.byteLength)) return line;
+  line.fill(0);
+  return { kind: 'rejected', message: unshownAnswerMessage };
+};
+
 const readTerminalLine = (input: {
   readonly stream: Readable;
+  readonly output: Writable;
+  readonly prompt: string;
   readonly limit: number;
+  readonly shownAs: TypedLine;
   readonly wait: TerminalWait | undefined;
   readonly unreadable: SecretRejection;
 }): Effect.Effect<Buffer | SecretRejection> =>
   Effect.callback<Buffer | SecretRejection>((resume) => {
     const interrupted = new AbortController();
+    const echo = typedKeys(input.shownAs, input.output, input.prompt);
     const read = (
       input.wait === undefined
-        ? readProtectedLine(input.stream, input.limit, interrupted.signal)
-        : readWaitedLine(input.stream, input.limit, input.wait, interrupted.signal)
-    ).catch((): SecretRejection => input.unreadable);
+        ? readProtectedLine(input.stream, input.limit, interrupted.signal, echo)
+        : readWaitedLine(input.stream, input.limit, echo, input.wait, interrupted.signal)
+    )
+      .then((line) => shownWhole(line, echo))
+      .catch((): SecretRejection => input.unreadable);
     void read.then((line) => resume(Effect.succeed(line)));
     return Effect.callback<void>((settled) => {
       interrupted.abort();
@@ -1241,6 +1340,23 @@ const zeroedBuffered = (stream: Readable): 'settled' | 'interrupted' => {
   return interrupted ? 'interrupted' : 'settled';
 };
 
+interface ShownPrompt {
+  readonly output: Writable;
+  readonly prompt: string;
+  readonly typedAheadShown: boolean;
+}
+
+const afterPrompt = <C>(shown: ShownPrompt, rest: Effect.Effect<C>): Effect.Effect<C> =>
+  Effect.uninterruptibleMask((restore) =>
+    Effect.andThen(
+      Effect.sync(() => {
+        if (shown.typedAheadShown) shown.output.write(clearedRow);
+        shown.output.write(shown.prompt);
+      }),
+      restore(rest).pipe(Effect.ensuring(endLine(shown.output))),
+    ),
+  );
+
 const promptedRead = <A, B>(input: {
   readonly stream: SecretInputStream;
   readonly output: Writable;
@@ -1248,28 +1364,28 @@ const promptedRead = <A, B>(input: {
   readonly typedAhead: TypedAhead<B>;
   readonly read: Effect.Effect<A>;
 }): Effect.Effect<PromptedRead<A | B>> => {
-  const write = Effect.sync(() => {
-    input.output.write(input.prompt);
-  });
   const read = Effect.map(input.read, (value): PromptedRead<A | B> => ({ kind: 'read', value }));
   const { typedAhead } = input;
-  if (typedAhead.kind === 'keep') return Effect.andThen(write, read);
+  if (typedAhead.kind === 'keep') return afterPrompt({ ...input, typedAheadShown: false }, read);
   const refused = (drained: UnsettledDrain): PromptedRead<A | B> => ({
     kind: 'interrupted-before-prompt',
     value: typedAhead.refused(drained),
   });
   discardUnreadTerminalBytes(input.stream);
   return Effect.flatMap(zeroedUntilQuiet(input.stream), (drained) =>
-    drained === 'settled'
-      ? Effect.andThen(
-          Effect.andThen(write, loopTurn),
-          Effect.suspend(() =>
-            zeroedBuffered(input.stream) === 'settled'
-              ? read
-              : Effect.succeed(refused('interrupted')),
+    drained.kind === 'settled'
+      ? afterPrompt(
+          { ...input, typedAheadShown: drained.typedAheadShown },
+          Effect.andThen(
+            loopTurn,
+            Effect.suspend(() =>
+              zeroedBuffered(input.stream) === 'settled'
+                ? read
+                : Effect.succeed(refused('interrupted')),
+            ),
           ),
         )
-      : Effect.succeed(refused(drained)),
+      : Effect.succeed(refused(drained.kind)),
   );
 };
 
@@ -1318,44 +1434,39 @@ export const withProtectedTerminalPrompt = <A, B>(input: {
 export type EchoedAnswer =
   | { readonly kind: 'answered'; readonly answer: string }
   | { readonly kind: 'declined' }
+  | { readonly kind: 'answer-not-shown' }
   | { readonly kind: 'unreadable' };
 
-const endOfInputByte = 0x04;
 const lineEndBytes = new Set([0x0a, 0x0d]);
-
-const printableByte = (value: number): boolean => value >= 0x20 && value <= 0x7e;
 
 const echoedLine = (input: {
   readonly stream: Readable;
   readonly output: Writable;
-  readonly echoLimit: number;
+  readonly prompt: string;
+  readonly echo: EchoLayout;
   readonly byteLimit: number;
 }): Effect.Effect<EchoedAnswer> =>
   Effect.callback<EchoedAnswer>((resume) => {
     const controller = new AbortController();
     const collected: number[] = [];
-    let echoed = 0;
+    const echo = shownKeys(input.output, { ...input.echo, prompt: input.prompt });
     let overflowed = false;
     const finished = (): EchoedAnswer => {
-      input.output.write('\n');
-      const whole = !overflowed && echoed === collected.length;
+      const whole = !overflowed && echo.showedAll(collected.length);
       const answer = Buffer.from(collected).toString('utf8').trim();
       collected.fill(0);
-      return whole ? { kind: 'answered', answer } : { kind: 'declined' };
+      return whole ? { kind: 'answered', answer } : { kind: 'answer-not-shown' };
     };
     const declined = (): EchoedAnswer => {
-      input.output.write('\n');
       collected.fill(0);
       return { kind: 'declined' };
     };
     const taken = (value: number): EchoedAnswer | undefined => {
-      if (value === interruptByte || value === endOfInputByte) return declined();
+      if (echo.declines(value)) return declined();
       if (lineEndBytes.has(value)) return finished();
       if (backspaceBytes.has(value)) {
-        if (collected.pop() !== undefined && echoed > collected.length) {
-          echoed -= 1;
-          input.output.write('\b \b');
-        }
+        dropLastUtf8Character(collected);
+        echo.erased(collected.length);
         return undefined;
       }
       if (collected.length >= input.byteLimit) {
@@ -1363,10 +1474,7 @@ const echoedLine = (input: {
         return undefined;
       }
       collected.push(value);
-      if (printableByte(value) && echoed === collected.length - 1 && echoed < input.echoLimit) {
-        echoed += 1;
-        input.output.write(String.fromCharCode(value));
-      }
+      echo.typed({ byte: value, collected: collected.length });
       return undefined;
     };
     const read = (async (): Promise<EchoedAnswer> => {
@@ -1424,23 +1532,22 @@ export const echoedAnswerAfterPrompt = (input: {
   readonly stream: SecretInputStream;
   readonly output: Writable;
   readonly prompt: string;
-  readonly echoLimit: number;
+  readonly typedAheadShown: boolean;
+  readonly echo: EchoLayout;
   readonly byteLimit: number;
 }): Effect.Effect<EchoedAnswer> =>
-  Effect.andThen(
+  afterPrompt(
+    input,
     Effect.andThen(
-      Effect.sync(() => {
-        input.output.write(input.prompt);
-      }),
       loopTurn,
-    ),
-    Effect.suspend(() =>
-      zeroedBuffered(input.stream) === 'settled'
-        ? echoedLine(input)
-        : Effect.sync((): EchoedAnswer => {
-            input.stream.destroy();
-            return { kind: 'declined' };
-          }),
+      Effect.suspend(() =>
+        zeroedBuffered(input.stream) === 'settled'
+          ? echoedLine(input)
+          : Effect.sync((): EchoedAnswer => {
+              input.stream.destroy();
+              return { kind: 'declined' };
+            }),
+      ),
     ),
   );
 
@@ -1448,6 +1555,7 @@ export const readRawTerminalLine = (input: {
   readonly stream: SecretInputStream;
   readonly output: Writable;
   readonly prompt: string;
+  readonly shownAs: TypedLine;
   readonly limit: number;
   readonly wait: TerminalWait | undefined;
   readonly refusals: TerminalRefusals;
@@ -1464,11 +1572,16 @@ export const readRawTerminalLine = (input: {
         : {
             kind: 'discard',
             refused: (drained) =>
-              drained === 'still-arriving' ? stillArrivingSecret : cancelledSecret,
+              drained === 'still-arriving'
+                ? stillArrivingSecret
+                : typedKeys(input.shownAs, input.output, input.prompt).cancelled,
           },
     read: readTerminalLine({
       stream: input.stream,
+      output: input.output,
+      prompt: input.prompt,
       limit: input.limit,
+      shownAs: input.shownAs,
       wait: input.wait,
       unreadable: { kind: 'rejected', message: input.refusals.unreadable },
     }),
@@ -1489,13 +1602,14 @@ export const widenTerminalQuietWindow = (milliseconds: number): void => {
   );
 };
 
-type TerminalInputDrain = 'settled' | 'interrupted' | 'still-arriving' | 'unreadable';
-
-export type DrainedTerminal = Exclude<TerminalInputDrain, 'unreadable'>;
+export type DrainedTerminal =
+  | { readonly kind: 'settled'; readonly typedAheadShown: boolean }
+  | { readonly kind: UnsettledDrain };
 
 const zeroedUntilQuiet = (stream: Readable): Effect.Effect<DrainedTerminal> =>
   Effect.callback<DrainedTerminal>((resume) => {
     let interrupted = false;
+    let typedAheadShown = false;
     let quiet: NodeJS.Timeout | undefined;
     const stop = (): void => {
       clearTimeout(quiet);
@@ -1507,13 +1621,14 @@ const zeroedUntilQuiet = (stream: Readable): Effect.Effect<DrainedTerminal> =>
     };
     const finish = (drained: DrainedTerminal): void => {
       stop();
-      resume(Effect.succeed(interrupted ? 'interrupted' : drained));
+      resume(Effect.succeed(interrupted ? { kind: 'interrupted' } : drained));
     };
-    const settle = (): void => finish('settled');
+    const settle = (): void => finish({ kind: 'settled', typedAheadShown });
     const drain = (): void => {
       for (let chunk: unknown = stream.read(); chunk !== null; chunk = stream.read()) {
         const bytes = chunkBytes(chunk);
         if (bytes.includes(interruptByte)) interrupted = true;
+        if (bytes.byteLength > 0) typedAheadShown = true;
         bytes.fill(0);
       }
       clearTimeout(quiet);
@@ -1521,7 +1636,10 @@ const zeroedUntilQuiet = (stream: Readable): Effect.Effect<DrainedTerminal> =>
         quiet = setTimeout(settle, 0);
       }, terminalQuietMilliseconds);
     };
-    const limit = setTimeout(() => finish('still-arriving'), terminalSettleLimitMilliseconds);
+    const limit = setTimeout(
+      () => finish({ kind: 'still-arriving' }),
+      terminalSettleLimitMilliseconds,
+    );
     stream.on('error', settle);
     stream.on('end', settle);
     stream.on('readable', drain);
@@ -1575,6 +1693,7 @@ export const readCommandSecret = (input: {
         stream: input.stdin,
         output: input.stderr,
         prompt: input.prompt ?? 'Credential: ',
+        shownAs: { kind: 'hidden' },
         limit: input.readLimit + 1,
         wait: input.terminalWait,
         typedAhead: 'keep',

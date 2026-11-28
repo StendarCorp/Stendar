@@ -11,6 +11,7 @@ import {
   tooSmall,
 } from './consent-terminal-sites.js';
 import { stillArrivingMessage } from '../src/integration/secret-input.js';
+import { unshownAnswerText } from './passphrase-terminal-harness.js';
 import {
   answerInOrder,
   bundleHarness,
@@ -344,6 +345,16 @@ const overlongLastAnswer = (site: ConsentSiteCase): ConsentSiteCase => ({
 
 const overlongTail = 'x'.repeat(40);
 
+const withLastAnswer = (
+  site: ConsentSiteCase,
+  typed: (answer: string) => string,
+): ConsentSiteCase => ({
+  ...site,
+  answers: site.answers.map((answer, at) =>
+    at === site.answers.length - 1 ? { ...answer, type: typed(answer.type) } : answer,
+  ),
+});
+
 const consentRules: readonly ConsentRule[] = [
   {
     rule: 'shows no more of an overlong typed answer than the row the fit check counted, and declines it',
@@ -357,6 +368,47 @@ const consentRules: readonly ConsentRule[] = [
 
       declinedWithoutConsent(site, run);
       expect(run.transcript).not.toContain('x'.repeat(10));
+    },
+  },
+  {
+    rule: 'shows each answer typed after its prompt and ends that line so the next output starts on its own line',
+    timed: false,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {});
+
+      for (const answer of site.answers.filter((typed) => typed.hidden !== true)) {
+        expect(run.transcript).toContain(`${answer.after}${answer.type.replace(/\r$/u, '')}\r\n`);
+      }
+    },
+  },
+  {
+    rule: 'declines an answer that holds a character it did not show, such as a leading tab, and says why',
+    timed: false,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        onTranscript: answerPagesThenInOrder(withLastAnswer(site, (answer) => `\t${answer}`)),
+      });
+
+      declinedWithoutConsent(site, run);
+      expect(run.transcript).toContain(unshownAnswerText);
+    },
+  },
+  {
+    rule: 'erases a typo from the screen when backspace removes it, and consents on the corrected answer',
+    timed: false,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        size: { rows: 24, columns: 200 },
+        onTranscript: answerPagesThenInOrder(withLastAnswer(site, (answer) => `x\u007f${answer}`)),
+      });
+
+      const after = site.answers.at(-1)?.after ?? '';
+      const answer = (site.answers.at(-1)?.type ?? '').replace(/\r$/u, '');
+      const typo = `${after}x\r\u001b[K`;
+      const redrawn = run.transcript.indexOf(typo);
+      expect(redrawn, run.transcript).toBeGreaterThan(-1);
+      expect(run.transcript.slice(redrawn + typo.length)).toContain(`${after}${answer}\r\n`);
+      expect(reportOf(run).exitCode, run.transcript).toBe(0);
     },
   },
   {
@@ -450,6 +502,22 @@ const consentRules: readonly ConsentRule[] = [
       });
 
       declinedThenExitedByItself(site, run);
+      expect(run.transcript).toContain(`${lastAnswerPrompt(site)}\r\n`);
+    },
+  },
+  {
+    rule: 'declines with exit 2 and no consented call when Ctrl-D alone is typed at the prompt, and ends the prompt line',
+    timed: false,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        onTranscript: answerInOrder([
+          ...site.answers.slice(0, -1),
+          { after: lastAnswerPrompt(site), type: '\u0004' },
+        ]),
+      });
+
+      declinedWithoutConsent(site, run);
+      expect(run.transcript).toContain(`${lastAnswerPrompt(site)}\r\n`);
     },
   },
   {
@@ -462,11 +530,12 @@ const consentRules: readonly ConsentRule[] = [
       });
 
       declinedThenExitedByItself(site, run);
+      expect(run.transcript).toContain(`${lastAnswerPrompt(site)}\r\n`);
     },
   },
   ...terminationCases.map(
     ({ signal, status, event }: TerminationCase): ConsentRule => ({
-      rule: `exits by itself with status ${String(status)} and the terminal back in cooked mode when it ${event} while its prompt waits`,
+      rule: `exits by itself with status ${String(status)} and the terminal back in cooked mode when it ${event} while its prompt waits, and ends the prompt line`,
       timed: true,
       holds: async (site) => {
         const send = signalOnceWaiting(signal);
@@ -476,7 +545,7 @@ const consentRules: readonly ConsentRule[] = [
         }).finally(send.cancel);
 
         signalledThenExited(send, run, status);
-        expect(run.transcript).toContain(lastAnswerPrompt(site));
+        expect(run.transcript).toContain(`${lastAnswerPrompt(site)}\r\n`);
       },
     }),
   ),
@@ -670,6 +739,31 @@ for (const site of sites) {
     }
   });
 }
+
+describe('the unlock passphrase prompts of setup on a real terminal', () => {
+  it(
+    'show no character of the typed passphrase and end each passphrase line so the next output starts on its own line',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+      const unlock = sites.find((site) => site.site === 'setup-unlock-strength');
+      if (unlock === undefined) throw new Error('the matrix lists no setup-unlock-strength site');
+      const hidden = unlock.answers.filter((answer) => answer.hidden === true);
+
+      const run = await consentAtTerminal(unlock, {});
+
+      expect(hidden).not.toHaveLength(0);
+      for (const answer of hidden) {
+        expect(run.transcript).toContain(`${answer.after}\r\n`);
+        expect(run.transcript).not.toContain(answer.type.replace(/\r$/u, ''));
+      }
+    },
+    testBoundMilliseconds,
+  );
+});
 
 describe('the A2 policy consent prompt on a real terminal, across its pages', () => {
   it(

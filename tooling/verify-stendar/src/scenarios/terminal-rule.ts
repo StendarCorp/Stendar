@@ -175,7 +175,7 @@ const observe = async (context: ScenarioContext): Promise<TerminalRuleObservatio
     command: context.cli.command,
     args: [...context.cli.args, ...loginArguments],
     environment,
-    steps: [{ prompt: confirmationPrompt, input: 'confirmed', secret: false }],
+    steps: [{ prompt: confirmationPrompt, input: 'confirn', secret: false }],
   });
   context.writeEvidence(artifacts.mistyped, JSON.stringify(terminalEvidence(mistypedRun)));
   const confirmedRun = await context.runTerminal({

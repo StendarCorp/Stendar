@@ -116,7 +116,7 @@ import {
   leaveAgentComputerStatement,
 } from './agent-computer.js';
 import { joined, joinedWith, literal } from './terminal-terms.js';
-import { secretReadLimit, tooLongSecretMessage, type SecretRead } from './secret-input.js';
+import { secretReadLimit, type SecretRead } from './secret-input.js';
 import type { ProcessSessionKey } from './session-key.js';
 import { executeSystemSetup, installationProfileOf } from './system-install.js';
 import { readUnlockPassphrase, type UnlockPassphraseRead } from './unlock-passphrase.js';
@@ -242,15 +242,13 @@ export const readChoice = <T extends string>(
         (longest, option) => (option.length > longest.length ? option : longest),
         '',
       ),
-      limit: choiceByteLimit + 1,
+      limit: choiceByteLimit,
       wait: terminalWait,
       refusals: terminalRuleRefusals,
     });
     if (!Buffer.isBuffer(typed)) return { message: typed.message };
-    const tooLong = typed.byteLength > choiceByteLimit;
     const answer = typed.toString('utf8').trim();
     typed.fill(0);
-    if (tooLong) return { message: tooLongSecretMessage };
     if (answer.length === 0 && preselected !== undefined) return preselected;
     return choice(answer, allowed) ?? { message: `Choose one of ${allowed.join(' or ')}.` };
   });

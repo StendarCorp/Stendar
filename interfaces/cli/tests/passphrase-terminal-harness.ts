@@ -122,7 +122,8 @@ export class TypedTerminal extends Readable implements SecretInputStream {
   }
 }
 
-export const isAnswerEcho = (chunk: string): boolean => chunk.length === 1 || chunk === '\b \b';
+export const isAnswerEcho = (chunk: string): boolean =>
+  chunk.length === 1 || chunk.startsWith('\r\u001b[K');
 
 export const written = (onWrite: (chunk: string) => void = () => undefined) => {
   let text = '';
@@ -189,3 +190,10 @@ export const separateTerminal = (lines: readonly string[]) => {
   };
   return { terminal, input, output, released: () => released };
 };
+
+export const cancelledSecretText = 'The secret input was cancelled.';
+
+export const cancelledAnswerText = 'The answer was cancelled, so nothing was taken.';
+
+export const unshownAnswerText =
+  'Stendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.';

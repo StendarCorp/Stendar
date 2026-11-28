@@ -89,6 +89,7 @@ import {
   onceTheCommandReads,
   StuckTerminal,
   trackSecretAllocations,
+  unshownAnswerText,
 } from './passphrase-terminal-harness.ts';
 import { launchDaemonsWithWallClockAhead } from './wall-clock-ahead-daemons.ts';
 import {
@@ -2028,7 +2029,7 @@ describe('setup and login ceremonies', () => {
         },
       );
       expect(recovered.code, `${recovered.err}\n${recovered.out}`).toBe(0);
-      expect(recovered.err).toContain('Login passphrase: Confirm login passphrase: ');
+      expect(recovered.err).toContain('Login passphrase: \nConfirm login passphrase: \n');
       expect(recovered.err).not.toContain(replacement);
       const loggedIn = await run(['capabilities', '--login', '--automation'], {
         env: paths.env,
@@ -2289,7 +2290,7 @@ describe('setup and login ceremonies', () => {
     try {
       const setup = await run(['setup'], {
         env: paths.env,
-        stdin: new AnsweringTerminal(['everyone']),
+        stdin: new AnsweringTerminal(['all']),
         stdinIsTTY: true,
       });
       expect(setup.code, setup.err).toBe(2);
@@ -2301,12 +2302,65 @@ describe('setup and login ceremonies', () => {
     }
   });
 
+  it('refuses a route choice longer than every answer the prompt shows, ends the prompt line, and requests no admission', async () => {
+    const paths = await layout();
+    try {
+      const setup = await run(['setup'], {
+        env: paths.env,
+        stdin: new AnsweringTerminal(['everyone']),
+        stdinIsTTY: true,
+      });
+      expect(setup.code, setup.err).toBe(2);
+      expect(setup.err).toBe(
+        `Route otherwise unmatched approvals to this human? [global/decline] everyon\n${unshownAnswerText}\n`,
+      );
+      expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
+    } finally {
+      await release(paths);
+    }
+  });
+
+  it('refuses a route choice that starts with a tab the prompt cannot show, ends the prompt line, and requests no admission', async () => {
+    const paths = await layout();
+    try {
+      const setup = await run(['setup'], {
+        env: paths.env,
+        stdin: new AnsweringTerminal(['\tglobal']),
+        stdinIsTTY: true,
+      });
+      expect(setup.code, setup.err).toBe(2);
+      expect(setup.err).toBe(
+        `Route otherwise unmatched approvals to this human? [global/decline] \n${unshownAnswerText}\n`,
+      );
+      expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
+    } finally {
+      await release(paths);
+    }
+  });
+
+  it('forgets a two-byte character that backspace erased before the route choice, and never shows it', async () => {
+    const paths = await layout();
+    try {
+      const setup = await run(['setup'], {
+        env: paths.env,
+        stdin: new AnsweringTerminal(['\u00e9\u007fall']),
+        stdinIsTTY: true,
+      });
+      expect(setup.code, setup.err).toBe(2);
+      expect(setup.err).toBe(
+        'Route otherwise unmatched approvals to this human? [global/decline] all\nChoose one of global or decline.\n',
+      );
+    } finally {
+      await release(paths);
+    }
+  });
+
   it('takes a route choice typed after its prompt appeared when the process stalled on entering raw mode', async () => {
     const paths = await layout();
     try {
       const setup = await run(['setup'], {
         env: paths.env,
-        stdin: new StallingAnsweringTerminal(['everyone']),
+        stdin: new StallingAnsweringTerminal(['all']),
         stdinIsTTY: true,
       });
       expect(setup.code, setup.err).toBe(2);

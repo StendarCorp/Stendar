@@ -293,7 +293,7 @@ describe('relay limits', () => {
 
 const longHttpTimeout = { STENDAR_RELAY_REGISTRATION_TIMEOUT_MS: '600000' };
 const tooManyRequests =
-  'HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\nContent-Length: 0\r\n\r\n';
+  'HTTP/1.1 429 Too Many Requests\r\nStrict-Transport-Security: max-age=63072000\r\nConnection: close\r\nContent-Length: 0\r\n\r\n';
 
 describe('relay refusals', () => {
   it.each([

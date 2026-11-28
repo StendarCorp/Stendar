@@ -8,7 +8,7 @@ import { controlChangeReadPrompt } from '@stendar/control/authority/decisions';
 import { humanId } from '@stendar/control/identity';
 import { Schema } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
-import { onceTheCommandReads } from './passphrase-terminal-harness.js';
+import { onceTheCommandReads, unshownAnswerText } from './passphrase-terminal-harness.js';
 import { executeCuratedCommand, type CuratedConnection } from '../src/integration/curated.js';
 import type { ConnectionsRuntime } from '../src/integration/curated-connections.js';
 import { failureEnvelope } from './failure-envelope.js';
@@ -16,6 +16,8 @@ import { failureEnvelope } from './failure-envelope.js';
 const requestId = `ccr_${'a'.repeat(32)}`;
 const revisionDigest = 'a'.repeat(64);
 const prompt = 'Accept this request? Type yes to continue: ';
+const typeYesAgain = 'Run the command again and type yes to continue.';
+const escapedForPattern = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
 const capture = (observe?: (written: string) => void) => {
   let value = '';
@@ -909,13 +911,13 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
     });
 
     it.each([
-      ['types no', 'no\n', 'no\n'],
-      ['types yes at a page prompt', 'yes\n', 'ye\n'],
-      ['types Ctrl-C', '\u0003', '\n'],
-      ['ends the input', null, ''],
+      ['types no', 'no\n', 'no\n', typeYesAgain],
+      ['types yes at a page prompt', 'yes\n', 'ye\n', unshownAnswerText],
+      ['types Ctrl-C', '\u0003', '\n', typeYesAgain],
+      ['ends the input', null, '\n', typeYesAgain],
     ])(
       'declines with no decision call and no acceptance prompt when the human %s before the last page',
-      async (_, answer, shown) => {
+      async (_, answer, shown, why) => {
         const deciding = sixtyFourRules();
 
         const result = await decide('accepted', deciding, { pageAnswers: [answer] });
@@ -928,7 +930,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
         expect(result.stderr).not.toContain(prompt);
         expect(result.stderr).toMatch(
           new RegExp(
-            `Press Enter to see rules \\d+ to \\d+ of 64, or type no to stop: ${shown}The request was not accepted\\. Run the command again and type yes to continue\\.\\n$`,
+            `Press Enter to see rules \\d+ to \\d+ of 64, or type no to stop: ${shown}The request was not accepted\\. ${escapedForPattern(why)}\\n$`,
             'u',
           ),
         );
@@ -1211,7 +1213,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
       expect(result.screens).toHaveLength(1);
       expect(result.stderr).not.toContain(prompt);
       expect(result.stderr).toMatch(
-        /Press Enter to see rules \d+ to \d+ of 64, or type no to stop: The request was not accepted\. The terminal input could not be read\.\n$/u,
+        /Press Enter to see rules \d+ to \d+ of 64, or type no to stop: \nThe request was not accepted\. The terminal input could not be read\.\n$/u,
       );
     });
 

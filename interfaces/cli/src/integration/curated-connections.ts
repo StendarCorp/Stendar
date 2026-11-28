@@ -2,6 +2,7 @@ import { connectionOperationScopeSources } from '@stendar/connections/assembly';
 import type { Command } from 'commander';
 import { Effect } from 'effect';
 import {
+  cancelledSecretMessage,
   discardUnreadTerminalBytes,
   forbiddenSecretMessage,
   readBounded,
@@ -486,7 +487,6 @@ const unreadableAnswer = {
 } as const;
 
 const inputEndedMessage = 'The terminal input ended before the answer was complete.';
-const cancelledMessage = 'The secret input was cancelled.';
 
 type OwnedLine = ProtectedLineResult | { readonly kind: 'unreadable' };
 
@@ -524,7 +524,7 @@ const unfinishedLineMessage = (
       line.bytes.fill(0);
       return tooLong;
     case 'cancelled':
-      return cancelledMessage;
+      return cancelledSecretMessage;
     case 'unreadable':
       return unreadableAnswer.message;
   }

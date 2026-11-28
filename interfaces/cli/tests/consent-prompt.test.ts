@@ -20,9 +20,11 @@ import {
   type TermsText,
 } from '../src/integration/terminal-terms.js';
 import {
+  cancelledAnswerText,
   isAnswerEcho,
   onceTheCommandReads,
   PromptedTerminal,
+  unshownAnswerText,
 } from './passphrase-terminal-harness.js';
 import {
   advancedPastDrainLimit,
@@ -173,6 +175,52 @@ describe('askConsent on a terminal', () => {
     expect({ outcome, shown: stderr.text }).toEqual({ outcome: 'terminal-too-small', shown: '' });
   });
 
+  const correctedYesAt = async (prompt: TermsText, columns: number) => {
+    const stdin = new PromptedTerminal(['yeX\u007fs']);
+    const stderr = new TerminalOutput({ rows: 24, columns }, answeringAfterPrompt(stdin));
+    const outcome = await Effect.runPromise(
+      askConsent({ stderr, input: terminalOf(stdin) }, () => yesScreen(prompt)),
+    );
+    return { outcome, shown: stderr.text };
+  };
+
+  it('redraws the prompt row with the corrected answer when backspace erases a character, and confirms the corrected yes', async () => {
+    expect(
+      await correctedYesAt(literal('Terms\n\nType yes: '), 'Type yes: yes'.length + 1),
+    ).toEqual({
+      outcome: 'confirmed',
+      shown: 'Terms\n\nType yes: yeX\r\u001b[KType yes: yes\n',
+    });
+  });
+
+  it('declines a yes corrected with backspace when the prompt row and the longest answer would reach the last column, and confirms it one column wider', async () => {
+    expect((await correctedYesAt(literal('Type yes: '), 'Type yes: yes'.length)).outcome).toBe(
+      'answer-not-shown',
+    );
+    expect((await correctedYesAt(literal('Type yes: '), 'Type yes: yes'.length + 1)).outcome).toBe(
+      'confirmed',
+    );
+  });
+
+  it('counts only the last row of terms of several lines when it decides whether a corrected yes can be redrawn', async () => {
+    const prompt = literal('Terms\n\nType yes: ');
+    expect((await correctedYesAt(prompt, 'Type yes: yes'.length)).outcome).toBe('answer-not-shown');
+    expect((await correctedYesAt(prompt, 'Type yes: yes'.length + 1)).outcome).toBe('confirmed');
+  });
+
+  it('redraws only the row the cursor is on when the prompt wraps, and confirms the corrected yes', async () => {
+    expect(await correctedYesAt(literal('Please type yes: '), 12)).toEqual({
+      outcome: 'confirmed',
+      shown: 'Please type yes: yeX\r\u001b[Kyes: yes\n',
+    });
+  });
+
+  it('declines a yes corrected with backspace when the wrapped row of the prompt and the longest answer would reach the last column', async () => {
+    expect((await correctedYesAt(literal('Please type yes: '), 10)).outcome).toBe(
+      'answer-not-shown',
+    );
+  });
+
   it('declines a yes when the terminal shrank silently before the answer was checked', async () => {
     const stdin = new PromptedTerminal(['yes']);
     const stderr = new TerminalOutput(standard, (output, chunk) => {
@@ -305,7 +353,7 @@ describe('askConsent shows no more of a typed answer than the fit check counted'
     const outcome = await askedOnce(stdin, stderr);
 
     expect({ outcome, shown: stderr.text }).toEqual({
-      outcome: 'declined',
+      outcome: 'answer-not-shown',
       shown: 'Type yes: yes\n',
     });
   });
@@ -317,7 +365,7 @@ describe('askConsent shows no more of a typed answer than the fit check counted'
     const outcome = await askedOnce(stdin, stderr);
 
     expect({ outcome, shown: stderr.text }).toEqual({
-      outcome: 'declined',
+      outcome: 'answer-not-shown',
       shown: 'Type yes:  ye\n',
     });
   });
@@ -330,7 +378,7 @@ describe('askConsent shows no more of a typed answer than the fit check counted'
 
     expect({ outcome, shown: stderr.text }).toEqual({
       outcome: 'confirmed',
-      shown: 'Type yes: yez\b \bs\n',
+      shown: 'Type yes: yez\r\u001b[KType yes: yes\n',
     });
   });
 
@@ -386,7 +434,7 @@ describe('askConsent between chained steps', () => {
 
     expect({ outcome, shown: stderr.text }).toEqual({
       outcome: 'declined',
-      shown: 'A\nType first: first\nType yes: no\n',
+      shown: 'A\nType first: first\n\r\u001b[KType yes: no\n',
     });
   });
 });
@@ -430,12 +478,24 @@ describe('askConsent and askProtectedLine take no input that reached the termina
 
     expect({ outcome, shown: stderr.text, closed: stdin.destroyed }).toEqual({
       outcome: 'declined',
-      shown: 'Type yes: ',
+      shown: 'Type yes: \n',
       closed: true,
     });
   });
 
-  it('refuses and closes stdin when Ctrl-C arrived in the same turn as the choice prompt, so the command can exit by itself', async () => {
+  it('refuses a choice at Ctrl-D without waiting for Enter, says the answer was cancelled, and ends the prompt line', async () => {
+    const stdin = new TypingTerminal([]);
+    const stderr = new TerminalOutput(standard, typedAfterPrompt(stdin, 'dec\u0004'));
+
+    const typed = await protectedChoice(stdin, stderr);
+
+    expect({ said: typedText(typed), shown: stderr.text }).toEqual({
+      said: cancelledAnswerText,
+      shown: `${choicePrompt}dec\n`,
+    });
+  });
+
+  it('refuses, ends the prompt line and closes stdin when Ctrl-C arrived in the same turn as the choice prompt, so the command can exit by itself', async () => {
     const stdin = new TypingTerminal([]);
     const stderr = new TerminalOutput(standard, () => {
       stdin.typeNow('\u0003');
@@ -443,10 +503,11 @@ describe('askConsent and askProtectedLine take no input that reached the termina
 
     const typed = await protectedChoice(stdin, stderr);
 
-    expect({ refused: !Buffer.isBuffer(typed), closed: stdin.destroyed }).toEqual({
-      refused: true,
-      closed: true,
-    });
+    expect({
+      said: typedText(typed),
+      closed: stdin.destroyed,
+      shown: stderr.text,
+    }).toEqual({ said: cancelledAnswerText, closed: true, shown: `${choicePrompt}\n` });
   });
 });
 
@@ -515,7 +576,7 @@ describe('askProtectedLine on a terminal', () => {
 
     expect({ typed: typedText(typed), shown: stderr.text }).toEqual({
       typed: 'global',
-      shown: choicePrompt,
+      shown: `${choicePrompt}global\n`,
     });
   });
 
@@ -548,6 +609,35 @@ describe('askProtectedLine on a terminal', () => {
       typed: consentRefusalText('terminal-too-small'),
       shown: '',
     });
+  });
+
+  const correctedChoiceAt = async (typed: string, columns: number) => {
+    const stdin = new PromptedTerminal([typed]);
+    const stderr = new TerminalOutput({ rows: 24, columns }, answeringAfterPrompt(stdin));
+    return typedText(await protectedChoice(stdin, stderr));
+  };
+
+  it('refuses a choice corrected with backspace when the prompt and the longest answer would reach the last column, and takes it one column wider', async () => {
+    const edge = `${choicePrompt}decline`.length;
+    expect(await correctedChoiceAt('declinX\u007fe', edge)).toBe(unshownAnswerText);
+    expect(await correctedChoiceAt('declinX\u007fe', edge + 1)).toBe('decline');
+  });
+
+  const correctedAfterResize = async (resizedAt: (chunk: string) => boolean) => {
+    const stdin = new PromptedTerminal(['declinX\u007fe']);
+    const stderr = new TerminalOutput(standard, (output, chunk) => {
+      if (resizedAt(chunk)) output.resize({ rows: 24, columns: 120 });
+      if (!isAnswerEcho(chunk)) stdin.answerPrompt();
+    });
+    return typedText(await protectedChoice(stdin, stderr));
+  };
+
+  it('refuses a choice corrected with backspace after the terminal width changed while it was typed', async () => {
+    expect(await correctedAfterResize((chunk) => chunk === 'd')).toBe(unshownAnswerText);
+  });
+
+  it('refuses a choice corrected with backspace after the terminal width changed between showing the prompt and reading the answer', async () => {
+    expect(await correctedAfterResize((chunk) => chunk === choicePrompt)).toBe(unshownAnswerText);
   });
 
   it('refuses an answer when the terminal shrank silently before the answer was checked', async () => {
@@ -621,7 +711,7 @@ describe('askConsent while typed-ahead input keeps arriving', () => {
 
       expect({ outcome, shown: stderr.text }).toEqual({
         outcome: 'confirmed',
-        shown: 'Type yes: yes\n',
+        shown: '\r\u001b[KType yes: yes\n',
       });
     } finally {
       stdin.stopStreaming();
@@ -651,7 +741,10 @@ describe('askConsent when stdin ends while it drains typed-ahead input', () => {
     });
     for (let at = 1; at < quietMilliseconds; at += 1) await vi.advanceTimersByTimeAsync(1);
 
-    expect({ outcome, shown: stderr.text }).toEqual({ outcome: 'declined', shown: 'Type yes: ' });
+    expect({ outcome, shown: stderr.text }).toEqual({
+      outcome: 'declined',
+      shown: '\r\u001b[KType yes: \n',
+    });
     await pending;
   });
 });
