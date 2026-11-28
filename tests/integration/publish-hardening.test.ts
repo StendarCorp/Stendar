@@ -554,6 +554,8 @@ const packFixture = (workspace: string): string => {
   return tarballPath;
 };
 
+const appendedReadmeLine = readFileSync(join(root, 'README.md'), 'utf8').split('\n').length + 1;
+
 const releaseFaults: readonly {
   readonly fault: string;
   readonly apply: (release: string) => void;
@@ -657,6 +659,34 @@ const releaseFaults: readonly {
     apply: (release) => appendFileSync(join(release, 'README.md'), 'x'),
     failures: ["README.md differs from the repository's README.md"],
   },
+  {
+    fault: 'the README links a path that the release does not ship',
+    apply: (release) =>
+      appendFileSync(
+        join(release, 'README.md'),
+        '\n![logo](docs/logo.png)\n[licence](LICENSE#text)\n[site](//example.com/x)\n[query](LICENSE?x)\n[encoded](LICENSE%2DADDITIONAL-PERMISSION)\n[up](../x.md)\n',
+      ),
+    failures: [
+      "README.md differs from the repository's README.md",
+      `README.md line ${appendedReadmeLine} links docs/logo.png, a path that the release does not ship`,
+      `README.md line ${appendedReadmeLine + 5} links ../x.md, a path that the release does not ship`,
+    ],
+  },
+  {
+    fault: 'a shipped package README links a path that the release does not ship',
+    apply: (release) => {
+      writeFixtureFile(
+        join(release, 'lib/mcp/README.md'),
+        '# MCP\n\n[licence](../../LICENSE)\n\n[security](../../SECURITY.md)\n',
+      );
+      writeFixtureFile(join(release, sdkCoreDirectory, 'README.md'), '[licence](/LICENSE)\n');
+    },
+    failures: [
+      'lib/mcp/README.md line 5 links ../../SECURITY.md, a path that the release does not ship',
+      `${sdkCoreDirectory}/README.md line 1 links /LICENSE, a path that the release does not ship`,
+    ],
+  },
+
   {
     fault: 'the notices file is missing',
     apply: (release) => rmSync(join(release, 'THIRD_PARTY_NOTICES.txt')),

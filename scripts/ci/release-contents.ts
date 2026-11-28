@@ -14,6 +14,7 @@ import { gunzipSync } from 'node:zlib';
 
 import { shippedTexts } from '../open-source/check-licenses.ts';
 import { testCandidate } from '../security/check-test-discovery.ts';
+import { unshippedReadmeLinks } from './release-readme-links.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 type EntryKind = 'file' | 'hardlink' | 'symlink' | 'directory' | 'other';
@@ -424,6 +425,36 @@ const readmeFailures = (tree: ReleaseTree, readmeFile: string): string[] => {
     : ["README.md differs from the repository's README.md"];
 };
 
+const unshippedLinkFailures = (
+  tree: ReleaseTree,
+  workspacePackageNames: ReadonlySet<string>,
+): string[] => {
+  const commandRoots = tree.entries
+    .filter(
+      ({ path }) =>
+        posix.basename(path) === 'package.json' &&
+        posix.dirname(posix.dirname(path)) === `${tree.top}/lib`,
+    )
+    .map(({ path }) => ({ directory: posix.dirname(path), name: tree.json(path)?.name }));
+  const readmes = [
+    'README.md',
+    ...[...commandRoots, ...tree.packageRoots()]
+      .filter(({ name }) => typeof name === 'string' && workspacePackageNames.has(name))
+      .map(({ directory }) => `${tree.relative(directory)}/README.md`),
+  ];
+  return unshippedReadmeLinks({
+    readmes: [...new Set(readmes)].flatMap((file) => {
+      const entry = tree.file(`${tree.top}/${file}`);
+      return entry === undefined ? [] : [{ file, source: entry.data.toString('utf8') }];
+    }),
+    ships: (path) => {
+      if (path === '..' || path.startsWith('../')) return false;
+      const real = tree.realPath(`${tree.top}/${path}`);
+      return real !== undefined && within(real, tree.top) && tree.byPath.has(real);
+    },
+  });
+};
+
 const noticedComponents = (text: string): Set<string> =>
   new Set(
     text
@@ -538,6 +569,8 @@ const remedies = {
     'build @stendar/phone-page in the release build and copy the page.sha256 it writes with publishPhonePageHash in scripts/ci/release-tarball.ts',
   readme:
     'copy the root README.md unchanged with copyReleaseReadme in scripts/ci/release-tarball.ts',
+  links:
+    'a README that scripts/ci/release-tarball.ts ships is read without the repository, so link a file the release does not ship by its https://github.com/StendarCorp/Stendar/blob/main address, an image by its https://raw.githubusercontent.com/StendarCorp/Stendar/main address, and a docs page by its docs site address',
   notices:
     'generate the notices with writeThirdPartyNotices in scripts/ci/release-tarball.ts, and ship only dependencies that carry their license text',
   forbidden:
@@ -582,6 +615,7 @@ export function releaseContentFailures({
     ...fixedBy(remedies.shippedTexts, shippedTextFailures(tree, repositoryRoot)),
     ...fixedBy(remedies.sdkLicenses, sdkLicenseFailures(tree, repositoryRoot)),
     ...fixedBy(remedies.readme, readmeFailures(tree, readmeFile)),
+    ...fixedBy(remedies.links, unshippedLinkFailures(tree, workspacePackageNames)),
     ...fixedBy(remedies.notices, noticesFailures(tree, nodeVersion, workspacePackageNames)),
     ...fixedBy(remedies.forbidden, forbiddenFailures(tree, workspacePackageNames)),
   ];

@@ -1,8 +1,8 @@
 # @stendar/paired-phone-protocol
 
-Private module that defines what the Stendar daemon and a paired phone say to each other: the pairing code that the daemon shows, and the application messages that travel inside the end-to-end channel of [`@stendar/relay-channel`](../relay-channel/README.md). The daemon and the phone page both import this module.
+Private module that defines what the Stendar daemon and a paired phone say to each other: the pairing code that the daemon shows, and the application messages that travel inside the end-to-end channel of [`@stendar/relay-channel`](https://github.com/StendarCorp/Stendar/blob/main/harness/relay-channel/README.md). The daemon and the phone page both import this module.
 
-The module performs no I/O, reads no environment values, and imports no Node builtin, so a browser page can load it. It depends only on [`@stendar/relay-protocol`](../relay-protocol/README.md), zod, and the zod-only contract entrypoints of [`@stendar/control`](../../control/README.md): `contracts/decision-material`, `contracts/paired-phone` and `contracts/relay-wire`. Control owns the decision material, the passkey, the waiting proposal summary, the recent decision, the list limit and the relay URL rule. This module re-exports them under the names it uses in its messages.
+The module performs no I/O, reads no environment values, and imports no Node builtin, so a browser page can load it. It depends only on [`@stendar/relay-protocol`](https://github.com/StendarCorp/Stendar/blob/main/harness/relay-protocol/README.md), zod, and the zod-only contract entrypoints of [`@stendar/control`](https://github.com/StendarCorp/Stendar/blob/main/control/README.md): `contracts/decision-material`, `contracts/paired-phone` and `contracts/relay-wire`. Control owns the decision material, the passkey, the waiting proposal summary, the recent decision, the list limit and the relay URL rule. This module re-exports them under the names it uses in its messages.
 
 ## Pairing code
 

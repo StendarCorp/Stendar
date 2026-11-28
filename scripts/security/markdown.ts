@@ -1,3 +1,5 @@
+import { posix } from 'node:path';
+
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfmFromMarkdown } from 'mdast-util-gfm';
 import { gfm } from 'micromark-extension-gfm';
@@ -170,4 +172,22 @@ export function markdownProse(source: string): MarkdownProse[] {
       });
   });
   return prose.sort((left, right) => left.line - right.line);
+}
+
+const addressedTarget = /^(?:[a-z][a-z0-9+.-]*:|#|\/\/)/iu;
+
+export function linkedPath(file: string, target: string): string | undefined {
+  if (addressedTarget.test(target)) return undefined;
+  const path = (target.split('#')[0] ?? '').split('?')[0] ?? '';
+  if (path === '') return undefined;
+  let decoded = path;
+  try {
+    decoded = decodeURI(path);
+  } catch (error) {
+    if (!(error instanceof URIError)) throw error;
+  }
+  const joined = decoded.startsWith('/')
+    ? decoded.slice(1)
+    : posix.join(posix.dirname(file), decoded);
+  return posix.normalize(joined).replace(/\/$/u, '');
 }

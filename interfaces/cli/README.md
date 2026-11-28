@@ -13,7 +13,7 @@ Run both from the repository root. The build also builds the daemon package that
 
 `stendar --version` prints the release version and its source commit, such as `0.1.0-beta.1 (commit <sha>)`. The release build writes them to `release.json` beside the package manifest. A workspace build has no such file and prints `0.0.0 (development build, no release stamp)`.
 
-A release also prints `Phone page SHA-256: <sha256>` on the next line: the page SHA-256 of the phone page that this release expects a relay to serve. The release build copies the `dist/page.sha256` that the [phone page](../../apps/phone-page/README.md) build writes to `phone-page.sha256` beside the package manifest, and publishes the same file on the release page as `stendar-<version>-phone-page.sha256`. A workspace build has no such file and prints no such line.
+A release also prints `Phone page SHA-256: <sha256>` on the next line: the page SHA-256 of the phone page that this release expects a relay to serve. The release build copies the `dist/page.sha256` that the [phone page](https://github.com/StendarCorp/Stendar/blob/main/apps/phone-page/README.md) build writes to `phone-page.sha256` beside the package manifest, and publishes the same file on the release page as `stendar-<version>-phone-page.sha256`. A workspace build has no such file and prints no such line.
 
 ## Build the linux-x64 release tarball
 
