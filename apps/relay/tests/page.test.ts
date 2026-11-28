@@ -21,9 +21,11 @@ import { requireLane } from '../../../tests/applicability.js';
 import {
   openPageResponse,
   openRawSocket,
+  rawExchange,
   refusedUpgradeStatus,
   requestPage,
   startTestRelay,
+  upgradeRequest,
 } from './relay-harness.js';
 
 const root = mkdtempSync(join(tmpdir(), 'stendar-relay-page-'));
@@ -262,6 +264,44 @@ describe('relay page files', () => {
     expect(
       logLines.map((line) => z.object({ msg: z.string() }).parse(JSON.parse(line)).msg),
     ).toEqual(['relay started']);
+  });
+});
+
+describe('relay transport security', () => {
+  const strictTransport = 'max-age=63072000';
+
+  it('tells the browser to use only https for the relay host on every HTTP answer it sends, whatever the status', async () => {
+    const { relay } = await startTestRelay({
+      env: {
+        STENDAR_RELAY_PAGE_DIRECTORY: page,
+        STENDAR_RELAY_TRUSTED_PROXIES: '127.0.0.1',
+        STENDAR_RELAY_MAX_NEW_CONNECTIONS_PER_ADDRESS_PER_MINUTE: '1',
+      },
+    });
+    const from = (address: string) => ({ headers: { 'X-Forwarded-For': address } });
+    const answers = [
+      await requestPage(relay.port, '/', from('192.0.2.1')),
+      await requestPage(relay.port, '/missing.html', from('192.0.2.2')),
+      await requestPage(relay.port, '/%E0%A4%A', from('192.0.2.3')),
+      await requestPage(relay.port, '/index.html', { method: 'POST', ...from('192.0.2.4') }),
+      await requestPage(relay.port, '/', from('192.0.2.9')),
+      await requestPage(relay.port, '/', from('192.0.2.9')),
+    ];
+
+    expect(
+      answers.map((answer) => ({
+        status: answer.status,
+        hsts: answer.headers['strict-transport-security'],
+      })),
+    ).toEqual([200, 404, 400, 405, 200, 429].map((status) => ({ status, hsts: strictTransport })));
+    const refusedUpgrade = await rawExchange(
+      relay.port,
+      upgradeRequest('/elsewhere', { 'X-Forwarded-For': '192.0.2.5' }),
+    );
+    expect(refusedUpgrade).toMatch(/^HTTP\/1\.1 404 /u);
+    expect(refusedUpgrade).toMatch(
+      new RegExp(`\\r\\nStrict-Transport-Security: ${strictTransport}\\r\\n`, 'iu'),
+    );
   });
 });
 
