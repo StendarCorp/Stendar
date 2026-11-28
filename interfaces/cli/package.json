@@ -30,6 +30,7 @@
     "@stendar/client-protocol": "workspace:*",
     "@stendar/connections": "workspace:*",
     "@stendar/control": "workspace:*",
+    "@stendar/core": "workspace:*",
     "@stendar/feature-exchange": "workspace:*",
     "commander": "^14.0.3",
     "effect": "4.0.0-rc.112",
