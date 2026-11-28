@@ -1,0 +1,81 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+import { describe, expect, it } from 'vitest';
+
+const repositoryRoot = resolve(import.meta.dirname, '../..');
+const rule = 'effect-promise-policy(no-effect-promise)';
+
+function lintSource(source: string) {
+  const directory = mkdtempSync(join(repositoryRoot, 'control/src', 'effect-promise-fixture-'));
+  try {
+    const file = join(directory, 'module.ts');
+    writeFileSync(file, source);
+    const result = spawnSync('corepack', ['pnpm', 'lint', file], {
+      cwd: repositoryRoot,
+      encoding: 'utf8',
+    });
+    const output = result.stdout + result.stderr;
+    return { status: result.status, output, hits: output.split(rule).length - 1 };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+const rejected = [
+  [
+    'a file read wrapped in Effect.promise',
+    "import { readFile } from 'node:fs/promises';\nimport { Effect } from 'effect';\nexport const read = (path: string) => Effect.promise(() => readFile(path, 'utf8'));\n",
+  ],
+  [
+    'Effect.promise passed as a value',
+    "import { Effect } from 'effect';\nexport const run = <A>(work: () => Promise<A>) => [work].map(Effect.promise);\n",
+  ],
+  [
+    'promise from a namespace import of effect/Effect',
+    "import * as Effect from 'effect/Effect';\nexport const later = Effect.promise(() => Promise.resolve(1));\n",
+  ],
+  [
+    'promise imported by name from effect/Effect',
+    "import { promise } from 'effect/Effect';\nexport const later = promise(() => Promise.resolve(1));\n",
+  ],
+  [
+    'Effect.promise reached through a namespace import of effect',
+    "import * as Library from 'effect';\nexport const later = Library.Effect.promise(() => Promise.resolve(1));\n",
+  ],
+  [
+    'Effect.promise through an alias of Effect',
+    "import { Effect } from 'effect';\nconst Run = Effect;\nexport const later = Run.promise(() => Promise.resolve(1));\n",
+  ],
+  [
+    'promise destructured from Effect',
+    "import { Effect } from 'effect';\nconst { promise } = Effect;\nexport const later = promise(() => Promise.resolve(1));\n",
+  ],
+  ['promise re-exported from effect/Effect', "export { promise } from 'effect/Effect';\n"],
+] as const;
+
+const accepted = [
+  [
+    'a file read with a typed failure',
+    "import { readFile } from 'node:fs/promises';\nimport { Effect } from 'effect';\nclass ReadFailed extends Error {}\nexport const read = (path: string) =>\n  Effect.tryPromise({\n    try: () => readFile(path, 'utf8'),\n    catch: (cause) => new ReadFailed(String(cause)),\n  });\n",
+  ],
+  [
+    'a promise method of another object',
+    'const pending = { promise: (value: number) => Promise.resolve(value) };\nexport const later = pending.promise(1);\n',
+  ],
+] as const;
+
+describe('integration: work that can fail never runs through Effect.promise', () => {
+  it.each(rejected)('rejects %s', (_name, source) => {
+    const result = lintSource(source);
+    expect(result.status, result.output).not.toBe(0);
+    expect(result.hits, result.output).toBe(1);
+  });
+
+  it.each(accepted)('accepts %s', (_name, source) => {
+    const result = lintSource(source);
+    expect(result.status, result.output).toBe(0);
+    expect(result.hits, result.output).toBe(0);
+  });
+});

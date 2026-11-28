@@ -1051,11 +1051,14 @@ export const makeOperationDispatcher = (input: {
   ): Effect.Effect<A> =>
     Effect.suspend(() => {
       const recorded: DisclosureDiagnostic[] = [];
-      return Effect.promise(() =>
-        run((diagnostic) => {
-          recorded.push(diagnostic);
-        }),
-      ).pipe(
+      return Effect.tryPromise({
+        try: () =>
+          run((diagnostic) => {
+            recorded.push(diagnostic);
+          }),
+        catch: (cause) => cause,
+      }).pipe(
+        Effect.orDie,
         Effect.tap(() =>
           Effect.forEach(
             recorded,
@@ -1180,42 +1183,45 @@ export const makeOperationDispatcher = (input: {
     readonly lastObservedVersion: RecordVersion;
     readonly durationMs: number;
   }): Effect.Effect<RecordVersionWaitResult> =>
-    Effect.promise(async () => {
-      const observer = input.recordVersionObservers?.[waitInput.record.recordType];
-      if (observer === undefined) {
-        throw new Error(`record owner is not registered: ${waitInput.record.recordType}`);
-      }
-      const startedAt = Date.now();
-      const interval = input.waitPollIntervalMs ?? 10;
-      let current = asVersion(await observer(waitInput.record));
-      if (current.value < waitInput.lastObservedVersion.value) {
-        throw new Error('record version observer returned a regressed version');
-      }
-      while (
-        current.value <= waitInput.lastObservedVersion.value &&
-        Date.now() - startedAt < waitInput.durationMs
-      ) {
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, Math.min(interval, waitInput.durationMs));
-        });
-        current = asVersion(await observer(waitInput.record));
+    Effect.tryPromise({
+      catch: (cause) => cause,
+      try: async (): Promise<RecordVersionWaitResult> => {
+        const observer = input.recordVersionObservers?.[waitInput.record.recordType];
+        if (observer === undefined) {
+          throw new Error(`record owner is not registered: ${waitInput.record.recordType}`);
+        }
+        const startedAt = Date.now();
+        const interval = input.waitPollIntervalMs ?? 10;
+        let current = asVersion(await observer(waitInput.record));
         if (current.value < waitInput.lastObservedVersion.value) {
           throw new Error('record version observer returned a regressed version');
         }
-      }
-      return current.value > waitInput.lastObservedVersion.value
-        ? {
-            kind: 'record-changed',
-            record: waitInput.record,
-            version: current,
+        while (
+          current.value <= waitInput.lastObservedVersion.value &&
+          Date.now() - startedAt < waitInput.durationMs
+        ) {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, Math.min(interval, waitInput.durationMs));
+          });
+          current = asVersion(await observer(waitInput.record));
+          if (current.value < waitInput.lastObservedVersion.value) {
+            throw new Error('record version observer returned a regressed version');
           }
-        : {
-            kind: 'record-unchanged',
-            record: waitInput.record,
-            version: current,
-            continuationAfterMs: waitInput.durationMs,
-          };
-    });
+        }
+        return current.value > waitInput.lastObservedVersion.value
+          ? {
+              kind: 'record-changed',
+              record: waitInput.record,
+              version: current,
+            }
+          : {
+              kind: 'record-unchanged',
+              record: waitInput.record,
+              version: current,
+              continuationAfterMs: waitInput.durationMs,
+            };
+      },
+    }).pipe(Effect.orDie);
 
   const invocationExecutionShape = (
     operation: OperationReference,

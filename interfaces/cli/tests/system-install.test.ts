@@ -23,6 +23,7 @@ import {
   type ReleaseStamp,
   type SecretInputStream,
 } from '../src/integration/index.js';
+import { LocalWorkFailed } from '../src/integration/local-work.js';
 import { HeldProcessLock } from '../src/integration/process-lock.js';
 import {
   offHostRouteNotice,
@@ -655,6 +656,29 @@ describe('the unlock source that setup prepares', () => {
     expect(modeOf(sealed)).toBe(0o600);
     expect(modeOf(system.paths.encryptedCredentialDirectory)).toBe(0o700);
     expect(system.calls.some((call) => call.includes(key))).toBe(false);
+  });
+
+  it('fails with a typed error naming the step, not a crash, and wipes the new key when the sealing command cannot start', async () => {
+    const system = installedSystem();
+    const handed: Buffer[] = [];
+    const host: SystemHost = {
+      ...system.host,
+      run: async (_command, _args, input) => {
+        if (Buffer.isBuffer(input)) handed.push(input);
+        throw new Error('spawn systemd-creds ENOENT');
+      },
+    };
+
+    const failure = await Effect.runPromise(
+      Effect.flip(
+        prepareSetupUnlock(host, { requested: undefined, choose: chosen('unattended').choose }),
+      ),
+    );
+
+    expect(failure).toBeInstanceOf(LocalWorkFailed);
+    expect(failure.message).toBe('Sealing the unlock key failed: spawn systemd-creds ENOENT');
+    expect(handed).toHaveLength(1);
+    expect(handed[0]?.every((byte) => byte === 0)).toBe(true);
   });
 
   it('reuses the key sealed for existing custody without asking again', async () => {

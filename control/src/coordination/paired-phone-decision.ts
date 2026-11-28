@@ -353,13 +353,15 @@ export const makePairedPhoneDecisionPrograms = (
         }),
       );
       if (observed.kind !== 'observed') return observed;
-      const checked = yield* Effect.promise(() =>
-        verifyWebAuthnRegistration({
-          registration: input.registration,
-          expectedChallenge: observed.challenge,
-          expectedOrigin: observed.pageOrigin,
-        }),
-      );
+      const checked = yield* Effect.tryPromise({
+        try: () =>
+          verifyWebAuthnRegistration({
+            registration: input.registration,
+            expectedChallenge: observed.challenge,
+            expectedOrigin: observed.pageOrigin,
+          }),
+        catch: (cause) => cause,
+      }).pipe(Effect.orDie);
       if (checked.kind !== 'verified') {
         return { kind: 'assertion_rejected' as const, reason: checked.reason };
       }
@@ -518,14 +520,16 @@ export const makePairedPhoneDecisionPrograms = (
       const checked =
         confirmation === null
           ? null
-          : yield* Effect.promise(() =>
-              verifyWebAuthnAssertion({
-                assertion: confirmation.assertion,
-                expectedChallenge: observed.challenge,
-                expectedOrigin: confirmation.passkey.origin,
-                credential: confirmation.passkey,
-              }),
-            );
+          : yield* Effect.tryPromise({
+              try: () =>
+                verifyWebAuthnAssertion({
+                  assertion: confirmation.assertion,
+                  expectedChallenge: observed.challenge,
+                  expectedOrigin: confirmation.passkey.origin,
+                  credential: confirmation.passkey,
+                }),
+              catch: (cause) => cause,
+            }).pipe(Effect.orDie);
       if (checked !== null && checked.kind !== 'verified') {
         return { kind: 'assertion_rejected' as const, reason: checked.reason };
       }

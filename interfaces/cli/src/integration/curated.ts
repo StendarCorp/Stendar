@@ -844,7 +844,10 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     };
   const bind = binder<CuratedCommand>(
     (command, connection) =>
-      Effect.promise(() => executeCuratedCommand(command, curatedRuntime(runtime, connection))),
+      Effect.tryPromise({
+        try: () => executeCuratedCommand(command, curatedRuntime(runtime, connection)),
+        catch: (cause) => cause,
+      }),
     agentComputerWarning,
   );
   const bindMessaging = binder<MessagingCommand>((command, connection) =>
@@ -1408,7 +1411,10 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   registerConnectionsCommands(
     program,
     binder<ConnectionsCommand>((command, connection) =>
-      Effect.promise(() => executeCuratedCommand(command, curatedRuntime(runtime, connection))),
+      Effect.tryPromise({
+        try: () => executeCuratedCommand(command, curatedRuntime(runtime, connection)),
+        catch: (cause) => cause,
+      }),
     ),
   );
   const mcp = registerMcpCommands(

@@ -27,6 +27,7 @@ import {
 import { replaceStateFileSync, requireReplaced } from '@stendar/control/resources/state-file';
 import { Effect } from 'effect';
 import { reportResult } from './curated-support.js';
+import { localWork, type LocalWorkFailed } from './local-work.js';
 import {
   resolveBuiltDaemonEntry,
   spawnEnrollmentDaemonAs,
@@ -761,7 +762,9 @@ export const startSystemService = async (
         trustRecordPath: host.paths.trustRecordPath,
         socketPath: host.paths.socketPath,
         locked: () => systemRuntimeLockedOn(host.paths),
-        stopped: async () => serviceStopped(await systemServiceState(host)),
+        stopped: localWork('Reading the Stendar service state', async () =>
+          serviceStopped(await systemServiceState(host)),
+        ),
       }),
     );
     if (waited === 'ready') return { kind: 'started' };
@@ -964,16 +967,20 @@ const keyUnavailable: SystemRefusal = {
     'systemd-creds could not seal or open the unattended unlock key. Check systemd-creds on this host, or run sudo stendar setup --system --unlock-source passphrase.',
 };
 
-const sealedUnlockKey = (host: SystemHost): Effect.Effect<UnlockPlan | SystemRefusal> =>
+const sealedUnlockKey = (
+  host: SystemHost,
+): Effect.Effect<UnlockPlan | SystemRefusal, LocalWorkFailed> =>
   Effect.gen(function* () {
     const reused =
       recordedUnlockSource(host.paths) === 'unattended'
-        ? yield* Effect.promise(() => readUnlockKey(host))
+        ? yield* localWork('Opening the sealed unlock key', () => readUnlockKey(host))
         : undefined;
     if (reused !== undefined) return { source: 'unattended', key: reused };
     const key = newUnlockKey();
-    if (yield* Effect.promise(() => storeUnlockKey(host, key)))
-      return { source: 'unattended', key };
+    const sealed = yield* localWork('Sealing the unlock key', () => storeUnlockKey(host, key)).pipe(
+      Effect.onError(() => Effect.sync(() => key.fill(0))),
+    );
+    if (sealed) return { source: 'unattended', key };
     key.fill(0);
     return keyUnavailable;
   });
@@ -981,7 +988,7 @@ const sealedUnlockKey = (host: SystemHost): Effect.Effect<UnlockPlan | SystemRef
 export const prepareSetupUnlock = (
   host: SystemHost,
   choice: UnlockSourceChoice,
-): Effect.Effect<UnlockPlan | SystemRefusal | { readonly message: string }> =>
+): Effect.Effect<UnlockPlan | SystemRefusal | { readonly message: string }, LocalWorkFailed> =>
   Effect.gen(function* () {
     if (existsSync(custodyRecordPath(host.paths.configDirectory))) {
       const recorded = recordedUnlockSource(host.paths);
@@ -1020,10 +1027,16 @@ export const executeSystemSetup = (
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
     const host = systemHostOf(runtime);
-    if (yield* Effect.promise(() => refusedSystemCommand(runtime, 'setup'))) {
+    if (
+      yield* localWork('Checking this host for a system install', () =>
+        refusedSystemCommand(runtime, 'setup'),
+      )
+    ) {
       return integrationExitCodes.rejection;
     }
-    const accounts = yield* Effect.promise(() => lookupAccounts(host));
+    const accounts = yield* localWork('Looking up the service accounts', () =>
+      lookupAccounts(host),
+    );
     if (accounts === undefined || accounts.serviceUid === 0) {
       refuseSystem(runtime, 'setup', {
         reason: 'account-unusable',
@@ -1062,10 +1075,20 @@ export const executeSystemSetup = (
       });
       const passphrase = captured;
       if (code !== integrationExitCodes.success || passphrase === undefined) return code;
-      yield* stopRecordedDaemon({ stateDirectory: host.paths.stateDirectory });
+      const stopped = yield* stopRecordedDaemon({ stateDirectory: host.paths.stateDirectory });
+      if (stopped.kind !== 'stopped' && stopped.kind !== 'not-running') {
+        reportCommandFailure(
+          runtime,
+          integrationExitCodes.protocolError,
+          `Setup finished, but the daemon that setup started could not be stopped (${stopped.kind}), so the Stendar service was not started. Run sudo stendar daemon stop, then sudo stendar daemon start.`,
+        );
+        return integrationExitCodes.protocolError;
+      }
       giveServiceItsFiles(host, accounts);
-      yield* Effect.promise(() => host.run('systemctl', ['enable', SYSTEM_INSTALLATION.unitName]));
-      const started = yield* Effect.promise(() =>
+      yield* localWork('Enabling the Stendar service', () =>
+        host.run('systemctl', ['enable', SYSTEM_INSTALLATION.unitName]),
+      );
+      const started = yield* localWork('Starting the Stendar service', () =>
         startSystemService(host, plan.source === 'passphrase' ? passphrase : undefined),
       );
       if (started.kind !== 'started') {
@@ -1075,13 +1098,12 @@ export const executeSystemSetup = (
         runtime.setExitCode(integrationExitCodes.protocolError);
         return integrationExitCodes.protocolError;
       }
+      const sealing =
+        plan.source === 'unattended'
+          ? yield* localWork('Reading how the unlock key is sealed', () => unlockKeySealing(host))
+          : undefined;
       runtime.stderr.write(systemSetupFinishedMessage(plan.source));
-      if (
-        plan.source === 'unattended' &&
-        (yield* Effect.promise(() => unlockKeySealing(host))) === 'host-key'
-      ) {
-        runtime.stderr.write(hostKeyOnlyWarning);
-      }
+      if (sealing === 'host-key') runtime.stderr.write(hostKeyOnlyWarning);
       return code;
     } finally {
       captured?.fill(0);

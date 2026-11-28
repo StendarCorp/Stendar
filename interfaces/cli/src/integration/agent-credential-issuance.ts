@@ -25,6 +25,7 @@ import {
   type ListedCredential,
 } from './listed-credentials.js';
 import { integrationExitCodes } from './execute.js';
+import { localWork } from './local-work.js';
 import {
   challengeLifetimeText,
   credentialReceiptSteps,
@@ -314,9 +315,17 @@ export const withCredentialStore = <Store extends CredentialStore>(
   Effect.scoped(
     Effect.gen(function* () {
       const store = yield* Effect.acquireRelease(Effect.sync(makeStore), (held) =>
-        Effect.promise(() => held.close()),
+        localWork('Releasing the credential file lock', () => held.close()).pipe(
+          Effect.catch((failed) =>
+            Effect.sync(() => {
+              runtime.stderr.write(
+                `${failed.message}. A later run takes the lock over once this process exits.\n`,
+              );
+            }),
+          ),
+        ),
       );
-      const opened = yield* Effect.promise(() => store.open());
+      const opened = yield* localWork('Opening the credential file', () => store.open());
       switch (opened.kind) {
         case 'unsafe':
           return fileUnwritable(
@@ -403,7 +412,7 @@ const issueUnderLock = (
         exitCode: integrationExitCodes.protocolError,
       });
     }
-    const written = yield* Effect.promise(() => store.write(secret));
+    const written = yield* localWork('Writing the credential file', () => store.write(secret));
     if (written.kind === 'unwritable') {
       const revoked = yield* revoke(connection, credentialId);
       return fileUnwritable(

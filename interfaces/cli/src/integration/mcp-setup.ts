@@ -55,6 +55,7 @@ import { offHostRouteNotice } from './system-install.js';
 import { admitAgentAccount, type AgentAccounts, type CredentialAccount } from './agent-account.js';
 import type { ConsentTerminal } from './consent-prompt.js';
 import { readChoice } from './ceremony.js';
+import { localWork } from './local-work.js';
 
 export const mcpClients = ['claude-desktop', 'claude-code', 'cursor', 'codex'] as const;
 
@@ -798,7 +799,9 @@ export const runMcpSetupCommand = (
   Effect.flatMap(resolveAttendance(requested, runtime), (attended) =>
     attended.kind === 'refused'
       ? Effect.succeed(attended.exitCode)
-      : Effect.promise(() => resolveAccount(attended.command, runtime)).pipe(
+      : localWork('Looking up the agent account', () =>
+          resolveAccount(attended.command, runtime),
+        ).pipe(
           Effect.flatMap((resolution) =>
             resolution.kind === 'refused'
               ? Effect.succeed(resolution.exitCode)

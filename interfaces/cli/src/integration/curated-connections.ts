@@ -472,10 +472,12 @@ const pipedKey = (stdin: SecretInputStream): Effect.Effect<KeyRead> =>
       () => unreadableKey,
     );
     void read.then((key) => resume(Effect.succeed(key)));
-    return Effect.promise(async () => {
+    return Effect.callback<void>((settled) => {
       controller.abort();
-      const key = await read;
-      if (key.kind === 'key') key.wipe();
+      void read.then((key) => {
+        if (key.kind === 'key') key.wipe();
+        settled(Effect.void);
+      });
     });
   });
 
@@ -501,9 +503,12 @@ const protectedLine = (stdin: SecretInputStream, limit: number): Effect.Effect<O
       signal: controller.signal,
     }).catch(() => ({ kind: 'unreadable' as const }));
     void read.then((line) => resume(Effect.succeed(line)));
-    return Effect.promise(async () => {
+    return Effect.callback<void>((settled) => {
       controller.abort();
-      wipeOwnedLine(await read);
+      void read.then((line) => {
+        wipeOwnedLine(line);
+        settled(Effect.void);
+      });
     });
   });
 

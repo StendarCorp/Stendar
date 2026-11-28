@@ -752,15 +752,17 @@ function runGroup(run: GroupRun, group: LaunchGroup) {
     const outcome = yield* runGroupDaemon(run, group);
     const { context } = outcome;
     if (context !== undefined) {
-      yield* Effect.promise(() =>
-        runAfterStop(
-          group.scenarios,
-          run.selectedNames,
-          context,
-          outcome.daemon.pid,
-          run.scenarioResults,
-        ),
-      );
+      yield* Effect.tryPromise({
+        try: () =>
+          runAfterStop(
+            group.scenarios,
+            run.selectedNames,
+            context,
+            outcome.daemon.pid,
+            run.scenarioResults,
+          ),
+        catch: (cause) => cause,
+      });
     }
     return outcome;
   });
@@ -771,7 +773,9 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
   return Effect.scoped(
     Effect.gen(function* () {
       const testHttp = group.protocol === 'test-http';
-      const port = testHttp ? yield* Effect.promise(() => reservePort()) : 0;
+      const port = testHttp
+        ? yield* Effect.tryPromise({ try: () => reservePort(), catch: (cause) => cause })
+        : 0;
       const baseUrl = testHttp ? `http://127.0.0.1:${port}` : 'local-ipc';
       const launcherEnvironment = (startupNonce: string): NodeJS.ProcessEnv => ({
         ...inheritedProcessEnvironment(),
@@ -907,28 +911,33 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
       const launchDaemon =
         group.kind === 'production-entry' ? launchThroughCli : launchVerificationEntry;
       const daemon = yield* Effect.acquireRelease(
-        Effect.promise(async () => ({
-          current: await launchDaemon(group.startupNonce, 'create'),
-        })),
+        Effect.tryPromise({
+          try: async () => ({ current: await launchDaemon(group.startupNonce, 'create') }),
+          catch: (cause) => cause,
+        }),
         (slot) =>
-          Effect.promise(() =>
-            releaseDaemon(
-              slot.current,
-              state,
-              input.shutdownTimeoutMs ?? daemonShutdownMilliseconds,
-              AbortSignal.timeout(2_000),
-              readStartTime,
-            ),
+          Effect.tryPromise({
+            try: () =>
+              releaseDaemon(
+                slot.current,
+                state,
+                input.shutdownTimeoutMs ?? daemonShutdownMilliseconds,
+                AbortSignal.timeout(2_000),
+                readStartTime,
+              ),
+            catch: (cause) => cause,
+          }).pipe(Effect.catch(() => Effect.sync(() => state.leftRunning.push(slot.current.pid)))),
+      );
+      const ready = yield* Effect.tryPromise({
+        try: () =>
+          waitForReady(
+            daemon.current,
+            input.startupTimeoutMs ?? 20_000,
+            input.startupIntervalMs ?? 250,
+            signal,
           ),
-      );
-      const ready = yield* Effect.promise(() =>
-        waitForReady(
-          daemon.current,
-          input.startupTimeoutMs ?? 20_000,
-          input.startupIntervalMs ?? 250,
-          signal,
-        ),
-      );
+        catch: (cause) => cause,
+      });
       if (!ready) return { ready, daemon: daemon.current, baseUrl, context: undefined };
       const createdAdmission = admission;
       const context = createScenarioTools({
@@ -998,9 +1007,11 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           daemon.current = replacement;
         },
       });
-      yield* Effect.promise(() =>
-        runPhases(group.scenarios, run.selectedNames, context, daemon, run.scenarioResults),
-      );
+      yield* Effect.tryPromise({
+        try: () =>
+          runPhases(group.scenarios, run.selectedNames, context, daemon, run.scenarioResults),
+        catch: (cause) => cause,
+      });
       return { ready, daemon: daemon.current, baseUrl, context };
     }),
   );

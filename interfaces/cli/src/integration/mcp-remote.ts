@@ -47,6 +47,7 @@ import {
   text,
 } from './curated-support.js';
 import { integrationExitCodes } from './execute.js';
+import { localWork, type LocalWorkFailed } from './local-work.js';
 import {
   agentClientDefaultScopes,
   approveOnCardScope,
@@ -548,8 +549,8 @@ const resolve = (
   runtime: McpRemoteRuntime,
   admit: boolean,
   unchanged: string,
-): Effect.Effect<Resolution> =>
-  Effect.promise(async () => {
+): Effect.Effect<Resolution, LocalWorkFailed> =>
+  localWork('Looking up the remote holder account', async () => {
     const resolved = await resolveHolder(command.holder, runtime, admit, unchanged);
     return resolved.kind === 'refused'
       ? resolved
@@ -748,8 +749,11 @@ const finishAdd =
     remote: ResolvedRemote,
     home: string | undefined,
   ) =>
-  (issued: IssuedAgentCredential, store: RemoteCredentialStore): Effect.Effect<number> =>
-    Effect.promise(async () => {
+  (
+    issued: IssuedAgentCredential,
+    store: RemoteCredentialStore,
+  ): Effect.Effect<number, LocalWorkFailed> =>
+    localWork('Writing the remote token file', async () => {
       const expiresAt = tokenExpiry(runtime.now(), command.lifetimeMilliseconds, issued.expiresAt);
       const written = await writeToken(runtime, store, expiresAt);
       if (written.kind === 'unwritable') {
@@ -916,7 +920,9 @@ const runRotate = (
             });
           }
           const now = runtime.now();
-          const current = yield* Effect.promise(() => store.currentCredential());
+          const current = yield* localWork('Reading the remote credential file', () =>
+            store.currentCredential(),
+          );
           const state = credentialState(current, credentials, now);
           if (state.state !== 'active') return credentialInactive(runtime, command, remote, state);
           const expiresAt = tokenExpiry(
@@ -924,7 +930,9 @@ const runRotate = (
             command.lifetimeMilliseconds,
             state.credential.expiresAt,
           );
-          const written = yield* Effect.promise(() => writeToken(runtime, store, expiresAt));
+          const written = yield* localWork('Writing the remote token file', () =>
+            writeToken(runtime, store, expiresAt),
+          );
           if (written.kind === 'unwritable') {
             return fileUnwritable(
               runtime,
@@ -1000,7 +1008,9 @@ const runRevoke = (
       () => runtime.remoteStore(remote),
       (store) =>
         Effect.gen(function* () {
-          const token = yield* Effect.promise(() => store.removeFile('token'));
+          const token = yield* localWork('Removing the remote token file', () =>
+            store.removeFile('token'),
+          );
           if (token.kind === 'failed') {
             return failure(runtime, {
               result: {
@@ -1020,7 +1030,9 @@ const runRevoke = (
             token.kind === 'removed'
               ? `${tokenLead}, so the HTTP server refuses it now`
               : `${tokenLead}, so the HTTP server refuses any token for it`;
-          const file = yield* Effect.promise(() => store.currentCredential());
+          const file = yield* localWork('Reading the remote credential file', () =>
+            store.currentCredential(),
+          );
           if (file.kind !== 'held') {
             output(runtime, {
               kind: 'mcp-remote-revoked',
@@ -1064,7 +1076,9 @@ const runRevoke = (
           const revocation = yield* revoke(runtime.connection, file.credentialId);
           const credentialRemoved =
             revocation.kind === 'revoked' || revocation.kind === 'not-found'
-              ? yield* Effect.promise(() => store.removeFile('credential'))
+              ? yield* localWork('Removing the remote credential file', () =>
+                  store.removeFile('credential'),
+                )
               : undefined;
           output(runtime, {
             kind: 'mcp-remote-revoked',
@@ -1128,7 +1142,7 @@ const runList = (
   runtime: McpRemoteRuntime,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
-    const resolved = yield* Effect.promise(() =>
+    const resolved = yield* localWork('Looking up the remote holder account', () =>
       resolveHolder(command.holder, runtime, false, 'Nothing was listed.'),
     );
     if (resolved.kind === 'refused') return resolved.exitCode;
