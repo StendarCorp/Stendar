@@ -501,17 +501,12 @@ export function parseArguments(argv: readonly string[]): CoverageOptions {
 const coverageMapPath = (root: string, pkg: WorkspacePackage): string =>
   join(root, pkg.path, 'coverage', 'coverage-final.json');
 
-const withFileKeys = (
-  coverage: Readonly<Record<string, unknown>>,
+const withFileKeys = <T extends object>(
+  coverage: Readonly<Record<string, T>>,
   key: (file: string) => string,
-): Record<string, unknown> =>
+): Record<string, T & { readonly path: string }> =>
   Object.fromEntries(
-    Object.entries(coverage).map(([file, data]) => [
-      key(file),
-      typeof data === 'object' && data !== null && 'path' in data
-        ? { ...data, path: key(file) }
-        : data,
-    ]),
+    Object.entries(coverage).map(([file, data]) => [key(file), { ...data, path: key(file) }]),
   );
 
 function trackedSourceFiles(repoRoot: string, packages: readonly WorkspacePackage[]): string[] {
@@ -557,9 +552,7 @@ export function run({
       })(JSON.parse(readFileSync(file, 'utf8')));
       coverageMaps.push({
         path: pkg.path,
-        coverage: Schema.decodeUnknownSync(coverageFileSchema, { onExcessProperty: 'preserve' })(
-          withFileKeys(coverage, (key) => resolve(repoRoot, key)),
-        ),
+        coverage: withFileKeys(coverage, (key) => resolve(repoRoot, key)),
       });
       if (options.saveMaps !== null) {
         const saved = coverageMapPath(resolve(repoRoot, options.saveMaps), pkg);

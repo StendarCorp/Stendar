@@ -213,9 +213,14 @@ describe('turbo workspace task graph', () => {
   });
 
   it('reports nightly coverage from the saved maps of every build-test leg by name, so a leg that saved none fails the report', () => {
-    const legs = stringList(
-      at(ciWorkflow(), ['jobs', 'build-test', 'strategy', 'matrix', 'packages']),
-      'jobs.build-test.strategy.matrix.packages',
+    const matrix = at(ciWorkflow(), ['jobs', 'build-test', 'strategy', 'matrix']);
+    if (typeof matrix !== 'object' || matrix === null) {
+      throw new Error('jobs.build-test.strategy.matrix must be a mapping');
+    }
+    const legCount = Object.entries(matrix).reduce(
+      (count, [name, values]) =>
+        count * stringList(values, `jobs.build-test.strategy.matrix.${name}`).length,
+      1,
     );
     const artifactNames = (jobName: string, action: string): readonly unknown[] => {
       const steps = at(ciWorkflow(), ['jobs', jobName, 'steps']);
@@ -229,7 +234,7 @@ describe('turbo workspace task graph', () => {
       'coverage-maps-${{ strategy.job-index }}',
     );
     expect(artifactNames('coverage-baseline', 'download-artifact')).toEqual(
-      legs.map((_, index) => `coverage-maps-${index}`),
+      Array.from({ length: legCount }, (_, index) => `coverage-maps-${index}`),
     );
     expect(at(ciWorkflow(), ['jobs', 'coverage-baseline', 'needs'])).toBe('build-test');
   });
