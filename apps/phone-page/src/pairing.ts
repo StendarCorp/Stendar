@@ -106,21 +106,20 @@ export const pairWithCode = (input: {
         failed('handshake-failed');
         return;
       }
-      switch (message.type) {
-        case 'terminal-code-refused':
-          if (message.attemptsLeft === 0) failed('wrong-code');
-          else awaitCode(message.attemptsLeft, 'wrong');
-          return;
-        case 'mailbox-assignment':
-          end({
-            kind: 'paired',
-            deviceToken: message.deviceToken,
-            runtimeTokenHash: message.runtimeTokenHash,
-          });
-          return;
-        default:
-          failed('handshake-failed');
+      if (message.type === 'terminal-code-refused') {
+        if (message.attemptsLeft === 0) failed('wrong-code');
+        else awaitCode(message.attemptsLeft, 'wrong');
+        return;
       }
+      if (message.type !== 'mailbox-assignment') {
+        failed('handshake-failed');
+        return;
+      }
+      end({
+        kind: 'paired',
+        deviceToken: message.deviceToken,
+        runtimeTokenHash: message.runtimeTokenHash,
+      });
     };
 
     const handle = (event: ChannelEvent): void => {
