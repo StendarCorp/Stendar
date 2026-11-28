@@ -53,6 +53,7 @@ import {
   type OperationContract,
   type OperationDefinition,
 } from './operation-contract.js';
+import { defectOnRejection } from '../resources/rejection.js';
 
 export const DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION = 'stendar.disclosureDiagnostic';
 
@@ -1051,14 +1052,11 @@ export const makeOperationDispatcher = (input: {
   ): Effect.Effect<A> =>
     Effect.suspend(() => {
       const recorded: DisclosureDiagnostic[] = [];
-      return Effect.tryPromise({
-        try: () =>
-          run((diagnostic) => {
-            recorded.push(diagnostic);
-          }),
-        catch: (cause) => cause,
-      }).pipe(
-        Effect.orDie,
+      return defectOnRejection(() =>
+        run((diagnostic) => {
+          recorded.push(diagnostic);
+        }),
+      ).pipe(
         Effect.tap(() =>
           Effect.forEach(
             recorded,
@@ -1183,45 +1181,42 @@ export const makeOperationDispatcher = (input: {
     readonly lastObservedVersion: RecordVersion;
     readonly durationMs: number;
   }): Effect.Effect<RecordVersionWaitResult> =>
-    Effect.tryPromise({
-      catch: (cause) => cause,
-      try: async (): Promise<RecordVersionWaitResult> => {
-        const observer = input.recordVersionObservers?.[waitInput.record.recordType];
-        if (observer === undefined) {
-          throw new Error(`record owner is not registered: ${waitInput.record.recordType}`);
-        }
-        const startedAt = Date.now();
-        const interval = input.waitPollIntervalMs ?? 10;
-        let current = asVersion(await observer(waitInput.record));
+    defectOnRejection(async (): Promise<RecordVersionWaitResult> => {
+      const observer = input.recordVersionObservers?.[waitInput.record.recordType];
+      if (observer === undefined) {
+        throw new Error(`record owner is not registered: ${waitInput.record.recordType}`);
+      }
+      const startedAt = Date.now();
+      const interval = input.waitPollIntervalMs ?? 10;
+      let current = asVersion(await observer(waitInput.record));
+      if (current.value < waitInput.lastObservedVersion.value) {
+        throw new Error('record version observer returned a regressed version');
+      }
+      while (
+        current.value <= waitInput.lastObservedVersion.value &&
+        Date.now() - startedAt < waitInput.durationMs
+      ) {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, Math.min(interval, waitInput.durationMs));
+        });
+        current = asVersion(await observer(waitInput.record));
         if (current.value < waitInput.lastObservedVersion.value) {
           throw new Error('record version observer returned a regressed version');
         }
-        while (
-          current.value <= waitInput.lastObservedVersion.value &&
-          Date.now() - startedAt < waitInput.durationMs
-        ) {
-          await new Promise<void>((resolve) => {
-            setTimeout(resolve, Math.min(interval, waitInput.durationMs));
-          });
-          current = asVersion(await observer(waitInput.record));
-          if (current.value < waitInput.lastObservedVersion.value) {
-            throw new Error('record version observer returned a regressed version');
+      }
+      return current.value > waitInput.lastObservedVersion.value
+        ? {
+            kind: 'record-changed',
+            record: waitInput.record,
+            version: current,
           }
-        }
-        return current.value > waitInput.lastObservedVersion.value
-          ? {
-              kind: 'record-changed',
-              record: waitInput.record,
-              version: current,
-            }
-          : {
-              kind: 'record-unchanged',
-              record: waitInput.record,
-              version: current,
-              continuationAfterMs: waitInput.durationMs,
-            };
-      },
-    }).pipe(Effect.orDie);
+        : {
+            kind: 'record-unchanged',
+            record: waitInput.record,
+            version: current,
+            continuationAfterMs: waitInput.durationMs,
+          };
+    });
 
   const invocationExecutionShape = (
     operation: OperationReference,

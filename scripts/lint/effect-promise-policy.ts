@@ -1,5 +1,20 @@
-import type { Definition, Node, Plugin, SourceCode } from './plugin-api.ts';
-import { binding, memberName, nameOrValue, specifierName, unwrapped } from './scope-binding.ts';
+import { listedOwner, reasonedOwnerSchema } from './owner-modules.ts';
+import {
+  firstOption,
+  type Definition,
+  type Node,
+  type NodeOf,
+  type Plugin,
+  type SourceCode,
+} from './plugin-api.ts';
+import {
+  binding,
+  memberName,
+  nameOrValue,
+  outermost,
+  specifierName,
+  unwrapped,
+} from './scope-binding.ts';
 
 const importedFrom = (definition: Definition): unknown =>
   definition.parent?.type === 'ImportDeclaration' ? definition.parent.source.value : undefined;
@@ -56,8 +71,70 @@ const effectNamespace = (
   );
 };
 
-const message =
-  'Effect.promise turns a rejected promise into a defect, so a failed read, lock or input ends the command with a raw stack. Use Effect.tryPromise so the rejection stays in the error channel, and report it where the command answers.';
+const typedRoute =
+  'Map the rejection to a typed failure in Effect.tryPromise and report it where the command answers. When a rejection can only mean a bug in Stendar code, use defectOnRejection from @stendar/control/resources, so review sees that choice at its one name.';
+
+const message = `Effect.promise turns a rejected promise into a defect, so a failed read, lock or input ends the command with a raw stack. ${typedRoute}`;
+
+const defectMessage = `Effect.tryPromise followed by orDie or die turns the rejection back into a defect, the same raw stack that Effect.promise gives. ${typedRoute}`;
+
+const defectMembers: ReadonlySet<unknown> = new Set(['orDie', 'orDieWith', 'die', 'dieMessage']);
+
+const effectMember = (
+  node: Node | null | undefined,
+  names: ReadonlySet<unknown>,
+  sourceCode: SourceCode,
+): node is NodeOf<'MemberExpression'> => {
+  const current = unwrapped(node);
+  return (
+    current?.type === 'MemberExpression' &&
+    names.has(memberName(current, sourceCode)) &&
+    effectNamespace(current.object, sourceCode)
+  );
+};
+
+const childNodes = (node: Node): Node[] =>
+  Object.entries(node).flatMap(([key, value]: [string, unknown]) => {
+    if (key === 'parent') return [];
+    const values: unknown[] = Array.isArray(value) ? value : [value];
+    return values.filter(
+      (entry): entry is Node =>
+        typeof entry === 'object' && entry !== null && 'type' in entry && 'range' in entry,
+    );
+  });
+
+const mentionsDefect = (node: Node, sourceCode: SourceCode): boolean =>
+  effectMember(node, defectMembers, sourceCode) ||
+  childNodes(node).some((child) => mentionsDefect(child, sourceCode));
+
+const pipeFunction = (node: Node | null | undefined, sourceCode: SourceCode): boolean => {
+  const current = unwrapped(node);
+  if (current?.type !== 'Identifier' || current.name !== 'pipe') return false;
+  const definition = binding(current, sourceCode)?.defs[0];
+  return definition?.type === 'ImportBinding' && importedFrom(definition) === 'effect';
+};
+
+const tryPromiseMembers: ReadonlySet<unknown> = new Set(['tryPromise']);
+
+const turnedIntoDefect = (call: NodeOf<'CallExpression'>, sourceCode: SourceCode): boolean => {
+  const outer = outermost(call);
+  const parent = outer.parent;
+  if (
+    parent?.type === 'MemberExpression' &&
+    parent.object === outer &&
+    memberName(parent, sourceCode) === 'pipe' &&
+    parent.parent?.type === 'CallExpression' &&
+    parent.parent.callee === parent
+  )
+    return parent.parent.arguments.some((argument) => mentionsDefect(argument, sourceCode));
+  if (parent?.type !== 'CallExpression' || !parent.arguments.some((entry) => entry === outer))
+    return false;
+  if (effectMember(parent.callee, defectMembers, sourceCode)) return true;
+  return (
+    pipeFunction(parent.callee, sourceCode) &&
+    parent.arguments.some((argument) => argument !== outer && mentionsDefect(argument, sourceCode))
+  );
+};
 
 const reexportMessage =
   'A re-export of Effect hides Effect.promise from this check in the files that import it. Import Effect from effect where it is used.';
@@ -70,14 +147,22 @@ const plugin: Plugin = {
     'no-effect-promise': {
       meta: {
         type: 'problem',
-        schema: [],
-        messages: { promise: message, reexport: reexportMessage },
+        schema: [reasonedOwnerSchema],
+        messages: { promise: message, defect: defectMessage, reexport: reexportMessage },
       },
       create(context) {
+        if (listedOwner(firstOption(context)?.owners, context.filename)) return {};
         const { sourceCode } = context;
         const report = (node: Node) => context.report({ node, messageId: 'promise' });
         const reportReexport = (node: Node) => context.report({ node, messageId: 'reexport' });
         return {
+          CallExpression(node) {
+            if (
+              effectMember(node.callee, tryPromiseMembers, sourceCode) &&
+              turnedIntoDefect(node, sourceCode)
+            )
+              context.report({ node, messageId: 'defect' });
+          },
           MemberExpression(node) {
             if (
               memberName(node, sourceCode) === 'promise' &&

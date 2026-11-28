@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -71,6 +71,26 @@ const rejected = [
     "import { Effect } from 'effect';\nexport const Run = Effect;\n",
   ],
   ['Effect exported as the default', "import { Effect } from 'effect';\nexport default Effect;\n"],
+  [
+    'a rejection kept by Effect.tryPromise and then piped into Effect.orDie',
+    "import { readFile } from 'node:fs/promises';\nimport { Effect } from 'effect';\nexport const read = (path: string) =>\n  Effect.tryPromise({ try: () => readFile(path, 'utf8'), catch: (cause) => cause }).pipe(Effect.orDie);\n",
+  ],
+  [
+    'Effect.tryPromise passed to Effect.orDie',
+    "import { Effect } from 'effect';\nexport const later = Effect.orDie(Effect.tryPromise(() => Promise.resolve(1)));\n",
+  ],
+  [
+    'Effect.tryPromise given to the pipe function with Effect.orDie',
+    "import { Effect, pipe } from 'effect';\nexport const later = pipe(Effect.tryPromise(() => Promise.resolve(1)), Effect.orDie);\n",
+  ],
+  [
+    'Effect.tryPromise caught into Effect.die',
+    "import { Effect } from 'effect';\nexport const later = Effect.tryPromise(() => Promise.resolve(1)).pipe(\n  Effect.catch((cause) => Effect.die(cause)),\n);\n",
+  ],
+  [
+    'Effect.tryPromise piped into Effect.orDieWith',
+    "import { Effect } from 'effect';\nexport const later = Effect.tryPromise(() => Promise.resolve(1)).pipe(\n  Effect.orDieWith((cause) => cause),\n);\n",
+  ],
 ] as const;
 
 const accepted = [
@@ -82,6 +102,14 @@ const accepted = [
   [
     'an exported value built with Effect',
     "import { Effect } from 'effect';\nexport const later = Effect.succeed(1);\n",
+  ],
+  [
+    'a typed failure from Effect.tryPromise caught into a value',
+    "import { Effect } from 'effect';\nclass ReadFailed extends Error {}\nexport const later = Effect.tryPromise({\n  try: () => Promise.resolve(1),\n  catch: () => new ReadFailed('read failed'),\n}).pipe(Effect.catch(() => Effect.succeed(0)));\n",
+  ],
+  [
+    'a rejection named as a bug through the shared route',
+    "import { Effect } from 'effect';\nimport { defectOnRejection } from '../resources/index.js';\nexport const later = defectOnRejection(() => Promise.resolve(1)).pipe(Effect.map((value) => value + 1));\n",
   ],
   [
     'a promise method of another object',
@@ -100,5 +128,13 @@ describe('integration: work that can fail never runs through Effect.promise', ()
     const result = lintSource(source);
     expect(result.status, result.output).toBe(0);
     expect(result.hits, result.output).toBe(0);
+  });
+
+  it('lets only its listed owner turn a rejection into a defect, and that owner still does', () => {
+    const owner = readFileSync(join(repositoryRoot, 'control/src/resources/rejection.ts'), 'utf8');
+
+    const result = lintSource(owner);
+
+    expect(result.hits, result.output).toBe(1);
   });
 });

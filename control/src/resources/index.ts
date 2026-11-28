@@ -2,6 +2,7 @@ import type { Scope } from 'effect';
 import { Data, Effect } from 'effect';
 import type { ExecutionPosture } from '../contracts/index.js';
 
+export { defectOnRejection } from './rejection.js';
 export { SECRET_REDACTION_MARKER, Secret, SecretWiped } from './secret.js';
 
 declare const TransactionContextTypeId: unique symbol;

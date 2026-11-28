@@ -50,7 +50,11 @@ import {
   type WebAuthnRejection,
 } from '../contracts/webauthn.js';
 import { DEFAULT_WORKSPACE_ID } from '../identity/index.js';
-import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
+import {
+  defectOnRejection,
+  type StorageTransactionError,
+  type TransactionContext,
+} from '../resources/index.js';
 import { PAIRED_PHONE_STOP_CONTRACT, type EmergencyStop } from './emergency-stop.js';
 import { expireActionWhenDue } from './expiry.js';
 import {
@@ -353,15 +357,13 @@ export const makePairedPhoneDecisionPrograms = (
         }),
       );
       if (observed.kind !== 'observed') return observed;
-      const checked = yield* Effect.tryPromise({
-        try: () =>
-          verifyWebAuthnRegistration({
-            registration: input.registration,
-            expectedChallenge: observed.challenge,
-            expectedOrigin: observed.pageOrigin,
-          }),
-        catch: (cause) => cause,
-      }).pipe(Effect.orDie);
+      const checked = yield* defectOnRejection(() =>
+        verifyWebAuthnRegistration({
+          registration: input.registration,
+          expectedChallenge: observed.challenge,
+          expectedOrigin: observed.pageOrigin,
+        }),
+      );
       if (checked.kind !== 'verified') {
         return { kind: 'assertion_rejected' as const, reason: checked.reason };
       }
@@ -520,16 +522,14 @@ export const makePairedPhoneDecisionPrograms = (
       const checked =
         confirmation === null
           ? null
-          : yield* Effect.tryPromise({
-              try: () =>
-                verifyWebAuthnAssertion({
-                  assertion: confirmation.assertion,
-                  expectedChallenge: observed.challenge,
-                  expectedOrigin: confirmation.passkey.origin,
-                  credential: confirmation.passkey,
-                }),
-              catch: (cause) => cause,
-            }).pipe(Effect.orDie);
+          : yield* defectOnRejection(() =>
+              verifyWebAuthnAssertion({
+                assertion: confirmation.assertion,
+                expectedChallenge: observed.challenge,
+                expectedOrigin: confirmation.passkey.origin,
+                credential: confirmation.passkey,
+              }),
+            );
       if (checked !== null && checked.kind !== 'verified') {
         return { kind: 'assertion_rejected' as const, reason: checked.reason };
       }
