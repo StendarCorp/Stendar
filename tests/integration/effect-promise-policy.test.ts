@@ -92,6 +92,14 @@ const rejected = [
     "import { Cause, Effect } from 'effect';\nexport const later = Effect.tryPromise(() => Promise.resolve(1)).pipe(\n  Effect.catchCause((cause) => Effect.failCause(Cause.die(cause))),\n);\n",
   ],
   [
+    'Effect.tryPromise matched into Effect.die on failure',
+    "import { Effect } from 'effect';\nexport const later = Effect.tryPromise(() => Promise.resolve(1)).pipe(\n  Effect.matchEffect({ onFailure: (cause) => Effect.die(cause), onSuccess: Effect.succeed }),\n);\n",
+  ],
+  [
+    'Effect.tryPromise matched into Cause.die on its cause',
+    "import { Cause, Effect } from 'effect';\nexport const later = Effect.tryPromise(() => Promise.resolve(1)).pipe(\n  Effect.matchCauseEffect({\n    onCause: (cause) => Effect.failCause(Cause.die(cause)),\n    onSuccess: Effect.succeed,\n  }),\n);\n",
+  ],
+  [
     'Effect.tryPromise with a catch that throws',
     "import { Effect } from 'effect';\nexport const later = Effect.tryPromise({\n  try: () => Promise.resolve(1),\n  catch: (cause) => {\n    throw cause;\n  },\n});\n",
   ],
@@ -126,6 +134,10 @@ const accepted = [
   [
     'a typed failure from Effect.tryPromise caught into a value',
     "import { Effect } from 'effect';\nclass ReadFailed extends Error {}\nexport const later = Effect.tryPromise({\n  try: () => Promise.resolve(1),\n  catch: () => new ReadFailed('read failed'),\n}).pipe(Effect.catch(() => Effect.succeed(0)));\n",
+  ],
+  [
+    'a typed read matched into a value on failure',
+    "import { Effect } from 'effect';\nclass ReadFailed extends Error {}\nexport const later = Effect.tryPromise({\n  try: () => Promise.resolve(1),\n  catch: () => new ReadFailed('read failed'),\n}).pipe(Effect.matchEffect({ onFailure: () => Effect.succeed(0), onSuccess: Effect.succeed }));\n",
   ],
   [
     'a typed read whose later step dies on an unrelated invariant',

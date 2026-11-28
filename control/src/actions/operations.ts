@@ -880,7 +880,11 @@ export interface ActionsOperationComposition {
     },
     lastObservedVersion: { readonly value: number },
     durationMs: number,
-  ) => Effect.Effect<{ readonly kind: 'unknown' } | RecordVersionWaitResult, unknown>;
+  ) => Effect.Effect<
+    { readonly kind: 'unknown' } | RecordVersionWaitResult,
+    | Effect.Error<ReturnType<ActionsOperationDependencies['owner']['read']>>
+    | Effect.Error<ReturnType<ActionsOperationDependencies['owner']['observeRecordVersion']>>
+  >;
 }
 
 export const makeActionsOperationComposition = (

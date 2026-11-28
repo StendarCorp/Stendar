@@ -76,7 +76,7 @@ const typedRoute =
 
 const message = `Effect.promise turns a rejected promise into a defect, so a failed read, lock or input ends the command with a raw stack. ${typedRoute}`;
 
-const defectMessage = `Effect.tryPromise followed by orDie, a die in its catch, or a throwing catch turns the rejection back into a defect, the same raw stack that Effect.promise gives. ${typedRoute}`;
+const defectMessage = `Effect.tryPromise followed by orDie, a die in its catch or failure branch, or a throwing catch turns the rejection back into a defect, the same raw stack that Effect.promise gives. ${typedRoute}`;
 
 const effectFunction = (
   node: Node | null | undefined,
@@ -165,15 +165,34 @@ const calleeName = (node: Node | null | undefined, sourceCode: SourceCode): unkn
     : current.name;
 };
 
+const failureBranches: ReadonlySet<unknown> = new Set(['onFailure', 'onCause']);
+
+const failureBranchDies = (node: Node, sourceCode: SourceCode): boolean => {
+  const current = unwrapped(node);
+  return (
+    current?.type === 'ObjectExpression' &&
+    current.properties.some(
+      (property) =>
+        property.type === 'Property' &&
+        !property.computed &&
+        property.key.type === 'Identifier' &&
+        failureBranches.has(property.key.name) &&
+        dies(property.value, sourceCode),
+    )
+  );
+};
+
 const defectStep = (step: Node, sourceCode: SourceCode): boolean => {
   if (effectFunction(step, orDieNames, sourceCode)) return true;
   const current = unwrapped(step);
   if (current?.type !== 'CallExpression') return false;
   const name = calleeName(current.callee, sourceCode);
+  if (typeof name !== 'string') return false;
+  if (name.startsWith('catch'))
+    return current.arguments.some((argument) => dies(argument, sourceCode));
   return (
-    typeof name === 'string' &&
-    name.startsWith('catch') &&
-    current.arguments.some((argument) => dies(argument, sourceCode))
+    name.startsWith('match') &&
+    current.arguments.some((argument) => failureBranchDies(argument, sourceCode))
   );
 };
 
