@@ -86,6 +86,7 @@ import {
   exerciseOwnedHumanCommand,
 } from './owned-human-harness.js';
 import { matching } from '../../../tests/matchers.js';
+import { cancelledSecretText } from './passphrase-terminal-harness.js';
 
 const jsonRecord = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown));
 const printedField = (text: string, ...path: readonly string[]): unknown =>
@@ -1364,7 +1365,7 @@ describe('client protocol integration commands', () => {
 
   it('readProtectedLine reports cancellation on an interrupt and discards the rest of that chunk', async () => {
     expect(await protectedLines({ typed: 'ab\u0003cd\n', limit: 64, reads: 2 })).toEqual([
-      { kind: 'rejected', message: 'The secret input was cancelled.' },
+      { kind: 'rejected', message: cancelledSecretText },
       '',
     ]);
   });
@@ -1418,7 +1419,7 @@ describe('client protocol integration commands', () => {
     expect(read.kind).toBe('rejected');
     expect(read).toEqual({
       kind: 'rejected',
-      message: 'The secret input was cancelled.',
+      message: cancelledSecretText,
     });
     expect(captured.text().err).not.toContain(typed);
   });

@@ -291,6 +291,26 @@ describe('the login passphrase terminal rule', () => {
     expect(confirming.released()).toBe(1);
   });
 
+  it.each([
+    { key: 'Ctrl-C', byte: '\u0003' },
+    { key: 'Ctrl-D', byte: '\u0004' },
+  ])(
+    'cancels the confirmation at $key typed at the prompt, says the answer was cancelled, and ends the prompt line',
+    async ({ byte }) => {
+      const confirming = separateTerminal([`co${byte}`]);
+      const stdin = new UnreadInput();
+      const result = await read({
+        source: source({ stdin, env: marked, controllingTerminal: () => confirming.terminal })
+          .value,
+        automation: true,
+      });
+      expect(result).toEqual({ kind: 'rejected', message: cancelledAnswerText });
+      expect(confirming.output.text()).toBe(`${markerConfirmationPrompt}co\n`);
+      expect(stdin.reads).toBe(0);
+      expect(confirming.released()).toBe(1);
+    },
+  );
+
   it('refuses a mistyped confirmation, leaves stdin unread, and releases the controlling terminal', async () => {
     const confirming = separateTerminal(['confirn']);
     const stdin = new UnreadInput();

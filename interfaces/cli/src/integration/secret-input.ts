@@ -724,10 +724,9 @@ const dropLastUtf8Character = (bytes: number[]): void => {
 
 const tooLongSecretMessage = 'invalid-secret: too-long';
 
-const cancelledSecret: SecretRejection = {
-  kind: 'rejected',
-  message: 'The secret input was cancelled.',
-};
+export const cancelledSecretMessage = 'The secret input was cancelled.';
+
+const cancelledSecret: SecretRejection = { kind: 'rejected', message: cancelledSecretMessage };
 
 const cancelledAnswer: SecretRejection = {
   kind: 'rejected',
@@ -933,7 +932,7 @@ export interface EchoLayout {
 
 type TypedLine = { readonly kind: 'hidden' } | ({ readonly kind: 'echoed' } & EchoLayout);
 
-export interface TypedKeys {
+interface TypedKeys {
   readonly declines: (byte: number) => boolean;
   readonly cancelled: SecretRejection;
   readonly typed: (key: { readonly byte: number; readonly collected: number }) => void;

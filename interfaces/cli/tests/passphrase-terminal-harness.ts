@@ -191,6 +191,8 @@ export const separateTerminal = (lines: readonly string[]) => {
   return { terminal, input, output, released: () => released };
 };
 
+export const cancelledSecretText = 'The secret input was cancelled.';
+
 export const cancelledAnswerText = 'The answer was cancelled, so nothing was taken.';
 
 export const unshownAnswerText =
