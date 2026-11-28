@@ -23,5 +23,5 @@ Stendar is built on a small set of principles that shape every default, control,
 ## Custody and locality
 
 - The durable promise is the one you can verify yourself: **your keys stay on your machine; execution happens on your machine.**
-- Policy evaluation, secrets, execution, and your audit log stay local. Stendar has no hosted service, and the app sends nothing to Stendar.
+- Policy evaluation, secrets, execution, and your audit log stay local. The app sends nothing to Stendar Corp. unless you turn on the Stendar-operated relay for a [paired phone](/guides/paired-phones/). That relay forwards end-to-end encrypted traffic that it cannot read, and it sees connection metadata such as IP addresses.
 - Agents can only propose. A proposal goes ahead without your decision at the terminal only where you set that up yourself: a policy rule that allows it, a Telegram chat that you connected and turned decisions on for, or a bounded standing authorization. Your local daemon still checks, executes, and audits every such decision.
