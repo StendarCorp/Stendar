@@ -381,6 +381,22 @@ describe('docs style: links to the docs site use the address that the site setti
     expect(refused.at(-1)?.line).toBe(50_000);
     expect(performance.now() - started).toBeLessThan(2000);
   });
+  it('numbers many refused links on one line in linear time', () => {
+    const started = performance.now();
+    const refused = misaddressedDocsLinks({
+      address,
+      pages,
+      texts: [
+        {
+          file: 'src/a.ts',
+          source: `\n${Array.from({ length: 50_000 }, () => urlOf('stendar-docs.pages.dev')).join(' ')} ${'x'.repeat(10_000_000)}\n`,
+        },
+      ],
+    });
+    expect(refused).toHaveLength(50_000);
+    expect(refused.every(({ line }) => line === 2)).toBe(true);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
 
   it('leaves the punctuation that ends a sentence or wraps emphasis out of the link, so the advice names a real page', () => {
     expect(linksIn(`_${urlOf('stendar-docs.pages.dev', '/guides/mcp/')}_~.`)).toEqual([

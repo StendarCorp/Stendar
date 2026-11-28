@@ -300,15 +300,14 @@ export function misaddressedDocsLinks({ address, pages, texts }: AddressedTexts)
   return texts.flatMap(({ file, source }) => {
     const violations: StyleViolation[] = [];
     let line = 1;
-    let counted = 0;
+    let nextNewline = source.indexOf('\n');
     for (const match of source.matchAll(linkedAddress)) {
       const message = addressViolation({ address, pages: docs, target: match[0] });
       if (message === undefined) continue;
-      for (let at = source.indexOf('\n', counted); at !== -1 && at < match.index; ) {
+      while (nextNewline !== -1 && nextNewline < match.index) {
         line += 1;
-        at = source.indexOf('\n', at + 1);
+        nextNewline = source.indexOf('\n', nextNewline + 1);
       }
-      counted = match.index;
       violations.push({ file, line, message });
     }
     return violations;
