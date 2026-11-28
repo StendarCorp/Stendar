@@ -4925,6 +4925,7 @@ describe('every CLI command in the command registry, classified by what a lost a
     readonly answerChange?: (operationId: string) => unknown;
     readonly followUp?: (stderr: string) => readonly string[];
     readonly onDescribe?: (operationId: string, proxy: FaultingProxy) => void;
+    readonly onRecoveryBegin?: (proxy: FaultingProxy) => void;
     readonly onChange: (operationId: string, proxy: FaultingProxy) => Promise<unknown>;
     readonly readFor?: (
       operationId: string,
@@ -4957,6 +4958,7 @@ describe('every CLI command in the command registry, classified by what a lost a
         ],
         ceremony: async (request, ...rest) => {
           if (request.method === 'identity.authenticator.recovery.begin') {
+            input.onRecoveryBegin?.(proxied());
             return {
               kind: 'ceremony-result' as const,
               method: request.method,
@@ -5272,7 +5274,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       fail: handlerPassedDeadline,
     },
   ] as const;
-  const callerRow = (command: (typeof faultCallers)[number]) => {
+  const callerRow = (command: string) => {
     const row = changes.find((change) => change.command === command);
     assert(row !== undefined, `${command} is not a state-changing command the registry runs`);
     const { change } = row;
@@ -5305,6 +5307,27 @@ describe('every CLI command in the command registry, classified by what a lost a
     60_000,
   );
 
+  it('recover reports a connection reset before its recover request was sent as a connection failure that changed nothing, and exits 4', async () => {
+    const { argv, change, reads } = callerRow('recover');
+    const observed = await runFirstChange({
+      argv,
+      reads,
+      onRecoveryBegin: (proxy) => {
+        proxy.resetNextConnection();
+      },
+      onChange: handlerThrew,
+    });
+    const last = observed.out.trimEnd().split('\n').at(-1) ?? '';
+
+    expect(observed.code, observed.err).toBe(4);
+    expect(observed.changed).not.toContain(change);
+    expect(JSON.parse(last)).toMatchObject({
+      result: { kind: 'command-failed', code: 'ECONNRESET' },
+    });
+    expect(observed.err).toContain('The request was not sent, so it changed nothing.');
+    expect(observed.err).not.toContain('outcome-unknown');
+  }, 60_000);
+
   it.each(
     changes.filter(
       (row) =>
@@ -5323,9 +5346,116 @@ describe('every CLI command in the command registry, classified by what a lost a
       });
 
       expect(observed.changed).not.toContain(change);
-      expect(observed.code, observed.err).not.toBe(6);
+      expect(observed.code, observed.err).toBe(3);
+      expect(observed.err).toContain(
+        'Stendar could not look up this step before sending it, so the request was not sent, and it changed nothing.',
+      );
       expect(observed.out).not.toContain('outcome-unknown');
       expect(observed.err).not.toContain('may still complete');
+    },
+    60_000,
+  );
+
+  const controlChangeCreated = { kind: 'accepted', request: visibleRequest.request };
+  const afterFirstChange: Readonly<
+    Record<string, { readonly answers: Readonly<Record<string, unknown>>; readonly made: string }>
+  > = {
+    'credential issue': {
+      answers: { 'authority.control-change.create': controlChangeCreated },
+      made: decidedRequest,
+    },
+    'emergency authority': {
+      answers: { 'authority.control-change.create': controlChangeCreated },
+      made: decidedRequest,
+    },
+    'standing-authorizations request': {
+      answers: { 'authority.control-change.create': controlChangeCreated },
+      made: decidedRequest,
+    },
+    'policy request': {
+      answers: { 'authority.control-change.create': controlChangeCreated },
+      made: decidedRequest,
+    },
+    'valuation parity request-on': {
+      answers: { 'authority.control-change.create': controlChangeCreated },
+      made: decidedRequest,
+    },
+    'mcp setup': {
+      answers: { 'authority.control-change.create': controlChangeCreated },
+      made: decidedRequest,
+    },
+    'mcp remote add': {
+      answers: { 'authority.control-change.create': controlChangeCreated },
+      made: decidedRequest,
+    },
+    'connections add coinbase': {
+      answers: { 'connections.enrollment-request.create': enrollmentCreated },
+      made: enrollmentRequest,
+    },
+    'connections fulfill': {
+      answers: { 'connections.enrollment-request.claim': enrollmentClaimed },
+      made: enrollmentRequest,
+    },
+  };
+  const laterChangeFaults = [
+    {
+      fault: 'a failed lookup',
+      fail: (): void => {
+        throw new Error('fixture describe failed');
+      },
+    },
+    {
+      fault: 'a connection reset before it was sent',
+      fail: (proxy: FaultingProxy): void => {
+        proxy.resetNextConnection();
+      },
+    },
+  ] as const;
+
+  const createsOnly: readonly string[] = ['capability-controls request'];
+
+  it('names the record that the first change makes for every command that creates a request and then sends another change', () => {
+    expect(
+      changes
+        .filter((row) => row.change === 'authority.control-change.create')
+        .map((row) => row.command)
+        .filter(
+          (command) => afterFirstChange[command] === undefined && !createsOnly.includes(command),
+        ),
+    ).toEqual([]);
+  });
+
+  it.each(
+    Object.entries(afterFirstChange).flatMap(([command, later]) =>
+      laterChangeFaults.map((fault) => ({ command, ...later, ...fault })),
+    ),
+  )(
+    '$command reports $fault of the change after its answered first change by naming $made, never as a command that changed nothing or an outcome-unknown change',
+    async ({ command, answers, made, fail }) => {
+      const { argv, reads, change } = registryRow(command);
+      let answered = false;
+      const observed = await runFirstChange({
+        argv,
+        reads,
+        answerChange: (operationId) => {
+          const answer = answers[operationId];
+          if (answer !== undefined) answered = true;
+          return answer;
+        },
+        onDescribe: (_operationId, proxy) => {
+          if (answered) fail(proxy);
+        },
+        onChange: handlerThrew,
+      });
+
+      expect(observed.changed, observed.err).toEqual([change]);
+      expect(observed.code, observed.err).toBeGreaterThan(0);
+      expect(observed.code, observed.err).not.toBe(6);
+      expect(observed.out).not.toContain('outcome-unknown');
+      expect(observed.err).toContain(made);
+      expect(observed.err).not.toContain('it changed nothing');
+      expect(observed.err).not.toContain('curated command failed');
+      expectNoRerunAdvice(observed.err, undefined);
     },
     60_000,
   );

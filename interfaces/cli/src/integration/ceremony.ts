@@ -22,11 +22,7 @@ import {
   type EnrollmentState,
   type RecordedInstallationProfile,
 } from '@stendar/control/lifecycle';
-import {
-  exitingOnTermination,
-  TerminationReceived,
-  type StateChange,
-} from '@stendar/control/resources/termination';
+import { exitingOnTermination, TerminationReceived } from '@stendar/control/resources/termination';
 import { Effect, Exit } from 'effect';
 import {
   daemonReachability,
@@ -71,7 +67,7 @@ import {
   unlockSources,
 } from './execute.js';
 import {
-  abandonedOutcome,
+  abandoningChange,
   beginChange,
   type ChangeInFlight,
   type InvocationOutcomeUnknown,
@@ -1348,17 +1344,16 @@ const completeAdmittedAttempt = (input: {
     }
     return yield* Effect.ensuring(
       Effect.gen(function* () {
-        const enrollment: StateChange = {
-          abandoned: (state) => {
-            lostCompletion(
-              abandonedOutcome({ operationId: 'identity.enrollment.complete' }, state),
-            );
+        const enrollment = abandoningChange(
+          { operationId: 'identity.enrollment.complete' },
+          (unknown) => {
+            lostCompletion(unknown);
           },
-        };
+        );
         let sentEnrollment: ChangeInFlight | undefined;
-        const completeOnce = (strengthOverride: boolean) =>
-          secret.reveal((text) => {
-            sentEnrollment = undefined;
+        const completeOnce = (strengthOverride: boolean) => {
+          sentEnrollment = undefined;
+          return secret.reveal((text) => {
             const signed = completionSignature({
               key,
               attemptId,
@@ -1384,6 +1379,7 @@ const completeAdmittedAttempt = (input: {
               },
             });
           });
+        };
         const completeOrReceipt = (strengthOverride: boolean) =>
           Effect.promise(
             async (): Promise<

@@ -786,6 +786,17 @@ const claimAndFulfill = (
     if (record(claimed)?.kind !== 'accepted' || claimId === undefined) {
       return printUnaccepted(runtime, claimed);
     }
+    return yield* fulfillClaim(runtime, connection, { ...input, claimId }).pipe(
+      knowing({ known: { kind: 'enrollment-request', requestId: input.requestId } }),
+    );
+  });
+
+const fulfillClaim = (
+  runtime: CommandRuntime,
+  connection: CuratedConnection,
+  input: Parameters<typeof claimAndFulfill>[2] & { readonly claimId: string },
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
     const key = yield* readKey(runtime, input.source);
     if (key.kind === 'rejected')
       return rejectCommand(runtime, { code: 'KEY_INPUT_REJECTED', message: key.message });
@@ -795,7 +806,7 @@ const claimAndFulfill = (
       prefix: 'connections-fulfill',
       fields: {
         requestId: input.requestId,
-        claimId,
+        claimId: input.claimId,
         keyName: input.answers.keyName,
         privateKeyPem: key.pem,
         ...(settlement === 'detect' ? {} : { confirmedSettlementAsset: settlement }),

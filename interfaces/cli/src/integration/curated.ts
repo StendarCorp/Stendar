@@ -60,13 +60,19 @@ import {
   type IntegrationRuntime,
 } from './execute.js';
 import {
-  abandonedOutcome,
+  abandoningChange,
   advising,
   checkState,
   InvocationOutcomeUnknown,
   beginChange,
+  failedAfterChange,
+  failedAfterChangeStatement,
+  failedLookup,
+  lookingUp,
+  lookupFailedStatement,
   lostAnswerReport,
   sendingChange,
+  type KnownFacts,
   type LostAnswerAdvice,
   type LostCreate,
 } from './outcome-unknown.js';
@@ -424,17 +430,19 @@ export const connectCuratedRuntime = (
     ): Promise<unknown> => {
       const describeRequestId = `describe-${randomBytes(12).toString('hex')}`;
       lastRequestId = describeRequestId;
-      const described = await openInstallationClient(
-        endpoint,
-        humanSessionCredential({
-          key,
-          runtimeInstanceId: session.runtimeInstanceId,
-          sessionId: session.sessionId,
-          method: 'client.operation.describe',
-          body: {},
-          requestId: describeRequestId,
-        }),
-      ).describe(OperationIdSchema.parse(operationId));
+      const described = await lookingUp(() =>
+        openInstallationClient(
+          endpoint,
+          humanSessionCredential({
+            key,
+            runtimeInstanceId: session.runtimeInstanceId,
+            sessionId: session.sessionId,
+            method: 'client.operation.describe',
+            body: {},
+            requestId: describeRequestId,
+          }),
+        ).describe(OperationIdSchema.parse(operationId)),
+      );
       const unavailable = unavailableDiscoveryResult(operationId, described);
       if (unavailable !== undefined || described.kind !== 'operation-described') {
         return unavailable;
@@ -1193,26 +1201,22 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
                     );
                     return yield* Effect.tryPromise({
                       try: async () => {
+                        const recovering = { operationId: 'identity.authenticator.recover' };
                         const sent = beginChange(
-                          { operationId: 'identity.authenticator.recover' },
-                          {
-                            abandoned: (state) => {
-                              reportOutcomeUnknownFailure(runtime, {
-                                requestId: generatedRequestId(),
-                                unknown: abandonedOutcome(
-                                  { operationId: 'identity.authenticator.recover' },
-                                  state,
-                                ),
-                                advice: lostRecoveryCheck({
-                                  human,
-                                  attemptId,
-                                  keptKey:
-                                    clientKeyFd !== undefined || writeClientKeyFd !== undefined,
-                                }),
+                          recovering,
+                          abandoningChange(recovering, (unknown) => {
+                            reportOutcomeUnknownFailure(runtime, {
+                              requestId: generatedRequestId(),
+                              unknown,
+                              advice: lostRecoveryCheck({
+                                human,
                                 attemptId,
-                              });
-                            },
-                          },
+                                keptKey:
+                                  clientKeyFd !== undefined || writeClientKeyFd !== undefined,
+                              }),
+                              attemptId,
+                            });
+                          }),
                         );
                         return (
                           await openInstallationClient(endpoint)
@@ -2132,24 +2136,24 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
 
 const lostAnswerCheck =
   (command: CuratedCommand) =>
-  (unknown: InvocationOutcomeUnknown): LostAnswerAdvice => {
-    switch (unknown.known.kind) {
+  ({ known, answerLost }: KnownFacts): LostAnswerAdvice => {
+    switch (known.kind) {
       case 'enrollment-request':
         return {
           kind: 'enrollment-request',
-          requestId: unknown.known.requestId,
-          createdHere: true,
+          requestId: known.requestId,
+          createdHere: command.kind === 'connections-add',
         };
       case 'created-request':
-        return { kind: 'created-request', requestId: unknown.known.requestId };
+        return { kind: 'created-request', requestId: known.requestId, accepting: answerLost };
       case 'lost-create':
-        return lostCreateAdvice(unknown.known.create);
+        return lostCreateAdvice(known.create);
       case 'issued-credential':
-        return { kind: 'issued-credential', credentialId: unknown.known.credentialId };
+        return { kind: 'issued-credential', credentialId: known.credentialId };
       case 'none':
         return outcomeCheck(command) ?? { kind: 'unnamed-state' };
       default:
-        return unknown.known satisfies never;
+        return known satisfies never;
     }
   };
 
@@ -2212,23 +2216,46 @@ export const executeCuratedCommand = async (
       ),
       Effect.catchCause((cause) =>
         Effect.sync(() => {
-          const failure = Cause.squash(cause);
-          if (failure instanceof InvocationOutcomeUnknown) {
-            return reportOutcomeUnknown(collecting, failure, lostAnswerReport(failure));
+          const squashed = Cause.squash(cause);
+          if (squashed instanceof InvocationOutcomeUnknown) {
+            return reportOutcomeUnknown(collecting, squashed, lostAnswerReport(squashed));
           }
+          const { failure: afterChange, made } = failedAfterChange(squashed);
+          const { failure, lookup } = failedLookup(afterChange);
+          const changedEarlier = made !== undefined;
+          const failed = (
+            code: string,
+            text: string,
+            { notSent = lookup }: { readonly notSent?: boolean } = {},
+          ): void => {
+            output(collecting, {
+              kind: 'command-failed',
+              code,
+              ...(made?.requestId === undefined ? {} : { requestId: made.requestId }),
+            });
+            runtime.stderr.write(
+              `${[
+                text,
+                ...(notSent ? [lookupFailedStatement({ changedEarlier })] : []),
+                ...(made === undefined ? [] : [failedAfterChangeStatement(made)]),
+              ].join(' ')}\n`,
+            );
+          };
           if (failure instanceof TerminationReceived) {
-            output(collecting, { kind: 'command-failed', code: 'STOPPED' });
-            runtime.stderr.write(`${stoppedText(failure)}\n`);
+            failed('STOPPED', stoppedText(failure));
             return failure.exitCode;
           }
-          const connectionFailure = connectionFailureReport(failure);
+          const connectionFailure = connectionFailureReport(failure, { changedEarlier });
           if (connectionFailure !== undefined) {
-            output(collecting, { kind: 'command-failed', code: connectionFailure.code });
-            runtime.stderr.write(`${connectionFailure.text}\n`);
+            failed(connectionFailure.code, connectionFailure.text, { notSent: false });
             return integrationExitCodes.connectionFailure;
           }
-          output(collecting, { kind: 'command-failed', code: 'PROTOCOL_ERROR' });
-          runtime.stderr.write('curated command failed\n');
+          failed(
+            'PROTOCOL_ERROR',
+            made === undefined && !lookup
+              ? 'curated command failed'
+              : 'Stendar could not finish this command.',
+          );
           return 3;
         }),
       ),

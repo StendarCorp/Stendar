@@ -6,7 +6,7 @@ import {
   type ProtocolErrorCode,
 } from '@stendar/client-protocol';
 import { challengeLifetimeMilliseconds } from '@stendar/control/identity/sessions/assembly';
-import { Effect } from 'effect';
+import { Cause, Effect } from 'effect';
 import {
   beginStateChange,
   TerminationReceived,
@@ -54,10 +54,42 @@ const knownRequestId = (known: KnownChange): string | undefined =>
     ? known.requestId
     : undefined;
 
+type MadeChange = Extract<
+  KnownChange,
+  { readonly kind: 'created-request' | 'enrollment-request' | 'issued-credential' }
+>;
+
+const madeChange = (known: KnownChange | undefined): MadeChange | undefined => {
+  switch (known?.kind) {
+    case 'created-request':
+    case 'enrollment-request':
+    case 'issued-credential':
+      return known;
+    case 'lost-create':
+    case 'none':
+    case undefined:
+      return undefined;
+    default:
+      return known satisfies never;
+  }
+};
+
 export interface KnownContext {
   readonly known?: KnownChange;
   readonly credentialRequestId?: string;
 }
+
+export interface KnownFacts {
+  readonly known: KnownChange;
+  readonly credentialRequestId: string | undefined;
+  readonly answerLost: boolean;
+}
+
+const lostFacts = (unknown: InvocationOutcomeUnknown): KnownFacts => ({
+  known: unknown.known,
+  credentialRequestId: unknown.credentialRequestId,
+  answerLost: true,
+});
 
 export class InvocationOutcomeUnknown extends Error {
   public readonly code: OutcomeUnknownCode;
@@ -141,9 +173,7 @@ export interface ChangeInFlight {
 export const beginChange = (operation: ChangedOperation, change: StateChange): ChangeInFlight => {
   const sent = beginStateChange(change);
   return {
-    answered: () => {
-      sent.answered();
-    },
+    answered: sent.answered,
     lostAfter: (cause) => lostAfterSending(cause, operation),
   };
 };
@@ -151,7 +181,13 @@ export const beginChange = (operation: ChangedOperation, change: StateChange): C
 export const lostAnswerOf = (cause: unknown): InvocationOutcomeUnknown | undefined =>
   cause instanceof InvocationOutcomeUnknown ? cause : undefined;
 
-export const abandonedOutcome = (
+export const refusedByDaemon = (cause: unknown): cause is ClientProtocolError =>
+  cause instanceof ClientProtocolError && classifyClientProtocolFailure(cause) === 'refused';
+
+export const notSentByClient = (cause: unknown): cause is ClientProtocolError =>
+  cause instanceof ClientProtocolError && classifyClientProtocolFailure(cause) === 'not-sent';
+
+const abandonedOutcome = (
   operation: ChangedOperation,
   state: ChangeState,
 ): InvocationOutcomeUnknown =>
@@ -162,8 +198,17 @@ export const abandonedOutcome = (
     recoverable: operation.recoverable ?? false,
   });
 
+export const abandoningChange = (
+  operation: ChangedOperation,
+  report: (unknown: InvocationOutcomeUnknown) => void,
+): StateChange => ({
+  abandoned: (state) => {
+    report(abandonedOutcome(operation, state));
+  },
+});
+
 export interface LostAnswerReporting {
-  readonly advise: (unknown: InvocationOutcomeUnknown) => LostAnswerAdvice;
+  readonly advise: (facts: KnownFacts) => LostAnswerAdvice;
   readonly requestId?: string | undefined;
 }
 
@@ -194,37 +239,114 @@ const within = <A, E, R>(
       }),
   );
 
+export class FailedAfterChange extends Error {
+  public readonly failure: unknown;
+  public readonly made: LostAnswerReport;
+
+  public constructor(input: { readonly failure: unknown; readonly made: LostAnswerReport }) {
+    super(
+      input.failure instanceof Error
+        ? input.failure.message
+        : 'the command failed after an earlier step changed state',
+      { cause: input.failure },
+    );
+    this.name = 'FailedAfterChange';
+    this.failure = input.failure;
+    this.made = input.made;
+  }
+}
+
+export const failedAfterChange = (
+  cause: unknown,
+): { readonly failure: unknown; readonly made: LostAnswerReport | undefined } =>
+  cause instanceof FailedAfterChange
+    ? { failure: cause.failure, made: cause.made }
+    : { failure: cause, made: undefined };
+
+export class LookupFailed extends Error {
+  public readonly failure: unknown;
+
+  public constructor(failure: unknown) {
+    super(failure instanceof Error ? failure.message : 'the lookup before the request failed', {
+      cause: failure,
+    });
+    this.name = 'LookupFailed';
+    this.failure = failure;
+  }
+}
+
+export const lookingUp = async <A>(lookup: () => Promise<A>): Promise<A> => {
+  try {
+    return await lookup();
+  } catch (cause) {
+    throw new LookupFailed(cause);
+  }
+};
+
+export const failedLookup = (
+  cause: unknown,
+): { readonly failure: unknown; readonly lookup: boolean } =>
+  cause instanceof LookupFailed
+    ? { failure: cause.failure, lookup: true }
+    : { failure: cause, lookup: false };
+
+export const lookupFailedStatement = ({
+  changedEarlier,
+}: {
+  readonly changedEarlier: boolean;
+}): string =>
+  `Stendar could not look up this step before sending it, so the request was not sent, and ${changedEarlier ? 'this step changed nothing' : 'it changed nothing'}.`;
+
+const failingAfter =
+  (made: MadeChange) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, unknown, R> =>
+    Effect.suspend(() => {
+      const advised = reportFrom(commandScopes, {
+        known: made,
+        credentialRequestId: undefined,
+        answerLost: false,
+      });
+      const requestId = knownRequestId(made) ?? advised.requestId;
+      const report = { ...advised, ...(requestId === undefined ? {} : { requestId }) };
+      return effect.pipe(
+        Effect.catchCause((cause): Effect.Effect<never, unknown> => {
+          if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+          const failure = Cause.squash(cause);
+          return failure instanceof InvocationOutcomeUnknown || failure instanceof FailedAfterChange
+            ? Effect.fail(failure)
+            : Effect.fail(new FailedAfterChange({ failure, made: report }));
+        }),
+      );
+    });
+
 export const knowing =
   (context: KnownContext) =>
-  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E | InvocationOutcomeUnknown, R> =>
-    within(
-      { context },
-      effect.pipe(
-        Effect.mapError((cause) =>
-          cause instanceof InvocationOutcomeUnknown ? withContext(cause, context) : cause,
-        ),
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, unknown, R> => {
+    const known = effect.pipe(
+      Effect.mapError((cause) =>
+        cause instanceof InvocationOutcomeUnknown ? withContext(cause, context) : cause,
       ),
     );
+    const made = madeChange(context.known);
+    return within({ context }, made === undefined ? known : failingAfter(made)(known));
+  };
 
 export const advising =
   (reporting: LostAnswerReporting) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
     within({ reporting }, effect);
 
-const reportFrom = (
-  scopes: readonly CommandScope[],
-  unknown: InvocationOutcomeUnknown,
-): LostAnswerReport => {
+const reportFrom = (scopes: readonly CommandScope[], facts: KnownFacts): LostAnswerReport => {
   const reporting = scopes.findLast((scope) => scope.reporting !== undefined)?.reporting;
   if (reporting === undefined) return { advice: { kind: 'unnamed-state' } };
   return {
-    advice: reporting.advise(unknown),
+    advice: reporting.advise(facts),
     ...(reporting.requestId === undefined ? {} : { requestId: reporting.requestId }),
   };
 };
 
 export const lostAnswerReport = (unknown: InvocationOutcomeUnknown): LostAnswerReport =>
-  reportFrom(commandScopes, unknown);
+  reportFrom(commandScopes, lostFacts(unknown));
 
 export const reportingLostAnswers =
   <B>(
@@ -255,7 +377,7 @@ export const sendingChange = (
         (known, scope) => (scope.context === undefined ? known : withContext(known, scope.context)),
         abandonedOutcome(operation, state),
       );
-    return { unknown, ...reportFrom(scopes, unknown) };
+    return { unknown, ...reportFrom(scopes, lostFacts(unknown)) };
   };
 };
 
@@ -285,7 +407,7 @@ export type LostAnswerAdvice =
   | { readonly kind: 'lost-request'; readonly issuesCredential: boolean }
   | { readonly kind: 'lost-action' }
   | { readonly kind: 'lost-enrollment' }
-  | { readonly kind: 'created-request'; readonly requestId: string }
+  | { readonly kind: 'created-request'; readonly requestId: string; readonly accepting: boolean }
   | {
       readonly kind: 'enrollment-request';
       readonly requestId: string;
@@ -315,8 +437,11 @@ export const checkState = (check: string): LostAnswerAdvice => ({ kind: 'check-s
 const notShownYet = (record: string, attempt: string): string =>
   `A list without the ${record} does not show that it failed, because Stendar cannot yet show that a lost ${attempt} never arrived.`;
 
-export const createdRequestCheck = (requestId: string): string =>
-  `This command created request ${requestId}. Do not run the command again: that creates a second request, and accepting both makes the change twice. The change can still complete for up to ${challengeLifetimeText}, while the decision challenge for this request lives. Check the request with: stendar requests show ${requestId}. If it is still pending, accept it with: stendar requests decide ${requestId} --accept. A request is accepted at most once.`;
+const createdRequestCheck = (input: {
+  readonly requestId: string;
+  readonly accepting: boolean;
+}): string =>
+  `This command created request ${input.requestId}${input.accepting ? '' : ' and sent no accept'}. Do not run the command again: that creates a second request, and accepting both makes the change twice.${input.accepting ? ` The change can still complete for up to ${challengeLifetimeText}, while the decision challenge for this request lives.` : ''} Check the request with: stendar requests show ${input.requestId}. If it is still pending, accept it with: stendar requests decide ${input.requestId} --accept. A request is accepted at most once.`;
 
 export const credentialReceiptSteps = (requestId: string): string =>
   `Read the exact ID of that credential with: stendar requests receipt ${requestId}. If it says issued, revoke that credential with: stendar credential revoke <credential-id>. While it says pending, revoke nothing.`;
@@ -365,7 +490,7 @@ const adviceSteps = (advice: LostAnswerAdvice): string => {
     case 'lost-enrollment':
       return `It may have created an enrollment request that does not show yet. Check with: stendar connections requests. If it shows a pending request that this command created just now, finish it with: stendar connections fulfill <request-id>. Do not run stendar connections add coinbase again while this one may still complete: that creates a second enrollment request. A request is fulfilled at most once. ${notShownYet('request', 'request')}`;
     case 'created-request':
-      return createdRequestCheck(advice.requestId);
+      return createdRequestCheck(advice);
     case 'enrollment-request':
       return `${advice.createdHere ? `This command created enrollment request ${advice.requestId}. Do not run stendar connections add coinbase again: that creates a second enrollment request. ` : ''}Check the request with: stendar connections requests. If request ${advice.requestId} still waits for its key, finish it with: stendar connections fulfill ${advice.requestId}. A request is fulfilled at most once.`;
     case 'stored-plan':
@@ -482,6 +607,13 @@ export const outcomeUnknownStatement = (
     ...receipt,
     ...record,
   ].join(' ');
+  return requestId === undefined || statement.includes(requestId)
+    ? statement
+    : `${statement} This command acted on request ${requestId}.`;
+};
+
+export const failedAfterChangeStatement = ({ advice, requestId }: LostAnswerReport): string => {
+  const statement = `An earlier step of this command changed state, and that change stays in place. ${adviceSteps(advice)}`;
   return requestId === undefined || statement.includes(requestId)
     ? statement
     : `${statement} This command acted on request ${requestId}.`;

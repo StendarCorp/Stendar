@@ -54,6 +54,16 @@ const membershipMethods: ReadonlySet<string> = new Set([
   'startsWith',
 ]);
 const statusProperties: ReadonlySet<unknown> = new Set(['status', 'statusCode']);
+const outcomeUnknownClass = 'InvocationOutcomeUnknown';
+
+interface Imported {
+  readonly node: Node;
+  readonly name: string | undefined;
+}
+const ownerOnlyImports: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['@stendar/client-protocol', new Set(['classifyClientProtocolFailure'])],
+  ['@stendar/control/resources/termination', new Set(['beginStateChange'])],
+]);
 
 function codeKind(value: string | null | undefined): string | undefined {
   if (value === undefined || value === null) return undefined;
@@ -209,41 +219,70 @@ const plugin: Plugin = {
         schema: ownerModulesSchema,
         messages: {
           local:
-            'Found {{what}} outside the module that begins a change. A failure is uncertain only when the CLI began sending a change; a failed lookup before it, such as a describe, changed nothing. Begin the change with beginChange from interfaces/cli/src/integration/outcome-unknown.ts and classify its failure with lostAfter, and read any other failure with lostAnswerOf, which finds only an InvocationOutcomeUnknown that a change raised; a suppression comment is not the fix.',
+            'Found {{what}} outside the module that begins a change. A failure is uncertain only when the CLI began sending a change; a failed lookup before it, such as a describe, changed nothing. Begin the change with beginChange from interfaces/cli/src/integration/outcome-unknown.ts and classify its failure with lostAfter, read any other failure with lostAnswerOf, which finds only an InvocationOutcomeUnknown that a change raised, and test for a refused or unsent request with refusedByDaemon or notSentByClient; a suppression comment is not the fix.',
         },
       },
       create(context) {
         if (ownedByConfiguredModule(context)) return {};
         const { sourceCode } = context;
-        const classifies = (node: Node | null | undefined): boolean => {
-          const current = unwrapped(node);
-          if (current?.type !== 'CallExpression') return false;
-          const callee = unwrapped(current.callee);
-          return callee?.type === 'Identifier' && callee.name === 'classifyClientProtocolFailure';
+        const report = (node: Node, what: string) =>
+          context.report({ node, messageId: 'local', data: { what } });
+        const checkImport = (source: Node | null | undefined, imported: readonly Imported[]) => {
+          const from = staticString(source ?? null, sourceCode);
+          const owned = typeof from === 'string' ? ownerOnlyImports.get(from) : undefined;
+          if (owned === undefined) return;
+          for (const { node, name } of imported) {
+            if (name === undefined) report(node, `the whole module ${String(from)}`);
+            else if (owned.has(name)) report(node, `an import of ${name} from ${String(from)}`);
+          }
         };
-        const uncertain = (node: Node | null | undefined): boolean =>
-          staticString(node ?? null, sourceCode) === 'uncertain';
+        const specified = (specifiers: readonly Node[]): readonly Imported[] =>
+          specifiers.flatMap((specifier): readonly Imported[] => {
+            if ('importKind' in specifier && specifier.importKind === 'type') return [];
+            if (specifier.type === 'ImportNamespaceSpecifier')
+              return [{ node: specifier, name: undefined }];
+            if (specifier.type === 'ImportSpecifier')
+              return [{ node: specifier, name: String(nameOrValue(specifier.imported)) }];
+            if (specifier.type === 'ExportSpecifier')
+              return [{ node: specifier, name: String(nameOrValue(specifier.local)) }];
+            return [];
+          });
+        const namesOutcomeUnknown = (node: Node | null | undefined): boolean => {
+          const current = unwrapped(node);
+          if (current?.type === 'MemberExpression')
+            return !current.computed && current.property.name === outcomeUnknownClass;
+          if (current?.type !== 'Identifier') return false;
+          const definition = binding(current, sourceCode)?.defs[0];
+          return (
+            definition?.type === 'ImportBinding' &&
+            definition.node.type === 'ImportSpecifier' &&
+            nameOrValue(definition.node.imported) === outcomeUnknownClass
+          );
+        };
         return {
-          BinaryExpression(node) {
-            if (
-              equalityOperators.has(node.operator) &&
-              ((classifies(node.left) && uncertain(node.right)) ||
-                (classifies(node.right) && uncertain(node.left)))
-            )
-              context.report({
-                node,
-                messageId: 'local',
-                data: { what: 'an uncertain classification of a failure' },
-              });
+          ImportDeclaration(node) {
+            if (node.importKind !== 'type') checkImport(node.source, specified(node.specifiers));
+          },
+          ExportNamedDeclaration(node) {
+            if (node.exportKind !== 'type' && node.source)
+              checkImport(node.source, specified(node.specifiers));
+          },
+          ExportAllDeclaration(node) {
+            if (node.exportKind !== 'type') checkImport(node.source, [{ node, name: undefined }]);
+          },
+          ImportExpression(node) {
+            checkImport(node.source, [{ node, name: undefined }]);
           },
           NewExpression(node) {
-            const callee = unwrapped(node.callee);
-            if (callee?.type === 'Identifier' && callee.name === 'InvocationOutcomeUnknown')
-              context.report({
-                node,
-                messageId: 'local',
-                data: { what: 'a new InvocationOutcomeUnknown' },
-              });
+            if (namesOutcomeUnknown(node.callee)) report(node, `a new ${outcomeUnknownClass}`);
+          },
+          ClassDeclaration(node) {
+            if (namesOutcomeUnknown(node.superClass))
+              report(node, `a subclass of ${outcomeUnknownClass}`);
+          },
+          ClassExpression(node) {
+            if (namesOutcomeUnknown(node.superClass))
+              report(node, `a subclass of ${outcomeUnknownClass}`);
           },
         };
       },
@@ -254,7 +293,7 @@ const plugin: Plugin = {
         schema: ownerModulesSchema,
         messages: {
           local:
-            'Found a check against {{what}} outside the shared lost-answer classifier. Decide whether a failed call may still have taken effect with classifyClientProtocolFailure from @stendar/client-protocol, or with beginChange and lostAnswerOf in interfaces/cli/src/integration/outcome-unknown.ts, then branch on InvocationOutcomeUnknown. A local check reports a lost answer as a failure or advises a rerun that can repeat the change. Move the decision into the classifier; a suppression comment is not the fix.',
+            'Found a check against {{what}} outside the shared lost-answer classifier. Decide whether a failed call may still have taken effect with beginChange and lostAnswerOf in interfaces/cli/src/integration/outcome-unknown.ts in the CLI, or with classifyClientProtocolFailure from @stendar/client-protocol elsewhere, then branch on InvocationOutcomeUnknown. A local check reports a lost answer as a failure or advises a rerun that can repeat the change. Move the decision into the classifier; a suppression comment is not the fix.',
         },
       },
       create(context) {

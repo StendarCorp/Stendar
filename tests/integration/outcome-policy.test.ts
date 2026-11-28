@@ -302,12 +302,40 @@ describe('integration: only a change the CLI began sending is classified as unce
       "import { classifyClientProtocolFailure } from '@stendar/client-protocol'; export const lost = (cause: unknown) => classifyClientProtocolFailure(cause) === 'uncertain';",
     ],
     [
-      'an uncertain classification compared from the left',
-      "import { classifyClientProtocolFailure } from '@stendar/client-protocol'; export const lost = (cause: unknown) => 'uncertain' !== classifyClientProtocolFailure(cause);",
+      'an aliased classifier in a switch',
+      "import { classifyClientProtocolFailure as classify } from '@stendar/client-protocol'; export const lost = (cause: unknown) => { switch (classify(cause)) { case 'uncertain': return true; default: return false; } };",
+    ],
+    [
+      'a negated classification stored first',
+      "import { classifyClientProtocolFailure } from '@stendar/client-protocol'; export const lost = (cause: unknown) => { const kind = classifyClientProtocolFailure(cause); return kind !== 'not-sent' && kind !== 'refused'; };",
+    ],
+    [
+      'a namespace import of the classifier',
+      "import * as protocol from '@stendar/client-protocol'; export const lost = (cause: unknown) => protocol.classifyClientProtocolFailure(cause) === 'uncertain';",
+    ],
+    [
+      'a re-export of the classifier',
+      "export { classifyClientProtocolFailure } from '@stendar/client-protocol';",
+    ],
+    [
+      'a change begun outside beginChange',
+      "import { beginStateChange } from '@stendar/control/resources/termination'; export const sent = beginStateChange({ abandoned: () => undefined });",
     ],
     [
       'a new InvocationOutcomeUnknown',
       "import { InvocationOutcomeUnknown } from './outcome-unknown.js'; export const lost = (cause: unknown) => new InvocationOutcomeUnknown({ answer: cause, operationId: 'x', idempotencyKey: undefined, recoverable: false });",
+    ],
+    [
+      'an aliased InvocationOutcomeUnknown',
+      "import { InvocationOutcomeUnknown as Lost } from './outcome-unknown.js'; export const lost = (cause: unknown) => new Lost({ answer: cause, operationId: 'x', idempotencyKey: undefined, recoverable: false });",
+    ],
+    [
+      'an InvocationOutcomeUnknown read from a namespace',
+      "import * as outcomes from './outcome-unknown.js'; export const lost = (cause: unknown) => new outcomes.InvocationOutcomeUnknown({ answer: cause, operationId: 'x', idempotencyKey: undefined, recoverable: false });",
+    ],
+    [
+      'a subclass of InvocationOutcomeUnknown',
+      "import { InvocationOutcomeUnknown } from './outcome-unknown.js'; export class Lost extends InvocationOutcomeUnknown {}",
     ],
   ])('rejects %s in a command', (_name, source) => {
     const result = lintFixture(source);
@@ -315,18 +343,19 @@ describe('integration: only a change the CLI began sending is classified as unce
     expect(result.output).toContain(sendRule);
   });
 
-  it('names beginChange and lostAnswerOf and refuses suppression as the fix', () => {
+  it('names beginChange, lostAnswerOf and the refused and unsent checks, and refuses suppression as the fix', () => {
     const result = lintFixture(
       "import { classifyClientProtocolFailure } from '@stendar/client-protocol'; export const lost = (cause: unknown) => classifyClientProtocolFailure(cause) === 'uncertain';",
     );
     expect(result.output).toContain('beginChange');
     expect(result.output).toContain('lostAnswerOf');
+    expect(result.output).toContain('refusedByDaemon or notSentByClient');
     expect(result.output).toContain('a suppression comment is not the fix');
   });
 
-  it('accepts a refused classification in a command', () => {
+  it('accepts a refused check through the module that begins a change', () => {
     const result = lintFixture(
-      "import { classifyClientProtocolFailure } from '@stendar/client-protocol'; export const refused = (cause: unknown) => classifyClientProtocolFailure(cause) === 'refused';",
+      "import { refusedByDaemon } from './outcome-unknown.js'; export const refused = (cause: unknown) => refusedByDaemon(cause);",
     );
     expect(result.status, result.output).toBe(0);
   });

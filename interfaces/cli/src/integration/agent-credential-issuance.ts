@@ -30,6 +30,7 @@ import {
   InvocationOutcomeUnknown,
   lostAnswerOf,
   outcomeUnknownStatement,
+  type KnownFacts,
   type LostAnswerAdvice,
 } from './outcome-unknown.js';
 import {
@@ -434,11 +435,8 @@ const issueUnderLock = (
     });
   });
 
-const lostIssuanceCheck = (
-  issuance: AgentIssuance,
-  unknown: InvocationOutcomeUnknown,
-): LostAnswerAdvice => {
-  const { known } = unknown;
+const lostIssuanceCheck = (issuance: AgentIssuance, facts: KnownFacts): LostAnswerAdvice => {
+  const { known } = facts;
   switch (known.kind) {
     case 'issued-credential':
       return { kind: 'issued-credential', credentialId: known.credentialId };
@@ -447,7 +445,7 @@ const lostIssuanceCheck = (
         kind: 'agent-credential',
         rerun: issuance.rerun,
         stage:
-          unknown.credentialRequestId === undefined
+          facts.credentialRequestId === undefined
             ? { kind: 'created', requestId: known.requestId }
             : { kind: 'accepting', requestId: known.requestId },
       };
@@ -470,6 +468,6 @@ export const runAgentCredentialIssuance = <Store extends CredentialStore>(
   withCredentialStore(issuance, runtime, makeStore, (store, previous) =>
     issueUnderLock(issuance, runtime, store, previous, (issued) => finish(issued, store)),
   ).pipe(
-    reportingLostAnswersFor(runtime, { advise: (unknown) => lostIssuanceCheck(issuance, unknown) }),
+    reportingLostAnswersFor(runtime, { advise: (facts) => lostIssuanceCheck(issuance, facts) }),
     exitingOnTermination,
   );

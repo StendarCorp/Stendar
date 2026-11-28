@@ -51,6 +51,7 @@ import {
   type McpSetupHost,
 } from '../src/integration/mcp-setup.js';
 import { localCredentialStore } from '../src/integration/credential-store.js';
+import { failedAfterChange } from '../src/integration/outcome-unknown.js';
 import type { AgentAccounts } from '../src/integration/agent-account.js';
 import { matching } from '../../../tests/matchers.js';
 
@@ -1383,10 +1384,12 @@ describe('stendar mcp setup after an answer the daemon sent once a step may have
       const command = commandFor('claude-code');
       const daemon = fakeDaemon({ failAt: { operationId: write, failure: refusedBeforeHandler } });
 
-      await expect(setUp(command, daemon)).rejects.toMatchObject({
-        status: 429,
-        code: 'RATE_LIMITED',
-      });
+      const rejected = await setUp(command, daemon).then(
+        () => undefined,
+        (cause: unknown) => failedAfterChange(cause).failure,
+      );
+
+      expect(rejected).toMatchObject({ status: 429, code: 'RATE_LIMITED' });
       expect(existsSync(command.credentialFile.path)).toBe(false);
     });
   });

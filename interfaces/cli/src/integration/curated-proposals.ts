@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { Command } from 'commander';
-import { ClientProtocolError, classifyClientProtocolFailure } from '@stendar/client-protocol';
+import type { ClientProtocolError } from '@stendar/client-protocol';
 import type { ApprovalValidity } from '@stendar/control/authority/approval-settings';
 import {
   PROPOSAL_DECISION_BEGIN_OPERATION,
@@ -47,6 +47,7 @@ import {
   checkState,
   InvocationOutcomeUnknown,
   lostAnswerReport,
+  refusedByDaemon,
 } from './outcome-unknown.js';
 import {
   approvalPrompt,
@@ -836,8 +837,7 @@ const stoppedText = (reason: StopReason): string => {
 };
 
 const sessionRejected = (cause: unknown): cause is ClientProtocolError =>
-  cause instanceof ClientProtocolError &&
-  classifyClientProtocolFailure(cause) === 'refused' &&
+  refusedByDaemon(cause) &&
   (cause.code === 'AUTHENTICATION_REJECTED' || cause.code === 'AUTHENTICATION_REQUIRED');
 
 const reviewProposals = (

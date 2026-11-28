@@ -17,7 +17,10 @@ const everyAdvice = {
   ],
   'lost-action': [{ kind: 'lost-action' }],
   'lost-enrollment': [{ kind: 'lost-enrollment' }],
-  'created-request': [{ kind: 'created-request', requestId }],
+  'created-request': [
+    { kind: 'created-request', requestId, accepting: true },
+    { kind: 'created-request', requestId, accepting: false },
+  ],
   'enrollment-request': [
     { kind: 'enrollment-request', requestId, createdHere: true },
     { kind: 'enrollment-request', requestId, createdHere: false },

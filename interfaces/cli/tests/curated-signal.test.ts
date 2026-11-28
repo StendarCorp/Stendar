@@ -433,7 +433,7 @@ describe('a curated change whose answer arrived before the command hung past the
             advising({
               advise: (unknown) =>
                 unknown.known.kind === 'created-request'
-                  ? { kind: 'created-request', requestId: unknown.known.requestId }
+                  ? { kind: 'created-request', requestId: unknown.known.requestId, accepting: true }
                   : { kind: 'lost-request', issuesCredential: false },
             }),
           ),
