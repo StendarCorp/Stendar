@@ -61,8 +61,8 @@ import { withProcessSessionKey, type ProcessSessionKey } from './session-key.js'
 import { acquireOwnedHumanSession, humanSessionCredential } from './human-session.js';
 import {
   InvocationOutcomeUnknown,
-  abandoningChange,
   beginChange,
+  changedEarlierInCommand,
   failedAfterChange,
   failedAfterChangeStatement,
   failedLookup,
@@ -73,6 +73,7 @@ import {
   outcomeUnknownResult,
   outcomeUnknownStatement,
   type LostAnswerAdvice,
+  type LostAnswerReport,
 } from './outcome-unknown.js';
 
 export const integrationExitCodes = {
@@ -194,7 +195,7 @@ export interface ConnectionFailureReport {
   readonly text: string;
 }
 
-export const connectionFailureReport = (
+const connectionFailureReport = (
   cause: unknown,
   { changedEarlier }: { readonly changedEarlier: boolean },
 ): ConnectionFailureReport | undefined => {
@@ -216,6 +217,33 @@ export const connectionFailureReport = (
     return { code: cause.code, text: `${cause.message}\n${trustInstruction}` };
   }
   return undefined;
+};
+
+export interface FailureReading {
+  readonly failure: unknown;
+  readonly made: LostAnswerReport | undefined;
+  readonly lookup: boolean;
+  readonly connection: ConnectionFailureReport | undefined;
+  readonly told: (prose: string) => string;
+}
+
+export const readFailure = (cause: unknown): FailureReading => {
+  const { failure: afterChange, made } = failedAfterChange(cause);
+  const { failure, lookup } = failedLookup(afterChange);
+  const changedEarlier = made !== undefined || changedEarlierInCommand();
+  const statements = [
+    ...(lookup && !(failure instanceof ClientProtocolTransportNotSent)
+      ? [lookupFailedStatement({ changedEarlier })]
+      : []),
+    ...(made === undefined ? [] : [failedAfterChangeStatement(made)]),
+  ];
+  return {
+    failure,
+    made,
+    lookup,
+    connection: connectionFailureReport(failure, { changedEarlier }),
+    told: (prose) => [prose, ...statements].join('\n'),
+  };
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -259,6 +287,7 @@ export const reportCommandFailure = (
     readonly requestId?: string;
     readonly idempotencyKey?: string | undefined;
     readonly failureCode?: string;
+    readonly changedRequestId?: string | undefined;
   },
 ): number => {
   const requestId = details?.requestId ?? generatedRequestId();
@@ -273,7 +302,12 @@ export const reportCommandFailure = (
     runtime,
     requestId,
     idempotencyKey: details?.idempotencyKey,
-    result: { kind: 'command-failed', code: failureCode, message },
+    result: {
+      kind: 'command-failed',
+      code: failureCode,
+      message,
+      ...(details?.changedRequestId === undefined ? {} : { requestId: details.changedRequestId }),
+    },
   });
   writeLine(runtime.stderr, message);
   runtime.setExitCode(exitCode);
@@ -746,7 +780,6 @@ export const reportTransportError = (input: {
   readonly requestId: string;
   readonly idempotencyKey: string | undefined;
 }): number => {
-  const details = { requestId: input.requestId, idempotencyKey: input.idempotencyKey };
   if (input.cause instanceof InvocationOutcomeUnknown) {
     return reportOutcomeUnknownFailure(input.runtime, {
       requestId: input.requestId,
@@ -754,22 +787,15 @@ export const reportTransportError = (input: {
       advice: { kind: 'unnamed-state' },
     });
   }
-  const { failure: afterChange, made } = failedAfterChange(input.cause);
-  const { failure, lookup } = failedLookup(afterChange);
-  const changedEarlier = made !== undefined;
-  const told = (prose: string, { notSent = lookup }: { readonly notSent?: boolean } = {}): string =>
-    [
-      prose,
-      ...(notSent ? [lookupFailedStatement({ changedEarlier })] : []),
-      ...(made === undefined ? [] : [failedAfterChangeStatement(made)]),
-    ].join('\n');
-  const shown = (
-    code: string,
-    prose: string,
-    options: { readonly notSent?: boolean } = {},
-  ): string => {
+  const { failure, made, connection: connectionFailure, told } = readFailure(input.cause);
+  const details = {
+    requestId: input.requestId,
+    idempotencyKey: input.idempotencyKey,
+    changedRequestId: made?.requestId,
+  };
+  const shown = (code: string, prose: string): string => {
     const safe = withoutSecret({ message: prose, secret: input.secret });
-    return told(safe.length === 0 ? code : `${code}\n${safe}`, options);
+    return told(safe.length === 0 ? code : `${code}\n${safe}`);
   };
   if (failure instanceof TerminationReceived) {
     return reportCommandFailure(
@@ -787,12 +813,11 @@ export const reportTransportError = (input: {
       { ...details, failureCode: 'CLOCK_UNCERTAIN' },
     );
   }
-  const connectionFailure = connectionFailureReport(failure, { changedEarlier });
   if (connectionFailure !== undefined) {
     return reportCommandFailure(
       input.runtime,
       integrationExitCodes.connectionFailure,
-      shown(connectionFailure.code, connectionFailure.text, { notSent: false }),
+      shown(connectionFailure.code, connectionFailure.text),
       { ...details, failureCode: connectionFailure.code },
     );
   }
@@ -1021,17 +1046,14 @@ const continueWithSecret = (input: {
       const sent =
         changing === undefined
           ? undefined
-          : beginChange(
-              changing,
-              abandoningChange(changing, (unknown) => {
-                reportOutcomeUnknownFailure(input.runtime, {
-                  requestId: input.requestId,
-                  unknown,
-                  advice: lostCheck(changing.operationId),
-                  recoverLogin,
-                });
-              }),
-            );
+          : beginChange(changing, ({ unknown }) => {
+              reportOutcomeUnknownFailure(input.runtime, {
+                requestId: input.requestId,
+                unknown,
+                advice: lostCheck(changing.operationId),
+                recoverLogin,
+              });
+            });
       const dispatched = yield* Effect.tryPromise({
         try: () =>
           settleDispatch(input.endpoint, credential, input.dispatchCommand, {

@@ -16,7 +16,6 @@ import {
   exitingOnTermination,
   reportOnCutOff,
   TerminationReceived,
-  type StateChange,
 } from '@stendar/control/resources/termination';
 import {
   ControlChangeProposalV2WireSchema,
@@ -55,23 +54,17 @@ import {
   reportCommandFailure,
   reportOutcomeUnknownFailure,
   reportTransportError,
-  connectionFailureReport,
+  readFailure,
   stoppedText,
   type IntegrationRuntime,
 } from './execute.js';
 import {
-  abandoningChange,
   advising,
   checkState,
   InvocationOutcomeUnknown,
   beginChange,
-  failedAfterChange,
-  failedAfterChangeStatement,
-  failedLookup,
   lookingUp,
-  lookupFailedStatement,
   lostAnswerReport,
-  sendingChange,
   type KnownFacts,
   type LostAnswerAdvice,
   type LostCreate,
@@ -422,7 +415,7 @@ export const connectCuratedRuntime = (
       Effect.sync(() => secret.wipe()),
     );
     let lastRequestId: string | undefined;
-    let latestChange: StateChange | undefined;
+    let latestChange: object | undefined;
     const invoke = async (
       operationId: string,
       input: unknown = {},
@@ -460,25 +453,20 @@ export const connectCuratedRuntime = (
             }),
       };
       const changed = changedOperation(operationId, described, identity?.idempotencyKey);
-      const stopped = changed === undefined ? undefined : sendingChange(changed);
-      const change: StateChange | undefined =
-        stopped === undefined
-          ? undefined
-          : {
-              abandoned: (state) => {
-                if (change !== latestChange) return;
-                const report = stopped(state);
-                reportOutcomeUnknownEnvelope(
-                  runtime,
-                  { lastRequestId: () => requestId },
-                  report.unknown,
-                  report,
-                );
-              },
-            };
+      const change = {};
       const sent =
-        changed === undefined || change === undefined ? undefined : beginChange(changed, change);
-      latestChange = change ?? latestChange;
+        changed === undefined
+          ? undefined
+          : beginChange(changed, (stopped) => {
+              if (change !== latestChange) return;
+              reportOutcomeUnknownEnvelope(
+                runtime,
+                { lastRequestId: () => requestId },
+                stopped.unknown,
+                stopped,
+              );
+            });
+      if (sent !== undefined) latestChange = change;
       const result = await openInstallationClient(
         endpoint,
         humanSessionCredential({
@@ -1202,22 +1190,18 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
                     return yield* Effect.tryPromise({
                       try: async () => {
                         const recovering = { operationId: 'identity.authenticator.recover' };
-                        const sent = beginChange(
-                          recovering,
-                          abandoningChange(recovering, (unknown) => {
-                            reportOutcomeUnknownFailure(runtime, {
-                              requestId: generatedRequestId(),
-                              unknown,
-                              advice: lostRecoveryCheck({
-                                human,
-                                attemptId,
-                                keptKey:
-                                  clientKeyFd !== undefined || writeClientKeyFd !== undefined,
-                              }),
+                        const sent = beginChange(recovering, ({ unknown }) => {
+                          reportOutcomeUnknownFailure(runtime, {
+                            requestId: generatedRequestId(),
+                            unknown,
+                            advice: lostRecoveryCheck({
+                              human,
                               attemptId,
-                            });
-                          }),
-                        );
+                              keptKey: clientKeyFd !== undefined || writeClientKeyFd !== undefined,
+                            }),
+                            attemptId,
+                          });
+                        });
                         return (
                           await openInstallationClient(endpoint)
                             .ceremony({
@@ -2220,34 +2204,27 @@ export const executeCuratedCommand = async (
           if (squashed instanceof InvocationOutcomeUnknown) {
             return reportOutcomeUnknown(collecting, squashed, lostAnswerReport(squashed));
           }
-          const { failure: afterChange, made } = failedAfterChange(squashed);
-          const { failure, lookup } = failedLookup(afterChange);
-          const changedEarlier = made !== undefined;
-          const failed = (
-            code: string,
-            text: string,
-            { notSent = lookup }: { readonly notSent?: boolean } = {},
-          ): void => {
+          const {
+            failure,
+            made,
+            lookup,
+            connection: connectionFailure,
+            told,
+          } = readFailure(squashed);
+          const failed = (code: string, text: string): void => {
             output(collecting, {
               kind: 'command-failed',
               code,
               ...(made?.requestId === undefined ? {} : { requestId: made.requestId }),
             });
-            runtime.stderr.write(
-              `${[
-                text,
-                ...(notSent ? [lookupFailedStatement({ changedEarlier })] : []),
-                ...(made === undefined ? [] : [failedAfterChangeStatement(made)]),
-              ].join(' ')}\n`,
-            );
+            runtime.stderr.write(`${told(text)}\n`);
           };
           if (failure instanceof TerminationReceived) {
             failed('STOPPED', stoppedText(failure));
             return failure.exitCode;
           }
-          const connectionFailure = connectionFailureReport(failure, { changedEarlier });
           if (connectionFailure !== undefined) {
-            failed(connectionFailure.code, connectionFailure.text, { notSent: false });
+            failed(connectionFailure.code, connectionFailure.text);
             return integrationExitCodes.connectionFailure;
           }
           failed(

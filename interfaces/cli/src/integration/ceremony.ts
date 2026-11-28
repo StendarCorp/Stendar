@@ -67,7 +67,6 @@ import {
   unlockSources,
 } from './execute.js';
 import {
-  abandoningChange,
   beginChange,
   type ChangeInFlight,
   type InvocationOutcomeUnknown,
@@ -1344,12 +1343,6 @@ const completeAdmittedAttempt = (input: {
     }
     return yield* Effect.ensuring(
       Effect.gen(function* () {
-        const enrollment = abandoningChange(
-          { operationId: 'identity.enrollment.complete' },
-          (unknown) => {
-            lostCompletion(unknown);
-          },
-        );
         let sentEnrollment: ChangeInFlight | undefined;
         const completeOnce = (strengthOverride: boolean) => {
           sentEnrollment = undefined;
@@ -1365,7 +1358,9 @@ const completeAdmittedAttempt = (input: {
             if ('message' in signed) return Promise.reject(new Error(signed.message));
             sentEnrollment = beginChange(
               { operationId: 'identity.enrollment.complete' },
-              enrollment,
+              ({ unknown }) => {
+                lostCompletion(unknown);
+              },
             );
             return ceremonyCall(runtime, endpoint, {
               method: 'identity.enrollment.complete',

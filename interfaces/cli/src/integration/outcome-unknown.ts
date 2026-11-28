@@ -11,7 +11,6 @@ import {
   beginStateChange,
   TerminationReceived,
   type ChangeState,
-  type StateChange,
 } from '@stendar/control/resources/termination';
 
 export type OutcomeUnknownCode =
@@ -170,19 +169,59 @@ export interface ChangeInFlight {
   readonly lostAfter: (cause: unknown) => InvocationOutcomeUnknown | undefined;
 }
 
-export const beginChange = (operation: ChangedOperation, change: StateChange): ChangeInFlight => {
-  const sent = beginStateChange(change);
+export type StoppedChange = LostAnswerReport & { readonly unknown: InvocationOutcomeUnknown };
+
+export const beginChange = (
+  operation: ChangedOperation,
+  onAbandoned: (stopped: StoppedChange) => void,
+): ChangeInFlight => {
+  const stopped = stoppedChange(operation);
+  const sent = beginStateChange({
+    abandoned: (state) => {
+      onAbandoned(stopped(state));
+    },
+  });
+  let unchanged = false;
   return {
-    answered: sent.answered,
-    lostAfter: (cause) => lostAfterSending(cause, operation),
+    answered: () => {
+      sent.answered();
+      if (!unchanged) changesThisCommand.made += 1;
+    },
+    lostAfter: (cause) => {
+      const unknown =
+        cause instanceof LookupFailed || cause instanceof FailedAfterChange
+          ? undefined
+          : lostAfterSending(cause, operation);
+      unchanged = unknown === undefined;
+      return unknown;
+    },
   };
 };
+
+let changesThisCommand = { made: 0 };
+
+export const recordingChanges = async <A>(command: () => Promise<A>): Promise<A> => {
+  const outer = changesThisCommand;
+  changesThisCommand = { made: 0 };
+  try {
+    return await command();
+  } finally {
+    changesThisCommand = outer;
+  }
+};
+
+export const changedEarlierInCommand = (): boolean => changesThisCommand.made > 0;
 
 export const lostAnswerOf = (cause: unknown): InvocationOutcomeUnknown | undefined =>
   cause instanceof InvocationOutcomeUnknown ? cause : undefined;
 
-export const refusedByDaemon = (cause: unknown): cause is ClientProtocolError =>
-  cause instanceof ClientProtocolError && classifyClientProtocolFailure(cause) === 'refused';
+export const daemonRefusal = (cause: unknown): ClientProtocolError | undefined => {
+  const failure = cause instanceof LookupFailed ? cause.failure : cause;
+  return failure instanceof ClientProtocolError &&
+    classifyClientProtocolFailure(failure) === 'refused'
+    ? failure
+    : undefined;
+};
 
 export const notSentByClient = (cause: unknown): cause is ClientProtocolError =>
   cause instanceof ClientProtocolError && classifyClientProtocolFailure(cause) === 'not-sent';
@@ -197,15 +236,6 @@ const abandonedOutcome = (
     idempotencyKey: operation.idempotencyKey,
     recoverable: operation.recoverable ?? false,
   });
-
-export const abandoningChange = (
-  operation: ChangedOperation,
-  report: (unknown: InvocationOutcomeUnknown) => void,
-): StateChange => ({
-  abandoned: (state) => {
-    report(abandonedOutcome(operation, state));
-  },
-});
 
 export interface LostAnswerReporting {
   readonly advise: (facts: KnownFacts) => LostAnswerAdvice;
@@ -364,9 +394,7 @@ export const reportingLostAnswers =
       ),
     );
 
-export const sendingChange = (
-  operation: ChangedOperation,
-): ((state: ChangeState) => LostAnswerReport & { readonly unknown: InvocationOutcomeUnknown }) => {
+const stoppedChange = (operation: ChangedOperation): ((state: ChangeState) => StoppedChange) => {
   const scopes = [...commandScopes];
   return (state) => {
     const learnedSince =
@@ -441,7 +469,7 @@ const createdRequestCheck = (input: {
   readonly requestId: string;
   readonly accepting: boolean;
 }): string =>
-  `This command created request ${input.requestId}${input.accepting ? '' : ' and sent no accept'}. Do not run the command again: that creates a second request, and accepting both makes the change twice.${input.accepting ? ` The change can still complete for up to ${challengeLifetimeText}, while the decision challenge for this request lives.` : ''} Check the request with: stendar requests show ${input.requestId}. If it is still pending, accept it with: stendar requests decide ${input.requestId} --accept. A request is accepted at most once.`;
+  `This command created request ${input.requestId}. Do not run the command again: that creates a second request, and accepting both makes the change twice.${input.accepting ? ` The change can still complete for up to ${challengeLifetimeText}, while the decision challenge for this request lives.` : ''} Check the request with: stendar requests show ${input.requestId}. If it is still pending, accept it with: stendar requests decide ${input.requestId} --accept. A request is accepted at most once.`;
 
 export const credentialReceiptSteps = (requestId: string): string =>
   `Read the exact ID of that credential with: stendar requests receipt ${requestId}. If it says issued, revoke that credential with: stendar credential revoke <credential-id>. While it says pending, revoke nothing.`;

@@ -208,7 +208,7 @@ const lostDisconnect = async () => {
     },
     invoke: async (operation, input) => {
       if (operation === 'messaging.channel.disconnect') {
-        const sent = beginChange({ operationId: operation }, { abandoned: () => undefined });
+        const sent = beginChange({ operationId: operation }, () => undefined);
         sent.answered();
         const lost = new ClientProtocolError({
           status: 0,

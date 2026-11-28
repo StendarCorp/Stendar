@@ -140,7 +140,7 @@ const activeChannel = (decisionSettings: unknown) => ({
 });
 
 const asConnectionAnswers = (answer: Error, operationId: string): unknown => {
-  const sent = beginChange({ operationId }, { abandoned: () => undefined });
+  const sent = beginChange({ operationId }, () => undefined);
   sent.answered();
   return sent.lostAfter(answer) ?? answer;
 };

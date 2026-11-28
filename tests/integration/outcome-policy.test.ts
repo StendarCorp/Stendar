@@ -337,6 +337,31 @@ describe('integration: only a change the CLI began sending is classified as unce
       'a subclass of InvocationOutcomeUnknown',
       "import { InvocationOutcomeUnknown } from './outcome-unknown.js'; export class Lost extends InvocationOutcomeUnknown {}",
     ],
+    [
+      'a class expression that extends InvocationOutcomeUnknown',
+      "import { InvocationOutcomeUnknown } from './outcome-unknown.js'; export const Lost = class extends InvocationOutcomeUnknown {};",
+    ],
+    [
+      'a local alias of InvocationOutcomeUnknown',
+      "import { InvocationOutcomeUnknown } from './outcome-unknown.js'; const Lost = InvocationOutcomeUnknown; export const lost = (cause: unknown) => new Lost({ answer: cause, operationId: 'x', idempotencyKey: undefined, recoverable: false });",
+    ],
+    [
+      'an InvocationOutcomeUnknown built by Reflect.construct',
+      "import { InvocationOutcomeUnknown } from './outcome-unknown.js'; export const lost = (cause: unknown) => Reflect.construct(InvocationOutcomeUnknown, [{ answer: cause, operationId: 'x', idempotencyKey: undefined, recoverable: false }]);",
+    ],
+    [
+      'the outcome-unknown code test',
+      "import { isOutcomeUnknownProtocolCode } from '@stendar/client-protocol'; export const lost = (code: string) => isOutcomeUnknownProtocolCode(code);",
+    ],
+    [
+      'the outcome-unknown code list',
+      "import { OUTCOME_UNKNOWN_PROTOCOL_CODES } from '@stendar/client-protocol'; export const lost = (code: string) => OUTCOME_UNKNOWN_PROTOCOL_CODES.some((known) => known === code);",
+    ],
+    ['a re-export of the whole client protocol', "export * from '@stendar/client-protocol';"],
+    [
+      'a dynamic import of the client protocol',
+      "export const protocol = () => import('@stendar/client-protocol');",
+    ],
   ])('rejects %s in a command', (_name, source) => {
     const result = lintFixture(source);
     expect(result.status, result.output).toBe(1);
@@ -349,13 +374,20 @@ describe('integration: only a change the CLI began sending is classified as unce
     );
     expect(result.output).toContain('beginChange');
     expect(result.output).toContain('lostAnswerOf');
-    expect(result.output).toContain('refusedByDaemon or notSentByClient');
+    expect(result.output).toContain('daemonRefusal or notSentByClient');
     expect(result.output).toContain('a suppression comment is not the fix');
+  });
+
+  it('accepts an instanceof test and a type annotation that name InvocationOutcomeUnknown', () => {
+    const result = lintFixture(
+      "import { InvocationOutcomeUnknown } from './outcome-unknown.js'; export const lost = (cause: unknown): InvocationOutcomeUnknown | undefined => (cause instanceof InvocationOutcomeUnknown ? cause : undefined);",
+    );
+    expect(result.status, result.output).toBe(0);
   });
 
   it('accepts a refused check through the module that begins a change', () => {
     const result = lintFixture(
-      "import { refusedByDaemon } from './outcome-unknown.js'; export const refused = (cause: unknown) => refusedByDaemon(cause);",
+      "import { daemonRefusal } from './outcome-unknown.js'; export const refused = (cause: unknown) => daemonRefusal(cause);",
     );
     expect(result.status, result.output).toBe(0);
   });

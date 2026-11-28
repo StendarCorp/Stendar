@@ -13,7 +13,11 @@ import { Cause, Effect, Exit, Schema } from 'effect';
 import { exitingOnTermination } from '@stendar/control/resources/termination';
 import { CommanderError, type Command } from 'commander';
 import { assert, describe, expect, it } from 'vitest';
-import { ClientProtocolError, classifyClientProtocolFailure } from '@stendar/client-protocol';
+import {
+  ClientProtocolError,
+  ClientProtocolTransportNotSent,
+  classifyClientProtocolFailure,
+} from '@stendar/client-protocol';
 import { decisionChallengeSigningBytes } from '@stendar/control/identity/sessions/assembly';
 import {
   PROPOSAL_DECISION_DECIDE_OPERATION,
@@ -49,7 +53,12 @@ import {
 } from '../src/integration/execute.js';
 import { acquireOwnedHumanSession } from '../src/integration/human-session.js';
 import { type CuratedConnection } from '../src/integration/curated-support.js';
-import { InvocationOutcomeUnknown, beginChange } from '../src/integration/outcome-unknown.js';
+import {
+  InvocationOutcomeUnknown,
+  LookupFailed,
+  beginChange,
+  recordingChanges,
+} from '../src/integration/outcome-unknown.js';
 import { builtCliProcessesAtOnce, mapWithAtMost } from './limited-concurrency.js';
 import { credentialReceiptCheck, credentialReceiptSteps } from './outcome-unknown.js';
 import { repeatAdvice } from '../../../scripts/lint/rerun-advice.ts';
@@ -2608,10 +2617,7 @@ describe('client protocol integration commands', () => {
     Effect.runPromise(
       exitingOnTermination(
         Effect.sync(() => {
-          const sent = beginChange(
-            { operationId: 'fixture.account.change' },
-            { abandoned: () => undefined },
-          );
+          const sent = beginChange({ operationId: 'fixture.account.change' }, () => undefined);
           try {
             return sent.lostAfter(cause);
           } finally {
@@ -4888,6 +4894,99 @@ describe('every CLI command in the command registry, classified by what a lost a
     );
   });
 
+  it.each([
+    {
+      failure: 'a failed lookup',
+      cause: () =>
+        new LookupFailed(
+          new ClientProtocolError({
+            status: 500,
+            code: 'INTERNAL_ERROR',
+            message: 'the lookup failed',
+            origin: 'daemon',
+          }),
+        ),
+    },
+    {
+      failure: 'a request that was never sent',
+      cause: () =>
+        new ClientProtocolTransportNotSent({
+          reason: 'connect',
+          cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+        }),
+    },
+  ])(
+    'reports $failure after an answered change of the same command as a step that changed nothing, never as a command that changed nothing',
+    async ({ cause }) => {
+      const captured = streams();
+      await recordingChanges(() =>
+        Effect.runPromise(
+          exitingOnTermination(
+            Effect.sync(() => {
+              beginChange({ operationId: 'fixture.account.change' }, () => undefined).answered();
+            }),
+          ),
+        ),
+      );
+      const reported = await recordingChanges(() =>
+        Effect.runPromise(
+          exitingOnTermination(
+            Effect.sync(() => {
+              beginChange({ operationId: 'fixture.account.change' }, () => undefined).answered();
+              return reportTransportError({
+                runtime: {
+                  stdout: captured.stdout,
+                  stderr: captured.stderr,
+                  setExitCode: () => undefined,
+                } as unknown as IntegrationRuntime,
+                cause: cause(),
+                secret: undefined,
+                requestId: `req_${'9'.repeat(32)}`,
+                idempotencyKey: undefined,
+              });
+            }),
+          ),
+        ),
+      );
+      const { err } = captured.text();
+
+      expect(reported).toBeGreaterThan(0);
+      expect(err).toContain('this step changed nothing');
+      expect(err).not.toContain('it changed nothing');
+    },
+  );
+
+  it('reports a request that was never sent as a command that changed nothing when no earlier change of the same command was answered', async () => {
+    const captured = streams();
+    await recordingChanges(() =>
+      Effect.runPromise(
+        exitingOnTermination(
+          Effect.sync(() => {
+            beginChange({ operationId: 'fixture.account.change' }, () => undefined).answered();
+          }),
+        ),
+      ),
+    );
+    await recordingChanges(async () => {
+      reportTransportError({
+        runtime: {
+          stdout: captured.stdout,
+          stderr: captured.stderr,
+          setExitCode: () => undefined,
+        } as unknown as IntegrationRuntime,
+        cause: new ClientProtocolTransportNotSent({
+          reason: 'connect',
+          cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+        }),
+        secret: undefined,
+        requestId: `req_${'9'.repeat(32)}`,
+        idempotencyKey: undefined,
+      });
+    });
+
+    expect(captured.text().err).toContain('The request was not sent, so it changed nothing.');
+  });
+
   it('names the first daemon change of every state-changing command that the registry runs', () => {
     expect(
       changes.filter((row) => firstChange[row.command] === undefined).map((row) => row.command),
@@ -5307,6 +5406,29 @@ describe('every CLI command in the command registry, classified by what a lost a
     60_000,
   );
 
+  it.each(faultCallers)(
+    '%s reports a lookup of its first change whose connection broke before the daemon answered as a connection failure that sent no request and changed nothing, and exits 4',
+    async (command) => {
+      const { argv, change, reads } = callerRow(command);
+      const observed = await runFirstChange({
+        argv,
+        reads,
+        onDescribe: (operationId, proxy) => {
+          if (operationId === change) proxy.breakLatest('broken-record');
+        },
+        onChange: handlerThrew,
+      });
+
+      expect(observed.code, observed.err).toBe(4);
+      expect(observed.changed).not.toContain(change);
+      expect(observed.out).not.toContain('outcome-unknown');
+      expect(observed.err).toContain(
+        'Stendar could not look up this step before sending it, so the request was not sent, and it changed nothing.',
+      );
+    },
+    60_000,
+  );
+
   it('recover reports a connection reset before its recover request was sent as a connection failure that changed nothing, and exits 4', async () => {
     const { argv, change, reads } = callerRow('recover');
     const observed = await runFirstChange({
@@ -5448,11 +5570,18 @@ describe('every CLI command in the command registry, classified by what a lost a
         onChange: handlerThrew,
       });
 
+      const last = observed.out.trimEnd().split('\n').at(-1) ?? '';
+
       expect(observed.changed, observed.err).toEqual([change]);
       expect(observed.code, observed.err).toBeGreaterThan(0);
       expect(observed.code, observed.err).not.toBe(6);
       expect(observed.out).not.toContain('outcome-unknown');
-      expect(observed.err).toContain(made);
+      expect(JSON.parse(last)).toMatchObject({
+        result: { kind: 'command-failed', requestId: made },
+      });
+      expect(observed.err).toMatch(
+        new RegExp(`stendar (requests show|connections fulfill) ${made}`, 'u'),
+      );
       expect(observed.err).not.toContain('it changed nothing');
       expect(observed.err).not.toContain('curated command failed');
       expectNoRerunAdvice(observed.err, undefined);

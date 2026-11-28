@@ -60,8 +60,23 @@ interface Imported {
   readonly node: Node;
   readonly name: string | undefined;
 }
+const typePositions: ReadonlySet<string> = new Set([
+  'TSTypeReference',
+  'TSQualifiedName',
+  'TSTypeQuery',
+  'ImportSpecifier',
+  'ExportSpecifier',
+]);
+
 const ownerOnlyImports: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  ['@stendar/client-protocol', new Set(['classifyClientProtocolFailure'])],
+  [
+    '@stendar/client-protocol',
+    new Set([
+      'classifyClientProtocolFailure',
+      'isOutcomeUnknownProtocolCode',
+      'OUTCOME_UNKNOWN_PROTOCOL_CODES',
+    ]),
+  ],
   ['@stendar/control/resources/termination', new Set(['beginStateChange'])],
 ]);
 
@@ -219,7 +234,7 @@ const plugin: Plugin = {
         schema: ownerModulesSchema,
         messages: {
           local:
-            'Found {{what}} outside the module that begins a change. A failure is uncertain only when the CLI began sending a change; a failed lookup before it, such as a describe, changed nothing. Begin the change with beginChange from interfaces/cli/src/integration/outcome-unknown.ts and classify its failure with lostAfter, read any other failure with lostAnswerOf, which finds only an InvocationOutcomeUnknown that a change raised, and test for a refused or unsent request with refusedByDaemon or notSentByClient; a suppression comment is not the fix.',
+            'Found {{what}} outside the module that begins a change. A failure is uncertain only when the CLI began sending a change; a failed lookup before it, such as a describe, changed nothing. Begin the change with beginChange from interfaces/cli/src/integration/outcome-unknown.ts and classify its failure with lostAfter, read any other failure with lostAnswerOf, which finds only an InvocationOutcomeUnknown that a change raised, and test for a refused or unsent request with daemonRefusal or notSentByClient; a suppression comment is not the fix.',
         },
       },
       create(context) {
@@ -247,17 +262,25 @@ const plugin: Plugin = {
               return [{ node: specifier, name: String(nameOrValue(specifier.local)) }];
             return [];
           });
-        const namesOutcomeUnknown = (node: Node | null | undefined): boolean => {
-          const current = unwrapped(node);
-          if (current?.type === 'MemberExpression')
-            return !current.computed && current.property.name === outcomeUnknownClass;
-          if (current?.type !== 'Identifier') return false;
-          const definition = binding(current, sourceCode)?.defs[0];
+        const importedOutcomeUnknown = (node: Node): boolean => {
+          if (node.type !== 'Identifier') return false;
+          const definition = binding(node, sourceCode)?.defs[0];
           return (
             definition?.type === 'ImportBinding' &&
             definition.node.type === 'ImportSpecifier' &&
             nameOrValue(definition.node.imported) === outcomeUnknownClass
           );
+        };
+        const checkUse = (node: Node) => {
+          const { parent } = node;
+          if (typePositions.has(parent.type)) return;
+          if (
+            parent.type === 'BinaryExpression' &&
+            parent.operator === 'instanceof' &&
+            parent.right === node
+          )
+            return;
+          report(node, `a use of ${outcomeUnknownClass} other than an instanceof test`);
         };
         return {
           ImportDeclaration(node) {
@@ -273,16 +296,11 @@ const plugin: Plugin = {
           ImportExpression(node) {
             checkImport(node.source, [{ node, name: undefined }]);
           },
-          NewExpression(node) {
-            if (namesOutcomeUnknown(node.callee)) report(node, `a new ${outcomeUnknownClass}`);
+          Identifier(node) {
+            if (importedOutcomeUnknown(node)) checkUse(node);
           },
-          ClassDeclaration(node) {
-            if (namesOutcomeUnknown(node.superClass))
-              report(node, `a subclass of ${outcomeUnknownClass}`);
-          },
-          ClassExpression(node) {
-            if (namesOutcomeUnknown(node.superClass))
-              report(node, `a subclass of ${outcomeUnknownClass}`);
+          MemberExpression(node) {
+            if (!node.computed && node.property.name === outcomeUnknownClass) checkUse(node);
           },
         };
       },
