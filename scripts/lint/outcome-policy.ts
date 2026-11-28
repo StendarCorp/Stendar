@@ -1,5 +1,5 @@
 import { ownedByConfiguredModule, ownerModulesSchema } from './owner-modules.ts';
-import type { Node, Plugin, SourceCode } from './plugin-api.ts';
+import { firstOption, stringArray, type Node, type Plugin, type SourceCode } from './plugin-api.ts';
 import { conditionalRepeatAdvice } from './rerun-advice.ts';
 import { binding, nameOrValue, staticString, unwrapped } from './scope-binding.ts';
 
@@ -69,17 +69,30 @@ const typePositions: ReadonlySet<string> = new Set([
   'ImportSpecifier',
 ]);
 
-const ownerOnlyImports: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  [
-    '@stendar/client-protocol',
-    new Set([
-      'classifyClientProtocolFailure',
-      'isOutcomeUnknownProtocolCode',
-      'OUTCOME_UNKNOWN_PROTOCOL_CODES',
-    ]),
-  ],
-  ['@stendar/control/resources/termination', new Set(['beginStateChange'])],
-]);
+const clientProtocol = '@stendar/client-protocol';
+const classifierImports = [
+  'classifyClientProtocolFailure',
+  'isOutcomeUnknownProtocolCode',
+  'OUTCOME_UNKNOWN_PROTOCOL_CODES',
+];
+
+const ownerOnlyImports = (settlers: readonly string[]): ReadonlyMap<string, ReadonlySet<string>> =>
+  new Map([
+    [clientProtocol, new Set([...classifierImports, ...settlers])],
+    ['@stendar/control/resources/termination', new Set(['beginStateChange'])],
+  ]);
+
+const changeOwnerSchema = [
+  {
+    type: 'object',
+    properties: {
+      owners: { type: 'array', items: { type: 'string' }, uniqueItems: true },
+      ownerOnlySettlers: { type: 'array', items: { type: 'string' }, uniqueItems: true },
+    },
+    required: ['owners'],
+    additionalProperties: false,
+  },
+] as const;
 
 function codeKind(value: string | null | undefined): string | undefined {
   if (value === undefined || value === null) return undefined;
@@ -121,16 +134,24 @@ function membershipCall(node: Node | null | undefined): boolean {
   );
 }
 
+const mcpSettlers: ReadonlySet<unknown> = new Set(['sendChange', 'settleRead']);
+const mcpSettlerModule = '/lost-answer.js';
+
 function settlesStateChange(callee: Node, sourceCode: SourceCode): boolean {
   const current = unwrapped(callee);
   if (current?.type !== 'Identifier') return false;
   const definition = binding(current, sourceCode)?.defs[0];
+  if (
+    definition?.type !== 'ImportBinding' ||
+    definition.node.type !== 'ImportSpecifier' ||
+    definition.parent?.type !== 'ImportDeclaration'
+  )
+    return false;
+  const from = definition.parent.source.value;
+  const imported = nameOrValue(definition.node.imported);
   return (
-    definition?.type === 'ImportBinding' &&
-    definition.node.type === 'ImportSpecifier' &&
-    definition.parent?.type === 'ImportDeclaration' &&
-    definition.parent.source.value === '@stendar/client-protocol' &&
-    nameOrValue(definition.node.imported) === 'settleStateChange'
+    (from === '@stendar/client-protocol' && imported === 'settleStateChange') ||
+    (typeof from === 'string' && from.endsWith(mcpSettlerModule) && mcpSettlers.has(imported))
   );
 }
 
@@ -177,7 +198,7 @@ const plugin: Plugin = {
         type: 'problem',
         schema: ownerModulesSchema,
         messages: {
-          raw: 'Found an operation invoke outside settleStateChange. A lost answer to it can only surface as a thrown error, so a command can ignore it. In the CLI call changeState from interfaces/cli/src/integration/curated-support.ts; elsewhere wrap the invoke in settleStateChange from @stendar/client-protocol and read the result with matchStateChange. Handle succeeded, refused and outcomeUnknown; a suppression comment is not the fix.',
+          raw: 'Found an operation invoke outside settleStateChange. A lost answer to it can only surface as a thrown error, so a command can ignore it. In the CLI call changeState from interfaces/cli/src/integration/curated-support.ts; in the MCP server wrap the invoke in sendChange or settleRead from ai/mcp/src/lost-answer.ts; elsewhere wrap it in settleStateChange from @stendar/client-protocol. Read the result with matchStateChange. Handle succeeded, refused and outcomeUnknown; a suppression comment is not the fix.',
         },
       },
       create(context) {
@@ -232,14 +253,17 @@ const plugin: Plugin = {
     'uncertain-only-after-send': {
       meta: {
         type: 'problem',
-        schema: ownerModulesSchema,
+        schema: changeOwnerSchema,
         messages: {
           local:
-            'Found {{what}} outside the module that begins a change. A failure is uncertain only when the CLI began sending a change; a failed lookup before it, such as a describe, changed nothing. Begin the change with beginChange from interfaces/cli/src/integration/outcome-unknown.ts and classify its failure with lostAfter, read any other failure with lostAnswerOf, which finds only an InvocationOutcomeUnknown that a change raised, and test for a refused or unsent request with daemonRefusal or notSentByClient; a suppression comment is not the fix.',
+            'Found {{what}} outside the module that begins a change. A failure is uncertain only when a change began sending; a failed lookup before it, such as a describe, changed nothing. In the CLI, begin the change with beginChange from interfaces/cli/src/integration/outcome-unknown.ts and classify its failure with lostAfter, read any other failure with lostAnswerOf, which finds only an InvocationOutcomeUnknown that a change raised, and test for a refused or unsent request with daemonRefusal or notSentByClient. In the MCP server, send the change with sendChange and settle a read with settleRead from ai/mcp/src/lost-answer.ts; a suppression comment is not the fix.',
         },
       },
       create(context) {
         if (ownedByConfiguredModule(context)) return {};
+        const restricted = ownerOnlyImports(
+          stringArray(firstOption(context)?.ownerOnlySettlers) ?? [],
+        );
         const { sourceCode } = context;
         const report = (node: Node, what: string) =>
           context.report({ node, messageId: 'local', data: { what } });
@@ -258,7 +282,7 @@ const plugin: Plugin = {
               if (name === undefined) report(node, `the whole module ${from}`);
             return;
           }
-          const owned = ownerOnlyImports.get(from);
+          const owned = restricted.get(from);
           if (owned === undefined) return;
           for (const { node, name } of imported) {
             if (name === undefined) report(node, `the whole module ${String(from)}`);

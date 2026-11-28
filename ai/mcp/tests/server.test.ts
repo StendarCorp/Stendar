@@ -481,14 +481,15 @@ describe('stendar MCP server tool list', () => {
     expect(description).toMatch(/propose only a planId .*received/i);
   });
 
-  it('says that a proposal may execute at once, to reuse idempotencyKey only to retry the same call, and to follow with stendar_query', async () => {
+  it('says that a proposal may execute at once, to give each call a new idempotencyKey and to check a lost call with stendar_query instead of calling again, and to follow with stendar_query', async () => {
     const { client } = await connect(readyServer().config);
 
     const { tools } = await client.listTools();
 
     const description = tools.find((tool) => tool.name === 'stendar_plan_propose')?.description;
     expect(description).toMatch(/may execute at once/i);
-    expect(description).toMatch(/reuse .*idempotencyKey only .*retry .*same call/i);
+    expect(description).toMatch(/new idempotencyKey/i);
+    expect(description).toMatch(/lost.*stendar_query check.*instead of calling this tool again/i);
     expect(description).toContain('stendar_query');
   });
 
@@ -510,7 +511,7 @@ describe('stendar MCP server tool list', () => {
     expect(input.additionalProperties).toBe(false);
   });
 
-  it('says that a control-change request is inert and grants nothing until a human accepts it, to reuse idempotencyKey only to retry the same call, and to follow with stendar_query', async () => {
+  it('says that a control-change request is inert and grants nothing until a human accepts it, to give each call a new idempotencyKey and to check a lost call with stendar_query instead of calling again, and to follow with stendar_query', async () => {
     const { client } = await connect(readyServer().config);
 
     const { tools } = await client.listTools();
@@ -520,7 +521,8 @@ describe('stendar MCP server tool list', () => {
     )?.description;
     expect(description).toMatch(/inert control-change request/i);
     expect(description).toMatch(/grants nothing until a human accepts/i);
-    expect(description).toMatch(/reuse .*idempotencyKey only .*retry .*same call/i);
+    expect(description).toMatch(/new idempotencyKey/i);
+    expect(description).toMatch(/lost.*stendar_query check.*instead of calling this tool again/i);
     expect(description).toContain('stendar_query');
   });
 
@@ -541,7 +543,7 @@ describe('stendar MCP server tool list', () => {
     );
   });
 
-  it('says that a connection request is inert, holds no secret, and grants nothing, that the agent never receives or relays the key, to reuse idempotencyKey only to retry the same call, and to follow with stendar_query', async () => {
+  it('says that a connection request is inert, holds no secret, and grants nothing, that the agent never receives or relays the key, to give each call a new idempotencyKey and to check a lost call with stendar_query instead of calling again, and to follow with stendar_query', async () => {
     const { client } = await connect(readyServer().config);
 
     const { tools } = await client.listTools();
@@ -552,7 +554,8 @@ describe('stendar MCP server tool list', () => {
     expect(description).toMatch(/inert enrollment request/i);
     expect(description).toMatch(/holds no secret and grants nothing/i);
     expect(description).toMatch(/never ask for, receive, or relay the key/i);
-    expect(description).toMatch(/reuse .*idempotencyKey only .*retry .*same call/i);
+    expect(description).toMatch(/new idempotencyKey/i);
+    expect(description).toMatch(/lost.*stendar_query check.*instead of calling this tool again/i);
     expect(description).toContain('stendar_query');
   });
 
@@ -628,7 +631,7 @@ describe('stendar MCP server tool list', () => {
     ]);
   });
 
-  it('says that cancellation is requested for an action, including one that waits for approval, to reuse idempotencyKey only to retry the same call, and to follow with stendar_query', async () => {
+  it('says that cancellation is requested for an action, including one that waits for approval, to give each call a new idempotencyKey and to check a lost call with stendar_query instead of calling again, and to follow with stendar_query', async () => {
     const { client } = await connect(readyServer().config);
 
     const { tools } = await client.listTools();
@@ -636,11 +639,12 @@ describe('stendar MCP server tool list', () => {
     const description = tools.find((tool) => tool.name === 'stendar_action_cancel')?.description;
     expect(description).toMatch(/request cancellation/i);
     expect(description).toMatch(/waits for approval/i);
-    expect(description).toMatch(/reuse .*idempotencyKey only .*retry .*same call/i);
+    expect(description).toMatch(/new idempotencyKey/i);
+    expect(description).toMatch(/lost.*stendar_query check.*instead of calling this tool again/i);
     expect(description).toContain('stendar_query');
   });
 
-  it('says that an emergency stop can cover the self scope from stendar_capabilities, that only a human lifts it in the CLI, to reuse idempotencyKey only to retry the same call, and to follow with stendar_query', async () => {
+  it('says that an emergency stop can cover the self scope from stendar_capabilities, that only a human lifts it in the CLI, to give each call a new idempotencyKey and to check a lost call with stendar_query instead of calling again, and to follow with stendar_query', async () => {
     const { client } = await connect(readyServer().config);
 
     const { tools } = await client.listTools();
@@ -649,7 +653,8 @@ describe('stendar MCP server tool list', () => {
     expect(description).toMatch(/self scope/i);
     expect(description).toContain('stendar_capabilities');
     expect(description).toMatch(/only a human lifts/i);
-    expect(description).toMatch(/reuse .*idempotencyKey only .*retry .*same call/i);
+    expect(description).toMatch(/new idempotencyKey/i);
+    expect(description).toMatch(/lost.*stendar_query check.*instead of calling this tool again/i);
     expect(description).toContain('stendar_query');
   });
 
@@ -1722,6 +1727,115 @@ describe('stendar_query wait', () => {
       error: { code: 'OPERATION_UNKNOWN' },
     });
     expect(waitsOf(ready.daemon.requests)).toEqual([]);
+  });
+});
+
+const recoveringServer = (recovered: unknown) => {
+  const ready = queryServer((request) => (request.kind === 'recover' ? ok(recovered) : undefined));
+  return { ...ready, config: { ...ready.config, now: () => NOW } };
+};
+
+const recoveriesOf = (requests: readonly ClientProtocolRequest[]) =>
+  requests.flatMap((request) => (request.kind === 'recover' ? [request.recovery] : []));
+
+const RECOVER_PROPOSAL = { kind: 'action.propose', recover: { idempotencyKey: 'propose-key-01' } };
+
+describe('stendar_query recover', () => {
+  it('asks the runtime for the record of the named operation and idempotencyKey and invokes nothing', async () => {
+    const ready = recoveringServer({ kind: 'record-unknown' });
+    const { client } = await connect(ready.config);
+
+    await callQuery(client, RECOVER_PROPOSAL);
+
+    expect(recoveriesOf(ready.daemon.requests)).toEqual([
+      {
+        operationId: 'action.propose',
+        idempotencyKey: 'propose-key-01',
+        requestId: matching.any(String),
+      },
+    ]);
+    expect(invocationsOf(ready.daemon.requests)).toEqual([]);
+    expect(queriesOf(ready.daemon.requests)).toEqual([]);
+  });
+
+  it('returns the recovered record and version with a continuation that waits on that record', async () => {
+    const ready = recoveringServer({
+      kind: 'record-recovered',
+      record: actionRecord,
+      version: version(2),
+    });
+    const { client } = await connect(ready.config);
+
+    const result = await callQuery(client, RECOVER_PROPOSAL);
+
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toEqual({
+      tool: 'stendar_query',
+      operation: 'action.propose',
+      outcome: 'succeeded',
+      result: { kind: 'record-recovered', recordType: 'action', recordId: 'act_01', version: 2 },
+      wait: null,
+      continuation: {
+        notBefore: NOW.toISOString(),
+        suggestedWaitMs: 1000,
+        maximumWaitMs: 1000,
+        wait: {
+          recordType: 'action',
+          recordId: 'act_01',
+          lastObservedVersion: 2,
+          durationMs: 1000,
+        },
+      },
+      next: null,
+    });
+  });
+
+  it('says a record not found by its key is not found yet, never that the call did not take effect, and advises no new call', async () => {
+    const ready = recoveringServer({ kind: 'record-unknown' });
+    const { client } = await connect(ready.config);
+
+    const result = await callQuery(client, RECOVER_PROPOSAL);
+
+    expect(result.structuredContent).toEqual({
+      tool: 'stendar_query',
+      operation: 'action.propose',
+      outcome: 'succeeded',
+      result: {
+        kind: 'not-found-yet',
+        guidance:
+          'No record for this idempotencyKey is found yet. The call may still be running, so this does not show that it never took effect. Do not call the tool again. Check later with the same stendar_query arguments.',
+      },
+      wait: null,
+      continuation: null,
+      next: null,
+    });
+  });
+
+  it('refuses recover combined with wait without reaching the runtime', async () => {
+    const ready = recoveringServer({ kind: 'record-unknown' });
+    const { client } = await connect(ready.config);
+
+    const result = await callQuery(client, { ...RECOVER_PROPOSAL, wait: ACTION_WAIT });
+
+    expect(result.isError).toBe(true);
+    expect(ready.daemon.requests).toEqual([]);
+  });
+
+  it('rejects the check as unavailable and sends no recovery when the runtime offers no recover facility', async () => {
+    const ready = recoveringServer({ kind: 'record-unknown' });
+    ready.state.facilities = ['describe', 'invoke', 'query', 'wait', 'ceremony'];
+    const { client } = await connect(ready.config);
+
+    const result = await callQuery(client, RECOVER_PROPOSAL);
+
+    expect(result.structuredContent).toEqual({
+      tool: 'stendar_query',
+      operation: 'action.propose',
+      outcome: 'rejected',
+      error: { code: 'OPERATION_UNAVAILABLE', retryable: false, fieldIssues: [] },
+      next: null,
+    });
+    expect(recoveriesOf(ready.daemon.requests)).toEqual([]);
   });
 });
 
@@ -3078,6 +3192,37 @@ describe('stendar_plan_propose approval card', () => {
     expect(operationIdsOf(ready.daemon.requests)).toContain('authority.proposal-card.answer');
   });
 
+  it('reports a card answer as not sent, not an unknown outcome, when the lookup of its operation loses its answer before the answer is sent', async () => {
+    const ready = cardServer();
+    const connect = ready.config.connect;
+    if (connect === undefined) throw new Error('expected a test connector');
+    const config: MCPServerConfig = {
+      ...ready.config,
+      connect: (input) => {
+        const client = connect(input);
+        return {
+          ...client,
+          describe: async (operationId) => {
+            if (operationId === 'authority.proposal-card.answer') throw lostAfterWrite();
+            return client.describe(operationId);
+          },
+        };
+      },
+    };
+    const { client } = await connectCardClient(config, {
+      action: 'accept',
+      content: { decision: 'approve' },
+    });
+
+    const result = await callPropose(client);
+
+    expect(result.structuredContent).toMatchObject({
+      next: DECIDE_STEP,
+      card: { kind: 'not_decided', reason: 'not_sent' },
+    });
+    expect(operationIdsOf(ready.daemon.requests)).not.toContain('authority.proposal-card.answer');
+  });
+
   it('reports a card answer the runtime refused before its handler as not sent', async () => {
     const ready = cardServer({
       answerResponse: ok({
@@ -3584,15 +3729,40 @@ describe('stendar_plan_propose approval card app', () => {
   });
 });
 
-const keyedLost = (tool: string, operation: string, idempotencyKey: string) => ({
+const LOST_CHECK_GUIDANCE =
+  'The call was sent and its answer was lost, so it may have taken effect. Check it with stendar_query and these arguments before anything else. Do not call the tool again, with this idempotencyKey or a new one: a check that finds nothing yet does not show that the call never took effect. If the check still finds nothing, tell the human what you asked for.';
+
+const lostCheckArguments = (operation: string, idempotencyKey: string) =>
+  operation === 'authority.emergency.stop'
+    ? { kind: 'authority.emergency.list', arguments: {} }
+    : { kind: operation, recover: { idempotencyKey } };
+
+const keyedLost = (
+  tool: string,
+  operation: string,
+  idempotencyKey: string,
+  requestId: string | undefined,
+) => ({
   tool,
   operation,
   outcome: 'lost',
-  error: { code: 'response_lost', retryable: true },
-  next: { kind: 'retry-tool', tool, idempotencyKey },
+  error: { code: 'response_lost', retryable: false, requestId },
+  next: {
+    kind: 'check',
+    tool: 'stendar_query',
+    arguments: lostCheckArguments(operation, idempotencyKey),
+    guidance: LOST_CHECK_GUIDANCE,
+  },
 });
 
-const RESPONSE_LOST = keyedLost('stendar_plan_propose', 'action.propose', IDEMPOTENCY_KEY);
+const sentRequestId = (requests: readonly ClientProtocolRequest[]) => {
+  const invocations = invocationsOf(requests);
+  expect(invocations).toHaveLength(1);
+  return invocations[0]?.requestId;
+};
+
+const proposalLost = (requests: readonly ClientProtocolRequest[]) =>
+  keyedLost('stendar_plan_propose', 'action.propose', IDEMPOTENCY_KEY, sentRequestId(requests));
 
 describe('stendar_plan_propose lost responses', () => {
   it.each([
@@ -3615,7 +3785,7 @@ describe('stendar_plan_propose lost responses', () => {
     ['the response body is not an invocation result', () => ok({ unexpected: true })],
     ['the accepted output does not match the contract', () => normalized({ kind: 'accepted' })],
   ])(
-    'returns a retryable response_lost naming the same tool and idempotencyKey and never retries itself when %s',
+    'returns a check-only response_lost naming the stendar_query check for its idempotencyKey and the sent request ID, and never retries itself, when %s',
     async (_case, fail) => {
       const ready = invokedOperation('action.propose', fail);
       const { client } = await connect(ready.config);
@@ -3623,35 +3793,11 @@ describe('stendar_plan_propose lost responses', () => {
       const result = await callPropose(client);
 
       expect(result.isError).toBe(true);
-      expect(result.structuredContent).toEqual(RESPONSE_LOST);
-      expect(JSON.parse(textOf(result))).toEqual(RESPONSE_LOST);
+      expect(result.structuredContent).toEqual(proposalLost(ready.daemon.requests));
+      expect(JSON.parse(textOf(result))).toEqual(proposalLost(ready.daemon.requests));
       expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
     },
   );
-
-  it('returns the action the runtime already recorded with replayed true when the agent retries a lost proposal with the same idempotencyKey', async () => {
-    const recorded = new Set<unknown>();
-    let dropNextResponse = true;
-    const ready = invokedOperation('action.propose', (request) => {
-      const replayed = recorded.has(request.invocation.idempotencyKey);
-      recorded.add(request.invocation.idempotencyKey);
-      if (dropNextResponse) {
-        dropNextResponse = false;
-        throw lostAfterWrite();
-      }
-      return normalized(acceptedProposal(actionDto(), replayed));
-    });
-    const { client } = await connect(ready.config);
-
-    const lost = await callPropose(client);
-    const retried = await callPropose(client);
-
-    expect(lost.structuredContent).toEqual(RESPONSE_LOST);
-    expect(retried.structuredContent).toMatchObject({
-      outcome: 'succeeded',
-      result: { kind: 'accepted', action: { id: ACTION_ID }, replayed: true },
-    });
-  });
 
   it('reports a listener refusal of the proposal as a rejected call instead of response_lost', async () => {
     const ready = invokedOperation('action.propose', () => ({
@@ -4253,14 +4399,16 @@ describe('stendar_control_request_create decision guidance', () => {
   });
 });
 
-const CONTROL_REQUEST_LOST = keyedLost(
-  'stendar_control_request_create',
-  'authority.control-change.create',
-  CONTROL_KEY,
-);
+const controlRequestLost = (requests: readonly ClientProtocolRequest[]) =>
+  keyedLost(
+    'stendar_control_request_create',
+    'authority.control-change.create',
+    CONTROL_KEY,
+    sentRequestId(requests),
+  );
 
 describe('stendar_control_request_create failures', () => {
-  it('returns a retryable response_lost naming the same tool and idempotencyKey and never retries itself when the socket resets after the request was written', async () => {
+  it('returns a check-only response_lost naming the stendar_query check for its idempotencyKey and the sent request ID, and never retries itself, when the socket resets after the request was written', async () => {
     const ready = invokedOperation('authority.control-change.create', () => {
       throw lostAfterWrite();
     });
@@ -4269,34 +4417,9 @@ describe('stendar_control_request_create failures', () => {
     const result = await callControlRequest(client);
 
     expect(result.isError).toBe(true);
-    expect(result.structuredContent).toEqual(CONTROL_REQUEST_LOST);
-    expect(JSON.parse(textOf(result))).toEqual(CONTROL_REQUEST_LOST);
+    expect(result.structuredContent).toEqual(controlRequestLost(ready.daemon.requests));
+    expect(JSON.parse(textOf(result))).toEqual(controlRequestLost(ready.daemon.requests));
     expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
-  });
-
-  it('returns the request the runtime already recorded when the agent retries a lost call with the same idempotencyKey', async () => {
-    const recorded = new Set<unknown>();
-    let dropNextResponse = true;
-    const ready = invokedOperation('authority.control-change.create', (request) => {
-      recorded.add(request.invocation.idempotencyKey);
-      if (dropNextResponse) {
-        dropNextResponse = false;
-        throw lostAfterWrite();
-      }
-      return normalized(acceptedRequest(requestDto()));
-    });
-    const { client } = await connect(ready.config);
-
-    const lost = await callControlRequest(client);
-    const retried = await callControlRequest(client);
-
-    expect(lost.structuredContent).toEqual(CONTROL_REQUEST_LOST);
-    expect(recorded).toEqual(new Set([CONTROL_KEY]));
-    expect(retried.structuredContent).toMatchObject({
-      outcome: 'succeeded',
-      result: { kind: 'accepted', request: { id: REQUEST_ID } },
-      next: decideRequestStep(REQUEST_ID),
-    });
   });
 
   it('reports credential_file_invalid for a credential file another user can read and sends no request', async () => {
@@ -4462,7 +4585,7 @@ describe.each([
     expect(invocationsOf(ready.daemon.requests)).toEqual([]);
   });
 
-  it('returns a retryable response_lost naming the same tool and idempotencyKey and never retries itself when the socket resets after the call was written', async () => {
+  it('returns a check-only response_lost naming the stendar_query check for its idempotencyKey and the sent request ID, and never retries itself, when the socket resets after the call was written', async () => {
     const ready = invokedOperation(operation, () => {
       throw lostAfterWrite();
     });
@@ -4470,7 +4593,7 @@ describe.each([
 
     const result = await call(client);
 
-    const lost = keyedLost(tool, operation, key);
+    const lost = keyedLost(tool, operation, key, sentRequestId(ready.daemon.requests));
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toEqual(lost);
     expect(JSON.parse(textOf(result))).toEqual(lost);
@@ -5184,14 +5307,16 @@ describe('stendar_connection_request_create fulfillment guidance', () => {
   );
 });
 
-const CONNECTION_REQUEST_LOST = keyedLost(
-  'stendar_connection_request_create',
-  'connections.enrollment-request.create',
-  CONNECTION_KEY,
-);
+const connectionRequestLost = (requests: readonly ClientProtocolRequest[]) =>
+  keyedLost(
+    'stendar_connection_request_create',
+    'connections.enrollment-request.create',
+    CONNECTION_KEY,
+    sentRequestId(requests),
+  );
 
 describe('stendar_connection_request_create failures', () => {
-  it('returns a retryable response_lost naming the same tool and idempotencyKey and never retries itself when the socket resets after the request was written', async () => {
+  it('returns a check-only response_lost naming the stendar_query check for its idempotencyKey and the sent request ID, and never retries itself, when the socket resets after the request was written', async () => {
     const ready = invokedOperation('connections.enrollment-request.create', () => {
       throw lostAfterWrite();
     });
@@ -5200,8 +5325,8 @@ describe('stendar_connection_request_create failures', () => {
     const result = await callConnectionRequest(client);
 
     expect(result.isError).toBe(true);
-    expect(result.structuredContent).toEqual(CONNECTION_REQUEST_LOST);
-    expect(JSON.parse(textOf(result))).toEqual(CONNECTION_REQUEST_LOST);
+    expect(result.structuredContent).toEqual(connectionRequestLost(ready.daemon.requests));
+    expect(JSON.parse(textOf(result))).toEqual(connectionRequestLost(ready.daemon.requests));
     expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
   });
 
@@ -5313,13 +5438,86 @@ const stateChangingTools = [
   },
 ] as const;
 
+const takesIdempotencyKey = (node: SchemaNode): boolean =>
+  Object.hasOwn(node.properties ?? {}, 'idempotencyKey') ||
+  [...(node.oneOf ?? []), ...(node.anyOf ?? [])].some(takesIdempotencyKey);
+
+const LostCheckStepSchema = z
+  .object({
+    outcome: z.literal('lost'),
+    next: z
+      .object({
+        kind: z.literal('check'),
+        tool: z.literal('stendar_query'),
+        arguments: z.record(z.string(), z.unknown()),
+      })
+      .loose(),
+  })
+  .loose();
+
+type CheckRead =
+  | { readonly recover: string; readonly idempotencyKey: string }
+  | { readonly query: string };
+
+const readsOf = (requests: readonly ClientProtocolRequest[]) =>
+  requests.flatMap((request): readonly CheckRead[] => {
+    if (request.kind === 'recover') {
+      const { operationId, idempotencyKey } = request.recovery;
+      return [{ recover: operationId, idempotencyKey }];
+    }
+    return request.kind === 'query' ? [{ query: request.query.queryKind }] : [];
+  });
+
+describe('registered tools that take an idempotencyKey', () => {
+  it('are exactly the state-changing tools whose lost answers these tests drive', async () => {
+    const { client } = await connect(readyServer().config);
+
+    const { tools } = await client.listTools();
+
+    const keyed = tools
+      .filter((tool) => takesIdempotencyKey(SchemaNodeSchema.parse(tool.inputSchema)))
+      .map((tool) => tool.name)
+      .sort();
+    expect(keyed).toEqual(stateChangingTools.map(({ tool }) => tool).sort());
+  });
+});
+
+describe.each(stateChangingTools)('$tool check after a lost answer', ({ operation, key, call }) => {
+  it('names a stendar_query check that reads the original call by its key, and running it sends no second call', async () => {
+    const ready = queryServer((request) => {
+      if (request.kind === 'invoke' && request.invocation.operation.operationId === operation) {
+        throw lostAfterWrite();
+      }
+      if (request.kind === 'recover') return ok({ kind: 'record-unknown' });
+      if (request.kind === 'query') return normalized({ restrictions: [] });
+      return undefined;
+    });
+    const { client } = await connect(ready.config);
+
+    const lost = LostCheckStepSchema.parse((await call(client)).structuredContent);
+    const checked = await callQuery(client, lost.next.arguments);
+
+    expect(checked.structuredContent).toMatchObject({
+      tool: 'stendar_query',
+      outcome: 'succeeded',
+    });
+    expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
+    expect(readsOf(ready.daemon.requests)).toEqual([
+      operation === 'authority.emergency.stop'
+        ? { query: 'authority.emergency.list' }
+        : { recover: operation, idempotencyKey: key },
+    ]);
+  });
+});
+
 describe.each(stateChangingTools)(
   '$tool when the runtime may have run the handler before its answer failed',
   ({ tool, operation, key, call }) => {
-    const lost = keyedLost(tool, operation, key);
+    const lost = (requests: readonly ClientProtocolRequest[]) =>
+      keyedLost(tool, operation, key, sentRequestId(requests));
 
     it.each(postHandlerProtocolErrors)(
-      'returns a retryable response_lost naming the same idempotencyKey, never a rejection, and never retries itself when the runtime answers $status $code',
+      'returns a check-only response_lost naming the check for its idempotencyKey, never a rejection, and never retries itself when the runtime answers $status $code',
       async ({ code, status }) => {
         const ready = invokedOperation(operation, () => ({
           status,
@@ -5334,13 +5532,12 @@ describe.each(stateChangingTools)(
         const result = await call(client);
 
         expect(result.isError).toBe(true);
-        expect(result.structuredContent).toEqual(lost);
-        expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
+        expect(result.structuredContent).toEqual(lost(ready.daemon.requests));
       },
     );
 
     it.each([408, 500])(
-      'returns a retryable response_lost naming the same idempotencyKey, and never retries itself, when the answer arrives as a bodiless %i, because the client cannot tell whether the handler ran',
+      'returns a check-only response_lost naming the check for its idempotencyKey, and never retries itself, when the answer arrives as a bodiless %i, because the client cannot tell whether the handler ran',
       async (status) => {
         const ready = invokedOperation(operation, () => ({ status, body: undefined }));
         const { client } = await connect(ready.config);
@@ -5348,8 +5545,7 @@ describe.each(stateChangingTools)(
         const result = await call(client);
 
         expect(result.isError).toBe(true);
-        expect(result.structuredContent).toEqual(lost);
-        expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
+        expect(result.structuredContent).toEqual(lost(ready.daemon.requests));
       },
     );
   },
@@ -5390,6 +5586,38 @@ const postHandlerRejectionRows = rowForEveryCode(
   postHandlerRejections,
   POST_HANDLER_INVOCATION_REJECTION_CODES,
   'post-handler rejection',
+);
+
+describe.each(stateChangingTools)(
+  '$tool when the runtime rejects its output after the handler ran',
+  ({ tool, operation, key, call }) => {
+    it.each(postHandlerRejectionRows)(
+      'reports a check-only lost answer with the sent request ID, never a rejection, when the runtime rejects the output with $code',
+      async ({ code, message }) => {
+        const ready = invokedOperation(operation, () =>
+          ok({
+            revision: 'invocation-rejected.v1',
+            kind: 'invocation-rejected',
+            code,
+            retryable: false,
+            fieldIssues: [
+              { revision: 'field-issue.v1', kind: 'field-issue', path: ['output'], code, message },
+            ],
+            nextActions: [],
+            trace,
+          }),
+        );
+        const { client } = await connect(ready.config);
+
+        const result = await call(client);
+
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toEqual(
+          keyedLost(tool, operation, key, sentRequestId(ready.daemon.requests)),
+        );
+      },
+    );
+  },
 );
 
 const PLAN_OUTCOME_UNKNOWN = {
@@ -5558,13 +5786,17 @@ describe('stendar_exchange_plan when the plan may have been stored before its an
 const lostAnswerTools = [
   ...stateChangingTools.map((entry) => ({
     ...entry,
-    lost: keyedLost(entry.tool, entry.operation, entry.key),
+    lost: (requests: readonly ClientProtocolRequest[]) =>
+      keyedLost(entry.tool, entry.operation, entry.key, sentRequestId(requests)),
   })),
   {
     tool: 'stendar_exchange_plan',
     operation: 'exchange.plan',
     call: (client: Client) => callPlan(client),
-    lost: PLAN_OUTCOME_UNKNOWN,
+    lost: (requests: readonly ClientProtocolRequest[]) => {
+      expect(invocationsOf(requests)).toHaveLength(1);
+      return PLAN_OUTCOME_UNKNOWN;
+    },
   },
 ] as const;
 
@@ -5597,8 +5829,7 @@ describe.each(lostAnswerTools)(
       const result = await call(client);
 
       expect(result.isError).toBe(true);
-      expect(result.structuredContent).toEqual(lost);
-      expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
+      expect(result.structuredContent).toEqual(lost(ready.daemon.requests));
     });
 
     it('reports runtime_unreachable, not a lost answer, when the socket resets while connecting before anything is sent', async () => {

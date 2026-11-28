@@ -206,6 +206,28 @@ describe('integration: operation invokes settle through one state-change type', 
     expect(result.status, result.output).toBe(0);
   });
 
+  it('accepts an invoke inside the MCP server sendChange and settleRead attempts', () => {
+    const result = lintFixture(
+      `
+      import { sendChange, settleRead } from './lost-answer.js';
+      type Client = { invoke: (input: unknown) => Promise<unknown> };
+      export const change = (client: Client) => sendChange(() => client.invoke({}), 'request-01');
+      export const read = (client: Client) => settleRead(() => client.invoke({}));
+    `,
+      'ai/mcp/src',
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('rejects an invoke inside a local function named sendChange in an MCP tool', () => {
+    const result = lintFixture(
+      'const sendChange = (attempt: () => Promise<unknown>) => attempt(); export const run = (client: { invoke: (input: unknown) => Promise<unknown> }) => sendChange(() => client.invoke({}));',
+      'ai/mcp/src',
+    );
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain(invokeRule);
+  });
+
   it('accepts a command name that happens to be invoke', () => {
     const result = lintFixture(
       "const commands = { invoke: 'invoke' }; export const name = (): string => commands.invoke;",
@@ -424,6 +446,62 @@ describe('integration: only a change the CLI began sending is classified as unce
   it('accepts a refused check through the module that begins a change', () => {
     const result = lintFixture(
       "import { daemonRefusal } from './outcome-unknown.js'; export const refused = (cause: unknown) => daemonRefusal(cause);",
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+});
+
+describe('integration: only a change the MCP server began sending is classified as uncertain', () => {
+  const sendRule = 'outcome-policy(uncertain-only-after-send)';
+
+  it.each([
+    [
+      'the client classifier',
+      "import { classifyClientProtocolFailure } from '@stendar/client-protocol'; export const lost = (cause: unknown) => classifyClientProtocolFailure(cause) === 'uncertain';",
+    ],
+    [
+      'the outcome-unknown code list',
+      "import { OUTCOME_UNKNOWN_PROTOCOL_CODES } from '@stendar/client-protocol'; export const codes = OUTCOME_UNKNOWN_PROTOCOL_CODES;",
+    ],
+    [
+      'the raw state-change settler with its own uncertain rule',
+      "import { settleStateChange } from '@stendar/client-protocol'; export const run = (client: { invoke: (input: unknown) => Promise<unknown> }) => settleStateChange(() => client.invoke({}), { unknownOf: (cause) => cause, requestId: () => undefined });",
+    ],
+    [
+      'the raw state-change settler under another name',
+      "import { settleStateChange as settle } from '@stendar/client-protocol'; export { settle };",
+    ],
+    [
+      'the whole client protocol module',
+      "import * as protocol from '@stendar/client-protocol'; export const settle = protocol.settleStateChange;",
+    ],
+  ])('rejects %s in an MCP tool', (_name, source) => {
+    const result = lintFixture(source, 'ai/mcp/src');
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain(sendRule);
+  });
+
+  it('names sendChange and settleRead and refuses suppression as the fix', () => {
+    const result = lintFixture(
+      "import { settleStateChange } from '@stendar/client-protocol'; export const settle = settleStateChange;",
+      'ai/mcp/src',
+    );
+    expect(result.output).toContain('sendChange');
+    expect(result.output).toContain('settleRead');
+    expect(result.output).toContain('a suppression comment is not the fix');
+  });
+
+  it('accepts the MCP server settlers from the module that begins a change', () => {
+    const result = lintFixture(
+      "import { readRetryable, sendChange, settleRead } from './lost-answer.js'; export const settlers = [readRetryable, sendChange, settleRead];",
+      'ai/mcp/src',
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('leaves the raw settler to CLI code, which classifies through its own module', () => {
+    const result = lintFixture(
+      "import { settleStateChange } from '@stendar/client-protocol'; export const settle = settleStateChange;",
     );
     expect(result.status, result.output).toBe(0);
   });

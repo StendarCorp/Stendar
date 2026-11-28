@@ -214,6 +214,18 @@
       }
     },
     {
+      "files": ["ai/mcp/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "outcome-policy/uncertain-only-after-send": [
+          "error",
+          {
+            "owners": ["ai/mcp/src/lost-answer.ts"],
+            "ownerOnlySettlers": ["settleStateChange"]
+          }
+        ]
+      }
+    },
+    {
       "files": ["interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
         "outcome-policy/uncertain-only-after-send": [
