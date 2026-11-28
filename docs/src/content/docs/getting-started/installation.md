@@ -45,7 +45,7 @@ Nightly prereleases are built and published with no human step. A stable release
 
 `XDG_STATE_HOME` and `XDG_CONFIG_HOME` replace `~/.local/state` and `~/.config`. `STENDAR_LOCAL_RUNTIME_STATE_DIR` and `STENDAR_LOCAL_RUNTIME_CONFIG_DIR` set either directory directly, as an absolute path. Keep both in the Linux file system. Setup and `stendar daemon start` refuse a directory on a Windows drive mount such as `/mnt/c`, because those mounts cannot keep files owner-only.
 
-The release sends nothing to Stendar Corp. It has no telemetry, crash upload, update check, or diagnostic submission. When you want help, run `stendar support-bundle <file>`, read the file it writes, and email it to support@stendar.com if you choose to. [Troubleshooting](/guides/troubleshooting/#share-the-report-with-support) describes what the file holds.
+The release sends nothing to Stendar Corp. unless you turn on the Stendar-operated relay for a [paired phone](/guides/paired-phones/), which forwards end-to-end encrypted traffic that it cannot read. It has no telemetry, crash upload, update check, or diagnostic submission. When you want help, run `stendar support-bundle <file>`, read the file it writes, and email it to support@stendar.com if you choose to. [Troubleshooting](/guides/troubleshooting/#share-the-report-with-support) describes what the file holds.
 
 ## A headless Linux server
 

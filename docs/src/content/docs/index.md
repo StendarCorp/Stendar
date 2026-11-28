@@ -11,7 +11,7 @@ Stendar places real orders with real money. An order that fills cannot be undone
 
 ## What the alpha does
 
-The current build is an alpha for linux-x64. It connects one Coinbase Advanced Trade account and trades Coinbase market orders. Limit orders are paused in the alpha. It has no paper mode on Coinbase, no other venue, and no hosted service. Your funds stay in your Coinbase account, and your keys stay on your machine.
+The current build is an alpha for linux-x64. It connects one Coinbase Advanced Trade account and trades Coinbase market orders. Limit orders are paused in the alpha. It has no paper mode on Coinbase and no other venue. The only Stendar Corp. service the app can use is an optional relay for a [paired phone](/guides/paired-phones/). It stays off unless you turn it on, it forwards end-to-end encrypted traffic that it cannot read, and it sees connection metadata such as IP addresses. Your funds stay in your Coinbase account, and your keys stay on your machine.
 
 - Install it from the release tarball with [Quick Start](/getting-started/). [Installation](/getting-started/installation/) says what the install leaves on your machine.
 - Connect Coinbase with [Coinbase](/guides/coinbase/) and [Connections](/guides/connections/).
