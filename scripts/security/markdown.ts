@@ -43,6 +43,12 @@ function positionOf(node: MarkdownNode): NonNullable<MarkdownNode['position']> {
 const lineBreak = /\r\n|\r|\n/u;
 export const sourceLines = (text: string): string[] => text.split(lineBreak);
 
+export const entryAt = <Item>(items: readonly Item[], index: number): Item => {
+  const item = items[index];
+  if (item === undefined) throw new RangeError(`expected an entry at index ${String(index)}`);
+  return item;
+};
+
 export function gitLineNumbers(source: string): number[] {
   const numbers = [1];
   let line = 1;

@@ -5034,7 +5034,7 @@ describe('operation tool refusals', () => {
 const CONNECTION_KEY = 'connection-key-01';
 const enrollmentIdFor = (character: string) => `cer_${character.repeat(32)}`;
 const ENROLLMENT_ID = enrollmentIdFor('a');
-const COINBASE_GUIDE = 'https://stendar-docs.pages.dev/guides/coinbase/';
+const COINBASE_GUIDE = 'https://docs.stendar.com/guides/coinbase/';
 const CONNECTION_INPUT = {
   idempotencyKey: CONNECTION_KEY,
   kind: 'new_connection',

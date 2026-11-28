@@ -1,12 +1,19 @@
 #!/usr/bin/env node
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 
 import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
-import { type MarkdownSegment, markdownLinks, markdownProse } from '../security/markdown.ts';
+import {
+  entryAt,
+  gitLineNumbers,
+  type MarkdownSegment,
+  markdownLinks,
+  markdownProse,
+  sourceLines,
+} from '../security/markdown.ts';
 import { isDirectInvocation, reportViolations } from '../security/yaml-config.ts';
 
 const properNames = [
@@ -108,14 +115,20 @@ export function checkDocsStyle({ file, source }: DocsSource): StyleViolation[] {
   });
 }
 
-function trackedProse(root: string): string[] {
-  return execFileSync('git', ['ls-files', '-z', '--', '*.md', '*.mdx'], {
+function trackedFiles(root: string, patterns: readonly string[]): string[] {
+  return execFileSync('git', ['ls-files', '-z', '--', ...patterns], {
     cwd: root,
     encoding: 'utf8',
     env: withoutRepositoryEnvironment(process.env),
   })
     .split('\0')
-    .filter((file) => file !== '' && !skippedPrefixes.some((prefix) => file.startsWith(prefix)));
+    .filter((file) => file !== '');
+}
+
+function trackedProse(root: string): string[] {
+  return trackedFiles(root, ['*.md', '*.mdx']).filter(
+    (file) => !skippedPrefixes.some((prefix) => file.startsWith(prefix)),
+  );
 }
 
 const docsPages = 'docs/src/content/docs/';
@@ -131,13 +144,17 @@ function pageRoute(file: string): string {
 
 const overviewOrigin = 'https://overview.invalid';
 
-function routeOf(url: URL): string {
-  let path = url.pathname;
+function decodedPath(url: URL): string {
   try {
-    path = decodeURI(url.pathname);
+    return decodeURI(url.pathname);
   } catch (error) {
-    if (!(error instanceof URIError)) throw error;
+    if (error instanceof URIError) return url.pathname;
+    throw error;
   }
+}
+
+function routeOf(url: URL): string {
+  const path = decodedPath(url);
   return path.endsWith('/') ? path : `${path}/`;
 }
 
@@ -168,6 +185,160 @@ export function unlinkedDocsPages({ pages, overviewSource }: OverviewLinks): Sty
     }));
 }
 
+const siteConfig = 'docs/astro.config.ts';
+const pagesConfig = 'docs/wrangler.toml';
+const configuredSite = /^\s*site:\s*(?<quote>['"])(?<site>[^'"]+)\k<quote>,?\s*$/mu;
+const pagesProject = /^name\s*=\s*"(?<name>[^"]+)"\s*$/mu;
+const linkedAddress = /https?:\/\/[^\s"'`<>()[\]{}\\|^]+/giu;
+const trailingPunctuation = new Set(['.', ',', ';', ':', '!', '?', '*', '_', '~']);
+const exampleHosts = /(?:^|\.)(?:example\.(?:com|net|org)|example|invalid|test|localhost)$/u;
+const sourceRepository = 'stendarcorp/stendar';
+const docsSourceOnGitHub =
+  /^\/(?<repository>[^/]+\/[^/]+)\/(?:blob|tree)\/(?:[^/]+\/)+?(?<file>docs\/src\/content\/docs(?:\/[^?#]*)?)$/u;
+const ownedBy = `the address that the \`site\` setting in ${siteConfig} owns`;
+
+interface DocsAddress {
+  readonly site: URL;
+  readonly pagesHost: string;
+  readonly siteFamily: string;
+}
+
+export function docsAddress({
+  siteSource,
+  pagesSource,
+}: {
+  readonly siteSource: string;
+  readonly pagesSource: string;
+}): DocsAddress {
+  const site = configuredSite.exec(siteSource)?.groups?.['site'];
+  const name = pagesProject.exec(pagesSource)?.groups?.['name'];
+  const url = site === undefined ? null : URL.parse(site);
+  if (url === null) {
+    throw new Error(
+      `${siteConfig} sets no site address, so no docs link could be checked against it; set site to the docs site's https address`,
+    );
+  }
+  if (name === undefined) {
+    throw new Error(
+      `${pagesConfig} names no Cloudflare Pages project, so links to its pages.dev address could not be found; restore its name line`,
+    );
+  }
+  const labels = url.hostname.split('.');
+  const siteFamily = labels.length > 2 ? labels.slice(1).join('.') : url.hostname;
+  return { site: url, pagesHost: `${name}.pages.dev`, siteFamily };
+}
+
+interface AddressedTexts {
+  readonly address: DocsAddress;
+  readonly pages: readonly string[];
+  readonly texts: readonly DocsSource[];
+}
+
+interface DocsPages {
+  readonly files: ReadonlySet<string>;
+  readonly routes: ReadonlySet<string>;
+}
+
+const isHostOrSubdomain = (host: string, parent: string): boolean =>
+  host === parent || host.endsWith(`.${parent}`);
+
+function sourceRoute(url: URL, pages: DocsPages): string | undefined {
+  const groups = docsSourceOnGitHub.exec(decodedPath(url))?.groups;
+  if (groups?.['repository']?.toLowerCase() !== sourceRepository) return undefined;
+  const file = groups['file']?.replace(/\/$/u, '');
+  if (file === undefined) return undefined;
+  if (file === docsPages.replace(/\/$/u, '')) return '/';
+  return pages.files.has(file) ? pageRoute(file) : undefined;
+}
+
+function withoutTrailingPunctuation(target: string): string {
+  let end = target.length;
+  while (end > 0 && trailingPunctuation.has(target.charAt(end - 1))) end -= 1;
+  return target.slice(0, end);
+}
+
+function isFileAt(path: string): boolean {
+  try {
+    return lstatSync(path).isFile();
+  } catch (error) {
+    if (error instanceof Error && 'code' in error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+    }
+    throw error;
+  }
+}
+
+function addressViolation({
+  address: { site, pagesHost, siteFamily },
+  pages,
+  target,
+}: {
+  readonly address: DocsAddress;
+  readonly pages: DocsPages;
+  readonly target: string;
+}): string | undefined {
+  const url = URL.parse(withoutTrailingPunctuation(target));
+  if (url === null || exampleHosts.test(url.hostname)) return undefined;
+  const owned = (path: string, hash = url.hash): string =>
+    `link ${site.origin}${path}${hash} instead, ${ownedBy}`;
+  if (url.host === site.host) {
+    return url.protocol === site.protocol
+      ? undefined
+      : `links the docs site over ${url.protocol.replace(':', '')}; ${owned(url.pathname)}`;
+  }
+  if (isHostOrSubdomain(url.host, pagesHost)) {
+    return `links ${url.origin}, a Cloudflare Pages address of the docs site; ${owned(url.pathname)}`;
+  }
+  if (url.hostname === 'github.com' || url.hostname === 'www.github.com') {
+    const route = sourceRoute(url, pages);
+    return route === undefined
+      ? undefined
+      : `links the source of the docs page ${route} on GitHub; ${owned(route, '')}`;
+  }
+  const route = routeOf(url);
+  return isHostOrSubdomain(url.hostname, siteFamily) && route !== '/' && pages.routes.has(route)
+    ? `links the docs page ${route} on ${url.host}; ${owned(route)}`
+    : undefined;
+}
+
+export function misaddressedDocsLinks({ address, pages, texts }: AddressedTexts): StyleViolation[] {
+  const files = new Set(pages.filter((page) => page.startsWith(docsPages)));
+  const docs = { files, routes: new Set([...files].map((page) => pageRoute(page))) };
+  return texts.flatMap(({ file, source }) => {
+    const lineNumbers = gitLineNumbers(source);
+    return sourceLines(source).flatMap((text, index) =>
+      [...text.matchAll(linkedAddress)].flatMap((match) => {
+        const message = addressViolation({ address, pages: docs, target: match[0] });
+        return message === undefined ? [] : [{ file, line: entryAt(lineNumbers, index), message }];
+      }),
+    );
+  });
+}
+
+function trackedTexts(root: string): DocsSource[] {
+  return trackedFiles(root, []).flatMap((file) => {
+    if (!isFileAt(join(root, file))) return [];
+    const bytes = readFileSync(join(root, file));
+    return bytes.includes(0) ? [] : [{ file, source: bytes.toString('utf8') }];
+  });
+}
+
+function addressChecks({
+  root,
+  pages,
+}: {
+  readonly root: string;
+  readonly pages: readonly string[];
+}): StyleViolation[] {
+  const texts = trackedTexts(root);
+  const sourceOf = (file: string): string => texts.find((text) => text.file === file)?.source ?? '';
+  return misaddressedDocsLinks({
+    address: docsAddress({ siteSource: sourceOf(siteConfig), pagesSource: sourceOf(pagesConfig) }),
+    pages,
+    texts,
+  });
+}
+
 export function findDocsStyleViolations(root: string): StyleViolation[] {
   const files = trackedProse(root);
   if (!files.includes('README.md')) {
@@ -182,10 +353,13 @@ export function findDocsStyleViolations(root: string): StyleViolation[] {
       `git ls-files found docs pages but no tracked ${docsOverview}, so no page could be checked for a link from the overview; restore the overview at that path`,
     );
   }
-  const overview = hasDocsPages
-    ? unlinkedDocsPages({ pages: files, overviewSource: read(docsOverview) })
+  const siteChecks = hasDocsPages
+    ? [
+        ...unlinkedDocsPages({ pages: files, overviewSource: read(docsOverview) }),
+        ...addressChecks({ root, pages: files }),
+      ]
     : [];
-  return [...files.flatMap((file) => checkDocsStyle({ file, source: read(file) })), ...overview];
+  return [...files.flatMap((file) => checkDocsStyle({ file, source: read(file) })), ...siteChecks];
 }
 
 if (isDirectInvocation(import.meta.url)) {
