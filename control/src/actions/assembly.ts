@@ -316,6 +316,11 @@ export const ACTIONS_PERSISTENCE_DEFINITIONS: readonly ActionsPersistenceDefinit
   ),
   index(
     ACTIONS_FACT_IDS.records,
+    'stendar_actions_records_plan',
+    `CREATE UNIQUE INDEX IF NOT EXISTS stendar_actions_records_plan ON ${recordsTable} (plan_id)`,
+  ),
+  index(
+    ACTIONS_FACT_IDS.records,
     'stendar_actions_records_state',
     `CREATE INDEX IF NOT EXISTS stendar_actions_records_state ON ${recordsTable} (state)`,
   ),
@@ -1102,6 +1107,22 @@ export const recordActionBlocker = (
 export type ActionReadResult =
   | { readonly kind: 'visible'; readonly action: ActionRow }
   | { readonly kind: 'unknown' };
+
+export const readActionForPlan = (
+  context: TransactionContext,
+  input: { readonly access: ActionsPersistenceAccess; readonly planId: StoredPlan['id'] },
+): ActionRow | null => {
+  const row = singleRow(
+    input.access.queryRows(
+      context,
+      `SELECT ${actionColumns} FROM ${recordsTable} WHERE plan_id = ?`,
+      [input.planId],
+    ),
+    'action',
+    input.planId,
+  );
+  return row === null ? null : parseActionRow(row);
+};
 
 export const readActionForPrincipal = (
   context: TransactionContext,

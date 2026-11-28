@@ -4,6 +4,7 @@ import {
   createActionRecord,
   insertIdempotencyBinding,
   lookupIdempotencyBinding,
+  readActionForPlan,
   readActionForPrincipal,
   readStoredPlanForPrincipal,
   transitionAction,
@@ -487,6 +488,26 @@ const acceptOnContext = (
   if (plan === null || plan.digest !== body.planDigest) {
     return { kind: 'rejected', reason: 'unknown-plan' };
   }
+  const bindKey = (target: ActionRow) =>
+    insertIdempotencyBinding(context, {
+      access,
+      binding: {
+        principal: proposer,
+        workspaceId: principal.workspaceId,
+        operationId: ACTION_PROPOSE_OPERATION,
+        operationContractDigest: body.operationContractDigest,
+        idempotencyKey: body.idempotencyKey,
+        intentDigest: body.planDigest,
+        target: { kind: 'action', id: target.record.id },
+        callerRequestId: body.callerRequestId,
+        createdAt: recordedAt,
+      },
+    });
+  const existing = readActionForPlan(context, { access, planId: plan.id });
+  if (existing !== null) {
+    bindKey(existing);
+    return { kind: 'accepted', action: existing, replayed: true };
+  }
   if (Date.parse(plan.validUntil) <= input.nowMilliseconds) {
     return { kind: 'rejected', reason: 'plan-expired' };
   }
@@ -540,20 +561,7 @@ const acceptOnContext = (
           cause: 'proposal_accepted',
           recordedAt,
         });
-  insertIdempotencyBinding(context, {
-    access,
-    binding: {
-      principal: proposer,
-      workspaceId: principal.workspaceId,
-      operationId: ACTION_PROPOSE_OPERATION,
-      operationContractDigest: body.operationContractDigest,
-      idempotencyKey: body.idempotencyKey,
-      intentDigest: body.planDigest,
-      target: { kind: 'action', id: action.record.id },
-      callerRequestId: body.callerRequestId,
-      createdAt: recordedAt,
-    },
-  });
+  bindKey(action);
   const coverage = action.record.coverage;
   input.appendAudit(
     context,
