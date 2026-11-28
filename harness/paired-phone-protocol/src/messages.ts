@@ -71,15 +71,22 @@ const CODE_TAG_BYTES = 64;
 
 const encodedBytes = (length: number) =>
   z.codec(
-    z.string().refine((text) => fromBase64url(text)?.length === length, {
-      message: `expected ${String(length)} bytes in base64url`,
-    }),
+    z.string(),
     z.custom<Uint8Array<ArrayBuffer>>(
       (value) => value instanceof Uint8Array && value.length === length,
       { message: `expected ${String(length)} bytes` },
     ),
     {
-      decode: (text) => fromBase64url(text) ?? new Uint8Array(0),
+      decode: (text, context) => {
+        const bytes = fromBase64url(text);
+        if (bytes?.length === length) return bytes;
+        context.issues.push({
+          code: 'custom',
+          input: text,
+          message: `expected ${String(length)} bytes in base64url`,
+        });
+        return z.NEVER;
+      },
       encode: (bytes) => toBase64url(bytes),
     },
   );
