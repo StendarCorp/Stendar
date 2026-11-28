@@ -43,8 +43,10 @@ import {
   InvocationOutcomeUnknown,
   knowing,
   outcomeUnknownResult,
+  reportingLostAnswers,
+  type LostAnswerReport,
+  type LostAnswerReporting,
   outcomeUnknownStatement,
-  type LostAnswerAdvice,
 } from './outcome-unknown.js';
 import { outputDescriptorWritable, readOpenedFile } from './secret-input.js';
 import type { AcceptanceProof } from './terms-confirmation.js';
@@ -244,8 +246,7 @@ export const malformed = (runtime: CuratedOutput): number => {
 export const reportOutcomeUnknown = (
   runtime: CuratedOutput,
   unknown: InvocationOutcomeUnknown,
-  advice: LostAnswerAdvice,
-  requestId?: string,
+  { advice, requestId }: LostAnswerReport,
 ): number => {
   output(runtime, outcomeUnknownResult(unknown, requestId === undefined ? {} : { requestId }));
   runtime.stderr.write(
@@ -269,19 +270,25 @@ export const writeCommandResults = (
   }
 };
 
+export const reportingLostAnswersFor = (
+  runtime: CuratedOutput & { readonly connection: Pick<CuratedConnection, 'lastRequestId'> },
+  reporting: LostAnswerReporting,
+) =>
+  reportingLostAnswers(reporting, (unknown, lost) =>
+    reportOutcomeUnknownEnvelope(runtime, runtime.connection, unknown, lost),
+  );
+
 export const reportOutcomeUnknownEnvelope = (
   runtime: CuratedOutput,
   connection: Pick<CuratedConnection, 'lastRequestId'>,
   unknown: InvocationOutcomeUnknown,
-  advice: LostAnswerAdvice,
-  requestId?: string,
+  lost: LostAnswerReport,
 ): number => {
   const printed: string[] = [];
   const exitCode = reportOutcomeUnknown(
     { stdout: { write: (line: string) => printed.push(line) }, stderr: runtime.stderr },
     unknown,
-    advice,
-    requestId,
+    lost,
   );
   writeCommandResults(runtime.stdout, { printed, exitCode, connection });
   return exitCode;

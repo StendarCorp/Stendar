@@ -872,12 +872,7 @@ const reviewProposals = (
       );
       if (reviewed.kind === 'outcome-unknown') {
         runtime.stderr.write(stoppedLine(`The outcome for ${shown.actionId} is unknown.`));
-        return reportOutcomeUnknown(
-          runtime,
-          reviewed.unknown,
-          reviewed.lost.advice,
-          reviewed.lost.requestId,
-        );
+        return reportOutcomeUnknown(runtime, reviewed.unknown, reviewed.lost);
       }
       if (reviewed.kind === 'answer-unclear') {
         runtime.stderr.write(

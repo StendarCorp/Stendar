@@ -465,8 +465,7 @@ export const connectCuratedRuntime = (
                   runtime,
                   { lastRequestId: () => requestId },
                   report.unknown,
-                  report.advice,
-                  report.requestId,
+                  report,
                 );
               },
             };
@@ -814,9 +813,9 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   const binder =
     <C>(
       execute: (command: C, connection: MessagingConnection) => Effect.Effect<number, unknown>,
-      reporting: {
+      options: {
         readonly warning?: (command: C) => string | undefined;
-      },
+      } = {},
     ): CuratedBinder<C> =>
     (command, prepare) => {
       command.addOption(automationOption()).action(async (...args: unknown[]) => {
@@ -831,7 +830,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           );
           return;
         }
-        const warned = (reporting.warning ?? noWarning)(prepared.command);
+        const warned = (options.warning ?? noWarning)(prepared.command);
         if (warned !== undefined && onAgentComputer(runtime)) {
           runtime.stderr.write(`${warned}\n`);
         }
@@ -856,13 +855,11 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
       Effect.promise(() => executeCuratedCommand(command, curatedRuntime(runtime, connection))),
     { warning: agentComputerWarning },
   );
-  const bindMessaging = binder<MessagingCommand>(
-    (command, connection) => runMessagingCommand(command, messagingRuntime(runtime, connection)),
-    {},
+  const bindMessaging = binder<MessagingCommand>((command, connection) =>
+    runMessagingCommand(command, messagingRuntime(runtime, connection)),
   );
-  const bindRelay = binder<RelayCommand>(
-    (command, connection) => runRelayCommand(command, relayRuntime(runtime, connection)),
-    {},
+  const bindRelay = binder<RelayCommand>((command, connection) =>
+    runRelayCommand(command, relayRuntime(runtime, connection)),
   );
   const credential = program.command('credential').description('Manage credentials');
   bind(
@@ -1418,33 +1415,29 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   registerValuationCommands(program, bind);
   registerConnectionsCommands(
     program,
-    binder<ConnectionsCommand>(
-      (command, connection) =>
-        Effect.promise(() => executeCuratedCommand(command, curatedRuntime(runtime, connection))),
-      {},
+    binder<ConnectionsCommand>((command, connection) =>
+      Effect.promise(() => executeCuratedCommand(command, curatedRuntime(runtime, connection))),
     ),
   );
   const mcp = registerMcpCommands(
     program,
-    binder<McpSetupCommand>(
-      (command, connection) =>
-        runMcpSetupCommand(command, {
-          stdout: runtime.stdout,
-          stderr: runtime.stderr,
-          connection,
-          now: () => Date.now(),
-          credentialStore: (setup) =>
-            setup.target.kind === 'agent-account'
-              ? accountCredentialStore({
-                  ...setup.target.account,
-                  name: setup.name,
-                  path: setup.credentialFile.path,
-                })
-              : localCredentialStore(setup.credentialFile, nodeStateFileSystem),
-          accounts: systemAgentAccounts(systemHostOf(runtime)),
-          input: { stdin: runtime.stdin, stdinIsTTY: runtime.stdinIsTTY },
-        }),
-      {},
+    binder<McpSetupCommand>((command, connection) =>
+      runMcpSetupCommand(command, {
+        stdout: runtime.stdout,
+        stderr: runtime.stderr,
+        connection,
+        now: () => Date.now(),
+        credentialStore: (setup) =>
+          setup.target.kind === 'agent-account'
+            ? accountCredentialStore({
+                ...setup.target.account,
+                name: setup.name,
+                path: setup.credentialFile.path,
+              })
+            : localCredentialStore(setup.credentialFile, nodeStateFileSystem),
+        accounts: systemAgentAccounts(systemHostOf(runtime)),
+        input: { stdin: runtime.stdin, stdinIsTTY: runtime.stdinIsTTY },
+      }),
     ),
     {
       env: runtime.env,
@@ -2218,8 +2211,7 @@ export const executeCuratedCommand = async (
         Effect.sync(() => {
           const failure = Cause.squash(cause);
           if (failure instanceof InvocationOutcomeUnknown) {
-            const lost = lostAnswerReport(failure);
-            return reportOutcomeUnknown(collecting, failure, lost.advice, lost.requestId);
+            return reportOutcomeUnknown(collecting, failure, lostAnswerReport(failure));
           }
           if (failure instanceof TerminationReceived) {
             output(collecting, { kind: 'command-failed', code: 'STOPPED' });

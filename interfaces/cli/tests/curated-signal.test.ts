@@ -397,7 +397,7 @@ describe('a curated change whose answer arrived before the command hung past the
       code: 143,
       statements: [
         matching.stringContaining(
-          `This command was issued credential ${credentialId} and stopped before it delivered that credential's secret`,
+          `This command was issued credential ${credentialId}, and it may have stopped before it delivered that credential's secret`,
         ),
       ],
     });
@@ -487,9 +487,7 @@ describe('an agent credential revoke that a second signal cuts off before its an
     expect({ code, statements: statementsIn(settled.err) }).toEqual({
       code: 143,
       statements: [
-        matching.stringContaining(
-          `If stendar credential list still lists ${credentialId}, revoke it with: stendar credential revoke ${credentialId}.`,
-        ),
+        `Stendar did not get an answer to identity.credential.revoke, so the change may still complete. If stendar credential list still lists ${credentialId}, revoke it with: stendar credential revoke ${credentialId}.`,
       ],
     });
   });

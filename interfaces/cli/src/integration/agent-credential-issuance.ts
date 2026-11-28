@@ -13,7 +13,7 @@ import {
   output,
   record,
   refused,
-  reportOutcomeUnknownEnvelope,
+  reportingLostAnswersFor,
   revealIssuanceSecret,
   succeededOrReported,
   text,
@@ -28,7 +28,6 @@ import { integrationExitCodes } from './execute.js';
 import {
   advising,
   InvocationOutcomeUnknown,
-  reportingLostAnswers,
   outcomeUnknownAfter,
   outcomeUnknownStatement,
   type LostAnswerAdvice,
@@ -471,10 +470,6 @@ export const runAgentCredentialIssuance = <Store extends CredentialStore>(
   withCredentialStore(issuance, runtime, makeStore, (store, previous) =>
     issueUnderLock(issuance, runtime, store, previous, (issued) => finish(issued, store)),
   ).pipe(
-    reportingLostAnswers(
-      { advise: (unknown) => lostIssuanceCheck(issuance, unknown) },
-      (unknown, lost) =>
-        reportOutcomeUnknownEnvelope(runtime, runtime.connection, unknown, lost.advice),
-    ),
+    reportingLostAnswersFor(runtime, { advise: (unknown) => lostIssuanceCheck(issuance, unknown) }),
     exitingOnTermination,
   );

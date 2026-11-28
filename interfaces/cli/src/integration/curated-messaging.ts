@@ -12,7 +12,7 @@ import {
   integer,
   record,
   type RecordValue,
-  reportOutcomeUnknownEnvelope,
+  reportingLostAnswersFor,
   resultExitCode,
   secretFd,
   succeededOrReported,
@@ -24,7 +24,7 @@ import {
   checkState,
   outcomeUnknownAfter,
   outcomeUnknownStatement,
-  reportingLostAnswers,
+  lostAnswerReport,
   type InvocationOutcomeUnknown,
 } from './outcome-unknown.js';
 import { integrationExitCodes, type NotPromise } from './execute.js';
@@ -554,7 +554,7 @@ const unconfirmed = (
     connection: { lastRequestId: () => input.lostRequestId },
   });
   runtime.stderr.write(
-    `${outcomeUnknownStatement(input.unknown, { advice: checkState('stendar messaging status') })}\n`,
+    `${outcomeUnknownStatement(input.unknown, { advice: lostAnswerReport(input.unknown).advice })}\n`,
   );
   return exitCode;
 };
@@ -712,9 +712,5 @@ export const runMessagingCommand = (
   runtime: MessagingRuntime,
 ): Effect.Effect<number, unknown> =>
   runMessaging(command, runtime).pipe(
-    reportingLostAnswers(
-      { advise: () => checkState('stendar messaging status') },
-      (unknown, lost) =>
-        reportOutcomeUnknownEnvelope(runtime, runtime.connection, unknown, lost.advice),
-    ),
+    reportingLostAnswersFor(runtime, { advise: () => checkState('stendar messaging status') }),
   );

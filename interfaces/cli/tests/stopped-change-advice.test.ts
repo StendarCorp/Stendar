@@ -252,6 +252,23 @@ const adviceOf = (stderr: string): readonly string[] =>
     .filter((line) => uncertainLead.test(line))
     .map((line) => line.replace(uncertainLead, ''));
 
+const resultRequestIds = (stdout: string): readonly unknown[] =>
+  stdout
+    .split('\n')
+    .filter((line) => line.length > 0)
+    .map((line): unknown => JSON.parse(line))
+    .flatMap((line) =>
+      typeof line === 'object' &&
+      line !== null &&
+      'result' in line &&
+      typeof line.result === 'object' &&
+      line.result !== null &&
+      'kind' in line.result &&
+      line.result.kind === 'outcome-unknown'
+        ? ['requestId' in line.result ? line.result.requestId : undefined]
+        : [],
+    );
+
 const credentialIssue = (root: string, opened: number[]) => {
   const descriptor = openSync(join(root, 'issued-secret'), 'w', 0o600);
   opened.push(descriptor);
@@ -311,6 +328,12 @@ describe('a registered command that a second stop signal cuts off at a later cha
       step: 'connections.enrollment-request.claim',
       names: enrollmentId,
     },
+    {
+      command: 'connections decline',
+      argv: () => ['connections', 'decline', enrollmentId],
+      step: 'connections.enrollment-request.decline',
+      names: enrollmentId,
+    },
   ])(
     '$command at $step gives, once, the same advice as a lost answer at that step, naming $names, and exits 143',
     async ({ argv, step, names }) => {
@@ -319,9 +342,14 @@ describe('a registered command that a second stop signal cuts off at a later cha
 
       expect(adviceOf(lost.err)).toHaveLength(1);
       expect(adviceOf(lost.err)[0]).toContain(names);
-      expect({ code: stopped.code, advice: adviceOf(stopped.err) }).toEqual({
+      expect({
+        code: stopped.code,
+        advice: adviceOf(stopped.err),
+        requestId: resultRequestIds(stopped.out),
+      }).toEqual({
         code: 143,
         advice: adviceOf(lost.err),
+        requestId: resultRequestIds(lost.out),
       });
     },
   );
@@ -341,7 +369,7 @@ describe('a registered command that a second stop signal cuts off at a later cha
       expect({ code: stopped.code, advice: adviceOf(stopped.err) }).toEqual({
         code: 143,
         advice: [
-          `This command was issued credential ${credentialId} and stopped before it delivered that credential's secret, which cannot be shown again. Revoke it with: stendar credential revoke ${credentialId}.`,
+          `This command was issued credential ${credentialId}, and it may have stopped before it delivered that credential's secret, which cannot be shown again. If the secret is not where this command delivers it, revoke the credential with: stendar credential revoke ${credentialId}.`,
         ],
       });
     },

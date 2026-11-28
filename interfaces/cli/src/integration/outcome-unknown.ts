@@ -353,7 +353,7 @@ const adviceSteps = (advice: LostAnswerAdvice): string => {
     case 'revoke-if-listed':
       return `If stendar credential list still lists ${advice.credentialId}, revoke it with: stendar credential revoke ${advice.credentialId}.`;
     case 'issued-credential':
-      return `This command was issued credential ${advice.credentialId} and stopped before it delivered that credential's secret, which cannot be shown again. Revoke it with: stendar credential revoke ${advice.credentialId}.`;
+      return `This command was issued credential ${advice.credentialId}, and it may have stopped before it delivered that credential's secret, which cannot be shown again. If the secret is not where this command delivers it, revoke the credential with: stendar credential revoke ${advice.credentialId}.`;
     case 'agent-credential':
       return agentCredentialSteps(advice);
     case 'repeat':
