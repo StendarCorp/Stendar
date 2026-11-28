@@ -6,7 +6,13 @@ import { join } from 'node:path';
 import process from 'node:process';
 
 import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
-import { type MarkdownSegment, markdownLinks, markdownProse } from '../security/markdown.ts';
+import {
+  gitLineNumbers,
+  type MarkdownSegment,
+  markdownLinks,
+  markdownProse,
+  sourceLines,
+} from '../security/markdown.ts';
 import { isDirectInvocation, reportViolations } from '../security/yaml-config.ts';
 
 const properNames = [
@@ -298,19 +304,15 @@ export function misaddressedDocsLinks({ address, pages, texts }: AddressedTexts)
   const files = new Set(pages.filter((page) => page.startsWith(docsPages)));
   const docs = { files, routes: new Set([...files].map((page) => pageRoute(page))) };
   return texts.flatMap(({ file, source }) => {
-    const violations: StyleViolation[] = [];
-    let line = 1;
-    let nextNewline = source.indexOf('\n');
-    for (const match of source.matchAll(linkedAddress)) {
-      const message = addressViolation({ address, pages: docs, target: match[0] });
-      if (message === undefined) continue;
-      while (nextNewline !== -1 && nextNewline < match.index) {
-        line += 1;
-        nextNewline = source.indexOf('\n', nextNewline + 1);
-      }
-      violations.push({ file, line, message });
-    }
-    return violations;
+    const lineNumbers = gitLineNumbers(source);
+    return sourceLines(source).flatMap((text, index) =>
+      [...text.matchAll(linkedAddress)].flatMap((match) => {
+        const message = addressViolation({ address, pages: docs, target: match[0] });
+        return message === undefined
+          ? []
+          : [{ file, line: lineNumbers[index] ?? index + 1, message }];
+      }),
+    );
   });
 }
 
