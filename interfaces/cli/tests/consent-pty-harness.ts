@@ -43,7 +43,6 @@ import {
   harnessLoaded,
   heldMarker,
   holdSignal,
-  naturalExit,
   holdUntilReleased,
   streamedInputArgument,
   streamingStartsMarker,
@@ -82,7 +81,9 @@ type ConsentSite = (typeof consentSites)[number];
 const [siteArgument, reportPath, inputArgument] = process.argv.slice(2);
 widenQuietWindowWhenStreamed();
 const site = consentSites.find((candidate) => candidate === siteArgument);
-if (site === undefined || reportPath === undefined) process.exit(2);
+if (site === undefined || reportPath === undefined) {
+  throw new Error(`usage: consent-pty-harness.ts ${consentSites.join('|')} <report path>`);
+}
 
 const requestId = `ccr_${'a'.repeat(32)}`;
 const bindingId = `con_${'b'.repeat(32)}`;
@@ -792,5 +793,4 @@ const reported = (exitCode: number): void => {
 };
 
 reported(await exitCodeOf(site));
-if (process.env.STENDAR_HARNESS_EXIT === naturalExit) process.exitCode = 0;
-else process.exit(0);
+process.exitCode = 0;

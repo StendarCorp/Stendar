@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
@@ -61,4 +61,81 @@ describe('integration: an Effect.exit result is read through its cause', () => {
     const result = lintFixture(source);
     expect(result.status, result.output).toBe(0);
   });
+});
+
+const naturalExitRule = 'exit-policy(natural-exit)';
+
+function lintTestCode(source: string, name = 'harness.ts') {
+  const directory = mkdtempSync(join(repositoryRoot, 'tests/integration', 'exit-fixture-'));
+  try {
+    const file = join(directory, name);
+    writeFileSync(file, source);
+    const result = spawnSync('corepack', ['pnpm', 'lint', file], {
+      cwd: repositoryRoot,
+      encoding: 'utf8',
+    });
+    const output = result.stdout + result.stderr;
+    return { status: result.status, output, hits: output.split(naturalExitRule).length - 1 };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+describe('integration: test code lets its process end by itself', () => {
+  it.each([
+    ['a process.exit call', 'process.exit(0);\n'],
+    ['process.exit through globalThis', 'globalThis.process.exit(1);\n'],
+    ['process.exit named by a string key', "process['exit'](2);\n"],
+    ['process.exit taken as a value', 'export const stop = process.exit;\n'],
+    ['exit destructured from process', 'const { exit } = process;\nexit(0);\n'],
+  ])('rejects %s and names the owners list', (_name, source) => {
+    const result = lintTestCode(source);
+    expect(result.status, result.output).toBe(1);
+    expect(result.hits, result.output).toBeGreaterThan(0);
+    expect(result.output).toContain('exit-policy owners in .oxlintrc.json');
+  });
+
+  it.each([
+    ['an exit code set for a natural end', 'process.exitCode = 1;\n'],
+    ['a usage error thrown', "throw new Error('usage: harness.ts <report path>');\n"],
+    [
+      'an exit method on a local value named process',
+      'const process = { exit: (code: number) => code };\nexport const code = process.exit(0);\n',
+    ],
+  ])('accepts %s', (_name, source) => {
+    const result = lintTestCode(source);
+    expect(result.hits, result.output).toBe(0);
+  });
+});
+
+interface ExitOwner {
+  readonly path: string;
+  readonly reason: string;
+}
+
+const exitOwners = (): readonly ExitOwner[] => {
+  const config = JSON.parse(readFileSync(join(repositoryRoot, '.oxlintrc.json'), 'utf8')) as {
+    readonly overrides: readonly { readonly rules?: Record<string, unknown> }[];
+  };
+  return config.overrides.flatMap((override) => {
+    const setting = override.rules?.['exit-policy/natural-exit'];
+    if (!Array.isArray(setting)) return [];
+    const options = setting[1] as { readonly owners?: ExitOwner[] };
+    return options.owners ?? [];
+  });
+};
+
+describe('integration: the exit-policy owners list', () => {
+  it.each(exitOwners().map((owner) => [owner.path] as const))(
+    '%s exists and still ends its process with process.exit',
+    (path) => {
+      const absolute = join(repositoryRoot, path);
+      expect(existsSync(absolute), `${path} is listed but does not exist`).toBe(true);
+      const result = lintTestCode(readFileSync(absolute, 'utf8'), basename(path));
+      expect(
+        result.hits,
+        `${path} no longer calls process.exit; remove it from the owners`,
+      ).toBeGreaterThan(0);
+    },
+  );
 });

@@ -1,5 +1,6 @@
-import type { Node, NodeOf, Plugin } from './plugin-api.ts';
-import { unwrapped } from './scope-binding.ts';
+import { listedOwner, reasonedOwnerSchema } from './owner-modules.ts';
+import { firstOption, type Node, type NodeOf, type Plugin, type SourceCode } from './plugin-api.ts';
+import { binding, unwrapped } from './scope-binding.ts';
 
 const exitTests: ReadonlySet<unknown> = new Set(['isSuccess', 'isFailure']);
 const runCalls: ReadonlySet<unknown> = new Set(['runPromise', 'runSync', 'runFork']);
@@ -79,9 +80,64 @@ function referenceUse(identifier: Node): Use {
   return 'handed-on';
 }
 
+function globalProcess(node: Node | null | undefined, sourceCode: SourceCode): boolean {
+  const current = unwrapped(node);
+  if (current?.type === 'Identifier')
+    return current.name === 'process' && (binding(current, sourceCode)?.defs.length ?? 0) === 0;
+  return (
+    current?.type === 'MemberExpression' &&
+    !current.computed &&
+    current.object.type === 'Identifier' &&
+    current.object.name === 'globalThis' &&
+    (binding(current.object, sourceCode)?.defs.length ?? 0) === 0 &&
+    current.property.type === 'Identifier' &&
+    current.property.name === 'process'
+  );
+}
+
+function namedExit(node: NodeOf<'MemberExpression'>): boolean {
+  if (!node.computed) return node.property.type === 'Identifier' && node.property.name === 'exit';
+  return node.property.type === 'Literal' && node.property.value === 'exit';
+}
+
+function exitKey(node: Node): boolean {
+  return (
+    node.type === 'Property' &&
+    ((!node.computed && node.key.type === 'Identifier' && node.key.name === 'exit') ||
+      (node.key.type === 'Literal' && node.key.value === 'exit'))
+  );
+}
+
 const plugin: Plugin = {
   meta: { name: 'exit-policy' },
   rules: {
+    'natural-exit': {
+      meta: {
+        type: 'problem',
+        schema: [reasonedOwnerSchema],
+        messages: {
+          exit: 'process.exit in test code ends the process even while a handle still keeps it alive, so a hang that the test should catch cannot show. Throw for a usage error, or set process.exitCode and let the process end by itself. A stand-in that must stop at once, such as one that imitates a crash, goes in the exit-policy owners in .oxlintrc.json with its reason. A suppression comment is not the fix.',
+        },
+      },
+      create(context) {
+        if (listedOwner(firstOption(context)?.owners, context.filename)) return {};
+        const sourceCode = context.sourceCode;
+        return {
+          MemberExpression(node) {
+            if (namedExit(node) && globalProcess(node.object, sourceCode))
+              context.report({ node, messageId: 'exit' });
+          },
+          VariableDeclarator(node) {
+            if (
+              node.id.type === 'ObjectPattern' &&
+              globalProcess(node.init, sourceCode) &&
+              node.id.properties.some(exitKey)
+            )
+              context.report({ node, messageId: 'exit' });
+          },
+        };
+      },
+    },
     'inspect-cause': {
       meta: {
         type: 'problem',
