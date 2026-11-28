@@ -142,7 +142,7 @@ To ask a question, post it in [Discussions Q&A](https://github.com/StendarCorp/S
 
 If an exchange key or a bot token may be exposed, revoke it at Coinbase or with Telegram's BotFather first. Then tell us what happened.
 
-To report a security vulnerability, open a private vulnerability report on GitHub or email support@stendar.com, as [SECURITY.md](https://github.com/StendarCorp/Stendar/blob/main/SECURITY.md) describes. Do not open a public issue for it.
+To report a security vulnerability, open a private vulnerability report on GitHub, or email support@stendar.com if you cannot use GitHub, as [SECURITY.md](https://github.com/StendarCorp/Stendar/blob/main/SECURITY.md) describes. Do not open a public issue for it.
 
 ## Risks
 
