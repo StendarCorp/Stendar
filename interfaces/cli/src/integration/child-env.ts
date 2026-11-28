@@ -74,8 +74,11 @@ export class StartInProgress extends Error {
   }
 }
 
+export const composedDaemonStartLockPath = (stateDirectory: string): string =>
+  resolve(stateDirectory, startLockFileName);
+
 export const composedDaemonStartLockNamesThisProcess = (stateDirectory: string): Promise<boolean> =>
-  processLockNamesThisProcess(resolve(stateDirectory, startLockFileName));
+  processLockNamesThisProcess(composedDaemonStartLockPath(stateDirectory));
 
 export const acquireComposedDaemonStartLock = async (
   stateDirectory: string,
@@ -83,7 +86,7 @@ export const acquireComposedDaemonStartLock = async (
 ): Promise<() => Promise<void>> => {
   await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
   return acquireProcessLock(
-    resolve(stateDirectory, startLockFileName),
+    composedDaemonStartLockPath(stateDirectory),
     {
       label: 'Composed daemon start lock',
       holder: 'daemon start',

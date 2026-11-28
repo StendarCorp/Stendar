@@ -25,6 +25,7 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import cliPackage from '../package.json' with { type: 'json' };
 import type { HostFacts } from '../src/integration/host-platform.js';
+import { acquireComposedDaemonStartLock } from '../src/integration/child-env.js';
 import { HeldProcessLock } from '../src/integration/process-lock.js';
 import { systemPaths, type SystemHost } from '../src/integration/system-install.js';
 import {
@@ -816,7 +817,7 @@ const keptByAnotherBuild = {
   'kept state with no setup release record, on the agent computer profile': async () => {
     const installed = await agentComputerHome();
     rmSync(setupReleaseRecordPath(installed.config));
-    return installed;
+    return { ...installed, setup: 'stendar setup --profile agent-computer' };
   },
   'kept state that another build set up': async () => {
     const installed = await installedHome();
@@ -824,7 +825,7 @@ const keptByAnotherBuild = {
       setupReleaseRecordPath(installed.config),
       setupReleaseRecordText({ release: '0.1.0-beta.2', stateDirectory: installed.state }),
     );
-    return installed;
+    return { ...installed, setup: 'stendar setup to set Stendar up again' };
   },
   'config that another build set up, with no state': async () => {
     const installed = await installedHome();
@@ -833,33 +834,46 @@ const keptByAnotherBuild = {
       setupReleaseRecordText({ release: '0.1.0-beta.2', stateDirectory: installed.state }),
     );
     rmSync(installed.state, { recursive: true });
-    return installed;
+    return { ...installed, setup: 'stendar setup to set Stendar up again' };
+  },
+  'config that this build set up, with its state lost to a reset': async () => {
+    const installed = await installedHome();
+    rmSync(installed.state, { recursive: true });
+    return { ...installed, setup: 'stendar setup to set Stendar up again' };
   },
 };
+
+const setAsideRun = (home: string, extra: NodeJS.ProcessEnv = {}, release?: Release) =>
+  run(['install', '--set-aside-old-data'], {
+    env: baseEnv(home, extra),
+    ...(release === undefined ? {} : { release }),
+  });
+
+type Release = Awaited<ReturnType<typeof installedHome>>['release'];
+
+const anotherBuildsHome = () => keptByAnotherBuild['kept state that another build set up']();
 
 describe('stendar install --set-aside-old-data', () => {
   it.each(Object.entries(keptByAnotherBuild))(
     'installs fresh over %s after it moves each old directory, unchanged, to a sibling ending in -old',
     async (_case, arrange) => {
-      const { home, release, state, config, paths } = await arrange();
+      const { home, release, state, config, paths, setup } = await arrange();
       removeProgramFiles(paths);
       const stateBefore = existsSync(state) ? treeSnapshot(state) : undefined;
       const configBefore = treeSnapshot(config);
-      expect((await run(['install'], { env: baseEnv(home), release })).code).toBe(2);
 
-      const installed = await run(['install', '--set-aside-old-data'], {
-        env: baseEnv(home),
-        release,
-      });
+      const installed = await setAsideRun(home, {}, release);
 
       expect(installed.code).toBe(0);
       expect(installed.result).toMatchObject({
         kind: 'installed',
         version: release.version,
-        setAside: {
-          ...(stateBefore === undefined ? {} : { state: `${state}-old` }),
-          config: `${config}-old`,
-        },
+        setAside: [
+          ...(stateBefore === undefined
+            ? []
+            : [{ directory: 'state', from: state, to: `${state}-old` }]),
+          { directory: 'config', from: config, to: `${config}-old` },
+        ],
       });
       expect(existsSync(state)).toBe(false);
       expect(existsSync(config)).toBe(false);
@@ -868,35 +882,33 @@ describe('stendar install --set-aside-old-data', () => {
       expect(realpathSync(path.join(paths.bin, 'stendar'))).toBe(
         realpathSync(path.join(paths.releases, release.version, 'bin', 'stendar')),
       );
-      expect(installed.stderr).toContain(`Moved the old config to ${config}-old.`);
-      expect(installed.stderr).toContain('Run stendar setup to set Stendar up again');
+      expect(installed.stderr).toContain(`Moved the old config from ${config} to ${config}-old.`);
+      expect(installed.stderr).toContain(`Run ${setup}`);
     },
   );
 
   it('picks the next free name when a directory from an earlier set-aside is in the way', async () => {
-    const { home, release, state, config, paths } =
-      await keptByAnotherBuild['kept state that another build set up']();
+    const { home, release, state, config, paths } = await anotherBuildsHome();
     removeProgramFiles(paths);
     mkdirSync(`${state}-old`);
     mkdirSync(`${config}-old`);
     mkdirSync(`${config}-old-2`);
 
-    const installed = await run(['install', '--set-aside-old-data'], {
-      env: baseEnv(home),
-      release,
-    });
+    const installed = await setAsideRun(home, {}, release);
 
     expect(installed.result).toMatchObject({
       kind: 'installed',
-      setAside: { state: `${state}-old-2`, config: `${config}-old-3` },
+      setAside: [
+        { directory: 'state', to: `${state}-old-2` },
+        { directory: 'config', to: `${config}-old-3` },
+      ],
     });
     expect(readdirSync(`${state}-old`)).toEqual([]);
     expect(readFileSync(path.join(`${state}-old-2`, 'product.sqlite'), 'utf8')).toBe('state\n');
   });
 
   it('refuses while the daemon of the old state runs, and changes nothing', async () => {
-    const { home, release, state, paths } =
-      await keptByAnotherBuild['kept state that another build set up']();
+    const { home, release, state, paths } = await anotherBuildsHome();
     removeLaunchers(paths);
     runRecord(state, { kind: 'started' });
     const before = treeSnapshot(home);
@@ -917,14 +929,108 @@ describe('stendar install --set-aside-old-data', () => {
     expect(treeSnapshot(home)).toEqual(before);
   });
 
+  it('refuses when it cannot read the old daemon run record, since the daemon may still run, and changes nothing', async () => {
+    const { home, release, state, paths } = await anotherBuildsHome();
+    removeLaunchers(paths);
+    writeFileSync(path.join(state, 'daemon-process.json'), 'not json\n');
+    const before = treeSnapshot(home);
+
+    const refused = await setAsideRun(home, {}, release);
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toEqual({
+      kind: 'install-refused',
+      reason: 'daemon-record-unreadable',
+      path: path.join(state, 'daemon-process.json'),
+    });
+    expect(treeSnapshot(home)).toEqual(before);
+  });
+
+  it('refuses while a daemon start holds the old state, and changes nothing', async () => {
+    const { home, release, state, paths } = await anotherBuildsHome();
+    removeLaunchers(paths);
+    const releaseStart = await acquireComposedDaemonStartLock(state);
+    const before = treeSnapshot(home);
+
+    try {
+      const refused = await setAsideRun(home, {}, release);
+
+      expect(refused.code).toBe(2);
+      expect(refused.result).toEqual({ kind: 'install-refused', reason: 'daemon-starting' });
+      expect(treeSnapshot(home)).toEqual(before);
+    } finally {
+      await releaseStart();
+    }
+  });
+
+  it.each([
+    [
+      'a config directory inside the state directory',
+      (_home: string, state: string) => ({
+        env: { STENDAR_LOCAL_RUNTIME_CONFIG_DIR: path.join(state, 'config') },
+        prepare: () => {
+          mkdirSync(path.join(state, 'config'));
+          writeFileSync(
+            setupReleaseRecordPath(path.join(state, 'config')),
+            setupReleaseRecordText({ release: '0.1.0-beta.2', stateDirectory: state }),
+          );
+        },
+        unsafe: state,
+      }),
+    ],
+    [
+      'a state directory that is the home directory',
+      (home: string) => ({
+        env: { STENDAR_LOCAL_RUNTIME_STATE_DIR: home },
+        prepare: () => {
+          writeFileSync(path.join(home, 'product.sqlite'), 'state\n');
+        },
+        unsafe: home,
+      }),
+    ],
+  ])('refuses to move %s, and changes nothing', async (_case, arrange) => {
+    const { home, release, state: keptState, paths } = await anotherBuildsHome();
+    removeLaunchers(paths);
+    const { env, prepare, unsafe } = arrange(home, keptState);
+    prepare();
+    const before = treeSnapshot(home);
+
+    const refused = await setAsideRun(home, env, release);
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toEqual({
+      kind: 'install-refused',
+      reason: 'set-aside-unsafe',
+      path: unsafe,
+    });
+    expect(treeSnapshot(home)).toEqual(before);
+  });
+
+  it('says that an encrypted secret file kept outside both directories did not move', async () => {
+    const { home, release, paths } = await anotherBuildsHome();
+    removeProgramFiles(paths);
+    const secretFile = path.join(home, 'secrets', 'custody.enc');
+    mkdirSync(path.dirname(secretFile));
+    writeFileSync(secretFile, 'sealed\n');
+
+    const installed = await setAsideRun(
+      home,
+      { STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE: secretFile },
+      release,
+    );
+
+    expect(installed.code).toBe(0);
+    expect(installed.stderr).toContain(
+      `The encrypted secret file at ${secretFile} lies outside the moved directories and did not move.`,
+    );
+    expect(readFileSync(secretFile, 'utf8')).toBe('sealed\n');
+  });
+
   it('keeps state and config that this release set up where they are, and repairs the install', async () => {
     const { home, release, state, config, paths } = await installedHome();
     removeProgramFiles(paths);
 
-    const repaired = await run(['install', '--set-aside-old-data'], {
-      env: baseEnv(home),
-      release,
-    });
+    const repaired = await setAsideRun(home, {}, release);
 
     expect(repaired.code).toBe(0);
     expect(repaired.result).toMatchObject({ kind: 'repaired', retained: { state, config } });
@@ -932,9 +1038,8 @@ describe('stendar install --set-aside-old-data', () => {
     expect(existsSync(`${state}-old`)).toBe(false);
   });
 
-  it('refuses to run with --system, whose data it never moves, and changes nothing', async () => {
-    const { home, release, paths } =
-      await keptByAnotherBuild['kept state that another build set up']();
+  it('rejects --set-aside-old-data together with --system, which keeps its data in place, and changes nothing', async () => {
+    const { home, release, paths } = await anotherBuildsHome();
     removeProgramFiles(paths);
     const before = treeSnapshot(home);
 
@@ -943,14 +1048,15 @@ describe('stendar install --set-aside-old-data', () => {
       release,
     });
 
-    expect(refused.code).not.toBe(0);
-    expect(refused.stderr).toContain('--set-aside-old-data');
+    expect(refused.code).toBe(2);
+    expect(refused.stderr).toContain(
+      "error: option '--set-aside-old-data' cannot be used with option '--system'\n",
+    );
     expect(treeSnapshot(home)).toEqual(before);
   });
 
   it('names the option in the refusal that it resolves', async () => {
-    const { home, release, paths } =
-      await keptByAnotherBuild['kept state that another build set up']();
+    const { home, release, paths } = await anotherBuildsHome();
     removeProgramFiles(paths);
 
     const refused = await run(['install'], { env: baseEnv(home), release });

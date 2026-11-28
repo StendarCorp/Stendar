@@ -187,11 +187,13 @@ To move to a new alpha build:
    ./stendar-<version>/bin/stendar install --set-aside-old-data
    ```
 
-   It moves the state directory and the config directory to siblings whose names end in `-old`, such as `~/.config/stendar-old`, or `-old-2` when that name is taken. It keeps every file, prints both new paths under `setAside`, and then installs as a fresh install. It refuses with `daemon-running`, and moves nothing, while the old daemon still runs. When the state and config belong to this build already, it moves nothing and repairs the install as plain `stendar install` does. It works the same on the agent's own computer profile, whose state directory is `~/stendar/state`. It does not apply to `--system`.
+   It moves the state directory and the config directory to siblings whose names end in `-old`, such as `~/.config/stendar-old`, or `-old-2` when that name is taken. It keeps every file and says on stderr each move as it makes it. It lists the moves under `setAside`, each with its `directory`, `from` and `to`, and then installs as a fresh install. When the state holds no database, it moves the config directory aside even when this build set it up. When state that this build set up is there, it moves nothing and repairs the install as plain `stendar install` does.
 
-4. Run setup again from [Quick Start](/getting-started/). Run `stendar mcp setup` again for each AI client, because the new install issues new credentials.
+   It refuses, and moves nothing, with `daemon-running` while the old daemon still runs, with `daemon-starting` while a `stendar daemon start` holds the old state, and with `daemon-record-unreadable` when it cannot read the old daemon's run record. It refuses with `set-aside-unsafe` when a directory to move is or holds your home directory, the program files, or the other data directory, such as a config directory set inside the state directory. Move those directories by hand. It does not apply to `--system`.
 
-The old directories hold the encrypted secret file and the agent credential files. When you no longer need them, revoke the old Coinbase API key at Coinbase and delete both directories. A command that removes all local data after a typed confirmation, and in-place upgrades, come after the alpha.
+4. Run setup again from [Quick Start](/getting-started/). On the agent's own computer profile, whose state directory is `~/stendar/state`, run `stendar setup --profile agent-computer`, because the profile record moved with the config directory, and `stendar install` says so. Run `stendar mcp setup` again for each AI client, because the new install issues new credentials.
+
+The old directories hold the encrypted secret file and the agent credential files. When you set `STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE` to a path outside both directories, the secret file does not move, and `stendar install` says to move it aside too before setup. When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them. A command that removes all local data after a typed confirmation, and in-place upgrades, come after the alpha.
 
 ## Uninstall
 
