@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 
 import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
-import { type MarkdownSegment, markdownProse } from '../security/markdown.ts';
+import { type MarkdownSegment, markdownLinks, markdownProse } from '../security/markdown.ts';
 import { isDirectInvocation, reportViolations } from '../security/yaml-config.ts';
 
 const properNames = [
@@ -93,6 +93,39 @@ function trackedProse(root: string): string[] {
     .filter((file) => file !== '' && !skippedPrefixes.some((prefix) => file.startsWith(prefix)));
 }
 
+const docsPages = 'docs/src/content/docs/';
+const docsOverview = `${docsPages}index.md`;
+
+function pageRoute(file: string): string {
+  const path = file
+    .slice(docsPages.length)
+    .replace(/\.mdx?$/u, '')
+    .replace(/(?:^|\/)index$/u, '');
+  return path === '' ? '/' : `/${path}/`;
+}
+
+function linkRoute(target: string): string {
+  const path = target.replace(/[?#].*$/u, '');
+  return path.endsWith('/') ? path : `${path}/`;
+}
+
+interface DocsOverview {
+  readonly pages: readonly string[];
+  readonly source: string;
+}
+
+export function unlinkedDocsPages({ pages, source }: DocsOverview): StyleViolation[] {
+  const linked = new Set(markdownLinks(source).map(({ target }) => linkRoute(target)));
+  return pages
+    .filter((page) => page.startsWith(docsPages) && page !== docsOverview)
+    .filter((page) => !linked.has(pageRoute(page)))
+    .map((page) => ({
+      file: docsOverview,
+      line: 1,
+      message: `the docs overview links no page at ${pageRoute(page)}, which ${page} serves; add a line that links it to ${docsOverview}, so every guide is reachable from the overview`,
+    }));
+}
+
 export function findDocsStyleViolations(root: string): StyleViolation[] {
   const files = trackedProse(root);
   if (!files.includes('README.md')) {
@@ -100,9 +133,11 @@ export function findDocsStyleViolations(root: string): StyleViolation[] {
       'git ls-files found no tracked README.md, so the docs style check would read nothing; run it from the repository root',
     );
   }
-  return files.flatMap((file) =>
-    checkDocsStyle({ file, source: readFileSync(join(root, file), 'utf8') }),
-  );
+  const read = (file: string): string => readFileSync(join(root, file), 'utf8');
+  const overview = files.includes(docsOverview)
+    ? unlinkedDocsPages({ pages: files, source: read(docsOverview) })
+    : [];
+  return [...files.flatMap((file) => checkDocsStyle({ file, source: read(file) })), ...overview];
 }
 
 if (isDirectInvocation(import.meta.url)) {

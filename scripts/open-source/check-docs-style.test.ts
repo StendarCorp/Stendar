@@ -6,7 +6,7 @@ import process from 'node:process';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { checkDocsStyle, findDocsStyleViolations } from './check-docs-style.ts';
+import { checkDocsStyle, findDocsStyleViolations, unlinkedDocsPages } from './check-docs-style.ts';
 import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
 import { matching } from '../../tests/matchers.js';
 
@@ -127,5 +127,45 @@ describe('docs style: tracked prose', () => {
   it('fails when the directory has no tracked README.md, so it never reads nothing and passes', () => {
     const root = repositoryWith({ 'docs/page.md': '# Page\n' });
     expect(() => findDocsStyleViolations(root)).toThrow('found no tracked README.md');
+  });
+});
+
+describe('docs style: the docs overview links every docs page', () => {
+  const pages = [
+    'docs/src/content/docs/index.md',
+    'docs/src/content/docs/getting-started/index.md',
+    'docs/src/content/docs/guides/mcp.md',
+    'docs/src/content/docs/guides/remote-agents.mdx',
+  ];
+
+  it('accepts an overview that links each page by its route, with or without a fragment or trailing slash', () => {
+    expect(
+      unlinkedDocsPages({
+        pages,
+        source:
+          '- [Quick start](/getting-started/)\n- [MCP](/guides/mcp#setup)\n- [Remote](/guides/remote-agents)\n',
+      }),
+    ).toEqual([]);
+  });
+
+  it('names each page the overview does not link and the file to add it to', () => {
+    expect(unlinkedDocsPages({ pages, source: '- [MCP](/guides/mcp/)\n' })).toEqual([
+      {
+        file: 'docs/src/content/docs/index.md',
+        line: 1,
+        message: matching.stringContaining(
+          'links no page at /getting-started/, which docs/src/content/docs/getting-started/index.md serves; add a line that links it to docs/src/content/docs/index.md',
+        ),
+      },
+      {
+        file: 'docs/src/content/docs/index.md',
+        line: 1,
+        message: matching.stringContaining('/guides/remote-agents/'),
+      },
+    ]);
+  });
+
+  it('ignores files outside the docs pages', () => {
+    expect(unlinkedDocsPages({ pages: ['README.md', 'docs/README.md'], source: '' })).toEqual([]);
   });
 });
