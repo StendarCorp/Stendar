@@ -111,6 +111,18 @@ export const holdUntilReleased = (): void => {
   }
 };
 
+const loadedAtVariable = 'STENDAR_HARNESS_LOADED_AT';
+
+export const harnessLoaded = (): void => {
+  const loadedAt = process.env[loadedAtVariable];
+  if (loadedAt !== undefined) writeFileSync(loadedAt, '');
+};
+
+export const harnessLoadBoundMilliseconds = 30_000;
+
+export const harnessTestBound = (runBoundMilliseconds: number): number =>
+  harnessLoadBoundMilliseconds + runBoundMilliseconds + 5_000;
+
 export const naturalExitCode = 0;
 
 const cookedModeFlags = ['icanon', 'echo', 'isig'];
@@ -542,6 +554,7 @@ export const runHarnessAtTerminal = async (input: {
     const modePath = input.terminalModeAfterExit === true ? join(root, 'stty.txt') : undefined;
     const gatePath = join(root, 'stream-ready');
     const releasePath = join(root, 'released');
+    const loadedPath = join(root, 'loaded');
     const gate =
       input.streamed === undefined
         ? ''
@@ -567,6 +580,7 @@ export const runHarnessAtTerminal = async (input: {
         cwd: tsxDirectory,
         env: {
           ...input.env,
+          [loadedAtVariable]: loadedPath,
           ...(input.holdsUntilReleased === true ? { [releasedByVariable]: releasePath } : {}),
           ...(input.streamed === undefined ? {} : { [streamedVariable]: '1' }),
           PATH: process.env.PATH,
@@ -594,12 +608,26 @@ export const runHarnessAtTerminal = async (input: {
       setTimeout(releaseOnceForwarded, 1);
     };
     let boundSnapshot: string | undefined;
-    const timer = setTimeout(() => {
+    const boundReached = (detail: string) => () => {
       if (child.pid !== undefined) {
-        boundSnapshot = `${terminalProcessSnapshot(child.pid)}; ${streamer.snapshot()}`;
+        boundSnapshot = `${detail}${terminalProcessSnapshot(child.pid)}; ${streamer.snapshot()}`;
       }
       child.kill('SIGKILL');
-    }, input.boundMilliseconds);
+    };
+    let timer = setTimeout(
+      boundReached('the harness did not load; '),
+      harnessLoadBoundMilliseconds,
+    );
+    const startRunBoundOnceLoaded = (): void => {
+      if (terminalClosed) return;
+      if (!existsSync(loadedPath)) {
+        setTimeout(startRunBoundOnceLoaded, 5);
+        return;
+      }
+      clearTimeout(timer);
+      timer = setTimeout(boundReached(''), input.boundMilliseconds);
+    };
+    startRunBoundOnceLoaded();
     if (input.streamed !== undefined) {
       streamer = await startedStreamer(child, input.streamed, {
         gate: gatePath,
