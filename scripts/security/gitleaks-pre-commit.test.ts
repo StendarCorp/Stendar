@@ -393,7 +393,7 @@ describe('gitleaks config', () => {
     ).toBe(0);
   });
 
-  it('allows the canonical fixture in an absolute tracked-tree directory scan', () => {
+  it('allows the canonical fixture at its canonical path under an absolute directory scan root', () => {
     expect(
       scanCredentialFixture({
         path: 'control/tests/dispatcher-interface.test.ts',
