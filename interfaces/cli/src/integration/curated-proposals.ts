@@ -42,7 +42,12 @@ import {
   text,
 } from './curated-support.js';
 import { automationRequested } from './login-passphrase.js';
-import { checkWith, InvocationOutcomeUnknown } from './outcome-unknown.js';
+import {
+  advising,
+  checkState,
+  InvocationOutcomeUnknown,
+  lostAnswerReport,
+} from './outcome-unknown.js';
 import {
   approvalPrompt,
   proposalTerms,
@@ -865,8 +870,13 @@ const reviewProposals = (
       const reviewed = yield* reviewOne(runtime, connection, shown).pipe(
         Effect.catchIf(
           (cause): cause is InvocationOutcomeUnknown => cause instanceof InvocationOutcomeUnknown,
-          (unknown) => Effect.succeed({ kind: 'outcome-unknown', unknown } as const),
+          (unknown) =>
+            Effect.sync(
+              () =>
+                ({ kind: 'outcome-unknown', unknown, lost: lostAnswerReport(unknown) }) as const,
+            ),
         ),
+        advising({ advise: () => checkState(`stendar actions show ${shown.actionId}`) }),
         Effect.catchIf(sessionRejected, () =>
           Effect.succeed({ kind: 'stopped', reason: 'session_rejected' } as const),
         ),
@@ -878,11 +888,7 @@ const reviewProposals = (
       );
       if (reviewed.kind === 'outcome-unknown') {
         runtime.stderr.write(stoppedLine(`The outcome for ${shown.actionId} is unknown.`));
-        return reportOutcomeUnknown(
-          runtime,
-          reviewed.unknown,
-          checkWith(`stendar actions show ${shown.actionId}`),
-        );
+        return reportOutcomeUnknown(runtime, reviewed.unknown, reviewed.lost);
       }
       if (reviewed.kind === 'answer-unclear') {
         runtime.stderr.write(

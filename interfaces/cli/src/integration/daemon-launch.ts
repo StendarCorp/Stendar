@@ -285,7 +285,7 @@ const awaitReadiness = (
     ),
   );
 
-const probeSocket = (socketPath: string): Effect.Effect<boolean> =>
+export const probeSocket = (socketPath: string): Effect.Effect<boolean> =>
   Effect.callback((resume, signal) => {
     const socket = connect(socketPath);
     let settled = false;

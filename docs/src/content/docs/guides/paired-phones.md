@@ -178,4 +178,4 @@ The command closes every relay connection, ends any open pairing, and deletes th
 
 ## When an answer is lost
 
-When the daemon answers `500 MALFORMED_RESPONSE` or `503 REQUEST_TIMEOUT`, or the connection is lost after Stendar sent a change, `stendar relay enable`, `disable`, `pair`, `devices rename` and `devices revoke` print `outcome-unknown` and exit `6`. The change may still complete. Check it with `stendar relay status` before you run the command again.
+When the daemon answers `500 MALFORMED_RESPONSE` or `503 REQUEST_TIMEOUT`, or the connection is lost after Stendar sent a change, `stendar relay enable`, `disable`, `pair`, `devices rename` and `devices revoke` print `outcome-unknown` and exit `6`. The change may still complete. Check it with `stendar relay status`. Do not run the command again while the change may still complete.

@@ -12,7 +12,7 @@ import {
   integer,
   record,
   type RecordValue,
-  reportOutcomeUnknownEnvelope,
+  reportingLostAnswersFor,
   resultExitCode,
   secretFd,
   succeededOrReported,
@@ -21,10 +21,11 @@ import {
 } from './curated-support.js';
 import { consentRefusalText, type ConsentOutcome } from './consent-prompt.js';
 import {
-  checkWith,
+  checkState,
   outcomeUnknownAfter,
   outcomeUnknownStatement,
-  InvocationOutcomeUnknown,
+  lostAnswerReport,
+  type InvocationOutcomeUnknown,
 } from './outcome-unknown.js';
 import { integrationExitCodes, type NotPromise } from './execute.js';
 import type { SecretRead } from './secret-input.js';
@@ -582,7 +583,7 @@ const unconfirmed = (
     connection: { lastRequestId: () => input.lostRequestId },
   });
   runtime.stderr.write(
-    `${outcomeUnknownStatement(input.unknown, { check: checkWith('stendar messaging status') })}\n`,
+    `${outcomeUnknownStatement(input.unknown, { advice: lostAnswerReport(input.unknown).advice })}\n`,
   );
   return exitCode;
 };
@@ -742,16 +743,5 @@ export const runMessagingCommand = (
   runtime: MessagingRuntime,
 ): Effect.Effect<number, unknown> =>
   runMessaging(command, runtime).pipe(
-    Effect.catch((cause) =>
-      cause instanceof InvocationOutcomeUnknown
-        ? Effect.sync(() =>
-            reportOutcomeUnknownEnvelope(
-              runtime,
-              runtime.connection,
-              cause,
-              checkWith('stendar messaging status'),
-            ),
-          )
-        : Effect.fail(cause),
-    ),
+    reportingLostAnswersFor(runtime, { advise: () => checkState('stendar messaging status') }),
   );

@@ -9,7 +9,7 @@ import {
 } from '../src/integration/curated.js';
 import { registerActionsCommands } from '../src/integration/curated-actions.js';
 import { failureEnvelope } from './failure-envelope.js';
-import { checkWith, failingAt, operationRecover, outcomeUnknownCases } from './outcome-unknown.js';
+import { checkWith, failingAt, outcomeUnknownCases } from './outcome-unknown.js';
 
 const actionId = `act_${'7'.repeat(32)}`;
 
@@ -344,7 +344,7 @@ const stateChangingActionsCommands = [
     command: 'actions cancel',
     argv: ['actions', 'cancel', actionId],
     write: 'action.cancel',
-    next: operationRecover,
+    next: checkWith(`stendar actions show ${actionId}`),
     answers: {},
   },
   {

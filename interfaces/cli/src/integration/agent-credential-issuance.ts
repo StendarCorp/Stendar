@@ -13,7 +13,7 @@ import {
   output,
   record,
   refused,
-  reportOutcomeUnknownEnvelope,
+  reportingLostAnswersFor,
   revealIssuanceSecret,
   succeededOrReported,
   text,
@@ -26,11 +26,11 @@ import {
 } from './listed-credentials.js';
 import { integrationExitCodes } from './execute.js';
 import {
-  challengeLifetimeText,
-  credentialReceiptSteps,
+  advising,
   InvocationOutcomeUnknown,
   outcomeUnknownAfter,
   outcomeUnknownStatement,
+  type LostAnswerAdvice,
 } from './outcome-unknown.js';
 import {
   setupLockPath,
@@ -126,15 +126,18 @@ export const revoke = (
         unknown === undefined ? { kind: 'revoke-failed' } : { kind: 'revoke-unknown', unknown },
       );
     }),
+    advising({ advise: () => revokeAdvice(credentialId) }),
   );
+
+const revokeAdvice = (credentialId: string): LostAnswerAdvice => ({
+  kind: 'revoke-if-listed',
+  credentialId,
+});
 
 export const revokeMayStillComplete = (
   revocation: Extract<RevokeOutcome, { readonly kind: 'revoke-unknown' }>,
   credentialId: string,
-): string =>
-  outcomeUnknownStatement(revocation.unknown, {
-    check: `If stendar credential list still lists ${credentialId}, revoke it with: stendar credential revoke ${credentialId}.`,
-  });
+): string => outcomeUnknownStatement(revocation.unknown, { advice: revokeAdvice(credentialId) });
 
 export const failure = (
   runtime: CuratedOutput,
@@ -431,29 +434,32 @@ const issueUnderLock = (
     });
   });
 
-const lostIssuanceCheck = (issuance: AgentIssuance, unknown: InvocationOutcomeUnknown): string => {
-  const rerun = issuance.rerun;
-  const createdRequestId = unknown.createdRequestId;
-  if (createdRequestId === undefined) {
-    return `No file was written, and this command sent no accept, so no credential was issued. Check whether it created a request with: stendar requests list. If it shows a pending request to issue a credential that this command created just now, reject it with: stendar requests decide <request-id> --reject. Run ${rerun} again only once no such request is pending.`;
+const lostIssuanceCheck = (
+  issuance: AgentIssuance,
+  unknown: InvocationOutcomeUnknown,
+): LostAnswerAdvice => {
+  const { known } = unknown;
+  switch (known.kind) {
+    case 'issued-credential':
+      return { kind: 'issued-credential', credentialId: known.credentialId };
+    case 'created-request':
+      return {
+        kind: 'agent-credential',
+        rerun: issuance.rerun,
+        stage:
+          unknown.credentialRequestId === undefined
+            ? { kind: 'created', requestId: known.requestId }
+            : { kind: 'accepting', requestId: known.requestId },
+      };
+    case 'lost-create':
+      return { kind: 'agent-credential', rerun: issuance.rerun, stage: { kind: 'lost-create' } };
+    case 'enrollment-request':
+    case 'none':
+      return { kind: 'unnamed-state' };
+    default:
+      return known satisfies never;
   }
-  if (unknown.credentialRequestId === undefined) {
-    return `No file was written. This command created request ${createdRequestId} and sent no accept, so no credential was issued. Do not run ${rerun} again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${createdRequestId}. If it is still pending, reject it with: stendar requests decide ${createdRequestId} --reject. Run ${rerun} again only once the request is rejected.`;
-  }
-  return `No file was written. This command created request ${createdRequestId}, and the change can still complete for up to ${challengeLifetimeText}, while the decision challenge for this request lives. Do not run ${rerun} again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${createdRequestId}. If it is still pending, reject it with: stendar requests decide ${createdRequestId} --reject. If it was accepted, it issued an agent credential whose secret this command did not write. ${credentialReceiptSteps(createdRequestId)} Run ${rerun} again only once the request is rejected or that credential is revoked.`;
 };
-
-export const reportOutcomeUnknownWith =
-  (
-    runtime: CuratedOutput & { readonly connection: CuratedConnection },
-    check: (unknown: InvocationOutcomeUnknown) => string,
-  ) =>
-  (cause: unknown): Effect.Effect<number, unknown> =>
-    cause instanceof InvocationOutcomeUnknown
-      ? Effect.sync(() =>
-          reportOutcomeUnknownEnvelope(runtime, runtime.connection, cause, check(cause)),
-        )
-      : Effect.fail(cause);
 
 export const runAgentCredentialIssuance = <Store extends CredentialStore>(
   issuance: AgentIssuance,
@@ -464,8 +470,6 @@ export const runAgentCredentialIssuance = <Store extends CredentialStore>(
   withCredentialStore(issuance, runtime, makeStore, (store, previous) =>
     issueUnderLock(issuance, runtime, store, previous, (issued) => finish(issued, store)),
   ).pipe(
-    Effect.catch(
-      reportOutcomeUnknownWith(runtime, (unknown) => lostIssuanceCheck(issuance, unknown)),
-    ),
+    reportingLostAnswersFor(runtime, { advise: (unknown) => lostIssuanceCheck(issuance, unknown) }),
     exitingOnTermination,
   );

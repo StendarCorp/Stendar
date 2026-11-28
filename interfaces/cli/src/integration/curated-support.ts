@@ -41,7 +41,11 @@ import {
 import { isTerminalOutput } from './terminal-terms.js';
 import {
   InvocationOutcomeUnknown,
+  knowing,
   outcomeUnknownResult,
+  reportingLostAnswers,
+  type LostAnswerReport,
+  type LostAnswerReporting,
   outcomeUnknownStatement,
 } from './outcome-unknown.js';
 import { outputDescriptorWritable, readOpenedFile } from './secret-input.js';
@@ -242,12 +246,11 @@ export const malformed = (runtime: CuratedOutput): number => {
 export const reportOutcomeUnknown = (
   runtime: CuratedOutput,
   unknown: InvocationOutcomeUnknown,
-  check: string,
-  requestId?: string,
+  { advice, requestId }: LostAnswerReport,
 ): number => {
   output(runtime, outcomeUnknownResult(unknown, requestId === undefined ? {} : { requestId }));
   runtime.stderr.write(
-    `${outcomeUnknownStatement(unknown, { check, ...(requestId === undefined ? {} : { requestId }) })}\n`,
+    `${outcomeUnknownStatement(unknown, { advice, ...(requestId === undefined ? {} : { requestId }) })}\n`,
   );
   return integrationExitCodes.outcomeUnknown;
 };
@@ -267,17 +270,25 @@ export const writeCommandResults = (
   }
 };
 
+export const reportingLostAnswersFor = (
+  runtime: CuratedOutput & { readonly connection: Pick<CuratedConnection, 'lastRequestId'> },
+  reporting: LostAnswerReporting,
+) =>
+  reportingLostAnswers(reporting, (unknown, lost) =>
+    reportOutcomeUnknownEnvelope(runtime, runtime.connection, unknown, lost),
+  );
+
 export const reportOutcomeUnknownEnvelope = (
   runtime: CuratedOutput,
   connection: Pick<CuratedConnection, 'lastRequestId'>,
   unknown: InvocationOutcomeUnknown,
-  check: string,
+  lost: LostAnswerReport,
 ): number => {
   const printed: string[] = [];
   const exitCode = reportOutcomeUnknown(
     { stdout: { write: (line: string) => printed.push(line) }, stderr: runtime.stderr },
     unknown,
-    check,
+    lost,
   );
   writeCommandResults(runtime.stdout, { printed, exitCode, connection });
   return exitCode;
@@ -494,8 +505,7 @@ const decideRequest = (
       {
         succeeded: Effect.succeed,
         refused: commandReports.refused,
-        outcomeUnknown: (unknown) =>
-          Effect.fail(issuesCredential ? unknown.withCredentialRequest(requestId) : unknown),
+        outcomeUnknown: Effect.fail,
       },
       outcome === 'accepted' ? CONTROL_CHANGE_ACCEPT_OPERATION : 'authority.decision.decline',
       {
@@ -509,7 +519,7 @@ const decideRequest = (
         challenge: challenge.challenge,
         signature,
       },
-    );
+    ).pipe(knowing(issuesCredential ? { credentialRequestId: requestId } : {}));
   });
 
 export type ControlChangeAcceptance =
@@ -528,13 +538,15 @@ export const createAndAcceptControlChange = (
 ): Effect.Effect<ControlChangeAcceptance, unknown> =>
   Effect.gen(function* () {
     const identity = durableIdentity(input.keyPrefix);
+    const lostCreate =
+      input.proposal.kind === 'issue_credential' ? 'credential-request' : 'control-change';
     const created = yield* changeState(
       connection,
       succeededOrReported,
       'authority.control-change.create',
       { ...identity, proposal: input.proposal },
       identity,
-    );
+    ).pipe(knowing({ known: { kind: 'lost-create', create: lostCreate } }));
     const result = record(created);
     if (result !== undefined && result.kind !== 'accepted') return { kind: 'rejected', result };
     const request = record(result?.request);
@@ -549,11 +561,7 @@ export const createAndAcceptControlChange = (
     const decision = yield* decideRequest(connection, request, {
       outcome: 'accepted',
       basis: new CreatedByThisCommand(requestId),
-    }).pipe(
-      Effect.mapError((cause) =>
-        cause instanceof InvocationOutcomeUnknown ? cause.withCreatedRequest(requestId) : cause,
-      ),
-    );
+    }).pipe(knowing({ known: { kind: 'created-request', requestId } }));
     return { kind: 'decided', requestId, decision };
   });
 
@@ -573,7 +581,10 @@ export const revealIssuanceSecret = (
     },
     'authority.issuance-secret.reveal',
     { credentialId },
-  ).pipe(Effect.catch(() => Effect.succeed(undefined)));
+  ).pipe(
+    knowing({ known: { kind: 'issued-credential', credentialId } }),
+    Effect.catch(() => Effect.succeed(undefined)),
+  );
 
 export const refused = (runtime: CuratedOutput, result: RecordValue): number => {
   const issues = FieldIssueWireSchema.array().default([]).safeParse(result.fieldIssues);

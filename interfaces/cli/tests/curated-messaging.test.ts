@@ -206,7 +206,7 @@ const droppedConnection = {
 };
 
 const unconfirmedReport = (operationId: string, lead: LostAnswerLead): string =>
-  `${lead(operationId)}, so the change may still complete. Check whether it took effect with: stendar messaging status. Run the command again only if it did not.`;
+  `${lead(operationId)}, so the change may still complete. Check whether it took effect with: stendar messaging status.`;
 
 const lastLine = (stdout: string): unknown => JSON.parse(stdout.trim().split('\n').at(-1) ?? '');
 

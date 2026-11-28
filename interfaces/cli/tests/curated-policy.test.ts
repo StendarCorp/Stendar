@@ -17,7 +17,7 @@ import {
   createdRequestId,
   decideCreatedRequest,
   failingAt,
-  operationRecover,
+  lostRequest,
   outcomeUnknownCases,
 } from './outcome-unknown.js';
 import { matching } from '../../../tests/matchers.js';
@@ -471,7 +471,7 @@ const stateChangingPolicyCommands = [
     command: 'policy request',
     argv: ['policy', 'request', '--file', documentFile(JSON.stringify(policyDocument))],
     write: 'authority.control-change.create',
-    next: operationRecover,
+    next: lostRequest(),
     answers: { 'authority.policy.read': currentPolicy(1) },
   },
   {
