@@ -8,22 +8,25 @@ import {
   MessagingChannelIdSchema,
   MessagingDecisionSettingsSchema,
   PairedPhoneNameSchema,
-  PairedPhoneSasSchema,
   RELAY_DEVICE_RENAME_OPERATION,
   RELAY_DEVICE_REVOKE_OPERATION,
   RELAY_DISABLE_OPERATION,
   RELAY_ENABLE_OPERATION,
   RELAY_PAIRING_CANCEL_OPERATION,
-  RELAY_PAIRING_CONFIRM_OPERATION,
   RELAY_PAIRING_READ_OPERATION,
+  RELAY_PAIRING_CONFIRM_HANDSHAKE_MILLISECONDS,
   RELAY_PAIRING_START_OPERATION,
+  RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS,
   RELAY_STATUS_READ_OPERATION,
   RelayUrlSchema,
+  TERMINAL_CODE_ATTEMPTS,
+  TerminalCodeSchema,
   type MessagingChannelId,
   type MessagingDecisionSettings,
   type PairedPhoneName,
+  type RelayPairingView,
 } from '@stendar/control/authority/messaging';
-import { consentRefusalText, type ConsentOutcome } from './consent-prompt.js';
+import type { ConsentOutcome } from './consent-prompt.js';
 import {
   changeDecisionSettings,
   decisionSettingsOf,
@@ -52,7 +55,7 @@ import {
 import { listedChannels, type MessagingConsentStep } from './curated-messaging.js';
 import { checkState } from './outcome-unknown.js';
 import type { SecretRead } from './secret-input.js';
-import { escaped, joined, literal } from './terminal-terms.js';
+import { literal } from './terminal-terms.js';
 
 export type RelayAdmissionKind = 'shared-secret' | 'admission-token';
 
@@ -102,7 +105,8 @@ export interface RelayRuntime {
 }
 
 const defaultPhoneName = 'Phone';
-const pairingReadMilliseconds = 1_000;
+const pairingReadMilliseconds = RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS / 5;
+const finishingMilliseconds = 2 * RELAY_PAIRING_CONFIRM_HANDSHAKE_MILLISECONDS;
 const rejectedExitCode = 2;
 const protocolErrorExitCode = 3;
 const lightOnDark = '\u001b[97;40m';
@@ -241,7 +245,7 @@ export const registerRelayCommands = (
   bind(
     relay
       .command('pair')
-      .description('Pair a phone: show a one-time link and confirm the six digits')
+      .description('Pair a phone: show a one-time link, then a code to type on the phone')
       .option('--name <name>')
       .option('--secret-fd <fd>'),
     (options) => {
@@ -397,9 +401,41 @@ const showLink = (runtime: RelayRuntime, link: string, expiresAt: string): void 
 };
 
 type FollowedPairing =
-  | { readonly kind: 'awaiting_confirmation'; readonly sas: string }
+  | { readonly kind: 'paired'; readonly channelId: MessagingChannelId }
+  | { readonly kind: 'malformed' }
   | { readonly kind: 'ended'; readonly result: RecordValue }
-  | { readonly kind: 'expired' };
+  | { readonly kind: 'expired'; readonly unsettled: boolean };
+
+type ShownCode = Pick<
+  Extract<RelayPairingView, { readonly kind: 'awaiting_code' }>,
+  'code' | 'attemptsLeft'
+>;
+
+const codeOf = (
+  read: RecordValue,
+): { readonly kind: 'shown'; readonly shown: ShownCode } | { readonly kind: 'malformed' } => {
+  const code = TerminalCodeSchema.safeParse(read.code);
+  const attemptsLeft = integer(read.attemptsLeft);
+  return code.success && attemptsLeft !== undefined
+    ? { kind: 'shown', shown: { code: code.data, attemptsLeft } }
+    : { kind: 'malformed' };
+};
+
+const tries = (attemptsLeft: number): string =>
+  attemptsLeft === 1 ? '1 try left' : `${attemptsLeft} tries left`;
+
+const showCode = (runtime: RelayRuntime, shown: ShownCode, before: ShownCode | undefined): void => {
+  if (before === undefined) {
+    runtime.stderr.write(
+      `The phone connected. Type this code on the phone: ${shown.code.slice(0, 3)} ${shown.code.slice(3)}\nPairing ends after ${TERMINAL_CODE_ATTEMPTS} wrong codes.\n`,
+    );
+  }
+  if (shown.attemptsLeft < (before?.attemptsLeft ?? TERMINAL_CODE_ATTEMPTS)) {
+    runtime.stderr.write(
+      `The phone sent a wrong code, ${tries(shown.attemptsLeft)}. If you did not type it, press Ctrl+C. Stendar stops taking codes for this pairing within ${String(RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS / 1000)} seconds of this command stopping.\n`,
+    );
+  }
+};
 
 const follow = (
   runtime: RelayRuntime,
@@ -408,38 +444,39 @@ const follow = (
 ): Effect.Effect<FollowedPairing, unknown> =>
   Effect.gen(function* () {
     const pause = runtime.pause ?? ((milliseconds: number) => Effect.sleep(milliseconds));
-    while (runtime.now() < expiresAt) {
+    let shown: ShownCode | undefined;
+    let open = true;
+    let overtime = false;
+    for (;;) {
+      const now = runtime.now();
+      if (now >= expiresAt && (!open || now >= expiresAt + finishingMilliseconds)) break;
       const read = yield* invoke(runtime, RELAY_PAIRING_READ_OPERATION, { pairingId });
-      if (read?.kind !== 'waiting') {
-        const sas = PairedPhoneSasSchema.safeParse(read?.sas);
-        if (read?.kind === 'awaiting_confirmation' && sas.success) {
-          return { kind: 'awaiting_confirmation' as const, sas: sas.data };
+      if (read?.kind === 'finishing' && now >= expiresAt && !overtime) {
+        overtime = true;
+        runtime.stderr.write(
+          'The pairing link expired while Stendar was finishing the pairing. Waiting up to 1 minute for Stendar to say how it ended.\n',
+        );
+      }
+      if (read?.kind === 'awaiting_code') {
+        const current = codeOf(read);
+        if (current.kind === 'malformed') return { kind: 'malformed' as const };
+        showCode(runtime, current.shown, shown);
+        shown = current.shown;
+      } else if (read?.kind !== 'waiting' && read?.kind !== 'finishing') {
+        const channelId = MessagingChannelIdSchema.safeParse(read?.channelId);
+        if (read?.kind === 'paired' && channelId.success) {
+          return { kind: 'paired' as const, channelId: channelId.data };
         }
         return { kind: 'ended' as const, result: read ?? { kind: 'unknown' } };
       }
-      yield* pause(Math.max(1, Math.min(pairingReadMilliseconds, expiresAt - runtime.now())));
+      open = read?.kind !== 'waiting';
+      const left = expiresAt - runtime.now();
+      yield* pause(
+        left > 0 ? Math.max(1, Math.min(pairingReadMilliseconds, left)) : pairingReadMilliseconds,
+      );
     }
-    return { kind: 'expired' as const };
+    return { kind: 'expired' as const, unsettled: open };
   });
-
-const digitsMatch = (runtime: RelayRuntime, sas: string): Effect.Effect<boolean> =>
-  Effect.map(
-    runtime.confirmSteps([
-      {
-        kind: 'yes-no',
-        prompt: joined(
-          literal('The terminal shows '),
-          escaped(`${sas.slice(0, 3)} ${sas.slice(3)}`),
-          literal('. Does the phone show the same six digits? [y/N] '),
-        ),
-      },
-    ]),
-    (answer) => {
-      if (answer === 'confirmed') return true;
-      if (answer !== 'declined') runtime.stderr.write(`${consentRefusalText(answer)}\n`);
-      return false;
-    },
-  );
 
 const cancelled = (
   runtime: RelayRuntime,
@@ -459,12 +496,12 @@ const pair = (
   Effect.gen(function* () {
     if (!runtime.interactive) {
       runtime.stderr.write(
-        'Pairing needs a terminal where you can compare the six digits that the phone shows.\n',
+        'Pairing needs a terminal that shows you the code to type on the phone.\n',
       );
       line(runtime, { kind: 'command-failed', code: 'CONFIRMATION_REQUIRED' });
       return rejectedExitCode;
     }
-    const started = yield* invoke(runtime, RELAY_PAIRING_START_OPERATION, {});
+    const started = yield* invoke(runtime, RELAY_PAIRING_START_OPERATION, { name: command.name });
     const pairingId = text(started?.pairingId);
     const link = text(started?.link);
     const expiresAt = text(started?.expiresAt);
@@ -481,8 +518,14 @@ const pair = (
     showLink(runtime, link, expiresAt);
     const followed = yield* exitingOnTermination(follow(runtime, pairingId, Date.parse(expiresAt)));
     switch (followed.kind) {
-      case 'expired':
+      case 'expired': {
+        if (followed.unsettled) {
+          runtime.stderr.write(
+            `Stendar did not say how the pairing ended. Run \`stendar relay devices list\`, and if it lists a phone named ${command.name} that you did not pair, revoke it.\n`,
+          );
+        }
         return yield* cancelled(runtime, pairingId, 'pairing-expired');
+      }
       case 'ended':
         line(
           runtime,
@@ -490,22 +533,24 @@ const pair = (
             ? { kind: 'pairing-ended', pairingId, reason: followed.result.reason }
             : followed.result,
         );
+        if (followed.result.reason === 'wrong_code') {
+          runtime.stderr.write(
+            `The phone sent a wrong code ${String(TERMINAL_CODE_ATTEMPTS)} times, so Stendar ended the pairing and stored no phone. If you did not type them, someone else opened the link. Run stendar relay pair again to pair your phone.\n`,
+          );
+        }
+        if (followed.result.reason === 'phone_kept') {
+          runtime.stderr.write(
+            `The pairing failed after Stendar stored the phone, and Stendar could not remove it. Run \`stendar relay devices list\` and revoke the phone named ${command.name}.\n`,
+          );
+        }
         return rejectedExitCode;
-      case 'awaiting_confirmation':
-        break;
+      case 'paired':
+        line(runtime, { kind: 'paired', channelId: followed.channelId });
+        return 0;
+      case 'malformed':
+        yield* invoke(runtime, RELAY_PAIRING_CANCEL_OPERATION, { pairingId });
+        return malformedResponse(runtime);
     }
-    if (!(yield* digitsMatch(runtime, followed.sas))) {
-      return yield* cancelled(runtime, pairingId, 'declined');
-    }
-    return printed(
-      runtime,
-      yield* invoke(runtime, RELAY_PAIRING_CONFIRM_OPERATION, {
-        pairingId,
-        sas: followed.sas,
-        name: command.name,
-      }),
-      new Set(['paired']),
-    );
   });
 
 type ActivePhoneRead =

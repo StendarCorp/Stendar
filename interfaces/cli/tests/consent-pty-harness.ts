@@ -40,15 +40,17 @@ import {
 } from '../src/integration/login-passphrase.ts';
 import { preparatoryCalls } from './consent-inventory.ts';
 import {
+  harnessLoaded,
   heldMarker,
   holdSignal,
-  naturalExit,
   holdUntilReleased,
   streamedInputArgument,
   streamingStartsMarker,
   streamingStopsMarker,
   widenQuietWindowWhenStreamed,
 } from './pty-driver.ts';
+
+harnessLoaded();
 
 const consentSites = [
   'emergency',
@@ -64,7 +66,6 @@ const consentSites = [
   'telegram-connect',
   'telegram-decisions',
   'relay-decisions',
-  'relay-pair',
   'login-marker',
   'setup-route',
   'setup-recovery-codes',
@@ -79,7 +80,9 @@ type ConsentSite = (typeof consentSites)[number];
 const [siteArgument, reportPath, inputArgument] = process.argv.slice(2);
 widenQuietWindowWhenStreamed();
 const site = consentSites.find((candidate) => candidate === siteArgument);
-if (site === undefined || reportPath === undefined) process.exit(2);
+if (site === undefined || reportPath === undefined) {
+  throw new Error(`usage: consent-pty-harness.ts ${consentSites.join('|')} <report path>`);
+}
 
 const requestId = `ccr_${'a'.repeat(32)}`;
 const bindingId = `con_${'b'.repeat(32)}`;
@@ -88,7 +91,6 @@ const revisionDigest = 'a'.repeat(64);
 const botTokenFd = 7;
 const actionId = `act_${'c'.repeat(32)}`;
 const planDigest = 'b'.repeat(64);
-const pairingId = `rpr_${'d'.repeat(32)}`;
 const issuedCredentialId = `ncr_${'1'.repeat(32)}`;
 
 const decisionMaterial: DecisionMaterial = {
@@ -379,24 +381,6 @@ const answers = (operationId: string): unknown => {
       return { kind: 'cancelled', channelId, version: 3 };
     case 'messaging.channel.decision-settings.change':
       return { kind: 'changed', channelId, version: 4 };
-    case 'relay.pairing.start':
-      return {
-        kind: 'started',
-        pairingId,
-        link: `https://relay.example.test/#${'Ab0_-c9Z'.repeat(28)}`,
-        expiresAt: new Date(Date.now() + 600_000).toISOString(),
-      };
-    case 'relay.pairing.read':
-      return {
-        kind: 'awaiting_confirmation',
-        pairingId,
-        expiresAt: new Date(Date.now() + 600_000).toISOString(),
-        sas: '042817',
-      };
-    case 'relay.pairing.confirm':
-      return { kind: 'paired', channelId };
-    case 'relay.pairing.cancel':
-      return { kind: 'cancelled' };
     default:
       throw new Error(`unexpected operation ${operationId}`);
   }
@@ -714,13 +698,6 @@ const exitCodeOf = (current: ConsentSite): Promise<number> => {
           messagingRuntime(integrationRuntime, connection),
         ),
       );
-    case 'relay-pair':
-      return Effect.runPromise(
-        runRelayCommand(
-          { kind: 'relay-pair', name: 'Phone' },
-          relayRuntime(integrationRuntime, connection),
-        ),
-      );
     case 'relay-decisions':
       return Effect.runPromise(
         runRelayCommand(
@@ -789,5 +766,4 @@ const reported = (exitCode: number): void => {
 };
 
 reported(await exitCodeOf(site));
-if (process.env.STENDAR_HARNESS_EXIT === naturalExit) process.exitCode = 0;
-else process.exit(0);
+process.exitCode = 0;

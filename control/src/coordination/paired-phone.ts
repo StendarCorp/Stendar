@@ -135,7 +135,7 @@ export interface PairedPhonePrograms extends PairedPhoneReadPort {
   }) => Effect.Effect<RelayDisableResult, StorageTransactionError>;
   readonly recordPairingAudit: (input: {
     readonly humanId: HumanId;
-    readonly event: 'started' | 'cancelled';
+    readonly event: 'started' | 'cancelled' | 'wrong_code';
     readonly pairingId: string;
     readonly expiresAt: string;
   }) => Effect.Effect<void, StorageTransactionError>;
@@ -192,6 +192,12 @@ type RecoveryOutcome = 'applied' | 'removed' | 'failed' | 'skipped';
 type AuditEvent = (typeof MESSAGING_AUDIT_EVENTS)[keyof typeof MESSAGING_AUDIT_EVENTS];
 
 const removalFailureMessage = 'relay credential removal failed; startup recovery will retry it';
+
+const pairingAuditEvents = {
+  started: MESSAGING_AUDIT_EVENTS.pairingStarted,
+  cancelled: MESSAGING_AUDIT_EVENTS.pairingCancelled,
+  wrong_code: MESSAGING_AUDIT_EVENTS.pairingWrongCode,
+} as const;
 
 const removableBeforeDeletion = (record: RelaySecretEffectRecord): boolean =>
   (record.kind === 'import' && record.state === 'abandoned') ||
@@ -729,10 +735,7 @@ export const makePairedPhonePrograms = (
         requireTrustedTime: false,
         write: (context, { recordedAt, appendAudit }) => {
           audit(appendAudit, context, {
-            eventType:
-              event === 'started'
-                ? MESSAGING_AUDIT_EVENTS.pairingStarted
-                : MESSAGING_AUDIT_EVENTS.pairingCancelled,
+            eventType: pairingAuditEvents[event],
             actorId: humanId,
             evidence: { pairingId, expiresAt },
             recordedAt,

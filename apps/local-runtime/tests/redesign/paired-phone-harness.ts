@@ -3,6 +3,8 @@ import { Socket } from 'node:net';
 import { ConsoleLogger } from '@stendar/core';
 import {
   encodePhoneMessage,
+  encodeTerminalCodeEntry,
+  PAIRED_PHONE_PROTOCOL_VERSION,
   pairedPhonePrologue,
   parsePairingLink,
   parseRuntimeMessage,
@@ -198,10 +200,19 @@ const receiveMessage = async (
 export interface PairingPhone {
   readonly code: PairingCode;
   readonly staticKey: StaticKey;
-  readonly sas: string;
   readonly socket: PhoneSocket;
   readonly nextMessage: () => Promise<RuntimeMessage | { readonly kind: 'unreadable' }>;
+  readonly sendSealed: (text: string) => Promise<void>;
+  readonly enterCode: (code: string) => Promise<void>;
 }
+
+const sealedSender =
+  (socket: PhoneSocket, session: Session) =>
+  async (text: string): Promise<void> => {
+    const sealed = await session.seal(new TextEncoder().encode(text));
+    if (sealed.kind !== 'sealed') throw new Error('the pairing session closed');
+    socket.send(sealed.frame);
+  };
 
 export const pairingCodeOf = (link: string): PairingCode => {
   const parsed = parsePairingLink(link);
@@ -260,12 +271,21 @@ export const pairPhone = async (
   }
   registered.socket.send(established.frame);
   const { session } = established;
+  const sendSealed = sealedSender(registered.socket, session);
   return {
     code,
     staticKey,
-    sas: established.sas,
     socket: registered.socket,
     nextMessage: () => receiveMessage(registered.socket, session),
+    sendSealed,
+    enterCode: (entered) =>
+      sendSealed(
+        encodeTerminalCodeEntry({
+          version: PAIRED_PHONE_PROTOCOL_VERSION,
+          type: 'terminal-code',
+          code: entered,
+        }),
+      ),
   };
 };
 

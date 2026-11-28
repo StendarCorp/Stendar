@@ -46,7 +46,7 @@ The page loads only its own files and connects only to its relay's WebSocket. It
 
 `stendar relay pair` shows a pairing link, the relay's page URL with the pairing code in its fragment. A browser never sends the fragment, so the relay host never receives the code. The page refuses a link made for another relay and names that relay's host.
 
-When the person taps Pair, the page drops the code from the address bar and asks the browser for persistent storage. It makes the phone's X25519 key as a non-extractable `CryptoKey`, runs the pairing handshake on the pairing mailbox, and shows the six digits the handshake derives. The person compares them with the terminal and answers there. Stendar then sends the phone its permanent mailbox, and the page stores the pairing in IndexedDB:
+When the person taps Pair, the page drops the code from the address bar and asks the browser for persistent storage. It makes the phone's X25519 key as a non-extractable `CryptoKey`, runs the pairing handshake on the pairing mailbox, and asks for the six-digit code that the terminal shows. It sends the code to Stendar sealed on the pairing channel. Stendar refuses a wrong code with the tries left, and the page asks again. When the code matches, Stendar sends the phone its permanent mailbox, and the page stores the pairing in IndexedDB:
 
 - the relay URL and Stendar's static public key,
 - the phone's permanent device token and the runtime token hash,
@@ -59,7 +59,7 @@ After pairing, and each time it opens, the page joins its permanent mailbox and 
 
 When the page holds a pairing and opens at a link that it did not pair with, it keeps running that pairing. For a new link it offers to pair with the link instead. For a link made for another relay it names that relay.
 
-When the browser cleared the page storage, or the page holds a record that it cannot use, the page says that the key is gone, whether or not it opens at a link. It tells the person to revoke the old phone with `stendar relay devices revoke <channel ID>` and pair again. When pairing fails after the six digits showed, Stendar may count the phone as paired, so the page gives the same advice.
+When the browser cleared the page storage, or the page holds a record that it cannot use, the page says that the key is gone, whether or not it opens at a link. It tells the person to revoke the old phone with `stendar relay devices revoke <channel ID>` and pair again. When pairing fails after the page sent a code, Stendar may count the phone as paired, so the page gives the same advice.
 
 ## Passkey
 

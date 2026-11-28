@@ -1492,7 +1492,7 @@ describe('client protocol integration commands', () => {
         '  received = Buffer.concat([received, chunk]);',
         '  if (received.includes(13) || received.includes(10)) break;',
         '}',
-        `process.exit(received.includes(Buffer.from(${JSON.stringify(passphrase)})) ? 0 : 2);`,
+        `process.exitCode = received.includes(Buffer.from(${JSON.stringify(passphrase)})) ? 0 : 2;`,
       ].join('\n'),
     );
     try {
@@ -4199,7 +4199,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       provedBy: {
         file: 'curated-relay.test.ts',
         title:
-          'reports a lost answer to $write as outcome-unknown that may still complete, names stendar relay status as the check, and exits 6',
+          'reports a lost answer to relay.pairing.start as outcome-unknown that may still complete, names stendar relay status as the check, and exits 6',
       },
     },
     'relay devices list': read,

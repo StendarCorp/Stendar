@@ -41,5 +41,3 @@ const reported =
     : { ...read, open: descriptorOpen() };
 if (read.kind === 'unlock') read.bytes.fill(0);
 process.stdout.write(`${JSON.stringify(reported)}\n`);
-const abortSurfacingDelayMilliseconds = 250;
-setTimeout(() => process.exit(0), abortSurfacingDelayMilliseconds);

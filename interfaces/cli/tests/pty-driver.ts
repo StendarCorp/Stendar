@@ -80,7 +80,6 @@ export interface PtyRun {
   readonly terminalModeAfterExit?: string;
 }
 
-export const naturalExit = 'natural';
 export const harnessTerminalQuietMilliseconds = 500;
 
 export const releasedByVariable = 'STENDAR_HARNESS_RELEASED_BY';
@@ -110,6 +109,18 @@ export const holdUntilReleased = (): void => {
     Atomics.wait(pause, 0, 0, 1);
   }
 };
+
+const loadedAtVariable = 'STENDAR_HARNESS_LOADED_AT';
+
+export const harnessLoaded = (): void => {
+  const loadedAt = process.env[loadedAtVariable];
+  if (loadedAt !== undefined) writeFileSync(loadedAt, '');
+};
+
+const harnessLoadBoundMilliseconds = 30_000;
+
+export const harnessTestBound = (runBoundMilliseconds: number): number =>
+  harnessLoadBoundMilliseconds + runBoundMilliseconds + 5_000;
 
 export const naturalExitCode = 0;
 
@@ -532,16 +543,20 @@ export const runHarnessAtTerminal = async (input: {
   readonly stderrToFile?: boolean;
   readonly terminalModeAfterExit?: boolean;
   readonly holdsUntilReleased?: boolean;
+  readonly loadBoundMilliseconds?: number;
   readonly onTranscript: (transcript: string, type: TypeAtTerminal) => void;
 }): Promise<PtyRun> => {
   const root = await mkdtemp(join(tmpdir(), 'stendar-pty-'));
   let streamer = notStreaming;
+  let timer: NodeJS.Timeout | undefined;
+  let finished = false;
   try {
     const reportPath = join(root, 'report.json');
     const stderrPath = input.stderrToFile === true ? join(root, 'stderr.txt') : undefined;
     const modePath = input.terminalModeAfterExit === true ? join(root, 'stty.txt') : undefined;
     const gatePath = join(root, 'stream-ready');
     const releasePath = join(root, 'released');
+    const loadedPath = join(root, 'loaded');
     const gate =
       input.streamed === undefined
         ? ''
@@ -567,6 +582,7 @@ export const runHarnessAtTerminal = async (input: {
         cwd: tsxDirectory,
         env: {
           ...input.env,
+          [loadedAtVariable]: loadedPath,
           ...(input.holdsUntilReleased === true ? { [releasedByVariable]: releasePath } : {}),
           ...(input.streamed === undefined ? {} : { [streamedVariable]: '1' }),
           PATH: process.env.PATH,
@@ -593,13 +609,27 @@ export const runHarnessAtTerminal = async (input: {
       }
       setTimeout(releaseOnceForwarded, 1);
     };
-    let boundSnapshot: string | undefined;
-    const timer = setTimeout(() => {
+    let boundReached: string | undefined;
+    const stopAtBound = (bound: string): void => {
       if (child.pid !== undefined) {
-        boundSnapshot = `${terminalProcessSnapshot(child.pid)}; ${streamer.snapshot()}`;
+        boundReached = `<<${bound} REACHED: ${terminalProcessSnapshot(child.pid)}; ${streamer.snapshot()}>>`;
       }
       child.kill('SIGKILL');
-    }, input.boundMilliseconds);
+    };
+    const startRunBound = (): void => {
+      clearTimeout(timer);
+      timer = setTimeout(() => stopAtBound('BOUND'), input.boundMilliseconds);
+    };
+    timer = setTimeout(() => {
+      if (existsSync(loadedPath)) startRunBound();
+      else stopAtBound('LOAD BOUND');
+    }, input.loadBoundMilliseconds ?? harnessLoadBoundMilliseconds);
+    const startRunBoundOnceLoaded = (): void => {
+      if (terminalClosed || finished || boundReached !== undefined) return;
+      if (existsSync(loadedPath)) startRunBound();
+      else setTimeout(startRunBoundOnceLoaded, 5);
+    };
+    startRunBoundOnceLoaded();
     if (input.streamed !== undefined) {
       streamer = await startedStreamer(child, input.streamed, {
         gate: gatePath,
@@ -628,6 +658,11 @@ export const runHarnessAtTerminal = async (input: {
     child.stderr.on('data', record);
     const code = await closed;
     clearTimeout(timer);
+    if (boundReached === undefined && !existsSync(loadedPath)) {
+      throw new Error(
+        `The harness exited before it called harnessLoaded. Call harnessLoaded right after its imports.\n${transcript}`,
+      );
+    }
     const report: unknown = await readFile(reportPath, 'utf8').then(
       (text): unknown => JSON.parse(text),
       () => undefined,
@@ -638,15 +673,14 @@ export const runHarnessAtTerminal = async (input: {
       modePath === undefined ? undefined : await readFile(modePath, 'utf8').catch(() => '');
     return {
       code,
-      transcript:
-        boundSnapshot === undefined
-          ? transcript
-          : `${transcript}\n<<BOUND REACHED: ${boundSnapshot}>>`,
+      transcript: boundReached === undefined ? transcript : `${transcript}\n${boundReached}`,
       report,
       ...(stderrFile === undefined ? {} : { stderrFile }),
       ...(terminalModeAfterExit === undefined ? {} : { terminalModeAfterExit }),
     };
   } finally {
+    finished = true;
+    clearTimeout(timer);
     streamer.stop();
     await rm(root, { recursive: true, force: true });
   }

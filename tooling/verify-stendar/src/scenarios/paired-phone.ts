@@ -42,7 +42,7 @@ export const pairedPhoneInvariants = [
   'paired-phone-settings-raised-at-the-terminal',
   'paired-phone-renamed',
   'paired-phone-revoked',
-  'paired-phone-pairing-declined',
+  'paired-phone-wrong-codes-end-pairing',
   'paired-phone-relay-disabled',
 ] as const;
 
@@ -64,18 +64,19 @@ const artifacts = {
   statusAfterRename: 'paired-phone-15-status-after-rename.json',
   revoke: 'paired-phone-16-revoke.json',
   afterRevoke: 'paired-phone-17-after-revoke.json',
-  declined: 'paired-phone-18-declined-pairing.json',
+  wrongCodes: 'paired-phone-18-wrong-codes.json',
   disable: 'paired-phone-19-disable.json',
   statusAfterDisable: 'paired-phone-20-status-after-disable.json',
 } as const;
 
 const firstPhoneName = 'Verifier phone';
 const renamedPhoneName = 'Verifier phone in hand';
-const declinedPhoneName = 'Verifier phone that declines';
-const digitsPrompt = '. Does the phone show the same six digits? [y/N] ';
+const wrongCodePhoneName = 'Verifier phone that types wrong codes';
 const oneTimeLinkNotice = 'The link works once';
-const declinedExitCode = 2;
-const digitsPromptMilliseconds = 120_000;
+const wrongCodeNotice = 'The phone sent a wrong code';
+const rejectedExitCode = 2;
+const codeShownMilliseconds = 120_000;
+const codeAnswerMilliseconds = 15_000;
 const pairingExitMilliseconds = 60_000;
 const refusalDeadlineMilliseconds = 30_000;
 const mailboxHoldMilliseconds = 3_000;
@@ -91,7 +92,7 @@ const pairingLinkPattern = /https?:\/\/\S*#[A-Z2-7]+(?=\s)/u;
 
 export const pairingLinkIn = (terminal: string): string | undefined =>
   pairingLinkPattern.exec(terminal)?.[0];
-const shownDigitsPattern = /The terminal shows ([0-9]{3}) ([0-9]{3})\./u;
+const shownCodePattern = /Type this code on the phone: ([0-9]{3}) ([0-9]{3})/u;
 const colorCodePattern = /\u001b\[[0-9;]*m/gu;
 const codeBlockPattern = /(?:\u001b\[[0-9;]*m)*[▀-▟]+(?:\u001b\[[0-9;]*m)*/gu;
 const visibleAsciiPattern = /[!-~]/u;
@@ -137,7 +138,9 @@ const changedSchema = z
     version: z.number().int().positive(),
   })
   .loose();
-const declinedSchema = z.object({ kind: z.literal('declined'), cancelled: z.boolean() }).loose();
+const wrongCodeEndSchema = z
+  .object({ kind: z.literal('pairing-ended'), reason: z.literal('wrong_code') })
+  .loose();
 const commandFailedSchema = z
   .object({ kind: z.literal('command-failed'), code: z.string().min(1) })
   .loose();
@@ -217,8 +220,8 @@ const readableTranscript = (transcript: string, link: string | undefined): strin
   return replaced.includes(link) ? transcriptPlaceholder : replaced;
 };
 
-const shownDigits = (transcript: string): string | undefined => {
-  const found = shownDigitsPattern.exec(transcript);
+export const shownCode = (transcript: string): string | undefined => {
+  const found = shownCodePattern.exec(transcript);
   const first = found?.[1];
   const second = found?.[2];
   return first === undefined || second === undefined ? undefined : `${first}${second}`;
@@ -227,32 +230,64 @@ const shownDigits = (transcript: string): string | undefined => {
 type PhoneRun =
   | {
       readonly kind: 'served';
-      readonly sas: string;
       readonly mailbox: PairedMailbox;
       readonly phone: ConnectedPhone;
       readonly heldOpen: boolean;
     }
-  | { readonly kind: 'handshaken'; readonly sas: string; readonly pairing: PairingPhone }
+  | {
+      readonly kind: 'refused';
+      readonly pairing: PairingPhone;
+      readonly attemptsLeft: readonly number[];
+    }
   | { readonly kind: 'failed'; readonly detail: string };
 
-const phoneThroughHandshake = async (input: {
+interface PhoneInput {
   readonly link: string;
+  readonly code: Promise<string | undefined>;
   readonly signal: AbortSignal;
-}): Promise<PhoneRun> => {
+}
+
+type CodeEntered =
+  | { readonly kind: 'entered'; readonly pairing: PairingPhone; readonly code: string }
+  | { readonly kind: 'failed'; readonly detail: string };
+
+const phoneTypingCode = async (input: PhoneInput): Promise<CodeEntered> => {
   const attempt = await pairAsPhone(input);
-  return attempt.kind === 'handshaken'
-    ? { kind: 'handshaken', sas: attempt.phone.sas, pairing: attempt.phone }
-    : { kind: 'failed', detail: attempt.detail };
+  if (attempt.kind !== 'handshaken') return { kind: 'failed', detail: attempt.detail };
+  const code = await input.code;
+  if (code === undefined) {
+    return { kind: 'failed', detail: 'the terminal showed no code to type on the phone' };
+  }
+  return { kind: 'entered', pairing: attempt.phone, code };
 };
 
-const phoneThroughPairing = async (input: {
-  readonly link: string;
-  readonly relayUrl: string;
-  readonly waiting: () => boolean;
-  readonly signal: AbortSignal;
-}): Promise<PhoneRun> => {
-  const handshaken = await phoneThroughHandshake(input);
-  if (handshaken.kind !== 'handshaken') return handshaken;
+export const wrongCodeFor = (code: string, attempt: number): string =>
+  String((Number(code) + attempt + 1) % 1_000_000).padStart(6, '0');
+
+const phoneTypingWrongCodes = async (input: PhoneInput): Promise<PhoneRun> => {
+  const entered = await phoneTypingCode(input);
+  if (entered.kind !== 'entered') return entered;
+  const attemptsLeft: number[] = [];
+  for (const attempt of [0, 1, 2]) {
+    if (!(await entered.pairing.enterCode(wrongCodeFor(entered.code, attempt)))) break;
+    const answer = await entered.pairing.nextMessage(codeAnswerMilliseconds);
+    if (answer.kind !== 'message' || answer.message.type !== 'terminal-code-refused') break;
+    attemptsLeft.push(answer.message.attemptsLeft);
+  }
+  return { kind: 'refused', pairing: entered.pairing, attemptsLeft };
+};
+
+const phoneThroughPairing = async (
+  input: PhoneInput & {
+    readonly relayUrl: string;
+    readonly waiting: () => boolean;
+  },
+): Promise<PhoneRun> => {
+  const handshaken = await phoneTypingCode(input);
+  if (handshaken.kind !== 'entered') return handshaken;
+  if (!(await handshaken.pairing.enterCode(handshaken.code))) {
+    return { kind: 'failed', detail: 'the phone could not seal the code it typed' };
+  }
   const assigned = await handshaken.pairing.nextMessage(pairingAssignmentMilliseconds);
   if (assigned.kind !== 'message' || assigned.message.type !== 'mailbox-assignment') {
     return {
@@ -279,13 +314,13 @@ const phoneThroughPairing = async (input: {
           : connected.detail,
     };
   }
-  return { kind: 'served', sas: handshaken.pairing.sas, mailbox, phone: connected.phone, heldOpen };
+  return { kind: 'served', mailbox, phone: connected.phone, heldOpen };
 };
 
 interface PairingRun {
   readonly run: TerminalResult | undefined;
   readonly link: string | undefined;
-  readonly digits: string | undefined;
+  readonly code: string | undefined;
   readonly outcome: PhoneRun;
   readonly transcript: string;
   readonly detail: string | undefined;
@@ -294,12 +329,27 @@ interface PairingRun {
 const pairAtTerminal = async (input: {
   readonly context: ScenarioContext;
   readonly name: string;
-  readonly answer: string;
-  readonly phone: (link: string, waiting: () => boolean) => Promise<PhoneRun>;
+  readonly phone: (
+    link: string,
+    code: Promise<string | undefined>,
+    waiting: () => boolean,
+  ) => Promise<PhoneRun>;
 }): Promise<PairingRun> => {
   let started: { readonly link: string; readonly run: Promise<PhoneRun> } | undefined;
   let running = true;
+  let showCode: (code: string | undefined) => void = () => {};
+  const code = new Promise<string | undefined>((settle) => {
+    showCode = settle;
+  });
+  const codeWait = new AbortController();
+  void delay(codeShownMilliseconds, AbortSignal.any([codeWait.signal, input.context.signal])).then(
+    () => {
+      showCode(undefined);
+    },
+  );
   const watch = (terminal: string): void => {
+    const shown = shownCode(terminal);
+    if (shown !== undefined) showCode(shown);
     if (started !== undefined) return;
     const link = pairingLinkIn(terminal);
     if (link === undefined) return;
@@ -307,7 +357,7 @@ const pairAtTerminal = async (input: {
     started = {
       link,
       run: input
-        .phone(link, () => running)
+        .phone(link, code, () => running)
         .catch((cause: unknown) => ({
           kind: 'failed' as const,
           detail: cause instanceof Error ? cause.message : 'the phone could not pair',
@@ -316,18 +366,18 @@ const pairAtTerminal = async (input: {
   };
   const ran = await runCliAtTerminal(input.context, {
     args: ['relay', 'pair', '--name', input.name],
-    confirmations: [
-      { prompt: digitsPrompt, input: input.answer, timeoutMs: digitsPromptMilliseconds },
-    ],
-    exitTimeoutMs: pairingExitMilliseconds,
+    confirmations: [],
+    exitTimeoutMs: pairingExitMilliseconds + codeShownMilliseconds,
     onOutput: watch,
   }).then(
     (run) => {
       running = false;
+      showCode(undefined);
       return { kind: 'ran' as const, run };
     },
     (cause: unknown) => {
       running = false;
+      showCode(undefined);
       return {
         kind: 'broken' as const,
         detail: cause instanceof Error ? cause.message : 'the terminal run failed',
@@ -338,11 +388,12 @@ const pairAtTerminal = async (input: {
     started === undefined
       ? { kind: 'failed', detail: 'the terminal showed no pairing link' }
       : await started.run;
+  codeWait.abort();
   const run = ran.kind === 'ran' ? ran.run : undefined;
   return {
     run,
     link: started?.link,
-    digits: run === undefined ? undefined : shownDigits(run.transcript),
+    code: run === undefined ? undefined : shownCode(run.transcript),
     outcome,
     transcript: readableTranscript(run?.transcript ?? '', started?.link),
     detail: ran.kind === 'broken' ? ran.detail : undefined,
@@ -354,7 +405,8 @@ const pairingRecord = (pairing: PairingRun) => ({
   stdout: pairing.run?.stdout ?? '',
   transcript: pairing.transcript,
   linkShown: pairing.link !== undefined,
-  digitsShown: pairing.digits ?? null,
+  codeShown: pairing.code !== undefined,
+  wrongCodesRefusedWith: pairing.outcome.kind === 'refused' ? pairing.outcome.attemptsLeft : null,
   phone: pairing.outcome.kind,
   waitedForMailbox: pairing.outcome.kind === 'served' ? pairing.outcome.heldOpen : null,
   detail: pairing.detail ?? null,
@@ -363,7 +415,7 @@ const pairingRecord = (pairing: PairingRun) => ({
 export const needsTerminalFailures = (result: CommandOutput): string[] => {
   const refused = commandFailedSchema.safeParse(lastPrinted(result.stdout)).data;
   return [
-    ...exitFailures(result, declinedExitCode),
+    ...exitFailures(result, rejectedExitCode),
     ...(refused?.code === confirmationRequired
       ? []
       : [`relay pair without a terminal did not refuse with ${confirmationRequired}`]),
@@ -546,11 +598,7 @@ const pairedFailures = (pairing: PairingRun): string[] => [
           ? pairing.outcome.detail
           : 'the phone never opened its own mailbox',
       ]),
-  ...(pairing.outcome.kind !== 'failed' &&
-  pairing.digits !== undefined &&
-  pairing.digits === pairing.outcome.sas
-    ? []
-    : ['the six digits the terminal showed are not the digits the phone derived']),
+  ...(pairing.code === undefined ? ['the terminal showed no code to type on the phone'] : []),
   ...(pairing.outcome.kind === 'served' && !pairing.outcome.heldOpen
     ? ['relay pair answered paired before the phone opened its permanent mailbox']
     : []),
@@ -769,33 +817,36 @@ const revokedFailures = (observation: RevokeObservation, channelId: string): str
   ];
 };
 
-const declinedFailures = (input: {
+const wrongCodeFailures = (input: {
   readonly pairing: PairingRun;
   readonly notice: string;
   readonly rejoined: RefusalOutcome;
   readonly status: PolledStatus;
   readonly devices: CommandOutput;
 }): string[] => {
-  const declined = declinedSchema.safeParse(lastPrinted(input.pairing.run?.stdout ?? '')).data;
+  const ended = wrongCodeEndSchema.safeParse(lastPrinted(input.pairing.run?.stdout ?? '')).data;
+  const { outcome } = input.pairing;
   return [
     ...(input.pairing.detail === undefined ? [] : [input.pairing.detail]),
-    ...(input.pairing.run === undefined ? [] : exitFailures(input.pairing.run, declinedExitCode)),
-    ...(input.pairing.outcome.kind === 'handshaken'
+    ...(input.pairing.run === undefined ? [] : exitFailures(input.pairing.run, rejectedExitCode)),
+    ...(input.pairing.code === undefined
+      ? ['the terminal showed no code to type on the phone']
+      : []),
+    ...(outcome.kind === 'failed' ? [outcome.detail] : []),
+    ...(outcome.kind === 'refused' && outcome.attemptsLeft.join(',') === '2,1,0'
       ? []
-      : ['the phone did not reach the six digits before the person declined']),
-    ...(input.pairing.outcome.kind !== 'failed' &&
-    input.pairing.digits !== undefined &&
-    input.pairing.digits === input.pairing.outcome.sas
+      : ['Stendar did not refuse three wrong codes with 2, 1 and then 0 tries left']),
+    ...(input.pairing.transcript.includes(wrongCodeNotice)
       ? []
-      : ['the six digits the terminal showed are not the digits the phone derived']),
-    ...(declined?.cancelled === true ? [] : ['the declined pairing was not cancelled']),
+      : ['the terminal did not say that the phone sent a wrong code']),
+    ...(ended === undefined ? ['relay pair did not report the pairing ended on wrong codes'] : []),
     ...(input.notice === peerWentOffline
       ? []
-      : [`the declined phone saw ${input.notice}, not an offline peer`]),
-    ...refusalFailures('the cancelled pairing code', input.rejoined),
-    ...relayLinkIdleFailures(input.status, 'once the cancelled pairing code had been refused'),
+      : [`the phone that typed wrong codes saw ${input.notice}, not an offline peer`]),
+    ...refusalFailures('the pairing code that wrong codes ended', input.rejoined),
+    ...relayLinkIdleFailures(input.status, 'once the ended pairing code had been refused'),
     ...exitFailures(input.status.result, 0),
-    ...noStoredPhoneFailures(input.devices, 'a declined pairing stored a phone'),
+    ...noStoredPhoneFailures(input.devices, 'a pairing that wrong codes ended stored a phone'),
   ];
 };
 
@@ -822,7 +873,7 @@ const disabledFailures = (input: {
 
 const phoneSocketOf = (outcome: PhoneRun): PhoneSocket | undefined => {
   if (outcome.kind === 'served') return outcome.phone.socket;
-  return outcome.kind === 'handshaken' ? outcome.pairing.socket : undefined;
+  return outcome.kind === 'refused' ? outcome.pairing.socket : undefined;
 };
 
 const peerStateFor = async (outcome: PhoneRun, signal: AbortSignal): Promise<string> => {
@@ -875,9 +926,8 @@ const drive = async (
   const pairing = await pairAtTerminal({
     context,
     name: firstPhoneName,
-    answer: 'y',
-    phone: (link, waiting) =>
-      phoneThroughPairing({ link, relayUrl: relay.url, waiting, signal: context.signal }),
+    phone: (link, code, waiting) =>
+      phoneThroughPairing({ link, code, relayUrl: relay.url, waiting, signal: context.signal }),
   });
   context.writeEvidence(artifacts.pair, JSON.stringify(pairingRecord(pairing)));
   results.push(verdict('paired-phone-paired-at-terminal', pairedFailures(pairing)));
@@ -1095,42 +1145,41 @@ const drive = async (
     ),
   );
 
-  const declinedPairing = await pairAtTerminal({
+  const wrongCodePairing = await pairAtTerminal({
     context,
-    name: declinedPhoneName,
-    answer: 'n',
-    phone: (link) => phoneThroughHandshake({ link, signal: context.signal }),
+    name: wrongCodePhoneName,
+    phone: (link, code) => phoneTypingWrongCodes({ link, code, signal: context.signal }),
   });
-  const declinedPhone = declinedPairing.outcome;
-  const declinedNotice = await peerStateFor(declinedPhone, context.signal);
+  const wrongCodePhone = wrongCodePairing.outcome;
+  const wrongCodeNoticeSeen = await peerStateFor(wrongCodePhone, context.signal);
   const rejoined: RefusalOutcome =
-    declinedPhone.kind === 'handshaken'
+    wrongCodePhone.kind === 'refused'
       ? await refusalOf({
-          attempt: () => cancelledPairingAttempt(declinedPhone.pairing.code, context.signal),
+          attempt: () => cancelledPairingAttempt(wrongCodePhone.pairing.code, context.signal),
           signal: context.signal,
         })
-      : { kind: 'unanswered', detail: 'the phone never reached the pairing handshake' };
-  const afterDecline = await statusUntil(context, relayIdle);
-  const devicesAfterDecline = await run(['relay', 'devices', 'list']);
+      : { kind: 'unanswered', detail: 'the phone never typed a code' };
+  const afterWrongCodes = await statusUntil(context, relayIdle);
+  const devicesAfterWrongCodes = await run(['relay', 'devices', 'list']);
   context.writeEvidence(
-    artifacts.declined,
+    artifacts.wrongCodes,
     JSON.stringify({
-      pair: pairingRecord(declinedPairing),
-      notice: declinedNotice,
+      pair: pairingRecord(wrongCodePairing),
+      notice: wrongCodeNoticeSeen,
       rejoinedRefusal: refusalRecord(rejoined),
-      status: commandEvidence(afterDecline.result),
-      devices: commandEvidence(devicesAfterDecline),
+      status: commandEvidence(afterWrongCodes.result),
+      devices: commandEvidence(devicesAfterWrongCodes),
     }),
   );
   results.push(
     verdict(
-      'paired-phone-pairing-declined',
-      declinedFailures({
-        pairing: declinedPairing,
-        notice: declinedNotice,
+      'paired-phone-wrong-codes-end-pairing',
+      wrongCodeFailures({
+        pairing: wrongCodePairing,
+        notice: wrongCodeNoticeSeen,
         rejoined,
-        status: afterDecline,
-        devices: devicesAfterDecline,
+        status: afterWrongCodes,
+        devices: devicesAfterWrongCodes,
       }),
     ),
   );

@@ -100,14 +100,14 @@ describe('verify-stendar MCP stdio helper', () => {
       flooderPath,
       `import fs from 'node:fs';
 const chunk = Buffer.alloc(${String(STDERR_CHUNK_BYTES)}, 0x78);
-try {
-  for (let i = 0; i < ${String(STDERR_CHUNK_COUNT)}; i += 1) {
+process.exitCode = 1;
+for (let i = 0; i < ${String(STDERR_CHUNK_COUNT)}; i += 1) {
+  try {
     fs.writeSync(2, chunk);
+  } catch {
+    break;
   }
-} catch {
-  process.exit(1);
 }
-process.exit(1);
 `,
     );
     const stderrPath = join(dir, 'stderr.log');

@@ -1,6 +1,6 @@
 ---
 title: Paired phones
-description: Turn the relay on, pair a phone by comparing six digits, see the relay status, and rename or revoke a paired phone.
+description: Turn the relay on, pair a phone by typing the code the terminal shows, see the relay status, and rename or revoke a paired phone.
 sidebar:
   order: 20
 ---
@@ -65,22 +65,24 @@ Each entry of `phones` holds the phone's `channelId`, `name`, `lastContactAt`, a
 
 ## Pair a phone
 
-Run this in a terminal where you can see the phone:
+Run this in a terminal you can see while you hold the phone:
 
 ```bash
 stendar relay pair --name "My phone"
 ```
 
-`--name` takes 1 to 64 characters with no control characters, and the name is `Phone` without it. The command needs an interactive terminal, because you compare six digits there. Without one it exits `2` with `CONFIRMATION_REQUIRED`.
+`--name` takes 1 to 64 characters with no control characters, and the name is `Phone` without it. The command needs an interactive terminal, because it shows you the code to type on the phone. Without one it exits `2` with `CONFIRMATION_REQUIRED`.
 
 1. The command prints `{"kind":"pairing-started","pairingId","expiresAt"}` and shows the pairing link on stderr, with a QR code when the terminal is wide enough. The link works once, for 10 minutes. Whoever opens it first can pair, so show it only to your phone.
-2. When the phone opens the link, the phone and the terminal each show six digits. The terminal asks whether they match.
-3. Answer `y` only when they match. The daemon checks the digits, stores the phone as a messaging channel in mode notify, and sends the phone its own relay mailbox over the encrypted channel. It waits up to 30 seconds for the phone to open that mailbox.
+2. When the phone opens the link, the terminal shows a random six-digit code, and the phone asks for it.
+3. Type that code on the phone. The phone sends it to the daemon over the encrypted pairing channel. When it matches, the daemon stores the phone as a messaging channel in mode notify and sends the phone its own relay mailbox over the same channel. It waits up to 30 seconds for the phone to open that mailbox.
 4. The command prints `{"kind":"paired","channelId"}` and exits `0`.
 
-Any other answer cancels the pairing and prints `{"kind":"declined","cancelled":true}`, with `cancelled` false when the pairing had already ended. A pairing that nobody confirms within 10 minutes prints `pairing-expired` the same way. A pairing that ends another way prints `{"kind":"pairing-ended","pairingId","reason"}`, where `reason` is `expired`, `cancelled`, `replaced` or `failed`. Each of these exits `2`.
+A wrong code is refused, and the phone and the terminal both say how many tries are left. The third wrong code ends the pairing. If the terminal says that the phone sent a wrong code and you did not type one, someone else opened the link: press Ctrl+C. A code counts only while the terminal that started the pairing still shows it, so Stendar stops taking codes for that pairing within 5 seconds of the command stopping. This also happens when you close the terminal.
 
-The start exits `2` with `relay_disabled` while the relay is off, `too_many_phones` when 8 phones are already paired, and `custody_unavailable` when custody cannot hold the phone's relay token. The confirm exits `2` with `sas_mismatch` when the digits differ from the daemon's, `not_awaiting_confirmation` when the pairing no longer waits on the digits, and `relay_unavailable` when the phone is not on the relay, does not open its own mailbox in time, or the daemon could not read its own storage to finish the pairing. When the daemon had already stored the phone, `relay_unavailable` revokes it. So does a daemon that stops in the middle of a pairing. Run `stendar relay pair` again.
+A pairing that no phone connects to within 10 minutes expires, and the command prints `{"kind":"pairing-expired","cancelled":false}`. `cancelled` is true only when the command's own cancel ended the pairing before the daemon expired it. When Stendar is still finishing the pairing at the expiry, the command says so on stderr and keeps reading for up to 1 minute past the expiry. If the pairing has still not ended then, the command tells you to run `stendar relay devices list` and revoke a phone with that name that you did not pair, then cancels the pairing and prints `pairing-expired`. A pairing that ends another way prints `{"kind":"pairing-ended","pairingId","reason"}`, where `reason` is `expired`, `cancelled` when you cancelled it or a code arrived after the command stopped, `replaced`, `wrong_code` after three wrong codes, `too_many_phones` when 8 phones are already paired, `custody_unavailable` when custody cannot hold the phone's relay token, or `failed`. A pairing fails when the phone sends anything but a code entry, leaves the relay, does not open its own mailbox in time, or the daemon could not read its own storage to finish the pairing. When the daemon had already stored the phone, a failed pairing revokes it. So does a daemon that stops in the middle of a pairing. If the revoke fails while the command is still running, the reason is `phone_kept`, and the command tells you to run `stendar relay devices list` and revoke the phone by its name. A daemon that stops cannot report a failed revoke, so after one, check `stendar relay devices list` too. Each of these exits `2`. Run `stendar relay pair` again.
+
+The start exits `2` with `relay_disabled` while the relay is off, `too_many_phones` when 8 phones are already paired, and `custody_unavailable` when custody cannot hold the relay's static key.
 
 ## Register a passkey on the phone
 

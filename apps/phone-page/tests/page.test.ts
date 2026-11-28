@@ -129,12 +129,18 @@ const setUp = async (): Promise<Harness> => {
   };
 };
 
-const shownDigits = (sas: string): string => `${sas.slice(0, 3)} ${sas.slice(3)}`;
+const terminalCode = '042817';
+const codePrompt = 'Type the code from the terminal';
+
+const typeCode = async (page: ChromePage, code: string) => {
+  await page.evaluate(`document.querySelector('#terminal-code').value = ${JSON.stringify(code)}`);
+  await page.click('#code-entry button');
+};
 
 const pairFromOpenLink = async (page: ChromePage, pairing: PairingAttempt) => {
   await page.click('#pair');
   const candidate = await pairing.candidate;
-  await page.waitForText(shownDigits(candidate.sas));
+  await page.waitForText(codePrompt);
   return candidate;
 };
 
@@ -144,7 +150,8 @@ const startPairing = async ({ page, pairing }: Harness) => {
 };
 
 const confirmPairing = async (page: ChromePage, pairing: PairingAttempt) => {
-  await pairing.confirm();
+  await typeCode(page, terminalCode);
+  await pairing.acceptCode();
   await page.waitForText('Connected');
   await page.waitForText(listedTitle);
 };
@@ -251,7 +258,7 @@ const damageStoredPairing = `
 })()`;
 
 describe('the phone page in headless Chrome', () => {
-  it('pairs with a test Stendar through the relay, shows the same six digits that Stendar derives and drops the pairing code from its address', async (context) => {
+  it('asks for the code the terminal shows once the handshake completes, sends the code typed with or without its space to Stendar, and drops the pairing code from its address', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
       condition: browserPath !== undefined,
@@ -259,11 +266,38 @@ describe('the phone page in headless Chrome', () => {
     });
     const harness = await setUp();
 
-    const candidate = await startPairing(harness);
-
-    expect(candidate.sas).toMatch(/^\d{6}$/u);
-    expect(await harness.page.text()).toContain(shownDigits(candidate.sas));
+    await startPairing(harness);
     expect(await fragment(harness.page)).toBe('');
+    await typeCode(harness.page, '042 817');
+
+    await expect(harness.pairing.nextCode()).resolves.toBe(terminalCode);
+    await harness.page.waitForText('Checking the code with Stendar.');
+  }, 60_000);
+
+  it('asks again with the tries left when Stendar refuses a code, and says that Stendar ended the pairing and stored no phone after the last wrong code', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    await startPairing(harness);
+
+    await typeCode(harness.page, '111111');
+    await harness.pairing.refuseCode(2);
+    await harness.page.waitForText(
+      'That is not the code the terminal shows. You have 2 tries left.',
+    );
+    await typeCode(harness.page, '222222');
+    await harness.pairing.refuseCode(1);
+    await harness.page.waitForText('You have 1 try left.');
+    await typeCode(harness.page, '333333');
+    await harness.pairing.refuseCode(0);
+    await harness.page.waitForText('Pairing did not finish');
+
+    const shown = await harness.page.text();
+    expect(shown).toContain('stored no phone');
+    expect(shown).not.toContain(revokeCommand);
   }, 60_000);
 
   it('sends the pairing code and the secret inside it nowhere but its own address while it pairs and runs', async (context) => {
@@ -859,7 +893,8 @@ describe('the phone page in headless Chrome', () => {
     const harness = await setUp();
     harness.stendar.refuse('list-waiting-proposals', 'unavailable');
     await startPairing(harness);
-    await harness.pairing.confirm();
+    await typeCode(harness.page, terminalCode);
+    await harness.pairing.acceptCode();
 
     await harness.page.waitForText('Stendar could not list the waiting proposals.');
 
@@ -931,7 +966,7 @@ describe('the phone page in headless Chrome', () => {
     await harness.page.waitForText('Connected');
   }, 60_000);
 
-  it('says that Stendar ended the pairing when the person answers at the terminal that the digits differ, and to revoke the phone only if they confirmed', async (context) => {
+  it('says that Stendar ended the pairing, and gives no revoke advice, when Stendar ends it before the phone sent a code', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
       condition: browserPath !== undefined,
@@ -945,13 +980,10 @@ describe('the phone page in headless Chrome', () => {
 
     const shown = await harness.page.text();
     expect(shown).toContain('Run stendar relay pair again');
-    expect(shown).toContain(
-      'If you confirmed at the terminal, Stendar may count this phone as paired already.',
-    );
-    expect(shown).toContain(revokeCommand);
+    expect(shown).not.toContain(revokeCommand);
   }, 60_000);
 
-  it('tells the person to revoke the phone when the relay connection closes after the digits showed', async (context) => {
+  it('tells the person to revoke the phone when the relay connection closes after the phone sent the code', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
       condition: browserPath !== undefined,
@@ -959,6 +991,8 @@ describe('the phone page in headless Chrome', () => {
     });
     const harness = await setUp();
     await startPairing(harness);
+    await typeCode(harness.page, terminalCode);
+    await harness.pairing.nextCode();
 
     await harness.stopRelay();
     await harness.page.waitForText('Pairing did not finish');
@@ -966,7 +1000,7 @@ describe('the phone page in headless Chrome', () => {
     expect(await harness.page.text()).toContain(revokeCommand);
   }, 60_000);
 
-  it('tells the person to revoke the phone when Stendar sends something other than the mailbox after the digits showed', async (context) => {
+  it('tells the person to revoke the phone when Stendar sends something other than the mailbox after the phone sent the code', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
       condition: browserPath !== undefined,
@@ -974,6 +1008,7 @@ describe('the phone page in headless Chrome', () => {
     });
     const harness = await setUp();
     await startPairing(harness);
+    await typeCode(harness.page, terminalCode);
 
     await harness.pairing.answerInsteadOfAssignment({
       version: 1,

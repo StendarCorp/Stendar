@@ -12,6 +12,7 @@ import { noLimitPhrasePrompt } from '../src/integration/no-limit-confirmation.js
 import { stillArrivingMessage } from '../src/integration/secret-input.js';
 import {
   answerInOrder,
+  harnessTestBound,
   processWaitingOrGone,
   pythonTerminalWaitsForInput,
   realTerminalReason,
@@ -26,9 +27,10 @@ import {
 import { matching } from '../../../tests/matchers.js';
 
 const harness = fileURLToPath(new URL('./type-ahead-pty-harness.ts', import.meta.url));
+const streamCadenceHarness = fileURLToPath(new URL('./stream-cadence-harness.ts', import.meta.url));
 const standingPrompt = 'Accept this standing authorization? Type yes to continue: ';
 const runBoundMilliseconds = 15_000;
-const testBoundMilliseconds = 30_000;
+const testBoundMilliseconds = Number(harnessTestBound(runBoundMilliseconds));
 
 const answerAtTerminal = (input: {
   readonly prompt: 'standing-authorization' | 'standing-authorization-no-limit' | 'marker';
@@ -488,8 +490,8 @@ describe('the real-terminal driver', () => {
       let blocked = false;
 
       const run = await runHarnessAtTerminal({
-        harness,
-        args: (reportPath) => ['stream-cadence', reportPath],
+        harness: streamCadenceHarness,
+        args: (reportPath) => [reportPath],
         boundMilliseconds: runBoundMilliseconds,
         streamed: { text: 'yes\r', everyMilliseconds: ptyStreamIntervalMilliseconds },
         onTranscript: (transcript, type) => {

@@ -136,8 +136,8 @@ const invoke = async (
 const enableRelay = (daemon: DaemonEndpoints, human: Human, relay: TestRelay) =>
   invoke(daemon, human, 'relay.enable', { relay: { kind: 'user-operated', url: relay.url } });
 
-const startPairing = async (daemon: DaemonEndpoints, human: Human) => {
-  const started = await invoke(daemon, human, 'relay.pairing.start');
+const startPairing = async (daemon: DaemonEndpoints, human: Human, name = 'Ada phone') => {
+  const started = await invoke(daemon, human, 'relay.pairing.start', { name });
   expect(started).toMatchObject({ kind: 'started' });
   return { pairingId: textField(started, 'pairingId'), link: textField(started, 'link') };
 };
@@ -176,15 +176,10 @@ const completePairing = async (
   relay: TestRelay,
   name = 'Ada phone',
 ) => {
-  const { pairingId, link } = await startPairing(daemon, human);
+  const { pairingId, link } = await startPairing(daemon, human, name);
   const phone = pairedOrFail(await pairPhone(link));
-  const awaiting = await awaitPairingState(daemon, human, pairingId, 'awaiting_confirmation');
-  expect(awaiting.sas).toBe(phone.sas);
-  const confirming = invoke(daemon, human, 'relay.pairing.confirm', {
-    pairingId,
-    sas: phone.sas,
-    name,
-  });
+  const awaiting = await awaitPairingState(daemon, human, pairingId, 'awaiting_code');
+  await phone.enterCode(textField(awaiting, 'code'));
   const assignment = await phone.nextMessage();
   if (!('type' in assignment) || assignment.type !== 'mailbox-assignment') {
     throw new Error(`expected the mailbox assignment, got ${JSON.stringify(assignment)}`);
@@ -204,8 +199,7 @@ const completePairing = async (
       return connected;
     });
   const first = await connect();
-  const confirmed = await confirming;
-  expect(confirmed).toMatchObject({ kind: 'paired' });
+  const confirmed = await awaitPairingState(daemon, human, pairingId, 'paired');
   first.socket.close();
   return {
     pairingId,
@@ -236,9 +230,9 @@ describe('the relay connection', () => {
         relay: { state: 'disabled' },
         phones: [],
       });
-      await expect(invoke(daemon, human, 'relay.pairing.start')).resolves.toEqual({
-        kind: 'relay_disabled',
-      });
+      await expect(
+        invoke(daemon, human, 'relay.pairing.start', { name: 'Ada phone' }),
+      ).resolves.toEqual({ kind: 'relay_disabled' });
       expect(recorder.connections()).toEqual([]);
 
       await expect(enableRelay(daemon, human, relay)).resolves.toEqual({
@@ -340,7 +334,7 @@ describe('the relay connection', () => {
 });
 
 describe('pairing a phone', () => {
-  it('completes only after the person confirms the six digits, then serves the phone on its own mailbox', async () => {
+  it('completes only after the phone sends the code the terminal shows, then serves the phone on its own mailbox under the name the pairing started with', async () => {
     const relay = await startTestRelay();
     const daemon = await startDaemon();
     const human = await authenticateHuman(daemon);
@@ -348,22 +342,17 @@ describe('pairing a phone', () => {
     const { pairingId, link } = await startPairing(daemon, human);
 
     const phone = pairedOrFail(await pairPhone(link));
-    const awaiting = await awaitPairingState(daemon, human, pairingId, 'awaiting_confirmation');
+    const awaiting = await awaitPairingState(daemon, human, pairingId, 'awaiting_code');
 
-    expect(awaiting.sas).toBe(phone.sas);
-    expect(awaiting.sas).toMatch(/^[0-9]{6}$/u);
+    expect(awaiting).toMatchObject({
+      code: matching.stringMatching(/^[0-9]{6}$/u),
+      attemptsLeft: 3,
+    });
     await expect(pairedPhoneChannels(daemon, human)).resolves.toEqual([]);
 
-    const confirming = invoke(daemon, human, 'relay.pairing.confirm', {
-      pairingId,
-      sas: phone.sas,
-      name: 'Ada phone',
-    });
+    await phone.enterCode(textField(awaiting, 'code'));
     const assignment = await phone.nextMessage();
     expect(assignment).toMatchObject({ version: 1, type: 'mailbox-assignment' });
-    await expect(readPairing(daemon, human, pairingId)).resolves.toMatchObject({
-      kind: 'awaiting_confirmation',
-    });
 
     if (!('type' in assignment) || assignment.type !== 'mailbox-assignment') return;
     const permanent = await vi.waitFor(async () => {
@@ -377,12 +366,7 @@ describe('pairing a phone', () => {
       if ('kind' in connected) throw new Error('the relay refused the paired phone');
       return connected;
     });
-    const confirmed = await confirming;
-    expect(confirmed).toMatchObject({ kind: 'paired' });
-    await expect(readPairing(daemon, human, pairingId)).resolves.toMatchObject({
-      kind: 'paired',
-      channelId: confirmed.channelId,
-    });
+    const confirmed = await awaitPairingState(daemon, human, pairingId, 'paired');
     await expect(pairedPhoneChannels(daemon, human)).resolves.toEqual([
       matching.objectContaining({
         channelId: confirmed.channelId,
@@ -404,27 +388,97 @@ describe('pairing a phone', () => {
     });
   }, 120_000);
 
-  it('stores no phone and closes the pairing mailbox when the person cancels instead of confirming', async () => {
+  it('refuses each wrong code with the tries left, ends the pairing at the third, stores no phone and closes the pairing mailbox', async () => {
     const relay = await startTestRelay();
     const daemon = await startDaemon();
     const human = await authenticateHuman(daemon);
     await enableRelay(daemon, human, relay);
     const { pairingId, link } = await startPairing(daemon, human);
     const phone = pairedOrFail(await pairPhone(link));
-    await awaitPairingState(daemon, human, pairingId, 'awaiting_confirmation');
+    const awaiting = await awaitPairingState(daemon, human, pairingId, 'awaiting_code');
+    const code = textField(awaiting, 'code');
+    const wrong = String((Number(code) + 1) % 1_000_000).padStart(6, '0');
+
+    for (const attemptsLeft of [2, 1]) {
+      await phone.enterCode(wrong);
+      await expect(phone.nextMessage()).resolves.toEqual({
+        version: 1,
+        type: 'terminal-code-refused',
+        attemptsLeft,
+      });
+      await expect(readPairing(daemon, human, pairingId)).resolves.toMatchObject({
+        kind: 'awaiting_code',
+        code,
+        attemptsLeft,
+      });
+    }
+    await phone.enterCode(wrong);
+    await expect(phone.nextMessage()).resolves.toEqual({
+      version: 1,
+      type: 'terminal-code-refused',
+      attemptsLeft: 0,
+    });
+
+    await expect(readPairing(daemon, human, pairingId)).resolves.toEqual({
+      kind: 'ended',
+      pairingId,
+      reason: 'wrong_code',
+    });
+    await expect(phone.socket.notices()).resolves.toEqual({ type: 'peer', peer: 'offline' });
+    await expect(pairedPhoneChannels(daemon, human)).resolves.toEqual([]);
+    await vi.waitFor(async () => {
+      await expect(tryPairingMailbox(pairingCodeOf(link))).resolves.toEqual({
+        kind: 'refused',
+        closeCode: notOpen,
+      });
+    });
+  }, 120_000);
+
+  it('ends the pairing and stores no phone when the phone sends anything but a code entry', async () => {
+    const relay = await startTestRelay();
+    const daemon = await startDaemon();
+    const human = await authenticateHuman(daemon);
+    await enableRelay(daemon, human, relay);
+    const { pairingId, link } = await startPairing(daemon, human);
+    const phone = pairedOrFail(await pairPhone(link));
+    const awaiting = await awaitPairingState(daemon, human, pairingId, 'awaiting_code');
+
+    await phone.sendSealed(
+      JSON.stringify({
+        version: 1,
+        type: 'terminal-code',
+        code: textField(awaiting, 'code'),
+        extra: true,
+      }),
+    );
+
+    await awaitPairingState(daemon, human, pairingId, 'ended');
+    await expect(readPairing(daemon, human, pairingId)).resolves.toMatchObject({
+      reason: 'failed',
+    });
+    await expect(pairedPhoneChannels(daemon, human)).resolves.toEqual([]);
+  }, 120_000);
+
+  it('stores no phone and closes the pairing mailbox when the person cancels before the phone sends the code', async () => {
+    const relay = await startTestRelay();
+    const daemon = await startDaemon();
+    const human = await authenticateHuman(daemon);
+    await enableRelay(daemon, human, relay);
+    const { pairingId, link } = await startPairing(daemon, human);
+    const phone = pairedOrFail(await pairPhone(link));
+    const awaiting = await awaitPairingState(daemon, human, pairingId, 'awaiting_code');
 
     await expect(invoke(daemon, human, 'relay.pairing.cancel', { pairingId })).resolves.toEqual({
       kind: 'cancelled',
     });
 
     await expect(phone.socket.notices()).resolves.toEqual({ type: 'peer', peer: 'offline' });
-    await expect(
-      invoke(daemon, human, 'relay.pairing.confirm', {
-        pairingId,
-        sas: phone.sas,
-        name: 'Ada phone',
-      }),
-    ).resolves.toEqual({ kind: 'not_awaiting_confirmation' });
+    await phone.enterCode(textField(awaiting, 'code'));
+    await expect(readPairing(daemon, human, pairingId)).resolves.toEqual({
+      kind: 'ended',
+      pairingId,
+      reason: 'cancelled',
+    });
     await expect(pairedPhoneChannels(daemon, human)).resolves.toEqual([]);
   }, 120_000);
 
