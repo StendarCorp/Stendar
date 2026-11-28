@@ -809,14 +809,14 @@ describe('stendar exchange propose', () => {
   const otherPlanId = `pln_${'2'.repeat(32)}`;
   const otherPlanDigest = 'e'.repeat(64);
 
-  const daemonWithIdempotency = (options: { readonly loseFirstReply: boolean }) => {
-    const actionsByKey = new Map<string, string>();
+  const daemonWithOneActionPerPlan = (options: { readonly loseFirstReply: boolean }) => {
+    const actionsByPlan = new Map<string, string>();
     let replies = 0;
     const exchange = world((_operationId, input) => {
       const body = actionProposeContract.input.parse(input);
-      const existing = actionsByKey.get(body.idempotencyKey);
-      const id = existing ?? `act_${actionsByKey.size.toString(16).padStart(32, '0')}`;
-      actionsByKey.set(body.idempotencyKey, id);
+      const existing = actionsByPlan.get(body.planId);
+      const id = existing ?? `act_${actionsByPlan.size.toString(16).padStart(32, '0')}`;
+      actionsByPlan.set(body.planId, id);
       replies += 1;
       if (options.loseFirstReply && replies === 1) {
         throw new Error('socket closed before the reply arrived');
@@ -828,10 +828,10 @@ describe('stendar exchange propose', () => {
         replayed: existing !== undefined,
       };
     });
-    return { ...exchange, actionsByKey };
+    return { ...exchange, actionsByPlan };
   };
 
-  it('sends the plan ID and digest under one idempotency key per plan and a fresh caller request ID', async () => {
+  it('sends the plan ID and digest under a fresh idempotency key and caller request ID on every run, so a rerun after an upgrade never reuses a key the daemon recorded under an older contract', async () => {
     const exchange = world(() => accepted);
 
     const first = await run(
@@ -851,19 +851,20 @@ describe('stendar exchange propose', () => {
       expect(actionProposeContract.input.safeParse(call.input).success).toBe(true);
       return identity;
     });
-    expect(identities[0]?.idempotencyKey).toBe(identities[1]?.idempotencyKey);
+    expect(identities[0]?.idempotencyKey).toMatch(/^exchange-propose-[0-9a-f]{32}$/u);
+    expect(identities[0]?.idempotencyKey).not.toBe(identities[1]?.idempotencyKey);
     expect(identities[0]?.callerRequestId).not.toBe(identities[1]?.callerRequestId);
   });
 
   it('returns the first action as replayed when the human reruns propose after a lost reply', async () => {
-    const daemon = daemonWithIdempotency({ loseFirstReply: true });
+    const daemon = daemonWithOneActionPerPlan({ loseFirstReply: true });
 
     const lost = await run(['exchange', 'propose', planId, '--digest', planDigest], daemon.client);
     const rerun = await run(['exchange', 'propose', planId, '--digest', planDigest], daemon.client);
 
     expect(lost.exitCode).toBe(3);
-    expect(daemon.actionsByKey.size).toBe(1);
-    const firstAction = [...daemon.actionsByKey.values()][0];
+    expect(daemon.actionsByPlan.size).toBe(1);
+    const firstAction = [...daemon.actionsByPlan.values()][0];
     expect(rerun.exitCode).toBe(0);
     expect(JSON.parse(rerun.stdout)).toMatchObject({
       kind: 'accepted',
@@ -874,7 +875,7 @@ describe('stendar exchange propose', () => {
   });
 
   it('proposes a new action for a new plan', async () => {
-    const daemon = daemonWithIdempotency({ loseFirstReply: false });
+    const daemon = daemonWithOneActionPerPlan({ loseFirstReply: false });
 
     const first = await run(['exchange', 'propose', planId, '--digest', planDigest], daemon.client);
     const second = await run(
@@ -882,7 +883,7 @@ describe('stendar exchange propose', () => {
       daemon.client,
     );
 
-    expect(daemon.actionsByKey.size).toBe(2);
+    expect(daemon.actionsByPlan.size).toBe(2);
     const firstOutput = JSON.parse(first.stdout) as { action: { id: string }; replayed: boolean };
     const secondOutput = JSON.parse(second.stdout) as { action: { id: string }; replayed: boolean };
     expect(secondOutput.action.id).not.toBe(firstOutput.action.id);

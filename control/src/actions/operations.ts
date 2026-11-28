@@ -930,15 +930,9 @@ export const makeActionsOperationComposition = (
       if (!holdsScopes(principal, contract.access.requiredScopes)) {
         return { kind: 'unknown' as const };
       }
-      const current = registry.describe(contract.operationId);
-      if (current === undefined) return { kind: 'unknown' as const };
       const recovered = yield* dependencies.owner.recover({
         principal,
-        body: {
-          operationId,
-          operationContractDigest: current.contractDigest,
-          idempotencyKey,
-        },
+        body: { operationId, idempotencyKey },
       });
       if (recovered.kind !== 'recovered') return { kind: 'unknown' as const };
       return {

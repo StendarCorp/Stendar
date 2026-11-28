@@ -116,7 +116,7 @@ export const EMERGENCY_PERSISTENCE_DEFINITIONS: readonly EmergencyPersistenceDef
       `recorded_at TEXT NOT NULL CHECK ${timestampCheck('recorded_at')}`,
       'CHECK (principal_kind = actor_kind AND principal_id = actor_id)',
       "CHECK ((authority_source = 'derived_self_stop' AND emergency_grant_id IS NULL AND messaging_channel_id IS NULL AND event = 'stop' AND actor_kind <> 'human' AND scope_kind = 'self' AND scope_key = 'self:' || actor_kind || ':' || actor_id) OR (authority_source = 'emergency_grant' AND emergency_grant_id IS NOT NULL AND messaging_channel_id IS NULL AND actor_kind = 'human') OR (authority_source = 'paired_phone' AND emergency_grant_id IS NULL AND messaging_channel_id IS NOT NULL AND event = 'stop' AND actor_kind = 'human' AND scope_kind = 'global'))",
-      'UNIQUE (principal_kind, principal_id, workspace_id, operation_contract_digest, idempotency_key)',
+      'UNIQUE (principal_kind, principal_id, workspace_id, event, idempotency_key)',
     ]),
   },
   {
@@ -672,24 +672,24 @@ export const stopAuthorityHolds = (
   }
 };
 
-export const lookupEmergencyEvent = (
+const lookupEmergencyEvent = (
   context: TransactionContext,
   input: {
     readonly access: EmergencyPersistenceAccess;
     readonly principal: EmergencyPrincipal;
     readonly workspaceId: string;
-    readonly operationContractDigest: string;
+    readonly event: EmergencyEvent['event'];
     readonly idempotencyKey: string;
   },
 ): EmergencyEvent | null => {
   const row = input.access.queryRows(
     context,
-    `SELECT ${eventColumns} FROM ${restrictionsTable} WHERE principal_kind = ? AND principal_id = ? AND workspace_id = ? AND operation_contract_digest = ? AND idempotency_key = ?`,
+    `SELECT ${eventColumns} FROM ${restrictionsTable} WHERE principal_kind = ? AND principal_id = ? AND workspace_id = ? AND event = ? AND idempotency_key = ?`,
     [
       input.principal.principalKind,
       input.principal.principalId,
       input.workspaceId,
-      input.operationContractDigest,
+      input.event,
       input.idempotencyKey,
     ],
   )[0];
@@ -727,17 +727,29 @@ export const lookupStopEvent = (
     readonly principal: EmergencyPrincipal;
     readonly scope: EmergencyScope;
     readonly workspaceId: string;
-    readonly operationContractDigest: string;
     readonly idempotencyKey: string;
   },
-): EmergencyEvent | null =>
-  lookupEmergencyEvent(context, {
+): EmergencyRestriction | null => {
+  const found = lookupEmergencyEvent(context, {
     ...input,
+    event: 'stop',
     idempotencyKey: stopIdempotencyKey(context, input.access, {
       scopeKey: emergencyScopeKey(input.scope),
       idempotencyKey: input.idempotencyKey,
     }),
   });
+  if (found === null || isRestriction(found)) return found;
+  throw new EmergencyStoredFactError({ fact: 'restriction', id: found.id });
+};
+
+const lookupResumeEvent = (
+  context: TransactionContext,
+  input: Omit<Parameters<typeof lookupEmergencyEvent>[1], 'event'>,
+): EmergencyResumeEvent | null => {
+  const found = lookupEmergencyEvent(context, { ...input, event: 'resume' });
+  if (found === null || isResumeEvent(found)) return found;
+  throw new EmergencyStoredFactError({ fact: 'restriction', id: found.id });
+};
 
 export const recordStopEvent = (
   context: TransactionContext,
@@ -816,15 +828,15 @@ export const resumeScope = (
   if (grant === undefined) return { kind: 'forbidden' };
   const scopeKey = emergencyScopeKey(scope);
   const intentDigest = canonicalJsonSha256({ scopeKey, event: 'resume' });
-  const existing = lookupEmergencyEvent(context, {
+  const existing = lookupResumeEvent(context, {
     access,
     principal,
     workspaceId: idempotency.workspaceId,
-    operationContractDigest: idempotency.operationContractDigest,
     idempotencyKey: idempotency.idempotencyKey,
   });
   if (existing !== null) {
-    return isResumeEvent(existing) && existing.idempotency.intentDigest === intentDigest
+    return existing.idempotency.intentDigest === intentDigest &&
+      existing.idempotency.operationContractDigest === idempotency.operationContractDigest
       ? { kind: 'resumed', restriction: existing }
       : { kind: 'idempotency_conflict' };
   }

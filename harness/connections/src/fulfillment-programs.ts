@@ -124,7 +124,7 @@ interface ImportIntent {
   readonly handle: CredentialHandle;
 }
 
-const fulfillOperationId = 'connections.enrollment-request.fulfill';
+export const fulfillOperationId = 'connections.enrollment-request.fulfill';
 const providerCredentialPurpose = 'provider-credential';
 const sharedKeyRisk = 'shared_key_risk';
 const removalFailureMessage = 'connections fulfill handle removal failed';
@@ -210,10 +210,10 @@ export const makeFulfillment = (dependencies: {
         access,
         principal: requesterOf(input.principal),
         workspaceId: input.principal.workspaceId,
-        operationContractDigest: input.operationContractDigest,
+        operationId: fulfillOperationId,
         idempotencyKey: input.idempotencyKey,
       }),
-      { operationId: fulfillOperationId, intentDigest },
+      { operationContractDigest: input.operationContractDigest, intentDigest },
     );
     if (idempotency.kind === 'new') return null;
     if (idempotency.kind === 'conflict') return rejected('idempotency_conflict');

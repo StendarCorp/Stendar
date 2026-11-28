@@ -157,9 +157,6 @@ const proposeInputNames = {
   explanation: '--explanation',
 } as const;
 
-const proposeIdempotencyKey = (planId: string, planDigest: string): string =>
-  `exchange-propose-${planId}-${planDigest}`;
-
 const checkedProposeInput = (input: Readonly<Record<string, string>>): ProposeInput => {
   const parsed = actionProposeContract.input.safeParse(input);
   if (parsed.success) return parsed.data;
@@ -275,8 +272,7 @@ export const registerExchangeCommands = (
       if (planDigest === undefined) throw new Error('--digest is required.');
       const explanation = text(source.explanation);
       const input = checkedProposeInput({
-        idempotencyKey: proposeIdempotencyKey(id, planDigest),
-        callerRequestId: durableIdentity('exchange-propose').callerRequestId,
+        ...durableIdentity('exchange-propose'),
         planId: id,
         planDigest,
         ...(explanation === undefined ? {} : { explanation }),
