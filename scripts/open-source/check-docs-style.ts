@@ -107,9 +107,10 @@ function pageRoute(file: string): string {
 const overviewOrigin = 'https://overview.invalid';
 
 function linkRoute(target: string): string | undefined {
-  const url = new URL(target, `${overviewOrigin}/`);
-  if (url.origin !== overviewOrigin) return undefined;
-  return url.pathname.endsWith('/') ? url.pathname : `${url.pathname}/`;
+  const url = URL.parse(target, `${overviewOrigin}/`);
+  if (url === null || url.origin !== overviewOrigin) return undefined;
+  const path = decodeURI(url.pathname);
+  return path.endsWith('/') ? path : `${path}/`;
 }
 
 interface OverviewLinks {
@@ -121,7 +122,8 @@ export function unlinkedDocsPages({ pages, overviewSource }: OverviewLinks): Sty
   const linked = new Set(
     markdownLinks(overviewSource)
       .filter(({ kind }) => kind === 'link' || kind === 'definition')
-      .map(({ target }) => linkRoute(target)),
+      .map(({ target }) => linkRoute(target))
+      .filter((route) => route !== undefined),
   );
   return pages
     .filter((page) => page.startsWith(docsPages) && page !== docsOverview)

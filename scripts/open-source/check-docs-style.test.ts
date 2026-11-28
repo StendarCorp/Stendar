@@ -165,6 +165,15 @@ describe('docs style: the docs overview links every docs page', () => {
     ]);
   });
 
+  it('reads a malformed link or an encoded path without failing', () => {
+    expect(
+      unlinkedDocsPages({
+        pages: ['docs/src/content/docs/index.md', 'docs/src/content/docs/guides/über.md'],
+        overviewSource: '[bad](http://exa mple.com/)\n\n[Über](/guides/%C3%BCber/)\n',
+      }),
+    ).toEqual([]);
+  });
+
   it('counts neither an image nor a link to another site as linking a page', () => {
     expect(
       unlinkedDocsPages({
