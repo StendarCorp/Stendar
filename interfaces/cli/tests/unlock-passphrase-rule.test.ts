@@ -144,7 +144,7 @@ describe('the unlock passphrase terminal rule', () => {
     const terminal = new TypedTerminal([unlock]);
     const input = source({ stdin: terminal, stdinIsTTY: true });
     expect(valueOf(await read({ source: input.value, automation: false }))).toBe(unlock);
-    expect(input.stderr()).toBe('Unlock passphrase: ');
+    expect(input.stderr()).toBe('Unlock passphrase: \n');
     expect(terminal.rawModes).toEqual([true, false]);
   });
 
@@ -154,7 +154,7 @@ describe('the unlock passphrase terminal rule', () => {
     expect(valueOf(await read({ source: input.value, automation: false, confirm: true }))).toBe(
       unlock,
     );
-    expect(input.stderr()).toBe('Unlock passphrase: Confirm unlock passphrase: ');
+    expect(input.stderr()).toBe('Unlock passphrase: \nConfirm unlock passphrase: \n');
   });
 
   it.each(aiClientMarkers)(
@@ -176,12 +176,14 @@ describe('the unlock passphrase terminal rule', () => {
     expect(valueOf(await read({ source: input.value, automation: true, unlockSecretFd: 3 }))).toBe(
       unlock,
     );
-    expect(confirming.output.text()).toBe(markerConfirmationPrompt);
+    expect(confirming.output.text()).toBe(
+      `${markerConfirmationPrompt}${markerConfirmationPhrase}\n`,
+    );
     expect(confirming.released()).toBe(1);
   });
 
   it('refuses a mistyped confirmation and leaves the descriptor unread', async () => {
-    const confirming = separateTerminal(['confirmed']);
+    const confirming = separateTerminal(['confirn']);
     const input = source({ env: marked, controllingTerminal: () => confirming.terminal });
     const result = await read({ source: input.value, automation: true, unlockSecretFd: 3 });
     expect(result).toEqual({
@@ -204,7 +206,7 @@ describe('the unlock passphrase terminal rule', () => {
       unlock,
     );
     expect(terminal.output.text()).toBe(
-      `${markerConfirmationPrompt}Unlock passphrase: Confirm unlock passphrase: `,
+      `${markerConfirmationPrompt}${markerConfirmationPhrase}\nUnlock passphrase: \nConfirm unlock passphrase: \n`,
     );
   });
 
@@ -231,7 +233,7 @@ describe('the unlock passphrase terminal rule', () => {
     );
     expect(second.kind === 'secret' ? second.reveal((text) => text) : second.message).toBe(login);
     expect(terminal.output.text()).toBe(
-      `${markerConfirmationPrompt}Unlock passphrase: Login passphrase: `,
+      `${markerConfirmationPrompt}${markerConfirmationPhrase}\nUnlock passphrase: \nLogin passphrase: \n`,
     );
   });
 

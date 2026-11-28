@@ -234,6 +234,7 @@ const declinedText = (
     case 'terms-terminal-too-small':
       return consentRefusalText('terminal-too-small');
     case 'input-still-arriving':
+    case 'answer-not-shown':
       return consentRefusalText(confirmation);
     case 'kind-not-shown':
       return 'This version of stendar cannot show the terms of this kind of request, so it cannot accept it. Run stendar requests show with the request ID to read it, or reject it with --reject.';
@@ -399,8 +400,6 @@ const answerKinds = new Map<string, 'approved' | 'rejected' | 'changes_requested
 const longestAnswer = [...answerKinds.keys()].reduce((longest, answer) =>
   answer.length > longest.length ? answer : longest,
 );
-
-export const reviewAnswerLimit = longestAnswer.length;
 
 export const answerProposal = (
   runtime: TermsConfirmationRuntime,

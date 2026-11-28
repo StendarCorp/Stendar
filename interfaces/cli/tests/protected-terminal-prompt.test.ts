@@ -101,9 +101,22 @@ describe('the protected terminal secret prompt', () => {
     const read = await readAtTerminal(terminal, output.stream);
 
     expect(read.kind === 'secret' && read.reveal((text) => text)).toBe(typedSecret);
-    expect(output.states).toEqual([{ text: 'Login passphrase: ', raw: true }]);
+    expect(output.states).toEqual([
+      { text: 'Login passphrase: ', raw: true },
+      { text: '\n', raw: true },
+    ]);
     expect(terminal.rawModes).toEqual([true, false]);
     expect(terminal.isRaw).toBe(false);
+  });
+
+  it('takes Ctrl-D as a byte of the secret, because only Ctrl-C cancels a secret prompt', async () => {
+    const terminal = new TypedTerminal(['ab\u0004cd']);
+    const output = written();
+
+    const read = await readAtTerminal(terminal, output.stream);
+
+    expect(read.kind === 'secret' && read.reveal((text) => text)).toBe('ab\u0004cd');
+    expect(output.text()).toBe('Login passphrase: \n');
   });
 
   it.each([
@@ -204,6 +217,7 @@ const rawLine = (
       stream,
       output,
       prompt: 'Type it: ',
+      shownAs: { kind: 'hidden' },
       limit: 64,
       wait: undefined,
       refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
@@ -226,7 +240,7 @@ describe('a protected terminal line read that discards typed-ahead input', () =>
       onceTheCommandReads(terminal, () => terminal.push(Buffer.from('typed-after\r')));
     });
     expect(await rawLine(terminal, prompted.stream, 'discard')).toBe('typed-after');
-    expect(prompted.text()).toBe('Type it: ');
+    expect(prompted.text()).toBe('Type it: \n');
   });
 });
 
@@ -275,7 +289,7 @@ describe('a protected terminal line read while typed-ahead input keeps arriving'
     expect({ promptWhileUnread, line: await line, prompt: prompted.text() }).toEqual({
       promptWhileUnread: '',
       line: 'typed-after',
-      prompt: 'Type it: ',
+      prompt: '\r\u001b[KType it: \n',
     });
   });
 
@@ -392,6 +406,33 @@ describe('the protected terminal secret prompt when the terminal mode cannot be 
 });
 
 describe('a protected terminal secret read that is interrupted', () => {
+  it('ends the prompt line when the read is interrupted while the prompt waits', async () => {
+    const terminal = new TypedTerminal([]);
+    const prompted = written();
+    try {
+      const fiber = Effect.runFork(
+        readCommandSecret({
+          stdin: terminal,
+          stderr: prompted.stream,
+          stdinIsTTY: true,
+          secretFd: undefined,
+          login: true,
+          prompt: 'Login passphrase: ',
+          readFileDescriptor: () => {
+            throw new Error('this read uses the terminal');
+          },
+          readLimit: 8192,
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await Effect.runPromise(Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber))));
+    } finally {
+      terminal.destroy();
+    }
+
+    expect(prompted.text()).toBe('Login passphrase: \n');
+  });
+
   it.each([
     ['with a prompt timeout', { milliseconds: 60_000, message: 'timed out' }],
     ['without a prompt timeout', undefined],

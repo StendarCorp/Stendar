@@ -1755,7 +1755,7 @@ describe('stendar messaging bot token input', () => {
     const read = await reading;
     expect(read.kind === 'secret' && read.reveal((text) => text)).toBe(botToken);
     expect(modes).toEqual([true, false]);
-    expect(stderr.value()).toBe('Telegram bot token: ');
+    expect(stderr.value()).toBe('Telegram bot token: \n');
   });
 
   it('reads the token from --bot-token-fd without prompting', async () => {

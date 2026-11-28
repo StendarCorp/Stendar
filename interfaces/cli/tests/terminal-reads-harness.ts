@@ -44,6 +44,7 @@ const rawLine = (wait: Pick<TerminalWait, 'milliseconds'> | undefined) =>
     stream,
     output: process.stderr,
     prompt: terminalReadPrompt,
+    shownAs: { kind: 'hidden' },
     limit: lineLimit,
     wait: wait === undefined ? undefined : { ...wait, message: 'timed out' },
     refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
@@ -54,13 +55,18 @@ const echoedAnswer = echoedAnswerAfterPrompt({
   stream,
   output: process.stderr,
   prompt: terminalReadPrompt,
-  echoLimit: lineLimit,
+  typedAheadShown: false,
+  echo: {
+    limit: lineLimit,
+    laidOutWidth: process.stderr.columns,
+    currentWidth: () => process.stderr.columns,
+  },
   byteLimit: lineLimit,
 });
 
 const reads: Record<TerminalReader, () => Promise<unknown>> = {
   'typed-ahead-drain': () =>
-    Effect.runPromise(inRawTerminalMode(stream, 'unavailable', drainTypedAhead(stream))),
+    Effect.runPromise(inRawTerminalMode<unknown>(stream, 'unavailable', drainTypedAhead(stream))),
   'owned-chunk-abandoned': () => readOwnedChunk({ stream, signal: abandonedSoon() }),
   'owned-line-abandoned': () =>
     readOwnedProtectedLine({ stream, limit: lineLimit, signal: abandonedSoon() }),
