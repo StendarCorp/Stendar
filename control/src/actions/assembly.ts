@@ -332,7 +332,7 @@ export const ACTIONS_PERSISTENCE_DEFINITIONS: readonly ActionsPersistenceDefinit
     'target_id TEXT NOT NULL',
     `caller_request_id TEXT NOT NULL CHECK ${safeTokenCheck('caller_request_id')}`,
     `created_at TEXT NOT NULL CHECK ${timestampCheck('created_at')}`,
-    'PRIMARY KEY (principal_kind, principal_id, workspace_id, operation_contract_digest, idempotency_key)',
+    'PRIMARY KEY (principal_kind, principal_id, workspace_id, operation_id, idempotency_key)',
     `CHECK ((target_kind = 'action' AND ${generatedIdCheck('target_id', 'act')}) OR (target_kind = 'cancellation_request' AND ${generatedIdCheck('target_id', 'acr')}))`,
   ]),
   table(ACTIONS_FACT_IDS.attempts, attemptsTable, [
@@ -733,19 +733,19 @@ export const lookupIdempotencyBinding = (
     readonly access: ActionsPersistenceAccess;
     readonly principal: ActionPrincipal;
     readonly workspaceId: string;
-    readonly operationContractDigest: string;
+    readonly operationId: string;
     readonly idempotencyKey: string;
   },
 ): IdempotencyBinding | null => {
   const row = singleRow(
     input.access.queryRows(
       context,
-      `SELECT ${idempotencyBindingColumns} FROM ${idempotencyBindingsTable} WHERE principal_kind = ? AND principal_id = ? AND workspace_id = ? AND operation_contract_digest = ? AND idempotency_key = ?`,
+      `SELECT ${idempotencyBindingColumns} FROM ${idempotencyBindingsTable} WHERE principal_kind = ? AND principal_id = ? AND workspace_id = ? AND operation_id = ? AND idempotency_key = ?`,
       [
         input.principal.kind,
         input.principal.id,
         input.workspaceId,
-        input.operationContractDigest,
+        input.operationId,
         input.idempotencyKey,
       ],
     ),
@@ -763,10 +763,15 @@ export const lookupIdempotencyBinding = (
 
 export const classifyIdempotency = (
   binding: IdempotencyBinding | null,
-  intentDigest: string,
+  expected: Pick<IdempotencyBinding, 'operationContractDigest' | 'intentDigest'>,
 ): IdempotencyClassification => {
   if (binding === null) return { kind: 'new' };
-  if (binding.intentDigest !== intentDigest) return { kind: 'conflict' };
+  if (
+    binding.operationContractDigest !== expected.operationContractDigest ||
+    binding.intentDigest !== expected.intentDigest
+  ) {
+    return { kind: 'conflict' };
+  }
   return { kind: 'replay', target: binding.target };
 };
 
@@ -1291,12 +1296,11 @@ export const recoverActionByBinding = (
     readonly principal: ActionPrincipal;
     readonly workspaceId: string;
     readonly operationId: string;
-    readonly operationContractDigest: string;
     readonly idempotencyKey: string;
   },
 ): ActionRecoveryResult => {
   const binding = lookupIdempotencyBinding(context, input);
-  if (binding === null || binding.operationId !== input.operationId) return { kind: 'unknown' };
+  if (binding === null) return { kind: 'unknown' };
   const recovered = (id: ActionId): ActionRecoveryResult => {
     const version = readActionVersion(context, { access: input.access, actionId: id });
     if (version === null) throw storedFactError('idempotency_binding', input.idempotencyKey);
@@ -1306,9 +1310,14 @@ export const recoverActionByBinding = (
   switch (input.operationId) {
     case ACTION_PROPOSE_OPERATION:
     case ACTION_WITHDRAW_OPERATION:
-      return target.kind === 'action' ? recovered(target.id) : { kind: 'unknown' };
+      if (target.kind !== 'action') {
+        throw storedFactError('idempotency_binding', input.idempotencyKey);
+      }
+      return recovered(target.id);
     case ACTION_CANCEL_OPERATION: {
-      if (target.kind !== 'cancellation_request') return { kind: 'unknown' };
+      if (target.kind !== 'cancellation_request') {
+        throw storedFactError('idempotency_binding', input.idempotencyKey);
+      }
       const request = readCancellationRequest(context, input.access, target.id);
       if (request === null) throw storedFactError('idempotency_binding', input.idempotencyKey);
       return recovered(request.actionId);
@@ -2574,7 +2583,6 @@ export const createActionsOwner = (input: {
           principal: caller.principal,
           workspaceId: caller.workspaceId,
           operationId: parsedBody.data.operationId,
-          operationContractDigest: parsedBody.data.operationContractDigest,
           idempotencyKey: parsedBody.data.idempotencyKey,
         }),
       );

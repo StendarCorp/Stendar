@@ -235,7 +235,7 @@ export const CONNECTIONS_PERSISTENCE_DEFINITIONS: readonly ConnectionsPersistenc
     'target_id TEXT NOT NULL',
     `caller_request_id TEXT NOT NULL CHECK ${safeTokenCheck('caller_request_id')}`,
     `created_at TEXT NOT NULL CHECK ${timestampCheck('created_at')}`,
-    'PRIMARY KEY (principal_kind, principal_id, workspace_id, operation_contract_digest, idempotency_key)',
+    'PRIMARY KEY (principal_kind, principal_id, workspace_id, operation_id, idempotency_key)',
     `CHECK (${idempotencyTargetPrefixes.map(([kind, prefix]) => `(target_kind = '${kind}' AND ${generatedIdCheck('target_id', prefix)})`).join(' OR ')})`,
   ]),
   table(CONNECTIONS_FACT_IDS.records, CONNECTIONS_TABLES.records, [

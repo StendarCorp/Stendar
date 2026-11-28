@@ -10,6 +10,7 @@ import {
   classifyConnectionsIdempotency,
   insertConnectionsIdempotencyBinding,
   lookupConnectionsIdempotencyBinding,
+  type ConnectionsIdempotencyBinding,
 } from './idempotency.js';
 import { generateEnrollmentRequestId } from './identifiers.js';
 import {
@@ -233,6 +234,12 @@ const requestDecisions = {
   },
 } as const;
 
+export const enrollmentRequestOperationIds = [
+  createOperationId,
+  requestDecisions.withdraw.operationId,
+  requestDecisions.decline.operationId,
+] as const;
+
 export const makeEnrollmentRequests = (dependencies: {
   readonly resource: ProductDatabaseResource;
   readonly access: ConnectionsPersistenceAccess;
@@ -245,7 +252,7 @@ export const makeEnrollmentRequests = (dependencies: {
   const priorOutcome = (
     context: TransactionContext,
     input: DurableRequestInput,
-    expected: Parameters<typeof classifyConnectionsIdempotency>[1],
+    expected: Pick<ConnectionsIdempotencyBinding, 'operationId' | 'intentDigest'>,
     now: ConnectionsTrustedNow,
   ):
     | { readonly kind: 'replayed'; readonly request: EnrollmentRequest }
@@ -256,10 +263,13 @@ export const makeEnrollmentRequests = (dependencies: {
         access,
         principal: requesterOf(input.principal),
         workspaceId: input.principal.workspaceId,
-        operationContractDigest: input.operationContractDigest,
+        operationId: expected.operationId,
         idempotencyKey: input.idempotencyKey,
       }),
-      expected,
+      {
+        operationContractDigest: input.operationContractDigest,
+        intentDigest: expected.intentDigest,
+      },
     );
     if (idempotency.kind === 'new') return null;
     if (idempotency.kind === 'conflict') {

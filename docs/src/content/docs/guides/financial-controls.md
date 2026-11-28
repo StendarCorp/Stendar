@@ -200,7 +200,7 @@ stendar invoke authority.emergency.stop --secret-fd 3 --input '<stop-input-json>
 
 `stendar describe` returns the contract version and the three digests that `invoke` and `query` need. `exchange.plan` returns a plan ID and a plan digest. `action.propose` turns that plan into one action. `stendar wait action:<action-id>` returns when the action record changes after the version you give.
 
-A repeat of `action.propose` with the same idempotency key and the same plan returns the same action. The same key with a different plan fails. A plan makes at most one action: proposing a plan that already has an action under a new key returns that action with `replayed: true` and binds the new key to it, without evaluating policy again. `operation-recover` finds the action that a key is bound to.
+A repeat of `action.propose` with the same idempotency key and the same plan returns the same action. The same key with a different plan fails, and so does the same key after a Stendar upgrade changed the `action.propose` contract digest, so a retry across an upgrade makes no second action. A plan makes at most one action: proposing a plan that already has an action under a new key returns that action with `replayed: true` and binds the new key to it, without evaluating policy again. `operation-recover` finds the action that a key is bound to, whichever contract digest the key was first used with.
 
 The human grants an agent credential one or more scopes. These seven cover the financial operations:
 

@@ -62,7 +62,7 @@ export interface EnrollmentClaims {
   readonly expireDue: () => Effect.Effect<{ readonly expired: number }, StorageTransactionError>;
 }
 
-const claimOperationId = 'connections.enrollment-request.claim';
+export const claimOperationId = 'connections.enrollment-request.claim';
 
 const effectiveClaim = (
   claim: EnrollmentClaim,
@@ -171,10 +171,10 @@ export const makeEnrollmentClaims = (dependencies: {
         access,
         principal: requesterOf(input.principal),
         workspaceId: input.principal.workspaceId,
-        operationContractDigest: input.operationContractDigest,
+        operationId: claimOperationId,
         idempotencyKey: input.idempotencyKey,
       }),
-      { operationId: claimOperationId, intentDigest },
+      { operationContractDigest: input.operationContractDigest, intentDigest },
     );
     if (idempotency.kind === 'new') return null;
     if (idempotency.kind === 'conflict') {

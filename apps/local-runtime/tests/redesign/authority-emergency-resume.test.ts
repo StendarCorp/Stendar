@@ -557,6 +557,7 @@ const resume = (
     readonly scope: EmergencyScope;
     readonly idempotencyKey: string;
     readonly workspaceId?: string;
+    readonly operationContractDigest?: string;
   },
 ) =>
   write(harness, (context) =>
@@ -566,7 +567,7 @@ const resume = (
       scope: input.scope,
       idempotency: {
         workspaceId: input.workspaceId ?? 'default',
-        operationContractDigest: digest,
+        operationContractDigest: input.operationContractDigest ?? digest,
         idempotencyKey: input.idempotencyKey,
         callerRequestId: `caller-${input.idempotencyKey}`,
       },
@@ -958,11 +959,34 @@ describe('authority emergency resume', () => {
           idempotencyKey: 'idem-resume-a',
         }),
       ).toStrictEqual({ kind: 'idempotency_conflict' });
+      expect(await tableContents(harness)).toStrictEqual(before);
+    });
+  });
+
+  it('returns idempotency_conflict for a resume key repeated under a changed contract digest and writes nothing', async () => {
+    await withDatabase(async (harness) => {
+      const stopGrant = await acceptEmergencyAuthority(harness, 'idem-stop', 'stop', globalScope);
+      await acceptEmergencyAuthority(harness, 'idem-resume', 'resume', globalScope);
+      await stop(harness, {
+        actor: human,
+        scope: connectorA,
+        authority: { kind: 'emergency_grant', grantId: stopGrant.id },
+        idempotencyKey: 'idem-stop-a',
+      });
+      const first = await resume(harness, {
+        principal: human,
+        scope: connectorA,
+        idempotencyKey: 'idem-resume-a',
+      });
+      expect(first.kind).toBe('resumed');
+      const before = await tableContents(harness);
+
       expect(
         await resume(harness, {
           principal: human,
-          scope: connectorB,
-          idempotencyKey: 'idem-stop-b',
+          scope: connectorA,
+          idempotencyKey: 'idem-resume-a',
+          operationContractDigest: 'ef'.repeat(32),
         }),
       ).toStrictEqual({ kind: 'idempotency_conflict' });
       expect(await tableContents(harness)).toStrictEqual(before);

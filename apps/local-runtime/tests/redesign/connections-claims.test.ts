@@ -422,41 +422,24 @@ describe('connections enrollment claim idempotency', () => {
     });
   });
 
-  it('a decline that reuses the idempotency key and contract digest of a claim on the same request is an idempotency conflict and writes nothing', async () => {
+  it('a claim that repeats its idempotency key under a changed contract digest is an idempotency conflict and writes nothing', async () => {
     await withOwner(async (owner) => {
       const request = await pendingRequest(owner);
-      const shared = {
+      const first = {
         principal: human,
         requestId: request.requestId,
-        idempotencyKey: 'claim-then-decline',
+        idempotencyKey: 'claim-upgraded',
         callerRequestId: 'caller-request-claim',
         operationContractDigest: 'f'.repeat(64),
       };
-      expect((await Effect.runPromise(owner.claims.claim(shared))).kind).toBe('claimed');
+      expect((await Effect.runPromise(owner.claims.claim(first))).kind).toBe('claimed');
       const before = await writtenFacts(owner);
 
-      expect(await Effect.runPromise(owner.requests.decline(shared))).toEqual({
-        kind: 'rejected',
-        reason: 'idempotency_conflict',
-      });
-      expect(await writtenFacts(owner)).toEqual(before);
-    });
-  });
-
-  it('a claim that reuses the idempotency key and contract digest of a decline on the same request is an idempotency conflict and writes nothing', async () => {
-    await withOwner(async (owner) => {
-      const request = await pendingRequest(owner);
-      const shared = {
-        principal: human,
-        requestId: request.requestId,
-        idempotencyKey: 'decline-then-claim',
-        callerRequestId: 'caller-request-decline',
-        operationContractDigest: 'f'.repeat(64),
-      };
-      expect((await Effect.runPromise(owner.requests.decline(shared))).kind).toBe('declined');
-      const before = await writtenFacts(owner);
-
-      expect(await Effect.runPromise(owner.claims.claim(shared))).toEqual({
+      expect(
+        await Effect.runPromise(
+          owner.claims.claim({ ...first, operationContractDigest: 'e'.repeat(64) }),
+        ),
+      ).toEqual({
         kind: 'rejected',
         reason: 'idempotency_conflict',
       });

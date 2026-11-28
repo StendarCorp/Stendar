@@ -155,15 +155,14 @@ const lookupBinding = (
     access: step.dependencies.access,
     principal: actionPrincipal(principal),
     workspaceId: principal.workspaceId,
-    operationContractDigest: request.operationContractDigest,
+    operationId,
     idempotencyKey: request.idempotencyKey,
   });
-  const classification = classifyIdempotency(binding, intentDigest(request));
-  if (classification.kind === 'conflict') return idempotencyMismatch;
-  if (classification.kind === 'replay' && binding?.operationId !== operationId) {
-    return idempotencyMismatch;
-  }
-  return classification;
+  const classification = classifyIdempotency(binding, {
+    operationContractDigest: request.operationContractDigest,
+    intentDigest: intentDigest(request),
+  });
+  return classification.kind === 'conflict' ? idempotencyMismatch : classification;
 };
 
 const bindTarget = (
@@ -247,7 +246,12 @@ const replayedCancellation = (
   step: StopStep,
   target: IdempotencyTarget,
 ): CancellationResult => {
-  if (target.kind !== 'cancellation_request') return idempotencyMismatch;
+  if (target.kind !== 'cancellation_request') {
+    throw new ActionsStoredFactError({
+      fact: 'idempotency_binding',
+      id: step.request.idempotencyKey,
+    });
+  }
   const request = readCancellationRequest(context, step.dependencies.access, target.id);
   if (request === null) {
     throw new ActionsStoredFactError({
@@ -331,7 +335,12 @@ const withdrawOnContext = (context: TransactionContext, step: StopStep): Withdra
   const lookup = lookupBinding(context, step, ACTION_WITHDRAW_OPERATION);
   if (lookup.kind === 'rejected') return lookup;
   if (lookup.kind === 'replay') {
-    if (lookup.target.kind !== 'action') return idempotencyMismatch;
+    if (lookup.target.kind !== 'action') {
+      throw new ActionsStoredFactError({
+        fact: 'idempotency_binding',
+        id: step.request.idempotencyKey,
+      });
+    }
     return {
       kind: 'withdrawn',
       action: requireAction(context, step, lookup.target.id),

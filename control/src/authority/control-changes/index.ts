@@ -265,7 +265,6 @@ export const ControlChangeCreateInputV2Schema = z
 export const ControlChangeRecoveryInputSchema = z
   .object({
     operationId: z.literal(CONTROL_CHANGE_CREATE_OPERATION),
-    operationContractDigest: digest,
     idempotencyKey: safeToken,
   })
   .strict();
