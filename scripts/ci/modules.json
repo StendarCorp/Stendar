@@ -109,10 +109,8 @@
     {
       "id": "repository-root-tooling",
       "roots": [
-        ".git-blame-ignore-revs",
         ".gitignore",
         ".gitleaks.toml",
-        ".npmrc",
         ".nvmrc",
         ".oxfmtrc.json",
         ".oxlintrc.json",
@@ -135,11 +133,6 @@
     {
       "id": "repository-hooks-tooling",
       "roots": [".githooks"],
-      "tooling": true
-    },
-    {
-      "id": "repository-changeset-tooling",
-      "roots": [".changeset"],
       "tooling": true
     },
     {

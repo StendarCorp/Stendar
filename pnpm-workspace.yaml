@@ -10,7 +10,6 @@ packages:
   - 'docs'
 
 catalog:
-  '@changesets/cli': ^2.27.9
   '@stryker-mutator/core': 10.1.1
   '@stryker-mutator/vitest-runner': 10.1.1
   '@vitest/coverage-v8': 4.1.8

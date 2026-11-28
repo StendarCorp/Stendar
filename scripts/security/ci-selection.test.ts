@@ -42,7 +42,6 @@ describe('CI selection preserves checks for shared inputs', () => {
     'pnpm-workspace.yaml',
     'turbo.json',
     '.nvmrc',
-    '.npmrc',
     '.oxlintrc.json',
     'patches/better-sqlite3-multiple-ciphers@13.0.3.patch',
     'scripts/lint/test-policy.ts',
