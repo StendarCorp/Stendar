@@ -138,7 +138,7 @@ stendar doctor
 
 Doctor prints a report and one next step for each part that needs action. Review the report before you send it to anyone.
 
-To report a bug or ask for a feature, open a GitHub issue from one of the issue templates. Give the steps that reproduce the bug and the output of `stendar --version`. Never put a passphrase, a recovery code, an API key, a bot token, an agent credential, or an account identifier in an issue.
+To ask a question, post it in [Discussions Q&A](https://github.com/StendarCorp/Stendar/discussions/categories/q-a) or email support@stendar.com. To report a bug or ask for a feature, open a GitHub issue from one of the issue templates. Give the steps that reproduce the bug and the output of `stendar --version`. Never put a passphrase, a recovery code, an API key, a bot token, an agent credential, or an account identifier in an issue.
 
 If an exchange key or a bot token may be exposed, revoke it at Coinbase or with Telegram's BotFather first. Then tell us what happened.
 
