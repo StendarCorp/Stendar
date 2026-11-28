@@ -17,6 +17,8 @@ import {
   type RelayTokenHash,
 } from '@stendar/relay-protocol';
 
+import { fromBase64url, toBase64url } from './base64url.js';
+
 export {
   PAIRING_LINK_MAXIMUM_LENGTH,
   RELAY_URL_MAXIMUM_LENGTH,
@@ -42,20 +44,6 @@ export interface PairingCode {
 export type PairingCodeParse =
   | { readonly kind: 'pairing-code'; readonly code: PairingCode }
   | { readonly kind: 'invalid' | 'unsupported-version' };
-
-const toBase64url = (bytes: Uint8Array): string =>
-  btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''))
-    .replaceAll('+', '-')
-    .replaceAll('/', '_')
-    .replace(/=+$/u, '');
-
-const fromBase64url = (text: string): Uint8Array | undefined => {
-  if (!/^[A-Za-z0-9_-]*$/u.test(text) || text.length % 4 === 1) return undefined;
-  const bytes = Uint8Array.from(atob(text.replaceAll('-', '+').replaceAll('_', '/')), (character) =>
-    character.charCodeAt(0),
-  );
-  return toBase64url(bytes) === text ? bytes : undefined;
-};
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const BASE32_BITS = 5;

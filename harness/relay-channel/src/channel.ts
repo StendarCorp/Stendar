@@ -124,7 +124,14 @@ export interface Opened {
   readonly plaintext: Bytes;
 }
 
+export interface ChannelBinding {
+  readonly handshakeHash: Bytes;
+  readonly initiatorKey: X25519PublicKey;
+  readonly responderKey: X25519PublicKey;
+}
+
 export interface Session {
+  readonly binding: ChannelBinding;
   seal(plaintext: Uint8Array): Promise<Sealed | SessionClosed>;
   open(frame: Uint8Array): Promise<Opened | SessionClosed>;
 }
@@ -144,14 +151,20 @@ const taskQueue = (): (<T>(task: () => Promise<T>) => Promise<T>) => {
 };
 
 class ChannelSession implements Session {
+  readonly binding: ChannelBinding;
   #state: SessionState;
   readonly #maxPlaintextBytes: number;
   readonly #sealQueue = taskQueue();
   readonly #openQueue = taskQueue();
 
-  constructor(ciphers: TransportCiphers, maxPlaintextBytes: number) {
-    this.#state = { kind: 'open', ...ciphers };
-    this.#maxPlaintextBytes = maxPlaintextBytes;
+  constructor(options: {
+    readonly ciphers: TransportCiphers;
+    readonly binding: ChannelBinding;
+    readonly maxPlaintextBytes: number;
+  }) {
+    this.binding = options.binding;
+    this.#state = { kind: 'open', ...options.ciphers };
+    this.#maxPlaintextBytes = options.maxPlaintextBytes;
   }
 
   async seal(plaintext: Uint8Array): Promise<Sealed | SessionClosed> {
@@ -338,7 +351,15 @@ const initiate = async (options: {
         return {
           kind: 'established',
           frame: concat(frameHeader('completion'), completion.message),
-          session: new ChannelSession(completion.ciphers, options.limit),
+          session: new ChannelSession({
+            ciphers: completion.ciphers,
+            binding: {
+              handshakeHash: completion.handshakeHash,
+              initiatorKey: x25519PublicKey(options.start.s.publicKey),
+              responderKey: options.responderKey,
+            },
+            maxPlaintextBytes: options.limit,
+          }),
         };
       }),
     ),
@@ -401,7 +422,15 @@ const answerInitiation = async <Outcome>(
           if (!equalBytes(revealed, initiation.payload)) return failed('commitment-mismatch');
           return finish({
             initiatorKey,
-            session: new ChannelSession(completion.ciphers, options.limit),
+            session: new ChannelSession({
+              ciphers: completion.ciphers,
+              binding: {
+                handshakeHash: completion.handshakeHash,
+                initiatorKey,
+                responderKey: x25519PublicKey(options.start.s.publicKey),
+              },
+              maxPlaintextBytes: options.limit,
+            }),
           });
         }),
       ),

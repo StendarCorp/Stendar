@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { randomBytes as nodeRandomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { randomBytes as nodeRandomBytes, randomInt } from 'node:crypto';
 import {
   Cause,
   Data,
@@ -54,8 +54,8 @@ import {
   encodeRuntimeMessage,
   pairedPhonePrologue,
   pairingLink,
+  parsePairingProof,
   parsePhoneRequest,
-  parseTerminalCodeEntry,
   type PairedPhoneErrorCode,
   type RuntimeMessage,
   type TerminalCode,
@@ -63,10 +63,13 @@ import {
 import {
   MAX_FRAME_BYTES,
   StaticKey,
+  createCodeVerifier,
   createPairingResponder,
   frameKind,
   respondToHandshake,
   x25519PublicKey,
+  type CodeAnswer,
+  type CodeVerifier,
   type HandshakeFailed,
   type PairingCandidate,
   type PairingResponder,
@@ -262,13 +265,18 @@ type PairingState =
       readonly kind: 'handshaking';
       readonly readCompletion: (frame: Uint8Array) => Promise<PairingCandidate | HandshakeFailed>;
     }
+  | (CodeHolder & { readonly kind: 'awaiting_code' })
+  | (CodeHolder & { readonly kind: 'answering_code'; readonly attemptsLeft: number })
+  | (CodeHolder & {
+      readonly kind: 'checking_code';
+      readonly attemptsLeft: number;
+      readonly check: CodeAnswer['check'];
+    })
   | {
-      readonly kind: 'awaiting_code';
-      readonly session: Session;
-      readonly initiatorKey: PairingCandidate['initiatorKey'];
+      readonly kind: 'confirming';
       readonly shown: ShownCode;
+      readonly confirmation: Uint8Array<ArrayBuffer>;
     }
-  | { readonly kind: 'confirming'; readonly shown: ShownCode }
   | {
       readonly kind: 'assigned';
       readonly shown: ShownCode;
@@ -282,7 +290,15 @@ type ShownCode = Pick<
   'code' | 'attemptsLeft'
 >;
 
+interface CodeHolder {
+  readonly session: Session;
+  readonly initiatorKey: PairingCandidate['initiatorKey'];
+  readonly shown: ShownCode;
+  readonly verifier: CodeVerifier;
+}
+
 type AwaitingCode = Extract<PairingState, { readonly kind: 'awaiting_code' }>;
+type CheckingCode = Extract<PairingState, { readonly kind: 'checking_code' }>;
 type Confirming = Extract<PairingState, { readonly kind: 'confirming' }>;
 
 interface PairingStateCell {
@@ -329,9 +345,6 @@ const newTerminalCode = (): TerminalCode =>
   TerminalCodeSchema.parse(
     String(randomInt(TERMINAL_CODE_LIMIT)).padStart(String(TERMINAL_CODE_LIMIT - 1).length, '0'),
   );
-
-const sameCode = (entered: TerminalCode, shown: TerminalCode): boolean =>
-  timingSafeEqual(Buffer.from(entered), Buffer.from(shown));
 
 const refusalOfClose = (code: number): RelayRefusalCode | undefined =>
   RelayRefusalCodeSchema.options.find((refusal) => RELAY_REFUSAL_CLOSE_CODES[refusal] === code);
@@ -1079,7 +1092,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
 
   const completeConfirmation = (
     pairing: Pairing,
-    entered: AwaitingCode,
+    entered: CheckingCode,
     confirming: Confirming,
   ): Effect.Effect<void, StorageTransactionError> =>
     Effect.gen(function* () {
@@ -1154,6 +1167,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
               type: 'mailbox-assignment',
               deviceToken,
               runtimeTokenHash,
+              confirmation: confirming.confirmation,
             }),
           ),
         ),
@@ -1192,28 +1206,64 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
     });
   };
 
-  const codeEntered = (
+  const sealAndSend = (
+    pairing: Pairing,
+    holder: CodeHolder,
+    message: RuntimeMessage,
+  ): Effect.Effect<'sent' | 'moved' | 'unsent'> =>
+    Effect.gen(function* () {
+      const current = pairing.state.current();
+      const sealed = yield* defectOnRejection(() =>
+        holder.session.seal(bytesOf(encodeRuntimeMessage(message))),
+      );
+      if (pairing.state.current() !== current) return 'moved';
+      return sealed.kind === 'sealed' && pairing.link !== null && send(pairing.link, sealed.frame)
+        ? 'sent'
+        : 'unsent';
+    });
+
+  const answerShare = (
     pairing: Pairing,
     entered: AwaitingCode,
-    frame: Uint8Array,
+    share: Uint8Array,
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
-      if (monotonicNow() - pairing.terminalReadAt > RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS) {
-        yield* endAudited(pairing, 'cancelled');
-        return;
-      }
-      const opened = yield* defectOnRejection(() => entered.session.open(frame));
-      if (pairing.state.current() !== entered) return;
-      const entry =
-        opened.kind === 'opened'
-          ? parseTerminalCodeEntry(textOf(opened.plaintext))
-          : { kind: 'invalid' as const };
-      if (entry.kind === 'invalid') {
+      const answering: PairingState = {
+        ...entered,
+        kind: 'answering_code',
+        attemptsLeft: entered.shown.attemptsLeft - 1,
+      };
+      if (!pairing.state.advance(entered, answering)) return;
+      const answer = yield* defectOnRejection(() => entered.verifier.answer(share));
+      if (pairing.state.current() !== answering) return;
+      if (answer.kind === 'invalid-share') {
         endPairing(pairing, 'failed');
         return;
       }
-      if (sameCode(entry.code, entered.shown.code)) {
-        const confirming: Confirming = { kind: 'confirming', shown: entered.shown };
+      const checking: PairingState = { ...answering, kind: 'checking_code', check: answer.check };
+      if (!pairing.state.advance(answering, checking)) return;
+      const sent = yield* sealAndSend(pairing, checking, {
+        version: PAIRED_PHONE_PROTOCOL_VERSION,
+        type: 'code-answer',
+        share: answer.share,
+      });
+      if (sent === 'unsent') endPairing(pairing, 'failed');
+    });
+
+  const checkConfirmation = (
+    pairing: Pairing,
+    entered: CheckingCode,
+    tag: Uint8Array,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const checked = yield* defectOnRejection(() => entered.check(tag));
+      if (pairing.state.current() !== entered) return;
+      if (checked.kind === 'matched') {
+        const confirming: Confirming = {
+          kind: 'confirming',
+          shown: entered.shown,
+          confirmation: checked.tag,
+        };
         if (!pairing.state.advance(entered, confirming)) return;
         yield* forkTask(
           completeConfirmation(pairing, entered, confirming).pipe(
@@ -1226,27 +1276,55 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         );
         return;
       }
-      const attemptsLeft = entered.shown.attemptsLeft - 1;
-      const sealed = yield* defectOnRejection(() =>
-        entered.session.seal(
-          bytesOf(
-            encodeRuntimeMessage({
-              version: PAIRED_PHONE_PROTOCOL_VERSION,
-              type: 'terminal-code-refused',
-              attemptsLeft,
-            }),
-          ),
-        ),
-      );
-      if (pairing.state.current() !== entered) return;
-      const sent =
-        sealed.kind === 'sealed' && pairing.link !== null && send(pairing.link, sealed.frame);
+      const { attemptsLeft } = entered;
+      const sent = yield* sealAndSend(pairing, entered, {
+        version: PAIRED_PHONE_PROTOCOL_VERSION,
+        type: 'terminal-code-refused',
+        attemptsLeft,
+      });
+      if (sent === 'moved') return;
       if (attemptsLeft === 0) {
         yield* endAudited(pairing, 'wrong_code');
         return;
       }
-      const refused: PairingState = { ...entered, shown: { ...entered.shown, attemptsLeft } };
-      if (!sent || !pairing.state.advance(entered, refused)) endPairing(pairing, 'failed');
+      const retry: PairingState = {
+        kind: 'awaiting_code',
+        session: entered.session,
+        initiatorKey: entered.initiatorKey,
+        shown: { ...entered.shown, attemptsLeft },
+        verifier: entered.verifier,
+      };
+      if (sent !== 'sent' || !pairing.state.advance(entered, retry)) endPairing(pairing, 'failed');
+    });
+
+  const proofReceived = (
+    pairing: Pairing,
+    entered: AwaitingCode | CheckingCode,
+    frame: Uint8Array,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (monotonicNow() - pairing.terminalReadAt > RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS) {
+        yield* endAudited(pairing, 'cancelled');
+        return;
+      }
+      const opened = yield* defectOnRejection(() => entered.session.open(frame));
+      if (pairing.state.current() !== entered) return;
+      const parsed =
+        opened.kind === 'opened'
+          ? parsePairingProof(textOf(opened.plaintext))
+          : { kind: 'invalid' as const };
+      if (parsed.kind === 'proof') {
+        const { proof } = parsed;
+        if (entered.kind === 'awaiting_code' && proof.type === 'code-share') {
+          yield* answerShare(pairing, entered, proof.share);
+          return;
+        }
+        if (entered.kind === 'checking_code' && proof.type === 'code-confirmation') {
+          yield* checkConfirmation(pairing, entered, proof.tag);
+          return;
+        }
+      }
+      endPairing(pairing, 'failed');
     });
 
   const pairingFrame = (pairing: Pairing, frame: Uint8Array): Effect.Effect<void> =>
@@ -1279,17 +1357,27 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
             endPairing(pairing, 'failed');
             return;
           }
+          const session = candidate.session();
+          const code = newTerminalCode();
+          const verifier = yield* defectOnRejection(() =>
+            createCodeVerifier({ code, binding: session.binding }),
+          );
           const awaiting: PairingState = {
             kind: 'awaiting_code',
-            session: candidate.session(),
+            session,
             initiatorKey: candidate.initiatorKey,
-            shown: { code: newTerminalCode(), attemptsLeft: TERMINAL_CODE_ATTEMPTS },
+            shown: { code, attemptsLeft: TERMINAL_CODE_ATTEMPTS },
+            verifier,
           };
           if (!pairing.state.advance(state, awaiting)) endPairing(pairing, 'failed');
           return;
         }
         case 'awaiting_code':
-          yield* codeEntered(pairing, state, frame);
+        case 'checking_code':
+          yield* proofReceived(pairing, state, frame);
+          return;
+        case 'answering_code':
+          endPairing(pairing, 'failed');
           return;
         case 'confirming':
         case 'assigned':
@@ -1301,7 +1389,13 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
 
   const pairingLost = (pairing: Pairing): void => {
     const { kind } = pairing.state.current();
-    if (kind === 'handshaking' || kind === 'awaiting_code' || kind === 'confirming') {
+    if (
+      kind === 'handshaking' ||
+      kind === 'awaiting_code' ||
+      kind === 'answering_code' ||
+      kind === 'checking_code' ||
+      kind === 'confirming'
+    ) {
       endPairing(pairing, 'failed');
     }
   };
@@ -1409,6 +1503,8 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
       case 'handshaking':
         return { kind: 'waiting', pairingId, expiresAt };
       case 'awaiting_code':
+      case 'answering_code':
+      case 'checking_code':
       case 'confirming':
       case 'assigned':
         return { kind: 'awaiting_code', pairingId, expiresAt, ...state.shown };

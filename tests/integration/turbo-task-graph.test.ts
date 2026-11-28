@@ -1,7 +1,7 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, matchesGlob, relative, resolve } from 'node:path';
 
 import { load } from 'js-yaml';
 import { describe, expect, it } from 'vitest';
@@ -18,6 +18,8 @@ type PlannedTask = {
   readonly task: string;
   readonly package: string;
   readonly command: string;
+  readonly directory: string;
+  readonly outputs: readonly string[];
   readonly dependencies: readonly string[];
   readonly forwardedVariables: readonly string[];
   readonly cacheable: boolean;
@@ -83,6 +85,8 @@ function plannedTasks(
         task: requiredString(at(task, ['task']), `${taskId} task`),
         package: requiredString(at(task, ['package']), `${taskId} package`),
         command: requiredString(at(task, ['command']), `${taskId} command`),
+        directory: requiredString(at(task, ['directory']), `${taskId} directory`),
+        outputs: stringList(at(task, ['resolvedTaskDefinition', 'outputs']), `${taskId} outputs`),
         dependencies: stringList(at(task, ['dependencies']), `${taskId} dependencies`),
         forwardedVariables: forwardedVariables(task, taskId),
         cacheable,
@@ -121,6 +125,46 @@ function buildWorkspaceStepEnvironment(jobName: string): NodeJS.ProcessEnv {
   return Object.fromEntries(
     Object.entries(environment).map(([name, value]) => [name, String(value)]),
   );
+}
+
+const GLOB_CHARACTERS = /[*?[\]{}]/;
+
+function tsconfigPaths(): readonly string[] {
+  return execFileSync('git', ['ls-files', '--', '*tsconfig.json'], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+  })
+    .split('\n')
+    .filter((path) => path !== '');
+}
+
+function namedTypeInputs(tsconfig: string): readonly string[] {
+  const config: unknown = JSON.parse(readFileSync(resolve(REPO_ROOT, tsconfig), 'utf8'));
+  return ['include', 'files']
+    .flatMap((list) => {
+      const entries = member(config, list);
+      return entries === undefined ? [] : stringList(entries, `${tsconfig} ${list}`);
+    })
+    .filter((entry) => !GLOB_CHARACTERS.test(entry))
+    .map((entry) => relative(REPO_ROOT, resolve(REPO_ROOT, dirname(tsconfig), entry)));
+}
+
+function gitIgnored(paths: readonly string[]): ReadonlySet<string> {
+  const result = spawnSync('git', ['check-ignore', '--no-index', '--stdin'], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    input: paths.join('\n'),
+  });
+  if (result.status !== 0 && result.status !== 1) {
+    throw new Error(`git check-ignore failed: ${result.stderr}`);
+  }
+  return new Set(result.stdout.split('\n').filter((path) => path !== ''));
+}
+
+function owningBuild(builds: readonly PlannedTask[], path: string): PlannedTask | undefined {
+  return builds
+    .filter((build) => path.startsWith(`${build.directory}/`))
+    .toSorted((left, right) => right.directory.length - left.directory.length)[0];
 }
 
 describe('turbo workspace task graph', () => {
@@ -256,5 +300,27 @@ describe('turbo workspace task graph', () => {
     });
 
     expect(stripped).toEqual([]);
+  });
+
+  it('restores every ignored file a tsconfig names from the build cache of the package that writes it', () => {
+    const builds = plannedTasks(['build']).filter((task) => task.task === 'build');
+    const named = tsconfigPaths().flatMap((tsconfig) =>
+      namedTypeInputs(tsconfig).map((path) => ({ tsconfig, path })),
+    );
+    const ignored = gitIgnored(named.map(({ path }) => path));
+    const unrestored = named
+      .filter(({ path }) => ignored.has(path))
+      .filter(({ path }) => {
+        const build = owningBuild(builds, path);
+        const packagePath = build === undefined ? path : relative(build.directory, path);
+        return !build?.outputs.some((output) => matchesGlob(packagePath, output));
+      })
+      .map(
+        ({ tsconfig, path }) =>
+          `${tsconfig} names ${path}, which git ignores and no turbo build output restores; add its folder to that package's build outputs in turbo.json`,
+      );
+
+    expect(named.length).toBeGreaterThan(0);
+    expect(unrestored).toEqual([]);
   });
 });

@@ -7,14 +7,14 @@ import {
   encodePairingCode,
   encodePhoneMessage,
   encodeRuntimeMessage,
-  encodeTerminalCodeEntry,
+  encodePairingProof,
   pairedPhonePrologue,
   pairingLink,
   parsePairingCode,
   parsePairingLink,
   parsePhoneRequest,
   parseRuntimeMessage,
-  parseTerminalCodeEntry,
+  parsePairingProof,
   PAIRED_PHONE_ERROR_CODES,
   TERMINAL_CODE_ATTEMPTS,
   PhoneStopIdSchema,
@@ -25,7 +25,7 @@ import {
 import {
   PHONE_REQUEST_TYPES,
   RUNTIME_MESSAGE_TYPES,
-  TERMINAL_CODE_ENTRY_TYPE,
+  PAIRING_PROOF_TYPES,
 } from '../src/messages.js';
 
 const base64urlOf = (bytes: Uint8Array): string =>
@@ -35,6 +35,8 @@ const base64urlOf = (bytes: Uint8Array): string =>
     .replace(/=+$/u, '');
 const fieldOf = (first: number): string =>
   base64urlOf(Uint8Array.from({ length: 32 }, (_, index) => first + index));
+const shareOf = (first: number) => Uint8Array.from({ length: 32 }, (_, index) => first + index);
+const tagOf = (first: number) => Uint8Array.from({ length: 64 }, (_, index) => first + index);
 
 const challengeId = (digit: string): string => `ppc_${digit.repeat(32)}`;
 const stopIdOf = (first: number) => PhoneStopIdSchema.parse(fieldOf(first));
@@ -325,7 +327,14 @@ describe('phone requests', () => {
 describe('runtime messages', () => {
   it('reads every message the runtime sends', () => {
     const messages: readonly RuntimeMessage[] = [
-      { version: 1, type: 'mailbox-assignment', deviceToken, runtimeTokenHash },
+      {
+        version: 1,
+        type: 'mailbox-assignment',
+        deviceToken,
+        runtimeTokenHash,
+        confirmation: tagOf(7),
+      },
+      { version: 1, type: 'code-answer', share: shareOf(9) },
       { version: 1, type: 'terminal-code-refused', attemptsLeft: 0 },
       { version: 1, type: 'terminal-code-refused', attemptsLeft: TERMINAL_CODE_ATTEMPTS - 1 },
       { version: 1, type: 'passkey-registered', requestId: 'r4' },
@@ -443,23 +452,39 @@ describe('runtime messages', () => {
   });
 });
 
-describe('the code the phone sends from the terminal', () => {
-  it('reads an entry of six digits that it encoded', () => {
-    expect(
-      parseTerminalCodeEntry(
-        encodeTerminalCodeEntry({ version: 1, type: 'terminal-code', code: '012345' }),
-      ),
-    ).toEqual({ kind: 'entry', code: '012345' });
+describe('the proof of the terminal code the phone sends while it pairs', () => {
+  it('reads a code share and a code confirmation that it encoded', () => {
+    const share = { version: 1, type: 'code-share', share: shareOf(3) } as const;
+    const confirmation = { version: 1, type: 'code-confirmation', tag: tagOf(5) } as const;
+
+    expect([
+      parsePairingProof(encodePairingProof(share)),
+      parsePairingProof(encodePairingProof(confirmation)),
+    ]).toEqual([
+      { kind: 'proof', proof: share },
+      { kind: 'proof', proof: confirmation },
+    ]);
   });
 
   it.each([
-    { entry: '{"version":1,"type":"terminal-code","code":"01234"}', why: 'five digits' },
-    { entry: '{"version":1,"type":"terminal-code","code":"01234a"}', why: 'a letter' },
-    { entry: '{"version":1,"type":"terminal-code","code":"012345","x":1}', why: 'an extra field' },
-    { entry: '{"version":2,"type":"terminal-code","code":"012345"}', why: 'version 2' },
-    { entry: '{"version":1,"type":"terminal-code"', why: 'malformed JSON' },
-  ])('refuses an entry with $why', ({ entry }) => {
-    expect(parseTerminalCodeEntry(entry)).toEqual({ kind: 'invalid' });
+    { entry: '{"version":1,"type":"terminal-code","code":"012345"}', why: 'the code itself' },
+    {
+      entry: `{"version":1,"type":"code-share","share":"${base64urlOf(tagOf(1))}"}`,
+      why: 'a 64-byte share',
+    },
+    {
+      entry: `{"version":1,"type":"code-confirmation","tag":"${fieldOf(1)}"}`,
+      why: 'a 32-byte tag',
+    },
+    { entry: `{"version":1,"type":"code-share","share":"${fieldOf(1)}=="}`, why: 'padding' },
+    {
+      entry: `{"version":1,"type":"code-share","share":"${fieldOf(1)}","x":1}`,
+      why: 'an extra field',
+    },
+    { entry: `{"version":2,"type":"code-share","share":"${fieldOf(1)}"}`, why: 'version 2' },
+    { entry: '{"version":1,"type":"code-share"', why: 'malformed JSON' },
+  ])('refuses a proof with $why', ({ entry }) => {
+    expect(parsePairingProof(entry)).toEqual({ kind: 'invalid' });
   });
 });
 
@@ -473,7 +498,7 @@ describe('the package README message table', () => {
     expect(rows.toSorted()).toEqual(
       [
         ...PHONE_REQUEST_TYPES.map((type) => `Phone ${type}`),
-        `Phone ${TERMINAL_CODE_ENTRY_TYPE}`,
+        ...PAIRING_PROOF_TYPES.map((type) => `Phone ${type}`),
         ...RUNTIME_MESSAGE_TYPES.map((type) => `Daemon ${type}`),
       ].toSorted(),
     );

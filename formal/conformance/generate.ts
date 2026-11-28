@@ -4,7 +4,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { cachedJar, modelRelevant, runTlc } from '../check.ts';
+import { cachedJar, MONEY_SPECIFICATION, modelRelevant, runTlc } from '../check.ts';
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const output = join(directory, 'traces.json');
@@ -235,7 +235,7 @@ export const chooseCovering = (walks: readonly Walk[]): Walk[] => {
 };
 
 const simulate = async (jar: string, metadir: string, traces: string): Promise<void> => {
-  const { status, output } = await runTlc(jar, [
+  const { status, output } = await runTlc(jar, MONEY_SPECIFICATION, [
     '-workers',
     '1',
     '-deadlock',

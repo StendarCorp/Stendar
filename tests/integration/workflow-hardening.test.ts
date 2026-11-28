@@ -556,7 +556,7 @@ describe('workflow security and required CI contracts', () => {
     expect(workflow('ci.yml')).not.toContain('mutation:baseline');
   });
 
-  it('checks the money-moving model on pull requests only when the change touches the model or the code it describes, without a dependency install', () => {
+  it('checks each formal model on pull requests only when the change touches that model or the code it describes, without a dependency install', () => {
     const steps = jobSteps('pull-request-model');
     const runs = steps.map((step) => step.run);
 

@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import { browserPath, noBrowser, openChromePage, type ChromePage } from '../../../tests/chrome.js';
 import {
+  SHOWN_CODE,
   closeTestStendars,
   startTestStendar,
   type PairingAttempt,
@@ -129,7 +130,7 @@ const setUp = async (): Promise<Harness> => {
   };
 };
 
-const terminalCode = '042817';
+const terminalCode = SHOWN_CODE;
 const codePrompt = 'Type the code from the terminal';
 
 const typeCode = async (page: ChromePage, code: string) => {
@@ -258,7 +259,7 @@ const damageStoredPairing = `
 })()`;
 
 describe('the phone page in headless Chrome', () => {
-  it('asks for the code the terminal shows once the handshake completes, sends the code typed with or without its space to Stendar, and drops the pairing code from its address', async (context) => {
+  it('asks for the code the terminal shows once the handshake completes, proves the code typed with or without its space to Stendar, and drops the pairing code from its address', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
       condition: browserPath !== undefined,
@@ -270,7 +271,7 @@ describe('the phone page in headless Chrome', () => {
     expect(await fragment(harness.page)).toBe('');
     await typeCode(harness.page, '042 817');
 
-    await expect(harness.pairing.nextCode()).resolves.toBe(terminalCode);
+    await expect(harness.pairing.nextTry()).resolves.toEqual({ matched: true });
     await harness.page.waitForText('Checking the code with Stendar.');
   }, 60_000);
 
@@ -286,7 +287,7 @@ describe('the phone page in headless Chrome', () => {
     await typeCode(harness.page, '111111');
     await harness.pairing.refuseCode(2);
     await harness.page.waitForText(
-      'That is not the code the terminal shows. You have 2 tries left.',
+      'Stendar did not accept that code. Check it against the terminal. If it matches, this link may not have come from your terminal. You have 2 tries left.',
     );
     await typeCode(harness.page, '222222');
     await harness.pairing.refuseCode(1);
@@ -298,6 +299,66 @@ describe('the phone page in headless Chrome', () => {
     const shown = await harness.page.text();
     expect(shown).toContain('stored no phone');
     expect(shown).not.toContain(revokeCommand);
+  }, 60_000);
+
+  it('takes three codes for one pairing however many tries the other end says are left, then ends the pairing', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    await startPairing(harness);
+
+    await typeCode(harness.page, '111111');
+    await harness.pairing.refuseCode(2);
+    await harness.page.waitForText('You have 2 tries left.');
+    await typeCode(harness.page, '222222');
+    await harness.pairing.refuseCode(2);
+    await harness.page.waitForText('You have 1 try left.');
+    await typeCode(harness.page, '333333');
+    await harness.pairing.refuseCode(2);
+    await harness.page.waitForText('Pairing did not finish');
+
+    expect(await harness.page.text()).toContain('stored no phone');
+  }, 60_000);
+
+  it('ends the pairing as not proved by Stendar when the other end answers one code share twice', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    const twice = await harness.stendar.openPairing({ answersEachShareTwice: true });
+    await harness.page.navigate(twice.link);
+    await pairFromOpenLink(harness.page, twice);
+
+    await typeCode(harness.page, terminalCode);
+    await harness.page.waitForText('Stendar did not prove that it made this link.');
+
+    expect(harness.stendar.pinnedSessions()).toBe(0);
+  }, 60_000);
+
+  it('stores no pairing and says the link may not have come from the terminal when the other end cannot confirm the code the person typed', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    const forged = await harness.stendar.openPairing({ shownCode: '000000' });
+    await harness.page.navigate(forged.link);
+    await pairFromOpenLink(harness.page, forged);
+
+    await typeCode(harness.page, terminalCode);
+    await forged.acceptCode();
+    await harness.page.waitForText('Pairing did not finish');
+
+    const shown = await harness.page.text();
+    expect(shown).toContain('this link may not have come from your terminal');
+    expect(shown).toContain('This phone stored nothing.');
+    expect(harness.stendar.pinnedSessions()).toBe(0);
   }, 60_000);
 
   it('sends the pairing code and the secret inside it nowhere but its own address while it pairs and runs', async (context) => {
@@ -992,7 +1053,7 @@ describe('the phone page in headless Chrome', () => {
     const harness = await setUp();
     await startPairing(harness);
     await typeCode(harness.page, terminalCode);
-    await harness.pairing.nextCode();
+    await harness.pairing.nextTry();
 
     await harness.stopRelay();
     await harness.page.waitForText('Pairing did not finish');

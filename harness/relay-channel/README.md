@@ -60,11 +60,35 @@ The daemon must do the following:
 
 - Generate a new pairing secret with `crypto.getRandomValues()` for each pairing code, and create one pairing responder for that secret.
 - Show a new pairing code after a pairing handshake fails.
-- Store nothing about the phone until the person proves, over the session that `session()` returns, that they hold the phone and see the daemon's own screen. Stendar shows a random code at the terminal, and the phone sends it on that session.
+- Store nothing about the phone until the person proves, over the session that `session()` returns, that they hold the phone and see the daemon's own screen. Stendar shows a random code at the terminal, and the phone proves it knows that code with [the code proof](#code-proof) on that session. The phone never sends the code.
 
 ## Key commitment
 
 The initiation payload is SHA-256 of the ASCII label `stendar-relay-channel-commitment-v1`, the initiator's static public key, and 32 random bytes. The completion payload reveals the 32 bytes. The responder fails a completion whose key and bytes do not match the commitment with `commitment-mismatch`. An initiator therefore fixes its static key before it sees the response. Only a holder of the pairing secret reaches a pairing session at all, and Stendar then gives each pairing link 3 tries at a 6-digit code that only its terminal shows.
+
+## Code proof
+
+A forged pairing code carries another responder key and pairing secret, so a phone that opens it runs its session with whoever made the code, and that party can run a second session with the daemon. The code proof keeps that party from passing the terminal code between the two sessions. It runs `CPACE-X25519-SHA512` from [draft-irtf-cfrg-cpace](https://datatracker.ietf.org/doc/draft-irtf-cfrg-cpace/) inside the session:
+
+- The password is the terminal code as ASCII.
+- The session ID is the Noise handshake hash, which `session.binding.handshakeHash` exposes. It differs for every handshake, so a share or a tag from one session fails in every other.
+- The channel identifier is `stendar-pairing-cpace-v1`, the phone's static key and the daemon's static key, each length-prefixed. `session.binding` holds both keys as that side saw them in its handshake. The daemon stores the `initiatorKey` the proof ran under.
+- The associated data of both shares is empty.
+
+```ts
+const offer = await offerCode({ code, binding: phoneSession.binding });
+const verifier = await createCodeVerifier({ code: shownCode, binding: daemonSession.binding });
+const answer = await verifier.answer(offer.share);
+const confirmation = await offer.confirm(answer.share);
+const check = await answer.check(confirmation.tag);
+const confirmed = check.kind === 'matched' && (await confirmation.answerConfirms(check.tag));
+```
+
+The phone sends its share first, the daemon answers with its own share, and the phone then sends its tag. The daemon sends its tag only after the phone's tag checks. Each side derives two keys from the CPace intermediate key with HMAC-SHA-512 under the labels `stendar-pairing-confirm-phone` and `stendar-pairing-confirm-daemon`, and each tag is HMAC-SHA-512 under its side's key of the role and both shares. So the phone's tag sent back is not a daemon tag, and a tag from one attempt fails in the next. Tags are checked with WebCrypto's `verify`.
+
+`createCodeVerifier()` maps the code to a curve point once, so the daemon should create it when it shows the code. Each `answer()` takes a fresh secret scalar. `offerCode()`, `confirm()`, `check()` and `answerConfirms()` each run once, and a second call rejects. A share that is not 32 bytes, or that gives an all-zero shared secret, such as a low-order point, returns `invalid-share`.
+
+The map from the code to the curve is Elligator2 for curve25519 from [RFC 9380](https://www.rfc-editor.org/rfc/rfc9380#section-6.7.1), written with JavaScript BigInt arithmetic, whose time can depend on its input. It handles only a value derived from the code and public session data. Scalars, static keys and the shared secret stay in WebCrypto's X25519. SECURITY records this as an accepted limit.
 
 ## Frames
 
@@ -105,6 +129,8 @@ The channel does not detect that the last frames of a session were dropped. As s
 ## Tests
 
 `tests/noise.test.ts` replays the `Noise_XX_25519_AESGCM_SHA256` vector of the [cacophony test vectors](https://github.com/haskell-cryptography/cacophony). `tests/fixtures/cacophony-noise-xx-25519-aesgcm-sha256.json` holds that vector, extracted from `https://raw.githubusercontent.com/haskell-cryptography/cacophony/master/vectors/cacophony.txt`, whose SHA-256 is `3bde7c09a6f349ee11c825c50fcc02649f8f02a47c857a459206b357f9386cae`.
+
+`tests/cpace.test.ts` replays the `CPACE-X25519-SHA512` test vectors of draft-irtf-cfrg-cpace, taken from the editor's copy at commit `8fb4056e1b9201927d9f651b9970d9d5660c7892`, which the IETF published as revision 21, and its low-order point vectors. `tests/elligator2.test.ts` replays the `curve25519_XMD:SHA-512_ELL2_RO_` and `_NU_` map vectors of RFC 9380, taken from `cfrg/draft-irtf-cfrg-hash-to-curve` at commit `664b13592116cecc9e52fb192dcde0ade36f904e`, and checks an input of zero and inputs at or above the field prime. `tests/fixtures` holds both sets.
 
 `tests/browser.test.ts` serves `dist` from `127.0.0.1` to headless Chrome over the DevTools protocol. It pairs a page in Chrome with a daemon side in Node and opens frames in both directions. It also loads the page from `relay-channel.test`, which Chrome maps to `127.0.0.1` and does not treat as a secure context. Chrome runs with its background network requests turned off and with every other host name unresolvable. The test passes `--no-sandbox` only when it runs as root or when `CI` is `true`.
 
