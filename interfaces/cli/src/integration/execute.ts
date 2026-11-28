@@ -5,7 +5,6 @@ import {
   ClientProtocolError,
   ClientProtocolTransportNotSent,
   ClientProtocolTransportUncertain,
-  classifyClientProtocolFailure,
   InvocationRequestSchema,
   matchStateChange,
   QueryRequestSchema,
@@ -47,7 +46,7 @@ import {
 } from '@stendar/control/lifecycle';
 import { OperationLifecycleSchema, OperationStateEffectSchema } from '@stendar/control/contracts';
 import { runtimeInstanceId } from '@stendar/control/resources';
-import { beginStateChange, TerminationReceived } from '@stendar/control/resources/termination';
+import { TerminationReceived } from '@stendar/control/resources/termination';
 import { Cause, Effect } from 'effect';
 import { locateInstallationEndpoint, type InstallationEndpoint } from './endpoints.js';
 import type { HostFacts } from './host-platform.js';
@@ -62,11 +61,19 @@ import { withProcessSessionKey, type ProcessSessionKey } from './session-key.js'
 import { acquireOwnedHumanSession, humanSessionCredential } from './human-session.js';
 import {
   InvocationOutcomeUnknown,
-  abandonedOutcome,
-  outcomeUnknownAfter,
+  beginChange,
+  changedEarlierInCommand,
+  failedAfterChange,
+  failedAfterChangeStatement,
+  failedLookup,
+  lookingUp,
+  lookupFailedStatement,
+  notSentByClient,
+  type ChangedOperation,
   outcomeUnknownResult,
   outcomeUnknownStatement,
   type LostAnswerAdvice,
+  type LostAnswerReport,
 } from './outcome-unknown.js';
 
 export const integrationExitCodes = {
@@ -173,12 +180,14 @@ const trustInstruction =
 const socketInstruction =
   'The runtime socket is unavailable. Do not send a passphrase to this endpoint.';
 
-export const requestNotSentText = `${socketInstruction} The request was not sent, so it changed nothing.`;
-
-const notSentText: Readonly<Record<ClientProtocolTransportNotSent['reason'], string>> = {
-  connect: requestNotSentText,
-  tls: 'The TLS connection to the daemon failed before the request was sent, so it changed nothing. Do not send a passphrase to this endpoint.',
-  request_invalid: 'Stendar could not encode the request, so it was not sent and changed nothing.',
+const notSentText: Readonly<
+  Record<ClientProtocolTransportNotSent['reason'], (changed: string) => string>
+> = {
+  connect: (changed) => `${socketInstruction} The request was not sent, so ${changed}.`,
+  tls: (changed) =>
+    `The TLS connection to the daemon failed before the request was sent, so ${changed}. Do not send a passphrase to this endpoint.`,
+  request_invalid: (changed) =>
+    `Stendar could not encode the request, so it was not sent, and ${changed}.`,
 };
 
 export interface ConnectionFailureReport {
@@ -186,9 +195,17 @@ export interface ConnectionFailureReport {
   readonly text: string;
 }
 
-export const connectionFailureReport = (cause: unknown): ConnectionFailureReport | undefined => {
+const connectionFailureReport = (
+  cause: unknown,
+  { changedEarlier }: { readonly changedEarlier: boolean },
+): ConnectionFailureReport | undefined => {
   if (cause instanceof ClientProtocolTransportNotSent) {
-    return { code: cause.code ?? 'CONNECTION_FAILURE', text: notSentText[cause.reason] };
+    return {
+      code: cause.code ?? 'CONNECTION_FAILURE',
+      text: notSentText[cause.reason](
+        changedEarlier ? 'this step changed nothing' : 'it changed nothing',
+      ),
+    };
   }
   if (cause instanceof ClientProtocolTransportUncertain) {
     return {
@@ -196,10 +213,37 @@ export const connectionFailureReport = (cause: unknown): ConnectionFailureReport
       text: 'The connection to the daemon was lost before it answered.',
     };
   }
-  if (cause instanceof ClientProtocolError && classifyClientProtocolFailure(cause) === 'not-sent') {
+  if (notSentByClient(cause)) {
     return { code: cause.code, text: `${cause.message}\n${trustInstruction}` };
   }
   return undefined;
+};
+
+export interface FailureReading {
+  readonly failure: unknown;
+  readonly made: LostAnswerReport | undefined;
+  readonly lookup: boolean;
+  readonly connection: ConnectionFailureReport | undefined;
+  readonly told: (prose: string) => string;
+}
+
+export const readFailure = (cause: unknown): FailureReading => {
+  const { failure: afterChange, made } = failedAfterChange(cause);
+  const { failure, lookup } = failedLookup(afterChange);
+  const changedEarlier = made !== undefined || changedEarlierInCommand();
+  const statements = [
+    ...(lookup && !(failure instanceof ClientProtocolTransportNotSent)
+      ? [lookupFailedStatement({ changedEarlier })]
+      : []),
+    ...(made === undefined ? [] : [failedAfterChangeStatement(made)]),
+  ];
+  return {
+    failure,
+    made,
+    lookup,
+    connection: connectionFailureReport(failure, { changedEarlier }),
+    told: (prose) => [prose, ...statements].join('\n'),
+  };
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -243,6 +287,7 @@ export const reportCommandFailure = (
     readonly requestId?: string;
     readonly idempotencyKey?: string | undefined;
     readonly failureCode?: string;
+    readonly changedRequestId?: string | undefined;
   },
 ): number => {
   const requestId = details?.requestId ?? generatedRequestId();
@@ -257,7 +302,12 @@ export const reportCommandFailure = (
     runtime,
     requestId,
     idempotencyKey: details?.idempotencyKey,
-    result: { kind: 'command-failed', code: failureCode, message },
+    result: {
+      kind: 'command-failed',
+      code: failureCode,
+      message,
+      ...(details?.changedRequestId === undefined ? {} : { requestId: details.changedRequestId }),
+    },
   });
   writeLine(runtime.stderr, message);
   runtime.setExitCode(exitCode);
@@ -730,11 +780,6 @@ export const reportTransportError = (input: {
   readonly requestId: string;
   readonly idempotencyKey: string | undefined;
 }): number => {
-  const details = { requestId: input.requestId, idempotencyKey: input.idempotencyKey };
-  const shown = (code: string, prose: string): string => {
-    const safe = withoutSecret({ message: prose, secret: input.secret });
-    return safe.length === 0 ? code : `${code}\n${safe}`;
-  };
   if (input.cause instanceof InvocationOutcomeUnknown) {
     return reportOutcomeUnknownFailure(input.runtime, {
       requestId: input.requestId,
@@ -742,23 +787,32 @@ export const reportTransportError = (input: {
       advice: { kind: 'unnamed-state' },
     });
   }
-  if (input.cause instanceof TerminationReceived) {
+  const { failure, made, connection: connectionFailure, told } = readFailure(input.cause);
+  const details = {
+    requestId: input.requestId,
+    idempotencyKey: input.idempotencyKey,
+    changedRequestId: made?.requestId,
+  };
+  const shown = (code: string, prose: string): string => {
+    const safe = withoutSecret({ message: prose, secret: input.secret });
+    return told(safe.length === 0 ? code : `${code}\n${safe}`);
+  };
+  if (failure instanceof TerminationReceived) {
     return reportCommandFailure(
       input.runtime,
-      input.cause.exitCode,
-      shown('STOPPED', stoppedText(input.cause)),
+      failure.exitCode,
+      shown('STOPPED', stoppedText(failure)),
       { ...details, failureCode: 'STOPPED' },
     );
   }
-  if (input.cause instanceof DaemonClockUncertain) {
+  if (failure instanceof DaemonClockUncertain) {
     return reportCommandFailure(
       input.runtime,
       integrationExitCodes.rejection,
-      shown('CLOCK_UNCERTAIN', clockUncertainMessage(input.cause.clock)),
+      shown('CLOCK_UNCERTAIN', clockUncertainMessage(failure.clock)),
       { ...details, failureCode: 'CLOCK_UNCERTAIN' },
     );
   }
-  const connectionFailure = connectionFailureReport(input.cause);
   if (connectionFailure !== undefined) {
     return reportCommandFailure(
       input.runtime,
@@ -767,20 +821,20 @@ export const reportTransportError = (input: {
       { ...details, failureCode: connectionFailure.code },
     );
   }
-  if (input.cause instanceof ClientProtocolError) {
+  if (failure instanceof ClientProtocolError) {
     return reportCommandFailure(
       input.runtime,
       integrationExitCodes.protocolError,
-      shown(input.cause.code, input.cause.message),
-      { ...details, failureCode: input.cause.code },
+      shown(failure.code, failure.message),
+      { ...details, failureCode: failure.code },
     );
   }
-  const fallback = input.cause instanceof Error ? input.cause.message : 'command failed';
+  const fallback = failure instanceof Error ? failure.message : 'command failed';
   const safe = withoutSecret({ message: fallback, secret: input.secret });
   return reportCommandFailure(
     input.runtime,
     integrationExitCodes.protocolError,
-    safe.length === 0 ? 'PROTOCOL_ERROR' : safe,
+    told(safe.length === 0 ? 'PROTOCOL_ERROR' : safe),
     details,
   );
 };
@@ -837,7 +891,7 @@ export const changedOperation = (
   operationId: string,
   described: unknown,
   idempotencyKey: string | undefined,
-): Parameters<typeof outcomeUnknownAfter>[1] | undefined => {
+): ChangedOperation | undefined => {
   const artifact =
     isRecord(described) && isRecord(described.artifact) ? described.artifact : undefined;
   const stateEffect = OperationStateEffectSchema.safeParse(artifact?.stateEffect);
@@ -932,20 +986,22 @@ const continueWithSecret = (input: {
           : input.dispatchCommand.kind === 'query'
             ? input.dispatchCommand.request.queryKind
             : undefined;
-      let changed: Parameters<typeof outcomeUnknownAfter>[1] | undefined;
+      let changed: ChangedOperation | undefined;
       if (describedOperationId !== undefined) {
         const operationId = describedOperationId;
         const describeRequestId = generatedRequestId();
         const described = yield* Effect.tryPromise({
           try: () =>
-            openInstallationClient(
-              input.endpoint,
-              credentialFor({
-                method: 'client.operation.describe',
-                body: {},
-                requestId: describeRequestId,
-              }),
-            ).describe(operationId),
+            lookingUp(() =>
+              openInstallationClient(
+                input.endpoint,
+                credentialFor({
+                  method: 'client.operation.describe',
+                  body: {},
+                  requestId: describeRequestId,
+                }),
+              ).describe(operationId),
+            ),
           catch: (cause) => cause,
         });
         if (takesSecretInput(described)) {
@@ -990,21 +1046,18 @@ const continueWithSecret = (input: {
       const sent =
         changing === undefined
           ? undefined
-          : beginStateChange({
-              abandoned: (state) => {
-                reportOutcomeUnknownFailure(input.runtime, {
-                  requestId: input.requestId,
-                  unknown: abandonedOutcome(changing, state),
-                  advice: lostCheck(changing.operationId),
-                  recoverLogin,
-                });
-              },
+          : beginChange(changing, ({ unknown }) => {
+              reportOutcomeUnknownFailure(input.runtime, {
+                requestId: input.requestId,
+                unknown,
+                advice: lostCheck(changing.operationId),
+                recoverLogin,
+              });
             });
       const dispatched = yield* Effect.tryPromise({
         try: () =>
           settleDispatch(input.endpoint, credential, input.dispatchCommand, {
-            unknownOf: (cause) =>
-              changed === undefined ? undefined : outcomeUnknownAfter(cause, changed),
+            unknownOf: (cause) => sent?.lostAfter(cause),
             requestId: () => input.requestId,
           }).finally(() => sent?.answered()),
         catch: (cause) => cause,

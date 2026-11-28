@@ -54,6 +54,34 @@ const membershipMethods: ReadonlySet<string> = new Set([
   'startsWith',
 ]);
 const statusProperties: ReadonlySet<unknown> = new Set(['status', 'statusCode']);
+const outcomeUnknownClass = 'InvocationOutcomeUnknown';
+const constructorRead =
+  'a read of the constructor of another value, which can build an outcome-unknown error without a change';
+
+interface Imported {
+  readonly node: Node;
+  readonly name: string | undefined;
+}
+const outcomeModule = '/outcome-unknown.js';
+
+const typePositions: ReadonlySet<string> = new Set([
+  'TSTypeReference',
+  'TSQualifiedName',
+  'TSTypeQuery',
+  'ImportSpecifier',
+]);
+
+const ownerOnlyImports: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  [
+    '@stendar/client-protocol',
+    new Set([
+      'classifyClientProtocolFailure',
+      'isOutcomeUnknownProtocolCode',
+      'OUTCOME_UNKNOWN_PROTOCOL_CODES',
+    ]),
+  ],
+  ['@stendar/control/resources/termination', new Set(['beginStateChange'])],
+]);
 
 function codeKind(value: string | null | undefined): string | undefined {
   if (value === undefined || value === null) return undefined;
@@ -203,13 +231,129 @@ const plugin: Plugin = {
         };
       },
     },
+    'uncertain-only-after-send': {
+      meta: {
+        type: 'problem',
+        schema: ownerModulesSchema,
+        messages: {
+          local:
+            'Found {{what}} outside the module that begins a change. A failure is uncertain only when the CLI began sending a change; a failed lookup before it, such as a describe, changed nothing. Begin the change with beginChange from interfaces/cli/src/integration/outcome-unknown.ts and classify its failure with lostAfter, read any other failure with lostAnswerOf, which finds only an InvocationOutcomeUnknown that a change raised, and test for a refused or unsent request with daemonRefusal or notSentByClient; a suppression comment is not the fix.',
+        },
+      },
+      create(context) {
+        if (ownedByConfiguredModule(context)) return {};
+        const { sourceCode } = context;
+        const report = (node: Node, what: string) =>
+          context.report({ node, messageId: 'local', data: { what } });
+        const checkImport = (source: Node | null | undefined, imported: readonly Imported[]) => {
+          const from = staticString(source ?? null, sourceCode);
+          if (typeof from !== 'string') {
+            for (const { node } of imported)
+              report(
+                node,
+                'an import whose module is not a fixed string, so this check cannot read what it imports; import the module by its fixed path',
+              );
+            return;
+          }
+          if (from.endsWith(outcomeModule)) {
+            for (const { node, name } of imported)
+              if (name === undefined) report(node, `the whole module ${from}`);
+            return;
+          }
+          const owned = ownerOnlyImports.get(from);
+          if (owned === undefined) return;
+          for (const { node, name } of imported) {
+            if (name === undefined) report(node, `the whole module ${String(from)}`);
+            else if (owned.has(name)) report(node, `an import of ${name} from ${String(from)}`);
+          }
+        };
+        const specified = (specifiers: readonly Node[]): readonly Imported[] =>
+          specifiers.flatMap((specifier): readonly Imported[] => {
+            if ('importKind' in specifier && specifier.importKind === 'type') return [];
+            if ('exportKind' in specifier && specifier.exportKind === 'type') return [];
+            if (specifier.type === 'ImportNamespaceSpecifier')
+              return [{ node: specifier, name: undefined }];
+            if (specifier.type === 'ImportSpecifier')
+              return [{ node: specifier, name: String(nameOrValue(specifier.imported)) }];
+            if (specifier.type === 'ExportSpecifier')
+              return [{ node: specifier, name: String(nameOrValue(specifier.local)) }];
+            return [];
+          });
+        const importedOutcomeUnknown = (node: Node): boolean => {
+          if (node.type !== 'Identifier') return false;
+          const definition = binding(node, sourceCode)?.defs[0];
+          return (
+            definition?.type === 'ImportBinding' &&
+            definition.node.type === 'ImportSpecifier' &&
+            nameOrValue(definition.node.imported) === outcomeUnknownClass
+          );
+        };
+        const checkUse = (node: Node) => {
+          const { parent } = node;
+          if (parent !== null && typePositions.has(parent.type)) return;
+          if (
+            parent?.type === 'BinaryExpression' &&
+            'operator' in parent &&
+            parent.operator === 'instanceof' &&
+            'right' in parent &&
+            parent.right === node
+          )
+            return;
+          report(node, `a use of ${outcomeUnknownClass} other than an instanceof test`);
+        };
+        return {
+          ImportDeclaration(node) {
+            if (node.importKind !== 'type') checkImport(node.source, specified(node.specifiers));
+          },
+          ExportNamedDeclaration(node) {
+            if (node.exportKind === 'type' || !node.source) return;
+            const exported = specified(node.specifiers);
+            checkImport(node.source, exported);
+            for (const { node: specifier, name } of exported)
+              if (name === outcomeUnknownClass)
+                report(specifier, `a use of ${outcomeUnknownClass} other than an instanceof test`);
+          },
+          ExportAllDeclaration(node) {
+            if (node.exportKind !== 'type') checkImport(node.source, [{ node, name: undefined }]);
+          },
+          ImportExpression(node) {
+            checkImport(node.source, [{ node, name: undefined }]);
+          },
+          Identifier(node) {
+            if (importedOutcomeUnknown(node)) checkUse(node);
+          },
+          MemberExpression(node) {
+            const name = node.computed
+              ? staticString(node.property, sourceCode)
+              : node.property.name;
+            if (name === outcomeUnknownClass) checkUse(node);
+            if (name === 'constructor') report(node, constructorRead);
+          },
+          CallExpression(node) {
+            if (
+              node.arguments.some(
+                (argument) => staticString(argument, sourceCode) === 'constructor',
+              )
+            )
+              report(node, constructorRead);
+          },
+          Property(node) {
+            if (node.parent.type !== 'ObjectPattern') return;
+            const key = node.computed ? staticString(node.key, sourceCode) : nameOrValue(node.key);
+            if (key === outcomeUnknownClass)
+              report(node, `a use of ${outcomeUnknownClass} other than an instanceof test`);
+            if (key === 'constructor') report(node, constructorRead);
+          },
+        };
+      },
+    },
     'classify-lost-answers': {
       meta: {
         type: 'problem',
         schema: ownerModulesSchema,
         messages: {
           local:
-            'Found a check against {{what}} outside the shared lost-answer classifier. Decide whether a failed call may still have taken effect with classifyClientProtocolFailure from @stendar/client-protocol, or with outcomeUnknownAfter or outcomeUnknownAfterAttempts in interfaces/cli/src/integration/outcome-unknown.ts, then branch on InvocationOutcomeUnknown. A local check reports a lost answer as a failure or advises a rerun that can repeat the change. Move the decision into the classifier; a suppression comment is not the fix.',
+            'Found a check against {{what}} outside the shared lost-answer classifier. Decide whether a failed call may still have taken effect with beginChange and lostAnswerOf in interfaces/cli/src/integration/outcome-unknown.ts in the CLI, or with classifyClientProtocolFailure from @stendar/client-protocol elsewhere, then branch on InvocationOutcomeUnknown. A local check reports a lost answer as a failure or advises a rerun that can repeat the change. Move the decision into the classifier; a suppression comment is not the fix.',
         },
       },
       create(context) {

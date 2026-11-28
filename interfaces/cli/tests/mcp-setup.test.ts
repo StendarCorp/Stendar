@@ -28,7 +28,6 @@ import {
   lostAnswers,
   outcomeUnknownAt,
   postHandlerAnswers,
-  transportLostAfterWrite,
   refusedBeforeHandler,
   timedOutAnswer,
   told,
@@ -52,6 +51,7 @@ import {
   type McpSetupHost,
 } from '../src/integration/mcp-setup.js';
 import { localCredentialStore } from '../src/integration/credential-store.js';
+import { failedAfterChange } from '../src/integration/outcome-unknown.js';
 import type { AgentAccounts } from '../src/integration/agent-account.js';
 import { matching } from '../../../tests/matchers.js';
 
@@ -536,10 +536,7 @@ describe('stendar mcp setup credential file', () => {
       const daemon = fakeDaemon({
         failAt: {
           operationId: 'identity.credential.revoke',
-          failure: (operationId) =>
-            answer.code === 'CONNECTION_LOST'
-              ? transportLostAfterWrite()
-              : outcomeUnknownAt(answer, operationId, undefined, false),
+          failure: (operationId) => outcomeUnknownAt(answer, operationId, undefined, false),
         },
       });
 
@@ -1166,7 +1163,7 @@ const lostSetupRequest = `ccr_${'7'.repeat(32)}`;
 
 const lostAfterAccept = createdRequestTold(
   lostSetupRequest,
-  `No file was written. This command created request ${lostSetupRequest}, and the change can still complete for up to 2 minutes, while the decision challenge for this request lives. Do not run stendar mcp setup claude-code again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${lostSetupRequest}. If it is still pending, reject it with: stendar requests decide ${lostSetupRequest} --reject. If it was accepted, it issued an agent credential whose secret this command did not write. ${credentialReceiptSteps(lostSetupRequest)} Once the request shows rejected or that credential is revoked, it leaves no agent credential behind.`,
+  `No file was written. This command created request ${lostSetupRequest}, and the change can still complete for up to 2 minutes, while the decision challenge for this request lives. Do not run stendar mcp setup claude-code again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${lostSetupRequest}. If it is still pending, reject it with: stendar requests decide ${lostSetupRequest} --reject. If it was accepted, it issued an agent credential whose secret this command did not write. ${credentialReceiptSteps(lostSetupRequest)} Once the request shows rejected or expired, or that credential is revoked, it leaves no agent credential behind.`,
 );
 
 const lostAfterBegin = createdRequestTold(
@@ -1183,21 +1180,36 @@ const lostSetupSteps: readonly {
   readonly write: string;
   readonly recoverable: boolean;
   readonly next: NextStep;
+  readonly createdBefore: boolean;
 }[] = [
   {
     step: 'create',
     write: 'authority.control-change.create',
     recoverable: true,
     next: lostSetupCreate,
+    createdBefore: false,
   },
   {
     step: 'create, with no recovery record',
     write: 'authority.control-change.create',
     recoverable: false,
     next: lostSetupCreate,
+    createdBefore: false,
   },
-  { step: 'begin', write: 'authority.decision.begin', recoverable: false, next: lostAfterBegin },
-  { step: 'accept', write: 'authority.decision.accept', recoverable: false, next: lostAfterAccept },
+  {
+    step: 'begin',
+    write: 'authority.decision.begin',
+    recoverable: false,
+    next: lostAfterBegin,
+    createdBefore: true,
+  },
+  {
+    step: 'accept',
+    write: 'authority.decision.accept',
+    recoverable: false,
+    next: lostAfterAccept,
+    createdBefore: true,
+  },
 ];
 
 describe('stendar mcp setup for an agent account on a system install', () => {
@@ -1349,51 +1361,70 @@ describe('stendar mcp setup for an agent account on a system install', () => {
 });
 
 describe('stendar mcp setup after an answer the daemon sent once a step may have run', () => {
-  describe.each(lostSetupSteps)('at its $step step', ({ write, recoverable, next }) => {
-    it.each(postHandlerAnswers)(
-      'reports a $status $code as outcome-unknown that may still complete, names how to check and revoke, writes no file and exits 6',
-      async (answer) => {
-        const keys: (string | undefined)[] = [];
-        const command = commandFor('claude-code');
-        const setup = await setUp(
-          command,
-          fakeDaemon({
-            failAt: {
-              operationId: write,
-              failure: (operationId, identity) => {
-                keys.push(identity?.idempotencyKey);
-                return outcomeUnknownAt(answer, operationId, identity, recoverable);
+  describe.each(lostSetupSteps)(
+    'at its $step step',
+    ({ write, recoverable, next, createdBefore }) => {
+      it.each(postHandlerAnswers)(
+        'reports a $status $code as outcome-unknown that may still complete, names how to check and revoke, writes no file and exits 6',
+        async (answer) => {
+          const keys: (string | undefined)[] = [];
+          const command = commandFor('claude-code');
+          const setup = await setUp(
+            command,
+            fakeDaemon({
+              failAt: {
+                operationId: write,
+                failure: (operationId, identity) => {
+                  keys.push(identity?.idempotencyKey);
+                  return outcomeUnknownAt(answer, operationId, identity, recoverable);
+                },
               },
-            },
-          }),
+            }),
+          );
+
+          expect(keys).toHaveLength(1);
+          expectOutcomeUnknown(setup, {
+            answer,
+            operationId: write,
+            idempotencyKey: keys[0] ?? null,
+            next,
+            recoverable,
+          });
+          expect(setup.daemon.invoked.map((call) => call.operationId)).not.toContain(
+            'authority.issuance-secret.reveal',
+          );
+          expect(existsSync(command.credentialFile.path)).toBe(false);
+        },
+      );
+
+      it('keeps a 429 RATE_LIMITED refusal sent before any handler runs as the protocol error it was, and after a created request names it with only checks', async () => {
+        const command = commandFor('claude-code');
+        const daemon = fakeDaemon({
+          failAt: { operationId: write, failure: refusedBeforeHandler },
+        });
+
+        const rejected = await setUp(command, daemon).then(
+          () => undefined,
+          (cause: unknown) => failedAfterChange(cause),
         );
 
-        expect(keys).toHaveLength(1);
-        expectOutcomeUnknown(setup, {
-          answer,
-          operationId: write,
-          idempotencyKey: keys[0] ?? null,
-          next,
-          recoverable,
-        });
-        expect(setup.daemon.invoked.map((call) => call.operationId)).not.toContain(
-          'authority.issuance-secret.reveal',
+        expect(rejected?.failure).toMatchObject({ status: 429, code: 'RATE_LIMITED' });
+        expect(rejected?.made).toEqual(
+          createdBefore
+            ? {
+                advice: {
+                  kind: 'agent-credential',
+                  rerun: 'stendar mcp setup claude-code',
+                  stage: { kind: 'failed-after-create', requestId: lostSetupRequest },
+                },
+                requestId: lostSetupRequest,
+              }
+            : undefined,
         );
         expect(existsSync(command.credentialFile.path)).toBe(false);
-      },
-    );
-
-    it('keeps a 429 RATE_LIMITED refusal sent before any handler runs as the protocol error it was', async () => {
-      const command = commandFor('claude-code');
-      const daemon = fakeDaemon({ failAt: { operationId: write, failure: refusedBeforeHandler } });
-
-      await expect(setUp(command, daemon)).rejects.toMatchObject({
-        status: 429,
-        code: 'RATE_LIMITED',
       });
-      expect(existsSync(command.credentialFile.path)).toBe(false);
-    });
-  });
+    },
+  );
 
   it('prints the outcome-unknown result in the envelope with the request ID the connection last sent', async () => {
     const lastRequestId = `req_${'e'.repeat(32)}`;

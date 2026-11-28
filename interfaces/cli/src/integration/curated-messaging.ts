@@ -22,7 +22,7 @@ import {
 import { consentRefusalText, type ConsentOutcome } from './consent-prompt.js';
 import {
   checkState,
-  outcomeUnknownAfter,
+  lostAnswerOf,
   outcomeUnknownStatement,
   lostAnswerReport,
   type InvocationOutcomeUnknown,
@@ -626,9 +626,7 @@ const tokenReplace = (
     if (Exit.isFailure(replied)) {
       const lostRequestId = runtime.connection.lastRequestId();
       const failure = Cause.squash(replied.cause);
-      const unknown = outcomeUnknownAfter(failure, {
-        operationId: 'messaging.channel.credential.replace',
-      });
+      const unknown = lostAnswerOf(failure);
       if (unknown === undefined) return yield* Effect.fail(failure);
       runtime.stderr.write(previousTokenWarning);
       const followed = yield* followAfterLostReply(
@@ -678,7 +676,7 @@ const disconnect = (runtime: MessagingRuntime): Effect.Effect<number, unknown> =
     if (Exit.isFailure(replied)) {
       const lostRequestId = runtime.connection.lastRequestId();
       const failure = Cause.squash(replied.cause);
-      const unknown = outcomeUnknownAfter(failure, { operationId });
+      const unknown = lostAnswerOf(failure);
       if (unknown === undefined) return yield* Effect.fail(failure);
       const expectedEnd = channel.state === 'active' ? 'disconnected' : 'cancelled';
       const followed = yield* followAfterLostReply(

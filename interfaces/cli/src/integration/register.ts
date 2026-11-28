@@ -1,3 +1,4 @@
+import { recordingChanges } from './outcome-unknown.js';
 import { Command, CommanderError } from 'commander';
 import { recordedInstallationProfiles } from '@stendar/control/lifecycle';
 import { exitingOnTermination } from '@stendar/control/resources/termination';
@@ -306,8 +307,9 @@ export const registerIntegrationCommands = (
       return program;
     }
     try {
-      if (options?.from === undefined) return await parseAsync(argv);
-      return await parseAsync(argv, { from: options.from });
+      return await recordingChanges(() =>
+        options?.from === undefined ? parseAsync(argv) : parseAsync(argv, { from: options.from }),
+      );
     } finally {
       discardUnreadTerminalBytes(runtime.stdin);
     }

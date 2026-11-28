@@ -39,7 +39,6 @@ import {
   outcomeUnknownCases,
   refusedBeforeHandler,
   timedOutAnswer,
-  transportLostAfterWrite,
   type WriteFailure,
 } from './outcome-unknown.js';
 import {
@@ -473,6 +472,16 @@ const enrollmentResponses =
         throw new Error(`unexpected operation ${operationId}`);
     }
   };
+
+const connectionLostAt = (operationId: string, values: Readonly<Record<string, unknown>>) =>
+  outcomeUnknownAt(
+    connectionLostAnswer,
+    operationId,
+    typeof values.idempotencyKey === 'string'
+      ? { idempotencyKey: values.idempotencyKey }
+      : undefined,
+    true,
+  );
 
 const world = (respond: Responder, login?: (calls: readonly InvokeCall[]) => Promise<void>) => {
   const calls: InvokeCall[] = [];
@@ -1326,7 +1335,7 @@ describe('stendar connections key input refusals', () => {
     [
       'lost',
       () => {
-        throw transportLostAfterWrite();
+        throw connectionLostAt('connections.enrollment-request.fulfill', {});
       },
     ],
   ])(
@@ -1659,7 +1668,7 @@ describe('stendar connections lost responses', () => {
       (operationId, values) => {
         if (operationId === 'connections.enrollment-request.fulfill' && lost === 0) {
           lost += 1;
-          throw transportLostAfterWrite();
+          throw connectionLostAt(operationId, values);
         }
         return enrollmentResponses()(operationId, values);
       },
@@ -1683,7 +1692,7 @@ describe('stendar connections lost responses', () => {
       ['connections', 'add', 'coinbase', '--key-name', keyName],
       (operationId, values) => {
         if (operationId === 'connections.enrollment-request.create') {
-          throw transportLostAfterWrite();
+          throw connectionLostAt(operationId, values);
         }
         return enrollmentResponses()(operationId, values);
       },
@@ -2823,10 +2832,10 @@ const refreshAccepted = {
 
 const losingFirst =
   (count: number, answer: unknown): Responder =>
-  () => {
+  (operationId, values) => {
     if (count > 0) {
       count -= 1;
-      throw transportLostAfterWrite();
+      throw connectionLostAt(operationId, values);
     }
     return answer;
   };

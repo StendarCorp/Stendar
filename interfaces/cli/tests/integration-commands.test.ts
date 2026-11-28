@@ -13,7 +13,11 @@ import { Cause, Effect, Exit, Schema } from 'effect';
 import { exitingOnTermination } from '@stendar/control/resources/termination';
 import { CommanderError, type Command } from 'commander';
 import { assert, describe, expect, it } from 'vitest';
-import { ClientProtocolError, classifyClientProtocolFailure } from '@stendar/client-protocol';
+import {
+  ClientProtocolError,
+  ClientProtocolTransportNotSent,
+  classifyClientProtocolFailure,
+} from '@stendar/client-protocol';
 import { decisionChallengeSigningBytes } from '@stendar/control/identity/sessions/assembly';
 import {
   PROPOSAL_DECISION_DECIDE_OPERATION,
@@ -51,7 +55,9 @@ import { acquireOwnedHumanSession } from '../src/integration/human-session.js';
 import { type CuratedConnection } from '../src/integration/curated-support.js';
 import {
   InvocationOutcomeUnknown,
-  outcomeUnknownAfter,
+  LookupFailed,
+  beginChange,
+  recordingChanges,
 } from '../src/integration/outcome-unknown.js';
 import { builtCliProcessesAtOnce, mapWithAtMost } from './limited-concurrency.js';
 import { credentialReceiptCheck, credentialReceiptSteps } from './outcome-unknown.js';
@@ -2607,17 +2613,29 @@ describe('client protocol integration commands', () => {
     expect(result.err).not.toContain('may still complete');
   });
 
+  const lostAfterSending = (cause: unknown) =>
+    Effect.runPromise(
+      exitingOnTermination(
+        Effect.sync(() => {
+          const sent = beginChange({ operationId: 'fixture.account.change' }, () => undefined);
+          try {
+            return sent.lostAfter(cause);
+          } finally {
+            sent.answered();
+          }
+        }),
+      ),
+    );
+
   it.each([
     { status: 429, code: 'RATE_LIMITED' },
     { status: 413, code: 'REQUEST_BODY_TOO_LARGE' },
   ] as const)(
     'classifies a $status $code sent before any handler ran as refused before the change, never as an unknown outcome',
-    ({ status, code }) => {
+    async ({ status, code }) => {
       const refusal = new ClientProtocolError({ status, code, message: 'refused before handling' });
 
-      expect(outcomeUnknownAfter(refusal, { operationId: 'fixture.account.change' })).toBe(
-        undefined,
-      );
+      expect(await lostAfterSending(refusal)).toBe(undefined);
       expect(classifyClientProtocolFailure(refusal)).toBe('refused');
     },
   );
@@ -2627,7 +2645,7 @@ describe('client protocol integration commands', () => {
     { status: 503, code: 'REQUEST_TIMEOUT' },
   ] as const)(
     'never classifies a $status $code as refused before the change, even before a connection wraps it',
-    ({ status, code }) => {
+    async ({ status, code }) => {
       const answer = new ClientProtocolError({
         status,
         code,
@@ -2636,9 +2654,7 @@ describe('client protocol integration commands', () => {
       });
 
       expect(classifyClientProtocolFailure(answer)).toBe('uncertain');
-      expect(outcomeUnknownAfter(answer, { operationId: 'fixture.account.change' })).toBeInstanceOf(
-        InvocationOutcomeUnknown,
-      );
+      expect(await lostAfterSending(answer)).toBeInstanceOf(InvocationOutcomeUnknown);
     },
   );
 
@@ -4878,6 +4894,131 @@ describe('every CLI command in the command registry, classified by what a lost a
     );
   });
 
+  it.each([
+    {
+      failure: 'a failed lookup',
+      cause: () =>
+        new LookupFailed(
+          new ClientProtocolError({
+            status: 429,
+            code: 'RATE_LIMITED',
+            message: 'the lookup was refused',
+            origin: 'daemon',
+          }),
+        ),
+    },
+    {
+      failure: 'a request that was never sent',
+      cause: () =>
+        new ClientProtocolTransportNotSent({
+          reason: 'connect',
+          cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+        }),
+    },
+  ])(
+    'reports $failure after an answered change of the same command as a step that changed nothing, never as a command that changed nothing',
+    async ({ cause }) => {
+      const captured = streams();
+      await recordingChanges(() =>
+        Effect.runPromise(
+          exitingOnTermination(
+            Effect.sync(() => {
+              beginChange({ operationId: 'fixture.account.change' }, () => undefined).answered();
+            }),
+          ),
+        ),
+      );
+      const reported = await recordingChanges(() =>
+        Effect.runPromise(
+          exitingOnTermination(
+            Effect.sync(() => {
+              beginChange({ operationId: 'fixture.account.change' }, () => undefined).answered();
+              return reportTransportError({
+                runtime: {
+                  stdout: captured.stdout,
+                  stderr: captured.stderr,
+                  setExitCode: () => undefined,
+                } as unknown as IntegrationRuntime,
+                cause: cause(),
+                secret: undefined,
+                requestId: `req_${'9'.repeat(32)}`,
+                idempotencyKey: undefined,
+              });
+            }),
+          ),
+        ),
+      );
+      const { err } = captured.text();
+
+      expect(reported).toBeGreaterThan(0);
+      expect(err).toContain('this step changed nothing');
+      expect(err).not.toContain('it changed nothing');
+    },
+  );
+
+  it('counts a change toward the command that began it, so a change answered while a later command runs leaves that command saying it changed nothing', async () => {
+    const captured = streams();
+    const begun = await recordingChanges(() =>
+      Effect.runPromise(
+        exitingOnTermination(
+          Effect.sync(() =>
+            beginChange({ operationId: 'fixture.account.change' }, () => undefined),
+          ),
+        ),
+      ),
+    );
+    await recordingChanges(async () => {
+      begun.answered();
+      reportTransportError({
+        runtime: {
+          stdout: captured.stdout,
+          stderr: captured.stderr,
+          setExitCode: () => undefined,
+        } as unknown as IntegrationRuntime,
+        cause: new ClientProtocolTransportNotSent({
+          reason: 'connect',
+          cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+        }),
+        secret: undefined,
+        requestId: `req_${'9'.repeat(32)}`,
+        idempotencyKey: undefined,
+      });
+    });
+
+    expect(captured.text().err).toContain('The request was not sent, so it changed nothing.');
+  });
+
+  it('reports a request that was never sent as a command that changed nothing when no earlier change of the same command was answered', async () => {
+    const captured = streams();
+    await recordingChanges(() =>
+      Effect.runPromise(
+        exitingOnTermination(
+          Effect.sync(() => {
+            beginChange({ operationId: 'fixture.account.change' }, () => undefined).answered();
+          }),
+        ),
+      ),
+    );
+    await recordingChanges(async () => {
+      reportTransportError({
+        runtime: {
+          stdout: captured.stdout,
+          stderr: captured.stderr,
+          setExitCode: () => undefined,
+        } as unknown as IntegrationRuntime,
+        cause: new ClientProtocolTransportNotSent({
+          reason: 'connect',
+          cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+        }),
+        secret: undefined,
+        requestId: `req_${'9'.repeat(32)}`,
+        idempotencyKey: undefined,
+      });
+    });
+
+    expect(captured.text().err).toContain('The request was not sent, so it changed nothing.');
+  });
+
   it('names the first daemon change of every state-changing command that the registry runs', () => {
     expect(
       changes.filter((row) => firstChange[row.command] === undefined).map((row) => row.command),
@@ -4915,6 +5056,7 @@ describe('every CLI command in the command registry, classified by what a lost a
     readonly answerChange?: (operationId: string) => unknown;
     readonly followUp?: (stderr: string) => readonly string[];
     readonly onDescribe?: (operationId: string, proxy: FaultingProxy) => void;
+    readonly onRecoveryBegin?: (proxy: FaultingProxy) => void;
     readonly onChange: (operationId: string, proxy: FaultingProxy) => Promise<unknown>;
     readonly readFor?: (
       operationId: string,
@@ -4947,6 +5089,7 @@ describe('every CLI command in the command registry, classified by what a lost a
         ],
         ceremony: async (request, ...rest) => {
           if (request.method === 'identity.authenticator.recovery.begin') {
+            input.onRecoveryBegin?.(proxied());
             return {
               kind: 'ceremony-result' as const,
               method: request.method,
@@ -5262,7 +5405,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       fail: handlerPassedDeadline,
     },
   ] as const;
-  const callerRow = (command: (typeof faultCallers)[number]) => {
+  const callerRow = (command: string) => {
     const row = changes.find((change) => change.command === command);
     assert(row !== undefined, `${command} is not a state-changing command the registry runs`);
     const { change } = row;
@@ -5291,6 +5434,190 @@ describe('every CLI command in the command registry, classified by what a lost a
       });
       expect(observed.err).toContain('The request was not sent, so it changed nothing.');
       expect(observed.err).not.toContain('may still complete');
+    },
+    60_000,
+  );
+
+  it.each(faultCallers)(
+    '%s reports a lookup of its first change whose connection broke before the daemon answered as a connection failure that sent no request and changed nothing, and exits 4',
+    async (command) => {
+      const { argv, change, reads } = callerRow(command);
+      const observed = await runFirstChange({
+        argv,
+        reads,
+        onDescribe: (operationId, proxy) => {
+          if (operationId === change) proxy.breakLatest('broken-record');
+        },
+        onChange: handlerThrew,
+      });
+
+      expect(observed.code, observed.err).toBe(4);
+      expect(observed.changed).not.toContain(change);
+      expect(observed.out).not.toContain('outcome-unknown');
+      expect(observed.err).toContain(
+        'Stendar could not look up this step before sending it, so the request was not sent, and it changed nothing.',
+      );
+    },
+    60_000,
+  );
+
+  it('recover reports a connection reset before its recover request was sent as a connection failure that changed nothing, and exits 4', async () => {
+    const { argv, change, reads } = callerRow('recover');
+    const observed = await runFirstChange({
+      argv,
+      reads,
+      onRecoveryBegin: (proxy) => {
+        proxy.resetNextConnection();
+      },
+      onChange: handlerThrew,
+    });
+    const last = observed.out.trimEnd().split('\n').at(-1) ?? '';
+
+    expect(observed.code, observed.err).toBe(4);
+    expect(observed.changed).not.toContain(change);
+    expect(JSON.parse(last)).toMatchObject({
+      result: { kind: 'command-failed', code: 'ECONNRESET' },
+    });
+    expect(observed.err).toContain('The request was not sent, so it changed nothing.');
+    expect(observed.err).not.toContain('outcome-unknown');
+  }, 60_000);
+
+  it.each(
+    changes.filter(
+      (row) =>
+        row.change !== undefined && !recoveryCeremonies.some((ceremony) => ceremony === row.change),
+    ),
+  )(
+    '$command reports a failed lookup of its first change before sending it as a failure that changed nothing, never as an outcome-unknown change',
+    async ({ argv, change, reads }) => {
+      const observed = await runFirstChange({
+        argv,
+        reads,
+        onDescribe: (operationId) => {
+          if (operationId === change) throw new Error('fixture describe failed');
+        },
+        onChange: handlerThrew,
+      });
+
+      expect(observed.changed).not.toContain(change);
+      expect(observed.code, observed.err).toBe(3);
+      expect(observed.err).toContain(
+        'Stendar could not look up this step before sending it, so the request was not sent, and it changed nothing.',
+      );
+      expect(observed.out).not.toContain('outcome-unknown');
+      expect(observed.err).not.toContain('may still complete');
+    },
+    60_000,
+  );
+
+  const controlChangeCreated = { kind: 'accepted', request: visibleRequest.request };
+  const afterFirstChange: Readonly<
+    Record<string, { readonly answers: Readonly<Record<string, unknown>>; readonly made: string }>
+  > = {
+    'credential issue': {
+      answers: { 'authority.control-change.create': controlChangeCreated },
+      made: decidedRequest,
+    },
+    'emergency authority': {
+      answers: { 'authority.control-change.create': controlChangeCreated },
+      made: decidedRequest,
+    },
+    'standing-authorizations request': {
+      answers: { 'authority.control-change.create': controlChangeCreated },
+      made: decidedRequest,
+    },
+    'policy request': {
+      answers: { 'authority.control-change.create': controlChangeCreated },
+      made: decidedRequest,
+    },
+    'valuation parity request-on': {
+      answers: { 'authority.control-change.create': controlChangeCreated },
+      made: decidedRequest,
+    },
+    'mcp setup': {
+      answers: { 'authority.control-change.create': controlChangeCreated },
+      made: decidedRequest,
+    },
+    'mcp remote add': {
+      answers: { 'authority.control-change.create': controlChangeCreated },
+      made: decidedRequest,
+    },
+    'connections add coinbase': {
+      answers: { 'connections.enrollment-request.create': enrollmentCreated },
+      made: enrollmentRequest,
+    },
+    'connections fulfill': {
+      answers: { 'connections.enrollment-request.claim': enrollmentClaimed },
+      made: enrollmentRequest,
+    },
+  };
+  const laterChangeFaults = [
+    {
+      fault: 'a failed lookup',
+      fail: (): void => {
+        throw new Error('fixture describe failed');
+      },
+    },
+    {
+      fault: 'a connection reset before it was sent',
+      fail: (proxy: FaultingProxy): void => {
+        proxy.resetNextConnection();
+      },
+    },
+  ] as const;
+
+  const createsOnly: readonly string[] = ['capability-controls request'];
+
+  it('names the record that the first change makes for every command that creates a request and then sends another change', () => {
+    expect(
+      changes
+        .filter((row) => row.change === 'authority.control-change.create')
+        .map((row) => row.command)
+        .filter(
+          (command) => afterFirstChange[command] === undefined && !createsOnly.includes(command),
+        ),
+    ).toEqual([]);
+  });
+
+  it.each(
+    Object.entries(afterFirstChange).flatMap(([command, later]) =>
+      laterChangeFaults.map((fault) => ({ command, ...later, ...fault })),
+    ),
+  )(
+    '$command reports $fault of the change after its answered first change by naming $made, never as a command that changed nothing or an outcome-unknown change',
+    async ({ command, answers, made, fail }) => {
+      const { argv, reads, change } = registryRow(command);
+      let answered = false;
+      const observed = await runFirstChange({
+        argv,
+        reads,
+        answerChange: (operationId) => {
+          const answer = answers[operationId];
+          if (answer !== undefined) answered = true;
+          return answer;
+        },
+        onDescribe: (_operationId, proxy) => {
+          if (answered) fail(proxy);
+        },
+        onChange: handlerThrew,
+      });
+
+      const last = observed.out.trimEnd().split('\n').at(-1) ?? '';
+
+      expect(observed.changed, observed.err).toEqual([change]);
+      expect(observed.code, observed.err).toBeGreaterThan(0);
+      expect(observed.code, observed.err).not.toBe(6);
+      expect(observed.out).not.toContain('outcome-unknown');
+      expect(JSON.parse(last)).toMatchObject({
+        result: { kind: 'command-failed', requestId: made },
+      });
+      expect(observed.err).toMatch(
+        new RegExp(`stendar (requests show|connections fulfill) ${made}`, 'u'),
+      );
+      expect(observed.err).not.toContain('it changed nothing');
+      expect(observed.err).not.toContain('sent no accept');
+      expect(observed.err).not.toContain('curated command failed');
+      expectNoRerunAdvice(observed.err, undefined);
     },
     60_000,
   );

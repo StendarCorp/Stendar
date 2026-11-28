@@ -190,6 +190,7 @@ const lostDisconnect = async () => {
   vi.resetModules();
   const termination = await import('@stendar/control/resources/termination');
   const { runMessagingCommand } = await import('../src/integration/curated-messaging.js');
+  const { beginChange } = await import('../src/integration/outcome-unknown.js');
   const out: string[] = [];
   const err: string[] = [];
   const connection: MessagingConnection = {
@@ -207,13 +208,14 @@ const lostDisconnect = async () => {
     },
     invoke: async (operation, input) => {
       if (operation === 'messaging.channel.disconnect') {
-        const sent = termination.beginStateChange({ abandoned: () => undefined });
+        const sent = beginChange({ operationId: operation }, () => undefined);
         sent.answered();
-        throw new ClientProtocolError({
+        const lost = new ClientProtocolError({
           status: 0,
           code: 'MALFORMED_RESPONSE',
           message: 'protocol response did not contain HTTP framing',
         });
+        throw sent.lostAfter(lost) ?? lost;
       }
       if (typeof input === 'object' && input !== null && 'channelId' in input) {
         throw new Error('connect ECONNREFUSED');
@@ -431,7 +433,7 @@ describe('a curated change whose answer arrived before the command hung past the
             advising({
               advise: (unknown) =>
                 unknown.known.kind === 'created-request'
-                  ? { kind: 'created-request', requestId: unknown.known.requestId }
+                  ? { kind: 'created-request', requestId: unknown.known.requestId, accepting: true }
                   : { kind: 'lost-request', issuesCredential: false },
             }),
           ),

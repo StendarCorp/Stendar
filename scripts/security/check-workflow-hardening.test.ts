@@ -260,10 +260,10 @@ describe('workflow hardening check', () => {
 
   it.each([
     ['no redaction', 'gitleaks git --config .gitleaks.toml --ignore-gitleaks-allow --no-banner'],
-    ['partial redaction', 'gitleaks dir tree --redact=50 --ignore-gitleaks-allow'],
+    ['partial redaction', 'gitleaks git --redact=50 --ignore-gitleaks-allow'],
     [
       'no redaction after a line continuation',
-      './gitleaks detect \\\n  --source . \\\n  --ignore-gitleaks-allow \\\n  --no-banner',
+      './gitleaks git \\\n  --config .gitleaks.toml \\\n  --ignore-gitleaks-allow \\\n  --no-banner',
     ],
   ])('rejects a secret scan with %s', (_form, run) => {
     expect(violations(fixture({ steps: [{ name: 'Scan', run }] }))).toEqual([
@@ -273,11 +273,25 @@ describe('workflow hardening check', () => {
 
   it.each([
     ['git', 'gitleaks git --config .gitleaks.toml --redact --no-banner'],
-    ['dir', 'gitleaks dir tree --redact --ignore-gitleaks-allowed'],
+    ['detect', 'gitleaks detect --source . --redact --ignore-gitleaks-allowed'],
     ['disabled', 'gitleaks git --redact --ignore-gitleaks-allow=false'],
   ])('rejects a scan that honours inline allow markers (%s)', (_mode, run) => {
     expect(violations(fixture({ steps: [{ name: 'Scan', run }] }))).toEqual([
       'fixture.yml jobs.test.steps[0] (Scan) runs gitleaks without --ignore-gitleaks-allow; add it so an inline allow marker cannot hide a finding',
+    ]);
+  });
+
+  it.each([
+    ['dir', 'gitleaks dir tree --redact --ignore-gitleaks-allow'],
+    ['directory', 'gitleaks directory tree --redact --ignore-gitleaks-allow'],
+    ['file', './gitleaks  file tree --redact --ignore-gitleaks-allow'],
+    [
+      'detect without git',
+      'gitleaks detect --source tree --no-git --redact --ignore-gitleaks-allow',
+    ],
+  ])('rejects a gitleaks directory scan run as %s', (_form, run) => {
+    expect(violations(fixture({ steps: [{ name: 'Scan', run }] }))).toEqual([
+      'fixture.yml jobs.test.steps[0] (Scan) runs a gitleaks directory scan, which passes when gitleaks cannot read a file; scan files through node scripts/security/check-gitleaks-coverage.ts, which plants a token in each file and fails when one is not read',
     ]);
   });
 

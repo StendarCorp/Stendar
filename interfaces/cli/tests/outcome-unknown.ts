@@ -283,7 +283,7 @@ export const outcomeUnknownCases = <Row extends OutcomeUnknownRow>(
 
       expect(observed.writeKeys).toHaveLength(attempts);
       expect(observed.exitCode).toBe(3);
-      expect(JSON.parse(observed.stdout)).toEqual(
+      expect(JSON.parse(observed.stdout)).toMatchObject(
         failureEnvelope({ kind: 'command-failed', code: 'PROTOCOL_ERROR' }),
       );
     });

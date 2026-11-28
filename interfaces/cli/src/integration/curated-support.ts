@@ -42,6 +42,7 @@ import { isTerminalOutput } from './terminal-terms.js';
 import {
   InvocationOutcomeUnknown,
   knowing,
+  lostAnswerOf,
   outcomeUnknownResult,
   reportingLostAnswers,
   type LostAnswerReport,
@@ -328,7 +329,7 @@ export const changeState = <A>(
   Effect.tryPromise({
     try: () =>
       settleStateChange(() => connection.invoke(...request), {
-        unknownOf: (cause) => (cause instanceof InvocationOutcomeUnknown ? cause : undefined),
+        unknownOf: lostAnswerOf,
         requestId: () => connection.lastRequestId?.(),
       }),
     catch: (cause) => cause,

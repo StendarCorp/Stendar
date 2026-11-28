@@ -20,6 +20,7 @@ import { approvalValidityFromText } from '../src/integration/curated-support.js'
 import { failureEnvelope } from './failure-envelope.js';
 import { onceTheCommandReads, unshownAnswerText } from './passphrase-terminal-harness.js';
 import { checkWith, failingAt, outcomeUnknownCases } from './outcome-unknown.js';
+import { LookupFailed } from '../src/integration/outcome-unknown.js';
 import { matching } from '../../../tests/matchers.js';
 
 const actionId = `act_${'a'.repeat(32)}`;
@@ -1296,18 +1297,19 @@ describe('curated proposals commands', () => {
   });
 
   it.each([
-    ['its check before the decision', 'list'],
-    ['its begin', 'begin'],
-    ['its approval', 'approve'],
+    ['its check before the decision', 'list', sessionRejected],
+    ['its begin', 'begin', sessionRejected],
+    ['its approval', 'approve', sessionRejected],
+    ['the lookup before its approval', 'approve', new LookupFailed(sessionRejected)],
   ] as const)(
     'review stops when the daemon rejects the session at %s, says how many it decided, and decides nothing more',
-    async (_case, step) => {
+    async (_case, step, rejection) => {
       const newestFirst = [...reviewIds].reverse();
       const world = reviewWorld(
         newestFirst,
-        step === 'list' ? {} : { [reviewIds[1]]: { [step]: sessionRejected } },
+        step === 'list' ? {} : { [reviewIds[1]]: { [step]: rejection } },
         (_cursor, listCall) => {
-          if (step === 'list' && listCall === 3) throw sessionRejected;
+          if (step === 'list' && listCall === 3) throw rejection;
           return listedFor(newestFirst, null);
         },
       );
