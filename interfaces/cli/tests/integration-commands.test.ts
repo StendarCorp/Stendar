@@ -4199,7 +4199,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       provedBy: {
         file: 'curated-relay.test.ts',
         title:
-          'reports a lost answer to $write as outcome-unknown that may still complete, names stendar relay status as the check, and exits 6',
+          'reports a lost answer to relay.pairing.start as outcome-unknown that may still complete, names stendar relay status as the check, and exits 6',
       },
     },
     'relay devices list': read,

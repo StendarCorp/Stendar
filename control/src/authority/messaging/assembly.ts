@@ -122,6 +122,7 @@ export const MESSAGING_AUDIT_EVENTS = {
   phonePasskeyRegistered: 'messaging.paired-phone.passkey-registered',
   pairingStarted: 'messaging.paired-phone.pairing-started',
   pairingCancelled: 'messaging.paired-phone.pairing-cancelled',
+  pairingWrongCode: 'messaging.paired-phone.pairing-wrong-code',
   relayEnabled: 'messaging.relay.enabled',
   relayDisabled: 'messaging.relay.disabled',
 } as const;

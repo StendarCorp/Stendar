@@ -11,13 +11,15 @@ import {
   readRawTerminalLine,
   type TerminalWait,
 } from '../src/integration/secret-input.ts';
-import { holdUntilReleased } from './pty-driver.ts';
+import { harnessLoaded, holdUntilReleased } from './pty-driver.ts';
 import {
   drainedMarker,
   isTerminalReader,
   terminalReadPrompt,
   type TerminalReader,
 } from './terminal-reads.ts';
+
+harnessLoaded();
 
 const [reader, reportPath] = process.argv.slice(2);
 if (reader === undefined || !isTerminalReader(reader) || reportPath === undefined) process.exit(2);

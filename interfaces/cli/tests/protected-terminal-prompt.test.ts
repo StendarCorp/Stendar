@@ -31,6 +31,7 @@ import {
 } from './streaming-terminal.js';
 import {
   harnessProcessId,
+  harnessTestBound,
   inCookedMode,
   processWaitingOrGone,
   realTerminalReason,
@@ -50,7 +51,7 @@ const protectedTerminalRefusal =
 const typedSecret = randomBytes(16).toString('hex');
 const harness = fileURLToPath(new URL('./protected-prompt-pty-harness.ts', import.meta.url));
 const promptBoundMilliseconds = 15_000;
-const testBoundMilliseconds = 30_000;
+const testBoundMilliseconds = Number(harnessTestBound(promptBoundMilliseconds));
 const outputStallMilliseconds = 400;
 const rawStateAtEachWrite = (terminal: SecretInputStream) => {
   const states: { readonly text: string; readonly raw: boolean }[] = [];

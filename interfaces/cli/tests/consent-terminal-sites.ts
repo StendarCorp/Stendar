@@ -127,14 +127,6 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
     echoTerminal: { rows: 27, columns: 41 },
   },
   {
-    site: 'relay-pair',
-    row: 'A17',
-    answers: [{ after: 'the same six digits? [y/N] ', type: 'y\r' }],
-    consented: ['relay.pairing.confirm'],
-    shortTerminal: { rows: 2, columns: 20 },
-    echoTerminal: { rows: 1, columns: 75 },
-  },
-  {
     site: 'login-marker',
     row: 'A13',
     answers: [{ after: markerConfirmationPrompt, type: `${markerConfirmationPhrase}\r` }],

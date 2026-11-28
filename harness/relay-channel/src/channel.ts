@@ -3,7 +3,6 @@ import {
   concat,
   DHLEN,
   HandshakeMessageFailure,
-  hmacSha256,
   keyPairFromPrivateKey,
   sha256,
   startInitiator,
@@ -85,7 +84,6 @@ const encoder = new TextEncoder();
 const PINNED_PROLOGUE_LABEL = encoder.encode('stendar-relay-channel-v1-pinned');
 const PAIRING_PROLOGUE_LABEL = encoder.encode('stendar-relay-channel-v1-pairing');
 const COMMITMENT_LABEL = encoder.encode('stendar-relay-channel-commitment-v1');
-const SAS_LABEL = encoder.encode('stendar-sas-v1');
 
 export const frameHeader = (kind: FrameKind): Bytes =>
   Uint8Array.of(FRAME_VERSION, frameTypes[kind]);
@@ -101,12 +99,6 @@ const frameRefusal = (frame: Uint8Array, kind: FrameKind): FrameRefusal | undefi
   if (frame[0] !== FRAME_VERSION) return 'unsupported-version';
   if (frame[1] !== frameTypes[kind]) return 'unexpected-frame-type';
   return undefined;
-};
-
-export const shortAuthenticationString = async (handshakeHash: Bytes): Promise<string> => {
-  const digest = await hmacSha256({ key: handshakeHash, data: SAS_LABEL });
-  const value = new DataView(digest.buffer).getBigUint64(0, false);
-  return (value % 1_000_000n).toString().padStart(6, '0');
 };
 
 export const commitment = async (input: {
@@ -315,7 +307,6 @@ export interface InitiatorEstablished {
   readonly kind: 'established';
   readonly frame: Bytes;
   readonly session: Session;
-  readonly sas: string;
 }
 
 export interface AwaitingResponse {
@@ -348,7 +339,6 @@ const initiate = async (options: {
           kind: 'established',
           frame: concat(frameHeader('completion'), completion.message),
           session: new ChannelSession(completion.ciphers, options.limit),
-          sas: await shortAuthenticationString(completion.handshakeHash),
         };
       }),
     ),
@@ -387,7 +377,6 @@ export interface AwaitingCompletion<Outcome> {
 
 interface CompletedHandshake {
   readonly initiatorKey: X25519PublicKey;
-  readonly sas: string;
   readonly session: Session;
 }
 
@@ -412,7 +401,6 @@ const answerInitiation = async <Outcome>(
           if (!equalBytes(revealed, initiation.payload)) return failed('commitment-mismatch');
           return finish({
             initiatorKey,
-            sas: await shortAuthenticationString(completion.handshakeHash),
             session: new ChannelSession(completion.ciphers, options.limit),
           });
         }),
@@ -449,8 +437,7 @@ export const respondToHandshake = async (
 export interface PairingCandidate {
   readonly kind: 'pairing-candidate';
   readonly initiatorKey: X25519PublicKey;
-  readonly sas: string;
-  readonly confirm: () => Session;
+  readonly session: () => Session;
 }
 
 export interface PairingResponder {
@@ -469,8 +456,7 @@ export const createPairingResponder = (
       answerInitiation({ start, frame, limit }, (completed) => ({
         kind: 'pairing-candidate',
         initiatorKey: completed.initiatorKey,
-        sas: completed.sas,
-        confirm: () => completed.session,
+        session: () => completed.session,
       })),
     ),
   };

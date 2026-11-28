@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { Effect } from 'effect';
 import { z } from 'zod';
 import { RelayRefusalCodeSchema } from '../../contracts/index.js';
+import { TERMINAL_CODE_ATTEMPTS, TerminalCodeSchema } from '../../contracts/paired-phone.js';
 import { PAIRING_LINK_MAXIMUM_LENGTH } from '../../contracts/relay-wire.js';
 import {
   makeOperationDispatcher,
@@ -42,7 +43,6 @@ import {
   TelegramUserIdSchema,
   MAXIMUM_OPEN_PAIRED_PHONES,
   PairedPhoneNameSchema,
-  PairedPhoneSasSchema,
   RELAY_ADMISSION_STATES,
   RELAY_CONNECTION_STATES,
   RELAY_DEVICE_RENAME_OPERATION,
@@ -51,7 +51,6 @@ import {
   RELAY_ENABLE_OPERATION,
   RELAY_ENDPOINT_KINDS,
   RELAY_PAIRING_CANCEL_OPERATION,
-  RELAY_PAIRING_CONFIRM_OPERATION,
   RELAY_PAIRING_END_REASONS,
   RELAY_PAIRING_READ_OPERATION,
   RELAY_PAIRING_START_OPERATION,
@@ -487,8 +486,8 @@ export const relayStatusReadContract = {
 export const relayPairingStartContract = {
   ...contractBase(
     RELAY_PAIRING_START_OPERATION,
-    'Open a single-use pairing for one phone that ends after ten minutes, and return the link that carries the relay address, the one-time pairing mailbox tokens, the daemon public key, and the one-time pairing secret',
-    z.object({}).strict(),
+    'Open a single-use pairing for one named phone that ends after ten minutes, and return the link that carries the relay address, the one-time pairing mailbox tokens, the daemon public key, and the one-time pairing secret. Once the phone completes the pairing handshake, the pairing shows a six-digit terminal code. Stendar stores the phone as a paired-phone messaging channel in mode notify only after the phone sends that code over the encrypted channel, and ends the pairing after three wrong codes',
+    z.object({ name: PairedPhoneNameSchema }).strict(),
     z.union([
       z
         .object({
@@ -509,16 +508,18 @@ export const relayPairingStartContract = {
 export const relayPairingReadContract = {
   ...contractBase(
     RELAY_PAIRING_READ_OPERATION,
-    'Read an open pairing: waiting for the phone, awaiting confirmation of the six digits both sides show, paired, or ended',
+    'Read an open pairing: waiting for the phone, awaiting the six-digit terminal code that the person types on the phone, paired, or ended',
     z.object({ pairingId }).strict(),
     z.discriminatedUnion('kind', [
       z.object({ kind: z.literal('waiting'), pairingId, expiresAt: timestamp }).strict(),
+      z.object({ kind: z.literal('finishing'), pairingId, expiresAt: timestamp }).strict(),
       z
         .object({
-          kind: z.literal('awaiting_confirmation'),
+          kind: z.literal('awaiting_code'),
           pairingId,
           expiresAt: timestamp,
-          sas: PairedPhoneSasSchema,
+          code: TerminalCodeSchema,
+          attemptsLeft: z.number().int().min(1).max(TERMINAL_CODE_ATTEMPTS),
         })
         .strict(),
       z.object({ kind: z.literal('paired'), pairingId, channelId }).strict(),
@@ -531,28 +532,6 @@ export const relayPairingReadContract = {
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(RELAY_PAIRING_READ_OPERATION),
-};
-
-export const relayPairingConfirmContract = {
-  ...contractBase(
-    RELAY_PAIRING_CONFIRM_OPERATION,
-    'Confirm the six digits that the phone and the terminal both show, store the phone as a paired-phone messaging channel in mode notify, send it its permanent mailbox token over the encrypted channel, and answer paired once the phone has opened its permanent mailbox with the pinned handshake',
-    z.object({ pairingId, sas: PairedPhoneSasSchema, name: PairedPhoneNameSchema }).strict(),
-    z.union([
-      z.object({ kind: z.literal('paired'), channelId }).strict(),
-      bareKinds([
-        'unknown',
-        'not_awaiting_confirmation',
-        'too_many_phones',
-        'custody_unavailable',
-        'relay_unavailable',
-        'sas_mismatch',
-      ]),
-    ]),
-  ),
-  stateEffect: { kind: 'mutation' as const },
-  authorityEffect: { kind: 'grants' as const },
-  access: accessFor(RELAY_PAIRING_CONFIRM_OPERATION),
 };
 
 export const relayPairingCancelContract = {
@@ -807,25 +786,13 @@ const createRelayOperations = (programs: RelayOperationPrograms) => [
   }),
   defineOperation({
     contract: relayPairingStartContract,
-    handler: async (_input, context) =>
-      run(programs.startPairing({ humanId: humanCaller(context) })),
+    handler: async (input, context) =>
+      run(programs.startPairing({ humanId: humanCaller(context), name: input.name })),
   }),
   defineOperation({
     contract: relayPairingReadContract,
     handler: async (input, context) =>
       run(programs.readPairing({ humanId: humanCaller(context), pairingId: input.pairingId })),
-  }),
-  defineOperation({
-    contract: relayPairingConfirmContract,
-    handler: async (input, context) =>
-      run(
-        programs.confirmPairing({
-          humanId: humanCaller(context),
-          pairingId: input.pairingId,
-          sas: input.sas,
-          name: input.name,
-        }),
-      ),
   }),
   defineOperation({
     contract: relayPairingCancelContract,
