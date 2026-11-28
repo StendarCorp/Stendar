@@ -403,6 +403,62 @@ describe('a curated change whose answer arrived before the command hung past the
     });
   }, 20_000);
 
+  it('names the request its answer created when the command hangs before it sends its next change', async () => {
+    vi.resetModules();
+    const termination = await import('@stendar/control/resources/termination');
+    const { exerciseOwnedHumanCommand } = await import('./owned-human-harness.js');
+    const { advising, knowing } = await import('../src/integration/outcome-unknown.js');
+    const requestId = `ccr_${'1'.repeat(32)}`;
+    const reached = latch();
+    const hung = latch();
+    const observed = exerciseOwnedHumanCommand({
+      listener: { describe: describedChange, invoke: async () => answer },
+      use: (connection: CuratedConnection) =>
+        termination.exitingOnTermination(
+          knowing({ known: { kind: 'lost-create', create: 'control-change' } })(
+            Effect.tryPromise({
+              try: () => connection.invoke(operationId, {}, identity),
+              catch: (cause) => cause,
+            }),
+          ).pipe(
+            Effect.andThen(
+              knowing({ known: { kind: 'created-request', requestId } })(
+                Effect.sync(() => reached.open()).pipe(
+                  Effect.andThen(Effect.promise(() => hung.opened)),
+                ),
+              ),
+            ),
+            advising({
+              advise: (unknown) =>
+                unknown.known.kind === 'created-request'
+                  ? { kind: 'created-request', requestId: unknown.known.requestId }
+                  : { kind: 'lost-request', issuesCredential: false },
+            }),
+          ),
+        ),
+    });
+    await reached.opened;
+
+    process.emit('SIGTERM', 'SIGTERM');
+    const code = await exited;
+    hung.open();
+    const settled = await observed;
+
+    expect({
+      code,
+      unknown: outcomeUnknownLines(settled.out),
+      statements: statementsIn(settled.err),
+    }).toEqual({
+      code: 143,
+      unknown: [
+        matching.objectContaining({
+          result: matching.objectContaining({ code: 'STOPPED_AFTER_ANSWER', requestId }),
+        }),
+      ],
+      statements: [matching.stringContaining(`This command created request ${requestId}.`)],
+    });
+  }, 20_000);
+
   it('reports its answered change once when the signal refused the next change before it was sent', async () => {
     vi.resetModules();
     const termination = await import('@stendar/control/resources/termination');

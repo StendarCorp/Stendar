@@ -222,7 +222,9 @@ export const sendingChange = (
 ): ((state: ChangeState) => LostAnswerReport & { readonly unknown: InvocationOutcomeUnknown }) => {
   const scopes = [...commandScopes];
   return (state) => {
-    const unknown = scopes
+    const learnedSince =
+      state === 'answered' ? commandScopes.filter((scope) => !scopes.includes(scope)) : [];
+    const unknown = [...learnedSince, ...scopes]
       .toReversed()
       .reduce(
         (known, scope) => (scope.context === undefined ? known : withContext(known, scope.context)),
