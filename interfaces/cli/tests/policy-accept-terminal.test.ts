@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import {
+  harnessTestBound,
   realTerminalReason,
   runHarnessAtTerminal,
   scriptAvailable,
@@ -16,7 +17,7 @@ const policyTitle = 'Proposed policy';
 const tooSmall = "The terminal is too small to show each rule's result and limits";
 const runBoundMilliseconds = 15_000;
 const standardTerminal = { rows: 24, columns: 80 };
-const testBoundMilliseconds = 30_000;
+const testBoundMilliseconds = Number(harnessTestBound(runBoundMilliseconds));
 
 const answerAfterResize = (input: {
   readonly policy: 'policy' | 'policy-paged';

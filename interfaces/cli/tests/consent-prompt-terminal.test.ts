@@ -15,6 +15,7 @@ import {
   answerInOrder,
   bundleHarness,
   harnessProcessId,
+  harnessTestBound,
   heldMarker,
   processWaitingOrGone,
   inCookedMode,
@@ -52,7 +53,10 @@ afterAll(async () => {
   await bundled?.remove();
 });
 const runBoundMilliseconds = 15_000;
-const testBoundMilliseconds = 30_000;
+const harnessRunsPerRuleAtMost = 2;
+const testBoundMilliseconds = Number(
+  harnessRunsPerRuleAtMost * harnessTestBound(runBoundMilliseconds),
+);
 const notOnTerminal = 'Keep stderr on the terminal';
 const streamEveryMilliseconds = 20;
 

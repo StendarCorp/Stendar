@@ -9,6 +9,7 @@ import {
   pairedPhonePrologue,
   pairingLink,
   parsePhoneRequest,
+  parseTerminalCodeEntry,
   type DecisionMaterial,
   type PairedPhoneErrorCode,
   type PhoneDecisionOutcome,
@@ -108,7 +109,9 @@ export interface RecordedDecision {
 export interface PairingAttempt {
   readonly link: string;
   readonly candidate: Promise<PairingCandidate>;
-  readonly confirm: () => Promise<void>;
+  readonly nextCode: () => Promise<string>;
+  readonly acceptCode: () => Promise<void>;
+  readonly refuseCode: (attemptsLeft: number) => Promise<void>;
   readonly answerInsteadOfAssignment: (message: RuntimeMessage) => Promise<void>;
   readonly decline: () => void;
 }
@@ -479,11 +482,33 @@ export const startTestStendar = async (input: {
     const candidate = new Promise<PairingCandidate>((settle) => {
       settleCandidate = settle;
     });
+    let session: Session | null = null;
+    const entries: string[] = [];
+    const entryWaiters: ((code: string) => void)[] = [];
+    const nextCode = (): Promise<string> => {
+      const entered = entries.shift();
+      return entered === undefined
+        ? new Promise((settle) => {
+            entryWaiters.push(settle);
+          })
+        : Promise.resolve(entered);
+    };
     const pairingSocket = await connectRuntime({
       relayUrl: input.relayUrl,
       token: pairingRuntimeToken,
       peerTokenHash: await hashRelayToken(pairingDeviceToken),
       onFrame: async (frame) => {
+        if (session !== null) {
+          const opened = await session.open(frame);
+          if (opened.kind !== 'opened')
+            throw new Error('the phone sent a frame Stendar cannot open');
+          const entry = parseTerminalCodeEntry(textOf(opened.plaintext));
+          if (entry.kind !== 'entry') throw new Error('the phone sent something but a code entry');
+          const waiter = entryWaiters.shift();
+          if (waiter === undefined) entries.push(entry.code);
+          else waiter(entry.code);
+          return;
+        }
         if (pairingCompletion === null) {
           if (!options.answersHandshake) return;
           const answered = await responder.readInitiation(frame);
@@ -494,22 +519,26 @@ export const startTestStendar = async (input: {
         }
         const completed = await pairingCompletion(frame);
         if (completed.kind === 'failed') throw new Error(completed.reason);
+        session = completed.session();
         settleCandidate(completed);
       },
     });
-    const answerOnPairing = async (
+    const answerCode = async (
       message: (paired: PairingCandidate) => Promise<RuntimeMessage>,
+      close: boolean,
     ) => {
       const paired = await candidate;
-      const session = paired.confirm();
+      await nextCode();
+      if (session === null) throw new Error('the pairing has no session');
       pairingSocket.send(await sealedFrame(session, await message(paired)));
-      pairingSocket.close();
+      if (close) pairingSocket.close();
     };
     return {
       link,
       candidate,
-      confirm: () =>
-        answerOnPairing(async (paired) => {
+      nextCode,
+      acceptCode: () =>
+        answerCode(async (paired) => {
           const target = await openMailboxFor(paired.initiatorKey);
           return {
             version: PAIRED_PHONE_PROTOCOL_VERSION,
@@ -517,8 +546,18 @@ export const startTestStendar = async (input: {
             deviceToken: target.deviceToken,
             runtimeTokenHash: target.runtimeTokenHash,
           };
-        }),
-      answerInsteadOfAssignment: (message) => answerOnPairing(() => Promise.resolve(message)),
+        }, true),
+      refuseCode: (attemptsLeft) =>
+        answerCode(
+          () =>
+            Promise.resolve({
+              version: PAIRED_PHONE_PROTOCOL_VERSION,
+              type: 'terminal-code-refused',
+              attemptsLeft,
+            }),
+          attemptsLeft === 0,
+        ),
+      answerInsteadOfAssignment: (message) => answerCode(() => Promise.resolve(message), true),
       decline: () => {
         pairingSocket.close();
       },

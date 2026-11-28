@@ -160,7 +160,7 @@ describe('pairing with a pairing code', () => {
       staticKey: harness.staticKey,
       handshakeMilliseconds: timing.handshakeMilliseconds,
       onProgress: () => {},
-    });
+    }).outcome;
 
     expect(outcome).toEqual({ kind: 'failed', reason: 'no-answer' });
   });

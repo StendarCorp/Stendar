@@ -89,7 +89,7 @@ const phoneReadResponse = (frame: string) => `
   if (established.kind !== 'established') return { kind: established.kind, reason: established.reason };
   globalThis.phone.session = established.session;
   const sealed = await established.session.seal(new TextEncoder().encode('approve 41'));
-  return { kind: established.kind, frame: hex(established.frame), sas: established.sas, transport: hex(sealed.frame) };
+  return { kind: established.kind, frame: hex(established.frame), transport: hex(sealed.frame) };
 })()`;
 
 const phoneOpen = (frame: string) => `
@@ -136,7 +136,7 @@ describe('the relay channel in headless Chrome', () => {
     expect(key).toEqual({ extractable: false, exported: 'InvalidAccessError' });
   });
 
-  it('shows the same six digits on a phone page and on a daemon in Node, which pairs the page static key', async (context) => {
+  it('pairs a phone page with a daemon in Node, which takes the page static key', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
       condition: browserPath !== undefined,
@@ -145,10 +145,8 @@ describe('the relay channel in headless Chrome', () => {
     const { page, origin } = await openChromePage();
     await page.navigate(`${origin}/`);
 
-    const { started, phoneSide, candidate } = await pairPageWithDaemon(page);
+    const { started, candidate } = await pairPageWithDaemon(page);
 
-    expect(textField(phoneSide, 'sas')).toMatch(/^\d{6}$/u);
-    expect(candidate.sas).toBe(textField(phoneSide, 'sas'));
     expect(hex(candidate.initiatorKey)).toBe(textField(started, 'publicKey'));
   });
 
@@ -161,7 +159,7 @@ describe('the relay channel in headless Chrome', () => {
     const { page, origin } = await openChromePage();
     await page.navigate(`${origin}/`);
     const { phoneSide, candidate } = await pairPageWithDaemon(page);
-    const session = candidate.confirm();
+    const session = candidate.session();
 
     const opened = await session.open(bytes(textField(phoneSide, 'transport')));
     const reply = await session.seal(new TextEncoder().encode('proposal 43'));
