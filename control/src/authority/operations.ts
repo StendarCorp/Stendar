@@ -33,8 +33,8 @@ import {
   CREDENTIAL_ID_PATTERN,
   FORMATTED_CREDENTIAL_SECRET_PATTERN,
   ISSUANCE_SECRET_SINGLE_REVEAL_PROFILE,
-  signedCursors,
 } from '../contracts/index.js';
+import { signedCursors } from '../contracts/signed-cursor.js';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,

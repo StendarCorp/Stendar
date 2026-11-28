@@ -1,7 +1,8 @@
 import { Buffer } from 'node:buffer';
 import { Effect } from 'effect';
 import { z } from 'zod';
-import { canonicalJsonSha256, signedCursors } from '../contracts/index.js';
+import { canonicalJsonSha256 } from '../contracts/index.js';
+import { signedCursors } from '../contracts/signed-cursor.js';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,

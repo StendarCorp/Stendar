@@ -6,7 +6,6 @@ export {
   parseCanonicalJson,
   parseJsonAnySpelling,
 } from './canonical-json.js';
-export { signedCursors, type OpenedCursor, type SignedCursors } from './signed-cursor.js';
 export {
   DecimalSchema,
   addDecimal,

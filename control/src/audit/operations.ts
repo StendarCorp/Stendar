@@ -1,6 +1,6 @@
 import { Effect } from 'effect';
 import { z } from 'zod';
-import { signedCursors } from '../contracts/index.js';
+import { signedCursors } from '../contracts/signed-cursor.js';
 import {
   OperationIdSchema,
   VerifiedPrincipalContextSchema,

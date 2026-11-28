@@ -3,8 +3,8 @@ import { z } from 'zod';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   canonicalJsonSha256,
-  signedCursors,
 } from '@stendar/control/contracts';
+import { signedCursors } from '@stendar/control/contracts/signed-cursor';
 import {
   DurableRecordReferenceWireSchema,
   OperationIdSchema,

@@ -2,7 +2,8 @@ import { Buffer } from 'node:buffer';
 import { Effect } from 'effect';
 import { z } from 'zod';
 import { makeOperationRegistry } from '../contracts/assembly.js';
-import { DecimalSchema, canonicalJsonSha256, signedCursors } from '../contracts/index.js';
+import { DecimalSchema, canonicalJsonSha256 } from '../contracts/index.js';
+import { signedCursors } from '../contracts/signed-cursor.js';
 import {
   OperationIdSchema,
   VerifiedPrincipalContextSchema,

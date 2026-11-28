@@ -38,6 +38,10 @@
       "types": "./dist/contracts/relay-wire.d.ts",
       "import": "./dist/contracts/relay-wire.js"
     },
+    "./contracts/signed-cursor": {
+      "types": "./dist/contracts/signed-cursor.d.ts",
+      "import": "./dist/contracts/signed-cursor.js"
+    },
     "./identity": {
       "types": "./dist/identity/index.d.ts",
       "import": "./dist/identity/index.js"

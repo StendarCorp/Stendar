@@ -7,8 +7,8 @@ import {
   canonicalJsonBytes,
   canonicalJsonStringify,
   parseJsonAnySpelling,
-  signedCursors,
 } from '../../contracts/index.js';
+import { signedCursors } from '../../contracts/signed-cursor.js';
 import { generatedIdCheck, sqlList } from '../../contracts/persistence-checks.js';
 import { readHumanAuthority } from '../../identity/assembly.js';
 import { humanId, type HumanId } from '../../identity/index.js';
