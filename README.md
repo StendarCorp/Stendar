@@ -142,7 +142,7 @@ To report a bug or ask for a feature, open a GitHub issue from one of the issue 
 
 If an exchange key or a bot token may be exposed, revoke it at Coinbase or with Telegram's BotFather first. Then tell us what happened.
 
-To report a security vulnerability, email support@stendar.com and follow [SECURITY.md](https://github.com/StendarCorp/Stendar/blob/main/SECURITY.md). Do not open a public issue for it.
+To report a security vulnerability, open a private vulnerability report on GitHub or email support@stendar.com, as [SECURITY.md](https://github.com/StendarCorp/Stendar/blob/main/SECURITY.md) describes. Do not open a public issue for it.
 
 ## Risks
 
