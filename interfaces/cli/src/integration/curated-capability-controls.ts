@@ -18,6 +18,7 @@ import {
   capabilityControlsReadContract,
 } from '@stendar/control/authority/provider-operations';
 import { DecimalSchema } from '@stendar/control/contracts';
+import { posixWord } from '@stendar/control/contracts/shell-words';
 import { Effect } from 'effect';
 import {
   type AcceptanceConfirmation,
@@ -583,7 +584,7 @@ const request = (
     if (requestId === undefined || containsSecretField(result)) return malformed(runtime);
     output(runtime, { kind: 'capability-controls-requested', requestId });
     runtime.afterOutput(
-      `Decide the request with: stendar requests decide ${requestId} --accept or --reject\n`,
+      `Decide the request with: stendar requests decide ${posixWord(requestId)} --accept or --reject\n`,
     );
     return 0;
   });

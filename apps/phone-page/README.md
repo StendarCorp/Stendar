@@ -2,7 +2,7 @@
 
 Private package that builds the static web page the relay serves to a paired phone. The page pairs the phone with Stendar through the relay, registers a passkey for the phone, lists the proposals that wait for the person's decision with their terms, decides the one it opens, and stops everything.
 
-The page talks to Stendar only inside the end-to-end channel of [`@stendar/relay-channel`](../../harness/relay-channel/README.md), with the messages of [`@stendar/paired-phone-protocol`](../../harness/paired-phone-protocol/README.md). The relay sees only sealed frames.
+The page talks to Stendar only inside the end-to-end channel of [`@stendar/relay-channel`](https://github.com/StendarCorp/Stendar/blob/main/harness/relay-channel/README.md), with the messages of [`@stendar/paired-phone-protocol`](https://github.com/StendarCorp/Stendar/blob/main/harness/paired-phone-protocol/README.md). The relay sees only sealed frames.
 
 ## Build
 
@@ -26,7 +26,7 @@ Two builds of one commit write the same bytes, whatever the clock, locale, time 
 cd dist/page && LC_ALL=C sha256sum ./* | sha256sum
 ```
 
-The release build copies `dist/page.sha256` into the CLI package, so `stendar --version` of a release prints the page SHA-256 that the release expects a relay to serve. It also publishes the file on the release page as `stendar-<version>-phone-page.sha256`. The [CLI README](../../interfaces/cli/README.md) says how.
+The release build copies `dist/page.sha256` into the CLI package, so `stendar --version` of a release prints the page SHA-256 that the release expects a relay to serve. It also publishes the file on the release page as `stendar-<version>-phone-page.sha256`. The [CLI README](https://github.com/StendarCorp/Stendar/blob/main/interfaces/cli/README.md) says how.
 
 The bundle keeps only zod's English messages. The page needs no other locale, and the other locales would more than double the size of `page.js`. The build fails if zod's other locales reach the bundle.
 

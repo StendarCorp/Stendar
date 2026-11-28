@@ -1,4 +1,5 @@
 import { FORMATTED_CREDENTIAL_SECRET_PATTERN } from '@stendar/control/contracts';
+import { posixWord } from '@stendar/control/contracts/shell-words';
 import { DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS } from '@stendar/control/identity';
 import type { AgentCredentialFile, AgentCredentialName } from '@stendar/control/lifecycle';
 import { exitingOnTermination } from '@stendar/control/resources/termination';
@@ -217,7 +218,7 @@ export const notBoundNotice = (
   account: string,
   binding: Exclude<AccountBinding, 'bound'>,
 ): string =>
-  `${path} named the credential ${credentialId}, which Stendar could not confirm is bound to the account ${account} (${bindingReasons[binding]}), so it revoked none. Check it with: stendar credential list, and revoke it with: stendar credential revoke ${credentialId} if no other agent uses it.`;
+  `${path} named the credential ${credentialId}, which Stendar could not confirm is bound to the account ${account} (${bindingReasons[binding]}), so it revoked none. Check it with: stendar credential list, and revoke it with: stendar credential revoke ${posixWord(credentialId)} if no other agent uses it.`;
 
 export const previousCredentialNotice = (
   path: string,
@@ -227,7 +228,7 @@ export const previousCredentialNotice = (
     case 'unreadable':
       return `Stendar could not read a credential from what ${path} held before (${previous.reason}), so it revoked none. Find a credential you no longer use with: stendar credential list, and revoke it with: stendar credential revoke <credential id>`;
     case 'revoke-failed':
-      return `The credential that ${path} held before could not be revoked. Revoke it with: stendar credential revoke ${previous.credentialId}`;
+      return `The credential that ${path} held before could not be revoked. Revoke it with: stendar credential revoke ${posixWord(previous.credentialId)}`;
     case 'revoke-unknown':
       return `The credential that ${path} held before may not be revoked yet. ${revokeMayStillComplete(previous, previous.credentialId)}`;
     case 'not-bound':
@@ -248,7 +249,7 @@ export const issuedExitCode = (
   if (notice !== undefined) runtime.stderr.write(`${notice}\n`);
   if (input.directorySync.kind === 'failed') {
     runtime.stderr.write(
-      `The new credential file is in place, but its directory could not be synced to disk (${input.directorySync.code}). If the system restarts before the disk catches up, revoke the new credential with: stendar credential revoke ${input.credentialId}, then run ${issuance.rerun} again.\n`,
+      `The new credential file is in place, but its directory could not be synced to disk (${input.directorySync.code}). If the system restarts before the disk catches up, revoke the new credential with: stendar credential revoke ${posixWord(input.credentialId)}, then run ${issuance.rerun} again.\n`,
     );
   }
   if (
@@ -412,7 +413,7 @@ const issueUnderLock = (
     if (secret === undefined) {
       return failure(runtime, {
         result: { kind: 'credential-reveal-failed', credentialId },
-        message: `The credential secret could not be revealed and no file was written. Revoke the credential with: stendar credential revoke ${credentialId}`,
+        message: `The credential secret could not be revealed and no file was written. Revoke the credential with: stendar credential revoke ${posixWord(credentialId)}`,
         exitCode: integrationExitCodes.protocolError,
       });
     }
@@ -427,7 +428,7 @@ const issueUnderLock = (
           ? 'The new credential was revoked, and the old file is unchanged.'
           : revoked.kind === 'revoke-unknown'
             ? `The old file is unchanged. ${revokeMayStillComplete(revoked, credentialId)}`
-            : `The old file is unchanged. Revoke the new credential with: stendar credential revoke ${credentialId}`,
+            : `The old file is unchanged. Revoke the new credential with: stendar credential revoke ${posixWord(credentialId)}`,
       );
     }
     const previousCredential = yield* revokePrevious(

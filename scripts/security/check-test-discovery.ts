@@ -4,6 +4,7 @@ import path, { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Schema } from 'effect';
 import { createVitest, parseCLI } from 'vitest/node';
+import { posixWords } from '../../control/src/contracts/shell-words.ts';
 import { enumerateWorkspacePackages } from '../open-source/check-readiness-classifications.ts';
 
 const scriptPath = fileURLToPath(import.meta.url);
@@ -36,10 +37,11 @@ function trackedFiles(repoRoot: string): string[] {
 }
 
 function tokens(command: string): string[] {
-  if (!/^[\w@./:=*\s-]+$/.test(command)) {
+  const split = posixWords(command);
+  if (split.kind === 'unsupported') {
     throw new Error('unsupported shell syntax; expose a direct Vitest command for discovery.');
   }
-  return command.trim().split(/\s+/);
+  return [...split.words];
 }
 
 function directCommand(command: string): string[] {
@@ -277,7 +279,8 @@ function requiredArgument(index: number): string {
 }
 
 function typecheckProject(command: string): string {
-  const args = command.trim().split(/\s+/);
+  const split = posixWords(command);
+  const args: readonly string[] = split.kind === 'words' ? split.words : [];
   const flag = args.findIndex((argument) => argument === '-p' || argument === '--project');
   const project = flag === -1 ? 'tsconfig.json' : args[flag + 1];
   const options = args.filter((_, index) => index > 0 && index !== flag && index !== flag + 1);

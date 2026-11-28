@@ -741,5 +741,7 @@ export const runMessagingCommand = (
   runtime: MessagingRuntime,
 ): Effect.Effect<number, unknown> =>
   runMessaging(command, runtime).pipe(
-    reportingLostAnswersFor(runtime, { advise: () => checkState('stendar messaging status') }),
+    reportingLostAnswersFor(runtime, {
+      advise: () => checkState(['stendar', 'messaging', 'status']),
+    }),
   );

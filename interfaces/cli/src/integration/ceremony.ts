@@ -12,6 +12,14 @@ import {
 } from '@stendar/control/identity/enrollment/assembly';
 import { OperationIdSchema } from '@stendar/control/contracts/domain-envelopes';
 import {
+  placeholder,
+  posixAdvice,
+  posixCommand,
+  posixWord,
+  type CommandWords,
+  type Placeholder,
+} from '@stendar/control/contracts/shell-words';
+import {
   agentComputerStateDirectory,
   installationProfileRecordPath,
   resolveInstallationLayout,
@@ -474,15 +482,18 @@ export type SetupAgainInput = Pick<
 > &
   Pick<PreparedCommand, 'secretFd' | 'automation'>;
 
-const descriptorOption = (flag: string, fd: number | undefined, name: string): readonly string[] =>
-  fd === undefined ? [] : [flag, `<${name}>`];
+const descriptorOption = (
+  flag: string,
+  fd: number | undefined,
+  name: string,
+): readonly (string | Placeholder)[] => (fd === undefined ? [] : [flag, placeholder(name)]);
 
 export const setupAgainFor = (profile: 'user' | 'system', given: SetupAgainInput): SetupAgain => {
-  const sudo = profile === 'system' ? ['sudo'] : [];
+  const program: CommandWords = profile === 'system' ? ['sudo', 'stendar'] : ['stendar'];
   return {
-    setup: [
-      ...sudo,
-      'stendar setup',
+    setup: posixAdvice([
+      ...program,
+      'setup',
       ...(given.route === undefined ? [] : ['--route', given.route]),
       ...(given.recoveryCodes === undefined ? [] : ['--recovery-codes', given.recoveryCodes]),
       ...(profile === 'system' ? ['--system'] : []),
@@ -492,8 +503,8 @@ export const setupAgainFor = (profile: 'user' | 'system', given: SetupAgainInput
       ...descriptorOption('--secret-fd', given.secretFd, 'passphrase fd'),
       ...descriptorOption('--unlock-secret-fd', given.unlockSecretFd, 'unlock fd'),
       ...(given.automation ? ['--automation'] : []),
-    ].join(' '),
-    daemonStop: [...sudo, 'stendar daemon stop'].join(' '),
+    ]),
+    daemonStop: posixCommand([...program, 'daemon', 'stop']),
   };
 };
 
@@ -1570,7 +1581,7 @@ const declinedProfileMessage = (input: {
   readonly to: RecordedInstallationProfile;
 }): string =>
   input.outcome === 'declined'
-    ? `The install profile did not change. Run stendar setup --profile ${input.to} again and type yes to use the ${profileLabels[input.to]} profile.`
+    ? `The install profile did not change. To use the ${profileLabels[input.to]} profile, run stendar setup --profile ${posixWord(input.to)} again and type yes.`
     : consentRefusalText(input.outcome);
 
 const keptStateDirectoryNote = (input: {

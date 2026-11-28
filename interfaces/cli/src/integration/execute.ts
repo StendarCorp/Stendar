@@ -45,6 +45,7 @@ import {
   type TrustedTimeUncertainty,
 } from '@stendar/control/lifecycle';
 import { OperationLifecycleSchema, OperationStateEffectSchema } from '@stendar/control/contracts';
+import { posixWord } from '@stendar/control/contracts/shell-words';
 import { runtimeInstanceId } from '@stendar/control/resources';
 import { TerminationReceived } from '@stendar/control/resources/termination';
 import { Cause, Effect } from 'effect';
@@ -725,7 +726,7 @@ const publish = (input: {
   if (disclosureFailure.success) {
     writeLine(
       input.runtime.stderr,
-      `Disclosure failed. Run: stendar diagnostics show ${disclosureFailure.data.diagnosticReference}`,
+      `Disclosure failed. Run: stendar diagnostics show ${posixWord(disclosureFailure.data.diagnosticReference)}`,
     );
     input.runtime.setExitCode(integrationExitCodes.rejection);
     return integrationExitCodes.rejection;

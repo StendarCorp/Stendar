@@ -18,4 +18,4 @@ A start-code message's display name and an error's description are text that Tel
 
 The module performs no I/O, reads no environment values, and imports nothing from control. A request names only the Bot API method and its parameters, never the bot token. The caller that sends a request adds the token to the request path.
 
-See the [Telegram Bot API](https://core.telegram.org/bots/api), and [SECURITY.md](../../SECURITY.md).
+See the [Telegram Bot API](https://core.telegram.org/bots/api), and [SECURITY.md](https://github.com/StendarCorp/Stendar/blob/main/SECURITY.md).

@@ -1,5 +1,6 @@
 import type { ControlChangeProposalV2WireSchema } from '@stendar/control/authority/control-changes';
 import { compareDecimal, maxDecimal, type Decimal } from '@stendar/control/contracts';
+import { posixWord } from '@stendar/control/contracts/shell-words';
 import { Effect } from 'effect';
 import { malformed, record, text, type AcceptanceConfirmation } from './curated-support.js';
 import {
@@ -265,7 +266,7 @@ const shortenedListRows = (requestId: string, rules: readonly PolicyRule[]): rea
   rules.some((rule) => quotedFilters(rule).some(({ filter }) => isShortened(filter)))
     ? [
         literal('Some lists are shortened. To see every value, run:'),
-        fullRow(literal('stendar requests show '), requestId),
+        fullRow(literal('stendar requests show '), posixWord(requestId)),
       ]
     : [];
 

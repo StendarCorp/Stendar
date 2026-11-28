@@ -1,4 +1,5 @@
 import { execFileSync, spawn, type StdioOptions } from 'node:child_process';
+import { posixCommand } from '@stendar/control/contracts/shell-words';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -284,8 +285,6 @@ afterAll(async () => {
   await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
 });
 
-const shellQuote = (value: string): string => `'${value.split("'").join(`'\\''`)}'`;
-
 const bounded = (command: string, args: readonly string[], stdio: StdioOptions): Promise<Run> =>
   new Promise((resolve) => {
     const child = spawn(command, args, {
@@ -338,9 +337,7 @@ const launched = (launch: Launch, report: string, root: string): Promise<Run> =>
     case 'spawn':
       return bounded(process.execPath, [harness, report, launch.step, launch.target], launch.stdio);
     case 'terminal': {
-      const command = [process.execPath, harness, report, 'read', launch.target]
-        .map(shellQuote)
-        .join(' ');
+      const command = posixCommand([process.execPath, harness, report, 'read', launch.target]);
       return bounded(
         'script',
         ['-qec', `${command} ${launch.redirect}`, '/dev/null'],

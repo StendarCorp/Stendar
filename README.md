@@ -13,24 +13,28 @@ The current build is an alpha for linux-x64. It does these things:
 - Connects a Coinbase Advanced Trade account with an API key that you create. It refuses a key that can transfer funds unless you accept that risk with a flag.
 - Gives AI clients eight MCP tools. An agent can plan an exchange order, propose it, ask you for a policy change or a new connection, cancel an action, and stop itself. A plan moves no money, and a request grants nothing until you accept it.
 - Checks each proposal against your policy. The default policy sends every proposal to you for approval.
-- Trades Coinbase market orders under capability controls and limits that you set. Every live control starts off, and no limit has a default amount. Limit orders are outside what the alpha supports.
+- Trades Coinbase market orders under capability controls and limits that you set. Every live control starts off, and no limit has a default amount.
 - Takes your decision at the terminal, or from a Telegram bot that you own, under a per-action cap that you choose.
 - Lets an agent act without asking you each time, inside a standing authorization whose limits you name.
 - Stops an agent, a connection, or the whole installation with an emergency stop. An agent can stop itself. Only a human lifts a stop.
 - Keeps a hash-chained audit log, and exports it with a signed evidence manifest.
 - Reports the state of each part, with one next step for each problem, through `stendar doctor`.
 
-The alpha supports Ubuntu 24.04 LTS and Debian 13 on linux-x64, and Ubuntu 24.04 in WSL 2 on Windows 11. It does not support macOS, native Windows, WSL 1, or linux-arm64. It has no paper mode on Coinbase and no other venue. The only Stendar Corp. service the app can use is the optional Stendar-operated relay for a [paired phone](https://docs.stendar.com/guides/paired-phones/). It stays off unless you turn it on with `stendar relay enable --hosted`, it forwards end-to-end encrypted traffic that it cannot read, and it sees connection metadata such as IP addresses. Your funds stay in your Coinbase account, and your keys stay on your machine. Stendar Corp. holds no funds or keys, and does not see or place orders.
+The alpha supports Ubuntu 24.04 LTS and Debian 13 on linux-x64, and Ubuntu 24.04 in WSL 2 on Windows 11. It does not support macOS, native Windows, WSL 1, or linux-arm64. It has no paper mode on Coinbase and no other venue.
 
 The [documentation](https://docs.stendar.com) has a guide for each task and a reference for every command.
+
+## Who builds Stendar
+
+Stendar Corp. builds and maintains Stendar, and [Licence](#licence) gives its licences. Stendar Corp. holds no funds or keys and places no orders. Your funds stay in your Coinbase account, and your keys stay on your machine. You or your agent propose each trade. The local daemon on your machine sends to Coinbase, with your own API key, each trade that your policy allows, a standing authorization covers, or you approve.
+
+The only Stendar Corp. service the app can use is the optional Stendar-operated relay for a [paired phone](https://docs.stendar.com/guides/paired-phones/). It stays off unless you turn it on with `stendar relay enable --hosted`, it forwards end-to-end encrypted traffic that it cannot read, and it sees connection metadata such as IP addresses. Apart from that relay, the app sends Stendar Corp. nothing. Stendar Corp. shows no ads and sells no data, and it charges nothing for the software or the relay today.
 
 ## Install the alpha
 
 Download the tarball `stendar-<version>-linux-x64.tar.gz` from a release on the [Stendar releases page](https://github.com/StendarCorp/Stendar/releases). A stable release is marked Latest. A nightly prerelease, tagged `nightly-<version>`, is built from `main` each day that `main` changes. The tarball holds its own Node runtime, the `stendar` command, the local daemon, and the `stendar-mcp-stdio` server that AI clients start. Installing it needs no root, no network, and no other Node.
 
 An alpha build's version reads `0.1.0-beta.<n>`. An alpha install is not upgraded: each new alpha build is a fresh install with fresh data, and installing one over another is refused.
-
-Live trading in this alpha uses Coinbase market orders only. Limit orders are outside what the alpha supports, so pass `--order-types market` when you turn on live trading.
 
 The release tarball ships the text of the GNU Affero General Public License, version 3 only, in `LICENSE`, its additional permission in `LICENSE-ADDITIONAL-PERMISSION`, and the licences of the bundled third-party software in `THIRD_PARTY_NOTICES.txt`. Setup prints the licence path.
 
@@ -138,11 +142,11 @@ stendar doctor
 
 Doctor prints a report and one next step for each part that needs action. Review the report before you send it to anyone.
 
-To report a bug or ask for a feature, open a GitHub issue from one of the issue templates. Give the steps that reproduce the bug and the output of `stendar --version`. Never put a passphrase, a recovery code, an API key, a bot token, an agent credential, or an account identifier in an issue.
+To ask a question, post it in [Discussions Q&A](https://github.com/StendarCorp/Stendar/discussions/categories/q-a) or email support@stendar.com. To report a bug or ask for a feature, open a GitHub issue from one of the issue templates. Give the steps that reproduce the bug and the output of `stendar --version`. Never put a passphrase, a recovery code, an API key, a bot token, an agent credential, or an account identifier in an issue or a discussion.
 
 If an exchange key or a bot token may be exposed, revoke it at Coinbase or with Telegram's BotFather first. Then tell us what happened.
 
-To report a security vulnerability, email support@stendar.com and follow [SECURITY.md](https://github.com/StendarCorp/Stendar/blob/main/SECURITY.md). Do not open a public issue for it.
+To report a security vulnerability, open a private vulnerability report on GitHub, or email support@stendar.com if the form is unavailable or you cannot use GitHub, as [SECURITY.md](https://github.com/StendarCorp/Stendar/blob/main/SECURITY.md) describes. Do not open a public issue for it.
 
 ## Risks
 
@@ -165,6 +169,8 @@ Past results, plans, and limits do not predict future results. Stendar makes no 
 Stendar is open source. The runtime is licensed under the GNU Affero General Public License, version 3 only (AGPL-3.0-only). The root [LICENSE](https://github.com/StendarCorp/Stendar/blob/main/LICENSE) holds its unmodified text. An additional permission under section 7 of that licence, in [LICENSE-ADDITIONAL-PERMISSION](https://github.com/StendarCorp/Stendar/blob/main/LICENSE-ADDITIONAL-PERMISSION), lets a program that reaches Stendar only through MCP, the `stendar` command, or the documented local API use any licence. Code copied from Stendar, and connectors that Stendar loads into its own process, stay under the AGPL. The SDK package `sdk/core` is licensed under the Apache License 2.0. It holds its own `LICENSE` file and says so in its `package.json`.
 
 Copyright 2026 Stendar Corp. and contributors.
+
+Stendar is a trademark of Stendar Corp. The [trademark policy](https://stendar.com/legal/trademark-policy) says how you may use the name, including for a fork or a connector.
 
 ## Contribute
 

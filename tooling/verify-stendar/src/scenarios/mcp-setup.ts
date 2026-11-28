@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { posixWords } from '@stendar/control/contracts/shell-words';
 import { z } from 'zod';
 
 import { forbiddenEvidenceMaterial } from '../evidence-redaction.js';
@@ -70,72 +71,14 @@ const reportedSetup = (stdout: string): z.infer<typeof setupResultSchema> | type
   return result.success ? result.data : unparsed;
 };
 
-const bareShellCharacter = /^[A-Za-z0-9_./:=@%+,-]$/u;
-const doubleQuoteEscapable = new Set(['$', '`', '"', '\\']);
-
-const doubleQuoted = (
-  text: string,
-  start: number,
-): { readonly value: string; readonly next: number } | undefined => {
-  let value = '';
-  let index = start;
-  while (index < text.length) {
-    const character = text.charAt(index);
-    if (character === '"') return { value, next: index + 1 };
-    if (character === '$' || character === '`') return undefined;
-    if (character === '\\' && doubleQuoteEscapable.has(text.charAt(index + 1))) {
-      value += text.charAt(index + 1);
-      index += 2;
-    } else {
-      value += character;
-      index += 1;
-    }
-  }
-  return undefined;
-};
-
-const shellWords = (text: string): readonly string[] | undefined => {
-  const words: string[] = [];
-  let word: string | undefined;
-  let index = 0;
-  while (index < text.length) {
-    const character = text.charAt(index);
-    if (character === ' ' || character === '\t') {
-      if (word !== undefined) words.push(word);
-      word = undefined;
-      index += 1;
-    } else if (character === "'") {
-      const end = text.indexOf("'", index + 1);
-      if (end === -1) return undefined;
-      word = (word ?? '') + text.slice(index + 1, end);
-      index = end + 1;
-    } else if (character === '"') {
-      const quoted = doubleQuoted(text, index + 1);
-      if (quoted === undefined) return undefined;
-      word = (word ?? '') + quoted.value;
-      index = quoted.next;
-    } else if (character === '\\') {
-      if (index + 1 >= text.length) return undefined;
-      word = (word ?? '') + text.charAt(index + 1);
-      index += 2;
-    } else if (bareShellCharacter.test(character)) {
-      word = (word ?? '') + character;
-      index += 1;
-    } else {
-      return undefined;
-    }
-  }
-  if (word !== undefined) words.push(word);
-  return words;
-};
-
 export const printedLinuxLaunch = (stdout: string): PrintedLaunch | undefined => {
   const reported = reportedSetup(stdout);
   if (isUnparsed(reported)) return undefined;
   const commands = reported.entries.filter(
     (entry) => entry.form === 'linux' && entry.format === 'command',
   );
-  const words = (commands.length === 1 ? shellWords(commands[0]?.text ?? '') : undefined) ?? [];
+  const split = commands.length === 1 ? posixWords(commands[0]?.text ?? '') : undefined;
+  const words: readonly string[] = split?.kind === 'words' ? split.words : [];
   const [command, ...args] = words.slice(claudeAddPrefix.length);
   return words.length > claudeAddPrefix.length &&
     claudeAddPrefix.every((word, index) => words[index] === word) &&

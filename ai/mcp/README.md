@@ -20,7 +20,7 @@ The server serves MCP revision 2026-07-28, with a private one-hour cache hint on
 stendar-mcp-http --credential <name> [--listen <host:port>] [--allowed-host <name>]... [--allow-origin <hostname>]... [--allow-non-loopback] [--cloudflare-access <team>/<aud> | --tailscale-login <login>...]
 ```
 
-`stendar-mcp-http` serves the same tools over MCP Streamable HTTP at `/mcp`, for the same MCP revisions. It is for an agent that cannot start a local process, such as a hosted agent. It opens one HTTP port on this machine, and the user puts their own tunnel in front of it, which decides who on the network can reach that port. Stendar runs no tunnel and hosts nothing. The [remote agents guide](../../docs/src/content/docs/guides/remote-agents.md) covers the setups and the limits of this mode.
+`stendar-mcp-http` serves the same tools over MCP Streamable HTTP at `/mcp`, for the same MCP revisions. It is for an agent that cannot start a local process, such as a hosted agent. It opens one HTTP port on this machine, and the user puts their own tunnel in front of it, which decides who on the network can reach that port. Stendar runs no tunnel and hosts nothing. The [remote agents guide](https://docs.stendar.com/guides/remote-agents/) covers the setups and the limits of this mode.
 
 - It listens on `127.0.0.1:7341` by default. `--listen` changes the address. A non-loopback address is refused unless `--allow-non-loopback` is given, and then the server warns that anyone who can reach it can try the token, and that without TLS in front the token crosses the network in plain text.
 - `--credential` is required. Every request must carry `Authorization: Bearer <token>`. On every request the server reads `<config directory>/agent-credentials/<name>.remote-token`, where the config directory on a system install is `~/.config/stendar` in the home of the account the server runs as, with the same ownership and permission checks as the credential file. The file holds the token's SHA-256 digest, its creation time, and its expiry, never the token. A request is refused with `401` when the header is missing, the token does not match in a constant-time compare, the token has expired, or the file is missing, malformed, or readable by others. A replaced or deleted file takes effect on the next request.
@@ -185,8 +185,8 @@ stdout carries only MCP protocol traffic. Diagnostics go to stderr through the s
 
 ## Public boundary
 
-Do not publish this package or document npm install instructions. [AGENTS.md](../../AGENTS.md#repository-destinations) owns distribution rules.
+Do not publish this package or document npm install instructions. [AGENTS.md](https://github.com/StendarCorp/Stendar/blob/main/AGENTS.md#repository-destinations) owns distribution rules.
 
 ## Documentation
 
-- [SECURITY.md](../../SECURITY.md) owns the threat model and accepted risks.
+- [SECURITY.md](https://github.com/StendarCorp/Stendar/blob/main/SECURITY.md) owns the threat model and accepted risks.

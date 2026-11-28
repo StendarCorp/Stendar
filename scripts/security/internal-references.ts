@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { classifyAuthoredFilePath } from './authored-file-classification.ts';
 import { gitOutputLines, withoutRepositoryEnvironment } from './git-environment.ts';
-import { entryAt, gitLineNumbers, markdownLinks, sourceLines } from './markdown.ts';
+import { entryAt, gitLineNumbers, linkedPath, markdownLinks, sourceLines } from './markdown.ts';
 import { notRegularFile, unreadableTrackedFile } from './read-failures.ts';
 
 interface Link {
@@ -50,7 +50,6 @@ const publicRepository = 'stendar';
 const bareIssueReferencePattern = /(?<![\w&/#$!{\\])#\d{2,5}(?![\w;-])/gu;
 
 const markdownFile = /\.(?:md|mdc|mdx|markdown)$/iu;
-const nonRepositoryTarget = /^(?:[a-z][a-z0-9+.-]*:|#|\/\/)/iu;
 const siteRoot = 'docs/';
 const vendoredPatchRoot = '.agents/patches';
 
@@ -70,22 +69,6 @@ export function trackedPaths(files: readonly string[]): Set<string> {
 const authoredMarkdown = (file: string): boolean =>
   markdownFile.test(file) &&
   !['generated', 'vendored'].includes(classifyAuthoredFilePath(file).category);
-
-function repositoryPath(file: string, target: string): string | undefined {
-  const path = (target.split('#')[0] ?? '').split('?')[0] ?? '';
-  if (path === '') return undefined;
-  if (path.startsWith('/') && file.startsWith(siteRoot)) return undefined;
-  let decoded = path;
-  try {
-    decoded = decodeURI(path);
-  } catch {
-    decoded = path;
-  }
-  const joined = decoded.startsWith('/')
-    ? decoded.slice(1)
-    : posix.join(posix.dirname(file), decoded);
-  return posix.normalize(joined).replace(/\/$/u, '');
-}
 
 function runGit(workspace: string, args: readonly string[], input?: string): GitResult {
   const result = spawnSync('git', args, {
@@ -176,8 +159,8 @@ function memoize<Args extends readonly (number | string)[], Result>(
 }
 
 const isDead = (file: string, target: string, tracked: ReadonlySet<string>): boolean => {
-  if (nonRepositoryTarget.test(target)) return false;
-  const path = repositoryPath(file, target);
+  if (target.startsWith('/') && !target.startsWith('//') && file.startsWith(siteRoot)) return false;
+  const path = linkedPath(file, target);
   return path !== undefined && path !== '.' && path !== '' && !tracked.has(path);
 };
 

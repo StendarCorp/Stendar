@@ -16,7 +16,7 @@ The daemon reads installation paths from the operating-system defaults. Absolute
 
 ## Composition custody input
 
-`local-runtime/composition` exports `productionDaemonProgram` and `ProductionDaemonInput`. The optional `protectedSecretCustody` input is an acquisition factory whose type is `typeof configuredProtectedSecretCustody`, defined in [`configured-protected-secret-custody.ts`](src/adapters/configured-protected-secret-custody.ts). It receives the effective environment, the configuration and state directories, the unlock passphrase descriptor, and the installation custody scope, and returns the configured custody as an Effect.
+`local-runtime/composition` exports `productionDaemonProgram` and `ProductionDaemonInput`. The optional `protectedSecretCustody` input is an acquisition factory whose type is `typeof configuredProtectedSecretCustody`, defined in [`configured-protected-secret-custody.ts`](https://github.com/StendarCorp/Stendar/blob/main/apps/local-runtime/src/adapters/configured-protected-secret-custody.ts). It receives the effective environment, the configuration and state directories, the unlock passphrase descriptor, and the installation custody scope, and returns the configured custody as an Effect.
 
 Without the input, the composition calls `configuredProtectedSecretCustody`, which selects custody from the custody record that setup writes in the configuration directory. For an encrypted-file result, the daemon acquires the occupancy lock on the returned `filePath` before using the returned custody for all secret operations. The production executable supplies no factory override.
 

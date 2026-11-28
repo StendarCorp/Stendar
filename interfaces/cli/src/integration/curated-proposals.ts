@@ -15,6 +15,7 @@ import {
   type ProposalDecisionPrompt,
 } from '@stendar/control/authority/proposals';
 import { canonicalJsonBytes } from '@stendar/control/contracts';
+import { posixWord } from '@stendar/control/contracts/shell-words';
 import {
   CHALLENGE_BEGIN_METHOD,
   challengeLifetimeMilliseconds,
@@ -876,7 +877,7 @@ const reviewProposals = (
                 ({ kind: 'outcome-unknown', unknown, lost: lostAnswerReport(unknown) }) as const,
             ),
         ),
-        advising({ advise: () => checkState(`stendar actions show ${shown.actionId}`) }),
+        advising({ advise: () => checkState(['stendar', 'actions', 'show', shown.actionId]) }),
         Effect.catchIf(sessionRejected, () =>
           Effect.succeed({ kind: 'stopped', reason: 'session_rejected' } as const),
         ),
@@ -892,7 +893,7 @@ const reviewProposals = (
       }
       if (reviewed.kind === 'answer-unclear') {
         runtime.stderr.write(
-          `Stopped after deciding ${decided.length} of ${total} proposals. The daemon's answer to the decision for ${shown.actionId} was malformed, so whether it was decided is unknown. Run stendar actions show ${shown.actionId} to check it. No later proposal was decided.\n`,
+          `Stopped after deciding ${decided.length} of ${total} proposals. The daemon's answer to the decision for ${shown.actionId} was malformed, so whether it was decided is unknown. Run stendar actions show ${posixWord(shown.actionId)} to check it. No later proposal was decided.\n`,
         );
         return malformed(runtime);
       }

@@ -34,6 +34,10 @@
       "types": "./dist/contracts/persistence-checks.d.ts",
       "import": "./dist/contracts/persistence-checks.js"
     },
+    "./contracts/shell-words": {
+      "types": "./dist/contracts/shell-words.d.ts",
+      "import": "./dist/contracts/shell-words.js"
+    },
     "./contracts/relay-wire": {
       "types": "./dist/contracts/relay-wire.d.ts",
       "import": "./dist/contracts/relay-wire.js"
