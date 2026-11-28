@@ -571,11 +571,7 @@ export type RelayPairingStartOutcome =
       readonly expiresAt: string;
     }
   | {
-      readonly kind:
-        | 'relay_disabled'
-        | 'too_many_phones'
-        | 'link_unavailable'
-        | 'custody_unavailable';
+      readonly kind: 'relay_disabled' | 'too_many_phones' | 'custody_unavailable';
     };
 
 export type RelayPairingView =

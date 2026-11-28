@@ -10,6 +10,7 @@ import {
   PairedPhoneChallengeIdSchema,
   type PairedPhoneChallengeId,
 } from '../../contracts/paired-phone.js';
+import { RELAY_URL_MAXIMUM_LENGTH } from '../../contracts/relay-wire.js';
 import { signCountAdvances } from '../../contracts/webauthn.js';
 import { humanId, type HumanId } from '../../identity/index.js';
 import {
@@ -365,7 +366,7 @@ export const RELAY_SETTINGS_PERSISTENCE_DEFINITIONS: readonly MessagingPersisten
       `settings_id TEXT PRIMARY KEY CHECK (settings_id = '${relaySettingsRowId}')`,
       `state TEXT NOT NULL CHECK (state IN (${sqlList(RELAY_SETTINGS_STATES)}))`,
       `relay_kind TEXT CHECK (relay_kind IS NULL OR relay_kind IN (${sqlList(RELAY_ENDPOINT_KINDS)}))`,
-      'relay_url TEXT CHECK (relay_url IS NULL OR length(relay_url) BETWEEN 1 AND 2048)',
+      `relay_url TEXT CHECK (relay_url IS NULL OR length(relay_url) BETWEEN 1 AND ${String(RELAY_URL_MAXIMUM_LENGTH)})`,
       `admission_handle TEXT CHECK (admission_handle IS NULL OR ${generatedIdCheck('admission_handle', 'rcr')})`,
       `updated_at TEXT NOT NULL CHECK ${nonEmptyCheck('updated_at')}`,
       `version INTEGER NOT NULL CHECK ${positiveIntegerCheck('version')}`,

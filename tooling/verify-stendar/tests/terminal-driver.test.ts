@@ -360,6 +360,19 @@ describe('verify-stendar terminal driver', () => {
     ).rejects.toThrow('terminal prompt "Name: " did not appear');
   });
 
+  it('names the end of what the command printed on stdout when it exits before the prompt appears', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    await expect(
+      drive(`process.stdout.write('{"kind":"refused-before-the-prompt"}\\n');`, [
+        { prompt: 'Name: ', input: 'alice', secret: false },
+      ]),
+    ).rejects.toThrow(/stdout ended with ".*refused-before-the-prompt/u);
+  });
+
   it('returns the command stdout apart from the terminal transcript', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',

@@ -11,6 +11,7 @@ import {
   MessagingDecisionSettingsSchema,
   type MessagingDecisionSettings,
 } from '@stendar/control/authority/messaging';
+import { PAIRING_LINK_MAXIMUM_LENGTH } from '@stendar/control/contracts';
 import { Secret } from '@stendar/control/resources';
 import type { ConsentOutcome } from '../src/integration/consent-prompt.js';
 import { registerCuratedCommands } from '../src/integration/curated.js';
@@ -322,6 +323,20 @@ describe('stendar relay pair', () => {
     expect(exitCode).toBe(2);
     expect(operations(world.calls)).toEqual(['relay.pairing.start']);
     expect(lines(world.stdout())).toEqual([{ kind: 'relay_disabled' }]);
+  });
+
+  it('shows a QR code of the longest link that a pairing start may answer, on a terminal wide enough for it', async () => {
+    const prefix = 'https://relay.example.test/#';
+    const longest = `${prefix}${'P'.repeat(PAIRING_LINK_MAXIMUM_LENGTH - prefix.length)}`;
+    const world = pairWith({
+      answers: { 'relay.pairing.start': { ...started, link: longest } },
+      pairingReads: [awaiting],
+      answer: 'confirmed',
+      terminalColumns: 400,
+    });
+
+    expect(await world.run(pair)).toBe(0);
+    expect(shownQr(world.stderr())).toBe(longest);
   });
 
   it('shows only the link when stderr is not a terminal wide enough for the QR code', async () => {
