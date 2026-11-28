@@ -7,6 +7,7 @@ import process from 'node:process';
 
 import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
 import {
+  entryAt,
   gitLineNumbers,
   type MarkdownSegment,
   markdownLinks,
@@ -308,9 +309,7 @@ export function misaddressedDocsLinks({ address, pages, texts }: AddressedTexts)
     return sourceLines(source).flatMap((text, index) =>
       [...text.matchAll(linkedAddress)].flatMap((match) => {
         const message = addressViolation({ address, pages: docs, target: match[0] });
-        return message === undefined
-          ? []
-          : [{ file, line: lineNumbers[index] ?? index + 1, message }];
+        return message === undefined ? [] : [{ file, line: entryAt(lineNumbers, index), message }];
       }),
     );
   });
