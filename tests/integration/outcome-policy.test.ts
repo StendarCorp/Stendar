@@ -388,6 +388,18 @@ describe('integration: only a change the CLI began sending is classified as unce
       "import { lostAnswerOf } from './outcome-unknown.js'; export const copy = (cause: unknown) => { const lost = lostAnswerOf(cause); return lost === undefined ? undefined : new lost.constructor(); };",
     ],
     [
+      'a constructor of a caught failure kept in a local',
+      "import { lostAnswerOf } from './outcome-unknown.js'; export const copy = (cause: unknown) => { const lost = lostAnswerOf(cause); if (lost === undefined) return undefined; const Copy = lost.constructor; return Reflect.construct(Copy, []); };",
+    ],
+    [
+      'a constructor of a caught failure taken by destructuring',
+      "import { lostAnswerOf } from './outcome-unknown.js'; export const copy = (cause: unknown) => { const lost = lostAnswerOf(cause); if (lost === undefined) return undefined; const { constructor: Made } = lost; return Reflect.construct(Made, []); };",
+    ],
+    [
+      'a constructor of a caught failure read through Reflect.get',
+      "import { lostAnswerOf } from './outcome-unknown.js'; export const copy = (cause: unknown) => { const lost = lostAnswerOf(cause); if (lost === undefined) return undefined; return Reflect.construct(Reflect.get(lost, 'constructor'), []); };",
+    ],
+    [
       'a dynamic import of the client protocol',
       "export const protocol = () => import('@stendar/client-protocol');",
     ],

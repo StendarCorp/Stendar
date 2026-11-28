@@ -55,6 +55,8 @@ const membershipMethods: ReadonlySet<string> = new Set([
 ]);
 const statusProperties: ReadonlySet<unknown> = new Set(['status', 'statusCode']);
 const outcomeUnknownClass = 'InvocationOutcomeUnknown';
+const constructorRead =
+  'a read of the constructor of another value, which can build an outcome-unknown error without a change';
 
 interface Imported {
   readonly node: Node;
@@ -325,24 +327,22 @@ const plugin: Plugin = {
               ? staticString(node.property, sourceCode)
               : node.property.name;
             if (name === outcomeUnknownClass) checkUse(node);
+            if (name === 'constructor') report(node, constructorRead);
           },
-          NewExpression(node) {
-            const callee = unwrapped(node.callee);
+          CallExpression(node) {
             if (
-              callee?.type === 'MemberExpression' &&
-              (callee.computed
-                ? staticString(callee.property, sourceCode)
-                : callee.property.name) === 'constructor'
+              node.arguments.some(
+                (argument) => staticString(argument, sourceCode) === 'constructor',
+              )
             )
-              report(node, 'a new error built from the constructor of another value');
+              report(node, constructorRead);
           },
           Property(node) {
-            if (
-              node.parent.type === 'ObjectPattern' &&
-              (node.computed ? staticString(node.key, sourceCode) : nameOrValue(node.key)) ===
-                outcomeUnknownClass
-            )
+            if (node.parent.type !== 'ObjectPattern') return;
+            const key = node.computed ? staticString(node.key, sourceCode) : nameOrValue(node.key);
+            if (key === outcomeUnknownClass)
               report(node, `a use of ${outcomeUnknownClass} other than an instanceof test`);
+            if (key === 'constructor') report(node, constructorRead);
           },
         };
       },
