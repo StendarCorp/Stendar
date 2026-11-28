@@ -1310,9 +1310,14 @@ export const recoverActionByBinding = (
   switch (input.operationId) {
     case ACTION_PROPOSE_OPERATION:
     case ACTION_WITHDRAW_OPERATION:
-      return target.kind === 'action' ? recovered(target.id) : { kind: 'unknown' };
+      if (target.kind !== 'action') {
+        throw storedFactError('idempotency_binding', input.idempotencyKey);
+      }
+      return recovered(target.id);
     case ACTION_CANCEL_OPERATION: {
-      if (target.kind !== 'cancellation_request') return { kind: 'unknown' };
+      if (target.kind !== 'cancellation_request') {
+        throw storedFactError('idempotency_binding', input.idempotencyKey);
+      }
       const request = readCancellationRequest(context, input.access, target.id);
       if (request === null) throw storedFactError('idempotency_binding', input.idempotencyKey);
       return recovered(request.actionId);

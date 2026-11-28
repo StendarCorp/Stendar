@@ -26,9 +26,11 @@ import {
   ActionVersionConflict,
   ActionsReadInputError,
   attemptId,
+  cancellationRequestId,
   type ActionAttempt,
   type ActionId,
   type ActionState,
+  type IdempotencyBinding,
 } from '@stendar/control/actions';
 import {
   HumanSessionPrincipalContextSchema,
@@ -858,6 +860,57 @@ describe('actions records recovery and worker reads', () => {
         { kind: 'unknown' },
         { kind: 'unknown' },
       ]);
+    });
+  });
+
+  it('recovery fails as stored-fact corruption, never unknown, when a binding names a record kind its operation cannot make', async () => {
+    await withDatabase(async (database) => {
+      const created = await propose(database);
+      const bindTarget = (
+        operationId: string,
+        idempotencyKey: string,
+        target: IdempotencyBinding['target'],
+      ) =>
+        write(database, (context) =>
+          insertIdempotencyBinding(context, {
+            access: database.access,
+            binding: {
+              principal: ownerPrincipal(agentA),
+              workspaceId: 'default',
+              operationId,
+              operationContractDigest: proposeContractDigest,
+              idempotencyKey,
+              intentDigest: envelopeDigest,
+              target,
+              callerRequestId: 'request-1',
+              createdAt: at(0),
+            },
+          }),
+        );
+      await bindTarget('action.propose', 'corrupt-propose-key', {
+        kind: 'cancellation_request',
+        id: cancellationRequestId(`acr_${hex('7')}`),
+      });
+      await bindTarget('action.cancel', 'corrupt-cancel-key', {
+        kind: 'action',
+        id: created.record.id,
+      });
+      const owner = ownerFor(database);
+      const recover = (operationId: string, idempotencyKey: string) =>
+        Effect.runPromise(
+          owner.recover({ principal: agentA, body: { operationId, idempotencyKey } }),
+        );
+
+      await expect(recover('action.propose', 'corrupt-propose-key')).rejects.toMatchObject({
+        _tag: 'ActionsStoredFactError',
+        fact: 'idempotency_binding',
+        id: 'corrupt-propose-key',
+      });
+      await expect(recover('action.cancel', 'corrupt-cancel-key')).rejects.toMatchObject({
+        _tag: 'ActionsStoredFactError',
+        fact: 'idempotency_binding',
+        id: 'corrupt-cancel-key',
+      });
     });
   });
 
