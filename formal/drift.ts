@@ -3,28 +3,45 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-export const MODELLED_PATHS = [
-  'control/src/actions/assembly.ts',
-  'control/src/actions/index.ts',
-  'control/src/actions/submission-proofs.ts',
-  'control/src/authority/reservations/assembly.ts',
-  'control/src/coordination/action-worker.ts',
-  'control/src/coordination/cancellation.ts',
-  'control/src/coordination/commitment.ts',
-  'control/src/coordination/emergency-stop.ts',
-  'control/src/coordination/execution-start.ts',
-  'control/src/coordination/expiry.ts',
-  'control/src/coordination/financial-support.ts',
-  'control/src/coordination/outcome-recording.ts',
-  'control/src/coordination/paired-phone-decision.ts',
-  'control/src/coordination/proposal-acceptance.ts',
-  'control/src/coordination/proposal-decision.ts',
-  'control/src/coordination/reconciliation.ts',
-  'control/src/coordination/restart-classification.ts',
-  'features/exchange/src/execution-port.ts',
-];
+export const MODELS = [
+  {
+    model: 'formal/MoneyActions.tla',
+    paths: [
+      'control/src/actions/assembly.ts',
+      'control/src/actions/index.ts',
+      'control/src/actions/submission-proofs.ts',
+      'control/src/authority/reservations/assembly.ts',
+      'control/src/coordination/action-worker.ts',
+      'control/src/coordination/cancellation.ts',
+      'control/src/coordination/commitment.ts',
+      'control/src/coordination/emergency-stop.ts',
+      'control/src/coordination/execution-start.ts',
+      'control/src/coordination/expiry.ts',
+      'control/src/coordination/financial-support.ts',
+      'control/src/coordination/outcome-recording.ts',
+      'control/src/coordination/paired-phone-decision.ts',
+      'control/src/coordination/proposal-acceptance.ts',
+      'control/src/coordination/proposal-decision.ts',
+      'control/src/coordination/reconciliation.ts',
+      'control/src/coordination/restart-classification.ts',
+      'features/exchange/src/execution-port.ts',
+    ],
+  },
+  {
+    model: 'formal/Pairing.tla',
+    paths: [
+      'apps/local-runtime/src/composition/relay-links.ts',
+      'apps/phone-page/src/pairing.ts',
+      'harness/paired-phone-protocol/src/messages.ts',
+      'harness/relay-channel/src/cpace.ts',
+      'harness/relay-channel/src/pairing-code-proof.ts',
+    ],
+  },
+] as const;
 
-export const MODEL_PATHS = ['formal/MoneyActions.tla'];
+export const MODELLED_PATHS: readonly string[] = MODELS.flatMap((entry) => entry.paths);
+
+export const MODEL_PATHS: readonly string[] = MODELS.map((entry) => entry.model);
 
 const TRAILER = /^Model-Unchanged:\s*\S/mu;
 
@@ -37,13 +54,19 @@ export const driftProblem = ({
   readonly changedPaths: readonly string[];
   readonly commitMessages: readonly string[];
 }): string | null => {
-  const modelled = changedPaths.filter((path) => MODELLED_PATHS.includes(path));
-  if (modelled.length === 0) return null;
-  if (changedPaths.some((path) => MODEL_PATHS.includes(path))) return null;
   if (commitMessages.some((message) => TRAILER.test(message))) return null;
+  const stale = MODELS.flatMap(({ model, paths }) => {
+    const modelled = changedPaths.filter((path) =>
+      paths.some((modelledPath) => modelledPath === path),
+    );
+    return modelled.length === 0 || changedPaths.includes(model) ? [] : [{ model, modelled }];
+  });
+  if (stale.length === 0) return null;
   return [
-    `This change touches modelled kernel code but not formal/MoneyActions.tla:`,
-    ...modelled.map((path) => `  ${path}`),
+    ...stale.flatMap(({ model, modelled }) => [
+      `This change touches modelled code but not ${model}:`,
+      ...modelled.map((path) => `  ${path}`),
+    ]),
     `Update the model in the same change, or add a "Model-Unchanged: <reason>"`,
     `trailer to a commit when the model still describes the code.`,
   ].join('\n');

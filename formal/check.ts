@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:f
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { MODELLED_PATHS } from './drift.ts';
+import { MODELS } from './drift.ts';
 
 const TLA2TOOLS = {
   version: '1.7.4',
@@ -15,7 +15,11 @@ const TLA2TOOLS = {
 
 const formalDirectory = dirname(fileURLToPath(import.meta.url));
 const configDirectory = join(formalDirectory, 'configs');
-const specification = 'MoneyActions.tla';
+export const MONEY_SPECIFICATION = 'MoneyActions.tla';
+const PAIRING_SPECIFICATION = 'Pairing.tla';
+
+export const specificationFor = (configuration: string): string =>
+  /(?:^|-)pairing(?:-|$)/u.test(configuration) ? PAIRING_SPECIFICATION : MONEY_SPECIFICATION;
 
 const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 
@@ -58,6 +62,10 @@ interface TlcRun {
 export const reproducedViolations: Readonly<Record<string, string>> = {
   'repro-allowance-count': 'OrdersWithinGrantCount',
   'repro-early-close': 'LedgerCoversVenue',
+  'repro-pairing-phone-count': 'GuessesWithinAttempts',
+  'repro-pairing-relay': 'AttackerPairedOnlyByGuess',
+  'repro-pairing-tag-code-only': 'CodeOnlyGuessed',
+  'repro-pairing-tag-role': 'PhoneStoresOnlyTheDaemon',
   'repro-phone-approval': 'ApprovalNeedsConfirmingRoute',
   'repro-plan-twice': 'PlanOrderedOnce',
   'repro-weak-close': 'LedgerCoversVenue',
@@ -70,7 +78,11 @@ const expectation = (name: string): Expectation => {
   return property === undefined ? { kind: 'pass' } : { kind: 'violation', property };
 };
 
-export const runTlc = (jar: string, options: readonly string[]): Promise<TlcRun> =>
+export const runTlc = (
+  jar: string,
+  specification: string,
+  options: readonly string[],
+): Promise<TlcRun> =>
   new Promise((resolve, reject) => {
     const child = spawn('java', ['-cp', jar, 'tlc2.TLC', ...options, specification], {
       cwd: formalDirectory,
@@ -83,8 +95,8 @@ export const runTlc = (jar: string, options: readonly string[]): Promise<TlcRun>
     child.on('close', (status) => resolve({ status, output }));
   });
 
-const checkConfiguration = (jar: string, config: string, metadir: string): Promise<TlcRun> =>
-  runTlc(jar, [
+const checkConfiguration = (jar: string, name: string, metadir: string): Promise<TlcRun> =>
+  runTlc(jar, specificationFor(name), [
     '-workers',
     'auto',
     '-deadlock',
@@ -92,7 +104,7 @@ const checkConfiguration = (jar: string, config: string, metadir: string): Promi
     '-metadir',
     metadir,
     '-config',
-    config,
+    join(configDirectory, `${name}.cfg`),
   ]);
 
 const verdict = (expected: Expectation, { status, output }: TlcRun): string | null => {
@@ -107,20 +119,33 @@ const verdict = (expected: Expectation, { status, output }: TlcRun): string | nu
     : `expected ${expected.property} to be violated, got: ${violation?.[0] ?? 'no verdict'}`;
 };
 
+export const relevantSpecifications = (base: string, head: string): ReadonlySet<string> => {
+  const changed = execFileSync('git', ['diff', '--name-only', `${base}...${head}`], {
+    encoding: 'utf8',
+  }).split('\n');
+  const everyModel = changed.some((path) => path.startsWith('formal/'));
+  return new Set(
+    MODELS.filter(
+      ({ paths }) =>
+        everyModel || changed.some((path) => paths.some((modelled) => modelled === path)),
+    ).map(({ model }) => basename(model)),
+  );
+};
+
 export const modelRelevant = (base: string, head: string): boolean =>
-  execFileSync('git', ['diff', '--name-only', `${base}...${head}`], { encoding: 'utf8' })
-    .split('\n')
-    .some((path) => path.startsWith('formal/') || MODELLED_PATHS.includes(path));
+  relevantSpecifications(base, head).has(MONEY_SPECIFICATION);
 
 const main = async (): Promise<void> => {
   let requested = process.argv.slice(2);
+  let relevant: ReadonlySet<string> | null = null;
   if (requested[0] === '--if-changed') {
     const [, base, head] = requested;
     if (base === undefined || head === undefined) {
       throw new Error('usage: node formal/check.ts --if-changed <base> <head>');
     }
-    if (!modelRelevant(base, head)) {
-      console.log('the change touches neither the model nor modelled code; nothing to check');
+    relevant = relevantSpecifications(base, head);
+    if (relevant.size === 0) {
+      console.log('the change touches neither a model nor modelled code; nothing to check');
       return;
     }
     requested = [];
@@ -128,6 +153,7 @@ const main = async (): Promise<void> => {
   const available = (await readdir(configDirectory))
     .filter((name) => name.endsWith('.cfg'))
     .map((name) => basename(name, '.cfg'))
+    .filter((name) => relevant === null || relevant.has(specificationFor(name)))
     .sort();
   const unknown = requested.filter((name) => !available.includes(name));
   if (unknown.length > 0) throw new Error(`unknown configuration: ${unknown.join(', ')}`);
@@ -137,10 +163,9 @@ const main = async (): Promise<void> => {
   const failures: string[] = [];
   try {
     for (const name of selected) {
-      const config = join(configDirectory, `${name}.cfg`);
       const expected = expectation(name);
       const started = Date.now();
-      const run = await checkConfiguration(jar, config, join(scratch, name));
+      const run = await checkConfiguration(jar, name, join(scratch, name));
       const { output } = run;
       const problem = verdict(expected, run);
       const seconds = ((Date.now() - started) / 1000).toFixed(0);

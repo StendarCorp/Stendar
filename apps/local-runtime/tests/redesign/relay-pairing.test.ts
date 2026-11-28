@@ -10,6 +10,13 @@ import {
   RELAY_URL_MAXIMUM_LENGTH,
   parsePairingLink,
 } from '@stendar/paired-phone-protocol';
+import {
+  StaticKey,
+  createPairingResponder,
+  initiatePairingHandshake,
+  offerCode,
+  type ChannelBinding,
+} from '@stendar/relay-channel';
 import { RELAY_REFUSAL_CLOSE_CODES } from '@stendar/relay-protocol';
 import type { ExchangeLifecycleInput } from '../../src/exchange-lifecycle/assembly.js';
 import { testExecutionBinding } from './exchange-lifecycle-binding.js';
@@ -54,6 +61,26 @@ afterEach(async () => {
 });
 
 const notOpen = RELAY_REFUSAL_CLOSE_CODES.MAILBOX_NOT_OPEN;
+
+const base64url = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64url');
+
+const randomField = (length: number): string => base64url(randomBytes(length));
+
+const forgedLinkSession = async (): Promise<{ readonly phone: ChannelBinding }> => {
+  const middlemanKey = await StaticKey.generate();
+  const pairingSecret = randomBytes(32);
+  const responder = createPairingResponder({ pairingSecret, staticKey: middlemanKey });
+  const started = await initiatePairingHandshake({
+    pairingSecret,
+    responderKey: middlemanKey.publicKey,
+    staticKey: await StaticKey.generate(),
+  });
+  const responded = await responder.readInitiation(started.frame);
+  if (responded.kind !== 'awaiting-completion') throw new Error(responded.reason);
+  const phoneSide = await started.readResponse(responded.frame);
+  if (phoneSide.kind !== 'established') throw new Error(phoneSide.reason);
+  return { phone: phoneSide.session.binding };
+};
 
 const newStopId = () =>
   PhoneStopIdSchema.parse(randomBytes(PHONE_STOP_ID_BYTES).toString('base64url'));
@@ -334,7 +361,7 @@ describe('the relay connection', () => {
 });
 
 describe('pairing a phone', () => {
-  it('completes only after the phone sends the code the terminal shows, then serves the phone on its own mailbox under the name the pairing started with', async () => {
+  it('completes only after the phone proves the code the terminal shows, confirms itself to the phone, then serves the phone on its own mailbox under the name the pairing started with', async () => {
     const relay = await startTestRelay();
     const daemon = await startDaemon();
     const human = await authenticateHuman(daemon);
@@ -353,6 +380,7 @@ describe('pairing a phone', () => {
     await phone.enterCode(textField(awaiting, 'code'));
     const assignment = await phone.nextMessage();
     expect(assignment).toMatchObject({ version: 1, type: 'mailbox-assignment' });
+    await expect(phone.daemonConfirmed(assignment)).resolves.toBe(true);
 
     if (!('type' in assignment) || assignment.type !== 'mailbox-assignment') return;
     const permanent = await vi.waitFor(async () => {
@@ -434,29 +462,92 @@ describe('pairing a phone', () => {
     });
   }, 120_000);
 
-  it('ends the pairing and stores no phone when the phone sends anything but a code entry', async () => {
+  it.each([
+    {
+      why: 'the code itself',
+      send: (code: string) => [JSON.stringify({ version: 1, type: 'terminal-code', code })],
+    },
+    {
+      why: 'a confirmation before its share',
+      send: () => [JSON.stringify({ version: 1, type: 'code-confirmation', tag: randomField(64) })],
+    },
+    {
+      why: 'a second share in one try',
+      send: () => [
+        JSON.stringify({ version: 1, type: 'code-share', share: randomField(32) }),
+        JSON.stringify({ version: 1, type: 'code-share', share: randomField(32) }),
+      ],
+    },
+  ])(
+    'ends the pairing and stores no phone when the phone sends $why',
+    async ({ send }) => {
+      const relay = await startTestRelay();
+      const daemon = await startDaemon();
+      const human = await authenticateHuman(daemon);
+      await enableRelay(daemon, human, relay);
+      const { pairingId, link } = await startPairing(daemon, human);
+      const phone = pairedOrFail(await pairPhone(link));
+      const awaiting = await awaitPairingState(daemon, human, pairingId, 'awaiting_code');
+
+      for (const text of send(textField(awaiting, 'code'))) await phone.sendSealed(text);
+
+      await awaitPairingState(daemon, human, pairingId, 'ended');
+      await expect(readPairing(daemon, human, pairingId)).resolves.toMatchObject({
+        reason: 'failed',
+      });
+      await expect(pairedPhoneChannels(daemon, human)).resolves.toEqual([]);
+    },
+    120_000,
+  );
+
+  it('refuses a middleman that relays the proof of a phone that opened a forged link, ends the pairing at the third try and stores no phone', async () => {
     const relay = await startTestRelay();
     const daemon = await startDaemon();
     const human = await authenticateHuman(daemon);
     await enableRelay(daemon, human, relay);
     const { pairingId, link } = await startPairing(daemon, human);
-    const phone = pairedOrFail(await pairPhone(link));
+    const middleman = pairedOrFail(await pairPhone(link));
     const awaiting = await awaitPairingState(daemon, human, pairingId, 'awaiting_code');
+    const code = textField(awaiting, 'code');
+    const forged = await forgedLinkSession();
+    const relayedTexts: string[] = [];
+    const relayed = async (text: string) => {
+      relayedTexts.push(text);
+      await middleman.sendSealed(text);
+    };
 
-    await phone.sendSealed(
-      JSON.stringify({
+    for (const attemptsLeft of [2, 1, 0]) {
+      const offer = await offerCode({ code, binding: forged.phone });
+      await relayed(
+        JSON.stringify({ version: 1, type: 'code-share', share: base64url(offer.share) }),
+      );
+      const answer = await middleman.nextMessage();
+      if (!('type' in answer) || answer.type !== 'code-answer') {
+        throw new Error(`expected the daemon's share, got ${JSON.stringify(answer)}`);
+      }
+      const confirmation = await offer.confirm(Buffer.from(answer.share, 'base64url'));
+      if (confirmation.kind !== 'confirmation') throw new Error('the daemon sent an invalid share');
+      await relayed(
+        JSON.stringify({
+          version: 1,
+          type: 'code-confirmation',
+          tag: base64url(confirmation.tag),
+        }),
+      );
+      await expect(middleman.nextMessage()).resolves.toEqual({
         version: 1,
-        type: 'terminal-code',
-        code: textField(awaiting, 'code'),
-        extra: true,
-      }),
-    );
+        type: 'terminal-code-refused',
+        attemptsLeft,
+      });
+    }
 
-    await awaitPairingState(daemon, human, pairingId, 'ended');
-    await expect(readPairing(daemon, human, pairingId)).resolves.toMatchObject({
-      reason: 'failed',
+    await expect(readPairing(daemon, human, pairingId)).resolves.toEqual({
+      kind: 'ended',
+      pairingId,
+      reason: 'wrong_code',
     });
     await expect(pairedPhoneChannels(daemon, human)).resolves.toEqual([]);
+    expect(relayedTexts.filter((text) => text.includes(code))).toEqual([]);
   }, 120_000);
 
   it('stores no phone and closes the pairing mailbox when the person cancels before the phone sends the code', async () => {
@@ -466,14 +557,16 @@ describe('pairing a phone', () => {
     await enableRelay(daemon, human, relay);
     const { pairingId, link } = await startPairing(daemon, human);
     const phone = pairedOrFail(await pairPhone(link));
-    const awaiting = await awaitPairingState(daemon, human, pairingId, 'awaiting_code');
+    await awaitPairingState(daemon, human, pairingId, 'awaiting_code');
 
     await expect(invoke(daemon, human, 'relay.pairing.cancel', { pairingId })).resolves.toEqual({
       kind: 'cancelled',
     });
 
     await expect(phone.socket.notices()).resolves.toEqual({ type: 'peer', peer: 'offline' });
-    await phone.enterCode(textField(awaiting, 'code'));
+    await phone.sendSealed(
+      JSON.stringify({ version: 1, type: 'code-share', share: randomField(32) }),
+    );
     await expect(readPairing(daemon, human, pairingId)).resolves.toEqual({
       kind: 'ended',
       pairingId,

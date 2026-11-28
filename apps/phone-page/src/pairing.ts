@@ -1,11 +1,21 @@
 import {
-  encodeTerminalCodeEntry,
+  decodeProofBytes,
+  encodePairingProof,
+  encodeProofBytes,
   PAIRED_PHONE_PROTOCOL_VERSION,
   TERMINAL_CODE_ATTEMPTS,
   type PairingCode,
   type TerminalCode,
 } from '@stendar/paired-phone-protocol';
-import { initiatePairingHandshake, x25519PublicKey, type StaticKey } from '@stendar/relay-channel';
+import {
+  initiatePairingHandshake,
+  offerCode,
+  x25519PublicKey,
+  type ChannelBinding,
+  type CodeConfirmation,
+  type CodeOffer,
+  type StaticKey,
+} from '@stendar/relay-channel';
 import {
   createRelayRegistration,
   type RelayToken,
@@ -27,6 +37,7 @@ export type PairingFailure =
   | 'code-not-open'
   | 'handshake-failed'
   | 'wrong-code'
+  | 'not-from-terminal'
   | 'no-answer'
   | 'ended-by-stendar'
   | 'connection-lost'
@@ -41,8 +52,25 @@ export type PairingOutcome =
   | { readonly kind: 'failed'; readonly reason: PairingFailure };
 
 type Step =
-  | { readonly kind: 'joining' | 'handshaking' | 'checking' | 'over' }
-  | { readonly kind: 'entering'; readonly attemptsLeft: number };
+  | { readonly kind: 'joining' | 'handshaking' | 'over' }
+  | { readonly kind: 'entering'; readonly attemptsLeft: number; readonly binding: ChannelBinding }
+  | {
+      readonly kind: 'offering';
+      readonly attemptsLeft: number;
+      readonly binding: ChannelBinding;
+    }
+  | {
+      readonly kind: 'sharing';
+      readonly attemptsLeft: number;
+      readonly binding: ChannelBinding;
+      readonly offer: CodeOffer;
+    }
+  | {
+      readonly kind: 'confirming';
+      readonly attemptsLeft: number;
+      readonly binding: ChannelBinding;
+      readonly confirmation: CodeConfirmation;
+    };
 
 export interface Pairing {
   readonly outcome: Promise<PairingOutcome>;
@@ -75,49 +103,109 @@ export const pairWithCode = (input: {
       fail(error instanceof Error ? error : new Error(String(error)));
     };
 
-    const awaitCode = (attemptsLeft: number, entry: Exclude<CodeEntry, 'checking'>): void => {
-      step = { kind: 'entering', attemptsLeft };
+    let entriesLeft = TERMINAL_CODE_ATTEMPTS;
+
+    const awaitCode = (
+      attemptsLeft: number,
+      binding: ChannelBinding,
+      entry: Exclude<CodeEntry, 'checking'>,
+    ): void => {
+      step = { kind: 'entering', attemptsLeft, binding };
       onProgress({ kind: 'enter-code', attemptsLeft, entry });
     };
 
-    const sendCode = async (entered: TerminalCode, attemptsLeft: number): Promise<void> => {
-      if (channel === null) return;
-      step = { kind: 'checking' };
-      onProgress({ kind: 'enter-code', attemptsLeft, entry: 'checking' });
-      const sent = await channel.sendText(
-        encodeTerminalCodeEntry({
+    const sendProof = async (text: string): Promise<boolean> =>
+      channel !== null && (await channel.sendText(text)) === 'sent';
+
+    const sendShare = async (entered: TerminalCode, offering: Step): Promise<void> => {
+      if (offering.kind !== 'offering') return;
+      const offer = await offerCode({ code: entered, binding: offering.binding });
+      if (step !== offering) return;
+      const sharing: Step = { ...offering, kind: 'sharing', offer };
+      step = sharing;
+      const sent = await sendProof(
+        encodePairingProof({
           version: PAIRED_PHONE_PROTOCOL_VERSION,
-          type: 'terminal-code',
-          code: entered,
+          type: 'code-share',
+          share: encodeProofBytes(offer.share),
         }),
       );
-      if (sent !== 'sent' && step.kind === 'checking') failed('connection-lost');
+      if (!sent && step === sharing) failed('connection-lost');
     };
 
     enterCode = (entered) => {
-      if (step.kind !== 'entering') return;
-      sendCode(entered, step.attemptsLeft).catch(broke);
+      if (step.kind !== 'entering' || entriesLeft === 0) return;
+      entriesLeft -= 1;
+      const offering: Step = { ...step, kind: 'offering' };
+      step = offering;
+      onProgress({ kind: 'enter-code', attemptsLeft: offering.attemptsLeft, entry: 'checking' });
+      sendShare(entered, offering).catch(broke);
+    };
+
+    const confirmAnswer = async (
+      sharing: Extract<Step, { readonly kind: 'sharing' }>,
+      share: string,
+    ): Promise<void> => {
+      const confirmation = await sharing.offer.confirm(decodeProofBytes(share));
+      if (step !== sharing) return;
+      if (confirmation.kind === 'invalid-share') {
+        failed('handshake-failed');
+        return;
+      }
+      const confirming: Step = { ...sharing, kind: 'confirming', confirmation };
+      step = confirming;
+      const sent = await sendProof(
+        encodePairingProof({
+          version: PAIRED_PHONE_PROTOCOL_VERSION,
+          type: 'code-confirmation',
+          tag: encodeProofBytes(confirmation.tag),
+        }),
+      );
+      if (!sent && step === confirming) failed('connection-lost');
+    };
+
+    const confirmAssignment = async (
+      confirming: Extract<Step, { readonly kind: 'confirming' }>,
+      assignment: Extract<
+        Extract<ChannelEvent, { readonly kind: 'message' }>['message'],
+        { readonly type: 'mailbox-assignment' }
+      >,
+    ): Promise<void> => {
+      step = { kind: 'over' };
+      const confirmed = await confirming.confirmation.answerConfirms(
+        decodeProofBytes(assignment.confirmation),
+      );
+      if (!confirmed) {
+        failed('not-from-terminal');
+        return;
+      }
+      end({
+        kind: 'paired',
+        deviceToken: assignment.deviceToken,
+        runtimeTokenHash: assignment.runtimeTokenHash,
+      });
     };
 
     const received = (message: Extract<ChannelEvent, { readonly kind: 'message' }>['message']) => {
-      if (step.kind !== 'checking') {
+      if (step.kind === 'sharing' && message.type === 'code-answer') {
+        confirmAnswer(step, message.share).catch(broke);
+        return;
+      }
+      if (step.kind !== 'confirming') {
         failed('handshake-failed');
         return;
       }
       if (message.type === 'terminal-code-refused') {
-        if (message.attemptsLeft === 0) failed('wrong-code');
-        else awaitCode(message.attemptsLeft, 'wrong');
+        const attemptsLeft = Math.min(message.attemptsLeft, entriesLeft);
+        if (attemptsLeft === 0) failed('wrong-code');
+        else awaitCode(attemptsLeft, step.binding, 'wrong');
         return;
       }
       if (message.type !== 'mailbox-assignment') {
         failed('handshake-failed');
         return;
       }
-      end({
-        kind: 'paired',
-        deviceToken: message.deviceToken,
-        runtimeTokenHash: message.runtimeTokenHash,
-      });
+      confirmAssignment(step, message).catch(broke);
     };
 
     const handle = (event: ChannelEvent): void => {
@@ -131,7 +219,11 @@ export const pairWithCode = (input: {
           step = { kind: 'handshaking' };
           return;
         case 'established':
-          awaitCode(TERMINAL_CODE_ATTEMPTS, 'ready');
+          if (step.kind !== 'handshaking') {
+            failed('handshake-failed');
+            return;
+          }
+          awaitCode(entriesLeft, event.binding, 'ready');
           return;
         case 'handshake-failed':
         case 'frame-rejected':

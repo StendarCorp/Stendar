@@ -64,22 +64,33 @@ export const concat = (...parts: readonly Uint8Array[]): Bytes => {
   return joined;
 };
 
-export const sha256 = async (data: Bytes): Promise<Bytes> =>
-  new Uint8Array(await subtle().digest('SHA-256', data));
+type HashName = 'SHA-256' | 'SHA-512';
 
-export const hmacSha256 = async (input: {
+const digest =
+  (hash: HashName) =>
+  async (data: Bytes): Promise<Bytes> =>
+    new Uint8Array(await subtle().digest(hash, data));
+
+export const sha256 = digest('SHA-256');
+export const sha512 = digest('SHA-512');
+
+const hmacKey = (hash: HashName, key: Bytes, usage: 'sign' | 'verify'): Promise<CryptoKey> =>
+  subtle().importKey('raw', key, { name: 'HMAC', hash }, false, [usage]);
+
+const hmac =
+  (hash: HashName) =>
+  async (input: { readonly key: Bytes; readonly data: Bytes }): Promise<Bytes> =>
+    new Uint8Array(await subtle().sign('HMAC', await hmacKey(hash, input.key, 'sign'), input.data));
+
+export const hmacSha256 = hmac('SHA-256');
+export const hmacSha512 = hmac('SHA-512');
+
+export const verifyHmacSha512 = async (input: {
   readonly key: Bytes;
   readonly data: Bytes;
-}): Promise<Bytes> => {
-  const hmacKey = await subtle().importKey(
-    'raw',
-    input.key,
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
-  return new Uint8Array(await subtle().sign('HMAC', hmacKey, input.data));
-};
+  readonly tag: Bytes;
+}): Promise<boolean> =>
+  subtle().verify('HMAC', await hmacKey('SHA-512', input.key, 'verify'), input.tag, input.data);
 
 const hkdf = async (input: {
   readonly chainingKey: Bytes;

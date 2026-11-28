@@ -1,15 +1,17 @@
 ---
 name: formal-model
 description: >-
-  Change, check or explain the TLA+ model of money-moving actions in formal/.
-  Use when a change touches kernel code the model describes (formal/drift.ts
-  lists it), when the model check or the conformance traces fail, or when
-  someone asks what the model proves and assumes.
+  Change, check or explain the TLA+ models in formal/: money-moving actions
+  and paired-phone pairing. Use when a change touches code a model describes
+  (formal/drift.ts lists it), when the model check or the conformance traces
+  fail, or when someone asks what a model proves and assumes.
 ---
 
-# Formal model of money-moving actions
+# Formal models of money-moving actions and pairing
 
 `MoneyActions.tla` is a TLA+ model of the kernel lifecycle that every money-moving action goes through. Transfers, exchange orders and spends all take the same path: a proposal is accepted, a human or a standing authorization covers it, execution starts and reserves capacity, a commitment records the submission attempt, the action worker sends the one order, and reconciliation and cancellation finish it. The TLC model checker explores every order of these steps for small configurations, including a daemon restart between any two steps and a venue that loses, delays or rejects requests.
+
+`Pairing.tla` is a smaller model of how a phone pairs with the daemon through the relay. [The pairing model](#the-pairing-model) describes it. The sections before it describe `MoneyActions.tla`.
 
 Each kernel step in the model is one storage transaction in `control/src/coordination`. Each venue step is something the provider does on its own.
 
@@ -120,23 +122,68 @@ Lookups are strongly fair. The reconciliation loop looks up an action each time 
 
 Each liveness property excuses one state, `Unknowable`. It holds when the binding has no conclusive lookup, the venue holds no order, and no request is in transit. On Coinbase that state is real: a request that never landed looks the same as one that might still land. No lookup can prove which is true. The action then holds its capacity until a person acts or the uncertainty allowance applies. A conclusive binding has no such state, so on one the properties hold without the exception.
 
+## The pairing model
+
+`Pairing.tla` models one pairing: the code the terminal shows, the link the person opens, the daemon's side in `apps/local-runtime/src/composition/relay-links.ts`, the phone page in `apps/phone-page/src/pairing.ts`, and an attacker who can serve a forged page or join the daemon's side of the relay. The code proof is CPace inside the Noise channel, in `harness/relay-channel/src/pairing-code-proof.ts`. Its session ID is the Noise handshake hash, so a share or a tag from one channel is useless in another.
+
+| Model operator             | Code                                                                                                                                                                 |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OpenHonestLink`           | The person opens the terminal's link. `real` reaches the daemon directly. `relayed` passes through a relay the attacker runs, which forwards Noise frames unchanged. |
+| `OpenForgedLink`           | The person opens a link whose page talks to the attacker instead of the daemon.                                                                                      |
+| `AttackerJoinsDaemon`      | The attacker completes the daemon's one handshake for the pairing before the phone does.                                                                             |
+| `PhonePairsWithDaemon`     | The phone and the daemon run the code proof on one channel with the right code. The daemon stores the phone's key and the phone stores the pairing.                  |
+| `PhoneSharesWithAttacker`  | The person types the code into a forged page. Under `plain` the attacker learns the code. Under `cpace` it gets only the phone's share.                              |
+| `AttackerAnswersPhone`     | The attacker answers the phone's share with one built on its guess, and holds the phone's tag.                                                                       |
+| `AttackerTestsTag`         | The attacker checks a tag offline. With shares bound into the tag it learns only whether its own guess was right.                                                    |
+| `AttackerAssignsPhone`     | The attacker sends a mailbox assignment. The phone stores it only when the daemon tag checks (`PhoneAcceptsTag`).                                                    |
+| `AttackerRefusesPhone`     | The attacker says the code was wrong. The phone lets the person try again until it has counted its own three entries.                                                |
+| `AttackerSharesWithDaemon` | The attacker sends the daemon a share built on a guess, or relays the phone's share. The daemon counts the attempt before it answers.                                |
+| `AttackerConfirmsToDaemon` | The attacker sends the daemon a tag. The daemon pairs only when the attempt's guess was the code.                                                                    |
+
+| Constant              | Meaning                                                                                                                       |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `Codes`               | The codes the terminal may show. They are strings, because guesses mix codes with the markers `none` and `relayed`.           |
+| `Attempts`            | The tries the daemon allows per code, and the entries the phone allows per pairing.                                           |
+| `Protocol`            | `cpace` is the code proof. `plain` is the older flow, where the phone sent the code itself.                                   |
+| `TagBindsShares`      | `TRUE` puts both shares in each tag. `FALSE` reproduces a tag keyed by the code and the session ID alone.                     |
+| `TagsCarryRole`       | `TRUE` puts the sender's role in each tag, so the phone's tag sent back is not a daemon tag.                                  |
+| `PhoneCountsAttempts` | `TRUE` makes the phone count its own entries. `FALSE` reproduces a phone that trusts the attempts left that its peer reports. |
+
+| Property                    | What it means                                                                                                                                                    |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CodeOnlyGuessed`           | The attacker knows the code only if it made a correct guess.                                                                                                     |
+| `AttackerPairedOnlyByGuess` | The daemon stores the attacker only if the attacker made a correct guess.                                                                                        |
+| `PhoneStoresOnlyTheDaemon`  | A phone on a forged link stores a pairing only if the attacker made a correct guess.                                                                             |
+| `PhoneAndDaemonAgree`       | A phone on an honest link stores a pairing only when the daemon stored that phone, and the daemon stores the phone only after the person typed the code into it. |
+| `GuessesWithinAttempts`     | The attacker gets at most `Attempts` guesses at the daemon and at most `Attempts` at the phone.                                                                  |
+| `HonestLinkPairs`           | Once the person opens an honest link, the daemon eventually stores the phone. A relay that forwards frames unchanged still ends with the real phone paired.      |
+
+`HonestLinkPairs` assumes weak fairness for `PhonePairsWithDaemon`. A pairing accepts one handshake, so an honest link opens only while the daemon's side is free. When the attacker joins first, the person's link never connects, and the person starts a new pairing at the terminal.
+
+The model assumes what CPace proves: only an endpoint that knows the code and holds the session ID can make a valid tag, and a share carries nothing a guess can be tested against. The model does not prove this. The CPace draft's test vectors, the RFC 9380 map vectors and the tests in `harness/relay-channel/tests` check the implementation. The model leaves out the person who can see the terminal while it shows the link and the code. That person can pair a phone directly, and no protocol stops it while both are on one screen.
+
 ## Configurations
 
 `node formal/check.ts` runs every configuration in `configs/`:
 
-| Configuration               | What it explores                                                                                                     | Expected                                                                          |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `conclusive.cfg`            | One action on a conclusive-lookup binding, every outside event and one restart                                       | All safety and liveness properties hold                                           |
-| `coinbase.cfg`              | The same on a binding without conclusive lookup, whose `not_found` may claim anything about acceptance               | All safety properties hold; liveness holds outside `Unknowable`                   |
-| `limits.cfg`                | Two actions sharing every limit, with a standing authorization that admits one order                                 | The money and audit safety properties hold                                        |
-| `repro-weak-close.cfg`      | The older close that trusted a `not_found` from any binding                                                          | `LedgerCoversVenue` fails                                                         |
-| `repro-early-close.cfg`     | A close on a conclusive `not_found` while the venue still accepts the request                                        | `LedgerCoversVenue` fails                                                         |
-| `phone-no-passkey.cfg`      | A paired phone as the only decision route, with no passkey registered on it                                          | No human approval is ever recorded; rejections still decide and actions still end |
-| `repro-allowance-count.cfg` | An uncertainty allowance that also frees the order count                                                             | `OrdersWithinGrantCount` fails                                                    |
-| `mixed-routes.cfg`          | The terminal and a paired phone with a passkey as decision routes, with decide, reject, stop, cancel and plan expiry | Every approval comes through a confirming route, and every action ends            |
-| `repro-phone-approval.cfg`  | A paired phone that may approve without a passkey                                                                    | `ApprovalNeedsConfirmingRoute` fails                                              |
-| `one-plan.cfg`              | Two actions on one stored plan under policy allow, approval and a standing authorization                             | The plan makes one action and reaches the venue once                              |
-| `repro-plan-twice.cfg`      | The same, with the older code that made a second action for a plan                                                   | `PlanOrderedOnce` fails                                                           |
+| Configuration                     | What it explores                                                                                                     | Expected                                                                          |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `conclusive.cfg`                  | One action on a conclusive-lookup binding, every outside event and one restart                                       | All safety and liveness properties hold                                           |
+| `coinbase.cfg`                    | The same on a binding without conclusive lookup, whose `not_found` may claim anything about acceptance               | All safety properties hold; liveness holds outside `Unknowable`                   |
+| `limits.cfg`                      | Two actions sharing every limit, with a standing authorization that admits one order                                 | The money and audit safety properties hold                                        |
+| `repro-weak-close.cfg`            | The older close that trusted a `not_found` from any binding                                                          | `LedgerCoversVenue` fails                                                         |
+| `repro-early-close.cfg`           | A close on a conclusive `not_found` while the venue still accepts the request                                        | `LedgerCoversVenue` fails                                                         |
+| `phone-no-passkey.cfg`            | A paired phone as the only decision route, with no passkey registered on it                                          | No human approval is ever recorded; rejections still decide and actions still end |
+| `repro-allowance-count.cfg`       | An uncertainty allowance that also frees the order count                                                             | `OrdersWithinGrantCount` fails                                                    |
+| `mixed-routes.cfg`                | The terminal and a paired phone with a passkey as decision routes, with decide, reject, stop, cancel and plan expiry | Every approval comes through a confirming route, and every action ends            |
+| `repro-phone-approval.cfg`        | A paired phone that may approve without a passkey                                                                    | `ApprovalNeedsConfirmingRoute` fails                                              |
+| `one-plan.cfg`                    | Two actions on one stored plan under policy allow, approval and a standing authorization                             | The plan makes one action and reaches the venue once                              |
+| `repro-plan-twice.cfg`            | The same, with the older code that made a second action for a plan                                                   | `PlanOrderedOnce` fails                                                           |
+| `pairing.cfg`                     | One pairing with the code proof: honest, relayed and forged links, an attacker on the daemon's side, two tries       | All pairing properties hold                                                       |
+| `repro-pairing-relay.cfg`         | The older flow, where the phone sent the code itself                                                                 | `AttackerPairedOnlyByGuess` fails                                                 |
+| `repro-pairing-phone-count.cfg`   | A phone that trusts the attempts left that its peer reports                                                          | `GuessesWithinAttempts` fails                                                     |
+| `repro-pairing-tag-code-only.cfg` | A tag keyed by the code and the session ID, without the shares                                                       | `CodeOnlyGuessed` fails                                                           |
+| `repro-pairing-tag-role.cfg`      | Tags without the sender's role, so the phone accepts its own tag sent back                                           | `PhoneStoresOnlyTheDaemon` fails                                                  |
 
 A configuration that `reproducedViolations` in `check.ts` names passes only when TLC reports exactly the violation listed for it. The reproductions keep the bugs this model found from coming back. The larger configurations open only the terminal route. No action after `Decide` reads the route, so a second route that confirms an approval would only double their state space. A change that makes a later action read `approvedVia` or the route must open the phone route in the larger configurations again. The three phone configurations explore the phone route over fewer events, which keeps the whole check inside the CI job's time budget. Every other configuration passes only when TLC finds no error.
 
@@ -146,12 +193,12 @@ No venue binding gives the strict absence proof today. Coinbase and the verifica
 
 The model describes the code only while the two agree. Two checks keep them together:
 
-- `node formal/drift.ts <base> <head>` fails when a change touches modelled kernel code (`MODELLED_PATHS` lists it) but not `MoneyActions.tla`. A change that keeps the model accurate carries a `Model-Unchanged: <reason>` trailer on one of its commits instead.
+- `node formal/drift.ts <base> <head>` fails when a change touches code a model describes but not that model. `MODELS` in `drift.ts` lists each model with its code paths. A change that keeps every model accurate carries a `Model-Unchanged: <reason>` trailer on one of its commits instead.
 - `conformance/generate.ts` walks `conformance/replay.cfg` at random from a fixed seed and writes `conformance/traces.json`. That configuration is narrower than the checked ones: one action under a standing authorization on a conclusive-lookup binding, cancellation requests, and no restart, approval or policy change. The script keeps the walks the harness can drive. It drops a walk with a found lookup that the port could only call uncertain, because that has no single evidence shape. It then picks walks greedily by how many new kernel steps, outcomes and resulting states each adds, shorter walks first on a tie, until no walk adds anything. The repository formatter owns the layout of `traces.json`, so `--check` compares values, not bytes. The `conformance with the model's walks` tests in `apps/local-runtime/tests/redesign/coordination-reconciliation.test.ts` replay each walk against the real kernel. After every step the test compares the action's state, its standing authorization reservation and its cancellation request with the model. `--check` regenerates the walks and fails when the committed file differs.
 
 The replay drives a worker pass for each start-to-outcome run and for each cancellation attempt with its outcome, because the worker runs those in one pass. It skips the states inside a pass. Venue steps decide what the scripted port reports next.
 
-Pull requests run all three in the `pull-request-model` job. The model check and the trace check run only when the change touches `formal/` or modelled kernel code.
+Pull requests run all three in the `pull-request-model` job. The model check runs the configurations of each model whose code the change touches, and every configuration when it touches `formal/`. The trace check runs only for `MoneyActions.tla`. The pairing model has no conformance traces. Its repro configurations and the pairing tests in `apps/local-runtime/tests/redesign` and `harness/relay-channel/tests` tie it to the code.
 
 ## What the model leaves out
 
@@ -176,8 +223,8 @@ node formal/check.ts                         # every configuration
 node formal/check.ts conclusive limits       # the named ones
 node formal/conformance/generate.ts          # rewrite traces.json after a model change
 node formal/conformance/generate.ts --check  # fail if traces.json is out of date
-node formal/check.ts --if-changed <base> <head>                      # every configuration, only when the change touches formal/ or MODELLED_PATHS
+node formal/check.ts --if-changed <base> <head>                      # the configurations of each model the change touches
 node formal/conformance/generate.ts --check --if-changed <base> <head>  # the trace check, under the same condition
 ```
 
-When you change modelled kernel code, change the model in the same pull request. Then run the configurations and regenerate the traces.
+When you change code a model describes, change that model in the same pull request. Then run its configurations, and regenerate the traces after a change to `MoneyActions.tla`.

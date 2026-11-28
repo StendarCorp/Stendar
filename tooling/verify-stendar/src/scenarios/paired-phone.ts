@@ -286,7 +286,7 @@ const phoneThroughPairing = async (
   const handshaken = await phoneTypingCode(input);
   if (handshaken.kind !== 'entered') return handshaken;
   if (!(await handshaken.pairing.enterCode(handshaken.code))) {
-    return { kind: 'failed', detail: 'the phone could not seal the code it typed' };
+    return { kind: 'failed', detail: 'the phone could not prove the code it typed' };
   }
   const assigned = await handshaken.pairing.nextMessage(pairingAssignmentMilliseconds);
   if (assigned.kind !== 'message' || assigned.message.type !== 'mailbox-assignment') {
@@ -294,6 +294,9 @@ const phoneThroughPairing = async (
       kind: 'failed',
       detail: `the phone received no mailbox assignment (${assigned.kind})`,
     };
+  }
+  if (!(await handshaken.pairing.daemonConfirmed(assigned.message))) {
+    return { kind: 'failed', detail: 'Stendar did not confirm the code to the phone' };
   }
   const mailbox: PairedMailbox = {
     relayUrl: input.relayUrl,

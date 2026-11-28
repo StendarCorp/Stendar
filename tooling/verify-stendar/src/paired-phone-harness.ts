@@ -1,7 +1,9 @@
 import { ConsoleLogger } from '@stendar/core';
 import {
+  decodeProofBytes,
+  encodePairingProof,
   encodePhoneMessage,
-  encodeTerminalCodeEntry,
+  encodeProofBytes,
   PAIRED_PHONE_PROTOCOL_VERSION,
   pairedPhonePrologue,
   parsePairingLink,
@@ -15,8 +17,10 @@ import {
   StaticKey,
   initiateHandshake,
   initiatePairingHandshake,
+  offerCode,
   x25519PublicKey,
   type AwaitingResponse,
+  type CodeConfirmation,
   type Session,
 } from '@stendar/relay-channel';
 import {
@@ -296,7 +300,10 @@ export interface PairingPhone {
   readonly socket: PhoneSocket;
   readonly nextMessage: (milliseconds: number) => Promise<PhoneMessage>;
   readonly enterCode: (code: string) => Promise<boolean>;
+  readonly daemonConfirmed: (assignment: RuntimeMessage) => Promise<boolean>;
 }
+
+const CODE_ANSWER_MILLISECONDS = 15_000;
 
 export type PairingAttempt =
   | { readonly kind: 'handshaken'; readonly phone: PairingPhone }
@@ -354,27 +361,57 @@ export const pairAsPhone = async (input: {
   });
   if (handshaken.kind !== 'established') return { kind: 'failed', detail: handshaken.detail };
   const { session } = handshaken;
+  const held: PhoneMessage[] = [];
+  let confirmation: CodeConfirmation | null = null;
+  const nextMessage = (milliseconds: number): Promise<PhoneMessage> => {
+    const waiting = held.shift();
+    return waiting === undefined
+      ? receiveMessage(socket, session, milliseconds, input.signal)
+      : Promise.resolve(waiting);
+  };
+  const sendSealed = async (text: string): Promise<boolean> => {
+    const sealed = await session.seal(new TextEncoder().encode(text));
+    if (sealed.kind !== 'sealed') return false;
+    socket.send(sealed.frame);
+    return true;
+  };
   return {
     kind: 'handshaken',
     phone: {
       code,
       staticKey,
       socket,
-      nextMessage: (milliseconds) => receiveMessage(socket, session, milliseconds, input.signal),
+      nextMessage,
       enterCode: async (entered) => {
-        const sealed = await session.seal(
-          new TextEncoder().encode(
-            encodeTerminalCodeEntry({
-              version: PAIRED_PHONE_PROTOCOL_VERSION,
-              type: 'terminal-code',
-              code: entered,
-            }),
-          ),
+        const offer = await offerCode({ code: entered, binding: session.binding });
+        const shared = await sendSealed(
+          encodePairingProof({
+            version: PAIRED_PHONE_PROTOCOL_VERSION,
+            type: 'code-share',
+            share: encodeProofBytes(offer.share),
+          }),
         );
-        if (sealed.kind !== 'sealed') return false;
-        socket.send(sealed.frame);
-        return true;
+        if (!shared) return false;
+        const answer = await nextMessage(CODE_ANSWER_MILLISECONDS);
+        if (answer.kind !== 'message' || answer.message.type !== 'code-answer') {
+          held.push(answer);
+          return true;
+        }
+        const confirmed = await offer.confirm(decodeProofBytes(answer.message.share));
+        if (confirmed.kind !== 'confirmation') return false;
+        confirmation = confirmed;
+        return sendSealed(
+          encodePairingProof({
+            version: PAIRED_PHONE_PROTOCOL_VERSION,
+            type: 'code-confirmation',
+            tag: encodeProofBytes(confirmed.tag),
+          }),
+        );
       },
+      daemonConfirmed: async (assignment) =>
+        assignment.type === 'mailbox-assignment' &&
+        confirmation !== null &&
+        confirmation.answerConfirms(decodeProofBytes(assignment.confirmation)),
     },
   };
 };

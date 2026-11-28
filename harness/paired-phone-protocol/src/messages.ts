@@ -32,6 +32,8 @@ import {
 import { RelayTokenHashSchema, RelayTokenSchema } from '@stendar/relay-protocol';
 import { z } from 'zod';
 
+import { fromBase64url, toBase64url } from './base64url.js';
+
 export const PAIRED_PHONE_PROTOCOL_VERSION = 1;
 
 export {
@@ -63,6 +65,25 @@ export {
 };
 
 const version = z.literal(PAIRED_PHONE_PROTOCOL_VERSION);
+
+export const CODE_SHARE_BYTES = 32;
+export const CODE_TAG_BYTES = 64;
+
+const encodedBytes = (length: number) =>
+  z.string().refine((text) => fromBase64url(text)?.length === length, {
+    message: `expected ${String(length)} bytes in base64url`,
+  });
+
+const CodeShareSchema = encodedBytes(CODE_SHARE_BYTES);
+const CodeTagSchema = encodedBytes(CODE_TAG_BYTES);
+
+export const encodeProofBytes = (bytes: Uint8Array): string => toBase64url(bytes);
+
+export const decodeProofBytes = (text: string): Uint8Array<ArrayBuffer> => {
+  const bytes = fromBase64url(text);
+  if (bytes === undefined) throw new RangeError('A pairing proof value is base64url.');
+  return bytes;
+};
 const RequestIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u);
 
 const RegisterPasskeySchema = PasskeyRegistrationSchema.extend({
@@ -145,7 +166,9 @@ const RuntimeMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('mailbox-assignment'),
     deviceToken: RelayTokenSchema,
     runtimeTokenHash: RelayTokenHashSchema,
+    confirmation: CodeTagSchema,
   }),
+  z.strictObject({ version, type: z.literal('code-answer'), share: CodeShareSchema }),
   z.strictObject({ version, type: z.literal('passkey-registered'), requestId: RequestIdSchema }),
   RegistrationChallengeSchema.extend({
     version,
@@ -283,23 +306,24 @@ export const encodePhoneMessage = (request: PhoneRequest): string =>
 export const encodeRuntimeMessage = (message: RuntimeMessage): string =>
   JSON.stringify(RuntimeMessageSchema.parse(message));
 
-const TerminalCodeEntrySchema = z.strictObject({
-  version,
-  type: z.literal('terminal-code'),
-  code: TerminalCodeSchema,
-});
-export type TerminalCodeEntry = z.infer<typeof TerminalCodeEntrySchema>;
-export const TERMINAL_CODE_ENTRY_TYPE: TerminalCodeEntry['type'] =
-  TerminalCodeEntrySchema.shape.type.value;
+const PairingProofSchema = z.discriminatedUnion('type', [
+  z.strictObject({ version, type: z.literal('code-share'), share: CodeShareSchema }),
+  z.strictObject({ version, type: z.literal('code-confirmation'), tag: CodeTagSchema }),
+]);
+export type PairingProof = z.infer<typeof PairingProofSchema>;
 
-export const encodeTerminalCodeEntry = (entry: TerminalCodeEntry): string =>
-  JSON.stringify(TerminalCodeEntrySchema.parse(entry));
+export const PAIRING_PROOF_TYPES: readonly PairingProof['type'][] = PairingProofSchema.options.map(
+  (option) => option.shape.type.value,
+);
 
-export const parseTerminalCodeEntry = (
+export const encodePairingProof = (proof: PairingProof): string =>
+  JSON.stringify(PairingProofSchema.parse(proof));
+
+export const parsePairingProof = (
   text: string,
-): { readonly kind: 'entry'; readonly code: TerminalCode } | { readonly kind: 'invalid' } => {
+): { readonly kind: 'proof'; readonly proof: PairingProof } | { readonly kind: 'invalid' } => {
   const json = parseJson(text);
   if (json.kind === 'invalid') return json;
-  const entry = TerminalCodeEntrySchema.safeParse(json.value);
-  return entry.success ? { kind: 'entry', code: entry.data.code } : { kind: 'invalid' };
+  const proof = PairingProofSchema.safeParse(json.value);
+  return proof.success ? { kind: 'proof', proof: proof.data } : { kind: 'invalid' };
 };

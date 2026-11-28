@@ -5,11 +5,13 @@ import {
 } from '@stendar/control/contracts';
 import {
   PAIRED_PHONE_PROTOCOL_VERSION,
+  decodeProofBytes,
+  encodeProofBytes,
   encodeRuntimeMessage,
   pairedPhonePrologue,
   pairingLink,
+  parsePairingProof,
   parsePhoneRequest,
-  parseTerminalCodeEntry,
   type DecisionMaterial,
   type PairedPhoneErrorCode,
   type PhoneDecisionOutcome,
@@ -20,8 +22,12 @@ import {
 } from '@stendar/paired-phone-protocol';
 import {
   StaticKey,
+  createCodeVerifier,
   createPairingResponder,
   respondToHandshake,
+  type CodeAnswer,
+  type CodeCheck,
+  type CodeVerifier,
   type HandshakeFailed,
   type PairingCandidate,
   type ResponderEstablished,
@@ -106,10 +112,12 @@ export interface RecordedDecision {
   readonly outcome: 'approved_once' | 'rejected';
 }
 
+export const SHOWN_CODE = '042817';
+
 export interface PairingAttempt {
   readonly link: string;
   readonly candidate: Promise<PairingCandidate>;
-  readonly nextCode: () => Promise<string>;
+  readonly nextTry: () => Promise<{ readonly matched: boolean }>;
   readonly acceptCode: () => Promise<void>;
   readonly refuseCode: (attemptsLeft: number) => Promise<void>;
   readonly answerInsteadOfAssignment: (message: RuntimeMessage) => Promise<void>;
@@ -125,7 +133,8 @@ export interface LinkTargetFor {
 
 export interface TestStendar {
   readonly openPairing: (options?: {
-    readonly answersHandshake: boolean;
+    readonly answersHandshake?: boolean;
+    readonly shownCode?: string;
   }) => Promise<PairingAttempt>;
   readonly openMailboxFor: (phoneKey: X25519PublicKey) => Promise<LinkTargetFor>;
   readonly requests: () => readonly PhoneRequest[];
@@ -462,8 +471,10 @@ export const startTestStendar = async (input: {
   };
 
   const openPairing = async (
-    options: { readonly answersHandshake: boolean } = { answersHandshake: true },
+    options: { readonly answersHandshake?: boolean; readonly shownCode?: string } = {},
   ): Promise<PairingAttempt> => {
+    const answersHandshake = options.answersHandshake ?? true;
+    const shownCode = options.shownCode ?? SHOWN_CODE;
     const pairingRuntimeToken = createRelayToken();
     const pairingDeviceToken = createRelayToken();
     const pairingSecret = globalThis.crypto.getRandomValues(new Uint8Array(32));
@@ -483,34 +494,53 @@ export const startTestStendar = async (input: {
       settleCandidate = settle;
     });
     let session: Session | null = null;
-    const entries: string[] = [];
-    const entryWaiters: ((code: string) => void)[] = [];
-    const nextCode = (): Promise<string> => {
-      const entered = entries.shift();
-      return entered === undefined
+    let verifier: CodeVerifier | null = null;
+    let check: CodeAnswer['check'] | null = null;
+    const tries: CodeCheck[] = [];
+    const tryWaiters: ((checked: CodeCheck) => void)[] = [];
+    const nextCheck = (): Promise<CodeCheck> => {
+      const checked = tries.shift();
+      return checked === undefined
         ? new Promise((settle) => {
-            entryWaiters.push(settle);
+            tryWaiters.push(settle);
           })
-        : Promise.resolve(entered);
+        : Promise.resolve(checked);
     };
     const pairingSocket = await connectRuntime({
       relayUrl: input.relayUrl,
       token: pairingRuntimeToken,
       peerTokenHash: await hashRelayToken(pairingDeviceToken),
       onFrame: async (frame) => {
-        if (session !== null) {
+        if (session !== null && verifier !== null) {
           const opened = await session.open(frame);
           if (opened.kind !== 'opened')
             throw new Error('the phone sent a frame Stendar cannot open');
-          const entry = parseTerminalCodeEntry(textOf(opened.plaintext));
-          if (entry.kind !== 'entry') throw new Error('the phone sent something but a code entry');
-          const waiter = entryWaiters.shift();
-          if (waiter === undefined) entries.push(entry.code);
-          else waiter(entry.code);
+          const parsed = parsePairingProof(textOf(opened.plaintext));
+          if (parsed.kind !== 'proof') throw new Error('the phone sent something but a proof');
+          const { proof } = parsed;
+          if (proof.type === 'code-share') {
+            const answer = await verifier.answer(decodeProofBytes(proof.share));
+            if (answer.kind !== 'answer') throw new Error('the phone sent an invalid share');
+            check = answer.check;
+            pairingSocket.send(
+              await sealedFrame(session, {
+                version: PAIRED_PHONE_PROTOCOL_VERSION,
+                type: 'code-answer',
+                share: encodeProofBytes(answer.share),
+              }),
+            );
+            return;
+          }
+          if (check === null) throw new Error('the phone confirmed before it shared');
+          const checked = await check(decodeProofBytes(proof.tag));
+          check = null;
+          const waiter = tryWaiters.shift();
+          if (waiter === undefined) tries.push(checked);
+          else waiter(checked);
           return;
         }
         if (pairingCompletion === null) {
-          if (!options.answersHandshake) return;
+          if (!answersHandshake) return;
           const answered = await responder.readInitiation(frame);
           if (answered.kind === 'failed') throw new Error(answered.reason);
           pairingCompletion = answered.readCompletion;
@@ -519,32 +549,39 @@ export const startTestStendar = async (input: {
         }
         const completed = await pairingCompletion(frame);
         if (completed.kind === 'failed') throw new Error(completed.reason);
-        session = completed.session();
+        const established = completed.session();
+        verifier = await createCodeVerifier({ code: shownCode, binding: established.binding });
+        session = established;
         settleCandidate(completed);
       },
     });
     const answerCode = async (
-      message: (paired: PairingCandidate) => Promise<RuntimeMessage>,
+      message: (paired: PairingCandidate, checked: CodeCheck) => Promise<RuntimeMessage>,
       close: boolean,
     ) => {
       const paired = await candidate;
-      await nextCode();
+      const checked = await nextCheck();
       if (session === null) throw new Error('the pairing has no session');
-      pairingSocket.send(await sealedFrame(session, await message(paired)));
+      pairingSocket.send(await sealedFrame(session, await message(paired, checked)));
       if (close) pairingSocket.close();
     };
     return {
       link,
       candidate,
-      nextCode,
+      nextTry: async () => ({ matched: (await nextCheck()).kind === 'matched' }),
       acceptCode: () =>
-        answerCode(async (paired) => {
+        answerCode(async (paired, checked) => {
           const target = await openMailboxFor(paired.initiatorKey);
           return {
             version: PAIRED_PHONE_PROTOCOL_VERSION,
             type: 'mailbox-assignment',
             deviceToken: target.deviceToken,
             runtimeTokenHash: target.runtimeTokenHash,
+            confirmation: encodeProofBytes(
+              checked.kind === 'matched'
+                ? checked.tag
+                : globalThis.crypto.getRandomValues(new Uint8Array(64)),
+            ),
           };
         }, true),
       refuseCode: (attemptsLeft) =>
