@@ -166,7 +166,7 @@ Stendar is open source. The runtime is licensed under the GNU Affero General Pub
 
 Copyright 2026 Stendar Corp. and contributors.
 
-Stendar is a trademark of Stendar Corp. The [trademark policy](https://stendar.com/legal/trademarks) says how you may use the name, including for a fork or a connector.
+Stendar is a trademark of Stendar Corp. The [trademark policy](https://stendar.com/legal/trademark-policy) says how you may use the name, including for a fork or a connector.
 
 ## Contribute
 
