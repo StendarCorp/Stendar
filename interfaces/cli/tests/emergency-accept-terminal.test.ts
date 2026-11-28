@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import {
+  harnessTestBound,
   realTerminalReason,
   runHarnessAtTerminal,
   scriptAvailable,
@@ -15,7 +16,7 @@ const emergencyTermsTitle = 'Proposed emergency authority';
 const tooSmall = 'The terminal is too small to show the complete emergency authority terms';
 const runBoundMilliseconds = 15_000;
 const standardTerminal = { rows: 24, columns: 80 };
-const testBoundMilliseconds = 30_000;
+const testBoundMilliseconds = Number(harnessTestBound(runBoundMilliseconds));
 
 const acceptAfterResize = (size: { readonly rows: number; readonly columns: number }) =>
   runHarnessAtTerminal({

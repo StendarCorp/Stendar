@@ -118,7 +118,7 @@ describe('built output publish', () => {
     const loaderPath = join(destination, 'load-barrel.mjs');
     writeFileSync(
       loaderPath,
-      "import { canonicalJsonSha256 } from './contracts/index.js';\nif (canonicalJsonSha256('payload') !== 'digest') process.exit(2);\n",
+      "import { canonicalJsonSha256 } from './contracts/index.js';\nif (canonicalJsonSha256('payload') !== 'digest') process.exitCode = 2;\n",
     );
     const loaded = spawnSync(process.execPath, [loaderPath], { encoding: 'utf8' });
     expect(loaded.status, loaded.stderr).toBe(0);

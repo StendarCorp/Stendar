@@ -1,9 +1,11 @@
 import {
+  TerminalCodeSchema,
   parsePairingCode,
   relayPageUrl,
   type PairedPhoneErrorCode,
   type PairingCode,
   type PhoneStopId,
+  type TerminalCode,
 } from '@stendar/paired-phone-protocol';
 import { StaticKey } from '@stendar/relay-channel';
 
@@ -44,6 +46,7 @@ interface Paired {
 
 let offered: Offer | null = null;
 let current: Paired | null = null;
+let codeEntry: ((code: TerminalCode) => void) | null = null;
 
 const show = (screen: Screen): void => {
   if (screen.kind !== 'paired' && current !== null) {
@@ -213,40 +216,44 @@ const storedPairing = (
 const pairOffered = async (
   offer: Offer,
   previous: LoadedPairing,
-  digits: { shown: boolean },
+  sent: { code: boolean },
 ): Promise<void> => {
   const staticKey = await StaticKey.generate();
-  const outcome = await pairWithCode({
+  const pairing = pairWithCode({
     code: offer.code,
     staticKey,
     onProgress: (progress) => {
-      if (progress.kind === 'compare-digits') digits.shown = true;
+      if (progress.kind === 'enter-code' && progress.entry === 'checking') sent.code = true;
       show({ kind: 'pairing', progress });
     },
+  });
+  codeEntry = pairing.enterCode;
+  const outcome = await pairing.outcome.finally(() => {
+    codeEntry = null;
   });
   if (outcome.kind === 'failed') {
     show({
       kind: 'pairing-failed',
       reason: outcome.reason,
-      digitsShown: digits.shown,
+      codeSent: sent.code,
       stored: previous.kind,
     });
     return;
   }
-  const pairing = storedPairing(offer.code, offer.digest, outcome, staticKey, previous);
+  const stored = storedPairing(offer.code, offer.digest, outcome, staticKey, previous);
   try {
-    await savePairing(pairing);
+    await savePairing(stored);
   } catch (cause) {
     if (!(cause instanceof DOMException)) throw cause;
     show({
       kind: 'pairing-failed',
       reason: 'not-stored',
-      digitsShown: true,
+      codeSent: true,
       stored: previous.kind,
     });
     return;
   }
-  startPaired(pairing, staticKey, null);
+  startPaired(stored, staticKey, null);
 };
 
 const pair = async (): Promise<void> => {
@@ -256,11 +263,11 @@ const pair = async (): Promise<void> => {
   forgetFragment();
   if ('storage' in navigator) void navigator.storage.persist().catch(broken);
   const previous = await loadPairing();
-  const digits = { shown: false };
+  const sent = { code: false };
   try {
-    await pairOffered(chosen, previous, digits);
+    await pairOffered(chosen, previous, sent);
   } catch (error) {
-    show(brokenScreen(error, digits.shown));
+    show(brokenScreen(error, sent.code));
   }
 };
 
@@ -469,6 +476,10 @@ const actions: Actions = {
   },
   pair: () => {
     void pair().catch(broken);
+  },
+  enterCode: (text) => {
+    const parsed = TerminalCodeSchema.safeParse(text.replace(/\s/gu, ''));
+    if (parsed.success) codeEntry?.(parsed.data);
   },
   pairNewLink: () => {
     if (offered !== null) showReadyToPair(offered, 'paired');

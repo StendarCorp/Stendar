@@ -7,6 +7,9 @@ import {
   type PassphraseSource,
 } from '../src/integration/login-passphrase.ts';
 import { readUnlockPassphrase } from '../src/integration/unlock-passphrase.ts';
+import { harnessLoaded } from './pty-driver.ts';
+
+harnessLoaded();
 
 const [caller, reportPath, stallText] = process.argv.slice(2);
 const stallMilliseconds = Number(stallText);
@@ -15,7 +18,9 @@ if (
   reportPath === undefined ||
   !Number.isInteger(stallMilliseconds)
 ) {
-  process.exit(2);
+  throw new Error(
+    'usage: protected-prompt-pty-harness.ts unlock|login <report path> <stall milliseconds>',
+  );
 }
 
 process.stdout.write(`<<PID:${String(process.pid)}>>\n`);
@@ -72,4 +77,3 @@ const report = async (): Promise<unknown> => {
 };
 
 writeFileSync(reportPath, `${JSON.stringify(await report())}\n`);
-process.exit(0);

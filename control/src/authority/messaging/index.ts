@@ -6,7 +6,13 @@ import {
   CHANNEL_DECISION_OUTCOMES,
   type ChannelDecisionOutcome,
 } from '../../contracts/decision-material.js';
-import { PairedPhonePasskeySchema, type PairedPhonePasskey } from '../../contracts/paired-phone.js';
+import {
+  PairedPhonePasskeySchema,
+  TERMINAL_CODE_ATTEMPTS,
+  TerminalCodeSchema,
+  type PairedPhonePasskey,
+  type TerminalCode,
+} from '../../contracts/paired-phone.js';
 import {
   BYTES_32_BASE64URL,
   DecimalSchema,
@@ -134,7 +140,6 @@ export const RELAY_DISABLE_OPERATION = 'relay.disable' as const;
 export const RELAY_STATUS_READ_OPERATION = 'relay.status.read' as const;
 export const RELAY_PAIRING_START_OPERATION = 'relay.pairing.start' as const;
 export const RELAY_PAIRING_READ_OPERATION = 'relay.pairing.read' as const;
-export const RELAY_PAIRING_CONFIRM_OPERATION = 'relay.pairing.confirm' as const;
 export const RELAY_PAIRING_CANCEL_OPERATION = 'relay.pairing.cancel' as const;
 export const RELAY_DEVICE_RENAME_OPERATION = 'relay.device.rename' as const;
 export const RELAY_DEVICE_REVOKE_OPERATION = 'relay.device.revoke' as const;
@@ -278,6 +283,8 @@ export interface TelegramChannel extends MessagingChannelRecord {
 
 export const MAXIMUM_OPEN_PAIRED_PHONES = 8;
 export const PAIRED_PHONE_PAIRING_LIFETIME_MILLISECONDS = 600_000;
+export const RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS = 5_000;
+export const RELAY_PAIRING_CONFIRM_HANDSHAKE_MILLISECONDS = 30_000;
 export const PairedPhoneNameSchema = z
   .string()
   .min(1)
@@ -292,7 +299,12 @@ export const RelayCredentialHandleSchema =
   generatedIdentifier('rcr').brand<'RelayCredentialHandle'>();
 export type RelayCredentialHandle = z.infer<typeof RelayCredentialHandleSchema>;
 
-export { PairedPhonePasskeySchema, type PairedPhonePasskey };
+export {
+  PairedPhonePasskeySchema,
+  TERMINAL_CODE_ATTEMPTS,
+  TerminalCodeSchema,
+  type PairedPhonePasskey,
+};
 
 export interface PairedPhoneLink {
   readonly phoneKey: PairedPhoneKey;
@@ -514,8 +526,16 @@ export interface MessagingOperationPrograms {
 
 export const RelayPairingIdSchema = generatedIdentifier('rpr').brand<'RelayPairingId'>();
 export type RelayPairingId = z.infer<typeof RelayPairingIdSchema>;
-export const PairedPhoneSasSchema = z.string().regex(/^[0-9]{6}$/u);
-export const RELAY_PAIRING_END_REASONS = ['expired', 'cancelled', 'replaced', 'failed'] as const;
+export const RELAY_PAIRING_END_REASONS = [
+  'expired',
+  'cancelled',
+  'replaced',
+  'failed',
+  'wrong_code',
+  'too_many_phones',
+  'custody_unavailable',
+  'phone_kept',
+] as const;
 export type RelayPairingEndReason = (typeof RELAY_PAIRING_END_REASONS)[number];
 export const RELAY_CONNECTION_STATES = ['idle', 'connecting', 'connected'] as const;
 export type RelayConnectionState = (typeof RELAY_CONNECTION_STATES)[number];
@@ -575,12 +595,17 @@ export type RelayPairingStartOutcome =
     };
 
 export type RelayPairingView =
-  | { readonly kind: 'waiting'; readonly pairingId: RelayPairingId; readonly expiresAt: string }
   | {
-      readonly kind: 'awaiting_confirmation';
+      readonly kind: 'waiting' | 'finishing';
       readonly pairingId: RelayPairingId;
       readonly expiresAt: string;
-      readonly sas: string;
+    }
+  | {
+      readonly kind: 'awaiting_code';
+      readonly pairingId: RelayPairingId;
+      readonly expiresAt: string;
+      readonly code: TerminalCode;
+      readonly attemptsLeft: number;
     }
   | {
       readonly kind: 'paired';
@@ -593,18 +618,6 @@ export type RelayPairingView =
       readonly reason: RelayPairingEndReason;
     }
   | { readonly kind: 'unknown' };
-
-export type RelayPairingConfirmOutcome =
-  | { readonly kind: 'paired'; readonly channelId: MessagingChannelId }
-  | {
-      readonly kind:
-        | 'unknown'
-        | 'not_awaiting_confirmation'
-        | 'too_many_phones'
-        | 'custody_unavailable'
-        | 'relay_unavailable'
-        | 'sas_mismatch';
-    };
 
 export type RelayPairingCancelOutcome = { readonly kind: 'cancelled' | 'not_open' | 'unknown' };
 
@@ -626,17 +639,12 @@ export interface RelayOperationPrograms {
   }) => Effect.Effect<RelayStatusView, StorageTransactionError>;
   readonly startPairing: (input: {
     readonly humanId: HumanId;
+    readonly name: PairedPhoneName;
   }) => Effect.Effect<RelayPairingStartOutcome, StorageTransactionError>;
   readonly readPairing: (input: {
     readonly humanId: HumanId;
     readonly pairingId: RelayPairingId;
   }) => Effect.Effect<RelayPairingView>;
-  readonly confirmPairing: (input: {
-    readonly humanId: HumanId;
-    readonly pairingId: RelayPairingId;
-    readonly sas: string;
-    readonly name: PairedPhoneName;
-  }) => Effect.Effect<RelayPairingConfirmOutcome, StorageTransactionError>;
   readonly cancelPairing: (input: {
     readonly humanId: HumanId;
     readonly pairingId: RelayPairingId;

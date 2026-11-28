@@ -153,7 +153,6 @@ const RELAY_HUMAN_ONLY_OPERATION_IDS = [
   'relay.status.read',
   'relay.pairing.start',
   'relay.pairing.read',
-  'relay.pairing.confirm',
   'relay.pairing.cancel',
   'relay.device.rename',
   'relay.device.revoke',

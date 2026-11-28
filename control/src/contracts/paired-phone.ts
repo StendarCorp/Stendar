@@ -13,6 +13,10 @@ export const PAIRED_PHONE_LIST_LIMIT = 20;
 export const PAIRED_PHONE_CHALLENGE_LIFETIME_MILLISECONDS = 120_000;
 export const PAIRED_PHONE_CHALLENGE_BYTES = 32;
 export const PHONE_STOP_ID_BYTES = 32;
+export const TERMINAL_CODE_ATTEMPTS = 3;
+
+export const TerminalCodeSchema = z.string().regex(/^[0-9]{6}$/u);
+export type TerminalCode = z.infer<typeof TerminalCodeSchema>;
 
 export const PhoneStopIdSchema = z.string().regex(BYTES_32_BASE64URL).brand<'PhoneStopId'>();
 export type PhoneStopId = z.infer<typeof PhoneStopIdSchema>;
