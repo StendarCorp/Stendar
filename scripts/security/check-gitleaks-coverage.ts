@@ -21,10 +21,12 @@ export const skippedByGitleaks = ['.gitleaks.toml', 'pnpm-lock.yaml'];
 
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 
-const plantedToken = () =>
-  `ghp_${[...randomBytes(36)].map((byte) => alphabet[byte % alphabet.length]).join('')}`;
+export const randomCharacters = (count: number): string =>
+  [...randomBytes(count)].map((byte) => alphabet[byte % alphabet.length]).join('');
 
-const allowMarker = ['gitleaks', 'allow'].join(':');
+const plantedToken = () => `ghp_${randomCharacters(36)}`;
+
+export const allowMarker = ['gitleaks', 'allow'].join(':');
 
 export interface Finding {
   readonly RuleID: string;
@@ -80,6 +82,13 @@ export function scanDirectory({ gitleaks, config, tree, report }: Scanner & Scra
   return findings;
 }
 
+export function writeTree(tree: string, files: Iterable<readonly [string, Buffer | string]>): void {
+  for (const [file, contents] of files) {
+    mkdirSync(dirname(join(tree, file)), { recursive: true });
+    writeFileSync(join(tree, file), contents);
+  }
+}
+
 export function inScratch<T>(prefix: string, scan: (scratch: Scratch) => T): T {
   const work = mkdtempSync(join(tmpdir(), prefix));
   try {
@@ -104,12 +113,14 @@ interface TreeScan {
 function scanOnce({ gitleaks, config, files, read }: TrackedFiles): TreeScan {
   return inScratch('stendar-gitleaks-tree-', ({ tree, report }) => {
     const plantedAt = new Map<string, number>();
-    for (const file of files) {
-      const contents = read(file);
-      plantedAt.set(file, contents.toString('utf8').split('\n').length + 1);
-      mkdirSync(dirname(join(tree, file)), { recursive: true });
-      writeFileSync(join(tree, file), Buffer.concat([contents, plantedLine()]));
-    }
+    writeTree(
+      tree,
+      files.map((file) => {
+        const contents = read(file);
+        plantedAt.set(file, contents.toString('utf8').split('\n').length + 1);
+        return [file, Buffer.concat([contents, plantedLine()])] as const;
+      }),
+    );
     const findings = scanDirectory({ gitleaks, config, tree, report }).map((finding) => ({
       ...finding,
       File: relative(tree, finding.File),

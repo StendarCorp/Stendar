@@ -135,7 +135,7 @@ jobs:
       - name: Scan the working tree and check that gitleaks read every tracked file
         run: node scripts/security/check-gitleaks-coverage.ts
 
-      - name: Run each scanner on its fixtures
+      - name: Run the indicator-of-compromise scanner and gitleaks on their fixtures
         run: node scripts/security/check-scanner-fixtures.ts
 
       - name: Scan git history

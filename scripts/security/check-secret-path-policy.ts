@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const root = new URL('../../', import.meta.url);
 
 type CredentialSecretFixture = { readonly path: string; readonly matchParts: readonly string[] };
-export type ScannerFixture = {
+type ScannerFixture = {
   readonly description: string;
   readonly paths: readonly string[];
   readonly matchParts: readonly string[];
