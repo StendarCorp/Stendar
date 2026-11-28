@@ -117,7 +117,7 @@ stendar connections disconnect <connectionId>
 stendar books balances --connection <connectionId> --limit 50 --cursor <cursor>
 ```
 
-`connections add coinbase` creates, claims, and fulfills an enrollment request in one interaction. `requests`, `fulfill`, and `decline` answer an agent's request. `list`, `show`, `refresh`, and `disconnect` manage connections, and `books balances` lists the balances that observations publish. Each command needs a human login and accepts `--secret-fd <fd>` for the login passphrase. `add coinbase` and `fulfill` read the key from the terminal prompt, from stdin when the login passphrase comes from `--secret-fd`, or from `--key-fd <fd>`. No flag or environment variable carries the key. The [connections guide](https://stendar-docs.pages.dev/guides/connections/) and the [Coinbase guide](https://stendar-docs.pages.dev/guides/coinbase/) describe each step.
+`connections add coinbase` creates, claims, and fulfills an enrollment request in one interaction. `requests`, `fulfill`, and `decline` answer an agent's request. `list`, `show`, `refresh`, and `disconnect` manage connections, and `books balances` lists the balances that observations publish. Each command needs a human login and accepts `--secret-fd <fd>` for the login passphrase. `add coinbase` and `fulfill` read the key from the terminal prompt, from stdin when the login passphrase comes from `--secret-fd`, or from `--key-fd <fd>`. No flag or environment variable carries the key. The [connections guide](https://docs.stendar.com/guides/connections/) and the [Coinbase guide](https://docs.stendar.com/guides/coinbase/) describe each step.
 
 ## Proposals and financial controls
 
@@ -132,7 +132,7 @@ stendar approval-settings --help
 stendar books --help
 ```
 
-The [financial controls guide](https://stendar-docs.pages.dev/guides/financial-controls/) describes each group, and the sections below list their commands.
+The [financial controls guide](https://docs.stendar.com/guides/financial-controls/) describes each group, and the sections below list their commands.
 
 ## Recovery codes and audit
 
@@ -180,7 +180,7 @@ stendar diagnostics show <reference>
 stendar diagnostics clear
 ```
 
-A `DISCLOSURE_FAILED` result from `stendar invoke` or `stendar query` exits `2` and names its reference on stderr. `diagnostics show` prints the local entry for that reference, which names the operation, the output schema, the failure phase, and the output field paths without any refused value. `diagnostics clear` deletes the local diagnostics file and the daemon's stderr logs. The daemon keeps the newest 1,000 entries in `diagnostics.v1.jsonl` in the state directory, readable only by your OS account, and also writes each entry to its stderr log. See the [CLI guide](https://stendar-docs.pages.dev/guides/cli/) for exit codes and redaction.
+A `DISCLOSURE_FAILED` result from `stendar invoke` or `stendar query` exits `2` and names its reference on stderr. `diagnostics show` prints the local entry for that reference, which names the operation, the output schema, the failure phase, and the output field paths without any refused value. `diagnostics clear` deletes the local diagnostics file and the daemon's stderr logs. The daemon keeps the newest 1,000 entries in `diagnostics.v1.jsonl` in the state directory, readable only by your OS account, and also writes each entry to its stderr log. See the [CLI guide](https://docs.stendar.com/guides/cli/) for exit codes and redaction.
 
 ## Actions and the restart hold
 
@@ -339,8 +339,8 @@ Every flag that reads a secret from a descriptor, such as `--secret-fd`, `--unlo
 
 ## Docs
 
-- Documentation: https://stendar-docs.pages.dev
-- CLI guide: https://stendar-docs.pages.dev/guides/cli/
+- Documentation: https://docs.stendar.com
+- CLI guide: https://docs.stendar.com/guides/cli/
 
 ## Evidence verification
 
