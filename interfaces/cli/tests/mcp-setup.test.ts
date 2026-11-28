@@ -26,7 +26,6 @@ import {
   expectOutcomeUnknown,
   lostAnswerStatement,
   lostAnswers,
-  operationRecover,
   outcomeUnknownAt,
   postHandlerAnswers,
   transportLostAfterWrite,
@@ -1167,12 +1166,16 @@ const lostSetupRequest = `ccr_${'7'.repeat(32)}`;
 
 const lostAfterAccept = createdRequestTold(
   lostSetupRequest,
-  `No file was written. This command created request ${lostSetupRequest}, and the change can still complete for up to 2 minutes, while the decision challenge for this request lives. Do not run stendar mcp setup claude-code again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${lostSetupRequest}. If it is still pending, reject it with: stendar requests decide ${lostSetupRequest} --reject. If it was accepted, it issued an agent credential whose secret this command did not write. ${credentialReceiptSteps(lostSetupRequest)} Run stendar mcp setup claude-code again only once the request is rejected or that credential is revoked.`,
+  `No file was written. This command created request ${lostSetupRequest}, and the change can still complete for up to 2 minutes, while the decision challenge for this request lives. Do not run stendar mcp setup claude-code again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${lostSetupRequest}. If it is still pending, reject it with: stendar requests decide ${lostSetupRequest} --reject. If it was accepted, it issued an agent credential whose secret this command did not write. ${credentialReceiptSteps(lostSetupRequest)} Once the request shows rejected or that credential is revoked, it leaves no agent credential behind.`,
 );
 
 const lostAfterBegin = createdRequestTold(
   lostSetupRequest,
-  `No file was written. This command created request ${lostSetupRequest} and sent no accept, so no credential was issued. Do not run stendar mcp setup claude-code again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${lostSetupRequest}. If it is still pending, reject it with: stendar requests decide ${lostSetupRequest} --reject. Run stendar mcp setup claude-code again only once the request is rejected.`,
+  `No file was written. This command created request ${lostSetupRequest} and sent no accept, so no credential was issued. Do not run stendar mcp setup claude-code again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${lostSetupRequest}. If it is still pending, reject it with: stendar requests decide ${lostSetupRequest} --reject. Once it shows rejected or expired, it can no longer issue a credential.`,
+);
+
+const lostSetupCreate = told(
+  'No file was written, and this command sent no accept, so no credential was issued. It may have created a request that does not show yet. Check with: stendar requests list. If it shows a pending request to issue a credential that this command created just now, reject it with: stendar requests decide <request-id> --reject. Do not run stendar mcp setup claude-code again while this one may still complete: a second request would issue a second agent credential. A list without the request does not show that it failed, because Stendar cannot yet show that a lost request never arrived.',
 );
 
 const lostSetupSteps: readonly {
@@ -1185,15 +1188,13 @@ const lostSetupSteps: readonly {
     step: 'create',
     write: 'authority.control-change.create',
     recoverable: true,
-    next: operationRecover,
+    next: lostSetupCreate,
   },
   {
     step: 'create, with no recovery record',
     write: 'authority.control-change.create',
     recoverable: false,
-    next: told(
-      'No file was written, and this command sent no accept, so no credential was issued. Check whether it created a request with: stendar requests list. If it shows a pending request to issue a credential that this command created just now, reject it with: stendar requests decide <request-id> --reject. Run stendar mcp setup claude-code again only once no such request is pending.',
-    ),
+    next: lostSetupCreate,
   },
   { step: 'begin', write: 'authority.decision.begin', recoverable: false, next: lostAfterBegin },
   { step: 'accept', write: 'authority.decision.accept', recoverable: false, next: lostAfterAccept },
@@ -1373,6 +1374,7 @@ describe('stendar mcp setup after an answer the daemon sent once a step may have
           operationId: write,
           idempotencyKey: keys[0] ?? null,
           next,
+          recoverable,
         });
         expect(setup.daemon.invoked.map((call) => call.operationId)).not.toContain(
           'authority.issuance-secret.reveal',

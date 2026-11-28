@@ -339,9 +339,7 @@ describe('stendar relay pair', () => {
         result: { kind: 'outcome-unknown', code, operationId: write },
       });
       expect(world.stderr()).toContain(lostAnswerStatement(answer, write));
-      expect(world.stderr()).toContain(
-        'Check whether it took effect with: stendar relay status. Run the command again only if it did not.',
-      );
+      expect(world.stderr()).toContain('Check whether it took effect with: stendar relay status.');
     },
   );
 

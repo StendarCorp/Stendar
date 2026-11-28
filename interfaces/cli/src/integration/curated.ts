@@ -17,6 +17,7 @@ import {
   exitingOnTermination,
   reportOnCutOff,
   TerminationReceived,
+  type StateChange,
 } from '@stendar/control/resources/termination';
 import {
   ControlChangeProposalV2WireSchema,
@@ -57,16 +58,18 @@ import {
   reportTransportError,
   connectionFailureReport,
   stoppedText,
-  unknownChangeCheck,
   type IntegrationRuntime,
 } from './execute.js';
 import {
-  checkWith,
-  createdRequestCheck,
-  credentialReceiptCheck,
   abandonedOutcome,
+  advising,
+  checkState,
   InvocationOutcomeUnknown,
+  lostAnswerReport,
   outcomeUnknownAfter,
+  sendingChange,
+  type LostAnswerAdvice,
+  type LostCreate,
 } from './outcome-unknown.js';
 import { readValidatedStoredHumanId } from './enrolled-human.js';
 import { installationPathsDetail, locateInstallationEndpoint } from './endpoints.js';
@@ -414,6 +417,7 @@ export const connectCuratedRuntime = (
       Effect.sync(() => secret.wipe()),
     );
     let lastRequestId: string | undefined;
+    let latestChange: StateChange | undefined;
     const invoke = async (
       operationId: string,
       input: unknown = {},
@@ -449,19 +453,24 @@ export const connectCuratedRuntime = (
             }),
       };
       const changed = changedOperation(operationId, described, identity?.idempotencyKey);
-      const sent =
-        changed === undefined
+      const stopped = changed === undefined ? undefined : sendingChange(changed);
+      const change: StateChange | undefined =
+        stopped === undefined
           ? undefined
-          : beginStateChange({
+          : {
               abandoned: (state) => {
+                if (change !== latestChange) return;
+                const report = stopped(state);
                 reportOutcomeUnknownEnvelope(
                   runtime,
                   { lastRequestId: () => requestId },
-                  abandonedOutcome(changed, state),
-                  unknownChangeCheck,
+                  report.unknown,
+                  report,
                 );
               },
-            });
+            };
+      const sent = change === undefined ? undefined : beginStateChange(change);
+      latestChange = change ?? latestChange;
       const result = await openInstallationClient(
         endpoint,
         humanSessionCredential({
@@ -766,10 +775,7 @@ const lostRecoveryCheck = (input: {
   readonly human: string;
   readonly attemptId: string;
   readonly keptKey: boolean;
-}): string =>
-  input.keptKey
-    ? `Check it with: stendar recover --receipt --human ${input.human} --attempt ${input.attemptId} --client-key-fd <fd>, giving it the client key this command used. Run the same stendar recover command again only if the receipt shows no recovery, and use the same recovery code.`
-    : 'This command kept no copy of its client key, so stendar recover --receipt cannot read this attempt. Check whether the replacement login passphrase logs in, for example with: stendar credential list. Run the same stendar recover command again only if it does not, and use the same recovery code.';
+}): LostAnswerAdvice => ({ kind: 'recovery-attempt', ...input });
 
 const startLockFailureCodes = {
   'start-lock-unavailable': startLockUnavailableCode,
@@ -807,7 +813,9 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   const binder =
     <C>(
       execute: (command: C, connection: MessagingConnection) => Effect.Effect<number, unknown>,
-      warning: (command: C) => string | undefined = noWarning,
+      options: {
+        readonly warning?: (command: C) => string | undefined;
+      } = {},
     ): CuratedBinder<C> =>
     (command, prepare) => {
       command.addOption(automationOption()).action(async (...args: unknown[]) => {
@@ -822,7 +830,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           );
           return;
         }
-        const warned = warning(prepared.command);
+        const warned = (options.warning ?? noWarning)(prepared.command);
         if (warned !== undefined && onAgentComputer(runtime)) {
           runtime.stderr.write(`${warned}\n`);
         }
@@ -848,7 +856,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         try: () => executeCuratedCommand(command, curatedRuntime(runtime, connection)),
         catch: (cause) => cause,
       }),
-    agentComputerWarning,
+    { warning: agentComputerWarning },
   );
   const bindMessaging = binder<MessagingCommand>((command, connection) =>
     runMessagingCommand(command, messagingRuntime(runtime, connection)),
@@ -1077,7 +1085,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
             reportOutcomeUnknownFailure(runtime, {
               requestId: generatedRequestId(),
               unknown: failure,
-              check: lostRecoveryCheck({
+              advice: lostRecoveryCheck({
                 human,
                 attemptId,
                 keptKey: clientKeyFd !== undefined || writeClientKeyFd !== undefined,
@@ -1196,7 +1204,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
                                 { operationId: 'identity.authenticator.recover' },
                                 state,
                               ),
-                              check: lostRecoveryCheck({
+                              advice: lostRecoveryCheck({
                                 human,
                                 attemptId,
                                 keptKey:
@@ -1480,7 +1488,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           },
           runtime.env.HOME,
         ),
-      mcpRemoteWarning,
+      { warning: mcpRemoteWarning },
     ),
     {
       env: runtime.env,
@@ -2031,65 +2039,67 @@ const run = (
   }
 };
 
-const outcomeCheck = (command: CuratedCommand): string => {
+const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => {
   switch (command.kind) {
     case 'credential-issue':
-      return 'This command sent no accept, so it issued no credential. Check whether it created a request with: stendar requests list. If it shows a pending request to issue this credential, accept or reject that request with: stendar requests decide <request-id> --accept or --reject. Run the command again only if no such request is pending.';
+      return { kind: 'lost-request', issuesCredential: true };
     case 'credential-revoke':
-      return checkWith('stendar credential list');
+      return checkState('stendar credential list');
     case 'requests-decide':
-      return checkWith(`stendar requests show ${command.requestId}`);
+      return checkState(`stendar requests show ${command.requestId}`);
     case 'routes-set-global-self':
-      return checkWith('stendar routes list');
+      return checkState('stendar routes list');
     case 'recovery-codes-replace':
-      return 'A set that this replace stored cannot be shown again, so run stendar recovery-codes replace again to get a set you have seen.';
+      return { kind: 'repeat', command: 'recovery-codes-replace' };
     case 'recovery-codes-invalidate':
-      return 'Run stendar recovery-codes invalidate again to make sure the set is invalid.';
+      return { kind: 'repeat', command: 'recovery-codes-invalidate' };
     case 'audit-export':
-      return 'Run stendar audit export again. Another export writes another file and changes no authority.';
+      return { kind: 'repeat', command: 'audit-export' };
     case 'actions-cancel':
-      return checkWith(`stendar actions show ${command.actionId}`);
+      return checkState(`stendar actions show ${command.actionId}`);
     case 'restart-hold-set':
-      return checkWith('stendar restart-hold show');
+      return checkState('stendar restart-hold show');
     case 'proposals-decide':
     case 'proposals-retry-routing':
-      return checkWith(`stendar actions show ${command.actionId}`);
+      return checkState(`stendar actions show ${command.actionId}`);
     case 'proposals-review':
-      return checkWith('stendar proposals list');
+      return checkState('stendar proposals list');
     case 'emergency-stop':
     case 'emergency-resume':
+      return checkState('stendar emergency list');
     case 'emergency-authority':
-      return checkWith('stendar emergency list');
-    case 'emergency-self-stop':
-      return 'Run the same stendar emergency self-stop command again, because stendar emergency list does not show this setting to a human. Running it again asks only for the same setting.';
-    case 'approval-settings-set':
-      return checkWith('stendar approval-settings show');
-    case 'card-cap-set':
-      return checkWith('stendar approval-settings card-cap show');
     case 'standing-authorizations-request':
-    case 'standing-authorizations-revoke':
-      return checkWith('stendar standing-authorizations list');
     case 'policy-request':
-      return checkWith('stendar requests list');
-    case 'exchange-plan':
-      return 'The daemon may have stored a plan. A stored plan stays inert and moves no money, and no command lists stored plans. Running stendar exchange plan again stores another plan, so propose only a plan ID and digest that a command printed, with: stendar exchange propose <plan-id> --digest <plan-digest>.';
-    case 'exchange-propose':
-      return checkWith('stendar actions list');
     case 'capability-controls-enable-live':
     case 'capability-controls-request':
+    case 'valuation-parity-request-on':
+      return { kind: 'lost-request', issuesCredential: false };
+    case 'emergency-self-stop':
+      return { kind: 'repeat', command: 'emergency-self-stop' };
+    case 'approval-settings-set':
+      return checkState('stendar approval-settings show');
+    case 'card-cap-set':
+      return checkState('stendar approval-settings card-cap show');
+    case 'standing-authorizations-revoke':
+      return checkState('stendar standing-authorizations list');
+    case 'exchange-plan':
+      return { kind: 'stored-plan' };
+    case 'exchange-propose':
+      return { kind: 'lost-action' };
     case 'capability-controls-narrow':
     case 'capability-controls-disable':
-      return checkWith(`stendar capability-controls show ${command.bindingId}`);
+      return checkState(`stendar capability-controls show ${command.bindingId}`);
     case 'valuation-parity-off':
-    case 'valuation-parity-request-on':
-      return checkWith('stendar valuation show');
+      return checkState('stendar valuation show');
     case 'connections-add':
+      return { kind: 'lost-enrollment' };
     case 'connections-fulfill':
+      return { kind: 'enrollment-request', requestId: command.requestId, createdHere: false };
     case 'connections-decline':
-      return checkWith('stendar connections requests');
+      return checkState('stendar connections requests');
     case 'connections-refresh':
     case 'connections-disconnect':
-      return checkWith(`stendar connections show ${command.connectionId}`);
+      return checkState(`stendar connections show ${command.connectionId}`);
     case 'actions-list':
     case 'actions-show':
     case 'approval-settings-show':
@@ -2117,20 +2127,46 @@ const outcomeCheck = (command: CuratedCommand): string => {
     case 'routes-list':
     case 'standing-authorizations-list':
     case 'valuation-show':
-      return 'This command only reads, so you can run it again.';
+      return undefined;
     default:
       return command satisfies never;
   }
 };
 
-const lostAnswerCheck = (command: CuratedCommand, unknown: InvocationOutcomeUnknown): string => {
-  const check =
-    unknown.createdRequestId === undefined
-      ? outcomeCheck(command)
-      : createdRequestCheck(unknown.createdRequestId);
-  return unknown.credentialRequestId === undefined
-    ? check
-    : `${check} ${credentialReceiptCheck(unknown.credentialRequestId)}`;
+const lostAnswerCheck =
+  (command: CuratedCommand) =>
+  (unknown: InvocationOutcomeUnknown): LostAnswerAdvice => {
+    switch (unknown.known.kind) {
+      case 'enrollment-request':
+        return {
+          kind: 'enrollment-request',
+          requestId: unknown.known.requestId,
+          createdHere: true,
+        };
+      case 'created-request':
+        return { kind: 'created-request', requestId: unknown.known.requestId };
+      case 'lost-create':
+        return lostCreateAdvice(unknown.known.create);
+      case 'issued-credential':
+        return { kind: 'issued-credential', credentialId: unknown.known.credentialId };
+      case 'none':
+        return outcomeCheck(command) ?? { kind: 'unnamed-state' };
+      default:
+        return unknown.known satisfies never;
+    }
+  };
+
+const lostCreateAdvice = (create: LostCreate): LostAnswerAdvice => {
+  switch (create) {
+    case 'control-change':
+      return { kind: 'lost-request', issuesCredential: false };
+    case 'credential-request':
+      return { kind: 'lost-request', issuesCredential: true };
+    case 'enrollment':
+      return { kind: 'lost-enrollment' };
+    default:
+      return create satisfies never;
+  }
 };
 
 const knownRequestId = (command: CuratedCommand): string | undefined =>
@@ -2181,12 +2217,7 @@ export const executeCuratedCommand = async (
         Effect.sync(() => {
           const failure = Cause.squash(cause);
           if (failure instanceof InvocationOutcomeUnknown) {
-            return reportOutcomeUnknown(
-              collecting,
-              failure,
-              lostAnswerCheck(command, failure),
-              knownRequestId(command),
-            );
+            return reportOutcomeUnknown(collecting, failure, lostAnswerReport(failure));
           }
           if (failure instanceof TerminationReceived) {
             output(collecting, { kind: 'command-failed', code: 'STOPPED' });
@@ -2204,6 +2235,7 @@ export const executeCuratedCommand = async (
           return 3;
         }),
       ),
+      advising({ advise: lostAnswerCheck(command), requestId: knownRequestId(command) }),
       exitingOnTermination,
     ),
   );

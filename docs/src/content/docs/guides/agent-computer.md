@@ -114,7 +114,7 @@ Grok Bot found no separate Recover action. Its documentation names Update as the
 
 ### Reset
 
-Reset Bot's Computer restores the computer from its last saved snapshot, and Grok Bot's documentation says it can lose recent work. Which paths it keeps has not been checked yet. Treat a reset as one that can erase Stendar's data, and follow [Before an update or a reset](#before-an-update-or-a-reset) first. When the state is gone after a reset, move the config directory aside as [Move to a new alpha build](/getting-started/installation/#move-to-a-new-alpha-build) does, and set Stendar up again as a fresh install.
+Reset Bot's Computer restores the computer from its last saved snapshot, and Grok Bot's documentation says it can lose recent work. Which paths it keeps has not been checked yet. Treat a reset as one that can erase Stendar's data, and follow [Before an update or a reset](#before-an-update-or-a-reset) first. When the state is gone after a reset, run `stendar install --set-aside-old-data` as [Move to a new alpha build](/getting-started/installation/#move-to-a-new-alpha-build) does. With no database in the state, it moves the config directory aside, whichever build set it up. Then set Stendar up again with `stendar setup --profile agent-computer`, because the profile record moved with the config.
 
 ## Repair the install
 
@@ -127,7 +127,7 @@ stendar daemon start
 
 `stendar install` reports `repaired`. It copies the release back, links the launchers again, keeps every file in the state and config directories, and asks no question. It prints both directories and says to run `stendar daemon start`, or to restart the daemon when it is still running.
 
-When setup starts on a state directory that holds no database yet, it records its build in `setup-release.json` in the config directory. `stendar install` refuses to repair with any other build, because the alpha's stored formats can change between builds. It also refuses when that record is missing or unreadable, or names another state directory, since it cannot tell which build the state belongs to. When the state directory holds no database but the record names another build or cannot be read, `stendar install` refuses too. To change builds, follow [Move to a new alpha build](/getting-started/installation/#move-to-a-new-alpha-build), and move `~/stendar/state` aside as well as the config directory.
+When setup starts on a state directory that holds no database yet, it records its build in `setup-release.json` in the config directory. `stendar install` refuses to repair with any other build, because the alpha's stored formats can change between builds. It also refuses when that record is missing or unreadable, or names another state directory, since it cannot tell which build the state belongs to. When the state directory holds no database but the record names another build or cannot be read, `stendar install` refuses too. To change builds, follow [Move to a new alpha build](/getting-started/installation/#move-to-a-new-alpha-build). `stendar install --set-aside-old-data` moves `~/stendar/state` and the config directory aside together, and then says to run `stendar setup --profile agent-computer`.
 
 ## Export the audit log
 

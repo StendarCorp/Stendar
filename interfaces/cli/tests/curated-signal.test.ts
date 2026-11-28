@@ -179,7 +179,7 @@ describe('a curated change that a signal reaches after it was sent', () => {
       ],
     });
     expect(observed.err).toContain(
-      `Check it with: stendar operation-recover ${operationId} ${identity.idempotencyKey} --login.`,
+      `read it with: stendar operation-recover ${operationId} ${identity.idempotencyKey} --login. An answer of record-unknown does not show that it failed.`,
     );
   });
 });
@@ -304,7 +304,10 @@ describe('a curated change that got its answer before the command hung past the 
       ],
     });
     expect(settled.err).toContain(
-      `before the command finished, so the change may have taken effect. Check it with: stendar operation-recover ${operationId} ${identity.idempotencyKey} --login.`,
+      'before the command finished, so the change may have taken effect.',
+    );
+    expect(settled.err).toContain(
+      `read it with: stendar operation-recover ${operationId} ${identity.idempotencyKey} --login. An answer of record-unknown does not show that it failed.`,
     );
   }, 20_000);
 });
@@ -337,5 +340,211 @@ describe('a Telegram disconnect whose reply was lost and that a signal reaches w
     expect(observed.err).toContain(
       'so the change may still complete. Check whether it took effect with: stendar messaging status.',
     );
+  });
+});
+
+const describedAs = (operation: string) => {
+  const described = describedChange();
+  return {
+    ...described,
+    contract: OperationReferenceSchema.parse({ ...described.contract, operationId: operation }),
+  };
+};
+
+const statementsIn = (err: string): readonly string[] =>
+  err
+    .split('\n')
+    .filter((line) => /, so the change (?:may still complete|may have taken effect)\./u.test(line));
+
+describe('a curated change whose answer arrived before the command hung past the cleanup limit', () => {
+  it('reports the facts the command held when it sent that change, after the scope that named them ended', async () => {
+    vi.resetModules();
+    const termination = await import('@stendar/control/resources/termination');
+    const { exerciseOwnedHumanCommand } = await import('./owned-human-harness.js');
+    const { advising, knowing } = await import('../src/integration/outcome-unknown.js');
+    const credentialId = `ncr_${'7'.repeat(32)}`;
+    const reached = latch();
+    const hung = latch();
+    const observed = exerciseOwnedHumanCommand({
+      listener: { describe: describedChange, invoke: async () => answer },
+      use: (connection: CuratedConnection) =>
+        termination.exitingOnTermination(
+          knowing({ known: { kind: 'issued-credential', credentialId } })(
+            Effect.tryPromise({
+              try: () => connection.invoke(operationId, {}, identity),
+              catch: (cause) => cause,
+            }),
+          ).pipe(
+            Effect.andThen(Effect.sync(() => reached.open())),
+            Effect.andThen(Effect.promise(() => hung.opened)),
+            advising({
+              advise: (unknown) =>
+                unknown.known.kind === 'issued-credential'
+                  ? { kind: 'issued-credential', credentialId: unknown.known.credentialId }
+                  : { kind: 'unnamed-state' },
+            }),
+          ),
+        ),
+    });
+    await reached.opened;
+
+    process.emit('SIGTERM', 'SIGTERM');
+    const code = await exited;
+    hung.open();
+    const settled = await observed;
+
+    expect({ code, statements: statementsIn(settled.err) }).toEqual({
+      code: 143,
+      statements: [
+        matching.stringContaining(
+          `This command was issued credential ${credentialId}, and it may have stopped before it delivered that credential's secret`,
+        ),
+      ],
+    });
+  }, 20_000);
+
+  it('names the request its answer created when the command hangs before it sends its next change', async () => {
+    vi.resetModules();
+    const termination = await import('@stendar/control/resources/termination');
+    const { exerciseOwnedHumanCommand } = await import('./owned-human-harness.js');
+    const { advising, knowing } = await import('../src/integration/outcome-unknown.js');
+    const requestId = `ccr_${'1'.repeat(32)}`;
+    const reached = latch();
+    const hung = latch();
+    const observed = exerciseOwnedHumanCommand({
+      listener: { describe: describedChange, invoke: async () => answer },
+      use: (connection: CuratedConnection) =>
+        termination.exitingOnTermination(
+          knowing({ known: { kind: 'lost-create', create: 'control-change' } })(
+            Effect.tryPromise({
+              try: () => connection.invoke(operationId, {}, identity),
+              catch: (cause) => cause,
+            }),
+          ).pipe(
+            Effect.andThen(
+              knowing({ known: { kind: 'created-request', requestId } })(
+                Effect.sync(() => reached.open()).pipe(
+                  Effect.andThen(Effect.promise(() => hung.opened)),
+                ),
+              ),
+            ),
+            advising({
+              advise: (unknown) =>
+                unknown.known.kind === 'created-request'
+                  ? { kind: 'created-request', requestId: unknown.known.requestId }
+                  : { kind: 'lost-request', issuesCredential: false },
+            }),
+          ),
+        ),
+    });
+    await reached.opened;
+
+    process.emit('SIGTERM', 'SIGTERM');
+    const code = await exited;
+    hung.open();
+    const settled = await observed;
+
+    expect({
+      code,
+      unknown: outcomeUnknownLines(settled.out),
+      statements: statementsIn(settled.err),
+    }).toEqual({
+      code: 143,
+      unknown: [
+        matching.objectContaining({
+          result: matching.objectContaining({ code: 'STOPPED_AFTER_ANSWER', requestId }),
+        }),
+      ],
+      statements: [matching.stringContaining(`This command created request ${requestId}.`)],
+    });
+  }, 20_000);
+
+  it('reports its answered change once when the signal refused the next change before it was sent', async () => {
+    vi.resetModules();
+    const termination = await import('@stendar/control/resources/termination');
+    const { exerciseOwnedHumanCommand } = await import('./owned-human-harness.js');
+    const reached = latch();
+    const hung = latch();
+    const send = (connection: CuratedConnection) =>
+      Effect.tryPromise({
+        try: () => connection.invoke(operationId, {}, identity),
+        catch: (cause) => cause,
+      });
+    const observed = exerciseOwnedHumanCommand({
+      listener: { describe: describedChange, invoke: async () => answer },
+      use: (connection: CuratedConnection) =>
+        termination.exitingOnTermination(
+          send(connection).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                process.emit('SIGTERM', 'SIGTERM');
+              }),
+            ),
+            Effect.andThen(Effect.exit(send(connection))),
+            Effect.andThen(Effect.sync(() => reached.open())),
+            Effect.andThen(Effect.promise(() => hung.opened)),
+          ),
+        ),
+    });
+    await reached.opened;
+    const code = await exited;
+    hung.open();
+    const settled = await observed;
+
+    expect({ code, unknown: outcomeUnknownLines(settled.out) }).toEqual({
+      code: 143,
+      unknown: [
+        matching.objectContaining({
+          result: matching.objectContaining({
+            kind: 'outcome-unknown',
+            operationId,
+            code: 'STOPPED_AFTER_ANSWER',
+          }),
+        }),
+      ],
+    });
+  }, 20_000);
+});
+
+describe('an agent credential revoke that a second signal cuts off before its answer', () => {
+  it('names the credential to revoke if it is still listed, the advice a lost revoke answer gives, and never says no credential was issued', async () => {
+    vi.resetModules();
+    const termination = await import('@stendar/control/resources/termination');
+    const { exerciseOwnedHumanCommand } = await import('./owned-human-harness.js');
+    const { advising } = await import('../src/integration/outcome-unknown.js');
+    const { revoke } = await import('../src/integration/agent-credential-issuance.js');
+    const credentialId = `ncr_${'8'.repeat(32)}`;
+    const observed = exerciseOwnedHumanCommand({
+      listener: {
+        describe: (operation) => describedAs(operation),
+        invoke: async () => {
+          process.emit('SIGTERM', 'SIGTERM');
+          process.emit('SIGINT', 'SIGINT');
+          await exited;
+          return answer;
+        },
+      },
+      use: (connection: CuratedConnection) =>
+        termination.exitingOnTermination(
+          revoke(connection, credentialId).pipe(
+            advising({
+              advise: () => ({
+                kind: 'agent-credential',
+                rerun: 'stendar mcp setup codex',
+                stage: { kind: 'lost-create' },
+              }),
+            }),
+          ),
+        ),
+    });
+    const code = await exited;
+    const settled = await observed;
+
+    expect({ code, statements: statementsIn(settled.err) }).toEqual({
+      code: 143,
+      statements: [
+        `Stendar did not get an answer to identity.credential.revoke, so the change may still complete. If stendar credential list still lists ${credentialId}, revoke it with: stendar credential revoke ${credentialId}.`,
+      ],
+    });
   });
 });

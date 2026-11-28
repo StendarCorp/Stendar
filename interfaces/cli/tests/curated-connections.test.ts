@@ -32,7 +32,9 @@ import { failureEnvelope } from './failure-envelope.js';
 import {
   connectionLostAnswer,
   expectOutcomeUnknown,
-  operationRecover,
+  checkWith,
+  enrollmentRequest,
+  lostEnrollment,
   outcomeUnknownAt,
   outcomeUnknownCases,
   refusedBeforeHandler,
@@ -1695,7 +1697,8 @@ describe('stendar connections lost responses', () => {
       answer: connectionLostAnswer,
       operationId: 'connections.enrollment-request.create',
       idempotencyKey,
-      next: operationRecover,
+      next: lostEnrollment,
+      recoverable: true,
     });
   });
 });
@@ -2874,7 +2877,8 @@ describe('stendar connections refresh', () => {
       answer: connectionLostAnswer,
       operationId: 'connections.observe',
       idempotencyKey: identityOf(scene.calls[0]).idempotencyKey,
-      next: operationRecover,
+      next: checkWith(`stendar connections show ${connectionId}`),
+      recoverable: true,
     });
   });
 });
@@ -2993,7 +2997,8 @@ describe('stendar connections disconnect', () => {
       answer: connectionLostAnswer,
       operationId: 'connections.disconnect',
       idempotencyKey: identityOf(scene.calls[0]).idempotencyKey,
-      next: operationRecover,
+      next: checkWith(`stendar connections show ${connectionId}`),
+      recoverable: true,
     });
     expect(result.stderr).not.toContain(revocationLine);
   });
@@ -3135,7 +3140,23 @@ const stateChangingConnectionsCommands = [
   {
     command: 'connections add coinbase',
     write: 'connections.enrollment-request.create',
-    next: operationRecover,
+    next: lostEnrollment,
+    respond: enrollmentResponses(),
+    runWith: (respond: Responder) =>
+      runWithDescriptorKey(['connections', 'add', 'coinbase', '--key-name', keyName], respond),
+  },
+  {
+    command: 'connections add coinbase, at its claim step',
+    write: 'connections.enrollment-request.claim',
+    next: enrollmentRequest(requestId, true),
+    respond: enrollmentResponses(),
+    runWith: (respond: Responder) =>
+      runWithDescriptorKey(['connections', 'add', 'coinbase', '--key-name', keyName], respond),
+  },
+  {
+    command: 'connections add coinbase, at its fulfill step',
+    write: 'connections.enrollment-request.fulfill',
+    next: enrollmentRequest(requestId, true),
     respond: enrollmentResponses(),
     runWith: (respond: Responder) =>
       runWithDescriptorKey(['connections', 'add', 'coinbase', '--key-name', keyName], respond),
@@ -3143,7 +3164,7 @@ const stateChangingConnectionsCommands = [
   {
     command: 'connections fulfill',
     write: 'connections.enrollment-request.claim',
-    next: operationRecover,
+    next: enrollmentRequest(requestId, false),
     requestId,
     respond: replacing('new_connection'),
     runWith: (respond: Responder) =>
@@ -3152,7 +3173,7 @@ const stateChangingConnectionsCommands = [
   {
     command: 'connections fulfill, at its fulfill step',
     write: 'connections.enrollment-request.fulfill',
-    next: operationRecover,
+    next: enrollmentRequest(requestId, false),
     requestId,
     respond: replacing('new_connection'),
     runWith: (respond: Responder) =>
@@ -3161,7 +3182,7 @@ const stateChangingConnectionsCommands = [
   {
     command: 'connections decline',
     write: 'connections.enrollment-request.decline',
-    next: operationRecover,
+    next: checkWith('stendar connections requests'),
     requestId,
     respond: (() => created) as Responder,
     runWith: async (respond: Responder) => {
@@ -3172,7 +3193,7 @@ const stateChangingConnectionsCommands = [
   {
     command: 'connections refresh',
     write: 'connections.observe',
-    next: operationRecover,
+    next: checkWith(`stendar connections show ${connectionId}`),
     respond: (() => refreshAccepted) as Responder,
     runWith: async (respond: Responder) => {
       const scene = world(respond);
@@ -3188,7 +3209,7 @@ const stateChangingConnectionsCommands = [
   {
     command: 'connections disconnect',
     write: 'connections.disconnect',
-    next: operationRecover,
+    next: checkWith(`stendar connections show ${connectionId}`),
     respond: (() => disconnected) as Responder,
     runWith: async (respond: Responder) => {
       const scene = world(respond);
@@ -3280,7 +3301,8 @@ describe.each(stateChangingConnectionsCommands)(
           answer: timedOutAnswer,
           operationId: write,
           idempotencyKey: daemon.writeKeys[0] ?? null,
-          next: operationRecover,
+          next: row.next,
+          recoverable: true,
           ...('requestId' in row ? { requestId: row.requestId } : {}),
         });
       },
@@ -3314,7 +3336,8 @@ describe.each(stateChangingConnectionsCommands)(
           answer: connectionLostAnswer,
           operationId: write,
           idempotencyKey: idempotencyKey ?? null,
-          next: operationRecover,
+          next: row.next,
+          recoverable: true,
           ...('requestId' in row ? { requestId: row.requestId } : {}),
         });
       },
