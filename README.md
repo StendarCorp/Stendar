@@ -26,7 +26,7 @@ The guides in [`docs/`](https://github.com/StendarCorp/Stendar/tree/main/docs/sr
 
 ## Who builds Stendar
 
-Stendar Corp. builds and maintains Stendar. The runtime is free software under the GNU Affero General Public License, version 3 only, and the packages under `sdk/` are under the Apache License 2.0. Stendar Corp. holds no funds or keys and places no orders. Your agent proposes each trade, and the Stendar runtime on your own machine sends the ones your policy allows or you approve to your exchange, with your own API key. The app sends Stendar Corp. nothing unless you turn on the Stendar-operated relay for a paired phone. Stendar Corp. shows no ads and sells no data. It charges nothing for the software or the relay today.
+Stendar Corp. builds and maintains Stendar, and [Licence](#licence) gives its licences. Stendar Corp. holds no funds or keys and places no orders. You or your agent propose each trade, and the local daemon on your machine sends the ones your policy allows, a standing authorization covers, or you approve to Coinbase, with your own API key. Apart from the optional relay for a paired phone, the app sends Stendar Corp. nothing. Stendar Corp. shows no ads and sells no data, and it charges nothing for the software or the relay today.
 
 ## Install the alpha
 
