@@ -80,6 +80,8 @@ export const notChecks = {
     'Resolve pinned gitleaks': gitleaks,
     'Install pinned gitleaks': gitleaks,
     'Scan the working tree and check that gitleaks read every tracked file': gitleaks,
+    'Run the indicator-of-compromise scanner and gitleaks on their fixtures':
+      'the step needs gitleaks on PATH, and verify:change runs the same fixtures with the pinned gitleaks in scripts/security/scanner-fixtures.test.ts',
     'Scan git history': gitleaks,
     'Check the job stayed inside its time budget': setup,
   },

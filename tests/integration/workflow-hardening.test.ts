@@ -352,6 +352,7 @@ describe('workflow security and required CI contracts', () => {
     }
     expect(job(ci, 'secret-scan')).toContain('gitleaks git');
     expect(job(ci, 'secret-scan')).toContain('node scripts/security/check-gitleaks-coverage.ts');
+    expect(job(ci, 'secret-scan')).toContain('node scripts/security/check-scanner-fixtures.ts');
     expect(job(ci, 'secret-scan')).not.toMatch(/^    needs:\s*scope\s*$/m);
     expect(job(ci, 'secret-scan')).not.toMatch(/^    if:/m);
     expect(job(ci, 'scope')).toContain('fetch-depth: 0');
