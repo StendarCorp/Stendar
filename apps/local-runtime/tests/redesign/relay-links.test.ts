@@ -12,10 +12,7 @@ import {
   type PairedPhoneChannel,
   type RelaySettings,
 } from '@stendar/control/authority/messaging';
-import type {
-  ActivePairedPhoneLink,
-  PairedPhonePrograms,
-} from '@stendar/control/coordination/paired-phone';
+import type { ActivePairedPhoneLink } from '@stendar/control/coordination/paired-phone';
 import { humanId } from '@stendar/control/identity';
 import { StorageTransactionError } from '@stendar/control/resources';
 import {
@@ -53,6 +50,7 @@ import {
   makeRelayLinks,
   mintPairingLink,
   relayReconnectDelay,
+  type PairedPhoneLinkPrograms,
   type RelayLinksDependencies,
 } from '../../src/composition/relay-links.js';
 
@@ -99,8 +97,8 @@ const unused = () => Effect.die(new Error('not used by this test'));
 
 const programsWith = (
   settings: { current: RelaySettings },
-  overrides: Partial<PairedPhonePrograms> = {},
-): PairedPhonePrograms => ({
+  overrides: Partial<PairedPhoneLinkPrograms> = {},
+): PairedPhoneLinkPrograms => ({
   readRelaySettings: () => Effect.sync(() => settings.current),
   readRelayAdmission: () => Effect.succeed({ kind: 'none' }),
   listActiveLinks: () => Effect.succeed([phone]),
@@ -117,13 +115,17 @@ const programsWith = (
   storePairedPhone: () => Effect.succeed({ kind: 'paired', channel: storedPhone() }),
   renamePhone: unused,
   revokePhone: () => Effect.succeed({ kind: 'changed', channel: storedPhone() }),
-  registerPasskey: unused,
   recordContact: () => Effect.void,
   readActiveLink: () => Effect.succeed(phone),
   recoverAtStartup: unused,
   listWaitingProposals: unused,
   readDecisionMaterial: unused,
   listRecentDecisions: unused,
+  beginPasskeyRegistration: unused,
+  registerPasskey: unused,
+  beginDecision: unused,
+  decide: unused,
+  stopFromPhone: unused,
   ...overrides,
 });
 
@@ -208,7 +210,7 @@ const linksWith = (
   options: {
     readonly settings?: RelaySettings;
     readonly random?: () => number;
-    readonly programs?: Partial<PairedPhonePrograms>;
+    readonly programs?: Partial<PairedPhoneLinkPrograms>;
     readonly dependencies?: Partial<RelayLinksDependencies>;
     readonly staticKey?: StaticKey;
   } = {},

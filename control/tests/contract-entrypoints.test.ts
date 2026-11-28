@@ -109,6 +109,7 @@ const assemblyEntrypoints = [
   '@stendar/control/coordination/outcome-recording',
   '@stendar/control/coordination/owner-programs',
   '@stendar/control/coordination/paired-phone',
+  '@stendar/control/coordination/paired-phone-decision',
   '@stendar/control/coordination/plan-storage',
   '@stendar/control/coordination/proposal-acceptance',
   '@stendar/control/coordination/proposal-decision',

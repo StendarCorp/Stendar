@@ -267,6 +267,7 @@ const pairedPhoneViewFields = {
   createdAt: timestamp,
   lastContactAt: timestamp.nullable(),
   passkeyRegistered: z.boolean(),
+  passkeyRegisteredAt: timestamp.nullable(),
 };
 
 export const messagingChannelsReadContract = {
@@ -366,7 +367,6 @@ const decisionSettingsOutput = z.union([
     'channel_changed',
     'weakness_revision_stale',
     'not_a_reduction',
-    'channel_cannot_decide',
     'authentication_required',
     'clock_uncertain',
   ]),

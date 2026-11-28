@@ -4,12 +4,26 @@ import {
 } from '@stendar/control/contracts/decision-material';
 import {
   ActionIdSchema,
+  DecisionChallengeSchema,
   PAIRED_PHONE_LIST_LIMIT,
-  PairedPhonePasskeySchema,
+  PHONE_STOP_ID_BYTES,
+  PairedPhoneChallengeIdSchema,
+  PasskeyAssertionSchema,
+  PasskeyRegistrationSchema,
+  PhoneDecisionOutcomeSchema,
+  PhoneDecisionOutcomesSchema,
+  PhoneStopIdSchema,
   RecentDecisionSchema,
+  RegistrationChallengeSchema,
   WaitingProposalSummarySchema,
-  type PairedPhonePasskey,
+  type DecisionChallenge,
+  type PasskeyAssertion,
+  type PasskeyRegistration,
+  type PhoneDecisionOutcome,
+  type PhoneDecisionOutcomes,
+  type PhoneStopId,
   type RecentDecision,
+  type RegistrationChallenge,
   type WaitingProposalSummary,
 } from '@stendar/control/contracts/paired-phone';
 import { RelayTokenHashSchema, RelayTokenSchema } from '@stendar/relay-protocol';
@@ -18,28 +32,69 @@ import { z } from 'zod';
 export const PAIRED_PHONE_PROTOCOL_VERSION = 1;
 
 export {
+  DecisionChallengeSchema,
   DecisionMaterialSchema,
   PAIRED_PHONE_LIST_LIMIT,
-  PairedPhonePasskeySchema,
+  PHONE_STOP_ID_BYTES,
+  PasskeyAssertionSchema,
+  PasskeyRegistrationSchema,
+  PhoneDecisionOutcomeSchema,
+  PhoneDecisionOutcomesSchema,
+  PhoneStopIdSchema,
   RecentDecisionSchema,
+  RegistrationChallengeSchema,
   WaitingProposalSummarySchema,
+  type DecisionChallenge,
   type DecisionMaterial,
-  type PairedPhonePasskey,
+  type PasskeyAssertion,
+  type PasskeyRegistration,
+  type PhoneDecisionOutcome,
+  type PhoneDecisionOutcomes,
+  type PhoneStopId,
   type RecentDecision,
+  type RegistrationChallenge,
   type WaitingProposalSummary,
 };
 
 const version = z.literal(PAIRED_PHONE_PROTOCOL_VERSION);
 const RequestIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u);
 
-const RegisterPasskeySchema = PairedPhonePasskeySchema.extend({
+const RegisterPasskeySchema = PasskeyRegistrationSchema.extend({
   version,
   type: z.literal('register-passkey'),
   requestId: RequestIdSchema,
+  challengeId: PairedPhoneChallengeIdSchema,
+});
+
+const DecideSchema = z.strictObject({
+  version,
+  type: z.literal('decide'),
+  requestId: RequestIdSchema,
+  challengeId: PairedPhoneChallengeIdSchema,
+  assertion: PasskeyAssertionSchema.optional(),
 });
 
 const PhoneRequestSchema = z.discriminatedUnion('type', [
   RegisterPasskeySchema,
+  DecideSchema,
+  z.strictObject({
+    version,
+    type: z.literal('begin-passkey-registration'),
+    requestId: RequestIdSchema,
+  }),
+  z.strictObject({
+    version,
+    type: z.literal('begin-decision'),
+    requestId: RequestIdSchema,
+    actionId: ActionIdSchema,
+    outcome: PhoneDecisionOutcomeSchema,
+  }),
+  z.strictObject({
+    version,
+    type: z.literal('emergency-stop'),
+    requestId: RequestIdSchema,
+    stopId: PhoneStopIdSchema,
+  }),
   z.strictObject({
     version,
     type: z.literal('list-waiting-proposals'),
@@ -56,9 +111,11 @@ const PhoneRequestSchema = z.discriminatedUnion('type', [
 export type PhoneRequest = z.infer<typeof PhoneRequestSchema>;
 export type PhoneRequestType = PhoneRequest['type'];
 
-const PHONE_REQUEST_TYPES = new Set<string>(
-  PhoneRequestSchema.options.map((option) => option.shape.type.value),
+export const PHONE_REQUEST_TYPES: readonly PhoneRequestType[] = PhoneRequestSchema.options.map(
+  (option) => option.shape.type.value,
 );
+
+const KNOWN_PHONE_REQUEST_TYPES = new Set<string>(PHONE_REQUEST_TYPES);
 
 export const PAIRED_PHONE_ERROR_CODES = [
   'invalid-request',
@@ -66,6 +123,12 @@ export const PAIRED_PHONE_ERROR_CODES = [
   'unsupported-request',
   'not-found',
   'passkey-already-registered',
+  'passkey-missing',
+  'not-allowed',
+  'stale',
+  'challenge-rejected',
+  'assertion-rejected',
+  'clock-uncertain',
   'unavailable',
 ] as const;
 export type PairedPhoneErrorCode = (typeof PAIRED_PHONE_ERROR_CODES)[number];
@@ -78,6 +141,35 @@ const RuntimeMessageSchema = z.discriminatedUnion('type', [
     runtimeTokenHash: RelayTokenHashSchema,
   }),
   z.strictObject({ version, type: z.literal('passkey-registered'), requestId: RequestIdSchema }),
+  RegistrationChallengeSchema.extend({
+    version,
+    type: z.literal('passkey-registration-challenge'),
+    requestId: RequestIdSchema,
+  }),
+  DecisionChallengeSchema.extend({
+    version,
+    type: z.literal('decision-challenge'),
+    requestId: RequestIdSchema,
+  }),
+  z.strictObject({
+    version,
+    type: z.literal('decided'),
+    requestId: RequestIdSchema,
+    actionId: ActionIdSchema,
+    outcome: z.enum(['approved_once', 'rejected']),
+    title: DecisionMaterialSchema.shape.title,
+  }),
+  z.strictObject({
+    version,
+    type: z.literal('stopped'),
+    requestId: RequestIdSchema,
+    cancelled: z.number().int().min(0),
+  }),
+  z.strictObject({
+    version,
+    type: z.literal('already-stopped'),
+    requestId: RequestIdSchema,
+  }),
   z.strictObject({
     version,
     type: z.literal('waiting-proposals'),
@@ -90,6 +182,7 @@ const RuntimeMessageSchema = z.discriminatedUnion('type', [
     requestId: RequestIdSchema,
     actionId: ActionIdSchema,
     material: DecisionMaterialSchema,
+    outcomes: PhoneDecisionOutcomesSchema,
   }),
   z.strictObject({
     version,
@@ -105,6 +198,9 @@ const RuntimeMessageSchema = z.discriminatedUnion('type', [
   }),
 ]);
 export type RuntimeMessage = z.infer<typeof RuntimeMessageSchema>;
+
+export const RUNTIME_MESSAGE_TYPES: readonly RuntimeMessage['type'][] =
+  RuntimeMessageSchema.options.map((option) => option.shape.type.value);
 
 type Json = { readonly kind: 'json'; readonly value: unknown } | { readonly kind: 'invalid' };
 
@@ -143,7 +239,10 @@ export const parsePhoneRequest = (text: string): PhoneRequestParse => {
   if (envelope.data.version !== PAIRED_PHONE_PROTOCOL_VERSION) {
     return { kind: 'refusal', code: 'unsupported-version', requestId };
   }
-  if (typeof envelope.data.type !== 'string' || !PHONE_REQUEST_TYPES.has(envelope.data.type)) {
+  if (
+    typeof envelope.data.type !== 'string' ||
+    !KNOWN_PHONE_REQUEST_TYPES.has(envelope.data.type)
+  ) {
     return { kind: 'refusal', code: 'unsupported-request', requestId };
   }
   const request = PhoneRequestSchema.safeParse(json.value);

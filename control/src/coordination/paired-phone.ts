@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import { Effect } from 'effect';
+import { readActionRow, readStoredPlan } from '../actions/assembly.js';
 import {
   listActiveProposalAssignmentsForHuman,
   listRecentProposalDecisionsForHuman,
@@ -11,6 +12,8 @@ import { DecisionMaterialSchema, type DecisionMaterial } from '../authority/prop
 import type { AuditRecordInput } from '../audit/index.js';
 import {
   PAIRED_PHONE_LIST_LIMIT,
+  type OpenedProposal,
+  type PhoneDecisionOutcomes,
   type RecentDecision,
   type WaitingProposalSummary,
 } from '../contracts/paired-phone.js';
@@ -28,7 +31,6 @@ import {
   readRelaySecretEffect,
   readRelaySettings,
   recordPairedPhoneContact,
-  recordPairedPhonePasskey,
   recordRelaySecretEffectIntent,
   renamePairedPhone,
   revokePairedPhone,
@@ -38,6 +40,8 @@ import {
 import {
   MAXIMUM_OPEN_PAIRED_PHONES,
   MessagingChannelIdSchema,
+  messagingDecisionOffer,
+  messagingOfferOutcomes,
   MessagingSecretEffectIdSchema,
   RelayCredentialHandleSchema,
   type MessagingChannelId,
@@ -46,7 +50,6 @@ import {
   type PairedPhoneDeviceTokenHash,
   type PairedPhoneKey,
   type PairedPhoneName,
-  type PairedPhonePasskey,
   type RelayAdmission,
   type RelayCredentialHandle,
   type RelayEndpoint,
@@ -100,10 +103,6 @@ export type PairedPhoneChangeResult =
   | { readonly kind: 'changed'; readonly channel: PairedPhoneChannel }
   | { readonly kind: 'not_active' | 'unknown' };
 
-export type PairedPhonePasskeyResult =
-  | PairedPhoneChangeResult
-  | { readonly kind: 'passkey_already_registered' };
-
 export type PhoneRead<A> =
   | { readonly kind: 'read'; readonly value: A }
   | { readonly kind: 'not-found' | 'relay-disabled' | 'unavailable' };
@@ -115,7 +114,7 @@ export interface PairedPhoneReadPort {
   readonly readDecisionMaterial: (input: {
     readonly channelId: MessagingChannelId;
     readonly actionId: string;
-  }) => Effect.Effect<PhoneRead<DecisionMaterial>, StorageTransactionError>;
+  }) => Effect.Effect<PhoneRead<OpenedProposal>, StorageTransactionError>;
   readonly listRecentDecisions: (input: {
     readonly channelId: MessagingChannelId;
   }) => Effect.Effect<PhoneRead<readonly RecentDecision[]>, StorageTransactionError>;
@@ -162,10 +161,6 @@ export interface PairedPhonePrograms extends PairedPhoneReadPort {
     readonly humanId: HumanId;
     readonly channelId: MessagingChannelId;
   }) => Effect.Effect<PairedPhoneChangeResult, StorageTransactionError>;
-  readonly registerPasskey: (input: {
-    readonly channelId: MessagingChannelId;
-    readonly passkey: PairedPhonePasskey;
-  }) => Effect.Effect<PairedPhonePasskeyResult, StorageTransactionError>;
   readonly recordContact: (input: {
     readonly channelId: MessagingChannelId;
     readonly contactedAt: string;
@@ -442,6 +437,26 @@ export const makePairedPhonePrograms = (
     | { readonly kind: 'malformed' } => {
     const parsed = DecisionMaterialSchema.safeParse(material);
     return parsed.success ? { kind: 'material', material: parsed.data } : { kind: 'malformed' };
+  };
+
+  const offeredOutcomes = (
+    context: TransactionContext,
+    phone: PairedPhoneChannel,
+    actionId: string,
+  ): PhoneDecisionOutcomes => {
+    if (phone.status.state !== 'active') return [];
+    const action = readActionRow(context, access, actionId);
+    const plan = action === null ? null : readStoredPlan(context, access, action.record.planId);
+    if (plan === null) return [];
+    return [
+      ...messagingOfferOutcomes(
+        messagingDecisionOffer({
+          settings: phone.status.settings,
+          worstCaseNotional: plan.effectFacts.worstCaseNotional,
+          showsEveryTermsLine: true,
+        }),
+      ),
+    ];
   };
 
   const enableRelay: PairedPhonePrograms['enableRelay'] = ({ humanId, endpoint, admission }) =>
@@ -742,28 +757,6 @@ export const makePairedPhonePrograms = (
         MESSAGING_AUDIT_EVENTS.phoneRenamed,
       ),
     revokePhone,
-    registerPasskey: ({ channelId, passkey }) =>
-      runSingleOwnerWrite({
-        requireTrustedTime: false,
-        write: (context, { recordedAt, appendAudit }): PairedPhonePasskeyResult => {
-          const channel = readPairedPhoneChannel(context, { access, channelId });
-          if (channel === null) return { kind: 'unknown' };
-          if (channel.status.state !== 'active') return { kind: 'not_active' };
-          if (channel.status.passkey !== null) return { kind: 'passkey_already_registered' };
-          const changed = recordPairedPhonePasskey(context, {
-            access,
-            channel,
-            passkey,
-            recordedAt,
-          });
-          phoneAudit(appendAudit, context, {
-            eventType: MESSAGING_AUDIT_EVENTS.phonePasskeyRegistered,
-            channel: changed,
-            recordedAt,
-          });
-          return { kind: 'changed', channel: changed };
-        },
-      }),
     recordContact: ({ channelId, contactedAt }) =>
       resource.write((context) =>
         Effect.sync(() => recordPairedPhoneContact(context, { access, channelId, contactedAt })),
@@ -821,7 +814,13 @@ export const makePairedPhonePrograms = (
         }
         const read = materialOf(assignment.material);
         return read.kind === 'material'
-          ? { kind: 'read', value: read.material }
+          ? {
+              kind: 'read',
+              value: {
+                material: read.material,
+                outcomes: offeredOutcomes(context, phone, actionId),
+              },
+            }
           : { kind: 'unavailable' };
       }),
     listRecentDecisions: ({ channelId }) =>

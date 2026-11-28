@@ -11,6 +11,8 @@ import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../../identity/inde
 import type { TransactionContext } from '../../resources/index.js';
 import type { ControlChangeProposalV2, ControlChangeRequest } from '../control-changes/index.js';
 import { ControlChangeAcceptanceRejected } from '../decisions/assembly.js';
+import { readPairedPhoneChannel } from '../messaging/assembly.js';
+import { MessagingChannelIdSchema, type MessagingChannelId } from '../messaging/index.js';
 import {
   EMERGENCY_CAPABILITIES,
   EMERGENCY_SELF_PRINCIPAL_KINDS,
@@ -68,7 +70,7 @@ const grantsTable = 'stendar_authority_emergency_grants';
 const selfStopSettingsTable = 'stendar_authority_self_stop_settings';
 
 const EMERGENCY_EVENTS = ['stop', 'resume'] as const;
-const AUTHORITY_SOURCES = ['derived_self_stop', 'emergency_grant'] as const;
+const AUTHORITY_SOURCES = ['derived_self_stop', 'emergency_grant', 'paired_phone'] as const;
 const GRANT_STATUSES = ['active', 'revoked'] as const;
 const SCOPE_KINDS = EmergencyScopeSchema.options.map((option) => option.shape.kind.value);
 const PRINCIPAL_KINDS = ['human', ...EMERGENCY_SELF_PRINCIPAL_KINDS] as const;
@@ -103,6 +105,7 @@ export const EMERGENCY_PERSISTENCE_DEFINITIONS: readonly EmergencyPersistenceDef
       `actor_id TEXT NOT NULL CHECK ${safeTokenCheck('actor_id')}`,
       `authority_source TEXT NOT NULL CHECK (authority_source IN (${sqlList(AUTHORITY_SOURCES)}))`,
       `emergency_grant_id TEXT REFERENCES ${grantsTable} (id) CHECK (emergency_grant_id IS NULL OR ${generatedIdCheck('emergency_grant_id', 'emg')})`,
+      `messaging_channel_id TEXT CHECK (messaging_channel_id IS NULL OR ${generatedIdCheck('messaging_channel_id', 'mch')})`,
       `principal_kind TEXT NOT NULL CHECK (principal_kind IN (${sqlList(PRINCIPAL_KINDS)}))`,
       `principal_id TEXT NOT NULL CHECK ${safeTokenCheck('principal_id')}`,
       `workspace_id TEXT NOT NULL CHECK ${safeTokenCheck('workspace_id')}`,
@@ -112,7 +115,7 @@ export const EMERGENCY_PERSISTENCE_DEFINITIONS: readonly EmergencyPersistenceDef
       `caller_request_id TEXT NOT NULL CHECK ${safeTokenCheck('caller_request_id')}`,
       `recorded_at TEXT NOT NULL CHECK ${timestampCheck('recorded_at')}`,
       'CHECK (principal_kind = actor_kind AND principal_id = actor_id)',
-      "CHECK ((authority_source = 'derived_self_stop' AND emergency_grant_id IS NULL AND event = 'stop' AND actor_kind <> 'human' AND scope_kind = 'self' AND scope_key = 'self:' || actor_kind || ':' || actor_id) OR (authority_source = 'emergency_grant' AND emergency_grant_id IS NOT NULL AND actor_kind = 'human'))",
+      "CHECK ((authority_source = 'derived_self_stop' AND emergency_grant_id IS NULL AND messaging_channel_id IS NULL AND event = 'stop' AND actor_kind <> 'human' AND scope_kind = 'self' AND scope_key = 'self:' || actor_kind || ':' || actor_id) OR (authority_source = 'emergency_grant' AND emergency_grant_id IS NOT NULL AND messaging_channel_id IS NULL AND actor_kind = 'human') OR (authority_source = 'paired_phone' AND emergency_grant_id IS NULL AND messaging_channel_id IS NOT NULL AND event = 'stop' AND actor_kind = 'human' AND scope_kind = 'global'))",
       'UNIQUE (principal_kind, principal_id, workspace_id, operation_contract_digest, idempotency_key)',
     ]),
   },
@@ -156,7 +159,8 @@ export const EMERGENCY_PERSISTENCE_DEFINITIONS: readonly EmergencyPersistenceDef
 
 export type EmergencyEventAuthority =
   | { readonly kind: 'derived_self_stop' }
-  | { readonly kind: 'emergency_grant'; readonly grantId: EmergencyGrantId };
+  | { readonly kind: 'emergency_grant'; readonly grantId: EmergencyGrantId }
+  | { readonly kind: 'paired_phone'; readonly messagingChannelId: MessagingChannelId };
 
 export type StopAuthority = EmergencyEventAuthority | { readonly kind: 'none' };
 
@@ -298,6 +302,7 @@ const storedEventSchema = storedScopeSchema.extend({
     .string()
     .regex(/^emg_[0-9a-f]{32}$/u)
     .nullable(),
+  messaging_channel_id: MessagingChannelIdSchema.nullable(),
   workspace_id: safeToken,
   operation_contract_digest: storedDigest,
   idempotency_key: safeToken,
@@ -350,13 +355,18 @@ const storedAuthority = (
   stored: z.infer<typeof storedEventSchema>,
 ): EmergencyEventAuthority | undefined => {
   const grantId = stored.emergency_grant_id;
+  const channelId = stored.messaging_channel_id;
   switch (stored.authority_source) {
     case 'derived_self_stop':
-      return grantId === null ? { kind: 'derived_self_stop' } : undefined;
+      return grantId === null && channelId === null ? { kind: 'derived_self_stop' } : undefined;
     case 'emergency_grant':
-      return grantId === null
+      return grantId === null || channelId !== null
         ? undefined
         : { kind: 'emergency_grant', grantId: emergencyGrantId(grantId) };
+    case 'paired_phone':
+      return grantId !== null || channelId === null
+        ? undefined
+        : { kind: 'paired_phone', messagingChannelId: channelId };
     default: {
       const unreachable: never = stored.authority_source;
       throw new TypeError(`unknown emergency authority ${String(unreachable)}`);
@@ -408,7 +418,7 @@ const grantFromRow = (row: Row): EmergencyGrant => {
 };
 
 const eventColumns =
-  'id, sequence, event, scope_kind, scope_key, scope_json, actor_kind, actor_id, authority_source, emergency_grant_id, principal_kind, principal_id, workspace_id, operation_contract_digest, idempotency_key, intent_digest, caller_request_id, recorded_at';
+  'id, sequence, event, scope_kind, scope_key, scope_json, actor_kind, actor_id, authority_source, emergency_grant_id, messaging_channel_id, principal_kind, principal_id, workspace_id, operation_contract_digest, idempotency_key, intent_digest, caller_request_id, recorded_at';
 
 const grantColumns =
   'id, holder_human_id, capability, scope_kind, scope_key, scope_json, accepted_request_id, status, recorded_at';
@@ -448,7 +458,7 @@ const insertEvent = (
   const { scope, actor, authority, idempotency } = event;
   access.execute(
     context,
-    `INSERT INTO ${restrictionsTable} (${eventColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO ${restrictionsTable} (${eventColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       event.id,
       event.sequence,
@@ -460,6 +470,7 @@ const insertEvent = (
       actor.principalId,
       authority.kind,
       authority.kind === 'emergency_grant' ? authority.grantId : null,
+      authority.kind === 'paired_phone' ? authority.messagingChannelId : null,
       actor.principalKind,
       actor.principalId,
       idempotency.workspaceId,
@@ -618,7 +629,7 @@ export const resolveStopAuthority = (
   return grant === undefined ? { kind: 'none' } : { kind: 'emergency_grant', grantId: grant.id };
 };
 
-const authorityHolds = (
+export const stopAuthorityHolds = (
   context: TransactionContext,
   access: EmergencyPersistenceAccess,
   input: {
@@ -639,6 +650,19 @@ const authorityHolds = (
           capability: 'stop',
           scope: input.scope,
         }).some((grant) => grant.id === grantId)
+      );
+    }
+    case 'paired_phone': {
+      const phone = readPairedPhoneChannel(context, {
+        access,
+        channelId: input.authority.messagingChannelId,
+      });
+      return (
+        input.actor.principalKind === 'human' &&
+        input.scope.kind === 'global' &&
+        phone !== null &&
+        phone.humanId === input.actor.principalId &&
+        phone.status.state === 'active'
       );
     }
     default: {
@@ -672,6 +696,49 @@ export const lookupEmergencyEvent = (
   return row === undefined ? null : eventFromRow(row);
 };
 
+const latestResumeForScope = (
+  context: TransactionContext,
+  access: EmergencyPersistenceAccess,
+  scopeKey: string,
+): EmergencyEvent | null => {
+  const row = access.queryRows(
+    context,
+    `SELECT ${eventColumns} FROM ${restrictionsTable} WHERE scope_key = ? AND event = 'resume' ORDER BY sequence DESC LIMIT 1`,
+    [scopeKey],
+  )[0];
+  return row === undefined ? null : eventFromRow(row);
+};
+
+const stopIdempotencyKey = (
+  context: TransactionContext,
+  access: EmergencyPersistenceAccess,
+  input: { readonly scopeKey: string; readonly idempotencyKey: string },
+): string => {
+  const resumed = latestResumeForScope(context, access, input.scopeKey);
+  return resumed === null
+    ? input.idempotencyKey
+    : canonicalJsonSha256({ idempotencyKey: input.idempotencyKey, resumedBy: resumed.id });
+};
+
+export const lookupStopEvent = (
+  context: TransactionContext,
+  input: {
+    readonly access: EmergencyPersistenceAccess;
+    readonly principal: EmergencyPrincipal;
+    readonly scope: EmergencyScope;
+    readonly workspaceId: string;
+    readonly operationContractDigest: string;
+    readonly idempotencyKey: string;
+  },
+): EmergencyEvent | null =>
+  lookupEmergencyEvent(context, {
+    ...input,
+    idempotencyKey: stopIdempotencyKey(context, input.access, {
+      scopeKey: emergencyScopeKey(input.scope),
+      idempotencyKey: input.idempotencyKey,
+    }),
+  });
+
 export const recordStopEvent = (
   context: TransactionContext,
   input: {
@@ -685,7 +752,7 @@ export const recordStopEvent = (
 ): EmergencyRestriction => {
   const { access, scope, actor, authority, idempotency } = input;
   const scopeKey = emergencyScopeKey(scope);
-  if (!authorityHolds(context, access, { actor, scope, authority })) {
+  if (!stopAuthorityHolds(context, access, { actor, scope, authority })) {
     throw new EmergencyStopAuthorityError({ scopeKey });
   }
   const restriction: EmergencyRestriction = {
@@ -696,7 +763,14 @@ export const recordStopEvent = (
     scopeKey,
     actor,
     authority,
-    idempotency: { ...idempotency, intentDigest: canonicalJsonSha256({ scopeKey }) },
+    idempotency: {
+      ...idempotency,
+      idempotencyKey: stopIdempotencyKey(context, access, {
+        scopeKey,
+        idempotencyKey: idempotency.idempotencyKey,
+      }),
+      intentDigest: canonicalJsonSha256({ scopeKey }),
+    },
     recordedAt: input.recordedAt,
   };
   insertEvent(context, access, restriction);

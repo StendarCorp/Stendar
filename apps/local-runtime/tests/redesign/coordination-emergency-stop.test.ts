@@ -9,7 +9,10 @@ import {
 } from '@stendar/control/actions/assembly';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
 import { controlChangeRequestId } from '@stendar/control/authority/control-changes';
-import { applyAcceptedEmergencyAuthority } from '@stendar/control/authority/emergency/assembly';
+import {
+  applyAcceptedEmergencyAuthority,
+  resumeScope,
+} from '@stendar/control/authority/emergency/assembly';
 import type { EmergencyScope } from '@stendar/control/authority/emergency';
 import type { DecisionMaterialBuilder } from '@stendar/control/authority/proposals';
 import {
@@ -335,6 +338,56 @@ const createStandingGrant = async (harness: FinancialHarness) => {
     [requestId],
   );
   return standingAuthorizationId(String(rows[0]?.id));
+};
+
+const grantHumanResume = (harness: FinancialHarness, scope: EmergencyScope) =>
+  harness.write((context) =>
+    applyAcceptedEmergencyAuthority(context, {
+      appendAudit: () => undefined,
+      access: harness.access,
+      humanId: enrolledHuman,
+      recordedAt: iso(financialStart),
+      request: {
+        id: controlChangeRequestId(`ccr_${'3'.repeat(32)}`),
+        requester: { kind: 'human', id: 'human-1' },
+        workspaceId: 'default',
+        category: 'execution_controls',
+        proposal: { kind: 'grant_emergency_authority', capability: 'resume', scope },
+        revisionDigest: 'ab'.repeat(32),
+        disclosureDigest: 'cd'.repeat(32),
+        expiresAt: iso(financialStart + day),
+        state: 'accepted',
+        pendingReason: null,
+        decisionEpoch: 1,
+        recordVersion: 2,
+        callerRequestId: 'caller-emergency-resume-grant-1',
+        assignment: null,
+      },
+    }),
+  );
+
+const resume = async (
+  harness: FinancialHarness,
+  scope: EmergencyScope,
+  idempotencyKey: string,
+): Promise<void> => {
+  await grantHumanResume(harness, scope);
+  const result = await harness.write((context) =>
+    resumeScope(context, {
+      access: harness.access,
+      principal: { principalKind: 'human', principalId: enrolledHuman },
+      scope,
+      idempotency: {
+        workspaceId: 'default',
+        operationContractDigest,
+        idempotencyKey,
+        callerRequestId: `caller-${idempotencyKey}`,
+      },
+      recordedAt: iso(financialStart),
+      appendAudit: () => undefined,
+    }),
+  );
+  if (result.kind !== 'resumed') throw new Error(`expected a resume ${result.kind}`);
 };
 
 const grantHumanStop = (harness: FinancialHarness, scope: EmergencyScope) =>
@@ -899,6 +952,36 @@ describe('emergency stop transition', () => {
         replayed: true,
       });
       expect(await durableState(harness)).toStrictEqual(written);
+    });
+  });
+
+  it('stops again on a key the person already resumed instead of replaying the resumed restriction', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await grantHumanStop(harness, globalScope);
+      const input = stopInput(human, globalScope, 'stop-key-1');
+      const first = await stop(harness, input);
+      if (first.kind !== 'stopped') throw new Error(`expected a stop ${first.kind}`);
+      await resume(harness, globalScope, 'resume-key-1');
+      const waiting = await pendingAction(harness);
+
+      const again = await stop(harness, input);
+
+      expect(again).toMatchObject({
+        kind: 'stopped',
+        cancelledActionIds: [waiting.record.id],
+        replayed: false,
+      });
+      if (again.kind !== 'stopped') throw new Error(`expected a stop ${again.kind}`);
+      expect(again.restriction.id).not.toBe(first.restriction.id);
+      expect((await restrictionRows(harness)).map((row) => row.event)).toStrictEqual([
+        'stop',
+        'resume',
+        'stop',
+      ]);
+      expect(await actionRecord(harness, waiting.record.id)).toMatchObject({
+        state: 'cancelled',
+        terminal_cause: 'emergency_stop',
+      });
     });
   });
 

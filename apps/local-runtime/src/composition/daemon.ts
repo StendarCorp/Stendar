@@ -83,6 +83,7 @@ import {
 } from '@stendar/control/authority/messaging';
 import {
   MESSAGING_PERSISTENCE_DEFINITIONS,
+  PAIRED_PHONE_CHALLENGE_PERSISTENCE_DEFINITIONS,
   RELAY_SETTINGS_PERSISTENCE_DEFINITIONS,
 } from '@stendar/control/authority/messaging/assembly';
 import {
@@ -455,6 +456,7 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...CARD_APPROVAL_PERSISTENCE_DEFINITIONS,
   ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
   ...RELAY_SETTINGS_PERSISTENCE_DEFINITIONS,
+  ...PAIRED_PHONE_CHALLENGE_PERSISTENCE_DEFINITIONS,
 ];
 
 export const productionMigrationDefinitions = (
@@ -1586,7 +1588,7 @@ export const productionDaemon = (
     });
     const relayContext = yield* Effect.context();
     const relayLinks = makeRelayLinks({
-      programs: pairedPhonePrograms,
+      programs: { ...pairedPhonePrograms, ...coordination.pairedPhoneDecisions },
       transport: input.relayTransport ?? webSocketRelayTransport,
       loadStaticKey: () => custody.relayStaticKey(),
       now: () => Effect.runSyncWith(relayContext)(clocks.disclosed.wallClockNow()),

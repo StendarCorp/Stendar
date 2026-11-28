@@ -139,6 +139,14 @@ const rejected = [
     'export const list = (value: unknown): readonly string[] | undefined => {\n  const parsed = Schema.safeParse(value);\n  if (parsed.success) return parsed.data;\n};',
   ],
   [
+    'a safeParse success joined with another test whose alternative is undefined',
+    'export const list = (value: unknown, open: boolean): readonly string[] | undefined => {\n  const parsed = Schema.safeParse(value);\n  return open && parsed.success ? parsed.data : undefined;\n};',
+  ],
+  [
+    'a safeParse success joined with another test whose fall-through returns an empty list',
+    'export const list = (value: unknown, open: boolean): readonly string[] => {\n  const parsed = Schema.safeParse(value);\n  if (parsed.success && open) return parsed.data;\n  return [];\n};',
+  ],
+  [
     'a failed safeParse whose nested branch returns an empty list',
     "export const list = (value: unknown, strict: boolean): readonly string[] => {\n  const parsed = Schema.safeParse(value);\n  if (!parsed.success) {\n    if (strict) return ['unknown'];\n    return [];\n  }\n  return parsed.data;\n};",
   ],

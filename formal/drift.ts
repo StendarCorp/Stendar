@@ -16,6 +16,7 @@ export const MODELLED_PATHS = [
   'control/src/coordination/expiry.ts',
   'control/src/coordination/financial-support.ts',
   'control/src/coordination/outcome-recording.ts',
+  'control/src/coordination/paired-phone-decision.ts',
   'control/src/coordination/proposal-acceptance.ts',
   'control/src/coordination/proposal-decision.ts',
   'control/src/coordination/reconciliation.ts',

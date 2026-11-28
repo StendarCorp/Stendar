@@ -26,6 +26,7 @@ import {
   financialAuditRecord,
   financialNow,
   type FinancialCoordinationDependencies,
+  type TrustedFinancialNow,
 } from './financial-support.js';
 
 export type ExpiryResult =
@@ -50,8 +51,7 @@ interface StepInput {
   readonly dependencies: FinancialCoordinationDependencies;
   readonly appendAudit: AppendAudit;
   readonly observed: ActionRow;
-  readonly nowMilliseconds: number;
-  readonly recordedAt: string;
+  readonly now: TrustedFinancialNow;
 }
 
 const KERNEL_ACTOR = 'kernel';
@@ -93,11 +93,11 @@ const unchangedSince = (current: ActionRow | null, observed: ActionRow): current
 
 const endOnContext = (context: TransactionContext, input: StepInput): Step => {
   const { access } = input.dependencies;
-  const { recordedAt } = input;
+  const { recordedAt } = input.now;
   const action = readActionRow(context, access, input.observed.record.id);
   if (!unchangedSince(action, input.observed)) return 'skipped';
   const plan = storedPlanOf(context, input.dependencies, action);
-  const ending = dueEnding(action, plan, input.nowMilliseconds);
+  const ending = dueEnding(action, plan, input.now.nowMilliseconds);
   if (ending === null) return 'skipped';
   const actionId = action.record.id;
   transitionAction(context, {
@@ -166,7 +166,7 @@ const allowOnContext = (context: TransactionContext, input: StepInput): Step => 
     grantId: grant.id,
     uncertainty: grant.document.uncertainty,
     uncertainSince: Date.parse(submission.createdAt),
-    now: input.nowMilliseconds,
+    now: input.now.nowMilliseconds,
   });
   if (!allowance.applied) return 'skipped';
   input.appendAudit(
@@ -181,7 +181,7 @@ const allowOnContext = (context: TransactionContext, input: StepInput): Step => 
         notional: reservation.notional,
       },
       executionPosture: action.executionPosture,
-      recordedAt: input.recordedAt,
+      recordedAt: input.now.recordedAt,
     }),
   );
   return 'applied';
@@ -229,8 +229,7 @@ export const makeExpiry = (dependencies: FinancialCoordinationDependencies): Exp
               dependencies,
               appendAudit,
               observed,
-              nowMilliseconds: now.nowMilliseconds,
-              recordedAt: now.recordedAt,
+              now,
             }),
           catch: asStorageError,
         });

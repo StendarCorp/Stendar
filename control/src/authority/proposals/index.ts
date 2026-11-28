@@ -11,8 +11,9 @@ import { canonicalJsonSha256, type EffectFacts } from '../../contracts/index.js'
 import { humanId, type HumanId } from '../../identity/index.js';
 import type {
   MessagingChannelId,
-  MessagingDecidingChannelKind,
+  MessagingReferenceChannelKind,
   MessagingReferenceId,
+  PairedPhoneName,
 } from '../messaging/index.js';
 import type { RouteFallback } from '../index.js';
 
@@ -29,6 +30,7 @@ export type ProposalApprovalDeadline =
 export const PROPOSAL_DECISION_PROOF_KINDS = [
   'session',
   'messaging',
+  'paired_device',
 ] as const satisfies readonly ProposalDecisionProof['kind'][];
 
 export type ProposalDecisionProof =
@@ -40,9 +42,16 @@ export type ProposalDecisionProof =
   | {
       readonly kind: 'messaging';
       readonly messagingChannelId: MessagingChannelId;
-      readonly channelKind: MessagingDecidingChannelKind;
+      readonly channelKind: MessagingReferenceChannelKind;
       readonly referenceId: MessagingReferenceId;
       readonly methodClass: 'messaging-activation';
+    }
+  | {
+      readonly kind: 'paired_device';
+      readonly messagingChannelId: MessagingChannelId;
+      readonly phoneName: PairedPhoneName;
+      readonly passkeyCredentialId: string | null;
+      readonly methodClass: 'paired-device';
     }
   | {
       readonly kind: 'agent_app_card';

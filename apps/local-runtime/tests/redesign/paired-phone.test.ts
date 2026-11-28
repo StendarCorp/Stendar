@@ -1,4 +1,3 @@
-import { generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,12 +7,14 @@ import {
   AUDIT_PERSISTENCE_DEFINITIONS,
   makeAuditPersistence,
 } from '@stendar/control/audit/assembly';
+import { ACTIONS_PERSISTENCE_DEFINITIONS } from '@stendar/control/actions/assembly';
 import type { AuditRecord } from '@stendar/control/audit';
 import { humanId } from '@stendar/control/identity';
 import { LIFECYCLE_PERSISTENCE_DEFINITIONS } from '@stendar/control/lifecycle/assembly';
 import {
   MESSAGING_AUDIT_EVENTS,
   MESSAGING_PERSISTENCE_DEFINITIONS,
+  PAIRED_PHONE_CHALLENGE_PERSISTENCE_DEFINITIONS,
   RELAY_SETTINGS_PERSISTENCE_DEFINITIONS,
   changeMessagingDecisionSettings,
   incrementMessagingRefusedTaps,
@@ -63,7 +64,6 @@ import {
   openSqliteProductDatabase,
   type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
-import { matching } from '../../../../tests/matchers.js';
 
 const directories: string[] = [];
 const human = humanId('human-1');
@@ -143,9 +143,11 @@ const withOwner = async <A>(operation: (owner: Owner) => Promise<A>): Promise<A>
               ...LIFECYCLE_PERSISTENCE_DEFINITIONS,
               ...AUDIT_PERSISTENCE_DEFINITIONS,
               ...MESSAGING_PERSISTENCE_DEFINITIONS,
+              ...PAIRED_PHONE_CHALLENGE_PERSISTENCE_DEFINITIONS,
               ...RELAY_SETTINGS_PERSISTENCE_DEFINITIONS,
               ...PROPOSAL_ASSIGNMENT_PERSISTENCE_DEFINITIONS,
               ...PROPOSAL_DECISION_PERSISTENCE_DEFINITIONS,
+              ...ACTIONS_PERSISTENCE_DEFINITIONS,
             ]) {
               access.execute(context, definition.createStatement);
             }
@@ -405,57 +407,6 @@ describe('paired phone records', () => {
       );
 
       expect(changed.status).toMatchObject({ state: 'active', settings });
-    });
-  });
-
-  const passkeyFor = (seed: number) => ({
-    credentialId: Buffer.from([seed, seed + 1, seed + 2]).toString('base64url'),
-    publicKey: generateKeyPairSync('ec', { namedCurve: 'P-256' })
-      .publicKey.export({ type: 'spki', format: 'der' })
-      .toString('base64url'),
-    algorithm: -7,
-    origin: 'https://relay.example.test',
-  });
-
-  it('records a passkey on the phone and refuses a passkey for a revoked phone', async () => {
-    await withOwner(async (owner) => {
-      const channelId = await pairedChannel(owner);
-      const passkey = passkeyFor(1);
-
-      await expect(
-        run(owner.programs.registerPasskey({ channelId, passkey })),
-      ).resolves.toMatchObject({
-        kind: 'changed',
-        channel: { status: { passkey: { ...passkey, registeredAt: matching.any(String) } } },
-      });
-      await run(owner.programs.revokePhone({ humanId: human, channelId }));
-      await expect(run(owner.programs.registerPasskey({ channelId, passkey }))).resolves.toEqual({
-        kind: 'not_active',
-      });
-    });
-  });
-
-  it('refuses a second passkey for a phone that already holds one, keeps the first, and audits one registration', async () => {
-    await withOwner(async (owner) => {
-      const channelId = await pairedChannel(owner);
-      const first = passkeyFor(1);
-
-      await run(owner.programs.registerPasskey({ channelId, passkey: first }));
-      await expect(
-        run(owner.programs.registerPasskey({ channelId, passkey: passkeyFor(9) })),
-      ).resolves.toEqual({ kind: 'passkey_already_registered' });
-
-      const channel = await run(
-        owner.resource.read((context) =>
-          Effect.sync(() => readPairedPhoneChannel(context, { access: owner.access, channelId })),
-        ),
-      );
-      expect(channel?.status).toMatchObject({ passkey: first });
-      expect(
-        (await owner.auditRecords()).filter(
-          (record) => record.eventType === 'messaging.paired-phone.passkey-registered',
-        ),
-      ).toHaveLength(1);
     });
   });
 
@@ -797,7 +748,10 @@ describe('what a paired phone reads', () => {
 
       await expect(
         run(owner.programs.readDecisionMaterial({ channelId, actionId: actionId('1') })),
-      ).resolves.toEqual({ kind: 'read', value: material('Buy 0.01 BTC') });
+      ).resolves.toEqual({
+        kind: 'read',
+        value: { material: material('Buy 0.01 BTC'), outcomes: [] },
+      });
       await expect(
         run(owner.programs.readDecisionMaterial({ channelId, actionId: actionId('2') })),
       ).resolves.toEqual({ kind: 'not-found' });

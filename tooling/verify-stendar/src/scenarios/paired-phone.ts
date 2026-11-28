@@ -1,4 +1,9 @@
-import type { PairingCode } from '@stendar/paired-phone-protocol';
+import { randomBytes } from 'node:crypto';
+import {
+  PHONE_STOP_ID_BYTES,
+  PhoneStopIdSchema,
+  type PairingCode,
+} from '@stendar/paired-phone-protocol';
 import { RELAY_REFUSAL_CLOSE_CODES } from '@stendar/relay-protocol';
 import { z } from 'zod';
 
@@ -31,6 +36,10 @@ export const pairedPhoneInvariants = [
   'paired-phone-pairing-needs-a-terminal',
   'paired-phone-paired-at-terminal',
   'paired-phone-listed-and-served',
+  'paired-phone-approval-needs-a-passkey',
+  'paired-phone-passkey-verified-not-taken-on-trust',
+  'paired-phone-stops-everything-under-notify',
+  'paired-phone-settings-raised-at-the-terminal',
   'paired-phone-renamed',
   'paired-phone-revoked',
   'paired-phone-pairing-declined',
@@ -46,13 +55,18 @@ const artifacts = {
   phoneRequest: 'paired-phone-06-phone-request.json',
   statusAfterPairing: 'paired-phone-07-status-after-pairing.json',
   devices: 'paired-phone-08-devices.json',
-  rename: 'paired-phone-09-rename.json',
-  statusAfterRename: 'paired-phone-10-status-after-rename.json',
-  revoke: 'paired-phone-11-revoke.json',
-  afterRevoke: 'paired-phone-12-after-revoke.json',
-  declined: 'paired-phone-13-declined-pairing.json',
-  disable: 'paired-phone-14-disable.json',
-  statusAfterDisable: 'paired-phone-15-status-after-disable.json',
+  decisionWithoutPasskey: 'paired-phone-09-decision-without-passkey.json',
+  passkeyNotTakenOnTrust: 'paired-phone-10-passkey-not-taken-on-trust.json',
+  phoneStop: 'paired-phone-11-phone-stop.json',
+  afterPhoneStop: 'paired-phone-12-after-phone-stop.json',
+  phoneSettings: 'paired-phone-13-phone-decision-settings.json',
+  rename: 'paired-phone-14-rename.json',
+  statusAfterRename: 'paired-phone-15-status-after-rename.json',
+  revoke: 'paired-phone-16-revoke.json',
+  afterRevoke: 'paired-phone-17-after-revoke.json',
+  declined: 'paired-phone-18-declined-pairing.json',
+  disable: 'paired-phone-19-disable.json',
+  statusAfterDisable: 'paired-phone-20-status-after-disable.json',
 } as const;
 
 const firstPhoneName = 'Verifier phone';
@@ -128,6 +142,16 @@ const commandFailedSchema = z
   .object({ kind: z.literal('command-failed'), code: z.string().min(1) })
   .loose();
 const disabledSchema = z.object({ kind: z.enum(['disabled', 'already_disabled']) }).loose();
+const phoneSettingsSchema = z
+  .object({
+    kind: z.string().min(1),
+    cap: z
+      .object({ kind: z.string().min(1), amount: z.string().min(1).optional() })
+      .loose()
+      .optional(),
+  })
+  .loose();
+
 const devicesSchema = z
   .object({
     kind: z.literal('devices'),
@@ -138,6 +162,8 @@ const devicesSchema = z
           channelKind: z.literal('paired-phone'),
           state: z.string().min(1),
           name: z.string().min(1),
+          passkeyRegistered: z.boolean(),
+          decisionSettings: phoneSettingsSchema.optional(),
         })
         .loose(),
     ),
@@ -560,6 +586,138 @@ const servedFailures = (input: {
   ];
 };
 
+const unverifiablePasskeyField = 'AAEC';
+
+const registrationChallengeId = (answer: PhoneMessage): string | undefined =>
+  answer.kind === 'message' && answer.message.type === 'passkey-registration-challenge'
+    ? answer.message.challengeId
+    : undefined;
+
+const phoneErrorCode = (answer: PhoneMessage): string =>
+  answer.kind === 'message' && answer.message.type === 'error'
+    ? answer.message.code
+    : `${answer.kind}:${answer.kind === 'message' ? answer.message.type : 'none'}`;
+
+const stoppedCancelled = (answer: PhoneMessage): number | undefined =>
+  answer.kind === 'message' && answer.message.type === 'stopped'
+    ? answer.message.cancelled
+    : undefined;
+
+const emergencyListSchema = z
+  .object({
+    kind: z.literal('emergency'),
+    restrictions: z.array(z.object({ scopeKey: z.string().min(1) }).loose()),
+  })
+  .loose();
+
+const grantedAuthoritySchema = z
+  .object({ kind: z.string().min(1), capability: z.string().min(1) })
+  .loose();
+
+const resumedSchema = z.object({ kind: z.string().min(1) }).loose();
+
+export const decisionWithoutPasskeyFailures = (input: {
+  readonly begun: PhoneMessage;
+  readonly decided: PhoneMessage;
+}): string[] => [
+  ...(phoneErrorCode(input.begun) === 'passkey-missing'
+    ? []
+    : [`the phone began an approval with no passkey (${phoneErrorCode(input.begun)})`]),
+  ...(phoneErrorCode(input.decided) === 'challenge-rejected'
+    ? []
+    : [
+        `a challenge Stendar never issued was not refused as one (${phoneErrorCode(input.decided)})`,
+      ]),
+];
+
+export const passkeyNotTakenOnTrustFailures = (input: {
+  readonly registered: PhoneMessage;
+  readonly devices: CommandOutput;
+  readonly channelId: string;
+}): string[] => {
+  const devices = printedDevices(input.devices);
+  if (devices === undefined)
+    return [...exitFailures(input.devices, 0), 'relay devices list printed no readable list'];
+  const held = devices.find((entry) => entry.channelId === input.channelId)?.passkeyRegistered;
+  return [
+    ...exitFailures(input.devices, 0),
+    ...(phoneErrorCode(input.registered) === 'assertion-rejected'
+      ? []
+      : [`Stendar took a passkey it could not verify (${phoneErrorCode(input.registered)})`]),
+    ...(held === false
+      ? []
+      : [`relay devices list shows a passkey on that phone (${String(held)})`]),
+  ];
+};
+
+const verifierStopId = () =>
+  PhoneStopIdSchema.parse(randomBytes(PHONE_STOP_ID_BYTES).toString('base64url'));
+
+const phoneApprovalCap = '100';
+const phoneStatementOpening = 'Phone decisions are weaker than the CLI.';
+
+export const phoneSettingsFailures = (input: {
+  readonly changed: CommandOutput;
+  readonly devices: CommandOutput;
+  readonly channelId: string;
+}): string[] => {
+  const changed = changedSchema.safeParse(lastPrinted(input.changed.stdout)).data;
+  const devices = printedDevices(input.devices);
+  const settings = devices?.find((entry) => entry.channelId === input.channelId)?.decisionSettings;
+  return [
+    ...exitFailures(input.changed, 0),
+    ...exitFailures(input.devices, 0),
+    ...(devices === undefined ? ['relay devices list printed no readable list'] : []),
+    ...(input.changed.stderr.includes(phoneStatementOpening)
+      ? []
+      : ['relay devices decisions showed no weakness statement for a phone']),
+    ...(changed?.kind === 'changed'
+      ? []
+      : [`relay devices decisions printed ${JSON.stringify(lastPrinted(input.changed.stdout))}`]),
+    ...(settings?.kind === 'approve_and_reject' && settings.cap?.amount === phoneApprovalCap
+      ? []
+      : [`relay devices list shows the settings ${JSON.stringify(settings)}`]),
+  ];
+};
+
+export const phoneStopFailures = (input: {
+  readonly stopped: PhoneMessage;
+  readonly listed: CommandOutput;
+  readonly authority: CommandOutput;
+  readonly resumed: CommandOutput;
+  readonly afterResume: CommandOutput;
+}): string[] => {
+  const cancelled = stoppedCancelled(input.stopped);
+  const stoppedScopes = emergencyListSchema
+    .safeParse(lastPrinted(input.listed.stdout))
+    .data?.restrictions.map((restriction) => restriction.scopeKey);
+  const granted = grantedAuthoritySchema.safeParse(lastPrinted(input.authority.stdout)).data;
+  const resumed = resumedSchema.safeParse(lastPrinted(input.resumed.stdout)).data;
+  const afterResume = emergencyListSchema.safeParse(lastPrinted(input.afterResume.stdout)).data
+    ?.restrictions;
+  return [
+    ...exitFailures(input.listed, 0),
+    ...exitFailures(input.authority, 0),
+    ...exitFailures(input.resumed, 0),
+    ...exitFailures(input.afterResume, 0),
+    ...(cancelled === undefined
+      ? [`the phone did not stop everything (${phoneErrorCode(input.stopped)})`]
+      : cancelled === 0
+        ? []
+        : [`the phone stop cancelled ${String(cancelled)} actions where none waits`]),
+    ...(stoppedScopes?.includes('global') === true
+      ? []
+      : [`emergency list did not hold the global stop (${JSON.stringify(stoppedScopes)})`]),
+    ...(granted?.kind === 'emergency-authority-granted' && granted.capability === 'resume'
+      ? []
+      : ['emergency authority did not grant resume']),
+    ...(resumed?.kind === 'resumed' ? [] : [`emergency resume printed ${String(resumed?.kind)}`]),
+    ...(afterResume?.length === 0
+      ? []
+      : [`emergency list still holds a restriction (${JSON.stringify(afterResume)})`]),
+  ];
+};
+
 const renamedFailures = (input: {
   readonly rename: CommandOutput;
   readonly status: PolledStatus;
@@ -746,6 +904,143 @@ const drive = async (
     verdict(
       'paired-phone-listed-and-served',
       servedFailures({ answer, status: afterPairing, devices, channelId }),
+    ),
+  );
+
+  const waitingAction = `act_${'0'.repeat(32)}`;
+  const begunWithoutPasskey = await served.phone.request({
+    version: 1,
+    type: 'begin-decision',
+    requestId: 'verify-begin-approve',
+    actionId: waitingAction,
+    outcome: 'approve',
+  });
+  const decidedWithoutPasskey = await served.phone.request({
+    version: 1,
+    type: 'decide',
+    requestId: 'verify-decide',
+    challengeId: `ppc_${'0'.repeat(32)}`,
+    assertion: {
+      credentialId: unverifiablePasskeyField,
+      clientDataJSON: unverifiablePasskeyField,
+      authenticatorData: unverifiablePasskeyField,
+      signature: unverifiablePasskeyField,
+    },
+  });
+  context.writeEvidence(
+    artifacts.decisionWithoutPasskey,
+    JSON.stringify({ begun: begunWithoutPasskey, decided: decidedWithoutPasskey }),
+  );
+  results.push(
+    verdict(
+      'paired-phone-approval-needs-a-passkey',
+      decisionWithoutPasskeyFailures({
+        begun: begunWithoutPasskey,
+        decided: decidedWithoutPasskey,
+      }),
+    ),
+  );
+
+  const begunRegistration = await served.phone.request({
+    version: 1,
+    type: 'begin-passkey-registration',
+    requestId: 'verify-begin-registration',
+  });
+  const challengeId = registrationChallengeId(begunRegistration);
+  const registered = await served.phone.request({
+    version: 1,
+    type: 'register-passkey',
+    requestId: 'verify-register-passkey',
+    challengeId: challengeId ?? `ppc_${'0'.repeat(32)}`,
+    credentialId: unverifiablePasskeyField,
+    clientDataJSON: unverifiablePasskeyField,
+    attestationObject: unverifiablePasskeyField,
+  });
+  const devicesAfterRegistration = await run(['relay', 'devices', 'list']);
+  context.writeEvidence(
+    artifacts.passkeyNotTakenOnTrust,
+    JSON.stringify({
+      begun: begunRegistration,
+      registered,
+      devices: commandEvidence(devicesAfterRegistration),
+    }),
+  );
+  results.push(
+    verdict('paired-phone-passkey-verified-not-taken-on-trust', [
+      ...(challengeId === undefined ? ['Stendar issued no registration challenge'] : []),
+      ...passkeyNotTakenOnTrustFailures({
+        registered,
+        devices: devicesAfterRegistration,
+        channelId,
+      }),
+    ]),
+  );
+
+  const stopped = await served.phone.request({
+    version: 1,
+    type: 'emergency-stop',
+    requestId: 'verify-emergency-stop',
+    stopId: verifierStopId(),
+  });
+  const stopListed = await run(['emergency', 'list']);
+  context.writeEvidence(
+    artifacts.phoneStop,
+    JSON.stringify({ stopped, listed: commandEvidence(stopListed) }),
+  );
+  const resumeAuthority = await run([
+    'emergency',
+    'authority',
+    '--capability',
+    'resume',
+    '--scope',
+    'global',
+  ]);
+  const resumed = await run(['emergency', 'resume', '--scope', 'global']);
+  const afterResume = await run(['emergency', 'list']);
+  context.writeEvidence(
+    artifacts.afterPhoneStop,
+    JSON.stringify({
+      authority: commandEvidence(resumeAuthority),
+      resumed: commandEvidence(resumed),
+      listed: commandEvidence(afterResume),
+    }),
+  );
+  results.push(
+    verdict(
+      'paired-phone-stops-everything-under-notify',
+      phoneStopFailures({
+        stopped,
+        listed: stopListed,
+        authority: resumeAuthority,
+        resumed,
+        afterResume,
+      }),
+    ),
+  );
+
+  const raised = await run([
+    'relay',
+    'devices',
+    'decisions',
+    channelId,
+    '--mode',
+    'approve-and-reject',
+    '--cap',
+    phoneApprovalCap,
+    '--accept-weakness',
+  ]);
+  const devicesAfterRaise = await run(['relay', 'devices', 'list']);
+  context.writeEvidence(
+    artifacts.phoneSettings,
+    JSON.stringify({
+      changed: commandEvidence(raised),
+      devices: commandEvidence(devicesAfterRaise),
+    }),
+  );
+  results.push(
+    verdict(
+      'paired-phone-settings-raised-at-the-terminal',
+      phoneSettingsFailures({ changed: raised, devices: devicesAfterRaise, channelId }),
     ),
   );
 

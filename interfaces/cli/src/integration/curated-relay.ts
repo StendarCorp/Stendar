@@ -6,6 +6,7 @@ import { encodeQR } from 'qr';
 import {
   MESSAGING_CHANNELS_READ_OPERATION,
   MessagingChannelIdSchema,
+  MessagingDecisionSettingsSchema,
   PairedPhoneNameSchema,
   PairedPhoneSasSchema,
   RELAY_DEVICE_RENAME_OPERATION,
@@ -19,15 +20,27 @@ import {
   RELAY_STATUS_READ_OPERATION,
   RelayUrlSchema,
   type MessagingChannelId,
+  type MessagingDecisionSettings,
   type PairedPhoneName,
 } from '@stendar/control/authority/messaging';
 import { consentRefusalText, type ConsentOutcome } from './consent-prompt.js';
+import {
+  changeDecisionSettings,
+  decisionSettingsOf,
+  type DecisionSettingsChannel,
+} from './decision-settings.js';
+import {
+  confirmedNoLimitFields,
+  noLimitConfirmations,
+  type NoLimitField,
+} from './no-limit-confirmation.js';
 import {
   changeState,
   containsSecretField,
   type CuratedBinder,
   type CuratedConnection,
   descriptor,
+  integer,
   record,
   type RecordValue,
   reportOutcomeUnknownEnvelope,
@@ -64,7 +77,14 @@ export type RelayCommand =
       readonly channelId: MessagingChannelId;
       readonly name: PairedPhoneName;
     }
-  | { readonly kind: 'relay-devices-revoke'; readonly channelId: MessagingChannelId };
+  | { readonly kind: 'relay-devices-revoke'; readonly channelId: MessagingChannelId }
+  | {
+      readonly kind: 'relay-devices-decisions';
+      readonly channelId: MessagingChannelId;
+      readonly settings: MessagingDecisionSettings;
+      readonly acceptWeakness: boolean;
+      readonly confirmedNoLimit: ReadonlySet<NoLimitField>;
+    };
 
 export interface RelayRuntime {
   readonly stdout: { readonly write: (text: string) => unknown };
@@ -255,6 +275,29 @@ export const registerRelayCommands = (
     command: { kind: 'relay-devices-revoke', channelId: channelIdOf(channelId) },
     secretFd: secretFd(options),
   }));
+  bind(
+    devices
+      .command('decisions <channelId>')
+      .description('Set what a paired phone may decide, and the cap on what it may approve')
+      .option('--mode <mode>')
+      .option('--cap <usd>')
+      .option('--accept-weakness')
+      .option(noLimitConfirmations.perActionNotional.flag)
+      .option('--secret-fd <fd>'),
+    (channelId, options) => {
+      const source = record(options) ?? {};
+      return {
+        command: {
+          kind: 'relay-devices-decisions',
+          channelId: channelIdOf(channelId),
+          settings: decisionSettingsOf(source),
+          acceptWeakness: source.acceptWeakness === true,
+          confirmedNoLimit: confirmedNoLimitFields(source),
+        },
+        secretFd: secretFd(options),
+      };
+    },
+  );
 };
 
 const line = (runtime: RelayRuntime, value: unknown): void => {
@@ -465,6 +508,55 @@ const pair = (
     );
   });
 
+type ActivePhoneRead =
+  | ({ readonly kind: 'phone' } & DecisionSettingsChannel)
+  | { readonly kind: 'none' }
+  | { readonly kind: 'malformed' };
+
+const activePhone = (
+  read: RecordValue | undefined,
+  channelId: MessagingChannelId,
+): ActivePhoneRead => {
+  if (read === undefined || !Array.isArray(read.channels)) return { kind: 'malformed' };
+  const phone = read.channels
+    .map((entry) => record(entry))
+    .find(
+      (entry) =>
+        entry?.channelKind === 'paired-phone' &&
+        entry.channelId === channelId &&
+        entry.state === 'active',
+    );
+  if (phone === undefined) return { kind: 'none' };
+  const version = integer(phone.version);
+  const settings = MessagingDecisionSettingsSchema.safeParse(phone.decisionSettings);
+  return version !== undefined && settings.success
+    ? { kind: 'phone', channelId, version, settings: settings.data }
+    : { kind: 'malformed' };
+};
+
+const phoneDecisions = (
+  command: Extract<RelayCommand, { readonly kind: 'relay-devices-decisions' }>,
+  runtime: RelayRuntime,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const phone = activePhone(
+      yield* invoke(runtime, MESSAGING_CHANNELS_READ_OPERATION, {}),
+      command.channelId,
+    );
+    if (phone.kind === 'malformed') return malformedResponse(runtime);
+    if (phone.kind === 'none') {
+      line(runtime, { kind: 'command-failed', code: 'NO_ACTIVE_PHONE' });
+      return rejectedExitCode;
+    }
+    return yield* changeDecisionSettings({
+      runtime,
+      kind: 'paired-phone',
+      channel: phone,
+      request: command,
+      question: literal('Turn on these phone decisions? [y/N] '),
+    });
+  });
+
 const devicesList = (runtime: RelayRuntime): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
     const read = yield* invoke(runtime, MESSAGING_CHANNELS_READ_OPERATION, {});
@@ -505,6 +597,8 @@ const runRelay = (command: RelayCommand, runtime: RelayRuntime): Effect.Effect<n
         invoke(runtime, RELAY_DEVICE_REVOKE_OPERATION, { channelId: command.channelId }),
         (result) => printed(runtime, result, new Set(['changed'])),
       );
+    case 'relay-devices-decisions':
+      return phoneDecisions(command, runtime);
   }
 };
 

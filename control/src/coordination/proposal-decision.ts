@@ -185,9 +185,17 @@ type ProposalReview =
 
 type AwaitingProposal = Extract<ProposalReview, { readonly kind: 'awaiting' }>;
 
-const humanPrincipal = (principal: unknown): HumanPrincipal | null => {
+type HumanPrincipalRead =
+  | { readonly kind: 'human-session'; readonly principal: HumanPrincipal }
+  | { readonly kind: 'not-a-human-session' };
+
+const notAHumanSession: HumanPrincipalRead = { kind: 'not-a-human-session' };
+
+const humanPrincipal = (principal: unknown): HumanPrincipalRead => {
   const parsed = VerifiedPrincipalContextSchema.safeParse(principal);
-  return parsed.success && parsed.data.kind === 'human-session' ? parsed.data : null;
+  return parsed.success && parsed.data.kind === 'human-session'
+    ? { kind: 'human-session', principal: parsed.data }
+    : notAHumanSession;
 };
 
 const storageFailure = (cause: unknown): StorageTransactionError =>
@@ -434,6 +442,12 @@ const proofEvidence = (proof: ProposalDecisionProof) => {
       return {};
     case 'messaging':
       return { channelKind: proof.channelKind, messagingChannelId: proof.messagingChannelId };
+    case 'paired_device':
+      return {
+        messagingChannelId: proof.messagingChannelId,
+        phoneName: proof.phoneName,
+        passkeyCredentialId: proof.passkeyCredentialId,
+      };
     case 'agent_app_card':
       return {
         credentialId: proof.credentialId,
@@ -568,8 +582,10 @@ export const makeProposalDecision = (
   return {
     beginProposalDecision: (input) =>
       Effect.gen(function* () {
-        const principal = humanPrincipal(input.principal);
-        if (principal === null) return { kind: 'unknown' } satisfies ProposalDecisionBeginResult;
+        const principalRead = humanPrincipal(input.principal);
+        if (principalRead.kind === 'not-a-human-session')
+          return { kind: 'unknown' } satisfies ProposalDecisionBeginResult;
+        const principal = principalRead.principal;
         if (input.proof.sessionId !== input.sessionId) {
           return { kind: 'authentication_required' } satisfies ProposalDecisionBeginResult;
         }
@@ -630,10 +646,11 @@ export const makeProposalDecision = (
         } satisfies ProposalDecisionBeginResult;
       }),
     decideProposal: (request) => {
-      const principal = humanPrincipal(request.principal);
-      if (principal === null) {
+      const principalRead = humanPrincipal(request.principal);
+      if (principalRead.kind === 'not-a-human-session') {
         return Effect.succeed({ kind: 'unknown' } satisfies ProposalDecisionResult);
       }
+      const principal = principalRead.principal;
       return sessions.resource.write((context) =>
         Effect.gen(function* () {
           const now = yield* financialNow(context, { clock, access });
@@ -752,10 +769,11 @@ export const makeProposalRoutingRetry = (
   const appendAudit = financialAuditAppender({ resource, access });
   return {
     retryProposalRouting: (request) => {
-      const principal = humanPrincipal(request.principal);
-      if (principal === null) {
+      const principalRead = humanPrincipal(request.principal);
+      if (principalRead.kind === 'not-a-human-session') {
         return Effect.succeed({ kind: 'unknown' } satisfies ProposalRoutingRetryResult);
       }
+      const principal = principalRead.principal;
       return resource.write((context) =>
         Effect.gen(function* () {
           const now = yield* financialNow(context, { clock, access });

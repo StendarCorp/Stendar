@@ -32,9 +32,15 @@ const TABLES_AFTER_M4_IN_APPEND_ORDER = [
   ...CARD_APPROVAL_TABLES_IN_APPEND_ORDER,
   'stendar_identity_credential_os_accounts',
   'stendar_authority_relay_settings',
+  'stendar_authority_paired_phone_challenges',
 ];
 
-const MIGRATION_UNIT_IDS_AFTER_M4 = TABLES_AFTER_M4_IN_APPEND_ORDER.map(
+const PAIRED_PHONE_CHALLENGE_INDEX_MIGRATION_COUNT = 1;
+
+const MIGRATION_UNIT_IDS_AFTER_M4 = Array.from(
+  {
+    length: TABLES_AFTER_M4_IN_APPEND_ORDER.length + PAIRED_PHONE_CHALLENGE_INDEX_MIGRATION_COUNT,
+  },
   (_, index) => `production-composition-${String(POST_M4_MIGRATION_COUNT + 1 + index)}`,
 );
 
@@ -78,7 +84,7 @@ const runOnce = async (layout: CompositionLayout): Promise<void> => {
 };
 
 describe('coinbase exchange composition', () => {
-  it('every daemon appends the M5 tables after the M4 migrations in the fixed order: capability controls in table order, then valuation settings, then the card approval cap and card decisions, then the credential OS accounts, then the relay settings', async () => {
+  it('every daemon appends the M5 tables after the M4 migrations in the fixed order: capability controls in table order, then valuation settings, then the card approval cap and card decisions, then the credential OS accounts, then the relay settings, then the paired phone challenges and their index', async () => {
     const layout = temporaryLayout();
     await runOnce(layout);
 
@@ -91,7 +97,7 @@ describe('coinbase exchange composition', () => {
     );
   }, 180_000);
 
-  it('an installation created by the post-M4 daemon keeps its migration history and applies the M5, card approval, credential OS account and relay settings migrations after the M4 ones on its next start, once across two starts', async () => {
+  it('an installation created by the post-M4 daemon keeps its migration history and applies the M5, card approval, credential OS account, relay settings and paired phone challenge migrations after the M4 ones on its next start, once across two starts', async () => {
     const layout = temporaryLayout();
     const resolved = resolveDaemonLayout({ platform: process.platform, env: layout.env });
     if (resolved.kind !== 'located')

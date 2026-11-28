@@ -477,8 +477,12 @@ function policy(sourceCode: SourceCode) {
       : undefined;
   };
 
-  const successTest = (test: Node | null | undefined): boolean =>
-    resultMember(test, 'success') || comparedSuccess(test) === true;
+  const successTest = (test: Node | null | undefined): boolean => {
+    const current = unwrapped(test);
+    if (current?.type === 'LogicalExpression' && current.operator === '&&')
+      return successTest(current.left) || successTest(current.right);
+    return resultMember(current, 'success') || comparedSuccess(current) === true;
+  };
 
   const failedTest = (test: Node | null | undefined): boolean => {
     const current = unwrapped(test);
