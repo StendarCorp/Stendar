@@ -7,7 +7,7 @@ Stendar moves real money, so it opens to outside contributions in small steps. T
 These contributions are welcome:
 
 - Bug reports and feature requests, through the GitHub issue templates.
-- Questions, in [Discussions Q&A](https://github.com/StendarCorp/Stendar/discussions/categories/q-a).
+- Questions, in [Discussions Q&A](https://github.com/StendarCorp/Stendar/discussions/categories/q-a) or by email to support@stendar.com.
 - Pull requests that fix a bug, a test, or the documentation outside the money path.
 
 The money path is not open to outside pull requests yet. It is the code that holds keys, passphrases, or recovery codes, decides who may act, or plans, places, or records orders. Today it includes `control/`, `features/`, `ai/mcp/`, the local runtime, the Coinbase provider, and the passphrase, approval, and emergency commands in `interfaces/cli/`. The build, release, and supply-chain files are closed too: `.github/workflows/`, `scripts/ci/`, `scripts/security/`, `patches/`, `package.json` files, and `pnpm-lock.yaml`. A maintainer closes an outside pull request that changes it. Report a bug in that code as an issue instead.
