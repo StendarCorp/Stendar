@@ -221,9 +221,7 @@ const throwsFromCatch = (call: NodeOf<'CallExpression'>): boolean => {
   );
 };
 
-const turnedIntoDefect = (call: NodeOf<'CallExpression'>, sourceCode: SourceCode): boolean => {
-  if (throwsFromCatch(call)) return true;
-  const outer = outermost(call);
+const directlyIntoDefect = (outer: Node, sourceCode: SourceCode): boolean => {
   const parent = outer.parent;
   if (
     parent?.type === 'MemberExpression' &&
@@ -241,6 +239,63 @@ const turnedIntoDefect = (call: NodeOf<'CallExpression'>, sourceCode: SourceCode
     parent.arguments.some((step) => step !== outer && defectStep(step, sourceCode))
   );
 };
+
+const functionTypes: ReadonlySet<Node['type']> = new Set([
+  'ArrowFunctionExpression',
+  'FunctionExpression',
+  'FunctionDeclaration',
+]);
+
+const enclosingFunction = (node: Node): Node | undefined => {
+  let current = node.parent;
+  while (current && !functionTypes.has(current.type)) current = current.parent;
+  return current ?? undefined;
+};
+
+const usesOf = (declaration: Node, sourceCode: SourceCode): Node[] =>
+  sourceCode
+    .getDeclaredVariables(declaration)
+    .flatMap((variable) => variable.references.map((reference) => reference.identifier))
+    .filter((identifier) => identifier.parent !== declaration);
+
+const callsOf = (fn: Node, sourceCode: SourceCode): Node[] => {
+  const outer = outermost(fn);
+  const declaration =
+    fn.type === 'FunctionDeclaration'
+      ? fn
+      : outer.parent?.type === 'VariableDeclarator' && outer.parent.init === outer
+        ? outer.parent
+        : undefined;
+  if (!declaration) return [];
+  return usesOf(declaration, sourceCode).flatMap((use) => {
+    const callee = outermost(use);
+    const call = callee.parent;
+    return call?.type === 'CallExpression' && call.callee === callee ? [call] : [];
+  });
+};
+
+const reachesDefect = (value: Node, sourceCode: SourceCode, seen: Set<Node>): boolean => {
+  const outer = outermost(value);
+  if (seen.has(outer)) return false;
+  seen.add(outer);
+  if (directlyIntoDefect(outer, sourceCode)) return true;
+  const parent = outer.parent;
+  if (parent?.type === 'VariableDeclarator' && parent.init === outer)
+    return usesOf(parent, sourceCode).some((use) => reachesDefect(use, sourceCode, seen));
+  const returnedFrom =
+    parent?.type === 'ArrowFunctionExpression' && parent.body === outer
+      ? parent
+      : parent?.type === 'ReturnStatement'
+        ? enclosingFunction(parent)
+        : undefined;
+  return (
+    returnedFrom !== undefined &&
+    callsOf(returnedFrom, sourceCode).some((call) => reachesDefect(call, sourceCode, seen))
+  );
+};
+
+const turnedIntoDefect = (call: NodeOf<'CallExpression'>, sourceCode: SourceCode): boolean =>
+  throwsFromCatch(call) || reachesDefect(call, sourceCode, new Set());
 
 const reexportMessage =
   'A re-export of Effect hides Effect.promise from this check in the files that import it. Import Effect from effect where it is used.';

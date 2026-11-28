@@ -119,12 +119,28 @@ const rejected = [
     'Effect.tryPromise given to pipe from effect/Function under another name',
     "import { Effect } from 'effect';\nimport { pipe as then } from 'effect/Function';\nexport const later = then(Effect.tryPromise(() => Promise.resolve(1)), Effect.orDie);\n",
   ],
+  [
+    'Effect.tryPromise held in a const that is then piped into Effect.orDie',
+    "import { Effect } from 'effect';\nconst read = Effect.tryPromise(() => Promise.resolve(1));\nexport const later = read.pipe(Effect.orDie);\n",
+  ],
+  [
+    'Effect.tryPromise returned by an arrow helper whose result is piped into Effect.orDie',
+    "import { Effect } from 'effect';\nconst load = () => Effect.tryPromise(() => Promise.resolve(1));\nexport const later = load().pipe(Effect.orDie);\n",
+  ],
+  [
+    'Effect.tryPromise returned by a function whose result is passed to Effect.orDie',
+    "import { Effect } from 'effect';\nfunction load() {\n  return Effect.tryPromise(() => Promise.resolve(1));\n}\nexport const later = Effect.orDie(load());\n",
+  ],
 ] as const;
 
 const accepted = [
   [
     'a file read with a typed failure',
     "import { readFile } from 'node:fs/promises';\nimport { Effect } from 'effect';\nclass ReadFailed extends Error {}\nexport const read = (path: string) =>\n  Effect.tryPromise({\n    try: () => readFile(path, 'utf8'),\n    catch: (cause) => new ReadFailed(String(cause)),\n  });\n",
+  ],
+  [
+    'Effect.tryPromise held in a const whose failure is caught into a value',
+    "import { Effect } from 'effect';\nconst read = Effect.tryPromise(() => Promise.resolve(1));\nexport const later = read.pipe(Effect.catch(() => Effect.succeed(0)));\n",
   ],
   ['another export of effect re-exported', "export { pipe } from 'effect';\n"],
   [
