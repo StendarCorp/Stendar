@@ -131,11 +131,19 @@ function pageRoute(file: string): string {
 
 const overviewOrigin = 'https://overview.invalid';
 
+function routeOf(url: URL): string {
+  let path = url.pathname;
+  try {
+    path = decodeURI(url.pathname);
+  } catch (error) {
+    if (!(error instanceof URIError)) throw error;
+  }
+  return path.endsWith('/') ? path : `${path}/`;
+}
+
 function linkRoute(target: string): string | undefined {
   const url = URL.parse(target, `${overviewOrigin}/`);
-  if (url === null || url.origin !== overviewOrigin) return undefined;
-  const path = decodeURI(url.pathname);
-  return path.endsWith('/') ? path : `${path}/`;
+  return url === null || url.origin !== overviewOrigin ? undefined : routeOf(url);
 }
 
 interface OverviewLinks {
