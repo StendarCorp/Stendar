@@ -19,6 +19,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   installationHoldsState,
+  daemonRunRecordPath,
   readDaemonRunRecord,
   readSetupReleaseRecord,
   recordedDaemonIsRunning,
@@ -34,8 +35,15 @@ import {
   type InstallationLayout,
   type SetupReleaseRecord,
 } from '@stendar/control/lifecycle';
-import type { Command } from 'commander';
+import { Option, type Command } from 'commander';
+import { Effect } from 'effect';
+import {
+  acquireComposedDaemonStartLock,
+  composedDaemonStartLockPath,
+  StartInProgress,
+} from './child-env.js';
 import { reportResult } from './curated-support.js';
+import { probeSocket } from './daemon-launch.js';
 import { integrationExitCodes, type IntegrationRuntime } from './execute.js';
 import { hostFactsOf, isMissingFile, resolvedLocation } from './host-platform.js';
 import { HeldProcessLock } from './process-lock.js';
@@ -400,8 +408,16 @@ type InstallRefusal =
   | {
       readonly reason: 'not-a-release' | 'invalid-home' | 'in-progress' | 'system-installation';
     }
+  | { readonly reason: 'daemon-running'; readonly pid: number }
+  | { readonly reason: 'daemon-starting' }
   | {
-      readonly reason: 'unexpected-entry' | 'data-inside-program' | 'kept-data-unknown';
+      readonly reason:
+        | 'unexpected-entry'
+        | 'data-inside-program'
+        | 'kept-data-unknown'
+        | 'daemon-record-unreadable'
+        | 'socket-in-use'
+        | 'set-aside-unsafe';
       readonly path: string;
     }
   | {
@@ -453,18 +469,21 @@ const underInstallLock = async (
   runtime: IntegrationRuntime,
   command: ReleaseCommand,
   layout: ReleaseLayout,
-  run: (lock: HeldProcessLock) => void,
+  run: (lock: HeldProcessLock) => Promise<void> | void,
 ): Promise<void> => {
   const lock = await holdInstallLock(runtime, command, layout);
   if (lock === undefined) return;
   try {
-    run(lock);
+    await run(lock);
   } finally {
     await lock.release();
   }
 };
 
-const install = async (runtime: IntegrationRuntime): Promise<void> => {
+const install = async (
+  runtime: IntegrationRuntime,
+  options: { readonly setAsideOldData: boolean },
+): Promise<void> => {
   const source = releaseSourceOf(runtime);
   const { stamp } = source;
   const beta = stamp.kind === 'release' ? releaseBetaNumber(stamp.version) : undefined;
@@ -507,9 +526,16 @@ const install = async (runtime: IntegrationRuntime): Promise<void> => {
     );
     return;
   }
-  await underInstallLock(runtime, 'install', layout, (lock) => {
-    installUnderLock(runtime, lock, { source, version, beta, layout, installation });
-  });
+  await underInstallLock(runtime, 'install', layout, (lock) =>
+    installUnderLock(runtime, lock, {
+      source,
+      version,
+      beta,
+      layout,
+      installation,
+      setAsideOldData: options.setAsideOldData,
+    }),
+  );
 };
 
 interface KeptData {
@@ -550,13 +576,13 @@ const keptDataRefusal = (input: {
   const keptVersion =
     record.kind === 'recorded' && recordDescribes(record, kept) ? record.release : undefined;
   const keptBeta = keptVersion === undefined ? undefined : releaseBetaNumber(keptVersion);
-  const moveAside =
-    'Move both directories aside as a new alpha build needs, or install the build that set them up, then run stendar install again.';
+  const setAsideAdvice =
+    'Run stendar install --set-aside-old-data to move both directories aside and install fresh, as a new alpha build needs, or install the build that set them up.';
   if (keptVersion === undefined || keptBeta === undefined) {
     const recordPath = setupReleaseRecordPath(kept.config);
     return {
       refusal: { reason: 'kept-data-unknown', path: recordPath },
-      message: `Stendar keeps state in ${kept.state} and config in ${kept.config}, and ${recordPath} ${recordProblem(record, kept)}, so Stendar cannot tell which release set them up. ${moveAside}`,
+      message: `Stendar keeps state in ${kept.state} and config in ${kept.config}, and ${recordPath} ${recordProblem(record, kept)}, so Stendar cannot tell which release set them up. ${setAsideAdvice}`,
     };
   }
   if (keptBeta === beta) return undefined;
@@ -566,7 +592,7 @@ const keptDataRefusal = (input: {
       installed: keptVersion,
       release: version,
     },
-    message: `${keptVersion} set up the state in ${kept.state}, and ${version} cannot use it. ${moveAside}`,
+    message: `${keptVersion} set up the state in ${kept.state}, and ${version} cannot use it. ${setAsideAdvice}`,
   };
 };
 
@@ -578,15 +604,15 @@ const keptConfigRefusal = (input: {
   const { config, version, beta } = input;
   const record = readSetupReleaseRecord(config);
   const recordPath = setupReleaseRecordPath(config);
-  const moveAside =
-    'Move the state and config directories aside as a new alpha build needs, or install the build that set them up, then run stendar install again.';
+  const setAsideAdvice =
+    'Run stendar install --set-aside-old-data to move the state and config directories aside and install fresh, as a new alpha build needs, or install the build that set them up.';
   switch (record.kind) {
     case 'absent':
       return undefined;
     case 'unreadable':
       return {
         refusal: { reason: 'kept-data-unknown', path: recordPath },
-        message: `Stendar keeps config in ${config}, and ${recordPath} could not be read, so Stendar cannot tell which release set it up. ${moveAside}`,
+        message: `Stendar keeps config in ${config}, and ${recordPath} could not be read, so Stendar cannot tell which release set it up. ${setAsideAdvice}`,
       };
     case 'recorded': {
       if (record.release === version) return undefined;
@@ -600,20 +626,198 @@ const keptConfigRefusal = (input: {
                 installed: record.release,
                 release: version,
               },
-        message: `${record.release} set up the config in ${config}, and ${version} cannot use it. ${moveAside}`,
+        message: `${record.release} set up the config in ${config}, and ${version} cannot use it. ${setAsideAdvice}`,
       };
     }
   }
 };
 
-const repairedNextStep = (runtime: IntegrationRuntime, kept: KeptData): string => {
-  const stored = readDaemonRunRecord(kept.state);
-  return stored.kind === 'present' && recordedDaemonIsRunning(stored.record, hostFactsOf(runtime))
-    ? 'The daemon is running. Restart it with stendar daemon stop and then stendar daemon start, so that it runs the files just installed.'
-    : 'Start the daemon with stendar daemon start.';
+interface SetAsideMove {
+  readonly directory: 'state' | 'config';
+  readonly from: string;
+  readonly to: string;
+}
+
+const freeSibling = (directory: string): string => {
+  for (let attempt = 1; ; attempt += 1) {
+    const candidate = attempt === 1 ? `${directory}-old` : `${directory}-old-${String(attempt)}`;
+    if (entryKind(candidate) === 'absent') return candidate;
+  }
 };
 
-const installUnderLock = (
+const runningDaemonPid = (
+  runtime: IntegrationRuntime,
+  stateDirectory: string,
+): number | undefined => {
+  const stored = readDaemonRunRecord(stateDirectory);
+  return stored.kind === 'present' && recordedDaemonIsRunning(stored.record, hostFactsOf(runtime))
+    ? stored.record.pid
+    : undefined;
+};
+
+const repairedNextStep = (runtime: IntegrationRuntime, kept: KeptData): string =>
+  runningDaemonPid(runtime, kept.state) === undefined
+    ? 'Start the daemon with stendar daemon start.'
+    : 'The daemon is running. Restart it with stendar daemon stop and then stendar daemon start, so that it runs the files just installed.';
+
+type SetAsideRefusal = {
+  readonly kind: 'refused';
+  readonly refusal: InstallRefusal;
+  readonly message: string;
+};
+
+type SetAsideOutcome =
+  | { readonly kind: 'moved'; readonly moves: readonly SetAsideMove[] }
+  | SetAsideRefusal;
+
+const setAsideHazard = (input: {
+  readonly runtime: IntegrationRuntime;
+  readonly layout: ReleaseLayout;
+  readonly source: ReleaseSource;
+  readonly present: readonly { readonly from: string }[];
+}): SetAsideRefusal | undefined => {
+  const { runtime, layout, source, present } = input;
+  const home = absolutePath(runtime.env.HOME);
+  const kept = [home, layout.data, layout.bin, layout.lock, source.root]
+    .filter((entry) => entry !== undefined)
+    .map(resolvedOnDisk);
+  const moving = present.map(({ from }) => ({ from, real: resolvedOnDisk(from) }));
+  const unsafe = moving.find(
+    ({ real }, index) =>
+      kept.some((entry) => isWithin(entry, real)) ||
+      moving.some((other, otherIndex) => otherIndex !== index && isWithin(other.real, real)),
+  );
+  if (unsafe === undefined) return undefined;
+  return {
+    kind: 'refused',
+    refusal: { reason: 'set-aside-unsafe', path: unsafe.from },
+    message: `${unsafe.from} is or holds your home directory, the Stendar program files, the unpacked release you are installing from, or the other Stendar data directory, so Stendar moved nothing. Move the old state and config aside yourself, then run stendar install again.`,
+  };
+};
+
+const daemonRefusal = (
+  runtime: IntegrationRuntime,
+  stateDirectory: string,
+): SetAsideRefusal | undefined => {
+  const stored = readDaemonRunRecord(stateDirectory);
+  if (stored.kind === 'unreadable') {
+    const recordPath = daemonRunRecordPath(stateDirectory);
+    return {
+      kind: 'refused',
+      refusal: { reason: 'daemon-record-unreadable', path: recordPath },
+      message: `${recordPath} could not be read, so Stendar cannot tell whether the old daemon still runs, and it moved nothing. Stop any running stendar daemon, remove that file, then run stendar install --set-aside-old-data again.`,
+    };
+  }
+  const pid = runningDaemonPid(runtime, stateDirectory);
+  if (pid === undefined) return undefined;
+  return {
+    kind: 'refused',
+    refusal: { reason: 'daemon-running', pid },
+    message: `The daemon of the old state in ${stateDirectory} is running, so Stendar moved nothing. Stop it with stendar daemon stop, then run stendar install --set-aside-old-data again.`,
+  };
+};
+
+const socketRefusal = async (socketPath: string): Promise<SetAsideRefusal | undefined> =>
+  (await Effect.runPromise(probeSocket(socketPath)))
+    ? {
+        kind: 'refused',
+        refusal: { reason: 'socket-in-use', path: socketPath },
+        message: `A process answers on the Stendar socket ${socketPath}, so a daemon may still use the old state, and Stendar moved nothing. Stop it with stendar daemon stop, then run stendar install --set-aside-old-data again.`,
+      }
+    : undefined;
+
+const tryHoldDaemonStartLock = async (
+  stateDirectory: string,
+): Promise<(() => Promise<void>) | undefined> => {
+  try {
+    return await acquireComposedDaemonStartLock(stateDirectory);
+  } catch (cause) {
+    if (cause instanceof StartInProgress) return undefined;
+    throw cause;
+  }
+};
+
+const moveAside = (
+  runtime: IntegrationRuntime,
+  present: readonly { readonly directory: SetAsideMove['directory']; readonly from: string }[],
+  startLockHeld: boolean,
+): SetAsideOutcome => {
+  const moves = present.map((entry) => ({ ...entry, to: freeSibling(entry.from) }));
+  const stateLast = [
+    ...moves.filter(({ directory }) => directory !== 'state'),
+    ...moves.filter(({ directory }) => directory === 'state'),
+  ];
+  for (const { directory, from, to } of stateLast) {
+    renameSync(from, to);
+    if (directory === 'state' && startLockHeld) {
+      rmSync(composedDaemonStartLockPath(to), { force: true });
+    }
+    runtime.stderr.write(`Moved the old ${directory} from ${from} to ${to}.\n`);
+  }
+  return { kind: 'moved', moves };
+};
+
+const setOldDataAside = async (input: {
+  readonly runtime: IntegrationRuntime;
+  readonly layout: ReleaseLayout;
+  readonly source: ReleaseSource;
+  readonly installation: LocatedInstallation;
+}): Promise<SetAsideOutcome> => {
+  const { runtime, installation } = input;
+  const present = [
+    { directory: 'state' as const, from: path.resolve(installation.stateDirectory) },
+    { directory: 'config' as const, from: path.resolve(installation.configDirectory) },
+  ].filter(({ from }) => entryKind(from) !== 'absent');
+  if (present.length === 0) return { kind: 'moved', moves: [] };
+  const hazard = setAsideHazard({ ...input, present });
+  if (hazard !== undefined) return hazard;
+  const state = present.find(({ directory }) => directory === 'state');
+  if (state === undefined || !existsSync(state.from)) {
+    return (await socketRefusal(installation.socketPath)) ?? moveAside(runtime, present, false);
+  }
+  const release = await tryHoldDaemonStartLock(state.from);
+  if (release === undefined) {
+    return {
+      kind: 'refused',
+      refusal: { reason: 'daemon-starting' },
+      message: `A stendar daemon start is running on the old state in ${state.from}, so Stendar moved nothing. When it finishes, stop the daemon with stendar daemon stop, then run stendar install --set-aside-old-data again.`,
+    };
+  }
+  try {
+    return (
+      daemonRefusal(runtime, state.from) ??
+      (await socketRefusal(installation.socketPath)) ??
+      moveAside(runtime, present, true)
+    );
+  } finally {
+    await release();
+  }
+};
+
+const secretFileNote = (
+  runtime: IntegrationRuntime,
+  installation: LocatedInstallation,
+  moves: readonly SetAsideMove[],
+): string => {
+  const secretFile = encryptedCustodyFilePath({
+    env: runtime.env,
+    configDirectory: installation.configDirectory,
+    realStateDirectory: walkOf(installation.stateDirectory).realLocation,
+  });
+  const keptOutside =
+    !moves.some(({ from }) => isWithin(path.resolve(secretFile), path.resolve(from))) &&
+    existsSync(secretFile);
+  return keptOutside
+    ? `The encrypted secret file at ${secretFile} lies outside the moved directories and did not move. Move it aside too before you run setup. The old directories hold the agent credential files. When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them.`
+    : 'The old directories hold the encrypted secret file and the agent credential files. When you no longer need them, revoke the old Coinbase API key at Coinbase and delete them.';
+};
+
+const setupAgainStep = (installation: LocatedInstallation): string =>
+  installation.profile === 'agent-computer'
+    ? 'Run stendar setup --profile agent-computer to set Stendar up again on the agent computer profile, because its profile record moved with the config, then stendar mcp setup for each AI client.'
+    : 'Run stendar setup to set Stendar up again, then stendar mcp setup for each AI client.';
+
+const installUnderLock = async (
   runtime: IntegrationRuntime,
   lock: HeldProcessLock,
   input: {
@@ -622,8 +826,9 @@ const installUnderLock = (
     readonly beta: number;
     readonly layout: ReleaseLayout;
     readonly installation: LocatedInstallation;
+    readonly setAsideOldData: boolean;
   },
-): void => {
+): Promise<void> => {
   const { source, version, beta, layout, installation } = input;
   const installed = installedVersion(layout);
   const unexpected =
@@ -676,15 +881,25 @@ const installUnderLock = (
     );
     return;
   }
-  const kept = keptDataOf(installation);
+  const found = keptDataOf(installation);
   const keptRefusal =
-    kept === undefined
+    found === undefined
       ? keptConfigRefusal({ config: installation.configDirectory, version, beta })
-      : keptDataRefusal({ kept, version, beta });
-  if (keptRefusal !== undefined) {
+      : keptDataRefusal({ kept: found, version, beta });
+  const freshStart = input.setAsideOldData && (keptRefusal !== undefined || found === undefined);
+  if (keptRefusal !== undefined && !freshStart) {
     refuse(runtime, { kind: 'install-refused', ...keptRefusal.refusal }, keptRefusal.message);
     return;
   }
+  const setAside: SetAsideOutcome = freshStart
+    ? await setOldDataAside({ runtime, layout, source, installation })
+    : { kind: 'moved', moves: [] };
+  if (setAside.kind === 'refused') {
+    refuse(runtime, { kind: 'install-refused', ...setAside.refusal }, setAside.message);
+    return;
+  }
+  const { moves } = setAside;
+  const kept = freshStart ? undefined : found;
   mkdirSync(layout.releases, { recursive: true, mode: 0o755 });
   const target = path.join(layout.releases, version);
   placeRelease(lock, layout, source.root, target);
@@ -704,6 +919,7 @@ const installUnderLock = (
     release: target,
     links: launcherNames.map((name) => launcherLink(layout, name)),
     ...(kept === undefined ? {} : { retained: kept }),
+    ...(moves.length === 0 ? {} : { setAside: moves }),
   });
   if (!pathHasDirectory(runtime.env, layout.bin)) {
     runtime.stderr.write(
@@ -713,6 +929,11 @@ const installUnderLock = (
   if (kept !== undefined) {
     runtime.stderr.write(
       `Kept Stendar state in ${kept.state} and config in ${kept.config}. ${repairedNextStep(runtime, kept)}\n`,
+    );
+  }
+  if (moves.length > 0) {
+    runtime.stderr.write(
+      `${setupAgainStep(installation)}\n${secretFileNote(runtime, installation, moves)}\n`,
     );
   }
 };
@@ -761,11 +982,11 @@ const uninstallUnderLock = (
   layout: ReleaseLayout,
   installation: LocatedInstallation,
 ): void => {
-  const stored = readDaemonRunRecord(installation.stateDirectory);
-  if (stored.kind === 'present' && recordedDaemonIsRunning(stored.record, hostFactsOf(runtime))) {
+  const pid = runningDaemonPid(runtime, installation.stateDirectory);
+  if (pid !== undefined) {
     refuse(
       runtime,
-      { kind: 'uninstall-refused', reason: 'daemon-running', pid: stored.record.pid },
+      { kind: 'uninstall-refused', reason: 'daemon-running', pid },
       'The daemon is running. Stop the daemon with stendar daemon stop, then run stendar uninstall again.',
     );
     return;
@@ -836,8 +1057,8 @@ export interface SystemReleaseCommands {
   readonly uninstall: (runtime: IntegrationRuntime) => Promise<void>;
 }
 
-const systemRequested = (options: unknown): boolean =>
-  typeof options === 'object' && options !== null && Reflect.get(options, 'system') === true;
+const flagRequested = (options: unknown, name: 'system' | 'setAsideOldData'): boolean =>
+  typeof options === 'object' && options !== null && Reflect.get(options, name) === true;
 
 export const registerReleaseCommands = (
   program: Command,
@@ -848,11 +1069,20 @@ export const registerReleaseCommands = (
     .command('install')
     .description('Install this release into your home directory')
     .option('--system', 'Install a system service on a headless Linux server, as root')
+    .addOption(
+      new Option(
+        '--set-aside-old-data',
+        'Move the old state and config directories aside, then install fresh',
+      ).conflicts('system'),
+    )
     .action(async (options: unknown) => {
       await runReleaseCommand(
         runtime,
         'install',
-        systemRequested(options) ? system.install : install,
+        flagRequested(options, 'system')
+          ? system.install
+          : (current) =>
+              install(current, { setAsideOldData: flagRequested(options, 'setAsideOldData') }),
       );
     });
   program
@@ -863,7 +1093,7 @@ export const registerReleaseCommands = (
       await runReleaseCommand(
         runtime,
         'uninstall',
-        systemRequested(options) ? system.uninstall : uninstall,
+        flagRequested(options, 'system') ? system.uninstall : uninstall,
       );
     });
 };
