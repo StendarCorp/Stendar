@@ -987,7 +987,7 @@ const keyUnavailable: SystemRefusal = {
 const custodyKeyUnopened: SystemRefusal = {
   reason: 'unlock-key-unavailable',
   message:
-    'systemd-creds could not open the sealed unlock key that opens the custody this install holds. Setup keeps that key, because custody opens with no other. Check systemd-creds on this host, then run sudo stendar setup --system again. If systemd-creds can never open the key again, for example after the TPM was reset, that custody cannot be opened, and setup still does not replace the key or delete the custody.',
+    'systemd-creds could not open the sealed unlock key that opens the custody this install holds. Setup keeps that key, because custody opens with no other. Check systemd-creds on this host, then run sudo stendar setup --system again. If systemd-creds can never open the key again, for example after the TPM was reset, that custody cannot be opened, and setup still does not replace the key or delete the custody. To start over and keep the old data, follow Move to a new build in the headless server guide, which moves the old data aside.',
 };
 
 const openedUnlockKey = (host: SystemHost): Effect.Effect<Buffer | undefined, LocalWorkFailed> =>

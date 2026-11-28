@@ -731,6 +731,8 @@ describe('the unlock source that setup prepares', () => {
     writeFileSync(path.join(system.paths.configDirectory, 'custody.json'), '{}\n');
     const sealed = path.join(system.paths.encryptedCredentialDirectory, 'stendar.unlock-key');
     const before = readFileSync(sealed);
+    const custody = path.join(system.paths.configDirectory, 'custody.json');
+    const custodyBefore = readFileSync(custody);
     const calls: string[] = [];
     const host: SystemHost = {
       ...system.host,
@@ -752,6 +754,28 @@ describe('the unlock source that setup prepares', () => {
     });
     expect(calls.some((call) => call.startsWith('systemd-creds encrypt'))).toBe(false);
     expect(readFileSync(sealed)).toEqual(before);
+    expect(readFileSync(custody)).toEqual(custodyBefore);
+  });
+
+  it('advises no deletion of state or config when the sealed key of existing custody cannot be opened', async () => {
+    const system = installedSystem();
+    sealUnlockKey(system);
+    writeFileSync(path.join(system.paths.configDirectory, 'custody.json'), '{}\n');
+    const host: SystemHost = {
+      ...system.host,
+      run: async (_command, args) =>
+        args[0] === 'decrypt' ? { code: 1, stdout: '' } : { code: 0, stdout: '' },
+    };
+
+    const plan = await Effect.runPromise(
+      prepareSetupUnlock(host, { requested: undefined, choose: chosen('unattended').choose }),
+    );
+
+    if (!('message' in plan)) throw new Error('expected a refusal');
+    expect(plan.message).not.toContain(system.paths.stateDirectory);
+    expect(plan.message).not.toContain(system.paths.configDirectory);
+    expect(plan.message).not.toContain('uninstall');
+    expect(plan.message).toContain('Move to a new build');
   });
 
   it('keeps the passphrase source of existing custody without asking again', async () => {
