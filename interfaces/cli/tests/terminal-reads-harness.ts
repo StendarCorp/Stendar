@@ -22,7 +22,9 @@ import {
 harnessLoaded();
 
 const [reader, reportPath] = process.argv.slice(2);
-if (reader === undefined || !isTerminalReader(reader) || reportPath === undefined) process.exit(2);
+if (reader === undefined || !isTerminalReader(reader) || reportPath === undefined) {
+  throw new Error('usage: terminal-reads-harness.ts <reader> <report path>');
+}
 
 const stream = processSecretInput();
 const abandonAfterMilliseconds = 100;

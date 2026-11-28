@@ -12,13 +12,13 @@ const waitFor = (milliseconds: number): void => {
 const hasCode = (cause: unknown, code: string): boolean =>
   typeof cause === 'object' && cause !== null && 'code' in cause && cause.code === code;
 
-const writeToTerminal = (): void => {
+const writtenToTerminal = (): boolean => {
   for (;;) {
     try {
       writeSync(3, text);
-      return;
+      return true;
     } catch (cause) {
-      if (hasCode(cause, 'EPIPE')) process.exit(0);
+      if (hasCode(cause, 'EPIPE')) return false;
       if (!hasCode(cause, 'EAGAIN')) throw cause;
       waitFor(1);
     }
@@ -27,7 +27,4 @@ const writeToTerminal = (): void => {
 
 writeSync(1, 'ready');
 while (!existsSync(startPath)) waitFor(1);
-for (;;) {
-  writeToTerminal();
-  waitFor(Number(every));
-}
+while (writtenToTerminal()) waitFor(Number(every));

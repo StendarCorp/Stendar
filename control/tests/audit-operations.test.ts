@@ -752,7 +752,7 @@ describe('audit operation contracts', () => {
       process.execPath,
       [
         '-e',
-        'require("node:fs").writeFileSync(process.argv[1], "orphan-partial"); process.exit(0);',
+        'require("node:fs").writeFileSync(process.argv[1], "orphan-partial");',
         path.join(orphanRoot, 'orphan.jsonl.partial'),
       ],
       { encoding: 'utf8' },

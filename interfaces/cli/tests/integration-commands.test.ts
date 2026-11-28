@@ -1491,7 +1491,7 @@ describe('client protocol integration commands', () => {
         '  received = Buffer.concat([received, chunk]);',
         '  if (received.includes(13) || received.includes(10)) break;',
         '}',
-        `process.exit(received.includes(Buffer.from(${JSON.stringify(passphrase)})) ? 0 : 2);`,
+        `process.exitCode = received.includes(Buffer.from(${JSON.stringify(passphrase)})) ? 0 : 2;`,
       ].join('\n'),
     );
     try {
