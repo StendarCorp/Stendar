@@ -24,6 +24,7 @@ export {
   type WaitingProposalSummary,
 } from './messages.js';
 export {
+  PAIRING_LINK_MAXIMUM_LENGTH,
   RELAY_URL_MAXIMUM_LENGTH,
   RELAY_URL_PATTERN,
   encodePairingCode,

@@ -15,9 +15,9 @@ The module performs no I/O, reads no environment values, and imports no Node bui
 5. The 32-byte pairing secret.
 6. The relay URL in UTF-8.
 
-The two tokens follow the relay protocol's mailbox scheme, so the phone registers as the device of the pairing mailbox. `parsePairingCode` refuses another version as `unsupported-version`, and a code of another length, with another relay URL, or with any spelling but the one `encodePairingCode` writes as `invalid`.
+The two tokens follow the relay protocol's mailbox scheme, so the phone registers as the device of the pairing mailbox. `parsePairingCode` refuses another version as `unsupported-version`. It refuses as `invalid` a code of another length, a code with another relay URL, and any spelling other than the one `encodePairingCode` writes.
 
-The daemon refuses to send any text that looks like a secret, such as a recovery code. A code holds no hyphen and no small letter, so it is one word that no secret pattern matches, whatever its bytes. Base64url would split the code at each hyphen, and one hyphen-bounded run in the daemon's fixed key could look like a recovery code in every pairing link.
+The daemon refuses to send any text that looks like a secret, such as a recovery code. A code holds no hyphen and no small letter, so it is one word of more than 200 characters, and no secret pattern matches it, whatever its bytes.
 
 Control's relay URL rule, which this module re-exports, accepts a `wss:` URL, or a `ws:` URL on `127.0.0.1`, `[::1]`, or `localhost`, with no credentials, query, or fragment. `relayPageUrl` gives the page that the relay serves: the directory that holds the relay path, over `https:`, or `http:` for a loopback relay. `pairingLink` puts the code in the fragment of that page's URL. A browser sends no fragment in a request, so the code is not in any request the relay host receives. The page that the relay host serves reads the fragment, though, so a relay host that serves a hostile page can read the code. Pair only through a relay host you trust to serve the Stendar phone page.
 

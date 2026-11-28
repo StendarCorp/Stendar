@@ -3,7 +3,12 @@ import { Effect, type Clock } from 'effect';
 import { TestClock } from 'effect/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExchangeQuoteSchema } from '@stendar/feature-exchange';
-import { PHONE_STOP_ID_BYTES, PhoneStopIdSchema } from '@stendar/paired-phone-protocol';
+import {
+  PHONE_STOP_ID_BYTES,
+  PhoneStopIdSchema,
+  RELAY_URL_MAXIMUM_LENGTH,
+  parsePairingLink,
+} from '@stendar/paired-phone-protocol';
 import { RELAY_REFUSAL_CLOSE_CODES } from '@stendar/relay-protocol';
 import type { ExchangeLifecycleInput } from '../../src/exchange-lifecycle/assembly.js';
 import { testExecutionBinding } from './exchange-lifecycle-binding.js';
@@ -419,6 +424,21 @@ describe('pairing a phone', () => {
       }),
     ).resolves.toEqual({ kind: 'not_awaiting_confirmation' });
     await expect(pairedPhoneChannels(daemon, human)).resolves.toEqual([]);
+  }, 120_000);
+
+  it('opens a pairing at the longest relay address that relay enable accepts, with a link that carries that address', async () => {
+    const prefix = 'wss://relay.example.test/';
+    const suffix = '/relay';
+    const url = `${prefix}${'p'.repeat(RELAY_URL_MAXIMUM_LENGTH - prefix.length - suffix.length)}${suffix}`;
+    const daemon = await startDaemon();
+    const human = await authenticateHuman(daemon);
+    await expect(
+      invoke(daemon, human, 'relay.enable', { relay: { kind: 'user-operated', url } }),
+    ).resolves.toMatchObject({ kind: 'enabled' });
+
+    const { link } = await startPairing(daemon, human);
+
+    expect(parsePairingLink(link)).toMatchObject({ kind: 'pairing-code', code: { relayUrl: url } });
   }, 120_000);
 
   it('refuses a pairing code after its ten minutes, even when no phone came', async () => {

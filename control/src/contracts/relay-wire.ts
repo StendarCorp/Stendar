@@ -1,6 +1,15 @@
 import { z } from 'zod';
 
 export const RELAY_URL_MAXIMUM_LENGTH = 2_048;
+export const PAIRING_CODE_FIELD_BYTES = 32;
+export const PAIRING_CODE_URL_OFFSET = 1 + PAIRING_CODE_FIELD_BYTES * 4;
+const pageSchemeGrowth = 'https:'.length - 'wss:'.length;
+const base32CharactersFor = (bytes: number): number => Math.ceil((bytes * 8) / 5);
+export const PAIRING_LINK_MAXIMUM_LENGTH =
+  RELAY_URL_MAXIMUM_LENGTH +
+  pageSchemeGrowth +
+  '#'.length +
+  base32CharactersFor(PAIRING_CODE_URL_OFFSET + RELAY_URL_MAXIMUM_LENGTH);
 const LOOPBACK_HOSTS = ['127.0.0.1', '[::1]', 'localhost'] as const;
 const escapedForPattern = (text: string): string => text.replaceAll(/[.[\]\\]/gu, '\\$&');
 

@@ -1,4 +1,7 @@
 import {
+  PAIRING_CODE_FIELD_BYTES,
+  PAIRING_CODE_URL_OFFSET,
+  PAIRING_LINK_MAXIMUM_LENGTH,
   RELAY_URL_MAXIMUM_LENGTH,
   RELAY_URL_PATTERN,
   isLoopbackHost,
@@ -15,6 +18,7 @@ import {
 } from '@stendar/relay-protocol';
 
 export {
+  PAIRING_LINK_MAXIMUM_LENGTH,
   RELAY_URL_MAXIMUM_LENGTH,
   RELAY_URL_PATTERN,
   isLoopbackHost,
@@ -23,8 +27,8 @@ export {
 };
 
 const PAIRING_CODE_VERSION = 1;
-const FIELD_BYTES = 32;
-const URL_OFFSET = 1 + FIELD_BYTES * 4;
+const FIELD_BYTES = PAIRING_CODE_FIELD_BYTES;
+const URL_OFFSET = PAIRING_CODE_URL_OFFSET;
 const PROLOGUE_LABEL = 'stendar-paired-phone-v1';
 
 export interface PairingCode {
@@ -56,6 +60,7 @@ const fromBase64url = (text: string): Uint8Array | undefined => {
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const BASE32_BITS = 5;
 const BYTE_BITS = 8;
+const BASE32_MASK = (1 << BASE32_BITS) - 1;
 
 const toBase32 = (bytes: Uint8Array): string => {
   let text = '';
@@ -66,13 +71,13 @@ const toBase32 = (bytes: Uint8Array): string => {
     held += BYTE_BITS;
     while (held >= BASE32_BITS) {
       held -= BASE32_BITS;
-      text += BASE32_ALPHABET.charAt((buffer >> held) & 0b11111);
+      text += BASE32_ALPHABET.charAt((buffer >> held) & BASE32_MASK);
     }
     buffer &= (1 << held) - 1;
   }
   return held === 0
     ? text
-    : text + BASE32_ALPHABET.charAt((buffer << (BASE32_BITS - held)) & 0b11111);
+    : text + BASE32_ALPHABET.charAt((buffer << (BASE32_BITS - held)) & BASE32_MASK);
 };
 
 const fromBase32 = (text: string): Uint8Array | undefined => {
