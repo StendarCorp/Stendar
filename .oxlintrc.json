@@ -744,7 +744,7 @@
               },
               {
                 "path": "interfaces/cli/tests/pty-driver.ts",
-                "reason": "rechecks on a short timer until the command waits for input or a hold can be released, kills the child at a bound, stalls the test process for a set time, and gives a hang-up a set time to take effect"
+                "reason": "rechecks on a short timer until the command waits for input, a hold can be released or the harness has loaded, kills the child at a load bound and a run bound, stalls the test process for a set time, and gives a hang-up a set time to take effect"
               },
               {
                 "path": "interfaces/cli/tests/pty-streamer.ts",

@@ -53,7 +53,10 @@ afterAll(async () => {
   await bundled?.remove();
 });
 const runBoundMilliseconds = 15_000;
-const testBoundMilliseconds = Number(harnessTestBound(runBoundMilliseconds));
+const harnessRunsPerRuleAtMost = 2;
+const testBoundMilliseconds = Number(
+  harnessRunsPerRuleAtMost * harnessTestBound(runBoundMilliseconds),
+);
 const notOnTerminal = 'Keep stderr on the terminal';
 const streamEveryMilliseconds = 20;
 
