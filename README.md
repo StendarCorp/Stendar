@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/public/stendar-logo.png" alt="Stendar logo" width="120"></p>
+
 # Stendar
 
 Stendar is a local control plane for AI agents that trade. It runs on your machine and holds your exchange key. It checks each order an agent proposes against the policy and limits you set, asks you to decide what they do not allow, places the order, and records every step in an audit log on your machine. Agents connect through MCP. You decide through the `stendar` command.
