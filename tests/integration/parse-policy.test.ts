@@ -151,6 +151,18 @@ const rejected = [
     'export const list = (value: unknown, open: boolean): readonly string[] => {\n  const parsed = Schema.safeParse(value);\n  if (!parsed.success && open) return [];\n  if (!parsed.success) throw parsed.error;\n  return parsed.data;\n};',
   ],
   [
+    'a safeParse failure joined with another test whose else branch returns an empty list',
+    'export const list = (value: unknown, strict: boolean): readonly string[] => {\n  const parsed = Schema.safeParse(value);\n  if (!parsed.success && strict) {\n    throw parsed.error;\n  } else {\n    return [];\n  }\n};',
+  ],
+  [
+    'a safeParse failure joined with another test that throws and falls through to an empty list',
+    'export const list = (value: unknown, strict: boolean): readonly string[] => {\n  const parsed = Schema.safeParse(value);\n  if (!parsed.success && strict) throw parsed.error;\n  return [];\n};',
+  ],
+  [
+    'a safeParse failure joined with another test whose ternary alternative is an empty list',
+    "export const list = (value: unknown, strict: boolean): readonly string[] => {\n  const parsed = Schema.safeParse(value);\n  return !parsed.success && strict ? ['invalid'] : [];\n};",
+  ],
+  [
     'a catch that defaults when the error text mentions a missing value',
     "export const load = (value: unknown): readonly string[] | undefined => {\n  try {\n    return Schema.parse(value);\n  } catch (cause) {\n    if (String(cause).includes('missing')) return undefined;\n    throw cause;\n  }\n};",
   ],

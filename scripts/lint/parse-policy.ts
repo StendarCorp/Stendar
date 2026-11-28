@@ -504,6 +504,16 @@ function policy(sourceCode: SourceCode) {
     return false;
   };
 
+  const alternateOnFailure = (test: Node | null | undefined): boolean => {
+    const current = unwrapped(test);
+    return (
+      successTest(current) ||
+      (current?.type === 'LogicalExpression' &&
+        current.operator === '&&' &&
+        (failedTest(current.left) || failedTest(current.right)))
+    );
+  };
+
   const following = (node: Node): string | undefined => {
     const place = siblings(node);
     if (place === undefined) return undefined;
@@ -557,10 +567,6 @@ function policy(sourceCode: SourceCode) {
     const next = place?.body[place.index + 1];
     return next === undefined ? following(attempt) : returned(next);
   };
-
-  const endsInReturn = (branch: Node): boolean =>
-    branch.type === 'ReturnStatement' ||
-    (branch.type === 'BlockStatement' && branch.body.at(-1)?.type === 'ReturnStatement');
 
   const decodedData = (node: Node | null | undefined): boolean => {
     const current = unwrapped(node);
@@ -656,15 +662,15 @@ function policy(sourceCode: SourceCode) {
       return succeedingHandlers.has(name) ? handlerDefault(node.arguments.at(-1)) : undefined;
     },
     branched(node: NodeOf<'IfStatement'>): string | undefined {
-      if (failedTest(node.test)) return branchDefault(node.consequent);
-      if (!successTest(node.test)) return undefined;
+      const consequent = failedTest(node.test) ? branchDefault(node.consequent) : undefined;
+      if (consequent !== undefined || !alternateOnFailure(node.test)) return consequent;
       if (node.alternate) return branchDefault(node.alternate);
-      return endsInReturn(node.consequent) ? following(node) : undefined;
+      return completes(node.consequent) ? undefined : following(node);
     },
     chosen(node: NodeOf<'ConditionalExpression'>): string | undefined {
-      if (successTest(node.test)) return describe(node.alternate);
-      if (failedTest(node.test)) return describe(node.consequent);
-      return undefined;
+      const consequent = failedTest(node.test) ? describe(node.consequent) : undefined;
+      if (consequent !== undefined || !alternateOnFailure(node.test)) return consequent;
+      return describe(node.alternate);
     },
     ignored(node: NodeOf<'MemberExpression'>): string | undefined {
       const object = unwrapped(node.object);
