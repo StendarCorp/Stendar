@@ -13,11 +13,9 @@ import {
   writeAllSync,
 } from '@stendar/control/resources/state-file';
 import {
-  beginStateChange,
   exitingOnTermination,
   reportOnCutOff,
   TerminationReceived,
-  type StateChange,
 } from '@stendar/control/resources/termination';
 import {
   ControlChangeProposalV2WireSchema,
@@ -56,18 +54,19 @@ import {
   reportCommandFailure,
   reportOutcomeUnknownFailure,
   reportTransportError,
-  connectionFailureReport,
+  readFailure,
   stoppedText,
   type IntegrationRuntime,
 } from './execute.js';
 import {
-  abandonedOutcome,
   advising,
   checkState,
   InvocationOutcomeUnknown,
+  beginChange,
+  type ChangeInFlight,
+  lookingUp,
   lostAnswerReport,
-  outcomeUnknownAfter,
-  sendingChange,
+  type KnownFacts,
   type LostAnswerAdvice,
   type LostCreate,
 } from './outcome-unknown.js';
@@ -417,7 +416,7 @@ export const connectCuratedRuntime = (
       Effect.sync(() => secret.wipe()),
     );
     let lastRequestId: string | undefined;
-    let latestChange: StateChange | undefined;
+    let latestChange: ChangeInFlight | undefined;
     const invoke = async (
       operationId: string,
       input: unknown = {},
@@ -425,17 +424,19 @@ export const connectCuratedRuntime = (
     ): Promise<unknown> => {
       const describeRequestId = `describe-${randomBytes(12).toString('hex')}`;
       lastRequestId = describeRequestId;
-      const described = await openInstallationClient(
-        endpoint,
-        humanSessionCredential({
-          key,
-          runtimeInstanceId: session.runtimeInstanceId,
-          sessionId: session.sessionId,
-          method: 'client.operation.describe',
-          body: {},
-          requestId: describeRequestId,
-        }),
-      ).describe(OperationIdSchema.parse(operationId));
+      const described = await lookingUp(() =>
+        openInstallationClient(
+          endpoint,
+          humanSessionCredential({
+            key,
+            runtimeInstanceId: session.runtimeInstanceId,
+            sessionId: session.sessionId,
+            method: 'client.operation.describe',
+            body: {},
+            requestId: describeRequestId,
+          }),
+        ).describe(OperationIdSchema.parse(operationId)),
+      );
       const unavailable = unavailableDiscoveryResult(operationId, described);
       if (unavailable !== undefined || described.kind !== 'operation-described') {
         return unavailable;
@@ -453,24 +454,19 @@ export const connectCuratedRuntime = (
             }),
       };
       const changed = changedOperation(operationId, described, identity?.idempotencyKey);
-      const stopped = changed === undefined ? undefined : sendingChange(changed);
-      const change: StateChange | undefined =
-        stopped === undefined
+      const sent: ChangeInFlight | undefined =
+        changed === undefined
           ? undefined
-          : {
-              abandoned: (state) => {
-                if (change !== latestChange) return;
-                const report = stopped(state);
-                reportOutcomeUnknownEnvelope(
-                  runtime,
-                  { lastRequestId: () => requestId },
-                  report.unknown,
-                  report,
-                );
-              },
-            };
-      const sent = change === undefined ? undefined : beginStateChange(change);
-      latestChange = change ?? latestChange;
+          : beginChange(changed, (stopped) => {
+              if (sent !== latestChange) return;
+              reportOutcomeUnknownEnvelope(
+                runtime,
+                { lastRequestId: () => requestId },
+                stopped.unknown,
+                stopped,
+              );
+            });
+      if (sent !== undefined) latestChange = sent;
       const result = await openInstallationClient(
         endpoint,
         humanSessionCredential({
@@ -484,7 +480,7 @@ export const connectCuratedRuntime = (
       )
         .invoke(invocation)
         .catch((cause: unknown) => {
-          throw (changed === undefined ? undefined : outcomeUnknownAfter(cause, changed)) ?? cause;
+          throw sent?.lostAfter(cause) ?? cause;
         })
         .finally(() => sent?.answered());
       const envelope = record(result);
@@ -1196,23 +1192,18 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
                     );
                     return yield* Effect.tryPromise({
                       try: async () => {
-                        const sent = beginStateChange({
-                          abandoned: (state) => {
-                            reportOutcomeUnknownFailure(runtime, {
-                              requestId: generatedRequestId(),
-                              unknown: abandonedOutcome(
-                                { operationId: 'identity.authenticator.recover' },
-                                state,
-                              ),
-                              advice: lostRecoveryCheck({
-                                human,
-                                attemptId,
-                                keptKey:
-                                  clientKeyFd !== undefined || writeClientKeyFd !== undefined,
-                              }),
+                        const recovering = { operationId: 'identity.authenticator.recover' };
+                        const sent = beginChange(recovering, ({ unknown }) => {
+                          reportOutcomeUnknownFailure(runtime, {
+                            requestId: generatedRequestId(),
+                            unknown,
+                            advice: lostRecoveryCheck({
+                              human,
                               attemptId,
-                            });
-                          },
+                              keptKey: clientKeyFd !== undefined || writeClientKeyFd !== undefined,
+                            }),
+                            attemptId,
+                          });
                         });
                         return (
                           await openInstallationClient(endpoint)
@@ -1235,13 +1226,13 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
                                 overrideStrengthWarning: source.acceptLoginPassphrase === true,
                               },
                             })
+                            .catch((cause: unknown) => {
+                              throw sent.lostAfter(cause) ?? cause;
+                            })
                             .finally(() => sent.answered())
                         ).payload;
                       },
-                      catch: (cause) =>
-                        outcomeUnknownAfter(cause, {
-                          operationId: 'identity.authenticator.recover',
-                        }) ?? cause,
+                      catch: (cause) => cause,
                     });
                   }),
               ),
@@ -2135,24 +2126,24 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
 
 const lostAnswerCheck =
   (command: CuratedCommand) =>
-  (unknown: InvocationOutcomeUnknown): LostAnswerAdvice => {
-    switch (unknown.known.kind) {
+  ({ known, answerLost }: KnownFacts): LostAnswerAdvice => {
+    switch (known.kind) {
       case 'enrollment-request':
         return {
           kind: 'enrollment-request',
-          requestId: unknown.known.requestId,
-          createdHere: true,
+          requestId: known.requestId,
+          createdHere: command.kind === 'connections-add',
         };
       case 'created-request':
-        return { kind: 'created-request', requestId: unknown.known.requestId };
+        return { kind: 'created-request', requestId: known.requestId, accepting: answerLost };
       case 'lost-create':
-        return lostCreateAdvice(unknown.known.create);
+        return lostCreateAdvice(known.create);
       case 'issued-credential':
-        return { kind: 'issued-credential', credentialId: unknown.known.credentialId };
+        return { kind: 'issued-credential', credentialId: known.credentialId };
       case 'none':
         return outcomeCheck(command) ?? { kind: 'unnamed-state' };
       default:
-        return unknown.known satisfies never;
+        return known satisfies never;
     }
   };
 
@@ -2215,23 +2206,39 @@ export const executeCuratedCommand = async (
       ),
       Effect.catchCause((cause) =>
         Effect.sync(() => {
-          const failure = Cause.squash(cause);
-          if (failure instanceof InvocationOutcomeUnknown) {
-            return reportOutcomeUnknown(collecting, failure, lostAnswerReport(failure));
+          const squashed = Cause.squash(cause);
+          if (squashed instanceof InvocationOutcomeUnknown) {
+            return reportOutcomeUnknown(collecting, squashed, lostAnswerReport(squashed));
           }
+          const {
+            failure,
+            made,
+            lookup,
+            connection: connectionFailure,
+            told,
+          } = readFailure(squashed);
+          const failed = (code: string, text: string): void => {
+            output(collecting, {
+              kind: 'command-failed',
+              code,
+              ...(made?.requestId === undefined ? {} : { requestId: made.requestId }),
+            });
+            runtime.stderr.write(`${told(text)}\n`);
+          };
           if (failure instanceof TerminationReceived) {
-            output(collecting, { kind: 'command-failed', code: 'STOPPED' });
-            runtime.stderr.write(`${stoppedText(failure)}\n`);
+            failed('STOPPED', stoppedText(failure));
             return failure.exitCode;
           }
-          const connectionFailure = connectionFailureReport(failure);
           if (connectionFailure !== undefined) {
-            output(collecting, { kind: 'command-failed', code: connectionFailure.code });
-            runtime.stderr.write(`${connectionFailure.text}\n`);
+            failed(connectionFailure.code, connectionFailure.text);
             return integrationExitCodes.connectionFailure;
           }
-          output(collecting, { kind: 'command-failed', code: 'PROTOCOL_ERROR' });
-          runtime.stderr.write('curated command failed\n');
+          failed(
+            'PROTOCOL_ERROR',
+            made === undefined && !lookup
+              ? 'curated command failed'
+              : 'Stendar could not finish this command.',
+          );
           return 3;
         }),
       ),

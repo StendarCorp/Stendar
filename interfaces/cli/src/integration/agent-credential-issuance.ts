@@ -29,8 +29,9 @@ import { localWork } from './local-work.js';
 import {
   advising,
   InvocationOutcomeUnknown,
-  outcomeUnknownAfter,
+  lostAnswerOf,
   outcomeUnknownStatement,
+  type KnownFacts,
   type LostAnswerAdvice,
 } from './outcome-unknown.js';
 import {
@@ -122,7 +123,7 @@ export const revoke = (
     { credentialId },
   ).pipe(
     Effect.catch((cause) => {
-      const unknown = outcomeUnknownAfter(cause, { operationId: 'identity.credential.revoke' });
+      const unknown = lostAnswerOf(cause);
       return Effect.succeed<RevokeOutcome>(
         unknown === undefined ? { kind: 'revoke-failed' } : { kind: 'revoke-unknown', unknown },
       );
@@ -443,11 +444,8 @@ const issueUnderLock = (
     });
   });
 
-const lostIssuanceCheck = (
-  issuance: AgentIssuance,
-  unknown: InvocationOutcomeUnknown,
-): LostAnswerAdvice => {
-  const { known } = unknown;
+const lostIssuanceCheck = (issuance: AgentIssuance, facts: KnownFacts): LostAnswerAdvice => {
+  const { known } = facts;
   switch (known.kind) {
     case 'issued-credential':
       return { kind: 'issued-credential', credentialId: known.credentialId };
@@ -456,9 +454,11 @@ const lostIssuanceCheck = (
         kind: 'agent-credential',
         rerun: issuance.rerun,
         stage:
-          unknown.credentialRequestId === undefined
-            ? { kind: 'created', requestId: known.requestId }
-            : { kind: 'accepting', requestId: known.requestId },
+          facts.credentialRequestId !== undefined
+            ? { kind: 'accepting', requestId: known.requestId }
+            : facts.answerLost
+              ? { kind: 'created', requestId: known.requestId }
+              : { kind: 'failed-after-create', requestId: known.requestId },
       };
     case 'lost-create':
       return { kind: 'agent-credential', rerun: issuance.rerun, stage: { kind: 'lost-create' } };
@@ -479,6 +479,6 @@ export const runAgentCredentialIssuance = <Store extends CredentialStore>(
   withCredentialStore(issuance, runtime, makeStore, (store, previous) =>
     issueUnderLock(issuance, runtime, store, previous, (issued) => finish(issued, store)),
   ).pipe(
-    reportingLostAnswersFor(runtime, { advise: (unknown) => lostIssuanceCheck(issuance, unknown) }),
+    reportingLostAnswersFor(runtime, { advise: (facts) => lostIssuanceCheck(issuance, facts) }),
     exitingOnTermination,
   );

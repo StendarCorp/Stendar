@@ -216,8 +216,24 @@
       }
     },
     {
+      "files": ["ai/mcp/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "outcome-policy/uncertain-only-after-send": [
+          "error",
+          {
+            "owners": ["ai/mcp/src/lost-answer.ts"],
+            "ownerOnlySettlers": ["settleStateChange"]
+          }
+        ]
+      }
+    },
+    {
       "files": ["interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
+        "outcome-policy/uncertain-only-after-send": [
+          "error",
+          { "owners": ["interfaces/cli/src/integration/outcome-unknown.ts"] }
+        ],
         "input-policy/terminal-through-helper": [
           "error",
           {
@@ -302,6 +318,9 @@
             "owners": [
               "interfaces/cli/src/integration/ceremony.ts",
               "interfaces/cli/src/integration/curated.ts"
+            ],
+            "settlers": [
+              { "module": "ai/mcp/src/lost-answer.ts", "names": ["sendChange", "settleRead"] }
             ]
           }
         ]

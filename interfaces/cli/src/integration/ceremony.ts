@@ -22,13 +22,7 @@ import {
   type EnrollmentState,
   type RecordedInstallationProfile,
 } from '@stendar/control/lifecycle';
-import {
-  beginStateChange,
-  exitingOnTermination,
-  TerminationReceived,
-  type SentStateChange,
-  type StateChange,
-} from '@stendar/control/resources/termination';
+import { exitingOnTermination, TerminationReceived } from '@stendar/control/resources/termination';
 import { Effect, Exit } from 'effect';
 import { localWork } from './local-work.js';
 import {
@@ -74,8 +68,8 @@ import {
   unlockSources,
 } from './execute.js';
 import {
-  abandonedOutcome,
-  outcomeUnknownAfter,
+  beginChange,
+  type ChangeInFlight,
   type InvocationOutcomeUnknown,
 } from './outcome-unknown.js';
 import { readValidatedStoredHumanId, withoutRejectedHumanId } from './enrolled-human.js';
@@ -1364,16 +1358,10 @@ const completeAdmittedAttempt = (input: {
     }
     return yield* Effect.ensuring(
       Effect.gen(function* () {
-        const enrollment: StateChange = {
-          abandoned: (state) => {
-            lostCompletion(
-              abandonedOutcome({ operationId: 'identity.enrollment.complete' }, state),
-            );
-          },
-        };
-        let sentEnrollment: SentStateChange | undefined;
-        const completeOnce = (strengthOverride: boolean) =>
-          secret.reveal((text) => {
+        let sentEnrollment: ChangeInFlight | undefined;
+        const completeOnce = (strengthOverride: boolean) => {
+          sentEnrollment = undefined;
+          return secret.reveal((text) => {
             const signed = completionSignature({
               key,
               attemptId,
@@ -1383,7 +1371,12 @@ const completeAdmittedAttempt = (input: {
               recoveryCodeChoice: choices.recoveryCodes,
             });
             if ('message' in signed) return Promise.reject(new Error(signed.message));
-            sentEnrollment = beginStateChange(enrollment);
+            sentEnrollment = beginChange(
+              { operationId: 'identity.enrollment.complete' },
+              ({ unknown }) => {
+                lostCompletion(unknown);
+              },
+            );
             return ceremonyCall(runtime, endpoint, {
               method: 'identity.enrollment.complete',
               payload: {
@@ -1396,6 +1389,7 @@ const completeAdmittedAttempt = (input: {
               },
             });
           });
+        };
         const completeOrReceipt = (strengthOverride: boolean) =>
           Effect.tryPromise({
             catch: (cause) => cause,
@@ -1410,9 +1404,7 @@ const completeAdmittedAttempt = (input: {
                 return { kind: 'answered', answer: await completeOnce(strengthOverride) };
               } catch (cause) {
                 if (cause instanceof TerminationReceived) throw cause;
-                const unknown = outcomeUnknownAfter(cause, {
-                  operationId: 'identity.enrollment.complete',
-                });
+                const unknown = sentEnrollment?.lostAfter(cause);
                 const receipt = readReceipt({ runtime, endpoint, key, attemptId });
                 const payload =
                   unknown === undefined ? await receipt : await receipt.catch(() => undefined);

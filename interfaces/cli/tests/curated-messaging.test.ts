@@ -10,6 +10,7 @@ import {
   type MessagingDecisionSettings,
 } from '@stendar/control/authority/messaging';
 import { Secret } from '@stendar/control/resources';
+import { exitingOnTermination } from '@stendar/control/resources/termination';
 import { messagingRuntime } from '../src/integration/curated.js';
 import type { NoLimitField } from '../src/integration/no-limit-confirmation.js';
 import type { TermsText } from '../src/integration/terminal-terms.js';
@@ -35,7 +36,7 @@ import {
   outcomeUnknownAt,
   postHandlerAnswers,
 } from './outcome-unknown.js';
-import { InvocationOutcomeUnknown } from '../src/integration/outcome-unknown.js';
+import { beginChange, InvocationOutcomeUnknown } from '../src/integration/outcome-unknown.js';
 import {
   registerMessagingCommands,
   runMessagingCommand,
@@ -138,6 +139,12 @@ const activeChannel = (decisionSettings: unknown) => ({
   ],
 });
 
+const asConnectionAnswers = (answer: Error, operationId: string): unknown => {
+  const sent = beginChange({ operationId }, () => undefined);
+  sent.answered();
+  return sent.lostAfter(answer) ?? answer;
+};
+
 const destroyedSocketReply = () =>
   new ClientProtocolError({
     status: 0,
@@ -236,17 +243,6 @@ const postHandlerReplies = postHandlerProtocolErrors.flatMap((error) => [
     lostReply: outcomeUnknownReply(error),
     lead: daemonAnswered(error.code),
   },
-  {
-    reply: `a daemon ${String(error.status)} ${error.code} that no connection classified`,
-    lead: daemonAnswered(error.code),
-    lostReply: () =>
-      new ClientProtocolError({
-        status: error.status,
-        code: error.code,
-        message: 'the request may have been handled before the daemon answered',
-        origin: 'daemon',
-      }),
-  },
 ]);
 
 const messagingWorld = (options: {
@@ -295,7 +291,10 @@ const messagingWorld = (options: {
       world.calls.push({ operationId, input });
       world.events.push(`invoke:${operationId}`);
       if (operationId === options.dropReplyOf) {
-        throw options.lostReply?.(operationId) ?? destroyedSocketReply();
+        throw asConnectionAnswers(
+          options.lostReply?.(operationId) ?? destroyedSocketReply(),
+          operationId,
+        );
       }
       if (operationId === options.refuseReplyOf) {
         throw new ClientProtocolError({
@@ -413,7 +412,8 @@ const messagingWorld = (options: {
   return {
     world,
     connection,
-    run: (command: MessagingCommand) => Effect.runPromise(runMessagingCommand(command, runtime)),
+    run: (command: MessagingCommand) =>
+      Effect.runPromise(exitingOnTermination(runMessagingCommand(command, runtime))),
     stdout: stdout.value,
     stderr: stderr.value,
   };
