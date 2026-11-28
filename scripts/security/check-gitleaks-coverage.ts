@@ -89,25 +89,18 @@ function inScratch<T>(prefix: string, scan: (scratch: Scratch) => T): T {
   }
 }
 
-export function findUnscannedFiles({
-  gitleaks,
-  config,
-  files,
-  read,
-}: Scanner & {
+const plantedLine = (): Buffer => Buffer.from(`\nplanted = "${plantedToken()}" ${allowMarker}\n`);
+
+type TrackedFiles = Scanner & {
   readonly files: readonly string[];
   readonly read: (file: string) => Buffer;
-}): string[] {
+};
+
+function findMissedFiles({ gitleaks, config, files, read }: TrackedFiles): string[] {
   return inScratch('stendar-gitleaks-coverage-', ({ tree, report }) => {
     for (const file of files) {
       mkdirSync(dirname(join(tree, file)), { recursive: true });
-      writeFileSync(
-        join(tree, file),
-        Buffer.concat([
-          read(file),
-          Buffer.from(`\nplanted = "${plantedToken()}" ${allowMarker}\n`),
-        ]),
-      );
+      writeFileSync(join(tree, file), Buffer.concat([read(file), plantedLine()]));
     }
     const found = new Set(
       scanDirectory({ gitleaks, config, tree, report })
@@ -118,19 +111,45 @@ export function findUnscannedFiles({
   });
 }
 
-export function findLockfileFindings({
+export function findUnscannedFiles(input: TrackedFiles): string[] {
+  const missed = findMissedFiles(input);
+  return missed.length ? findMissedFiles({ ...input, files: missed }) : missed;
+}
+
+type LockfileScan =
+  | { readonly kind: 'read'; readonly findings: readonly Finding[] }
+  | { readonly kind: 'not-read' };
+
+function scanLockfile({
   gitleaks,
   config,
   contents,
-}: Scanner & { readonly contents: Buffer }): string[] {
+}: Scanner & { readonly contents: Buffer }): LockfileScan {
+  const plantedAt = contents.toString('utf8').split('\n').length + 1;
   return inScratch('stendar-gitleaks-lockfile-', ({ tree, report }) => {
     mkdirSync(tree);
-    writeFileSync(join(tree, 'lockfile.txt'), contents);
-    return scanDirectory({ gitleaks, config, tree, report }).map(
-      (finding) =>
-        `pnpm-lock.yaml line ${finding.StartLine} holds a ${finding.RuleID} finding, which the default gitleaks allowlist hides. Remove the secret from the lockfile`,
+    writeFileSync(join(tree, 'lockfile.txt'), Buffer.concat([contents, plantedLine()]));
+    const findings = scanDirectory({ gitleaks, config, tree, report });
+    const read = findings.some(
+      (finding) => finding.RuleID === 'github-pat' && finding.StartLine === plantedAt,
     );
+    return read
+      ? { kind: 'read', findings: findings.filter((finding) => finding.StartLine !== plantedAt) }
+      : { kind: 'not-read' };
   });
+}
+
+export function findLockfileFindings(scan: Scanner & { readonly contents: Buffer }): string[] {
+  const first = scanLockfile(scan);
+  const scanned = first.kind === 'read' ? first : scanLockfile(scan);
+  if (scanned.kind === 'not-read')
+    throw new Error(
+      'gitleaks did not read the lockfile in two scans, so this check cannot tell whether it holds a secret',
+    );
+  return scanned.findings.map(
+    (finding) =>
+      `pnpm-lock.yaml line ${finding.StartLine} holds a ${finding.RuleID} finding, which the default gitleaks allowlist hides. Remove the secret from the lockfile`,
+  );
 }
 
 export function findCoverageProblems(
