@@ -80,7 +80,21 @@ stendar relay pair --name "My phone"
 
 A wrong code is refused, and the phone and the terminal both say how many tries are left. The third wrong code ends the pairing. The phone counts its own tries too, and takes at most three codes for one pairing whatever the other end says. If the terminal says that a phone did not prove the code and you did not type one, someone else opened the link: press Ctrl+C. Press it too when your phone says Stendar did not accept a code that matches the terminal, because the phone may be talking to someone other than your daemon. A code counts only while the terminal that started the pairing still shows it, so Stendar stops taking codes for that pairing within 5 seconds of the command stopping. This also happens when you close the terminal.
 
-A pairing that no phone connects to within 10 minutes expires, and the command prints `{"kind":"pairing-expired","cancelled":false}`. `cancelled` is true only when the command's own cancel ended the pairing before the daemon expired it. When Stendar is still finishing the pairing at the expiry, the command says so on stderr and keeps reading for up to 1 minute past the expiry. If the pairing has still not ended then, the command tells you to run `stendar relay devices list` and revoke a phone with that name that you did not pair, then cancels the pairing and prints `pairing-expired`. A pairing that ends another way prints `{"kind":"pairing-ended","pairingId","reason"}`, where `reason` is `expired`, `cancelled` when you cancelled it or a code arrived after the command stopped, `replaced`, `wrong_code` after three wrong codes, `too_many_phones` when 8 phones are already paired, `custody_unavailable` when custody cannot hold the phone's relay token, or `failed`. A pairing fails when the phone sends anything out of order, such as a second proof before the daemon answered the first, leaves the relay, does not open its own mailbox in time, or the daemon could not read its own storage to finish the pairing. When the daemon had already stored the phone, a failed pairing revokes it. So does a daemon that stops in the middle of a pairing. If the revoke fails while the command is still running, the reason is `phone_kept`, and the command tells you to run `stendar relay devices list` and revoke the phone by its name. A daemon that stops cannot report a failed revoke, so after one, check `stendar relay devices list` too. Each of these exits `2`. Run `stendar relay pair` again.
+A pairing that no phone connects to within 10 minutes expires, and the command prints `{"kind":"pairing-expired","cancelled":false}`. `cancelled` is true only when the command's own cancel ended the pairing before the daemon expired it. When Stendar is still finishing the pairing at the expiry, the command says so on stderr and keeps reading for up to 1 minute past the expiry. If the pairing has still not ended then, the command tells you to run `stendar relay devices list` and revoke a phone with that name that you did not pair, then cancels the pairing and prints `pairing-expired`.
+
+A pairing that ends another way prints `{"kind":"pairing-ended","pairingId","reason"}`, where `reason` is one of these:
+
+- `expired`
+- `cancelled` when you cancelled it or a code arrived after the command stopped
+- `replaced`
+- `wrong_code` after three wrong codes
+- `too_many_phones` when 8 phones are already paired
+- `custody_unavailable` when custody cannot hold the phone's relay token
+- `failed`
+
+A pairing fails when the phone sends anything out of order, such as a second proof before the daemon answered the first, leaves the relay, does not open its own mailbox in time, or the daemon could not read its own storage to finish the pairing. When the daemon had already stored the phone, a failed pairing revokes it. So does a daemon that stops in the middle of a pairing. If the revoke fails while the command is still running, the reason is `phone_kept`, and the command tells you to run `stendar relay devices list` and revoke the phone by its name. A daemon that stops cannot report a failed revoke, so after one, check `stendar relay devices list` too.
+
+Each `pairing-expired` and `pairing-ended` result exits `2`. Run `stendar relay pair` again.
 
 ### A link that did not come from your terminal
 
