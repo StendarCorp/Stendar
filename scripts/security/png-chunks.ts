@@ -6,6 +6,8 @@ export const pictureChunks = ['IHDR', 'PLTE', 'tRNS', 'IDAT', 'IEND'] as const;
 
 const picture = new Set<string>(pictureChunks);
 
+const chunkType = /^[A-Za-z]{4}$/u;
+
 export type PngContents =
   | { readonly kind: 'not-png' }
   | { readonly kind: 'malformed' }
@@ -20,8 +22,11 @@ function chunkTypes(bytes: Buffer): readonly string[] | undefined {
     const end = offset + 12 + length;
     if (end > bytes.length) return undefined;
     const typeAndData = bytes.subarray(offset + 4, end - 4);
-    if (crc32(typeAndData) !== bytes.readUInt32BE(end - 4)) return undefined;
-    types.push(typeAndData.subarray(0, 4).toString('latin1'));
+    const type = typeAndData.subarray(0, 4).toString('latin1');
+    if (!chunkType.test(type) || crc32(typeAndData) !== bytes.readUInt32BE(end - 4)) {
+      return undefined;
+    }
+    types.push(type);
     offset = end;
   }
   return offset === bytes.length && types[0] === 'IHDR' ? types : undefined;

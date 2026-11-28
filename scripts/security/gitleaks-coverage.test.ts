@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import {
   findCoverageProblems,
   findLockfileFindings,
+  findPictureFindings,
   findSecretProblems,
   scanTrackedFiles,
 } from './check-gitleaks-coverage.ts';
@@ -156,7 +157,7 @@ describe('gitleaks coverage of tracked files', () => {
     ]);
   });
 
-  it('accepts an unscanned PNG that holds only picture chunks, because no text can hide in it', () => {
+  it('accepts an unscanned PNG that holds only picture chunks with valid checksums', () => {
     expect(
       unreadPng(png(pngChunk('PLTE', Buffer.from([0, 0, 0])), pngChunk('tRNS', Buffer.from([0])))),
     ).toEqual([]);
@@ -176,13 +177,46 @@ describe('gitleaks coverage of tracked files', () => {
     ]);
   });
 
-  it('reports an unscanned PNG with bytes after its end chunk or a broken checksum, because bytes there hide from every scan', () => {
-    const malformed =
-      '.github/logo.png starts like a PNG that gitleaks does not read, but its chunks do not end cleanly at IEND with valid checksums, so bytes in it can hide from every scan. Export the image again as a plain PNG';
-    const broken = png();
-    broken[broken.length - 1] = broken.at(-1) === 0 ? 1 : 0;
-    expect(unreadPng(Buffer.concat([png(), Buffer.from('token')]))).toEqual([malformed]);
-    expect(unreadPng(broken)).toEqual([malformed]);
+  const withLastByteFlipped = (bytes: Buffer): Buffer => {
+    const copy = Buffer.from(bytes);
+    copy[copy.length - 1] = copy.at(-1) === 0 ? 1 : 0;
+    return copy;
+  };
+  const header = png().subarray(0, pngSignature.length + 25);
+  const declaredTooLong = Buffer.from(header);
+  declaredTooLong.writeUInt32BE(1000, pngSignature.length);
+
+  it.each([
+    ['bytes after its end chunk', Buffer.concat([png(), Buffer.from('token')])],
+    ['a broken checksum', withLastByteFlipped(png())],
+    ['a chunk type that is not four letters', png(pngChunk('a\nb\u001b', Buffer.from('x')))],
+    [
+      'a first chunk other than IHDR',
+      Buffer.concat([pngSignature, pngChunk('IDAT', Buffer.from([1])), pngChunk('IEND')]),
+    ],
+    ['a chunk length past the end of the file', declaredTooLong],
+    ['no end chunk', header],
+  ])(
+    'reports an unscanned PNG with %s as malformed, because bytes there hide from every scan',
+    (_, bytes) => {
+      expect(unreadPng(bytes)).toEqual([
+        '.github/logo.png starts like a PNG that gitleaks does not read, but its chunks do not end cleanly at IEND with valid checksums, so bytes in it can hide from every scan. Export the image again as a plain PNG',
+      ]);
+    },
+  );
+
+  it('reports a secret written as raw bytes in an accepted PNG, and passes a PNG without one', () => {
+    const scan = (contents: Buffer): string[] =>
+      findPictureFindings({
+        gitleaks: resolveGitleaksBinary(),
+        config: CONFIG,
+        file: '.github/logo.png',
+        contents,
+      });
+    expect(scan(png(pngChunk('PLTE', Buffer.from(`\n${secret}\n`))))).toEqual([
+      '.github/logo.png holds a github-pat finding in its raw bytes, which gitleaks skips by its name. Remove the secret from the image',
+    ]);
+    expect(scan(png())).toEqual([]);
   });
 
   it('reports a secret in the lockfile that the default allowlist would hide', () => {
@@ -191,13 +225,13 @@ describe('gitleaks coverage of tracked files', () => {
 
   it('reports a lockfile secret when one gitleaks scan left the lockfile out but the next scan reads it', () => {
     expect(
-      withGitleaksThatLoses({ file: 'lockfile.txt', scans: 'first' }, lockfileProblems),
+      withGitleaksThatLoses({ file: 'scanned.txt', scans: 'first' }, lockfileProblems),
     ).toEqual([lockfileSecret]);
   });
 
   it('fails instead of passing when gitleaks never reads the lockfile', () => {
     expect(() =>
-      withGitleaksThatLoses({ file: 'lockfile.txt', scans: 'every' }, lockfileProblems),
+      withGitleaksThatLoses({ file: 'scanned.txt', scans: 'every' }, lockfileProblems),
     ).toThrow('gitleaks did not read the lockfile in two scans');
   });
 

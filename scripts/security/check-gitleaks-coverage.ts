@@ -151,27 +151,54 @@ export const findSecretProblems = (findings: readonly Finding[]): string[] =>
       `${finding.File} line ${finding.StartLine} holds a ${finding.RuleID} finding. Remove the secret, or list a synthetic test value as a scanner fixture in scripts/security/secret-path-policy.json`,
   );
 
+function findingsInBytes({
+  gitleaks,
+  config,
+  contents,
+  what,
+}: Scanner & { readonly contents: Buffer; readonly what: string }): readonly Finding[] {
+  const scan = scanTrackedFiles({
+    gitleaks,
+    config,
+    files: ['scanned.txt'],
+    read: () => contents,
+  });
+  if (scan.unread.length) {
+    throw new Error(
+      `gitleaks did not read ${what} in two scans, so this check cannot tell whether it holds a secret`,
+    );
+  }
+  return scan.findings;
+}
+
 export function findLockfileFindings({
   gitleaks,
   config,
   contents,
 }: Scanner & { readonly contents: Buffer }): string[] {
-  const scan = scanTrackedFiles({
-    gitleaks,
-    config,
-    files: ['lockfile.txt'],
-    read: () => contents,
-  });
-  if (scan.unread.length) {
-    throw new Error(
-      'gitleaks did not read the lockfile in two scans, so this check cannot tell whether it holds a secret',
-    );
-  }
-  return scan.findings.map(
+  return findingsInBytes({ gitleaks, config, contents, what: 'the lockfile' }).map(
     (finding) =>
       `pnpm-lock.yaml line ${finding.StartLine} holds a ${finding.RuleID} finding, which the default gitleaks allowlist hides. Remove the secret from the lockfile`,
   );
 }
+
+export function findPictureFindings({
+  gitleaks,
+  config,
+  file,
+  contents,
+}: Scanner & { readonly file: string; readonly contents: Buffer }): string[] {
+  return findingsInBytes({ gitleaks, config, contents, what: file }).map(
+    (finding) =>
+      `${file} holds a ${finding.RuleID} finding in its raw bytes, which gitleaks skips by its name. Remove the secret from the image`,
+  );
+}
+
+const acceptedPictures = (unread: readonly string[], read: (file: string) => Buffer): string[] =>
+  unread.filter((file) => {
+    const contents = pngContents(read(file));
+    return contents.kind === 'png' && contents.otherChunks.length === 0;
+  });
 
 const pictureChunkList = `${pictureChunks.slice(0, -1).join(', ')} and ${pictureChunks.at(-1)}`;
 
@@ -245,7 +272,11 @@ function main(): number {
     contents: read('pnpm-lock.yaml'),
   });
   for (const problem of lockfileProblems) process.stderr.write(`${problem}.\n`);
-  return treeProblems.length || lockfileProblems.length ? 1 : 0;
+  const pictureProblems = acceptedPictures(unread, read).flatMap((file) =>
+    findPictureFindings({ gitleaks, config, file, contents: read(file) }),
+  );
+  for (const problem of pictureProblems) process.stderr.write(`${problem}.\n`);
+  return treeProblems.length || lockfileProblems.length || pictureProblems.length ? 1 : 0;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
