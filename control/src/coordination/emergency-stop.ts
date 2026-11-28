@@ -178,12 +178,15 @@ const lookupStop = (context: TransactionContext, step: StopStep): EmergencyStopR
     principal: step.actor,
     scope: step.scope,
     workspaceId: step.workspaceId,
-    operationContractDigest: step.request.operationContractDigest,
     idempotencyKey: step.request.idempotencyKey,
   });
   if (existing === null) return null;
   const intentDigest = canonicalJsonSha256({ scopeKey: emergencyScopeKey(step.scope) });
-  if (!isStopEvent(existing) || existing.idempotency.intentDigest !== intentDigest) {
+  if (
+    !isStopEvent(existing) ||
+    existing.idempotency.intentDigest !== intentDigest ||
+    existing.idempotency.operationContractDigest !== step.request.operationContractDigest
+  ) {
     return idempotencyMismatch;
   }
   return { kind: 'stopped', restriction: existing, cancelledActionIds: null, replayed: true };

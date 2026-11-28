@@ -166,11 +166,11 @@ export const makeDisconnection = (dependencies: {
       access,
       principal: requester,
       workspaceId: input.principal.workspaceId,
-      operationContractDigest: input.operationContractDigest,
+      operationId: disconnectOperationId,
       idempotencyKey: input.idempotencyKey,
     });
     const idempotency = classifyConnectionsIdempotency(binding, {
-      operationId: disconnectOperationId,
+      operationContractDigest: input.operationContractDigest,
       intentDigest,
     });
     if (idempotency.kind === 'conflict') return rejected('idempotency_conflict');

@@ -36,19 +36,19 @@ export const lookupConnectionsIdempotencyBinding = (
     readonly access: ConnectionsPersistenceAccess;
     readonly principal: ConnectionsIdempotencyBinding['principal'];
     readonly workspaceId: string;
-    readonly operationContractDigest: string;
+    readonly operationId: string;
     readonly idempotencyKey: string;
   },
 ): ConnectionsIdempotencyBinding | null => {
   const row = singleRow(
     input.access.queryRows(
       context,
-      `SELECT ${bindingColumns} FROM ${CONNECTIONS_TABLES.idempotencyBindings} WHERE principal_kind = ? AND principal_id = ? AND workspace_id = ? AND operation_contract_digest = ? AND idempotency_key = ?`,
+      `SELECT ${bindingColumns} FROM ${CONNECTIONS_TABLES.idempotencyBindings} WHERE principal_kind = ? AND principal_id = ? AND workspace_id = ? AND operation_id = ? AND idempotency_key = ?`,
       [
         input.principal.kind,
         input.principal.id,
         input.workspaceId,
-        input.operationContractDigest,
+        input.operationId,
         input.idempotencyKey,
       ],
     ),
@@ -66,11 +66,11 @@ export const lookupConnectionsIdempotencyBinding = (
 
 export const classifyConnectionsIdempotency = (
   binding: ConnectionsIdempotencyBinding | null,
-  expected: Pick<ConnectionsIdempotencyBinding, 'operationId' | 'intentDigest'>,
+  expected: Pick<ConnectionsIdempotencyBinding, 'operationContractDigest' | 'intentDigest'>,
 ): ConnectionsIdempotencyClassification => {
   if (binding === null) return { kind: 'new' };
   if (
-    binding.operationId !== expected.operationId ||
+    binding.operationContractDigest !== expected.operationContractDigest ||
     binding.intentDigest !== expected.intentDigest
   ) {
     return { kind: 'conflict' };

@@ -951,7 +951,7 @@ describe('authority emergency restrictions', () => {
     });
   });
 
-  it('returns the first stop row for a repeated idempotency key and contract digest and stores no second row for that key', async () => {
+  it('returns the first stop row for a repeated idempotency key under any contract digest and stores no second row for that key', async () => {
     await withDatabase(async (harness) => {
       const { grant } = await acceptEmergencyAuthority(harness, 'idem-global', 'stop', globalScope);
       const authority = { kind: 'emergency_grant', grantId: grant.id } as const;
@@ -961,30 +961,28 @@ describe('authority emergency restrictions', () => {
         authority,
         idempotencyKey: 'idem-stop',
       });
-      const lookup = (operationContractDigest: string) =>
+      const lookup = () =>
         read(harness, (context) =>
           lookupStopEvent(context, {
             access: harness.access,
             principal: human,
             scope: connectorA,
             workspaceId: 'default',
-            operationContractDigest,
             idempotencyKey: 'idem-stop',
           }),
         );
-      expect(await lookup(digest)).toStrictEqual(first);
-      expect(await lookup(otherDigest)).toBeNull();
-      expect(
-        await failureOf(
-          stop(harness, {
-            actor: human,
-            scope: connectorB,
-            authority,
-            idempotencyKey: 'idem-stop',
-          }),
-        ),
-      ).toContain('UNIQUE constraint failed');
-      expect(await lookup(digest)).toStrictEqual(first);
+      expect(await lookup()).toStrictEqual(first);
+      for (const repeat of [
+        { scope: connectorB, operationContractDigest: digest },
+        { scope: connectorA, operationContractDigest: otherDigest },
+      ]) {
+        expect(
+          await failureOf(
+            stop(harness, { actor: human, authority, idempotencyKey: 'idem-stop', ...repeat }),
+          ),
+        ).toContain('UNIQUE constraint failed');
+      }
+      expect(await lookup()).toStrictEqual(first);
       expect(await harness.query(`SELECT id FROM ${restrictionsTable}`)).toStrictEqual([
         { id: first.id },
       ]);

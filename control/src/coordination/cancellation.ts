@@ -155,15 +155,14 @@ const lookupBinding = (
     access: step.dependencies.access,
     principal: actionPrincipal(principal),
     workspaceId: principal.workspaceId,
-    operationContractDigest: request.operationContractDigest,
+    operationId,
     idempotencyKey: request.idempotencyKey,
   });
-  const classification = classifyIdempotency(binding, intentDigest(request));
-  if (classification.kind === 'conflict') return idempotencyMismatch;
-  if (classification.kind === 'replay' && binding?.operationId !== operationId) {
-    return idempotencyMismatch;
-  }
-  return classification;
+  const classification = classifyIdempotency(binding, {
+    operationContractDigest: request.operationContractDigest,
+    intentDigest: intentDigest(request),
+  });
+  return classification.kind === 'conflict' ? idempotencyMismatch : classification;
 };
 
 const bindTarget = (

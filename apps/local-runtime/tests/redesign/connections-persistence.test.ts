@@ -314,7 +314,7 @@ const lookupFor = (
   scope: Partial<
     Pick<
       ConnectionsIdempotencyBinding,
-      'principal' | 'workspaceId' | 'operationContractDigest' | 'idempotencyKey'
+      'principal' | 'workspaceId' | 'operationId' | 'idempotencyKey'
     >
   > = {},
 ) =>
@@ -322,7 +322,7 @@ const lookupFor = (
     access,
     principal: scope.principal ?? binding.principal,
     workspaceId: scope.workspaceId ?? binding.workspaceId,
-    operationContractDigest: scope.operationContractDigest ?? binding.operationContractDigest,
+    operationId: scope.operationId ?? binding.operationId,
     idempotencyKey: scope.idempotencyKey ?? binding.idempotencyKey,
   });
 
@@ -713,24 +713,26 @@ describe('connections idempotency bindings', () => {
     });
 
     expect(outcome.before).toBeNull();
-    const operationId = binding.operationId;
-    expect(classifyConnectionsIdempotency(outcome.before, { operationId, intentDigest })).toEqual({
-      kind: 'new',
-    });
+    const operationContractDigest = binding.operationContractDigest;
+    expect(
+      classifyConnectionsIdempotency(outcome.before, { operationContractDigest, intentDigest }),
+    ).toEqual({ kind: 'new' });
     expect(outcome.after).toEqual(binding);
-    expect(classifyConnectionsIdempotency(outcome.after, { operationId, intentDigest })).toEqual({
+    expect(
+      classifyConnectionsIdempotency(outcome.after, { operationContractDigest, intentDigest }),
+    ).toEqual({
       kind: 'replay',
       target: { kind: 'enrollment_request', id: requestIdentifier },
     });
     expect(
       classifyConnectionsIdempotency(outcome.after, {
-        operationId,
+        operationContractDigest,
         intentDigest: changedIntentDigest,
       }),
     ).toEqual({ kind: 'conflict' });
   });
 
-  it('classify a stored binding found under the same key and contract digest but recorded by another operation as a conflict, even with the same intent', async () => {
+  it('classify a stored binding found under the same operation and key but recorded under another contract digest as a conflict, even with the same intent', async () => {
     const stored = await withDatabase(async ({ resource, access }) => {
       await installSchema(resource);
       await Effect.runPromise(
@@ -743,16 +745,16 @@ describe('connections idempotency bindings', () => {
       );
     });
 
-    expect(stored?.operationId).toBe('connections.enrollment-request.create');
+    expect(stored).toEqual(binding);
     expect(
       classifyConnectionsIdempotency(stored, {
-        operationId: 'connections.enrollment-request.withdraw',
+        operationContractDigest: 'd'.repeat(64),
         intentDigest,
       }),
     ).toEqual({ kind: 'conflict' });
   });
 
-  it('find a binding only under its own principal, workspace, operation contract digest, and key', async () => {
+  it('find a binding only under its own principal, workspace, operation, and key', async () => {
     const lookups = await withDatabase(async ({ resource, access }) => {
       await installSchema(resource);
       await Effect.runPromise(
@@ -766,7 +768,7 @@ describe('connections idempotency bindings', () => {
             lookupFor(context, access, { principal: { kind: 'automation', id: 'agent-1' } }),
             lookupFor(context, access, { principal: { kind: 'agent', id: 'agent-2' } }),
             lookupFor(context, access, { workspaceId: 'workspace-2' }),
-            lookupFor(context, access, { operationContractDigest: 'd'.repeat(64) }),
+            lookupFor(context, access, { operationId: 'connections.enrollment-request.withdraw' }),
             lookupFor(context, access, { idempotencyKey: 'create-2' }),
           ]),
         ),

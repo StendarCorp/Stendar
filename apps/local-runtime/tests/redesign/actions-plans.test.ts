@@ -197,7 +197,7 @@ const lookup = (
   key: {
     readonly principal?: ActionPrincipal;
     readonly workspaceId?: string;
-    readonly operationContractDigest?: string;
+    readonly operationId?: string;
     readonly idempotencyKey?: string;
   } = {},
 ) =>
@@ -206,7 +206,7 @@ const lookup = (
       access,
       principal: key.principal ?? firstAgent,
       workspaceId: key.workspaceId ?? 'default',
-      operationContractDigest: key.operationContractDigest ?? proposeContractDigest,
+      operationId: key.operationId ?? 'action.propose',
       idempotencyKey: key.idempotencyKey ?? 'proposal-key-1',
     }),
   );
@@ -466,7 +466,12 @@ describe('actions idempotency bindings', () => {
     const found = await withDatabase(async ({ resource, access }) => lookup(resource, access));
 
     expect(found).toBeNull();
-    expect(classifyIdempotency(found, firstIntentDigest)).toEqual({ kind: 'new' });
+    expect(
+      classifyIdempotency(found, {
+        operationContractDigest: proposeContractDigest,
+        intentDigest: firstIntentDigest,
+      }),
+    ).toEqual({ kind: 'new' });
   });
 
   it('replays the first target for the same key and intent digest', async () => {
@@ -488,16 +493,26 @@ describe('actions idempotency bindings', () => {
       );
       return {
         proposal: await lookup(resource, access),
-        cancellation: await lookup(resource, access, { operationContractDigest: 'd'.repeat(64) }),
+        cancellation: await lookup(resource, access, { operationId: 'action.cancel' }),
       };
     });
 
     expect(result.proposal).toEqual(binding());
-    expect(classifyIdempotency(result.proposal, firstIntentDigest)).toEqual({
+    expect(
+      classifyIdempotency(result.proposal, {
+        operationContractDigest: proposeContractDigest,
+        intentDigest: firstIntentDigest,
+      }),
+    ).toEqual({
       kind: 'replay',
       target: { kind: 'action', id: firstActionId },
     });
-    expect(classifyIdempotency(result.cancellation, secondIntentDigest)).toEqual({
+    expect(
+      classifyIdempotency(result.cancellation, {
+        operationContractDigest: 'd'.repeat(64),
+        intentDigest: secondIntentDigest,
+      }),
+    ).toEqual({
       kind: 'replay',
       target: cancellationTarget,
     });
@@ -509,17 +524,26 @@ describe('actions idempotency bindings', () => {
       return lookup(resource, access);
     });
 
-    expect(classifyIdempotency(found, secondIntentDigest)).toEqual({ kind: 'conflict' });
+    expect(
+      classifyIdempotency(found, {
+        operationContractDigest: proposeContractDigest,
+        intentDigest: secondIntentDigest,
+      }),
+    ).toEqual({ kind: 'conflict' });
   });
 
-  it('classifies the same key under another operation contract digest as new', async () => {
+  it('classifies the same key and intent under another operation contract digest as a conflict, so a repeat after an upgrade makes no second record', async () => {
     const found = await withDatabase(async ({ resource, access }) => {
       await insertBinding(resource, access, binding());
-      return lookup(resource, access, { operationContractDigest: 'd'.repeat(64) });
+      return lookup(resource, access);
     });
 
-    expect(found).toBeNull();
-    expect(classifyIdempotency(found, firstIntentDigest)).toEqual({ kind: 'new' });
+    expect(
+      classifyIdempotency(found, {
+        operationContractDigest: 'd'.repeat(64),
+        intentDigest: firstIntentDigest,
+      }),
+    ).toEqual({ kind: 'conflict' });
   });
 
   it('scopes a key to its principal and workspace', async () => {

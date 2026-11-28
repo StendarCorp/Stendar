@@ -1697,15 +1697,9 @@ export const makeAuthorityOperationComposition = (
   });
   const recover: AuthorityOperationComposition['recover'] = (caller, idempotencyKey) =>
     Effect.gen(function* () {
-      const current = registry.describe(OperationIdSchema.parse(CONTROL_CHANGE_CREATE_OPERATION));
-      if (current === undefined) return { kind: 'unknown' as const };
       const recovered = yield* dependencies.controlChanges.recover({
         principal: caller,
-        body: {
-          operationId: CONTROL_CHANGE_CREATE_OPERATION,
-          operationContractDigest: current.contractDigest,
-          idempotencyKey,
-        },
+        body: { operationId: CONTROL_CHANGE_CREATE_OPERATION, idempotencyKey },
       });
       if (recovered.kind !== 'recovered') return { kind: 'unknown' as const };
       return {

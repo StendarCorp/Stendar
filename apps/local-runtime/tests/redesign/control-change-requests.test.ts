@@ -569,7 +569,7 @@ describe('control-change requests', () => {
     });
   });
 
-  it('returns the same request for one idempotency binding, rejects a different intent, and hides recovery from another principal', async () => {
+  it('returns the same request for one idempotency binding, rejects a different intent or contract digest, and hides recovery from another principal', async () => {
     await withControlChanges(async ({ owner }) => {
       const created = await accept(owner, agent, issueInput('idem-same', 'Same'));
       const replay = await accept(owner, agent, issueInput('idem-same', 'Same'));
@@ -578,15 +578,18 @@ describe('control-change requests', () => {
         owner.create({ principal: agent, body: issueInput('idem-same', 'Different') }),
       );
       expect(mismatch).toEqual({ kind: 'rejected', reason: 'idempotency-mismatch' });
+      const upgraded = await Effect.runPromise(
+        owner.create({
+          principal: agent,
+          body: { ...issueInput('idem-same', 'Same'), operationContractDigest: 'd'.repeat(64) },
+        }),
+      );
+      expect(upgraded).toEqual({ kind: 'rejected', reason: 'idempotency-mismatch' });
       expect(await ownRequests(owner, agent)).toHaveLength(1);
       const recovered = await Effect.runPromise(
         owner.recover({
           principal: agent,
-          body: {
-            operationId: 'authority.control-change.create',
-            operationContractDigest: digest,
-            idempotencyKey: 'idem-same',
-          },
+          body: { operationId: 'authority.control-change.create', idempotencyKey: 'idem-same' },
         }),
       );
       expect(recovered).toEqual({
@@ -598,11 +601,7 @@ describe('control-change requests', () => {
         await Effect.runPromise(
           owner.recover({
             principal: otherAgent,
-            body: {
-              operationId: 'authority.control-change.create',
-              operationContractDigest: digest,
-              idempotencyKey: 'idem-same',
-            },
+            body: { operationId: 'authority.control-change.create', idempotencyKey: 'idem-same' },
           }),
         ),
       ).toEqual({ kind: 'unknown' });

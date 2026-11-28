@@ -38,7 +38,6 @@ export interface ConnectionsRecovery {
   readonly recover: (input: {
     readonly principal: ConnectionsPrincipal;
     readonly operationId: string;
-    readonly operationContractDigest: string;
     readonly idempotencyKey: string;
   }) => Effect.Effect<ConnectionsRecoveryResult, StorageTransactionError>;
   readonly visibleVersion: (input: {
@@ -66,10 +65,10 @@ export const makeConnectionsRecovery = (dependencies: {
           access,
           principal: requesterOf(input.principal),
           workspaceId: input.principal.workspaceId,
-          operationContractDigest: input.operationContractDigest,
+          operationId: input.operationId,
           idempotencyKey: input.idempotencyKey,
         });
-        if (binding === null || binding.operationId !== input.operationId) return null;
+        if (binding === null) return null;
         const target = binding.target;
         switch (target.kind) {
           case 'enrollment_request':

@@ -86,7 +86,7 @@ export const CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS = [
     factId: CONTROL_CHANGE_FACT_IDS.bindings,
     tableName: CONTROL_CHANGE_V2_TABLES.bindings,
     createStatement:
-      'CREATE TABLE IF NOT EXISTS stendar_authority_control_change_bindings_v2 (principal_kind TEXT NOT NULL, principal_id TEXT NOT NULL, workspace_id TEXT NOT NULL, operation_id TEXT NOT NULL, operation_contract_digest TEXT NOT NULL, idempotency_key TEXT NOT NULL, intent_digest TEXT NOT NULL, request_id TEXT NOT NULL REFERENCES stendar_authority_control_change_requests_v2(id), PRIMARY KEY (principal_kind, principal_id, workspace_id, operation_contract_digest, idempotency_key))',
+      'CREATE TABLE IF NOT EXISTS stendar_authority_control_change_bindings_v2 (principal_kind TEXT NOT NULL, principal_id TEXT NOT NULL, workspace_id TEXT NOT NULL, operation_id TEXT NOT NULL, operation_contract_digest TEXT NOT NULL, idempotency_key TEXT NOT NULL, intent_digest TEXT NOT NULL, request_id TEXT NOT NULL REFERENCES stendar_authority_control_change_requests_v2(id), PRIMARY KEY (principal_kind, principal_id, workspace_id, operation_id, idempotency_key))',
   },
   {
     factId: CONTROL_CHANGE_ASSIGNMENT_FACT_ID,
@@ -191,7 +191,7 @@ interface RequestRow<Proposal extends ControlChangeProposalV2> {
 interface BindingRow {
   readonly intentDigest: string;
   readonly requestId: string;
-  readonly operationId: string;
+  readonly operationContractDigest: string;
 }
 
 interface Work<Proposal extends ControlChangeProposalV2> {
@@ -555,26 +555,25 @@ const findBinding = (
   access: AuthorityPersistenceAccess,
   tables: ControlChangeTableSet,
   identity: PrincipalIdentity,
-  operationContractDigest: string,
-  idempotencyKey: string,
+  key: Pick<ControlChangeCreateInput, 'operationId' | 'idempotencyKey'>,
 ): BindingRow | null => {
   const row = access.queryRows(
     context,
-    `SELECT intent_digest, request_id, operation_id FROM ${tables.bindings} WHERE principal_kind = ? AND principal_id = ? AND workspace_id = ? AND operation_contract_digest = ? AND idempotency_key = ?`,
-    [identity.kind, identity.id, identity.workspaceId, operationContractDigest, idempotencyKey],
+    `SELECT intent_digest, request_id, operation_contract_digest FROM ${tables.bindings} WHERE principal_kind = ? AND principal_id = ? AND workspace_id = ? AND operation_id = ? AND idempotency_key = ?`,
+    [identity.kind, identity.id, identity.workspaceId, key.operationId, key.idempotencyKey],
   )[0];
   if (row === undefined) return null;
   if (
     typeof row.intent_digest !== 'string' ||
     typeof row.request_id !== 'string' ||
-    typeof row.operation_id !== 'string'
+    typeof row.operation_contract_digest !== 'string'
   ) {
     throw new TypeError('invalid idempotency binding');
   }
   return {
     intentDigest: row.intent_digest,
     requestId: row.request_id,
-    operationId: row.operation_id,
+    operationContractDigest: row.operation_contract_digest,
   };
 };
 
@@ -650,16 +649,12 @@ const createRequest = <Proposal extends ControlChangeProposalV2>(
   const intentDigest = controlChangeRevisionDigest(input.body.proposal);
   const proposal = withDefaultCredentialExpiry(input.body.proposal, input.time.now);
   const revisionDigest = controlChangeRevisionDigest(proposal);
-  const binding = findBinding(
-    context,
-    input.access,
-    input.tables,
-    identity,
-    input.body.operationContractDigest,
-    input.body.idempotencyKey,
-  );
+  const binding = findBinding(context, input.access, input.tables, identity, input.body);
   if (binding !== null) {
-    if (binding.intentDigest !== intentDigest || binding.operationId !== input.body.operationId) {
+    if (
+      binding.intentDigest !== intentDigest ||
+      binding.operationContractDigest !== input.body.operationContractDigest
+    ) {
       return { kind: 'rejected', reason: 'idempotency-mismatch' };
     }
     const existing = loadRequest(context, input, binding.requestId);
@@ -1340,17 +1335,8 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
         const time = yield* sampleClock(input.clock);
         return yield* input.resource.write((context) =>
           Effect.sync(() => {
-            const binding = findBinding(
-              context,
-              input.access,
-              tables,
-              identity,
-              parsedBody.data.operationContractDigest,
-              parsedBody.data.idempotencyKey,
-            );
-            if (binding === null || binding.operationId !== parsedBody.data.operationId) {
-              return { kind: 'unknown' as const };
-            }
+            const binding = findBinding(context, input.access, tables, identity, parsedBody.data);
+            if (binding === null) return { kind: 'unknown' as const };
             const loaded = loadRequest(context, store, binding.requestId);
             if (loaded === null) throw new TypeError('idempotency binding has no request');
             const current = expireIfDue(context, work(time), loaded);

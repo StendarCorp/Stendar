@@ -456,18 +456,18 @@ const acceptOnContext = (
     access,
     principal: proposer,
     workspaceId: principal.workspaceId,
-    operationContractDigest: body.operationContractDigest,
+    operationId: ACTION_PROPOSE_OPERATION,
     idempotencyKey: body.idempotencyKey,
   });
-  const classification = classifyIdempotency(binding, body.planDigest);
+  const classification = classifyIdempotency(binding, {
+    operationContractDigest: body.operationContractDigest,
+    intentDigest: body.planDigest,
+  });
   if (classification.kind === 'conflict') {
     return { kind: 'rejected', reason: 'idempotency-mismatch' };
   }
   if (classification.kind === 'replay') {
-    if (
-      binding?.operationId !== ACTION_PROPOSE_OPERATION ||
-      classification.target.kind !== 'action'
-    ) {
+    if (classification.target.kind !== 'action') {
       return { kind: 'rejected', reason: 'idempotency-mismatch' };
     }
     return replayedAction(context, {

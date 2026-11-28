@@ -210,10 +210,10 @@ export const makeFulfillment = (dependencies: {
         access,
         principal: requesterOf(input.principal),
         workspaceId: input.principal.workspaceId,
-        operationContractDigest: input.operationContractDigest,
+        operationId: fulfillOperationId,
         idempotencyKey: input.idempotencyKey,
       }),
-      { operationId: fulfillOperationId, intentDigest },
+      { operationContractDigest: input.operationContractDigest, intentDigest },
     );
     if (idempotency.kind === 'new') return null;
     if (idempotency.kind === 'conflict') return rejected('idempotency_conflict');

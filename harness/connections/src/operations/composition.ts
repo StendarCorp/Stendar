@@ -145,10 +145,8 @@ export const makeConnectionsOperationComposition = (dependencies: {
       const parsedOperationId = OperationIdSchema.safeParse(operationId);
       if (!principal.success || !parsedOperationId.success) return unknown;
       const definition = registry.resolve(parsedOperationId.data);
-      const published = registry.describe(parsedOperationId.data);
       if (
         definition === undefined ||
-        published === undefined ||
         definition.contract.lifecycle.recovery.kind !== 'idempotency-binding' ||
         !principalCanSeeOperation(principal.data, definition.contract) ||
         !holdsScopes(principal.data, definition.contract.access.requiredScopes)
@@ -158,7 +156,6 @@ export const makeConnectionsOperationComposition = (dependencies: {
       const recovered = yield* recovery.recover({
         principal: connectionsPrincipal(principal.data),
         operationId,
-        operationContractDigest: published.contractDigest,
         idempotencyKey: key,
       });
       if (recovered.kind !== 'recovered') return unknown;

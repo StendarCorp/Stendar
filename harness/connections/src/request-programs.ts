@@ -241,7 +241,7 @@ export const makeEnrollmentRequests = (dependencies: {
   const priorOutcome = (
     context: TransactionContext,
     input: DurableRequestInput,
-    expected: Parameters<typeof classifyConnectionsIdempotency>[1],
+    expected: { readonly operationId: string; readonly intentDigest: string },
     now: ConnectionsTrustedNow,
   ):
     | { readonly kind: 'replayed'; readonly request: EnrollmentRequest }
@@ -252,10 +252,13 @@ export const makeEnrollmentRequests = (dependencies: {
         access,
         principal: requesterOf(input.principal),
         workspaceId: input.principal.workspaceId,
-        operationContractDigest: input.operationContractDigest,
+        operationId: expected.operationId,
         idempotencyKey: input.idempotencyKey,
       }),
-      expected,
+      {
+        operationContractDigest: input.operationContractDigest,
+        intentDigest: expected.intentDigest,
+      },
     );
     if (idempotency.kind === 'new') return null;
     if (idempotency.kind === 'conflict') {
