@@ -11,12 +11,19 @@ const bearerToken = /^Bearer ([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+
 const jwtHeader = z.object({ kid: z.string() });
 const jwtClaims = z.object({ uri: z.string(), nbf: z.number(), exp: z.number() });
 
-const decodeSegment = (segment: string): unknown => {
+type SegmentRead<Output> =
+  | { readonly kind: 'read'; readonly value: Output }
+  | { readonly kind: 'invalid' };
+
+const readSegment = <Output>(segment: string, schema: z.ZodType<Output>): SegmentRead<Output> => {
+  let decoded: unknown;
   try {
-    return JSON.parse(Buffer.from(segment, 'base64url').toString('utf8'));
+    decoded = JSON.parse(Buffer.from(segment, 'base64url').toString('utf8'));
   } catch {
-    return undefined;
+    return { kind: 'invalid' };
   }
+  const parsed = schema.safeParse(decoded);
+  return parsed.success ? { kind: 'read', value: parsed.data } : { kind: 'invalid' };
 };
 
 export const verifyCoinbaseJwt = ({
@@ -33,22 +40,22 @@ export const verifyCoinbaseJwt = ({
   const segments = authorization === undefined ? null : bearerToken.exec(authorization);
   if (segments === null) return { kid: null, verified: false };
   const [, encodedHeader = '', encodedClaims = '', encodedSignature = ''] = segments;
-  const header = jwtHeader.safeParse(decodeSegment(encodedHeader));
-  if (!header.success) return { kid: null, verified: false };
-  const { kid } = header.data;
+  const header = readSegment(encodedHeader, jwtHeader);
+  if (header.kind === 'invalid') return { kid: null, verified: false };
+  const { kid } = header.value;
   const publicKey = keys.get(kid);
-  const claims = jwtClaims.safeParse(decodeSegment(encodedClaims));
+  const claims = readSegment(encodedClaims, jwtClaims);
   const verified =
     publicKey !== undefined &&
-    claims.success &&
+    claims.kind === 'read' &&
     verify(
       'sha256',
       Buffer.from(`${encodedHeader}.${encodedClaims}`),
       { key: publicKey, dsaEncoding: 'ieee-p1363' },
       Buffer.from(encodedSignature, 'base64url'),
     ) &&
-    claims.data.uri === uri &&
-    claims.data.nbf * 1000 <= nowMilliseconds &&
-    claims.data.exp * 1000 > nowMilliseconds;
+    claims.value.uri === uri &&
+    claims.value.nbf * 1000 <= nowMilliseconds &&
+    claims.value.exp * 1000 > nowMilliseconds;
   return { kid, verified };
 };

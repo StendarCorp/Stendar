@@ -1,7 +1,6 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Effect } from 'effect';
 import { z } from 'zod';
-import { canonicalJsonStringify, parseJsonAnySpelling } from '../contracts/index.js';
+import { signedCursors } from '../contracts/signed-cursor.js';
 import {
   OperationIdSchema,
   VerifiedPrincipalContextSchema,
@@ -13,18 +12,7 @@ import {
 } from '../contracts/operation-contract.js';
 import type { AuditService } from './index.js';
 
-const isClaimsRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 const cursorWindowMs = 600_000;
-const cursorClaimKeys = [
-  'afterOrdinal',
-  'credentialId',
-  'expiresAt',
-  'principalId',
-  'profile',
-  'workspaceId',
-];
 
 const identifier = z.string().min(1).max(256);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -98,14 +86,27 @@ const immediateLifecycle = (pagination: 'opaque-cursor' | 'not-applicable') => (
   stableInvocationRejectionCodes: invocationRejectionCodes,
 });
 
-interface CursorClaims {
-  readonly afterOrdinal: number;
-  readonly credentialId: string | null;
-  readonly expiresAt: number;
-  readonly principalId: string;
-  readonly profile: 'human-workspace' | 'non-human-self';
-  readonly workspaceId: string;
-}
+const CursorClaimsSchema = z
+  .object({
+    afterOrdinal: z.number().int().min(0),
+    credentialId: z.string().nullable(),
+    expiresAt: z.number().int(),
+    principalId: z.string(),
+    profile: z.enum(['human-workspace', 'non-human-self']),
+    workspaceId: z.string(),
+  })
+  .strict();
+
+type CursorClaims = z.infer<typeof CursorClaimsSchema>;
+
+const sameBinding = (
+  claims: CursorClaims,
+  binding: Omit<CursorClaims, 'afterOrdinal' | 'expiresAt'>,
+): boolean =>
+  claims.credentialId === binding.credentialId &&
+  claims.principalId === binding.principalId &&
+  claims.profile === binding.profile &&
+  claims.workspaceId === binding.workspaceId;
 
 const principalBinding = (
   principal: VerifiedPrincipalContext,
@@ -124,55 +125,6 @@ const principalBinding = (
         workspaceId: principal.workspaceId,
       };
 
-const encodeCursor = (claims: CursorClaims, key: Uint8Array): string => {
-  const payload = Buffer.from(canonicalJsonStringify(claims), 'utf8').toString('hex');
-  const mac = createHmac('sha256', key).update(payload).digest('hex');
-  return `${payload}.${mac}`;
-};
-
-const decodeCursor = (
-  token: string,
-  key: Uint8Array,
-  binding: Omit<CursorClaims, 'afterOrdinal' | 'expiresAt'>,
-  now: number,
-): number | undefined => {
-  const separator = token.indexOf('.');
-  if (separator <= 0 || separator !== token.lastIndexOf('.')) return undefined;
-  const payload = token.slice(0, separator);
-  const expected = Buffer.from(createHmac('sha256', key).update(payload).digest('hex'), 'utf8');
-  const provided = Buffer.from(token.slice(separator + 1), 'utf8');
-  if (provided.byteLength !== expected.byteLength || !timingSafeEqual(provided, expected)) {
-    return undefined;
-  }
-  let parsed: unknown;
-  try {
-    parsed = parseJsonAnySpelling(Buffer.from(payload, 'hex').toString('utf8'));
-  } catch {
-    return undefined;
-  }
-  if (!isClaimsRecord(parsed)) return undefined;
-  const claims = parsed;
-  if (Object.keys(claims).sort().join() !== cursorClaimKeys.join()) return undefined;
-  const expiresAt = claims.expiresAt;
-  const afterOrdinal = claims.afterOrdinal;
-  if (
-    typeof afterOrdinal !== 'number' ||
-    !Number.isSafeInteger(afterOrdinal) ||
-    afterOrdinal < 0 ||
-    typeof expiresAt !== 'number' ||
-    !Number.isSafeInteger(expiresAt) ||
-    expiresAt <= now ||
-    expiresAt > now + cursorWindowMs ||
-    claims.credentialId !== binding.credentialId ||
-    claims.principalId !== binding.principalId ||
-    claims.profile !== binding.profile ||
-    claims.workspaceId !== binding.workspaceId
-  ) {
-    return undefined;
-  }
-  return Number(afterOrdinal);
-};
-
 export interface AuditReadOperationDependencies {
   readonly service: AuditService;
   readonly cursorKey: Uint8Array;
@@ -183,6 +135,11 @@ export const makeAuditReadOperation = (dependencies: AuditReadOperationDependenc
   if (dependencies.cursorKey.byteLength < 32) {
     throw new TypeError('audit read cursor key must contain at least 32 bytes');
   }
+  const cursors = signedCursors({
+    claims: CursorClaimsSchema,
+    windowMilliseconds: cursorWindowMs,
+    key: dependencies.cursorKey,
+  });
   return defineOperation({
     contract: {
       operationId: OperationIdSchema.parse('audit.read'),
@@ -212,11 +169,13 @@ export const makeAuditReadOperation = (dependencies: AuditReadOperationDependenc
       const now = dependencies.now();
       if (!Number.isFinite(now)) return rejectedRead();
       const binding = principalBinding(principal);
-      const afterOrdinal =
-        input.cursor === undefined
-          ? 0
-          : decodeCursor(input.cursor, dependencies.cursorKey, binding, now);
-      if (afterOrdinal === undefined) return rejectedRead();
+      let afterOrdinal = 0;
+      if (input.cursor !== undefined) {
+        const opened = cursors.open(input.cursor, now);
+        if (opened.kind === 'invalid' || !sameBinding(opened.claims, binding))
+          return rejectedRead();
+        afterOrdinal = opened.claims.afterOrdinal;
+      }
       try {
         const page = await Effect.runPromise(
           dependencies.service.readDisclosed({
@@ -248,14 +207,11 @@ export const makeAuditReadOperation = (dependencies: AuditReadOperationDependenc
           nextCursor:
             lastOrdinal === null
               ? null
-              : encodeCursor(
-                  {
-                    ...binding,
-                    afterOrdinal: lastOrdinal,
-                    expiresAt: now + cursorWindowMs,
-                  },
-                  dependencies.cursorKey,
-                ),
+              : cursors.seal({
+                  ...binding,
+                  afterOrdinal: lastOrdinal,
+                  expiresAt: now + cursorWindowMs,
+                }),
         };
       } catch {
         return rejectedRead();

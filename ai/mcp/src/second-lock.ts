@@ -44,12 +44,18 @@ export const tailscaleLoginLock = (logins: readonly string[]): SecondLock => {
   };
 };
 
-const decodeJson = (part: string): unknown => {
-  if (!BASE64URL_PATTERN.test(part)) return undefined;
+type DecodedPart =
+  | { readonly kind: 'json'; readonly value: unknown }
+  | { readonly kind: 'malformed' };
+
+const malformedPart: DecodedPart = { kind: 'malformed' };
+
+const decodeJson = (part: string): DecodedPart => {
+  if (!BASE64URL_PATTERN.test(part)) return malformedPart;
   try {
-    return JSON.parse(Buffer.from(part, 'base64url').toString('utf8'));
+    return { kind: 'json', value: JSON.parse(Buffer.from(part, 'base64url').toString('utf8')) };
   } catch {
-    return undefined;
+    return malformedPart;
   }
 };
 
@@ -68,8 +74,11 @@ const parseAssertion = (token: string): Assertion | undefined => {
   const parts = token.split('.');
   if (parts.length !== 3) return undefined;
   const [headerPart = '', claimsPart = '', signaturePart = ''] = parts;
-  const header = decodeJson(headerPart);
-  const claims = decodeJson(claimsPart);
+  const decodedHeader = decodeJson(headerPart);
+  const decodedClaims = decodeJson(claimsPart);
+  if (decodedHeader.kind === 'malformed' || decodedClaims.kind === 'malformed') return undefined;
+  const header = decodedHeader.value;
+  const claims = decodedClaims.value;
   if (!isRecord(header) || !isRecord(claims) || !BASE64URL_PATTERN.test(signaturePart)) {
     return undefined;
   }

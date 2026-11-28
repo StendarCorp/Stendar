@@ -29,6 +29,7 @@ export type {
   ExchangeLookupResult,
   ExchangeOrderRequest,
   ExchangeQuote,
+  ExchangeQuoteRead,
 } from './binding.js';
 export {
   ExchangeEnvelopeV2Schema,

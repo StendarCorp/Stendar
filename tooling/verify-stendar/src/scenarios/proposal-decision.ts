@@ -20,7 +20,7 @@ import {
   issueAgent,
   listProposals,
   occurrences,
-  parsedStdoutOrUndefined,
+  observedStdout,
   commandOutputKind,
   proposeAcceptedBuy,
   proposeBuyDetail,
@@ -34,6 +34,8 @@ import {
   type ActionDetail,
   type Proposal,
   type VenueRequestView,
+  unknownOperation,
+  type Rejection,
 } from '../financial-support.js';
 
 interface ReviewedDecision {
@@ -50,16 +52,16 @@ export interface ProposalDecisionObservation {
     readonly final: ActionDetail;
   };
   readonly agentRejections: {
-    readonly beginBefore: string | undefined;
-    readonly decideBefore: string | undefined;
-    readonly decideAfter: string | undefined;
+    readonly beginBefore: Rejection;
+    readonly decideBefore: Rejection;
+    readonly decideAfter: Rejection;
   };
   readonly wait: { readonly kind: string; readonly version: number | null };
   readonly approveKind: string;
   readonly p2: { readonly rejectKind: string; readonly read: ActionDetail | null };
   readonly review: {
     readonly kind: string;
-    readonly decided: readonly ReviewedDecision[] | null;
+    readonly decided: readonly ReviewedDecision[] | { readonly kind: 'unreadable' };
     readonly p3: { readonly id: string; readonly final: ActionDetail };
     readonly p4: { readonly id: string; readonly read: ActionDetail };
   };
@@ -91,10 +93,10 @@ const agentCannotDecideFailures = ({ agentRejections }: ProposalDecisionObservat
       ['decide after the human decision', agentRejections.decideAfter],
     ] as const
   )
-    .filter(([, code]) => code !== 'OPERATION_UNKNOWN')
+    .filter(([, rejection]) => !unknownOperation(rejection))
     .map(
-      ([label, code]) =>
-        `agent ${label} returned ${rejectionText(code)}, expected OPERATION_UNKNOWN`,
+      ([label, rejection]) =>
+        `agent ${label} returned ${rejectionText(rejection)}, expected OPERATION_UNKNOWN`,
     );
 
 const waitFailures = ({ wait, p1 }: ProposalDecisionObservation): string[] =>
@@ -217,7 +219,7 @@ const reviewOutputSchema = z.object({
 });
 
 const parsedWait = (result: CommandOutput): ProposalDecisionObservation['wait'] => {
-  const output = parsedStdoutOrUndefined(result);
+  const output = observedStdout(result);
   const parsed = waitOutputSchema.safeParse(output);
   if (!parsed.success) return { kind: commandOutputKind({ result, output }), version: null };
   const waited = parsed.data.result;
@@ -413,9 +415,9 @@ const runProposalDecision = async (context: ScenarioContext): Promise<InvariantR
       final: p1Final,
     },
     agentRejections: {
-      beginBefore: beginBefore.rejectionCode,
-      decideBefore: decideBefore.rejectionCode,
-      decideAfter: decideAfter.rejectionCode,
+      beginBefore: beginBefore.rejection,
+      decideBefore: decideBefore.rejection,
+      decideAfter: decideAfter.rejection,
     },
     wait: parsedWait(waited),
     approveKind: commandOutputKind(approved),
@@ -428,7 +430,7 @@ const runProposalDecision = async (context: ScenarioContext): Promise<InvariantR
     },
     review: {
       kind: commandOutputKind(reviewed),
-      decided: reviewOutput.success ? reviewOutput.data.decided : null,
+      decided: reviewOutput.success ? reviewOutput.data.decided : { kind: 'unreadable' },
       p3: { id: p3.action.id, final: p3Final },
       p4: { id: p4.action.id, read: p4Read },
     },

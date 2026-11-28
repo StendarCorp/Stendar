@@ -39,6 +39,7 @@ import {
   type ExchangePlanningContext,
   type ExchangeProviderPreview,
   type ExchangeQuote,
+  type ExchangeQuoteRead,
 } from './binding.js';
 import {
   ExchangeEnvelopeV2Schema,
@@ -432,13 +433,14 @@ export const planExchangeV2 = ({
     const quoteRequest = { accountId: input.accountId, instrumentId };
     let sellQuote: ExchangeQuote | null = null;
     if (input.side === 'sell') {
-      sellQuote = yield* binding.quote(access, quoteRequest);
-      if (sellQuote === null || sellQuote.instrumentId !== instrumentId) {
+      const read = yield* binding.quote(access, quoteRequest);
+      if (read.kind !== 'quote' || read.quote.instrumentId !== instrumentId) {
         return block(
           'QUOTE_UNAVAILABLE',
           'the venue quote could not be read, and a sell is valued at no less than the venue bid; retry planning',
         );
       }
+      sellQuote = read.quote;
     }
     const valuationPrice = sellQuote === null ? priceBound : maxDecimal(priceBound, sellQuote.bid);
     const recoveryStrength = binding.capabilityFacts.recoveryStrength;
@@ -476,7 +478,16 @@ export const planExchangeV2 = ({
         );
       }
     }
-    const quote: ExchangeQuote | null = sellQuote ?? (yield* binding.quote(access, quoteRequest));
+    const quoteRead: ExchangeQuoteRead =
+      sellQuote === null
+        ? yield* binding.quote(access, quoteRequest)
+        : { kind: 'quote', quote: sellQuote };
+    if (quoteRead.kind === 'malformed') {
+      return block(
+        'QUOTE_UNAVAILABLE',
+        'the venue answered a quote that could not be read; retry planning',
+      );
+    }
     const providerPreview: ExchangeProviderPreview | null =
       sizing.kind === 'quantity' && binding.providerPreview !== undefined
         ? yield* binding.providerPreview(access, orderRequestFor(input, sizing.quantity))
@@ -543,7 +554,10 @@ export const planExchangeV2 = ({
         ...(sellQuote === null ? {} : { sellValuationBid: sellQuote.bid }),
       });
       const effectFacts = exchangeEffectFactsV2(envelope);
-      const observed = quote !== null && quote.instrumentId === instrumentId ? quote : null;
+      const observed =
+        quoteRead.kind === 'quote' && quoteRead.quote.instrumentId === instrumentId
+          ? quoteRead.quote
+          : null;
       const preview = ExchangePreviewV2Schema.parse({
         revision: 'exchange-preview.v2',
         instrumentId,

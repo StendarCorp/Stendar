@@ -107,7 +107,10 @@ const agentSession = (daemon: DaemonEndpoints, secret: string): AgentSession => 
     return {
       result: { status: null, stdout: JSON.stringify(invoked), stderr: '' },
       output: invoked.kind === 'normalized-result' ? invoked.output : undefined,
-      rejectionCode: invoked.kind === 'invocation-rejected' ? invoked.code : undefined,
+      rejection:
+        invoked.kind === 'invocation-rejected'
+          ? { kind: 'rejected', code: invoked.code }
+          : { kind: 'not-rejected' },
     };
   },
 });

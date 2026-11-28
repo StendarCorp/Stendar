@@ -120,7 +120,7 @@ describe('stendar diagnostics', () => {
     });
   });
 
-  it('finds no local diagnostic for a handler-failure entry that carries field paths', async () => {
+  it('reports an unreadable entry with exit 3, not an unknown reference, for a handler-failure entry that carries field paths', async () => {
     const paths = installation();
     writeFileSync(
       disclosureDiagnosticsPath(paths.stateDirectory),
@@ -130,8 +130,9 @@ describe('stendar diagnostics', () => {
 
     const shown = await run(['diagnostics', 'show', handlerReference], paths.env);
 
-    expect(shown.code).toBe(2);
-    expect(printedField(shown.out, 'result')).toEqual({ kind: 'unknown' });
+    expect(shown.code).toBe(3);
+    expect(printedField(shown.out, 'result')).toMatchObject({ kind: 'command-failed' });
+    expect(shown.err).toContain('an entry in the local diagnostics file cannot be read');
   });
 
   it('exits 2 and says no local diagnostic matches when the reference is unknown', async () => {

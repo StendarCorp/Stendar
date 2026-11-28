@@ -18,7 +18,7 @@ import {
   issueAgent,
   liveSmokeGrantDocument,
   outputKind,
-  parsedStdoutOrUndefined,
+  observedStdout,
   proposeAcceptedBuy,
   runHuman,
   submitCorrelations,
@@ -38,7 +38,13 @@ import {
   type McpToolCallEvidence,
 } from '../mcp-stdio-client.js';
 import { inheritedProcessEnvironment } from '../process-environment.js';
-import { runCliAtTerminal, terminalEvidence, verdict } from '../scenario-support.js';
+import {
+  runCliAtTerminal,
+  terminalEvidence,
+  isUnparsed,
+  unparsed,
+  verdict,
+} from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 import { builtCliEntry, builtMcpEntry, builtVerificationDaemonEntry } from '../types.js';
 
@@ -203,7 +209,11 @@ export interface McpExchangeObservation {
   readonly proposals: readonly McpToolCallEvidence[];
   readonly decision:
     | { readonly kind: 'not-run' }
-    | { readonly kind: 'ran'; readonly printed: string; readonly actionId: string | null };
+    | {
+        readonly kind: 'ran';
+        readonly printed: string;
+        readonly actionId: string | typeof unparsed;
+      };
   readonly follow: McpToolCallEvidence | undefined;
   readonly venueRequests: readonly VenueRequestView[];
 }
@@ -249,13 +259,13 @@ export interface McpConnectionObservation {
   readonly read: McpToolCallEvidence | undefined;
   readonly list: McpToolCallEvidence | undefined;
   readonly otherRead: McpToolCallEvidence | undefined;
-  readonly otherRequestId: string | null;
+  readonly otherRequestId: string | typeof unparsed;
   readonly humanPending:
     | { readonly kind: 'not-run' }
     | {
         readonly kind: 'ran';
         readonly printed: string;
-        readonly requestIds: readonly string[];
+        readonly requestIds: readonly string[] | typeof unparsed;
       };
 }
 
@@ -387,43 +397,65 @@ const queryCalls = (action: McpStdioSliceObservation['action']): McpToolCall[] =
 const callFor = (session: McpStdioEvidence, kind: string) =>
   session.calls.find((call) => call.arguments.kind === kind);
 
+type Answered<T> =
+  | { readonly kind: 'answered'; readonly value: T }
+  | { readonly kind: 'unanswered' };
+
+const unanswered = { kind: 'unanswered' } as const;
+
+const answeredWith = <T>(
+  call: McpToolCallEvidence | undefined,
+  schema: z.ZodType<T>,
+  isError: boolean,
+): Answered<T> => {
+  if (call === undefined || call.isError !== isError) return unanswered;
+  const parsed = schema.safeParse(call.structuredContent);
+  return parsed.success ? { kind: 'answered', value: parsed.data } : unanswered;
+};
+
 const parsedCall = <T>(
   session: McpStdioEvidence,
   kind: string,
   schema: z.ZodType<T>,
   isError: boolean,
-): T | undefined => {
-  const call = callFor(session, kind);
-  if (call === undefined || call.isError !== isError) return undefined;
-  const parsed = schema.safeParse(call.structuredContent);
-  return parsed.success ? parsed.data : undefined;
-};
+): Answered<T> => answeredWith(callFor(session, kind), schema, isError);
 
 const readFailures = (observed: McpStdioSliceObservation): string[] =>
   protocols.flatMap((protocol) => {
     const session = observed.sessions[protocol];
     const failures: string[] = [];
     const self = parsedCall(session, 'identity.self.read', selfQuerySchema, false);
-    if (self?.result.principal.principalId !== observed.principalId) {
+    if (
+      self.kind === 'unanswered' ||
+      self.value.result.principal.principalId !== observed.principalId
+    ) {
       failures.push(`${protocol} identity.self.read did not read the agent principal`);
     }
     const listed = parsedCall(session, 'action.list', listQuerySchema, false);
-    if (listed?.result.actions.some((action) => action.id === observed.action.id) !== true) {
+    if (
+      listed.kind === 'unanswered' ||
+      !listed.value.result.actions.some((action) => action.id === observed.action.id)
+    ) {
       failures.push(`${protocol} action.list did not list ${observed.action.id}`);
     }
     return failures;
   });
 
-const runtimeMaximumWaitMs = (session: McpStdioEvidence): number | undefined => {
+const runtimeMaximumWaitMs = (session: McpStdioEvidence): Answered<number> => {
   const parsed = capabilitiesSchema.safeParse(session.capabilities.structuredContent);
-  return parsed.success ? parsed.data.result.protocol.maximumWaitMs : undefined;
+  return parsed.success
+    ? { kind: 'answered', value: parsed.data.result.protocol.maximumWaitMs }
+    : unanswered;
 };
 
 const waitFailures = (observed: McpStdioSliceObservation): string[] =>
   protocols.flatMap((protocol) => {
     const session = observed.sessions[protocol];
-    const read = parsedCall(session, 'action.read', waitedQuerySchema, false);
-    if (read === undefined) return [`${protocol} action.read with a wait did not succeed`];
+    const answered = parsedCall(session, 'action.read', waitedQuerySchema, false);
+    if (answered.kind === 'unanswered') {
+      return [`${protocol} action.read with a wait did not succeed`];
+    }
+    const read = answered.value;
     const { action } = observed;
     if (
       read.result.action.id !== action.id ||
@@ -435,7 +467,11 @@ const waitFailures = (observed: McpStdioSliceObservation): string[] =>
         `${protocol} waited on ${JSON.stringify(read.wait)}, expected action ${action.id} at version ${action.version} or later`,
       ];
     }
-    const maximumWaitMs = runtimeMaximumWaitMs(session);
+    const runtimeMaximum = runtimeMaximumWaitMs(session);
+    if (runtimeMaximum.kind === 'unanswered') {
+      return [`${protocol} stendar_capabilities did not report the runtime maximum wait`];
+    }
+    const maximumWaitMs = runtimeMaximum.value;
     const expectedNextWait = {
       recordType: 'action',
       recordId: action.id,
@@ -443,7 +479,6 @@ const waitFailures = (observed: McpStdioSliceObservation): string[] =>
       durationMs: maximumWaitMs,
     };
     if (
-      maximumWaitMs === undefined ||
       maximumWaitMs >= requestedWaitMs ||
       read.continuation.maximumWaitMs !== maximumWaitMs ||
       read.continuation.suggestedWaitMs !== maximumWaitMs ||
@@ -460,10 +495,12 @@ const humanOnlyFailures = (observed: McpStdioSliceObservation): string[] =>
   protocols.flatMap((protocol) => {
     const session = observed.sessions[protocol];
     const rejected = parsedCall(session, humanOnlyKind, unknownKindSchema, true);
-    const namesKind = rejected?.error.fieldIssues.some(
-      (issue) => JSON.stringify(issue.path) === JSON.stringify(['kind']),
-    );
-    return namesKind === true
+    const namesKind =
+      rejected.kind === 'answered' &&
+      rejected.value.error.fieldIssues.some(
+        (issue) => JSON.stringify(issue.path) === JSON.stringify(['kind']),
+      );
+    return namesKind
       ? []
       : [
           `${protocol} ${humanOnlyKind} returned ${JSON.stringify(callFor(session, humanOnlyKind)?.structuredContent ?? null)}`,
@@ -489,11 +526,10 @@ const followedSchema = z.object({
   wait: z.object({ kind: z.string(), version: z.number() }),
 });
 
-const succeededCall = <T>(call: McpToolCallEvidence | undefined, schema: z.ZodType<T>) => {
-  if (call === undefined || call.isError) return undefined;
-  const parsed = schema.safeParse(call.structuredContent);
-  return parsed.success ? parsed.data : undefined;
-};
+const succeededCall = <T>(
+  call: McpToolCallEvidence | undefined,
+  schema: z.ZodType<T>,
+): Answered<T> => answeredWith(call, schema, false);
 
 const decideCommand = (actionId: string) => `stendar proposals decide ${actionId}`;
 const requestDecideCommand = (requestId: string) => `stendar requests decide ${requestId}`;
@@ -509,13 +545,15 @@ const firstProposal = ({ exchange }: McpStdioSliceObservation) =>
 
 const awaitsHumanFailures = (observed: McpStdioSliceObservation): string[] => {
   const failures: string[] = [];
-  if (succeededCall(observed.exchange.plan, plannedSchema) === undefined) {
+  if (succeededCall(observed.exchange.plan, plannedSchema).kind === 'unanswered') {
     failures.push(
       `stendar_exchange_plan did not plan: ${JSON.stringify(observed.exchange.plan?.structuredContent ?? null)}`,
     );
   }
-  const proposal = firstProposal(observed);
-  if (proposal === undefined) return [...failures, 'stendar_plan_propose did not succeed'];
+  const proposalRead = firstProposal(observed);
+  if (proposalRead.kind === 'unanswered')
+    return [...failures, 'stendar_plan_propose did not succeed'];
+  const proposal = proposalRead.value;
   const { action } = proposal.result;
   if (action.state !== 'awaiting_approval') {
     failures.push(`proposal returned ${action.state}, expected awaiting_approval`);
@@ -532,13 +570,14 @@ const awaitsHumanFailures = (observed: McpStdioSliceObservation): string[] => {
 const replayFailures = (observed: McpStdioSliceObservation): string[] => {
   const first = firstProposal(observed);
   const repeated = succeededCall(observed.exchange.proposals[1], proposedSchema);
-  return first !== undefined &&
-    !first.result.replayed &&
-    repeated?.result.replayed === true &&
-    repeated.result.action.id === first.result.action.id
+  return first.kind === 'answered' &&
+    !first.value.result.replayed &&
+    repeated.kind === 'answered' &&
+    repeated.value.result.replayed &&
+    repeated.value.result.action.id === first.value.result.action.id
     ? []
     : [
-        `repeated proposal returned ${JSON.stringify(observed.exchange.proposals[1]?.structuredContent ?? null)}, expected ${first?.result.action.id ?? 'the first action'} with replayed true`,
+        `repeated proposal returned ${JSON.stringify(observed.exchange.proposals[1]?.structuredContent ?? null)}, expected ${first.kind === 'answered' ? first.value.result.action.id : 'the first action'} with replayed true`,
       ];
 };
 
@@ -549,20 +588,23 @@ const namedDecisionFailures = (observed: McpStdioSliceObservation): string[] => 
   if (decision.printed !== 'decided') {
     failures.push(`human decision printed ${decision.printed}, expected decided`);
   }
-  const proposedId = firstProposal(observed)?.result.action.id ?? null;
+  const proposal = firstProposal(observed);
+  const proposedId = proposal.kind === 'answered' ? proposal.value.result.action.id : null;
   if (decision.actionId !== proposedId) {
     failures.push(
-      `human decided ${decision.actionId ?? 'nothing'}, expected the proposed action ${proposedId ?? 'from the first proposal'}`,
+      `human decided ${isUnparsed(decision.actionId) ? 'nothing readable' : decision.actionId}, expected the proposed action ${proposedId ?? 'from the first proposal'}`,
     );
   }
   return failures;
 };
 
 const followFailures = (observed: McpStdioSliceObservation): string[] => {
-  const followed = succeededCall(observed.exchange.follow, followedSchema);
-  if (followed === undefined) return ['stendar_query follow did not succeed'];
-  const proposal = firstProposal(observed);
-  if (proposal === undefined) return ['no proposed action to follow'];
+  const followedRead = succeededCall(observed.exchange.follow, followedSchema);
+  if (followedRead.kind === 'unanswered') return ['stendar_query follow did not succeed'];
+  const followed = followedRead.value;
+  const proposalRead = firstProposal(observed);
+  if (proposalRead.kind === 'unanswered') return ['no proposed action to follow'];
+  const proposal = proposalRead.value;
   const { id, version } = proposal.result.action;
   const failures: string[] = [];
   if (followed.wait.kind !== 'record-changed' || followed.wait.version <= version) {
@@ -579,7 +621,8 @@ const followFailures = (observed: McpStdioSliceObservation): string[] => {
 };
 
 const venueFailures = (observed: McpStdioSliceObservation): string[] => {
-  const actionId = firstProposal(observed)?.result.action.id ?? null;
+  const proposal = firstProposal(observed);
+  const actionId = proposal.kind === 'answered' ? proposal.value.result.action.id : null;
   const submits = submitCorrelations(observed.exchange.venueRequests);
   return actionId !== null && JSON.stringify(submits) === JSON.stringify([actionId])
     ? []
@@ -626,12 +669,13 @@ const firstRequest = ({ standing }: McpStdioSliceObservation) =>
   succeededCall(standing.requests[0], requestedSchema);
 
 const requestNamesDecisionFailures = (observed: McpStdioSliceObservation): string[] => {
-  const request = firstRequest(observed);
-  if (request === undefined) {
+  const requestRead = firstRequest(observed);
+  if (requestRead.kind === 'unanswered') {
     return [
       `stendar_control_request_create did not succeed: ${JSON.stringify(observed.standing.requests[0]?.structuredContent ?? null)}`,
     ];
   }
+  const request = requestRead.value;
   const { id, state } = request.result.request;
   const failures: string[] = [];
   if (state !== 'pending') failures.push(`request returned ${state}, expected pending`);
@@ -645,10 +689,12 @@ const requestNamesDecisionFailures = (observed: McpStdioSliceObservation): strin
 const requestReplayFailures = (observed: McpStdioSliceObservation): string[] => {
   const first = firstRequest(observed);
   const repeated = succeededCall(observed.standing.requests[1], requestedSchema);
-  return first !== undefined && repeated?.result.request.id === first.result.request.id
+  return first.kind === 'answered' &&
+    repeated.kind === 'answered' &&
+    repeated.value.result.request.id === first.value.result.request.id
     ? []
     : [
-        `repeated request returned ${JSON.stringify(observed.standing.requests[1]?.structuredContent ?? null)}, expected ${first?.result.request.id ?? 'the first request'}`,
+        `repeated request returned ${JSON.stringify(observed.standing.requests[1]?.structuredContent ?? null)}, expected ${first.kind === 'answered' ? first.value.result.request.id : 'the first request'}`,
       ];
 };
 
@@ -664,7 +710,8 @@ const namedAcceptFailures = (observed: McpStdioSliceObservation): string[] => {
       `human acceptance reported outcome ${String(acceptance.outcome)}, expected accepted`,
     );
   }
-  const requestedId = firstRequest(observed)?.result.request.id ?? null;
+  const request = firstRequest(observed);
+  const requestedId = request.kind === 'answered' ? request.value.result.request.id : null;
   if (acceptance.printed === 'decided' && acceptance.requestId !== requestedId) {
     failures.push(
       `human accepted ${acceptance.requestId ?? 'nothing'}, expected the requested ${requestedId ?? 'request'}`,
@@ -676,14 +723,22 @@ const namedAcceptFailures = (observed: McpStdioSliceObservation): string[] => {
   return failures;
 };
 
-const activeGrants = ({ standing }: McpStdioSliceObservation) =>
-  succeededCall(standing.grants, grantListQuerySchema)?.result.grants.filter(
-    (grant) => grant.status === 'active',
-  );
+const activeGrants = ({
+  standing,
+}: McpStdioSliceObservation): Answered<readonly { readonly id: string }[]> => {
+  const listed = succeededCall(standing.grants, grantListQuerySchema);
+  return listed.kind === 'answered'
+    ? {
+        kind: 'answered',
+        value: listed.value.result.grants.filter((grant) => grant.status === 'active'),
+      }
+    : listed;
+};
 
 const grantShownFailures = (observed: McpStdioSliceObservation): string[] => {
-  const active = activeGrants(observed);
-  if (active === undefined) return [`stendar_query of ${standingListKind} did not succeed`];
+  const listed = activeGrants(observed);
+  if (listed.kind === 'unanswered') return [`stendar_query of ${standingListKind} did not succeed`];
+  const active = listed.value;
   return active.length === 1
     ? []
     : [
@@ -693,10 +748,12 @@ const grantShownFailures = (observed: McpStdioSliceObservation): string[] => {
 
 const insideLimitsFailures = (observed: McpStdioSliceObservation): string[] => {
   const { inside } = observed.standing;
-  const proposal = succeededCall(inside.proposal, coveredProposalSchema);
-  if (proposal === undefined) return ['the proposal inside the limits did not succeed'];
+  const proposalRead = succeededCall(inside.proposal, coveredProposalSchema);
+  if (proposalRead.kind === 'unanswered') return ['the proposal inside the limits did not succeed'];
+  const proposal = proposalRead.value;
   const active = activeGrants(observed);
-  const grantId = active?.length === 1 ? active[0]?.id : undefined;
+  const grantId =
+    active.kind === 'answered' && active.value.length === 1 ? active.value[0]?.id : undefined;
   const { coverage, state } = proposal.result.action;
   const failures: string[] = [];
   const namesListedGrant =
@@ -721,8 +778,9 @@ const insideLimitsFailures = (observed: McpStdioSliceObservation): string[] => {
 };
 
 const aboveLimitsFailures = (observed: McpStdioSliceObservation): string[] => {
-  const proposal = succeededCall(observed.standing.above, coveredProposalSchema);
-  if (proposal === undefined) return ['the proposal above the limits did not succeed'];
+  const proposalRead = succeededCall(observed.standing.above, coveredProposalSchema);
+  if (proposalRead.kind === 'unanswered') return ['the proposal above the limits did not succeed'];
+  const proposal = proposalRead.value;
   const { id, state, coverage } = proposal.result.action;
   const failures: string[] = [];
   if (state !== 'awaiting_approval' || coverage.kind !== 'human_approval') {
@@ -782,28 +840,33 @@ const resumeSteps = (scopeKey: string) => ({
   guidance: `A human obtains resume authority with \`${resumeAuthorityCommand(scopeKey)}\` if needed, then runs \`${resumeCommand(scopeKey)}\`.`,
 });
 
-const aboveActionId = ({ standing }: McpStdioSliceObservation) =>
-  succeededCall(standing.above, coveredProposalSchema)?.result.action.id;
+const aboveProposal = ({ standing }: McpStdioSliceObservation) =>
+  succeededCall(standing.above, coveredProposalSchema);
 
 const cancelFailures = (observed: McpStdioSliceObservation): string[] => {
   const { emergency } = observed;
-  const cancelled = succeededCall(emergency.cancel, cancelledSchema);
-  if (cancelled === undefined) {
+  const cancelledRead = succeededCall(emergency.cancel, cancelledSchema);
+  if (cancelledRead.kind === 'unanswered') {
     return [
       `stendar_action_cancel did not succeed: ${JSON.stringify(emergency.cancel?.structuredContent ?? null)}`,
     ];
   }
-  const expectedId = aboveActionId(observed);
+  const cancelled = cancelledRead.value;
+  const above = aboveProposal(observed);
   const failures: string[] = [];
-  if (expectedId !== undefined && cancelled.result.action.id !== expectedId) {
+  if (above.kind === 'answered' && cancelled.result.action.id !== above.value.result.action.id) {
     failures.push(
-      `cancelled ${cancelled.result.action.id}, expected the proposal above the limits ${expectedId}`,
+      `cancelled ${cancelled.result.action.id}, expected the proposal above the limits ${above.value.result.action.id}`,
     );
   }
-  const read = succeededCall(emergency.cancelledRead, readActionSchema)?.result.action;
-  if (read?.id !== cancelled.result.action.id || read.state !== 'cancelled') {
+  const read = succeededCall(emergency.cancelledRead, readActionSchema);
+  if (
+    read.kind === 'unanswered' ||
+    read.value.result.action.id !== cancelled.result.action.id ||
+    read.value.result.action.state !== 'cancelled'
+  ) {
     failures.push(
-      `stendar_query read ${cancelled.result.action.id} as ${read?.state ?? 'unread'}, expected cancelled`,
+      `stendar_query read ${cancelled.result.action.id} as ${read.kind === 'answered' ? read.value.result.action.state : 'unread'}, expected cancelled`,
     );
   }
   return failures;
@@ -813,12 +876,13 @@ const recordedStop = ({ emergency }: McpStdioSliceObservation) =>
   succeededCall(emergency.stop, stoppedSchema);
 
 const stopNamesResumeFailures = (observed: McpStdioSliceObservation): string[] => {
-  const stop = recordedStop(observed);
-  if (stop === undefined) {
+  const stopRead = recordedStop(observed);
+  if (stopRead.kind === 'unanswered') {
     return [
       `stendar_emergency_stop did not succeed: ${JSON.stringify(observed.emergency.stop?.structuredContent ?? null)}`,
     ];
   }
+  const stop = stopRead.value;
   const expectedKey = selfScopeKey(observed.principalId);
   if (stop.result.scopeKey !== expectedKey) {
     return [`stop returned stopped at ${stop.result.scopeKey}, expected stopped at ${expectedKey}`];
@@ -830,8 +894,9 @@ const stopNamesResumeFailures = (observed: McpStdioSliceObservation): string[] =
 };
 
 const stopCancelsPendingFailures = (observed: McpStdioSliceObservation): string[] => {
-  const stop = recordedStop(observed);
-  if (stop === undefined) return ['no recorded stop'];
+  const stopRead = recordedStop(observed);
+  if (stopRead.kind === 'unanswered') return ['no recorded stop'];
+  const stop = stopRead.value;
   const waitingId = observed.action.id;
   const failures: string[] = [];
   if (JSON.stringify(stop.result.cancelledActionIds) !== JSON.stringify([waitingId])) {
@@ -839,22 +904,28 @@ const stopCancelsPendingFailures = (observed: McpStdioSliceObservation): string[
       `stop cancelled ${JSON.stringify(stop.result.cancelledActionIds)}, expected exactly the waiting proposal ${waitingId}`,
     );
   }
-  const read = succeededCall(observed.emergency.stoppedRead, readActionSchema)?.result.action;
+  const answered = succeededCall(observed.emergency.stoppedRead, readActionSchema);
+  if (answered.kind === 'unanswered') {
+    failures.push(`${waitingId} was unread, expected cancelled with cause emergency_stop`);
+    return failures;
+  }
+  const read = answered.value.result.action;
   if (
-    read?.id !== waitingId ||
+    read.id !== waitingId ||
     read.state !== 'cancelled' ||
     read.terminalCause !== 'emergency_stop'
   ) {
     failures.push(
-      `${waitingId} read ${read?.state ?? 'unread'} with cause ${read?.terminalCause ?? 'none'}, expected cancelled with cause emergency_stop`,
+      `${waitingId} read ${read.state} with cause ${read.terminalCause ?? 'none'}, expected cancelled with cause emergency_stop`,
     );
   }
   return failures;
 };
 
 const deniedFailures = (observed: McpStdioSliceObservation): string[] => {
-  const denied = succeededCall(observed.emergency.denied, deniedActionSchema);
-  if (denied === undefined) return ['the proposal after the stop did not succeed'];
+  const deniedRead = succeededCall(observed.emergency.denied, deniedActionSchema);
+  if (deniedRead.kind === 'unanswered') return ['the proposal after the stop did not succeed'];
+  const denied = deniedRead.value;
   const { state, blocker } = denied.result.action;
   return state === 'denied' && blocker?.code === 'EMERGENCY_STOP' && denied.next === null
     ? []
@@ -875,8 +946,9 @@ const humanResumeFailures = ({ emergency }: McpStdioSliceObservation): string[] 
 };
 
 const routedAfterResumeFailures = ({ emergency }: McpStdioSliceObservation): string[] => {
-  const routed = succeededCall(emergency.routed, coveredProposalSchema);
-  if (routed === undefined) return ['the proposal after the resume did not succeed'];
+  const routedRead = succeededCall(emergency.routed, coveredProposalSchema);
+  if (routedRead.kind === 'unanswered') return ['the proposal after the resume did not succeed'];
+  const routed = routedRead.value;
   const { id, state, coverage } = routed.result.action;
   const failures: string[] = [];
   if (state !== 'awaiting_approval' || coverage.kind !== 'human_approval') {
@@ -944,13 +1016,13 @@ const connectionMissingScopeFailures = ({ connection }: McpStdioSliceObservation
 };
 
 const connectionPendingFailures = (observed: McpStdioSliceObservation): string[] => {
-  const created = firstConnectionRequest(observed)?.result;
-  if (created === undefined) {
+  const created = firstConnectionRequest(observed);
+  if (created.kind === 'unanswered') {
     return [
       `stendar_connection_request_create returned ${JSON.stringify(observed.connection.requests[0]?.structuredContent ?? null)}`,
     ];
   }
-  const { request, setupGuideUrl } = created;
+  const { request, setupGuideUrl } = created.value.result;
   return [
     ...(request.state === 'pending' &&
     request.rail === fixtureRail &&
@@ -966,8 +1038,10 @@ const connectionPendingFailures = (observed: McpStdioSliceObservation): string[]
 };
 
 const connectionNamedCommandFailures = (observed: McpStdioSliceObservation): string[] => {
-  const created = firstConnectionRequest(observed);
-  if (created === undefined) return ['no pending connection request to name a command for'];
+  const createdRead = firstConnectionRequest(observed);
+  if (createdRead.kind === 'unanswered')
+    return ['no pending connection request to name a command for'];
+  const created = createdRead.value;
   const { requestId } = created.result.request;
   const named = z
     .object({ kind: z.literal('human-step'), command: z.string(), guidance: z.string() })
@@ -983,7 +1057,9 @@ const connectionNamedCommandFailures = (observed: McpStdioSliceObservation): str
     ...(/messaging|channel/iu.test(JSON.stringify(created))
       ? ['the connection request result mentions a messaging channel']
       : []),
-    ...(humanPending.kind === 'ran' && humanPending.requestIds.includes(requestId)
+    ...(humanPending.kind === 'ran' &&
+    !isUnparsed(humanPending.requestIds) &&
+    humanPending.requestIds.includes(requestId)
       ? []
       : [
           `stendar connections requests ${humanPending.kind === 'ran' ? `listed ${JSON.stringify(humanPending.requestIds)}` : 'did not run'}, expected it to list ${requestId}`,
@@ -992,46 +1068,48 @@ const connectionNamedCommandFailures = (observed: McpStdioSliceObservation): str
 };
 
 const connectionReplayFailures = (observed: McpStdioSliceObservation): string[] => {
-  const first = firstConnectionRequest(observed)?.result;
-  const repeated = succeededCall(
-    observed.connection.requests[1],
-    connectionRequestedSchema,
-  )?.result;
-  return first !== undefined &&
-    repeated?.replayed === true &&
-    repeated.request.requestId === first.request.requestId
+  const first = firstConnectionRequest(observed);
+  const repeated = succeededCall(observed.connection.requests[1], connectionRequestedSchema);
+  return first.kind === 'answered' &&
+    repeated.kind === 'answered' &&
+    repeated.value.result.replayed &&
+    repeated.value.result.request.requestId === first.value.result.request.requestId
     ? []
     : [
-        `repeated call returned ${JSON.stringify(observed.connection.requests[1]?.structuredContent ?? null)}, expected request ${String(first?.request.requestId)} replayed`,
+        `repeated call returned ${JSON.stringify(observed.connection.requests[1]?.structuredContent ?? null)}, expected request ${first.kind === 'answered' ? first.value.result.request.requestId : 'from the first call'} replayed`,
       ];
 };
 
 const connectionQueryFailures = (observed: McpStdioSliceObservation): string[] => {
-  const requestId = firstConnectionRequest(observed)?.result.request.requestId;
-  if (requestId === undefined) return ['no connection request to read'];
-  const read = succeededCall(observed.connection.read, enrollmentReadSchema)?.result;
-  const listed = succeededCall(observed.connection.list, enrollmentListSchema)?.result.items.map(
-    (item) => item.requestId,
-  );
+  const created = firstConnectionRequest(observed);
+  if (created.kind === 'unanswered') return ['no connection request to read'];
+  const { requestId } = created.value.result.request;
+  const read = succeededCall(observed.connection.read, enrollmentReadSchema);
+  const list = succeededCall(observed.connection.list, enrollmentListSchema);
+  const listed =
+    list.kind === 'answered' ? list.value.result.items.map((item) => item.requestId) : undefined;
   return [
-    ...(read?.kind === 'visible' &&
-    read.request.requestId === requestId &&
-    read.request.state === 'pending'
+    ...(read.kind === 'answered' &&
+    read.value.result.kind === 'visible' &&
+    read.value.result.request.requestId === requestId &&
+    read.value.result.request.state === 'pending'
       ? []
       : [
           `${enrollmentReadKind} returned ${JSON.stringify(observed.connection.read?.structuredContent ?? null)}, expected ${requestId} pending`,
         ]),
-    ...(JSON.stringify(listed) === JSON.stringify([requestId])
-      ? []
-      : [
-          `${enrollmentListKind} listed ${JSON.stringify(listed ?? null)}, expected [${requestId}]`,
-        ]),
+    ...(listed === undefined
+      ? [`${enrollmentListKind} did not answer a list`]
+      : JSON.stringify(listed) === JSON.stringify([requestId])
+        ? []
+        : [`${enrollmentListKind} listed ${JSON.stringify(listed)}, expected [${requestId}]`]),
   ];
 };
 
 const connectionOtherPrincipalFailures = ({ connection }: McpStdioSliceObservation): string[] => {
-  const read = succeededCall(connection.otherRead, enrollmentReadSchema)?.result;
-  return connection.otherRequestId !== null && read?.kind === 'unknown'
+  const read = succeededCall(connection.otherRead, enrollmentReadSchema);
+  return !isUnparsed(connection.otherRequestId) &&
+    read.kind === 'answered' &&
+    read.value.result.kind === 'unknown'
     ? []
     : [
         `reading another principal's request ${String(connection.otherRequestId)} returned ${JSON.stringify(connection.otherRead?.structuredContent ?? null)}, expected unknown`,
@@ -1148,14 +1226,16 @@ const namedCommandSchema = z.object({
 
 const decidedActionSchema = z.object({ actionId: z.string() });
 
+const decidedAction = (output: unknown): string | typeof unparsed => {
+  const decided = decidedActionSchema.safeParse(output);
+  return decided.success ? decided.data.actionId : unparsed;
+};
+
 const proposeCallFor = (planned: McpToolCallEvidence | undefined, idempotencyKey: string) => {
-  const result = succeededCall(planned, plannedSchema)?.result;
-  return result === undefined
-    ? undefined
-    : {
-        name: 'stendar_plan_propose',
-        arguments: { idempotencyKey, planId: result.planId, planDigest: result.planDigest },
-      };
+  const plan = succeededCall(planned, plannedSchema);
+  if (plan.kind === 'unanswered') return undefined;
+  const { planId, planDigest } = plan.value.result;
+  return { name: 'stendar_plan_propose', arguments: { idempotencyKey, planId, planDigest } };
 };
 
 const cliArgs = (command: string) => command.split(' ').slice(1);
@@ -1192,10 +1272,9 @@ const runExchange = async (
     exchangeSessions.propose,
   );
   const proposal = succeededCall(proposed.calls[0], proposedSchema);
-  const named = namedCommandSchema.safeParse(proposal?.next);
-  if (proposal === undefined || !named.success) {
-    return { ...unfinished, proposals: proposed.calls };
-  }
+  if (proposal.kind === 'unanswered') return { ...unfinished, proposals: proposed.calls };
+  const named = namedCommandSchema.safeParse(proposal.value.next);
+  if (!named.success) return { ...unfinished, proposals: proposed.calls };
   const { command } = named.data;
   const ran = humanArgs(command, '--approve');
   const decided = await approveAtTerminal(context, ran);
@@ -1203,7 +1282,7 @@ const runExchange = async (
     'mcp-12-human-decide.json',
     JSON.stringify({ command, ran, result: commandEvidence(decided.result) }),
   );
-  const { action } = proposal.result;
+  const { action } = proposal.value.result;
   const followed = await runSession(
     context,
     exchangeProtocol,
@@ -1233,7 +1312,7 @@ const runExchange = async (
     decision: {
       kind: 'ran',
       printed: commandOutputKind(decided),
-      actionId: decidedActionSchema.safeParse(decided.output).data?.actionId ?? null,
+      actionId: decidedAction(decided.output),
     },
     follow: followed.calls[0],
     venueRequests: venue.requests,
@@ -1289,9 +1368,9 @@ const runStanding = async (
     inside: { proposal: undefined, finalState: null },
     above: undefined,
   };
-  const named = namedCommandSchema.safeParse(
-    succeededCall(requested.calls[0], requestedSchema)?.next,
-  );
+  const request = succeededCall(requested.calls[0], requestedSchema);
+  if (request.kind === 'unanswered') return unfinished;
+  const named = namedCommandSchema.safeParse(request.value.next);
   if (!named.success) return unfinished;
   const { command } = named.data;
   const ran = humanArgs(command, '--accept');
@@ -1303,7 +1382,7 @@ const runStanding = async (
     'mcp-18-human-accept.json',
     JSON.stringify({ command, ran, result: terminalEvidence(accepted) }),
   );
-  const acceptedOutput = parsedStdoutOrUndefined(accepted);
+  const acceptedOutput = observedStdout(accepted);
   const decided = acceptedDecisionSchema.safeParse(acceptedOutput).data;
   const acceptance = {
     kind: 'ran',
@@ -1335,11 +1414,11 @@ const runStanding = async (
     standingSessions.propose,
   );
   const [inside, above] = proposed.calls;
-  const insideAction = succeededCall(inside, coveredProposalSchema)?.result.action;
+  const insideProposal = succeededCall(inside, coveredProposalSchema);
   const final =
-    insideAction === undefined
+    insideProposal.kind === 'unanswered'
       ? undefined
-      : await waitForAction(agentSession, insideAction.id, ['succeeded']);
+      : await waitForAction(agentSession, insideProposal.value.result.action.id, ['succeeded']);
   context.writeEvidence('mcp-23-standing-inside-final.json', JSON.stringify(final ?? null));
   return {
     requests: requested.calls,
@@ -1376,9 +1455,10 @@ const runEmergency = async (
     resume: { kind: 'not-run' },
     routed: undefined,
   };
-  const above = succeededCall(observed.standing.above, coveredProposalSchema)?.result.action.id;
+  const aboveRead = succeededCall(observed.standing.above, coveredProposalSchema);
   const principalId = capabilitiesPrincipalId(observed.session);
-  if (above === undefined || principalId === undefined) return unfinished;
+  if (aboveRead.kind === 'unanswered' || principalId === undefined) return unfinished;
+  const above = aboveRead.value.result.action.id;
   const readCall = (actionId: string): McpToolCall => ({
     name: 'stendar_query',
     arguments: { kind: 'action.read', arguments: { actionId } },
@@ -1409,7 +1489,9 @@ const runEmergency = async (
       ? undefined
       : (await runSession(context, exchangeProtocol, [deniedCall], emergencySessions.denied))
           .calls[0];
-  const namedResume = resumeStepsSchema.safeParse(succeededCall(stop, stoppedSchema)?.next);
+  const stopped = succeededCall(stop, stoppedSchema);
+  if (stopped.kind === 'unanswered') return { ...afterStop, denied };
+  const namedResume = resumeStepsSchema.safeParse(stopped.value.next);
   if (!namedResume.success) return { ...afterStop, denied };
   const { commands } = namedResume.data;
   const runs = [];
@@ -1447,6 +1529,11 @@ const pendingListSchema = z.object({
   kind: z.literal('listed'),
   items: z.array(z.object({ requestId: z.string() })),
 });
+
+const pendingRequestIds = (output: unknown): readonly string[] | typeof unparsed => {
+  const pending = pendingListSchema.safeParse(output);
+  return pending.success ? pending.data.items.map((item) => item.requestId) : unparsed;
+};
 
 const connectionRequestCall = (idempotencyKey: string): McpToolCall => ({
   name: 'stendar_connection_request_create',
@@ -1497,9 +1584,12 @@ const runConnection = async (
     },
     otherIdentity,
   );
-  const otherRequestId =
-    z.object({ request: z.object({ requestId: z.string() }) }).safeParse(otherCreated.output).data
-      ?.request.requestId ?? null;
+  const otherCreatedRequest = z
+    .object({ request: z.object({ requestId: z.string() }) })
+    .safeParse(otherCreated.output);
+  const otherRequestId = otherCreatedRequest.success
+    ? otherCreatedRequest.data.request.requestId
+    : unparsed;
   context.writeEvidence(
     'mcp-36-connection-other-request.json',
     JSON.stringify({ credentialId: other.credentialId, requestId: otherRequestId }),
@@ -1521,11 +1611,11 @@ const runConnection = async (
     otherRequestId,
     humanPending: { kind: 'not-run' },
   };
-  const requestId = succeededCall(requested.calls[0], connectionRequestedSchema)?.result.request
-    .requestId;
+  const created = succeededCall(requested.calls[0], connectionRequestedSchema);
   const secrets = [requester.secret, other.secret];
-  if (requestId === undefined || otherRequestId === null)
+  if (created.kind === 'unanswered' || isUnparsed(otherRequestId))
     return { observation: unfinished, secrets };
+  const { requestId } = created.value.result.request;
   const pending = await runHuman(context, ['connections', 'requests']);
   context.writeEvidence(
     'mcp-39-human-connection-requests.json',
@@ -1552,9 +1642,7 @@ const runConnection = async (
       humanPending: {
         kind: 'ran',
         printed: commandOutputKind(pending),
-        requestIds:
-          pendingListSchema.safeParse(pending.output).data?.items.map((item) => item.requestId) ??
-          [],
+        requestIds: pendingRequestIds(pending.output),
       },
     },
     secrets,

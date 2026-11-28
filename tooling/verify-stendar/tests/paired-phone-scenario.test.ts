@@ -7,6 +7,7 @@ import {
   decisionWithoutPasskeyFailures,
   leftRelayOff,
   needsTerminalFailures,
+  noStoredPhoneFailures,
   passkeyNotTakenOnTrustFailures,
   phoneSettingsFailures,
   phoneStopFailures,
@@ -193,6 +194,34 @@ describe('verify-stendar paired phone scenario terminal requirement', () => {
       ['exited 0, not 2'],
       ['relay pair without a terminal did not refuse with CONFIRMATION_REQUIRED'],
       ['relay pair without a terminal did not refuse with CONFIRMATION_REQUIRED'],
+    ]);
+  });
+});
+
+describe('verify-stendar paired phone scenario stored phones', () => {
+  it('fails on an unreadable devices list or a listed phone, and passes on an empty list', () => {
+    const devices = (stdout: string): CommandOutput => ({ status: 0, stdout, stderr: '' });
+    const phone = {
+      channelId: 'chn_placeholder',
+      channelKind: 'paired-phone',
+      state: 'active',
+      name: 'Test phone',
+      passkeyRegistered: false,
+    };
+
+    expect([
+      noStoredPhoneFailures(devices('not json\n'), 'a phone stayed stored'),
+      noStoredPhoneFailures(devices('{"kind":"command-failed"}\n'), 'a phone stayed stored'),
+      noStoredPhoneFailures(devices('{"kind":"devices","devices":[]}\n'), 'a phone stayed stored'),
+      noStoredPhoneFailures(
+        devices(`${JSON.stringify({ kind: 'devices', devices: [phone] })}\n`),
+        'a phone stayed stored',
+      ),
+    ]).toEqual([
+      ['relay devices list printed no readable list'],
+      ['relay devices list printed no readable list'],
+      [],
+      ['a phone stayed stored'],
     ]);
   });
 });

@@ -130,6 +130,8 @@ export const readAgentRemoteToken = async ({
     ownerUid,
   });
   if (read.kind === 'invalid') return read;
-  const record = parseAgentRemoteTokenRecord(read.contents);
-  return record === undefined ? invalid('malformed') : { kind: 'read', record };
+  const parsed = parseAgentRemoteTokenRecord(read.contents);
+  return parsed.kind === 'malformed'
+    ? invalid('malformed')
+    : { kind: 'read', record: parsed.record };
 };

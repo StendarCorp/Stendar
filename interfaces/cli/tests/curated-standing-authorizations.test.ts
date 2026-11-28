@@ -389,18 +389,16 @@ const parseWithoutConnecting = async (argv: readonly string[]) => {
 const unreadableMessage = '--file must name a readable JSON file of at most 16384 bytes.\n';
 const notObjectMessage = '--file must contain one JSON object.\n';
 
-const paddedObject = (bytes: number): string => {
-  const limits =
-    '"perActionNotional":{"kind":"unbounded"},"rollingNotional":{"kind":"unbounded"},"rollingCount":{"kind":"unbounded"},"expiry":{"kind":"no_expiry"}';
-  const shell = `{${limits},"note":""}`;
-  return `{${limits},"note":"${'x'.repeat(bytes - shell.length)}"}`;
+const paddedDocument = (bytes: number): string => {
+  const text = JSON.stringify(grantDocument);
+  return `${text}${' '.repeat(bytes - Buffer.byteLength(text))}`;
 };
 
 describe('stendar standing-authorizations request document file', () => {
   it.each([
     ['a missing file', () => join(mkdtempSync(join(tmpdir(), 'stendar-standing-')), 'absent.json')],
     ['a directory', () => mkdtempSync(join(tmpdir(), 'stendar-standing-'))],
-    ['a 16,385-byte file', () => documentFile(paddedObject(16_385))],
+    ['a 16,385-byte file', () => documentFile(paddedDocument(16_385))],
   ])('rejects %s as unreadable with exit 2 before connecting', async (_case, path) => {
     const result = await parseWithoutConnecting([
       'standing-authorizations',
@@ -414,6 +412,30 @@ describe('stendar standing-authorizations request document file', () => {
       failureEnvelope({ kind: 'command-failed', code: 'REJECTED' }),
     );
     expect(result.stderr).toBe(unreadableMessage);
+    expect(result.connected).not.toHaveBeenCalled();
+  });
+
+  it('rejects a file that is not a valid standing authorization with exit 2 before connecting', async () => {
+    const limits = {
+      perActionNotional: { kind: 'unbounded' },
+      rollingNotional: { kind: 'unbounded' },
+      rollingCount: { kind: 'unbounded' },
+      expiry: { kind: 'no_expiry' },
+    };
+    const result = await parseWithoutConnecting([
+      'standing-authorizations',
+      'request',
+      '--file',
+      documentFile(JSON.stringify(limits)),
+    ]);
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toMatchObject(
+      failureEnvelope({ kind: 'command-failed', code: 'REJECTED' }),
+    );
+    expect(result.stderr).toMatch(
+      /^The standing authorization file is not a valid standing authorization at subject, /u,
+    );
     expect(result.connected).not.toHaveBeenCalled();
   });
 
@@ -443,7 +465,7 @@ describe('stendar standing-authorizations request document file', () => {
   );
 
   it('accepts a document of exactly 16,384 bytes and passes it to create unchanged', async () => {
-    const contents = paddedObject(16_384);
+    const contents = paddedDocument(16_384);
     const requested = requestWorld(null);
 
     const result = await run(

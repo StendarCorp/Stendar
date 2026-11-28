@@ -1351,7 +1351,9 @@ const makeBinding = (store: VenueStore, clock: () => Date): ExchangeExecutionBin
               ? { kind: 'not_quoted' }
               : { kind: 'quoted', sourceSequence: quote.sourceSequence },
         });
-        return quote;
+        return quote === null
+          ? ({ kind: 'unavailable' } as const)
+          : ({ kind: 'quote', quote } as const);
       });
     },
     observe: (access) => {

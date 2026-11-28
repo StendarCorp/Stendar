@@ -766,6 +766,67 @@ describe('what a paired phone reads', () => {
     });
   });
 
+  it('answers unavailable, rather than not found, when the waiting proposal holds material it cannot read', async () => {
+    await withOwner(async (owner) => {
+      await relayOn(owner);
+      const channelId = await pairedChannel(owner);
+      await assign(owner, {
+        actionId: actionId('1'),
+        to: human,
+        title: 'Sell 1 ETH',
+        at: '2026-11-23T11:30:00.000Z',
+        material: { revision: 'decision-material.v1', title: 'Sell 1 ETH' },
+      });
+
+      await expect(
+        run(owner.programs.readDecisionMaterial({ channelId, actionId: actionId('1') })),
+      ).resolves.toEqual({ kind: 'unavailable' });
+    });
+  });
+
+  it('answers unavailable, rather than a decision with no title, when a decided proposal holds material it cannot read', async () => {
+    await withOwner(async (owner) => {
+      await relayOn(owner);
+      const channelId = await pairedChannel(owner);
+      await assign(owner, {
+        actionId: actionId('1'),
+        to: human,
+        title: 'Sell 1 ETH',
+        at: '2026-11-23T10:00:00.000Z',
+        material: { revision: 'decision-material.v1', title: 'Sell 1 ETH' },
+      });
+      await run(
+        owner.resource.write((context) =>
+          Effect.sync(() =>
+            recordProposalDecision(context, {
+              access: owner.access,
+              decision: {
+                actionId: actionId('1'),
+                actionVersion: 1,
+                planDigest: 'a'.repeat(64),
+                materialDigest: 'b'.repeat(64),
+                assignmentVersion: 1,
+                decisionEpoch: 1,
+                humanId: human,
+                proof: {
+                  kind: 'session',
+                  sessionId: `hse_${'c'.repeat(32)}`,
+                  methodClass: 'secret-knowledge',
+                },
+                recordedAt: '2026-11-23T10:30:00.000Z',
+                outcome: 'rejected',
+              },
+            }),
+          ),
+        ),
+      );
+
+      await expect(run(owner.programs.listRecentDecisions({ channelId }))).resolves.toEqual({
+        kind: 'unavailable',
+      });
+    });
+  });
+
   it("lists the human's recent decisions newest first with the proposal title", async () => {
     await withOwner(async (owner) => {
       await relayOn(owner);

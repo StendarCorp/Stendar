@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { requestDaemonJson } from '../src/daemon-http.js';
+import { readDaemonHealth, requestDaemonJson } from '../src/daemon-http.js';
 
 const servers: Server[] = [];
 
@@ -102,5 +102,28 @@ describe('requestDaemonJson', () => {
         authorization: 'Bearer daemon-token',
       },
     ]);
+  });
+});
+
+describe('readDaemonHealth', () => {
+  it.each([
+    {
+      name: 'a health body',
+      status: 200,
+      body: '{"status":"ok","startupNonce":"n1"}',
+      kind: 'health',
+    },
+    { name: 'a body that is not JSON', status: 200, body: 'not json', kind: 'malformed' },
+    {
+      name: 'a JSON body without a startup nonce',
+      status: 200,
+      body: '{"status":"ok"}',
+      kind: 'malformed',
+    },
+    { name: 'an error status', status: 503, body: '{}', kind: 'unanswered' },
+  ])('reads $name as $kind', async ({ status, body, kind }) => {
+    const baseUrl = await listen(() => ({ status, body }));
+    const read = await readDaemonHealth(baseUrl, new AbortController().signal);
+    expect(read.kind).toBe(kind);
   });
 });

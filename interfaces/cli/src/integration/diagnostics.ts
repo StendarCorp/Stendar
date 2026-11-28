@@ -62,7 +62,15 @@ export const registerDiagnosticsCommands = (
       );
       return;
     }
-    if (found === undefined) {
+    if (found.kind === 'unreadable') {
+      reportCommandFailure(
+        runtime,
+        integrationExitCodes.protocolError,
+        `No readable local diagnostic has the reference ${reference}, and an entry in the local diagnostics file cannot be read.`,
+      );
+      return;
+    }
+    if (found.kind === 'absent') {
       reportResult(runtime, integrationExitCodes.rejection, { kind: 'unknown' });
       runtime.stderr.write(
         `No local diagnostic has the reference ${reference}. Local diagnostics keep the newest ${DISCLOSURE_DIAGNOSTICS_RETAINED_ENTRIES.toLocaleString('en-US')} entries.\n`,
@@ -71,7 +79,7 @@ export const registerDiagnosticsCommands = (
     }
     reportResult(runtime, integrationExitCodes.success, {
       kind: 'disclosure-diagnostic',
-      diagnostic: found,
+      diagnostic: found.diagnostic,
     });
   });
   diagnostics.command('clear').action(() => {

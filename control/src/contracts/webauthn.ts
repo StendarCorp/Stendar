@@ -133,6 +133,18 @@ const cborLength = (
 
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 
+type Utf8Read = { readonly kind: 'text'; readonly text: string } | { readonly kind: 'not-utf8' };
+
+const notUtf8: Utf8Read = { kind: 'not-utf8' };
+
+const utf8Text = (bytes: Uint8Array): Utf8Read => {
+  try {
+    return { kind: 'text', text: utf8Decoder.decode(bytes) };
+  } catch {
+    return notUtf8;
+  }
+};
+
 const readCbor = (bytes: Uint8Array, at: number, depth: number): CborRead | null => {
   if (depth > CBOR_MAXIMUM_DEPTH) return null;
   const initial = bytes[at];
@@ -147,11 +159,8 @@ const readCbor = (bytes: Uint8Array, at: number, depth: number): CborRead | null
     if (length > CBOR_MAXIMUM_LENGTH || end + length > bytes.length) return null;
     const body = bytes.subarray(end, end + length);
     if (major === 2) return { value: body, end: end + length };
-    try {
-      return { value: utf8Decoder.decode(body), end: end + length };
-    } catch {
-      return null;
-    }
+    const text = utf8Text(body);
+    return text.kind === 'text' ? { value: text.text, end: end + length } : null;
   }
   if (major === 4) {
     if (length > CBOR_MAXIMUM_LENGTH) return null;
@@ -295,22 +304,24 @@ const ClientDataSchema = z.object({
 
 type ClientData = z.infer<typeof ClientDataSchema>;
 
-const readClientData = (bytes: Uint8Array): ClientData | null => {
-  let text: string;
-  try {
-    text = utf8Decoder.decode(bytes);
-  } catch {
-    return null;
-  }
+type ClientDataRead =
+  | { readonly kind: 'client-data'; readonly clientData: ClientData }
+  | { readonly kind: 'malformed' };
+
+const malformedClientData: ClientDataRead = { kind: 'malformed' };
+
+const readClientData = (bytes: Uint8Array): ClientDataRead => {
+  const text = utf8Text(bytes);
+  if (text.kind === 'not-utf8') return malformedClientData;
   let parsed: unknown;
   try {
-    parsed = parseJsonAnySpelling(text);
+    parsed = parseJsonAnySpelling(text.text);
   } catch (cause) {
-    if (cause instanceof SyntaxError) return null;
+    if (cause instanceof SyntaxError) return malformedClientData;
     throw cause;
   }
   const read = ClientDataSchema.safeParse(parsed);
-  return read.success ? read.data : null;
+  return read.success ? { kind: 'client-data', clientData: read.data } : malformedClientData;
 };
 
 const rejected = (
@@ -434,12 +445,12 @@ export const verifyWebAuthnRegistration = async (input: {
   const clientData = readClientData(clientDataBytes);
   const attestation = cborMap(decodeCbor(attestationBytes) ?? undefined);
   const authenticatorBytes = cborBytes(attestation?.get('authData'));
-  if (clientData === null || authenticatorBytes === null) return rejected('malformed');
+  if (clientData.kind === 'malformed' || authenticatorBytes === null) return rejected('malformed');
   if (attestation?.get('fmt') !== ATTESTATION_FORMAT_NONE) return rejected('malformed');
   const authenticator = readAuthenticatorData(authenticatorBytes);
   if (authenticator === null) return rejected('malformed');
   const refusal = await checkClientData({
-    clientData,
+    clientData: clientData.clientData,
     expectedType: 'webauthn.create',
     expectedChallenge: input.expectedChallenge,
     expectedOrigin: input.expectedOrigin,
@@ -503,9 +514,9 @@ export const verifyWebAuthnAssertion = async (input: {
   }
   const clientData = readClientData(clientDataBytes);
   const authenticator = readAuthenticatorData(authenticatorBytes);
-  if (clientData === null || authenticator === null) return rejected('malformed');
+  if (clientData.kind === 'malformed' || authenticator === null) return rejected('malformed');
   const refusal = await checkClientData({
-    clientData,
+    clientData: clientData.clientData,
     expectedType: 'webauthn.get',
     expectedChallenge: input.expectedChallenge,
     expectedOrigin: input.expectedOrigin,

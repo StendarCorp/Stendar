@@ -1687,12 +1687,12 @@ const requestsDecide = (
       command.outcome === 'accepted' && proposed?.kind === 'create_standing_authorization';
     let standingAuthorizationProof: AcceptanceProof | undefined;
     if (acceptsStandingAuthorization) {
-      const document = standingAuthorizationDocument(proposed.document);
-      if (document === undefined) return malformed(runtime);
+      const read = standingAuthorizationDocument(proposed.document);
+      if (read.kind === 'invalid') return malformed(runtime);
       const interrupted = yield* confirmStandingAuthorizationAcceptance({
         requestId: command.requestId,
         proposal: request.proposal,
-        document,
+        document: read.document,
         stderr: runtime.stderr,
         terminal: runtime.input,
         confirmedNoLimit: command.confirmedNoLimit,

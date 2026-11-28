@@ -74,15 +74,16 @@ const verificationVenue: ExchangeLifecycleInput = {
               executionPosture: 'verification_fixture',
             }),
             quote: (_access, request) =>
-              Effect.sync(() =>
-                ExchangeQuoteSchema.parse({
+              Effect.sync(() => ({
+                kind: 'quote' as const,
+                quote: ExchangeQuoteSchema.parse({
                   instrumentId: request.instrumentId,
                   bid: '1.01',
                   ask: '1.03',
                   observedAt: new Date().toISOString(),
                   sourceSequence: 7,
                 }),
-              ),
+              })),
           },
           close: () => Effect.void,
         }),

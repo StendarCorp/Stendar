@@ -91,15 +91,21 @@ interface ExportedRecordLine {
   readonly hashInput: Readonly<Record<string, unknown>>;
 }
 
-const parseExportedRecordLine = (line: string): ExportedRecordLine | null => {
+type ParsedRecordLine =
+  | { readonly kind: 'record'; readonly record: ExportedRecordLine }
+  | { readonly kind: 'malformed' };
+
+const malformedLine: ParsedRecordLine = { kind: 'malformed' };
+
+const parseExportedRecordLine = (line: string): ParsedRecordLine => {
   let parsed: unknown;
   try {
     parsed = JSON.parse(line);
   } catch {
-    return null;
+    return malformedLine;
   }
   if (!isRecord(parsed)) {
-    return null;
+    return malformedLine;
   }
   const { hash, ...hashInput } = parsed;
   const { ordinal, previousHash } = hashInput;
@@ -110,9 +116,9 @@ const parseExportedRecordLine = (line: string): ExportedRecordLine | null => {
     ordinal < 1 ||
     (previousHash !== null && typeof previousHash !== 'string')
   ) {
-    return null;
+    return malformedLine;
   }
-  return { hash, hashInput, ordinal, previousHash };
+  return { kind: 'record', record: { hash, hashInput, ordinal, previousHash } };
 };
 
 const firstExportRecordIssue = (
@@ -131,10 +137,11 @@ const firstExportRecordIssue = (
   }
   let previous: ExportedRecordLine | null = null;
   for (const [index, line] of lines.entries()) {
-    const record = parseExportedRecordLine(line);
-    if (record === null) {
+    const parsedLine = parseExportedRecordLine(line);
+    if (parsedLine.kind === 'malformed') {
       return `export record malformed at line ${index + 1}`;
     }
+    const record = parsedLine.record;
     if (hashCanonicalPayload(record.hashInput) !== record.hash) {
       return `record hash mismatch at ordinal ${record.ordinal}`;
     }

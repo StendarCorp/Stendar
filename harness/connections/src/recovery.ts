@@ -120,16 +120,20 @@ export const makeConnectionsRecovery = (dependencies: {
   const observeRecordVersion: ConnectionsRecovery['observeRecordVersion'] = (record) => {
     if (record.recordType === CONNECTION_RECORD_TYPE) {
       const connectionId = ConnectionIdSchema.safeParse(record.recordId);
-      return connectionId.success
-        ? Effect.map(
-            reads.currentVersion({ connectionId: connectionId.data }),
-            (version) => version ?? 0,
-          )
-        : Effect.succeed(0);
+      if (!connectionId.success) {
+        return Effect.die(new TypeError('the connection record ID is not valid'));
+      }
+      return Effect.map(
+        reads.currentVersion({ connectionId: connectionId.data }),
+        (version) => version ?? 0,
+      );
+    }
+    if (record.recordType !== CONNECTION_ENROLLMENT_REQUEST_RECORD_TYPE) {
+      return Effect.die(new TypeError(`connections owns no record type ${record.recordType}`));
     }
     const requestId = EnrollmentRequestIdSchema.safeParse(record.recordId);
-    if (record.recordType !== CONNECTION_ENROLLMENT_REQUEST_RECORD_TYPE || !requestId.success) {
-      return Effect.succeed(0);
+    if (!requestId.success) {
+      return Effect.die(new TypeError('the enrollment request record ID is not valid'));
     }
     return resource.read((context) =>
       Effect.sync(

@@ -401,7 +401,7 @@ describe('production composition root', () => {
     ]);
   }, 120_000);
 
-  it('drops an allowlisted annotation from the runtime log when its value is not the shape its producer writes', async () => {
+  it('withholds an allowlisted annotation from the runtime log by name when its value is not the shape its producer writes', async () => {
     const contexts = await daemonLogContexts([
       {
         connectionId: `pcr_${idDigits('a')}`,
@@ -428,7 +428,11 @@ describe('production composition root', () => {
       },
     ]);
 
-    expect(contexts).toStrictEqual([{}, {}, {}]);
+    expect(contexts).toStrictEqual([
+      { withheldAnnotations: 'connectionId,secretEffectId,channelId,requestId,error,sweep' },
+      { withheldAnnotations: 'connectionId,secretEffectId,channelId,requestId,error,sweep' },
+      { withheldAnnotations: 'connectionId,secretEffectId,requestId,error,sweep' },
+    ]);
   }, 120_000);
 
   it('listens on no socket but the runtime socket while it waits for admission on its descriptor', async () => {
