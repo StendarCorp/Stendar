@@ -138,18 +138,18 @@ describe('docs style: the docs overview links every docs page', () => {
     'docs/src/content/docs/guides/remote-agents.mdx',
   ];
 
-  it('accepts an overview that links each page by its route, with or without a fragment or trailing slash', () => {
+  it('accepts an overview that links each page by its absolute or relative route, by reference, with or without a fragment or trailing slash', () => {
     expect(
       unlinkedDocsPages({
         pages,
-        source:
-          '- [Quick start](/getting-started/)\n- [MCP](/guides/mcp#setup)\n- [Remote](/guides/remote-agents)\n',
+        overviewSource:
+          '- [Quick start](./getting-started/)\n- [MCP](/guides/mcp#setup)\n- [Remote][remote]\n\n[remote]: guides/remote-agents\n',
       }),
     ).toEqual([]);
   });
 
   it('names each page the overview does not link and the file to add it to', () => {
-    expect(unlinkedDocsPages({ pages, source: '- [MCP](/guides/mcp/)\n' })).toEqual([
+    expect(unlinkedDocsPages({ pages, overviewSource: '- [MCP](/guides/mcp/)\n' })).toEqual([
       {
         file: 'docs/src/content/docs/index.md',
         line: 1,
@@ -165,7 +165,50 @@ describe('docs style: the docs overview links every docs page', () => {
     ]);
   });
 
+  it('counts neither an image nor a link to another site as linking a page', () => {
+    expect(
+      unlinkedDocsPages({
+        pages: ['docs/src/content/docs/index.md', 'docs/src/content/docs/guides/mcp.md'],
+        overviewSource: '![MCP](/guides/mcp/)\n\n[MCP](https://example.com/guides/mcp/)\n',
+      }),
+    ).toEqual([
+      {
+        file: 'docs/src/content/docs/index.md',
+        line: 1,
+        message: matching.stringContaining('/guides/mcp/'),
+      },
+    ]);
+  });
+
+  it('reports a tracked docs page that the tracked overview does not link', () => {
+    const root = repositoryWith({
+      'README.md': '# Stendar\n',
+      'docs/src/content/docs/index.md': '# Overview\n\n- [MCP](/guides/mcp/)\n',
+      'docs/src/content/docs/guides/mcp.md': '# MCP\n',
+      'docs/src/content/docs/guides/cli.md': '# CLI\n',
+    });
+    expect(findDocsStyleViolations(root)).toEqual([
+      {
+        file: 'docs/src/content/docs/index.md',
+        line: 1,
+        message: matching.stringContaining('/guides/cli/'),
+      },
+    ]);
+  });
+
+  it('fails when docs pages are tracked without the overview, so the link check never passes on nothing', () => {
+    const root = repositoryWith({
+      'README.md': '# Stendar\n',
+      'docs/src/content/docs/guides/mcp.md': '# MCP\n',
+    });
+    expect(() => findDocsStyleViolations(root)).toThrow(
+      'no tracked docs/src/content/docs/index.md',
+    );
+  });
+
   it('ignores files outside the docs pages', () => {
-    expect(unlinkedDocsPages({ pages: ['README.md', 'docs/README.md'], source: '' })).toEqual([]);
+    expect(
+      unlinkedDocsPages({ pages: ['README.md', 'docs/README.md'], overviewSource: '' }),
+    ).toEqual([]);
   });
 });

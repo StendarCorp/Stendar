@@ -8,6 +8,7 @@ type MarkdownNode = MarkdownRoot | MarkdownRoot['children'][number];
 type HtmlNode = Extract<MarkdownNode, { type: 'html' }>;
 
 export interface MarkdownLink {
+  readonly kind: 'link' | 'image' | 'definition' | 'html';
   readonly line: number;
   readonly endLine: number;
   readonly target: string;
@@ -66,7 +67,7 @@ function htmlTargets(node: HtmlNode): MarkdownLink[] {
             .map((candidate) => candidate.trim().split(/\s+/u)[0])
             .filter((url): url is string => Boolean(url))
         : [value];
-    for (const target of urls) targets.push({ line, endLine: line, target });
+    for (const target of urls) targets.push({ kind: 'html', line, endLine: line, target });
   }
   return targets;
 }
@@ -76,6 +77,7 @@ export function markdownLinks(source: string): MarkdownLink[] {
   visit(parse(source), (node) => {
     if (node.type === 'link' || node.type === 'image' || node.type === 'definition')
       targets.push({
+        kind: node.type,
         line: positionOf(node).start.line,
         endLine: positionOf(node).end.line,
         target: node.url,

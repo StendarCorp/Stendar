@@ -104,18 +104,25 @@ function pageRoute(file: string): string {
   return path === '' ? '/' : `/${path}/`;
 }
 
-function linkRoute(target: string): string {
-  const path = target.replace(/[?#].*$/u, '');
-  return path.endsWith('/') ? path : `${path}/`;
+const overviewOrigin = 'https://overview.invalid';
+
+function linkRoute(target: string): string | undefined {
+  const url = new URL(target, `${overviewOrigin}/`);
+  if (url.origin !== overviewOrigin) return undefined;
+  return url.pathname.endsWith('/') ? url.pathname : `${url.pathname}/`;
 }
 
-interface DocsOverview {
+interface OverviewLinks {
   readonly pages: readonly string[];
-  readonly source: string;
+  readonly overviewSource: string;
 }
 
-export function unlinkedDocsPages({ pages, source }: DocsOverview): StyleViolation[] {
-  const linked = new Set(markdownLinks(source).map(({ target }) => linkRoute(target)));
+export function unlinkedDocsPages({ pages, overviewSource }: OverviewLinks): StyleViolation[] {
+  const linked = new Set(
+    markdownLinks(overviewSource)
+      .filter(({ kind }) => kind === 'link' || kind === 'definition')
+      .map(({ target }) => linkRoute(target)),
+  );
   return pages
     .filter((page) => page.startsWith(docsPages) && page !== docsOverview)
     .filter((page) => !linked.has(pageRoute(page)))
@@ -134,8 +141,14 @@ export function findDocsStyleViolations(root: string): StyleViolation[] {
     );
   }
   const read = (file: string): string => readFileSync(join(root, file), 'utf8');
-  const overview = files.includes(docsOverview)
-    ? unlinkedDocsPages({ pages: files, source: read(docsOverview) })
+  const hasDocsPages = files.some((file) => file.startsWith(docsPages));
+  if (hasDocsPages && !files.includes(docsOverview)) {
+    throw new Error(
+      `git ls-files found docs pages but no tracked ${docsOverview}, so no page could be checked for a link from the overview; restore the overview at that path`,
+    );
+  }
+  const overview = hasDocsPages
+    ? unlinkedDocsPages({ pages: files, overviewSource: read(docsOverview) })
     : [];
   return [...files.flatMap((file) => checkDocsStyle({ file, source: read(file) })), ...overview];
 }
