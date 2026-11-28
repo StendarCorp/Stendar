@@ -221,3 +221,74 @@ describe('integration: operation invokes settle through one state-change type', 
     expect(result.status, result.output).toBe(0);
   });
 });
+
+describe('integration: lost-answer advice never makes a rerun conditional', () => {
+  const rerunRule = 'outcome-policy(no-conditional-rerun-advice)';
+
+  it.each([
+    [
+      'a string that reruns a command on a condition',
+      'interfaces/cli/src/integration',
+      "export const advice = 'Run the command again only if the change does not show.';",
+    ],
+    [
+      'a template literal that retries a tool unless it took effect',
+      'ai/mcp/src',
+      'export const advice = (tool: string) => `Try ${tool} again unless the record shows it.`;',
+    ],
+    [
+      'a sentence after a check that repeats the change once it is missing',
+      'interfaces/cli/src/integration',
+      "export const advice = 'Check with: stendar requests list. Invoke the same change again once it is missing.';",
+    ],
+    [
+      'a rerun on a condition',
+      'interfaces/cli/src/integration',
+      "export const advice = 'Rerun the command if the request does not show.';",
+    ],
+    [
+      'a second run unless the change shows',
+      'ai/mcp/src',
+      "export const advice = 'Run the tool a second time unless the action shows.';",
+    ],
+    [
+      'a conditional rerun in a clause after a refused one',
+      'interfaces/cli/src/integration',
+      "export const advice = 'Do not run it now; run it again if the list is empty.';",
+    ],
+  ])('rejects %s', (_name, root, source) => {
+    const result = lintFixture(source, root);
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain(rerunRule);
+  });
+
+  it('names LostAnswerAdvice and refuses suppression as the fix', () => {
+    const result = lintFixture(
+      "export const advice = 'Run the command again only if the change does not show.';",
+    );
+    expect(result.output).toContain('LostAnswerAdvice');
+    expect(result.output).toContain('a suppression comment is not the fix');
+  });
+
+  it('accepts advice that refuses a rerun on a condition', () => {
+    const result = lintFixture(
+      "export const advice = 'Do not run the command again while this one may still complete.';",
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('accepts a retry flag in script source', () => {
+    const result = lintFixture(
+      "export const script = 'if (outcome.retry) enable(); return { retry: true };';",
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('leaves advice to packages outside the CLI and MCP', () => {
+    const result = lintFixture(
+      "export const advice = 'Run the command again only if the change does not show.';",
+      'control/src',
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+});

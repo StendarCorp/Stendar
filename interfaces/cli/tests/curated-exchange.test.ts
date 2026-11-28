@@ -10,7 +10,14 @@ import {
 } from '../src/integration/curated.js';
 import { registerExchangeCommands } from '../src/integration/curated-exchange.js';
 import { failureEnvelope } from './failure-envelope.js';
-import { failingAt, operationRecover, outcomeUnknownCases, told } from './outcome-unknown.js';
+import {
+  failingAt,
+  lostAction,
+  outcomeUnknownAt,
+  outcomeUnknownCases,
+  timedOutAnswer,
+  told,
+} from './outcome-unknown.js';
 
 const capture = () => {
   let value = '';
@@ -809,7 +816,9 @@ describe('stendar exchange propose', () => {
   const otherPlanId = `pln_${'2'.repeat(32)}`;
   const otherPlanDigest = 'e'.repeat(64);
 
-  const daemonWithOneActionPerPlan = (options: { readonly loseFirstReply: boolean }) => {
+  const daemonWithOneActionPerPlan = (options: {
+    readonly loseFirstReply: false | 'socket' | 'answer';
+  }) => {
     const actionsByPlan = new Map<string, string>();
     let replies = 0;
     const exchange = world((_operationId, input) => {
@@ -818,8 +827,11 @@ describe('stendar exchange propose', () => {
       const id = existing ?? `act_${actionsByPlan.size.toString(16).padStart(32, '0')}`;
       actionsByPlan.set(body.planId, id);
       replies += 1;
-      if (options.loseFirstReply && replies === 1) {
+      if (options.loseFirstReply === 'socket' && replies === 1) {
         throw new Error('socket closed before the reply arrived');
+      }
+      if (options.loseFirstReply === 'answer' && replies === 1) {
+        throw outcomeUnknownAt(timedOutAnswer, 'action.propose', body, true);
       }
       return {
         ...accepted,
@@ -857,7 +869,7 @@ describe('stendar exchange propose', () => {
   });
 
   it('returns the first action as replayed when the human reruns propose after a lost reply', async () => {
-    const daemon = daemonWithOneActionPerPlan({ loseFirstReply: true });
+    const daemon = daemonWithOneActionPerPlan({ loseFirstReply: 'socket' });
 
     const lost = await run(['exchange', 'propose', planId, '--digest', planDigest], daemon.client);
     const rerun = await run(['exchange', 'propose', planId, '--digest', planDigest], daemon.client);
@@ -872,6 +884,22 @@ describe('stendar exchange propose', () => {
       replayed: true,
     });
     expect(rerun.stderr).toBe(`Action ${String(firstAction)}: awaiting_approval\n`);
+  });
+
+  it('warns after a lost proposal only against a new plan for the same trade, because proposing the same plan again returns the one action the lost proposal made', async () => {
+    const daemon = daemonWithOneActionPerPlan({ loseFirstReply: 'answer' });
+
+    const lost = await run(['exchange', 'propose', planId, '--digest', planDigest], daemon.client);
+    const rerun = await run(['exchange', 'propose', planId, '--digest', planDigest], daemon.client);
+
+    expect(lost.exitCode).toBe(6);
+    expect(lost.stderr).toContain(
+      'Do not store a new plan for the same trade while this proposal may still complete: proposing that plan would be a second order.',
+    );
+    expect(lost.stderr).not.toMatch(/propose the plan again|second proposal/u);
+    const firstAction = [...daemon.actionsByPlan.values()][0];
+    expect(daemon.actionsByPlan.size).toBe(1);
+    expect(JSON.parse(rerun.stdout)).toMatchObject({ action: { id: firstAction }, replayed: true });
   });
 
   it('proposes a new action for a new plan', async () => {
@@ -1078,7 +1106,7 @@ const stateChangingExchangeCommands = [
     command: 'exchange propose',
     argv: ['exchange', 'propose', planId, '--digest', planDigest],
     write: 'action.propose',
-    next: operationRecover,
+    next: lostAction,
     answers: {},
   },
 ];

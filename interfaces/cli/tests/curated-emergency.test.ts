@@ -16,9 +16,9 @@ import {
   createdRequestId,
   decideCreatedRequest,
   failingAt,
-  operationRecover,
+  lostRequest,
+  repeatedByDesign,
   outcomeUnknownCases,
-  told,
 } from './outcome-unknown.js';
 import { matching } from '../../../tests/matchers.js';
 
@@ -760,7 +760,7 @@ const stateChangingEmergencyCommands = [
     command: 'emergency authority',
     argv: ['emergency', 'authority', '--capability', 'resume', '--scope', 'global'],
     write: 'authority.control-change.create',
-    next: operationRecover,
+    next: lostRequest(),
     answers: {},
   },
   {
@@ -803,7 +803,7 @@ const stateChangingEmergencyCommands = [
       '--enable',
     ],
     write: 'authority.emergency.self-stop.enable',
-    next: told(selfStopAgain),
+    next: repeatedByDesign(selfStopAgain),
     answers: {},
   },
   {
@@ -818,7 +818,7 @@ const stateChangingEmergencyCommands = [
       '--disable',
     ],
     write: 'authority.emergency.self-stop.disable',
-    next: told(selfStopAgain),
+    next: repeatedByDesign(selfStopAgain),
     answers: {},
   },
 ];

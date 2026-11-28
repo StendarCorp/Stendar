@@ -66,6 +66,7 @@ import {
   outcomeUnknownAfter,
   outcomeUnknownResult,
   outcomeUnknownStatement,
+  type LostAnswerAdvice,
 } from './outcome-unknown.js';
 
 export const integrationExitCodes = {
@@ -691,7 +692,7 @@ export const reportOutcomeUnknownFailure = (
   input: {
     readonly requestId: string;
     readonly unknown: InvocationOutcomeUnknown;
-    readonly check: string;
+    readonly advice: LostAnswerAdvice;
     readonly attemptId?: string;
     readonly recoverLogin?: '--login' | 'credential';
   },
@@ -705,7 +706,7 @@ export const reportOutcomeUnknownFailure = (
     ),
   });
   runtime.stderr.write(
-    `${outcomeUnknownStatement(input.unknown, { check: input.check, ...(input.recoverLogin === undefined ? {} : { recoverLogin: input.recoverLogin }) })}\n`,
+    `${outcomeUnknownStatement(input.unknown, { advice: input.advice, ...(input.recoverLogin === undefined ? {} : { recoverLogin: input.recoverLogin }) })}\n`,
   );
   runtime.setExitCode(integrationExitCodes.outcomeUnknown);
   return integrationExitCodes.outcomeUnknown;
@@ -721,9 +722,6 @@ export const stoppedAsFailure = <A, E, R>(
     const failure = Cause.squash(cause);
     return failure instanceof TerminationReceived ? Effect.fail(failure) : Effect.failCause(cause);
   });
-
-export const unknownChangeCheck =
-  'Check the state this command changes with the list or show command that stendar --help names for it. Run the command again only if it did not take effect.';
 
 export const reportTransportError = (input: {
   readonly runtime: IntegrationRuntime;
@@ -741,7 +739,7 @@ export const reportTransportError = (input: {
     return reportOutcomeUnknownFailure(input.runtime, {
       requestId: input.requestId,
       unknown: input.cause,
-      check: unknownChangeCheck,
+      advice: { kind: 'unnamed-state' },
     });
   }
   if (input.cause instanceof TerminationReceived) {
@@ -983,8 +981,10 @@ const continueWithSecret = (input: {
             : input.dispatchCommand.request,
         requestId: input.requestId,
       });
-      const lostCheck = (operationId: string): string =>
-        `Do not invoke ${operationId} again to find out: if it took effect, a second invoke can make the change twice. Read the state that ${operationId} changes, for example with an operation that stendar capabilities lists.`;
+      const lostCheck = (operationId: string): LostAnswerAdvice => ({
+        kind: 'raw-operation',
+        operationId,
+      });
       const recoverLogin = input.prepared.login ? ('--login' as const) : ('credential' as const);
       const changing = changed;
       const sent =
@@ -995,7 +995,7 @@ const continueWithSecret = (input: {
                 reportOutcomeUnknownFailure(input.runtime, {
                   requestId: input.requestId,
                   unknown: abandonedOutcome(changing, state),
-                  check: lostCheck(changing.operationId),
+                  advice: lostCheck(changing.operationId),
                   recoverLogin,
                 });
               },
@@ -1029,7 +1029,7 @@ const continueWithSecret = (input: {
             reportOutcomeUnknownFailure(input.runtime, {
               requestId: input.requestId,
               unknown,
-              check: lostCheck(unknown.operationId),
+              advice: lostCheck(unknown.operationId),
               recoverLogin,
             }),
           ),

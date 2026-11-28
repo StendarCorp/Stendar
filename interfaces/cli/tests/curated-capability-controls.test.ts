@@ -21,7 +21,7 @@ import {
   createdRequestId,
   decideCreatedRequest,
   failingAt,
-  operationRecover,
+  lostRequest,
   outcomeUnknownCases,
 } from './outcome-unknown.js';
 import { matching } from '../../../tests/matchers.js';
@@ -1659,7 +1659,7 @@ const stateChangingCapabilityControlsCommands = [
     command: 'capability-controls enable-live',
     argv: enableLive(),
     write: 'authority.control-change.create',
-    next: operationRecover,
+    next: lostRequest(),
     answers: { 'authority.capability-controls.read': controlsRead(defaultDocument, 4) },
     terminal: 'enable\n',
   },
@@ -1684,7 +1684,7 @@ const stateChangingCapabilityControlsCommands = [
       documentFile(JSON.stringify(enabledDocument)),
     ],
     write: 'authority.control-change.create',
-    next: operationRecover,
+    next: lostRequest(),
     answers: { 'authority.capability-controls.read': controlsRead(defaultDocument, 2) },
     terminal: undefined,
   },

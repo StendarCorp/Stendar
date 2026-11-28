@@ -5,6 +5,7 @@ import {
   type OutcomeUnknownProtocolCode,
 } from '@stendar/client-protocol';
 import { describe, expect, it } from 'vitest';
+import { repeatAdvice } from '../../../scripts/lint/rerun-advice.ts';
 import { InvocationOutcomeUnknown } from '../src/integration/outcome-unknown.js';
 import { failureEnvelope } from './failure-envelope.js';
 
@@ -47,19 +48,44 @@ export type WriteIdentity = { readonly idempotencyKey: string } | undefined;
 export type WriteFailure = (operationId: string, identity: WriteIdentity) => Error;
 
 export type NextStep =
-  | { readonly kind: 'operation-recover' }
   | { readonly kind: 'told'; readonly text: string }
-  | { readonly kind: 'created-request'; readonly requestId: string; readonly text: string };
-
-export const operationRecover: NextStep = { kind: 'operation-recover' };
+  | { readonly kind: 'created-request'; readonly requestId: string; readonly text: string }
+  | { readonly kind: 'repeat'; readonly text: string };
 
 export const told = (text: string): NextStep => ({ kind: 'told', text });
+
+export const repeatedByDesign = (text: string): NextStep => ({ kind: 'repeat', text });
 
 export const createdRequestTold = (requestId: string, text: string): NextStep => ({
   kind: 'created-request',
   requestId,
   text,
 });
+
+const notShownYet = (record: string, attempt: string): string =>
+  `A list without the ${record} does not show that it failed, because Stendar cannot yet show that a lost ${attempt} never arrived.`;
+
+export const lostRequest = (issuesCredential = false): NextStep =>
+  told(
+    `${issuesCredential ? 'This command sent no accept, so it issued no credential. ' : ''}It may have created a request that does not show yet. Check with: stendar requests list. If it shows a pending request for this change, accept or reject that request with: stendar requests decide <request-id> --accept or --reject, and accept only one request for the same change. Do not run the command again while this one may still complete: that creates a second request, and accepting both makes the change twice. ${notShownYet('request', 'request')}`,
+  );
+
+export const lostAction: NextStep = told(
+  `It may have created an action that does not show yet. Check with: stendar actions list. A plan makes at most one action, so this proposal cannot place a second order for the same plan. Do not store a new plan for the same trade while this proposal may still complete: proposing that plan would be a second order. ${notShownYet('action', 'proposal')}`,
+);
+
+export const lostEnrollment: NextStep = told(
+  `It may have created an enrollment request that does not show yet. Check with: stendar connections requests. If it shows a pending request that this command created just now, finish it with: stendar connections fulfill <request-id>. Do not run stendar connections add coinbase again while this one may still complete: that creates a second enrollment request. A request is fulfilled at most once. ${notShownYet('request', 'request')}`,
+);
+
+export const enrollmentRequest = (requestId: string, createdHere: boolean): NextStep =>
+  createdRequestTold(
+    requestId,
+    `${createdHere ? `This command created enrollment request ${requestId}. Do not run stendar connections add coinbase again: that creates a second enrollment request. ` : ''}Check the request with: stendar connections requests. If request ${requestId} still waits for its key, finish it with: stendar connections fulfill ${requestId}. A request is fulfilled at most once.`,
+  );
+
+export const recordedUnderKey = (operationId: string, idempotencyKey: string): string =>
+  `Stendar also keeps a record of this change under its idempotency key: read it with: stendar operation-recover ${operationId} ${idempotencyKey} --login. An answer of record-unknown does not show that it failed.`;
 
 export const decideCreatedRequest = (requestId: string, also?: string): NextStep =>
   createdRequestTold(
@@ -99,7 +125,7 @@ export const createdRequestBeginAnswers: Readonly<Record<string, unknown>> = {
 };
 
 export const checkWith = (command: string): NextStep =>
-  told(`Check whether it took effect with: ${command}. Run the command again only if it did not.`);
+  told(`Check whether it took effect with: ${command}.`);
 
 export const outcomeUnknownAt = (
   answer: LostAnswer,
@@ -143,10 +169,15 @@ export const expectOutcomeUnknown = (
     readonly idempotencyKey: string | null;
     readonly next: NextStep;
     readonly requestId?: string;
+    readonly recoverable?: boolean;
   },
 ): void => {
   const { next } = expected;
   const requestId = next.kind === 'created-request' ? next.requestId : expected.requestId;
+  const recorded =
+    expected.recoverable === true && expected.idempotencyKey !== null
+      ? recordedUnderKey(expected.operationId, expected.idempotencyKey)
+      : undefined;
   expect(observed.exitCode).toBe(6);
   expect(JSON.parse(observed.stdout)).toEqual(
     failureEnvelope({
@@ -159,22 +190,15 @@ export const expectOutcomeUnknown = (
   );
   expect(observed.stderr).toContain(lostAnswerStatement(expected.answer, expected.operationId));
   if (requestId !== undefined) expect(observed.stderr).toContain(requestId);
-  switch (next.kind) {
-    case 'operation-recover':
-      expect(observed.stderr).toContain(
-        `Check it with: stendar operation-recover ${expected.operationId} ${expected.idempotencyKey ?? ''} --login. Run the command again only if it did not take effect.`,
-      );
-      return;
-    case 'told':
-      expect(observed.stderr).toContain(next.text);
-      expect(stendarPhrases(statementLine(observed.stderr))).toEqual(stendarPhrases(next.text));
-      return;
-    case 'created-request':
-      expect(observed.stderr).toContain(next.text);
-      expect(observed.stderr).not.toContain('Run the command again only if');
-      expect(stendarPhrases(statementLine(observed.stderr))).toEqual(stendarPhrases(next.text));
-      return;
-  }
+  expect(observed.stderr).toContain(next.text);
+  if (recorded === undefined) expect(observed.stderr).not.toContain('stendar operation-recover');
+  else expect(observed.stderr).toContain(recorded);
+  expect(stendarPhrases(statementLine(observed.stderr))).toEqual(
+    stendarPhrases(`${next.text} ${recorded ?? ''}`),
+  );
+  expect(repeatAdvice(statementLine(observed.stderr))).toEqual(
+    next.kind === 'repeat' ? repeatAdvice(next.text) : [],
+  );
 };
 
 const statementStart = /The daemon answered |The connection to the daemon was lost after /u;
@@ -219,32 +243,40 @@ export interface ObservedWrite extends ObservedCommand {
   readonly writeKeys: readonly (string | undefined)[];
 }
 
+const lifecycles = [
+  { recoverable: false, lifecycle: 'no recovery record' },
+  { recoverable: true, lifecycle: 'a recovery record under its key' },
+] as const;
+
 export const outcomeUnknownCases = <Row extends OutcomeUnknownRow>(
   rows: readonly Row[],
   runCommand: (row: Row, failWrite: WriteFailure) => Promise<ObservedWrite>,
   attempts: 1 | 2 = 1,
 ): void => {
   describe.each(rows)('$command', (row) => {
-    it.each(postHandlerAnswers)(
-      attempts === 1
-        ? 'reports a $status $code on its change as outcome-unknown that may still complete, with how to check and no other command named, and exits 6'
-        : 'retries its change once with the same identity, then reports a second $status $code as outcome-unknown that may still complete, with how to check and no other command named, and exits 6',
-      async (answer) => {
-        const observed = await runCommand(row, (operationId, identity) =>
-          outcomeUnknownAt(answer, operationId, identity, row.next.kind === 'operation-recover'),
-        );
+    describe.each(lifecycles)('when its change has $lifecycle', ({ recoverable }) => {
+      it.each(postHandlerAnswers)(
+        attempts === 1
+          ? 'reports a $status $code on its change as outcome-unknown that may still complete, with how to check, no advice to repeat a change outside the repeats made by design, and exits 6'
+          : 'retries its change once with the same identity, then reports a second $status $code as outcome-unknown that may still complete, with how to check, no advice to repeat a change outside the repeats made by design, and exits 6',
+        async (answer) => {
+          const observed = await runCommand(row, (operationId, identity) =>
+            outcomeUnknownAt(answer, operationId, identity, recoverable),
+          );
 
-        expect(observed.writeKeys).toHaveLength(attempts);
-        expect(new Set(observed.writeKeys).size).toBe(1);
-        expectOutcomeUnknown(observed, {
-          answer,
-          operationId: row.write,
-          idempotencyKey: observed.writeKeys[0] ?? null,
-          next: row.next,
-          ...(row.requestId === undefined ? {} : { requestId: row.requestId }),
-        });
-      },
-    );
+          expect(observed.writeKeys).toHaveLength(attempts);
+          expect(new Set(observed.writeKeys).size).toBe(1);
+          expectOutcomeUnknown(observed, {
+            answer,
+            operationId: row.write,
+            idempotencyKey: observed.writeKeys[0] ?? null,
+            next: row.next,
+            recoverable,
+            ...(row.requestId === undefined ? {} : { requestId: row.requestId }),
+          });
+        },
+      );
+    });
 
     it('keeps a 429 RATE_LIMITED refusal sent before any handler runs as command-failed PROTOCOL_ERROR', async () => {
       const observed = await runCommand(row, refusedBeforeHandler);

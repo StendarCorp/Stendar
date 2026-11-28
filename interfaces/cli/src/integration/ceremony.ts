@@ -1417,14 +1417,11 @@ const completeAdmittedAttempt = (input: {
           reportOutcomeUnknownFailure(runtime, {
             requestId,
             unknown,
-            check: [
-              `Run ${again.setup} again to see whether it completed: when it did, setup answers Already initialized and enrolls no second human.`,
-              ...(choices.recoveryCodes === 'create'
-                ? [
-                    'If this enrollment completed, the recovery codes it created were in the lost answer, so replace them with: stendar recovery-codes replace.',
-                  ]
-                : []),
-            ].join(' '),
+            advice: {
+              kind: 'setup',
+              setup: again.setup,
+              recoveryCodesCreated: choices.recoveryCodes === 'create',
+            },
             attemptId,
           });
         const matchesUnlock = (candidate: Record<string, unknown> | undefined): boolean =>
