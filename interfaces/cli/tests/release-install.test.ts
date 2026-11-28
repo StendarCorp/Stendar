@@ -1128,9 +1128,8 @@ describe('stendar install --set-aside-old-data', () => {
     const { home, release, config, paths } =
       await oldDataToSetAside['config that another build set up, with no state']();
     removeLaunchers(paths);
-    const env = baseEnv(home, {
-      STENDAR_LOCAL_RUNTIME_STATE_DIR: path.join(home, 's'.repeat(120)),
-    });
+    const missingState = path.join(home, 's'.repeat(120));
+    const env = baseEnv(home, { STENDAR_LOCAL_RUNTIME_STATE_DIR: missingState });
     const located = resolveInstallationLayout({
       platform: 'linux',
       env,
@@ -1138,6 +1137,8 @@ describe('stendar install --set-aside-old-data', () => {
       profileRecord: () => ({ kind: 'absent' }),
     });
     if (located.kind !== 'located') throw new Error(`no installation layout: ${located.kind}`);
+    expect(existsSync(missingState)).toBe(false);
+    expect(path.relative(missingState, located.socketPath).startsWith('..')).toBe(true);
     mkdirSync(path.dirname(located.socketPath), { recursive: true, mode: 0o700 });
     const server = createServer((socket) => socket.end());
     await new Promise<void>((resolve) => server.listen(located.socketPath, resolve));
