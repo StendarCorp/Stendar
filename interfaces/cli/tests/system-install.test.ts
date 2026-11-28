@@ -758,7 +758,7 @@ describe('the unlock source that setup prepares', () => {
     expect(readFileSync(custody)).toEqual(custodyBefore);
   });
 
-  it('advises no deletion of state or config when the sealed key of existing custody cannot be opened', async () => {
+  it('names no state or config path and no deletion verb outside the clause that keeps the custody, when the sealed key of existing custody cannot be opened', async () => {
     const system = installedSystem();
     sealUnlockKey(system);
     writeFileSync(path.join(system.paths.configDirectory, 'custody.json'), '{}\n');
