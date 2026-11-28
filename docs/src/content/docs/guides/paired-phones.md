@@ -5,7 +5,9 @@ sidebar:
   order: 20
 ---
 
-A paired phone is a phone page that you pair with your Stendar daemon through a relay. A paired phone works in mode notify: it shows the proposals that wait on your decision and the terms of the one you open, and it decides nothing. Decide in the CLI with `stendar proposals decide <actionId>`.
+A paired phone is a phone page that you pair with your Stendar daemon through a relay. It shows the proposals that wait on your decision and the terms of the one you open, it registers one passkey that your daemon verifies, and it holds an emergency stop that needs nothing but the phone's own key.
+
+What a paired phone may decide follows its decision settings, the same settings a Telegram channel follows. A new phone starts in mode notify, where it decides nothing, and `stendar relay devices decisions` raises what it may decide. Deciding in the CLI with `stendar proposals decide <actionId>` always works.
 
 The relay host serves the phone page, so a phone finishes pairing in its browser. The page needs a secure context, WebCrypto X25519, IndexedDB and a platform authenticator, which current Safari on iOS and iPadOS and current Chrome on Android have. On iOS and iPadOS, add the page to the Home Screen and pair from there, because Safari and each Home Screen app keep separate storage.
 
@@ -25,7 +27,7 @@ For a relay that you choose and run, a user-operated relay, pass its `wss:` addr
 stendar relay enable --url wss://relay.example.com/relay
 ```
 
-If the relay needs a shared secret, add `--shared-secret` to enter it at a prompt, or `--shared-secret-fd <fd>` to read it from an inherited file descriptor. A `ws:` address works only on this computer, at `127.0.0.1`, `[::1]` or `localhost`, for a test relay. The address must carry no user name, password, query or fragment. Stendar refuses an address that looks like a credential, key or recovery code, and an address whose page address would look like one, with `relay_url_invalid`.
+If the relay needs a shared secret, add `--shared-secret` to enter it at a prompt, or `--shared-secret-fd <fd>` to read it from an inherited file descriptor. A `ws:` address works only on this computer, at `127.0.0.1`, `[::1]` or `localhost`, for a test relay. The address must be at most 1,024 characters and carry no user name, password, query or fragment. Stendar refuses an address that looks like a credential, key or recovery code, and an address whose page address would look like one, with `relay_url_invalid`.
 
 For the Stendar-operated relay at `wss://relay.stendar.com/relay`, pass `--hosted`:
 
@@ -78,7 +80,67 @@ stendar relay pair --name "My phone"
 
 Any other answer cancels the pairing and prints `{"kind":"declined","cancelled":true}`, with `cancelled` false when the pairing had already ended. A pairing that nobody confirms within 10 minutes prints `pairing-expired` the same way. A pairing that ends another way prints `{"kind":"pairing-ended","pairingId","reason"}`, where `reason` is `expired`, `cancelled`, `replaced` or `failed`. Each of these exits `2`.
 
-The start exits `2` with `relay_disabled` while the relay is off, `too_many_phones` when 8 phones are already paired, `link_unavailable` when the daemon could not make a pairing link that holds no text that looks like a secret, and `custody_unavailable` when custody cannot hold the phone's relay token. The confirm exits `2` with `sas_mismatch` when the digits differ from the daemon's, `not_awaiting_confirmation` when the pairing no longer waits on the digits, and `relay_unavailable` when the phone is not on the relay, does not open its own mailbox in time, or the daemon could not read its own storage to finish the pairing. When the daemon had already stored the phone, `relay_unavailable` revokes it. So does a daemon that stops in the middle of a pairing. Run `stendar relay pair` again.
+The start exits `2` with `relay_disabled` while the relay is off, `too_many_phones` when 8 phones are already paired, and `custody_unavailable` when custody cannot hold the phone's relay token. The confirm exits `2` with `sas_mismatch` when the digits differ from the daemon's, `not_awaiting_confirmation` when the pairing no longer waits on the digits, and `relay_unavailable` when the phone is not on the relay, does not open its own mailbox in time, or the daemon could not read its own storage to finish the pairing. When the daemon had already stored the phone, `relay_unavailable` revokes it. So does a daemon that stops in the middle of a pairing. Run `stendar relay pair` again.
+
+## Register a passkey on the phone
+
+The page's Register a passkey button registers one passkey with your daemon:
+
+1. The page asks the daemon for a registration challenge. The daemon mints 32 random bytes for that phone and keeps them for 2 minutes. They work once.
+2. The phone makes a platform passkey and checks that it is you with Face ID, Touch ID, a fingerprint or its screen lock.
+3. The page sends the credential ID, the client data and the attestation object. The daemon verifies them the way [Verifying an Authentication Assertion](https://www.w3.org/TR/webauthn-3/) and its registration counterpart describe. It checks the type, the challenge and the cross-origin field in the client data, the origin in the client data against the page origin of the relay this daemon connects to, the relying-party hash and the user-present and user-verified flags in the authenticator data, that the credential ID the page sent is the one the authenticator attested, and that the credential public key is an ES256 key on P-256 that this runtime can import. It requires the attestation format `none`, because it checks no attestation statement: it reads the public key the authenticator attested and nothing about the authenticator itself. It stores the credential ID, that public key and the signature counter, and writes an audit record.
+
+The origin comes from the signed client data, not from anything the page says about itself, so a page served from another origin cannot register a passkey for your phone. The page served from the relay's own origin can: the daemon reads the key the registration carries and cannot tell a key the phone's hardware holds from one the page made up, and the user-verified flag is the page's claim, not something the daemon can check. So a relay host that serves a hostile page can register its own passkey on a phone that has none, and then approve up to the cap with nobody there. Register the passkey yourself as soon as you pair.
+
+The daemon answers `passkey-registered`, or refuses with `assertion-rejected` and the check that failed, one of `malformed`, `type_mismatch`, `origin_mismatch`, `challenge_mismatch`, `rp_id_mismatch`, `user_not_present`, `user_not_verified`, `algorithm_unsupported`, `credential_mismatch`, `signature_invalid` or `counter_not_increasing`. It refuses an unknown, expired or already used challenge with `challenge-rejected`, a second passkey with `passkey-already-registered`, a revoked phone with `not-found`, and everything with `unavailable` while the relay is off.
+
+A phone registers one passkey. The daemon refuses a second one, so to change the passkey, revoke the phone and pair it again. `stendar relay devices list` says whether a phone registered one and when, so a registration you did not make is visible there. A phone with no passkey still rejects and stops; only an approval needs the passkey.
+
+## Set what a phone may decide
+
+```bash
+stendar relay devices decisions <channelId> --mode <notify|reject|approve-and-reject> [--cap <usd|no-limit>] [--accept-weakness] [--confirm-no-per-action-limit]
+```
+
+| Mode                 | What the phone offers on a proposal you open                 |
+| -------------------- | ------------------------------------------------------------ |
+| `notify`             | Nothing. The phone shows the terms and decides nothing.      |
+| `reject`             | Reject.                                                      |
+| `approve-and-reject` | Approve and Reject. Approve only for a plan inside your cap. |
+
+`approve-and-reject` needs `--cap`, a positive USD amount of worst-case notional per action, or `no-limit`. The other modes refuse `--cap`. Turning a decision on, or raising the cap, is a grants-class change: it needs your login passphrase and a fresh challenge that Stendar binds to the exact settings, and the command prints the phone's weakness statement and asks you to confirm it. Without a terminal, pass `--accept-weakness`. With `--cap no-limit`, type `no per-action limit` after the statement, or pass `--confirm-no-per-action-limit`. Lowering the mode or the cap is a reduction and prints no statement.
+
+The command prints `{"kind":"changed","channelId","version"}`, or exits `2` with `declined` when you turn the statement down, `WEAKNESS_CONFIRMATION_REQUIRED` when no terminal can show the statement and you passed no `--accept-weakness`, and `NO_ACTIVE_PHONE` when that channel ID is not an active phone of this Stendar. `stendar relay devices list` shows each phone's settings.
+
+This is the statement, with the last sentence only for `approve-and-reject`:
+
+> Phone decisions are weaker than the CLI. You decide in a browser on the phone, on a page the relay host serves. The relay forwards only encrypted frames and cannot read them, but a relay host that serves a hostile page can read what Stendar sends the phone and show you terms that are not the ones Stendar sent. An approval needs a signature from the one passkey this phone registered, and the page says a person unlocked it. Stendar cannot check that claim, and it cannot tell a passkey the phone holds from one a page made up: the first passkey to register is the one it trusts, so a relay host that serves a hostile page can register its own and approve up to the cap with nobody there. Register the passkey yourself as soon as you pair, and check when it was registered with stendar relay devices list. A rejection and a stop need no passkey, so anyone holding the unlocked phone, and a hostile page, can reject a proposal or stop everything. Approvals from this phone are limited to {cap} USD worst-case notional per action.
+
+[What the relay sees](#what-the-relay-sees) describes the relay host's position in full. Your AI agent cannot see or change these settings.
+
+## Decide from the phone
+
+A proposal you open on the phone carries the buttons its decision settings allow: notify carries none and says to decide at the terminal, reject carries Reject, and approve-and-reject carries Approve and Reject, with Approve only up to its per-action cap on worst-case notional. The daemon sends the phone that list with the terms, and checks the settings again when the phone asks to decide, so a page that draws a button anyway is refused. The first valid decision on any route wins, so a proposal you decide at the terminal is settled on the phone too.
+
+An approval needs the phone's passkey. A rejection does not, because it only reduces what Stendar may do: a phone with no passkey can reject and stop, never approve.
+
+Each decision is bound to the proposal it names:
+
+1. The page asks the daemon for a decision challenge for that action and that outcome. The daemon binds the challenge to the action, its version and plan digest, the digest of the terms the phone was shown, the assignment version, the decision epoch, your human authority epoch and the outcome. The challenge lasts 2 minutes and the daemon accepts it once.
+2. For an approval, the phone signs the challenge with the passkey, checking that it is you. For a rejection, the page sends the challenge back with no signature.
+3. The daemon verifies any assertion against the stored public key, with the registration's checks and a signature counter that must pass the stored one, unless both are zero, which is how an authenticator says it counts nothing. It checks that counter again in the transaction that records the decision, so two assertions in flight cannot both decide. It derives the binding again, and records the decision in the same transaction that consumes the challenge.
+
+So one challenge decides one outcome of one proposal once, and a challenge or an assertion for another action, outcome, digest, assignment or epoch decides nothing. That holds for a rejection too: a rejection answers one proposal as its terms stood when the phone asked.
+
+The daemon refuses with `stale` when the proposal, its terms, its assignment or your authority moved on since the challenge, `challenge-rejected` for a challenge that expired or was already used, `not-allowed` when the settings or the cap rule out the outcome, `passkey-missing` for an approval from a phone with no passkey or with no signature, `not-found` for a revoked phone or a proposal that no longer waits on you, `clock-uncertain` for an approval while Stendar's clock is uncertain, where a rejection still decides, and `assertion-rejected` with the check that failed.
+
+A decision from the phone records the method `paired-device` in the audit log, with the phone's name, and with the credential ID of the passkey that confirmed it where one did.
+
+## Stop everything from the phone
+
+The page's Emergency stop asks once, then stops everything. It needs nothing but the phone's own key: no passkey, no decision setting above notify, and no emergency authority. Stendar cancels every action that has not started, starts nothing new, and never waits for an approval. The page says how many actions it cancelled.
+
+The stop covers everything, as `stendar emergency stop --scope global` does. Resume it at the terminal with `stendar emergency resume --scope global`, which needs the resume authority you obtain once with `stendar emergency authority --capability resume --scope global`. [Emergency stop and resume](/guides/financial-controls/#emergency-stop-and-resume) describes both. When Stendar's answer to a stop does not arrive, the page says so, and Try again sends that same stop until an answer comes. Stendar answers a stop it already took without stopping again or cancelling more, and the page then says that Stendar had already taken the stop rather than a count. The audit log names what the stop cancelled. A stop after a resume stops again and cancels whatever waits by then. A revoked phone cannot stop, and no phone can while the relay is off.
 
 ## Rename and revoke a paired phone
 
@@ -88,11 +150,9 @@ stendar relay devices rename <channelId> "Work phone"
 stendar relay devices revoke <channelId>
 ```
 
-`stendar relay devices list` prints `{"kind":"devices","devices":[...]}` with each paired phone, its state, its name, and whether it registered a passkey. Rename and revoke print `{"kind":"changed","channelId","version"}`, or exit `2` with `not_active` for a revoked phone and `unknown` for a channel that is not one of your phones.
+`stendar relay devices list` prints `{"kind":"devices","devices":[...]}` with each paired phone, its state, its name, its decision settings, and whether it registered a passkey. Rename and revoke print `{"kind":"changed","channelId","version"}`, or exit `2` with `not_active` for a revoked phone and `unknown` for a channel that is not one of your phones.
 
-Revoking takes effect at once. The daemon closes the phone's relay connection and deletes its relay token from custody. Stendar keeps the phone's record, marked revoked.
-
-A phone registers one passkey. The daemon refuses a second one, so to change the passkey, revoke the phone and pair it again.
+Revoking takes effect at once. The daemon closes the phone's relay connection and deletes its relay token from custody. Stendar keeps the phone's record, marked revoked. A revoked phone reads nothing, registers no passkey, decides nothing and cannot stop.
 
 ## What a paired phone reads
 
@@ -104,7 +164,7 @@ Stendar answers only these reads for a paired phone, and each one returns only y
 
 The phone page asks for the first two. It shows the waiting proposals and the terms of the one you open. It does not ask for your recent decisions, so Stendar sends the page none.
 
-A paired phone decides nothing. Stendar refuses any decision setting above notify for a paired phone with `channel_cannot_decide`. While the relay is off, the daemon answers every phone read with `unavailable`. It answers a list with `unavailable` too, rather than a shorter list, when it cannot read one of the records the list names. It answers at most 60 requests in any minute on one phone's connection and closes the connection at the next one, and it answers at most 6 phone handshakes in any minute on one phone's mailbox.
+[Decide from the phone](#decide-from-the-phone) describes what a phone may decide, and [Stop everything from the phone](#stop-everything-from-the-phone) the one thing it can do with its key alone. While the relay is off, the daemon answers every phone read with `unavailable`. It answers a list with `unavailable` too, rather than a shorter list, when it cannot read one of the records the list names. It answers at most 60 requests in any minute on one phone's connection and closes the connection at the next one, and it answers at most 6 phone handshakes in any minute on one phone's mailbox.
 
 ## Turn the relay off
 

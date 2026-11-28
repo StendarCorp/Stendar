@@ -75,6 +75,7 @@ export { SIGNED_ARTIFACT_V1_CANONICAL_VECTORS } from './signed-artifact-canonica
 export type { SignedArtifactCanonicalizationVector } from './signed-artifact-canonicalization-vectors.js';
 export {
   BYTES_32_BASE64URL,
+  PAIRING_LINK_MAXIMUM_LENGTH,
   RELAY_URL_MAXIMUM_LENGTH,
   RELAY_URL_PATTERN,
   RelayRefusalCodeSchema,
@@ -84,3 +85,18 @@ export {
   relaySocketUrl,
 } from './relay-wire.js';
 export type { RelayRefusalCode, RelayTokenHash } from './relay-wire.js';
+export {
+  WEBAUTHN_REJECTIONS,
+  decodeBase64url,
+  encodeBase64url,
+  verifyWebAuthnAssertion,
+  verifyWebAuthnRegistration,
+} from './webauthn.js';
+export type {
+  WebAuthnAssertion,
+  WebAuthnAssertionCheck,
+  WebAuthnCredential,
+  WebAuthnRegistration,
+  WebAuthnRegistrationCheck,
+  WebAuthnRejection,
+} from './webauthn.js';

@@ -658,6 +658,10 @@ describe('proposal decision records', () => {
       { ...rejectedRow, ...messagingProofRow, channelKind: 'discord' },
     ],
     [
+      'a messaging-proof row naming a paired phone, which decides under its own proof',
+      { ...rejectedRow, ...messagingProofRow, channelKind: 'paired-phone' },
+    ],
+    [
       'a messaging-proof row whose messaging channel ID is malformed',
       { ...rejectedRow, ...messagingProofRow, messagingChannelId: 'mch_short' },
     ],

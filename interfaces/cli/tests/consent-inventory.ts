@@ -56,6 +56,12 @@ const confirmStepsAtTerminal: readonly ConsentRouteStep[] = [
   { file: 'integration/curated.ts', scope: 'confirmedAtTerminal' },
 ];
 
+const decisionSettingsConsent: readonly ConsentRouteStep[] = [
+  { file: 'integration/decision-settings.ts', scope: 'changeDecisionSettings' },
+  { file: 'integration/decision-settings.ts', scope: 'weaknessAccepted' },
+  ...confirmStepsAtTerminal,
+];
+
 const setupChoice = (site: string, asks: string, when: string): ConsentSite => ({
   site,
   row: 'A14',
@@ -169,8 +175,16 @@ export const consentSites: readonly ConsentSite[] = [
     asks: 'messaging telegram decisions',
     route: [
       { file: 'integration/curated-messaging.ts', scope: 'decisions' },
-      { file: 'integration/curated-messaging.ts', scope: 'weaknessAccepted' },
-      ...confirmStepsAtTerminal,
+      ...decisionSettingsConsent,
+    ],
+  },
+  {
+    site: 'relay-decisions',
+    row: 'A12',
+    asks: 'relay devices decisions',
+    route: [
+      { file: 'integration/curated-relay.ts', scope: 'phoneDecisions' },
+      ...decisionSettingsConsent,
     ],
   },
   {

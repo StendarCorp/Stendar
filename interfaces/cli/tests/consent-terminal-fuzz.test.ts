@@ -67,6 +67,9 @@ const choiceRows = new Set([
 
 const yesNoAnswers = new Set(['y', 'Y', 'yes', 'yeS', 'yEs', 'yES', 'Yes', 'YeS', 'YEs', 'YES']);
 
+const skippingRows = new Set(['proposal-review']);
+const nothingDecided = 'Nothing was decided.';
+
 const fuzzSites: readonly FuzzSite[] = consentTerminalSites
   .filter((row) => !choiceRows.has(row.site))
   .map((row) => {
@@ -367,7 +370,8 @@ const consentsOnlyToTheExactAnswer = async (fuzzCase: FuzzCase): Promise<void> =
   const site = fuzzSiteOf(fuzzCase);
   const { report, run, detail } = await consentAtGeneratedTerminal(fuzzCase);
   if (report.changeCalls.length === 0) {
-    expect(report.exitCode, detail).toBe(refusedExitCode);
+    const skipped = skippingRows.has(site.row.site) && run.transcript.includes(nothingDecided);
+    expect(report.exitCode, detail).toBe(skipped ? 0 : refusedExitCode);
     return;
   }
   expect(accepted(site.acceptance, answerBytes(site.answer, fuzzCase.shape)), detail).toBe(true);

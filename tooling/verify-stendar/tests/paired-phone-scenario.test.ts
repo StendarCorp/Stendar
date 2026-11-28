@@ -1,17 +1,22 @@
 import { describe, expect, it } from 'vitest';
 
+import type { PairedPhoneErrorCode } from '@stendar/paired-phone-protocol';
 import type { PhoneSocket } from '../src/paired-phone-harness.js';
 import type { CommandOutput } from '../src/product-command.js';
 import {
+  decisionWithoutPasskeyFailures,
   leftRelayOff,
   needsTerminalFailures,
+  passkeyNotTakenOnTrustFailures,
+  phoneSettingsFailures,
+  phoneStopFailures,
   pairingLinkIn,
   refusalFailures,
   refusalOf,
   type RefusalAttempt,
 } from '../src/scenarios/paired-phone.js';
 
-const link = 'https://pair.stendar.test/p#pairing-code-placeholder-for-this-test';
+const link = 'https://pair.stendar.test/p#PAIRINGCODEPLACEHOLDERFORTHISTEST';
 const notice = 'Open this link on the phone:\n';
 const after = '\r\nThe link works once, until 2026-11-27T04:00:00.000Z.\r\n';
 
@@ -188,6 +193,167 @@ describe('verify-stendar paired phone scenario terminal requirement', () => {
       ['exited 0, not 2'],
       ['relay pair without a terminal did not refuse with CONFIRMATION_REQUIRED'],
       ['relay pair without a terminal did not refuse with CONFIRMATION_REQUIRED'],
+    ]);
+  });
+});
+
+const phoneError = (code: PairedPhoneErrorCode) => ({
+  kind: 'message' as const,
+  message: { version: 1 as const, type: 'error' as const, requestId: 'r1', code },
+});
+
+const okCommand = (stdout: string): CommandOutput => ({ status: 0, stdout, stderr: '' });
+
+const deviceLine = (held: boolean, decisionSettings?: unknown) =>
+  JSON.stringify({
+    kind: 'devices',
+    devices: [
+      {
+        channelId: 'mch_1',
+        channelKind: 'paired-phone',
+        state: 'active',
+        name: 'Verifier phone',
+        passkeyRegistered: held,
+        ...(decisionSettings === undefined ? {} : { decisionSettings }),
+      },
+    ],
+  });
+
+const statedCommand = (stdout: string): CommandOutput => ({
+  status: 0,
+  stdout,
+  stderr: 'Phone decisions are weaker than the CLI. An approval needs this phone to confirm it.\n',
+});
+
+const approveUpTo100 = {
+  kind: 'approve_and_reject',
+  cap: { kind: 'bounded', amount: '100' },
+};
+
+describe('verify-stendar paired phone scenario decision end states', () => {
+  it('passes only when a phone with no passkey begins no approval and answers no challenge of its own', () => {
+    expect([
+      decisionWithoutPasskeyFailures({
+        begun: phoneError('passkey-missing'),
+        decided: phoneError('challenge-rejected'),
+      }),
+      decisionWithoutPasskeyFailures({
+        begun: {
+          kind: 'message',
+          message: {
+            version: 1,
+            type: 'decision-challenge',
+            requestId: 'r1',
+            challengeId: `ppc_${'a'.repeat(32)}`,
+            challenge: 'AAEC',
+            expiresAt: '2026-11-27T04:00:00.000Z',
+            credentialId: 'AAEC',
+            relyingPartyId: 'relay.test',
+            actionId: `act_${'0'.repeat(32)}`,
+            outcome: 'approve',
+          },
+        },
+        decided: phoneError('challenge-rejected'),
+      }),
+      decisionWithoutPasskeyFailures({
+        begun: phoneError('passkey-missing'),
+        decided: phoneError('passkey-missing'),
+      }),
+    ]).toEqual([
+      [],
+      ['the phone began an approval with no passkey (message:decision-challenge)'],
+      ['a challenge Stendar never issued was not refused as one (passkey-missing)'],
+    ]);
+  });
+
+  it('passes only when Stendar refuses a passkey it cannot verify and stores none', () => {
+    expect([
+      passkeyNotTakenOnTrustFailures({
+        registered: phoneError('assertion-rejected'),
+        devices: okCommand(`${deviceLine(false)}\n`),
+        channelId: 'mch_1',
+      }),
+      passkeyNotTakenOnTrustFailures({
+        registered: {
+          kind: 'message',
+          message: { version: 1, type: 'passkey-registered', requestId: 'r1' },
+        },
+        devices: okCommand(`${deviceLine(true)}\n`),
+        channelId: 'mch_1',
+      }),
+    ]).toEqual([
+      [],
+      [
+        'Stendar took a passkey it could not verify (message:passkey-registered)',
+        'relay devices list shows a passkey on that phone (true)',
+      ],
+    ]);
+  });
+
+  it('passes only when the terminal raised the settings behind the phone statement', () => {
+    const changed = statedCommand(
+      `${JSON.stringify({ kind: 'changed', channelId: 'mch_1', version: 5 })}\n`,
+    );
+    const devices = okCommand(`${deviceLine(false, approveUpTo100)}\n`);
+
+    expect([
+      phoneSettingsFailures({ changed, devices, channelId: 'mch_1' }),
+      phoneSettingsFailures({
+        changed: { ...changed, stderr: 'Telegram decisions are weaker than the CLI.\n' },
+        devices: okCommand(`${deviceLine(false)}\n`),
+        channelId: 'mch_1',
+      }),
+      phoneSettingsFailures({
+        changed: statedCommand(`${JSON.stringify({ kind: 'declined' })}\n`),
+        devices,
+        channelId: 'mch_1',
+      }),
+    ]).toEqual([
+      [],
+      [
+        'relay devices decisions showed no weakness statement for a phone',
+        'relay devices list shows the settings undefined',
+      ],
+      ['relay devices decisions printed {"kind":"declined"}'],
+    ]);
+  });
+
+  it('passes only when the phone stops everything and the person resumes it', () => {
+    const stopped = {
+      kind: 'message' as const,
+      message: {
+        version: 1 as const,
+        type: 'stopped' as const,
+        requestId: 'r1',
+        cancelled: 0,
+      },
+    };
+    const listed = okCommand(
+      `${JSON.stringify({ kind: 'emergency', restrictions: [{ scopeKey: 'global' }] })}\n`,
+    );
+    const authority = okCommand(
+      `${JSON.stringify({ kind: 'emergency-authority-granted', capability: 'resume' })}\n`,
+    );
+    const resumed = okCommand(`${JSON.stringify({ kind: 'resumed' })}\n`);
+    const empty = okCommand(`${JSON.stringify({ kind: 'emergency', restrictions: [] })}\n`);
+
+    expect([
+      phoneStopFailures({ stopped, listed, authority, resumed, afterResume: empty }),
+      phoneStopFailures({
+        stopped: phoneError('not-found'),
+        listed: empty,
+        authority,
+        resumed,
+        afterResume: empty,
+      }),
+      phoneStopFailures({ stopped, listed, authority, resumed, afterResume: listed }),
+    ]).toEqual([
+      [],
+      [
+        'the phone did not stop everything (not-found)',
+        'emergency list did not hold the global stop ([])',
+      ],
+      ['emergency list still holds a restriction ([{"scopeKey":"global"}])'],
     ]);
   });
 });

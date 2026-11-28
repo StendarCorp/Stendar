@@ -17,6 +17,9 @@ CONSTANTS
   CloseNeedsConclusive,
   CloseNeedsAcceptanceClosed,
   MaxGeneration,
+  DecisionRoutes,
+  PhonePasskey,
+  PhoneApprovalNeedsPasskey,
   Events,
   InitPolicies,
   InitGrantLive
@@ -25,6 +28,9 @@ ASSUME Worst \in Nat \ {0}
 ASSUME AllowanceKind \in {"none", "bounded", "unbounded"}
 ASSUME Recovery \in {"conclusive", "none"}
 ASSUME MaxGeneration \in Nat \ {0}
+ASSUME DecisionRoutes \subseteq {"terminal", "paired_phone"}
+ASSUME PhonePasskey \in BOOLEAN
+ASSUME PhoneApprovalNeedsPasskey \in BOOLEAN
 ASSUME Events \subseteq {"policy", "revoke", "stop", "resume", "decide", "reject",
                          "cancel", "plan_expiry", "approval_expiry", "grace",
                          "restart"}
@@ -41,6 +47,12 @@ Caps == {"grant", "budget", "control"}
 Decisions == {"allow", "approval", "deny"}
 Fills == 0..Worst
 
+RouteConfirms(route) ==
+  CASE route = "terminal" -> TRUE
+    [] route = "paired_phone" -> PhonePasskey
+
+RouteApproves(route) == RouteConfirms(route) \/ ~PhoneApprovalNeedsPasskey
+
 Limit(c) == CASE c = "grant" -> GrantLimit
               [] c = "budget" -> BudgetLimit
               [] c = "control" -> ControlLimit
@@ -53,7 +65,7 @@ Unresolved == OpenCancel \cup {"ambiguous"}
 Procs == {"idle", "started", "committed", "submitted", "cancelling"}
 
 VARIABLES
-  st, cov, humanOk, shown, pinned, pinnedPolicy, apprLive, planLive,
+  st, cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive,
   claim, sub, attOpen, creq,
   rsv, alw, used, ucount, charged, graceOver,
   policy, grantLive, stopped, gen,
@@ -61,7 +73,7 @@ VARIABLES
   proc, procGen,
   step, emitted, authorizedSends
 
-kernel == <<st, cov, humanOk, shown, pinned, pinnedPolicy, apprLive, planLive,
+kernel == <<st, cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive,
             claim, sub, attOpen, creq>>
 ledger == <<rsv, alw, used, ucount, charged, graceOver>>
 world == <<policy, grantLive, stopped, gen>>
@@ -170,6 +182,7 @@ Init ==
   /\ st = [a \in Actions |-> "unproposed"]
   /\ cov = [a \in Actions |-> "pending"]
   /\ humanOk = [a \in Actions |-> FALSE]
+  /\ approvedVia = [a \in Actions |-> "none"]
   /\ shown = [a \in Actions |-> FALSE]
   /\ pinned = [a \in Actions |-> FALSE]
   /\ pinnedPolicy = [a \in Actions |-> "allow"]
@@ -226,27 +239,30 @@ Propose(a) ==
         /\ UNCHANGED <<rsv, alw>>
   /\ step' = <<"Propose", a>>
   /\ Emit({<<"action.proposal.accepted", a>>})
-  /\ UNCHANGED <<humanOk, shown, pinned, pinnedPolicy, apprLive, planLive, claim, sub,
+  /\ UNCHANGED <<humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive, claim, sub,
                  attOpen, creq, used, ucount, charged, graceOver, world, venue,
                  memory, authorizedSends>>
 
-Decide(a, outcome) ==
+Decide(a, outcome, route) ==
   /\ st[a] = "awaiting_approval"
   /\ planLive[a]
+  /\ route \in DecisionRoutes
   /\ \/ /\ outcome = "approve"
+        /\ RouteApproves(route)
         /\ shown[a]
         /\ ~stopped /\ policy # "deny"
         /\ st' = [st EXCEPT ![a] = "scheduled"]
         /\ cov' = [cov EXCEPT ![a] = "human"]
         /\ humanOk' = [humanOk EXCEPT ![a] = TRUE]
+        /\ approvedVia' = [approvedVia EXCEPT ![a] = route]
         /\ apprLive' = [apprLive EXCEPT ![a] = TRUE]
         /\ \E pin \in BOOLEAN :
              /\ pinned' = [pinned EXCEPT ![a] = pin]
              /\ pinnedPolicy' = [pinnedPolicy EXCEPT ![a] = policy]
      \/ /\ outcome = "reject"
         /\ st' = [st EXCEPT ![a] = "denied"]
-        /\ UNCHANGED <<cov, humanOk, apprLive, pinned, pinnedPolicy>>
-  /\ step' = <<"Decide", a, outcome>>
+        /\ UNCHANGED <<cov, humanOk, approvedVia, apprLive, pinned, pinnedPolicy>>
+  /\ step' = <<"Decide", a, outcome, route>>
   /\ Emit({<<"authority.proposal-decision.decided", a>>})
   /\ UNCHANGED <<shown, planLive, claim, sub, attOpen, creq, ledger, world, venue,
                  memory, authorizedSends>>
@@ -256,7 +272,7 @@ ShowTerms(a) ==
   /\ shown' = [shown EXCEPT ![a] = TRUE]
   /\ step' = <<"ShowTerms", a>>
   /\ Emit({})
-  /\ UNCHANGED <<st, cov, humanOk, pinned, pinnedPolicy, apprLive, planLive,
+  /\ UNCHANGED <<st, cov, humanOk, approvedVia, pinned, pinnedPolicy, apprLive, planLive,
                  claim, sub, attOpen, creq, ledger, world, venue, memory,
                  authorizedSends>>
 
@@ -283,7 +299,7 @@ PlanExpires(a) ==
   /\ planLive' = [planLive EXCEPT ![a] = FALSE]
   /\ step' = <<"PlanExpires", a>>
   /\ Emit({})
-  /\ UNCHANGED <<st, cov, humanOk, shown, pinned, pinnedPolicy, apprLive, claim, sub,
+  /\ UNCHANGED <<st, cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, claim, sub,
                  attOpen, creq, ledger, world, venue, memory, authorizedSends>>
 
 ApprovalExpires(a) ==
@@ -291,7 +307,7 @@ ApprovalExpires(a) ==
   /\ apprLive' = [apprLive EXCEPT ![a] = FALSE]
   /\ step' = <<"ApprovalExpires", a>>
   /\ Emit({})
-  /\ UNCHANGED <<st, cov, humanOk, shown, pinned, pinnedPolicy, planLive, claim, sub,
+  /\ UNCHANGED <<st, cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, planLive, claim, sub,
                  attOpen, creq, ledger, world, venue, memory, authorizedSends>>
 
 GraceElapses(a) ==
@@ -312,7 +328,7 @@ EmergencyStop ==
      /\ claim' = [a \in Actions |-> IF a \in hit THEN 0 ELSE claim[a]]
   /\ step' = <<"EmergencyStop">>
   /\ Emit({<<"authority.emergency.stopped", "none">>})
-  /\ UNCHANGED <<cov, humanOk, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
+  /\ UNCHANGED <<cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
                  attOpen, creq, used, ucount, charged, graceOver, policy,
                  grantLive, gen, venue, memory, authorizedSends>>
 
@@ -337,7 +353,7 @@ RequestCancel(a) ==
         /\ UNCHANGED <<st, rsv, alw, claim>>
   /\ step' = <<"RequestCancel", a>>
   /\ Emit({<<"action.cancellation.requested", a>>})
-  /\ UNCHANGED <<cov, humanOk, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
+  /\ UNCHANGED <<cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
                  attOpen, used, ucount, charged, graceOver, world, venue,
                  memory, authorizedSends>>
 
@@ -421,24 +437,25 @@ Start(a) ==
        /\ EndWith(a, early)
        /\ step' = <<"Start", a, "ended">>
        /\ Emit({<<"action.execution.ended", a>>})
-       /\ UNCHANGED <<cov, humanOk, proc, procGen>>
+       /\ UNCHANGED <<cov, humanOk, approvedVia, proc, procGen>>
      ELSE IF ~(Active(a, "control") \/ Fits("control", {a})) THEN
 
        /\ ReleaseAll(a)
        /\ claim' = [claim EXCEPT ![a] = 0]
        /\ step' = <<"Start", a, "blocked">>
        /\ Emit({<<"action.execution.blocked", a>>})
-       /\ UNCHANGED <<st, cov, humanOk, proc, procGen>>
+       /\ UNCHANGED <<st, cov, humanOk, approvedVia, proc, procGen>>
      ELSE IF EvalPolicy(a) = "deny" THEN
        /\ EndWith(a, "denied")
        /\ step' = <<"Start", a, "denied">>
        /\ Emit({<<"action.execution.ended", a>>})
-       /\ UNCHANGED <<cov, humanOk, proc, procGen>>
+       /\ UNCHANGED <<cov, humanOk, approvedVia, proc, procGen>>
      ELSE LET c == StartCoverage(a) IN
        IF c = "reroute" THEN
          /\ st' = [st EXCEPT ![a] = "awaiting_approval"]
          /\ cov' = [cov EXCEPT ![a] = "human"]
          /\ humanOk' = [humanOk EXCEPT ![a] = FALSE]
+         /\ approvedVia' = [approvedVia EXCEPT ![a] = "none"]
          /\ ReleaseAll(a)
          /\ claim' = [claim EXCEPT ![a] = 0]
          /\ step' = <<"Start", a, "rerouted">>
@@ -457,7 +474,7 @@ Start(a) ==
          /\ procGen' = [procGen EXCEPT ![a] = gen]
          /\ step' = <<"Start", a, "reserved">>
          /\ Emit({<<"action.execution.started", a>>})
-         /\ UNCHANGED <<st, humanOk>>
+         /\ UNCHANGED <<st, humanOk, approvedVia>>
   /\ UNCHANGED <<shown, pinned, pinnedPolicy, apprLive, planLive, sub, attOpen,
                  creq, used, ucount, charged, graceOver, world, venue,
                  authorizedSends>>
@@ -473,7 +490,7 @@ PrepareUnavailable(a) ==
        /\ Emit({})
   /\ proc' = [proc EXCEPT ![a] = "idle"]
   /\ step' = <<"PrepareUnavailable", a>>
-  /\ UNCHANGED <<st, cov, humanOk, shown, pinned, pinnedPolicy, apprLive, planLive,
+  /\ UNCHANGED <<st, cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive,
                  sub, attOpen, creq, used, ucount, charged, graceOver, world,
                  venue, procGen, authorizedSends>>
 
@@ -487,7 +504,7 @@ PrepareStale(a) ==
        /\ Emit({})
   /\ proc' = [proc EXCEPT ![a] = "idle"]
   /\ step' = <<"PrepareStale", a>>
-  /\ UNCHANGED <<cov, humanOk, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
+  /\ UNCHANGED <<cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
                  attOpen, creq, used, ucount, charged, graceOver, world, venue,
                  procGen, authorizedSends>>
 
@@ -543,7 +560,7 @@ Commit(a) ==
   /\ authorizedSends' = (authorizedSends /\ (sub'[a] > sub[a] => Authorized(a)))
 
   /\ vacc' = [vacc EXCEPT ![a] = IF sub'[a] > sub[a] THEN "open" ELSE @]
-  /\ UNCHANGED <<humanOk, shown, pinned, pinnedPolicy, apprLive, planLive, creq, used,
+  /\ UNCHANGED <<humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive, creq, used,
                  ucount, graceOver, world, vst, vfill, vpend, procGen>>
 
 Submit(a) ==
@@ -587,7 +604,7 @@ SubmitReturns(a) ==
                                           attOpen, creq>>
        /\ step' = <<"SubmitReturns", a, r>>
   /\ proc' = [proc EXCEPT ![a] = "idle"]
-  /\ UNCHANGED <<cov, humanOk, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
+  /\ UNCHANGED <<cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
                  charged, graceOver, world, venue, procGen, authorizedSends>>
 
 -----------------------------------------------------------------------------
@@ -624,7 +641,7 @@ LookupWith(a, res) ==
      ELSE
        /\ Emit({})
        /\ UNCHANGED <<st, rsv, alw, used, ucount, claim, attOpen, creq>>
-  /\ UNCHANGED <<cov, humanOk, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
+  /\ UNCHANGED <<cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
                  charged, graceOver, world, venue, memory, authorizedSends>>
 
 Lookup(a) == \E res \in LookupResults(a) : LookupWith(a, res)
@@ -650,7 +667,7 @@ Expire(a) ==
   /\ EndWith(a, IF ~planLive[a] THEN "plan_stale" ELSE "cancelled")
   /\ step' = <<"Expire", a>>
   /\ Emit({<<"action.expired", a>>})
-  /\ UNCHANGED <<cov, humanOk, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
+  /\ UNCHANGED <<cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
                  attOpen, creq, used, ucount, charged, graceOver, world, venue,
                  memory, authorizedSends>>
 
@@ -667,7 +684,7 @@ CancelAttempt(a) ==
        /\ proc' = [proc EXCEPT ![a] = "cancelling"]
        /\ Emit({<<"action.cancellation.attempted", a>>})
   /\ step' = <<"CancelAttempt", a>>
-  /\ UNCHANGED <<st, cov, humanOk, shown, pinned, pinnedPolicy, apprLive, planLive,
+  /\ UNCHANGED <<st, cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive,
                  claim, sub, attOpen, ledger, world, venue, procGen,
                  authorizedSends>>
 
@@ -694,7 +711,7 @@ CancelReturns(a) ==
             /\ UNCHANGED <<rsv, alw, used, ucount, claim, attOpen>>
           ELSE RecordOutcome(a, r)
   /\ proc' = [proc EXCEPT ![a] = "idle"]
-  /\ UNCHANGED <<cov, humanOk, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
+  /\ UNCHANGED <<cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
                  charged, graceOver, world, vfill, vpend, vacc, procGen,
                  authorizedSends>>
 
@@ -710,7 +727,7 @@ Restart ==
   /\ step' = <<"Restart">>
   /\ Emit({<<"action.restart.reconciliation-required", a>> :
               a \in {b \in Actions : st[b] = "executing"}})
-  /\ UNCHANGED <<cov, humanOk, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
+  /\ UNCHANGED <<cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
                  attOpen, creq, ledger, policy, grantLive, stopped, venue,
                  procGen, authorizedSends>>
 
@@ -731,8 +748,11 @@ Environment ==
        \/ "approval_expiry" \in Events /\ ApprovalExpires(a)
        \/ "grace" \in Events /\ GraceElapses(a)
        \/ "cancel" \in Events /\ RequestCancel(a)
-       \/ "decide" \in Events /\ (ShowTerms(a) \/ Decide(a, "approve"))
-       \/ "reject" \in Events /\ Decide(a, "reject")
+       \/ "decide" \in Events
+          /\ \/ ShowTerms(a)
+             \/ \E route \in DecisionRoutes : Decide(a, "approve", route)
+       \/ "reject" \in Events
+          /\ \E route \in DecisionRoutes : Decide(a, "reject", route)
   \/ "policy" \in Events /\ \E d \in Decisions : ChangePolicy(d)
   \/ "revoke" \in Events /\ RevokeGrant
   \/ "stop" \in Events /\ EmergencyStop
@@ -766,6 +786,7 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 TypeOK ==
   /\ st \in [Actions -> States]
   /\ cov \in [Actions -> Coverages]
+  /\ approvedVia \in [Actions -> DecisionRoutes \cup {"none"}]
   /\ claim \in [Actions -> 0..MaxGeneration]
   /\ sub \in [Actions -> 0..1]
   /\ creq \in [Actions -> CancelStates]
@@ -814,6 +835,12 @@ HumanCoverageHasDecision ==
   \A a \in Actions : (sub[a] > 0 /\ cov[a] = "human") => humanOk[a]
 
 ApprovalFollowsShownTerms == \A a \in Actions : humanOk[a] => shown[a]
+
+ApprovalNeedsConfirmingRoute ==
+  \A a \in Actions :
+    humanOk[a] => approvedVia[a] \in DecisionRoutes /\ RouteConfirms(approvedVia[a])
+
+NoHumanApproval == \A a \in Actions : ~humanOk[a]
 
 AuditEveryMove ==
   [][\A a \in Actions :

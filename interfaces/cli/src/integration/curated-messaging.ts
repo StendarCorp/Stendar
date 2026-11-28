@@ -28,26 +28,21 @@ import {
 } from './outcome-unknown.js';
 import { integrationExitCodes, type NotPromise } from './execute.js';
 import type { SecretRead } from './secret-input.js';
-import { escaped, joined, literal, numeral, shownRow, type TermsText } from './terminal-terms.js';
+import { joined, literal, numeral, shownRow, type TermsText } from './terminal-terms.js';
 import {
   confirmedNoLimitFields,
-  noLimitConfirmationRequired,
   noLimitConfirmations,
-  noLimitPhrasePrompt,
   type NoLimitField,
 } from './no-limit-confirmation.js';
 import {
-  MESSAGING_DECISION_MODE_FLAGS,
-  MESSAGING_DECISION_MODES,
-  MESSAGING_DECISION_SETTINGS_CHANGE_OPERATION,
-  MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION,
-  MESSAGING_WEAKNESS_STATEMENT_REVISION,
+  changeDecisionSettings,
+  decisionSettingsOf,
+  type DecisionSettingsChannel,
+} from './decision-settings.js';
+import {
   MessagingChannelIdSchema,
   MessagingDecisionSettingsSchema,
   MessagingReplaceRequestIdSchema,
-  messagingDecisionSettingsMaterial,
-  messagingDecisionSettingsIsReduction,
-  messagingWeaknessStatement,
   type MessagingDecisionSettings,
 } from '@stendar/control/authority/messaging';
 
@@ -97,7 +92,6 @@ const lostReplyFollowMilliseconds = 30_000;
 const waitSliceMilliseconds = 1_000;
 const largestTelegramId = 2 ** 52;
 const rejectedExitCode = 2;
-const noLimitCap = 'no-limit';
 const protocolErrorExitCode = 3;
 
 interface StartedConnect {
@@ -183,28 +177,10 @@ export const registerMessagingCommands = (
       .option('--secret-fd <fd>'),
     (options) => {
       const source = record(options) ?? {};
-      const mode = decisionModes[text(source.mode) ?? ''];
-      if (mode === undefined) {
-        throw new Error('--mode must be notify, reject, or approve-and-reject.');
-      }
-      const cap = text(source.cap);
-      const parsed = MessagingDecisionSettingsSchema.safeParse(
-        cap === undefined
-          ? { kind: mode }
-          : {
-              kind: mode,
-              cap: cap === noLimitCap ? { kind: 'unbounded' } : { kind: 'bounded', amount: cap },
-            },
-      );
-      if (!parsed.success) {
-        throw new Error(
-          `--cap is a positive USD amount or ${noLimitCap}, required with --mode approve-and-reject and refused otherwise.`,
-        );
-      }
       return {
         command: {
           kind: 'messaging-telegram-decisions',
-          settings: parsed.data,
+          settings: decisionSettingsOf(source),
           acceptWeakness: source.acceptWeakness === true,
           confirmedNoLimit: confirmedNoLimitFields(source),
         },
@@ -451,12 +427,9 @@ const connect = (
     return resultExitCode(confirmed, new Set(['confirmed']));
   });
 
-const decisionModes: Readonly<Record<string, MessagingDecisionSettings['kind']>> =
-  Object.fromEntries(
-    MESSAGING_DECISION_MODES.map((mode) => [MESSAGING_DECISION_MODE_FLAGS[mode], mode]),
-  );
-
-const activeTelegramChannel = (read: RecordValue | undefined) => {
+const activeTelegramChannel = (
+  read: RecordValue | undefined,
+): DecisionSettingsChannel | undefined => {
   const channel = Array.isArray(read?.channels)
     ? read.channels
         .map((entry) => record(entry))
@@ -470,49 +443,6 @@ const activeTelegramChannel = (read: RecordValue | undefined) => {
     : undefined;
 };
 
-const weaknessAccepted = (
-  command: Extract<MessagingCommand, { readonly kind: 'messaging-telegram-decisions' }>,
-  runtime: MessagingRuntime,
-  reduction: boolean,
-): Effect.Effect<
-  'accepted' | 'declined' | 'confirmation_required' | 'no_limit_confirmation_required'
-> =>
-  Effect.gen(function* () {
-    if (reduction || command.settings.kind === 'notify') return 'accepted';
-    const statementText = messagingWeaknessStatement(command.settings);
-    const statement = `${statementText}\n`;
-    const noLimitAsked =
-      command.settings.kind === 'approve_and_reject' &&
-      command.settings.cap.kind === 'unbounded' &&
-      !command.confirmedNoLimit.has('perActionNotional');
-    if (!runtime.interactive) {
-      runtime.stderr.write(statement);
-      if (!command.acceptWeakness) return 'confirmation_required';
-      return noLimitAsked ? 'no_limit_confirmation_required' : 'accepted';
-    }
-    const shownStatement = joined(escaped(statementText), literal('\n'));
-    const noLimitStep = (shown: TermsText): MessagingConsentStep => ({
-      kind: 'phrase',
-      prompt: joined(shown, noLimitPhrasePrompt('perActionNotional')),
-      phrase: noLimitConfirmations.perActionNotional.phrase,
-    });
-    if (command.acceptWeakness && !noLimitAsked) {
-      runtime.stderr.write(statement);
-      return 'accepted';
-    }
-    const steps: readonly MessagingConsentStep[] = command.acceptWeakness
-      ? [noLimitStep(shownStatement)]
-      : [
-          {
-            kind: 'yes-no',
-            prompt: joined(shownStatement, literal('Turn on these Telegram decisions? [y/N] ')),
-          },
-          ...(noLimitAsked ? [noLimitStep(literal(''))] : []),
-        ];
-    const consented = yield* runtime.confirmSteps(steps);
-    return consentedOrRefusalShown(runtime, consented) ? 'accepted' : 'declined';
-  });
-
 const decisions = (
   command: Extract<MessagingCommand, { readonly kind: 'messaging-telegram-decisions' }>,
   runtime: MessagingRuntime,
@@ -523,65 +453,13 @@ const decisions = (
       line(runtime, { kind: 'command-failed', code: 'NO_ACTIVE_MESSAGING_CHANNEL' });
       return rejectedExitCode;
     }
-    const reduction = messagingDecisionSettingsIsReduction({
-      current: channel.settings,
-      next: command.settings,
+    return yield* changeDecisionSettings({
+      runtime,
+      kind: 'telegram',
+      channel,
+      request: command,
+      question: literal('Turn on these Telegram decisions? [y/N] '),
     });
-    const accepted = yield* weaknessAccepted(command, runtime, reduction);
-    if (accepted === 'confirmation_required') {
-      runtime.stderr.write(
-        'No terminal can confirm the weakness statement. Pass --accept-weakness to accept it.\n',
-      );
-      line(runtime, { kind: 'command-failed', code: 'WEAKNESS_CONFIRMATION_REQUIRED' });
-      return rejectedExitCode;
-    }
-    if (accepted === 'no_limit_confirmation_required') {
-      const refusal = noLimitConfirmationRequired('perActionNotional');
-      runtime.stderr.write(`${refusal.message}\n`);
-      line(runtime, { kind: 'command-failed', code: refusal.code });
-      return rejectedExitCode;
-    }
-    if (accepted === 'declined') {
-      line(runtime, { kind: 'declined' });
-      return rejectedExitCode;
-    }
-    const operation = reduction
-      ? MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION
-      : MESSAGING_DECISION_SETTINGS_CHANGE_OPERATION;
-    const materialVersions = messagingDecisionSettingsMaterial({
-      operation,
-      channelId: channel.channelId,
-      channelVersion: channel.version,
-      settings: command.settings,
-      weaknessRevision: MESSAGING_WEAKNESS_STATEMENT_REVISION,
-    });
-    const begun = record(
-      yield* Effect.tryPromise({
-        try: () => runtime.connection.beginFreshChallenge(operation, materialVersions),
-        catch: (cause) => cause,
-      }),
-    );
-    const challengeId = text(begun?.challengeId);
-    const challenge = text(begun?.challenge);
-    if (begun?.kind !== 'challenge' || challengeId === undefined || challenge === undefined) {
-      return malformedResponse(runtime);
-    }
-    const result = yield* invoke(runtime, operation, {
-      channelId: channel.channelId,
-      expectedVersion: channel.version,
-      settings: command.settings,
-      weaknessRevision: MESSAGING_WEAKNESS_STATEMENT_REVISION,
-      challengeId,
-      signature: runtime.connection.decisionSignature({
-        challengeId,
-        challenge,
-        operation,
-        materialVersions,
-      }),
-    });
-    if (result === undefined) return malformedResponse(runtime);
-    line(runtime, result);
-    return resultExitCode(result, new Set(['changed']));
   });
 
 const openTelegramChannel = (read: RecordValue | undefined) => {

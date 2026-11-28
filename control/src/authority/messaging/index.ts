@@ -2,6 +2,10 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { Data, Effect } from 'effect';
 import { z } from 'zod';
+import {
+  CHANNEL_DECISION_OUTCOMES,
+  type ChannelDecisionOutcome,
+} from '../../contracts/decision-material.js';
 import { PairedPhonePasskeySchema, type PairedPhonePasskey } from '../../contracts/paired-phone.js';
 import {
   BYTES_32_BASE64URL,
@@ -31,15 +35,10 @@ export type MessagingChannelState = (typeof MESSAGING_CHANNEL_STATES)[number];
 
 export const MESSAGING_CHANNEL_KINDS = ['telegram', 'paired-phone'] as const;
 export type MessagingChannelKind = (typeof MESSAGING_CHANNEL_KINDS)[number];
-export const MESSAGING_DECIDING_CHANNEL_KINDS = [
+export const MESSAGING_REFERENCE_CHANNEL_KINDS = [
   'telegram',
 ] as const satisfies readonly MessagingChannelKind[];
-export type MessagingDecidingChannelKind = (typeof MESSAGING_DECIDING_CHANNEL_KINDS)[number];
-
-export const messagingChannelKindDecides = (
-  kind: MessagingChannelKind,
-): kind is MessagingDecidingChannelKind =>
-  MESSAGING_DECIDING_CHANNEL_KINDS.some((deciding) => deciding === kind);
+export type MessagingReferenceChannelKind = (typeof MESSAGING_REFERENCE_CHANNEL_KINDS)[number];
 
 export const MESSAGING_DECISION_MODES = ['notify', 'reject', 'approve_and_reject'] as const;
 export type MessagingDecisionMode = (typeof MESSAGING_DECISION_MODES)[number];
@@ -66,8 +65,8 @@ export const MessagingDecisionSettingsSchema = z.discriminatedUnion('kind', [
 ]);
 export type MessagingDecisionSettings = z.infer<typeof MessagingDecisionSettingsSchema>;
 
-export const MESSAGING_DECISION_OUTCOMES = ['approve', 'reject'] as const;
-export type MessagingDecisionOutcome = (typeof MESSAGING_DECISION_OUTCOMES)[number];
+export const MESSAGING_DECISION_OUTCOMES = CHANNEL_DECISION_OUTCOMES;
+export type MessagingDecisionOutcome = ChannelDecisionOutcome;
 
 export type MessagingDecisionOffer =
   | { readonly kind: 'none' }
@@ -82,7 +81,13 @@ export const MESSAGING_REFUSED_TAP_REASONS = [
 ] as const;
 export type MessagingRefusedTapReason = (typeof MESSAGING_REFUSED_TAP_REASONS)[number];
 
-export const MESSAGING_WEAKNESS_STATEMENT_REVISION = 2;
+export const MESSAGING_WEAKNESS_STATEMENT_REVISIONS = {
+  telegram: 2,
+  'paired-phone': 1,
+} as const satisfies Readonly<Record<MessagingChannelKind, number>>;
+
+export const messagingWeaknessStatementRevision = (kind: MessagingChannelKind): number =>
+  MESSAGING_WEAKNESS_STATEMENT_REVISIONS[kind];
 
 export const MESSAGING_START_CODE_LIFETIME_MILLISECONDS = 600_000;
 export const MESSAGING_POLLING_GAP_MILLISECONDS = 120_000;
@@ -432,6 +437,7 @@ export type PairedPhoneChannelView = {
   readonly lastContactAt: string | null;
   readonly decisionSettings: MessagingDecisionSettings | null;
   readonly passkeyRegistered: boolean;
+  readonly passkeyRegisteredAt: string | null;
 } & (
   | { readonly state: 'active' }
   | { readonly state: 'disconnected'; readonly end: { readonly kind: 'revoked' } }
@@ -463,7 +469,6 @@ export type MessagingDecisionSettingsChangeResult =
         | 'channel_changed'
         | 'weakness_revision_stale'
         | 'not_a_reduction'
-        | 'channel_cannot_decide'
         | 'authentication_required'
         | 'clock_uncertain';
     };
@@ -566,11 +571,7 @@ export type RelayPairingStartOutcome =
       readonly expiresAt: string;
     }
   | {
-      readonly kind:
-        | 'relay_disabled'
-        | 'too_many_phones'
-        | 'link_unavailable'
-        | 'custody_unavailable';
+      readonly kind: 'relay_disabled' | 'too_many_phones' | 'custody_unavailable';
     };
 
 export type RelayPairingView =
@@ -684,25 +685,44 @@ export const mintMessagingStartCode = (
     );
   });
 
-const weaknessStatementBody = [
-  'Telegram decisions are weaker than the CLI.',
-  'A tap proves only that someone with access to your Telegram account tapped.',
-  'Telegram can read these messages.',
-  'Anyone who holds your bot token can read them, block them, send messages as your bot, and may be able to change what a sent message says.',
-  'If Telegram is signed in on the computer where Stendar runs, an AI agent on that computer can tap Approve for you, so Telegram adds no protection.',
-];
+const weaknessStatementBodies: Readonly<Record<MessagingChannelKind, readonly string[]>> = {
+  telegram: [
+    'Telegram decisions are weaker than the CLI.',
+    'A tap proves only that someone with access to your Telegram account tapped.',
+    'Telegram can read these messages.',
+    'Anyone who holds your bot token can read them, block them, send messages as your bot, and may be able to change what a sent message says.',
+    'If Telegram is signed in on the computer where Stendar runs, an AI agent on that computer can tap Approve for you, so Telegram adds no protection.',
+  ],
+  'paired-phone': [
+    'Phone decisions are weaker than the CLI.',
+    'You decide in a browser on the phone, on a page the relay host serves.',
+    'The relay forwards only encrypted frames and cannot read them, but a relay host that serves a hostile page can read what Stendar sends the phone and show you terms that are not the ones Stendar sent.',
+    'An approval needs a signature from the one passkey this phone registered, and the page says a person unlocked it.',
+    'Stendar cannot check that claim, and it cannot tell a passkey the phone holds from one a page made up: the first passkey to register is the one it trusts, so a relay host that serves a hostile page can register its own and approve up to the cap with nobody there.',
+    'Register the passkey yourself as soon as you pair, and check when it was registered with stendar relay devices list.',
+    'A rejection and a stop need no passkey, so anyone holding the unlocked phone, and a hostile page, can reject a proposal or stop everything.',
+  ],
+};
 
-const approveCapStatement = (cap: MessagingApproveCap): string =>
+const approveCapSubjects: Readonly<Record<MessagingChannelKind, string>> = {
+  telegram: 'Telegram',
+  'paired-phone': 'this phone',
+};
+
+const approveCapStatement = (kind: MessagingChannelKind, cap: MessagingApproveCap): string =>
   cap.kind === 'bounded'
-    ? `Approvals from Telegram are limited to ${cap.amount} USD worst-case notional per action.`
-    : 'Approvals from Telegram have no per-action limit.';
+    ? `Approvals from ${approveCapSubjects[kind]} are limited to ${cap.amount} USD worst-case notional per action.`
+    : `Approvals from ${approveCapSubjects[kind]} have no per-action limit.`;
 
-export const messagingWeaknessStatement = (
-  settings: Exclude<MessagingDecisionSettings, { readonly kind: 'notify' }>,
-): string =>
+export const messagingWeaknessStatement = (input: {
+  readonly kind: MessagingChannelKind;
+  readonly settings: Exclude<MessagingDecisionSettings, { readonly kind: 'notify' }>;
+}): string =>
   [
-    ...weaknessStatementBody,
-    ...(settings.kind === 'approve_and_reject' ? [approveCapStatement(settings.cap)] : []),
+    ...weaknessStatementBodies[input.kind],
+    ...(input.settings.kind === 'approve_and_reject'
+      ? [approveCapStatement(input.kind, input.settings.cap)]
+      : []),
   ].join(' ');
 
 const settingsDigestWords = 8;

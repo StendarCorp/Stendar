@@ -41,6 +41,7 @@ import {
   financialNow,
   type FinancialCoordinationDependencies,
   type FinancialNow,
+  type TrustedFinancialNow,
 } from './financial-support.js';
 import { makeProposalCards } from './card-decision.js';
 
@@ -49,24 +50,30 @@ export interface SingleOwnerClockUncertain {
   readonly clock: ClockUncertaintyReport;
 }
 
-export type SingleOwnerWrite<A> = (
+export type SingleOwnerWrite<A, Now extends FinancialNow = FinancialNow> = (
   context: TransactionContext,
   support: {
     readonly recordedAt: string;
     readonly appendAudit: AppendAudit;
-    readonly now: FinancialNow;
+    readonly now: Now;
   },
 ) => A;
 
+interface TrustedTimeWriteRequest<A> {
+  readonly requireTrustedTime: true;
+  readonly write: SingleOwnerWrite<A, TrustedFinancialNow>;
+}
+
+interface AnyTimeWriteRequest<A> {
+  readonly requireTrustedTime: false;
+  readonly write: SingleOwnerWrite<A>;
+}
+
 export interface SingleOwnerWriteRunner {
-  <A>(request: {
-    readonly requireTrustedTime: true;
-    readonly write: SingleOwnerWrite<A>;
-  }): Effect.Effect<A | SingleOwnerClockUncertain, StorageTransactionError>;
-  <A>(request: {
-    readonly requireTrustedTime: false;
-    readonly write: SingleOwnerWrite<A>;
-  }): Effect.Effect<A, StorageTransactionError>;
+  <A>(
+    request: TrustedTimeWriteRequest<A>,
+  ): Effect.Effect<A | SingleOwnerClockUncertain, StorageTransactionError>;
+  <A>(request: AnyTimeWriteRequest<A>): Effect.Effect<A, StorageTransactionError>;
 }
 
 export const makeSingleOwnerWrite = ({
@@ -75,22 +82,25 @@ export const makeSingleOwnerWrite = ({
   clock,
 }: FinancialCoordinationDependencies): SingleOwnerWriteRunner => {
   const appendAudit = financialAuditAppender({ resource, access });
-  function runSingleOwnerWrite<A>(request: {
-    readonly requireTrustedTime: true;
-    readonly write: SingleOwnerWrite<A>;
-  }): Effect.Effect<A | SingleOwnerClockUncertain, StorageTransactionError>;
-  function runSingleOwnerWrite<A>(request: {
-    readonly requireTrustedTime: false;
-    readonly write: SingleOwnerWrite<A>;
-  }): Effect.Effect<A, StorageTransactionError>;
-  function runSingleOwnerWrite<A>(request: {
-    readonly requireTrustedTime: boolean;
-    readonly write: SingleOwnerWrite<A>;
-  }): Effect.Effect<A | SingleOwnerClockUncertain, StorageTransactionError> {
+  function runSingleOwnerWrite<A>(
+    request: TrustedTimeWriteRequest<A>,
+  ): Effect.Effect<A | SingleOwnerClockUncertain, StorageTransactionError>;
+  function runSingleOwnerWrite<A>(
+    request: AnyTimeWriteRequest<A>,
+  ): Effect.Effect<A, StorageTransactionError>;
+  function runSingleOwnerWrite<A>(
+    request: TrustedTimeWriteRequest<A> | AnyTimeWriteRequest<A>,
+  ): Effect.Effect<A | SingleOwnerClockUncertain, StorageTransactionError> {
     return resource.write((context) =>
       Effect.gen(function* () {
         const now = yield* financialNow(context, { clock, access });
-        if (request.requireTrustedTime && now.kind === 'clock_uncertain') {
+        if (!request.requireTrustedTime) {
+          return yield* Effect.try({
+            try: () => request.write(context, { recordedAt: now.recordedAt, appendAudit, now }),
+            catch: asStorageError,
+          });
+        }
+        if (now.kind === 'clock_uncertain') {
           return { kind: 'clock_uncertain', clock: now.clock } satisfies SingleOwnerClockUncertain;
         }
         return yield* Effect.try({

@@ -12,10 +12,7 @@ import {
   type PairedPhoneChannel,
   type RelaySettings,
 } from '@stendar/control/authority/messaging';
-import type {
-  ActivePairedPhoneLink,
-  PairedPhonePrograms,
-} from '@stendar/control/coordination/paired-phone';
+import type { ActivePairedPhoneLink } from '@stendar/control/coordination/paired-phone';
 import { humanId } from '@stendar/control/identity';
 import { StorageTransactionError } from '@stendar/control/resources';
 import {
@@ -44,15 +41,14 @@ import type {
   RelayTransport,
 } from '../../src/adapters/relay-websocket.js';
 import {
-  PAIRING_LINK_MINT_ATTEMPTS,
   PHONE_INITIATIONS_PER_MINUTE,
   PHONE_REQUESTS_PER_MINUTE,
   RELAY_LINK_QUEUE_DEPTH,
   RELAY_RECONNECT_CAP_MILLISECONDS,
   RELAY_TEXT_MAXIMUM_LENGTH,
   makeRelayLinks,
-  mintPairingLink,
   relayReconnectDelay,
+  type PairedPhoneLinkPrograms,
   type RelayLinksDependencies,
 } from '../../src/composition/relay-links.js';
 
@@ -99,8 +95,8 @@ const unused = () => Effect.die(new Error('not used by this test'));
 
 const programsWith = (
   settings: { current: RelaySettings },
-  overrides: Partial<PairedPhonePrograms> = {},
-): PairedPhonePrograms => ({
+  overrides: Partial<PairedPhoneLinkPrograms> = {},
+): PairedPhoneLinkPrograms => ({
   readRelaySettings: () => Effect.sync(() => settings.current),
   readRelayAdmission: () => Effect.succeed({ kind: 'none' }),
   listActiveLinks: () => Effect.succeed([phone]),
@@ -117,13 +113,17 @@ const programsWith = (
   storePairedPhone: () => Effect.succeed({ kind: 'paired', channel: storedPhone() }),
   renamePhone: unused,
   revokePhone: () => Effect.succeed({ kind: 'changed', channel: storedPhone() }),
-  registerPasskey: unused,
   recordContact: () => Effect.void,
   readActiveLink: () => Effect.succeed(phone),
   recoverAtStartup: unused,
   listWaitingProposals: unused,
   readDecisionMaterial: unused,
   listRecentDecisions: unused,
+  beginPasskeyRegistration: unused,
+  registerPasskey: unused,
+  beginDecision: unused,
+  decide: unused,
+  stopFromPhone: unused,
   ...overrides,
 });
 
@@ -208,7 +208,7 @@ const linksWith = (
   options: {
     readonly settings?: RelaySettings;
     readonly random?: () => number;
-    readonly programs?: Partial<PairedPhonePrograms>;
+    readonly programs?: Partial<PairedPhoneLinkPrograms>;
     readonly dependencies?: Partial<RelayLinksDependencies>;
     readonly staticKey?: StaticKey;
   } = {},
@@ -430,28 +430,6 @@ describe('what the relay sends a link', () => {
       'the relay admission secret is missing from custody; run stendar relay enable',
     );
     await Effect.runPromise(Fiber.interrupt(supervised));
-  });
-});
-
-describe('minting a pairing link', () => {
-  it('stops after a bounded number of links that all look like secret material, with a typed failure', async () => {
-    const key = await StaticKey.generate();
-
-    const failure = await Effect.runPromise(
-      Effect.flip(
-        mintPairingLink({
-          relayUrl: 'wss://relay.example.test/0123456789abcdef0123/relay',
-          key,
-          runtimeTokenHash: await hashRelayToken(createRelayToken()),
-          randomBytes: (size) => new Uint8Array(size),
-        }),
-      ),
-    );
-
-    expect(failure).toMatchObject({
-      _tag: 'PairingLinkUnavailable',
-      attempts: PAIRING_LINK_MINT_ATTEMPTS,
-    });
   });
 });
 

@@ -1,16 +1,32 @@
+import {
+  PHONE_STOP_ID_BYTES,
+  PhoneStopIdSchema,
+  type PhoneStopId,
+} from '@stendar/paired-phone-protocol';
+
+export type PasskeyFailureReason = 'unsupported' | 'not-allowed' | 'not-verified';
+
 export type PasskeyCreation =
   | {
       readonly kind: 'created';
       readonly credentialId: string;
-      readonly publicKey: string;
-      readonly algorithm: number;
+      readonly clientDataJSON: string;
+      readonly attestationObject: string;
     }
-  | { readonly kind: 'failed'; readonly reason: 'unsupported' | 'not-allowed' | 'not-verified' };
+  | { readonly kind: 'failed'; readonly reason: PasskeyFailureReason };
+
+export type PasskeyConfirmation =
+  | {
+      readonly kind: 'confirmed';
+      readonly credentialId: string;
+      readonly clientDataJSON: string;
+      readonly authenticatorData: string;
+      readonly signature: string;
+    }
+  | { readonly kind: 'failed'; readonly reason: PasskeyFailureReason };
 
 const USER_VERIFIED_FLAG = 0x04;
 const FLAGS_OFFSET = 32;
-const ES256 = -7;
-const RS256 = -257;
 
 const PASSKEY_USER_ID_BYTES = 16;
 
@@ -28,30 +44,54 @@ const fromBase64url = (text: string): Uint8Array<ArrayBuffer> =>
 export const newPasskeyUserId = (): string =>
   base64url(crypto.getRandomValues(new Uint8Array(PASSKEY_USER_ID_BYTES)));
 
+export const newPhoneStopId = (): PhoneStopId =>
+  PhoneStopIdSchema.parse(base64url(crypto.getRandomValues(new Uint8Array(PHONE_STOP_ID_BYTES))));
+
 const failed = (
-  reason: Extract<PasskeyCreation, { kind: 'failed' }>['reason'],
-): PasskeyCreation => ({
+  reason: PasskeyFailureReason,
+): { readonly kind: 'failed'; readonly reason: PasskeyFailureReason } => ({
   kind: 'failed',
   reason,
 });
 
-export const createPasskey = async (userId: string): Promise<PasskeyCreation> => {
+const verifiedUser = (authenticatorData: ArrayBuffer): boolean =>
+  ((new Uint8Array(authenticatorData)[FLAGS_OFFSET] ?? 0) & USER_VERIFIED_FLAG) !== 0;
+
+const asked = async (
+  ask: () => Promise<Credential | null>,
+): Promise<
+  | { readonly kind: 'answered'; readonly credential: Credential | null }
+  | { readonly kind: 'failed'; readonly reason: PasskeyFailureReason }
+> => {
   if (typeof PublicKeyCredential === 'undefined') return failed('unsupported');
-  let credential: Credential | null;
   try {
-    credential = await navigator.credentials.create({
+    return { kind: 'answered', credential: await ask() };
+  } catch (cause) {
+    if (cause instanceof DOMException && cause.name === 'NotSupportedError') {
+      return failed('unsupported');
+    }
+    if (cause instanceof DOMException) return failed('not-allowed');
+    throw cause;
+  }
+};
+
+export const createPasskey = async (input: {
+  readonly userId: string;
+  readonly challenge: string;
+  readonly relyingPartyId: string;
+  readonly algorithm: number;
+}): Promise<PasskeyCreation> => {
+  const answer = await asked(() =>
+    navigator.credentials.create({
       publicKey: {
-        rp: { name: 'Stendar' },
+        rp: { name: 'Stendar', id: input.relyingPartyId },
         user: {
-          id: fromBase64url(userId),
+          id: fromBase64url(input.userId),
           name: 'Stendar paired phone',
           displayName: 'Stendar paired phone',
         },
-        challenge: crypto.getRandomValues(new Uint8Array(32)),
-        pubKeyCredParams: [
-          { type: 'public-key', alg: ES256 },
-          { type: 'public-key', alg: RS256 },
-        ],
+        challenge: fromBase64url(input.challenge),
+        pubKeyCredParams: [{ type: 'public-key', alg: input.algorithm }],
         authenticatorSelection: {
           authenticatorAttachment: 'platform',
           residentKey: 'preferred',
@@ -60,14 +100,10 @@ export const createPasskey = async (userId: string): Promise<PasskeyCreation> =>
         attestation: 'none',
         timeout: 120_000,
       },
-    });
-  } catch (cause) {
-    if (cause instanceof DOMException && cause.name === 'NotSupportedError') {
-      return failed('unsupported');
-    }
-    if (cause instanceof DOMException) return failed('not-allowed');
-    throw cause;
-  }
+    }),
+  );
+  if (answer.kind === 'failed') return answer;
+  const { credential } = answer;
   if (
     !(credential instanceof PublicKeyCredential) ||
     !(credential.response instanceof AuthenticatorAttestationResponse)
@@ -75,14 +111,46 @@ export const createPasskey = async (userId: string): Promise<PasskeyCreation> =>
     return failed('not-allowed');
   }
   const { response } = credential;
-  const flags = new Uint8Array(response.getAuthenticatorData())[FLAGS_OFFSET] ?? 0;
-  if ((flags & USER_VERIFIED_FLAG) === 0) return failed('not-verified');
-  const publicKey = response.getPublicKey();
-  if (publicKey === null) return failed('unsupported');
+  if (!verifiedUser(response.getAuthenticatorData())) return failed('not-verified');
   return {
     kind: 'created',
     credentialId: base64url(credential.rawId),
-    publicKey: base64url(publicKey),
-    algorithm: response.getPublicKeyAlgorithm(),
+    clientDataJSON: base64url(response.clientDataJSON),
+    attestationObject: base64url(response.attestationObject),
+  };
+};
+
+export const confirmWithPasskey = async (input: {
+  readonly credentialId: string;
+  readonly challenge: string;
+  readonly relyingPartyId: string;
+}): Promise<PasskeyConfirmation> => {
+  const answer = await asked(() =>
+    navigator.credentials.get({
+      publicKey: {
+        rpId: input.relyingPartyId,
+        challenge: fromBase64url(input.challenge),
+        allowCredentials: [{ type: 'public-key', id: fromBase64url(input.credentialId) }],
+        userVerification: 'required',
+        timeout: 120_000,
+      },
+    }),
+  );
+  if (answer.kind === 'failed') return answer;
+  const { credential } = answer;
+  if (
+    !(credential instanceof PublicKeyCredential) ||
+    !(credential.response instanceof AuthenticatorAssertionResponse)
+  ) {
+    return failed('not-allowed');
+  }
+  const { response } = credential;
+  if (!verifiedUser(response.authenticatorData)) return failed('not-verified');
+  return {
+    kind: 'confirmed',
+    credentialId: base64url(credential.rawId),
+    clientDataJSON: base64url(response.clientDataJSON),
+    authenticatorData: base64url(response.authenticatorData),
+    signature: base64url(response.signature),
   };
 };

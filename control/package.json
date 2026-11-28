@@ -310,6 +310,10 @@
       "types": "./dist/coordination/paired-phone.d.ts",
       "import": "./dist/coordination/paired-phone.js"
     },
+    "./coordination/paired-phone-decision": {
+      "types": "./dist/coordination/paired-phone-decision.d.ts",
+      "import": "./dist/coordination/paired-phone-decision.js"
+    },
     "./coordination/outcome-recording": {
       "types": "./dist/coordination/outcome-recording.d.ts",
       "import": "./dist/coordination/outcome-recording.js"

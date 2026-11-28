@@ -24,8 +24,9 @@ import {
 } from '../../resources/index.js';
 import { readActiveRouteForSelector } from '../assembly.js';
 import {
-  MESSAGING_DECIDING_CHANNEL_KINDS,
+  MESSAGING_REFERENCE_CHANNEL_KINDS,
   MessagingChannelIdSchema,
+  PairedPhoneNameSchema,
   MessagingReferenceIdSchema,
 } from '../messaging/index.js';
 import {
@@ -127,14 +128,16 @@ export const PROPOSAL_DECISION_PERSISTENCE_DEFINITIONS = [
       `proof_kind TEXT NOT NULL CHECK (proof_kind IN (${sqlList(PROPOSAL_DECISION_PROOF_KINDS)}))`,
       `session_id TEXT CHECK (session_id IS NULL OR ${generatedIdCheck('session_id', 'hse')})`,
       `messaging_channel_id TEXT CHECK (messaging_channel_id IS NULL OR ${generatedIdCheck('messaging_channel_id', 'mch')})`,
-      `channel_kind TEXT CHECK (channel_kind IS NULL OR channel_kind IN (${sqlList(MESSAGING_DECIDING_CHANNEL_KINDS)}))`,
+      `channel_kind TEXT CHECK (channel_kind IS NULL OR channel_kind IN (${sqlList(MESSAGING_REFERENCE_CHANNEL_KINDS)}))`,
       `reference_id TEXT CHECK (reference_id IS NULL OR ${generatedIdCheck('reference_id', 'mrf')})`,
+      'phone_name TEXT CHECK (phone_name IS NULL OR length(phone_name) BETWEEN 1 AND 64)',
+      'passkey_credential_id TEXT CHECK (passkey_credential_id IS NULL OR length(passkey_credential_id) BETWEEN 2 AND 1366)',
       `method_class TEXT NOT NULL CHECK (method_class IN (${sqlList(METHOD_CLASSES)}))`,
       `pinned_policy_revision INTEGER CHECK (pinned_policy_revision IS NULL OR ${positiveIntegerCheck('pinned_policy_revision')})`,
       `approval_valid_until TEXT CHECK (approval_valid_until IS NULL OR ${timestampCheck('approval_valid_until')})`,
       "approval_no_expiry INTEGER NOT NULL CHECK (typeof(approval_no_expiry) = 'integer' AND approval_no_expiry IN (0, 1))",
       `recorded_at TEXT NOT NULL CHECK ${timestampCheck('recorded_at')}`,
-      `CHECK ((proof_kind = 'session' AND session_id IS NOT NULL AND messaging_channel_id IS NULL AND channel_kind IS NULL AND reference_id IS NULL AND method_class IN (${sqlList(SESSION_METHOD_CLASSES)})) OR (proof_kind = 'messaging' AND session_id IS NULL AND messaging_channel_id IS NOT NULL AND channel_kind IS NOT NULL AND reference_id IS NOT NULL AND method_class = 'messaging-activation'))`,
+      `CHECK ((proof_kind = 'session' AND session_id IS NOT NULL AND messaging_channel_id IS NULL AND channel_kind IS NULL AND reference_id IS NULL AND phone_name IS NULL AND passkey_credential_id IS NULL AND method_class IN (${sqlList(SESSION_METHOD_CLASSES)})) OR (proof_kind = 'messaging' AND session_id IS NULL AND messaging_channel_id IS NOT NULL AND channel_kind IS NOT NULL AND reference_id IS NOT NULL AND phone_name IS NULL AND passkey_credential_id IS NULL AND method_class = 'messaging-activation') OR (proof_kind = 'paired_device' AND session_id IS NULL AND messaging_channel_id IS NOT NULL AND channel_kind IS NULL AND reference_id IS NULL AND phone_name IS NOT NULL AND (passkey_credential_id IS NOT NULL OR outcome = 'rejected') AND method_class = 'paired-device'))`,
       "CHECK ((outcome = 'approved_once' AND ((approval_valid_until IS NOT NULL) + (approval_no_expiry = 1)) = 1) OR (outcome <> 'approved_once' AND approval_valid_until IS NULL AND pinned_policy_revision IS NULL AND approval_no_expiry = 0))",
     ].join(', ')})`,
   },
@@ -477,7 +480,7 @@ export const proposalAssignmentEverExisted = (
   ).length === 1;
 
 const decisionColumns =
-  'action_id, outcome, action_version, plan_digest, material_digest, assignment_version, decision_epoch, human_id, proof_kind, session_id, messaging_channel_id, channel_kind, reference_id, method_class, pinned_policy_revision, approval_valid_until, approval_no_expiry, recorded_at';
+  'action_id, outcome, action_version, plan_digest, material_digest, assignment_version, decision_epoch, human_id, proof_kind, session_id, messaging_channel_id, channel_kind, reference_id, phone_name, passkey_credential_id, method_class, pinned_policy_revision, approval_valid_until, approval_no_expiry, recorded_at';
 
 const StoredProofSchema = z.discriminatedUnion('proof_kind', [
   z.object({
@@ -486,28 +489,54 @@ const StoredProofSchema = z.discriminatedUnion('proof_kind', [
     messaging_channel_id: z.null(),
     channel_kind: z.null(),
     reference_id: z.null(),
+    phone_name: z.null(),
+    passkey_credential_id: z.null(),
     method_class: z.enum(SESSION_METHOD_CLASSES),
   }),
   z.object({
     proof_kind: z.literal('messaging'),
     session_id: z.null(),
     messaging_channel_id: MessagingChannelIdSchema,
-    channel_kind: z.enum(MESSAGING_DECIDING_CHANNEL_KINDS),
+    channel_kind: z.enum(MESSAGING_REFERENCE_CHANNEL_KINDS),
     reference_id: MessagingReferenceIdSchema,
+    phone_name: z.null(),
+    passkey_credential_id: z.null(),
     method_class: z.literal('messaging-activation'),
+  }),
+  z.object({
+    proof_kind: z.literal('paired_device'),
+    session_id: z.null(),
+    messaging_channel_id: MessagingChannelIdSchema,
+    channel_kind: z.null(),
+    reference_id: z.null(),
+    phone_name: PairedPhoneNameSchema,
+    passkey_credential_id: z.string().min(2).max(1_366).nullable(),
+    method_class: z.literal('paired-device'),
   }),
 ]);
 
-const storedProof = (stored: z.infer<typeof StoredProofSchema>): ProposalDecisionProof =>
-  stored.proof_kind === 'session'
-    ? { kind: 'session', sessionId: stored.session_id, methodClass: stored.method_class }
-    : {
+const storedProof = (stored: z.infer<typeof StoredProofSchema>): ProposalDecisionProof => {
+  switch (stored.proof_kind) {
+    case 'session':
+      return { kind: 'session', sessionId: stored.session_id, methodClass: stored.method_class };
+    case 'messaging':
+      return {
         kind: 'messaging',
         messagingChannelId: stored.messaging_channel_id,
         channelKind: stored.channel_kind,
         referenceId: stored.reference_id,
         methodClass: stored.method_class,
       };
+    case 'paired_device':
+      return {
+        kind: 'paired_device',
+        messagingChannelId: stored.messaging_channel_id,
+        phoneName: stored.phone_name,
+        passkeyCredentialId: stored.passkey_credential_id,
+        methodClass: stored.method_class,
+      };
+  }
+};
 
 const StoredDecisionSchema = z
   .object({
@@ -672,6 +701,35 @@ const recordCardDecision = (
   );
 };
 
+type StoredProofParameters = readonly [
+  sessionId: string | null,
+  messagingChannelId: string | null,
+  channelKind: string | null,
+  referenceId: string | null,
+  phoneName: string | null,
+  passkeyCredentialId: string | null,
+];
+
+const storedProofParameters = (
+  proof: Exclude<ProposalDecisionProof, { readonly kind: 'agent_app_card' }>,
+): StoredProofParameters => {
+  switch (proof.kind) {
+    case 'session':
+      return [proof.sessionId, null, null, null, null, null];
+    case 'messaging':
+      return [null, proof.messagingChannelId, proof.channelKind, proof.referenceId, null, null];
+    case 'paired_device':
+      return [
+        null,
+        proof.messagingChannelId,
+        null,
+        null,
+        proof.phoneName,
+        proof.passkeyCredentialId,
+      ];
+  }
+};
+
 export const recordProposalDecision = (
   context: TransactionContext,
   input: { readonly access: ProposalPersistenceAccess; readonly decision: ProposalDecision },
@@ -681,17 +739,7 @@ export const recordProposalDecision = (
     recordCardDecision(context, input.access, { ...decision, proof: decision.proof });
     return;
   }
-  const proof =
-    decision.proof.kind === 'session'
-      ? { sessionId: decision.proof.sessionId, messaging: [null, null, null] }
-      : {
-          sessionId: null,
-          messaging: [
-            decision.proof.messagingChannelId,
-            decision.proof.channelKind,
-            decision.proof.referenceId,
-          ],
-        };
+  const proof = storedProofParameters(decision.proof);
   const approval =
     decision.outcome === 'approved_once'
       ? {
@@ -702,7 +750,7 @@ export const recordProposalDecision = (
       : { pinnedPolicyRevision: null, validUntil: null, noExpiry: 0 };
   input.access.execute(
     context,
-    `INSERT INTO ${decisionsTable} (${decisionColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO ${decisionsTable} (${decisionColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       decision.actionId,
       decision.outcome,
@@ -713,8 +761,7 @@ export const recordProposalDecision = (
       decision.decisionEpoch,
       decision.humanId,
       decision.proof.kind,
-      proof.sessionId,
-      ...proof.messaging,
+      ...proof,
       decision.proof.methodClass,
       approval.pinnedPolicyRevision,
       approval.validUntil,

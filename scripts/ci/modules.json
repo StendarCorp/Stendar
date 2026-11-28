@@ -814,7 +814,8 @@
         "control/tests/dispatcher-secret-input.test.ts",
         "control/tests/secret-material-paths.test.ts",
         "control/tests/decision-material-rows.test.ts",
-        "control/tests/relay-wire.test.ts"
+        "control/tests/relay-wire.test.ts",
+        "control/tests/webauthn.test.ts"
       ]
     },
     {

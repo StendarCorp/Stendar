@@ -434,6 +434,12 @@ const proofEvidence = (proof: ProposalDecisionProof) => {
       return {};
     case 'messaging':
       return { channelKind: proof.channelKind, messagingChannelId: proof.messagingChannelId };
+    case 'paired_device':
+      return {
+        messagingChannelId: proof.messagingChannelId,
+        phoneName: proof.phoneName,
+        passkeyCredentialId: proof.passkeyCredentialId,
+      };
     case 'agent_app_card':
       return {
         credentialId: proof.credentialId,

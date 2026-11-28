@@ -6,7 +6,12 @@ import { Command } from 'commander';
 import { Effect } from 'effect';
 import { decodeQR } from 'qr/decode.js';
 import { describe, expect, it } from 'vitest';
-import { MessagingChannelIdSchema } from '@stendar/control/authority/messaging';
+import {
+  MessagingChannelIdSchema,
+  MessagingDecisionSettingsSchema,
+  type MessagingDecisionSettings,
+} from '@stendar/control/authority/messaging';
+import { PAIRING_LINK_MAXIMUM_LENGTH } from '@stendar/control/contracts';
 import { Secret } from '@stendar/control/resources';
 import type { ConsentOutcome } from '../src/integration/consent-prompt.js';
 import { registerCuratedCommands } from '../src/integration/curated.js';
@@ -57,6 +62,10 @@ const relayWorld = (options: {
   const calls: Call[] = [];
   const events: string[] = [];
   const questions: string[] = [];
+  const challenges: {
+    readonly operation: string;
+    readonly materialVersions: Readonly<Record<string, number>>;
+  }[] = [];
   const admissionReads: { readonly fd: number | undefined; readonly kind: string }[] = [];
   const stdout = capture();
   const stderr = capture();
@@ -66,10 +75,12 @@ const relayWorld = (options: {
     session: { humanId: 'human-1', sessionId: 'session-1', runtimeInstanceId: 'runtime-1' },
     lastRequestId: () => `req_${'1'.repeat(32)}`,
     capabilities: async () => ({ kind: 'capabilities' }),
-    beginFreshChallenge: () => Promise.reject(new Error('relay commands begin no challenge')),
-    decisionSignature: () => {
-      throw new Error('relay commands sign no challenge');
+    beginFreshChallenge: async (operation, materialVersions) => {
+      challenges.push({ operation, materialVersions });
+      events.push(`challenge:${operation}`);
+      return { kind: 'challenge', challengeId: 'challenge-1', challenge: 'AAAA' };
     },
+    decisionSignature: (input) => `signed-${input.challengeId}-${input.operation}`,
     sessionProof: () => {
       throw new Error('relay commands build no session proof');
     },
@@ -122,6 +133,7 @@ const relayWorld = (options: {
   };
   return {
     calls,
+    challenges,
     events,
     questions,
     admissionReads,
@@ -311,6 +323,20 @@ describe('stendar relay pair', () => {
     expect(exitCode).toBe(2);
     expect(operations(world.calls)).toEqual(['relay.pairing.start']);
     expect(lines(world.stdout())).toEqual([{ kind: 'relay_disabled' }]);
+  });
+
+  it('shows a QR code of the longest link that a pairing start may answer, on a terminal wide enough for it', async () => {
+    const prefix = 'https://relay.example.test/#';
+    const longest = `${prefix}${'P'.repeat(PAIRING_LINK_MAXIMUM_LENGTH - prefix.length)}`;
+    const world = pairWith({
+      answers: { 'relay.pairing.start': { ...started, link: longest } },
+      pairingReads: [awaiting],
+      answer: 'confirmed',
+      terminalColumns: 400,
+    });
+
+    expect(await world.run(pair)).toBe(0);
+    expect(shownQr(world.stderr())).toBe(longest);
   });
 
   it('shows only the link when stderr is not a terminal wide enough for the QR code', async () => {
@@ -511,6 +537,139 @@ describe('stendar relay devices', () => {
   });
 });
 
+const phoneDecisions = (
+  settings: Parameters<typeof decisionsCommand>[0],
+  options: {
+    readonly answer?: ConsentOutcome;
+    readonly interactive?: boolean;
+    readonly acceptWeakness?: boolean;
+    readonly state?: string;
+    readonly current?: unknown;
+    readonly changed?: unknown;
+  } = {},
+) => {
+  const world = relayWorld({
+    ...(options.answer === undefined ? {} : { answer: options.answer }),
+    ...(options.interactive === undefined ? {} : { interactive: options.interactive }),
+    answers: {
+      'messaging.channels.read': {
+        kind: 'channels',
+        channels: [
+          {
+            channelId,
+            channelKind: 'paired-phone',
+            state: options.state ?? 'active',
+            name: 'Ada phone',
+            version: 4,
+            decisionSettings: options.current ?? { kind: 'notify' },
+          },
+        ],
+      },
+      'messaging.channel.decision-settings.change': options.changed ?? {
+        kind: 'changed',
+        channelId,
+        version: 5,
+      },
+      'messaging.channel.decision-settings.reduce': { kind: 'changed', channelId, version: 5 },
+    },
+  });
+  return {
+    world,
+    run: () =>
+      world.run(decisionsCommand(settings, { acceptWeakness: options.acceptWeakness ?? false })),
+  };
+};
+
+const decisionsCommand = (
+  settings: MessagingDecisionSettings,
+  options: { readonly acceptWeakness: boolean },
+): RelayCommand => ({
+  kind: 'relay-devices-decisions',
+  channelId,
+  settings,
+  acceptWeakness: options.acceptWeakness,
+  confirmedNoLimit: new Set(),
+});
+
+const approveUpTo = (amount: string): MessagingDecisionSettings =>
+  MessagingDecisionSettingsSchema.parse({
+    kind: 'approve_and_reject',
+    cap: { kind: 'bounded', amount },
+  });
+
+describe('stendar relay devices decisions', () => {
+  it("turns a phone's approvals on behind the phone weakness statement and a fresh signed challenge", async () => {
+    const asked = phoneDecisions(approveUpTo('100'), { answer: 'confirmed' });
+
+    expect(await asked.run()).toBe(0);
+    expect(asked.world.questions.join(' ')).toContain(
+      'a relay host that serves a hostile page can register its own and approve up to the cap',
+    );
+    expect(asked.world.questions.join(' ')).toContain(
+      'Approvals from this phone are limited to 100 USD worst-case notional per action.',
+    );
+    expect(asked.world.questions.join(' ')).not.toContain('Telegram');
+    expect(asked.world.challenges.map((entry) => entry.operation)).toEqual([
+      'messaging.channel.decision-settings.change',
+    ]);
+    expect(asked.world.calls.at(-1)).toEqual({
+      operationId: 'messaging.channel.decision-settings.change',
+      input: {
+        channelId,
+        expectedVersion: 4,
+        settings: approveUpTo('100'),
+        weaknessRevision: 1,
+        challengeId: 'challenge-1',
+        signature: 'signed-challenge-1-messaging.channel.decision-settings.change',
+      },
+    });
+    expect(lines(asked.world.stdout())).toEqual([{ kind: 'changed', channelId, version: 5 }]);
+  });
+
+  it('changes nothing when the person turns the statement down', async () => {
+    const asked = phoneDecisions(approveUpTo('100'), { answer: 'declined' });
+
+    expect(await asked.run()).toBe(2);
+    expect(lines(asked.world.stdout())).toEqual([{ kind: 'declined' }]);
+    expect(operations(asked.world.calls)).toEqual(['messaging.channels.read']);
+  });
+
+  it('refuses to accept the statement for the person when no terminal can show it', async () => {
+    const asked = phoneDecisions(approveUpTo('100'), { interactive: false });
+
+    expect(await asked.run()).toBe(2);
+    expect(asked.world.stderr()).toContain('Phone decisions are weaker than the CLI.');
+    expect(lines(asked.world.stdout())).toEqual([
+      { kind: 'command-failed', code: 'WEAKNESS_CONFIRMATION_REQUIRED' },
+    ]);
+    expect(operations(asked.world.calls)).toEqual(['messaging.channels.read']);
+  });
+
+  it('lowers a phone back to notify through the reduce operation, with no statement to accept', async () => {
+    const asked = phoneDecisions(
+      { kind: 'notify' },
+      { current: { kind: 'approve_and_reject', cap: { kind: 'bounded', amount: '100' } } },
+    );
+
+    expect(await asked.run()).toBe(0);
+    expect(asked.world.questions).toEqual([]);
+    expect(operations(asked.world.calls)).toEqual([
+      'messaging.channels.read',
+      'messaging.channel.decision-settings.reduce',
+    ]);
+  });
+
+  it('changes nothing when that channel is no active phone of this Stendar', async () => {
+    const asked = phoneDecisions(approveUpTo('100'), { state: 'disconnected' });
+
+    expect(await asked.run()).toBe(2);
+    expect(lines(asked.world.stdout())).toEqual([
+      { kind: 'command-failed', code: 'NO_ACTIVE_PHONE' },
+    ]);
+    expect(operations(asked.world.calls)).toEqual(['messaging.channels.read']);
+  });
+});
+
 const parsed = (argv: readonly string[]) => {
   const commands: { readonly command: RelayCommand; readonly secretFd?: number | undefined }[] = [];
   const program = new Command();
@@ -575,6 +734,36 @@ describe('stendar relay command line', () => {
       { kind: 'relay-devices-rename', channelId, name: 'Work phone' },
     ],
     [['relay', 'devices', 'revoke', channelId], { kind: 'relay-devices-revoke', channelId }],
+    [
+      [
+        'relay',
+        'devices',
+        'decisions',
+        channelId,
+        '--mode',
+        'approve-and-reject',
+        '--cap',
+        '100',
+        '--accept-weakness',
+      ],
+      {
+        kind: 'relay-devices-decisions',
+        channelId,
+        settings: { kind: 'approve_and_reject', cap: { kind: 'bounded', amount: '100' } },
+        acceptWeakness: true,
+        confirmedNoLimit: new Set(),
+      },
+    ],
+    [
+      ['relay', 'devices', 'decisions', channelId, '--mode', 'reject'],
+      {
+        kind: 'relay-devices-decisions',
+        channelId,
+        settings: { kind: 'reject' },
+        acceptWeakness: false,
+        confirmedNoLimit: new Set(),
+      },
+    ],
   ] as const)('parses %j', async (argv, command) => {
     const world = parsed(argv);
     await world.parse();

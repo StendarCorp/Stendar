@@ -1,6 +1,6 @@
 # @stendar/phone-page
 
-Private package that builds the static web page the relay serves to a paired phone. The page pairs the phone with Stendar through the relay, registers a passkey for the phone, and lists the proposals that wait for the person's decision with their terms. It shows no decision buttons.
+Private package that builds the static web page the relay serves to a paired phone. The page pairs the phone with Stendar through the relay, registers a passkey for the phone, lists the proposals that wait for the person's decision with their terms, decides the one it opens, and stops everything.
 
 The page talks to Stendar only inside the end-to-end channel of [`@stendar/relay-channel`](../../harness/relay-channel/README.md), with the messages of [`@stendar/paired-phone-protocol`](../../harness/paired-phone-protocol/README.md). The relay sees only sealed frames.
 
@@ -63,15 +63,21 @@ When the browser cleared the page storage, or the page holds a record that it ca
 
 ## Passkey
 
-The paired page offers to register a passkey while it is connected to Stendar. It asks for a platform authenticator with user verification required, prefers a discoverable credential, and asks for no attestation. It accepts ES256 or RS256. It sends Stendar the passkey only when the authenticator data says the phone verified the person. The message carries the credential ID, the public key as base64url DER `SubjectPublicKeyInfo`, the COSE algorithm, and the page origin. Stendar checks that origin against its relay page URL. Every attempt uses the stored user ID, so a retry replaces the phone's earlier passkey for this page instead of adding another.
+The paired page offers to register a passkey while it is connected to Stendar. It asks Stendar for the registration challenge first, then asks for a platform authenticator with user verification required, prefers a discoverable credential, asks for no attestation, and takes ES256 only. It sends Stendar the passkey only when the authenticator data says the phone verified the person. The message carries the challenge ID, the credential ID, the client data and the attestation object, and Stendar reads the public key, the origin and the user-verification flag out of those signed bytes rather than from anything the page says about itself. Every attempt uses the stored user ID, so a retry replaces the phone's earlier passkey for this page instead of adding another.
 
 Stendar keeps one passkey for each phone and refuses a second one with `passkey-already-registered`. On that refusal the page offers no retry, because another attempt would replace the phone's credential again and still be refused. It tells the person to revoke the phone and pair again instead. When Stendar does not answer within the request deadline, the page says Stendar may have stored the passkey anyway and that a retry will say so.
 
 ## Waiting proposals
 
-The paired page lists the waiting proposals by title and expiry. Opening one reads its decision material and shows the rows that `stendar proposals decide` shows, in the same order and with the same escaping. Both renderers take the rows and the escaping from `@stendar/control/contracts/decision-material`, so neither can drift from the other. Each character outside printable ASCII shows as its `\u` code, so a look-alike or a direction override cannot pass for another character. The terminal shortens a long value to fit its columns; the page shows it in full. The page tells the person to decide at the terminal or in their agent's app.
+The paired page lists the waiting proposals by title and expiry. Opening one reads its decision material and shows the rows that `stendar proposals decide` shows, in the same order and with the same escaping. Both renderers take the rows and the escaping from `@stendar/control/contracts/decision-material`, so neither can drift from the other. Each character outside printable ASCII shows as its `\u` code, so a look-alike or a direction override cannot pass for another character. The terminal shortens a long value to fit its columns; the page shows it in full.
 
 When Stendar refuses the list, the page says that Stendar could not list the waiting proposals. Only a `not-found` answer means that a proposal no longer waits. Any other refusal says that Stendar could not read the proposal, and the person can try again.
+
+## Decisions and the emergency stop
+
+A proposal the page opens carries Approve and Reject, and the page asks Stendar for a challenge for that action and outcome before either. For an approval it signs the challenge with the phone's passkey and sends the assertion; Approve stays disabled while the phone holds no passkey, and the page says what registering one is for. For a rejection it sends the challenge back with no assertion, so a phone with no passkey still rejects. The page names what Stendar refused: the settings or the amount, a confirmation that ran out, a proposal that moved on, a clock Stendar does not trust, or an assertion Stendar did not accept.
+
+Emergency stop asks once and then stops everything, on the phone's key alone. The page says how many actions Stendar cancelled and names `stendar emergency resume` as the way back.
 
 ## Browser support
 
