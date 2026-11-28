@@ -406,7 +406,7 @@ type FollowedPairing =
   | { readonly kind: 'paired'; readonly channelId: MessagingChannelId }
   | { readonly kind: 'malformed' }
   | { readonly kind: 'ended'; readonly result: RecordValue }
-  | { readonly kind: 'expired' };
+  | { readonly kind: 'expired'; readonly unsettled: boolean };
 
 type ShownCode = Pick<
   Extract<RelayPairingView, { readonly kind: 'awaiting_code' }>,
@@ -470,7 +470,7 @@ const follow = (
         left > 0 ? Math.max(1, Math.min(pairingReadMilliseconds, left)) : pairingReadMilliseconds,
       );
     }
-    return { kind: 'expired' as const };
+    return { kind: 'expired' as const, unsettled: open };
   });
 
 const cancelled = (
@@ -513,8 +513,15 @@ const pair = (
     showLink(runtime, link, expiresAt);
     const followed = yield* exitingOnTermination(follow(runtime, pairingId, Date.parse(expiresAt)));
     switch (followed.kind) {
-      case 'expired':
-        return yield* cancelled(runtime, pairingId, 'pairing-expired');
+      case 'expired': {
+        const exitCode = yield* cancelled(runtime, pairingId, 'pairing-expired');
+        if (followed.unsettled) {
+          runtime.stderr.write(
+            `Stendar did not say how the pairing ended. Run \`stendar relay devices list\`, and if it lists a phone named ${command.name} that you did not pair, revoke it.\n`,
+          );
+        }
+        return exitCode;
+      }
       case 'ended':
         line(
           runtime,

@@ -750,11 +750,13 @@ describe('entering the terminal code on the phone', () => {
   it('shows the pairing as finishing until the revoke of a stored phone settles, then ends it as phone_kept when the revoke failed', async () => {
     const revoking = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
+    let revokes = 0;
     const { links, connections, supervised } = linksWith({
       programs: {
         listActiveLinks: () => Effect.succeed([]),
         revokePhone: () =>
           Effect.promise(async () => {
+            revokes += 1;
             revoking.resolve();
             await release.promise;
           }).pipe(
@@ -773,6 +775,41 @@ describe('entering the terminal code on the phone', () => {
     expect(whileRevoking).toMatchObject({ kind: 'finishing' });
     await vi.waitFor(async () => {
       await expect(pairing.read()).resolves.toMatchObject({ kind: 'ended', reason: 'phone_kept' });
+    });
+    expect(revokes).toBe(1);
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('keeps a pairing whose phone Stendar is storing readable while later pairings replace it, and ends it once the store settles', async () => {
+    const storing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { links, connections, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () => Effect.succeed([]),
+        storePairedPhone: () =>
+          Effect.promise(async () => {
+            storing.resolve();
+            await release.promise;
+            return { kind: 'paired', channel: storedPhone() } as const;
+          }),
+      },
+    });
+    const pairing = await pairToCode(links, connections);
+
+    await pairing.enter(pairing.code);
+    await storing.promise;
+    for (let started = 0; started < 17; started += 1) {
+      const next = await Effect.runPromise(
+        links.startPairing({ humanId: owner, name: PairedPhoneNameSchema.parse('Ada phone') }),
+      );
+      expect(next.kind).toBe('started');
+    }
+    const whileStoring = await pairing.read();
+    release.resolve();
+
+    expect(whileStoring).toMatchObject({ kind: 'finishing' });
+    await vi.waitFor(async () => {
+      await expect(pairing.read()).resolves.toMatchObject({ kind: 'ended' });
     });
     await Effect.runPromise(Fiber.interrupt(supervised));
   });

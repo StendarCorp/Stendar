@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MessagingChannelIdSchema,
   MessagingDecisionSettingsSchema,
+  RELAY_PAIRING_CONFIRM_HANDSHAKE_MILLISECONDS,
   type MessagingDecisionSettings,
 } from '@stendar/control/authority/messaging';
 import { PAIRING_LINK_MAXIMUM_LENGTH } from '@stendar/control/contracts';
@@ -137,6 +138,7 @@ const relayWorld = (options: {
     events,
     questions,
     admissionReads,
+    now: () => now,
     stdout: stdout.value,
     stderr: stderr.value,
     run: (command: RelayCommand) => Effect.runPromise(runRelayCommand(command, runtime)),
@@ -375,6 +377,25 @@ describe('stendar relay pair', () => {
       pairingId,
       reason: 'phone_kept',
     });
+  });
+
+  it('stops reading a minute after the pairing expiry when the daemon never finishes, and tells the person to check the stored phones', async () => {
+    const finishing = { kind: 'finishing', pairingId, expiresAt };
+    const world = pairWith({
+      pairingReads: [awaiting(3), ...Array.from({ length: 1_000 }, () => finishing)],
+      answers: { 'relay.pairing.cancel': { kind: 'not_open' } },
+    });
+
+    const exitCode = await world.run(pair);
+
+    expect(exitCode).toBe(2);
+    expect(world.now()).toBe(
+      Date.parse(expiresAt) + 2 * RELAY_PAIRING_CONFIRM_HANDSHAKE_MILLISECONDS,
+    );
+    expect(lines(world.stdout()).at(-1)).toEqual({ kind: 'pairing-expired', cancelled: false });
+    expect(world.stderr()).toContain(
+      'Run `stendar relay devices list`, and if it lists a phone named Ada phone that you did not pair, revoke it.',
+    );
   });
 
   it('cancels the pairing when no phone joins before the code expires', async () => {
