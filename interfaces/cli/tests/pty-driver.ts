@@ -80,7 +80,6 @@ export interface PtyRun {
   readonly terminalModeAfterExit?: string;
 }
 
-export const naturalExit = 'natural';
 export const harnessTerminalQuietMilliseconds = 500;
 
 export const releasedByVariable = 'STENDAR_HARNESS_RELEASED_BY';

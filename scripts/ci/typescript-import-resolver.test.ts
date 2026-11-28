@@ -64,7 +64,7 @@ const resolver = createTypeScriptImportResolver({ repoRoot: ${JSON.stringify(roo
 const names = resolver.implementedFunctionExportNames('packages/alpha/tests/write.ts');
 if (!names.has('writeRecord')) {
   process.stderr.write('missing export ' + JSON.stringify([...names]) + '\\n');
-  process.exit(2);
+  process.exitCode = 2;
 }
 `;
     const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
@@ -111,7 +111,8 @@ for (const name of packages) {
   const hasFs = edges.some((edge) => edge.kind === 'external' && edge.specifier === 'node:fs');
   if (!hasBlob || !hasFs) {
     process.stderr.write('missing edges ' + JSON.stringify(edges) + '\\n');
-    process.exit(2);
+    process.exitCode = 2;
+    break;
   }
 }
 `;
@@ -153,7 +154,8 @@ for (const file of files) {
   const hasFs = edges.some((edge) => edge.kind === 'external' && edge.specifier === 'node:fs');
   if (!hasFs) {
     process.stderr.write('missing edges ' + JSON.stringify({ file, edges }) + '\\n');
-    process.exit(2);
+    process.exitCode = 2;
+    break;
   }
 }
 `;
@@ -204,7 +206,7 @@ const expected = ${JSON.stringify(
     )};
 if (JSON.stringify(found) !== JSON.stringify(expected)) {
   process.stderr.write('unexpected calls ' + JSON.stringify(found) + '\\n');
-  process.exit(2);
+  process.exitCode = 2;
 }
 `;
     const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {

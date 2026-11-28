@@ -17,7 +17,9 @@ type Flow = (typeof flows)[number];
 
 const [flowArgument, reportPath] = process.argv.slice(2);
 const flow = flows.find((candidate) => candidate === flowArgument);
-if (flow === undefined || reportPath === undefined) process.exit(2);
+if (flow === undefined || reportPath === undefined) {
+  throw new Error(`usage: telegram-decisions-pty-harness.ts ${flows.join('|')} <report path>`);
+}
 
 const channelId = `mch_${'a'.repeat(32)}`;
 const botTokenFd = 7;

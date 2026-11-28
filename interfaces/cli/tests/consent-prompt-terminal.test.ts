@@ -19,7 +19,6 @@ import {
   heldMarker,
   processWaitingOrGone,
   inCookedMode,
-  naturalExit,
   realTerminalReason,
   runHarnessAtTerminal,
   scriptAvailable,
@@ -107,7 +106,6 @@ const consentAtTerminal = (
     env: {
       STENDAR_HARNESS_TERMINAL: `${String(input.size?.rows ?? 24)}x${String(input.size?.columns ?? 80)}`,
       ...(input.unassigned === true ? { STENDAR_HARNESS_UNASSIGNED: '1' } : {}),
-      ...(input.exitsByItself === true ? { STENDAR_HARNESS_EXIT: naturalExit } : {}),
       ...(input.stallAfter === undefined ? {} : { STENDAR_HARNESS_STALL_AFTER: input.stallAfter }),
       ...(input.stallBefore === undefined
         ? {}

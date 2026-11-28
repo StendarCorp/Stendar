@@ -18,7 +18,9 @@ if (
   reportPath === undefined ||
   !Number.isInteger(stallMilliseconds)
 ) {
-  process.exit(2);
+  throw new Error(
+    'usage: protected-prompt-pty-harness.ts unlock|login <report path> <stall milliseconds>',
+  );
 }
 
 process.stdout.write(`<<PID:${String(process.pid)}>>\n`);
@@ -75,4 +77,3 @@ const report = async (): Promise<unknown> => {
 };
 
 writeFileSync(reportPath, `${JSON.stringify(await report())}\n`);
-process.exit(0);

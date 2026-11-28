@@ -7,8 +7,7 @@ import { holdUntilReleased } from './pty-driver.js';
 
 const kind = process.argv[2];
 if (kind !== 'decide' && kind !== 'enable-live') {
-  process.stderr.write('usage: capability-controls-terminal-harness.ts decide|enable-live\n');
-  process.exit(64);
+  throw new Error('usage: capability-controls-terminal-harness.ts decide|enable-live');
 }
 
 const requestId = `ccr_${'a'.repeat(32)}`;
@@ -147,8 +146,7 @@ if (loginAtTerminal) {
     }),
   );
   if (login.kind !== 'secret') {
-    process.stderr.write(`[harness] login passphrase refused: ${login.message}\n`);
-    process.exit(65);
+    throw new Error(`[harness] login passphrase refused: ${login.message}`);
   }
   login.wipe();
   process.stderr.write('[harness] login passphrase read\n');
