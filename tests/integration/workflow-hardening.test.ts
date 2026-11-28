@@ -342,6 +342,7 @@ describe('workflow security and required CI contracts', () => {
     for (const name of [
       'static-analysis',
       'build-test',
+      'verify-stendar',
       'integration-test',
       'release-installed',
       'supply-chain-firewall',
@@ -706,7 +707,9 @@ describe('workflow security and required CI contracts', () => {
   });
 
   it('runs the workspace verify-stendar run in gate mode', () => {
-    const verify = jobSteps('build-test').find((step) => step.name === 'Verify Stendar end states');
+    const verify = jobSteps('verify-stendar').find(
+      (step) => step.name === 'Verify Stendar end states',
+    );
 
     expect(verify?.run).toMatch(
       /^\s*bash \.agents\/skills\/verify-stendar\/helpers\/verify-stendar\.sh --gate >"\$helper_output" 2>&1$/m,

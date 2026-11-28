@@ -190,6 +190,28 @@ describe('turbo workspace task graph', () => {
     }
   });
 
+  it("runs each package's unit tests in exactly one build-test leg, so splitting the job skips and repeats none", () => {
+    const legs = stringList(
+      at(ciWorkflow(), ['jobs', 'build-test', 'strategy', 'matrix', 'packages']),
+      'jobs.build-test.strategy.matrix.packages',
+    );
+    const steps = at(ciWorkflow(), ['jobs', 'build-test', 'steps']);
+    if (!Array.isArray(steps)) throw new Error('jobs.build-test.steps must be a list');
+    const testRuns = steps
+      .filter((step: unknown) => String(at(step, ['name'])).startsWith('Run unit tests'))
+      .map((step: unknown) => requiredString(at(step, ['run']), 'a build-test unit test step run'));
+    const testTaskIds = (filters: readonly string[]): readonly string[] =>
+      plannedTasks(['test', ...filters])
+        .filter((task) => task.task === 'test')
+        .map((task) => task.taskId);
+
+    expect(testRuns).toHaveLength(2);
+    for (const run of testRuns) expect(run).toContain('--filter=${{ matrix.packages }}');
+    expect(legs.flatMap((filter) => testTaskIds([`--filter=${filter}`])).toSorted()).toEqual(
+      testTaskIds([]).toSorted(),
+    );
+  });
+
   it('forwards every variable a test job sets to the turbo test task that job runs', () => {
     const stripped = TEST_TASK_OF_JOB.flatMap(([jobName, taskName]) => {
       const variables = jobVariables(jobName);
