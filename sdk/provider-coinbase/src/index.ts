@@ -28,7 +28,7 @@ export const COINBASE_CONNECTOR_DEFINITION: ConnectorDefinition = ConnectorDefin
   connectorId: COINBASE_CONNECTOR_ID,
   revision: COINBASE_CONNECTOR_REVISION,
   displayName: 'Coinbase Advanced Trade',
-  setupGuideUrl: 'https://stendar-docs.pages.dev/guides/coinbase/',
+  setupGuideUrl: 'https://docs.stendar.com/guides/coinbase/',
   rails: [
     {
       rail: 'live_rail',

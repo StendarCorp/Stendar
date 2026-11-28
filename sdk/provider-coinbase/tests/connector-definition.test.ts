@@ -6,7 +6,7 @@ import { COINBASE_CONNECTOR_DEFINITION } from '@stendar/provider-coinbase';
 import { describe, expect, it } from 'vitest';
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-const docsSiteOrigin = 'https://stendar-docs.pages.dev';
+const docsSiteOrigin = 'https://docs.stendar.com';
 
 describe('Coinbase connector definition', () => {
   it('passes connector governance validation with exactly the revision 1 setup guide, rails, credentials, procedure, and capability evidence', () => {
@@ -14,7 +14,7 @@ describe('Coinbase connector definition', () => {
       connectorId: 'coinbase-advanced-trade',
       revision: 1,
       displayName: 'Coinbase Advanced Trade',
-      setupGuideUrl: 'https://stendar-docs.pages.dev/guides/coinbase/',
+      setupGuideUrl: 'https://docs.stendar.com/guides/coinbase/',
       rails: [
         {
           rail: 'live_rail',

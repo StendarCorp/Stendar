@@ -118,7 +118,7 @@ The feature passes when:
 - The human commands print `emergency-authority-granted` and then `resumed`.
 - The proposal after the resume succeeds with an action in `awaiting_approval` under `human_approval`, and its `next` names `stendar proposals decide <actionId>` with the messaging channel sentence.
 - The connection request without `connections:request` returns `isError` with outcome `rejected` and code `MISSING_SCOPE`.
-- The first connection request succeeds with an accepted request in `pending` for `coinbase-advanced-trade` on `verification_fixture`, and `setupGuideUrl` is `https://stendar-docs.pages.dev/guides/coinbase/`.
+- The first connection request succeeds with an accepted request in `pending` for `coinbase-advanced-trade` on `verification_fixture`, and `setupGuideUrl` is `https://docs.stendar.com/guides/coinbase/`.
 - Its `next` is a `human-step` whose `command` is `stendar connections fulfill <requestId>`, with the real request ID, and whose `guidance` names the setup guide URL. No part of the result mentions a messaging channel. `stendar connections requests` lists that request.
 - The repeated connection request returns the same request with `replayed` true.
 - `connections.enrollment-request.read` returns the request `visible` and `pending`, and `connections.enrollment-request.list` lists exactly that request.
