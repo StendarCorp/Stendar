@@ -1,7 +1,7 @@
 const repeatVerb =
-  /\b(?:run|invoke|repeat|propose|try|send|submit)\b[^]*?\b(?:again|the same|a second time|once more)\b|(?<![\w.-])(?:retry|rerun|re-run)(?![\w-]|\s*[:=]|\.\w)/iu;
+  /\b(?:run|invoke|repeat|propose|try|send|submit|call|answer)\b[^]*?\b(?:again|the same|a second time|once more)\b|(?<![\w.-])(?:retry|rerun|re-run)(?![\w-]|\s*[:=]|\.\w)/iu;
 const conditionAfterRepeat = new RegExp(
-  `(?:${repeatVerb.source})[^]*?\\b(?:if|unless|once|until)\\b`,
+  `(?:${repeatVerb.source})[^]*?\\b(?:if|unless|once|until)\\b|\\b(?:check|read|look)\\b[^]*?\\bbefore\\b[^]*?(?:${repeatVerb.source})`,
   'iu',
 );
 const refusal = /^(?:do not|don't|never)\b/iu;

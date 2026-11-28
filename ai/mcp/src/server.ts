@@ -92,7 +92,7 @@ import {
   readAgentCredential,
   type CredentialName,
 } from './credential.js';
-import { readRetryable, sendChange, settleRead } from './lost-answer.js';
+import { retryableProtocolCode, sendChange, settleRead } from './lost-answer.js';
 
 export type InstallationConnector = (
   input: Parameters<typeof createInstallationClient>[0],
@@ -343,6 +343,7 @@ const LostSchema = z
         code: z.literal('response_lost'),
         retryable: z.literal(false),
         requestId: RecoveryRequestSchema.shape.requestId,
+        idempotencyKey: RecoveryRequestSchema.shape.idempotencyKey,
       })
       .strict(),
     next: LostCheckSchema,
@@ -417,10 +418,7 @@ type Outcome = 'succeeded' | 'refused';
 interface OperationContract<Output> {
   readonly operationId: OperationReference['operationId'];
   readonly output: z.ZodType<Output>;
-  readonly lifecycle: { readonly recovery: { readonly kind: string } };
 }
-
-type KeyedContract = Pick<OperationContract<unknown>, 'operationId' | 'lifecycle'>;
 
 type KindedOutput = { readonly kind: string };
 type Outcomes<Output extends KindedOutput> = Readonly<Record<Output['kind'], Outcome>>;
@@ -601,7 +599,9 @@ const withoutCallerRequestId = (contract: {
   if (!(contract.input instanceof z.ZodObject)) {
     throw new TypeError(`${contract.operationId} input must be an object schema`);
   }
-  return contract.input.omit({ callerRequestId: true });
+  return contract.input
+    .omit({ callerRequestId: true })
+    .extend({ idempotencyKey: RecoveryRequestSchema.shape.idempotencyKey });
 };
 
 const variantsWithoutCallerRequestId = (contract: {
@@ -616,7 +616,9 @@ const variantsWithoutCallerRequestId = (contract: {
     if (!(option instanceof z.ZodObject)) {
       throw new TypeError(`${contract.operationId} input variants must be object schemas`);
     }
-    return option.omit({ callerRequestId: true });
+    return option
+      .omit({ callerRequestId: true })
+      .extend({ idempotencyKey: RecoveryRequestSchema.shape.idempotencyKey });
   });
   if (first === undefined) {
     throw new TypeError(`${contract.operationId} input must have at least one variant`);
@@ -631,6 +633,11 @@ const ConnectionRequestInputSchema = variantsWithoutCallerRequestId(
 );
 const ActionCancelInputSchema = withoutCallerRequestId(actionCancelContract);
 const EmergencyStopInputSchema = withoutCallerRequestId(emergencyStopContract);
+
+const KEYED_CALL_SENTENCES = [
+  'Give each call a new idempotencyKey of your own.',
+  'If the answer is lost after the call was sent, the result is outcome lost, and next names the stendar_query check to run instead of calling this tool again.',
+];
 
 const EXCHANGE_PLAN_DESCRIPTION = [
   'Plan an exchange order on an execution binding.',
@@ -663,8 +670,7 @@ const PLAN_PROPOSE_DESCRIPTION = [
   'Creates an action, which may execute at once inside a standing authorization.',
   'One plan makes one action: proposing the same plan again under a new idempotencyKey returns that action with replayed true and places no second order.',
   'To trade again, store a new plan with stendar_exchange_plan.',
-  'Give each call a new idempotencyKey of your own.',
-  'If the answer is lost after the call was sent, the result is outcome lost, and next names the stendar_query check to run instead of calling this tool again.',
+  ...KEYED_CALL_SENTENCES,
   'When the action waits for a human and this app shows approval cards, the human may be asked on a card here, and card reports the answer.',
   'Otherwise next names where the human decides.',
   'Follow the action with stendar_query.',
@@ -673,8 +679,7 @@ const PLAN_PROPOSE_DESCRIPTION = [
 const CONTROL_REQUEST_DESCRIPTION = [
   'Ask a human for a control change, such as a standing authorization or a policy change.',
   'Creates an inert control-change request, which grants nothing until a human accepts it.',
-  'Give each call a new idempotencyKey of your own.',
-  'If the answer is lost after the call was sent, the result is outcome lost, and next names the stendar_query check to run instead of calling this tool again.',
+  ...KEYED_CALL_SENTENCES,
   'While the request is pending, next names where the human decides.',
   'Follow the request with stendar_query.',
 ].join(' ');
@@ -683,8 +688,7 @@ const CONNECTION_REQUEST_DESCRIPTION = [
   'Ask a human to connect a provider account, such as Coinbase, for a connector and rail.',
   'Creates an inert enrollment request, which holds no secret and grants nothing.',
   'A human enters the key in the Stendar CLI. Never ask for, receive, or relay the key.',
-  'Give each call a new idempotencyKey of your own.',
-  'If the answer is lost after the call was sent, the result is outcome lost, and next names the stendar_query check to run instead of calling this tool again.',
+  ...KEYED_CALL_SENTENCES,
   'While the request is pending, next names the CLI command the human runs and the setup guide when the connector has one.',
   'Follow the request with stendar_query of connections.enrollment-request.read.',
 ].join(' ');
@@ -692,8 +696,7 @@ const CONNECTION_REQUEST_DESCRIPTION = [
 const ACTION_CANCEL_DESCRIPTION = [
   'Request cancellation of one action this agent can see, named by its actionId, including an action that waits for approval.',
   'Creates a cancellation request. The runtime cancels an action that has not started, and work already sent to a venue may still finish.',
-  'Give each call a new idempotencyKey of your own.',
-  'If the answer is lost after the call was sent, the result is outcome lost, and next names the stendar_query check to run instead of calling this tool again.',
+  ...KEYED_CALL_SENTENCES,
   'Follow the action with stendar_query.',
 ].join(' ');
 
@@ -701,8 +704,7 @@ const EMERGENCY_STOP_DESCRIPTION = [
   'Stop new and unstarted financial work at an emergency scope this agent may stop, such as its own self scope built from the principal that stendar_capabilities reports.',
   'Creates an emergency stop that cancels unstarted work and denies new proposals at that scope.',
   'Only a human lifts the stop, in the CLI, and next names the commands the human runs.',
-  'Give each call a new idempotencyKey of your own.',
-  'If the answer is lost after the call was sent, the result is outcome lost, and next names the stendar_query check to run instead of calling this tool again.',
+  ...KEYED_CALL_SENTENCES,
   'Follow the stop with stendar_query of authority.emergency.list.',
 ].join(' ');
 
@@ -866,7 +868,7 @@ const transportFailure = (error: unknown, runtime: UnreachableRuntime): Failure 
     return rejected(
       {
         code: error.code,
-        retryable: readRetryable(error.code),
+        retryable: retryableProtocolCode(error.code),
         fieldIssues: [],
       },
       authentication ? SETUP_STEP : null,
@@ -1238,28 +1240,21 @@ const unkeyedResponseLost: UnkeyedLost = {
   next: null,
 };
 
-type LostCheck = z.infer<typeof LostCheckSchema>['arguments'];
+type LostCheckArguments = z.infer<typeof LostCheckSchema>['arguments'];
 
-const recoverableByKey = (contract: KeyedContract): boolean =>
-  contract.lifecycle.recovery.kind === 'idempotency-binding';
-
-const lostCheck = (
-  contract: KeyedContract,
-  idempotencyKey: string,
-  read: LostCheck | undefined,
-): LostCheck => {
-  if (recoverableByKey(contract))
-    return { kind: contract.operationId, recover: { idempotencyKey } };
-  if (read === undefined) {
-    throw new TypeError(`${contract.operationId} cannot be recovered by key and names no read`);
-  }
-  return read;
-};
-
-const responseLost = (requestId: string, check: LostCheck): Lost => ({
+const responseLost = (input: {
+  readonly requestId: string;
+  readonly idempotencyKey: string;
+  readonly check: LostCheckArguments;
+}): Lost => ({
   outcome: 'lost',
-  error: { code: 'response_lost', retryable: false, requestId },
-  next: { kind: 'check', tool: QUERY_TOOL, arguments: check, guidance: LOST_CHECK_GUIDANCE },
+  error: {
+    code: 'response_lost',
+    retryable: false,
+    requestId: input.requestId,
+    idempotencyKey: input.idempotencyKey,
+  },
+  next: { kind: 'check', tool: QUERY_TOOL, arguments: input.check, guidance: LOST_CHECK_GUIDANCE },
 });
 
 const humanStep = (command: string, guidance: string): NextStep => ({
@@ -1329,14 +1324,41 @@ const emergencyStopNext = (stop: z.infer<typeof emergencyStopContract.output>): 
   };
 };
 
+interface DurableContract {
+  readonly operationId: OperationReference['operationId'];
+  readonly input: z.ZodType<{ readonly idempotencyKey: string }>;
+  readonly lifecycle: { readonly recovery: { readonly kind: string } };
+}
+
+type ReadAfterLoss<Contract extends DurableContract> = Contract extends {
+  readonly lifecycle: { readonly recovery: { readonly kind: 'idempotency-binding' } };
+}
+  ? []
+  : [read: LostCheckArguments];
+
+type Invocation =
+  | { readonly input: unknown; readonly idempotencyKey?: undefined }
+  | {
+      readonly input: unknown;
+      readonly idempotencyKey: string;
+      readonly lostCheck: LostCheckArguments;
+    };
+
 const durableInvocation =
-  <Input extends { readonly idempotencyKey: string }>(
-    contract: { readonly input: z.ZodType<Input> },
+  <Contract extends DurableContract>(
+    contract: Contract,
     input: object,
+    ...afterLoss: ReadAfterLoss<Contract>
   ) =>
-  (requestId: string) => {
+  (requestId: string): Invocation => {
     const parsed = contract.input.parse({ ...input, callerRequestId: requestId });
-    return { input: parsed, idempotencyKey: parsed.idempotencyKey };
+    const { idempotencyKey } = parsed;
+    const [read] = afterLoss;
+    return {
+      input: parsed,
+      idempotencyKey,
+      lostCheck: read ?? { kind: contract.operationId, recover: { idempotencyKey } },
+    };
   };
 
 type OperationRun<Output> =
@@ -1352,13 +1374,9 @@ const runOperation = async <Output extends KindedOutput>(request: {
   readonly client: ClientProtocolClient;
   readonly described: DescribedContracts;
   readonly contract: OperationContract<Output>;
-  readonly invocation: (requestId: string) => {
-    readonly input: unknown;
-    readonly idempotencyKey?: string;
-  };
+  readonly invocation: (requestId: string) => Invocation;
   readonly outcomes: NoInfer<Outcomes<Output>>;
   readonly next: (output: Output) => NextStep | null;
-  readonly lostRead?: LostCheck;
 }): Promise<OperationRun<Output>> => {
   const { capabilities, session } = await openSession(
     request.tool,
@@ -1378,12 +1396,13 @@ const runOperation = async <Output extends KindedOutput>(request: {
   const lost =
     idempotencyKey === undefined
       ? unkeyedResponseLost
-      : responseLost(requestId, lostCheck(request.contract, idempotencyKey, request.lostRead));
+      : responseLost({ requestId, idempotencyKey, check: invocation.lostCheck });
   const change = await sendChange(async () => {
     const result = await request.client.invoke({
       operation: description.contract,
       requestId,
-      ...invocation,
+      input: invocation.input,
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     });
     return result.kind === 'normalized-result'
       ? { kind: 'output' as const, output: request.contract.output.parse(result.output) }
@@ -1558,6 +1577,16 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
   const described: DescribedContracts = { catalogRevision: undefined, contracts: new Map() };
   const cardSession = async (client: ClientProtocolClient) =>
     cardRelay((await openSession(PLAN_PROPOSE_TOOL, client, described)).session);
+  const cardSessionAfterProposal = async (
+    client: ClientProtocolClient,
+  ): Promise<CardRelay | null> => {
+    try {
+      return await cardSession(client);
+    } catch (error) {
+      if (!isProtocolFailure(error)) throw error;
+      return null;
+    }
+  };
   const relayedCard = async (
     state: CardState,
     choice: CardChoice,
@@ -1720,9 +1749,13 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
           outcomes: PLAN_PROPOSE_OUTCOMES,
           next: proposalNext,
         });
-        if (shown !== null && proposed.outcome === 'succeeded') {
+        const relay =
+          shown !== null && proposed.outcome === 'succeeded'
+            ? await cardSessionAfterProposal(client)
+            : null;
+        if (shown !== null && relay !== null && proposed.outcome === 'succeeded') {
           const card = await readCard({
-            relay: await cardSession(client),
+            relay,
             proposal: proposed.result,
             idempotencyKey,
             host: shown.host,
@@ -1871,10 +1904,12 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
           client,
           described,
           contract: emergencyStopContract,
-          invocation: durableInvocation(emergencyStopContract, input),
+          invocation: durableInvocation(emergencyStopContract, input, {
+            kind: emergencyListContract.operationId,
+            arguments: {},
+          }),
           outcomes: EMERGENCY_STOP_OUTCOMES,
           next: emergencyStopNext,
-          lostRead: { kind: emergencyListContract.operationId, arguments: {} },
         }),
       );
       const envelope = {

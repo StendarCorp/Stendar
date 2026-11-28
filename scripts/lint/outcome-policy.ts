@@ -1,5 +1,15 @@
-import { ownedByConfiguredModule, ownerModulesSchema } from './owner-modules.ts';
-import { firstOption, stringArray, type Node, type Plugin, type SourceCode } from './plugin-api.ts';
+import { dirname, resolve } from 'node:path';
+
+import { ownedByConfiguredModule, ownerModulesSchema, repositoryPath } from './owner-modules.ts';
+import {
+  firstOption,
+  isJsonObject,
+  stringArray,
+  type Context,
+  type Node,
+  type Plugin,
+  type SourceCode,
+} from './plugin-api.ts';
 import { conditionalRepeatAdvice } from './rerun-advice.ts';
 import { binding, nameOrValue, staticString, unwrapped } from './scope-binding.ts';
 
@@ -60,7 +70,10 @@ interface Imported {
   readonly node: Node;
   readonly name: string | undefined;
 }
-const outcomeModule = '/outcome-unknown.js';
+function importedModulePath(from: string, filename: string): string | undefined {
+  if (!from.startsWith('.')) return undefined;
+  return repositoryPath(resolve(dirname(filename), from)).replace(/\.js$/u, '.ts');
+}
 
 const typePositions: ReadonlySet<string> = new Set([
   'TSTypeReference',
@@ -81,6 +94,28 @@ const ownerOnlyImports = (settlers: readonly string[]): ReadonlyMap<string, Read
     [clientProtocol, new Set([...classifierImports, ...settlers])],
     ['@stendar/control/resources/termination', new Set(['beginStateChange'])],
   ]);
+
+const ownerList = { type: 'array', items: { type: 'string' }, uniqueItems: true } as const;
+
+const settlingOwnerSchema = [
+  {
+    type: 'object',
+    properties: {
+      owners: ownerList,
+      settlers: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: { module: { type: 'string' }, names: ownerList },
+          required: ['module', 'names'],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ['owners'],
+    additionalProperties: false,
+  },
+] as const;
 
 const changeOwnerSchema = [
   {
@@ -134,10 +169,21 @@ function membershipCall(node: Node | null | undefined): boolean {
   );
 }
 
-const mcpSettlers: ReadonlySet<unknown> = new Set(['sendChange', 'settleRead']);
-const mcpSettlerModule = '/lost-answer.js';
+interface Settler {
+  readonly module: string;
+  readonly names: readonly string[];
+}
 
-function settlesStateChange(callee: Node, sourceCode: SourceCode): boolean {
+function configuredSettlers(context: Context): readonly Settler[] {
+  const settlers = firstOption(context)?.settlers;
+  return (Array.isArray(settlers) ? settlers : []).flatMap((settler): readonly Settler[] => {
+    if (!isJsonObject(settler) || typeof settler.module !== 'string') return [];
+    return [{ module: settler.module, names: stringArray(settler.names) ?? [] }];
+  });
+}
+
+function settlesStateChange(callee: Node, context: Context): boolean {
+  const { sourceCode } = context;
   const current = unwrapped(callee);
   if (current?.type !== 'Identifier') return false;
   const definition = binding(current, sourceCode)?.defs[0];
@@ -148,20 +194,22 @@ function settlesStateChange(callee: Node, sourceCode: SourceCode): boolean {
   )
     return false;
   const from = definition.parent.source.value;
-  const imported = nameOrValue(definition.node.imported);
-  return (
-    (from === '@stendar/client-protocol' && imported === 'settleStateChange') ||
-    (typeof from === 'string' && from.endsWith(mcpSettlerModule) && mcpSettlers.has(imported))
+  const imported = String(nameOrValue(definition.node.imported));
+  if (from === '@stendar/client-protocol') return imported === 'settleStateChange';
+  if (typeof from !== 'string') return false;
+  const path = importedModulePath(from, context.filename);
+  return configuredSettlers(context).some(
+    (settler) => settler.module === path && settler.names.includes(imported),
   );
 }
 
-function insideSettledAttempt(node: Node, sourceCode: SourceCode): boolean {
+function insideSettledAttempt(node: Node, context: Context): boolean {
   let child = node;
   for (let current: Node | null = node.parent; current; current = current.parent) {
     if (
       current.type === 'CallExpression' &&
       current.arguments[0] === child &&
-      settlesStateChange(current.callee, sourceCode)
+      settlesStateChange(current.callee, context)
     )
       return true;
     child = current;
@@ -196,7 +244,7 @@ const plugin: Plugin = {
     'invoke-through-state-change': {
       meta: {
         type: 'problem',
-        schema: ownerModulesSchema,
+        schema: settlingOwnerSchema,
         messages: {
           raw: 'Found an operation invoke outside settleStateChange. A lost answer to it can only surface as a thrown error, so a command can ignore it. In the CLI call changeState from interfaces/cli/src/integration/curated-support.ts; in the MCP server wrap the invoke in sendChange or settleRead from ai/mcp/src/lost-answer.ts; elsewhere wrap it in settleStateChange from @stendar/client-protocol. Read the result with matchStateChange. Handle succeeded, refused and outcomeUnknown; a suppression comment is not the fix.',
         },
@@ -209,7 +257,7 @@ const plugin: Plugin = {
             if (
               namesInvoke(node.property, node.computed, sourceCode) &&
               invokedMember(node) &&
-              !insideSettledAttempt(node, sourceCode)
+              !insideSettledAttempt(node, context)
             )
               context.report({ node, messageId: 'raw' });
           },
@@ -217,7 +265,7 @@ const plugin: Plugin = {
             if (
               node.parent.type === 'ObjectPattern' &&
               namesInvoke(node.key, node.computed, sourceCode) &&
-              !insideSettledAttempt(node, sourceCode)
+              !insideSettledAttempt(node, context)
             )
               context.report({ node, messageId: 'raw' });
           },
@@ -261,6 +309,7 @@ const plugin: Plugin = {
       },
       create(context) {
         if (ownedByConfiguredModule(context)) return {};
+        const owners = stringArray(firstOption(context)?.owners) ?? [];
         const restricted = ownerOnlyImports(
           stringArray(firstOption(context)?.ownerOnlySettlers) ?? [],
         );
@@ -277,7 +326,8 @@ const plugin: Plugin = {
               );
             return;
           }
-          if (from.endsWith(outcomeModule)) {
+          const path = importedModulePath(from, context.filename);
+          if (path !== undefined && owners.includes(path)) {
             for (const { node, name } of imported)
               if (name === undefined) report(node, `the whole module ${from}`);
             return;

@@ -316,6 +316,9 @@
             "owners": [
               "interfaces/cli/src/integration/ceremony.ts",
               "interfaces/cli/src/integration/curated.ts"
+            ],
+            "settlers": [
+              { "module": "ai/mcp/src/lost-answer.ts", "names": ["sendChange", "settleRead"] }
             ]
           }
         ]

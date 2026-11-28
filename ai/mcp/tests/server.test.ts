@@ -3223,6 +3223,45 @@ describe('stendar_plan_propose approval card', () => {
     expect(operationIdsOf(ready.daemon.requests)).not.toContain('authority.proposal-card.answer');
   });
 
+  it('returns the recorded proposal with its decide step, never a failure, when the runtime stops answering after the proposal and before the card is read', async () => {
+    const ready = cardServer();
+    const connect = ready.config.connect;
+    if (connect === undefined) throw new Error('expected a test connector');
+    let proposed = false;
+    const config: MCPServerConfig = {
+      ...ready.config,
+      connect: (input) => {
+        const client = connect(input);
+        return {
+          ...client,
+          invoke: async (invocation) => {
+            const answer = await client.invoke(invocation);
+            if (invocation.operation.operationId === 'action.propose') proposed = true;
+            return answer;
+          },
+          capabilities: async () => {
+            if (proposed) throw lostAfterWrite();
+            return client.capabilities();
+          },
+        };
+      },
+    };
+    const { client } = await connectCardClient(config, {
+      action: 'accept',
+      content: { decision: 'approve' },
+    });
+
+    const result = await callPropose(client);
+
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      outcome: 'succeeded',
+      result: { kind: 'accepted', action: { id: ACTION_ID } },
+      next: DECIDE_STEP,
+    });
+    expect(operationIdsOf(ready.daemon.requests)).not.toContain('authority.proposal-card.read');
+  });
+
   it('reports a card answer the runtime refused before its handler as not sent', async () => {
     const ready = cardServer({
       answerResponse: ok({
@@ -3477,8 +3516,7 @@ describe('stendar_plan_propose approval card app', () => {
         outcomes: {
           approved_once: 'Approved. Stendar runs this action once.',
           rejected: 'Rejected. Stendar will not run this action.',
-          outcome_unknown:
-            'Stendar could not confirm your answer, so it may have been recorded. Check the action before you answer again.',
+          outcome_unknown: `Stendar could not confirm your answer, so it may have been recorded. Run \`stendar actions show ${ACTION_ID}\` to see whether it decided the action.`,
           above_cap: `This trade is above your card approval cap. To approve it, run \`stendar proposals decide ${ACTION_ID}\` or use your messaging channel.`,
           retry:
             'Your answer did not reach Stendar, and nothing was decided. You can answer again.',
@@ -3746,7 +3784,7 @@ const keyedLost = (
   tool,
   operation,
   outcome: 'lost',
-  error: { code: 'response_lost', retryable: false, requestId },
+  error: { code: 'response_lost', retryable: false, requestId, idempotencyKey },
   next: {
     kind: 'check',
     tool: 'stendar_query',
@@ -5410,30 +5448,35 @@ const stateChangingTools = [
     tool: 'stendar_plan_propose',
     operation: 'action.propose',
     key: IDEMPOTENCY_KEY,
+    input: PROPOSE_INPUT,
     call: (client: Client) => callPropose(client),
   },
   {
     tool: 'stendar_control_request_create',
     operation: 'authority.control-change.create',
     key: CONTROL_KEY,
+    input: CONTROL_INPUT,
     call: (client: Client) => callControlRequest(client),
   },
   {
     tool: 'stendar_connection_request_create',
     operation: 'connections.enrollment-request.create',
     key: CONNECTION_KEY,
+    input: CONNECTION_INPUT,
     call: (client: Client) => callConnectionRequest(client),
   },
   {
     tool: 'stendar_action_cancel',
     operation: 'action.cancel',
     key: CANCEL_KEY,
+    input: CANCEL_INPUT,
     call: (client: Client) => callCancel(client),
   },
   {
     tool: 'stendar_emergency_stop',
     operation: 'authority.emergency.stop',
     key: STOP_KEY,
+    input: STOP_INPUT,
     call: (client: Client) => callStop(client),
   },
 ] as const;
@@ -5480,6 +5523,26 @@ describe('registered tools that take an idempotencyKey', () => {
       .sort();
     expect(keyed).toEqual(stateChangingTools.map(({ tool }) => tool).sort());
   });
+});
+
+describe.each(stateChangingTools)('$tool idempotencyKey bound', ({ tool, operation, input }) => {
+  it.each(['policy change 1', 'req/1', '_k', 'é-key'])(
+    'refuses the key %j, which the recover check could not name, without reaching the runtime',
+    async (badKey) => {
+      const ready = invokedOperation(operation, () => {
+        throw lostAfterWrite();
+      });
+      const { client } = await connect(ready.config);
+
+      const result = await client.callTool({
+        name: tool,
+        arguments: { ...input, idempotencyKey: badKey },
+      });
+
+      expect(result.isError).toBe(true);
+      expect(invocationsOf(ready.daemon.requests)).toEqual([]);
+    },
+  );
 });
 
 describe.each(stateChangingTools)('$tool check after a lost answer', ({ operation, key, call }) => {

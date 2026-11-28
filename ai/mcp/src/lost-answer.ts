@@ -21,5 +21,5 @@ export const settleRead = <Value>(
   attempt: () => Promise<Value>,
 ): Promise<StateChange<Value, never>> => settleStateChange(attempt, readSettlement);
 
-export const readRetryable = (code: ProtocolErrorCode): boolean =>
+export const retryableProtocolCode = (code: ProtocolErrorCode): boolean =>
   code === 'RATE_LIMITED' || isOutcomeUnknownProtocolCode(code);
