@@ -9,7 +9,7 @@ body:
       value: |
         Thanks for reporting a bug. Complete every section that applies.
         Never include a passphrase, a recovery code, an API key, a bot token, an agent credential, a private key, or an account identifier.
-        Do not report a security vulnerability here. Email support@stendar.com, as SECURITY.md describes.
+        Do not report a security vulnerability here. Report it privately, as SECURITY.md describes.
   - type: input
     id: summary
     attributes:

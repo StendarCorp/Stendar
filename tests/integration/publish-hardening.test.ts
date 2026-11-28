@@ -37,6 +37,7 @@ import {
   workspacePackageNames,
   writeThirdPartyNotices,
 } from '../../scripts/ci/release-tarball.ts';
+import { relativeReadmeLinks } from '../../scripts/ci/release-readme-links.ts';
 import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
 import { readModules } from '../../scripts/ci/modules.ts';
 import { requireLane } from '../applicability.js';
@@ -75,6 +76,31 @@ function dependencyEntries(manifest: Record<string, unknown>) {
 }
 
 describe('integration: package distribution', () => {
+  it('reports each README link that names a repository path, by line, and accepts anchors and web addresses', () => {
+    expect(
+      relativeReadmeLinks([
+        {
+          file: 'apps/example/README.md',
+          source: '[a](../guide.md)\n[b](/LICENSE)\n[c](#setup)\n[d](https://docs.stendar.com/)\n',
+        },
+      ]),
+    ).toEqual([
+      'apps/example/README.md line 1 links ../guide.md by a path inside the repository; link it by its https://github.com/StendarCorp/Stendar/blob/main address or its docs site address, so the link resolves wherever the README is read',
+      'apps/example/README.md line 2 links /LICENSE by a path inside the repository; link it by its https://github.com/StendarCorp/Stendar/blob/main address or its docs site address, so the link resolves wherever the README is read',
+    ]);
+  });
+
+  it('links every file from a workspace package README by its absolute address, so the link resolves wherever the README is read', () => {
+    expect(
+      relativeReadmeLinks(
+        packagePaths
+          .map((packagePath) => posix.join(packagePath, 'README.md'))
+          .filter((file) => existsSync(join(root, file)))
+          .map((file) => ({ file, source: readFileSync(join(root, file), 'utf8') })),
+      ),
+    ).toEqual([]);
+  });
+
   it('keeps every active workspace package private and unpublished', () => {
     expect(packages.length).toBeGreaterThan(1);
     for (const { packagePath, manifest } of packages) {
@@ -554,6 +580,8 @@ const packFixture = (workspace: string): string => {
   return tarballPath;
 };
 
+const appendedReadmeLine = readFileSync(join(root, 'README.md'), 'utf8').split('\n').length + 1;
+
 const releaseFaults: readonly {
   readonly fault: string;
   readonly apply: (release: string) => void;
@@ -657,6 +685,34 @@ const releaseFaults: readonly {
     apply: (release) => appendFileSync(join(release, 'README.md'), 'x'),
     failures: ["README.md differs from the repository's README.md"],
   },
+  {
+    fault: 'the README links a path that the release does not ship',
+    apply: (release) =>
+      appendFileSync(
+        join(release, 'README.md'),
+        '\n![logo](docs/logo.png)\n[licence](LICENSE#text)\n[site](//example.com/x)\n[query](LICENSE?x)\n[encoded](LICENSE%2DADDITIONAL-PERMISSION)\n[up](../x.md)\n',
+      ),
+    failures: [
+      "README.md differs from the repository's README.md",
+      `README.md line ${appendedReadmeLine} links docs/logo.png, a path that the release does not ship`,
+      `README.md line ${appendedReadmeLine + 5} links ../x.md, a path that the release does not ship`,
+    ],
+  },
+  {
+    fault: 'a shipped package README links a path that the release does not ship',
+    apply: (release) => {
+      writeFixtureFile(
+        join(release, 'lib/mcp/README.md'),
+        '# MCP\n\n[licence](../../LICENSE)\n\n[security](../../SECURITY.md)\n',
+      );
+      writeFixtureFile(join(release, sdkCoreDirectory, 'README.md'), '[licence](/LICENSE)\n');
+    },
+    failures: [
+      'lib/mcp/README.md line 5 links ../../SECURITY.md, a path that the release does not ship',
+      `${sdkCoreDirectory}/README.md line 1 links /LICENSE from the filesystem root, which a reader of the release cannot resolve`,
+    ],
+  },
+
   {
     fault: 'the notices file is missing',
     apply: (release) => rmSync(join(release, 'THIRD_PARTY_NOTICES.txt')),

@@ -1,6 +1,6 @@
 # @stendar/verification-venue
 
-This package is verification machinery for integration tests and the [`verify-stendar` verifier](../verify-stendar/README.md). It holds a deterministic exchange venue and the verification daemon entrypoint that composes it. It is not a paper venue, not a product trading feature, and not evidence that any provider works.
+This package is verification machinery for integration tests and the [`verify-stendar` verifier](https://github.com/StendarCorp/Stendar/blob/main/tooling/verify-stendar/README.md). It holds a deterministic exchange venue and the verification daemon entrypoint that composes it. It is not a paper venue, not a product trading feature, and not evidence that any provider works.
 
 ## Launch
 
@@ -17,7 +17,7 @@ With a valid configuration, the entrypoint calls the production daemon compositi
 
 ## Programmatic host
 
-`dist/entrypoint.js` exports `runVerificationEntry`. No package export names that file, so a host in this repository imports it by path. It accepts optional `env`, `signal`, `protectedSecretCustody`, `enrollmentAdmission`, and `logger` inputs, and passes the last three to the daemon composition. The custody factory has the type `ProductionDaemonInput['protectedSecretCustody']` and passes through to the [daemon composition](../../apps/local-runtime/README.md#composition-custody-input). A host can decorate the existing custody port while retaining the configured encrypted-file adapter and its `filePath` for occupancy locking.
+`dist/entrypoint.js` exports `runVerificationEntry`. No package export names that file, so a host in this repository imports it by path. It accepts optional `env`, `signal`, `protectedSecretCustody`, `enrollmentAdmission`, and `logger` inputs, and passes the last three to the daemon composition. The custody factory has the type `ProductionDaemonInput['protectedSecretCustody']` and passes through to the [daemon composition](https://github.com/StendarCorp/Stendar/blob/main/apps/local-runtime/README.md#composition-custody-input). A host can decorate the existing custody port while retaining the configured encrypted-file adapter and its `filePath` for occupancy locking.
 
 Without the custody input, the host uses the daemon's existing configured custody selection. The `stendar-verification-daemon` executable supplies no factory override. The input is programmatic and adds no environment variable.
 
@@ -76,7 +76,7 @@ The venue keeps its durable state and request log in `<stateDirectory>/verificat
 
 ## Posture and lineage
 
-Every record the venue path produces carries the `verification_fixture` execution posture. The entrypoint refuses an ordinary lineage with `LineagePostureMismatch` and changes no file. The production daemon entry refuses a verification lineage with `LineagePostureMismatch` and changes no file. Release content and installed packages exclude this package, as the package-content checks in [`tests/integration/publish-hardening.test.ts`](../../tests/integration/publish-hardening.test.ts) and [`tests/integration/packed-install-launch.test.ts`](../../tests/integration/packed-install-launch.test.ts) prove. The packed-install check proves that the deployed CLI install holds no file of this package, no daemon bin, and no link aimed at this package. It does not prove that the install is self-contained. `pnpm deploy` also writes hoisted links back to workspace packages, including `tooling/verify-stendar`, and on the build machine this package can be reached through that link. The threat assumption behind this separation is in [Execution posture separation](../../SECURITY.md#execution-posture-separation).
+Every record the venue path produces carries the `verification_fixture` execution posture. The entrypoint refuses an ordinary lineage with `LineagePostureMismatch` and changes no file. The production daemon entry refuses a verification lineage with `LineagePostureMismatch` and changes no file. Release content and installed packages exclude this package, as the package-content checks in [`tests/integration/publish-hardening.test.ts`](https://github.com/StendarCorp/Stendar/blob/main/tests/integration/publish-hardening.test.ts) and [`tests/integration/packed-install-launch.test.ts`](https://github.com/StendarCorp/Stendar/blob/main/tests/integration/packed-install-launch.test.ts) prove. The packed-install check proves that the deployed CLI install holds no file of this package, no daemon bin, and no link aimed at this package. It does not prove that the install is self-contained. `pnpm deploy` also writes hoisted links back to workspace packages, including `tooling/verify-stendar`, and on the build machine this package can be reached through that link. The threat assumption behind this separation is in [Execution posture separation](https://github.com/StendarCorp/Stendar/blob/main/SECURITY.md#execution-posture-separation).
 
 ## Coinbase protocol fixture
 

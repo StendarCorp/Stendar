@@ -1,8 +1,8 @@
 # @stendar/paired-phone-protocol
 
-Private module that defines what the Stendar daemon and a paired phone say to each other: the pairing code that the daemon shows, and the application messages that travel inside the end-to-end channel of [`@stendar/relay-channel`](../relay-channel/README.md). The daemon and the phone page both import this module.
+Private module that defines what the Stendar daemon and a paired phone say to each other: the pairing code that the daemon shows, and the application messages that travel inside the end-to-end channel of [`@stendar/relay-channel`](https://github.com/StendarCorp/Stendar/blob/main/harness/relay-channel/README.md). The daemon and the phone page both import this module.
 
-The module performs no I/O, reads no environment values, and imports no Node builtin, so a browser page can load it. It depends only on [`@stendar/relay-protocol`](../relay-protocol/README.md), zod, and the zod-only contract entrypoints of [`@stendar/control`](../../control/README.md): `contracts/decision-material`, `contracts/paired-phone` and `contracts/relay-wire`. Control owns the decision material, the passkey, the waiting proposal summary, the recent decision, the list limit and the relay URL rule. This module re-exports them under the names it uses in its messages.
+The module performs no I/O, reads no environment values, and imports no Node builtin, so a browser page can load it. It depends only on [`@stendar/relay-protocol`](https://github.com/StendarCorp/Stendar/blob/main/harness/relay-protocol/README.md), zod, and the zod-only contract entrypoints of [`@stendar/control`](https://github.com/StendarCorp/Stendar/blob/main/control/README.md): `contracts/decision-material`, `contracts/paired-phone` and `contracts/relay-wire`. Control owns the decision material, the passkey, the waiting proposal summary, the recent decision, the list limit and the relay URL rule. This module re-exports them under the names it uses in its messages.
 
 ## Pairing code
 
@@ -27,7 +27,7 @@ After pairing, both sides open the phone's permanent mailbox with a pinned hands
 
 ## Proving the terminal code
 
-The phone never sends the code the person types. It proves the code with CPace, a password-authenticated key exchange, inside the pairing session, through `offerCode` and `createCodeVerifier` from [`@stendar/relay-channel`](../relay-channel/README.md). A middleman that runs one session with the phone and another with the daemon cannot relay the proof, because each proof is bound to the handshake hash and both static keys of its own session. Each try gives such a middleman one guess at the code.
+The phone never sends the code the person types. It proves the code with CPace, a password-authenticated key exchange, inside the pairing session, through `offerCode` and `createCodeVerifier` from [`@stendar/relay-channel`](https://github.com/StendarCorp/Stendar/blob/main/harness/relay-channel/README.md). A middleman that runs one session with the phone and another with the daemon cannot relay the proof, because each proof is bound to the handshake hash and both static keys of its own session. Each try gives such a middleman one guess at the code.
 
 A try takes four messages in this order: `code-share`, `code-answer`, `code-confirmation`, then `terminal-code-refused` or `mailbox-assignment`. The daemon counts the try before it sends `code-answer`, and it sends its own tag only in `mailbox-assignment`, after the phone's tag matched. The daemon ends the pairing on a message out of this order, on a second share in one try, and on any other message, including the code itself. The phone counts its own tries and stops after three, whatever number of tries the other end says is left.
 

@@ -8,6 +8,7 @@
     ".agents/**",
     ".claude/agents/**",
     ".github/workflows/**",
+    ".github/DISCUSSION_TEMPLATE/**",
     ".github/ISSUE_TEMPLATE/**",
     ".agents/docs/issue-tracker.md",
     ".github/dependabot.yml",

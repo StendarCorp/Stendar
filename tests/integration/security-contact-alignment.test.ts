@@ -3,27 +3,55 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { isMapping, parseYaml } from '../../scripts/security/yaml-config.ts';
+import { matching } from '../matchers.js';
+
 const REPO_ROOT = resolve(process.cwd());
-const CANONICAL_SECURITY_EMAIL = 'support@stendar.com';
+const PRIVATE_REPORT_URL = 'https://github.com/StendarCorp/Stendar/security/advisories/new';
+const SUPPORT_EMAIL = 'support@stendar.com';
+const QUESTIONS_URL = 'https://github.com/StendarCorp/Stendar/discussions/categories/q-a';
 
 function readRepoFile(relativePath: string): string {
   return readFileSync(resolve(REPO_ROOT, relativePath), 'utf8');
 }
 
-describe('integration: security contact alignment', () => {
-  it('routes GitHub issue security contact_links to the documented disclosure email', () => {
-    const issueTemplateConfig = readRepoFile('.github/ISSUE_TEMPLATE/config.yml');
+function chooserLink(name: string): unknown {
+  const file = '.github/ISSUE_TEMPLATE/config.yml';
+  const { value } = parseYaml(file, readRepoFile(file));
+  if (!isMapping(value)) return undefined;
+  const links = value['contact_links'];
+  return Array.isArray(links)
+    ? links.find((link: unknown) => isMapping(link) && link['name'] === name)
+    : undefined;
+}
+
+describe('integration: contact alignment', () => {
+  it('routes vulnerability reports to GitHub private reporting with the support email as the fallback', () => {
     const securityPolicy = readRepoFile('SECURITY.md');
     const readme = readRepoFile('README.md');
 
-    expect(securityPolicy).toContain(`email ${CANONICAL_SECURITY_EMAIL}`);
-    expect(readme).toContain(CANONICAL_SECURITY_EMAIL);
+    expect(securityPolicy).toContain(PRIVATE_REPORT_URL);
+    expect(securityPolicy).toContain(`email ${SUPPORT_EMAIL}`);
+    expect(securityPolicy).toContain('first reply within 3 business days');
+    expect(readme).toContain('private vulnerability report');
+    expect(readme).toContain(SUPPORT_EMAIL);
+    expect(readRepoFile('.github/ISSUE_TEMPLATE/config.yml')).toContain(
+      'blank_issues_enabled: false',
+    );
+    expect(chooserLink('Report a security vulnerability')).toEqual({
+      name: 'Report a security vulnerability',
+      url: PRIVATE_REPORT_URL,
+      about: matching.stringContaining(SUPPORT_EMAIL),
+    });
+  });
 
-    expect(issueTemplateConfig).toContain('blank_issues_enabled: false');
-    expect(issueTemplateConfig).toContain('name: Report a security vulnerability');
-    expect(issueTemplateConfig).toContain(`url: mailto:${CANONICAL_SECURITY_EMAIL}`);
-    expect(issueTemplateConfig.match(/mailto:[^\s'"]+/gu)).toEqual([
-      `mailto:${CANONICAL_SECURITY_EMAIL}`,
-    ]);
+  it('routes questions to Discussions Q&A from the README, CONTRIBUTING and the issue chooser', () => {
+    expect(readRepoFile('README.md')).toContain(QUESTIONS_URL);
+    expect(readRepoFile('CONTRIBUTING.md')).toContain(QUESTIONS_URL);
+    expect(chooserLink('Ask a question')).toEqual({
+      name: 'Ask a question',
+      url: QUESTIONS_URL,
+      about: matching.stringContaining(SUPPORT_EMAIL),
+    });
   });
 });
