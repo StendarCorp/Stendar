@@ -217,7 +217,8 @@ function policy(sourceCode: SourceCode) {
     const named = node?.type === 'CallExpression' ? unwrapped(node.callee) : unwrapped(node);
     if (named?.type === 'Identifier') return absentWords.test(named.name);
     if (named?.type !== 'MemberExpression') return false;
-    return absentWords.test(memberName(named, sourceCode)) || absentNamed(named.object);
+    const name = memberName(named, sourceCode);
+    return (typeof name === 'string' && absentWords.test(name)) || absentNamed(named.object);
   };
 
   const onlyAbsentCodes = (node: Node): readonly string[] | undefined => {
