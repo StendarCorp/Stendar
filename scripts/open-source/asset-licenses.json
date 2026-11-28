@@ -1,1 +1,9 @@
-{}
+{
+  ".github/stendar-logo.png": {
+    "source": "The Stendar logo, made by Stendar Corp.",
+    "license": "LicenseRef-Stendar-Marks",
+    "text": [
+      "Copyright 2026 Stendar Corp. The Stendar logo is a trademark of Stendar Corp. The licences of the Stendar software give you rights in the code. They do not give you rights in the Stendar logo. The trademark policy at https://stendar.com/legal/trademark-policy says how you may use it."
+    ]
+  }
+}

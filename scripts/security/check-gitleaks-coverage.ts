@@ -17,6 +17,8 @@ import { dirname, join, relative } from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 
+import { pictureChunks, pngContents } from './png-chunks.ts';
+
 export const skippedByGitleaks = ['.gitleaks.toml', 'pnpm-lock.yaml'];
 
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
@@ -171,18 +173,42 @@ export function findLockfileFindings({
   );
 }
 
-export function findCoverageProblems(
-  unread: readonly string[],
-  files: readonly string[],
-): string[] {
+const pictureChunkList = `${pictureChunks.slice(0, -1).join(', ')} and ${pictureChunks.at(-1)}`;
+
+function unreadProblems(file: string, read: (file: string) => Buffer): string[] {
+  const contents = pngContents(read(file));
+  switch (contents.kind) {
+    case 'png':
+      return contents.otherChunks.length === 0
+        ? []
+        : [
+            `${file} is a PNG that gitleaks does not read, and its ${contents.otherChunks.join(', ')} chunks can hold text that no scan sees. Keep only its ${pictureChunkList} chunks, for example by exporting the image again without metadata`,
+          ];
+    case 'malformed':
+      return [
+        `${file} starts like a PNG that gitleaks does not read, but its chunks do not end cleanly at IEND with valid checksums, so bytes in it can hide from every scan. Export the image again as a plain PNG`,
+      ];
+    case 'not-png':
+      return [
+        `gitleaks read ${file} in neither of two scans. If gitleaks' default allowlist skips its name, rename or remove the file, or commit an image as a PNG that holds only picture chunks. Otherwise check that the file is readable and that the open-file limit is not exhausted`,
+      ];
+  }
+}
+
+export function findCoverageProblems({
+  unread,
+  files,
+  read,
+}: {
+  readonly unread: readonly string[];
+  readonly files: readonly string[];
+  readonly read: (file: string) => Buffer;
+}): string[] {
   const tracked = new Set(files);
   return [
     ...unread
       .filter((file) => !skippedByGitleaks.includes(file))
-      .map(
-        (file) =>
-          `gitleaks read ${file} in neither of two scans. If gitleaks' default allowlist skips its name, rename or remove the file. Otherwise check that the file is readable and that the open-file limit is not exhausted`,
-      ),
+      .flatMap((file) => unreadProblems(file, read)),
     ...skippedByGitleaks
       .filter((file) => tracked.has(file) && !unread.includes(file))
       .map(
@@ -208,7 +234,10 @@ function main(): number {
       ? Buffer.from(readlinkSync(join(root, file)))
       : readFileSync(join(root, file));
   const { unread, findings } = scanTrackedFiles({ gitleaks, config, files, read });
-  const treeProblems = [...findCoverageProblems(unread, files), ...findSecretProblems(findings)];
+  const treeProblems = [
+    ...findCoverageProblems({ unread, files, read }),
+    ...findSecretProblems(findings),
+  ];
   for (const problem of treeProblems) process.stderr.write(`${problem}.\n`);
   const lockfileProblems = findLockfileFindings({
     gitleaks,

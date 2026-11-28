@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { crc32 } from 'node:zlib';
 
 import { describe, expect, it } from 'vitest';
 
@@ -22,6 +23,33 @@ const allowMarker = ['gitleaks', 'allow'].join(':');
 const lockfileContents = Buffer.from(`lockfileVersion: '9.0'\n\ntoken: ${secret} ${allowMarker}\n`);
 const lockfileSecret =
   'pnpm-lock.yaml line 3 holds a github-pat finding, which the default gitleaks allowlist hides. Remove the secret from the lockfile';
+const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function pngChunk(type: string, data: Buffer = Buffer.alloc(0)): Buffer {
+  const typeAndData = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+  const checksum = Buffer.alloc(4);
+  checksum.writeUInt32BE(crc32(typeAndData));
+  return Buffer.concat([length, typeAndData, checksum]);
+}
+
+const png = (...middle: readonly Buffer[]): Buffer =>
+  Buffer.concat([
+    pngSignature,
+    pngChunk('IHDR', Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0])),
+    ...middle,
+    pngChunk('IDAT', Buffer.from([0x78, 0x9c, 0x63, 0, 0, 0, 0, 1])),
+    pngChunk('IEND'),
+  ]);
+
+const unreadPng = (bytes: Buffer): string[] =>
+  findCoverageProblems({
+    unread: ['.github/logo.png'],
+    files: ['.github/logo.png'],
+    read: () => bytes,
+  });
+
 const secretAtLineOne = (file: string): string =>
   `${file} line 1 holds a github-pat finding. Remove the secret, or list a synthetic test value as a scanner fixture in scripts/security/secret-path-policy.json`;
 
@@ -116,11 +144,45 @@ describe('gitleaks coverage of tracked files', () => {
 
   it('allows only its config and the lockfile to go unscanned, and only while gitleaks skips them', () => {
     const files = ['a.ts', 'docs/icon.svg', '.gitleaks.toml', 'pnpm-lock.yaml'];
-    expect(findCoverageProblems(['.gitleaks.toml', 'pnpm-lock.yaml'], files)).toEqual([]);
-    expect(findCoverageProblems(['docs/icon.svg', '.gitleaks.toml'], files)).toEqual([
-      "gitleaks read docs/icon.svg in neither of two scans. If gitleaks' default allowlist skips its name, rename or remove the file. Otherwise check that the file is readable and that the open-file limit is not exhausted",
+    const read = (): Buffer => Buffer.from('<svg></svg>');
+    expect(
+      findCoverageProblems({ unread: ['.gitleaks.toml', 'pnpm-lock.yaml'], files, read }),
+    ).toEqual([]);
+    expect(
+      findCoverageProblems({ unread: ['docs/icon.svg', '.gitleaks.toml'], files, read }),
+    ).toEqual([
+      "gitleaks read docs/icon.svg in neither of two scans. If gitleaks' default allowlist skips its name, rename or remove the file, or commit an image as a PNG that holds only picture chunks. Otherwise check that the file is readable and that the open-file limit is not exhausted",
       'gitleaks now scans pnpm-lock.yaml. Remove it from skippedByGitleaks in scripts/security/check-gitleaks-coverage.ts',
     ]);
+  });
+
+  it('accepts an unscanned PNG that holds only picture chunks, because no text can hide in it', () => {
+    expect(
+      unreadPng(png(pngChunk('PLTE', Buffer.from([0, 0, 0])), pngChunk('tRNS', Buffer.from([0])))),
+    ).toEqual([]);
+  });
+
+  it('reports an unscanned PNG with chunks that can hold text, and names each chunk type once', () => {
+    expect(
+      unreadPng(
+        png(
+          pngChunk('tEXt', Buffer.from('Comment\0hello')),
+          pngChunk('caBX', Buffer.from('jumb')),
+          pngChunk('tEXt', Buffer.from('Author\0me')),
+        ),
+      ),
+    ).toEqual([
+      '.github/logo.png is a PNG that gitleaks does not read, and its tEXt, caBX chunks can hold text that no scan sees. Keep only its IHDR, PLTE, tRNS, IDAT and IEND chunks, for example by exporting the image again without metadata',
+    ]);
+  });
+
+  it('reports an unscanned PNG with bytes after its end chunk or a broken checksum, because bytes there hide from every scan', () => {
+    const malformed =
+      '.github/logo.png starts like a PNG that gitleaks does not read, but its chunks do not end cleanly at IEND with valid checksums, so bytes in it can hide from every scan. Export the image again as a plain PNG';
+    const broken = png();
+    broken[broken.length - 1] = broken.at(-1) === 0 ? 1 : 0;
+    expect(unreadPng(Buffer.concat([png(), Buffer.from('token')]))).toEqual([malformed]);
+    expect(unreadPng(broken)).toEqual([malformed]);
   });
 
   it('reports a secret in the lockfile that the default allowlist would hide', () => {
