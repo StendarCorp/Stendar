@@ -3,7 +3,6 @@ import { Effect } from 'effect';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { PlanDraft, StoredPlan } from '@stendar/control/actions';
-import { createActionRecord } from '@stendar/control/actions/assembly';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
 import {
   CapabilityControlsDocumentSchema,
@@ -631,64 +630,63 @@ describe('proposal acceptance coordinated transition', () => {
     });
   });
 
-  it('still answers unknown-plan to another principal or a wrong digest for a plan that already has an action, and binds nothing', async () => {
+  it('still answers unknown-plan to another principal for a plan that already has an action, and binds nothing', async () => {
     await withFinancialDatabase(async (harness) => {
       await installGlobalRoute(harness);
-      const plan = await storedPlan(harness, agent, tenUnits);
+      const plan = await storedPlan(harness, agent);
       await accepted(harness, agent, proposalBody(plan));
 
-      const otherPrincipal = await accept(
+      const result = await accept(
         harness,
         human,
         proposalBody(plan, { idempotencyKey: 'proposal-key-2' }),
       );
-      const wrongDigest = await accept(
-        harness,
-        agent,
-        proposalBody(plan, { idempotencyKey: 'proposal-key-3', planDigest: twentyUnits.digest }),
-      );
 
-      expect([otherPrincipal, wrongDigest]).toStrictEqual([
-        { kind: 'rejected', reason: 'unknown-plan' },
-        { kind: 'rejected', reason: 'unknown-plan' },
-      ]);
+      expect(result).toStrictEqual({ kind: 'rejected', reason: 'unknown-plan' });
       expect((await bindingRows(harness)).map((row) => row.idempotency_key)).toStrictEqual([
         'proposal-key-1',
       ]);
     });
   });
 
-  it('refuses a second action record for a plan that already has one, whatever code writes it', async () => {
+  it('answers unknown-plan, not the action, to the same agent identity in another workspace for a plan that already has an action, and binds nothing', async () => {
     await withFinancialDatabase(async (harness) => {
       await installGlobalRoute(harness);
       const plan = await storedPlan(harness, agent);
-      const first = await accepted(harness, agent, proposalBody(plan));
+      await accepted(harness, agent, proposalBody(plan));
+      const otherWorkspaceAgent = NonHumanCredentialPrincipalContextSchema.parse({
+        ...agent,
+        workspaceId: 'workspace-other',
+      });
 
-      const direct = harness.write((context) =>
-        createActionRecord(context, {
-          access: harness.access,
-          plan,
-          principal: agent,
-          callerRequestId: 'caller-direct',
-          coverageCutoff: 0,
-          acceptedPolicyRevision: 1,
-          explanation: null,
-          initial: {
-            state: 'awaiting_approval',
-            terminalCause: null,
-            pendingReason: null,
-            coverage: { kind: 'human_approval' },
-          },
-          recordedAt: iso(financialStart),
-        }),
+      const result = await accept(
+        harness,
+        otherWorkspaceAgent,
+        proposalBody(plan, { idempotencyKey: 'proposal-key-2' }),
       );
 
-      await expect(direct).rejects.toMatchObject({
-        kind: 'operation-failed',
-        cause: { message: 'UNIQUE constraint failed: stendar_actions_records.plan_id' },
-      });
-      expect((await actionRows(harness)).map((row) => row.id)).toStrictEqual([
-        first.action.record.id,
+      expect(result).toStrictEqual({ kind: 'rejected', reason: 'unknown-plan' });
+      expect((await bindingRows(harness)).map((row) => row.idempotency_key)).toStrictEqual([
+        'proposal-key-1',
+      ]);
+    });
+  });
+
+  it('still answers unknown-plan to a wrong digest for a plan that already has an action, and binds nothing', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      const plan = await storedPlan(harness, agent, tenUnits);
+      await accepted(harness, agent, proposalBody(plan));
+
+      const result = await accept(
+        harness,
+        agent,
+        proposalBody(plan, { idempotencyKey: 'proposal-key-2', planDigest: twentyUnits.digest }),
+      );
+
+      expect(result).toStrictEqual({ kind: 'rejected', reason: 'unknown-plan' });
+      expect((await bindingRows(harness)).map((row) => row.idempotency_key)).toStrictEqual([
+        'proposal-key-1',
       ]);
     });
   });

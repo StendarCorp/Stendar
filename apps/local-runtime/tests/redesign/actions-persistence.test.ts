@@ -25,6 +25,8 @@ const planIdentifier = `pln_${hex('a')}`;
 const actionIdentifier = `act_${hex('b')}`;
 const secondActionIdentifier = `act_${hex('c')}`;
 const thirdActionIdentifier = `act_${hex('7')}`;
+const secondPlanIdentifier = `pln_${hex('c')}`;
+const thirdPlanIdentifier = `pln_${hex('7')}`;
 const humanPrincipalId = 'human-owner';
 const automationPrincipalId = 'automation-owner';
 const submissionAttemptIdentifier = `att_${hex('d')}`;
@@ -357,6 +359,24 @@ describe('actions persistence definitions', () => {
     expect(result.attempts).toEqual({ total: 2 });
   });
 
+  it('rejects a second action record for one plan and keeps the first', async () => {
+    const result = await withDatabase(async ({ resource, access }) => {
+      const first = await seedAction(resource, access);
+      const second = await write(resource, (context) => {
+        insert(
+          access,
+          context,
+          'stendar_actions_records',
+          recordColumns({ id: secondActionIdentifier }),
+        );
+      });
+      const records = await count(resource, access, 'stendar_actions_records');
+      return { first: first._tag, second: second._tag, records };
+    });
+
+    expect(result).toStrictEqual({ first: 'Success', second: 'Failure', records: { total: 1 } });
+  });
+
   it('rejects a second open cancellation request for one action and accepts one after the first closes', async () => {
     const result = await withDatabase(async ({ resource, access }) => {
       await seedAction(resource, access, { state: 'executing' });
@@ -536,6 +556,8 @@ describe('actions persistence definitions', () => {
     const shapes = await withDatabase(async ({ resource, access }) => {
       await write(resource, (context) => {
         insert(access, context, 'stendar_actions_plans', planColumns());
+        insert(access, context, 'stendar_actions_plans', planColumns({ id: secondPlanIdentifier }));
+        insert(access, context, 'stendar_actions_plans', planColumns({ id: thirdPlanIdentifier }));
         insert(
           access,
           context,
@@ -552,6 +574,7 @@ describe('actions persistence definitions', () => {
           'stendar_actions_records',
           recordColumns({
             id: secondActionIdentifier,
+            plan_id: secondPlanIdentifier,
             coverage_kind: 'human_approval',
             approval_no_expiry: 0,
             approval_valid_until: validUntil,
@@ -563,6 +586,7 @@ describe('actions persistence definitions', () => {
           'stendar_actions_records',
           recordColumns({
             id: thirdActionIdentifier,
+            plan_id: thirdPlanIdentifier,
             coverage_kind: 'human_approval',
             approval_no_expiry: 1,
             approval_valid_until: null,
@@ -606,12 +630,14 @@ describe('actions persistence definitions', () => {
         incurred_fees: null,
       });
       const complete = await write(resource, (context) => {
+        insert(access, context, 'stendar_actions_plans', planColumns({ id: secondPlanIdentifier }));
         insert(
           access,
           context,
           'stendar_actions_records',
           recordColumns({
             id: secondActionIdentifier,
+            plan_id: secondPlanIdentifier,
             state: 'partially_succeeded',
             filled_quantity: '6',
             unfilled_quantity: '4',
@@ -883,12 +909,17 @@ describe('actions persistence definitions', () => {
     const result = await withDatabase(async ({ resource, access }) => {
       await write(resource, (context) => {
         insert(access, context, 'stendar_actions_plans', planColumns());
+        insert(access, context, 'stendar_actions_plans', planColumns({ id: secondPlanIdentifier }));
         insert(access, context, 'stendar_actions_records', recordColumns({ state: 'executing' }));
         insert(
           access,
           context,
           'stendar_actions_records',
-          recordColumns({ id: secondActionIdentifier, state: 'executing' }),
+          recordColumns({
+            id: secondActionIdentifier,
+            plan_id: secondPlanIdentifier,
+            state: 'executing',
+          }),
         );
         insert(access, context, 'stendar_actions_attempts', attemptColumns());
         insert(

@@ -483,6 +483,7 @@ const acceptOnContext = (
         access,
         planId: planIdentity.data,
         principal: proposer,
+        workspaceId: principal.workspaceId,
       })
     : null;
   if (plan === null || plan.digest !== body.planDigest) {
@@ -503,7 +504,7 @@ const acceptOnContext = (
         createdAt: recordedAt,
       },
     });
-  const existing = readActionForPlan(context, { access, planId: plan.id });
+  const existing = readActionForPlan(context, { access, principal, planId: plan.id });
   if (existing !== null) {
     bindKey(existing);
     return { kind: 'accepted', action: existing, replayed: true };
