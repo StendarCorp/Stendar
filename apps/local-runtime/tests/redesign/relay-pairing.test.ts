@@ -525,7 +525,7 @@ describe('pairing a phone', () => {
       if (!('type' in answer) || answer.type !== 'code-answer') {
         throw new Error(`expected the daemon's share, got ${JSON.stringify(answer)}`);
       }
-      const confirmation = await offer.confirm(Buffer.from(answer.share, 'base64url'));
+      const confirmation = await offer.confirm(answer.share);
       if (confirmation.kind !== 'confirmation') throw new Error('the daemon sent an invalid share');
       await relayed(
         JSON.stringify({

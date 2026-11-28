@@ -16,10 +16,16 @@ const TLA2TOOLS = {
 const formalDirectory = dirname(fileURLToPath(import.meta.url));
 const configDirectory = join(formalDirectory, 'configs');
 export const MONEY_SPECIFICATION = 'MoneyActions.tla';
-const PAIRING_SPECIFICATION = 'Pairing.tla';
 
-export const specificationFor = (configuration: string): string =>
-  /(?:^|-)pairing(?:-|$)/u.test(configuration) ? PAIRING_SPECIFICATION : MONEY_SPECIFICATION;
+export const specificationFor = (configuration: string): string => {
+  const owner = MODELS.find(({ configurations }) =>
+    configurations.some((listed) => listed === configuration),
+  );
+  if (owner === undefined) {
+    throw new Error(`formal/configs/${configuration}.cfg belongs to no model in formal/drift.ts`);
+  }
+  return basename(owner.model);
+};
 
 const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 
@@ -119,10 +125,7 @@ const verdict = (expected: Expectation, { status, output }: TlcRun): string | nu
     : `expected ${expected.property} to be violated, got: ${violation?.[0] ?? 'no verdict'}`;
 };
 
-export const relevantSpecifications = (base: string, head: string): ReadonlySet<string> => {
-  const changed = execFileSync('git', ['diff', '--name-only', `${base}...${head}`], {
-    encoding: 'utf8',
-  }).split('\n');
+export const relevantSpecifications = (changed: readonly string[]): ReadonlySet<string> => {
   const everyModel = changed.some((path) => path.startsWith('formal/'));
   return new Set(
     MODELS.filter(
@@ -132,8 +135,13 @@ export const relevantSpecifications = (base: string, head: string): ReadonlySet<
   );
 };
 
+const changedBetween = (base: string, head: string): readonly string[] =>
+  execFileSync('git', ['diff', '--name-only', `${base}...${head}`], { encoding: 'utf8' })
+    .split('\n')
+    .filter((path) => path.length > 0);
+
 export const modelRelevant = (base: string, head: string): boolean =>
-  relevantSpecifications(base, head).has(MONEY_SPECIFICATION);
+  relevantSpecifications(changedBetween(base, head)).has(MONEY_SPECIFICATION);
 
 const main = async (): Promise<void> => {
   let requested = process.argv.slice(2);
@@ -143,7 +151,7 @@ const main = async (): Promise<void> => {
     if (base === undefined || head === undefined) {
       throw new Error('usage: node formal/check.ts --if-changed <base> <head>');
     }
-    relevant = relevantSpecifications(base, head);
+    relevant = relevantSpecifications(changedBetween(base, head));
     if (relevant.size === 0) {
       console.log('the change touches neither a model nor modelled code; nothing to check');
       return;

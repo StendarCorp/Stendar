@@ -17,10 +17,8 @@ import type { ActivePairedPhoneLink } from '@stendar/control/coordination/paired
 import { humanId } from '@stendar/control/identity';
 import { StorageTransactionError } from '@stendar/control/resources';
 import {
-  decodeProofBytes,
   encodePairingProof,
   encodePhoneMessage,
-  encodeProofBytes,
   PAIRED_PHONE_PROTOCOL_VERSION,
   pairedPhonePrologue,
   parsePairingLink,
@@ -527,7 +525,7 @@ const pairToCode = async (
     await sendProof({
       version: PAIRED_PHONE_PROTOCOL_VERSION,
       type: 'code-share',
-      share: encodeProofBytes(offer.share),
+      share: offer.share,
     });
     const answer = await vi.waitFor(async () => {
       await readNew();
@@ -538,13 +536,13 @@ const pairToCode = async (
     });
     if (answer === null) return;
     answersTaken += 1;
-    const confirmation = await offer.confirm(decodeProofBytes(answer.share));
+    const confirmation = await offer.confirm(answer.share);
     if (confirmation.kind !== 'confirmation') throw new Error('the daemon sent an invalid share');
     await options.beforeConfirming?.();
     await sendProof({
       version: PAIRED_PHONE_PROTOCOL_VERSION,
       type: 'code-confirmation',
-      tag: encodeProofBytes(confirmation.tag),
+      tag: confirmation.tag,
     });
   };
   const replies = async (): Promise<readonly unknown[]> => {
@@ -562,7 +560,7 @@ const isCodeAnswer = (
   'type' in message &&
   message.type === 'code-answer' &&
   'share' in message &&
-  typeof message.share === 'string';
+  message.share instanceof Uint8Array;
 
 const wrongCode = (code: string, offset: number): string =>
   String((Number(code) + offset) % 1_000_000).padStart(6, '0');

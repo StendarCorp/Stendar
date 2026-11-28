@@ -301,6 +301,45 @@ describe('the phone page in headless Chrome', () => {
     expect(shown).not.toContain(revokeCommand);
   }, 60_000);
 
+  it('takes three codes for one pairing however many tries the other end says are left, then ends the pairing', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    await startPairing(harness);
+
+    await typeCode(harness.page, '111111');
+    await harness.pairing.refuseCode(2);
+    await harness.page.waitForText('You have 2 tries left.');
+    await typeCode(harness.page, '222222');
+    await harness.pairing.refuseCode(2);
+    await harness.page.waitForText('You have 1 try left.');
+    await typeCode(harness.page, '333333');
+    await harness.pairing.refuseCode(2);
+    await harness.page.waitForText('Pairing did not finish');
+
+    expect(await harness.page.text()).toContain('stored no phone');
+  }, 60_000);
+
+  it('ends the pairing as not proved by Stendar when the other end answers one code share twice', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    const twice = await harness.stendar.openPairing({ answersEachShareTwice: true });
+    await harness.page.navigate(twice.link);
+    await pairFromOpenLink(harness.page, twice);
+
+    await typeCode(harness.page, terminalCode);
+    await harness.page.waitForText('Stendar did not prove that it made this link.');
+
+    expect(harness.stendar.pinnedSessions()).toBe(0);
+  }, 60_000);
+
   it('stores no pairing and says the link may not have come from the terminal when the other end cannot confirm the code the person typed', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',

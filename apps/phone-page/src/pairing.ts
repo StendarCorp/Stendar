@@ -1,7 +1,5 @@
 import {
-  decodeProofBytes,
   encodePairingProof,
-  encodeProofBytes,
   PAIRED_PHONE_PROTOCOL_VERSION,
   TERMINAL_CODE_ATTEMPTS,
   type PairingCode,
@@ -61,6 +59,12 @@ type Step =
     }
   | {
       readonly kind: 'sharing';
+      readonly attemptsLeft: number;
+      readonly binding: ChannelBinding;
+      readonly offer: CodeOffer;
+    }
+  | {
+      readonly kind: 'answered';
       readonly attemptsLeft: number;
       readonly binding: ChannelBinding;
       readonly offer: CodeOffer;
@@ -127,7 +131,7 @@ export const pairWithCode = (input: {
         encodePairingProof({
           version: PAIRED_PHONE_PROTOCOL_VERSION,
           type: 'code-share',
-          share: encodeProofBytes(offer.share),
+          share: offer.share,
         }),
       );
       if (!sent && step === sharing) failed('connection-lost');
@@ -144,21 +148,28 @@ export const pairWithCode = (input: {
 
     const confirmAnswer = async (
       sharing: Extract<Step, { readonly kind: 'sharing' }>,
-      share: string,
+      share: Uint8Array<ArrayBuffer>,
     ): Promise<void> => {
-      const confirmation = await sharing.offer.confirm(decodeProofBytes(share));
-      if (step !== sharing) return;
+      const answered: Step = { ...sharing, kind: 'answered' };
+      step = answered;
+      const confirmation = await sharing.offer.confirm(share);
+      if (step !== answered) return;
       if (confirmation.kind === 'invalid-share') {
         failed('handshake-failed');
         return;
       }
-      const confirming: Step = { ...sharing, kind: 'confirming', confirmation };
+      const confirming: Step = {
+        kind: 'confirming',
+        attemptsLeft: answered.attemptsLeft,
+        binding: answered.binding,
+        confirmation,
+      };
       step = confirming;
       const sent = await sendProof(
         encodePairingProof({
           version: PAIRED_PHONE_PROTOCOL_VERSION,
           type: 'code-confirmation',
-          tag: encodeProofBytes(confirmation.tag),
+          tag: confirmation.tag,
         }),
       );
       if (!sent && step === confirming) failed('connection-lost');
@@ -172,9 +183,7 @@ export const pairWithCode = (input: {
       >,
     ): Promise<void> => {
       step = { kind: 'over' };
-      const confirmed = await confirming.confirmation.answerConfirms(
-        decodeProofBytes(assignment.confirmation),
-      );
+      const confirmed = await confirming.confirmation.answerConfirms(assignment.confirmation);
       if (!confirmed) {
         failed('not-from-terminal');
         return;

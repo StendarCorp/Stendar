@@ -51,8 +51,6 @@ import {
   PAIRED_PHONE_PROTOCOL_VERSION,
   TERMINAL_CODE_ATTEMPTS,
   TerminalCodeSchema,
-  decodeProofBytes,
-  encodeProofBytes,
   encodeRuntimeMessage,
   pairedPhonePrologue,
   pairingLink,
@@ -274,7 +272,11 @@ type PairingState =
       readonly attemptsLeft: number;
       readonly check: CodeAnswer['check'];
     })
-  | { readonly kind: 'confirming'; readonly shown: ShownCode; readonly confirmation: Uint8Array }
+  | {
+      readonly kind: 'confirming';
+      readonly shown: ShownCode;
+      readonly confirmation: Uint8Array<ArrayBuffer>;
+    }
   | {
       readonly kind: 'assigned';
       readonly shown: ShownCode;
@@ -1165,7 +1167,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
               type: 'mailbox-assignment',
               deviceToken,
               runtimeTokenHash,
-              confirmation: encodeProofBytes(confirming.confirmation),
+              confirmation: confirming.confirmation,
             }),
           ),
         ),
@@ -1243,7 +1245,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
       const sent = yield* sealAndSend(pairing, checking, {
         version: PAIRED_PHONE_PROTOCOL_VERSION,
         type: 'code-answer',
-        share: encodeProofBytes(answer.share),
+        share: answer.share,
       });
       if (sent === 'unsent') endPairing(pairing, 'failed');
     });
@@ -1314,11 +1316,11 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
       if (parsed.kind === 'proof') {
         const { proof } = parsed;
         if (entered.kind === 'awaiting_code' && proof.type === 'code-share') {
-          yield* answerShare(pairing, entered, decodeProofBytes(proof.share));
+          yield* answerShare(pairing, entered, proof.share);
           return;
         }
         if (entered.kind === 'checking_code' && proof.type === 'code-confirmation') {
-          yield* checkConfirmation(pairing, entered, decodeProofBytes(proof.tag));
+          yield* checkConfirmation(pairing, entered, proof.tag);
           return;
         }
       }

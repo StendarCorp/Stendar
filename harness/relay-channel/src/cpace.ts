@@ -1,5 +1,12 @@
 import { decodeUCoordinate, encodeUCoordinate, mapToCurve25519 } from './elligator2.js';
-import { concat, HandshakeMessageFailure, sha512, type Bytes, type DhFunctions } from './noise.js';
+import {
+  concat,
+  HandshakeMessageFailure,
+  nonZeroDh,
+  sha512,
+  type Bytes,
+  type DhFunctions,
+} from './noise.js';
 
 const encoder = new TextEncoder();
 const DSI = encoder.encode('CPace255');
@@ -60,8 +67,11 @@ export const sharedSecret = async (input: {
 }): Promise<SharedSecret> => {
   if (input.peerShare.length !== FIELD_BYTES) return { kind: 'invalid-share' };
   try {
-    const k = await input.dh.dh(input.scalar, Uint8Array.from(input.peerShare));
-    return k.some((byte) => byte !== 0) ? { kind: 'shared', k } : { kind: 'invalid-share' };
+    const k = await nonZeroDh(input.dh, {
+      privateKey: input.scalar,
+      publicKey: Uint8Array.from(input.peerShare),
+    });
+    return { kind: 'shared', k };
   } catch (cause) {
     if (cause instanceof HandshakeMessageFailure) return { kind: 'invalid-share' };
     throw cause;

@@ -1,9 +1,7 @@
 import { ConsoleLogger } from '@stendar/core';
 import {
-  decodeProofBytes,
   encodePairingProof,
   encodePhoneMessage,
-  encodeProofBytes,
   PAIRED_PHONE_PROTOCOL_VERSION,
   pairedPhonePrologue,
   parsePairingLink,
@@ -388,7 +386,7 @@ export const pairAsPhone = async (input: {
           encodePairingProof({
             version: PAIRED_PHONE_PROTOCOL_VERSION,
             type: 'code-share',
-            share: encodeProofBytes(offer.share),
+            share: offer.share,
           }),
         );
         if (!shared) return false;
@@ -397,21 +395,21 @@ export const pairAsPhone = async (input: {
           held.push(answer);
           return true;
         }
-        const confirmed = await offer.confirm(decodeProofBytes(answer.message.share));
+        const confirmed = await offer.confirm(answer.message.share);
         if (confirmed.kind !== 'confirmation') return false;
         confirmation = confirmed;
         return sendSealed(
           encodePairingProof({
             version: PAIRED_PHONE_PROTOCOL_VERSION,
             type: 'code-confirmation',
-            tag: encodeProofBytes(confirmed.tag),
+            tag: confirmed.tag,
           }),
         );
       },
       daemonConfirmed: async (assignment) =>
         assignment.type === 'mailbox-assignment' &&
         confirmation !== null &&
-        confirmation.answerConfirms(decodeProofBytes(assignment.confirmation)),
+        confirmation.answerConfirms(assignment.confirmation),
     },
   };
 };

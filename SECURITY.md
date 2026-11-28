@@ -153,7 +153,7 @@ A paired phone reaches the daemon through a relay, and the relay host serves the
 The link alone can leak, from the clipboard, a chat it was pasted into or a swapped QR code. Whoever holds it can make a forged link that opens the real phone page with their own key and secret, so the phone runs its encrypted channel with them while they run one with the daemon. To keep them from relaying the code between the two channels, the phone never sends the code. The phone and the daemon prove it to each other with CPace, the `CPACE-X25519-SHA512` suite of draft-irtf-cfrg-cpace, inside the Noise channel:
 
 - The session ID is the Noise handshake hash, and the channel identifier carries a fixed label and both static keys. A proof made on one channel fails on every other.
-- The phone proves first. The daemon counts the attempt before it answers, sends nothing a guess can be tested against until the phone's proof checks, and ends the pairing on any message out of order.
+- Each share commits its sender to one guess of the code, so a party without the code gets one guess per attempt. The daemon counts the attempt when the phone's share arrives, before it answers, and ends the pairing on any message out of order.
 - Each proof covers the sender's role and both shares of its attempt, so a proof sent back or carried into a later attempt fails.
 - The phone stores a pairing only when the daemon's proof checks, and otherwise says the link may not have come from the terminal. It takes at most three codes for a pairing, whatever the other end says.
 

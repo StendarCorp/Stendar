@@ -269,16 +269,23 @@ class SymmetricState {
   }
 }
 
+export const nonZeroDh = async (
+  dh: DhFunctions,
+  keys: { readonly privateKey: CryptoKey; readonly publicKey: Bytes },
+): Promise<Bytes> => {
+  const shared = await dh.dh(keys.privateKey, keys.publicKey);
+  if (shared.reduce((anyBits, byte) => anyBits | byte, 0) === 0) {
+    throw new HandshakeMessageFailure('invalid-public-key');
+  }
+  return shared;
+};
+
 const mixDh = async (
   symmetric: SymmetricState,
   dh: DhFunctions,
   keys: { readonly privateKey: CryptoKey; readonly publicKey: Bytes },
 ): Promise<void> => {
-  const shared = await dh.dh(keys.privateKey, keys.publicKey);
-  if (shared.reduce((anyBits, byte) => anyBits | byte, 0) === 0) {
-    throw new HandshakeMessageFailure('invalid-public-key');
-  }
-  await symmetric.mixKey(shared);
+  await symmetric.mixKey(await nonZeroDh(dh, keys));
 };
 
 const messageReader = (message: Bytes) => {

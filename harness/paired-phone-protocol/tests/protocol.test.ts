@@ -35,8 +35,8 @@ const base64urlOf = (bytes: Uint8Array): string =>
     .replace(/=+$/u, '');
 const fieldOf = (first: number): string =>
   base64urlOf(Uint8Array.from({ length: 32 }, (_, index) => first + index));
-const tagOf = (first: number): string =>
-  base64urlOf(Uint8Array.from({ length: 64 }, (_, index) => first + index));
+const shareOf = (first: number) => Uint8Array.from({ length: 32 }, (_, index) => first + index);
+const tagOf = (first: number) => Uint8Array.from({ length: 64 }, (_, index) => first + index);
 
 const challengeId = (digit: string): string => `ppc_${digit.repeat(32)}`;
 const stopIdOf = (first: number) => PhoneStopIdSchema.parse(fieldOf(first));
@@ -334,7 +334,7 @@ describe('runtime messages', () => {
         runtimeTokenHash,
         confirmation: tagOf(7),
       },
-      { version: 1, type: 'code-answer', share: fieldOf(9) },
+      { version: 1, type: 'code-answer', share: shareOf(9) },
       { version: 1, type: 'terminal-code-refused', attemptsLeft: 0 },
       { version: 1, type: 'terminal-code-refused', attemptsLeft: TERMINAL_CODE_ATTEMPTS - 1 },
       { version: 1, type: 'passkey-registered', requestId: 'r4' },
@@ -454,7 +454,7 @@ describe('runtime messages', () => {
 
 describe('the proof of the terminal code the phone sends while it pairs', () => {
   it('reads a code share and a code confirmation that it encoded', () => {
-    const share = { version: 1, type: 'code-share', share: fieldOf(3) } as const;
+    const share = { version: 1, type: 'code-share', share: shareOf(3) } as const;
     const confirmation = { version: 1, type: 'code-confirmation', tag: tagOf(5) } as const;
 
     expect([
@@ -468,7 +468,10 @@ describe('the proof of the terminal code the phone sends while it pairs', () => 
 
   it.each([
     { entry: '{"version":1,"type":"terminal-code","code":"012345"}', why: 'the code itself' },
-    { entry: `{"version":1,"type":"code-share","share":"${tagOf(1)}"}`, why: 'a 64-byte share' },
+    {
+      entry: `{"version":1,"type":"code-share","share":"${base64urlOf(tagOf(1))}"}`,
+      why: 'a 64-byte share',
+    },
     {
       entry: `{"version":1,"type":"code-confirmation","tag":"${fieldOf(1)}"}`,
       why: 'a 32-byte tag',

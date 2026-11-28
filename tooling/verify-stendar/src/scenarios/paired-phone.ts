@@ -73,7 +73,7 @@ const firstPhoneName = 'Verifier phone';
 const renamedPhoneName = 'Verifier phone in hand';
 const wrongCodePhoneName = 'Verifier phone that types wrong codes';
 const oneTimeLinkNotice = 'The link works once';
-const wrongCodeNotice = 'The phone sent a wrong code';
+const wrongCodeNotice = 'A phone did not prove the code';
 const rejectedExitCode = 2;
 const codeShownMilliseconds = 120_000;
 const codeAnswerMilliseconds = 15_000;
@@ -841,7 +841,7 @@ const wrongCodeFailures = (input: {
       : ['Stendar did not refuse three wrong codes with 2, 1 and then 0 tries left']),
     ...(input.pairing.transcript.includes(wrongCodeNotice)
       ? []
-      : ['the terminal did not say that the phone sent a wrong code']),
+      : ['the terminal did not say that a phone did not prove the code']),
     ...(ended === undefined ? ['relay pair did not report the pairing ended on wrong codes'] : []),
     ...(input.notice === peerWentOffline
       ? []

@@ -26,6 +26,19 @@ export const MODELS = [
       'control/src/coordination/restart-classification.ts',
       'features/exchange/src/execution-port.ts',
     ],
+    configurations: [
+      'coinbase',
+      'conclusive',
+      'limits',
+      'mixed-routes',
+      'one-plan',
+      'phone-no-passkey',
+      'repro-allowance-count',
+      'repro-early-close',
+      'repro-phone-approval',
+      'repro-plan-twice',
+      'repro-weak-close',
+    ],
   },
   {
     model: 'formal/Pairing.tla',
@@ -35,6 +48,13 @@ export const MODELS = [
       'harness/paired-phone-protocol/src/messages.ts',
       'harness/relay-channel/src/cpace.ts',
       'harness/relay-channel/src/pairing-code-proof.ts',
+    ],
+    configurations: [
+      'pairing',
+      'repro-pairing-phone-count',
+      'repro-pairing-relay',
+      'repro-pairing-tag-code-only',
+      'repro-pairing-tag-role',
     ],
   },
 ] as const;

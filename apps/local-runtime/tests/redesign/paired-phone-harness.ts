@@ -2,10 +2,8 @@ import diagnostics from 'node:diagnostics_channel';
 import { Socket } from 'node:net';
 import { ConsoleLogger } from '@stendar/core';
 import {
-  decodeProofBytes,
   encodePairingProof,
   encodePhoneMessage,
-  encodeProofBytes,
   PAIRED_PHONE_PROTOCOL_VERSION,
   pairedPhonePrologue,
   parsePairingLink,
@@ -294,7 +292,7 @@ export const pairPhone = async (
         encodePairingProof({
           version: PAIRED_PHONE_PROTOCOL_VERSION,
           type: 'code-share',
-          share: encodeProofBytes(offer.share),
+          share: offer.share,
         }),
       );
       const answer = await nextMessage();
@@ -302,14 +300,14 @@ export const pairPhone = async (
         held.push(answer);
         return;
       }
-      const confirmed = await offer.confirm(decodeProofBytes(answer.share));
+      const confirmed = await offer.confirm(answer.share);
       if (confirmed.kind !== 'confirmation') throw new Error('the daemon sent an invalid share');
       confirmation = confirmed;
       await sendSealed(
         encodePairingProof({
           version: PAIRED_PHONE_PROTOCOL_VERSION,
           type: 'code-confirmation',
-          tag: encodeProofBytes(confirmed.tag),
+          tag: confirmed.tag,
         }),
       );
     },
@@ -317,7 +315,7 @@ export const pairPhone = async (
       'type' in assignment &&
       assignment.type === 'mailbox-assignment' &&
       confirmation !== null &&
-      confirmation.answerConfirms(decodeProofBytes(assignment.confirmation)),
+      confirmation.answerConfirms(assignment.confirmation),
   };
 };
 

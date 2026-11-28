@@ -5,8 +5,6 @@ import {
 } from '@stendar/control/contracts';
 import {
   PAIRED_PHONE_PROTOCOL_VERSION,
-  decodeProofBytes,
-  encodeProofBytes,
   encodeRuntimeMessage,
   pairedPhonePrologue,
   pairingLink,
@@ -135,6 +133,7 @@ export interface TestStendar {
   readonly openPairing: (options?: {
     readonly answersHandshake?: boolean;
     readonly shownCode?: string;
+    readonly answersEachShareTwice?: boolean;
   }) => Promise<PairingAttempt>;
   readonly openMailboxFor: (phoneKey: X25519PublicKey) => Promise<LinkTargetFor>;
   readonly requests: () => readonly PhoneRequest[];
@@ -471,7 +470,11 @@ export const startTestStendar = async (input: {
   };
 
   const openPairing = async (
-    options: { readonly answersHandshake?: boolean; readonly shownCode?: string } = {},
+    options: {
+      readonly answersHandshake?: boolean;
+      readonly shownCode?: string;
+      readonly answersEachShareTwice?: boolean;
+    } = {},
   ): Promise<PairingAttempt> => {
     const answersHandshake = options.answersHandshake ?? true;
     const shownCode = options.shownCode ?? SHOWN_CODE;
@@ -519,20 +522,23 @@ export const startTestStendar = async (input: {
           if (parsed.kind !== 'proof') throw new Error('the phone sent something but a proof');
           const { proof } = parsed;
           if (proof.type === 'code-share') {
-            const answer = await verifier.answer(decodeProofBytes(proof.share));
+            const answer = await verifier.answer(proof.share);
             if (answer.kind !== 'answer') throw new Error('the phone sent an invalid share');
             check = answer.check;
-            pairingSocket.send(
-              await sealedFrame(session, {
-                version: PAIRED_PHONE_PROTOCOL_VERSION,
-                type: 'code-answer',
-                share: encodeProofBytes(answer.share),
-              }),
-            );
+            const answers = options.answersEachShareTwice === true ? 2 : 1;
+            for (let sent = 0; sent < answers; sent += 1) {
+              pairingSocket.send(
+                await sealedFrame(session, {
+                  version: PAIRED_PHONE_PROTOCOL_VERSION,
+                  type: 'code-answer',
+                  share: answer.share,
+                }),
+              );
+            }
             return;
           }
           if (check === null) throw new Error('the phone confirmed before it shared');
-          const checked = await check(decodeProofBytes(proof.tag));
+          const checked = await check(proof.tag);
           check = null;
           const waiter = tryWaiters.shift();
           if (waiter === undefined) tries.push(checked);
@@ -577,11 +583,10 @@ export const startTestStendar = async (input: {
             type: 'mailbox-assignment',
             deviceToken: target.deviceToken,
             runtimeTokenHash: target.runtimeTokenHash,
-            confirmation: encodeProofBytes(
+            confirmation:
               checked.kind === 'matched'
                 ? checked.tag
                 : globalThis.crypto.getRandomValues(new Uint8Array(64)),
-            ),
           };
         }, true),
       refuseCode: (attemptsLeft) =>

@@ -66,24 +66,27 @@ export {
 
 const version = z.literal(PAIRED_PHONE_PROTOCOL_VERSION);
 
-export const CODE_SHARE_BYTES = 32;
-export const CODE_TAG_BYTES = 64;
+const CODE_SHARE_BYTES = 32;
+const CODE_TAG_BYTES = 64;
 
 const encodedBytes = (length: number) =>
-  z.string().refine((text) => fromBase64url(text)?.length === length, {
-    message: `expected ${String(length)} bytes in base64url`,
-  });
+  z.codec(
+    z.string().refine((text) => fromBase64url(text)?.length === length, {
+      message: `expected ${String(length)} bytes in base64url`,
+    }),
+    z.custom<Uint8Array<ArrayBuffer>>(
+      (value) => value instanceof Uint8Array && value.length === length,
+      { message: `expected ${String(length)} bytes` },
+    ),
+    {
+      decode: (text) => fromBase64url(text) ?? new Uint8Array(0),
+      encode: (bytes) => toBase64url(bytes),
+    },
+  );
 
 const CodeShareSchema = encodedBytes(CODE_SHARE_BYTES);
 const CodeTagSchema = encodedBytes(CODE_TAG_BYTES);
 
-export const encodeProofBytes = (bytes: Uint8Array): string => toBase64url(bytes);
-
-export const decodeProofBytes = (text: string): Uint8Array<ArrayBuffer> => {
-  const bytes = fromBase64url(text);
-  if (bytes === undefined) throw new RangeError('A pairing proof value is base64url.');
-  return bytes;
-};
 const RequestIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u);
 
 const RegisterPasskeySchema = PasskeyRegistrationSchema.extend({
@@ -304,7 +307,7 @@ export const encodePhoneMessage = (request: PhoneRequest): string =>
   JSON.stringify(PhoneRequestSchema.parse(request));
 
 export const encodeRuntimeMessage = (message: RuntimeMessage): string =>
-  JSON.stringify(RuntimeMessageSchema.parse(message));
+  JSON.stringify(RuntimeMessageSchema.encode(message));
 
 const PairingProofSchema = z.discriminatedUnion('type', [
   z.strictObject({ version, type: z.literal('code-share'), share: CodeShareSchema }),
@@ -317,7 +320,7 @@ export const PAIRING_PROOF_TYPES: readonly PairingProof['type'][] = PairingProof
 );
 
 export const encodePairingProof = (proof: PairingProof): string =>
-  JSON.stringify(PairingProofSchema.parse(proof));
+  JSON.stringify(PairingProofSchema.encode(proof));
 
 export const parsePairingProof = (
   text: string,
