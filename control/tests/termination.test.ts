@@ -162,6 +162,10 @@ describe('holdTermination', () => {
   it('stops every other hold and lets them finish before it rethrows a failed stop', async () => {
     const { holdTermination } = await freshModule();
     const thrown: unknown[] = [];
+    let rethrown: () => void = () => undefined;
+    const rethrow = new Promise<void>((resolve) => {
+      rethrown = resolve;
+    });
     const { nextTick } = process;
     vi.spyOn(process, 'nextTick').mockImplementation((callback, ...args: unknown[]) => {
       nextTick(() => {
@@ -169,6 +173,7 @@ describe('holdTermination', () => {
           Reflect.apply(callback, undefined, args);
         } catch (cause) {
           thrown.push(cause);
+          rethrown();
         }
       });
     });
@@ -183,7 +188,7 @@ describe('holdTermination', () => {
     await turns();
     const thrownWhileCleaning = [...thrown];
     cleaning.release();
-    await turns();
+    await rethrow;
 
     expect({
       stopped,
