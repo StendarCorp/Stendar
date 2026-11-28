@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import {
   answerInOrder,
+  harnessTestBound,
   realTerminalReason,
   runHarnessAtTerminal,
   scriptAvailable,
@@ -18,7 +19,7 @@ const connectPrompt = 'Connect the Telegram account "Someone Else" (user ID 9990
 const rawModeMarker = '[harness] raw mode on';
 const weaknessStatementStart = 'Telegram decisions are weaker than the CLI.';
 const runBoundMilliseconds = 15_000;
-const testBoundMilliseconds = 30_000;
+const testBoundMilliseconds = Number(harnessTestBound(runBoundMilliseconds));
 
 type Flow = 'capped' | 'no-limit' | 'no-limit-accepted-weakness' | 'connect';
 

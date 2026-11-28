@@ -40,6 +40,7 @@ import {
 } from '../src/integration/login-passphrase.ts';
 import { preparatoryCalls } from './consent-inventory.ts';
 import {
+  harnessLoaded,
   heldMarker,
   holdSignal,
   naturalExit,
@@ -49,6 +50,8 @@ import {
   streamingStopsMarker,
   widenQuietWindowWhenStreamed,
 } from './pty-driver.ts';
+
+harnessLoaded();
 
 const consentSites = [
   'emergency',

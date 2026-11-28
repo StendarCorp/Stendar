@@ -8,7 +8,9 @@ import {
   type MessagingConnection,
 } from '../src/integration/curated-messaging.ts';
 import type { IntegrationRuntime } from '../src/integration/execute.ts';
-import { holdUntilReleased } from './pty-driver.ts';
+import { harnessLoaded, holdUntilReleased } from './pty-driver.ts';
+
+harnessLoaded();
 
 const flows = ['capped', 'no-limit', 'no-limit-accepted-weakness', 'connect'] as const;
 type Flow = (typeof flows)[number];

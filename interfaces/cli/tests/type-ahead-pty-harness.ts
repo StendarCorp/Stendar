@@ -7,6 +7,7 @@ import {
   type PassphraseSource,
 } from '../src/integration/login-passphrase.ts';
 import {
+  harnessLoaded,
   harnessTerminalQuietMilliseconds,
   streamCadenceEnds,
   streamedInputArgument,
@@ -14,6 +15,8 @@ import {
   streamingStopsMarker,
   widenQuietWindowWhenStreamed,
 } from './pty-driver.ts';
+
+harnessLoaded();
 
 const prompts = [
   'standing-authorization',
