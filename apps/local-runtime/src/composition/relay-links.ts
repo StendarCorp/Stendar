@@ -15,6 +15,7 @@ import {
   MAXIMUM_OPEN_PAIRED_PHONES,
   PAIRED_PHONE_PAIRING_LIFETIME_MILLISECONDS,
   PairedPhoneKeySchema,
+  RELAY_PAIRING_CONFIRM_HANDSHAKE_MILLISECONDS,
   RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS,
   RelayPairingIdSchema,
   RelayUrlSchema,
@@ -92,7 +93,6 @@ export const RELAY_LINK_QUEUE_DEPTH = 32;
 export const PHONE_INITIATIONS_PER_MINUTE = 6;
 export const PHONE_REQUESTS_PER_MINUTE = 60;
 export const PHONE_CONTACT_WRITE_INTERVAL_MILLISECONDS = 60_000;
-export const PAIRING_CONFIRM_HANDSHAKE_MILLISECONDS = 30_000;
 const minuteMilliseconds = 60_000;
 const maximumBackoffExponent = 16;
 const maximumRememberedPairings = 16;
@@ -364,7 +364,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
   const random = dependencies.random ?? Math.random;
   const randomBytes = dependencies.randomBytes ?? nodeRandomBytes;
   const confirmHandshakeMilliseconds =
-    dependencies.confirmHandshakeMilliseconds ?? PAIRING_CONFIRM_HANDSHAKE_MILLISECONDS;
+    dependencies.confirmHandshakeMilliseconds ?? RELAY_PAIRING_CONFIRM_HANDSHAKE_MILLISECONDS;
   const phoneLinks = new Map<MessagingChannelId, PhoneLink>();
   const pairings = new Map<RelayPairingId, Pairing>();
   const ready = Deferred.makeUnsafe<RunFork>();
@@ -1010,7 +1010,9 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
 
   const rememberPairing = (pairing: Pairing): void => {
     pairings.set(pairing.pairingId, pairing);
-    const ended = [...pairings.values()].filter((entry) => terminal(entry.state.current()));
+    const ended = [...pairings.values()].filter(
+      (entry) => terminal(entry.state.current()) && !entry.storing,
+    );
     for (const old of ended.slice(0, Math.max(0, pairings.size - maximumRememberedPairings))) {
       pairings.delete(old.pairingId);
     }
@@ -1021,18 +1023,17 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
       runFork(task);
     });
 
-  const abandonPhone = (
-    pairing: Pairing,
-    channelId: MessagingChannelId,
-  ): Effect.Effect<void, StorageTransactionError> =>
+  const abandonPhone = (pairing: Pairing, channelId: MessagingChannelId): Effect.Effect<void> =>
     locked(
       Effect.gen(function* () {
         endPairing(pairing, 'failed');
         yield* programs.revokePhone({ humanId: pairing.humanId, channelId }).pipe(
-          Effect.tapError(() =>
+          Effect.asVoid,
+          Effect.catchTag('StorageTransactionError', (error) =>
             Effect.sync(() => {
               const current = pairing.state.current();
               pairing.state.advance(current, { kind: 'ended', reason: 'phone_kept' });
+              logWarning(`a paired phone stayed stored after its pairing failed (${error.kind})`);
             }),
           ),
           Effect.ensuring(
@@ -1052,17 +1053,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
     finish.pipe(
       Effect.catchTag('StorageTransactionError', () => abandonPhone(pairing, channelId)),
       Effect.onError((cause) =>
-        Cause.hasFails(cause)
-          ? Effect.void
-          : abandonPhone(pairing, channelId).pipe(
-              Effect.catchTag('StorageTransactionError', (error) =>
-                Effect.sync(() => {
-                  logWarning(
-                    `a paired phone stayed stored after a pairing that stopped (${error.kind})`,
-                  );
-                }),
-              ),
-            ),
+        Cause.hasFails(cause) ? Effect.void : abandonPhone(pairing, channelId),
       ),
     );
 
@@ -1079,6 +1070,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
       const runtimeTokenHash = yield* Effect.promise(() => hashRelayToken(runtimeToken));
       const deviceTokenHash = yield* Effect.promise(() => hashRelayToken(deviceToken));
       if (pairing.state.current() !== confirming) return;
+      pairing.storing = true;
       yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const stored = yield* programs.storePairedPhone({
@@ -1203,7 +1195,6 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
       if (sameCode(entry.code, entered.shown.code)) {
         const confirming: Confirming = { kind: 'confirming', shown: entered.shown };
         if (!pairing.state.advance(entered, confirming)) return;
-        pairing.storing = true;
         yield* forkTask(
           completeConfirmation(pairing, entered, confirming).pipe(
             Effect.catchTag('StorageTransactionError', (error) =>

@@ -355,6 +355,28 @@ describe('stendar relay pair', () => {
     });
   });
 
+  it('keeps reading past the pairing expiry while the daemon finishes a stored phone, and reports how it ended', async () => {
+    const finishing = { kind: 'finishing', pairingId, expiresAt };
+    const world = pairWith({
+      pairingReads: [
+        awaiting(3),
+        ...Array.from({ length: 620 }, () => finishing),
+        { kind: 'ended', pairingId, reason: 'phone_kept' },
+      ],
+    });
+
+    const exitCode = await world.run(pair);
+
+    expect(exitCode).toBe(2);
+    expect(operations(world.calls)).not.toContain('relay.pairing.cancel');
+    expect(world.stderr()).toContain('revoke the phone named Ada phone.');
+    expect(lines(world.stdout()).at(-1)).toEqual({
+      kind: 'pairing-ended',
+      pairingId,
+      reason: 'phone_kept',
+    });
+  });
+
   it('cancels the pairing when no phone joins before the code expires', async () => {
     const world = pairWith({});
 

@@ -14,6 +14,7 @@ import {
   RELAY_ENABLE_OPERATION,
   RELAY_PAIRING_CANCEL_OPERATION,
   RELAY_PAIRING_READ_OPERATION,
+  RELAY_PAIRING_CONFIRM_HANDSHAKE_MILLISECONDS,
   RELAY_PAIRING_START_OPERATION,
   RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS,
   RELAY_STATUS_READ_OPERATION,
@@ -107,6 +108,7 @@ export interface RelayRuntime {
 
 const defaultPhoneName = 'Phone';
 const pairingReadMilliseconds = RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS / 5;
+const finishingMilliseconds = 2 * RELAY_PAIRING_CONFIRM_HANDSHAKE_MILLISECONDS;
 const rejectedExitCode = 2;
 const protocolErrorExitCode = 3;
 const lightOnDark = '\u001b[97;40m';
@@ -445,7 +447,10 @@ const follow = (
   Effect.gen(function* () {
     const pause = runtime.pause ?? ((milliseconds: number) => Effect.sleep(milliseconds));
     let shown: ShownCode | undefined;
-    while (runtime.now() < expiresAt) {
+    let open = true;
+    for (;;) {
+      const now = runtime.now();
+      if (now >= expiresAt && (!open || now >= expiresAt + finishingMilliseconds)) break;
       const read = yield* invoke(runtime, RELAY_PAIRING_READ_OPERATION, { pairingId });
       if (read?.kind === 'awaiting_code') {
         const current = codeOf(read);
@@ -459,7 +464,11 @@ const follow = (
         }
         return { kind: 'ended' as const, result: read ?? { kind: 'unknown' } };
       }
-      yield* pause(Math.max(1, Math.min(pairingReadMilliseconds, expiresAt - runtime.now())));
+      open = read?.kind !== 'waiting';
+      const left = expiresAt - runtime.now();
+      yield* pause(
+        left > 0 ? Math.max(1, Math.min(pairingReadMilliseconds, left)) : pairingReadMilliseconds,
+      );
     }
     return { kind: 'expired' as const };
   });
