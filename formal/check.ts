@@ -59,6 +59,7 @@ export const reproducedViolations: Readonly<Record<string, string>> = {
   'repro-allowance-count': 'OrdersWithinGrantCount',
   'repro-early-close': 'LedgerCoversVenue',
   'repro-phone-approval': 'ApprovalNeedsConfirmingRoute',
+  'repro-plan-twice': 'PlanOrderedOnce',
   'repro-weak-close': 'LedgerCoversVenue',
 };
 

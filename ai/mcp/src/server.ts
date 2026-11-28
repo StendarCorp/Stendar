@@ -631,6 +631,8 @@ const APP_CARD_TOOL_UI = { resourceUri: APP_CARD_URI };
 const PLAN_PROPOSE_DESCRIPTION = [
   'Propose one stored plan, named by its planId and planDigest, as an action.',
   'Creates an action, which may execute at once inside a standing authorization.',
+  'One plan makes one action: proposing the same plan again under a new idempotencyKey returns that action with replayed true and places no second order.',
+  'To trade again, store a new plan with stendar_exchange_plan.',
   'Give your own idempotencyKey. Reuse an idempotencyKey only to retry this same call.',
   'When the action waits for a human and this app shows approval cards, the human may be asked on a card here, and card reports the answer.',
   'Otherwise next names where the human decides.',

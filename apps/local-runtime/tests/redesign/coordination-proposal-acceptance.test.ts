@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Effect } from 'effect';
+import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { PlanDraft, StoredPlan } from '@stendar/control/actions';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
@@ -49,6 +50,7 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from './coordination-financial-harness.js';
+import { propertyRunParameters } from '../../../../control/tests/support/property-runs.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -367,6 +369,15 @@ const acceptanceAudits = (harness: FinancialHarness) =>
 const auditEvidence = (row: Readonly<Record<string, unknown>> | undefined): unknown =>
   JSON.parse(String(row?.evidence_json));
 
+const stateOutsideBindings = async (harness: FinancialHarness) => ({
+  actions: await harness.query(
+    'SELECT id, plan_id, state, version, updated_at FROM stendar_actions_records ORDER BY id',
+  ),
+  assignments: await assignmentRows(harness),
+  audits: await harness.query('SELECT COUNT(*) AS records FROM stendar_audit_records'),
+  reservations: await reservationRows(harness),
+});
+
 const expectNothingAccepted = async (harness: FinancialHarness) => {
   expect(await actionRows(harness)).toStrictEqual([]);
   expect(await bindingRows(harness)).toStrictEqual([]);
@@ -538,6 +549,199 @@ describe('proposal acceptance coordinated transition', () => {
     });
   });
 
+  it('answers a second proposal of one plan under a fresh key with the existing action as a replay, binds the fresh key to it, and writes no second action, assignment, or audit record', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      const plan = await storedPlan(harness, agent);
+      const first = await accepted(harness, agent, proposalBody(plan));
+
+      const second = await accepted(
+        harness,
+        agent,
+        proposalBody(plan, { idempotencyKey: 'proposal-key-2', callerRequestId: 'caller-2' }),
+      );
+
+      expect(second).toStrictEqual({ kind: 'accepted', action: first.action, replayed: true });
+      expect(await actionRows(harness)).toHaveLength(1);
+      expect(await assignmentRows(harness)).toHaveLength(1);
+      expect(await acceptanceAudits(harness)).toHaveLength(1);
+      expect(
+        (await bindingRows(harness)).map((row) => [row.idempotency_key, row.target_id]),
+      ).toStrictEqual([
+        ['proposal-key-1', first.action.record.id],
+        ['proposal-key-2', first.action.record.id],
+      ]);
+    });
+  });
+
+  it('answers the existing action, not plan-expired, when a plan that already has an action is proposed under a fresh key after it expired', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      const plan = await storedPlan(harness, agent);
+      const first = await accepted(harness, agent, proposalBody(plan));
+      harness.readings.wallClockMilliseconds = Date.parse(validUntil);
+      harness.readings.monotonicMilliseconds = Date.parse(validUntil);
+
+      const late = await accept(
+        harness,
+        agent,
+        proposalBody(plan, { idempotencyKey: 'proposal-key-2' }),
+      );
+
+      expect(late).toStrictEqual({ kind: 'accepted', action: first.action, replayed: true });
+      expect(await actionRows(harness)).toHaveLength(1);
+    });
+  });
+
+  it('answers a denied action as a replay when its plan is proposed again under a fresh key, without evaluating policy again', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      await acceptPolicyDocument(harness, venueAccountRule('deny-venue', 'deny'));
+      const plan = await storedPlan(harness, agent);
+      const first = await accepted(harness, agent, proposalBody(plan));
+
+      const again = await accepted(
+        harness,
+        agent,
+        proposalBody(plan, { idempotencyKey: 'proposal-key-2' }),
+      );
+
+      expect(first.action.record.state).toBe('denied');
+      expect(again).toStrictEqual({ kind: 'accepted', action: first.action, replayed: true });
+      expect(await actionRows(harness)).toHaveLength(1);
+      expect(await acceptanceAudits(harness)).toHaveLength(1);
+    });
+  });
+
+  it('answers the same action for a repeated key under a changed operation contract digest', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      const plan = await storedPlan(harness, agent);
+      const first = await accepted(harness, agent, proposalBody(plan));
+
+      const upgraded = await accepted(
+        harness,
+        agent,
+        proposalBody(plan, { operationContractDigest: 'd'.repeat(64) }),
+      );
+
+      expect(upgraded).toStrictEqual({ kind: 'accepted', action: first.action, replayed: true });
+      expect(await actionRows(harness)).toHaveLength(1);
+    });
+  });
+
+  it('still answers unknown-plan to another principal for a plan that already has an action, and binds nothing', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      const plan = await storedPlan(harness, agent);
+      await accepted(harness, agent, proposalBody(plan));
+
+      const result = await accept(
+        harness,
+        human,
+        proposalBody(plan, { idempotencyKey: 'proposal-key-2' }),
+      );
+
+      expect(result).toStrictEqual({ kind: 'rejected', reason: 'unknown-plan' });
+      expect((await bindingRows(harness)).map((row) => row.idempotency_key)).toStrictEqual([
+        'proposal-key-1',
+      ]);
+    });
+  });
+
+  it('answers unknown-plan, not the action, to the same agent identity in another workspace for a plan that already has an action, and binds nothing', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      const plan = await storedPlan(harness, agent);
+      await accepted(harness, agent, proposalBody(plan));
+      const otherWorkspaceAgent = NonHumanCredentialPrincipalContextSchema.parse({
+        ...agent,
+        workspaceId: 'workspace-other',
+      });
+
+      const result = await accept(
+        harness,
+        otherWorkspaceAgent,
+        proposalBody(plan, { idempotencyKey: 'proposal-key-2' }),
+      );
+
+      expect(result).toStrictEqual({ kind: 'rejected', reason: 'unknown-plan' });
+      expect((await bindingRows(harness)).map((row) => row.idempotency_key)).toStrictEqual([
+        'proposal-key-1',
+      ]);
+    });
+  });
+
+  it('still answers unknown-plan to a wrong digest for a plan that already has an action, and binds nothing', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      const plan = await storedPlan(harness, agent, tenUnits);
+      await accepted(harness, agent, proposalBody(plan));
+
+      const result = await accept(
+        harness,
+        agent,
+        proposalBody(plan, { idempotencyKey: 'proposal-key-2', planDigest: twentyUnits.digest }),
+      );
+
+      expect(result).toStrictEqual({ kind: 'rejected', reason: 'unknown-plan' });
+      expect((await bindingRows(harness)).map((row) => row.idempotency_key)).toStrictEqual([
+        'proposal-key-1',
+      ]);
+    });
+  });
+
+  it('gives each plan at most one action, and every accepted answer for a plan names that action, over any order of proposals with fresh and reused keys', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      let run = 0;
+      const proposal = fc.record({
+        plan: fc.constantFrom(0, 1),
+        key: fc.constantFrom('a', 'b', 'c', 'd'),
+      });
+      await fc.assert(
+        fc.asyncProperty(fc.array(proposal, { minLength: 1, maxLength: 8 }), async (proposals) => {
+          run += 1;
+          const plans = [
+            await storedPlan(harness, agent, tenUnits),
+            await storedPlan(harness, agent, twentyUnits),
+          ];
+          const keyPlan = new Map<string, number>();
+          const planAction = new Map<number, string>();
+          for (const { plan: index, key } of proposals) {
+            const plan = plans[index];
+            if (plan === undefined) throw new Error('expected a stored plan');
+            const idempotencyKey = `run-${run}-key-${key}`;
+            const before = await stateOutsideBindings(harness);
+            const result = await accept(harness, agent, proposalBody(plan, { idempotencyKey }));
+            const boundPlan = keyPlan.get(idempotencyKey) ?? index;
+            keyPlan.set(idempotencyKey, boundPlan);
+            if (boundPlan !== index) {
+              expect(result).toStrictEqual({ kind: 'rejected', reason: 'idempotency-mismatch' });
+              continue;
+            }
+            if (result.kind !== 'accepted') throw new Error(`expected acceptance ${result.reason}`);
+            const known = planAction.get(index);
+            expect(result.replayed).toBe(known !== undefined);
+            if (known !== undefined) {
+              expect(await stateOutsideBindings(harness)).toStrictEqual(before);
+            }
+            expect(result.action.record.id).toBe(known ?? result.action.record.id);
+            planAction.set(index, result.action.record.id);
+          }
+          const stored = await harness.query(
+            'SELECT plan_id, COUNT(*) AS actions FROM stendar_actions_records WHERE plan_id IN (?, ?) GROUP BY plan_id',
+            plans.map((plan) => plan.id),
+          );
+          expect(stored.map((row) => row.actions)).toStrictEqual(
+            [...planAction.keys()].map(() => 1),
+          );
+        }),
+        propertyRunParameters(process.env.STENDAR_PROPERTY_SEED, { seeded: 40, random: 200 }),
+      );
+    });
+  }, 120_000);
+
   it('returns unknown-plan for a plan stored by another principal and writes nothing', async () => {
     await withFinancialDatabase(async (harness) => {
       await installGlobalRoute(harness);
@@ -696,12 +900,13 @@ describe('proposal acceptance coordinated transition', () => {
         ],
       });
       const plan = await storedPlan(harness, agent, tenUnits, '80');
+      const secondPlan = await storedPlan(harness, agent, twentyUnits, '80');
 
       const first = await accepted(harness, agent, proposalBody(plan));
       const second = await accepted(
         harness,
         agent,
-        proposalBody(plan, { idempotencyKey: 'proposal-key-2' }),
+        proposalBody(secondPlan, { idempotencyKey: 'proposal-key-2' }),
       );
 
       expect(first.action.record).toMatchObject({
@@ -792,12 +997,13 @@ describe('proposal acceptance coordinated transition', () => {
         }),
       );
       const plan = await storedPlan(harness, agent, tenUnits, '80');
+      const secondPlan = await storedPlan(harness, agent, twentyUnits, '80');
 
       const first = await accepted(harness, agent, proposalBody(plan));
       const second = await accepted(
         harness,
         agent,
-        proposalBody(plan, { idempotencyKey: 'proposal-key-2' }),
+        proposalBody(secondPlan, { idempotencyKey: 'proposal-key-2' }),
       );
 
       expect(first.action.record).toMatchObject({
@@ -835,12 +1041,13 @@ describe('proposal acceptance coordinated transition', () => {
       const plan = await storedPlan(harness, agent);
       const pending = await accepted(harness, agent, proposalBody(plan));
       const grant = await createAgentGrant(harness, '1');
+      const laterPlan = await storedPlan(harness, agent, twentyUnits);
 
       const repeated = await accepted(harness, agent, proposalBody(plan));
       const later = await accepted(
         harness,
         agent,
-        proposalBody(plan, { idempotencyKey: 'proposal-key-2' }),
+        proposalBody(laterPlan, { idempotencyKey: 'proposal-key-2' }),
       );
 
       expect(pending.action).toMatchObject({

@@ -415,7 +415,7 @@ describe('actions plan storage', () => {
 });
 
 describe('plan privacy', () => {
-  it("returns another principal's plan exactly as an unknown plan and returns it to its creator", async () => {
+  it("returns another principal's plan, or its creator's plan read from another workspace, exactly as an unknown plan and returns it to its creator", async () => {
     const result = await withDatabase(async ({ resource, access }) => {
       const stored = await store(resource, access, plan());
       return read(resource, (context) => ({
@@ -424,21 +424,31 @@ describe('plan privacy', () => {
           access,
           planId: stored.id,
           principal: firstAgent,
+          workspaceId: 'default',
+        }),
+        otherWorkspace: readStoredPlanForPrincipal(context, {
+          access,
+          planId: stored.id,
+          principal: firstAgent,
+          workspaceId: 'workspace-other',
         }),
         otherAgent: readStoredPlanForPrincipal(context, {
           access,
           planId: stored.id,
           principal: secondAgent,
+          workspaceId: 'default',
         }),
         otherKindSameId: readStoredPlanForPrincipal(context, {
           access,
           planId: stored.id,
           principal: { kind: 'automation', id: firstAgent.id },
+          workspaceId: 'default',
         }),
         unknown: readStoredPlanForPrincipal(context, {
           access,
           planId: `pln_${hex('9')}`,
           principal: firstAgent,
+          workspaceId: 'default',
         }),
       }));
     });
@@ -447,6 +457,7 @@ describe('plan privacy', () => {
     expect(result.unknown).toBeNull();
     expect(result.otherAgent).toEqual(result.unknown);
     expect(result.otherKindSameId).toEqual(result.unknown);
+    expect(result.otherWorkspace).toEqual(result.unknown);
   });
 });
 

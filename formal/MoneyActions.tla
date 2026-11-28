@@ -4,6 +4,8 @@ EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANTS
   Actions,
+  SharedPlan,
+  OneActionPerPlan,
   Worst,
   GrantLimit,
   GrantCountLimit,
@@ -24,6 +26,8 @@ CONSTANTS
   InitPolicies,
   InitGrantLive
 
+ASSUME SharedPlan \in BOOLEAN
+ASSUME OneActionPerPlan \in BOOLEAN
 ASSUME Worst \in Nat \ {0}
 ASSUME AllowanceKind \in {"none", "bounded", "unbounded"}
 ASSUME Recovery \in {"conclusive", "none"}
@@ -214,8 +218,13 @@ Init ==
 
 -----------------------------------------------------------------------------
 
+SamePlan(a, b) == a # b /\ SharedPlan
+
+PlanTaken(a) == \E b \in Actions : SamePlan(a, b) /\ st[b] # "unproposed"
+
 Propose(a) ==
   /\ st[a] = "unproposed"
+  /\ OneActionPerPlan => ~PlanTaken(a)
   /\ \/ /\ stopped \/ policy = "deny"
         /\ st' = [st EXCEPT ![a] = "denied"]
         /\ UNCHANGED <<cov, rsv, alw>>
@@ -830,6 +839,14 @@ NoOrderWithoutAttempt ==
   \A a \in Actions : (vst[a] # "none" \/ vpend[a] > 0) => sub[a] > 0
 
 SubmissionsAuthorized == authorizedSends
+
+PlanProposedOnce ==
+  \A a, b \in Actions : SamePlan(a, b) => st[a] = "unproposed" \/ st[b] = "unproposed"
+
+Ordered(a) == vst[a] # "none" \/ vpend[a] > 0
+
+PlanOrderedOnce ==
+  \A a, b \in Actions : SamePlan(a, b) => ~(Ordered(a) /\ Ordered(b))
 
 HumanCoverageHasDecision ==
   \A a \in Actions : (sub[a] > 0 /\ cov[a] = "human") => humanOk[a]

@@ -308,6 +308,7 @@ export const ACTIONS_PERSISTENCE_DEFINITIONS: readonly ActionsPersistenceDefinit
     financialResultCheck,
     `FOREIGN KEY (plan_id, principal_kind, principal_id, workspace_id, effect_type, plan_digest, execution_posture) REFERENCES ${plansTable} (id, principal_kind, principal_id, workspace_id, effect_type, digest, execution_posture)`,
     'UNIQUE (id, execution_posture)',
+    'UNIQUE (plan_id)',
   ]),
   index(
     ACTIONS_FACT_IDS.records,
@@ -590,18 +591,18 @@ const queryPlan = (
   context: TransactionContext,
   access: ActionsPersistenceAccess,
   planIdValue: unknown,
-  principal: ActionPrincipal | null,
+  owner: { readonly principal: ActionPrincipal; readonly workspaceId: string } | null,
 ): StoredPlan | null => {
   const parsedPlanId = requireIdentifier(planIdValue, 'planId', planId);
   const rows =
-    principal === null
+    owner === null
       ? access.queryRows(context, `SELECT ${planColumns} FROM ${plansTable} WHERE id = ?`, [
           parsedPlanId,
         ])
       : access.queryRows(
           context,
-          `SELECT ${planColumns} FROM ${plansTable} WHERE id = ? AND principal_kind = ? AND principal_id = ?`,
-          [parsedPlanId, principal.kind, principal.id],
+          `SELECT ${planColumns} FROM ${plansTable} WHERE id = ? AND principal_kind = ? AND principal_id = ? AND workspace_id = ?`,
+          [parsedPlanId, owner.principal.kind, owner.principal.id, owner.workspaceId],
         );
   const row = singleRow(rows, 'plan', parsedPlanId);
   if (row === null) return null;
@@ -620,8 +621,13 @@ export const readStoredPlanForPrincipal = (
     readonly access: ActionsPersistenceAccess;
     readonly planId: unknown;
     readonly principal: ActionPrincipal;
+    readonly workspaceId: string;
   },
-): StoredPlan | null => queryPlan(context, input.access, input.planId, input.principal);
+): StoredPlan | null =>
+  queryPlan(context, input.access, input.planId, {
+    principal: input.principal,
+    workspaceId: input.workspaceId,
+  });
 
 const storedPlanFields = StoredPlanSchema.shape;
 
@@ -1097,6 +1103,26 @@ export const recordActionBlocker = (
 export type ActionReadResult =
   | { readonly kind: 'visible'; readonly action: ActionRow }
   | { readonly kind: 'unknown' };
+
+export const readActionForPlan = (
+  context: TransactionContext,
+  input: {
+    readonly access: ActionsPersistenceAccess;
+    readonly principal: VerifiedPrincipalContext;
+    readonly planId: StoredPlan['id'];
+  },
+): ActionRow | null => {
+  const row = singleRow(
+    input.access.queryRows(
+      context,
+      `SELECT ${actionColumns} FROM ${recordsTable} WHERE plan_id = ? AND ${visibleActionsClause}`,
+      [input.planId, ...visibleActionsParameters(actionCaller(input.principal))],
+    ),
+    'action',
+    input.planId,
+  );
+  return row === null ? null : parseActionRow(row);
+};
 
 export const readActionForPrincipal = (
   context: TransactionContext,
