@@ -20,7 +20,7 @@ The current build is an alpha for linux-x64. It does these things:
 - Keeps a hash-chained audit log, and exports it with a signed evidence manifest.
 - Reports the state of each part, with one next step for each problem, through `stendar doctor`.
 
-The alpha supports Ubuntu 24.04 LTS and Debian 13 on linux-x64, and Ubuntu 24.04 in WSL 2 on Windows 11. It does not support macOS, native Windows, WSL 1, or linux-arm64. It has no paper mode on Coinbase, no other venue, and no hosted service. Your funds stay in your Coinbase account, and your keys stay on your machine. Stendar Corp. holds no funds or keys, and does not see or place orders.
+The alpha supports Ubuntu 24.04 LTS and Debian 13 on linux-x64, and Ubuntu 24.04 in WSL 2 on Windows 11. It does not support macOS, native Windows, WSL 1, or linux-arm64. It has no paper mode on Coinbase and no other venue. The only Stendar Corp. service the app can use is the optional Stendar-operated relay for a [paired phone](https://github.com/StendarCorp/Stendar/blob/main/docs/src/content/docs/guides/paired-phones.md). It stays off unless you turn it on with `stendar relay enable --hosted`, it forwards end-to-end encrypted traffic that it cannot read, and it sees connection metadata such as IP addresses. Your funds stay in your Coinbase account, and your keys stay on your machine. Stendar Corp. holds no funds or keys, and does not see or place orders.
 
 The guides in [`docs/`](https://github.com/StendarCorp/Stendar/tree/main/docs/src/content/docs) describe each command, the MCP tools, the Coinbase connection, live controls, and Telegram decisions.
 
