@@ -448,9 +448,16 @@ const follow = (
     const pause = runtime.pause ?? ((milliseconds: number) => Effect.sleep(milliseconds));
     let shown: ShownCode | undefined;
     let open = true;
+    let overtime = false;
     for (;;) {
       const now = runtime.now();
       if (now >= expiresAt && (!open || now >= expiresAt + finishingMilliseconds)) break;
+      if (now >= expiresAt && !overtime) {
+        overtime = true;
+        runtime.stderr.write(
+          'The pairing link expired while Stendar was finishing the pairing. Waiting up to 1 minute for Stendar to say how it ended.\n',
+        );
+      }
       const read = yield* invoke(runtime, RELAY_PAIRING_READ_OPERATION, { pairingId });
       if (read?.kind === 'awaiting_code') {
         const current = codeOf(read);
@@ -514,13 +521,12 @@ const pair = (
     const followed = yield* exitingOnTermination(follow(runtime, pairingId, Date.parse(expiresAt)));
     switch (followed.kind) {
       case 'expired': {
-        const exitCode = yield* cancelled(runtime, pairingId, 'pairing-expired');
         if (followed.unsettled) {
           runtime.stderr.write(
             `Stendar did not say how the pairing ended. Run \`stendar relay devices list\`, and if it lists a phone named ${command.name} that you did not pair, revoke it.\n`,
           );
         }
-        return exitCode;
+        return yield* cancelled(runtime, pairingId, 'pairing-expired');
       }
       case 'ended':
         line(

@@ -394,6 +394,23 @@ describe('stendar relay pair', () => {
     );
     expect(lines(world.stdout()).at(-1)).toEqual({ kind: 'pairing-expired', cancelled: false });
     expect(world.stderr()).toContain(
+      'The pairing link expired while Stendar was finishing the pairing. Waiting up to 1 minute',
+    );
+    expect(world.stderr()).toContain(
+      'Run `stendar relay devices list`, and if it lists a phone named Ada phone that you did not pair, revoke it.',
+    );
+  });
+
+  it('tells the person to check the stored phones when the daemon never finishes the pairing, even when the cancel then fails', async () => {
+    const finishing = { kind: 'finishing', pairingId, expiresAt };
+    const world = pairWith({
+      pairingReads: [awaiting(3), ...Array.from({ length: 1_000 }, () => finishing)],
+      answers: { 'relay.pairing.cancel': new Error('the daemon stopped answering') },
+    });
+
+    await expect(world.run(pair)).rejects.toThrow('the daemon stopped answering');
+
+    expect(world.stderr()).toContain(
       'Run `stendar relay devices list`, and if it lists a phone named Ada phone that you did not pair, revoke it.',
     );
   });
