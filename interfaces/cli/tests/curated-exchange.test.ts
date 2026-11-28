@@ -10,7 +10,7 @@ import {
 } from '../src/integration/curated.js';
 import { registerExchangeCommands } from '../src/integration/curated-exchange.js';
 import { failureEnvelope } from './failure-envelope.js';
-import { failingAt, operationRecover, outcomeUnknownCases, told } from './outcome-unknown.js';
+import { failingAt, lostAction, outcomeUnknownCases, told } from './outcome-unknown.js';
 
 const capture = () => {
   let value = '';
@@ -1077,7 +1077,7 @@ const stateChangingExchangeCommands = [
     command: 'exchange propose',
     argv: ['exchange', 'propose', planId, '--digest', planDigest],
     write: 'action.propose',
-    next: operationRecover,
+    next: lostAction,
     answers: {},
   },
 ];

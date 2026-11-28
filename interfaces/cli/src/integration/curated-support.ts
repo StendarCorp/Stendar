@@ -43,6 +43,7 @@ import {
   InvocationOutcomeUnknown,
   outcomeUnknownResult,
   outcomeUnknownStatement,
+  type LostAnswerAdvice,
 } from './outcome-unknown.js';
 import { outputDescriptorWritable, readOpenedFile } from './secret-input.js';
 import type { AcceptanceProof } from './terms-confirmation.js';
@@ -242,12 +243,12 @@ export const malformed = (runtime: CuratedOutput): number => {
 export const reportOutcomeUnknown = (
   runtime: CuratedOutput,
   unknown: InvocationOutcomeUnknown,
-  check: string,
+  advice: LostAnswerAdvice,
   requestId?: string,
 ): number => {
   output(runtime, outcomeUnknownResult(unknown, requestId === undefined ? {} : { requestId }));
   runtime.stderr.write(
-    `${outcomeUnknownStatement(unknown, { check, ...(requestId === undefined ? {} : { requestId }) })}\n`,
+    `${outcomeUnknownStatement(unknown, { advice, ...(requestId === undefined ? {} : { requestId }) })}\n`,
   );
   return integrationExitCodes.outcomeUnknown;
 };
@@ -271,13 +272,13 @@ export const reportOutcomeUnknownEnvelope = (
   runtime: CuratedOutput,
   connection: Pick<CuratedConnection, 'lastRequestId'>,
   unknown: InvocationOutcomeUnknown,
-  check: string,
+  advice: LostAnswerAdvice,
 ): number => {
   const printed: string[] = [];
   const exitCode = reportOutcomeUnknown(
     { stdout: { write: (line: string) => printed.push(line) }, stderr: runtime.stderr },
     unknown,
-    check,
+    advice,
   );
   writeCommandResults(runtime.stdout, { printed, exitCode, connection });
   return exitCode;
@@ -528,12 +529,18 @@ export const createAndAcceptControlChange = (
 ): Effect.Effect<ControlChangeAcceptance, unknown> =>
   Effect.gen(function* () {
     const identity = durableIdentity(input.keyPrefix);
+    const lostCreate =
+      input.proposal.kind === 'issue_credential' ? 'credential-request' : 'control-change';
     const created = yield* changeState(
       connection,
       succeededOrReported,
       'authority.control-change.create',
       { ...identity, proposal: input.proposal },
       identity,
+    ).pipe(
+      Effect.mapError((cause) =>
+        cause instanceof InvocationOutcomeUnknown ? cause.asLostCreate(lostCreate) : cause,
+      ),
     );
     const result = record(created);
     if (result !== undefined && result.kind !== 'accepted') return { kind: 'rejected', result };

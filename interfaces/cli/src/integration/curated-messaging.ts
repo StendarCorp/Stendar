@@ -21,7 +21,7 @@ import {
 } from './curated-support.js';
 import { consentRefusalText, type ConsentOutcome } from './consent-prompt.js';
 import {
-  checkWith,
+  checkState,
   outcomeUnknownAfter,
   outcomeUnknownStatement,
   InvocationOutcomeUnknown,
@@ -553,7 +553,7 @@ const unconfirmed = (
     connection: { lastRequestId: () => input.lostRequestId },
   });
   runtime.stderr.write(
-    `${outcomeUnknownStatement(input.unknown, { check: checkWith('stendar messaging status') })}\n`,
+    `${outcomeUnknownStatement(input.unknown, { advice: checkState('stendar messaging status') })}\n`,
   );
   return exitCode;
 };
@@ -718,7 +718,7 @@ export const runMessagingCommand = (
               runtime,
               runtime.connection,
               cause,
-              checkWith('stendar messaging status'),
+              checkState('stendar messaging status'),
             ),
           )
         : Effect.fail(cause),

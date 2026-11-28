@@ -55,6 +55,7 @@ import {
 } from '../src/integration/outcome-unknown.js';
 import { builtCliProcessesAtOnce, mapWithAtMost } from './limited-concurrency.js';
 import { credentialReceiptCheck, credentialReceiptSteps } from './outcome-unknown.js';
+import { repeatAdvice } from '../../../scripts/lint/rerun-advice.ts';
 import { pythonTerminalWaitsForInput, stallsAfterItsPrompt } from './pty-driver.js';
 import {
   claimCallerDescriptors,
@@ -3620,7 +3621,7 @@ describe('a create-and-accept command whose accept answer is lost while the acce
           expect(lost.err).toContain(also(created));
           expect(lost.err).not.toContain('stendar credential list');
         }
-        expect(lost.err).not.toContain('Run the command again only if');
+        expect(repeatAdvice(lost.err)).toEqual([]);
         expect(whilePending.code).toBe(0);
         expect(JSON.parse(whilePending.out)).toMatchObject({
           kind: 'visible',
@@ -3790,8 +3791,7 @@ describe('mcp setup and messaging telegram commands whose answer fails after the
       ],
       readFor: undefined,
       requestId: undefined,
-      check:
-        'Check whether it took effect with: stendar messaging status. Run the command again only if it did not.',
+      check: 'Check whether it took effect with: stendar messaging status.',
     },
     {
       command: 'messaging telegram connect, at its confirm step',
@@ -3807,8 +3807,7 @@ describe('mcp setup and messaging telegram commands whose answer fails after the
       ],
       readFor: undefined,
       requestId: undefined,
-      check:
-        'Check whether it took effect with: stendar messaging status. Run the command again only if it did not.',
+      check: 'Check whether it took effect with: stendar messaging status.',
     },
     {
       command: 'messaging telegram decisions',
@@ -3825,8 +3824,7 @@ describe('mcp setup and messaging telegram commands whose answer fails after the
       ],
       readFor: { kind: 'channels', channels: [channel('active', 4)] },
       requestId: undefined,
-      check:
-        'Check whether it took effect with: stendar messaging status. Run the command again only if it did not.',
+      check: 'Check whether it took effect with: stendar messaging status.',
     },
   ] as const;
 
@@ -4081,6 +4079,8 @@ describe('every CLI command in the command registry, classified by what a lost a
     },
     recover: {
       kind: 'change',
+      rerunByDesign:
+        'If it does not, run the same stendar recover command with the same recovery code: a recovery code works once, so it cannot recover twice.',
       argv: async (root, descriptors) => [
         'recover',
         '--code-fd',
@@ -4829,10 +4829,6 @@ describe('every CLI command in the command registry, classified by what a lost a
     );
   const isRegistered = (named: string): boolean =>
     registered.some((leaf) => named === leaf || named.startsWith(`${leaf} `));
-  const rerunSentences = (stderr: string): string[] =>
-    stderr
-      .split(/(?<=[.:])\s+/u)
-      .filter((sentence) => /\b(?:run|invoke)\b[^.]*\bagain\b/iu.test(sentence));
 
   it('classifies every registered command, and names no command that is not registered', () => {
     expect(registered.filter((command) => registry[command] === undefined)).toEqual([]);
@@ -4878,7 +4874,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       },
     });
     expect(err).toBe(
-      'The daemon answered REQUEST_TIMEOUT after it may have started fixture.account.change, so the change may still complete. Check the state this command changes with the list or show command that stendar --help names for it. Run the command again only if it did not take effect.\n',
+      'The daemon answered REQUEST_TIMEOUT after it may have started fixture.account.change, so the change may still complete. Check the state this command changes with the list or show command that stendar --help names for it.\n',
     );
   });
 
@@ -4906,9 +4902,18 @@ describe('every CLI command in the command registry, classified by what a lost a
     }
   });
 
+  const notApplicable = lifecycle({ kind: 'not-applicable' });
+  const recordedUnderKey = lifecycle({
+    kind: 'idempotency-binding',
+    binding: 'principal-operation-key',
+    mismatch: 'reject',
+  });
   const runFirstChange = async (input: {
     readonly argv: (root: string, opened: number[]) => Promise<readonly string[]>;
     readonly reads: Readonly<Record<string, unknown>>;
+    readonly changeLifecycle?: typeof notApplicable;
+    readonly answerChange?: (operationId: string) => unknown;
+    readonly followUp?: (stderr: string) => readonly string[];
     readonly onDescribe?: (operationId: string, proxy: FaultingProxy) => void;
     readonly onChange: (operationId: string, proxy: FaultingProxy) => Promise<unknown>;
     readonly readFor?: (
@@ -4989,7 +4994,10 @@ describe('every CLI command in the command registry, classified by what a lost a
             artifact: {
               name: operationId,
               stateEffect: { kind: operationId in input.reads ? 'read' : 'mutation' },
-              lifecycle: lifecycle({ kind: 'not-applicable' }),
+              lifecycle:
+                operationId in input.reads
+                  ? notApplicable
+                  : (input.changeLifecycle ?? notApplicable),
             },
           };
         },
@@ -5009,6 +5017,20 @@ describe('every CLI command in the command registry, classified by what a lost a
             };
           }
           changed.push(operationId);
+          const answer = input.answerChange?.(operationId);
+          if (answer !== undefined) {
+            return {
+              revision: 'normalized-invocation-result.v1',
+              kind: 'normalized-result',
+              output: answer,
+              trace: TraceCorrelationSchema.parse({
+                revision: 'trace-correlation.v1',
+                kind: 'trace-correlation',
+                traceId: 'trace_fixture',
+                requestId: request.requestId ?? 'req_missing',
+              }),
+            };
+          }
           return input.onChange(operationId, proxied()) as never;
         },
       }),
@@ -5022,7 +5044,14 @@ describe('every CLI command in the command registry, classified by what a lost a
         env: paths.env,
         stdin: secretStdin('human-passphrase\n'),
       });
-      return { ...observed, changed };
+      const followed =
+        input.followUp === undefined
+          ? undefined
+          : await run([...input.followUp(observed.err), '--automation'], {
+              env: paths.env,
+              stdin: secretStdin('human-passphrase\n'),
+            });
+      return { ...observed, changed, followed };
     } finally {
       for (const descriptor of descriptors.filter(stillOpen)) closeSync(descriptor);
       await proxy.close();
@@ -5033,17 +5062,31 @@ describe('every CLI command in the command registry, classified by what a lost a
   const expectNoRerunAdvice = (stderr: string, rerunByDesign: string | undefined) => {
     expect(namedCommands(stderr).filter((named) => !isRegistered(named))).toEqual([]);
     expect(
-      rerunSentences(stderr).filter(
-        (sentence) =>
-          !/^Do not\b/u.test(sentence) &&
-          !/\bonly (?:if|once|after)\b/u.test(sentence) &&
-          (rerunByDesign === undefined || !rerunByDesign.includes(sentence.trim())),
+      repeatAdvice(stderr).filter(
+        (sentence) => rerunByDesign === undefined || !rerunByDesign.includes(sentence),
       ),
     ).toEqual([]);
   };
 
-  it.each(changes.flatMap((row) => failures.map((failure) => ({ ...row, ...failure }))))(
-    '$command reports a $code on $change, its first daemon change after the reads it needs, through the shared outcome-unknown report, and exits 6',
+  it.each(
+    changes.flatMap((row) => [
+      ...failures.map((failure) => ({
+        ...row,
+        ...failure,
+        lifecycle: 'no recovery record',
+        changeLifecycle: notApplicable,
+      })),
+      ...failures
+        .filter((failure) => failure.code === 'CONNECTION_LOST')
+        .map((failure) => ({
+          ...row,
+          ...failure,
+          lifecycle: 'a recovery record under its key',
+          changeLifecycle: recordedUnderKey,
+        })),
+    ]),
+  )(
+    '$command reports a $code on $change, its first daemon change after the reads it needs, when that change has $lifecycle, through the shared outcome-unknown report with no advice to repeat a change outside the repeats made by design, and exits 6',
     async ({
       command,
       argv,
@@ -5055,10 +5098,12 @@ describe('every CLI command in the command registry, classified by what a lost a
       code,
       statement,
       fail,
+      changeLifecycle,
     }) => {
       const observed = await runFirstChange({
         argv,
         reads,
+        changeLifecycle,
         onChange: (_operationId, proxy) => fail(proxy),
       });
       const [first] = observed.changed;
@@ -5080,6 +5125,97 @@ describe('every CLI command in the command registry, classified by what a lost a
       if (requestId !== undefined) expect(observed.err).toContain(requestId);
       if (told !== undefined) expect(observed.err).toContain(told);
       expectNoRerunAdvice(observed.err, rerunByDesign);
+    },
+    60_000,
+  );
+
+  const registryRow = (command: string) => {
+    const row = changes.find((change) => change.command === command);
+    assert(row !== undefined, `${command} is not a state-changing command the registry runs`);
+    return row;
+  };
+
+  it('credential issue reports a lost create with a recovery record under its key, and neither that report nor operation-recover answering record-unknown advises running it again, and exits 6', async () => {
+    const { argv, reads } = registryRow('credential issue');
+    const observed = await runFirstChange({
+      argv,
+      reads,
+      changeLifecycle: recordedUnderKey,
+      onChange: (_operationId, proxy) => brokeAfterHandler('broken-record')(proxy),
+      followUp: (stderr) => {
+        const named = /stendar (operation-recover \S+ \S+ --login)/u.exec(stderr)?.[1];
+        assert(named !== undefined, `the report names no operation-recover check:\n${stderr}`);
+        return named.split(' ');
+      },
+    });
+    const last = observed.out.trimEnd().split('\n').at(-1) ?? '';
+
+    expect(observed.code, observed.err).toBe(6);
+    expect(JSON.parse(last)).toMatchObject({
+      result: {
+        kind: 'outcome-unknown',
+        code: 'CONNECTION_LOST',
+        operationId: 'authority.control-change.create',
+      },
+    });
+    expect(observed.err).toContain(
+      'Do not run the command again while this one may still complete: that creates a second request, and accepting both makes the change twice.',
+    );
+    expect(observed.err).toContain('An answer of record-unknown does not show that it failed.');
+    expect(repeatAdvice(observed.err)).toEqual([]);
+    assert(observed.followed !== undefined, 'operation-recover did not run');
+    expect(observed.followed.out).toContain('record-unknown');
+    expect(repeatAdvice(observed.followed.err)).toEqual([]);
+  }, 60_000);
+
+  const enrollmentCreated = {
+    kind: 'accepted',
+    request: { requestId: enrollmentRequest },
+    replayed: false,
+  };
+  const enrollmentClaimed = { kind: 'accepted', claim: { claimId: `ccl_${'a'.repeat(32)}` } };
+
+  it.each([
+    {
+      step: 'claim',
+      lost: 'connections.enrollment-request.claim',
+      answers: { 'connections.enrollment-request.create': enrollmentCreated },
+    },
+    {
+      step: 'fulfill',
+      lost: 'connections.enrollment-request.fulfill',
+      answers: {
+        'connections.enrollment-request.create': enrollmentCreated,
+        'connections.enrollment-request.claim': enrollmentClaimed,
+      },
+    },
+  ] as const)(
+    'connections add reports a lost $step answer as outcome-unknown with the enrollment request it created, names stendar connections requests and fulfill for that request, advises no second add, and exits 6',
+    async ({ lost, answers }) => {
+      const { argv, reads } = registryRow('connections add coinbase');
+      const observed = await runFirstChange({
+        argv,
+        reads,
+        answerChange: (operationId) =>
+          operationId in answers ? answers[operationId as keyof typeof answers] : undefined,
+        onChange: (_operationId, proxy) => brokeAfterHandler('broken-record')(proxy),
+      });
+      const last = observed.out.trimEnd().split('\n').at(-1) ?? '';
+
+      expect(observed.changed.at(-1), observed.err).toBe(lost);
+      expect(observed.code, observed.err).toBe(6);
+      expect(JSON.parse(last)).toMatchObject({
+        result: {
+          kind: 'outcome-unknown',
+          code: 'CONNECTION_LOST',
+          operationId: lost,
+          requestId: enrollmentRequest,
+        },
+      });
+      expect(observed.err).toContain(
+        `This command created enrollment request ${enrollmentRequest}. Do not run stendar connections add coinbase again: that creates a second enrollment request for the same key. Check the request with: stendar connections requests. If request ${enrollmentRequest} still waits for its key, finish it with: stendar connections fulfill ${enrollmentRequest}.`,
+      );
+      expectNoRerunAdvice(observed.err, undefined);
     },
     60_000,
   );

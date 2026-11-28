@@ -26,11 +26,10 @@ import {
 } from './listed-credentials.js';
 import { integrationExitCodes } from './execute.js';
 import {
-  challengeLifetimeText,
-  credentialReceiptSteps,
   InvocationOutcomeUnknown,
   outcomeUnknownAfter,
   outcomeUnknownStatement,
+  type LostAnswerAdvice,
 } from './outcome-unknown.js';
 import {
   setupLockPath,
@@ -133,7 +132,7 @@ export const revokeMayStillComplete = (
   credentialId: string,
 ): string =>
   outcomeUnknownStatement(revocation.unknown, {
-    check: `If stendar credential list still lists ${credentialId}, revoke it with: stendar credential revoke ${credentialId}.`,
+    advice: { kind: 'revoke-if-listed', credentialId },
   });
 
 export const failure = (
@@ -431,22 +430,20 @@ const issueUnderLock = (
     });
   });
 
-const lostIssuanceCheck = (issuance: AgentIssuance, unknown: InvocationOutcomeUnknown): string => {
-  const rerun = issuance.rerun;
-  const createdRequestId = unknown.createdRequestId;
-  if (createdRequestId === undefined) {
-    return `No file was written, and this command sent no accept, so no credential was issued. Check whether it created a request with: stendar requests list. If it shows a pending request to issue a credential that this command created just now, reject it with: stendar requests decide <request-id> --reject. Run ${rerun} again only once no such request is pending.`;
-  }
-  if (unknown.credentialRequestId === undefined) {
-    return `No file was written. This command created request ${createdRequestId} and sent no accept, so no credential was issued. Do not run ${rerun} again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${createdRequestId}. If it is still pending, reject it with: stendar requests decide ${createdRequestId} --reject. Run ${rerun} again only once the request is rejected.`;
-  }
-  return `No file was written. This command created request ${createdRequestId}, and the change can still complete for up to ${challengeLifetimeText}, while the decision challenge for this request lives. Do not run ${rerun} again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${createdRequestId}. If it is still pending, reject it with: stendar requests decide ${createdRequestId} --reject. If it was accepted, it issued an agent credential whose secret this command did not write. ${credentialReceiptSteps(createdRequestId)} Run ${rerun} again only once the request is rejected or that credential is revoked.`;
-};
+const lostIssuanceCheck = (
+  issuance: AgentIssuance,
+  unknown: InvocationOutcomeUnknown,
+): LostAnswerAdvice => ({
+  kind: 'agent-credential',
+  rerun: issuance.rerun,
+  createdRequestId: unknown.createdRequestId,
+  accepting: unknown.credentialRequestId !== undefined,
+});
 
 export const reportOutcomeUnknownWith =
   (
     runtime: CuratedOutput & { readonly connection: CuratedConnection },
-    check: (unknown: InvocationOutcomeUnknown) => string,
+    check: (unknown: InvocationOutcomeUnknown) => LostAnswerAdvice,
   ) =>
   (cause: unknown): Effect.Effect<number, unknown> =>
     cause instanceof InvocationOutcomeUnknown

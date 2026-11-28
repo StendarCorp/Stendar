@@ -179,7 +179,7 @@ describe('a curated change that a signal reaches after it was sent', () => {
       ],
     });
     expect(observed.err).toContain(
-      `Check it with: stendar operation-recover ${operationId} ${identity.idempotencyKey} --login.`,
+      `read it with: stendar operation-recover ${operationId} ${identity.idempotencyKey} --login. An answer of record-unknown does not show that it failed.`,
     );
   });
 });
@@ -304,7 +304,10 @@ describe('a curated change that got its answer before the command hung past the 
       ],
     });
     expect(settled.err).toContain(
-      `before the command finished, so the change may have taken effect. Check it with: stendar operation-recover ${operationId} ${identity.idempotencyKey} --login.`,
+      'before the command finished, so the change may have taken effect.',
+    );
+    expect(settled.err).toContain(
+      `read it with: stendar operation-recover ${operationId} ${identity.idempotencyKey} --login. An answer of record-unknown does not show that it failed.`,
     );
   }, 20_000);
 });

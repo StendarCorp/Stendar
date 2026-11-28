@@ -30,7 +30,7 @@ import {
   text,
 } from './curated-support.js';
 import { automationRequested } from './login-passphrase.js';
-import { outcomeUnknownAfterAttempts } from './outcome-unknown.js';
+import { InvocationOutcomeUnknown, outcomeUnknownAfterAttempts } from './outcome-unknown.js';
 import { agentComputerBrowserAdvice, onAgentComputer } from './agent-computer.js';
 
 type SettlementChoice = 'USD' | 'USDC' | 'detect';
@@ -840,7 +840,11 @@ const addCoinbase = (
         rail: command.rail,
         ...(command.label === undefined ? {} : { label: command.label }),
       },
-    });
+    }).pipe(
+      Effect.mapError((cause) =>
+        cause instanceof InvocationOutcomeUnknown ? cause.asLostCreate('enrollment') : cause,
+      ),
+    );
     const createdRecord = record(createdResult);
     const requestId = text(record(createdRecord?.request)?.requestId);
     if (createdRecord?.kind !== 'accepted' || requestId === undefined) {
@@ -855,7 +859,11 @@ const addCoinbase = (
       source,
       acceptWithdrawalRisk: command.key.acceptWithdrawalRisk,
       inputArguments: command.key.inputArguments,
-    });
+    }).pipe(
+      Effect.mapError((cause) =>
+        cause instanceof InvocationOutcomeUnknown ? cause.withEnrollmentRequest(requestId) : cause,
+      ),
+    );
   });
 
 const fulfillRequest = (

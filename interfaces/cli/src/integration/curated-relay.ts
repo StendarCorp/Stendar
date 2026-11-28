@@ -50,7 +50,7 @@ import {
   text,
 } from './curated-support.js';
 import type { MessagingConsentStep } from './curated-messaging.js';
-import { checkWith, InvocationOutcomeUnknown } from './outcome-unknown.js';
+import { checkState, InvocationOutcomeUnknown } from './outcome-unknown.js';
 import type { SecretRead } from './secret-input.js';
 import { escaped, joined, literal } from './terminal-terms.js';
 
@@ -608,7 +608,7 @@ export const runRelayCommand = (
               runtime,
               runtime.connection,
               cause,
-              checkWith('stendar relay status'),
+              checkState('stendar relay status'),
             ),
           )
         : Effect.fail(cause),

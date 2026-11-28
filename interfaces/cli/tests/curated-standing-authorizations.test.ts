@@ -24,7 +24,7 @@ import {
   createdRequestId,
   decideCreatedRequest,
   failingAt,
-  operationRecover,
+  lostRequest,
   outcomeUnknownCases,
 } from './outcome-unknown.js';
 import { PromptedTerminal } from './passphrase-terminal-harness.js';
@@ -1558,7 +1558,7 @@ const stateChangingStandingAuthorizationsCommands = [
       documentFile(JSON.stringify(grantDocument)),
     ],
     write: 'authority.control-change.create',
-    next: operationRecover,
+    next: lostRequest(),
     answers: {},
   },
   {

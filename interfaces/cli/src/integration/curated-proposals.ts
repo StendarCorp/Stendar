@@ -42,7 +42,7 @@ import {
   text,
 } from './curated-support.js';
 import { automationRequested } from './login-passphrase.js';
-import { checkWith, InvocationOutcomeUnknown } from './outcome-unknown.js';
+import { checkState, InvocationOutcomeUnknown } from './outcome-unknown.js';
 import {
   approvalPrompt,
   proposalTerms,
@@ -865,7 +865,7 @@ const reviewProposals = (
         return reportOutcomeUnknown(
           runtime,
           reviewed.unknown,
-          checkWith(`stendar actions show ${shown.actionId}`),
+          checkState(`stendar actions show ${shown.actionId}`),
         );
       }
       if (reviewed.kind === 'answer-unclear') {

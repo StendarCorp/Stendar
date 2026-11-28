@@ -31,7 +31,8 @@ import {
   decideCreatedRequest,
   failingAt,
   type NextStep,
-  operationRecover,
+  lostRequest,
+  repeatedByDesign,
   outcomeUnknownCases,
   told,
 } from './outcome-unknown.js';
@@ -1816,23 +1817,7 @@ const stateChangingCuratedCommands: readonly {
       secretOutput: { kind: 'descriptor', fd: 3 },
     },
     write: 'authority.control-change.create',
-    next: operationRecover,
-    answers: {},
-  },
-  {
-    command: 'credential issue, at a create with no recovery record',
-    input: {
-      kind: 'credential-issue',
-      principalKind: 'agent',
-      name: 'worker',
-      scopes: ['account:read'],
-      expiresIn: undefined,
-      secretOutput: { kind: 'descriptor', fd: 3 },
-    },
-    write: 'authority.control-change.create',
-    next: told(
-      'This command sent no accept, so it issued no credential. Check whether it created a request with: stendar requests list. If it shows a pending request to issue this credential, accept or reject that request with: stendar requests decide <request-id> --accept or --reject. Run the command again only if no such request is pending.',
-    ),
+    next: lostRequest(true),
     answers: {},
   },
   {
@@ -1909,7 +1894,7 @@ const stateChangingCuratedCommands: readonly {
     },
     write: 'authority.decision.accept',
     next: told(
-      `Check whether it took effect with: stendar requests show ${requestIds.assigned}. Run the command again only if it did not. ${credentialReceiptCheck(requestIds.assigned)}`,
+      `Check whether it took effect with: stendar requests show ${requestIds.assigned}. ${credentialReceiptCheck(requestIds.assigned)}`,
     ),
     requestId: requestIds.assigned,
     answers: {
@@ -1981,7 +1966,7 @@ const stateChangingCuratedCommands: readonly {
     command: 'audit export',
     input: { kind: 'audit-export' },
     write: 'audit.export',
-    next: told(
+    next: repeatedByDesign(
       'Run stendar audit export again. Another export writes another file and changes no authority.',
     ),
     answers: {},
@@ -1997,7 +1982,7 @@ const stateChangingCuratedCommands: readonly {
     command: 'recovery-codes replace',
     input: { kind: 'recovery-codes-replace' },
     write: 'identity.recovery-codes.replace',
-    next: told(
+    next: repeatedByDesign(
       'A set that this replace stored cannot be shown again, so run stendar recovery-codes replace again to get a set you have seen.',
     ),
     answers: { 'identity.self.read': { kind: 'self', recoveryCodeSet: null } },
@@ -2006,7 +1991,9 @@ const stateChangingCuratedCommands: readonly {
     command: 'recovery-codes invalidate',
     input: { kind: 'recovery-codes-invalidate' },
     write: 'identity.recovery-codes.invalidate',
-    next: told('Run stendar recovery-codes invalidate again to make sure the set is invalid.'),
+    next: repeatedByDesign(
+      'Run stendar recovery-codes invalidate again to make sure the set is invalid.',
+    ),
     answers: {
       'identity.self.read': {
         kind: 'self',

@@ -290,6 +290,7 @@
             "owners": ["interfaces/cli/src/integration/outcome-unknown.ts"]
           }
         ],
+        "outcome-policy/no-conditional-rerun-advice": "error",
         "outcome-policy/invoke-through-state-change": [
           "error",
           {

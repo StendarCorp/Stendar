@@ -19,7 +19,7 @@ import {
   createdRequestId,
   decideCreatedRequest,
   failingAt,
-  operationRecover,
+  lostRequest,
   outcomeUnknownCases,
 } from './outcome-unknown.js';
 
@@ -1014,7 +1014,7 @@ const stateChangingValuationCommands = [
     command: 'valuation parity request-on',
     argv: ['valuation', 'parity', 'request-on'],
     write: 'authority.control-change.create',
-    next: operationRecover,
+    next: lostRequest(),
     answers: { 'authority.valuation-settings.read': settingRead(false, 5) },
   },
   {

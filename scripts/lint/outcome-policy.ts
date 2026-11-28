@@ -1,5 +1,6 @@
 import { ownedByConfiguredModule, ownerModulesSchema } from './owner-modules.ts';
 import type { Node, Plugin, SourceCode } from './plugin-api.ts';
+import { conditionalRepeatAdvice } from './rerun-advice.ts';
 import { binding, nameOrValue, staticString, unwrapped } from './scope-binding.ts';
 
 const transportCodes: ReadonlySet<string> = new Set([
@@ -172,6 +173,32 @@ const plugin: Plugin = {
               !insideSettledAttempt(node, sourceCode)
             )
               context.report({ node, messageId: 'raw' });
+          },
+        };
+      },
+    },
+    'no-conditional-rerun-advice': {
+      meta: {
+        type: 'problem',
+        messages: {
+          rerun:
+            'Found advice to run a change again on a condition: "{{sentence}}". After a lost answer the earlier attempt may still finish, so a check can look empty while it runs, and a second run can make the change twice. Give the advice as a LostAnswerAdvice from interfaces/cli/src/integration/outcome-unknown.ts, which names only read-only checks and decisions on a known request; a suppression comment is not the fix.',
+        },
+      },
+      create(context) {
+        const check = (node: Node, text: string) => {
+          for (const sentence of conditionalRepeatAdvice(text))
+            context.report({ node, messageId: 'rerun', data: { sentence } });
+        };
+        return {
+          Literal(node) {
+            if (typeof node.value === 'string') check(node, node.value);
+          },
+          TemplateLiteral(node) {
+            check(
+              node,
+              node.quasis.map((quasi) => quasi.value.cooked ?? quasi.value.raw).join('<value>'),
+            );
           },
         };
       },
