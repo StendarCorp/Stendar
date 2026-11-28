@@ -505,6 +505,21 @@ const consentRules: readonly ConsentRule[] = [
     },
   },
   {
+    rule: 'declines with exit 2 and no consented call when Ctrl-D alone is typed at the prompt, and ends the prompt line',
+    timed: false,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        onTranscript: answerInOrder([
+          ...site.answers.slice(0, -1),
+          { after: lastAnswerPrompt(site), type: '\u0004' },
+        ]),
+      });
+
+      declinedWithoutConsent(site, run);
+      expect(run.transcript).toContain(`${lastAnswerPrompt(site)}\r\n`);
+    },
+  },
+  {
     rule: 'declines with exit 2 and no consented call when Ctrl-C reaches the terminal while its prompt is still being written, and exits by itself with the terminal back in cooked mode',
     timed: true,
     holds: async (site) => {
@@ -519,7 +534,7 @@ const consentRules: readonly ConsentRule[] = [
   },
   ...terminationCases.map(
     ({ signal, status, event }: TerminationCase): ConsentRule => ({
-      rule: `exits by itself with status ${String(status)} and the terminal back in cooked mode when it ${event} while its prompt waits`,
+      rule: `exits by itself with status ${String(status)} and the terminal back in cooked mode when it ${event} while its prompt waits, and ends the prompt line`,
       timed: true,
       holds: async (site) => {
         const send = signalOnceWaiting(signal);
@@ -529,7 +544,7 @@ const consentRules: readonly ConsentRule[] = [
         }).finally(send.cancel);
 
         signalledThenExited(send, run, status);
-        expect(run.transcript).toContain(lastAnswerPrompt(site));
+        expect(run.transcript).toContain(`${lastAnswerPrompt(site)}\r\n`);
       },
     }),
   ),

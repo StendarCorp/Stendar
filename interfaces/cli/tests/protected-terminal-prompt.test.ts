@@ -396,6 +396,33 @@ describe('the protected terminal secret prompt when the terminal mode cannot be 
 });
 
 describe('a protected terminal secret read that is interrupted', () => {
+  it('ends the prompt line when the read is interrupted while the prompt waits', async () => {
+    const terminal = new TypedTerminal([]);
+    const prompted = written();
+    try {
+      const fiber = Effect.runFork(
+        readCommandSecret({
+          stdin: terminal,
+          stderr: prompted.stream,
+          stdinIsTTY: true,
+          secretFd: undefined,
+          login: true,
+          prompt: 'Login passphrase: ',
+          readFileDescriptor: () => {
+            throw new Error('this read uses the terminal');
+          },
+          readLimit: 8192,
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await Effect.runPromise(Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber))));
+    } finally {
+      terminal.destroy();
+    }
+
+    expect(prompted.text()).toBe('Login passphrase: \n');
+  });
+
   it.each([
     ['with a prompt timeout', { milliseconds: 60_000, message: 'timed out' }],
     ['without a prompt timeout', undefined],

@@ -709,6 +709,7 @@ export const readBounded = (
   });
 
 const interruptByte = 0x03;
+const endOfInputByte = 0x04;
 const printableByte = (value: number): boolean => value >= 0x20 && value <= 0x7e;
 const backspaceBytes = new Set([0x08, 0x7f]);
 
@@ -928,6 +929,7 @@ export interface EchoLayout {
 type TypedLine = { readonly kind: 'hidden' } | ({ readonly kind: 'echoed' } & EchoLayout);
 
 interface TypedEcho {
+  readonly declines: (byte: number) => boolean;
   readonly typed: (key: { readonly byte: number; readonly collected: number }) => void;
   readonly erased: (length: number) => void;
   readonly showedAll: (length: number) => boolean;
@@ -939,6 +941,7 @@ const endLine = (output: Writable): Effect.Effect<void> =>
   });
 
 const hiddenEcho: TypedEcho = {
+  declines: (byte) => byte === interruptByte,
   typed: () => undefined,
   erased: () => undefined,
   showedAll: () => true,
@@ -957,6 +960,7 @@ const shownEcho = (
   let shown = '';
   let unerasable = false;
   return {
+    declines: (byte) => byte === interruptByte || byte === endOfInputByte,
     typed: ({ byte, collected }) => {
       if (
         !unerasable &&
@@ -1002,7 +1006,7 @@ const scanProtectedLine = async (
     for (;;) {
       for (let index = 0; index < bytes.byteLength; index += 1) {
         const value = bytes[index]!;
-        if (value === interruptByte) {
+        if (echo.declines(value)) {
           bytes.fill(0);
           collected.fill(0);
           return { kind: 'cancelled' };
@@ -1431,7 +1435,6 @@ export type EchoedAnswer =
   | { readonly kind: 'answer-not-shown' }
   | { readonly kind: 'unreadable' };
 
-const endOfInputByte = 0x04;
 const lineEndBytes = new Set([0x0a, 0x0d]);
 
 const echoedLine = (input: {
@@ -1457,7 +1460,7 @@ const echoedLine = (input: {
       return { kind: 'declined' };
     };
     const taken = (value: number): EchoedAnswer | undefined => {
-      if (value === interruptByte || value === endOfInputByte) return declined();
+      if (echo.declines(value)) return declined();
       if (lineEndBytes.has(value)) return finished();
       if (backspaceBytes.has(value)) {
         dropLastUtf8Character(collected);

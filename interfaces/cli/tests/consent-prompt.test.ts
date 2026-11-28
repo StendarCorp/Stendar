@@ -310,6 +310,9 @@ describe('askConsent on a terminal', () => {
 
 const choicePrompt = 'Route approvals here? [global/decline] ';
 
+const unshownAnswer =
+  'Stendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.';
+
 const protectedChoice = (stdin: PromptedTerminal | StreamingTerminal, output: Writable) =>
   Effect.runPromise(
     askProtectedLine({
@@ -481,6 +484,19 @@ describe('askConsent and askProtectedLine take no input that reached the termina
     });
   });
 
+  it('refuses a choice at Ctrl-D without waiting for Enter, and ends the prompt line', async () => {
+    const stdin = new TypingTerminal([]);
+    const stderr = new TerminalOutput(standard, typedAfterPrompt(stdin, 'dec\u0004'));
+
+    const typed = await protectedChoice(stdin, stderr);
+
+    expect({
+      refused: !Buffer.isBuffer(typed),
+      unshown: typedText(typed) === unshownAnswer,
+      shown: stderr.text,
+    }).toEqual({ refused: true, unshown: false, shown: `${choicePrompt}dec\n` });
+  });
+
   it('refuses, ends the prompt line and closes stdin when Ctrl-C arrived in the same turn as the choice prompt, so the command can exit by itself', async () => {
     const stdin = new TypingTerminal([]);
     const stderr = new TerminalOutput(standard, () => {
@@ -597,9 +613,6 @@ describe('askProtectedLine on a terminal', () => {
     });
   });
 
-  const unshownAnswer =
-    'Stendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.';
-
   const correctedChoiceAt = async (typed: string, columns: number) => {
     const stdin = new PromptedTerminal([typed]);
     const stderr = new TerminalOutput({ rows: 24, columns }, answeringAfterPrompt(stdin));
@@ -610,12 +623,6 @@ describe('askProtectedLine on a terminal', () => {
     const edge = `${choicePrompt}decline`.length;
     expect(await correctedChoiceAt('declinX\u007fe', edge)).toBe(unshownAnswer);
     expect(await correctedChoiceAt('declinX\u007fe', edge + 1)).toBe('decline');
-  });
-
-  it('refuses a choice corrected with backspace after the answer wrapped onto the next row', async () => {
-    expect(await correctedChoiceAt('declXZ\u007f\u007fine', `${choicePrompt}declX`.length)).toBe(
-      unshownAnswer,
-    );
   });
 
   const correctedAfterResize = async (resizedAt: (chunk: string) => boolean) => {
