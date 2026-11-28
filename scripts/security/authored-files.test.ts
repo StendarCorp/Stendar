@@ -706,13 +706,11 @@ describe('Parser-grounded comment and suppression checks', () => {
       }
     });
 
-    it('rejects a hash anywhere in a revision, fingerprint or version list', () => {
-      for (const file of ['.git-blame-ignore-revs', '.nvmrc']) {
-        expect(findingLines(file, '# reason\nabc123 # trailing\nabc456\n'), file).toEqual([
-          [1, removeComment],
-          [2, removeComment],
-        ]);
-      }
+    it('rejects a hash anywhere in the Node version file', () => {
+      expect(findingLines('.nvmrc', '# reason\n22.23.5 # trailing\n22.23.6\n')).toEqual([
+        [1, removeComment],
+        [2, removeComment],
+      ]);
     });
 
     it('rejects dotenv comments, including a trailing one after an unquoted value, but not a hash in quotes', () => {

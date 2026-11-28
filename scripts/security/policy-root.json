@@ -23,7 +23,6 @@
     "patches/**",
     "**/package.json",
     "**/vitest*.config.*",
-    ".changeset/config.json",
     "turbo.json",
     "scripts/ci/**",
     "scripts/lint/**",

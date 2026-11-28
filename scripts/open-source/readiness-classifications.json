@@ -5,19 +5,9 @@
     "reason": "Shared agent skills, including the vendored pstack copy and its MIT license."
   },
   {
-    "path": ".changeset",
-    "classification": "public",
-    "reason": "Release-notes configuration."
-  },
-  {
     "path": ".claude",
     "classification": "public",
     "reason": "Claude Code project settings, session hook and skill links for contributors."
-  },
-  {
-    "path": ".git-blame-ignore-revs",
-    "classification": "public",
-    "reason": "Formatting commits for git blame to skip."
   },
   {
     "path": ".githooks",
@@ -88,11 +78,6 @@
     "path": ".gitleaks.toml",
     "classification": "public",
     "reason": "Secret-scan rules run by CI."
-  },
-  {
-    "path": ".npmrc",
-    "classification": "public",
-    "reason": "Package manager configuration."
   },
   {
     "path": ".nvmrc",

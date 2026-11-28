@@ -7,8 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { parseDependencyConfiguration } from '../../scripts/security/ioc-rules.ts';
 
 const require = createRequire(import.meta.url);
-const changesetsRequire = createRequire(require.resolve('@changesets/cli'));
-const semver: unknown = changesetsRequire('semver');
+const semver: unknown = require('semver');
 
 function callSemver(name: string, args: readonly string[]): unknown {
   const method: unknown =
@@ -16,7 +15,7 @@ function callSemver(name: string, args: readonly string[]): unknown {
       ? Reflect.get(semver, name)
       : undefined;
   if (typeof method !== 'function') {
-    throw new Error(`The semver package that @changesets/cli loads has no ${name} function`);
+    throw new Error(`The semver package has no ${name} function`);
   }
   const result: unknown = Reflect.apply(method, semver, args);
   return result;

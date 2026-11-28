@@ -103,7 +103,7 @@
     {
       "name": "id-list",
       "extensions": [],
-      "names": [".git-blame-ignore-revs", ".nvmrc"],
+      "names": [".nvmrc"],
       "scanner": "hash-anywhere"
     },
     { "name": "dotenv", "extensions": [".env"], "names": [".env"], "scanner": "dotenv" },

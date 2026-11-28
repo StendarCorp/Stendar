@@ -26,7 +26,6 @@ const workspaceWideInputs = [
   'pnpm-workspace.yaml',
   'turbo.json',
   '.nvmrc',
-  '.npmrc',
   '.oxlintrc.json',
   'patches/',
   'scripts/lint/',
@@ -84,7 +83,6 @@ const repositoryScans = [
 
 const unreadRootPaths = [
   '.agents/',
-  '.changeset/',
   '.claude/',
   '.github/',
   '.githooks/',
@@ -93,7 +91,6 @@ const unreadRootPaths = [
   'scripts/security/',
   'scripts/skills/',
   'tests/integration/',
-  '.git-blame-ignore-revs',
   '.gitignore',
   '.gitleaks.toml',
   '.oxfmtrc.json',
