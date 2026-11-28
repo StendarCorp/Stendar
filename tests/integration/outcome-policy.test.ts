@@ -104,7 +104,7 @@ describe('integration: lost answers classified only by the shared classifier', (
       "export const lost = (error: { code: string }) => error.code === 'REQUEST_TIMEOUT';",
     );
     expect(result.output).toContain('classifyClientProtocolFailure');
-    expect(result.output).toContain('outcomeUnknownAfter');
+    expect(result.output).toContain('beginChange');
     expect(result.output).toContain('a suppression comment is not the fix');
   });
 
@@ -288,6 +288,154 @@ describe('integration: lost-answer advice never makes a rerun conditional', () =
     const result = lintFixture(
       "export const advice = 'Run the command again only if the change does not show.';",
       'control/src',
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+});
+
+describe('integration: only a change the CLI began sending is classified as uncertain', () => {
+  const sendRule = 'outcome-policy(uncertain-only-after-send)';
+
+  it.each([
+    [
+      'an uncertain classification of a failure',
+      "import { classifyClientProtocolFailure } from '@stendar/client-protocol'; export const lost = (cause: unknown) => classifyClientProtocolFailure(cause) === 'uncertain';",
+    ],
+    [
+      'an aliased classifier in a switch',
+      "import { classifyClientProtocolFailure as classify } from '@stendar/client-protocol'; export const lost = (cause: unknown) => { switch (classify(cause)) { case 'uncertain': return true; default: return false; } };",
+    ],
+    [
+      'a negated classification stored first',
+      "import { classifyClientProtocolFailure } from '@stendar/client-protocol'; export const lost = (cause: unknown) => { const kind = classifyClientProtocolFailure(cause); return kind !== 'not-sent' && kind !== 'refused'; };",
+    ],
+    [
+      'a namespace import of the classifier',
+      "import * as protocol from '@stendar/client-protocol'; export const lost = (cause: unknown) => protocol.classifyClientProtocolFailure(cause) === 'uncertain';",
+    ],
+    [
+      'a re-export of the classifier',
+      "export { classifyClientProtocolFailure } from '@stendar/client-protocol';",
+    ],
+    [
+      'a change begun outside beginChange',
+      "import { beginStateChange } from '@stendar/control/resources/termination'; export const sent = beginStateChange({ abandoned: () => undefined });",
+    ],
+    [
+      'a new InvocationOutcomeUnknown',
+      "import { InvocationOutcomeUnknown } from './outcome-unknown.js'; export const lost = (cause: unknown) => new InvocationOutcomeUnknown({ answer: cause, operationId: 'x', idempotencyKey: undefined, recoverable: false });",
+    ],
+    [
+      'an aliased InvocationOutcomeUnknown',
+      "import { InvocationOutcomeUnknown as Lost } from './outcome-unknown.js'; export const lost = (cause: unknown) => new Lost({ answer: cause, operationId: 'x', idempotencyKey: undefined, recoverable: false });",
+    ],
+    [
+      'an InvocationOutcomeUnknown read from a namespace',
+      "import * as outcomes from './outcome-unknown.js'; export const lost = (cause: unknown) => new outcomes.InvocationOutcomeUnknown({ answer: cause, operationId: 'x', idempotencyKey: undefined, recoverable: false });",
+    ],
+    [
+      'a subclass of InvocationOutcomeUnknown',
+      "import { InvocationOutcomeUnknown } from './outcome-unknown.js'; export class Lost extends InvocationOutcomeUnknown {}",
+    ],
+    [
+      'a class expression that extends InvocationOutcomeUnknown',
+      "import { InvocationOutcomeUnknown } from './outcome-unknown.js'; export const Lost = class extends InvocationOutcomeUnknown {};",
+    ],
+    [
+      'a local alias of InvocationOutcomeUnknown',
+      "import { InvocationOutcomeUnknown } from './outcome-unknown.js'; const Lost = InvocationOutcomeUnknown; export const lost = (cause: unknown) => new Lost({ answer: cause, operationId: 'x', idempotencyKey: undefined, recoverable: false });",
+    ],
+    [
+      'an InvocationOutcomeUnknown built by Reflect.construct',
+      "import { InvocationOutcomeUnknown } from './outcome-unknown.js'; export const lost = (cause: unknown) => Reflect.construct(InvocationOutcomeUnknown, [{ answer: cause, operationId: 'x', idempotencyKey: undefined, recoverable: false }]);",
+    ],
+    [
+      'the outcome-unknown code test',
+      "import { isOutcomeUnknownProtocolCode } from '@stendar/client-protocol'; export const lost = (code: string) => isOutcomeUnknownProtocolCode(code);",
+    ],
+    [
+      'the outcome-unknown code list',
+      "import { OUTCOME_UNKNOWN_PROTOCOL_CODES } from '@stendar/client-protocol'; export const lost = (code: string) => OUTCOME_UNKNOWN_PROTOCOL_CODES.some((known) => known === code);",
+    ],
+    ['a re-export of the whole client protocol', "export * from '@stendar/client-protocol';"],
+    [
+      'a re-export of InvocationOutcomeUnknown under another name',
+      "export { InvocationOutcomeUnknown as Lost } from './outcome-unknown.js';",
+    ],
+    [
+      'InvocationOutcomeUnknown destructured from a namespace import',
+      "import * as outcomes from './outcome-unknown.js'; const { InvocationOutcomeUnknown: Lost } = outcomes; export const lost = (cause: unknown) => new Lost({ answer: cause, operationId: 'x', idempotencyKey: undefined, recoverable: false });",
+    ],
+    [
+      'InvocationOutcomeUnknown read as a computed member',
+      "import * as outcomes from './outcome-unknown.js'; export const lost = (cause: unknown) => new outcomes['InvocationOutcomeUnknown']({ answer: cause, operationId: 'x', idempotencyKey: undefined, recoverable: false });",
+    ],
+    [
+      'a dynamic import whose module is not a fixed string',
+      'export const load = (name: string) => import(name);',
+    ],
+    [
+      'a namespace read of the outcome-unknown module through Reflect.get',
+      "import * as outcomes from './outcome-unknown.js'; export const Lost = Reflect.get(outcomes, 'InvocationOutcomeUnknown');",
+    ],
+    [
+      'a dynamic import of the whole outcome-unknown module',
+      "export const outcomes = () => import('./outcome-unknown.js');",
+    ],
+    ['a re-export of the whole outcome-unknown module', "export * from './outcome-unknown.js';"],
+    [
+      'a new error built from the constructor of a caught failure',
+      "import { lostAnswerOf } from './outcome-unknown.js'; export const copy = (cause: unknown) => { const lost = lostAnswerOf(cause); return lost === undefined ? undefined : new lost.constructor(); };",
+    ],
+    [
+      'a constructor of a caught failure kept in a local',
+      "import { lostAnswerOf } from './outcome-unknown.js'; export const copy = (cause: unknown) => { const lost = lostAnswerOf(cause); if (lost === undefined) return undefined; const Copy = lost.constructor; return Reflect.construct(Copy, []); };",
+    ],
+    [
+      'a constructor of a caught failure taken by destructuring',
+      "import { lostAnswerOf } from './outcome-unknown.js'; export const copy = (cause: unknown) => { const lost = lostAnswerOf(cause); if (lost === undefined) return undefined; const { constructor: Made } = lost; return Reflect.construct(Made, []); };",
+    ],
+    [
+      'a constructor of a caught failure read through Reflect.get',
+      "import { lostAnswerOf } from './outcome-unknown.js'; export const copy = (cause: unknown) => { const lost = lostAnswerOf(cause); if (lost === undefined) return undefined; return Reflect.construct(Reflect.get(lost, 'constructor'), []); };",
+    ],
+    [
+      'a dynamic import of the client protocol',
+      "export const protocol = () => import('@stendar/client-protocol');",
+    ],
+  ])('rejects %s in a command', (_name, source) => {
+    const result = lintFixture(source);
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain(sendRule);
+  });
+
+  it('names beginChange, lostAnswerOf and the refused and unsent checks, and refuses suppression as the fix', () => {
+    const result = lintFixture(
+      "import { classifyClientProtocolFailure } from '@stendar/client-protocol'; export const lost = (cause: unknown) => classifyClientProtocolFailure(cause) === 'uncertain';",
+    );
+    expect(result.output).toContain('beginChange');
+    expect(result.output).toContain('lostAnswerOf');
+    expect(result.output).toContain('daemonRefusal or notSentByClient');
+    expect(result.output).toContain('a suppression comment is not the fix');
+  });
+
+  it('accepts an instanceof test and a type annotation that name InvocationOutcomeUnknown', () => {
+    const result = lintFixture(
+      "import { InvocationOutcomeUnknown } from './outcome-unknown.js'; export const lost = (cause: unknown): InvocationOutcomeUnknown | undefined => (cause instanceof InvocationOutcomeUnknown ? cause : undefined);",
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('accepts a type-only re-export of InvocationOutcomeUnknown', () => {
+    const result = lintFixture(
+      "export type { InvocationOutcomeUnknown as Lost } from './outcome-unknown.js';",
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('accepts a refused check through the module that begins a change', () => {
+    const result = lintFixture(
+      "import { daemonRefusal } from './outcome-unknown.js'; export const refused = (cause: unknown) => daemonRefusal(cause);",
     );
     expect(result.status, result.output).toBe(0);
   });

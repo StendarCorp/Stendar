@@ -216,6 +216,10 @@
     {
       "files": ["interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
+        "outcome-policy/uncertain-only-after-send": [
+          "error",
+          { "owners": ["interfaces/cli/src/integration/outcome-unknown.ts"] }
+        ],
         "input-policy/terminal-through-helper": [
           "error",
           {

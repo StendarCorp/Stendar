@@ -32,12 +32,7 @@ import {
   secretFor,
   type FakeDaemon,
 } from './mcp-fake-daemon.js';
-import {
-  lostAnswers,
-  lostAnswerStatement,
-  outcomeUnknownAt,
-  transportLostAfterWrite,
-} from './outcome-unknown.js';
+import { lostAnswers, lostAnswerStatement, outcomeUnknownAt } from './outcome-unknown.js';
 
 const now = Date.parse('2026-11-23T12:00:00.000Z');
 const dayMilliseconds = 86_400_000;
@@ -389,10 +384,7 @@ describe('stendar mcp remote revoke after a lost answer', () => {
       const daemon = fakeDaemon({
         failAt: {
           operationId: 'identity.credential.revoke',
-          failure: (operationId) =>
-            answer.code === 'CONNECTION_LOST'
-              ? transportLostAfterWrite()
-              : outcomeUnknownAt(answer, operationId, undefined, false),
+          failure: (operationId) => outcomeUnknownAt(answer, operationId, undefined, false),
         },
       });
 
