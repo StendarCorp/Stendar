@@ -129,3 +129,47 @@ describe('docs style: tracked prose', () => {
     expect(() => findDocsStyleViolations(root)).toThrow('found no tracked README.md');
   });
 });
+
+describe('docs style: a user documentation paragraph holds at most 1,200 characters', () => {
+  const letters = (length: number) => 'a'.repeat(length);
+  const violationsIn = (file: string, source: string) =>
+    checkDocsStyle({ file, source }).map(({ line, message }) => ({ line, message }));
+
+  it('refuses a longer paragraph on a docs page and names its line and length', () => {
+    expect(
+      violationsIn('docs/src/content/docs/guides/a.md', `# Guide\n\n${letters(1201)}\n`),
+    ).toEqual([
+      {
+        line: 3,
+        message: matching.stringContaining(
+          'paragraph has 1201 characters, more than the 1200 a user documentation paragraph may hold; split it into shorter paragraphs, steps, a list or a table',
+        ),
+      },
+    ]);
+  });
+
+  it('accepts a paragraph of exactly 1,200 characters', () => {
+    expect(violationsIn('README.md', `${letters(1200)}\n`)).toEqual([]);
+  });
+
+  it('counts the characters of inline code in a paragraph', () => {
+    expect(violationsIn('README.md', `${letters(1190)} \`${letters(10)}\`\n`)).toEqual([
+      { line: 1, message: matching.stringContaining('paragraph has 1201 characters') },
+    ]);
+  });
+
+  it('counts a character outside the basic plane once', () => {
+    expect(violationsIn('README.md', `${'\u{1F512}'.repeat(1200)}\n`)).toEqual([]);
+  });
+
+  it('measures each list item on its own', () => {
+    expect(
+      violationsIn('SECURITY.md', `Lead:\n\n- ${letters(1000)}\n- ${letters(1000)}\n`),
+    ).toEqual([]);
+  });
+
+  it('leaves paragraphs outside the docs site, README, CONTRIBUTING and SECURITY unmeasured', () => {
+    expect(violationsIn('AGENTS.md', `${letters(1300)}\n`)).toEqual([]);
+    expect(violationsIn('sdk/core/README.md', `${letters(1300)}\n`)).toEqual([]);
+  });
+});
