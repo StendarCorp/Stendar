@@ -31,4 +31,4 @@ The logger redacts by key name and value shape. It cannot recognize every secret
 
 ## Docs
 
-- Logging and error policy: [Types and errors in AGENTS.md](../../AGENTS.md#types-and-errors)
+- Logging and error policy: [Types and errors in AGENTS.md](https://github.com/StendarCorp/Stendar/blob/main/AGENTS.md#types-and-errors)

@@ -72,4 +72,4 @@ The relay sends JSON text notices. `relayNoticeText` writes a notice, and `parse
 | `RATE_LIMITED`         | 4007       | The client sent more data frames per second than the relay allows.                                                                                                       |
 | `REPLACED`             | 4008       | A newer connection registered for the same role and mailbox.                                                                                                             |
 
-See the [relay README](../../apps/relay/README.md) for the relay's limits and the close codes it sends without a notice.
+See the [relay README](https://github.com/StendarCorp/Stendar/blob/main/apps/relay/README.md) for the relay's limits and the close codes it sends without a notice.
