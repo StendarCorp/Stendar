@@ -41,6 +41,7 @@ import {
 import { isTerminalOutput } from './terminal-terms.js';
 import {
   InvocationOutcomeUnknown,
+  knowing,
   outcomeUnknownResult,
   outcomeUnknownStatement,
   type LostAnswerAdvice,
@@ -495,8 +496,7 @@ const decideRequest = (
       {
         succeeded: Effect.succeed,
         refused: commandReports.refused,
-        outcomeUnknown: (unknown) =>
-          Effect.fail(issuesCredential ? unknown.withCredentialRequest(requestId) : unknown),
+        outcomeUnknown: Effect.fail,
       },
       outcome === 'accepted' ? CONTROL_CHANGE_ACCEPT_OPERATION : 'authority.decision.decline',
       {
@@ -510,7 +510,7 @@ const decideRequest = (
         challenge: challenge.challenge,
         signature,
       },
-    );
+    ).pipe(knowing(issuesCredential ? { credentialRequestId: requestId } : {}));
   });
 
 export type ControlChangeAcceptance =
@@ -537,11 +537,7 @@ export const createAndAcceptControlChange = (
       'authority.control-change.create',
       { ...identity, proposal: input.proposal },
       identity,
-    ).pipe(
-      Effect.mapError((cause) =>
-        cause instanceof InvocationOutcomeUnknown ? cause.asLostCreate(lostCreate) : cause,
-      ),
-    );
+    ).pipe(knowing({ known: { kind: 'lost-create', create: lostCreate } }));
     const result = record(created);
     if (result !== undefined && result.kind !== 'accepted') return { kind: 'rejected', result };
     const request = record(result?.request);
@@ -556,11 +552,7 @@ export const createAndAcceptControlChange = (
     const decision = yield* decideRequest(connection, request, {
       outcome: 'accepted',
       basis: new CreatedByThisCommand(requestId),
-    }).pipe(
-      Effect.mapError((cause) =>
-        cause instanceof InvocationOutcomeUnknown ? cause.withCreatedRequest(requestId) : cause,
-      ),
-    );
+    }).pipe(knowing({ known: { kind: 'created-request', requestId } }));
     return { kind: 'decided', requestId, decision };
   });
 
@@ -588,7 +580,10 @@ export const revealIssuanceSecret = (
     },
     'authority.issuance-secret.reveal',
     { credentialId },
-  ).pipe(Effect.catch(() => Effect.succeed(undefined)));
+  ).pipe(
+    knowing({ known: { kind: 'issued-credential', credentialId } }),
+    Effect.catch(() => Effect.succeed(undefined)),
+  );
 
 export const refused = (runtime: CuratedOutput, result: RecordValue): number => {
   if (containsSecretField(result)) return malformed(runtime);

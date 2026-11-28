@@ -26,6 +26,7 @@ const everyAdvice = {
   'raw-operation': [{ kind: 'raw-operation', operationId: 'fixture.account.change' }],
   'unnamed-state': [{ kind: 'unnamed-state' }],
   'revoke-if-listed': [{ kind: 'revoke-if-listed', credentialId: 'cred_fixture' }],
+  'issued-credential': [{ kind: 'issued-credential', credentialId: 'cred_fixture' }],
   'agent-credential': [
     { kind: 'agent-credential', rerun: 'stendar mcp setup codex', stage: { kind: 'lost-create' } },
     {

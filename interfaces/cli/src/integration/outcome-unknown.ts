@@ -6,6 +6,7 @@ import {
   type ProtocolErrorCode,
 } from '@stendar/client-protocol';
 import { challengeLifetimeMilliseconds } from '@stendar/control/identity/sessions/assembly';
+import { Effect } from 'effect';
 import { TerminationReceived, type ChangeState } from '@stendar/control/resources/termination';
 
 export type OutcomeUnknownCode =
@@ -40,14 +41,15 @@ export type KnownChange =
   | { readonly kind: 'none' }
   | { readonly kind: 'lost-create'; readonly create: LostCreate }
   | { readonly kind: 'created-request'; readonly requestId: string }
-  | { readonly kind: 'enrollment-request'; readonly requestId: string };
+  | { readonly kind: 'enrollment-request'; readonly requestId: string }
+  | { readonly kind: 'issued-credential'; readonly credentialId: string };
 
 const knownRequestId = (known: KnownChange): string | undefined =>
   known.kind === 'created-request' || known.kind === 'enrollment-request'
     ? known.requestId
     : undefined;
 
-interface KnownContext {
+export interface KnownContext {
   readonly known?: KnownChange;
   readonly credentialRequestId?: string;
 }
@@ -85,27 +87,11 @@ export class InvocationOutcomeUnknown extends Error {
     this.credentialRequestId = input.credentialRequestId;
   }
 
-  public withCreatedRequest(requestId: string): InvocationOutcomeUnknown {
-    return this.with({ known: { kind: 'created-request', requestId } });
-  }
-
-  public withCredentialRequest(requestId: string): InvocationOutcomeUnknown {
-    return this.with({ credentialRequestId: requestId });
-  }
-
-  public withEnrollmentRequest(requestId: string): InvocationOutcomeUnknown {
-    return this.with({ known: { kind: 'enrollment-request', requestId } });
-  }
-
-  public asLostCreate(create: LostCreate): InvocationOutcomeUnknown {
-    return this.with({ known: { kind: 'lost-create', create } });
-  }
-
   public get requestId(): string | undefined {
     return knownRequestId(this.known);
   }
 
-  private with(context: KnownContext): InvocationOutcomeUnknown {
+  public with(context: KnownContext): InvocationOutcomeUnknown {
     const credentialRequestId = context.credentialRequestId ?? this.credentialRequestId;
     return new InvocationOutcomeUnknown({
       answer: this,
@@ -148,6 +134,61 @@ export const abandonedOutcome = (
     recoverable: operation.recoverable ?? false,
   });
 
+type Advise = (unknown: InvocationOutcomeUnknown) => LostAnswerAdvice;
+
+interface CommandScope {
+  readonly context?: KnownContext;
+  readonly advise?: Advise;
+}
+
+const commandScopes: CommandScope[] = [];
+
+const within = <A, E, R>(
+  scope: CommandScope,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      commandScopes.push(scope);
+    }),
+    () => effect,
+    () =>
+      Effect.sync(() => {
+        commandScopes.splice(commandScopes.lastIndexOf(scope), 1);
+      }),
+  );
+
+export const knowing =
+  (context: KnownContext) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E | InvocationOutcomeUnknown, R> =>
+    within(
+      { context },
+      effect.pipe(
+        Effect.mapError((cause) =>
+          cause instanceof InvocationOutcomeUnknown ? cause.with(context) : cause,
+        ),
+      ),
+    );
+
+export const advising =
+  (advise: Advise) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    within({ advise }, effect);
+
+export const stoppedChange = (
+  operation: Parameters<typeof outcomeUnknownAfter>[1],
+  state: ChangeState,
+): { readonly unknown: InvocationOutcomeUnknown; readonly advice: LostAnswerAdvice } => {
+  const unknown = commandScopes
+    .toReversed()
+    .reduce(
+      (known, scope) => (scope.context === undefined ? known : known.with(scope.context)),
+      abandonedOutcome(operation, state),
+    );
+  const advise = commandScopes.findLast((scope) => scope.advise !== undefined)?.advise;
+  return { unknown, advice: advise?.(unknown) ?? { kind: 'unnamed-state' } };
+};
+
 export const outcomeUnknownAfterAttempts = (
   failures: readonly unknown[],
   operation: Parameters<typeof outcomeUnknownAfter>[1],
@@ -187,6 +228,7 @@ export type LostAnswerAdvice =
   | { readonly kind: 'raw-operation'; readonly operationId: string }
   | { readonly kind: 'unnamed-state' }
   | { readonly kind: 'revoke-if-listed'; readonly credentialId: string }
+  | { readonly kind: 'issued-credential'; readonly credentialId: string }
   | {
       readonly kind: 'agent-credential';
       readonly rerun: string;
@@ -267,6 +309,8 @@ const adviceSteps = (advice: LostAnswerAdvice): string => {
       return 'Check the state this command changes with the list or show command that stendar --help names for it. Do not run the command again while this one may still complete: if it took effect, a second run can make the change twice.';
     case 'revoke-if-listed':
       return `If stendar credential list still lists ${advice.credentialId}, revoke it with: stendar credential revoke ${advice.credentialId}.`;
+    case 'issued-credential':
+      return `This command was issued credential ${advice.credentialId} but did not get its secret, and that secret cannot be shown again. Revoke it with: stendar credential revoke ${advice.credentialId}.`;
     case 'agent-credential':
       return agentCredentialSteps(advice);
     case 'repeat':

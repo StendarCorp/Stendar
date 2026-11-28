@@ -17,6 +17,7 @@ import {
   exitingOnTermination,
   reportOnCutOff,
   TerminationReceived,
+  type StateChange,
 } from '@stendar/control/resources/termination';
 import {
   ControlChangeProposalV2WireSchema,
@@ -61,9 +62,11 @@ import {
 } from './execute.js';
 import {
   abandonedOutcome,
+  advising,
   checkState,
   InvocationOutcomeUnknown,
   outcomeUnknownAfter,
+  stoppedChange,
   type LostAnswerAdvice,
   type LostCreate,
 } from './outcome-unknown.js';
@@ -375,7 +378,6 @@ export const connectCuratedRuntime = (
   key: ProcessSessionKey,
   secretFd: number | undefined,
   automation: boolean,
-  stoppedAdvice: LostAnswerAdvice,
 ): Effect.Effect<MessagingConnection, unknown, Scope.Scope> =>
   Effect.gen(function* () {
     const endpoint = locateInstallationEndpoint({ platform: runtime.platform, env: runtime.env });
@@ -414,6 +416,7 @@ export const connectCuratedRuntime = (
       Effect.sync(() => secret.wipe()),
     );
     let lastRequestId: string | undefined;
+    let latestChange: StateChange | undefined;
     const invoke = async (
       operationId: string,
       input: unknown = {},
@@ -449,19 +452,23 @@ export const connectCuratedRuntime = (
             }),
       };
       const changed = changedOperation(operationId, described, identity?.idempotencyKey);
-      const sent =
+      const change: StateChange | undefined =
         changed === undefined
           ? undefined
-          : beginStateChange({
+          : {
               abandoned: (state) => {
+                if (change !== latestChange) return;
+                const stopped = stoppedChange(changed, state);
                 reportOutcomeUnknownEnvelope(
                   runtime,
                   { lastRequestId: () => requestId },
-                  abandonedOutcome(changed, state),
-                  stoppedAdvice,
+                  stopped.unknown,
+                  stopped.advice,
                 );
               },
-            });
+            };
+      latestChange = change ?? latestChange;
+      const sent = change === undefined ? undefined : beginStateChange(change);
       const result = await openInstallationClient(
         endpoint,
         humanSessionCredential({
@@ -805,7 +812,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     <C>(
       execute: (command: C, connection: MessagingConnection) => Effect.Effect<number, unknown>,
       reporting: {
-        readonly stoppedAdvice: (command: C) => LostAnswerAdvice;
+        readonly advice: (command: C) => (unknown: InvocationOutcomeUnknown) => LostAnswerAdvice;
         readonly warning?: (command: C) => string | undefined;
       },
     ): CuratedBinder<C> =>
@@ -833,9 +840,10 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
               key,
               prepared.secretFd,
               automationRequested(command.opts()),
-              reporting.stoppedAdvice(prepared.command),
             );
-            return yield* execute(prepared.command, connection);
+            return yield* execute(prepared.command, connection).pipe(
+              advising(reporting.advice(prepared.command)),
+            );
           }).pipe(Effect.scoped),
         ).pipe(
           Effect.catchCause((cause) => Effect.sync(() => reportCuratedFailure(runtime, cause))),
@@ -846,15 +854,15 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   const bind = binder<CuratedCommand>(
     (command, connection) =>
       Effect.promise(() => executeCuratedCommand(command, curatedRuntime(runtime, connection))),
-    { stoppedAdvice, warning: agentComputerWarning },
+    { advice: curatedAdvice, warning: agentComputerWarning },
   );
   const bindMessaging = binder<MessagingCommand>(
     (command, connection) => runMessagingCommand(command, messagingRuntime(runtime, connection)),
-    { stoppedAdvice: () => checkState('stendar messaging status') },
+    { advice: () => () => checkState('stendar messaging status') },
   );
   const bindRelay = binder<RelayCommand>(
     (command, connection) => runRelayCommand(command, relayRuntime(runtime, connection)),
-    { stoppedAdvice: () => checkState('stendar relay status') },
+    { advice: () => () => checkState('stendar relay status') },
   );
   const credential = program.command('credential').description('Manage credentials');
   bind(
@@ -1244,7 +1252,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     });
   registerAuditCommands(program, bind);
   const humanLogin: DoctorLogin = (key, secretFd, automation) =>
-    connectCuratedRuntime(runtime, key, secretFd, automation, { kind: 'unnamed-state' });
+    connectCuratedRuntime(runtime, key, secretFd, automation);
   registerDoctorCommand(program, runtime, humanLogin);
   registerSupportBundleCommand(program, runtime, {
     login: humanLogin,
@@ -1413,7 +1421,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     binder<ConnectionsCommand>(
       (command, connection) =>
         Effect.promise(() => executeCuratedCommand(command, curatedRuntime(runtime, connection))),
-      { stoppedAdvice },
+      { advice: curatedAdvice },
     ),
   );
   const mcp = registerMcpCommands(
@@ -1436,7 +1444,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           accounts: systemAgentAccounts(systemHostOf(runtime)),
           input: { stdin: runtime.stdin, stdinIsTTY: runtime.stdinIsTTY },
         }),
-      { stoppedAdvice: () => ({ kind: 'unnamed-state' }) },
+      { advice: unnamedState },
     ),
     {
       env: runtime.env,
@@ -1481,7 +1489,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           },
           runtime.env.HOME,
         ),
-      { stoppedAdvice: () => ({ kind: 'unnamed-state' }), warning: mcpRemoteWarning },
+      { advice: unnamedState, warning: mcpRemoteWarning },
     ),
     {
       env: runtime.env,
@@ -2126,12 +2134,12 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
   }
 };
 
-const stoppedAdvice = (command: CuratedCommand): LostAnswerAdvice => {
-  const advice = outcomeCheck(command);
-  if (advice === undefined) return { kind: 'unnamed-state' };
-  const acceptMayBeInFlight: LostAnswerAdvice = { kind: 'lost-request', issuesCredential: false };
-  return advice.kind === 'lost-request' ? acceptMayBeInFlight : advice;
-};
+const curatedAdvice =
+  (command: CuratedCommand) =>
+  (unknown: InvocationOutcomeUnknown): LostAnswerAdvice =>
+    lostAnswerCheck(command, unknown);
+
+const unnamedState = () => (): LostAnswerAdvice => ({ kind: 'unnamed-state' });
 
 const lostAnswerCheck = (
   command: CuratedCommand,
@@ -2144,6 +2152,8 @@ const lostAnswerCheck = (
       return { kind: 'created-request', requestId: unknown.known.requestId };
     case 'lost-create':
       return lostCreateAdvice(unknown.known.create);
+    case 'issued-credential':
+      return { kind: 'issued-credential', credentialId: unknown.known.credentialId };
     case 'none':
       return outcomeCheck(command) ?? { kind: 'unnamed-state' };
     default:

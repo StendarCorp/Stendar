@@ -251,6 +251,11 @@ describe('integration: lost-answer advice never makes a rerun conditional', () =
       'ai/mcp/src',
       "export const advice = 'Run the tool a second time unless the action shows.';",
     ],
+    [
+      'a conditional rerun in a clause after a refused one',
+      'interfaces/cli/src/integration',
+      "export const advice = 'Do not run it now; run it again if the list is empty.';",
+    ],
   ])('rejects %s', (_name, root, source) => {
     const result = lintFixture(source, root);
     expect(result.status, result.output).toBe(1);

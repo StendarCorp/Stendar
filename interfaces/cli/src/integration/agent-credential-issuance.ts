@@ -26,6 +26,7 @@ import {
 } from './listed-credentials.js';
 import { integrationExitCodes } from './execute.js';
 import {
+  advising,
   InvocationOutcomeUnknown,
   outcomeUnknownAfter,
   outcomeUnknownStatement,
@@ -434,6 +435,9 @@ const lostIssuanceCheck = (
   issuance: AgentIssuance,
   unknown: InvocationOutcomeUnknown,
 ): LostAnswerAdvice => {
+  if (unknown.known.kind === 'issued-credential') {
+    return { kind: 'issued-credential', credentialId: unknown.known.credentialId };
+  }
   const requestId = unknown.known.kind === 'created-request' ? unknown.known.requestId : undefined;
   return {
     kind: 'agent-credential',
@@ -464,12 +468,13 @@ export const runAgentCredentialIssuance = <Store extends CredentialStore>(
   runtime: AgentIssuanceRuntime,
   makeStore: () => Store,
   finish: (issued: IssuedAgentCredential, store: Store) => Effect.Effect<number, unknown>,
-): Effect.Effect<number, unknown> =>
-  withCredentialStore(issuance, runtime, makeStore, (store, previous) =>
+): Effect.Effect<number, unknown> => {
+  const check = (unknown: InvocationOutcomeUnknown) => lostIssuanceCheck(issuance, unknown);
+  return withCredentialStore(issuance, runtime, makeStore, (store, previous) =>
     issueUnderLock(issuance, runtime, store, previous, (issued) => finish(issued, store)),
   ).pipe(
-    Effect.catch(
-      reportOutcomeUnknownWith(runtime, (unknown) => lostIssuanceCheck(issuance, unknown)),
-    ),
+    Effect.catch(reportOutcomeUnknownWith(runtime, check)),
+    advising(check),
     exitingOnTermination,
   );
+};

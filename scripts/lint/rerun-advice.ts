@@ -8,7 +8,7 @@ const refusal = /^(?:do not|don't|never)\b/iu;
 
 const sentences = (text: string): readonly string[] =>
   text
-    .split(/(?<=[.!?])\s+/u)
+    .split(/(?<=[.!?;])\s+/u)
     .map((sentence) => sentence.trim())
     .filter((sentence) => sentence.length > 0);
 

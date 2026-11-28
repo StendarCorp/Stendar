@@ -413,9 +413,7 @@ export const exerciseOwnedHumanCommand = async <A, E>(input: {
         heldKey = key;
         return Effect.scoped(
           Effect.gen(function* () {
-            const connection = yield* connectCuratedRuntime(runtime, key, undefined, true, {
-              kind: 'unnamed-state',
-            });
+            const connection = yield* connectCuratedRuntime(runtime, key, undefined, true);
             return yield* input.use(connection);
           }),
         );
