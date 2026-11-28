@@ -75,7 +75,7 @@ export const lostAction: NextStep = told(
 );
 
 export const lostEnrollment: NextStep = told(
-  `It may have created an enrollment request that does not show yet. Check with: stendar connections requests. If it shows a pending request that this command created just now, finish it with: stendar connections fulfill <request-id>. Do not run stendar connections add coinbase again while this one may still complete: that creates a second enrollment request. ${notShownYet('request', 'request')}`,
+  `It may have created an enrollment request that does not show yet. Check with: stendar connections requests. If it shows a pending request that this command created just now, finish it with: stendar connections fulfill <request-id>. Do not run stendar connections add coinbase again while this one may still complete: that creates a second enrollment request. A request is fulfilled at most once. ${notShownYet('request', 'request')}`,
 );
 
 export const enrollmentRequest = (requestId: string, createdHere: boolean): NextStep =>

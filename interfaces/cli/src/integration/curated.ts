@@ -375,7 +375,7 @@ export const connectCuratedRuntime = (
   key: ProcessSessionKey,
   secretFd: number | undefined,
   automation: boolean,
-  abandonedAdvice: LostAnswerAdvice,
+  stoppedAdvice: LostAnswerAdvice,
 ): Effect.Effect<MessagingConnection, unknown, Scope.Scope> =>
   Effect.gen(function* () {
     const endpoint = locateInstallationEndpoint({ platform: runtime.platform, env: runtime.env });
@@ -458,7 +458,7 @@ export const connectCuratedRuntime = (
                   runtime,
                   { lastRequestId: () => requestId },
                   abandonedOutcome(changed, state),
-                  abandonedAdvice,
+                  stoppedAdvice,
                 );
               },
             });
@@ -804,8 +804,8 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   const binder =
     <C>(
       execute: (command: C, connection: MessagingConnection) => Effect.Effect<number, unknown>,
-      around: {
-        readonly abandoned: (command: C) => LostAnswerAdvice;
+      reporting: {
+        readonly stoppedAdvice: (command: C) => LostAnswerAdvice;
         readonly warning?: (command: C) => string | undefined;
       },
     ): CuratedBinder<C> =>
@@ -822,7 +822,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           );
           return;
         }
-        const warned = (around.warning ?? noWarning)(prepared.command);
+        const warned = (reporting.warning ?? noWarning)(prepared.command);
         if (warned !== undefined && onAgentComputer(runtime)) {
           runtime.stderr.write(`${warned}\n`);
         }
@@ -833,7 +833,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
               key,
               prepared.secretFd,
               automationRequested(command.opts()),
-              around.abandoned(prepared.command),
+              reporting.stoppedAdvice(prepared.command),
             );
             return yield* execute(prepared.command, connection);
           }).pipe(Effect.scoped),
@@ -846,15 +846,15 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   const bind = binder<CuratedCommand>(
     (command, connection) =>
       Effect.promise(() => executeCuratedCommand(command, curatedRuntime(runtime, connection))),
-    { abandoned: abandonedAdvice, warning: agentComputerWarning },
+    { stoppedAdvice, warning: agentComputerWarning },
   );
   const bindMessaging = binder<MessagingCommand>(
     (command, connection) => runMessagingCommand(command, messagingRuntime(runtime, connection)),
-    { abandoned: () => checkState('stendar messaging status') },
+    { stoppedAdvice: () => checkState('stendar messaging status') },
   );
   const bindRelay = binder<RelayCommand>(
     (command, connection) => runRelayCommand(command, relayRuntime(runtime, connection)),
-    { abandoned: () => checkState('stendar relay status') },
+    { stoppedAdvice: () => checkState('stendar relay status') },
   );
   const credential = program.command('credential').description('Manage credentials');
   bind(
@@ -1413,7 +1413,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     binder<ConnectionsCommand>(
       (command, connection) =>
         Effect.promise(() => executeCuratedCommand(command, curatedRuntime(runtime, connection))),
-      { abandoned: abandonedAdvice },
+      { stoppedAdvice },
     ),
   );
   const mcp = registerMcpCommands(
@@ -1436,7 +1436,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           accounts: systemAgentAccounts(systemHostOf(runtime)),
           input: { stdin: runtime.stdin, stdinIsTTY: runtime.stdinIsTTY },
         }),
-      { abandoned: () => ({ kind: 'unnamed-state' }) },
+      { stoppedAdvice: () => ({ kind: 'unnamed-state' }) },
     ),
     {
       env: runtime.env,
@@ -1481,7 +1481,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           },
           runtime.env.HOME,
         ),
-      { abandoned: () => ({ kind: 'unnamed-state' }), warning: mcpRemoteWarning },
+      { stoppedAdvice: () => ({ kind: 'unnamed-state' }), warning: mcpRemoteWarning },
     ),
     {
       env: runtime.env,
@@ -2126,12 +2126,11 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
   }
 };
 
-const abandonedAdvice = (command: CuratedCommand): LostAnswerAdvice => {
+const stoppedAdvice = (command: CuratedCommand): LostAnswerAdvice => {
   const advice = outcomeCheck(command);
   if (advice === undefined) return { kind: 'unnamed-state' };
-  return advice.kind === 'lost-request'
-    ? { kind: 'lost-request', issuesCredential: false }
-    : advice;
+  const acceptMayBeInFlight: LostAnswerAdvice = { kind: 'lost-request', issuesCredential: false };
+  return advice.kind === 'lost-request' ? acceptMayBeInFlight : advice;
 };
 
 const lostAnswerCheck = (

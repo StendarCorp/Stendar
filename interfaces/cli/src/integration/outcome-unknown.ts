@@ -254,7 +254,7 @@ const adviceSteps = (advice: LostAnswerAdvice): string => {
     case 'lost-action':
       return `It may have created an action that does not show yet. Check with: stendar actions list. Do not propose the plan again while this proposal may still complete: a second proposal can become a second order. ${notShownYet('action', 'proposal')}`;
     case 'lost-enrollment':
-      return `It may have created an enrollment request that does not show yet. Check with: stendar connections requests. If it shows a pending request that this command created just now, finish it with: stendar connections fulfill <request-id>. Do not run stendar connections add coinbase again while this one may still complete: that creates a second enrollment request. ${notShownYet('request', 'request')}`;
+      return `It may have created an enrollment request that does not show yet. Check with: stendar connections requests. If it shows a pending request that this command created just now, finish it with: stendar connections fulfill <request-id>. Do not run stendar connections add coinbase again while this one may still complete: that creates a second enrollment request. A request is fulfilled at most once. ${notShownYet('request', 'request')}`;
     case 'created-request':
       return createdRequestCheck(advice.requestId);
     case 'enrollment-request':

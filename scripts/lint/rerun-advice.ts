@@ -1,5 +1,5 @@
 const repeatVerb =
-  /\b(?:run|invoke|repeat|propose|try|send|submit)\b[^]*?\b(?:again|the same|a second time|once more)\b|(?<![\w.-])(?:retry|rerun|re-run)(?=\s+\w)/iu;
+  /\b(?:run|invoke|repeat|propose|try|send|submit)\b[^]*?\b(?:again|the same|a second time|once more)\b|(?<![\w.-])(?:retry|rerun|re-run)(?![\w-]|\s*[:=]|\.\w)/iu;
 const conditionAfterRepeat = new RegExp(
   `(?:${repeatVerb.source})[^]*?\\b(?:if|unless|once|until)\\b`,
   'iu',

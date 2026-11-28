@@ -79,21 +79,21 @@ const statements = Object.values(everyAdvice)
   .flatMap((advice) =>
     [false, true].map((recoverable) => ({
       advice,
-      recoverable,
+      record: recoverable ? 'a recovery record under its key' : 'no recovery record',
       statement: outcomeUnknownStatement(lost(recoverable), { advice }),
     })),
   );
 
 describe('lost-answer advice of every kind', () => {
   it.each(statements.filter(({ advice }) => !repeatedByDesign.has(advice.kind)))(
-    'advises no repeat of the change for $advice.kind advice, with a record under its key: $recoverable',
+    'advises no repeat of the change for $advice.kind advice when the change has $record',
     ({ statement }) => {
       expect(repeatAdvice(statement)).toEqual([]);
     },
   );
 
   it.each(statements.filter(({ advice }) => repeatedByDesign.has(advice.kind)))(
-    'advises running the command again for $advice.kind advice, which only commands whose second run cannot make the change twice use, with a record under its key: $recoverable',
+    'advises running the command again for $advice.kind advice, which only commands whose second run cannot make the change twice use when the change has $record',
     ({ statement }) => {
       expect(repeatAdvice(statement).length).toBeGreaterThan(0);
     },
