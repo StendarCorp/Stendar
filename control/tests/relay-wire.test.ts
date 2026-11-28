@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  RELAY_URL_MAXIMUM_LENGTH,
   RELAY_URL_PATTERN,
   isLoopbackHost,
   relayPageUrl,
@@ -23,7 +24,7 @@ describe('a relay URL', () => {
       'wss://relay.example.test/relay#fragment',
       'wss://RELAY.example.test/relay',
       'wss://relay.example.test',
-      `wss://relay.example.test/${'a'.repeat(2_048)}`,
+      `wss://relay.example.test/${'a'.repeat(RELAY_URL_MAXIMUM_LENGTH)}`,
     ];
 
     expect(accepted.map((url) => relaySocketUrl(url)?.href)).toEqual(accepted);

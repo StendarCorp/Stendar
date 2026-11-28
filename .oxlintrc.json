@@ -14,7 +14,8 @@
     { "name": "signal-policy", "specifier": "./scripts/lint/signal-policy.ts" },
     { "name": "process-signal-policy", "specifier": "./scripts/lint/process-signal-policy.ts" },
     { "name": "exit-policy", "specifier": "./scripts/lint/exit-policy.ts" },
-    { "name": "pnpm-policy", "specifier": "./scripts/lint/pnpm-policy.ts" }
+    { "name": "pnpm-policy", "specifier": "./scripts/lint/pnpm-policy.ts" },
+    { "name": "dependency-policy", "specifier": "./scripts/lint/dependency-policy.ts" }
   ],
   "env": {
     "builtin": true,
@@ -46,6 +47,7 @@
     "suppression-policy/no-suppression": "error",
     "input-policy/bounded-regex-repeat": "error",
     "pnpm-policy/pinned-pnpm": "error",
+    "dependency-policy/declared-import": "error",
     "no-unused-vars": [
       "error",
       { "args": "all", "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }

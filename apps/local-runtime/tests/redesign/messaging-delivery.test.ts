@@ -4,7 +4,7 @@ import { TestClock } from 'effect/testing';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { readActionRow, transitionAction, type ActionRow } from '@stendar/control/actions/assembly';
-import type { ActionTerminalCause, PlanDraft } from '@stendar/control/actions';
+import type { ActionTerminalCause, PlanDraft, StoredPlan } from '@stendar/control/actions';
 import { APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
 import {
@@ -150,6 +150,10 @@ interface DeliveryHarness {
   readonly channels: MessagingChannelPrograms;
   readonly setSettings: (settings: MessagingDecisionSettings) => Promise<void>;
   readonly channelId: MessagingChannelId;
+  readonly storePlan: (plan?: {
+    readonly validUntil: string;
+    readonly quantity?: string;
+  }) => Promise<StoredPlan>;
   readonly propose: (
     key: string,
     plan?: { readonly validUntil: string; readonly quantity?: string },
@@ -271,12 +275,11 @@ const withDelivery = <A>(
       access: financial.access,
       clock: financial.clock,
     };
-    const propose = async (
-      key: string,
+    const storePlan = async (
       plan: { readonly validUntil: string; readonly quantity?: string } = {
         validUntil: planValidUntil,
       },
-    ): Promise<ActionRow> => {
+    ): Promise<StoredPlan> => {
       const envelope = { ...order.envelope, quantity: plan.quantity ?? order.envelope.quantity };
       const stored = await run(
         makePlanStorage(dependencies)(agent, () => ({
@@ -295,6 +298,15 @@ const withDelivery = <A>(
         })),
       );
       if (stored.kind !== 'stored') throw new Error(`expected a stored plan ${stored.kind}`);
+      return stored.plan;
+    };
+    const propose = async (
+      key: string,
+      plan: { readonly validUntil: string; readonly quantity?: string } = {
+        validUntil: planValidUntil,
+      },
+    ): Promise<ActionRow> => {
+      const stored = await storePlan(plan);
       const accepted = await run(
         makeProposalAcceptance({
           ...dependencies,
@@ -303,8 +315,8 @@ const withDelivery = <A>(
         }).acceptProposal({
           principal: agent,
           body: {
-            planId: stored.plan.id,
-            planDigest: stored.plan.digest,
+            planId: stored.id,
+            planDigest: stored.digest,
             idempotencyKey: key,
             callerRequestId: `caller-${key}`,
             explanation: null,
@@ -364,6 +376,7 @@ const withDelivery = <A>(
           });
         }),
       channelId,
+      storePlan,
       propose,
       deliveryRows: () =>
         financial.query(
@@ -2552,13 +2565,10 @@ describe('messaging decision reference retirement', () => {
           : undefined,
       );
       await run(deliverOnce(harness, telegram.transport));
-      const other = await harness.propose('proposal-2', {
-        validUntil: planValidUntil,
-        quantity: '11',
-      });
+      const other = await harness.storePlan({ validUntil: planValidUntil, quantity: '11' });
       await harness.financial.execute(
         'UPDATE stendar_actions_records SET plan_id = ?, plan_digest = ? WHERE id = ?',
-        [other.record.planId, other.record.planDigest, action.record.id],
+        [other.id, other.digest, action.record.id],
       );
       await run(deliverOnce(harness, telegram.transport, makeMessagingChatPacing()));
 

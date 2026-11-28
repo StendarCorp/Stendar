@@ -16,7 +16,7 @@ import {
   type RefusalAttempt,
 } from '../src/scenarios/paired-phone.js';
 
-const link = 'https://pair.stendar.test/p#pairing-code-placeholder-for-this-test';
+const link = 'https://pair.stendar.test/p#PAIRINGCODEPLACEHOLDERFORTHISTEST';
 const notice = 'Open this link on the phone:\n';
 const after = '\r\nThe link works once, until 2026-11-27T04:00:00.000Z.\r\n';
 

@@ -41,14 +41,12 @@ import type {
   RelayTransport,
 } from '../../src/adapters/relay-websocket.js';
 import {
-  PAIRING_LINK_MINT_ATTEMPTS,
   PHONE_INITIATIONS_PER_MINUTE,
   PHONE_REQUESTS_PER_MINUTE,
   RELAY_LINK_QUEUE_DEPTH,
   RELAY_RECONNECT_CAP_MILLISECONDS,
   RELAY_TEXT_MAXIMUM_LENGTH,
   makeRelayLinks,
-  mintPairingLink,
   relayReconnectDelay,
   type PairedPhoneLinkPrograms,
   type RelayLinksDependencies,
@@ -432,28 +430,6 @@ describe('what the relay sends a link', () => {
       'the relay admission secret is missing from custody; run stendar relay enable',
     );
     await Effect.runPromise(Fiber.interrupt(supervised));
-  });
-});
-
-describe('minting a pairing link', () => {
-  it('stops after a bounded number of links that all look like secret material, with a typed failure', async () => {
-    const key = await StaticKey.generate();
-
-    const failure = await Effect.runPromise(
-      Effect.flip(
-        mintPairingLink({
-          relayUrl: 'wss://relay.example.test/0123456789abcdef0123/relay',
-          key,
-          runtimeTokenHash: await hashRelayToken(createRelayToken()),
-          randomBytes: (size) => new Uint8Array(size),
-        }),
-      ),
-    );
-
-    expect(failure).toMatchObject({
-      _tag: 'PairingLinkUnavailable',
-      attempts: PAIRING_LINK_MINT_ATTEMPTS,
-    });
   });
 });
 

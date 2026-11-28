@@ -563,6 +563,9 @@ importers:
       '@stendar/control':
         specifier: workspace:*
         version: link:../../control
+      '@stendar/core':
+        specifier: workspace:*
+        version: link:../../sdk/core
       '@stendar/feature-exchange':
         specifier: workspace:*
         version: link:../../features/exchange
