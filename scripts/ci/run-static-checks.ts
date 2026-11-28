@@ -79,9 +79,8 @@ export const notChecks = {
     'Setup Node.js for security helpers': setup,
     'Resolve pinned gitleaks': gitleaks,
     'Install pinned gitleaks': gitleaks,
-    'Check gitleaks scans every tracked file but its config and the lockfile': gitleaks,
+    'Scan the working tree and check that gitleaks read every tracked file': gitleaks,
     'Scan git history': gitleaks,
-    'Scan working tree': gitleaks,
     'Check the job stayed inside its time budget': setup,
   },
   'pull-request-static': {

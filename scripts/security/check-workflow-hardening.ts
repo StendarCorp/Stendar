@@ -31,7 +31,9 @@ const mainOnlyCacheFix = `restore with actions/cache/restore and save with actio
 const noSecretsFix =
   'remove the reference, because only the stable release publish job reads its protected environment secrets';
 const gitleaksScan =
-  /(?:^|[\s;&|(])(?:[^\s;&|()]*\/)?gitleaks\s+(?:git|dir|detect|protect|stdin)\b.*$/gm;
+  /(?:^|[\s;&|(])(?:[^\s;&|()]*\/)?gitleaks\s+(?:git|dir|directory|file|detect|protect|stdin)\b.*$/gm;
+const directoryScan =
+  /gitleaks\s+(?:dir|directory|file)\b|gitleaks\s+detect\b.*\s--no-git(?=\s|=|$)/;
 const fullRedaction = /\s--redact(?:=100)?(?=\s|$)/;
 const ignoresAllowMarkers = /\s--ignore-gitleaks-allow(?=\s|$)/;
 const secretsContext = /\bsecrets\b/;
@@ -178,6 +180,11 @@ function stepViolations(step: unknown, jobCondition: unknown, where: string): st
       if (!ignoresAllowMarkers.test(command)) {
         violations.push(
           `${where} runs gitleaks without --ignore-gitleaks-allow; add it so an inline allow marker cannot hide a finding`,
+        );
+      }
+      if (directoryScan.test(command)) {
+        violations.push(
+          `${where} runs a gitleaks directory scan, which passes when gitleaks cannot read a file; scan files through node scripts/security/check-gitleaks-coverage.ts, which plants a token in each file and fails when one is not read`,
         );
       }
     }
