@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import {
   answerInOrder,
+  harnessTestBound,
   realTerminalReason,
   runHarnessAtTerminal,
   scriptAvailable,
@@ -15,7 +16,7 @@ const acceptancePrompt = 'Accept this request? Type yes to continue: ';
 const valuationTermsTitle = 'Proposed valuation setting';
 const notAtTerminal = 'A person must accept it at a terminal.';
 const runBoundMilliseconds = 15_000;
-const testBoundMilliseconds = 30_000;
+const testBoundMilliseconds = Number(harnessTestBound(runBoundMilliseconds));
 
 const acceptValuation = (input: {
   readonly stdinFrom?: StdinSource;

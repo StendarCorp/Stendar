@@ -31,6 +31,8 @@ Every message is one JSON text with `version` 1 and a `type`, sealed as one tran
 
 | Sender | Type                             | Meaning                                                                                                |
 | ------ | -------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Phone  | `terminal-code`                  | Sent over the pairing session: the code the person typed from the terminal.                            |
+| Daemon | `terminal-code-refused`          | Sent over the pairing session: the code was wrong, with how many tries are left.                       |
 | Daemon | `mailbox-assignment`             | Sent once, over the pairing session: the phone's permanent device token and the runtime token hash.    |
 | Phone  | `register-passkey`               | Answer a registration challenge with the browser's WebAuthn registration response. Accepted once.      |
 | Daemon | `passkey-registered`             | The daemon stored the passkey on the phone's record.                                                   |

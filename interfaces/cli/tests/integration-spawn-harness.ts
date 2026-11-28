@@ -50,7 +50,8 @@ const tracked = process.env.STENDAR_INTEGRATION_TRACK_SECRET;
 if (tracked !== undefined) reportUnwipedCopiesAtExit(tracked);
 
 const parsed: unknown = JSON.parse(process.env.STENDAR_INTEGRATION_ARGV ?? '[]');
-if (!isStringArray(parsed)) process.exit(2);
+if (!isStringArray(parsed))
+  throw new Error('STENDAR_INTEGRATION_ARGV must be a JSON array of strings');
 const heldRequest = process.env.STENDAR_INTEGRATION_HOLD_CEREMONY;
 const heldAnswer = process.env.STENDAR_INTEGRATION_HOLD_ANSWER;
 const heldFor = Number(process.env.STENDAR_INTEGRATION_HOLD_MILLISECONDS ?? '120000');

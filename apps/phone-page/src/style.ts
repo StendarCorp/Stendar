@@ -82,12 +82,13 @@ const rules: readonly (readonly [
     },
   ],
   [
-    '.digits',
+    '#terminal-code',
     {
       'font-family': 'ui-monospace, Menlo, monospace',
-      'font-size': '2.6rem',
+      'font-size': '2rem',
       'letter-spacing': '0.12em',
-      margin: '1rem 0',
+      'text-align': 'center',
+      margin: '1rem 0 0',
     },
   ],
   ['.notice', { color: colour('muted') }],

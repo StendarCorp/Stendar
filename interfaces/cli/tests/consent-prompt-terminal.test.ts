@@ -15,10 +15,10 @@ import {
   answerInOrder,
   bundleHarness,
   harnessProcessId,
+  harnessTestBound,
   heldMarker,
   processWaitingOrGone,
   inCookedMode,
-  naturalExit,
   realTerminalReason,
   runHarnessAtTerminal,
   scriptAvailable,
@@ -52,7 +52,10 @@ afterAll(async () => {
   await bundled?.remove();
 });
 const runBoundMilliseconds = 15_000;
-const testBoundMilliseconds = 30_000;
+const harnessRunsPerRuleAtMost = 2;
+const testBoundMilliseconds = Number(
+  harnessRunsPerRuleAtMost * harnessTestBound(runBoundMilliseconds),
+);
 const notOnTerminal = 'Keep stderr on the terminal';
 const streamEveryMilliseconds = 20;
 
@@ -103,7 +106,6 @@ const consentAtTerminal = (
     env: {
       STENDAR_HARNESS_TERMINAL: `${String(input.size?.rows ?? 24)}x${String(input.size?.columns ?? 80)}`,
       ...(input.unassigned === true ? { STENDAR_HARNESS_UNASSIGNED: '1' } : {}),
-      ...(input.exitsByItself === true ? { STENDAR_HARNESS_EXIT: naturalExit } : {}),
       ...(input.stallAfter === undefined ? {} : { STENDAR_HARNESS_STALL_AFTER: input.stallAfter }),
       ...(input.stallBefore === undefined
         ? {}

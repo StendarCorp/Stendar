@@ -2,7 +2,7 @@
   "name": "@stendar/relay-channel",
   "version": "0.0.0",
   "private": true,
-  "description": "End-to-end encrypted channel between the daemon and a paired phone page: Noise XX on WebCrypto with pinned static keys and a short authentication string, with no I/O.",
+  "description": "End-to-end encrypted channel between the daemon and a paired phone page: Noise XX on WebCrypto with pinned static keys, with no I/O.",
   "license": "AGPL-3.0-only",
   "files": [
     "dist",

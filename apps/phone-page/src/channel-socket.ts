@@ -13,7 +13,7 @@ import { openRelaySocket, type RelayEvent } from './relay-socket.js';
 export type ChannelEvent =
   | { readonly kind: 'peer-offline' }
   | { readonly kind: 'handshaking' }
-  | { readonly kind: 'established'; readonly sas: string }
+  | { readonly kind: 'established' }
   | { readonly kind: 'handshake-failed' }
   | { readonly kind: 'handshake-unanswered' }
   | { readonly kind: 'message'; readonly message: RuntimeMessage }
@@ -26,6 +26,7 @@ export type Sent = 'sent' | 'no-session' | 'seal-failed';
 
 export interface ChannelSocket {
   readonly send: (request: PhoneRequest) => Promise<Sent>;
+  readonly sendText: (text: string) => Promise<Sent>;
   readonly close: () => void;
 }
 
@@ -101,7 +102,7 @@ export const openChannelSocket = (input: {
         }
         socket.send(established.frame);
         channel = { kind: 'established', session: established.session };
-        emit({ kind: 'established', sas: established.sas });
+        emit({ kind: 'established' });
         return;
       }
       case 'established': {
@@ -146,16 +147,17 @@ export const openChannelSocket = (input: {
     },
   });
 
+  const sendText = async (text: string): Promise<Sent> => {
+    if (channel.kind !== 'established') return 'no-session';
+    const sealed = await channel.session.seal(new TextEncoder().encode(text));
+    if (sealed.kind !== 'sealed') return 'seal-failed';
+    socket.send(sealed.frame);
+    return 'sent';
+  };
+
   return {
-    send: async (request) => {
-      if (channel.kind !== 'established') return 'no-session';
-      const sealed = await channel.session.seal(
-        new TextEncoder().encode(encodePhoneMessage(request)),
-      );
-      if (sealed.kind !== 'sealed') return 'seal-failed';
-      socket.send(sealed.frame);
-      return 'sent';
-    },
+    send: (request) => sendText(encodePhoneMessage(request)),
+    sendText,
     close: () => {
       ended = true;
       drop();

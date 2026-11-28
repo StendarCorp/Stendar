@@ -1,13 +1,14 @@
 import { Buffer } from 'node:buffer';
 import { Deferred, Effect, Fiber } from 'effect';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import {
   MessagingChannelIdSchema,
   PairedPhoneDeviceTokenHashSchema,
   PairedPhoneKeySchema,
   PairedPhoneNameSchema,
+  RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS,
   RelayCredentialHandleSchema,
-  RelayPairingIdSchema,
   RelayUrlSchema,
   type PairedPhoneChannel,
   type RelaySettings,
@@ -17,6 +18,8 @@ import { humanId } from '@stendar/control/identity';
 import { StorageTransactionError } from '@stendar/control/resources';
 import {
   encodePhoneMessage,
+  encodeTerminalCodeEntry,
+  PAIRED_PHONE_PROTOCOL_VERSION,
   pairedPhonePrologue,
   parsePairingLink,
   parseRuntimeMessage,
@@ -224,6 +227,7 @@ const linksWith = (
     loadStaticKey: () =>
       Effect.promise(async () => (options.staticKey ?? (await StaticKey.generate())).privateKey),
     now: () => clock.now,
+    monotonicNow: () => clock.now,
     sleep: timers.sleep,
     logWarning: (message) => {
       warnings.push(message);
@@ -433,11 +437,13 @@ describe('what the relay sends a link', () => {
   });
 });
 
-const pairToConfirmation = async (
+const pairToCode = async (
   links: ReturnType<typeof linksWith>['links'],
   connections: readonly FakeConnection[],
 ) => {
-  const started = await Effect.runPromise(links.startPairing({ humanId: owner }));
+  const started = await Effect.runPromise(
+    links.startPairing({ humanId: owner, name: PairedPhoneNameSchema.parse('Ada phone') }),
+  );
   if (started.kind !== 'started') throw new Error(`the pairing did not start: ${started.kind}`);
   const code = parsePairingLink(started.link);
   if (code.kind !== 'pairing-code') throw new Error('the link holds no pairing code');
@@ -462,18 +468,238 @@ const pairToConfirmation = async (
   const established = await awaiting.readResponse(response);
   if (established.kind !== 'established') throw new Error('the phone side did not establish');
   connection.events.onBinary(established.frame);
-  await vi.waitFor(async () => {
-    await expect(
-      Effect.runPromise(links.readPairing({ humanId: owner, pairingId: started.pairingId })),
-    ).resolves.toMatchObject({ kind: 'awaiting_confirmation', sas: established.sas });
+  const { pairingId } = started;
+  const read = () => Effect.runPromise(links.readPairing({ humanId: owner, pairingId }));
+  const shown = await vi.waitFor(async () => {
+    const view = await read();
+    if (view.kind !== 'awaiting_code') throw new Error(`the pairing is ${view.kind}`);
+    return view;
   });
-  return { pairingId: started.pairingId, connection, sas: established.sas };
+  const { session } = established;
+  const enter = async (entered: string): Promise<void> => {
+    const sealed = await session.seal(
+      new TextEncoder().encode(
+        encodeTerminalCodeEntry({
+          version: PAIRED_PHONE_PROTOCOL_VERSION,
+          type: 'terminal-code',
+          code: entered,
+        }),
+      ),
+    );
+    if (sealed.kind !== 'sealed') throw new Error('the phone session closed');
+    connection.events.onBinary(sealed.frame);
+  };
+  const replies = async (): Promise<readonly unknown[]> => {
+    const messages: unknown[] = [];
+    for (const frame of connection.frames.slice(1)) {
+      const opened = await session.open(frame);
+      if (opened.kind !== 'opened')
+        throw new Error('the daemon sent a frame the phone cannot open');
+      const parsed = parseRuntimeMessage(new TextDecoder().decode(opened.plaintext));
+      messages.push(parsed.kind === 'message' ? parsed.message : parsed);
+    }
+    return messages;
+  };
+  return { pairingId, connection, code: shown.code, read, enter, replies };
 };
 
-describe('confirming a pairing', () => {
-  const name = PairedPhoneNameSchema.parse('Ada phone');
+const wrongCode = (code: string, offset: number): string =>
+  String((Number(code) + offset) % 1_000_000).padStart(6, '0');
 
-  it('stores nothing and ends the pairing when the digits the person confirmed are not the digits the daemon shows', async () => {
+const refusal = (attemptsLeft: number) => ({
+  version: PAIRED_PHONE_PROTOCOL_VERSION,
+  type: 'terminal-code-refused',
+  attemptsLeft,
+});
+
+describe('entering the terminal code on the phone', () => {
+  it('stores a phone only when one of the first three codes the phone sends is the code the terminal shows, and refuses every wrong code with the tries left', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(fc.option(fc.integer({ min: 1, max: 999_999 }), { nil: undefined }), {
+          minLength: 1,
+          maxLength: 5,
+        }),
+        async (entries) => {
+          let stored = 0;
+          const { links, connections, supervised } = linksWith({
+            programs: {
+              listActiveLinks: () => Effect.succeed([]),
+              storePairedPhone: () =>
+                Effect.sync(() => {
+                  stored += 1;
+                  return { kind: 'too_many_phones' } as const;
+                }),
+            },
+          });
+          try {
+            const pairing = await pairToCode(links, connections);
+            for (const offset of entries) {
+              const before = await pairing.read();
+              if (before.kind !== 'awaiting_code') break;
+              await pairing.enter(
+                offset === undefined ? pairing.code : wrongCode(pairing.code, offset),
+              );
+              await vi.waitFor(async () => {
+                const after = await pairing.read();
+                expect(
+                  after.kind !== 'awaiting_code' || after.attemptsLeft < before.attemptsLeft,
+                ).toBe(true);
+              });
+            }
+            const right = entries.indexOf(undefined);
+            const wrongBeforeRight = right === -1 ? entries.length : right;
+            const refused = Math.min(wrongBeforeRight, 3);
+            const end = await pairing.read();
+
+            expect(await pairing.replies()).toEqual(
+              [2, 1, 0].slice(0, refused).map((attemptsLeft) => refusal(attemptsLeft)),
+            );
+            if (right !== -1 && right < 3) {
+              expect(stored).toBe(1);
+              expect(end).toMatchObject({ kind: 'ended', reason: 'too_many_phones' });
+            } else {
+              expect(stored).toBe(0);
+              expect(end).toMatchObject(
+                refused === 3
+                  ? { kind: 'ended', reason: 'wrong_code' }
+                  : { kind: 'awaiting_code', attemptsLeft: 3 - refused },
+              );
+            }
+          } finally {
+            await Effect.runPromise(Fiber.interrupt(supervised));
+          }
+        },
+      ),
+      { numRuns: 40 },
+    );
+  });
+
+  it('audits a pairing that three wrong codes ended, once, and closes the pairing mailbox', async () => {
+    const audits: string[] = [];
+    const { links, connections, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () => Effect.succeed([]),
+        recordPairingAudit: ({ event }) =>
+          Effect.sync(() => {
+            audits.push(event);
+          }),
+      },
+    });
+    const pairing = await pairToCode(links, connections);
+    audits.length = 0;
+
+    for (const attemptsLeft of [2, 1, 0]) {
+      await pairing.enter(wrongCode(pairing.code, 7));
+      await vi.waitFor(() => {
+        expect(pairing.connection.frames).toHaveLength(4 - attemptsLeft);
+      });
+    }
+
+    await vi.waitFor(async () => {
+      await expect(pairing.read()).resolves.toMatchObject({ kind: 'ended', reason: 'wrong_code' });
+    });
+    expect(audits).toEqual(['wrong_code']);
+    expect(pairing.connection.closed).toBe(true);
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('stores the phone for the right code when the terminal kept reading the pairing, however long ago the pairing started', async () => {
+    let stored = 0;
+    const { links, connections, clock, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () => Effect.succeed([]),
+        storePairedPhone: () =>
+          Effect.sync(() => {
+            stored += 1;
+            return { kind: 'paired', channel: storedPhone() } as const;
+          }),
+      },
+    });
+    const pairing = await pairToCode(links, connections);
+
+    for (let read = 0; read < 3; read += 1) {
+      clock.now += RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS - 1;
+      await pairing.read();
+    }
+    clock.now += RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS - 1;
+    await pairing.enter(pairing.code);
+
+    await vi.waitFor(() => {
+      expect(stored).toBe(1);
+    });
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('ends the pairing as cancelled, audits it and stores no phone when the right code arrives after the terminal stopped reading the pairing', async () => {
+    const audits: string[] = [];
+    let stored = 0;
+    const { links, connections, clock, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () => Effect.succeed([]),
+        recordPairingAudit: ({ event }) =>
+          Effect.sync(() => {
+            audits.push(event);
+          }),
+        storePairedPhone: () =>
+          Effect.sync(() => {
+            stored += 1;
+            return { kind: 'paired', channel: storedPhone() } as const;
+          }),
+      },
+    });
+    const pairing = await pairToCode(links, connections);
+    audits.length = 0;
+
+    clock.now += RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS + 1;
+    await pairing.enter(pairing.code);
+
+    await vi.waitFor(() => {
+      expect(pairing.connection.closed).toBe(true);
+    });
+    await expect(pairing.read()).resolves.toMatchObject({ kind: 'ended', reason: 'cancelled' });
+    expect({ audits, stored }).toEqual({ audits: ['cancelled'], stored: 0 });
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('keeps a pairing cancelled and revokes the phone when the terminal cancels while Stendar stores the phone', async () => {
+    const storing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const revoked: string[] = [];
+    const { links, connections, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () => Effect.succeed([]),
+        storePairedPhone: () =>
+          Effect.promise(async () => {
+            storing.resolve();
+            await release.promise;
+            return { kind: 'paired', channel: storedPhone() } as const;
+          }),
+        revokePhone: ({ channelId }) =>
+          Effect.sync(() => {
+            revoked.push(channelId);
+            return { kind: 'changed', channel: storedPhone(channelId) } as const;
+          }),
+      },
+    });
+    const pairing = await pairToCode(links, connections);
+
+    await pairing.enter(pairing.code);
+    await storing.promise;
+    const cancelled = await Effect.runPromise(
+      links.cancelPairing({ humanId: owner, pairingId: pairing.pairingId }),
+    );
+    release.resolve();
+
+    await vi.waitFor(() => {
+      expect(revoked).toEqual([storedPhone().channelId]);
+    });
+    expect(cancelled).toEqual({ kind: 'cancelled' });
+    await expect(pairing.read()).resolves.toMatchObject({ kind: 'ended', reason: 'cancelled' });
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('ends the pairing and stores nothing when the phone sends a frame that is not a code entry', async () => {
     let stored = 0;
     const { links, connections, supervised } = linksWith({
       programs: {
@@ -485,28 +711,19 @@ describe('confirming a pairing', () => {
           }),
       },
     });
-    const pairing = await pairToConfirmation(links, connections);
+    const pairing = await pairToCode(links, connections);
 
-    await expect(
-      Effect.runPromise(
-        links.confirmPairing({
-          humanId: owner,
-          pairingId: pairing.pairingId,
-          sas: pairing.sas === '000000' ? '111111' : '000000',
-          name,
-        }),
-      ),
-    ).resolves.toEqual({ kind: 'sas_mismatch' });
+    pairing.connection.events.onBinary(new Uint8Array(64).fill(9));
 
+    await vi.waitFor(async () => {
+      await expect(pairing.read()).resolves.toMatchObject({ kind: 'ended', reason: 'failed' });
+    });
     expect(stored).toBe(0);
-    await expect(
-      Effect.runPromise(links.readPairing({ humanId: owner, pairingId: pairing.pairingId })),
-    ).resolves.toMatchObject({ kind: 'ended', reason: 'failed' });
     expect(pairing.connection.closed).toBe(true);
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
 
-  it('revokes the stored phone and answers relay_unavailable when the mailbox assignment cannot be sent', async () => {
+  it('revokes the stored phone and ends the pairing when the mailbox assignment cannot be sent', async () => {
     const revoked: string[] = [];
     const { links, connections, supervised } = linksWith({
       programs: {
@@ -518,28 +735,174 @@ describe('confirming a pairing', () => {
           }),
       },
     });
-    const pairing = await pairToConfirmation(links, connections);
+    const pairing = await pairToCode(links, connections);
     pairing.connection.refuseSends = true;
 
-    await expect(
-      Effect.runPromise(
-        links.confirmPairing({
-          humanId: owner,
-          pairingId: pairing.pairingId,
-          sas: pairing.sas,
-          name,
-        }),
-      ),
-    ).resolves.toEqual({ kind: 'relay_unavailable' });
+    await pairing.enter(pairing.code);
 
+    await vi.waitFor(async () => {
+      await expect(pairing.read()).resolves.toMatchObject({ kind: 'ended', reason: 'failed' });
+    });
     expect(revoked).toEqual([phone.channelId]);
-    await expect(
-      Effect.runPromise(links.readPairing({ humanId: owner, pairingId: pairing.pairingId })),
-    ).resolves.toMatchObject({ kind: 'ended', reason: 'failed' });
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
 
-  it('revokes the stored phone and answers relay_unavailable when the phone never opens its permanent mailbox', async () => {
+  it('shows the pairing as finishing until the revoke of a stored phone settles, then ends it as phone_kept when the revoke failed', async () => {
+    const revoking = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let revokes = 0;
+    const { links, connections, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () => Effect.succeed([]),
+        revokePhone: () =>
+          Effect.promise(async () => {
+            revokes += 1;
+            revoking.resolve();
+            await release.promise;
+          }).pipe(
+            Effect.andThen(Effect.fail(new StorageTransactionError({ kind: 'operation-failed' }))),
+          ),
+      },
+    });
+    const pairing = await pairToCode(links, connections);
+    pairing.connection.refuseSends = true;
+
+    await pairing.enter(pairing.code);
+    await revoking.promise;
+    const whileRevoking = await pairing.read();
+    release.resolve();
+
+    expect(whileRevoking).toMatchObject({ kind: 'finishing' });
+    await vi.waitFor(async () => {
+      await expect(pairing.read()).resolves.toMatchObject({ kind: 'ended', reason: 'phone_kept' });
+    });
+    expect(revokes).toBe(1);
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('keeps a pairing whose phone Stendar is storing readable while later pairings replace it, and ends it once the store settles', async () => {
+    const storing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { links, connections, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () => Effect.succeed([]),
+        storePairedPhone: () =>
+          Effect.promise(async () => {
+            storing.resolve();
+            await release.promise;
+            return { kind: 'paired', channel: storedPhone() } as const;
+          }),
+      },
+    });
+    const pairing = await pairToCode(links, connections);
+
+    await pairing.enter(pairing.code);
+    await storing.promise;
+    for (let started = 0; started < 17; started += 1) {
+      const next = await Effect.runPromise(
+        links.startPairing({ humanId: owner, name: PairedPhoneNameSchema.parse('Ada phone') }),
+      );
+      expect(next.kind).toBe('started');
+    }
+    const whileStoring = await pairing.read();
+    release.resolve();
+
+    expect(whileStoring).toMatchObject({ kind: 'finishing' });
+    await vi.waitFor(async () => {
+      await expect(pairing.read()).resolves.toMatchObject({ kind: 'ended' });
+    });
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('shows the pairing as finishing while the phone is stored, even after the phone left the relay', async () => {
+    const storing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const revoked: string[] = [];
+    const { links, connections, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () => Effect.succeed([]),
+        storePairedPhone: () =>
+          Effect.promise(async () => {
+            storing.resolve();
+            await release.promise;
+            return { kind: 'paired', channel: storedPhone() } as const;
+          }),
+        revokePhone: ({ channelId }) =>
+          Effect.sync(() => {
+            revoked.push(channelId);
+            return { kind: 'changed', channel: storedPhone(channelId) } as const;
+          }),
+      },
+    });
+    const pairing = await pairToCode(links, connections);
+
+    await pairing.enter(pairing.code);
+    await storing.promise;
+    pairing.connection.events.onClose(1000);
+    const whileStoring = await pairing.read();
+    release.resolve();
+
+    expect(whileStoring).toMatchObject({ kind: 'finishing' });
+    await vi.waitFor(async () => {
+      await expect(pairing.read()).resolves.toMatchObject({ kind: 'ended', reason: 'failed' });
+    });
+    expect(revoked).toEqual([storedPhone().channelId]);
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('measures how long the terminal stopped reading on the monotonic clock, so a wall clock set back does not keep the pairing taking codes', async () => {
+    const elapsed = { now: 0 };
+    let stored = 0;
+    const { links, connections, clock, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () => Effect.succeed([]),
+        storePairedPhone: () =>
+          Effect.sync(() => {
+            stored += 1;
+            return { kind: 'paired', channel: storedPhone() } as const;
+          }),
+      },
+      dependencies: { monotonicNow: () => elapsed.now },
+    });
+    const pairing = await pairToCode(links, connections);
+
+    clock.now -= 60_000;
+    elapsed.now += RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS + 1;
+    await pairing.enter(pairing.code);
+
+    await vi.waitFor(() => {
+      expect(pairing.connection.closed).toBe(true);
+    });
+    expect(stored).toBe(0);
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('revokes the stored phone when Stendar stops after the phone is stored', async () => {
+    const revoked: string[] = [];
+    const { links, connections, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () => Effect.succeed([]),
+        revokePhone: ({ channelId }) =>
+          Effect.sync(() => {
+            revoked.push(channelId);
+            return { kind: 'changed', channel: storedPhone(channelId) } as const;
+          }),
+      },
+    });
+    const pairing = await pairToCode(links, connections);
+    await pairing.enter(pairing.code);
+    await vi.waitFor(() => {
+      expect(pairing.connection.frames).toHaveLength(2);
+    });
+
+    await Effect.runPromise(Fiber.interrupt(supervised));
+
+    await vi.waitFor(() => {
+      expect(revoked).toEqual([phone.channelId]);
+    });
+  });
+
+  it('revokes the stored phone and ends the pairing when the phone never opens its permanent mailbox', async () => {
     const revoked: string[] = [];
     const { links, connections, supervised } = linksWith({
       programs: {
@@ -552,26 +915,20 @@ describe('confirming a pairing', () => {
       },
       dependencies: { confirmHandshakeMilliseconds: 50 },
     });
-    const pairing = await pairToConfirmation(links, connections);
+    const pairing = await pairToCode(links, connections);
 
-    await expect(
-      Effect.runPromise(
-        links.confirmPairing({
-          humanId: owner,
-          pairingId: pairing.pairingId,
-          sas: pairing.sas,
-          name,
-        }),
-      ),
-    ).resolves.toEqual({ kind: 'relay_unavailable' });
+    await pairing.enter(pairing.code);
 
+    await vi.waitFor(async () => {
+      await expect(pairing.read()).resolves.toMatchObject({ kind: 'ended', reason: 'failed' });
+    });
     expect(pairing.connection.frames).toHaveLength(2);
     expect(revoked).toEqual([phone.channelId]);
     expect(connections.every((connection) => connection.closed)).toBe(true);
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
 
-  it('revokes the stored phone and answers relay_unavailable when the storage fails after the phone is stored', async () => {
+  it('revokes the stored phone and ends the pairing when the storage fails after the phone is stored', async () => {
     const revoked: string[] = [];
     const { links, connections, supervised } = linksWith({
       programs: {
@@ -585,80 +942,38 @@ describe('confirming a pairing', () => {
           }),
       },
     });
-    const pairing = await pairToConfirmation(links, connections);
+    const pairing = await pairToCode(links, connections);
 
-    await expect(
-      Effect.runPromise(
-        links.confirmPairing({
-          humanId: owner,
-          pairingId: pairing.pairingId,
-          sas: pairing.sas,
-          name,
-        }),
-      ),
-    ).resolves.toEqual({ kind: 'relay_unavailable' });
+    await pairing.enter(pairing.code);
 
+    await vi.waitFor(async () => {
+      await expect(pairing.read()).resolves.toMatchObject({ kind: 'ended', reason: 'failed' });
+    });
     expect(revoked).toEqual([phone.channelId]);
-    await expect(
-      Effect.runPromise(links.readPairing({ humanId: owner, pairingId: pairing.pairingId })),
-    ).resolves.toMatchObject({ kind: 'ended', reason: 'failed' });
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
 
-  it('revokes the stored phone when the confirmation is interrupted after the phone is stored', async () => {
-    const revoked: string[] = [];
+  it('ends a pairing whose phone left the pairing mailbox before it sent the code, and stores nothing', async () => {
+    let stored = 0;
     const { links, connections, supervised } = linksWith({
       programs: {
         listActiveLinks: () => Effect.succeed([]),
-        revokePhone: ({ channelId }) =>
+        storePairedPhone: () =>
           Effect.sync(() => {
-            revoked.push(channelId);
-            return { kind: 'changed', channel: storedPhone(channelId) } as const;
+            stored += 1;
+            return { kind: 'paired', channel: storedPhone() } as const;
           }),
       },
     });
-    const pairing = await pairToConfirmation(links, connections);
-    const confirming = Effect.runFork(
-      links.confirmPairing({
-        humanId: owner,
-        pairingId: pairing.pairingId,
-        sas: pairing.sas,
-        name,
-      }),
-    );
-    await vi.waitFor(() => {
-      expect(pairing.connection.frames).toHaveLength(2);
-    });
-
-    await Effect.runPromise(Fiber.interrupt(confirming));
-
-    expect(revoked).toEqual([phone.channelId]);
-    await expect(
-      Effect.runPromise(links.readPairing({ humanId: owner, pairingId: pairing.pairingId })),
-    ).resolves.toMatchObject({ kind: 'ended', reason: 'failed' });
-    await Effect.runPromise(Fiber.interrupt(supervised));
-  });
-
-  it('ends a pairing whose phone left the pairing mailbox before the person confirmed', async () => {
-    const { links, connections, supervised } = linksWith({
-      programs: { listActiveLinks: () => Effect.succeed([]) },
-    });
-    const pairing = await pairToConfirmation(links, connections);
+    const pairing = await pairToCode(links, connections);
 
     pairing.connection.events.onText(JSON.stringify({ type: 'peer', peer: 'offline' }));
 
     await vi.waitFor(async () => {
-      await expect(
-        Effect.runPromise(
-          links.confirmPairing({
-            humanId: owner,
-            pairingId: RelayPairingIdSchema.parse(pairing.pairingId),
-            sas: pairing.sas,
-            name,
-          }),
-        ),
-      ).resolves.toEqual({ kind: 'not_awaiting_confirmation' });
+      await expect(pairing.read()).resolves.toMatchObject({ kind: 'ended' });
     });
+    await pairing.enter(pairing.code);
+    expect(stored).toBe(0);
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
 });

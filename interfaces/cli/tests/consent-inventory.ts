@@ -188,16 +188,6 @@ export const consentSites: readonly ConsentSite[] = [
     ],
   },
   {
-    site: 'relay-pair',
-    row: 'A17',
-    asks: 'relay pair, whether the six digits on the phone match',
-    route: [
-      { file: 'integration/curated-relay.ts', scope: 'pair' },
-      { file: 'integration/curated-relay.ts', scope: 'digitsMatch' },
-      ...confirmStepsAtTerminal,
-    ],
-  },
-  {
     site: 'login-marker',
     row: 'A13',
     asks: 'the AI client marker confirmation before a login or unlock passphrase read',
@@ -336,10 +326,6 @@ export const preparatoryCalls: Readonly<Record<string, string>> = {
   'messaging.channels.read': 'reads the channels before the prompt',
   'messaging.channel.connect': 'opens a pending connection that a refusal cancels',
   'messaging.channel.cancel': 'cancels that pending connection after a refusal',
-  'relay.pairing.start':
-    'opens the pairing whose six digits the prompt shows, which a refusal cancels',
-  'relay.pairing.read': 'reads the six digits the prompt shows',
-  'relay.pairing.cancel': 'cancels that pairing after a refusal',
   'authority.proposal-assignments.list': 'finds the proposal and its decision material',
   'authority.proposal-decision.begin':
     'begins the decision challenge whose prompt carries the terms the CLI shows; it decides nothing',

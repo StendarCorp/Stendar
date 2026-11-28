@@ -7,13 +7,14 @@ import {
   type PassphraseSource,
 } from '../src/integration/login-passphrase.ts';
 import {
-  harnessTerminalQuietMilliseconds,
-  streamCadenceEnds,
+  harnessLoaded,
   streamedInputArgument,
   streamingStartsMarker,
   streamingStopsMarker,
   widenQuietWindowWhenStreamed,
 } from './pty-driver.ts';
+
+harnessLoaded();
 
 const prompts = [
   'standing-authorization',
@@ -27,45 +28,10 @@ const prompts = [
 const [promptArgument, reportPath, inputArgument] = process.argv.slice(2);
 widenQuietWindowWhenStreamed();
 
-const streamCadenceBoundMilliseconds = 3000;
-
-const reportStreamCadence = async (path: string): Promise<never> => {
-  process.stdin.setRawMode(true);
-  let arrivals = 0;
-  let quietPeriods = 0;
-  let quiet: NodeJS.Timeout | undefined;
-  let endSeen = false;
-  const ended = new Promise<void>((resolve) => {
-    const bound = setTimeout(resolve, streamCadenceBoundMilliseconds);
-    process.stdin.on('data', (chunk: Buffer) => {
-      if (!chunk.toString('utf8').includes(streamCadenceEnds)) return;
-      endSeen = true;
-      clearTimeout(bound);
-      resolve();
-    });
-  });
-  process.stdin.on('data', () => {
-    arrivals += 1;
-    clearTimeout(quiet);
-    quiet = setTimeout(() => {
-      quiet = setTimeout(() => {
-        quietPeriods += 1;
-      }, 0);
-    }, harnessTerminalQuietMilliseconds);
-  });
-  process.stdout.write(`${streamingStartsMarker}\n`);
-  await ended;
-  clearTimeout(quiet);
-  process.stdout.write(`${streamingStopsMarker}\n`);
-  writeFileSync(path, `${JSON.stringify({ arrivals, quietPeriods, endSeen })}\n`);
-  process.exit(0);
-};
-
-if (promptArgument === 'stream-cadence' && reportPath !== undefined) {
-  await reportStreamCadence(reportPath);
-}
 const prompt = prompts.find((candidate) => candidate === promptArgument);
-if (prompt === undefined || reportPath === undefined) process.exit(2);
+if (prompt === undefined || reportPath === undefined) {
+  throw new Error(`usage: type-ahead-pty-harness.ts ${prompts.join('|')} <report path>`);
+}
 
 const stallAfterMarkerPrompt = Number(process.env.STENDAR_HARNESS_STALL_AFTER_PROMPT_MILLISECONDS);
 if (stallAfterMarkerPrompt > 0) {
@@ -280,4 +246,3 @@ const confirmed = (): Promise<unknown> =>
 const report = prompt === 'marker' ? await confirmed() : await decided();
 if (streamed) process.stdout.write(`${streamingStopsMarker}\n`);
 writeFileSync(reportPath, `${JSON.stringify(report)}\n`);
-process.exit(0);

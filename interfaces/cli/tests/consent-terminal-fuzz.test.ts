@@ -16,7 +16,6 @@ import {
   bundleHarness,
   harnessTerminal,
   inCookedMode,
-  naturalExit,
   naturalExitCode,
   realTerminalReason,
   resizeTerminal,
@@ -358,7 +357,6 @@ const consentAtGeneratedTerminal = async (
     args: (reportPath) => [site.row.site, reportPath],
     boundMilliseconds: runBoundMilliseconds,
     startSize: fuzzCase.startSize,
-    env: { STENDAR_HARNESS_EXIT: naturalExit },
     ...(fuzzCase.typedAhead === null ? {} : { typedAhead: fuzzCase.typedAhead }),
     onTranscript: answerEachPromptAtTerminal(fuzzCase, answerBytes(site.answer, fuzzCase.shape)),
   });
