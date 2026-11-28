@@ -1,6 +1,9 @@
 const repeatVerb =
-  /\b(?:run|invoke|repeat|propose|try)\b[^]*?\b(?:again|the same)\b|(?<![\w.-])retry(?![\w.-])/iu;
-const conditionAfterAgain = /\bagain\b[^]*?\b(?:if|unless|once|until)\b/iu;
+  /\b(?:run|invoke|repeat|propose|try|send|submit)\b[^]*?\b(?:again|the same|a second time|once more)\b|(?<![\w.-])(?:retry|rerun|re-run)(?=\s+\w)/iu;
+const conditionAfterRepeat = new RegExp(
+  `(?:${repeatVerb.source})[^]*?\\b(?:if|unless|once|until)\\b`,
+  'iu',
+);
 const refusal = /^(?:do not|don't|never)\b/iu;
 
 const sentences = (text: string): readonly string[] =>
@@ -16,4 +19,4 @@ export const repeatAdvice = (text: string): readonly string[] =>
   sentences(text).filter(advisesRepeat);
 
 export const conditionalRepeatAdvice = (text: string): readonly string[] =>
-  repeatAdvice(text).filter((sentence) => conditionAfterAgain.test(sentence));
+  repeatAdvice(text).filter((sentence) => conditionAfterRepeat.test(sentence));

@@ -65,6 +65,7 @@ import {
   InvocationOutcomeUnknown,
   outcomeUnknownAfter,
   type LostAnswerAdvice,
+  type LostCreate,
 } from './outcome-unknown.js';
 import { readValidatedStoredHumanId } from './enrolled-human.js';
 import { installationPathsDetail, locateInstallationEndpoint } from './endpoints.js';
@@ -374,6 +375,7 @@ export const connectCuratedRuntime = (
   key: ProcessSessionKey,
   secretFd: number | undefined,
   automation: boolean,
+  abandonedAdvice: LostAnswerAdvice,
 ): Effect.Effect<MessagingConnection, unknown, Scope.Scope> =>
   Effect.gen(function* () {
     const endpoint = locateInstallationEndpoint({ platform: runtime.platform, env: runtime.env });
@@ -456,7 +458,7 @@ export const connectCuratedRuntime = (
                   runtime,
                   { lastRequestId: () => requestId },
                   abandonedOutcome(changed, state),
-                  { kind: 'unnamed-state' },
+                  abandonedAdvice,
                 );
               },
             });
@@ -802,7 +804,10 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   const binder =
     <C>(
       execute: (command: C, connection: MessagingConnection) => Effect.Effect<number, unknown>,
-      warning: (command: C) => string | undefined = noWarning,
+      around: {
+        readonly abandoned: (command: C) => LostAnswerAdvice;
+        readonly warning?: (command: C) => string | undefined;
+      },
     ): CuratedBinder<C> =>
     (command, prepare) => {
       command.addOption(automationOption()).action(async (...args: unknown[]) => {
@@ -817,7 +822,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           );
           return;
         }
-        const warned = warning(prepared.command);
+        const warned = (around.warning ?? noWarning)(prepared.command);
         if (warned !== undefined && onAgentComputer(runtime)) {
           runtime.stderr.write(`${warned}\n`);
         }
@@ -828,6 +833,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
               key,
               prepared.secretFd,
               automationRequested(command.opts()),
+              around.abandoned(prepared.command),
             );
             return yield* execute(prepared.command, connection);
           }).pipe(Effect.scoped),
@@ -840,13 +846,15 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   const bind = binder<CuratedCommand>(
     (command, connection) =>
       Effect.promise(() => executeCuratedCommand(command, curatedRuntime(runtime, connection))),
-    agentComputerWarning,
+    { abandoned: abandonedAdvice, warning: agentComputerWarning },
   );
-  const bindMessaging = binder<MessagingCommand>((command, connection) =>
-    runMessagingCommand(command, messagingRuntime(runtime, connection)),
+  const bindMessaging = binder<MessagingCommand>(
+    (command, connection) => runMessagingCommand(command, messagingRuntime(runtime, connection)),
+    { abandoned: () => checkState('stendar messaging status') },
   );
-  const bindRelay = binder<RelayCommand>((command, connection) =>
-    runRelayCommand(command, relayRuntime(runtime, connection)),
+  const bindRelay = binder<RelayCommand>(
+    (command, connection) => runRelayCommand(command, relayRuntime(runtime, connection)),
+    { abandoned: () => checkState('stendar relay status') },
   );
   const credential = program.command('credential').description('Manage credentials');
   bind(
@@ -1236,7 +1244,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     });
   registerAuditCommands(program, bind);
   const humanLogin: DoctorLogin = (key, secretFd, automation) =>
-    connectCuratedRuntime(runtime, key, secretFd, automation);
+    connectCuratedRuntime(runtime, key, secretFd, automation, { kind: 'unnamed-state' });
   registerDoctorCommand(program, runtime, humanLogin);
   registerSupportBundleCommand(program, runtime, {
     login: humanLogin,
@@ -1402,29 +1410,33 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   registerValuationCommands(program, bind);
   registerConnectionsCommands(
     program,
-    binder<ConnectionsCommand>((command, connection) =>
-      Effect.promise(() => executeCuratedCommand(command, curatedRuntime(runtime, connection))),
+    binder<ConnectionsCommand>(
+      (command, connection) =>
+        Effect.promise(() => executeCuratedCommand(command, curatedRuntime(runtime, connection))),
+      { abandoned: abandonedAdvice },
     ),
   );
   const mcp = registerMcpCommands(
     program,
-    binder<McpSetupCommand>((command, connection) =>
-      runMcpSetupCommand(command, {
-        stdout: runtime.stdout,
-        stderr: runtime.stderr,
-        connection,
-        now: () => Date.now(),
-        credentialStore: (setup) =>
-          setup.target.kind === 'agent-account'
-            ? accountCredentialStore({
-                ...setup.target.account,
-                name: setup.name,
-                path: setup.credentialFile.path,
-              })
-            : localCredentialStore(setup.credentialFile, nodeStateFileSystem),
-        accounts: systemAgentAccounts(systemHostOf(runtime)),
-        input: { stdin: runtime.stdin, stdinIsTTY: runtime.stdinIsTTY },
-      }),
+    binder<McpSetupCommand>(
+      (command, connection) =>
+        runMcpSetupCommand(command, {
+          stdout: runtime.stdout,
+          stderr: runtime.stderr,
+          connection,
+          now: () => Date.now(),
+          credentialStore: (setup) =>
+            setup.target.kind === 'agent-account'
+              ? accountCredentialStore({
+                  ...setup.target.account,
+                  name: setup.name,
+                  path: setup.credentialFile.path,
+                })
+              : localCredentialStore(setup.credentialFile, nodeStateFileSystem),
+          accounts: systemAgentAccounts(systemHostOf(runtime)),
+          input: { stdin: runtime.stdin, stdinIsTTY: runtime.stdinIsTTY },
+        }),
+      { abandoned: () => ({ kind: 'unnamed-state' }) },
     ),
     {
       env: runtime.env,
@@ -1469,7 +1481,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           },
           runtime.env.HOME,
         ),
-      mcpRemoteWarning,
+      { abandoned: () => ({ kind: 'unnamed-state' }), warning: mcpRemoteWarning },
     ),
     {
       env: runtime.env,
@@ -2114,31 +2126,42 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
   }
 };
 
+const abandonedAdvice = (command: CuratedCommand): LostAnswerAdvice => {
+  const advice = outcomeCheck(command);
+  if (advice === undefined) return { kind: 'unnamed-state' };
+  return advice.kind === 'lost-request'
+    ? { kind: 'lost-request', issuesCredential: false }
+    : advice;
+};
+
 const lostAnswerCheck = (
   command: CuratedCommand,
   unknown: InvocationOutcomeUnknown,
 ): LostAnswerAdvice => {
-  if (unknown.enrollmentRequestId !== undefined) {
-    return {
-      kind: 'enrollment-request',
-      requestId: unknown.enrollmentRequestId,
-      createdHere: true,
-    };
+  switch (unknown.known.kind) {
+    case 'enrollment-request':
+      return { kind: 'enrollment-request', requestId: unknown.known.requestId, createdHere: true };
+    case 'created-request':
+      return { kind: 'created-request', requestId: unknown.known.requestId };
+    case 'lost-create':
+      return lostCreateAdvice(unknown.known.create);
+    case 'none':
+      return outcomeCheck(command) ?? { kind: 'unnamed-state' };
+    default:
+      return unknown.known satisfies never;
   }
-  if (unknown.createdRequestId !== undefined) {
-    return { kind: 'created-request', requestId: unknown.createdRequestId };
-  }
-  switch (unknown.lostCreate) {
+};
+
+const lostCreateAdvice = (create: LostCreate): LostAnswerAdvice => {
+  switch (create) {
     case 'control-change':
       return { kind: 'lost-request', issuesCredential: false };
     case 'credential-request':
       return { kind: 'lost-request', issuesCredential: true };
     case 'enrollment':
       return { kind: 'lost-enrollment' };
-    case undefined:
-      return outcomeCheck(command) ?? { kind: 'unnamed-state' };
     default:
-      return unknown.lostCreate satisfies never;
+      return create satisfies never;
   }
 };
 

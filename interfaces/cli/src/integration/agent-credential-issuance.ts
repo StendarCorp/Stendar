@@ -433,12 +433,19 @@ const issueUnderLock = (
 const lostIssuanceCheck = (
   issuance: AgentIssuance,
   unknown: InvocationOutcomeUnknown,
-): LostAnswerAdvice => ({
-  kind: 'agent-credential',
-  rerun: issuance.rerun,
-  createdRequestId: unknown.createdRequestId,
-  accepting: unknown.credentialRequestId !== undefined,
-});
+): LostAnswerAdvice => {
+  const requestId = unknown.known.kind === 'created-request' ? unknown.known.requestId : undefined;
+  return {
+    kind: 'agent-credential',
+    rerun: issuance.rerun,
+    stage:
+      requestId === undefined
+        ? { kind: 'lost-create' }
+        : unknown.credentialRequestId === undefined
+          ? { kind: 'created', requestId }
+          : { kind: 'accepting', requestId },
+  };
+};
 
 export const reportOutcomeUnknownWith =
   (

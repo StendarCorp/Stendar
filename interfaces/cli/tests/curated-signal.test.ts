@@ -6,6 +6,7 @@ import {
   OperationReferenceSchema,
   TraceCorrelationSchema,
 } from '@stendar/control/contracts/domain-envelopes';
+import type { LostAnswerAdvice } from '../src/integration/outcome-unknown.js';
 import type { CuratedConnection } from '../src/integration/curated-support.js';
 import type {
   MessagingConnection,
@@ -13,6 +14,7 @@ import type {
 } from '../src/integration/curated-messaging.js';
 import { digest, lifecycle } from './owned-human-harness.js';
 import { matching } from '../../../tests/matchers.js';
+import { repeatAdvice } from '../../../scripts/lint/rerun-advice.ts';
 
 const operationId = 'fixture.account.operation';
 const identity = {
@@ -88,13 +90,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const heldChange = async () => {
+const heldChange = async (abandonedAdvice?: LostAnswerAdvice) => {
   vi.resetModules();
   const termination = await import('@stendar/control/resources/termination');
   const { exerciseOwnedHumanCommand } = await import('./owned-human-harness.js');
   const reached = latch();
   const reply = latch();
   const observed = exerciseOwnedHumanCommand({
+    ...(abandonedAdvice === undefined ? {} : { abandonedAdvice }),
     listener: {
       describe: describedChange,
       invoke: async () => {
@@ -181,6 +184,22 @@ describe('a curated change that a signal reaches after it was sent', () => {
     expect(observed.err).toContain(
       `read it with: stendar operation-recover ${operationId} ${identity.idempotencyKey} --login. An answer of record-unknown does not show that it failed.`,
     );
+  });
+});
+
+describe('a curated change that a second signal stops after it was sent, for a command with its own check', () => {
+  it('names that check and advises no second run of the command', async () => {
+    const held = await heldChange({ kind: 'check-state', check: 'stendar emergency list' });
+    await held.reached;
+
+    process.emit('SIGTERM', 'SIGTERM');
+    process.emit('SIGINT', 'SIGINT');
+    await exited;
+    held.answer();
+    const observed = await held.observed;
+
+    expect(observed.err).toContain('Check whether it took effect with: stendar emergency list.');
+    expect(repeatAdvice(observed.err)).toEqual([]);
   });
 });
 

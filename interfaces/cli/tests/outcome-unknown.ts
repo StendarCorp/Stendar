@@ -75,13 +75,13 @@ export const lostAction: NextStep = told(
 );
 
 export const lostEnrollment: NextStep = told(
-  `It may have created an enrollment request that does not show yet. Check with: stendar connections requests. If it shows a request for this key that still waits for its key, finish it with: stendar connections fulfill <request-id>. Do not run stendar connections add coinbase again while this one may still complete: that creates a second enrollment request for the same key. ${notShownYet('request', 'request')}`,
+  `It may have created an enrollment request that does not show yet. Check with: stendar connections requests. If it shows a pending request that this command created just now, finish it with: stendar connections fulfill <request-id>. Do not run stendar connections add coinbase again while this one may still complete: that creates a second enrollment request. ${notShownYet('request', 'request')}`,
 );
 
 export const enrollmentRequest = (requestId: string, createdHere: boolean): NextStep =>
   createdRequestTold(
     requestId,
-    `${createdHere ? `This command created enrollment request ${requestId}. Do not run stendar connections add coinbase again: that creates a second enrollment request for the same key. ` : ''}Check the request with: stendar connections requests. If request ${requestId} still waits for its key, finish it with: stendar connections fulfill ${requestId}.`,
+    `${createdHere ? `This command created enrollment request ${requestId}. Do not run stendar connections add coinbase again: that creates a second enrollment request. ` : ''}Check the request with: stendar connections requests. If request ${requestId} still waits for its key, finish it with: stendar connections fulfill ${requestId}. A request is fulfilled at most once.`,
   );
 
 export const recordedUnderKey = (operationId: string, idempotencyKey: string): string =>

@@ -33,6 +33,7 @@ import {
   type SecretInputStream,
 } from '../src/integration/index.js';
 import { type CuratedConnection } from '../src/integration/curated-support.js';
+import type { LostAnswerAdvice } from '../src/integration/outcome-unknown.js';
 import type { ProcessSessionKey } from '../src/integration/session-key.js';
 
 export const digest = 'a'.repeat(64);
@@ -376,6 +377,7 @@ export const exerciseOwnedHumanCommand = async <A, E>(input: {
   readonly signal?: AbortSignal;
   readonly stderr?: Writable;
   readonly passphrase?: string;
+  readonly abandonedAdvice?: LostAnswerAdvice;
 }) => {
   const identity = await tlsIdentity();
   const paths = await layout();
@@ -413,7 +415,13 @@ export const exerciseOwnedHumanCommand = async <A, E>(input: {
         heldKey = key;
         return Effect.scoped(
           Effect.gen(function* () {
-            const connection = yield* connectCuratedRuntime(runtime, key, undefined, true);
+            const connection = yield* connectCuratedRuntime(
+              runtime,
+              key,
+              undefined,
+              true,
+              input.abandonedAdvice ?? { kind: 'unnamed-state' },
+            );
             return yield* input.use(connection);
           }),
         );

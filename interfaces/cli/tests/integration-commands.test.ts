@@ -4080,7 +4080,7 @@ describe('every CLI command in the command registry, classified by what a lost a
     recover: {
       kind: 'change',
       rerunByDesign:
-        'If it does not, run the same stendar recover command with the same recovery code: a recovery code works once, so it cannot recover twice.',
+        'If it does not, run the same stendar recover command with the same recovery code: a recovery code is used up by the first recovery, so it cannot recover twice.',
       argv: async (root, descriptors) => [
         'recover',
         '--code-fd',
@@ -4874,7 +4874,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       },
     });
     expect(err).toBe(
-      'The daemon answered REQUEST_TIMEOUT after it may have started fixture.account.change, so the change may still complete. Check the state this command changes with the list or show command that stendar --help names for it.\n',
+      'The daemon answered REQUEST_TIMEOUT after it may have started fixture.account.change, so the change may still complete. Check the state this command changes with the list or show command that stendar --help names for it. Do not run the command again while this one may still complete: if it took effect, a second run can make the change twice.\n',
     );
   });
 
@@ -5213,7 +5213,7 @@ describe('every CLI command in the command registry, classified by what a lost a
         },
       });
       expect(observed.err).toContain(
-        `This command created enrollment request ${enrollmentRequest}. Do not run stendar connections add coinbase again: that creates a second enrollment request for the same key. Check the request with: stendar connections requests. If request ${enrollmentRequest} still waits for its key, finish it with: stendar connections fulfill ${enrollmentRequest}.`,
+        `This command created enrollment request ${enrollmentRequest}. Do not run stendar connections add coinbase again: that creates a second enrollment request. Check the request with: stendar connections requests. If request ${enrollmentRequest} still waits for its key, finish it with: stendar connections fulfill ${enrollmentRequest}. A request is fulfilled at most once.`,
       );
       expectNoRerunAdvice(observed.err, undefined);
     },

@@ -241,6 +241,16 @@ describe('integration: lost-answer advice never makes a rerun conditional', () =
       'interfaces/cli/src/integration',
       "export const advice = 'Check with: stendar requests list. Invoke the same change again once it is missing.';",
     ],
+    [
+      'a rerun on a condition',
+      'interfaces/cli/src/integration',
+      "export const advice = 'Rerun the command if the request does not show.';",
+    ],
+    [
+      'a second run unless the change shows',
+      'ai/mcp/src',
+      "export const advice = 'Run the tool a second time unless the action shows.';",
+    ],
   ])('rejects %s', (_name, root, source) => {
     const result = lintFixture(source, root);
     expect(result.status, result.output).toBe(1);
@@ -258,6 +268,13 @@ describe('integration: lost-answer advice never makes a rerun conditional', () =
   it('accepts advice that refuses a rerun on a condition', () => {
     const result = lintFixture(
       "export const advice = 'Do not run the command again while this one may still complete.';",
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('accepts a retry flag in script source', () => {
+    const result = lintFixture(
+      "export const script = 'if (outcome.retry) enable(); return { retry: true };';",
     );
     expect(result.status, result.output).toBe(0);
   });
