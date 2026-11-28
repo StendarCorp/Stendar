@@ -13,7 +13,7 @@ The current build is an alpha for linux-x64. It does these things:
 - Connects a Coinbase Advanced Trade account with an API key that you create. It refuses a key that can transfer funds unless you accept that risk with a flag.
 - Gives AI clients eight MCP tools. An agent can plan an exchange order, propose it, ask you for a policy change or a new connection, cancel an action, and stop itself. A plan moves no money, and a request grants nothing until you accept it.
 - Checks each proposal against your policy. The default policy sends every proposal to you for approval.
-- Trades Coinbase market orders under capability controls and limits that you set. Every live control starts off, and no limit has a default amount. Limit orders are outside what the alpha supports.
+- Trades Coinbase market orders under capability controls and limits that you set. Every live control starts off, and no limit has a default amount.
 - Takes your decision at the terminal, or from a Telegram bot that you own, under a per-action cap that you choose.
 - Lets an agent act without asking you each time, inside a standing authorization whose limits you name.
 - Stops an agent, a connection, or the whole installation with an emergency stop. An agent can stop itself. Only a human lifts a stop.
@@ -29,8 +29,6 @@ The guides in [`docs/`](https://github.com/StendarCorp/Stendar/tree/main/docs/sr
 Download the tarball `stendar-<version>-linux-x64.tar.gz` from a release on the [Stendar releases page](https://github.com/StendarCorp/Stendar/releases). A stable release is marked Latest. A nightly prerelease, tagged `nightly-<version>`, is built from `main` each day that `main` changes. The tarball holds its own Node runtime, the `stendar` command, the local daemon, and the `stendar-mcp-stdio` server that AI clients start. Installing it needs no root, no network, and no other Node.
 
 An alpha build's version reads `0.1.0-beta.<n>`. An alpha install is not upgraded: each new alpha build is a fresh install with fresh data, and installing one over another is refused.
-
-Live trading in this alpha uses Coinbase market orders only. Limit orders are outside what the alpha supports, so pass `--order-types market` when you turn on live trading.
 
 The release tarball ships the text of the GNU Affero General Public License, version 3 only, in `LICENSE`, its additional permission in `LICENSE-ADDITIONAL-PERMISSION`, and the licences of the bundled third-party software in `THIRD_PARTY_NOTICES.txt`. Setup prints the licence path.
 
