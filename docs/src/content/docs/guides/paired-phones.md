@@ -27,7 +27,7 @@ For a relay that you choose and run, a user-operated relay, pass its `wss:` addr
 stendar relay enable --url wss://relay.example.com/relay
 ```
 
-If the relay needs a shared secret, add `--shared-secret` to enter it at a prompt, or `--shared-secret-fd <fd>` to read it from an inherited file descriptor. A `ws:` address works only on this computer, at `127.0.0.1`, `[::1]` or `localhost`, for a test relay. The address must carry no user name, password, query or fragment. Stendar refuses an address that looks like a credential, key or recovery code, and an address whose page address would look like one, with `relay_url_invalid`.
+If the relay needs a shared secret, add `--shared-secret` to enter it at a prompt, or `--shared-secret-fd <fd>` to read it from an inherited file descriptor. A `ws:` address works only on this computer, at `127.0.0.1`, `[::1]` or `localhost`, for a test relay. The address must be at most 1,024 characters and carry no user name, password, query or fragment. Stendar refuses an address that looks like a credential, key or recovery code, and an address whose page address would look like one, with `relay_url_invalid`.
 
 For the Stendar-operated relay at `wss://relay.stendar.com/relay`, pass `--hosted`:
 

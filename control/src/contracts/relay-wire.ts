@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const RELAY_URL_MAXIMUM_LENGTH = 2_048;
+export const RELAY_URL_MAXIMUM_LENGTH = 1_024;
 export const PAIRING_CODE_FIELD_BYTES = 32;
 export const PAIRING_CODE_URL_OFFSET = 1 + PAIRING_CODE_FIELD_BYTES * 4;
 const pageSchemeGrowth = 'https:'.length - 'wss:'.length;

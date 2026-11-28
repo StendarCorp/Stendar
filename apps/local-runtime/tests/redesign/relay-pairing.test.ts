@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExchangeQuoteSchema } from '@stendar/feature-exchange';
 import {
   PHONE_STOP_ID_BYTES,
+  PAIRING_LINK_MAXIMUM_LENGTH,
   PhoneStopIdSchema,
   RELAY_URL_MAXIMUM_LENGTH,
   parsePairingLink,
@@ -428,8 +429,7 @@ describe('pairing a phone', () => {
 
   it('opens a pairing at the longest relay address that relay enable accepts, with a link that carries that address', async () => {
     const prefix = 'wss://relay.example.test/';
-    const suffix = '/relay';
-    const url = `${prefix}${'p'.repeat(RELAY_URL_MAXIMUM_LENGTH - prefix.length - suffix.length)}${suffix}`;
+    const url = `${prefix}${'p'.repeat(RELAY_URL_MAXIMUM_LENGTH - prefix.length - 1)}/`;
     const daemon = await startDaemon();
     const human = await authenticateHuman(daemon);
     await expect(
@@ -438,6 +438,7 @@ describe('pairing a phone', () => {
 
     const { link } = await startPairing(daemon, human);
 
+    expect(link).toHaveLength(PAIRING_LINK_MAXIMUM_LENGTH);
     expect(parsePairingLink(link)).toMatchObject({ kind: 'pairing-code', code: { relayUrl: url } });
   }, 120_000);
 

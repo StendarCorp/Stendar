@@ -12,7 +12,7 @@ const minimumTypedSecretLength = 16;
 const defaultPromptTimeoutMs = 10_000;
 const waitingRecheckMs = 5;
 const reportedTailBytes = 200;
-const withheldTail = '"[terminal tail withheld: it still held a run secret]"';
+const withheldTail = '"[tail withheld: it still held a run secret]"';
 
 export interface TerminalStep {
   readonly prompt: string;
@@ -89,11 +89,12 @@ export async function driveTerminal(options: {
   let recheck: NodeJS.Timeout | undefined;
   let commandReport = '';
   const transcript = () => redactText(terminal, liveSecrets());
-  const reportedTail = () => {
+  const reportedTailOf = (text: string) => {
     const secrets = liveSecrets();
-    const tail = redactText(terminal, secrets).slice(-reportedTailBytes);
+    const tail = redactText(text, secrets).slice(-reportedTailBytes);
     return holdsSecretFragment(tail, secrets) ? withheldTail : JSON.stringify(tail);
   };
+  const reportedTail = () => reportedTailOf(terminal);
   const terminateOwnedCommand = () => {
     if (ownedCommand === undefined) return;
     stops.push(
@@ -242,7 +243,12 @@ export async function driveTerminal(options: {
             `${failure.message}; ${signalFailure.message}`,
           );
     }
-    if (next < options.steps.length) throw missingPrompt('before the command exited');
+    if (next < options.steps.length) {
+      const printed = reportedTailOf(Buffer.concat(stdout).toString('utf8'));
+      throw new Error(
+        `${missingPrompt('before the command exited').message}; stdout ended with ${printed}`,
+      );
+    }
     return {
       status,
       stdout: Buffer.concat(stdout).toString('utf8'),
