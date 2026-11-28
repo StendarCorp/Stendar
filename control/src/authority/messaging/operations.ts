@@ -693,17 +693,6 @@ export const makeMessagingOperationComposition = (
       ]),
     ),
     waitPollIntervalMs: 50,
-    recordVersionObservers: {
-      [MESSAGING_CHANNEL_RECORD_TYPE]: (record) =>
-        Effect.runPromise(
-          Effect.map(
-            programs.observeChannelVersion({
-              channelId: MessagingChannelIdSchema.parse(record.recordId),
-            }),
-            (observed) => observed?.version ?? 0,
-          ),
-        ),
-    },
   });
   const wait: MessagingOperationComposition['wait'] = (
     principal,
@@ -744,6 +733,10 @@ export const makeMessagingOperationComposition = (
         record: parsedRecord.data,
         lastObservedVersion: parsedVersion.data,
         durationMs: Math.min(durationMs, waitMaximumDurationMs),
+        observe: Effect.map(
+          programs.observeChannelVersion({ channelId: recordId.data }),
+          (current) => current?.version ?? 0,
+        ),
       });
     });
   return { registry, wait };

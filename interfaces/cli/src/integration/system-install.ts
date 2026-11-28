@@ -27,6 +27,7 @@ import {
 import { replaceStateFileSync, requireReplaced } from '@stendar/control/resources/state-file';
 import { Effect } from 'effect';
 import { reportResult } from './curated-support.js';
+import { localWork, LocalWorkFailed, type LocalWorkError } from './local-work.js';
 import {
   resolveBuiltDaemonEntry,
   spawnEnrollmentDaemonAs,
@@ -761,7 +762,9 @@ export const startSystemService = async (
         trustRecordPath: host.paths.trustRecordPath,
         socketPath: host.paths.socketPath,
         locked: () => systemRuntimeLockedOn(host.paths),
-        stopped: async () => serviceStopped(await systemServiceState(host)),
+        stopped: localWork('Reading the Stendar service state', async () =>
+          serviceStopped(await systemServiceState(host)),
+        ),
       }),
     );
     if (waited === 'ready') return { kind: 'started' };
@@ -822,6 +825,19 @@ const startUnderLock = async <T>(
   }
 };
 
+const reportingLocalWork = async <T>(
+  runtime: IntegrationRuntime,
+  work: () => Promise<T | undefined>,
+): Promise<T | undefined> => {
+  try {
+    return await work();
+  } catch (cause) {
+    if (!(cause instanceof LocalWorkFailed)) throw cause;
+    reportCommandFailure(runtime, integrationExitCodes.protocolError, cause.message);
+    return undefined;
+  }
+};
+
 const reportStartOutcome = (
   runtime: IntegrationRuntime,
   host: SystemHost,
@@ -867,8 +883,10 @@ export const startSystemDaemon = async (
     if (locked) runtime.stderr.write(`Stendar is running locked. ${unlockStep}\n`);
     return;
   }
-  const outcome = await startUnderLock(runtime, 'daemon start', host, accounts, () =>
-    startSystemService(host, undefined),
+  const outcome = await reportingLocalWork(runtime, () =>
+    startUnderLock(runtime, 'daemon start', host, accounts, () =>
+      startSystemService(host, undefined),
+    ),
   );
   if (outcome !== undefined) reportStartOutcome(runtime, host, outcome);
 };
@@ -913,11 +931,13 @@ export const unlockSystemDaemon = async (runtime: IntegrationRuntime): Promise<v
     | { readonly unlocked: SystemStartOutcome; readonly relocked: SystemStartOutcome | undefined }
     | undefined;
   try {
-    outcome = await startUnderLock(runtime, 'daemon unlock', host, accounts, async () => {
-      const unlocked = await startSystemService(host, read.bytes, 'restart');
-      if (unlocked.kind === 'started') return { unlocked, relocked: undefined };
-      return { unlocked, relocked: await startSystemService(host, undefined, 'restart') };
-    });
+    outcome = await reportingLocalWork(runtime, () =>
+      startUnderLock(runtime, 'daemon unlock', host, accounts, async () => {
+        const unlocked = await startSystemService(host, read.bytes, 'restart');
+        if (unlocked.kind === 'started') return { unlocked, relocked: undefined };
+        return { unlocked, relocked: await startSystemService(host, undefined, 'restart') };
+      }),
+    );
   } finally {
     read.bytes.fill(0);
   }
@@ -964,16 +984,34 @@ const keyUnavailable: SystemRefusal = {
     'systemd-creds could not seal or open the unattended unlock key. Check systemd-creds on this host, or run sudo stendar setup --system --unlock-source passphrase.',
 };
 
-const sealedUnlockKey = (host: SystemHost): Effect.Effect<UnlockPlan | SystemRefusal> =>
+const custodyKeyUnopened: SystemRefusal = {
+  reason: 'unlock-key-unavailable',
+  message:
+    'systemd-creds could not open the sealed unlock key that opens the custody this install holds. Setup keeps that key, because custody opens with no other. Check systemd-creds on this host, then run sudo stendar setup --system again. If systemd-creds can never open the key again, for example after the TPM was reset, that custody cannot be opened, and setup still does not replace the key or delete the custody. To start over and keep the old data, follow Move to a new build in the headless server guide, which moves the old data aside.',
+};
+
+const openedUnlockKey = (host: SystemHost): Effect.Effect<Buffer | undefined, LocalWorkError> =>
+  localWork('Opening the sealed unlock key', () => readUnlockKey(host));
+
+const custodyUnlockKey = (
+  host: SystemHost,
+): Effect.Effect<UnlockPlan | SystemRefusal, LocalWorkError> =>
+  Effect.map(openedUnlockKey(host), (key) =>
+    key === undefined ? custodyKeyUnopened : { source: 'unattended', key },
+  );
+
+const sealedUnlockKey = (
+  host: SystemHost,
+): Effect.Effect<UnlockPlan | SystemRefusal, LocalWorkError> =>
   Effect.gen(function* () {
     const reused =
-      recordedUnlockSource(host.paths) === 'unattended'
-        ? yield* Effect.promise(() => readUnlockKey(host))
-        : undefined;
+      recordedUnlockSource(host.paths) === 'unattended' ? yield* openedUnlockKey(host) : undefined;
     if (reused !== undefined) return { source: 'unattended', key: reused };
     const key = newUnlockKey();
-    if (yield* Effect.promise(() => storeUnlockKey(host, key)))
-      return { source: 'unattended', key };
+    const sealed = yield* localWork('Sealing the unlock key', () => storeUnlockKey(host, key)).pipe(
+      Effect.onError(() => Effect.sync(() => key.fill(0))),
+    );
+    if (sealed) return { source: 'unattended', key };
     key.fill(0);
     return keyUnavailable;
   });
@@ -981,7 +1019,7 @@ const sealedUnlockKey = (host: SystemHost): Effect.Effect<UnlockPlan | SystemRef
 export const prepareSetupUnlock = (
   host: SystemHost,
   choice: UnlockSourceChoice,
-): Effect.Effect<UnlockPlan | SystemRefusal | { readonly message: string }> =>
+): Effect.Effect<UnlockPlan | SystemRefusal | { readonly message: string }, LocalWorkError> =>
   Effect.gen(function* () {
     if (existsSync(custodyRecordPath(host.paths.configDirectory))) {
       const recorded = recordedUnlockSource(host.paths);
@@ -991,7 +1029,7 @@ export const prepareSetupUnlock = (
           message: `This install already holds custody that opens with its ${recorded === 'unattended' ? 'sealed unlock key' : 'unlock passphrase'}. Setup cannot change the unlock source of existing custody. Run it again without --unlock-source.`,
         };
       }
-      return recorded === 'unattended' ? yield* sealedUnlockKey(host) : { source: 'passphrase' };
+      return recorded === 'unattended' ? yield* custodyUnlockKey(host) : { source: 'passphrase' };
     }
     const source = yield* choice.choose;
     if (typeof source !== 'string') return source;
@@ -1020,10 +1058,16 @@ export const executeSystemSetup = (
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
     const host = systemHostOf(runtime);
-    if (yield* Effect.promise(() => refusedSystemCommand(runtime, 'setup'))) {
+    if (
+      yield* localWork('Checking this host for a system install', () =>
+        refusedSystemCommand(runtime, 'setup'),
+      )
+    ) {
       return integrationExitCodes.rejection;
     }
-    const accounts = yield* Effect.promise(() => lookupAccounts(host));
+    const accounts = yield* localWork('Looking up the service accounts', () =>
+      lookupAccounts(host),
+    );
     if (accounts === undefined || accounts.serviceUid === 0) {
       refuseSystem(runtime, 'setup', {
         reason: 'account-unusable',
@@ -1052,7 +1096,7 @@ export const executeSystemSetup = (
       return spawnEnrollmentDaemonAs(account)(input);
     };
     const unattendedKey = plan.source === 'unattended' ? plan.key : undefined;
-    try {
+    return yield* Effect.gen(function* () {
       const code = yield* runSetup({
         ...runtime,
         spawnSetupDaemon: spawnAsService,
@@ -1064,8 +1108,10 @@ export const executeSystemSetup = (
       if (code !== integrationExitCodes.success || passphrase === undefined) return code;
       yield* stopRecordedDaemon({ stateDirectory: host.paths.stateDirectory });
       giveServiceItsFiles(host, accounts);
-      yield* Effect.promise(() => host.run('systemctl', ['enable', SYSTEM_INSTALLATION.unitName]));
-      const started = yield* Effect.promise(() =>
+      yield* localWork('Enabling the Stendar service', () =>
+        host.run('systemctl', ['enable', SYSTEM_INSTALLATION.unitName]),
+      );
+      const started = yield* localWork('Starting the Stendar service', () =>
         startSystemService(host, plan.source === 'passphrase' ? passphrase : undefined),
       );
       if (started.kind !== 'started') {
@@ -1075,18 +1121,21 @@ export const executeSystemSetup = (
         runtime.setExitCode(integrationExitCodes.protocolError);
         return integrationExitCodes.protocolError;
       }
+      const sealing =
+        plan.source === 'unattended'
+          ? yield* localWork('Reading how the unlock key is sealed', () => unlockKeySealing(host))
+          : undefined;
       runtime.stderr.write(systemSetupFinishedMessage(plan.source));
-      if (
-        plan.source === 'unattended' &&
-        (yield* Effect.promise(() => unlockKeySealing(host))) === 'host-key'
-      ) {
-        runtime.stderr.write(hostKeyOnlyWarning);
-      }
+      if (sealing === 'host-key') runtime.stderr.write(hostKeyOnlyWarning);
       return code;
-    } finally {
-      captured?.fill(0);
-      unattendedKey?.fill(0);
-    }
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          captured?.fill(0);
+          unattendedKey?.fill(0);
+        }),
+      ),
+    );
   });
 
 export const installationProfileOf = (
