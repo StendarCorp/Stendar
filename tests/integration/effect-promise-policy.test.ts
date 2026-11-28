@@ -53,12 +53,35 @@ const rejected = [
     "import { Effect } from 'effect';\nconst { promise } = Effect;\nexport const later = promise(() => Promise.resolve(1));\n",
   ],
   ['promise re-exported from effect/Effect', "export { promise } from 'effect/Effect';\n"],
+  [
+    'Effect destructured under another name from a namespace import of effect',
+    "import * as Library from 'effect';\nconst { Effect: Run } = Library;\nexport const later = Run.promise(() => Promise.resolve(1));\n",
+  ],
+  [
+    'promise destructured from an Effect that was destructured from effect',
+    "import * as Library from 'effect';\nconst { Effect } = Library;\nconst { promise } = Effect;\nexport const later = promise(() => Promise.resolve(1));\n",
+  ],
+  ['every export of effect/Effect re-exported', "export * from 'effect/Effect';\n"],
+  ['effect/Effect re-exported as a namespace', "export * as Run from 'effect/Effect';\n"],
+  ['every export of effect re-exported', "export * from 'effect';\n"],
+  ['Effect re-exported from effect', "export { Effect } from 'effect';\n"],
+  ['an imported Effect exported again', "import { Effect } from 'effect';\nexport { Effect };\n"],
+  [
+    'Effect exported under another name',
+    "import { Effect } from 'effect';\nexport const Run = Effect;\n",
+  ],
+  ['Effect exported as the default', "import { Effect } from 'effect';\nexport default Effect;\n"],
 ] as const;
 
 const accepted = [
   [
     'a file read with a typed failure',
     "import { readFile } from 'node:fs/promises';\nimport { Effect } from 'effect';\nclass ReadFailed extends Error {}\nexport const read = (path: string) =>\n  Effect.tryPromise({\n    try: () => readFile(path, 'utf8'),\n    catch: (cause) => new ReadFailed(String(cause)),\n  });\n",
+  ],
+  ['another export of effect re-exported', "export { pipe } from 'effect';\n"],
+  [
+    'an exported value built with Effect',
+    "import { Effect } from 'effect';\nexport const later = Effect.succeed(1);\n",
   ],
   [
     'a promise method of another object',

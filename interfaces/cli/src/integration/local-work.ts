@@ -4,7 +4,8 @@ export class LocalWorkFailed extends Error {
   readonly work: string;
 
   constructor(work: string, cause: unknown) {
-    const detail = cause instanceof Error && cause.message.length > 0 ? `: ${cause.message}` : '';
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    const detail = reason.length > 0 ? `: ${reason}` : '';
     super(`${work} failed${detail}`, { cause });
     this.name = 'LocalWorkFailed';
     this.work = work;

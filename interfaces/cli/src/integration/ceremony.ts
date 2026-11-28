@@ -1299,7 +1299,13 @@ const executeSetup = (
       const attempt = admittedAttempt;
       return attempt === undefined || setupSucceeded(exit)
         ? Effect.void
-        : localWork('Cancelling the unfinished enrollment', () => cancelAttempt(attempt));
+        : localWork('Cancelling the unfinished enrollment', () => cancelAttempt(attempt)).pipe(
+            Effect.catch((failed) =>
+              Effect.sync(() => {
+                runtime.stderr.write(`${failed.message}.\n`);
+              }),
+            ),
+          );
     }),
     Effect.onExit((exit) =>
       spawnedDaemon && !setupSucceeded(exit)

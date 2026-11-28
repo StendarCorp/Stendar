@@ -17,7 +17,8 @@
     { "name": "pnpm-policy", "specifier": "./scripts/lint/pnpm-policy.ts" },
     { "name": "parse-policy", "specifier": "./scripts/lint/parse-policy.ts" },
     { "name": "dependency-policy", "specifier": "./scripts/lint/dependency-policy.ts" },
-    { "name": "effect-promise-policy", "specifier": "./scripts/lint/effect-promise-policy.ts" }
+    { "name": "effect-promise-policy", "specifier": "./scripts/lint/effect-promise-policy.ts" },
+    { "name": "effect-generator-policy", "specifier": "./scripts/lint/effect-generator-policy.ts" }
   ],
   "env": {
     "builtin": true,
@@ -522,7 +523,7 @@
       "rules": {
         "parse-policy/failure-not-default": "error",
         "effect-promise-policy/no-effect-promise": "error",
-        "effect-promise-policy/no-effect-promise": "error",
+        "effect-generator-policy/no-try-around-yield": "error",
         "signal-policy/termination-owner": [
           "error",
           {

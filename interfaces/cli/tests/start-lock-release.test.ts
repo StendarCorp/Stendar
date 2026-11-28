@@ -249,7 +249,7 @@ describe('stendar daemon start, daemon stop, and setup when removing the start l
       const installed = installation();
       lockRemoval.fault = new TypeError('release received an invalid path');
       const detail =
-        'daemon start lock could not be released (TypeError); run `stendar daemon status` to see whether the daemon runs';
+        'daemon start lock could not be released (TypeError: release received an invalid path); run `stendar daemon status` to see whether the daemon runs';
 
       const outcome = await runCli(argv, installed.env);
 
@@ -359,7 +359,7 @@ describe('daemon lifecycle when releasing the start lock fails', () => {
     expect(stopped).toMatchObject({
       kind: 'start-lock-release-failed',
       detail:
-        'daemon start lock could not be released (TypeError); run `stendar daemon status` to see whether the daemon runs',
+        'daemon start lock could not be released (TypeError: release received an invalid path); run `stendar daemon status` to see whether the daemon runs',
     });
   });
 

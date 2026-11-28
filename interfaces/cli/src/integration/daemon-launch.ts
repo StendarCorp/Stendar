@@ -481,9 +481,10 @@ export interface StartLockReleaseFailed {
 }
 
 const failureCode = (cause: unknown): string =>
-  errnoCodeOf(cause) ?? (cause instanceof Error ? cause.name : 'unknown failure');
+  errnoCodeOf(cause) ??
+  (cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause));
 
-const startLockUntaken = (cause: unknown) => ({
+const untakenStartLock = (cause: unknown) => ({
   kind: 'start-lock-unavailable' as const,
   detail: `daemon start lock could not be taken (${failureCode(cause)})`,
 });
@@ -496,7 +497,7 @@ const attemptStartLock = (stateDirectory: string) =>
       if (cause instanceof ProcessLockUnreadable) {
         return { kind: 'start-lock-unavailable' as const, detail: cause.message };
       }
-      return startLockUntaken(cause);
+      return untakenStartLock(cause);
     },
   );
 
@@ -548,7 +549,7 @@ const reportingStartLockRelease = <A, B>(
         Effect.tryPromise({
           try: () => takeStartLock(stateDirectory),
           catch: (cause) => cause,
-        }).pipe(Effect.catch((cause) => Effect.succeed(startLockUntaken(cause)))),
+        }).pipe(Effect.catch((cause) => Effect.succeed(untakenStartLock(cause)))),
         (lock) =>
           releaseStartLock(stateDirectory, lock, (failure) => {
             releaseFailure = failure;

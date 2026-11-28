@@ -926,7 +926,17 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
                 readStartTime,
               ),
             catch: (cause) => cause,
-          }).pipe(Effect.catch(() => Effect.sync(() => state.leftRunning.push(slot.current.pid)))),
+          }).pipe(
+            Effect.catch((cause) =>
+              Effect.sync(() => {
+                state.leftRunning.push(slot.current.pid);
+                appendFileSync(
+                  join(run.evidenceRoot, `${group.logName}.cleanup.log`),
+                  `daemon ${slot.current.pid} may still run: its release failed with ${cause instanceof Error ? cause.message : String(cause)}\n`,
+                );
+              }),
+            ),
+          ),
       );
       const ready = yield* Effect.tryPromise({
         try: () =>

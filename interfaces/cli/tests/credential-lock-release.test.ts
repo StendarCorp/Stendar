@@ -1,0 +1,53 @@
+import { Writable } from 'node:stream';
+import { agentCredentialFile, parseAgentCredentialName } from '@stendar/control/lifecycle';
+import { Effect } from 'effect';
+import { describe, expect, it } from 'vitest';
+import { withCredentialStore } from '../src/integration/agent-credential-issuance.js';
+import type { CredentialStore } from '../src/integration/credential-store.js';
+
+const sink = (append: (chunk: string) => void) =>
+  new Writable({
+    write(chunk, _encoding, callback) {
+      append(String(chunk));
+      callback();
+    },
+  });
+
+describe('a credential command whose credential file lock cannot be released', () => {
+  it('keeps the exit code of its finished work and warns on stderr that a later run takes the lock over', async () => {
+    const name = parseAgentCredentialName('desk');
+    if (name === undefined) throw new Error('expected a credential name');
+    let stderr = '';
+    const runtime = {
+      stdout: sink(() => undefined),
+      stderr: sink((chunk) => {
+        stderr += chunk;
+      }),
+    };
+    const store: CredentialStore = {
+      open: async () => ({ kind: 'ready', previous: { kind: 'absent' } }),
+      write: async () => ({ kind: 'unwritable', message: 'not used' }),
+      close: async () => {
+        throw new Error('EIO: i/o error, close');
+      },
+    };
+
+    const code = await Effect.runPromise(
+      withCredentialStore(
+        {
+          name,
+          credentialFile: agentCredentialFile({ configDirectory: '/home/desk/.config', name }),
+          unchanged: 'The credential file is unchanged.',
+        },
+        runtime,
+        () => store,
+        () => Effect.succeed(0),
+      ),
+    );
+
+    expect(code).toBe(0);
+    expect(stderr).toBe(
+      'Releasing the credential file lock failed: EIO: i/o error, close. A later run takes the lock over once this process exits.\n',
+    );
+  });
+});

@@ -550,6 +550,31 @@ describe('sudo stendar daemon start on the system service', () => {
     expect(outcome.result).toEqual({ kind: 'system-started' });
   });
 
+  it('reports a service state that cannot be read while it waits, with no stack', async () => {
+    const system = installedSystem();
+    system.starts = () => 'failed';
+    let started = false;
+    const host: SystemHost = {
+      ...system.host,
+      run: async (command, args, input) => {
+        const line = [command, ...args].join(' ');
+        if (line === 'systemctl start stendar.service') started = true;
+        if (started && line === 'systemctl is-active stendar.service') {
+          throw new Error('spawn systemctl EAGAIN');
+        }
+        return system.host.run(command, args, input);
+      },
+    };
+
+    const outcome = await run(['daemon', 'start'], { system: { ...system, host } });
+
+    expect(outcome.code).toBe(3);
+    expect(outcome.stderr).toContain(
+      'Reading the Stendar service state failed: spawn systemctl EAGAIN',
+    );
+    expect(outcome.stderr).not.toMatch(/^\s+at /mu);
+  });
+
   it('refuses an unlock passphrase descriptor and starts nothing', async () => {
     const system = installedSystem();
 
@@ -698,6 +723,30 @@ describe('the unlock source that setup prepares', () => {
 
     expect(plan).toMatchObject({ source: 'unattended' });
     expect(reused.asked()).toBe(0);
+  });
+
+  it('refuses and keeps the sealed key of existing custody when systemd-creds cannot open it', async () => {
+    const system = installedSystem();
+    sealUnlockKey(system);
+    writeFileSync(path.join(system.paths.configDirectory, 'custody.json'), '{}\n');
+    const sealed = path.join(system.paths.encryptedCredentialDirectory, 'stendar.unlock-key');
+    const before = readFileSync(sealed);
+    const calls: string[] = [];
+    const host: SystemHost = {
+      ...system.host,
+      run: async (command, args) => {
+        calls.push([command, ...args].join(' '));
+        return args[0] === 'decrypt' ? { code: 1, stdout: '' } : { code: 0, stdout: '' };
+      },
+    };
+
+    const plan = await Effect.runPromise(
+      prepareSetupUnlock(host, { requested: undefined, choose: chosen('unattended').choose }),
+    );
+
+    expect(plan).toMatchObject({ reason: 'unlock-key-unavailable' });
+    expect(calls.some((call) => call.startsWith('systemd-creds encrypt'))).toBe(false);
+    expect(readFileSync(sealed)).toEqual(before);
   });
 
   it('keeps the passphrase source of existing custody without asking again', async () => {
