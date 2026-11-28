@@ -181,16 +181,15 @@ To move to a new alpha build:
    stendar uninstall
    ```
 
-3. Move the old data aside, so that the new build starts fresh and you keep the old files until you no longer need them:
+3. From the unpacked new release, install it and move the old data aside, so that the new build starts fresh and you keep the old files until you no longer need them:
 
    ```sh
-   mv ~/.local/state/stendar ~/.local/state/stendar-old
-   mv ~/.config/stendar ~/.config/stendar-old
+   ./stendar-<version>/bin/stendar install --set-aside-old-data
    ```
 
-   On the agent's own computer profile, the state directory is `~/stendar/state`, so move that one instead of `~/.local/state/stendar`.
+   It moves the state directory and the config directory to siblings whose names end in `-old`, such as `~/.config/stendar-old`, or `-old-2` when that name is taken. It keeps every file, prints both new paths under `setAside`, and then installs as a fresh install. It refuses with `daemon-running`, and moves nothing, while the old daemon still runs. When the state and config belong to this build already, it moves nothing and repairs the install as plain `stendar install` does. It works the same on the agent's own computer profile, whose state directory is `~/stendar/state`. It does not apply to `--system`.
 
-4. Install the new build and run setup again from [Quick Start](/getting-started/). Run `stendar mcp setup` again for each AI client, because the new install issues new credentials.
+4. Run setup again from [Quick Start](/getting-started/). Run `stendar mcp setup` again for each AI client, because the new install issues new credentials.
 
 The old directories hold the encrypted secret file and the agent credential files. When you no longer need them, revoke the old Coinbase API key at Coinbase and delete both directories. A command that removes all local data after a typed confirmation, and in-place upgrades, come after the alpha.
 
@@ -201,6 +200,6 @@ stendar daemon stop
 stendar uninstall
 ```
 
-`stendar uninstall` refuses while the daemon runs, and while another install or uninstall holds the install lock. It removes the release directories, `current`, and the launchers in `~/.local/bin`. It keeps the state and config directories and prints both paths, so reinstalling the same build finds your installation intact. When `stendar install` finds state and config there, it reports `repaired`, prints both paths again, and says to run `stendar daemon start`, or to restart the daemon when it is still running. It refuses when another build set up that state, as `setup-release.json` in the config directory records, and when that record is missing, unreadable, or names another state directory. With no state there, it still refuses when that record names another build or cannot be read. Remove the `stendar` entry from each AI client that you set up.
+`stendar uninstall` refuses while the daemon runs, and while another install or uninstall holds the install lock. It removes the release directories, `current`, and the launchers in `~/.local/bin`. It keeps the state and config directories and prints both paths, so reinstalling the same build finds your installation intact. When `stendar install` finds state and config there, it reports `repaired`, prints both paths again, and says to run `stendar daemon start`, or to restart the daemon when it is still running. It refuses when another build set up that state, as `setup-release.json` in the config directory records, and when that record is missing, unreadable, or names another state directory. With no state there, it still refuses when that record names another build or cannot be read. Each of these refusals names `stendar install --set-aside-old-data`, which [Move to a new alpha build](#move-to-a-new-alpha-build) describes. Remove the `stendar` entry from each AI client that you set up.
 
 To remove your data as well, first settle or cancel open Coinbase orders and revoke the Coinbase API key at Coinbase. Then delete the state and config directories that `stendar uninstall` printed. Deleting them destroys the audit log, the books, and the stored secrets for good.
