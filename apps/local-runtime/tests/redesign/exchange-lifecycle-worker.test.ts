@@ -141,13 +141,16 @@ const recordingVenue = (entries: Entry[], script: VenueScript = {}): ExchangeLif
               quote: (_access, request) =>
                 Effect.sync(() => {
                   record('quote');
-                  return ExchangeQuoteSchema.parse({
-                    instrumentId: request.instrumentId,
-                    bid: '1.01',
-                    ask: '1.03',
-                    observedAt: new Date().toISOString(),
-                    sourceSequence: 7,
-                  });
+                  return {
+                    kind: 'quote' as const,
+                    quote: ExchangeQuoteSchema.parse({
+                      instrumentId: request.instrumentId,
+                      bid: '1.01',
+                      ask: '1.03',
+                      observedAt: new Date().toISOString(),
+                      sourceSequence: 7,
+                    }),
+                  };
                 }),
               observe: () =>
                 Effect.suspend(() => {

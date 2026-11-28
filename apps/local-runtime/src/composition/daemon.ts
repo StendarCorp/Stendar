@@ -1204,13 +1204,17 @@ const FORWARDED_LOG_ANNOTATIONS = {
 
 const forwardedLogAnnotations = (
   annotations: Readonly<Record<string, unknown>>,
-): Record<string, string> =>
-  Object.fromEntries(
-    Object.entries(FORWARDED_LOG_ANNOTATIONS).flatMap(([key, schema]) => {
-      const parsed = schema.safeParse(annotations[key]);
-      return parsed.success ? [[key, parsed.data]] : [];
-    }),
-  );
+): { readonly forwarded: Record<string, string>; readonly withheld: string[] } => {
+  const forwarded: Record<string, string> = {};
+  const withheld: string[] = [];
+  for (const [key, schema] of Object.entries(FORWARDED_LOG_ANNOTATIONS)) {
+    if (annotations[key] === undefined) continue;
+    const parsed = schema.safeParse(annotations[key]);
+    if (parsed.success) forwarded[key] = parsed.data;
+    else withheld.push(key);
+  }
+  return { forwarded, withheld };
+};
 
 export const safeErrorClassName = (error: unknown): string | undefined => {
   if (!(error instanceof Error)) return undefined;
@@ -1242,6 +1246,17 @@ const redactedCauseClassification = (
   return {};
 };
 
+type ReportedDiagnostic =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'diagnostic'; readonly diagnostic: DisclosureDiagnostic }
+  | { readonly kind: 'invalid' };
+
+const reportedDiagnostic = (reported: unknown): ReportedDiagnostic => {
+  if (reported === undefined) return { kind: 'absent' };
+  const parsed = DisclosureDiagnosticSchema.safeParse(reported);
+  return parsed.success ? { kind: 'diagnostic', diagnostic: parsed.data } : { kind: 'invalid' };
+};
+
 const effectLogger = (
   logger: RuntimeLogger,
   recordDiagnostic: (diagnostic: DisclosureDiagnostic) => void,
@@ -1251,21 +1266,22 @@ const effectLogger = (
       .map((entry) => String(entry))
       .join(' ');
     const annotations = fiber.getRef(References.CurrentLogAnnotations);
-    const diagnostic = DisclosureDiagnosticSchema.safeParse(
-      annotations[DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION],
-    );
-    const forwarded = forwardedLogAnnotations(annotations);
+    const reported = annotations[DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION];
+    const diagnostic = reportedDiagnostic(reported);
+    const { forwarded, withheld } = forwardedLogAnnotations(annotations);
+    if (diagnostic.kind === 'invalid') withheld.push(DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION);
     const context = {
       ...('error' in forwarded ? {} : redactedCauseClassification(cause)),
       ...forwarded,
-      ...(diagnostic.success ? { diagnostic: diagnostic.data } : {}),
+      ...(diagnostic.kind === 'diagnostic' ? { diagnostic: diagnostic.diagnostic } : {}),
+      ...(withheld.length === 0 ? {} : { withheldAnnotations: withheld.join(',') }),
     };
     const level = String(logLevel).toLowerCase();
     if (level === 'error' || level === 'fatal') logger.error(text, context);
     else if (level === 'warn' || level === 'warning') logger.warn(text, context);
     else if (level === 'debug' || level === 'trace') logger.debug(text, context);
     else logger.info(text, context);
-    if (diagnostic.success) recordDiagnostic(diagnostic.data);
+    if (diagnostic.kind === 'diagnostic') recordDiagnostic(diagnostic.diagnostic);
   });
 
 const diagnosticRecorder =

@@ -199,15 +199,16 @@ const verificationVenue: ExchangeLifecycleInput = {
               executionPosture: 'verification_fixture',
             }),
             quote: (_access, request) =>
-              Effect.sync(() =>
-                ExchangeQuoteSchema.parse({
+              Effect.sync(() => ({
+                kind: 'quote' as const,
+                quote: ExchangeQuoteSchema.parse({
                   instrumentId: request.instrumentId,
                   bid: '1.01',
                   ask: '1.03',
                   observedAt: new Date().toISOString(),
                   sourceSequence: 7,
                 }),
-              ),
+              })),
           },
           close: () => Effect.void,
         }),
@@ -757,10 +758,13 @@ describe('exchange lifecycle operations', () => {
     expect(
       findDisclosureDiagnostic({ stateDirectory: daemon.stateDirectory, diagnosticReference }),
     ).toMatchObject({
-      diagnosticReference,
-      operationId: 'identity.principals.list',
-      phase: 'secret-scan',
-      fieldPaths: [matching.arrayContaining(['output'])],
+      kind: 'found',
+      diagnostic: {
+        diagnosticReference,
+        operationId: 'identity.principals.list',
+        phase: 'secret-scan',
+        fieldPaths: [matching.arrayContaining(['output'])],
+      },
     });
     const diagnosticsFile = disclosureDiagnosticsPath(daemon.stateDirectory);
     expect(lstatSync(diagnosticsFile).mode & 0o777).toBe(0o600);

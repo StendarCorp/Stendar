@@ -136,10 +136,21 @@ const decisionStep = (actionId: string) => ({
   guidance: `A human decides with \`${decideCommand(actionId)}\`, or in a messaging channel if one offers this decision.`,
 });
 
-const proposed = (ask: { readonly proposal: McpToolCallEvidence | undefined }) => {
-  if (ask.proposal === undefined || ask.proposal.isError) return undefined;
+type Proposed =
+  | { readonly kind: 'proposed'; readonly proposal: z.infer<typeof proposedSchema> }
+  | { readonly kind: 'not-proposed' };
+
+type ProposalObservation = { readonly proposal: McpToolCallEvidence | undefined };
+
+const proposed = (ask: ProposalObservation): Proposed => {
+  if (ask.proposal === undefined || ask.proposal.isError) return { kind: 'not-proposed' };
   const parsed = proposedSchema.safeParse(ask.proposal.structuredContent);
-  return parsed.success ? parsed.data : undefined;
+  return parsed.success ? { kind: 'proposed', proposal: parsed.data } : { kind: 'not-proposed' };
+};
+
+const actionIdOf = (ask: ProposalObservation): string | undefined => {
+  const read = proposed(ask);
+  return read.kind === 'proposed' ? read.proposal.result.action.id : undefined;
 };
 
 const askFailures = (
@@ -177,10 +188,11 @@ const decidedFailures = (
   ask: CardAskObservation,
   expected: { readonly outcome: string; readonly state: string; readonly replayed: boolean },
 ): string[] => {
-  const result = proposed(ask);
-  if (result === undefined) {
+  const read = proposed(ask);
+  if (read.kind === 'not-proposed') {
     return [`${label} propose did not succeed: ${JSON.stringify(ask.proposal ?? null)}`];
   }
+  const result = read.proposal;
   const failures: string[] = [];
   if (result.result.replayed !== expected.replayed) {
     failures.push(`${label} propose had replayed ${result.result.replayed}`);
@@ -244,14 +256,14 @@ const appShowsFailures = ({ app }: ApprovalCardObservation): string[] => {
   if (app.elicitations.length !== 0) {
     failures.push(`the app session was asked ${app.elicitations.length} form cards, expected 0`);
   }
-  const result = proposed(app);
-  if (result === undefined) {
+  const read = proposed(app);
+  if (read.kind === 'not-proposed') {
     return [
       ...failures,
       `the app propose did not succeed: ${JSON.stringify(app.proposal ?? null)}`,
     ];
   }
-  const actionId = result.result.action.id;
+  const actionId = read.proposal.result.action.id;
   if (app.cards.length !== 1) {
     return [...failures, `the app showed ${app.cards.length} cards, expected 1`];
   }
@@ -283,7 +295,7 @@ const appAnswerSchema = z.object({
 
 const appDecidesFailures = ({ app }: ApprovalCardObservation): string[] => {
   const failures: string[] = [];
-  const actionId = proposed(app)?.result.action.id;
+  const actionId = actionIdOf(app);
   const answer = app.cards[0]?.answer;
   const parsed = appAnswerSchema.safeParse(answer?.structuredContent);
   if (
@@ -335,10 +347,11 @@ const aboveCapFailures = ({ capped }: ApprovalCardObservation): string[] => {
     choices: ['reject'],
   });
   const failures = [...asked.failures];
-  const result = proposed(capped.approve);
-  if (result === undefined) {
+  const read = proposed(capped.approve);
+  if (read.kind === 'not-proposed') {
     return [...failures, `the capped propose did not succeed`];
   }
+  const result = read.proposal;
   const actionId = result.result.action.id;
   if (asked.message !== null && !asked.message.includes(`\`${decideCommand(actionId)}\``)) {
     failures.push(`the capped card message did not name ${decideCommand(actionId)}`);
@@ -373,8 +386,8 @@ const aboveCapRejectFailures = ({ capped }: ApprovalCardObservation): string[] =
       replayed: true,
     }),
   ];
-  const first = proposed(capped.approve)?.result.action.id;
-  const again = proposed(capped.reject)?.result.action.id;
+  const first = actionIdOf(capped.approve);
+  const again = actionIdOf(capped.reject);
   if (first === undefined || first !== again) {
     failures.push(
       `the repeated capped proposal returned ${String(again)}, expected ${String(first)}`,
@@ -390,10 +403,7 @@ const aboveCapRejectFailures = ({ capped }: ApprovalCardObservation): string[] =
 };
 
 const venueFailures = (observed: ApprovalCardObservation): string[] => {
-  const approved = [
-    proposed(observed.approve)?.result.action.id ?? null,
-    proposed(observed.app)?.result.action.id ?? null,
-  ];
+  const approved = [actionIdOf(observed.approve) ?? null, actionIdOf(observed.app) ?? null];
   const submits = submitCorrelations(observed.venueRequests);
   return JSON.stringify(submits) === JSON.stringify(approved)
     ? []
@@ -494,9 +504,6 @@ const askOnCard = async (
     proposal: session.calls[0],
   };
 };
-
-const actionIdOf = (ask: { readonly proposal: McpToolCallEvidence | undefined }) =>
-  proposed(ask)?.result.action.id;
 
 const approveInApp = async (
   context: ScenarioContext,

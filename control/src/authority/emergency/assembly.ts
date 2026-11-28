@@ -336,14 +336,17 @@ const storedFactError = (
   return new EmergencyStoredFactError({ fact, id: typeof id === 'string' ? id : '' });
 };
 
-const storedScope = (row: z.infer<typeof storedScopeSchema>): EmergencyScope | undefined => {
+const storedScope = (
+  row: z.infer<typeof storedScopeSchema>,
+  invalid: () => EmergencyStoredFactError,
+): EmergencyScope => {
   const parsed = EmergencyScopeSchema.safeParse(parseJsonAnySpelling(row.scope_json));
   if (
     !parsed.success ||
     parsed.data.kind !== row.scope_kind ||
     emergencyScopeKey(parsed.data) !== row.scope_key
   ) {
-    return undefined;
+    throw invalid();
   }
   return parsed.data;
 };
@@ -375,11 +378,9 @@ const eventFromRow = (row: Row): EmergencyEvent => {
   const parsed = storedEventSchema.safeParse(row);
   if (!parsed.success) throw storedFactError('restriction', row, 'id');
   const stored = parsed.data;
-  const scope = storedScope(stored);
+  const scope = storedScope(stored, () => storedFactError('restriction', row, 'id'));
   const authority = storedAuthority(stored);
-  if (scope === undefined || authority === undefined) {
-    throw storedFactError('restriction', row, 'id');
-  }
+  if (authority === undefined) throw storedFactError('restriction', row, 'id');
   return {
     id: emergencyRestrictionId(stored.id),
     sequence: stored.sequence,
@@ -403,8 +404,7 @@ const grantFromRow = (row: Row): EmergencyGrant => {
   const parsed = storedGrantSchema.safeParse(row);
   if (!parsed.success) throw storedFactError('grant', row, 'id');
   const stored = parsed.data;
-  const scope = storedScope(stored);
-  if (scope === undefined) throw storedFactError('grant', row, 'id');
+  const scope = storedScope(stored, () => storedFactError('grant', row, 'id'));
   return {
     id: emergencyGrantId(stored.id),
     holderHumanId: humanId(stored.holder_human_id),

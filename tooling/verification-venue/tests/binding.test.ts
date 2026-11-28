@@ -791,7 +791,7 @@ describe('verification venue cancellation', () => {
 });
 
 describe('verification venue quotes and observation', () => {
-  it('quotes a configured instrument for a configured account and returns null for an unknown account or instrument', async () => {
+  it('quotes a configured instrument for a configured account and reports an unknown account or instrument as unavailable', async () => {
     const time = makeClock();
     const { binding, stateDirectory } = await openVenue({ clock: time.clock });
 
@@ -804,14 +804,17 @@ describe('verification venue quotes and observation', () => {
     );
 
     expect(quote).toEqual({
-      instrumentId,
-      bid: '1',
-      ask: '1.01',
-      observedAt: time.iso(),
-      sourceSequence: 1,
+      kind: 'quote',
+      quote: {
+        instrumentId,
+        bid: '1',
+        ask: '1.01',
+        observedAt: time.iso(),
+        sourceSequence: 1,
+      },
     });
-    expect(unknownAccount).toBeNull();
-    expect(unknownInstrument).toBeNull();
+    expect(unknownAccount).toEqual({ kind: 'unavailable' });
+    expect(unknownInstrument).toEqual({ kind: 'unavailable' });
     const record = await readRecord(stateDirectory);
     expect(record.requests.map(({ kind }) => kind)).toEqual(['quote', 'quote', 'quote']);
   });

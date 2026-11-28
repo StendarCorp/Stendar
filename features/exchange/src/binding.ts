@@ -161,6 +161,11 @@ export const ExchangeQuoteSchema = z
 
 export type ExchangeQuote = z.infer<typeof ExchangeQuoteSchema>;
 
+export type ExchangeQuoteRead =
+  | { readonly kind: 'quote'; readonly quote: ExchangeQuote }
+  | { readonly kind: 'unavailable' }
+  | { readonly kind: 'malformed' };
+
 type ExchangeOrderField =
   | 'accountId'
   | 'side'
@@ -419,7 +424,7 @@ export interface ExchangeExecutionBinding {
   quote(
     access: ReadOnlyAccess,
     request: { accountId: string; instrumentId: string },
-  ): Effect.Effect<ExchangeQuote | null>;
+  ): Effect.Effect<ExchangeQuoteRead>;
   observe(access: ReadOnlyAccess): Effect.Effect<ObservationBatch | null>;
   submit(
     access: ActionScopedAccess,

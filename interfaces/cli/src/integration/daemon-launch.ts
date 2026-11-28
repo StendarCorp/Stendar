@@ -240,9 +240,11 @@ const startupExit = (
     );
   }).pipe(
     Effect.andThen(handoff),
-    Effect.map((bytes) =>
-      bytes === undefined ? 'untyped' : (parseDaemonStartupFailure(bytes) ?? 'untyped'),
-    ),
+    Effect.map((bytes) => {
+      if (bytes === undefined) return 'untyped';
+      const failure = parseDaemonStartupFailure(bytes);
+      return failure.kind === 'reason' ? failure.reason : 'untyped';
+    }),
   );
 
 const exitedDuringStartup = (

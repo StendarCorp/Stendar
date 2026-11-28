@@ -39,12 +39,21 @@ const hostnameIsIpv4Address = (hostname: string): boolean => {
   );
 };
 
-const urlRewritesHostToIpv4Address = (host: string): boolean => {
+type UrlHost =
+  | { readonly kind: 'hostname'; readonly hostname: string }
+  | { readonly kind: 'unparsable' };
+
+const urlHost = (host: string): UrlHost => {
   try {
-    return hostnameIsIpv4Address(new URL(`https://${host}`).hostname);
+    return { kind: 'hostname', hostname: new URL(`https://${host}`).hostname };
   } catch {
-    return false;
+    return { kind: 'unparsable' };
   }
+};
+
+const urlRewritesHostToIpv4Address = (host: string): boolean => {
+  const parsed = urlHost(host);
+  return parsed.kind === 'hostname' && hostnameIsIpv4Address(parsed.hostname);
 };
 
 type ConnectorHostRole = (typeof CONNECTOR_HOST_ROLES)[number];

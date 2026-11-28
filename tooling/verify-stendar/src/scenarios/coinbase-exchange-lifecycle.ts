@@ -23,7 +23,7 @@ import {
   freshIdentity,
   issueAgent,
   outputKind,
-  parsedStdoutOrUndefined,
+  observedStdout,
   readAction,
   readActionDetail,
   runHuman,
@@ -33,8 +33,10 @@ import {
   writeScratchJson,
   type Action,
   type AgentSession,
+  rejectionSuffix,
+  rejectionText,
 } from '../financial-support.js';
-import { runCliAtTerminal, verdict } from '../scenario-support.js';
+import { recordOf, runCliAtTerminal, isUnparsed, unparsed, verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 import { builtCliEntry, builtVerificationDaemonEntry } from '../types.js';
 import { delay } from '../bounded-io.js';
@@ -229,8 +231,12 @@ interface PlanView {
   readonly kind: string;
   readonly code: string | null;
   readonly controlKind: string | null;
-  readonly readiness: readonly { readonly field: string | null; readonly result: string }[];
-  readonly warnings: readonly { readonly code: string; readonly turnOffCommand: string }[];
+  readonly readiness:
+    | readonly { readonly field: string | null; readonly result: string }[]
+    | typeof unparsed;
+  readonly warnings:
+    | readonly { readonly code: string; readonly turnOffCommand: string }[]
+    | typeof unparsed;
   readonly feeAsset: string | null;
   readonly decision: string | null;
   readonly ruleName: string | null;
@@ -256,7 +262,7 @@ export interface CoinbaseExchangeLifecycleObservation {
     readonly confirmed: boolean;
     readonly disclosed: boolean;
     readonly liveExecutionEnabled: boolean | null;
-    readonly liveOrderTypes: readonly string[];
+    readonly liveOrderTypes: readonly string[] | typeof unparsed;
     readonly weakRecovery: string | null;
   };
   readonly narrowing: {
@@ -323,7 +329,9 @@ const planFailures = (
       ];
 
 const readinessOf = (plan: PlanView, field: string): string | undefined =>
-  plan.readiness.find((entry) => entry.field === field)?.result;
+  isUnparsed(plan.readiness)
+    ? 'unparsed'
+    : plan.readiness.find((entry) => entry.field === field)?.result;
 
 const defaultBlockedFailures = ({ defaultBlocked }: CoinbaseExchangeLifecycleObservation) => [
   ...planFailures('planning before any widening', defaultBlocked, {
@@ -573,10 +581,6 @@ export const coinbaseExchangeLifecycleInvariants = (
 ];
 
 const recordSchema = z.record(z.string(), z.unknown());
-const recordOf = (value: unknown): Readonly<Record<string, unknown>> | undefined => {
-  const parsed = recordSchema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
-};
 const textOf = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 
 const readinessSchema = z.array(
@@ -600,10 +604,10 @@ const planView = (output: unknown): PlanView => {
           field: textOf(entry.control.field),
           result: entry.result,
         }))
-      : [],
+      : unparsed,
     warnings: warnings.success
       ? warnings.data.map(({ code, turnOffCommand }) => ({ code, turnOffCommand }))
-      : [],
+      : unparsed,
     feeAsset: textOf(preview?.feeAsset),
     decision: textOf(expectation?.decision),
     ruleName: textOf(expectation?.ruleName),
@@ -652,7 +656,7 @@ const agentOutput = async (
   const invoked = await session.invoke(operationId, input, identity);
   if (invoked.output === undefined) {
     throw new Error(
-      `${operationId} returned no normalized result${invoked.rejectionCode === undefined ? '' : `, rejected with ${invoked.rejectionCode}`}`,
+      `${operationId} returned no normalized result${rejectionSuffix(invoked.rejection)}`,
     );
   }
   return invoked.output;
@@ -751,7 +755,7 @@ const parsedLine = (line: string): unknown => {
   try {
     return JSON.parse(line);
   } catch {
-    return undefined;
+    return unparsed;
   }
 };
 
@@ -838,7 +842,7 @@ const issueAndEnroll = async (context: ScenarioContext) => {
     { input: `${context.passphrase}\n`, inputDescriptor: generatedKey.privateKeyPem },
   ).result;
   context.writeEvidence('coinbase-04-fulfillment.json', commandEvidence(fulfilled));
-  const connection = recordOf(recordOf(parsedStdoutOrUndefined(fulfilled))?.connection);
+  const connection = recordOf(recordOf(observedStdout(fulfilled))?.connection);
   const connectionId = textOf(connection?.connectionId);
   if (fulfilled.status !== 0 || connectionId === null) {
     throw new Error('the human fulfillment activated no connection');
@@ -888,7 +892,7 @@ const enableLive = async (context: ScenarioContext, connectionId: string) => {
     disclosed: enabled.disclosed,
     liveExecutionEnabled:
       typeof document?.liveExecutionEnabled === 'boolean' ? document.liveExecutionEnabled : null,
-    liveOrderTypes: liveOrderTypes.success ? liveOrderTypes.data : [],
+    liveOrderTypes: liveOrderTypes.success ? liveOrderTypes.data : unparsed,
     weakRecovery: textOf(document?.weakRecovery),
   };
 };
@@ -1013,10 +1017,7 @@ const partialFillFlow = async (
   return {
     decisionKind: decision.kind,
     decisionOutcome: decision.outcome,
-    cancellationKind: outputKind(
-      cancellation.output,
-      `rejected ${cancellation.rejectionCode ?? 'without output'}`,
-    ),
+    cancellationKind: outputKind(cancellation.output, rejectionText(cancellation.rejection)),
     finalState: final.state,
     filledQuantity: final.financialResult?.filledQuantity ?? null,
     books: {

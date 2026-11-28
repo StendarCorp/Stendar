@@ -60,12 +60,23 @@ export const remoteTokenArgument = '--remote-token';
 
 const remoteRequestLimit = 4096;
 
-const parsedRequest = (line: string): unknown => {
-  if (line.length > remoteRequestLimit) return undefined;
+type RemoteRequest =
+  | { readonly kind: 'request'; readonly request: unknown }
+  | { readonly kind: 'malformed' };
+
+const malformedRequest: RemoteRequest = { kind: 'malformed' };
+
+const unanswered = {
+  kind: 'refused',
+  message: 'the request is not one the credential writer answers',
+} as const;
+
+const parsedRequest = (line: string): RemoteRequest => {
+  if (line.length > remoteRequestLimit) return malformedRequest;
   try {
-    return JSON.parse(line);
+    return { kind: 'request', request: JSON.parse(line) };
   } catch {
-    return undefined;
+    return malformedRequest;
   }
 };
 
@@ -84,14 +95,12 @@ const answerRemote = async (
   if (op === 'current') return store.currentCredential();
   if (op === 'replace-token') {
     const contents = record(request)?.contents;
-    return typeof contents === 'string' && parseAgentRemoteTokenRecord(contents) !== undefined
+    return typeof contents === 'string' && parseAgentRemoteTokenRecord(contents).kind === 'record'
       ? store.replaceToken(contents)
       : { kind: 'unwritable', message: 'the remote token record is malformed' };
   }
   const file = remoteFiles.find((known) => known === record(request)?.file);
-  return op === 'remove' && file !== undefined
-    ? store.removeFile(file)
-    : { kind: 'refused', message: 'the request is not one the credential writer answers' };
+  return op === 'remove' && file !== undefined ? store.removeFile(file) : unanswered;
 };
 
 const serveRemote = async (
@@ -99,7 +108,12 @@ const serveRemote = async (
   readSecretDescriptor: ReadFileDescriptor,
 ): Promise<void> => {
   await answerCallerRequestLines(remoteRequestLimit, async (line) => {
-    send(await answerRemote(store, parsedRequest(line), readSecretDescriptor));
+    const parsed = parsedRequest(line);
+    send(
+      parsed.kind === 'request'
+        ? await answerRemote(store, parsed.request, readSecretDescriptor)
+        : unanswered,
+    );
   });
 };
 

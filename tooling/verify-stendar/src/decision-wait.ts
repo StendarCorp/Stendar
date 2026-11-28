@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { parsedStdoutOrUndefined } from './financial-support.js';
+import { observedStdout } from './financial-support.js';
 import type { CommandOutput } from './product-command.js';
 
 export const waitSchema = z.object({
@@ -19,7 +19,7 @@ export const waitSchema = z.object({
 
 const unchangedContinuationMs = (result: CommandOutput): number | undefined => {
   if (result.status !== 0) return undefined;
-  const waited = waitSchema.safeParse(parsedStdoutOrUndefined(result)).data?.result;
+  const waited = waitSchema.safeParse(observedStdout(result)).data?.result;
   return waited?.kind === 'record-unchanged' ? waited.continuationAfterMs : undefined;
 };
 

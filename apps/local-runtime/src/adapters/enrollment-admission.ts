@@ -90,25 +90,32 @@ const readFrame = (socket: Socket): Promise<Buffer> =>
 const isAdmissionRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null;
 
-const parseRequest = (frame: Buffer): Uint8Array | null => {
+type AdmissionRequest =
+  | { readonly kind: 'request'; readonly key: Uint8Array }
+  | { readonly kind: 'malformed' };
+
+const malformedRequest: AdmissionRequest = { kind: 'malformed' };
+
+const parseRequest = (frame: Buffer): AdmissionRequest => {
   let parsed: unknown;
   try {
     parsed = JSON.parse(frame.toString('utf8'));
   } catch {
-    return null;
+    return malformedRequest;
   }
-  if (!isAdmissionRecord(parsed)) return null;
+  if (!isAdmissionRecord(parsed)) return malformedRequest;
   const record = parsed;
   if (
     record.version !== 'enrollment-admission.v1' ||
     Object.keys(record).length !== 2 ||
     typeof record.clientPublicKey !== 'string'
   ) {
-    return null;
+    return malformedRequest;
   }
   const key = Buffer.from(record.clientPublicKey, 'base64');
-  if (key.byteLength !== 32 || key.toString('base64') !== record.clientPublicKey) return null;
-  return key;
+  if (key.byteLength !== 32 || key.toString('base64') !== record.clientPublicKey)
+    return malformedRequest;
+  return { kind: 'request', key };
 };
 
 const responseLine = (decision: EnrollmentAdmissionDecision): string =>
@@ -156,9 +163,11 @@ const writeResponse = (socket: Socket, decision: EnrollmentAdmissionDecision): P
 const handleSocket = async (socket: Socket, admit: EnrollmentAdmissionOperation): Promise<void> => {
   try {
     const frame = await readFrame(socket);
-    const key = parseRequest(frame);
+    const request = parseRequest(frame);
     const decision =
-      key === null ? { kind: 'rejected' as const, reason: 'malformed' } : await admit(key);
+      request.kind === 'malformed'
+        ? { kind: 'rejected' as const, reason: 'malformed' }
+        : await admit(request.key);
     await writeResponse(socket, decision);
   } catch {
     await writeResponse(socket, { kind: 'rejected', reason: 'malformed' });

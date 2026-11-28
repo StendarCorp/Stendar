@@ -342,9 +342,11 @@ const signatureBytes = (value: string | undefined): Uint8Array | undefined => {
   return new Uint8Array(bytes);
 };
 
-const principalOf = (context: unknown): VerifiedPrincipalContext | undefined => {
+const principalOf = (
+  context: unknown,
+): VerifiedPrincipalContext | { readonly kind: 'unverified' } => {
   const parsed = VerifiedPrincipalContextSchema.safeParse(context);
-  return parsed.success ? parsed.data : undefined;
+  return parsed.success ? parsed.data : { kind: 'unverified' };
 };
 
 const challengeRejection = (
@@ -415,7 +417,7 @@ const requireHuman = (
   context: unknown,
 ): Extract<VerifiedPrincipalContext, { readonly kind: 'human-session' }> | undefined => {
   const principal = principalOf(context);
-  return principal?.kind === 'human-session' ? principal : undefined;
+  return principal.kind === 'human-session' ? principal : undefined;
 };
 
 export const createIdentityOperations = (dependencies: IdentityOperationDependencies) => {
@@ -433,7 +435,7 @@ export const createIdentityOperations = (dependencies: IdentityOperationDependen
       contract: identitySelfReadContract,
       handler: async (_input, context) => {
         const principal = principalOf(context);
-        if (principal === undefined)
+        if (principal.kind === 'unverified')
           throw new TypeError('identity self read requires a verified principal');
         if (principal.kind === 'human-session') {
           const human = await dependencies.readHuman(principal.humanId);
@@ -502,7 +504,7 @@ export const createIdentityOperations = (dependencies: IdentityOperationDependen
       contract: identityCredentialRevokeContract,
       handler: async (input, context) => {
         const principal = principalOf(context);
-        if (principal === undefined)
+        if (principal.kind === 'unverified')
           return { kind: 'rejected' as const, reason: 'forbidden' as const };
         const revokedAt = dependencies.now();
         return dependencies.write((transaction) => {

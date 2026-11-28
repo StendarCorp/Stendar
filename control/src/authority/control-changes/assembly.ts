@@ -107,7 +107,7 @@ type ParsedCreateInput =
   | { readonly kind: 'invalid' };
 
 interface ProposalCodec<Proposal extends ControlChangeProposalV2> {
-  readonly parseProposal: (value: unknown) => Proposal | null;
+  readonly parseProposal: (value: unknown) => Proposal;
   readonly parseCreateInput: (value: unknown) => ParsedCreateInput;
   readonly admits: (
     identity: PrincipalIdentity,
@@ -116,10 +116,7 @@ interface ProposalCodec<Proposal extends ControlChangeProposalV2> {
 }
 
 const m3Proposals: ProposalCodec<ControlChangeProposalV2> = {
-  parseProposal: (value) => {
-    const parsed = ControlChangeProposalV2Schema.safeParse(value);
-    return parsed.success ? parsed.data : null;
-  },
+  parseProposal: (value) => ControlChangeProposalV2Schema.parse(value),
   parseCreateInput: (value) => {
     const parsed = ControlChangeCreateInputV2Schema.safeParse(value);
     if (parsed.success) return { kind: 'parsed', input: parsed.data };
@@ -315,15 +312,11 @@ const parseProposal = <Proposal extends ControlChangeProposalV2>(
   proposals: ProposalCodec<Proposal>,
   value: string,
 ): Proposal => {
-  let stored: unknown;
   try {
-    stored = parseCanonicalJson(value);
+    return proposals.parseProposal(parseCanonicalJson(value));
   } catch (cause) {
     throw new TypeError('invalid control-change revision', { cause });
   }
-  const proposal = proposals.parseProposal(stored);
-  if (proposal === null) throw new TypeError('invalid control-change revision');
-  return proposal;
 };
 
 const loadRequest = <Proposal extends ControlChangeProposalV2>(

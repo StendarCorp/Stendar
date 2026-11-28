@@ -326,12 +326,14 @@ const methodFor = (command: IntegrationCommand): string => {
   }
 };
 
-const parsedText = (value: unknown, parse: (text: string) => string): string | undefined => {
-  if (typeof value !== 'string') return undefined;
+type ParsedText = { readonly kind: 'text'; readonly text: string } | { readonly kind: 'malformed' };
+
+const parsedText = (value: unknown, parse: (text: string) => string): ParsedText => {
+  if (typeof value !== 'string') return { kind: 'malformed' };
   try {
-    return parse(value);
+    return { kind: 'text', text: parse(value) };
   } catch {
-    return undefined;
+    return { kind: 'malformed' };
   }
 };
 
@@ -349,7 +351,7 @@ const parseChallenge = (
   | undefined => {
   if (!isRecord(payload) || payload.kind !== 'challenge') return undefined;
   const parsedChallengeId = parsedText(payload.challengeId, challengeId);
-  if (parsedChallengeId === undefined) return undefined;
+  if (parsedChallengeId.kind === 'malformed') return undefined;
   if (typeof payload.challenge !== 'string' || !/^[A-Za-z0-9_-]+$/u.test(payload.challenge)) {
     return undefined;
   }
@@ -362,13 +364,13 @@ const parseChallenge = (
     return undefined;
   }
   const parsedRuntime = parsedText(payload.runtimeInstanceId, runtimeInstanceId);
-  if (parsedRuntime === undefined) return undefined;
+  if (parsedRuntime.kind === 'malformed') return undefined;
   return {
-    challengeId: parsedChallengeId,
+    challengeId: parsedChallengeId.text,
     challenge: Uint8Array.from(Buffer.from(payload.challenge, 'base64url')),
     humanId: human,
     admissionEpoch: payload.admissionEpoch,
-    runtimeInstanceId: parsedRuntime,
+    runtimeInstanceId: parsedRuntime.text,
   };
 };
 
@@ -379,8 +381,8 @@ const parseAuthenticated = (
   const session = isRecord(payload.session) ? payload.session : payload;
   const parsedSessionId = parsedText(session.sessionId, sessionId);
   const parsedRuntime = parsedText(session.runtimeInstanceId, runtimeInstanceId);
-  if (parsedSessionId === undefined || parsedRuntime === undefined) return undefined;
-  return { sessionId: parsedSessionId, runtimeInstanceId: parsedRuntime };
+  if (parsedSessionId.kind === 'malformed' || parsedRuntime.kind === 'malformed') return undefined;
+  return { sessionId: parsedSessionId.text, runtimeInstanceId: parsedRuntime.text };
 };
 
 export const openInstallationClient = (

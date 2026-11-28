@@ -29,11 +29,12 @@ import {
 import {
   permissionInterruptRefusal,
   requireStandingAuthorizationLimits,
-  standingAuthorizationDocument,
+  requireStandingAuthorizationDocument,
   standingAuthorizationPermissionInterrupt,
   withDefaultExpiry,
   type PermissionInterruptRefusal,
   type PermissionInterruptTerminal,
+  type StandingDocument,
 } from './standing-authorization-interrupt.js';
 import { literal } from './terminal-terms.js';
 
@@ -46,6 +47,7 @@ export type StandingAuthorizationsCommand =
   | {
       readonly kind: 'standing-authorizations-request';
       readonly document: RecordValue;
+      readonly standing: StandingDocument;
       readonly expiryFilled: boolean;
       readonly confirmedNoLimit: ReadonlySet<NoLimitField>;
     }
@@ -78,6 +80,20 @@ export const refusedByInterrupt = (
   output(runtime, { kind: 'command-failed', code: refusal.code });
   return 2;
 };
+
+export const standingRequestCommand = (
+  filled: { readonly document: RecordValue; readonly expiryFilled: boolean },
+  confirmedNoLimit: ReadonlySet<NoLimitField>,
+): Extract<
+  StandingAuthorizationsCommand,
+  { readonly kind: 'standing-authorizations-request' }
+> => ({
+  kind: 'standing-authorizations-request',
+  document: filled.document,
+  standing: requireStandingAuthorizationDocument(filled.document),
+  expiryFilled: filled.expiryFilled,
+  confirmedNoLimit,
+});
 
 export const isStandingAuthorizationsCommand = (command: {
   readonly kind: string;
@@ -120,14 +136,13 @@ export const registerStandingAuthorizationsCommands = (
     (options) => {
       const source = record(options) ?? {};
       return {
-        command: {
-          kind: 'standing-authorizations-request',
-          ...withDefaultExpiry(
+        command: standingRequestCommand(
+          withDefaultExpiry(
             requireStandingAuthorizationLimits(documentFromFile(source.file)),
             Date.now(),
           ),
-          confirmedNoLimit: confirmedNoLimitFields(source),
-        },
+          confirmedNoLimitFields(source),
+        ),
         secretFd: secretFd(options),
       };
     },
@@ -147,19 +162,16 @@ const requestStandingAuthorization = (
   connection: CuratedConnection,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
-    const document = standingAuthorizationDocument(command.document);
-    if (document !== undefined) {
-      const interrupted = yield* standingAuthorizationPermissionInterrupt({
-        document,
-        expiryFilled: command.expiryFilled,
-        stderr: runtime.stderr,
-        terminal: runtime.input,
-        confirmedNoLimit: command.confirmedNoLimit,
-        question: literal('Create this standing authorization?'),
-      });
-      if (interrupted.kind !== 'confirmed' && interrupted.kind !== 'shown-without-terminal') {
-        return refusedByInterrupt(runtime, interrupted);
-      }
+    const interrupted = yield* standingAuthorizationPermissionInterrupt({
+      document: command.standing,
+      expiryFilled: command.expiryFilled,
+      stderr: runtime.stderr,
+      terminal: runtime.input,
+      confirmedNoLimit: command.confirmedNoLimit,
+      question: literal('Create this standing authorization?'),
+    });
+    if (interrupted.kind !== 'confirmed' && interrupted.kind !== 'shown-without-terminal') {
+      return refusedByInterrupt(runtime, interrupted);
     }
     const acceptance = yield* createAndAcceptControlChange(connection, {
       proposal: { kind: 'create_standing_authorization', document: command.document },

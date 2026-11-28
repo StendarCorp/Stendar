@@ -202,15 +202,22 @@ const serviceFailures = (observed: McpRemoteObservation): string[] => {
   return failures;
 };
 
-const doctorPartsOf = (stdout: string) => {
-  let parsed: unknown;
+const printedJson = (
+  stdout: string,
+): { readonly kind: 'json'; readonly value: unknown } | { readonly kind: 'not-json' } => {
   try {
-    parsed = JSON.parse(stdout);
+    return { kind: 'json', value: JSON.parse(stdout) };
   } catch {
-    return undefined;
+    return { kind: 'not-json' };
   }
+};
+
+const doctorPartsOf = (stdout: string) => {
+  const printed = printedJson(stdout);
+  if (printed.kind === 'not-json') return undefined;
   return (
-    doctorPartsSchema.safeParse(parsed).data ?? doctorEnvelopeSchema.safeParse(parsed).data?.result
+    doctorPartsSchema.safeParse(printed.value).data ??
+    doctorEnvelopeSchema.safeParse(printed.value).data?.result
   )?.parts;
 };
 

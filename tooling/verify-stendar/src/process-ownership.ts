@@ -1,8 +1,8 @@
-import { readFileSync } from 'node:fs';
-
 import {
   processRunning,
   processStat,
+  readProcessEntry,
+  readProcessFile,
   recordProcess,
   type ProcessFileRead,
   type RecordedProcess,
@@ -12,8 +12,6 @@ export type ProcessIdentity = RecordedProcess;
 
 export type { ProcessFileRead };
 
-const readProcessFile: ProcessFileRead = (path) => readFileSync(path, 'utf8');
-
 const contextSwitches = (status: string): string =>
   (status.match(/^(?:non)?voluntary_ctxt_switches:\s*\d+$/gmu) ?? []).join(' ');
 
@@ -22,30 +20,22 @@ export function waitingOrGone(
   read: ProcessFileRead = readProcessFile,
 ): boolean {
   const statusPath = `/proc/${owned.pid}/status`;
-  let switchesBefore: string;
-  try {
-    switchesBefore = contextSwitches(read(statusPath));
-  } catch {
-    return true;
-  }
+  const statusBefore = read(statusPath);
+  if (statusBefore === undefined) return true;
+  const switchesBefore = contextSwitches(statusBefore);
   const stat = processStat(owned.pid, read);
   if (stat === undefined || stat.startTime !== owned.startTime) return true;
   if (stat.state !== 'S') return false;
-  try {
-    const sleepingIn = read(`/proc/${owned.pid}/wchan`);
-    if (sleepingIn === '0' || sleepingIn.includes('futex')) return false;
-    return switchesBefore.length > 0 && contextSwitches(read(statusPath)) === switchesBefore;
-  } catch {
-    return true;
-  }
+  const sleepingIn = read(`/proc/${owned.pid}/wchan`);
+  if (sleepingIn === undefined) return true;
+  if (sleepingIn === '0' || sleepingIn.includes('futex')) return false;
+  const statusAfter = read(statusPath);
+  if (statusAfter === undefined) return true;
+  return switchesBefore.length > 0 && contextSwitches(statusAfter) === switchesBefore;
 }
 
 export function processCommandLine(pid: number): readonly string[] | undefined {
-  try {
-    return readFileSync(`/proc/${pid}/cmdline`).toString('utf8').split('\0').filter(Boolean);
-  } catch {
-    return undefined;
-  }
+  return readProcessEntry(pid, 'cmdline')?.toString('utf8').split('\0').filter(Boolean);
 }
 
 export async function waitForProcessGone(

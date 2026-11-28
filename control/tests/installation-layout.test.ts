@@ -157,6 +157,6 @@ describe('the installation layout', () => {
     '{"version":"install-profile.v2","profile":"same-user","stateDirectory":"/s"}',
     'not json',
   ])('refuses the record text %s', (text) => {
-    expect(parseInstallationProfileRecord(text)).toBeUndefined();
+    expect(parseInstallationProfileRecord(text)).toEqual({ kind: 'malformed' });
   });
 });

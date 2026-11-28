@@ -1,12 +1,8 @@
 import { Buffer } from 'node:buffer';
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Effect } from 'effect';
 import { z } from 'zod';
-import {
-  canonicalJsonSha256,
-  canonicalJsonStringify,
-  parseJsonAnySpelling,
-} from '../contracts/index.js';
+import { canonicalJsonSha256 } from '../contracts/index.js';
+import { signedCursors } from '../contracts/signed-cursor.js';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
@@ -160,54 +156,6 @@ const principalBinding = (principal: VerifiedPrincipalContext, operationId: stri
         },
   );
 
-interface SealedCursorClaims {
-  readonly binding: string;
-  readonly expiresAt: number;
-}
-
-const sealCursor = <Claims extends SealedCursorClaims>(
-  key: Buffer,
-  schema: z.ZodType<Claims>,
-  claims: NoInfer<Claims>,
-): string => {
-  const payload = Buffer.from(canonicalJsonStringify(schema.parse(claims)), 'utf8').toString('hex');
-  const mac = createHmac('sha256', key).update(payload).digest('hex');
-  return `${payload}.${mac}`;
-};
-
-const openCursor = <Claims extends SealedCursorClaims>(
-  key: Buffer,
-  schema: z.ZodType<Claims>,
-  token: string,
-  binding: string,
-  now: number,
-): Claims | undefined => {
-  const separator = token.indexOf('.');
-  if (separator <= 0 || separator !== token.lastIndexOf('.')) return undefined;
-  const payload = token.slice(0, separator);
-  const expected = Buffer.from(createHmac('sha256', key).update(payload).digest('hex'), 'utf8');
-  const provided = Buffer.from(token.slice(separator + 1), 'utf8');
-  if (provided.byteLength !== expected.byteLength || !timingSafeEqual(provided, expected)) {
-    return undefined;
-  }
-  let decoded: unknown;
-  try {
-    decoded = parseJsonAnySpelling(Buffer.from(payload, 'hex').toString('utf8'));
-  } catch {
-    return undefined;
-  }
-  const claims = schema.safeParse(decoded);
-  if (
-    !claims.success ||
-    claims.data.binding !== binding ||
-    claims.data.expiresAt <= now ||
-    claims.data.expiresAt > now + cursorWindowMilliseconds
-  ) {
-    return undefined;
-  }
-  return claims.data;
-};
-
 const fitOutputBudget = <Item, Position>(
   items: readonly Item[],
   nextPosition: Position | null,
@@ -235,18 +183,10 @@ export const createBooksOperations = (dependencies: {
   readonly reads: BooksReader;
   readonly now: () => number;
 }) => {
-  const cursorKey = randomBytes(32);
-
-  const decodeCursor = (
-    token: string,
-    binding: string,
-    now: number,
-  ): BooksPagePosition | undefined => {
-    const claims = openCursor(cursorKey, CursorClaimsSchema, token, binding, now);
-    return claims === undefined
-      ? undefined
-      : { recordedAt: claims.afterRecordedAt, id: claims.afterId };
-  };
+  const cursors = signedCursors({
+    claims: CursorClaimsSchema,
+    windowMilliseconds: cursorWindowMilliseconds,
+  });
 
   const listOperation = <Item extends BooksPagePosition>(
     contract: ReturnType<typeof listContract<z.ZodType<Item>>>,
@@ -262,8 +202,12 @@ export const createBooksOperations = (dependencies: {
         const now = dependencies.now();
         if (!Number.isSafeInteger(now)) return invalid;
         const binding = principalBinding(principal, contract.operationId);
-        const cursor = input.cursor === undefined ? null : decodeCursor(input.cursor, binding, now);
-        if (cursor === undefined) return invalid;
+        let cursor: BooksPagePosition | null = null;
+        if (input.cursor !== undefined) {
+          const opened = cursors.open(input.cursor, now);
+          if (opened.kind === 'invalid' || opened.claims.binding !== binding) return invalid;
+          cursor = { recordedAt: opened.claims.afterRecordedAt, id: opened.claims.afterId };
+        }
         const page = await Effect.runPromise(
           read({ principal, cursor, limit: input.limit ?? BOOKS_LIST_DEFAULT_LIMIT }),
         );
@@ -277,7 +221,7 @@ export const createBooksOperations = (dependencies: {
           nextCursor:
             fitted.continuation === null
               ? null
-              : sealCursor(cursorKey, CursorClaimsSchema, {
+              : cursors.seal({
                   afterId: fitted.continuation.id,
                   afterRecordedAt: fitted.continuation.recordedAt,
                   binding,
@@ -348,7 +292,10 @@ export const createBooksBalanceOperations = (dependencies: {
   readonly reads: BooksBalanceReader;
   readonly now: () => number;
 }) => {
-  const cursorKey = randomBytes(32);
+  const cursors = signedCursors({
+    claims: BalanceCursorClaimsSchema,
+    windowMilliseconds: cursorWindowMilliseconds,
+  });
 
   return [
     defineOperation({
@@ -360,13 +307,14 @@ export const createBooksBalanceOperations = (dependencies: {
         const now = dependencies.now();
         if (!Number.isSafeInteger(now)) return invalid;
         const binding = principalBinding(principal.data, booksBalancesListContract.operationId);
-        const claims =
-          input.cursor === undefined
-            ? null
-            : openCursor(cursorKey, BalanceCursorClaimsSchema, input.cursor, binding, now);
+        let claims: z.infer<typeof BalanceCursorClaimsSchema> | null = null;
+        if (input.cursor !== undefined) {
+          const opened = cursors.open(input.cursor, now);
+          if (opened.kind === 'invalid' || opened.claims.binding !== binding) return invalid;
+          claims = opened.claims;
+        }
         const filter = input.bindingId ?? null;
-        if (claims === undefined || (claims !== null && claims.bindingId !== filter))
-          return invalid;
+        if (claims !== null && claims.bindingId !== filter) return invalid;
         const page = await Effect.runPromise(
           dependencies.reads.listBalances({
             bindingId: filter,
@@ -392,7 +340,7 @@ export const createBooksBalanceOperations = (dependencies: {
           nextCursor:
             fitted.continuation === null
               ? null
-              : sealCursor(cursorKey, BalanceCursorClaimsSchema, {
+              : cursors.seal({
                   afterAccountId: fitted.continuation.accountId,
                   afterAsset: fitted.continuation.asset,
                   binding,

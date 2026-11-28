@@ -28,6 +28,7 @@ import {
   type Proposal,
   type VenueRequestView,
   compareAsStrings,
+  rejectionSuffix,
 } from '../financial-support.js';
 
 const grantSchema = z
@@ -291,7 +292,7 @@ const listGrants = async (session: AgentSession) => {
   const listed = grantListSchema.safeParse(invoked.output);
   if (!listed.success) {
     throw new Error(
-      `authority.standing-authorization.list exited ${invoked.result.status ?? 'null'} without a grant list${invoked.rejectionCode === undefined ? '' : `, rejected with ${invoked.rejectionCode}`}`,
+      `authority.standing-authorization.list exited ${invoked.result.status ?? 'null'} without a grant list${rejectionSuffix(invoked.rejection)}`,
     );
   }
   return { evidence: commandEvidence(invoked.result), grants: listed.data.grants };

@@ -1,5 +1,4 @@
 import { Buffer } from 'node:buffer';
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Effect } from 'effect';
 import { z } from 'zod';
 import {
@@ -18,11 +17,8 @@ import {
   VerifiedPrincipalContextSchema,
   type VerifiedPrincipalContext,
 } from '../contracts/domain-envelopes.js';
-import {
-  canonicalJsonSha256,
-  canonicalJsonStringify,
-  parseJsonAnySpelling,
-} from '../contracts/index.js';
+import { canonicalJsonSha256 } from '../contracts/index.js';
+import { signedCursors } from '../contracts/signed-cursor.js';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
@@ -546,17 +542,12 @@ const versionEnvelope = (value: number) => ({
   value,
 });
 
-const verifiedPrincipal = (context: unknown): VerifiedPrincipalContext | undefined => {
-  const parsed = VerifiedPrincipalContextSchema.safeParse(context);
-  return parsed.success ? parsed.data : undefined;
-};
-
 const humanSession = (context: unknown) => {
-  const principal = verifiedPrincipal(context);
-  if (principal?.kind !== 'human-session') {
+  const principal = VerifiedPrincipalContextSchema.safeParse(context);
+  if (!principal.success || principal.data.kind !== 'human-session') {
     throw new TypeError('the restart hold is a human setting');
   }
-  return principal;
+  return principal.data;
 };
 
 const holdsScopes = (principal: VerifiedPrincipalContext, scopes: readonly string[]): boolean =>
@@ -586,8 +577,6 @@ const CursorClaimsSchema = z
   })
   .strict();
 
-type CursorClaims = z.infer<typeof CursorClaimsSchema>;
-
 const recoverableOperations = [
   ACTION_PROPOSE_OPERATION,
   ACTION_CANCEL_OPERATION,
@@ -615,8 +604,6 @@ const actionsOperations = (
     readonly contractDigest: (operationId: RecoverableOperation) => string;
   },
 ) => {
-  const cursorKey = randomBytes(32);
-
   const writtenSnapshot = async (principal: unknown, action: ActionRow) => {
     const snapshot = await Effect.runPromise(
       dependencies.owner.readSnapshot(principal, action.record.id),
@@ -627,41 +614,10 @@ const actionsOperations = (
     return actionOutput(snapshot.action, snapshot.attempts);
   };
 
-  const encodeCursor = (claims: CursorClaims): string => {
-    const payload = Buffer.from(canonicalJsonStringify(claims), 'utf8').toString('hex');
-    const mac = createHmac('sha256', cursorKey).update(payload).digest('hex');
-    return `${payload}.${mac}`;
-  };
-
-  const decodeCursor = (token: string, binding: string, now: number): CursorClaims | undefined => {
-    const separator = token.indexOf('.');
-    if (separator <= 0 || separator !== token.lastIndexOf('.')) return undefined;
-    const payload = token.slice(0, separator);
-    const expected = Buffer.from(
-      createHmac('sha256', cursorKey).update(payload).digest('hex'),
-      'utf8',
-    );
-    const provided = Buffer.from(token.slice(separator + 1), 'utf8');
-    if (provided.byteLength !== expected.byteLength || !timingSafeEqual(provided, expected)) {
-      return undefined;
-    }
-    let decoded: unknown;
-    try {
-      decoded = parseJsonAnySpelling(Buffer.from(payload, 'hex').toString('utf8'));
-    } catch {
-      return undefined;
-    }
-    const claims = CursorClaimsSchema.safeParse(decoded);
-    if (
-      !claims.success ||
-      claims.data.binding !== binding ||
-      claims.data.expiresAt <= now ||
-      claims.data.expiresAt > now + cursorWindowMilliseconds
-    ) {
-      return undefined;
-    }
-    return claims.data;
-  };
+  const cursors = signedCursors({
+    claims: CursorClaimsSchema,
+    windowMilliseconds: cursorWindowMilliseconds,
+  });
 
   const stopInputFor = (
     operationId: typeof ACTION_CANCEL_OPERATION | typeof ACTION_WITHDRAW_OPERATION,
@@ -733,16 +689,18 @@ const actionsOperations = (
     contract: actionListContract,
     handler: async (input, context) => {
       const invalid = { kind: 'invalid-request' as const };
-      const principal = verifiedPrincipal(context);
-      if (principal === undefined) return invalid;
+      const verified = VerifiedPrincipalContextSchema.safeParse(context);
+      if (!verified.success) return invalid;
+      const principal = verified.data;
       const now = dependencies.now();
       if (!Number.isSafeInteger(now)) return invalid;
       const caller = listCaller(principal);
       const binding = canonicalJsonSha256({ operationId: ACTION_LIST_OPERATION, ...caller });
       let cursor: ActionListCursor | null = null;
       if (input.cursor !== undefined) {
-        const claims = decodeCursor(input.cursor, binding, now);
-        if (claims === undefined) return invalid;
+        const opened = cursors.open(input.cursor, now);
+        if (opened.kind === 'invalid' || opened.claims.binding !== binding) return invalid;
+        const { claims } = opened;
         cursor = {
           ...caller,
           states: claims.states,
@@ -791,7 +749,7 @@ const actionsOperations = (
         nextCursor:
           continuation === null
             ? null
-            : encodeCursor({
+            : cursors.seal({
                 binding,
                 states: states === null ? null : [...states],
                 createdAt: continuation.createdAt,
@@ -963,10 +921,11 @@ export const makeActionsOperationComposition = (
   });
   const recover: ActionsOperationComposition['recover'] = (caller, operationId, idempotencyKey) =>
     Effect.gen(function* () {
-      const principal = verifiedPrincipal(caller);
-      if (principal === undefined || !isRecoverableOperation(operationId)) {
+      const verified = VerifiedPrincipalContextSchema.safeParse(caller);
+      if (!verified.success || !isRecoverableOperation(operationId)) {
         return { kind: 'unknown' as const };
       }
+      const principal = verified.data;
       const contract = recoverableContracts[operationId];
       if (!holdsScopes(principal, contract.access.requiredScopes)) {
         return { kind: 'unknown' as const };
@@ -991,10 +950,11 @@ export const makeActionsOperationComposition = (
     Effect.gen(function* () {
       if (record.recordType !== ACTION_RECORD_TYPE) return { kind: 'unknown' as const };
       if (!Number.isSafeInteger(durationMs) || durationMs < 1) return { kind: 'unknown' as const };
-      const principal = verifiedPrincipal(caller);
-      if (principal === undefined || !holdsScopes(principal, [ACTIONS_READ_SCOPE])) {
+      const verified = VerifiedPrincipalContextSchema.safeParse(caller);
+      if (!verified.success || !holdsScopes(verified.data, [ACTIONS_READ_SCOPE])) {
         return { kind: 'unknown' as const };
       }
+      const principal = verified.data;
       const visible = yield* dependencies.owner.read(principal, record.recordId);
       if (visible.kind !== 'visible') return { kind: 'unknown' as const };
       const parsedRecord = DurableRecordReferenceSchema.safeParse(

@@ -188,6 +188,10 @@ const createdBy = (principal: ConnectionsPrincipal, request: EnrollmentRequest):
   );
 };
 
+type VisibleRequest =
+  | { readonly kind: 'request'; readonly request: EnrollmentRequest }
+  | { readonly kind: 'unknown' };
+
 const visibleTo = (principal: ConnectionsPrincipal, request: EnrollmentRequest): boolean =>
   principal.kind === 'human'
     ? request.workspaceId === principal.workspaceId
@@ -371,14 +375,22 @@ export const makeEnrollmentRequests = (dependencies: {
       nowMilliseconds: now.nowMilliseconds,
     });
   };
+  const visibleRequest = (
+    context: TransactionContext,
+    input: { readonly principal: ConnectionsPrincipal; readonly requestId: string },
+  ): VisibleRequest => {
+    const requestId = EnrollmentRequestIdSchema.safeParse(input.requestId);
+    if (!requestId.success) return { kind: 'unknown' };
+    const request = readEnrollmentRequest(context, { access, requestId: requestId.data });
+    return request === null || !visibleTo(input.principal, request)
+      ? { kind: 'unknown' }
+      : { kind: 'request', request };
+  };
   const read: EnrollmentRequests['read'] = (input) =>
     resource.read((context) =>
       Effect.map(trustedTime(context), (now) => {
-        const requestId = EnrollmentRequestIdSchema.safeParse(input.requestId);
-        if (!requestId.success) return null;
-        const request = readEnrollmentRequest(context, { access, requestId: requestId.data });
-        if (request === null || !visibleTo(input.principal, request)) return null;
-        return effectiveRequest(request, now);
+        const found = visibleRequest(context, input);
+        return found.kind === 'request' ? effectiveRequest(found.request, now) : null;
       }),
     );
 

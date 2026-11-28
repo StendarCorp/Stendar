@@ -9,10 +9,13 @@ import {
 } from './plugin-api.ts';
 import {
   binding,
+  boundTo,
+  calleePath,
   fileUrl,
   globalIdentifier,
   memberName,
   moduleName,
+  namedCall,
   outermost,
   specifierName,
   staticString,
@@ -57,15 +60,6 @@ type Property = Extract<NodeOf<'ObjectPattern'>['properties'][number], { type: '
 function propertyKey(property: Property, sourceCode: SourceCode): string | null | undefined {
   if (!property.computed && property.key.type === 'Identifier') return property.key.name;
   return staticString(property.key, sourceCode);
-}
-
-function calleePath(node: Node | null | undefined): string | undefined {
-  const callee = unwrapped(node);
-  if (callee?.type === 'Identifier') return callee.name;
-  if (callee?.type !== 'MemberExpression' || callee.computed) return undefined;
-  const object = unwrapped(callee.object);
-  if (object?.type !== 'Identifier' || callee.property.type !== 'Identifier') return undefined;
-  return `${object.name}.${callee.property.name}`;
 }
 
 const plugin: Plugin = {
@@ -146,13 +140,8 @@ const plugin: Plugin = {
           }
           report(outer, `${owner} used as a value`);
         };
-        const requireMaker = (node: Node | null | undefined): boolean => {
-          const current = unwrapped(node);
-          return (
-            current?.type === 'CallExpression' &&
-            calleePath(current.callee)?.split('.').at(-1) === 'createRequire'
-          );
-        };
+        const requireMaker = (node: Node | null | undefined): boolean =>
+          namedCall(node, 'createRequire') !== undefined;
         const loaderMember = (node: Node | null | undefined): node is NodeOf<'MemberExpression'> =>
           node?.type === 'MemberExpression' &&
           loaderMembers.has(memberName(node, sourceCode)) &&
@@ -162,16 +151,7 @@ const plugin: Plugin = {
           if (requireMaker(node) || loaderMember(node)) return true;
           if (node?.type !== 'Identifier') return false;
           if (globalIdentifier(node, ['require'], sourceCode)) return true;
-          const variable = binding(node, sourceCode);
-          if (variable === undefined) return false;
-          return (
-            variable.defs.some(
-              (definition) =>
-                definition.type === 'Variable' &&
-                definition.node.type === 'VariableDeclarator' &&
-                requireMaker(definition.node.init),
-            ) || variable.references.some((reference) => requireMaker(reference.writeExpr))
-          );
+          return boundTo(node, sourceCode, requireMaker);
         };
         const checkLoaderUse = (node: Node) => {
           const outer = outermost(node);

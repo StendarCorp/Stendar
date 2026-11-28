@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { verdict } from '../scenario-support.js';
+import { unparsed, verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 import { builtCliEntry, builtVerificationDaemonEntry } from '../types.js';
 import {
@@ -28,6 +28,8 @@ import {
   type ProposedDetail,
   type AgentInvocation,
   type VenueRequestView,
+  unknownOperation,
+  type Rejection,
 } from '../financial-support.js';
 
 export interface EmergencyStopObservation {
@@ -44,9 +46,12 @@ export interface EmergencyStopObservation {
     readonly cancelledActionIds: readonly string[] | null;
   };
   readonly p2: { readonly proposed: ProposedDetail; readonly read: ActionDetail | null };
-  readonly agentResumeRejection: string | undefined;
+  readonly agentResumeRejection: Rejection;
   readonly human: {
-    readonly authority: { readonly kind: string; readonly capability: string | null };
+    readonly authority: {
+      readonly kind: string;
+      readonly capability: string | typeof unparsed | null;
+    };
     readonly resumeKind: string;
     readonly list: { readonly kind: string; readonly restrictionScopeKeys: readonly string[] };
   };
@@ -128,7 +133,7 @@ const newProposalDeniedFailures = ({ p2, principalId }: EmergencyStopObservation
 };
 
 const agentResumeFailures = ({ agentResumeRejection }: EmergencyStopObservation): string[] =>
-  agentResumeRejection === 'OPERATION_UNKNOWN'
+  unknownOperation(agentResumeRejection)
     ? []
     : [`agent resume returned ${rejectionText(agentResumeRejection)}, expected OPERATION_UNKNOWN`];
 
@@ -139,7 +144,7 @@ const humanResumeFailures = ({ human, eventTypes }: EmergencyStopObservation): s
     human.authority.capability !== 'resume'
   ) {
     failures.push(
-      `emergency authority printed ${human.authority.kind} for ${human.authority.capability ?? 'no capability'}, expected emergency-authority-granted for resume`,
+      `emergency authority printed ${human.authority.kind} for ${String(human.authority.capability ?? 'no capability')}, expected emergency-authority-granted for resume`,
     );
   }
   if (human.resumeKind !== 'resumed') {
@@ -220,9 +225,9 @@ const stopView = (invoked: AgentInvocation): EmergencyStopObservation['stop'] =>
   if (parsed.success) return parsed.data;
   return {
     kind:
-      invoked.rejectionCode === undefined
+      invoked.rejection.kind === 'not-rejected'
         ? commandOutputKind(invoked)
-        : `rejected ${invoked.rejectionCode}`,
+        : rejectionText(invoked.rejection),
     scopeKey: null,
     cancelledActionIds: null,
   };
@@ -331,11 +336,11 @@ const runEmergencyStop = async (context: ScenarioContext): Promise<InvariantResu
     p1: { proposed: p1.action, afterStop: p1AfterStop, afterResume: p1AfterResume },
     stop: stopView(stopped),
     p2: { proposed: p2.proposed, read: p2Read },
-    agentResumeRejection: agentResume.rejectionCode,
+    agentResumeRejection: agentResume.rejection,
     human: {
       authority: {
         kind: commandOutputKind(authority),
-        capability: parsedAuthority.success ? (parsedAuthority.data.capability ?? null) : null,
+        capability: parsedAuthority.success ? (parsedAuthority.data.capability ?? null) : unparsed,
       },
       resumeKind: commandOutputKind(resumed),
       list: restrictions.success

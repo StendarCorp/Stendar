@@ -386,26 +386,27 @@ interface PromptExpectation {
   readonly challengePlanDigest: string;
 }
 
-const begunPrompt = (
-  begun: RecordValue,
-  expected: PromptExpectation,
-): ProposalDecisionPrompt | undefined => {
+type BegunPrompt =
+  | { readonly kind: 'prompt'; readonly prompt: ProposalDecisionPrompt }
+  | { readonly kind: 'unusable' };
+
+const begunPrompt = (begun: RecordValue, expected: PromptExpectation): BegunPrompt => {
   const parsed = ProposalDecisionPromptSchema.safeParse(begun.prompt);
-  if (!parsed.success) return undefined;
+  if (!parsed.success) return { kind: 'unusable' };
   const prompt = parsed.data;
   return prompt.requestId === expected.actionId &&
     prompt.revisionDigest === expected.planDigest &&
     prompt.revisionDigest === expected.challengePlanDigest &&
     prompt.disclosureDigest === expected.materialDigest
-    ? prompt
-    : undefined;
+    ? { kind: 'prompt', prompt }
+    : { kind: 'unusable' };
 };
 
 const verdictOf = (
   runtime: TermsConfirmationRuntime,
   decision: ProposalDecision,
   actionId: string,
-  prompt: ProposalDecisionPrompt | undefined,
+  begun: BegunPrompt,
 ): Effect.Effect<
   | { readonly kind: 'decided'; readonly verdict: ProposalVerdict }
   | { readonly kind: 'refused'; readonly exitCode: number }
@@ -414,8 +415,8 @@ const verdictOf = (
     if (decision.outcome !== 'approved_once') {
       return { kind: 'decided', verdict: { outcome: decision.outcome } };
     }
-    if (prompt === undefined) return { kind: 'refused', exitCode: malformed(runtime) };
-    const { material } = prompt;
+    if (begun.kind === 'unusable') return { kind: 'refused', exitCode: malformed(runtime) };
+    const { material } = begun.prompt;
     const confirmed = yield* confirmProposalApproval(runtime, {
       actionId,
       material,
@@ -442,7 +443,7 @@ interface BegunDecision {
   readonly materialVersions: Readonly<Record<string, number>>;
   readonly materialDigest: string;
   readonly challenge: NonNullable<ReturnType<typeof begunChallenge>>;
-  readonly prompt: ProposalDecisionPrompt | undefined;
+  readonly prompt: BegunPrompt;
 }
 
 type DecisionStart =
@@ -503,7 +504,7 @@ const signedChallenge = (
   const { actionId, challenge } = begun;
   return {
     actionId,
-    material: begun.prompt?.material,
+    material: begun.prompt.kind === 'prompt' ? begun.prompt.prompt.material : undefined,
     materialDigest: begun.materialDigest,
     expectations: {
       actionId,
@@ -578,10 +579,16 @@ type WaitingProposals =
   | { readonly kind: 'refused'; readonly result: unknown }
   | { readonly kind: 'malformed' };
 
-const waitingProposal = (entry: unknown): WaitingProposal | undefined => {
+type WaitingEntry =
+  | { readonly kind: 'waiting'; readonly proposal: WaitingProposal }
+  | { readonly kind: 'malformed' };
+
+const malformedEntry: WaitingEntry = { kind: 'malformed' };
+
+const waitingProposal = (entry: unknown): WaitingEntry => {
   const item = record(entry);
   const actionId = text(item?.actionId);
-  if (item === undefined || actionId === undefined) return undefined;
+  if (item === undefined || actionId === undefined) return malformedEntry;
   const parsed = DecisionMaterialSchema.safeParse(item.material);
   const materialVersions = challengeMaterial(actionId, item);
   if (
@@ -589,9 +596,12 @@ const waitingProposal = (entry: unknown): WaitingProposal | undefined => {
     materialVersions === undefined ||
     decisionMaterialDigest(parsed.data) !== text(item.materialDigest)
   ) {
-    return undefined;
+    return malformedEntry;
   }
-  return { actionId, item, material: parsed.data, materialVersions };
+  return {
+    kind: 'waiting',
+    proposal: { actionId, item, material: parsed.data, materialVersions },
+  };
 };
 
 type PageVisit = 'next' | 'found' | 'malformed';
@@ -638,8 +648,9 @@ const waitingProposals = (
   const seen = new Set<string>();
   const visit = (entries: readonly unknown[]): PageVisit => {
     for (const entry of entries) {
-      const proposal = waitingProposal(entry);
-      if (proposal === undefined) return 'malformed';
+      const read = waitingProposal(entry);
+      if (read.kind === 'malformed') return 'malformed';
+      const { proposal } = read;
       if (!seen.has(proposal.actionId)) {
         seen.add(proposal.actionId);
         newestFirst.push(proposal);
@@ -712,8 +723,10 @@ const currentAssignment = (
   const visit = (entries: readonly unknown[]): PageVisit => {
     const entry = entries.find((candidate) => record(candidate)?.actionId === shown.actionId);
     if (entry === undefined) return 'next';
-    current = waitingProposal(entry);
-    return current === undefined ? 'malformed' : 'found';
+    const read = waitingProposal(entry);
+    if (read.kind === 'malformed') return 'malformed';
+    current = read.proposal;
+    return 'found';
   };
   return Effect.map(walkAssignments(connection, visit), (walk): CurrentAssignment => {
     if (walk.kind !== 'walked') return walk;
@@ -748,7 +761,10 @@ const reviewOne = (
     const begun = yield* beginDecision(connection, actionId, current.proposal.item);
     if (begun.kind === 'malformed') return begun;
     if (begun.kind === 'answered') return reviewedFrom(begun.result, actionId);
-    if (begun.prompt === undefined || !isDeepStrictEqual(begun.prompt.material, material)) {
+    if (
+      begun.prompt.kind === 'unusable' ||
+      !isDeepStrictEqual(begun.prompt.prompt.material, material)
+    ) {
       return { kind: 'malformed' };
     }
     const verdict: ProposalVerdict =

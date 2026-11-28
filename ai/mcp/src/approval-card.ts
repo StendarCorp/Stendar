@@ -118,6 +118,27 @@ export interface CardHost {
   readonly surface: CardSurface;
 }
 
+export type CardHostRead =
+  | { readonly kind: 'host'; readonly host: CardHost }
+  | { readonly kind: 'no-card-surface' }
+  | { readonly kind: 'unrecognized-client' };
+
+export type CardRead =
+  | { readonly kind: 'ask'; readonly card: CardShown }
+  | { readonly kind: 'not-asking' }
+  | { readonly kind: 'unreadable' };
+
+export type ReturnedCard =
+  | { readonly kind: 'card'; readonly state: CardState }
+  | { readonly kind: 'no-card' }
+  | { readonly kind: 'other-call' }
+  | { readonly kind: 'unverified' };
+
+export type AppCardRead =
+  | { readonly kind: 'card'; readonly state: CardState }
+  | { readonly kind: 'other-card' }
+  | { readonly kind: 'unverified' };
+
 const UNVERIFIED_STATE = { kind: 'unverified' } as const;
 
 export const createCardVerifier = () => {
@@ -212,13 +233,17 @@ const EnvelopeSchema = z.record(z.string(), z.unknown());
 const envelopeValue = (context: ServerContext, key: string): unknown =>
   EnvelopeSchema.safeParse(context.mcpReq.envelope).data?.[key];
 
-const clientFacts = (server: McpServer, context: ServerContext): ClientFacts | null => {
+type ClientFactsRead =
+  | { readonly kind: 'facts'; readonly facts: ClientFacts }
+  | { readonly kind: 'unrecognized-client' };
+
+const clientFacts = (server: McpServer, context: ServerContext): ClientFactsRead => {
   const connection = connectionClientIdentity(server);
   const facts = ClientFactsSchema.safeParse({
     capabilities: envelopeValue(context, CLIENT_CAPABILITIES_META_KEY) ?? connection.capabilities,
     info: envelopeValue(context, CLIENT_INFO_META_KEY) ?? connection.info,
   });
-  return facts.success ? facts.data : null;
+  return facts.success ? { kind: 'facts', facts: facts.data } : { kind: 'unrecognized-client' };
 };
 
 const surfaceOf = (capabilities: ClientFacts['capabilities']): CardSurface | null => {
@@ -226,21 +251,23 @@ const surfaceOf = (capabilities: ClientFacts['capabilities']): CardSurface | nul
   return declaresApps(capabilities) ? 'app' : null;
 };
 
-export const cardHost = (server: McpServer, context: ServerContext): CardHost | null => {
-  const facts = clientFacts(server, context);
-  if (facts === null) return null;
-  const surface = surfaceOf(facts.capabilities);
-  if (surface === null) return null;
+export const cardHost = (server: McpServer, context: ServerContext): CardHostRead => {
+  const read = clientFacts(server, context);
+  if (read.kind === 'unrecognized-client') return read;
+  const surface = surfaceOf(read.facts.capabilities);
+  if (surface === null) return { kind: 'no-card-surface' };
   const host = AgentAppHostSchema.safeParse({
-    name: facts.info.name,
-    version: facts.info.version,
+    name: read.facts.info.name,
+    version: read.facts.info.version,
   });
-  return host.success ? { host: host.data, surface } : null;
+  return host.success
+    ? { kind: 'host', host: { host: host.data, surface } }
+    : { kind: 'unrecognized-client' };
 };
 
 export const showsApps = (server: McpServer, context: ServerContext): boolean => {
-  const facts = clientFacts(server, context);
-  return facts !== null && declaresApps(facts.capabilities);
+  const read = clientFacts(server, context);
+  return read.kind === 'facts' && declaresApps(read.facts.capabilities);
 };
 
 const awaitingHuman = (
@@ -255,24 +282,28 @@ export const readCard = async (request: {
   readonly proposal: Proposal;
   readonly idempotencyKey: string;
   readonly host: AgentAppHost;
-}): Promise<CardShown | null> => {
+}): Promise<CardRead> => {
   const { proposal } = request;
-  if (!awaitingHuman(proposal)) return null;
+  if (!awaitingHuman(proposal)) return { kind: 'not-asking' };
   const actionId = proposal.action.id;
   const read = await request.relay(proposalCardReadContract, { actionId });
-  if (read.kind !== 'answered') return null;
+  if (read.kind !== 'answered') return { kind: 'not-asking' };
   const card = proposalCardReadContract.output.safeParse(read.output);
-  if (!card.success || card.data.kind !== 'asking') return null;
+  if (!card.success) return { kind: 'unreadable' };
+  if (card.data.kind !== 'asking') return { kind: 'not-asking' };
   const { planDigest, materialDigest, assignmentVersion, material, approve } = card.data.card;
   return {
-    state: {
-      idempotencyKey: request.idempotencyKey,
-      binding: { actionId, planDigest, materialDigest, assignmentVersion },
-      offer: approve,
-      host: request.host,
-      proposal,
+    kind: 'ask',
+    card: {
+      state: {
+        idempotencyKey: request.idempotencyKey,
+        binding: { actionId, planDigest, materialDigest, assignmentVersion },
+        offer: approve,
+        host: request.host,
+        proposal,
+      },
+      material,
     },
-    material,
   };
 };
 
@@ -315,15 +346,15 @@ export const AppCardAnswerSchema = z
 
 export type AppCardAnswer = z.infer<typeof AppCardAnswerSchema>;
 
-export const appCardState = (verified: unknown, answer: AppCardAnswer): CardState | null => {
+export const appCardState = (verified: unknown, answer: AppCardAnswer): AppCardRead => {
   const parsed = CardStateSchema.safeParse(verified);
-  if (!parsed.success) return null;
+  if (!parsed.success) return { kind: 'unverified' };
   const { binding } = parsed.data;
   return binding.actionId === answer.actionId &&
     binding.planDigest === answer.planDigest &&
     binding.materialDigest === answer.materialDigest
-    ? parsed.data
-    : null;
+    ? { kind: 'card', state: parsed.data }
+    : { kind: 'other-card' };
 };
 
 const CardChoiceSchema = z.object({ decision: z.enum(CARD_ANSWERS) }).strict();
@@ -339,12 +370,14 @@ export const cardChoice = (responses: Record<string, unknown> | undefined): Card
   return content === undefined ? { kind: 'none' } : { kind: 'answer', answer: content.decision };
 };
 
-export const cardState = (context: ServerContext, idempotencyKey: string): CardState | null => {
+export const returnedCard = (context: ServerContext, idempotencyKey: string): ReturnedCard => {
   const state = context.mcpReq.requestState();
-  if (state === undefined) return null;
+  if (state === undefined) return { kind: 'no-card' };
   const parsed = CardStateSchema.safeParse(state);
-  if (!parsed.success) return null;
-  return parsed.data.idempotencyKey === idempotencyKey ? parsed.data : null;
+  if (!parsed.success) return { kind: 'unverified' };
+  return parsed.data.idempotencyKey === idempotencyKey
+    ? { kind: 'card', state: parsed.data }
+    : { kind: 'other-call' };
 };
 
 export const relayCardAnswer = async (request: {

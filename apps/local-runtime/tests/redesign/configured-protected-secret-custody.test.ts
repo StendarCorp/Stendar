@@ -624,6 +624,41 @@ describe('configured protected secret custody', () => {
     },
   );
 
+  it('configures keychain custody, which needs no passphrase, when the unlock descriptor cannot be read', async () => {
+    const descriptor = unlockDescriptor('descriptor-unlock-passphrase');
+    fs.closeSync(descriptor);
+
+    const configured = await Effect.runPromise(
+      configuredProtectedSecretCustody({
+        env: {},
+        configDirectory: recordMode('keychain'),
+        stateDirectory: temporaryDirectory(),
+        unlockPassphraseDescriptor: descriptor,
+        installationScope,
+        loadKeychain: async () => recordingKeychain().module,
+      }),
+    );
+
+    expect(configured.kind).toBe('keychain');
+  });
+
+  it('refuses encrypted-file custody as unable to read the passphrase when the unlock descriptor cannot be read', async () => {
+    const descriptor = unlockDescriptor('descriptor-unlock-passphrase');
+    fs.closeSync(descriptor);
+
+    const failure = await typedFailure(
+      configuredProtectedSecretCustody({
+        env: {},
+        configDirectory: recordedConfigDirectory(),
+        stateDirectory: temporaryDirectory(),
+        unlockPassphraseDescriptor: descriptor,
+        installationScope,
+      }),
+    );
+
+    expect(failure).toMatchObject(custodyUnavailable('The unlock passphrase could not be read'));
+  });
+
   it('closes the unlock descriptor when the configuration records keychain custody', async () => {
     const descriptor = unlockDescriptor('descriptor-unlock-passphrase');
 
@@ -649,18 +684,6 @@ describe('configured protected secret custody', () => {
       descriptor: () => undefined,
     },
     { name: 'an empty unlock descriptor', descriptor: () => unlockDescriptor('') },
-    {
-      name: 'an unlock descriptor larger than the read bound',
-      descriptor: () => unlockDescriptor(Buffer.alloc(65_537, 0x61)),
-    },
-    {
-      name: 'an unlock descriptor that is not open',
-      descriptor: () => {
-        const descriptor = unlockDescriptor('descriptor-unlock-passphrase');
-        fs.closeSync(descriptor);
-        return descriptor;
-      },
-    },
   ])('rejects encrypted-file custody given $name', async ({ descriptor }) => {
     const failure = await typedFailure(
       configuredProtectedSecretCustody({
@@ -677,6 +700,37 @@ describe('configured protected secret custody', () => {
       custodyUnavailable('Encrypted protected custody requires the unlock passphrase'),
     );
   });
+
+  it.each([
+    {
+      name: 'an unlock descriptor larger than the read bound',
+      descriptor: () => unlockDescriptor(Buffer.alloc(65_537, 0x61)),
+    },
+    {
+      name: 'an unlock descriptor that is not open',
+      descriptor: () => {
+        const descriptor = unlockDescriptor('descriptor-unlock-passphrase');
+        fs.closeSync(descriptor);
+        return descriptor;
+      },
+    },
+  ])(
+    'reports an unreadable passphrase rather than a missing one given $name',
+    async ({ descriptor }) => {
+      const failure = await typedFailure(
+        configuredProtectedSecretCustody({
+          env: {},
+          configDirectory: recordedConfigDirectory(),
+          stateDirectory: temporaryDirectory(),
+          unlockPassphraseDescriptor: descriptor(),
+          installationScope,
+        }),
+      );
+
+      expect(failure).toBeInstanceOf(ResourceUnavailable);
+      expect(failure).toMatchObject(custodyUnavailable('The unlock passphrase could not be read'));
+    },
+  );
 });
 
 const recordingDerivation = () => {

@@ -154,3 +154,40 @@ export function fileUrl(node: Node | null | undefined, sourceCode: SourceCode): 
     made?.type === 'CallExpression' && importedFileUrlMaker(unwrapped(made.callee), sourceCode)
   );
 }
+
+export function calleePath(node: Node | null | undefined): string | undefined {
+  const callee = unwrapped(node);
+  if (callee?.type === 'Identifier') return callee.name;
+  if (callee?.type !== 'MemberExpression' || callee.computed) return undefined;
+  const object = unwrapped(callee.object);
+  if (object?.type !== 'Identifier' || callee.property.type !== 'Identifier') return undefined;
+  return `${object.name}.${callee.property.name}`;
+}
+
+export function namedCall(
+  node: Node | null | undefined,
+  name: string,
+): NodeOf<'CallExpression'> | undefined {
+  const current = unwrapped(node);
+  return current?.type === 'CallExpression' &&
+    calleePath(current.callee)?.split('.').at(-1) === name
+    ? current
+    : undefined;
+}
+
+export function boundTo(
+  node: NodeOf<'Identifier'>,
+  sourceCode: SourceCode,
+  holds: (value: Node | null | undefined) => boolean,
+): boolean {
+  const variable = binding(node, sourceCode);
+  if (variable === undefined) return false;
+  return (
+    variable.defs.some(
+      (definition) =>
+        definition.type === 'Variable' &&
+        definition.node.type === 'VariableDeclarator' &&
+        holds(definition.node.init),
+    ) || variable.references.some((reference) => holds(reference.writeExpr))
+  );
+}

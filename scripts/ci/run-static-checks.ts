@@ -141,22 +141,30 @@ export const ownerRecord = (): string =>
     space: processSpace(),
   })}\n`;
 
-const deadOwner = (path: string): boolean => {
+const recordedOwner = (
+  path: string,
+): { readonly kind: 'record'; readonly owner: unknown } | { readonly kind: 'unreadable' } => {
   try {
-    const owner: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    const pid = field(owner, 'pid');
-    const startTime = field(owner, 'startTime');
-    return (
-      typeof pid === 'number' &&
-      Number.isSafeInteger(pid) &&
-      pid > 0 &&
-      field(owner, 'host') === hostname() &&
-      field(owner, 'space') === processSpace() &&
-      !processRunning(typeof startTime === 'string' ? { pid, startTime } : pid)
-    );
+    return { kind: 'record', owner: JSON.parse(readFileSync(path, 'utf8')) };
   } catch {
-    return false;
+    return { kind: 'unreadable' };
   }
+};
+
+const deadOwner = (path: string): boolean => {
+  const read = recordedOwner(path);
+  if (read.kind === 'unreadable') return false;
+  const { owner } = read;
+  const pid = field(owner, 'pid');
+  const startTime = field(owner, 'startTime');
+  return (
+    typeof pid === 'number' &&
+    Number.isSafeInteger(pid) &&
+    pid > 0 &&
+    field(owner, 'host') === hostname() &&
+    field(owner, 'space') === processSpace() &&
+    !processRunning(typeof startTime === 'string' ? { pid, startTime } : pid)
+  );
 };
 
 const removeWorktree = (cwd: string, directory: string, ...force: string[]): void => {

@@ -50,28 +50,32 @@ const createdLock = (lockPath: string, contents: string): boolean => {
 
 const heldLocks = new Set<string>();
 
-const lockHolder = (
-  contents: string,
-): { pid: number; startTime: string | undefined } | undefined => {
+type LockHolder =
+  | { readonly kind: 'holder'; readonly pid: number; readonly startTime: string | undefined }
+  | { readonly kind: 'unreadable' };
+
+const unreadableHolder: LockHolder = { kind: 'unreadable' };
+
+const lockHolder = (contents: string): LockHolder => {
   let parsed: unknown;
   try {
     parsed = parseJsonAnySpelling(contents);
   } catch {
-    return undefined;
+    return unreadableHolder;
   }
-  if (typeof parsed !== 'object' || parsed === null) return undefined;
+  if (typeof parsed !== 'object' || parsed === null) return unreadableHolder;
   const pid: unknown = Reflect.get(parsed, 'pid');
   const startTime: unknown = Reflect.get(parsed, 'startTime');
-  if (startTime !== undefined && typeof startTime !== 'string') return undefined;
+  if (startTime !== undefined && typeof startTime !== 'string') return unreadableHolder;
   return typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0
-    ? { pid, startTime }
-    : undefined;
+    ? { kind: 'holder', pid, startTime }
+    : unreadableHolder;
 };
 
 const lockHolderIsRunning = (contents: string): boolean => {
   if (heldLocks.has(contents)) return true;
   const holder = lockHolder(contents);
-  if (holder === undefined || holder.pid === process.pid) return false;
+  if (holder.kind === 'unreadable' || holder.pid === process.pid) return false;
   return typeof holder.startTime === 'string'
     ? processRunning({ pid: holder.pid, startTime: holder.startTime })
     : processRunning(holder.pid);
@@ -132,25 +136,40 @@ export const appendDisclosureDiagnostic = (
   });
 };
 
-const parsedLine = (line: string): DisclosureDiagnostic | undefined => {
+const parsedLine = (
+  line: string,
+):
+  | { readonly kind: 'entry'; readonly diagnostic: DisclosureDiagnostic }
+  | { readonly kind: 'unreadable' } => {
   let value: unknown;
   try {
     value = parseJsonAnySpelling(line);
   } catch {
-    return undefined;
+    return { kind: 'unreadable' };
   }
   const parsed = DisclosureDiagnosticSchema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
+  return parsed.success ? { kind: 'entry', diagnostic: parsed.data } : { kind: 'unreadable' };
 };
+
+export type DisclosureDiagnosticLookup =
+  | { readonly kind: 'found'; readonly diagnostic: DisclosureDiagnostic }
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'unreadable' };
 
 export const findDisclosureDiagnostic = (input: {
   readonly stateDirectory: string;
   readonly diagnosticReference: DiagnosticReference;
-}): DisclosureDiagnostic | undefined =>
-  recordedLines(disclosureDiagnosticsPath(input.stateDirectory))
-    .toReversed()
-    .map(parsedLine)
-    .find((entry) => entry?.diagnosticReference === input.diagnosticReference);
+}): DisclosureDiagnosticLookup => {
+  let unreadable = false;
+  for (const line of recordedLines(disclosureDiagnosticsPath(input.stateDirectory)).toReversed()) {
+    const entry = parsedLine(line);
+    if (entry.kind === 'unreadable') unreadable = true;
+    else if (entry.diagnostic.diagnosticReference === input.diagnosticReference) {
+      return { kind: 'found', diagnostic: entry.diagnostic };
+    }
+  }
+  return unreadable ? { kind: 'unreadable' } : { kind: 'absent' };
+};
 
 export const clearDisclosureDiagnostics = (stateDirectory: string): void => {
   try {

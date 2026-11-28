@@ -165,7 +165,9 @@ const recordingBinding = (events: string[], quote: ExchangeQuote | null = observ
       Effect.sync(() => {
         events.push('quote');
         quoteRequests.push({ access, request });
-        return quote;
+        return quote === null
+          ? { kind: 'unavailable' as const }
+          : { kind: 'quote' as const, quote };
       }),
     observe: record('observe', null),
     submit: record('submit', []),
