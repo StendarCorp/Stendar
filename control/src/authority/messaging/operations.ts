@@ -497,7 +497,7 @@ export const relayPairingStartContract = {
           expiresAt: timestamp,
         })
         .strict(),
-      bareKinds(['relay_disabled', 'too_many_phones', 'link_unavailable', 'custody_unavailable']),
+      bareKinds(['relay_disabled', 'too_many_phones', 'custody_unavailable']),
     ]),
   ),
   stateEffect: { kind: 'mutation' as const },
