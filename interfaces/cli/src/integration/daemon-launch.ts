@@ -311,12 +311,12 @@ const serviceStatePollRounds = 10;
 
 export type ServiceStartWait = 'ready' | 'locked' | 'stopped' | 'timed-out';
 
-export const waitForServiceStart = (input: {
+export const waitForServiceStart = <E>(input: {
   readonly trustRecordPath: string;
   readonly socketPath: string;
   readonly locked: () => boolean;
-  readonly stopped: () => Promise<boolean>;
-}): Effect.Effect<ServiceStartWait> =>
+  readonly stopped: Effect.Effect<boolean, E>;
+}): Effect.Effect<ServiceStartWait, E> =>
   Effect.gen(function* () {
     const deadline = Date.now() + readyTimeoutMs;
     for (let round = 1; Date.now() < deadline; round += 1) {
@@ -324,7 +324,7 @@ export const waitForServiceStart = (input: {
         return 'ready';
       }
       if (input.locked()) return 'locked';
-      if (round % serviceStatePollRounds === 0 && (yield* Effect.promise(input.stopped))) {
+      if (round % serviceStatePollRounds === 0 && (yield* input.stopped)) {
         return 'stopped';
       }
       yield* Effect.sleep('50 millis');
@@ -340,7 +340,7 @@ export const waitForInstallationFiles = (input: {
     waitForServiceStart({
       ...input,
       locked: () => false,
-      stopped: () => Promise.resolve(false),
+      stopped: Effect.succeed(false),
     }),
     (waited) => waited === 'ready',
   );
@@ -480,6 +480,19 @@ export interface StartLockReleaseFailed {
   readonly detail: string;
 }
 
+const failureCode = (cause: unknown): string =>
+  errnoCodeOf(cause) ??
+  (cause instanceof Error
+    ? `${cause.name}: ${cause.message}`
+    : typeof cause === 'string'
+      ? cause
+      : 'a value that is not an error');
+
+const untakenStartLock = (cause: unknown) => ({
+  kind: 'start-lock-unavailable' as const,
+  detail: `daemon start lock could not be taken (${failureCode(cause)})`,
+});
+
 const attemptStartLock = (stateDirectory: string) =>
   acquireComposedDaemonStartLock(stateDirectory).then(
     (release) => ({ kind: 'held' as const, release }),
@@ -488,12 +501,7 @@ const attemptStartLock = (stateDirectory: string) =>
       if (cause instanceof ProcessLockUnreadable) {
         return { kind: 'start-lock-unavailable' as const, detail: cause.message };
       }
-      const code = errnoCodeOf(cause);
-      if (code === undefined) throw cause;
-      return {
-        kind: 'start-lock-unavailable' as const,
-        detail: `daemon start lock could not be taken (${code})`,
-      };
+      return untakenStartLock(cause);
     },
   );
 
@@ -522,17 +530,14 @@ const releaseStartLock = (
 ): Effect.Effect<void> =>
   lock.kind === 'held'
     ? Effect.tryPromise({ try: lock.release, catch: (cause) => cause }).pipe(
-        Effect.catch((cause) => {
-          const code = errnoCodeOf(cause);
-          return code === undefined
-            ? Effect.die(cause)
-            : Effect.sync(() => {
-                onReleaseFailed({
-                  detail: `daemon start lock could not be released (${code}); run \`stendar daemon status\` to see whether the daemon runs`,
-                  retained: { stateDirectory, release: lock.release },
-                });
-              });
-        }),
+        Effect.catch((cause) =>
+          Effect.sync(() => {
+            onReleaseFailed({
+              detail: `daemon start lock could not be released (${failureCode(cause)}); run \`stendar daemon status\` to see whether the daemon runs`,
+              retained: { stateDirectory, release: lock.release },
+            });
+          }),
+        ),
       )
     : Effect.void;
 
@@ -545,7 +550,10 @@ const reportingStartLockRelease = <A, B>(
     let releaseFailure: StartLockReleaseFailure | undefined;
     const holdStartLock: HoldStartLock = (stateDirectory) =>
       Effect.acquireRelease(
-        Effect.promise(() => takeStartLock(stateDirectory)),
+        Effect.tryPromise({
+          try: () => takeStartLock(stateDirectory),
+          catch: (cause) => cause,
+        }).pipe(Effect.catch((cause) => Effect.succeed(untakenStartLock(cause)))),
         (lock) =>
           releaseStartLock(stateDirectory, lock, (failure) => {
             releaseFailure = failure;

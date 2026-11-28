@@ -1,6 +1,6 @@
 # Stendar
 
-Stendar is a financial control plane and safe runtime for AI agents. The user's local runtime owns secrets, policies, approvals, execution, and audit evidence. SDK and MCP interfaces connect agents; the bundled local UI serves humans.
+Stendar is a local control plane for AI agents that trade. A daemon on the user's machine owns secrets, policy, approvals, execution, and audit evidence. Agents connect through MCP, or through the `stendar` command with their own credential. People decide through the `stendar` command, a Telegram bot they own, or a paired phone.
 
 Read this file before changing or reviewing the repository. It is the engineering policy for people and agents. [Instruction priority](#instruction-priority) says how it ranks against the request, the environment and skills.
 

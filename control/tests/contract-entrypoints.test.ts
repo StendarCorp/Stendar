@@ -136,6 +136,7 @@ const releasedResourcesExports = [
   'StorageSettingError',
   'StorageTransactionError',
   'UnsupportedKeyAlgorithm',
+  'defectOnRejection',
   'derivationProfileNamed',
   'isObservedTrustedClockCheckpoint',
   'monotonicEpoch',

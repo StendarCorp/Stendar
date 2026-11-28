@@ -1,5 +1,5 @@
 ---
-title: Quick Start
+title: Quick start
 description: Install the Stendar alpha on Linux or WSL, set it up, start the daemon, and connect an AI client.
 sidebar:
   order: 1
@@ -109,7 +109,7 @@ Name your client: `claude-code`, `codex`, `claude-desktop`, or `cursor`. Use `co
 
 **Under WSL.** For Claude Desktop and Cursor, the command prints the Windows form, which starts the server through `wsl.exe`. For Claude Code and Codex it prints the Windows form and the Linux form, because those clients run on either side. Use the form for the side where the client runs.
 
-[MCP Server Setup](/guides/mcp/#choose-an-ai-client) lists where each client keeps its configuration on Linux and on Windows.
+[MCP server setup](/guides/mcp/#choose-an-ai-client) lists where each client keeps its configuration on Linux and on Windows.
 
 ## 7) Check the installation
 

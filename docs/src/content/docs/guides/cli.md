@@ -7,7 +7,7 @@ sidebar:
 
 The release tarball installs the `stendar` command into `~/.local/bin`. It manages first enrollment, human login, scoped credentials, approval requests, provider connections, proposal decisions and financial controls, recovery codes, audit evidence, and the composed daemon.
 
-It is not a public npm package or a stable public command API. [Quick Start](/getting-started/) installs it.
+It is not a public npm package or a stable public command API. [Quick start](/getting-started/) installs it.
 
 ```bash
 stendar --help

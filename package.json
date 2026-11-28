@@ -28,6 +28,7 @@
     "check:agent-reads": "node scripts/security/check-agent-reads.ts",
     "check:advised-commands": "turbo run build --filter=@stendar/cli... && pnpm --filter @stendar/cli exec vitest run tests/advised-commands.test.ts",
     "check:open-source-readiness": "node scripts/open-source/check-readiness-classifications.ts",
+    "check:docs-style": "node scripts/open-source/check-docs-style.ts",
     "check:skill-references": "node scripts/skills/check-skill-references.ts",
     "skills:refresh-pstack": "node scripts/skills/refresh-pstack.ts",
     "skills:check-pstack": "node scripts/skills/refresh-pstack.ts --check",

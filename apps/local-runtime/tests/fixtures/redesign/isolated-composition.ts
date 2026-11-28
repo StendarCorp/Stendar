@@ -312,29 +312,28 @@ const createPersistentFixtureDispatcher = (input: {
       ) => Promise<unknown>;
     }
   >();
+  const observeFixtureRecord = (recordId: string) =>
+    Effect.flatMap(
+      input.resource.read((context) =>
+        Effect.sync(
+          () =>
+            input.resource
+              .readTransaction(context)
+              .queryRows(`SELECT version FROM ${fixtureRecordTable} WHERE record_id = ?`, [
+                recordId,
+              ])[0] as { readonly version: number } | undefined,
+        ),
+      ),
+      (row) =>
+        row === undefined
+          ? Effect.die(new Error('fixture record does not exist'))
+          : Effect.succeed(row.version),
+    );
   const operationDispatcher = makeOperationDispatcher({
     registry: fixtureOperationRegistry,
     disclosureProfiles: {
       'fixture.account.summary': (output) => output,
       'fixture.action.acceptance': (output) => output,
-    },
-    recordVersionObservers: {
-      'fixture-action': async (reference) => {
-        const row = await Effect.runPromise(
-          input.resource.read((context) =>
-            Effect.sync(
-              () =>
-                input.resource
-                  .readTransaction(context)
-                  .queryRows(`SELECT version FROM ${fixtureRecordTable} WHERE record_id = ?`, [
-                    reference.recordId,
-                  ])[0] as { readonly version: number } | undefined,
-            ),
-          ),
-        );
-        if (row === undefined) throw new Error('fixture record does not exist');
-        return row.version;
-      },
     },
     waitPollIntervalMs: 2,
     handlerContext: (request) =>
@@ -487,6 +486,7 @@ const createPersistentFixtureDispatcher = (input: {
         record: request.record,
         lastObservedVersion: request.lastObservedVersion,
         durationMs: request.durationMs,
+        observe: observeFixtureRecord(request.record.recordId),
       }),
     );
     const row = await Effect.runPromise(

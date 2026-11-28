@@ -24,6 +24,7 @@ import {
 } from '@stendar/control/lifecycle';
 import { exitingOnTermination, TerminationReceived } from '@stendar/control/resources/termination';
 import { Effect, Exit } from 'effect';
+import { localWork } from './local-work.js';
 import {
   daemonReachability,
   errnoSuffix,
@@ -421,11 +422,18 @@ const readRunningEnrollment = (
   runtime: IntegrationRuntime,
   endpoint: LocatedEndpoint,
 ): Effect.Effect<RunningEnrollment> =>
-  Effect.promise(() =>
-    ceremonyCall(runtime, endpoint, { method: 'identity.enrollment.begin', payload: {} }).then(
-      (result): RunningEnrollment => ({ kind: 'read', state: enrollmentStateOf(result.payload) }),
-      (cause: unknown): RunningEnrollment => ({ kind: 'unreachable', cause }),
-    ),
+  Effect.tryPromise({
+    try: () =>
+      ceremonyCall(runtime, endpoint, { method: 'identity.enrollment.begin', payload: {} }),
+    catch: (cause) => cause,
+  }).pipe(
+    Effect.match({
+      onSuccess: (result): RunningEnrollment => ({
+        kind: 'read',
+        state: enrollmentStateOf(result.payload),
+      }),
+      onFailure: (cause): RunningEnrollment => ({ kind: 'unreachable', cause }),
+    }),
   );
 
 const admissionReasonStates: ReadonlyMap<string, EnrollmentState> = new Map([
@@ -1141,7 +1149,9 @@ const executeSetup = (
     const licenseLine = shippedLicenseLine(runtime);
     if (licenseLine !== undefined) runtime.stderr.write(`${licenseLine}\n`);
     if (isWsl(runtime.platform, host)) {
-      const support = yield* Effect.promise(() => keepAliveSupport({ env: runtime.env, host }));
+      const support = yield* localWork('Reading the WSL keep-alive settings', () =>
+        keepAliveSupport({ env: runtime.env, host }),
+      );
       runtime.stderr.write(`${wslKeepAliveGuidance(support)}\n`);
     }
     const flagged = flaggedChoices(runtime, prepared.command);
@@ -1221,17 +1231,16 @@ const executeSetup = (
         'daemon did not become ready',
       );
     }
-    const begunOutcome = yield* Effect.promise(async () => {
-      try {
-        const result = await ceremonyCall(runtime, endpoint, {
-          method: 'identity.enrollment.begin',
-          payload: {},
-        });
-        return { ok: true as const, result };
-      } catch (cause) {
-        return { ok: false as const, cause };
-      }
-    });
+    const begunOutcome = yield* Effect.tryPromise({
+      try: () =>
+        ceremonyCall(runtime, endpoint, { method: 'identity.enrollment.begin', payload: {} }),
+      catch: (cause) => cause,
+    }).pipe(
+      Effect.match({
+        onSuccess: (result) => ({ ok: true as const, result }),
+        onFailure: (cause) => ({ ok: false as const, cause }),
+      }),
+    );
     if (!begunOutcome.ok) {
       return reportTransportError({
         runtime,
@@ -1282,7 +1291,13 @@ const executeSetup = (
       const attempt = admittedAttempt;
       return attempt === undefined || setupSucceeded(exit)
         ? Effect.void
-        : Effect.promise(() => cancelAttempt(attempt));
+        : localWork('Cancelling the unfinished enrollment', () => cancelAttempt(attempt)).pipe(
+            Effect.catch((failed) =>
+              Effect.sync(() => {
+                runtime.stderr.write(`${failed.message}.\n`);
+              }),
+            ),
+          );
     }),
     Effect.onExit((exit) =>
       spawnedDaemon && !setupSucceeded(exit)
@@ -1374,8 +1389,9 @@ const completeAdmittedAttempt = (input: {
           });
         };
         const completeOrReceipt = (strengthOverride: boolean) =>
-          Effect.promise(
-            async (): Promise<
+          Effect.tryPromise({
+            catch: (cause) => cause,
+            try: async (): Promise<
               | {
                   readonly kind: 'answered';
                   readonly answer: { readonly method: string; readonly payload: unknown };
@@ -1402,7 +1418,7 @@ const completeAdmittedAttempt = (input: {
                 sentEnrollment?.answered();
               }
             },
-          );
+          });
         const lostCompletion = (unknown: InvocationOutcomeUnknown): number =>
           reportOutcomeUnknownFailure(runtime, {
             requestId,

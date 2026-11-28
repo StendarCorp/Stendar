@@ -240,6 +240,28 @@ describe('stendar daemon start, daemon stop, and setup when removing the start l
     },
   );
 
+  it.each([
+    ['stop', ['daemon', 'stop']],
+    ['start', ['daemon', 'start', '--automation']],
+  ] as const)(
+    'stendar daemon %s exits 3 with start_lock_release_failed and no stack trace when the release error has no error code',
+    async (_command, argv) => {
+      const installed = installation();
+      lockRemoval.fault = new TypeError('release received an invalid path');
+      const detail =
+        'daemon start lock could not be released (TypeError: release received an invalid path); run `stendar daemon status` to see whether the daemon runs';
+
+      const outcome = await runCli(argv, installed.env);
+
+      expect(outcome).toEqual({
+        code: 3,
+        result: { kind: 'command-failed', code: 'start_lock_release_failed', message: detail },
+        err: `${detail}\n`,
+      });
+      expect(outcome.err).not.toMatch(stackFrame);
+    },
+  );
+
   it('stendar setup exits 4 with the release error message and no stack trace on stderr, instead of refusing the unlock passphrase, and keeps the lock file', async () => {
     const installed = installation();
     lockRemoval.fault = ioError();
@@ -326,16 +348,19 @@ describe('daemon lifecycle when releasing the start lock fails', () => {
     expect(existsSync(installed.lockPath)).toBe(true);
   });
 
-  it('keeps a daemon stop release error without an error code as a defect instead of a typed result', async () => {
+  it('reports a daemon stop release error without an error code as a typed release failure naming the error, not a crash', async () => {
     const installed = installation();
-    const defect = new TypeError('release received an invalid path');
-    lockRemoval.fault = defect;
+    lockRemoval.fault = new TypeError('release received an invalid path');
 
-    const stopped = Effect.runPromise(
+    const stopped = await Effect.runPromise(
       stopRecordedDaemon({ stateDirectory: installed.stateDirectory }),
     );
 
-    await expect(stopped).rejects.toBe(defect);
+    expect(stopped).toMatchObject({
+      kind: 'start-lock-release-failed',
+      detail:
+        'daemon start lock could not be released (TypeError: release received an invalid path); run `stendar daemon status` to see whether the daemon runs',
+    });
   });
 
   it('reports a start in progress and sends no signal when the same process stops again after its start lock could not be removed', async () => {

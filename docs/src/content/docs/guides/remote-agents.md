@@ -1,5 +1,5 @@
 ---
-title: Remote Agents
+title: Remote agents
 description: Let an agent that runs elsewhere, such as a hosted bot, use Stendar's MCP tools through your own Cloudflare Tunnel or Tailscale, and know what that trusts.
 sidebar:
   order: 3
@@ -41,7 +41,7 @@ The agent account writes the credential and the token into its own home, and the
 
 The [MCP guide](/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere) lists every option of `stendar mcp remote`, and the `@stendar/mcp` README in the repository lists every check the server makes.
 
-## Cloudflare Tunnel with an Access policy
+## Cloudflare Tunnel with a Cloudflare Access policy
 
 Use this when the agent's host is outside your private network, as for a hosted bot. Cloudflare's edge checks a service token before a request reaches your tunnel, and the server checks the token Cloudflare signs for that request. A request then needs two secrets.
 
