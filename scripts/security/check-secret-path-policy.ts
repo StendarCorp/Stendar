@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const root = new URL('../../', import.meta.url);
 
 type CredentialSecretFixture = { readonly path: string; readonly matchParts: readonly string[] };
-type ScannerFixture = {
+export type ScannerFixture = {
   readonly description: string;
   readonly paths: readonly string[];
   readonly matchParts: readonly string[];
@@ -100,6 +100,8 @@ if (!isSecretPathPolicy(parsedPolicy)) {
 }
 
 const policy: SecretPathPolicy = parsedPolicy;
+
+export const listedScannerFixtures = policy.scannerFixtures;
 
 function caseInsensitiveGlob(glob: string): string {
   return glob.replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`);
@@ -199,7 +201,13 @@ function replaceLeadingParagraph({
   return generated + source.slice(paragraphEnd);
 }
 
-export function renderSecretPathConfigs({ gitignore }: { readonly gitignore: string }): {
+export function renderSecretPathConfigs({
+  gitignore,
+  scannerFixtures = policy.scannerFixtures,
+}: {
+  readonly gitignore: string;
+  readonly scannerFixtures?: readonly ScannerFixture[];
+}): {
   gitignore: string;
   gitleaks: string;
 } {
@@ -257,7 +265,7 @@ export function renderSecretPathConfigs({ gitignore }: { readonly gitignore: str
     "path = '''(^|/)\\.npmrc$'''",
     "regex = '''(?i)(?:_authToken|_auth\\s*=|_password\\s*=|password\\s*=|username\\s*=|//[^=\\s]+:_authToken=|https?://[^/\\s:@]+:[^/\\s@]+@)'''",
     'tags = ["stendar", "npm", "token"]',
-    ...policy.scannerFixtures.flatMap((fixture) => [
+    ...scannerFixtures.flatMap((fixture) => [
       '',
       '[[allowlists]]',
       `description = "${fixture.description}"`,

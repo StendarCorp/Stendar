@@ -238,7 +238,7 @@ const BASE64_DECODE_PATTERN =
 const EVAL_EXEC_PATTERN =
   /\b(?:eval\s*\(|new\s+Function\s*\(|child_process|execSync\s*\(|exec\s*\(|spawn\s*\(|node\s+-e|bash\s+-c|sh\s+-c|powershell(?:\.exe)?)\b/i;
 const NETWORK_EXFIL_PATTERN =
-  /\b(?:curl|wget|Invoke-WebRequest|iwr|fetch|XMLHttpRequest|https?\.request)\b/i;
+  /\b(?:curl|wget|Invoke-WebRequest|iwr|XMLHttpRequest|https?\.request)\b|\bfetch\s*\(/i;
 const CREDENTIAL_SOURCE_PATTERN =
   /\b(?:gh\s+auth\s+token|GITHUB_TOKEN|NPM_TOKEN|NODE_AUTH_TOKEN|\.npmrc|_authToken|npm\s+token|\.aws\/credentials|process\.env|secrets\.)\b/i;
 const PERSISTENCE_PATTERN =

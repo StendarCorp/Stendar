@@ -26,18 +26,18 @@ const plantedToken = () =>
 
 const allowMarker = ['gitleaks', 'allow'].join(':');
 
-interface Finding {
+export interface Finding {
   readonly RuleID: string;
   readonly File: string;
   readonly StartLine: number;
 }
 
-interface Scanner {
+export interface Scanner {
   readonly gitleaks: string;
   readonly config: string;
 }
 
-interface Scratch {
+export interface Scratch {
   readonly tree: string;
   readonly report: string;
 }
@@ -52,7 +52,7 @@ const isFinding = (value: unknown): value is Finding =>
   'StartLine' in value &&
   typeof value.StartLine === 'number';
 
-function scanDirectory({ gitleaks, config, tree, report }: Scanner & Scratch): Finding[] {
+export function scanDirectory({ gitleaks, config, tree, report }: Scanner & Scratch): Finding[] {
   const scan = spawnSync(
     gitleaks,
     [
@@ -80,7 +80,7 @@ function scanDirectory({ gitleaks, config, tree, report }: Scanner & Scratch): F
   return findings;
 }
 
-function inScratch<T>(prefix: string, scan: (scratch: Scratch) => T): T {
+export function inScratch<T>(prefix: string, scan: (scratch: Scratch) => T): T {
   const work = mkdtempSync(join(tmpdir(), prefix));
   try {
     return scan({ tree: join(work, 'tree'), report: join(work, 'report.json') });
