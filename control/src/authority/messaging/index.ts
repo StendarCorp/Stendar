@@ -281,6 +281,7 @@ export interface TelegramChannel extends MessagingChannelRecord {
 
 export const MAXIMUM_OPEN_PAIRED_PHONES = 8;
 export const PAIRED_PHONE_PAIRING_LIFETIME_MILLISECONDS = 600_000;
+export const RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS = 5_000;
 export const PairedPhoneNameSchema = z
   .string()
   .min(1)

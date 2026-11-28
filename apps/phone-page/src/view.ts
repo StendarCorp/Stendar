@@ -1,7 +1,8 @@
-import type {
-  DecisionMaterial,
-  PhoneDecisionOutcomes,
-  WaitingProposalSummary,
+import {
+  TERMINAL_CODE_ATTEMPTS,
+  type DecisionMaterial,
+  type PhoneDecisionOutcomes,
+  type WaitingProposalSummary,
 } from '@stendar/paired-phone-protocol';
 
 import type { LinkStatus } from './paired-link.js';
@@ -317,7 +318,7 @@ const pairingFailure: Readonly<Record<PairingFailure | 'not-stored', () => reado
   'handshake-failed': () => [paragraph('Stendar did not prove that it made this link.')],
   'wrong-code': () => [
     paragraph(
-      'The phone sent a wrong code 3 times, so Stendar ended the pairing and stored no phone.',
+      `The phone sent a wrong code ${String(TERMINAL_CODE_ATTEMPTS)} times, so Stendar ended the pairing and stored no phone.`,
     ),
   ],
   'no-answer': () => [paragraph('Stendar did not answer the pairing.')],

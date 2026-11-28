@@ -15,6 +15,7 @@ import {
   RELAY_PAIRING_CANCEL_OPERATION,
   RELAY_PAIRING_READ_OPERATION,
   RELAY_PAIRING_START_OPERATION,
+  RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS,
   RELAY_STATUS_READ_OPERATION,
   RelayUrlSchema,
   type MessagingChannelId,
@@ -104,7 +105,7 @@ export interface RelayRuntime {
 }
 
 const defaultPhoneName = 'Phone';
-const pairingReadMilliseconds = 1_000;
+const pairingReadMilliseconds = RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS / 5;
 const rejectedExitCode = 2;
 const protocolErrorExitCode = 3;
 const lightOnDark = '\u001b[97;40m';
@@ -431,7 +432,7 @@ const showCode = (runtime: RelayRuntime, shown: ShownCode, before: ShownCode | u
   }
   if (shown.attemptsLeft < before.attemptsLeft) {
     runtime.stderr.write(
-      `The phone sent a wrong code, ${tries(shown.attemptsLeft)}. If you did not type it, press Ctrl+C to stop pairing.\n`,
+      `The phone sent a wrong code, ${tries(shown.attemptsLeft)}. If you did not type it, press Ctrl+C. Stendar stops taking codes for this pairing within ${String(RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS / 1000)} seconds of this command stopping.\n`,
     );
   }
 };

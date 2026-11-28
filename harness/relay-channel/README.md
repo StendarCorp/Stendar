@@ -35,7 +35,7 @@ Each side pins its peer's static key:
 
 - `initiatePairingHandshake()` and `initiateHandshake()` take `responderKey`, the daemon key. When the response decrypts to another key, the phone fails with `responder-key-mismatch` and writes no completion.
 - `respondToHandshake()` takes `initiatorKey`, the phone key that the daemon pinned at pairing. A completion from another key fails with `initiator-key-mismatch`.
-- A pairing responder accepts any initiator key. Its result is a `pairing-candidate` with the phone's `initiatorKey` and the six digits, and `confirm()` returns the session.
+- A pairing responder accepts any initiator key. Its result is a `pairing-candidate` with the phone's `initiatorKey`, and `confirm()` returns the session.
 
 ## Pairing
 
@@ -60,15 +60,11 @@ The daemon must do the following:
 
 - Generate a new pairing secret with `crypto.getRandomValues()` for each pairing code, and create one pairing responder for that secret.
 - Show a new pairing code after a pairing handshake fails.
-- Store nothing about the phone until the person proves, over the session that `confirm()` returns, that they hold the phone and see the daemon's own screen. Stendar shows a random code at the terminal, and the phone sends it on that session. Comparing the six digits below is not that proof, because a person can answer that they match without looking, and whoever holds the phone derives them without seeing the terminal.
+- Store nothing about the phone until the person proves, over the session that `confirm()` returns, that they hold the phone and see the daemon's own screen. Stendar shows a random code at the terminal, and the phone sends it on that session.
 
-## Short authentication string
+## Key commitment
 
-Both sides derive six digits from the final handshake hash. The digits are HMAC-SHA-256 keyed by the handshake hash over the ASCII string `stendar-sas-v1`. The first eight bytes of the result are read as a big-endian unsigned integer, reduced modulo 1,000,000, and padded with zeros to six digits.
-
-The reduction has a modulo bias. 2^64 is 18,446,744,073,709 times 1,000,000 plus 551,616. So each value from `000000` to `551615` comes from 18,446,744,073,710 of the 2^64 inputs, and each value from `551616` to `999999` comes from one input fewer. The two probabilities differ by a factor of about 5.4 times 10^-14.
-
-The initiation payload is SHA-256 of the ASCII label `stendar-relay-channel-commitment-v1`, the initiator's static public key, and 32 random bytes. The completion payload reveals the 32 bytes. The responder fails a completion whose key and bytes do not match the commitment with `commitment-mismatch`. An initiator therefore fixes its static key before it sees the response. A man in the middle that runs one pairing handshake with each side then matches the two sets of digits with a chance of one in 1,000,000. Because a pairing responder reads one initiation, it gets one chance for each pairing code.
+The initiation payload is SHA-256 of the ASCII label `stendar-relay-channel-commitment-v1`, the initiator's static public key, and 32 random bytes. The completion payload reveals the 32 bytes. The responder fails a completion whose key and bytes do not match the commitment with `commitment-mismatch`. An initiator therefore fixes its static key before it sees the response.
 
 ## Frames
 
@@ -85,7 +81,7 @@ A handshake step refuses a frame with another version with `unsupported-version`
 
 ## Handshake steps
 
-`initiatePairingHandshake()` and `initiateHandshake()` return the initiation frame and `readResponse()`. On success, `readResponse()` returns the completion frame, the session, and the digits. `respondToHandshake()` and `readInitiation()` return the response frame and `readCompletion()`.
+`initiatePairingHandshake()` and `initiateHandshake()` return the initiation frame and `readResponse()`. On success, `readResponse()` returns the completion frame and the session. `respondToHandshake()` and `readInitiation()` return the response frame and `readCompletion()`.
 
 A step returns `{ kind: 'failed', reason }` for a frame it refuses. When an error caused the failure, the result keeps that error as `cause`. Each step reads one frame. A second call fails with `step-already-taken`, so a failed step is final and the peers start a new handshake.
 
