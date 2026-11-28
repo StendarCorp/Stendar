@@ -103,7 +103,7 @@ export function checkDocsStyle({ file, source }: DocsSource): StyleViolation[] {
     if (block.kind !== 'paragraph')
       return headingViolation({ file, line: block.line, text: proseText(block.segments) });
     if (!isUserDoc(file)) return [];
-    const length = block.segments.reduce((total, segment) => total + segment.value.length, 0);
+    const length = block.segments.reduce((total, segment) => total + [...segment.value].length, 0);
     return paragraphViolation({ file, line: block.line, length });
   });
 }

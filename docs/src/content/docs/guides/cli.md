@@ -26,7 +26,7 @@ While a daemon already runs, setup reads no passphrase. It reports `Already init
 
 Each time setup starts the daemon, it asks for an unlock passphrase twice, or, with `--automation`, reads it from `--unlock-secret-fd <fd>`, and records encrypted-file custody in the installation's configuration. The unlock passphrase decrypts the stored secrets each time the daemon starts. It is not your login passphrase and proves nothing about you.
 
-Setup warns about a weak passphrase and refuses a repeated one:
+Setup warns about a weak passphrase and refuses a login passphrase equal to the unlock passphrase:
 
 - An unlock passphrase shorter than fifteen characters or on the common-password list produces an unlock passphrase strength warning. On a terminal, setup asks whether to use it anyway. Non-interactive setup keeps it only with `--accept-unlock-passphrase` and `--automation`.
 - A login passphrase shorter than fifteen characters or on the common-password list produces a login passphrase strength warning. On a terminal, setup asks whether to use it anyway. Non-interactive setup keeps it only with `--accept-login-passphrase`.
@@ -36,10 +36,10 @@ For these answers and every other choice setup asks you to type, only what you t
 
 Non-interactive setup needs `--unlock-secret-fd` and `--automation`. It verifies the installation trust record before sending the login passphrase. The ceremony can create eight single-use recovery codes and a global approval route. Recovery codes appear once.
 
-When setup is stopped or interrupted:
+Setup does this when it stops early or gets a signal:
 
 - When setup stops after admission without enrolling, including after Ctrl-C, it cancels its enrollment attempt and stops the daemon it started, so the next run can start at once. It leaves that daemon running only when the daemon reports an enrollment that is pending, complete, or in recovery, and says so when a stop fails.
-- A SIGINT, SIGTERM, or SIGHUP at any point from the start of that daemon until enrollment completes also stops it, including while setup waits for admission or reads the enrollment state after it.
+- A SIGINT, SIGTERM, or SIGHUP at any point from the start of the daemon setup started until enrollment completes also stops that daemon, including while setup waits for admission or reads the enrollment state after it.
 - Once setup has sent the enrollment, a signal lets the enrollment finish and report, as [Answer a prompt at the terminal](#answer-a-prompt-at-the-terminal) describes.
 - A setup process killed with SIGKILL leaves its attempt pending and its daemon running for up to ten minutes.
 
@@ -100,7 +100,7 @@ The command leaves the request undecided in these cases:
 
 A create request that the runtime refuses prints the rejection as the `result` of the JSON envelope `{"requestId", "result"}` and exits `2`. Every curated command that exits non-zero prints that envelope. A successful command prints its result alone. When a name, scope, or document field looks like a credential, key, or recovery code, the rejection lists each flagged field in `fieldIssues` with the code `SECRET_MATERIAL_SHAPED`, and stderr names the field, such as `proposal.displayName`, without repeating its value.
 
-When the daemon answers `500 MALFORMED_RESPONSE` or `503 REQUEST_TIMEOUT` to a change it may already have started, the command prints `outcome-unknown` with the code, the operation ID and its idempotency key, or `null` when it has none, and exits `6`. When the connection to the daemon is lost after Stendar sent the change, the command reports it the same way with the code `CONNECTION_LOST`. The change may still complete. When the connection fails before Stendar sent the request, the command exits `4` and stderr says that the request was not sent, so it changed nothing. When Stendar cannot look up the operation before it sends the request, stderr says the same, and the command exits `4` when the connection failed and `3` otherwise.
+When the daemon answers `500 MALFORMED_RESPONSE` or `503 REQUEST_TIMEOUT` to a change it may already have started, the command prints `outcome-unknown` with the code, the operation ID and its idempotency key, or `null` when it has none, and exits `6`. When the connection to the daemon is lost after Stendar sent the change, the command reports it the same way with the code `CONNECTION_LOST`. The change may still complete. When the connection fails before Stendar sent the request, the command exits `4` and stderr says that the request was not sent, so it changed nothing. When Stendar cannot look up the operation before it sends the request, stderr says the same, and the command exits `4` when the connection failed and `3` otherwise. `stendar invoke` reports this way for any operation whose description does not name a read state effect.
 
 Check the change with the command's own list or show command that stderr names, such as `stendar emergency list`. Do not run the command again while the change may still complete: a second run can make the change twice. When the operation keeps an idempotency record, stderr also names `stendar operation-recover` with its key. An answer of `record-unknown` there does not show that the change failed.
 
@@ -111,9 +111,6 @@ Some commands name their own check or carry an ID:
 - `stendar requests decide`, `stendar connections fulfill` and `stendar connections decline` carry the request ID they acted on in `requestId`, and stderr names it.
 - `stendar recover` carries its attempt ID and names `stendar recover --receipt` as the check when it kept the client key.
 - `stendar connections add coinbase` carries the enrollment request ID it created in `requestId` when a later step loses its answer, and stderr names `stendar connections fulfill <request-id>` to finish it.
-- `stendar mcp setup`, `stendar messaging telegram connect`, `stendar messaging telegram decisions`, `stendar messaging telegram token replace` and `stendar messaging telegram disconnect` report a lost answer the same way, and the last two keep their `replace-unconfirmed` and `disconnect-unconfirmed` results; the [MCP](/guides/mcp/) and [Telegram decisions](/guides/telegram-decisions/) guides give their checks.
-- `stendar relay enable`, `stendar relay disable`, `stendar relay pair`, `stendar relay devices rename`, `stendar relay devices revoke` and `stendar relay devices decisions` report a lost answer the same way and name `stendar relay status` as the check, as the [Paired phones](/guides/paired-phones/) guide describes.
-- `stendar invoke` reports this way for any operation whose description does not name a read state effect.
 
 Stderr says to run the command again only when a second run cannot make the change twice: `stendar audit export`, `stendar recovery-codes replace` and `invalidate`, `stendar emergency self-stop`, `stendar recover` with the same recovery code, and `stendar setup`, which answers `Already initialized` when the enrollment completed. `stendar exchange plan` is not run again: a stored plan stays inert and moves no money, and running the command again stores another plan, so propose only a plan ID and digest that a command printed.
 
@@ -122,6 +119,10 @@ When the lost answer belongs to accepting a request the command created itself, 
 Check the request with `stendar requests show <request-id>`, and if it is still pending, accept it with `stendar requests decide <request-id> --accept`. The first accept can still complete for up to 2 minutes, while the request's decision challenge lives, and a request is accepted at most once.
 
 When the lost answer belonged to the accept of a credential request, in `stendar credential issue` or `stendar requests decide --accept`, the credential's secret was not printed. Stderr names `stendar requests receipt <request-id>`, which prints the exact credential ID to revoke with `stendar credential revoke <credential-id>`. While the receipt says `pending`, revoke nothing. A lost answer from an earlier step, such as the routing retry in `stendar requests decide --accept`, or from the accept of a request that issues no credential, names only the request check.
+
+`stendar mcp setup`, `stendar messaging telegram connect`, `stendar messaging telegram decisions`, `stendar messaging telegram token replace` and `stendar messaging telegram disconnect` report a lost answer the same way, and the last two keep their `replace-unconfirmed` and `disconnect-unconfirmed` results; the [MCP](/guides/mcp/) and [Telegram decisions](/guides/telegram-decisions/) guides give their checks.
+
+`stendar relay enable`, `stendar relay disable`, `stendar relay pair`, `stendar relay devices rename`, `stendar relay devices revoke` and `stendar relay devices decisions` report a lost answer the same way and name `stendar relay status` as the check, as the [Paired phones](/guides/paired-phones/) guide describes.
 
 A command can fail at a later step after an earlier step changed state. Then a failed lookup or an unsent request says that this step changed nothing, not the whole command. When the earlier step made a request or a credential, as when `stendar credential issue` created its request and then could not accept it, stderr says that the change stays in place and names its check, and `command-failed` carries the request's `requestId`. Do not run that command again, because the earlier change is already made.
 

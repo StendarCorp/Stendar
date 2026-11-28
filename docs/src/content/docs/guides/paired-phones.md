@@ -94,7 +94,7 @@ A pairing that ends another way prints `{"kind":"pairing-ended","pairingId","rea
 
 A pairing fails when the phone sends anything but a code entry, leaves the relay, does not open its own mailbox in time, or the daemon could not read its own storage to finish the pairing. When the daemon had already stored the phone, a failed pairing revokes it. So does a daemon that stops in the middle of a pairing. If the revoke fails while the command is still running, the reason is `phone_kept`, and the command tells you to run `stendar relay devices list` and revoke the phone by its name. A daemon that stops cannot report a failed revoke, so after one, check `stendar relay devices list` too.
 
-Each of these exits `2`. Run `stendar relay pair` again.
+Each `pairing-expired` and `pairing-ended` result exits `2`. Run `stendar relay pair` again.
 
 The start exits `2` with `relay_disabled` while the relay is off, `too_many_phones` when 8 phones are already paired, and `custody_unavailable` when custody cannot hold the relay's static key.
 

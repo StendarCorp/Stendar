@@ -135,8 +135,7 @@ At a terminal, each unbounded limit needs its own typed phrase unless you pass i
 
 These commands show no terms in the following cases:
 
-- `stendar requests decide <id> --accept` needs a terminal for a standing authorization, because the agent may have written the request itself. Without one, the command shows no terms, says that a person must accept it at a terminal, exits `2` with `requests-decide-declined`, and leaves the request undecided, even when you pass `--confirm-no-*` flags.
-- Stderr must be on the terminal too. When it is piped or redirected, the command shows no terms, says that the terms are shown only on a terminal, exits `2`, and leaves the request undecided.
+- `stendar requests decide <id> --accept` needs a terminal for a standing authorization, because the agent may have written the request itself. Without one, the command shows no terms, says that a person must accept it at a terminal, exits `2` with `requests-decide-declined`, and leaves the request undecided, even when you pass `--confirm-no-*` flags. Stderr must be on the terminal too. When it is piped or redirected, the command shows no terms, says that the terms are shown only on a terminal, exits `2`, and leaves the request undecided.
 - `stendar standing-authorizations request` at a terminal also needs stderr on the terminal. When it is piped or redirected, the command shows no terms, says that the terms are shown only on a terminal, exits `2`, and creates no request.
 - When typed input keeps arriving for a full second, with no pause of 50 milliseconds, before the terms or the prompt appear, both commands show neither, say that typed input kept arriving, print `command-failed` with `STANDING_AUTHORIZATION_DECLINED`, and exit `2`. `requests decide` leaves the request undecided, and `standing-authorizations request` creates no request.
 

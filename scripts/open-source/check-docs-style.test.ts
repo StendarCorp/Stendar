@@ -141,18 +141,25 @@ describe('docs style: a user documentation paragraph holds at most 1,200 charact
     ).toEqual([
       {
         line: 3,
-        message: matching.stringContaining('paragraph has 1201 characters, more than the 1200'),
+        message: matching.stringContaining(
+          'paragraph has 1201 characters, more than the 1200 a user documentation paragraph may hold; split it into shorter paragraphs, steps, a list or a table',
+        ),
       },
     ]);
   });
 
-  it('counts inline code and accepts a paragraph of exactly 1,200 characters', () => {
-    expect(
-      violationsIn(
-        'README.md',
-        `${letters(1190)} \`${letters(10)}\`\n\n${letters(1190)} \`${letters(9)}\`\n`,
-      ),
-    ).toEqual([{ line: 1, message: matching.stringContaining('paragraph has 1201 characters') }]);
+  it('accepts a paragraph of exactly 1,200 characters', () => {
+    expect(violationsIn('README.md', `${letters(1200)}\n`)).toEqual([]);
+  });
+
+  it('counts the characters of inline code in a paragraph', () => {
+    expect(violationsIn('README.md', `${letters(1190)} \`${letters(10)}\`\n`)).toEqual([
+      { line: 1, message: matching.stringContaining('paragraph has 1201 characters') },
+    ]);
+  });
+
+  it('counts a character outside the basic plane once', () => {
+    expect(violationsIn('README.md', `${'\u{1F512}'.repeat(1200)}\n`)).toEqual([]);
   });
 
   it('measures each list item on its own', () => {
