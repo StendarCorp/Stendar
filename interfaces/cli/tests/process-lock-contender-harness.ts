@@ -6,8 +6,7 @@ class ContenderHeld extends Error {}
 const lockPath = process.env.STENDAR_CONTENDER_LOCK;
 const attempts = Number(process.env.STENDAR_CONTENDER_ATTEMPTS);
 if (lockPath === undefined || lockPath === '' || !Number.isSafeInteger(attempts) || attempts < 1) {
-  process.stderr.write('STENDAR_CONTENDER_LOCK and STENDAR_CONTENDER_ATTEMPTS are required\n');
-  process.exit(2);
+  throw new Error('STENDAR_CONTENDER_LOCK and STENDAR_CONTENDER_ATTEMPTS are required');
 }
 
 const tally = { held: 0, busy: 0, unreadable: 0, other: 0 };

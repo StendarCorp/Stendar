@@ -27,6 +27,7 @@ import {
 import { matching } from '../../../tests/matchers.js';
 
 const harness = fileURLToPath(new URL('./type-ahead-pty-harness.ts', import.meta.url));
+const streamCadenceHarness = fileURLToPath(new URL('./stream-cadence-harness.ts', import.meta.url));
 const standingPrompt = 'Accept this standing authorization? Type yes to continue: ';
 const runBoundMilliseconds = 15_000;
 const testBoundMilliseconds = Number(harnessTestBound(runBoundMilliseconds));
@@ -489,8 +490,8 @@ describe('the real-terminal driver', () => {
       let blocked = false;
 
       const run = await runHarnessAtTerminal({
-        harness,
-        args: (reportPath) => ['stream-cadence', reportPath],
+        harness: streamCadenceHarness,
+        args: (reportPath) => [reportPath],
         boundMilliseconds: runBoundMilliseconds,
         streamed: { text: 'yes\r', everyMilliseconds: ptyStreamIntervalMilliseconds },
         onTranscript: (transcript, type) => {

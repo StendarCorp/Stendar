@@ -61,4 +61,3 @@ const results = async () => {
 };
 
 writeFileSync(report, JSON.stringify(await results()));
-process.exit(0);
