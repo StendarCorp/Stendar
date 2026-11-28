@@ -1,6 +1,6 @@
-# Quick Start walkthrough
+# Quick start walkthrough
 
-A new user follows the Quick Start page in `docs/src/content/docs/getting-started/index.md` from an unpacked release tarball to a checked installation: install, PATH, setup at a terminal, a daemon restart, an AI client, and doctor.
+A new user follows the Quick start page in `docs/src/content/docs/getting-started/index.md` from an unpacked release tarball to a checked installation: install, PATH, setup at a terminal, a daemon restart, an AI client, and doctor.
 
 ## Sub-features
 
@@ -15,7 +15,7 @@ A new user follows the Quick Start page in `docs/src/content/docs/getting-starte
 
 ## How to get to it (user POV)
 
-Follow the Quick Start page. On Linux it runs:
+Follow the Quick start page. On Linux it runs:
 
 ```bash
 tar -xzf stendar-<version>-linux-x64.tar.gz

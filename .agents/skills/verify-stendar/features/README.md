@@ -12,7 +12,7 @@ This map lists the user-observable end states that `verify-stendar` proves witho
 - [Release install and uninstall](release-install.md)
 - [AI client setup](mcp-setup.md)
 - [Remote agent endpoint](mcp-remote.md)
-- [Quick Start walkthrough](quick-start.md)
+- [Quick start walkthrough](quick-start.md)
 - [Deterministic-venue exchange lifecycle](exchange-lifecycle.md)
 - [Telegram messaging channel](messaging-decision.md)
 - [Paired phone through a relay](paired-phone.md)

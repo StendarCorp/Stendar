@@ -1,6 +1,7 @@
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfmFromMarkdown } from 'mdast-util-gfm';
 import { gfm } from 'micromark-extension-gfm';
+import { isMap, isScalar, LineCounter, parseDocument } from 'yaml';
 
 type MarkdownRoot = ReturnType<typeof fromMarkdown>;
 type MarkdownNode = MarkdownRoot | MarkdownRoot['children'][number];
@@ -101,32 +102,54 @@ export function markdownCode(source: string): MarkdownCode[] {
 }
 
 export interface MarkdownSegment {
-  readonly code: boolean;
+  readonly kind: 'text' | 'code';
   readonly value: string;
 }
 
 export interface MarkdownProse {
-  readonly kind: 'heading' | 'paragraph';
+  readonly kind: 'title' | 'heading' | 'paragraph';
   readonly line: number;
   readonly segments: readonly MarkdownSegment[];
 }
 
-const frontMatterBlock = /^---\r?\n[\s\S]*?\r?\n---(?=\r?\n|$)/u;
+const frontMatterBlock = /^---(?:\r\n|\r|\n)([\s\S]*?)(?:\r\n|\r|\n)---(?=\r\n|\r|\n|$)/u;
 
 function withoutFrontMatter(source: string): string {
   return source.replace(frontMatterBlock, (block) => block.replace(/[^\r\n]/gu, ''));
 }
 
+function frontMatterTitle(source: string): MarkdownProse[] {
+  const body = frontMatterBlock.exec(source)?.[1];
+  if (body === undefined) return [];
+  const lineCounter = new LineCounter();
+  const document = parseDocument(body.replace(/\r\n?/gu, '\n'), { lineCounter });
+  if (!isMap(document.contents)) return [];
+  const pair = document.contents.items.find(
+    (item) => isScalar(item.key) && item.key.value === 'title',
+  );
+  if (pair === undefined || !isScalar(pair.key) || !isScalar(pair.value)) return [];
+  const value = pair.value.value;
+  if (typeof value !== 'string' || pair.key.range === undefined || pair.key.range === null)
+    return [];
+  return [
+    {
+      kind: 'title',
+      line: lineCounter.linePos(pair.key.range[0]).line + 1,
+      segments: [{ kind: 'text', value }],
+    },
+  ];
+}
+
 function segmentsOf(node: MarkdownNode): MarkdownSegment[] {
-  if (node.type === 'inlineCode') return [{ code: true, value: node.value }];
-  if (node.type === 'text') return [{ code: false, value: node.value }];
-  if (node.type === 'break') return [{ code: false, value: ' ' }];
+  if (node.type === 'inlineCode') return [{ kind: 'code', value: node.value }];
+  if (node.type === 'text') return [{ kind: 'text', value: node.value }];
+  if (node.type === 'break') return [{ kind: 'text', value: ' ' }];
   if ('children' in node) return node.children.flatMap(segmentsOf);
   return [];
 }
 
 export function markdownProse(source: string): MarkdownProse[] {
-  const prose: MarkdownProse[] = [];
+  const prose = frontMatterTitle(source);
   visit(parse(withoutFrontMatter(source)), (node) => {
     if (node.type === 'heading' || node.type === 'paragraph')
       prose.push({
