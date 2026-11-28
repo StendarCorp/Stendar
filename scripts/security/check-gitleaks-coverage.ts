@@ -17,6 +17,8 @@ import { dirname, join, relative } from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 
+import { pictureChunks, pngContents } from './png-chunks.ts';
+
 export const skippedByGitleaks = ['.gitleaks.toml', 'pnpm-lock.yaml'];
 
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
@@ -160,40 +162,91 @@ export const findSecretProblems = (findings: readonly Finding[]): string[] =>
       `${finding.File} line ${finding.StartLine} holds a ${finding.RuleID} finding. Remove the secret, or list a synthetic test value as a scanner fixture in scripts/security/secret-path-policy.json`,
   );
 
+function findingsInBytes({
+  gitleaks,
+  config,
+  contents,
+  what,
+}: Scanner & { readonly contents: Buffer; readonly what: string }): readonly Finding[] {
+  const scan = scanTrackedFiles({
+    gitleaks,
+    config,
+    files: ['scanned.txt'],
+    read: () => contents,
+  });
+  if (scan.unread.length) {
+    throw new Error(
+      `gitleaks did not read ${what} in two scans, so this check cannot tell whether it holds a secret`,
+    );
+  }
+  return scan.findings;
+}
+
 export function findLockfileFindings({
   gitleaks,
   config,
   contents,
 }: Scanner & { readonly contents: Buffer }): string[] {
-  const scan = scanTrackedFiles({
-    gitleaks,
-    config,
-    files: ['lockfile.txt'],
-    read: () => contents,
-  });
-  if (scan.unread.length) {
-    throw new Error(
-      'gitleaks did not read the lockfile in two scans, so this check cannot tell whether it holds a secret',
-    );
-  }
-  return scan.findings.map(
+  return findingsInBytes({ gitleaks, config, contents, what: 'the lockfile' }).map(
     (finding) =>
       `pnpm-lock.yaml line ${finding.StartLine} holds a ${finding.RuleID} finding, which the default gitleaks allowlist hides. Remove the secret from the lockfile`,
   );
 }
 
-export function findCoverageProblems(
+export function findPictureFindings({
+  gitleaks,
+  config,
+  file,
+  contents,
+}: Scanner & { readonly file: string; readonly contents: Buffer }): string[] {
+  return findingsInBytes({ gitleaks, config, contents, what: file }).map(
+    (finding) =>
+      `${file} holds a ${finding.RuleID} finding in its raw bytes, which gitleaks skips by its name. Remove the secret from the image`,
+  );
+}
+
+export const unreadPictures = (
   unread: readonly string[],
-  files: readonly string[],
-): string[] {
+  read: (file: string) => Buffer,
+): string[] => unread.filter((file) => pngContents(read(file)).kind === 'picture-only');
+
+const listed = (items: readonly string[]): string =>
+  items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
+
+function unreadProblems(file: string, read: (file: string) => Buffer): string[] {
+  const contents = pngContents(read(file));
+  switch (contents.kind) {
+    case 'picture-only':
+      return [];
+    case 'other-chunks':
+      return [
+        `${file} is a PNG that gitleaks does not read, and its ${listed(contents.chunks)} chunks can hold text that no scan sees. Keep only its ${listed(pictureChunks)} chunks, for example by exporting the image again without metadata`,
+      ];
+    case 'malformed':
+      return [
+        `${file} starts like a PNG that gitleaks does not read, but its chunks do not form a plain PNG with one 13-byte IHDR first, four-letter types, valid checksums and an empty IEND at the end, so bytes in it can hide from every scan. Export the image again as a plain PNG`,
+      ];
+    case 'not-png':
+      return [
+        `gitleaks read ${file} in neither of two scans. If gitleaks' default allowlist skips its name, rename or remove the file, or commit an image as a PNG that holds only picture chunks. Otherwise check that the file is readable and that the open-file limit is not exhausted`,
+      ];
+  }
+}
+
+export function findCoverageProblems({
+  unread,
+  files,
+  read,
+}: {
+  readonly unread: readonly string[];
+  readonly files: readonly string[];
+  readonly read: (file: string) => Buffer;
+}): string[] {
   const tracked = new Set(files);
   return [
     ...unread
       .filter((file) => !skippedByGitleaks.includes(file))
-      .map(
-        (file) =>
-          `gitleaks read ${file} in neither of two scans. If gitleaks' default allowlist skips its name, rename or remove the file. Otherwise check that the file is readable and that the open-file limit is not exhausted`,
-      ),
+      .flatMap((file) => unreadProblems(file, read)),
     ...skippedByGitleaks
       .filter((file) => tracked.has(file) && !unread.includes(file))
       .map(
@@ -219,7 +272,10 @@ function main(): number {
       ? Buffer.from(readlinkSync(join(root, file)))
       : readFileSync(join(root, file));
   const { unread, findings } = scanTrackedFiles({ gitleaks, config, files, read });
-  const treeProblems = [...findCoverageProblems(unread, files), ...findSecretProblems(findings)];
+  const treeProblems = [
+    ...findCoverageProblems({ unread, files, read }),
+    ...findSecretProblems(findings),
+  ];
   for (const problem of treeProblems) process.stderr.write(`${problem}.\n`);
   const lockfileProblems = findLockfileFindings({
     gitleaks,
@@ -227,7 +283,11 @@ function main(): number {
     contents: read('pnpm-lock.yaml'),
   });
   for (const problem of lockfileProblems) process.stderr.write(`${problem}.\n`);
-  return treeProblems.length || lockfileProblems.length ? 1 : 0;
+  const pictureProblems = unreadPictures(unread, read).flatMap((file) =>
+    findPictureFindings({ gitleaks, config, file, contents: read(file) }),
+  );
+  for (const problem of pictureProblems) process.stderr.write(`${problem}.\n`);
+  return treeProblems.length || lockfileProblems.length || pictureProblems.length ? 1 : 0;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
