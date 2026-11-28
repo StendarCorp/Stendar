@@ -88,8 +88,28 @@ const rejected = [
     "import { Effect } from 'effect';\nexport const later = Effect.tryPromise(() => Promise.resolve(1)).pipe(\n  Effect.catch((cause) => Effect.die(cause)),\n);\n",
   ],
   [
-    'Effect.tryPromise piped into Effect.orDieWith',
-    "import { Effect } from 'effect';\nexport const later = Effect.tryPromise(() => Promise.resolve(1)).pipe(\n  Effect.orDieWith((cause) => cause),\n);\n",
+    'Effect.tryPromise caught into Cause.die',
+    "import { Cause, Effect } from 'effect';\nexport const later = Effect.tryPromise(() => Promise.resolve(1)).pipe(\n  Effect.catchCause((cause) => Effect.failCause(Cause.die(cause))),\n);\n",
+  ],
+  [
+    'Effect.tryPromise with a catch that throws',
+    "import { Effect } from 'effect';\nexport const later = Effect.tryPromise({\n  try: () => Promise.resolve(1),\n  catch: (cause) => {\n    throw cause;\n  },\n});\n",
+  ],
+  [
+    'tryPromise and orDie imported by name from effect/Effect',
+    "import { orDie, tryPromise } from 'effect/Effect';\nexport const later = tryPromise(() => Promise.resolve(1)).pipe(orDie);\n",
+  ],
+  [
+    'tryPromise destructured from Effect',
+    "import { Effect } from 'effect';\nconst { tryPromise } = Effect;\nexport const later = tryPromise(() => Promise.resolve(1)).pipe(Effect.orDie);\n",
+  ],
+  [
+    'Effect.orDie held under another name',
+    "import { Effect } from 'effect';\nconst toDefect = Effect.orDie;\nexport const later = Effect.tryPromise(() => Promise.resolve(1)).pipe(toDefect);\n",
+  ],
+  [
+    'Effect.tryPromise given to pipe from effect/Function under another name',
+    "import { Effect } from 'effect';\nimport { pipe as then } from 'effect/Function';\nexport const later = then(Effect.tryPromise(() => Promise.resolve(1)), Effect.orDie);\n",
   ],
 ] as const;
 
@@ -106,6 +126,10 @@ const accepted = [
   [
     'a typed failure from Effect.tryPromise caught into a value',
     "import { Effect } from 'effect';\nclass ReadFailed extends Error {}\nexport const later = Effect.tryPromise({\n  try: () => Promise.resolve(1),\n  catch: () => new ReadFailed('read failed'),\n}).pipe(Effect.catch(() => Effect.succeed(0)));\n",
+  ],
+  [
+    'a typed read whose later step dies on an unrelated invariant',
+    "import { Effect } from 'effect';\nclass ReadFailed extends Error {}\nexport const later = Effect.tryPromise({\n  try: () => Promise.resolve('text'),\n  catch: () => new ReadFailed('read failed'),\n}).pipe(Effect.flatMap((text) => (text.length > 0 ? Effect.succeed(text) : Effect.die(new Error('empty')))));\n",
   ],
   [
     'a rejection named as a bug through the shared route',
@@ -130,7 +154,7 @@ describe('integration: work that can fail never runs through Effect.promise', ()
     expect(result.hits, result.output).toBe(0);
   });
 
-  it('lets only its listed owner turn a rejection into a defect, and that owner still does', () => {
+  it('refuses the code of its one listed owner in any other file', () => {
     const owner = readFileSync(join(repositoryRoot, 'control/src/resources/rejection.ts'), 'utf8');
 
     const result = lintSource(owner);

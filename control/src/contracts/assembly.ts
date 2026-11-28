@@ -691,10 +691,6 @@ const reject = (input: {
     trace: input.trace,
   });
 
-export type RecordVersionObserver = (
-  record: DurableRecordReference,
-) => Promise<number | RecordVersion>;
-
 export type DisclosureProfileBuilder = (
   output: unknown,
   principal: VerifiedPrincipalContext,
@@ -719,11 +715,12 @@ export interface OperationDispatcher extends InvocationDispatcher {
     operationId: string,
     principal: VerifiedPrincipalContext,
   ) => PublishedOperationContract | undefined;
-  readonly waitForRecordVersion: (input: {
+  readonly waitForRecordVersion: <E>(input: {
     readonly record: DurableRecordReference;
     readonly lastObservedVersion: RecordVersion;
     readonly durationMs: number;
-  }) => Effect.Effect<RecordVersionWaitResult>;
+    readonly observe: Effect.Effect<number | RecordVersion, E>;
+  }) => Effect.Effect<RecordVersionWaitResult, E>;
   readonly invocationExecutionShape: (
     operation: OperationReference,
     principal: VerifiedPrincipalContext,
@@ -786,7 +783,6 @@ const asVersion = (value: number | RecordVersion): RecordVersion =>
 
 export const makeOperationDispatcher = (input: {
   readonly registry: OperationRegistry;
-  readonly recordVersionObservers?: Readonly<Record<string, RecordVersionObserver>>;
   readonly waitPollIntervalMs?: number;
   readonly diagnosticReference?: () => string;
   readonly now?: () => number;
@@ -1176,46 +1172,37 @@ export const makeOperationDispatcher = (input: {
       );
     });
 
-  const waitForRecordVersion = (waitInput: {
+  const waitForRecordVersion = <E>(waitInput: {
     readonly record: DurableRecordReference;
     readonly lastObservedVersion: RecordVersion;
     readonly durationMs: number;
-  }): Effect.Effect<RecordVersionWaitResult> =>
-    defectOnRejection(async (): Promise<RecordVersionWaitResult> => {
-      const observer = input.recordVersionObservers?.[waitInput.record.recordType];
-      if (observer === undefined) {
-        throw new Error(`record owner is not registered: ${waitInput.record.recordType}`);
-      }
+    readonly observe: Effect.Effect<number | RecordVersion, E>;
+  }): Effect.Effect<RecordVersionWaitResult, E> =>
+    Effect.gen(function* () {
+      const last = waitInput.lastObservedVersion.value;
+      const observed = Effect.flatMap(waitInput.observe, (value) => {
+        const version = asVersion(value);
+        return version.value < last
+          ? Effect.die(new Error('record version observer returned a regressed version'))
+          : Effect.succeed(version);
+      });
       const startedAt = Date.now();
       const interval = input.waitPollIntervalMs ?? 10;
-      let current = asVersion(await observer(waitInput.record));
-      if (current.value < waitInput.lastObservedVersion.value) {
-        throw new Error('record version observer returned a regressed version');
+      let current = yield* observed;
+      while (current.value <= last && Date.now() - startedAt < waitInput.durationMs) {
+        yield* Effect.sleep(Math.min(interval, waitInput.durationMs));
+        current = yield* observed;
       }
-      while (
-        current.value <= waitInput.lastObservedVersion.value &&
-        Date.now() - startedAt < waitInput.durationMs
-      ) {
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, Math.min(interval, waitInput.durationMs));
-        });
-        current = asVersion(await observer(waitInput.record));
-        if (current.value < waitInput.lastObservedVersion.value) {
-          throw new Error('record version observer returned a regressed version');
-        }
-      }
-      return current.value > waitInput.lastObservedVersion.value
-        ? {
-            kind: 'record-changed',
-            record: waitInput.record,
-            version: current,
-          }
-        : {
-            kind: 'record-unchanged',
-            record: waitInput.record,
-            version: current,
-            continuationAfterMs: waitInput.durationMs,
-          };
+      const result: RecordVersionWaitResult =
+        current.value > last
+          ? { kind: 'record-changed', record: waitInput.record, version: current }
+          : {
+              kind: 'record-unchanged',
+              record: waitInput.record,
+              version: current,
+              continuationAfterMs: waitInput.durationMs,
+            };
+      return result;
     });
 
   const invocationExecutionShape = (

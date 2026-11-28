@@ -25,7 +25,7 @@ import {
   type ListedCredential,
 } from './listed-credentials.js';
 import { integrationExitCodes } from './execute.js';
-import { localWork } from './local-work.js';
+import { localWork, LocalWorkFailed } from './local-work.js';
 import {
   challengeLifetimeText,
   credentialReceiptSteps,
@@ -317,11 +317,13 @@ export const withCredentialStore = <Store extends CredentialStore>(
       const store = yield* Effect.acquireRelease(Effect.sync(makeStore), (held) =>
         localWork('Releasing the credential file lock', () => held.close()).pipe(
           Effect.catch((failed) =>
-            Effect.sync(() => {
-              runtime.stderr.write(
-                `${failed.message}. The lock file may remain at ${setupLockPath(subject.credentialFile)}. If a later stendar mcp command reports that another one is running, remove that file after confirming none is.\n`,
-              );
-            }),
+            failed instanceof LocalWorkFailed
+              ? Effect.sync(() => {
+                  runtime.stderr.write(
+                    `${failed.message}. The lock file may remain at ${setupLockPath(subject.credentialFile)}. A later stendar mcp command takes it over once this process exits, if it can remove the file. If one reports that another is running, remove that file after confirming none is.\n`,
+                  );
+                })
+              : Effect.die(failed),
           ),
         ),
       );

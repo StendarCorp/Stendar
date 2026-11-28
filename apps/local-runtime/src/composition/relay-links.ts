@@ -588,15 +588,24 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         logWarning('the relay admission secret is missing from custody; run stendar relay enable');
         return null;
       }
-      const registration = yield* defectOnRejection(() =>
+      const registration = yield* Effect.tryPromise(() =>
         createRelayRegistration({
           role: 'runtime',
           token: input.token,
           peerTokenHash: input.peerTokenHash,
           ...(admission.kind === 'held' ? { admission: admission.value } : {}),
         }),
+      ).pipe(
+        Effect.catch(() =>
+          Effect.sync(() => {
+            logWarning(
+              'the relay admission secret in custody is not a valid admission; run stendar relay enable',
+            );
+            return null;
+          }),
+        ),
       );
-      return JSON.stringify(registration);
+      return registration === null ? null : JSON.stringify(registration);
     }).pipe(
       Effect.catchTag('ResourceUnavailable', (error) =>
         Effect.sync(() => {

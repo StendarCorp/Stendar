@@ -76,21 +76,45 @@ const typedRoute =
 
 const message = `Effect.promise turns a rejected promise into a defect, so a failed read, lock or input ends the command with a raw stack. ${typedRoute}`;
 
-const defectMessage = `Effect.tryPromise followed by orDie or die turns the rejection back into a defect, the same raw stack that Effect.promise gives. ${typedRoute}`;
+const defectMessage = `Effect.tryPromise followed by orDie, a die in its catch, or a throwing catch turns the rejection back into a defect, the same raw stack that Effect.promise gives. ${typedRoute}`;
 
-const defectMembers: ReadonlySet<unknown> = new Set(['orDie', 'orDieWith', 'die', 'dieMessage']);
-
-const effectMember = (
+const effectFunction = (
   node: Node | null | undefined,
   names: ReadonlySet<unknown>,
   sourceCode: SourceCode,
-): node is NodeOf<'MemberExpression'> => {
+  seen: Set<Node> = new Set(),
+): boolean => {
   const current = unwrapped(node);
-  return (
-    current?.type === 'MemberExpression' &&
-    names.has(memberName(current, sourceCode)) &&
-    effectNamespace(current.object, sourceCode)
-  );
+  if (!current || seen.has(current)) return false;
+  seen.add(current);
+  if (current.type === 'MemberExpression')
+    return (
+      names.has(memberName(current, sourceCode)) && effectNamespace(current.object, sourceCode)
+    );
+  if (current.type !== 'Identifier') return false;
+  const definition = binding(current, sourceCode)?.defs[0];
+  if (definition?.type === 'ImportBinding') {
+    const specifier = definition.node;
+    return (
+      importedFrom(definition) === 'effect/Effect' &&
+      specifier.type === 'ImportSpecifier' &&
+      names.has(specifierName(specifier.imported))
+    );
+  }
+  if (definition?.type !== 'Variable' || definition.node.type !== 'VariableDeclarator')
+    return false;
+  const declarator = definition.node;
+  if (declarator.id.type === 'Identifier')
+    return effectFunction(declarator.init, names, sourceCode, seen);
+  if (declarator.id.type !== 'ObjectPattern' || !effectNamespace(declarator.init, sourceCode))
+    return false;
+  return declarator.id.properties.some((property) => {
+    if (property.type !== 'Property' || property.computed) return false;
+    const key = property.key.type === 'Identifier' ? property.key.name : nameOrValue(property.key);
+    const value =
+      property.value.type === 'AssignmentPattern' ? property.value.left : property.value;
+    return names.has(key) && value.type === 'Identifier' && value.name === current.name;
+  });
 };
 
 const childNodes = (node: Node): Node[] =>
@@ -103,20 +127,83 @@ const childNodes = (node: Node): Node[] =>
     );
   });
 
-const mentionsDefect = (node: Node, sourceCode: SourceCode): boolean =>
-  effectMember(node, defectMembers, sourceCode) ||
-  childNodes(node).some((child) => mentionsDefect(child, sourceCode));
+const descendants = (node: Node, holds: (child: Node) => boolean): boolean =>
+  holds(node) || childNodes(node).some((child) => descendants(child, holds));
+
+const orDieNames: ReadonlySet<unknown> = new Set(['orDie']);
+const dieNames: ReadonlySet<unknown> = new Set(['die']);
+const tryPromiseNames: ReadonlySet<unknown> = new Set(['tryPromise']);
+const causeSources: ReadonlySet<unknown> = new Set(['effect', 'effect/Cause']);
+const pipeSources: ReadonlySet<unknown> = new Set(['effect', 'effect/Function']);
+
+const causeDie = (node: Node, sourceCode: SourceCode): boolean => {
+  if (node.type !== 'MemberExpression' || memberName(node, sourceCode) !== 'die') return false;
+  const object = unwrapped(node.object);
+  if (object?.type !== 'Identifier') return false;
+  const definition = binding(object, sourceCode)?.defs[0];
+  if (definition?.type !== 'ImportBinding' || !causeSources.has(importedFrom(definition)))
+    return false;
+  const specifier = definition.node;
+  return specifier.type === 'ImportSpecifier'
+    ? specifierName(specifier.imported) === 'Cause'
+    : importedFrom(definition) === 'effect/Cause';
+};
+
+const dies = (node: Node, sourceCode: SourceCode): boolean =>
+  descendants(
+    node,
+    (child) => effectFunction(child, dieNames, sourceCode) || causeDie(child, sourceCode),
+  );
+
+const calleeName = (node: Node | null | undefined, sourceCode: SourceCode): unknown => {
+  const current = unwrapped(node);
+  if (current?.type === 'MemberExpression') return memberName(current, sourceCode);
+  if (current?.type !== 'Identifier') return undefined;
+  const definition = binding(current, sourceCode)?.defs[0];
+  return definition?.type === 'ImportBinding' && definition.node.type === 'ImportSpecifier'
+    ? specifierName(definition.node.imported)
+    : current.name;
+};
+
+const defectStep = (step: Node, sourceCode: SourceCode): boolean => {
+  if (effectFunction(step, orDieNames, sourceCode)) return true;
+  const current = unwrapped(step);
+  if (current?.type !== 'CallExpression') return false;
+  const name = calleeName(current.callee, sourceCode);
+  return (
+    typeof name === 'string' &&
+    name.startsWith('catch') &&
+    current.arguments.some((argument) => dies(argument, sourceCode))
+  );
+};
 
 const pipeFunction = (node: Node | null | undefined, sourceCode: SourceCode): boolean => {
   const current = unwrapped(node);
-  if (current?.type !== 'Identifier' || current.name !== 'pipe') return false;
+  if (current?.type !== 'Identifier') return false;
   const definition = binding(current, sourceCode)?.defs[0];
-  return definition?.type === 'ImportBinding' && importedFrom(definition) === 'effect';
+  return (
+    definition?.type === 'ImportBinding' &&
+    pipeSources.has(importedFrom(definition)) &&
+    definition.node.type === 'ImportSpecifier' &&
+    specifierName(definition.node.imported) === 'pipe'
+  );
 };
 
-const tryPromiseMembers: ReadonlySet<unknown> = new Set(['tryPromise']);
+const throwsFromCatch = (call: NodeOf<'CallExpression'>): boolean => {
+  const options = unwrapped(call.arguments[0]);
+  if (options?.type !== 'ObjectExpression') return false;
+  return options.properties.some(
+    (property) =>
+      property.type === 'Property' &&
+      !property.computed &&
+      property.key.type === 'Identifier' &&
+      property.key.name === 'catch' &&
+      descendants(property.value, (child) => child.type === 'ThrowStatement'),
+  );
+};
 
 const turnedIntoDefect = (call: NodeOf<'CallExpression'>, sourceCode: SourceCode): boolean => {
+  if (throwsFromCatch(call)) return true;
   const outer = outermost(call);
   const parent = outer.parent;
   if (
@@ -126,13 +213,13 @@ const turnedIntoDefect = (call: NodeOf<'CallExpression'>, sourceCode: SourceCode
     parent.parent?.type === 'CallExpression' &&
     parent.parent.callee === parent
   )
-    return parent.parent.arguments.some((argument) => mentionsDefect(argument, sourceCode));
+    return parent.parent.arguments.some((step) => defectStep(step, sourceCode));
   if (parent?.type !== 'CallExpression' || !parent.arguments.some((entry) => entry === outer))
     return false;
-  if (effectMember(parent.callee, defectMembers, sourceCode)) return true;
+  if (effectFunction(parent.callee, orDieNames, sourceCode)) return true;
   return (
     pipeFunction(parent.callee, sourceCode) &&
-    parent.arguments.some((argument) => argument !== outer && mentionsDefect(argument, sourceCode))
+    parent.arguments.some((step) => step !== outer && defectStep(step, sourceCode))
   );
 };
 
@@ -158,7 +245,7 @@ const plugin: Plugin = {
         return {
           CallExpression(node) {
             if (
-              effectMember(node.callee, tryPromiseMembers, sourceCode) &&
+              effectFunction(node.callee, tryPromiseNames, sourceCode) &&
               turnedIntoDefect(node, sourceCode)
             )
               context.report({ node, messageId: 'defect' });

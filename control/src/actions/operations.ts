@@ -914,10 +914,6 @@ export const makeActionsOperationComposition = (
     registry,
     disclosureProfiles,
     waitPollIntervalMs: 5,
-    recordVersionObservers: {
-      [ACTION_RECORD_TYPE]: (record) =>
-        Effect.runPromise(dependencies.owner.observeRecordVersion(record.recordId)),
-    },
   });
   const recover: ActionsOperationComposition['recover'] = (caller, operationId, idempotencyKey) =>
     Effect.gen(function* () {
@@ -968,6 +964,7 @@ export const makeActionsOperationComposition = (
         record: parsedRecord.data,
         lastObservedVersion: parsedVersion.data,
         durationMs: Math.min(durationMs, waitMaximumDurationMs),
+        observe: dependencies.owner.observeRecordVersion(record.recordId),
       });
     });
   return { registry, dispatcher, recover, wait };
