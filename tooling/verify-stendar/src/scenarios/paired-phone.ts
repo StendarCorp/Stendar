@@ -73,7 +73,7 @@ const firstPhoneName = 'Verifier phone';
 const renamedPhoneName = 'Verifier phone in hand';
 const wrongCodePhoneName = 'Verifier phone that types wrong codes';
 const oneTimeLinkNotice = 'The link works once';
-const wrongCodeNotice = 'The phone sent a wrong code';
+const wrongCodeNotice = 'A phone did not prove the code';
 const rejectedExitCode = 2;
 const codeShownMilliseconds = 120_000;
 const codeAnswerMilliseconds = 15_000;
@@ -286,7 +286,7 @@ const phoneThroughPairing = async (
   const handshaken = await phoneTypingCode(input);
   if (handshaken.kind !== 'entered') return handshaken;
   if (!(await handshaken.pairing.enterCode(handshaken.code))) {
-    return { kind: 'failed', detail: 'the phone could not seal the code it typed' };
+    return { kind: 'failed', detail: 'the phone could not prove the code it typed' };
   }
   const assigned = await handshaken.pairing.nextMessage(pairingAssignmentMilliseconds);
   if (assigned.kind !== 'message' || assigned.message.type !== 'mailbox-assignment') {
@@ -294,6 +294,9 @@ const phoneThroughPairing = async (
       kind: 'failed',
       detail: `the phone received no mailbox assignment (${assigned.kind})`,
     };
+  }
+  if (!(await handshaken.pairing.daemonConfirmed(assigned.message))) {
+    return { kind: 'failed', detail: 'Stendar did not confirm the code to the phone' };
   }
   const mailbox: PairedMailbox = {
     relayUrl: input.relayUrl,
@@ -838,7 +841,7 @@ const wrongCodeFailures = (input: {
       : ['Stendar did not refuse three wrong codes with 2, 1 and then 0 tries left']),
     ...(input.pairing.transcript.includes(wrongCodeNotice)
       ? []
-      : ['the terminal did not say that the phone sent a wrong code']),
+      : ['the terminal did not say that a phone did not prove the code']),
     ...(ended === undefined ? ['relay pair did not report the pairing ended on wrong codes'] : []),
     ...(input.notice === peerWentOffline
       ? []

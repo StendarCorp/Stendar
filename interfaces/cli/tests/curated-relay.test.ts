@@ -248,8 +248,8 @@ describe('stendar relay pair', () => {
     const exitCode = await world.run(pair);
 
     expect(exitCode).toBe(2);
-    expect(world.stderr()).toContain('The phone sent a wrong code, 2 tries left.');
-    expect(world.stderr()).toContain('The phone sent a wrong code, 1 try left.');
+    expect(world.stderr()).toContain('A phone did not prove the code, 2 tries left.');
+    expect(world.stderr()).toContain('A phone did not prove the code, 1 try left.');
     expect(operations(world.calls)).not.toContain('relay.pairing.cancel');
     expect(lines(world.stdout()).at(-1)).toEqual({
       kind: 'pairing-ended',
@@ -267,7 +267,7 @@ describe('stendar relay pair', () => {
 
     expect(exitCode).toBe(2);
     expect(world.stderr()).toContain(
-      'The phone sent a wrong code 3 times, so Stendar ended the pairing and stored no phone.',
+      'A phone did not prove the code 3 times, so Stendar ended the pairing and stored no phone.',
     );
     expect(lines(world.stdout()).at(-1)).toEqual({
       kind: 'pairing-ended',
@@ -284,7 +284,7 @@ describe('stendar relay pair', () => {
     await world.run(pair);
 
     expect(world.stderr()).toContain('Type this code on the phone: 042 817');
-    expect(world.stderr()).toContain('The phone sent a wrong code, 2 tries left.');
+    expect(world.stderr()).toContain('A phone did not prove the code, 2 tries left.');
   });
 
   it('waits while the daemon finishes the stored phone, then tells the person which phone to revoke when it stayed stored', async () => {
