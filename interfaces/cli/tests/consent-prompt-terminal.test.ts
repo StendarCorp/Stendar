@@ -10,7 +10,8 @@ import {
   type Size,
   tooSmall,
 } from './consent-terminal-sites.js';
-import { stillArrivingMessage, unshownAnswerMessage } from '../src/integration/secret-input.js';
+import { stillArrivingMessage } from '../src/integration/secret-input.js';
+import { unshownAnswerText } from './passphrase-terminal-harness.js';
 import {
   answerInOrder,
   bundleHarness,
@@ -389,7 +390,7 @@ const consentRules: readonly ConsentRule[] = [
       });
 
       declinedWithoutConsent(site, run);
-      expect(run.transcript).toContain(unshownAnswerMessage);
+      expect(run.transcript).toContain(unshownAnswerText);
     },
   },
   {

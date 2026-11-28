@@ -23,6 +23,7 @@ import {
   isAnswerEcho,
   onceTheCommandReads,
   PromptedTerminal,
+  unshownAnswerText,
 } from './passphrase-terminal-harness.js';
 import {
   advancedPastDrainLimit,
@@ -310,8 +311,7 @@ describe('askConsent on a terminal', () => {
 
 const choicePrompt = 'Route approvals here? [global/decline] ';
 
-const unshownAnswer =
-  'Stendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.';
+const cancelledAnswerText = 'The answer was cancelled, so nothing was taken.';
 
 const protectedChoice = (stdin: PromptedTerminal | StreamingTerminal, output: Writable) =>
   Effect.runPromise(
@@ -484,17 +484,16 @@ describe('askConsent and askProtectedLine take no input that reached the termina
     });
   });
 
-  it('refuses a choice at Ctrl-D without waiting for Enter, and ends the prompt line', async () => {
+  it('refuses a choice at Ctrl-D without waiting for Enter, says the answer was cancelled, and ends the prompt line', async () => {
     const stdin = new TypingTerminal([]);
     const stderr = new TerminalOutput(standard, typedAfterPrompt(stdin, 'dec\u0004'));
 
     const typed = await protectedChoice(stdin, stderr);
 
-    expect({
-      refused: !Buffer.isBuffer(typed),
-      unshown: typedText(typed) === unshownAnswer,
-      shown: stderr.text,
-    }).toEqual({ refused: true, unshown: false, shown: `${choicePrompt}dec\n` });
+    expect({ said: typedText(typed), shown: stderr.text }).toEqual({
+      said: cancelledAnswerText,
+      shown: `${choicePrompt}dec\n`,
+    });
   });
 
   it('refuses, ends the prompt line and closes stdin when Ctrl-C arrived in the same turn as the choice prompt, so the command can exit by itself', async () => {
@@ -506,10 +505,10 @@ describe('askConsent and askProtectedLine take no input that reached the termina
     const typed = await protectedChoice(stdin, stderr);
 
     expect({
-      refused: !Buffer.isBuffer(typed),
+      said: typedText(typed),
       closed: stdin.destroyed,
       shown: stderr.text,
-    }).toEqual({ refused: true, closed: true, shown: `${choicePrompt}\n` });
+    }).toEqual({ said: cancelledAnswerText, closed: true, shown: `${choicePrompt}\n` });
   });
 });
 
@@ -621,7 +620,7 @@ describe('askProtectedLine on a terminal', () => {
 
   it('refuses a choice corrected with backspace when the prompt and the longest answer would reach the last column, and takes it one column wider', async () => {
     const edge = `${choicePrompt}decline`.length;
-    expect(await correctedChoiceAt('declinX\u007fe', edge)).toBe(unshownAnswer);
+    expect(await correctedChoiceAt('declinX\u007fe', edge)).toBe(unshownAnswerText);
     expect(await correctedChoiceAt('declinX\u007fe', edge + 1)).toBe('decline');
   });
 
@@ -635,11 +634,11 @@ describe('askProtectedLine on a terminal', () => {
   };
 
   it('refuses a choice corrected with backspace after the terminal width changed while it was typed', async () => {
-    expect(await correctedAfterResize((chunk) => chunk === 'd')).toBe(unshownAnswer);
+    expect(await correctedAfterResize((chunk) => chunk === 'd')).toBe(unshownAnswerText);
   });
 
   it('refuses a choice corrected with backspace after the terminal width changed between showing the prompt and reading the answer', async () => {
-    expect(await correctedAfterResize((chunk) => chunk === choicePrompt)).toBe(unshownAnswer);
+    expect(await correctedAfterResize((chunk) => chunk === choicePrompt)).toBe(unshownAnswerText);
   });
 
   it('refuses an answer when the terminal shrank silently before the answer was checked', async () => {

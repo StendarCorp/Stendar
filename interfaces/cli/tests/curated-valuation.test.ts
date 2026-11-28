@@ -12,8 +12,7 @@ import {
 import { registerValuationCommands } from '../src/integration/curated-valuation.js';
 import { requireLane } from '../../../tests/applicability.js';
 import { failureEnvelope } from './failure-envelope.js';
-import { unshownAnswerMessage } from '../src/integration/secret-input.js';
-import { onceTheCommandReads } from './passphrase-terminal-harness.js';
+import { onceTheCommandReads, unshownAnswerText } from './passphrase-terminal-harness.js';
 import {
   checkWith,
   createdRequestAnswers,
@@ -893,7 +892,7 @@ describe('stendar requests decide of a valuation settings change', () => {
     expect(result.operations).toEqual(readsOnly);
     expect(JSON.parse(result.stdout)).toEqual(declinedLine);
     expect(result.stderr).toBe(
-      `${termsAndPrompt}yes\nThe request was not accepted. ${unshownAnswerMessage}\n`,
+      `${termsAndPrompt}yes\nThe request was not accepted. ${unshownAnswerText}\n`,
     );
   });
 

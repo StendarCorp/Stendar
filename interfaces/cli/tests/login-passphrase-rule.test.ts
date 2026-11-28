@@ -280,7 +280,10 @@ describe('the login passphrase terminal rule', () => {
       source: source({ stdin, env: marked, controllingTerminal: () => confirming.terminal }).value,
       automation: true,
     });
-    expect(result).toEqual({ kind: 'rejected', message: 'The secret input was cancelled.' });
+    expect(result).toEqual({
+      kind: 'rejected',
+      message: 'The answer was cancelled, so nothing was taken.',
+    });
     expect(confirming.output.text()).toBe('');
     expect(confirming.input.destroyed).toBe(true);
     expect(stdin.reads).toBe(0);

@@ -207,7 +207,7 @@ const rawLine = (
       stream,
       output,
       prompt: 'Type it: ',
-      typed: { kind: 'hidden' },
+      shownAs: { kind: 'hidden' },
       limit: 64,
       wait: undefined,
       refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },

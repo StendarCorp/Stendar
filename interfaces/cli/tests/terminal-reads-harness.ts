@@ -44,7 +44,7 @@ const rawLine = (wait: Pick<TerminalWait, 'milliseconds'> | undefined) =>
     stream,
     output: process.stderr,
     prompt: terminalReadPrompt,
-    typed: { kind: 'hidden' },
+    shownAs: { kind: 'hidden' },
     limit: lineLimit,
     wait: wait === undefined ? undefined : { ...wait, message: 'timed out' },
     refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
@@ -59,7 +59,7 @@ const echoedAnswer = echoedAnswerAfterPrompt({
   echo: {
     limit: lineLimit,
     laidOutWidth: process.stderr.columns,
-    width: () => process.stderr.columns,
+    currentWidth: () => process.stderr.columns,
   },
   byteLimit: lineLimit,
 });

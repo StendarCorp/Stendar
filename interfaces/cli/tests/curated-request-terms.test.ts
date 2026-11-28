@@ -8,11 +8,10 @@ import { controlChangeReadPrompt } from '@stendar/control/authority/decisions';
 import { humanId } from '@stendar/control/identity';
 import { Schema } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
-import { onceTheCommandReads } from './passphrase-terminal-harness.js';
+import { onceTheCommandReads, unshownAnswerText } from './passphrase-terminal-harness.js';
 import { executeCuratedCommand, type CuratedConnection } from '../src/integration/curated.js';
 import type { ConnectionsRuntime } from '../src/integration/curated-connections.js';
 import { failureEnvelope } from './failure-envelope.js';
-import { unshownAnswerMessage } from '../src/integration/secret-input.js';
 
 const requestId = `ccr_${'a'.repeat(32)}`;
 const revisionDigest = 'a'.repeat(64);
@@ -913,7 +912,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
 
     it.each([
       ['types no', 'no\n', 'no\n', typeYesAgain],
-      ['types yes at a page prompt', 'yes\n', 'ye\n', unshownAnswerMessage],
+      ['types yes at a page prompt', 'yes\n', 'ye\n', unshownAnswerText],
       ['types Ctrl-C', '\u0003', '\n', typeYesAgain],
       ['ends the input', null, '\n', typeYesAgain],
     ])(

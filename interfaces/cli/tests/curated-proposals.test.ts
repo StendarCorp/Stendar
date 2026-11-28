@@ -16,10 +16,9 @@ import {
   type CuratedRuntime,
 } from '../src/integration/curated.js';
 import { registerProposalsCommands } from '../src/integration/curated-proposals.js';
-import { unshownAnswerMessage } from '../src/integration/secret-input.js';
 import { approvalValidityFromText } from '../src/integration/curated-support.js';
 import { failureEnvelope } from './failure-envelope.js';
-import { onceTheCommandReads } from './passphrase-terminal-harness.js';
+import { onceTheCommandReads, unshownAnswerText } from './passphrase-terminal-harness.js';
 import { checkWith, failingAt, outcomeUnknownCases } from './outcome-unknown.js';
 import { matching } from '../../../tests/matchers.js';
 
@@ -1091,7 +1090,7 @@ describe('curated proposals commands', () => {
     [
       'types an answer longer than the answers it takes',
       'rejected',
-      unshownAnswerMessage,
+      unshownAnswerText,
       'answer-not-shown',
     ],
   ])(

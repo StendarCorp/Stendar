@@ -190,3 +190,6 @@ export const separateTerminal = (lines: readonly string[]) => {
   };
   return { terminal, input, output, released: () => released };
 };
+
+export const unshownAnswerText =
+  'Stendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.';

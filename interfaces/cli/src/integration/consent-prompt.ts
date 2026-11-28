@@ -88,7 +88,7 @@ const freshOutput = <W extends Writable>(output: W): W => {
 const echoFor = (output: Writable, view: TerminalView, answer: string): EchoLayout => ({
   limit: answer.length,
   laidOutWidth: view.width,
-  width: () => viewOf(freshOutput(output)).width,
+  currentWidth: () => viewOf(freshOutput(output)).width,
 });
 
 interface ShownText {
@@ -291,7 +291,7 @@ export const askProtectedLine = (input: {
       shown,
       readRawTerminalLine({
         ...input,
-        typed: { kind: 'echoed', ...echoFor(input.output, shown.view, input.echo) },
+        shownAs: { kind: 'echoed', ...echoFor(input.output, shown.view, input.echo) },
         typedAhead: 'discard',
       }),
     );

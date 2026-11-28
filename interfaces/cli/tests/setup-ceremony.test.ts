@@ -89,6 +89,7 @@ import {
   onceTheCommandReads,
   StuckTerminal,
   trackSecretAllocations,
+  unshownAnswerText,
 } from './passphrase-terminal-harness.ts';
 import { launchDaemonsWithWallClockAhead } from './wall-clock-ahead-daemons.ts';
 import {
@@ -2311,7 +2312,7 @@ describe('setup and login ceremonies', () => {
       });
       expect(setup.code, setup.err).toBe(2);
       expect(setup.err).toBe(
-        'Route otherwise unmatched approvals to this human? [global/decline] everyon\nStendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.\n',
+        `Route otherwise unmatched approvals to this human? [global/decline] everyon\n${unshownAnswerText}\n`,
       );
       expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
     } finally {
@@ -2329,7 +2330,7 @@ describe('setup and login ceremonies', () => {
       });
       expect(setup.code, setup.err).toBe(2);
       expect(setup.err).toBe(
-        'Route otherwise unmatched approvals to this human? [global/decline] \nStendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.\n',
+        `Route otherwise unmatched approvals to this human? [global/decline] \n${unshownAnswerText}\n`,
       );
       expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
     } finally {

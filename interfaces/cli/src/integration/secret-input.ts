@@ -729,6 +729,11 @@ const cancelledSecret: SecretRejection = {
   message: 'The secret input was cancelled.',
 };
 
+const cancelledAnswer: SecretRejection = {
+  kind: 'rejected',
+  message: 'The answer was cancelled, so nothing was taken.',
+};
+
 export const stillArrivingMessage =
   'Typed input kept arriving at the prompt, so none of it was taken as the answer. Run the command again and type the answer after the prompt appears.';
 
@@ -923,12 +928,12 @@ export const readOwnedChunk = (input: {
 export interface EchoLayout {
   readonly limit: number;
   readonly laidOutWidth: number;
-  readonly width: () => number;
+  readonly currentWidth: () => number;
 }
 
 type TypedLine = { readonly kind: 'hidden' } | ({ readonly kind: 'echoed' } & EchoLayout);
 
-interface TypedEcho {
+interface TypedKeys {
   readonly declines: (byte: number) => boolean;
   readonly typed: (key: { readonly byte: number; readonly collected: number }) => void;
   readonly erased: (length: number) => void;
@@ -940,7 +945,7 @@ const endLine = (output: Writable): Effect.Effect<void> =>
     output.write('\n');
   });
 
-const hiddenEcho: TypedEcho = {
+const hiddenKeys: TypedKeys = {
   declines: (byte) => byte === interruptByte,
   typed: () => undefined,
   erased: () => undefined,
@@ -949,14 +954,15 @@ const hiddenEcho: TypedEcho = {
 
 const clearedRow = '\r\u001b[K';
 
-const shownEcho = (
+const shownKeys = (
   output: Writable,
   place: EchoLayout & { readonly prompt: string },
-): TypedEcho => {
+): TypedKeys => {
   const promptRow = place.prompt.slice(place.prompt.lastIndexOf('\n') + 1);
   const cursorRow = promptRow.slice(promptRow.length - (promptRow.length % place.laidOutWidth));
   const redrawable = (): boolean =>
-    place.width() === place.laidOutWidth && cursorRow.length + place.limit < place.laidOutWidth;
+    place.currentWidth() === place.laidOutWidth &&
+    cursorRow.length + place.limit < place.laidOutWidth;
   let shown = '';
   let unerasable = false;
   return {
@@ -985,14 +991,14 @@ const shownEcho = (
   };
 };
 
-const typedEcho = (typed: TypedLine, output: Writable, prompt: string): TypedEcho =>
-  typed.kind === 'hidden' ? hiddenEcho : shownEcho(output, { ...typed, prompt });
+const typedKeys = (typed: TypedLine, output: Writable, prompt: string): TypedKeys =>
+  typed.kind === 'hidden' ? hiddenKeys : shownKeys(output, { ...typed, prompt });
 
 const scanProtectedLine = async (
   stream: Readable,
   limit: number,
   owned: { readonly signal: AbortSignal } | undefined,
-  echo: TypedEcho,
+  echo: TypedKeys,
 ): Promise<ProtectedLineResult> => {
   const collected: number[] = [];
   const taken = (kind: 'line' | 'ended' | 'limit'): ProtectedLineResult => {
@@ -1056,7 +1062,7 @@ const scannedLine = async (
   stream: Readable,
   limit: number,
   interrupted: AbortSignal | undefined,
-  echo: TypedEcho,
+  echo: TypedKeys,
 ): Promise<Buffer | typeof cancelledSecret> => {
   const scanned = await scanProtectedLine(
     stream,
@@ -1071,14 +1077,14 @@ export const readProtectedLine = (
   stream: Readable,
   limit: number,
   interrupted?: AbortSignal,
-): Promise<Buffer | typeof cancelledSecret> => scannedLine(stream, limit, interrupted, hiddenEcho);
+): Promise<Buffer | typeof cancelledSecret> => scannedLine(stream, limit, interrupted, hiddenKeys);
 
 export const readOwnedProtectedLine = (input: {
   readonly stream: Readable;
   readonly limit: number;
   readonly signal: AbortSignal;
 }): Promise<ProtectedLineResult> =>
-  scanProtectedLine(input.stream, input.limit, { signal: input.signal }, hiddenEcho);
+  scanProtectedLine(input.stream, input.limit, { signal: input.signal }, hiddenKeys);
 
 export const discardUnreadTerminalBytes = (stream: Readable): void => {
   unreadTerminalBytes.get(stream)?.fill(0);
@@ -1116,7 +1122,7 @@ export interface TerminalWait {
 const readWaitedLine = async (
   stream: Readable,
   limit: number,
-  echo: TypedEcho,
+  echo: TypedKeys,
   wait: TerminalWait,
   interrupted: AbortSignal,
 ): Promise<Buffer | SecretRejection> => {
@@ -1138,30 +1144,35 @@ const readWaitedLine = async (
 export const unshownAnswerMessage =
   'Stendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.';
 
-const shownWhole = (line: Buffer | SecretRejection, echo: TypedEcho): Buffer | SecretRejection => {
+const shownWhole = (line: Buffer | SecretRejection, echo: TypedKeys): Buffer | SecretRejection => {
   if (!Buffer.isBuffer(line) || echo.showedAll(line.byteLength)) return line;
   line.fill(0);
   return { kind: 'rejected', message: unshownAnswerMessage };
 };
+
+const cancelledFor = (typed: TypedLine): SecretRejection =>
+  typed.kind === 'hidden' ? cancelledSecret : cancelledAnswer;
 
 const readTerminalLine = (input: {
   readonly stream: Readable;
   readonly output: Writable;
   readonly prompt: string;
   readonly limit: number;
-  readonly typed: TypedLine;
+  readonly shownAs: TypedLine;
   readonly wait: TerminalWait | undefined;
   readonly unreadable: SecretRejection;
 }): Effect.Effect<Buffer | SecretRejection> =>
   Effect.callback<Buffer | SecretRejection>((resume) => {
     const interrupted = new AbortController();
-    const echo = typedEcho(input.typed, input.output, input.prompt);
+    const echo = typedKeys(input.shownAs, input.output, input.prompt);
     const read = (
       input.wait === undefined
         ? scannedLine(input.stream, input.limit, interrupted.signal, echo)
         : readWaitedLine(input.stream, input.limit, echo, input.wait, interrupted.signal)
     )
-      .then((line) => shownWhole(line, echo))
+      .then((line) =>
+        shownWhole(line === cancelledSecret ? cancelledFor(input.shownAs) : line, echo),
+      )
       .catch((): SecretRejection => input.unreadable);
     void read.then((line) => resume(Effect.succeed(line)));
     return Effect.promise(async () => {
@@ -1447,7 +1458,7 @@ const echoedLine = (input: {
   Effect.callback<EchoedAnswer>((resume) => {
     const controller = new AbortController();
     const collected: number[] = [];
-    const echo = shownEcho(input.output, { ...input.echo, prompt: input.prompt });
+    const echo = shownKeys(input.output, { ...input.echo, prompt: input.prompt });
     let overflowed = false;
     const finished = (): EchoedAnswer => {
       const whole = !overflowed && echo.showedAll(collected.length);
@@ -1553,7 +1564,7 @@ export const readRawTerminalLine = (input: {
   readonly stream: SecretInputStream;
   readonly output: Writable;
   readonly prompt: string;
-  readonly typed: TypedLine;
+  readonly shownAs: TypedLine;
   readonly limit: number;
   readonly wait: TerminalWait | undefined;
   readonly refusals: TerminalRefusals;
@@ -1570,14 +1581,14 @@ export const readRawTerminalLine = (input: {
         : {
             kind: 'discard',
             refused: (drained) =>
-              drained === 'still-arriving' ? stillArrivingSecret : cancelledSecret,
+              drained === 'still-arriving' ? stillArrivingSecret : cancelledFor(input.shownAs),
           },
     read: readTerminalLine({
       stream: input.stream,
       output: input.output,
       prompt: input.prompt,
       limit: input.limit,
-      typed: input.typed,
+      shownAs: input.shownAs,
       wait: input.wait,
       unreadable: { kind: 'rejected', message: input.refusals.unreadable },
     }),
@@ -1689,7 +1700,7 @@ export const readCommandSecret = (input: {
         stream: input.stdin,
         output: input.stderr,
         prompt: input.prompt ?? 'Credential: ',
-        typed: { kind: 'hidden' },
+        shownAs: { kind: 'hidden' },
         limit: input.readLimit + 1,
         wait: input.terminalWait,
         typedAhead: 'keep',
