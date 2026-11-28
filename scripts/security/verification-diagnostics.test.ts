@@ -619,9 +619,9 @@ const steps = () => {
   const ci = object(
     load(readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')),
   );
-  const build = object(object(ci.jobs)['build-test']);
-  if (!Array.isArray(build.steps)) throw new Error('Expected steps');
-  return build.steps.map(object);
+  const verify = object(object(ci.jobs)['verify-stendar']);
+  if (!Array.isArray(verify.steps)) throw new Error('Expected steps');
+  return verify.steps.map(object);
 };
 
 const step = (id: string): Record<string, unknown> & { run: string } => {
@@ -1016,11 +1016,9 @@ describe('CI diagnostic workflow boundary', () => {
       expect(execution.stderr).toBe('');
       expect(execution.stdout).not.toContain('PRIVATE_CANARY');
       expect(readFileSync(githubOutput, 'utf8')).toBe(marker);
-      expect(diagnostic.if).toBe("always() && runner.os == 'Linux'");
+      expect(diagnostic.if).toBe('always()');
       const upload = steps().find((s) => s.name === 'Upload allowlisted verifier diagnostics');
-      expect(upload?.if).toBe(
-        "always() && runner.os == 'Linux' && steps.verifier_diagnostics.outputs.sanitized == '1'",
-      );
+      expect(upload?.if).toBe("always() && steps.verifier_diagnostics.outputs.sanitized == '1'");
       expect(object(upload?.with).path).toBe(
         '${{ runner.temp }}/stendar-verifier-diagnostics/summary.json',
       );

@@ -1,12 +1,14 @@
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfmFromMarkdown } from 'mdast-util-gfm';
 import { gfm } from 'micromark-extension-gfm';
+import { isMap, isScalar, LineCounter, parseDocument } from 'yaml';
 
 type MarkdownRoot = ReturnType<typeof fromMarkdown>;
 type MarkdownNode = MarkdownRoot | MarkdownRoot['children'][number];
 type HtmlNode = Extract<MarkdownNode, { type: 'html' }>;
 
 export interface MarkdownLink {
+  readonly kind: 'link' | 'image' | 'definition' | 'html';
   readonly line: number;
   readonly endLine: number;
   readonly target: string;
@@ -65,7 +67,7 @@ function htmlTargets(node: HtmlNode): MarkdownLink[] {
             .map((candidate) => candidate.trim().split(/\s+/u)[0])
             .filter((url): url is string => Boolean(url))
         : [value];
-    for (const target of urls) targets.push({ line, endLine: line, target });
+    for (const target of urls) targets.push({ kind: 'html', line, endLine: line, target });
   }
   return targets;
 }
@@ -75,6 +77,7 @@ export function markdownLinks(source: string): MarkdownLink[] {
   visit(parse(source), (node) => {
     if (node.type === 'link' || node.type === 'image' || node.type === 'definition')
       targets.push({
+        kind: node.type,
         line: positionOf(node).start.line,
         endLine: positionOf(node).end.line,
         target: node.url,
@@ -98,4 +101,67 @@ export function markdownCode(source: string): MarkdownCode[] {
     }
   });
   return code.sort((left, right) => left.line - right.line);
+}
+
+export interface MarkdownSegment {
+  readonly kind: 'text' | 'code';
+  readonly value: string;
+}
+
+export interface MarkdownProse {
+  readonly kind: 'title' | 'heading' | 'paragraph';
+  readonly line: number;
+  readonly segments: readonly MarkdownSegment[];
+}
+
+const frontMatterBlock = new RegExp(
+  `^---(?:${lineBreak.source})([\\s\\S]*?)(?:${lineBreak.source})---(?=${lineBreak.source}|$)`,
+  'u',
+);
+
+function withoutFrontMatter(source: string): string {
+  return source.replace(frontMatterBlock, (block) => block.replace(/[^\r\n]/gu, ''));
+}
+
+function frontMatterTitle(source: string): MarkdownProse[] {
+  const body = frontMatterBlock.exec(source)?.[1];
+  if (body === undefined) return [];
+  const lineCounter = new LineCounter();
+  const document = parseDocument(sourceLines(body).join('\n'), { lineCounter });
+  if (!isMap(document.contents)) return [];
+  const pair = document.contents.items.find(
+    (item) => isScalar(item.key) && item.key.value === 'title',
+  );
+  if (pair === undefined || !isScalar(pair.key) || !isScalar(pair.value)) return [];
+  const value = pair.value.value;
+  if (typeof value !== 'string' || pair.key.range === undefined || pair.key.range === null)
+    return [];
+  return [
+    {
+      kind: 'title',
+      line: lineCounter.linePos(pair.key.range[0]).line + 1,
+      segments: [{ kind: 'text', value }],
+    },
+  ];
+}
+
+function segmentsOf(node: MarkdownNode): MarkdownSegment[] {
+  if (node.type === 'inlineCode') return [{ kind: 'code', value: node.value }];
+  if (node.type === 'text') return [{ kind: 'text', value: node.value }];
+  if (node.type === 'break') return [{ kind: 'text', value: ' ' }];
+  if ('children' in node) return node.children.flatMap(segmentsOf);
+  return [];
+}
+
+export function markdownProse(source: string): MarkdownProse[] {
+  const prose = frontMatterTitle(source);
+  visit(parse(withoutFrontMatter(source)), (node) => {
+    if (node.type === 'heading' || node.type === 'paragraph')
+      prose.push({
+        kind: node.type,
+        line: positionOf(node).start.line,
+        segments: segmentsOf(node),
+      });
+  });
+  return prose.sort((left, right) => left.line - right.line);
 }

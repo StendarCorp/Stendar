@@ -1166,10 +1166,12 @@ const readTerminalLine = (input: {
       .then((line) => shownWhole(line, echo))
       .catch((): SecretRejection => input.unreadable);
     void read.then((line) => resume(Effect.succeed(line)));
-    return Effect.promise(async () => {
+    return Effect.callback<void>((settled) => {
       interrupted.abort();
-      const late = await read;
-      if (Buffer.isBuffer(late)) late.fill(0);
+      void read.then((late) => {
+        if (Buffer.isBuffer(late)) late.fill(0);
+        settled(Effect.void);
+      });
     });
   });
 
@@ -1322,12 +1324,10 @@ interface PromptedRead<A> {
   readonly value: A;
 }
 
-const loopTurn = Effect.promise(
-  () =>
-    new Promise<void>((resolve) => {
-      setImmediate(resolve);
-    }),
-);
+const loopTurn = Effect.callback<void>((resume) => {
+  const turn = setImmediate(() => resume(Effect.void));
+  return Effect.sync(() => clearImmediate(turn));
+});
 
 const zeroedBuffered = (stream: Readable): 'settled' | 'interrupted' => {
   discardUnreadTerminalBytes(stream);
@@ -1498,9 +1498,9 @@ const echoedLine = (input: {
       return { kind: 'unreadable' };
     });
     void read.then((answer) => resume(Effect.succeed(answer)));
-    return Effect.promise(async () => {
+    return Effect.callback<void>((settled) => {
       controller.abort();
-      await read;
+      void read.then(() => settled(Effect.void));
     });
   });
 

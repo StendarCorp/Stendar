@@ -252,7 +252,11 @@ const storedBeforePairing: Readonly<Record<StoredState, () => readonly Node[]>> 
 const codeEntryNotice: Readonly<Record<CodeEntry, (tries: string) => readonly Node[]>> = {
   ready: (tries) => [paragraph(`You have ${tries}.`)],
   checking: () => [notice('Checking the code with Stendar.')],
-  wrong: (tries) => [notice(`That is not the code the terminal shows. You have ${tries} left.`)],
+  wrong: (tries) => [
+    notice(
+      `Stendar did not accept that code. Check it against the terminal. If it matches, this link may not have come from your terminal. You have ${tries} left.`,
+    ),
+  ],
 };
 
 const triesText = (attemptsLeft: number): string =>
@@ -316,7 +320,12 @@ const pairingFailure: Readonly<Record<PairingFailure | 'not-stored', () => reado
   'handshake-failed': () => [paragraph('Stendar did not prove that it made this link.')],
   'wrong-code': () => [
     paragraph(
-      `The phone sent a wrong code ${String(TERMINAL_CODE_ATTEMPTS)} times, so Stendar ended the pairing and stored no phone.`,
+      `Stendar did not accept the code ${String(TERMINAL_CODE_ATTEMPTS)} times, so it ended the pairing and stored no phone. If you typed the code the terminal showed, this link may not have come from your terminal. Start a new pairing at the terminal.`,
+    ),
+  ],
+  'not-from-terminal': () => [
+    paragraph(
+      'Stendar did not confirm the code, so this link may not have come from your terminal. This phone stored nothing. Start a new pairing at the terminal.',
     ),
   ],
   'no-answer': () => [paragraph('Stendar did not answer the pairing.')],
@@ -342,7 +351,9 @@ const pairingFailureAdvice = (
   codeSent: boolean,
   stored: StoredState,
 ): readonly Node[] => {
-  if (reason === 'not-stored' || reason === 'wrong-code') return [];
+  if (reason === 'not-stored' || reason === 'wrong-code' || reason === 'not-from-terminal') {
+    return [];
+  }
   if (codeSent) return maybePairedAlready();
   return reason === 'code-not-open' && stored !== 'paired' ? keyGoneIfPairedBefore() : [];
 };

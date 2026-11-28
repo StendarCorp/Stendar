@@ -1937,8 +1937,19 @@ export const productionDaemon = (
     yield* Effect.all(
       [
         Effect.acquireRelease(
-          Effect.promise(() => openListener()),
-          (listener) => Effect.promise(() => listener.close()),
+          Effect.tryPromise({
+            try: () => openListener(),
+            catch: (cause) =>
+              new DaemonStartupFailed({ reason: 'client-protocol-listener', cause }),
+          }),
+          (listener) =>
+            Effect.tryPromise({ try: () => listener.close(), catch: (cause) => cause }).pipe(
+              Effect.catch((cause) =>
+                Effect.logWarning(
+                  `the client protocol listener did not close (${cause instanceof Error ? cause.name : 'unknown failure'})`,
+                ),
+              ),
+            ),
         ).pipe(
           Effect.tap((listener) => Effect.log(`runtime ready ${listener.socketPath}`)),
           Effect.andThen(

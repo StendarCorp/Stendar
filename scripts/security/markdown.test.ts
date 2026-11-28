@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
-import { markdownCode, markdownLinks } from './markdown.ts';
+import { markdownCode, markdownLinks, markdownProse } from './markdown.ts';
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 const scriptFile = /\.[cm]?[jt]sx?$/u;
@@ -121,22 +121,22 @@ function readsMarkdownByHand(file: string, text: string) {
 }
 
 describe('markdown reading', () => {
-  it('reports links, images, definitions and HTML attributes with their lines', () => {
+  it('reports links, images, definitions and HTML attributes with their kinds and lines', () => {
     expect(
       markdownLinks(
         '[a](./a.md) ![b](./b.png)\n\n[c]: ./c.md\n\n<a\n  href="./d.md">d</a>\n\n`[e](./e.md)`',
       ),
     ).toEqual([
-      { line: 1, endLine: 1, target: './a.md' },
-      { line: 1, endLine: 1, target: './b.png' },
-      { line: 3, endLine: 3, target: './c.md' },
-      { line: 6, endLine: 6, target: './d.md' },
+      { kind: 'link', line: 1, endLine: 1, target: './a.md' },
+      { kind: 'image', line: 1, endLine: 1, target: './b.png' },
+      { kind: 'definition', line: 3, endLine: 3, target: './c.md' },
+      { kind: 'html', line: 6, endLine: 6, target: './d.md' },
     ]);
   });
 
   it('counts a carriage return as a line break everywhere, as the parser does', () => {
     expect(markdownLinks('<div>\r<a href="./a.md">\n</div>\n')).toEqual([
-      { line: 2, endLine: 2, target: './a.md' },
+      { kind: 'html', line: 2, endLine: 2, target: './a.md' },
     ]);
     expect(markdownCode('Text.\n\n    one\r    two\n')).toEqual([
       { line: 3, lines: ['one', 'two'], block: true },
@@ -182,6 +182,45 @@ describe('markdown reading', () => {
       { line: 1, lines: ['gh issue list'] },
       { line: 4, lines: ['gh pr view \\', '  --json state'], block: true },
       { line: 8, lines: ['indented'], block: true },
+    ]);
+  });
+
+  it('reports the front matter title, headings and paragraphs with their lines and their code spans', () => {
+    expect(
+      markdownProse(
+        [
+          '---',
+          'title: Page',
+          '---',
+          '',
+          'Setext title',
+          '============',
+          '',
+          'Run `stendar doctor`  ',
+          'with *emphasis* and [a link](./a.md).',
+          '',
+          '```sh',
+          '# not prose',
+          '```',
+        ].join('\n'),
+      ),
+    ).toEqual([
+      { kind: 'title', line: 2, segments: [{ kind: 'text', value: 'Page' }] },
+      { kind: 'heading', line: 5, segments: [{ kind: 'text', value: 'Setext title' }] },
+      {
+        kind: 'paragraph',
+        line: 8,
+        segments: [
+          { kind: 'text', value: 'Run ' },
+          { kind: 'code', value: 'stendar doctor' },
+          { kind: 'text', value: ' ' },
+          { kind: 'text', value: 'with ' },
+          { kind: 'text', value: 'emphasis' },
+          { kind: 'text', value: ' and ' },
+          { kind: 'text', value: 'a link' },
+          { kind: 'text', value: '.' },
+        ],
+      },
     ]);
   });
 

@@ -45,6 +45,7 @@ The alpha stops the over-eager agent in most cases. It limits what a hostile age
 - Telegram, and anyone who holds the bot token.
 - A Coinbase API that is down, slow, or returns wrong data.
 - Attackers who target dependencies, the build, or the release.
+- Anyone who gets hold of a pairing link and sends you a forged copy of it.
 - Your own mistakes, such as a limit set too high or a live control turned on too early.
 
 ### What holds
@@ -57,7 +58,7 @@ The alpha stops the over-eager agent in most cases. It limits what a hostile age
 - Owner-restricted IPC and owner-only files keep other OS accounts out.
 - A live connection's requests go only to the hosts that its connector definition declares.
 - Stendar listens on the network only when you run `stendar-mcp-http` for a remote agent, and then only on `127.0.0.1:7341` by default. Stendar runs no tunnel and hosts nothing. Each request needs the agent's remote token, and the agent's credential decides what it can do, as for a local agent. [Remote agents over a tunnel](#remote-agents-over-a-tunnel) says what that mode trusts.
-- No remote device can pair with the daemon in the alpha. An approval card in the agent's app and a Telegram decision are the only decisions made away from the terminal.
+- A phone pairs with the daemon only through a relay you turn on, and only with the link and the code that `stendar relay pair` shows at the terminal. The phone and the daemon prove the code to each other over the encrypted channel, so a forged pairing link cannot relay it. [Paired phone pairing](#paired-phone-pairing) says what that holds against. An approval card in the agent's app, a Telegram decision and a paired phone's decision are the only decisions made away from the terminal.
 
 ### The system service profile
 
@@ -146,6 +147,26 @@ Stendar accepts these limits:
 - Someone who holds the bot token may be able to edit the text of a sent message. The cap bounds what a misleading message can approve. A detected second poller or webhook pauses decisions for that reason, and only a token replace clears it.
 - Telegram's `callback_query` carries no tap time, and Telegram keeps an unconfirmed update for up to 24 hours. A daemon restart, a trusted-time discontinuity such as a wake from sleep, or a polling gap longer than 120 seconds retires every earlier decision reference, so a late tap decides nothing.
 - The Telegram Bot API page does not document what an edit with an empty inline keyboard does to a message's buttons. Stendar sends an explicit empty inline keyboard to remove buttons. Only a manual live check exercises real Telegram. Removing the buttons is a display step, because a retired reference decides nothing.
+
+## Paired phone pairing
+
+A paired phone reaches the daemon through a relay, and the relay host serves the phone page. [Paired phones](./docs/src/content/docs/guides/paired-phones.md) covers setup, what a phone may decide, and what the relay host sees. Pairing needs two things the terminal shows: a link, which carries the daemon's static key and a one-time pairing secret, and a six-digit code, which the person types on the phone.
+
+The link alone can leak, from the clipboard, a chat it was pasted into or a swapped QR code. Whoever holds it can make a forged link that opens the real phone page with their own key and secret, so the phone runs its encrypted channel with them while they run one with the daemon. To keep them from relaying the code between the two channels, the phone never sends the code. The phone and the daemon prove it to each other with CPace, the `CPACE-X25519-SHA512` suite of draft-irtf-cfrg-cpace, inside the Noise channel:
+
+- The session ID is the Noise handshake hash, and the channel identifier carries a fixed label and both static keys. A proof made on one channel fails on every other.
+- Each share commits its sender to one guess of the code, so a party without the code gets one guess per attempt. The daemon counts the attempt when the phone's share arrives, before it answers, and ends the pairing on any message out of order.
+- Each proof covers the sender's role and both shares of its attempt, so a proof sent back or carried into a later attempt fails.
+- The phone stores a pairing only when the daemon's proof checks, and otherwise says the link may not have come from the terminal. It takes at most three codes for a pairing, whatever the other end says.
+
+`formal/Pairing.tla` models the flow. The [formal-model skill](./.agents/skills/formal-model/SKILL.md#the-pairing-model) lists what it checks and what it assumes about CPace.
+
+Stendar accepts these limits:
+
+- Anyone who can see the terminal while it shows the link and the code, as on a shared screen, can open the link first and pair their own phone. No protocol stops that while both are on one screen. Pair with the screen private, and check `stendar relay devices list` for phones you do not recognise.
+- The other end of a forged link learns whether one guess was right for each code the person types, and a party at the daemon gets three tries per code. That is at most six guesses at a one-in-a-million code for a pairing.
+- The map from the code to a curve point, Elligator2 from RFC 9380, runs in JavaScript BigInt arithmetic, and its time can depend on its input. It handles only a value derived from the code and public channel data. Static keys, secret scalars and the shared secret stay in WebCrypto's X25519. The daemon runs the map once for each pairing, when it creates the code, so no message an attacker sends makes it run again. An attacker gets at most a few timing samples for each code, through a relay, of a secret that is already on the person's screen and ends with the pairing.
+- A relay host that serves a hostile phone page reads what the person types, including the code. Pair only through a relay host you trust to serve the Stendar phone page.
 
 ## Agents on your OS account
 

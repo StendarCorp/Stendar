@@ -281,12 +281,13 @@ describe('workflow security and required CI contracts', () => {
     expect(workspacePackageImports(securitySuite)).toEqual([]);
   });
 
-  it('prepares Linux libsecret source builds before dependency installation in the fast lane, static analysis, build-test, and integration-test', () => {
+  it('prepares Linux libsecret source builds before dependency installation in the fast lane, static analysis, build-test, verify-stendar, and integration-test', () => {
     for (const name of [
       'pull-request-static',
       'pull-request-unit-tests',
       'static-analysis',
       'build-test',
+      'verify-stendar',
       'integration-test',
     ]) {
       const steps = jobSteps(name);
@@ -342,6 +343,7 @@ describe('workflow security and required CI contracts', () => {
     for (const name of [
       'static-analysis',
       'build-test',
+      'verify-stendar',
       'integration-test',
       'release-installed',
       'supply-chain-firewall',
@@ -555,7 +557,7 @@ describe('workflow security and required CI contracts', () => {
     expect(workflow('ci.yml')).not.toContain('mutation:baseline');
   });
 
-  it('checks the money-moving model on pull requests only when the change touches the model or the code it describes, without a dependency install', () => {
+  it('checks each formal model on pull requests only when the change touches that model or the code it describes, without a dependency install', () => {
     const steps = jobSteps('pull-request-model');
     const runs = steps.map((step) => step.run);
 
@@ -706,7 +708,9 @@ describe('workflow security and required CI contracts', () => {
   });
 
   it('runs the workspace verify-stendar run in gate mode', () => {
-    const verify = jobSteps('build-test').find((step) => step.name === 'Verify Stendar end states');
+    const verify = jobSteps('verify-stendar').find(
+      (step) => step.name === 'Verify Stendar end states',
+    );
 
     expect(verify?.run).toMatch(
       /^\s*bash \.agents\/skills\/verify-stendar\/helpers\/verify-stendar\.sh --gate >"\$helper_output" 2>&1$/m,

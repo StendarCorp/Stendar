@@ -4,6 +4,7 @@ export {
   RELAY_PATH,
   RELAY_PROTOCOL_VERSION,
   RELAY_REFUSAL_CLOSE_CODES,
+  RelayAdmissionValueSchema,
   RelayErrorCodeSchema,
   RelayRefusalCodeSchema,
   RelayRoleSchema,

@@ -1028,6 +1028,9 @@
         "harness/relay-channel/tests/noise.test.ts",
         "harness/relay-channel/tests/channel.test.ts",
         "harness/relay-channel/tests/browser.test.ts",
+        "harness/relay-channel/tests/cpace.test.ts",
+        "harness/relay-channel/tests/elligator2.test.ts",
+        "harness/relay-channel/tests/pairing-code-proof.test.ts",
         "harness/relay-channel/tests/fixtures"
       ]
     },

@@ -25,6 +25,7 @@ import {
   type ListedCredential,
 } from './listed-credentials.js';
 import { integrationExitCodes } from './execute.js';
+import { localWork } from './local-work.js';
 import {
   advising,
   InvocationOutcomeUnknown,
@@ -318,9 +319,17 @@ export const withCredentialStore = <Store extends CredentialStore>(
   Effect.scoped(
     Effect.gen(function* () {
       const store = yield* Effect.acquireRelease(Effect.sync(makeStore), (held) =>
-        Effect.promise(() => held.close()),
+        localWork('Releasing the credential file lock', () => held.close()).pipe(
+          Effect.catch((failed) =>
+            Effect.sync(() => {
+              runtime.stderr.write(
+                `${failed.message}. The lock file may remain at ${setupLockPath(subject.credentialFile)}. A later stendar mcp command takes it over once this process exits, if it can remove the file. If one reports that another is running, remove that file after confirming none is.\n`,
+              );
+            }),
+          ),
+        ),
       );
-      const opened = yield* Effect.promise(() => store.open());
+      const opened = yield* localWork('Opening the credential file', () => store.open());
       switch (opened.kind) {
         case 'unsafe':
           return fileUnwritable(
@@ -407,7 +416,7 @@ const issueUnderLock = (
         exitCode: integrationExitCodes.protocolError,
       });
     }
-    const written = yield* Effect.promise(() => store.write(secret));
+    const written = yield* localWork('Writing the credential file', () => store.write(secret));
     if (written.kind === 'unwritable') {
       const revoked = yield* revoke(connection, credentialId);
       return fileUnwritable(

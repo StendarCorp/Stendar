@@ -10,7 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { moneyPathSourceRoots, readModules } from './modules.ts';
 
@@ -137,6 +137,8 @@ export interface CoverageBaseline {
 export interface CoverageOptions {
   readonly collect: boolean;
   readonly out: string | null;
+  readonly maps: string | null;
+  readonly saveMaps: string | null;
   readonly turbo: readonly string[];
 }
 
@@ -440,34 +442,72 @@ export function renderMarkdown(summary: CoverageBaseline): string {
   return `${lines.join('\n')}\n`;
 }
 
+const usage =
+  'Usage: pnpm coverage:baseline [--out DIR] [--maps DIR] [--save-maps DIR] [--collect [turbo options such as --filter=PKG]]';
+
+const directoryAfter = (argv: readonly string[], index: number, name: string): string => {
+  const value = argv[index + 1];
+  if (value === undefined || value.startsWith('--'))
+    throw new Error(
+      `${name} needs a directory. Pass a path after it, such as ${name} coverage-baseline.`,
+    );
+  return value;
+};
+
 export function parseArguments(argv: readonly string[]): CoverageOptions {
-  const options: { collect: boolean; out: string | null; turbo: string[] } = {
+  const options: {
+    collect: boolean;
+    out: string | null;
+    maps: string | null;
+    saveMaps: string | null;
+    turbo: string[];
+  } = {
     collect: false,
     out: null,
+    maps: null,
+    saveMaps: null,
     turbo: [],
   };
   for (let index = 0; index < argv.length; index += 1) {
     const name = argv[index] ?? '';
-    if (name === '--collect') {
+    if (options.collect) {
+      options.turbo.push(name);
+    } else if (name === '--collect') {
       options.collect = true;
     } else if (name === '--out') {
-      const value = argv[index + 1];
-      if (value === undefined || value.startsWith('--'))
-        throw new Error(
-          '--out needs a directory. Pass a path after it, such as --out coverage-baseline.',
-        );
-      options.out = value;
+      options.out = directoryAfter(argv, index, name);
       index += 1;
-    } else if (options.collect) {
-      options.turbo.push(name);
+    } else if (name === '--maps') {
+      options.maps = directoryAfter(argv, index, name);
+      index += 1;
+    } else if (name === '--save-maps') {
+      options.saveMaps = directoryAfter(argv, index, name);
+      index += 1;
     } else {
-      throw new Error(
-        `Unknown option ${name}. Usage: pnpm coverage:baseline [--out DIR] [--collect [turbo options such as --filter=PKG]]`,
-      );
+      throw new Error(`Unknown option ${name}. ${usage}`);
     }
   }
+  if (options.saveMaps !== null && options.out !== null)
+    throw new Error(
+      '--save-maps writes no report, so it takes no --out. Save maps with --save-maps DIR, then report with --maps DIR --out REPORT.',
+    );
+  if (options.collect && options.maps !== null)
+    throw new Error(
+      '--maps reads maps that an earlier --save-maps run wrote, so it cannot follow --collect. Collect with --save-maps DIR, then report with --maps DIR.',
+    );
   return options;
 }
+
+const coverageMapPath = (root: string, pkg: WorkspacePackage): string =>
+  join(root, pkg.path, 'coverage', 'coverage-final.json');
+
+const withFileKeys = <T extends object>(
+  coverage: Readonly<Record<string, T>>,
+  key: (file: string) => string,
+): Record<string, T & { readonly path: string }> =>
+  Object.fromEntries(
+    Object.entries(coverage).map(([file, data]) => [key(file), { ...data, path: key(file) }]),
+  );
 
 function trackedSourceFiles(repoRoot: string, packages: readonly WorkspacePackage[]): string[] {
   const output = execFileSync(
@@ -502,23 +542,38 @@ export function run({
     );
     exitCode = result.status ?? 1;
   }
+  const mapsRoot = options.maps === null ? repoRoot : resolve(repoRoot, options.maps);
   const coverageMaps: CoverageMap[] = [];
   for (const pkg of packages) {
-    const file = join(repoRoot, pkg.path, 'coverage', 'coverage-final.json');
+    const file = coverageMapPath(mapsRoot, pkg);
     if (existsSync(file)) {
+      const coverage = Schema.decodeUnknownSync(coverageFileSchema, {
+        onExcessProperty: 'preserve',
+      })(JSON.parse(readFileSync(file, 'utf8')));
       coverageMaps.push({
         path: pkg.path,
-        coverage: Schema.decodeUnknownSync(coverageFileSchema, { onExcessProperty: 'preserve' })(
-          JSON.parse(readFileSync(file, 'utf8')),
-        ),
+        coverage: withFileKeys(coverage, (key) => resolve(repoRoot, key)),
       });
+      if (options.saveMaps !== null) {
+        const saved = coverageMapPath(resolve(repoRoot, options.saveMaps), pkg);
+        mkdirSync(dirname(saved), { recursive: true });
+        writeFileSync(
+          saved,
+          JSON.stringify(
+            withFileKeys(coverage, (key) => relative(repoRoot, key).split(sep).join('/')),
+          ),
+        );
+      }
     }
   }
   if (coverageMaps.length === 0) {
     throw new Error(
-      'No package wrote coverage/coverage-final.json. Run with --collect, or run Vitest with the flags in COVERAGE_FLAGS first.',
+      options.maps === null
+        ? 'No package wrote coverage/coverage-final.json. Run with --collect, or run Vitest with the flags in COVERAGE_FLAGS first.'
+        : `No package map under ${options.maps}. Pass the directory that a --save-maps run wrote.`,
     );
   }
+  if (options.saveMaps !== null) return { markdown: '', exitCode };
   const moneyPathRoots = moneyPathSourceRoots(readModules(repoRoot));
   const summary = summarizeCoverage({
     coverageMaps,

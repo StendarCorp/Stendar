@@ -37,36 +37,34 @@ const deriveWithScrypt = (
   normalizedSecret: Uint8Array,
   salt: Uint8Array,
 ): Effect.Effect<PassphraseDerivationResult> =>
-  Effect.promise(
-    () =>
-      new Promise<PassphraseDerivationResult>((resolve) => {
-        try {
-          nativeScrypt(
-            normalizedSecret,
-            salt,
-            profile.verifierBytes,
-            {
-              N: profile.cost,
-              r: profile.blockSize,
-              p: profile.parallelization,
-              maxmem: profile.maximumMemoryBytes,
-            },
-            (error, derivedKey) => {
-              resolve(
-                error === null
-                  ? {
-                      kind: 'derived',
-                      verifier: new Uint8Array(derivedKey),
-                    }
-                  : resourceUnavailable(error),
-              );
-            },
+  Effect.callback<PassphraseDerivationResult>((resume) => {
+    const resolve = (result: PassphraseDerivationResult) => resume(Effect.succeed(result));
+    try {
+      nativeScrypt(
+        normalizedSecret,
+        salt,
+        profile.verifierBytes,
+        {
+          N: profile.cost,
+          r: profile.blockSize,
+          p: profile.parallelization,
+          maxmem: profile.maximumMemoryBytes,
+        },
+        (error, derivedKey) => {
+          resolve(
+            error === null
+              ? {
+                  kind: 'derived',
+                  verifier: new Uint8Array(derivedKey),
+                }
+              : resourceUnavailable(error),
           );
-        } catch (cause) {
-          resolve(resourceUnavailable(cause));
-        }
-      }),
-  );
+        },
+      );
+    } catch (cause) {
+      resolve(resourceUnavailable(cause));
+    }
+  });
 
 export const createNodePassphraseDerivationResource = (options?: {
   readonly profiles?: ReadonlyMap<PassphraseProfileId, PassphraseDerivationProfile>;

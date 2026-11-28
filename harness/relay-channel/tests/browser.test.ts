@@ -32,7 +32,7 @@ const serveBuiltPackage = async (server: Server): Promise<number> => {
       response.end('<!doctype html><title>relay channel</title>');
       return;
     }
-    if (/^[a-z]+\.js$/u.test(name) && existsSync(join(distDirectory, name))) {
+    if (/^[a-z0-9-]+\.js$/u.test(name) && existsSync(join(distDirectory, name))) {
       response.writeHead(200, { 'content-type': 'text/javascript' });
       response.end(readFileSync(join(distDirectory, name)));
       return;
