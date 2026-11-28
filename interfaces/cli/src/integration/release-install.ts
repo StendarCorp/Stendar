@@ -36,12 +36,14 @@ import {
   type SetupReleaseRecord,
 } from '@stendar/control/lifecycle';
 import { Option, type Command } from 'commander';
+import { Effect } from 'effect';
 import {
   acquireComposedDaemonStartLock,
   composedDaemonStartLockPath,
   StartInProgress,
 } from './child-env.js';
 import { reportResult } from './curated-support.js';
+import { probeSocket } from './daemon-launch.js';
 import { integrationExitCodes, type IntegrationRuntime } from './execute.js';
 import { hostFactsOf, isMissingFile, resolvedLocation } from './host-platform.js';
 import { HeldProcessLock } from './process-lock.js';
@@ -414,6 +416,7 @@ type InstallRefusal =
         | 'data-inside-program'
         | 'kept-data-unknown'
         | 'daemon-record-unreadable'
+        | 'socket-in-use'
         | 'set-aside-unsafe';
       readonly path: string;
     }
@@ -573,13 +576,13 @@ const keptDataRefusal = (input: {
   const keptVersion =
     record.kind === 'recorded' && recordDescribes(record, kept) ? record.release : undefined;
   const keptBeta = keptVersion === undefined ? undefined : releaseBetaNumber(keptVersion);
-  const moveAside =
+  const setAsideAdvice =
     'Run stendar install --set-aside-old-data to move both directories aside and install fresh, as a new alpha build needs, or install the build that set them up.';
   if (keptVersion === undefined || keptBeta === undefined) {
     const recordPath = setupReleaseRecordPath(kept.config);
     return {
       refusal: { reason: 'kept-data-unknown', path: recordPath },
-      message: `Stendar keeps state in ${kept.state} and config in ${kept.config}, and ${recordPath} ${recordProblem(record, kept)}, so Stendar cannot tell which release set them up. ${moveAside}`,
+      message: `Stendar keeps state in ${kept.state} and config in ${kept.config}, and ${recordPath} ${recordProblem(record, kept)}, so Stendar cannot tell which release set them up. ${setAsideAdvice}`,
     };
   }
   if (keptBeta === beta) return undefined;
@@ -589,7 +592,7 @@ const keptDataRefusal = (input: {
       installed: keptVersion,
       release: version,
     },
-    message: `${keptVersion} set up the state in ${kept.state}, and ${version} cannot use it. ${moveAside}`,
+    message: `${keptVersion} set up the state in ${kept.state}, and ${version} cannot use it. ${setAsideAdvice}`,
   };
 };
 
@@ -601,7 +604,7 @@ const keptConfigRefusal = (input: {
   const { config, version, beta } = input;
   const record = readSetupReleaseRecord(config);
   const recordPath = setupReleaseRecordPath(config);
-  const moveAside =
+  const setAsideAdvice =
     'Run stendar install --set-aside-old-data to move the state and config directories aside and install fresh, as a new alpha build needs, or install the build that set them up.';
   switch (record.kind) {
     case 'absent':
@@ -609,7 +612,7 @@ const keptConfigRefusal = (input: {
     case 'unreadable':
       return {
         refusal: { reason: 'kept-data-unknown', path: recordPath },
-        message: `Stendar keeps config in ${config}, and ${recordPath} could not be read, so Stendar cannot tell which release set it up. ${moveAside}`,
+        message: `Stendar keeps config in ${config}, and ${recordPath} could not be read, so Stendar cannot tell which release set it up. ${setAsideAdvice}`,
       };
     case 'recorded': {
       if (record.release === version) return undefined;
@@ -623,7 +626,7 @@ const keptConfigRefusal = (input: {
                 installed: record.release,
                 release: version,
               },
-        message: `${record.release} set up the config in ${config}, and ${version} cannot use it. ${moveAside}`,
+        message: `${record.release} set up the config in ${config}, and ${version} cannot use it. ${setAsideAdvice}`,
       };
     }
   }
@@ -714,7 +717,16 @@ const daemonRefusal = (
   };
 };
 
-const daemonStartHeld = async (
+const socketRefusal = async (socketPath: string): Promise<SetAsideRefusal | undefined> =>
+  (await Effect.runPromise(probeSocket(socketPath)))
+    ? {
+        kind: 'refused',
+        refusal: { reason: 'socket-in-use', path: socketPath },
+        message: `A process answers on the Stendar socket ${socketPath}, so a daemon may still use the old state, and Stendar moved nothing. Stop it with stendar daemon stop, then run stendar install --set-aside-old-data again.`,
+      }
+    : undefined;
+
+const tryHoldDaemonStartLock = async (
   stateDirectory: string,
 ): Promise<(() => Promise<void>) | undefined> => {
   try {
@@ -750,16 +762,17 @@ const setOldDataAside = async (input: {
 }): Promise<SetAsideOutcome> => {
   const { runtime, installation } = input;
   const present = [
-    { directory: 'state' as const, from: installation.stateDirectory },
-    { directory: 'config' as const, from: installation.configDirectory },
+    { directory: 'state' as const, from: path.resolve(installation.stateDirectory) },
+    { directory: 'config' as const, from: path.resolve(installation.configDirectory) },
   ].filter(({ from }) => entryKind(from) !== 'absent');
   if (present.length === 0) return { kind: 'moved', moves: [] };
   const hazard = setAsideHazard({ ...input, present });
   if (hazard !== undefined) return hazard;
-  if (entryKind(installation.stateDirectory) === 'absent') {
+  const state = present.find(({ directory }) => directory === 'state');
+  if (state === undefined || !existsSync(state.from)) {
     return moveAside(runtime, present, false);
   }
-  const release = await daemonStartHeld(installation.stateDirectory);
+  const release = await tryHoldDaemonStartLock(state.from);
   if (release === undefined) {
     return {
       kind: 'refused',
@@ -768,7 +781,11 @@ const setOldDataAside = async (input: {
     };
   }
   try {
-    return daemonRefusal(runtime, installation.stateDirectory) ?? moveAside(runtime, present, true);
+    return (
+      daemonRefusal(runtime, state.from) ??
+      (await socketRefusal(installation.socketPath)) ??
+      moveAside(runtime, present, true)
+    );
   } finally {
     await release();
   }
@@ -1052,7 +1069,7 @@ export const registerReleaseCommands = (
     .addOption(
       new Option(
         '--set-aside-old-data',
-        'Move state and config that another build set up aside, then install fresh',
+        'Move the old state and config directories aside, then install fresh',
       ).conflicts('system'),
     )
     .action(async (options: unknown) => {

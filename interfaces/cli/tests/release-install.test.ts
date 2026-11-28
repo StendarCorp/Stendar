@@ -13,6 +13,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
@@ -813,7 +814,7 @@ describe('stendar install over kept state whose config directory is gone', () =>
   });
 });
 
-const keptByAnotherBuild = {
+const oldDataToSetAside = {
   'kept state with no setup release record, on the agent computer profile': async () => {
     const installed = await agentComputerHome();
     rmSync(setupReleaseRecordPath(installed.config));
@@ -851,10 +852,20 @@ const setAsideRun = (home: string, extra: NodeJS.ProcessEnv = {}, release?: Rele
 
 type Release = Awaited<ReturnType<typeof installedHome>>['release'];
 
-const anotherBuildsHome = () => keptByAnotherBuild['kept state that another build set up']();
+const anotherBuildsHome = () => oldDataToSetAside['kept state that another build set up']();
+
+const configOverride = (home: string, name: string, state: string): string => {
+  const config = path.join(home, name);
+  mkdirSync(config, { mode: 0o700 });
+  writeFileSync(
+    setupReleaseRecordPath(config),
+    setupReleaseRecordText({ release: '0.1.0-beta.2', stateDirectory: state }),
+  );
+  return config;
+};
 
 describe('stendar install --set-aside-old-data', () => {
-  it.each(Object.entries(keptByAnotherBuild))(
+  it.each(Object.entries(oldDataToSetAside))(
     'installs fresh over %s after it moves each old directory, unchanged, to a sibling ending in -old',
     async (_case, arrange) => {
       const { home, release, state, config, paths, setup } = await arrange();
@@ -966,36 +977,65 @@ describe('stendar install --set-aside-old-data', () => {
   it.each([
     [
       'a config directory inside the state directory',
-      (_home: string, state: string) => ({
-        env: { STENDAR_LOCAL_RUNTIME_CONFIG_DIR: path.join(state, 'config') },
-        prepare: () => {
-          mkdirSync(path.join(state, 'config'));
-          writeFileSync(
-            setupReleaseRecordPath(path.join(state, 'config')),
-            setupReleaseRecordText({ release: '0.1.0-beta.2', stateDirectory: state }),
-          );
-        },
-        unsafe: state,
-      }),
+      (input: { readonly state: string }) => {
+        const config = configOverride(input.state, 'config', input.state);
+        return { env: { STENDAR_LOCAL_RUNTIME_CONFIG_DIR: config }, unsafe: input.state };
+      },
     ],
     [
       'a state directory that is the home directory',
-      (home: string) => ({
-        env: { STENDAR_LOCAL_RUNTIME_STATE_DIR: home },
-        prepare: () => {
-          writeFileSync(path.join(home, 'product.sqlite'), 'state\n');
-        },
-        unsafe: home,
-      }),
+      (input: { readonly home: string }) => {
+        writeFileSync(path.join(input.home, 'product.sqlite'), 'state\n');
+        return { env: { STENDAR_LOCAL_RUNTIME_STATE_DIR: input.home }, unsafe: input.home };
+      },
+    ],
+    [
+      'a state directory reached through a link to the home directory',
+      (input: { readonly home: string }) => {
+        const link = path.join(input.home, 'state-link');
+        symlinkSync(input.home, link);
+        writeFileSync(path.join(input.home, 'product.sqlite'), 'state\n');
+        return { env: { STENDAR_LOCAL_RUNTIME_STATE_DIR: link }, unsafe: link };
+      },
+    ],
+    [
+      'a state directory that holds the program files',
+      (input: { readonly home: string }) => {
+        const share = path.join(input.home, '.local', 'share');
+        writeFileSync(path.join(share, 'product.sqlite'), 'state\n');
+        return { env: { STENDAR_LOCAL_RUNTIME_STATE_DIR: share }, unsafe: share };
+      },
+    ],
+    [
+      'a state directory that is the unpacked release',
+      (input: { readonly release: Release }) => {
+        writeFileSync(path.join(input.release.root, 'product.sqlite'), 'state\n');
+        return {
+          env: { STENDAR_LOCAL_RUNTIME_STATE_DIR: input.release.root },
+          unsafe: input.release.root,
+        };
+      },
+    ],
+    [
+      'a state directory that is also the config directory',
+      (input: { readonly config: string }) => {
+        writeFileSync(path.join(input.config, 'product.sqlite'), 'state\n');
+        return {
+          env: {
+            STENDAR_LOCAL_RUNTIME_STATE_DIR: input.config,
+            STENDAR_LOCAL_RUNTIME_CONFIG_DIR: input.config,
+          },
+          unsafe: input.config,
+        };
+      },
     ],
   ])('refuses to move %s, and changes nothing', async (_case, arrange) => {
-    const { home, release, state: keptState, paths } = await anotherBuildsHome();
-    removeLaunchers(paths);
-    const { env, prepare, unsafe } = arrange(home, keptState);
-    prepare();
-    const before = treeSnapshot(home);
+    const installed = await anotherBuildsHome();
+    removeLaunchers(installed.paths);
+    const { env, unsafe } = arrange(installed);
+    const before = treeSnapshot(installed.root);
 
-    const refused = await setAsideRun(home, env, release);
+    const refused = await setAsideRun(installed.home, env, installed.release);
 
     expect(refused.code).toBe(2);
     expect(refused.result).toEqual({
@@ -1003,7 +1043,82 @@ describe('stendar install --set-aside-old-data', () => {
       reason: 'set-aside-unsafe',
       path: unsafe,
     });
-    expect(treeSnapshot(home)).toEqual(before);
+    expect(treeSnapshot(installed.root)).toEqual(before);
+  });
+
+  it('moves a config directory given with a trailing slash to a sibling, not into itself', async () => {
+    const { home, release, state, config, paths } = await anotherBuildsHome();
+    removeProgramFiles(paths);
+
+    const installed = await setAsideRun(
+      home,
+      { STENDAR_LOCAL_RUNTIME_CONFIG_DIR: `${config}/` },
+      release,
+    );
+
+    expect(installed.code).toBe(0);
+    expect(installed.result).toMatchObject({
+      setAside: [
+        { directory: 'state', from: state, to: `${state}-old` },
+        { directory: 'config', from: config, to: `${config}-old` },
+      ],
+    });
+    expect(existsSync(config)).toBe(false);
+  });
+
+  it('moves a state link whose target is gone without waiting on a daemon start lock', async () => {
+    const { root, home, release, state, config, paths } = await anotherBuildsHome();
+    removeProgramFiles(paths);
+    rmSync(state, { recursive: true });
+    symlinkSync(path.join(root, 'gone'), state);
+
+    const installed = await setAsideRun(home, {}, release);
+
+    expect(installed.code).toBe(0);
+    expect(installed.result).toMatchObject({
+      setAside: [
+        { directory: 'state', from: state, to: `${state}-old` },
+        { directory: 'config', from: config, to: `${config}-old` },
+      ],
+    });
+    expect(readlinkSync(`${state}-old`)).toBe(path.join(root, 'gone'));
+  });
+
+  it('reports the moves it made before a later move failed, so the person can find the old state', async () => {
+    const { home, release, state, paths } = await anotherBuildsHome();
+    removeProgramFiles(paths);
+    const config = configOverride(home, 'c'.repeat(252), state);
+
+    const failed = await setAsideRun(home, { STENDAR_LOCAL_RUNTIME_CONFIG_DIR: config }, release);
+
+    expect(failed.result).toEqual({ kind: 'command-failed', code: 'INSTALL_FAILED' });
+    expect(failed.stderr).toContain(`Moved the old state from ${state} to ${state}-old.`);
+    expect(readFileSync(path.join(`${state}-old`, 'product.sqlite'), 'utf8')).toBe('state\n');
+    expect(existsSync(config)).toBe(true);
+  });
+
+  it('refuses while a process answers on the old state socket, and moves nothing', async () => {
+    const { home, release, state, paths } = await anotherBuildsHome();
+    removeLaunchers(paths);
+    const socketPath = path.join(state, 'ipc', 'runtime.sock');
+    mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
+    const server = createServer((socket) => socket.end());
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+
+    try {
+      const refused = await setAsideRun(home, {}, release);
+
+      expect(refused.code).toBe(2);
+      expect(refused.result).toEqual({
+        kind: 'install-refused',
+        reason: 'socket-in-use',
+        path: socketPath,
+      });
+      expect(existsSync(`${state}-old`)).toBe(false);
+      expect(readFileSync(path.join(state, 'product.sqlite'), 'utf8')).toBe('state\n');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it('says that an encrypted secret file kept outside both directories did not move', async () => {
