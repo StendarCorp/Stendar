@@ -3897,7 +3897,9 @@ describe("the agent's own computer profile", () => {
       });
 
       expect(declined.code).toBe(2);
-      expect(declined.err).toContain('The install profile did not change.');
+      expect(declined.err).toContain(
+        "The install profile did not change. To use the agent's own computer profile, run stendar setup --profile agent-computer again and type yes.",
+      );
       expect(piped.code).toBe(2);
       expect(piped.err).toContain(consentRefusalText('no-terminal'));
       expect(existsSync(paths.record)).toBe(false);

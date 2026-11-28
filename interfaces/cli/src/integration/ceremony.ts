@@ -1581,7 +1581,7 @@ const declinedProfileMessage = (input: {
   readonly to: RecordedInstallationProfile;
 }): string =>
   input.outcome === 'declined'
-    ? `The install profile did not change. Run stendar setup --profile ${posixWord(input.to)} again and type yes to use the ${posixWord(profileLabels[input.to])} profile.`
+    ? `The install profile did not change. To use the ${profileLabels[input.to]} profile, run stendar setup --profile ${posixWord(input.to)} again and type yes.`
     : consentRefusalText(input.outcome);
 
 const keptStateDirectoryNote = (input: {
