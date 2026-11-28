@@ -213,6 +213,13 @@ function policy(sourceCode: SourceCode) {
     return current ? [current] : [];
   };
 
+  const absentNamed = (node: Node | null | undefined): boolean => {
+    const named = node?.type === 'CallExpression' ? unwrapped(node.callee) : unwrapped(node);
+    if (named?.type === 'Identifier') return absentWords.test(named.name);
+    if (named?.type !== 'MemberExpression') return false;
+    return absentWords.test(memberName(named, sourceCode)) || absentNamed(named.object);
+  };
+
   const onlyAbsentCodes = (node: Node): readonly string[] | undefined => {
     const codes = sourceCode.getText(node).match(errorCodes) ?? [];
     return codes.every((code) => absentCodes.has(code)) ? codes : undefined;
@@ -277,7 +284,7 @@ function policy(sourceCode: SourceCode) {
     if (current.type === 'BinaryExpression') return false;
     const codes = onlyAbsentCodes(current);
     if (codes === undefined) return false;
-    return codes.length > 0 || absentWords.test(sourceCode.getText(current));
+    return codes.length > 0 || absentNamed(current);
   };
 
   const excludesAbsent = (test: Node): boolean => {
@@ -486,6 +493,8 @@ function policy(sourceCode: SourceCode) {
 
   const failedTest = (test: Node | null | undefined): boolean => {
     const current = unwrapped(test);
+    if (current?.type === 'LogicalExpression' && current.operator === '&&')
+      return failedTest(current.left) || failedTest(current.right);
     if (current?.type === 'UnaryExpression' && current.operator === '!')
       return resultMember(current.argument, 'success');
     if (comparedSuccess(current) === false) return true;

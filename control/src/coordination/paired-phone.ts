@@ -835,13 +835,13 @@ export const makePairedPhonePrograms = (
             access,
             actionId: decision.actionId,
           });
-          const read = latest === null ? null : materialOf(latest.material);
-          if (read?.kind === 'malformed') return { kind: 'unavailable' };
+          const latestMaterial = latest === null ? null : materialOf(latest.material);
+          if (latestMaterial?.kind === 'malformed') return { kind: 'unavailable' };
           decisions.push({
             actionId: decision.actionId,
             outcome: decision.outcome,
             decidedAt: decision.recordedAt,
-            title: read === null ? null : read.material.title,
+            title: latestMaterial === null ? null : latestMaterial.material.title,
           });
         }
         return { kind: 'read', value: decisions };

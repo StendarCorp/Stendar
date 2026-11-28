@@ -147,6 +147,14 @@ const rejected = [
     'export const list = (value: unknown, open: boolean): readonly string[] => {\n  const parsed = Schema.safeParse(value);\n  if (parsed.success && open) return parsed.data;\n  return [];\n};',
   ],
   [
+    'a safeParse failure joined with another test that returns an empty list',
+    'export const list = (value: unknown, open: boolean): readonly string[] => {\n  const parsed = Schema.safeParse(value);\n  if (!parsed.success && open) return [];\n  if (!parsed.success) throw parsed.error;\n  return parsed.data;\n};',
+  ],
+  [
+    'a catch that defaults when the error text mentions a missing value',
+    "export const load = (value: unknown): readonly string[] | undefined => {\n  try {\n    return Schema.parse(value);\n  } catch (cause) {\n    if (String(cause).includes('missing')) return undefined;\n    throw cause;\n  }\n};",
+  ],
+  [
     'a failed safeParse whose nested branch returns an empty list',
     "export const list = (value: unknown, strict: boolean): readonly string[] => {\n  const parsed = Schema.safeParse(value);\n  if (!parsed.success) {\n    if (strict) return ['unknown'];\n    return [];\n  }\n  return parsed.data;\n};",
   ],
@@ -308,6 +316,10 @@ const accepted = [
   [
     'a failed safeParse that returns a typed failure',
     "export const list = (value: unknown) => {\n  const parsed = Schema.safeParse(value);\n  if (!parsed.success) return { kind: 'invalid' as const, issues: parsed.error.issues };\n  return { kind: 'valid' as const, names: parsed.data };\n};",
+  ],
+  [
+    'a safeParse success joined with another test whose alternative is a typed failure',
+    "export const list = (value: unknown, open: boolean) => {\n  const parsed = Schema.safeParse(value);\n  return open && parsed.success\n    ? { kind: 'valid' as const, names: parsed.data }\n    : { kind: 'invalid' as const };\n};",
   ],
   [
     'a catch around work that reads no input',

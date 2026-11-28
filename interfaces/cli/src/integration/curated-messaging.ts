@@ -427,15 +427,19 @@ const connect = (
     return resultExitCode(confirmed, new Set(['confirmed']));
   });
 
-const listedChannels = (read: RecordValue | undefined): readonly RecordValue[] | 'malformed' => {
-  if (!Array.isArray(read?.channels)) return 'malformed';
+export type ListedChannels =
+  | { readonly kind: 'channels'; readonly channels: readonly RecordValue[] }
+  | { readonly kind: 'malformed' };
+
+export const listedChannels = (read: RecordValue | undefined): ListedChannels => {
+  if (!Array.isArray(read?.channels)) return { kind: 'malformed' };
   const channels: RecordValue[] = [];
   for (const entry of read.channels) {
     const channel = record(entry);
-    if (channel === undefined) return 'malformed';
+    if (channel === undefined) return { kind: 'malformed' };
     channels.push(channel);
   }
-  return channels;
+  return { kind: 'channels', channels };
 };
 
 type ActiveTelegramChannelRead =
@@ -444,8 +448,9 @@ type ActiveTelegramChannelRead =
   | { readonly kind: 'malformed' };
 
 const activeTelegramChannel = (read: RecordValue | undefined): ActiveTelegramChannelRead => {
-  const channels = listedChannels(read);
-  if (channels === 'malformed') return { kind: 'malformed' };
+  const listed = listedChannels(read);
+  if (listed.kind === 'malformed') return { kind: 'malformed' };
+  const { channels } = listed;
   const channel = channels.find(
     (entry) => entry.channelKind === 'telegram' && entry.state === 'active',
   );
@@ -489,8 +494,9 @@ type TelegramChannelRead =
   | { readonly kind: 'malformed' };
 
 const openTelegramChannel = (read: RecordValue | undefined): TelegramChannelRead => {
-  const channels = listedChannels(read);
-  if (channels === 'malformed') return { kind: 'malformed' };
+  const listed = listedChannels(read);
+  if (listed.kind === 'malformed') return { kind: 'malformed' };
+  const { channels } = listed;
   const channel = channels.find(
     (entry) => entry.channelKind === 'telegram' && entry.state !== 'disconnected',
   );

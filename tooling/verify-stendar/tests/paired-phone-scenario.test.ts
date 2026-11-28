@@ -199,7 +199,7 @@ describe('verify-stendar paired phone scenario terminal requirement', () => {
 });
 
 describe('verify-stendar paired phone scenario stored phones', () => {
-  it('fails when the devices list cannot be read instead of reading it as no phone', () => {
+  it('fails on an unreadable devices list or a listed phone, and passes on an empty list', () => {
     const devices = (stdout: string): CommandOutput => ({ status: 0, stdout, stderr: '' });
     const phone = {
       channelId: 'chn_placeholder',

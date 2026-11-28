@@ -49,7 +49,7 @@ import {
   succeededOrReported,
   text,
 } from './curated-support.js';
-import type { MessagingConsentStep } from './curated-messaging.js';
+import { listedChannels, type MessagingConsentStep } from './curated-messaging.js';
 import { checkWith, InvocationOutcomeUnknown } from './outcome-unknown.js';
 import type { SecretRead } from './secret-input.js';
 import { escaped, joined, literal } from './terminal-terms.js';
@@ -517,15 +517,14 @@ const activePhone = (
   read: RecordValue | undefined,
   channelId: MessagingChannelId,
 ): ActivePhoneRead => {
-  if (read === undefined || !Array.isArray(read.channels)) return { kind: 'malformed' };
-  const phone = read.channels
-    .map((entry) => record(entry))
-    .find(
-      (entry) =>
-        entry?.channelKind === 'paired-phone' &&
-        entry.channelId === channelId &&
-        entry.state === 'active',
-    );
+  const listed = listedChannels(read);
+  if (listed.kind === 'malformed') return { kind: 'malformed' };
+  const phone = listed.channels.find(
+    (entry) =>
+      entry.channelKind === 'paired-phone' &&
+      entry.channelId === channelId &&
+      entry.state === 'active',
+  );
   if (phone === undefined) return { kind: 'none' };
   const version = integer(phone.version);
   const settings = MessagingDecisionSettingsSchema.safeParse(phone.decisionSettings);
