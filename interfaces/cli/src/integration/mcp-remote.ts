@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { Writable } from 'node:stream';
 import type { Command } from 'commander';
+import { posixCommand, type CommandWords } from '@stendar/control/contracts/shell-words';
 import {
   DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS,
   OS_ACCOUNT_NAME_PATTERN,
@@ -97,7 +98,6 @@ import {
   remoteServerArguments,
   remoteService,
   remoteServicePath,
-  shellCommand,
   type RemoteServerOptions,
   type RemoteServiceHost,
   type ServiceFile,
@@ -447,13 +447,18 @@ const tokenOutputUnavailable = (runtime: McpRemoteRuntime): number =>
     exitCode: integrationExitCodes.rejection,
   });
 
+const remoteProgram = (holder: RemoteHolder): CommandWords =>
+  holder.kind === 'named-account'
+    ? ['sudo', 'stendar', 'mcp', 'remote']
+    : ['stendar', 'mcp', 'remote'];
+
 const commandText = (verb: string, holder: RemoteHolder, ...rest: readonly string[]): string =>
-  [
-    holder.kind === 'named-account' ? 'sudo stendar mcp remote' : 'stendar mcp remote',
+  posixCommand([
+    ...remoteProgram(holder),
     verb,
     ...rest,
     ...(holder.kind === 'named-account' ? ['--for-user', holder.request.name] : []),
-  ].join(' ');
+  ]);
 
 const rotateText = (command: RemoteRequest): string =>
   commandText('rotate', command.holder, command.name);
@@ -492,10 +497,7 @@ export const addCommandWords = (command: AddCommand, service: boolean): readonly
 ];
 
 const addCommandText = (command: AddCommand, service: boolean): string =>
-  [
-    command.holder.kind === 'named-account' ? 'sudo stendar mcp remote' : 'stendar mcp remote',
-    shellCommand(addCommandWords(command, service)),
-  ].join(' ');
+  posixCommand([...remoteProgram(command.holder), ...addCommandWords(command, service)]);
 
 type Resolution =
   | { readonly kind: 'resolved'; readonly remote: ResolvedRemote }
@@ -584,10 +586,10 @@ const startText = (command: AddCommand, remote: ResolvedRemote): readonly string
   return remote.holder.kind === 'agent-account'
     ? [
         `Start the server as ${remote.holder.request.name}, the account that holds its credential:`,
-        shellCommand([server.command, ...server.args]),
+        posixCommand([server.command, ...server.args]),
         `Or write a systemd unit that runs it as ${remote.holder.request.name} with: ${addCommandText(command, true)}`,
       ]
-    : ['Start the server with:', shellCommand([server.command, ...server.args])];
+    : ['Start the server with:', posixCommand([server.command, ...server.args])];
 };
 
 const renewalText = (

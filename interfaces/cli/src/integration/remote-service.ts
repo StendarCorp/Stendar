@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { posixCommand, posixWord } from '@stendar/control/contracts/shell-words';
 import {
   AGENT_REMOTE_DEFAULT_HOST,
   AGENT_REMOTE_DEFAULT_PORT,
@@ -67,11 +68,6 @@ export interface RemoteServiceInput {
   readonly options: RemoteServerOptions;
   readonly environment: Readonly<Record<string, string>>;
 }
-
-const shellWord = (word: string): string =>
-  /^[A-Za-z0-9_./:=@%+,-]+$/u.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
-
-export const shellCommand = (words: readonly string[]): string => words.map(shellWord).join(' ');
 
 const controlCharacter = /[\u0000-\u001f\u007f]/u;
 
@@ -297,22 +293,22 @@ export const remoteService = (input: RemoteServiceInput): RemoteService => {
         path: remoteServicePath(host, input.name),
         contents: systemdUnit(input, false),
         start: [
-          'systemctl --user daemon-reload',
-          `systemctl --user enable ${unitName(host, input.name)}`,
-          `systemctl --user restart ${unitName(host, input.name)}`,
+          posixCommand(['systemctl', '--user', 'daemon-reload']),
+          posixCommand(['systemctl', '--user', 'enable', unitName(host, input.name)]),
+          posixCommand(['systemctl', '--user', 'restart', unitName(host, input.name)]),
         ],
-        stop: `systemctl --user disable --now ${unitName(host, input.name)}`,
+        stop: posixCommand(['systemctl', '--user', 'disable', '--now', unitName(host, input.name)]),
       };
     case 'systemd-system':
       return {
         path: remoteServicePath(host, input.name),
         contents: systemdUnit(input, true),
         start: [
-          'sudo systemctl daemon-reload',
-          `sudo systemctl enable ${unitName(host, input.name)}`,
-          `sudo systemctl restart ${unitName(host, input.name)}`,
+          posixCommand(['sudo', 'systemctl', 'daemon-reload']),
+          posixCommand(['sudo', 'systemctl', 'enable', unitName(host, input.name)]),
+          posixCommand(['sudo', 'systemctl', 'restart', unitName(host, input.name)]),
         ],
-        stop: `sudo systemctl disable --now ${unitName(host, input.name)}`,
+        stop: posixCommand(['sudo', 'systemctl', 'disable', '--now', unitName(host, input.name)]),
       };
     case 'launchd': {
       const plist = remoteServicePath(host, input.name);
@@ -320,10 +316,10 @@ export const remoteService = (input: RemoteServiceInput): RemoteService => {
         path: plist,
         contents: launchdPlist(input, host.home),
         start: [
-          `launchctl bootout gui/$(id -u)/${launchdLabel(input.name)} 2>/dev/null || true`,
-          `launchctl bootstrap gui/$(id -u) ${shellWord(plist)}`,
+          `launchctl bootout gui/$(id -u)/${posixWord(launchdLabel(input.name))} 2>/dev/null || true`,
+          `launchctl bootstrap gui/$(id -u) ${posixWord(plist)}`,
         ],
-        stop: `launchctl bootout gui/$(id -u)/${launchdLabel(input.name)}`,
+        stop: `launchctl bootout gui/$(id -u)/${posixWord(launchdLabel(input.name))}`,
       };
     }
     default:

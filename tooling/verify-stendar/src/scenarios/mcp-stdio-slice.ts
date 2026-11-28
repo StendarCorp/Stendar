@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { posixCommand, posixWords } from '@stendar/control/contracts/shell-words';
 
 import { z } from 'zod';
 
@@ -531,8 +532,10 @@ const succeededCall = <T>(
   schema: z.ZodType<T>,
 ): Answered<T> => answeredWith(call, schema, false);
 
-const decideCommand = (actionId: string) => `stendar proposals decide ${actionId}`;
-const requestDecideCommand = (requestId: string) => `stendar requests decide ${requestId}`;
+const decideCommand = (actionId: string) =>
+  posixCommand(['stendar', 'proposals', 'decide', actionId]);
+const requestDecideCommand = (requestId: string) =>
+  posixCommand(['stendar', 'requests', 'decide', requestId]);
 
 const decisionStep = (actionId: string) => ({
   kind: 'human-step',
@@ -831,8 +834,17 @@ const deniedActionSchema = z.object({
 
 const selfScopeKey = (principalId: string) => `self:agent:${principalId}`;
 const resumeAuthorityCommand = (scopeKey: string) =>
-  `stendar emergency authority --capability resume --scope ${scopeKey}`;
-const resumeCommand = (scopeKey: string) => `stendar emergency resume --scope ${scopeKey}`;
+  posixCommand([
+    'stendar',
+    'emergency',
+    'authority',
+    '--capability',
+    'resume',
+    '--scope',
+    scopeKey,
+  ]);
+const resumeCommand = (scopeKey: string) =>
+  posixCommand(['stendar', 'emergency', 'resume', '--scope', scopeKey]);
 
 const resumeSteps = (scopeKey: string) => ({
   kind: 'human-steps',
@@ -999,7 +1011,8 @@ const enrollmentListSchema = z.object({
   result: z.object({ kind: z.literal('listed'), items: z.array(enrollmentSchema) }),
 });
 
-const fulfillCommand = (requestId: string) => `stendar connections fulfill ${requestId}`;
+const fulfillCommand = (requestId: string) =>
+  posixCommand(['stendar', 'connections', 'fulfill', requestId]);
 
 const firstConnectionRequest = ({ connection }: McpStdioSliceObservation) =>
   succeededCall(connection.requests[0], connectionRequestedSchema);
@@ -1238,7 +1251,13 @@ const proposeCallFor = (planned: McpToolCallEvidence | undefined, idempotencyKey
   return { name: 'stendar_plan_propose', arguments: { idempotencyKey, planId, planDigest } };
 };
 
-const cliArgs = (command: string) => command.split(' ').slice(1);
+const cliArgs = (command: string): readonly string[] => {
+  const split = posixWords(command);
+  if (split.kind === 'unsupported') {
+    throw new Error(`the advised command ${command} is not a simple command line`);
+  }
+  return split.words.slice(1);
+};
 
 const humanArgs = (command: string, decision: '--approve' | '--accept') => [
   ...cliArgs(command),

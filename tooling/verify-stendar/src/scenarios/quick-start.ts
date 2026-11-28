@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { posixWords } from '@stendar/control/contracts/shell-words';
 
 import { delay } from '../bounded-io.js';
 import type { ProductCommandResult } from '../product-command.js';
@@ -281,13 +283,27 @@ const mcpStep: Step = {
     walk.context.writeEvidence(artifacts.mcp, JSON.stringify(terminalRecord(setup)));
     const file = join(walk.layout.config, 'agent-credentials', 'claude-code.credential');
     const mode = existsSync(file) ? lstatSync(file).mode & 0o777 : undefined;
-    const addCommand = `claude mcp add --scope user stendar -- ${join(walk.layout.bin, 'stendar-mcp-stdio')} --credential claude-code`;
+    const addWords = [
+      'claude',
+      'mcp',
+      'add',
+      '--scope',
+      'user',
+      'stendar',
+      '--',
+      join(walk.layout.bin, 'stendar-mcp-stdio'),
+      '--credential',
+      'claude-code',
+    ];
     return verdict(mcpStep.id, [
       ...(setup.status === 0 && resultField(setup.stdout, 'kind') === 'mcp-client-set-up'
         ? []
         : [`stendar mcp setup claude-code exited ${String(setup.status)}`]),
       ...(mode === 0o600 ? [] : [`the credential file mode is ${String(mode?.toString(8))}`]),
-      ...(fieldValues(setup.stdout, 'entries', 'text').includes(addCommand)
+      ...(fieldValues(setup.stdout, 'entries', 'text').some((text) => {
+        const split = typeof text === 'string' ? posixWords(text) : undefined;
+        return split?.kind === 'words' && isDeepStrictEqual(split.words, addWords);
+      })
         ? []
         : ['the printed claude mcp add command does not start the linked server']),
     ]);

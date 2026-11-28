@@ -39,6 +39,7 @@ import {
 } from '@stendar/control/authority/financial-operations';
 import { controlChangeCreateContract } from '@stendar/control/authority/operations';
 import { isPostHandlerInvocationRejectionCode } from '@stendar/control/contracts';
+import { posixCommand } from '@stendar/control/contracts/shell-words';
 import {
   BlockerSchema,
   DURABLE_RECORD_REFERENCE_ENVELOPE_REVISION,
@@ -1280,7 +1281,7 @@ const proposalNext = (
   const actionId = proposal.action.id;
   switch (proposal.action.pendingReason) {
     case null: {
-      const command = `stendar proposals decide ${actionId}`;
+      const command = posixCommand(['stendar', 'proposals', 'decide', actionId]);
       return humanStep(
         command,
         shownInApp
@@ -1290,7 +1291,7 @@ const proposalNext = (
     }
     case 'approval_destination_unavailable':
     case 'approval_route_conflict': {
-      const command = `stendar proposals retry-routing ${actionId}`;
+      const command = posixCommand(['stendar', 'proposals', 'retry-routing', actionId]);
       return humanStep(command, `A human sets a route, then runs \`${command}\`.`);
     }
   }
@@ -1300,7 +1301,7 @@ const controlRequestNext = (
   created: z.infer<typeof controlChangeCreateContract.output>,
 ): NextStep | null => {
   if (created.kind !== 'accepted' || created.request.state !== 'pending') return null;
-  const command = `stendar requests decide ${created.request.id}`;
+  const command = posixCommand(['stendar', 'requests', 'decide', created.request.id]);
   return humanStep(command, `A human decides with \`${command}\`.`);
 };
 
@@ -1308,7 +1309,7 @@ const connectionRequestNext = (
   created: z.infer<typeof enrollmentRequestCreateContract.output>,
 ): NextStep | null => {
   if (created.kind !== 'accepted' || created.request.state !== 'pending') return null;
-  const command = `stendar connections fulfill ${created.request.requestId}`;
+  const command = posixCommand(['stendar', 'connections', 'fulfill', created.request.requestId]);
   const guide =
     created.setupGuideUrl === null
       ? []
@@ -1324,12 +1325,20 @@ const connectionRequestNext = (
 
 const emergencyStopNext = (stop: z.infer<typeof emergencyStopContract.output>): NextStep | null => {
   if (stop.kind !== 'stopped') return null;
-  const authority = `stendar emergency authority --capability resume --scope ${stop.scopeKey}`;
-  const resume = `stendar emergency resume --scope ${stop.scopeKey}`;
+  const authorityCommand = posixCommand([
+    'stendar',
+    'emergency',
+    'authority',
+    '--capability',
+    'resume',
+    '--scope',
+    stop.scopeKey,
+  ]);
+  const resumeCommand = posixCommand(['stendar', 'emergency', 'resume', '--scope', stop.scopeKey]);
   return {
     kind: 'human-steps',
-    commands: [authority, resume],
-    guidance: `A human obtains resume authority with \`${authority}\` if needed, then runs \`${resume}\`.`,
+    commands: [authorityCommand, resumeCommand],
+    guidance: `A human obtains resume authority with \`${authorityCommand}\` if needed, then runs \`${resumeCommand}\`.`,
   };
 };
 

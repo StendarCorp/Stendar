@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { posixCommand } from '@stendar/control/contracts/shell-words';
 
 import { buyPlanInput, issueAgent } from '../financial-support.js';
 import type { McpToolCallEvidence } from '../mcp-stdio-client.js';
@@ -115,7 +116,7 @@ export function assessRetiredCommand(
   if (rejected) return [];
   const description =
     expected.result.kind === 'retired' ? 'the retired result' : retirementPhrase(expected.result);
-  return [`stendar ${expected.command.join(' ')} expected ${description}`];
+  return [`${posixCommand(['stendar', ...expected.command])} expected ${description}`];
 }
 
 const agentInterfacesFamily = 'agent-interfaces';
@@ -294,7 +295,7 @@ export const unavailableCapabilitiesScenario: ScenarioModule = {
         retiredCommands.map(async (expected) => {
           const output = await context.runCliResult(expected.command);
           return {
-            command: `stendar ${expected.command.join(' ')}`,
+            command: posixCommand(['stendar', ...expected.command]),
             expected: expected.result,
             status: output.status,
             result: envelopeResult(output.stdout),

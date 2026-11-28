@@ -1,6 +1,7 @@
 import { connectionOperationScopeSources } from '@stendar/connections/assembly';
 import type { Command } from 'commander';
 import { Effect } from 'effect';
+import { placeholder, posixAdvice, type Placeholder } from '@stendar/control/contracts/shell-words';
 import {
   cancelledSecretMessage,
   discardUnreadTerminalBytes,
@@ -42,7 +43,7 @@ interface KeyInputChoice {
   readonly acceptWithdrawalRisk: boolean;
   readonly keyFd: number | undefined;
   readonly loginFromDescriptor: boolean;
-  readonly inputArguments: readonly string[];
+  readonly inputArguments: readonly (string | Placeholder)[];
 }
 
 export type ConnectionsCommand =
@@ -129,8 +130,8 @@ const keyInputChoice = (source: Readonly<Record<string, unknown>>): KeyInputChoi
     keyFd,
     loginFromDescriptor: loginFd !== undefined,
     inputArguments: [
-      ...(keyFd === undefined ? [] : ['--key-fd', '<key fd>']),
-      ...(loginFd === undefined ? [] : ['--secret-fd', '<passphrase fd>']),
+      ...(keyFd === undefined ? [] : ['--key-fd', placeholder('key fd')]),
+      ...(loginFd === undefined ? [] : ['--secret-fd', placeholder('passphrase fd')]),
       ...(automationRequested(source) ? ['--automation'] : []),
     ],
   };
@@ -343,11 +344,11 @@ const printableKeyName =
 interface FulfillmentRetry {
   readonly requestId: string;
   readonly answers: EnrollmentAnswers;
-  readonly inputArguments: readonly string[];
+  readonly inputArguments: readonly (string | Placeholder)[];
 }
 
-const fulfillCommand = (requestId: string, options: readonly string[]): string =>
-  ['stendar connections fulfill', requestId, ...options].join(' ');
+const fulfillCommand = (requestId: string, options: readonly (string | Placeholder)[]): string =>
+  posixAdvice(['stendar', 'connections', 'fulfill', requestId, ...options]);
 
 const settlementArguments = ({ settlement }: EnrollmentAnswers): readonly string[] =>
   settlement === 'detect' ? [] : ['--settlement-asset', settlement];
@@ -355,14 +356,14 @@ const settlementArguments = ({ settlement }: EnrollmentAnswers): readonly string
 const sameKeyCommand = ({ requestId, answers, inputArguments }: FulfillmentRetry): string =>
   fulfillCommand(requestId, [
     '--key-name',
-    printableKeyName.test(answers.keyName) ? answers.keyName : '<key name>',
+    printableKeyName.test(answers.keyName) ? answers.keyName : placeholder('key name'),
     ...settlementArguments(answers),
     ...inputArguments,
   ]);
 
 const otherKeyCommand = ({ requestId, answers, inputArguments }: FulfillmentRetry): string =>
   fulfillCommand(requestId, [
-    ...(inputArguments.length === 0 ? [] : ['--key-name', '<key name>']),
+    ...(inputArguments.length === 0 ? [] : ['--key-name', placeholder('key name')]),
     ...settlementArguments(answers),
     ...inputArguments,
   ]);
@@ -776,7 +777,7 @@ const claimAndFulfill = (
     readonly answers: EnrollmentAnswers;
     readonly source: KeySource;
     readonly acceptWithdrawalRisk: boolean;
-    readonly inputArguments: readonly string[];
+    readonly inputArguments: readonly (string | Placeholder)[];
   },
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {

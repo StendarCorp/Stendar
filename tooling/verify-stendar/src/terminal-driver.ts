@@ -2,6 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 
 import { holdsSecretFragment, redactText } from './evidence-redaction.js';
+import { posixCommand } from '@stendar/control/contracts/shell-words';
 import { processStat } from '@stendar/control/resources/process-signal';
 
 import { waitingOrGone, type ProcessIdentity } from './process-ownership.js';
@@ -40,8 +41,6 @@ const containsControlCharacter = (value: string): boolean =>
     return code < 0x20 || code === 0x7f;
   });
 
-const shellQuote = (value: string): string => `'${value.split("'").join(`'\\''`)}'`;
-
 export async function driveTerminal(options: {
   readonly scriptCommand: string;
   readonly command: string;
@@ -66,7 +65,7 @@ export async function driveTerminal(options: {
   const liveSecrets = (): readonly string[] => [...typedSecrets, ...options.secrets()];
   const promptTimeoutMs = options.promptTimeoutMs ?? defaultPromptTimeoutMs;
   const exitTimeoutMs = options.exitTimeoutMs ?? promptTimeoutMs;
-  const shellCommand = `printf '%s\\n' "$$" >&4; exec ${[options.command, ...options.args].map(shellQuote).join(' ')} 1>&3 3>&- 4>&-`;
+  const shellCommand = `printf '%s\\n' "$$" >&4; exec ${posixCommand([options.command, ...options.args])} 1>&3 3>&- 4>&-`;
   const child = spawn(options.scriptCommand, ['-q', '-e', '-c', shellCommand, '/dev/null'], {
     cwd: options.cwd,
     env: { ...options.env, SHELL: '/bin/sh' },

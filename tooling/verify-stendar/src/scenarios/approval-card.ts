@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { posixCommand } from '@stendar/control/contracts/shell-words';
 
 import { z } from 'zod';
 
@@ -129,7 +130,8 @@ const proposedSchema = z.object({
   card: z.unknown().optional(),
 });
 
-const decideCommand = (actionId: string) => `stendar proposals decide ${actionId}`;
+const decideCommand = (actionId: string) =>
+  posixCommand(['stendar', 'proposals', 'decide', actionId]);
 const decisionStep = (actionId: string) => ({
   kind: 'human-step',
   command: decideCommand(actionId),

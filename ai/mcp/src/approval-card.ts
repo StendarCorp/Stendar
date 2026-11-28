@@ -29,6 +29,7 @@ import {
   type DecisionMaterial,
 } from '@stendar/control/authority/proposals';
 import type { OperationReference } from '@stendar/control/contracts/domain-envelopes';
+import { posixCommand } from '@stendar/control/contracts/shell-words';
 import { z } from 'zod';
 
 import { connectionClientIdentity } from './connection-client-identity.js';
@@ -181,7 +182,8 @@ const CARD_HEADING = 'Stendar asks you to approve';
 
 const expiryLine = (material: DecisionMaterial) => `This request expires at ${material.expiresAt}.`;
 
-const decideCommand = (actionId: string) => `stendar proposals decide ${actionId}`;
+const decideCommand = (actionId: string) =>
+  posixCommand(['stendar', 'proposals', 'decide', actionId]);
 
 const cardNotice = (offer: CardApproveOffer, actionId: string) =>
   offer === 'offered'
