@@ -482,7 +482,11 @@ export interface StartLockReleaseFailed {
 
 const failureCode = (cause: unknown): string =>
   errnoCodeOf(cause) ??
-  (cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause));
+  (cause instanceof Error
+    ? `${cause.name}: ${cause.message}`
+    : typeof cause === 'string'
+      ? cause
+      : 'a value that is not an error');
 
 const untakenStartLock = (cause: unknown) => ({
   kind: 'start-lock-unavailable' as const,

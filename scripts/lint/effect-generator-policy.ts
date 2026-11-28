@@ -1,16 +1,19 @@
-import type { Node, Plugin } from './plugin-api.ts';
+import type { Node, Plugin, SourceCode } from './plugin-api.ts';
+import { binding, unwrapped } from './scope-binding.ts';
 
-const effectGenerators: ReadonlySet<string> = new Set(['gen', 'fn', 'fnUntraced']);
+const effectGeneratorCalls: ReadonlySet<string> = new Set(['gen', 'fn', 'fnUntraced']);
 
 const calleeName = (callee: Node): string | undefined => {
-  if (callee.type === 'Identifier') return callee.name;
+  const current = unwrapped(callee);
+  if (!current) return undefined;
+  if (current.type === 'Identifier') return current.name;
   if (
-    callee.type === 'MemberExpression' &&
-    !callee.computed &&
-    callee.property.type === 'Identifier'
+    current.type === 'MemberExpression' &&
+    !current.computed &&
+    current.property.type === 'Identifier'
   )
-    return callee.property.name;
-  if (callee.type === 'CallExpression') return calleeName(callee.callee);
+    return current.property.name;
+  if (current.type === 'CallExpression') return calleeName(current.callee);
   return undefined;
 };
 
@@ -20,12 +23,22 @@ const functionTypes: ReadonlySet<Node['type']> = new Set([
   'ArrowFunctionExpression',
 ]);
 
-const effectGenerator = (node: Node): boolean => {
-  if (node.type !== 'FunctionExpression' || !node.generator) return false;
-  const parent = node.parent;
-  if (parent?.type !== 'CallExpression' || !parent.arguments.includes(node)) return false;
-  const name = calleeName(parent.callee);
-  return name !== undefined && effectGenerators.has(name);
+const generatorFunction = (node: Node | null | undefined): boolean =>
+  (node?.type === 'FunctionExpression' || node?.type === 'FunctionDeclaration') && node.generator;
+
+const generatorArgument = (argument: Node, sourceCode: SourceCode): Node | undefined => {
+  const current = unwrapped(argument);
+  if (!current) return undefined;
+  if (generatorFunction(current)) return current;
+  if (current.type !== 'Identifier') return undefined;
+  const definition = binding(current, sourceCode)?.defs[0];
+  if (definition?.type === 'FunctionName' && generatorFunction(definition.node))
+    return definition.node;
+  if (definition?.type === 'Variable' && definition.node.type === 'VariableDeclarator') {
+    const init = unwrapped(definition.node.init);
+    return generatorFunction(init) ? (init ?? undefined) : undefined;
+  }
+  return undefined;
 };
 
 const message =
@@ -37,8 +50,18 @@ const plugin: Plugin = {
     'no-try-around-yield': {
       meta: { type: 'problem', schema: [], messages: { tryAroundYield: message } },
       create(context) {
-        const reported = new Set<Node>();
+        const { sourceCode } = context;
+        const effectGenerators = new Set<Node>();
+        const guardedYields = new Map<Node, Set<Node>>();
         return {
+          CallExpression(node) {
+            const name = calleeName(node.callee);
+            if (name === undefined || !effectGeneratorCalls.has(name)) return;
+            for (const argument of node.arguments) {
+              const generator = generatorArgument(argument, sourceCode);
+              if (generator) effectGenerators.add(generator);
+            }
+          },
           YieldExpression(node) {
             const guarding: Node[] = [];
             let child: Node = node;
@@ -52,11 +75,16 @@ const plugin: Plugin = {
               child = current;
               current = current.parent;
             }
-            if (!current || !effectGenerator(current)) return;
-            for (const statement of guarding) {
-              if (reported.has(statement)) continue;
-              reported.add(statement);
-              context.report({ node: statement, messageId: 'tryAroundYield' });
+            if (!current || guarding.length === 0) return;
+            const tries = guardedYields.get(current) ?? new Set<Node>();
+            for (const statement of guarding) tries.add(statement);
+            guardedYields.set(current, tries);
+          },
+          'Program:exit'() {
+            for (const [generator, tries] of guardedYields) {
+              if (!effectGenerators.has(generator)) continue;
+              for (const statement of tries)
+                context.report({ node: statement, messageId: 'tryAroundYield' });
             }
           },
         };

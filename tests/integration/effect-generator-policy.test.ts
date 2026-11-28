@@ -40,6 +40,22 @@ const rejected = [
     'a finally around a yield in a named Effect.fn',
     "import { Effect } from 'effect';\nexport const run = Effect.fn('run')(function* (secret: Buffer, work: Effect.Effect<number, Error>) {\n  try {\n    return yield* work;\n  } finally {\n    secret.fill(0);\n  }\n});\n",
   ],
+  [
+    'a finally around a yield in a generator bound to a name and passed to Effect.gen',
+    "import { Effect } from 'effect';\nexport const run = (secret: Buffer, work: Effect.Effect<number, Error>) => {\n  const program = function* () {\n    try {\n      return yield* work;\n    } finally {\n      secret.fill(0);\n    }\n  };\n  return Effect.gen(program);\n};\n",
+  ],
+  [
+    'a finally around a yield in a generator declaration passed to Effect.gen',
+    "import { Effect } from 'effect';\nexport const run = (secret: Buffer, work: Effect.Effect<number, Error>) => {\n  function* program() {\n    try {\n      return yield* work;\n    } finally {\n      secret.fill(0);\n    }\n  }\n  return Effect.gen(program);\n};\n",
+  ],
+  [
+    'a finally around a yield in Effect.gen with a this argument first',
+    "import { Effect } from 'effect';\nexport class Holder {\n  secret = Buffer.alloc(1);\n  run(work: Effect.Effect<number, Error>) {\n    return Effect.gen(this, function* () {\n      try {\n        return yield* work;\n      } finally {\n        this.secret.fill(0);\n      }\n    });\n  }\n}\n",
+  ],
+  [
+    'a finally around a yield in Effect.fnUntraced',
+    "import { Effect } from 'effect';\nexport const run = Effect.fnUntraced(function* (secret: Buffer, work: Effect.Effect<number, Error>) {\n  try {\n    return yield* work;\n  } finally {\n    secret.fill(0);\n  }\n});\n",
+  ],
 ] as const;
 
 const accepted = [
