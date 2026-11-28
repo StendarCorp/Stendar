@@ -49,7 +49,7 @@ export const deriveMailboxId = async (hashes: {
   return MailboxIdSchema.parse(toBase64url(await sha256(input)));
 };
 
-const AdmissionValueSchema = z.string().min(1).max(1_024);
+export const RelayAdmissionValueSchema = z.string().min(1).max(1_024);
 
 const registrationFields = {
   type: z.literal('register'),
@@ -63,7 +63,7 @@ const RelayRegistrationSchema = z.discriminatedUnion('role', [
   z.strictObject({
     ...registrationFields,
     role: z.literal('runtime'),
-    admission: AdmissionValueSchema.optional(),
+    admission: RelayAdmissionValueSchema.optional(),
   }),
   z.strictObject({ ...registrationFields, role: z.literal('device') }),
 ]);

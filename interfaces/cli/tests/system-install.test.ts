@@ -17,12 +17,14 @@ import { Readable, Writable } from 'node:stream';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import cliPackage from '../package.json' with { type: 'json' };
+import { SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
 import type { HostFacts } from '../src/integration/host-platform.js';
 import {
   runIntegrationArgv,
   type ReleaseStamp,
   type SecretInputStream,
 } from '../src/integration/index.js';
+import { LocalWorkFailed } from '../src/integration/local-work.js';
 import { HeldProcessLock } from '../src/integration/process-lock.js';
 import {
   offHostRouteNotice,
@@ -549,6 +551,31 @@ describe('sudo stendar daemon start on the system service', () => {
     expect(outcome.result).toEqual({ kind: 'system-started' });
   });
 
+  it('reports a service state that cannot be read while it waits, with no stack', async () => {
+    const system = installedSystem();
+    system.starts = () => 'failed';
+    let started = false;
+    const host: SystemHost = {
+      ...system.host,
+      run: async (command, args, input) => {
+        const line = [command, ...args].join(' ');
+        if (line === 'systemctl start stendar.service') started = true;
+        if (started && line === 'systemctl is-active stendar.service') {
+          throw new Error('spawn systemctl EAGAIN');
+        }
+        return system.host.run(command, args, input);
+      },
+    };
+
+    const outcome = await run(['daemon', 'start'], { system: { ...system, host } });
+
+    expect(outcome.code).toBe(3);
+    expect(outcome.stderr).toContain(
+      'Reading the Stendar service state failed: spawn systemctl EAGAIN',
+    );
+    expect(outcome.stderr).not.toMatch(/^\s+at /mu);
+  });
+
   it('refuses an unlock passphrase descriptor and starts nothing', async () => {
     const system = installedSystem();
 
@@ -657,6 +684,29 @@ describe('the unlock source that setup prepares', () => {
     expect(system.calls.some((call) => call.includes(key))).toBe(false);
   });
 
+  it('fails with a typed error naming the step, not a crash, and wipes the new key when the sealing command cannot start', async () => {
+    const system = installedSystem();
+    const handed: Buffer[] = [];
+    const host: SystemHost = {
+      ...system.host,
+      run: async (_command, _args, input) => {
+        if (Buffer.isBuffer(input)) handed.push(input);
+        throw new Error('spawn systemd-creds ENOENT');
+      },
+    };
+
+    const failure = await Effect.runPromise(
+      Effect.flip(
+        prepareSetupUnlock(host, { requested: undefined, choose: chosen('unattended').choose }),
+      ),
+    );
+
+    expect(failure).toBeInstanceOf(LocalWorkFailed);
+    expect(failure.message).toBe('Sealing the unlock key failed: spawn systemd-creds ENOENT');
+    expect(handed).toHaveLength(1);
+    expect(handed[0]?.every((byte) => byte === 0)).toBe(true);
+  });
+
   it('reuses the key sealed for existing custody without asking again', async () => {
     const system = installedSystem();
     sealUnlockKey(system);
@@ -674,6 +724,63 @@ describe('the unlock source that setup prepares', () => {
 
     expect(plan).toMatchObject({ source: 'unattended' });
     expect(reused.asked()).toBe(0);
+  });
+
+  it('refuses and keeps the sealed key and the custody record when systemd-creds cannot open the key', async () => {
+    const system = installedSystem();
+    sealUnlockKey(system);
+    writeFileSync(path.join(system.paths.configDirectory, 'custody.json'), '{}\n');
+    const sealed = path.join(system.paths.encryptedCredentialDirectory, 'stendar.unlock-key');
+    const before = readFileSync(sealed);
+    const custody = path.join(system.paths.configDirectory, 'custody.json');
+    const custodyBefore = readFileSync(custody);
+    const calls: string[] = [];
+    const host: SystemHost = {
+      ...system.host,
+      run: async (command, args) => {
+        calls.push([command, ...args].join(' '));
+        return args[0] === 'decrypt' ? { code: 1, stdout: '' } : { code: 0, stdout: '' };
+      },
+    };
+
+    const plan = await Effect.runPromise(
+      prepareSetupUnlock(host, { requested: undefined, choose: chosen('unattended').choose }),
+    );
+
+    expect(plan).toMatchObject({
+      reason: 'unlock-key-unavailable',
+      message: matching.stringMatching(
+        /Setup keeps that key, because custody opens with no other\./u,
+      ),
+    });
+    expect(calls.some((call) => call.startsWith('systemd-creds encrypt'))).toBe(false);
+    expect(readFileSync(sealed)).toEqual(before);
+    expect(readFileSync(custody)).toEqual(custodyBefore);
+  });
+
+  it('names no state or config path and no deletion verb outside the clause that keeps the custody, when the sealed key of existing custody cannot be opened', async () => {
+    const system = installedSystem();
+    sealUnlockKey(system);
+    writeFileSync(path.join(system.paths.configDirectory, 'custody.json'), '{}\n');
+    const host: SystemHost = {
+      ...system.host,
+      run: async (_command, args) =>
+        args[0] === 'decrypt' ? { code: 1, stdout: '' } : { code: 0, stdout: '' },
+    };
+
+    const plan = await Effect.runPromise(
+      prepareSetupUnlock(host, { requested: undefined, choose: chosen('unattended').choose }),
+    );
+
+    if (!('message' in plan)) throw new Error('expected a refusal');
+    const kept = 'setup still does not replace the key or delete the custody';
+    expect(plan.message).toContain(kept);
+    expect(plan.message).toContain('follow Move to a new build in the headless server guide');
+    expect(plan.message.replace(kept, '')).not.toMatch(
+      /\b(?:delet|remov|rm\b|wip|eras|purg|destr|unlink)\w*/iu,
+    );
+    expect(plan.message).not.toContain(SYSTEM_INSTALLATION.stateDirectory);
+    expect(plan.message).not.toContain(SYSTEM_INSTALLATION.configDirectory);
   });
 
   it('keeps the passphrase source of existing custody without asking again', async () => {

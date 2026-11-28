@@ -1365,12 +1365,6 @@ describe('trusted-principal dispatcher seam', () => {
     const dispatcher = makeOperationDispatcher({
       registry,
       disclosureProfiles: {},
-      recordVersionObservers: {
-        'fixture-action': async () => {
-          polls += 1;
-          return polls === 1 ? 1 : 2;
-        },
-      },
       waitPollIntervalMs: 1,
     });
 
@@ -1384,6 +1378,10 @@ describe('trusted-principal dispatcher seam', () => {
             value: 1,
           },
           durationMs: 1_000,
+          observe: Effect.sync(() => {
+            polls += 1;
+            return polls === 1 ? 1 : 2;
+          }),
         }),
       ),
     ).resolves.toMatchObject({
@@ -1396,9 +1394,6 @@ describe('trusted-principal dispatcher seam', () => {
     const dispatcher = makeOperationDispatcher({
       registry: makeOperationRegistry([]),
       disclosureProfiles: {},
-      recordVersionObservers: {
-        'fixture-action': async () => 2,
-      },
       waitPollIntervalMs: 1,
     });
 
@@ -1412,6 +1407,7 @@ describe('trusted-principal dispatcher seam', () => {
             value: 2,
           },
           durationMs: 2,
+          observe: Effect.succeed(2),
         }),
       ),
     ).resolves.toMatchObject({
@@ -1424,9 +1420,6 @@ describe('trusted-principal dispatcher seam', () => {
     const dispatcher = makeOperationDispatcher({
       registry: makeOperationRegistry([]),
       disclosureProfiles: {},
-      recordVersionObservers: {
-        'fixture-action': async () => 1,
-      },
     });
 
     await expect(
@@ -1439,9 +1432,35 @@ describe('trusted-principal dispatcher seam', () => {
             value: 2,
           },
           durationMs: 1,
+          observe: Effect.succeed(1),
         }),
       ),
     ).rejects.toThrow('regressed version');
+  });
+
+  it('hands a failed record read to the waiting caller as its own typed failure', async () => {
+    class RecordReadFailed extends Error {}
+    const dispatcher = makeOperationDispatcher({
+      registry: makeOperationRegistry([]),
+      disclosureProfiles: {},
+    });
+
+    const failure = await Effect.runPromise(
+      Effect.flip(
+        dispatcher.waitForRecordVersion({
+          record: observableRecord,
+          lastObservedVersion: {
+            revision: 'record-version.v1',
+            kind: 'record-version',
+            value: 2,
+          },
+          durationMs: 1,
+          observe: Effect.fail(new RecordReadFailed('the record store is locked')),
+        }),
+      ),
+    );
+
+    expect(failure).toBeInstanceOf(RecordReadFailed);
   });
 
   it('rejects a single-reveal contract that is not an immediate human session', () => {

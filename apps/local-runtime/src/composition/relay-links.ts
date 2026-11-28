@@ -42,7 +42,11 @@ import type {
   PhoneRefusal,
 } from '@stendar/control/coordination/paired-phone-decision';
 import type { HumanId } from '@stendar/control/identity';
-import type { ResourceUnavailable, StorageTransactionError } from '@stendar/control/resources';
+import {
+  defectOnRejection,
+  type ResourceUnavailable,
+  type StorageTransactionError,
+} from '@stendar/control/resources';
 import {
   PAIRED_PHONE_PROTOCOL_VERSION,
   TERMINAL_CODE_ATTEMPTS,
@@ -71,6 +75,7 @@ import {
 } from '@stendar/relay-channel';
 import {
   RELAY_REFUSAL_CLOSE_CODES,
+  RelayAdmissionValueSchema,
   RelayRefusalCodeSchema,
   RelayTokenSchema,
   createRelayRegistration,
@@ -133,7 +138,7 @@ const mintPairingLink = (input: {
     });
     const responder = createPairingResponder({ pairingSecret, staticKey: input.key });
     pairingSecret.fill(0);
-    const deviceTokenHash = yield* Effect.promise(() => hashRelayToken(deviceToken));
+    const deviceTokenHash = yield* defectOnRejection(() => hashRelayToken(deviceToken));
     return { link, responder, deviceTokenHash };
   });
 
@@ -202,8 +207,14 @@ const makeInbox = (capacity: number) => {
 
 type LinkKind = 'phone' | 'pairing';
 
+type LinkRegistration =
+  | { readonly kind: 'register'; readonly text: string }
+  | { readonly kind: 'withheld' };
+
+const withheld: LinkRegistration = { kind: 'withheld' };
+
 interface LinkEvents {
-  readonly registration: Effect.Effect<string | null>;
+  readonly registration: Effect.Effect<LinkRegistration>;
   readonly onFrame: (frame: Uint8Array) => Effect.Effect<void>;
   readonly onPeer: (online: boolean) => void;
   readonly onLost: () => void;
@@ -479,7 +490,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
               }
               case 'open': {
                 const registration = yield* link.events.registration;
-                if (registration === null || !socket.sendText(registration)) {
+                if (registration.kind === 'withheld' || !socket.sendText(registration.text)) {
                   link.dropConnection('the relay registration was not sent');
                 }
                 break;
@@ -576,15 +587,24 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
     readonly settings: EnabledSettings;
     readonly token: RelayToken;
     readonly peerTokenHash: RelayTokenHash;
-  }): Effect.Effect<string | null> =>
+  }): Effect.Effect<LinkRegistration> =>
     Effect.gen(function* () {
       const admission = yield* programs.readRelayAdmission(input.settings);
       admissionState = admission.kind;
       if (admission.kind === 'missing') {
         logWarning('the relay admission secret is missing from custody; run stendar relay enable');
-        return null;
+        return withheld;
       }
-      const registration = yield* Effect.promise(() =>
+      if (
+        admission.kind === 'held' &&
+        !RelayAdmissionValueSchema.safeParse(admission.value).success
+      ) {
+        logWarning(
+          'the relay admission secret in custody is not a valid admission; run stendar relay enable',
+        );
+        return withheld;
+      }
+      const registration = yield* defectOnRejection(() =>
         createRelayRegistration({
           role: 'runtime',
           token: input.token,
@@ -592,12 +612,12 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
           ...(admission.kind === 'held' ? { admission: admission.value } : {}),
         }),
       );
-      return JSON.stringify(registration);
+      return { kind: 'register' as const, text: JSON.stringify(registration) };
     }).pipe(
       Effect.catchTag('ResourceUnavailable', (error) =>
         Effect.sync(() => {
           logWarning(`the relay admission secret could not be read (${error._tag})`);
-          return null;
+          return withheld;
         }),
       ),
     );
@@ -831,7 +851,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
       const { mailboxId } = phone;
       if (mailboxId === null) return;
       const key = yield* staticKeyOf;
-      const answered = yield* Effect.promise(() =>
+      const answered = yield* defectOnRejection(() =>
         respondToHandshake({
           frame,
           prologue: pairedPhonePrologue(mailboxId),
@@ -861,7 +881,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         case 'none':
           return;
         case 'handshaking': {
-          const established = yield* Effect.promise(() => state.readCompletion(frame));
+          const established = yield* defectOnRejection(() => state.readCompletion(frame));
           if (established.kind === 'failed') {
             phone.session = { kind: 'none' };
             return;
@@ -873,7 +893,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
           return;
         }
         case 'established': {
-          const opened = yield* Effect.promise(() => state.session.open(frame));
+          const opened = yield* defectOnRejection(() => state.session.open(frame));
           if (opened.kind !== 'opened') {
             phone.session = { kind: 'none' };
             return;
@@ -886,7 +906,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
           yield* recordContact(phone);
           const answer = yield* answerRequest(phone, textOf(opened.plaintext));
           const encoded = yield* encodeAnswer(answer);
-          const sealed = yield* Effect.promise(() => state.session.seal(bytesOf(encoded)));
+          const sealed = yield* defectOnRejection(() => state.session.seal(bytesOf(encoded)));
           if (sealed.kind !== 'sealed' || !send(phone.link, sealed.frame)) {
             phone.session = { kind: 'none' };
           }
@@ -907,14 +927,14 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
   const phoneRegistration = (
     phone: PhoneLink,
     settings: EnabledSettings,
-  ): Effect.Effect<string | null> =>
+  ): Effect.Effect<LinkRegistration> =>
     Effect.gen(function* () {
       const token = yield* programs.readRuntimeToken({
         handle: phone.phone.relayCredentialHandle,
       });
       const runtimeToken = RelayTokenSchema.parse(token);
-      const runtimeTokenHash = yield* Effect.promise(() => hashRelayToken(runtimeToken));
-      phone.mailboxId = yield* Effect.promise(() =>
+      const runtimeTokenHash = yield* defectOnRejection(() => hashRelayToken(runtimeToken));
+      phone.mailboxId = yield* defectOnRejection(() =>
         deriveMailboxId({ runtimeTokenHash, deviceTokenHash: phone.phone.deviceTokenHash }),
       );
       return yield* runtimeRegistration({
@@ -927,14 +947,14 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         ResourceUnavailable: (error) =>
           Effect.sync(() => {
             logWarning(`a paired phone relay token could not be read (${error._tag})`);
-            return null;
+            return withheld;
           }),
         StorageTransactionError: (error) =>
           Effect.sync(() => {
             logWarning(
               `a paired phone relay token could not be read (${error._tag} ${error.kind})`,
             );
-            return null;
+            return withheld;
           }),
       }),
     );
@@ -1067,8 +1087,8 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
       const { session, shown } = entered;
       const runtimeToken = createRelayToken();
       const deviceToken = createRelayToken();
-      const runtimeTokenHash = yield* Effect.promise(() => hashRelayToken(runtimeToken));
-      const deviceTokenHash = yield* Effect.promise(() => hashRelayToken(deviceToken));
+      const runtimeTokenHash = yield* defectOnRejection(() => hashRelayToken(runtimeToken));
+      const deviceTokenHash = yield* defectOnRejection(() => hashRelayToken(deviceToken));
       if (pairing.state.current() !== confirming) return;
       pairing.storing = true;
       yield* Effect.uninterruptibleMask((restore) =>
@@ -1126,7 +1146,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
   ): Effect.Effect<void, StorageTransactionError> => {
     const { session, shown, confirming, channelId, deviceToken, runtimeTokenHash } = input;
     return Effect.gen(function* () {
-      const sealed = yield* Effect.promise(() =>
+      const sealed = yield* defectOnRejection(() =>
         session.seal(
           bytesOf(
             encodeRuntimeMessage({
@@ -1182,7 +1202,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         yield* endAudited(pairing, 'cancelled');
         return;
       }
-      const opened = yield* Effect.promise(() => entered.session.open(frame));
+      const opened = yield* defectOnRejection(() => entered.session.open(frame));
       if (pairing.state.current() !== entered) return;
       const entry =
         opened.kind === 'opened'
@@ -1207,7 +1227,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         return;
       }
       const attemptsLeft = entered.shown.attemptsLeft - 1;
-      const sealed = yield* Effect.promise(() =>
+      const sealed = yield* defectOnRejection(() =>
         entered.session.seal(
           bytesOf(
             encodeRuntimeMessage({
@@ -1235,7 +1255,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
       const state = pairing.state.current();
       switch (state.kind) {
         case 'waiting': {
-          const answered = yield* Effect.promise(() => state.responder.readInitiation(frame));
+          const answered = yield* defectOnRejection(() => state.responder.readInitiation(frame));
           if (answered.kind === 'failed') {
             endPairing(pairing, 'failed');
             return;
@@ -1254,7 +1274,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
           return;
         }
         case 'handshaking': {
-          const candidate = yield* Effect.promise(() => state.readCompletion(frame));
+          const candidate = yield* defectOnRejection(() => state.readCompletion(frame));
           if (candidate.kind === 'failed') {
             endPairing(pairing, 'failed');
             return;
@@ -1318,7 +1338,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         );
         if (key === null) return { kind: 'custody_unavailable' as const };
         const runtimeToken = createRelayToken();
-        const runtimeTokenHash = yield* Effect.promise(() => hashRelayToken(runtimeToken));
+        const runtimeTokenHash = yield* defectOnRejection(() => hashRelayToken(runtimeToken));
         const minted = yield* mintPairingLink({
           relayUrl: settings.endpoint.url,
           key,

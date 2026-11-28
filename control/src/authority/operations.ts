@@ -1642,10 +1642,6 @@ export const makeAuthorityOperationComposition = (
     registry,
     disclosureProfiles,
     waitPollIntervalMs: 5,
-    recordVersionObservers: {
-      [AUTHORITY_CONTROL_CHANGE_RECORD_TYPE]: (record) =>
-        Effect.runPromise(dependencies.controlChanges.observeRecordVersion(record.recordId)),
-    },
   });
   const recover: AuthorityOperationComposition['recover'] = (caller, idempotencyKey) =>
     Effect.gen(function* () {
@@ -1689,6 +1685,7 @@ export const makeAuthorityOperationComposition = (
         record: parsedRecord.data,
         lastObservedVersion: parsedVersion.data,
         durationMs: Math.min(durationMs, waitMaximumDurationMs),
+        observe: dependencies.controlChanges.observeRecordVersion(record.recordId),
       });
       return waited;
     });

@@ -435,6 +435,24 @@ describe('what the relay sends a link', () => {
     );
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
+
+  it('does not register, and says why, when the stored relay admission secret is not a valid admission', async () => {
+    const { connections, warnings, supervised } = linksWith({
+      programs: { readRelayAdmission: () => Effect.succeed({ kind: 'held', value: '' }) },
+    });
+    const connection = await connectionAt(connections, 0);
+
+    connection.events.onOpen();
+
+    await vi.waitFor(() => {
+      expect(connection.closed).toBe(true);
+    });
+    expect(connection.texts).toEqual([]);
+    expect(warnings).toContain(
+      'the relay admission secret in custody is not a valid admission; run stendar relay enable',
+    );
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
 });
 
 const pairToCode = async (

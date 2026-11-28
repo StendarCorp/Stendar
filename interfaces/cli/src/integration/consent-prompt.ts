@@ -69,12 +69,10 @@ export const oneScreen = (steps: readonly ConsentStep[]): readonly ConsentScreen
   { above: literal(''), steps },
 ];
 
-const nextTurn = Effect.promise(
-  () =>
-    new Promise<void>((resolve) => {
-      setImmediate(resolve);
-    }),
-);
+const nextTurn = Effect.callback<void>((resume) => {
+  const turn = setImmediate(() => resume(Effect.void));
+  return Effect.sync(() => clearImmediate(turn));
+});
 
 const windowChangeSignal = 'SIGWINCH';
 

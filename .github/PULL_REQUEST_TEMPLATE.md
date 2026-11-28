@@ -1,6 +1,6 @@
 ## Problem
 
-<!-- Describe the user's problem this PR solves. -->
+<!-- Describe the problem this pull request solves for a person who uses Stendar. -->
 
 ## Solution
 
@@ -8,17 +8,12 @@
 
 ## Validation
 
-<!-- Describe how this was tested. Include relevant command output if useful. -->
+<!-- List the commands you ran and what they printed. -->
 
 ## Checklist
 
-- [ ] I have run the validation that `AGENTS.md` selects for this change and recorded the results
-- [ ] I have added/updated tests as needed
-- [ ] If this fixes a bug or a review finding, it follows "Fix bug classes at the source" in `AGENTS.md`
-- [ ] I have updated docs as needed
-- [ ] If docs changed, I have run `pnpm --filter @stendar/docs build`
-- [ ] If public package metadata/exports changed, I checked the package README and package contents
-- [ ] I did not add secrets, wallet files, raw credentials, or production-only config
-- [ ] If dependencies changed, I reviewed lockfile integrity and avoided unreviewed git URL, tarball URL, or lifecycle-script additions
-- [ ] If GitHub Actions changed, I did not add `pull_request_target`, kept permissions least-privilege, and pinned third-party actions by full commit SHA
-- [ ] If release/publish workflows changed, I did not add shared dependency caches to those jobs
+<!-- Outside contributors tick these. Maintainers and their agents delete this section, because AGENTS.md owns their delivery. -->
+
+- [ ] I followed [CONTRIBUTING.md](https://github.com/StendarCorp/Stendar/blob/main/CONTRIBUTING.md), and this change stays outside the paths it lists as closed
+- [ ] I added or updated tests for the behavior this changes, and updated `docs/` if behavior a user sees changed
+- [ ] This change adds no secret, key, credential, or personal data
