@@ -280,7 +280,7 @@ export const askProtectedLine = (input: {
       shown,
       readRawTerminalLine({
         ...input,
-        shown: { kind: 'echoed', limit: input.echo.length },
+        typed: { kind: 'echoed', limit: input.echo.length },
         typedAhead: 'discard',
       }),
     );

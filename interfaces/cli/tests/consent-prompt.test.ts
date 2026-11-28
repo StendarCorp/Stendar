@@ -430,7 +430,7 @@ describe('askConsent and askProtectedLine take no input that reached the termina
 
     expect({ outcome, shown: stderr.text, closed: stdin.destroyed }).toEqual({
       outcome: 'declined',
-      shown: 'Type yes: ',
+      shown: 'Type yes: \n',
       closed: true,
     });
   });
@@ -651,7 +651,7 @@ describe('askConsent when stdin ends while it drains typed-ahead input', () => {
     });
     for (let at = 1; at < quietMilliseconds; at += 1) await vi.advanceTimersByTimeAsync(1);
 
-    expect({ outcome, shown: stderr.text }).toEqual({ outcome: 'declined', shown: 'Type yes: ' });
+    expect({ outcome, shown: stderr.text }).toEqual({ outcome: 'declined', shown: 'Type yes: \n' });
     await pending;
   });
 });

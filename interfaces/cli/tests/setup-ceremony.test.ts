@@ -2289,7 +2289,7 @@ describe('setup and login ceremonies', () => {
     try {
       const setup = await run(['setup'], {
         env: paths.env,
-        stdin: new AnsweringTerminal(['everyone']),
+        stdin: new AnsweringTerminal(['all']),
         stdinIsTTY: true,
       });
       expect(setup.code, setup.err).toBe(2);
@@ -2306,7 +2306,7 @@ describe('setup and login ceremonies', () => {
     try {
       const setup = await run(['setup'], {
         env: paths.env,
-        stdin: new StallingAnsweringTerminal(['everyone']),
+        stdin: new StallingAnsweringTerminal(['all']),
         stdinIsTTY: true,
       });
       expect(setup.code, setup.err).toBe(2);

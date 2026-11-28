@@ -342,6 +342,16 @@ const overlongLastAnswer = (site: ConsentSiteCase): ConsentSiteCase => ({
 
 const overlongTail = 'x'.repeat(40);
 
+const withLastAnswer = (
+  site: ConsentSiteCase,
+  typed: (answer: string) => string,
+): ConsentSiteCase => ({
+  ...site,
+  answers: site.answers.map((answer, at) =>
+    at === site.answers.length - 1 ? { ...answer, type: typed(answer.type) } : answer,
+  ),
+});
+
 const consentRules: readonly ConsentRule[] = [
   {
     rule: 'shows no more of an overlong typed answer than the row the fit check counted, and declines it',
@@ -367,6 +377,32 @@ const consentRules: readonly ConsentRule[] = [
         const shown = answer.hidden === true ? '' : answer.type.replace(/\r$/u, '');
         expect(run.transcript).toContain(`${answer.after}${shown}\r\n`);
       }
+    },
+  },
+  {
+    rule: 'declines an answer that holds a character it did not show, such as a leading tab',
+    timed: false,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        onTranscript: answerPagesThenInOrder(withLastAnswer(site, (answer) => `\t${answer}`)),
+      });
+
+      declinedWithoutConsent(site, run);
+    },
+  },
+  {
+    rule: 'erases a typo from the screen when backspace removes it, and consents on the corrected answer',
+    timed: false,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        onTranscript: answerPagesThenInOrder(withLastAnswer(site, (answer) => `x\u007f${answer}`)),
+      });
+
+      const last = site.answers.at(-1);
+      expect(run.transcript).toContain(
+        `${last?.after ?? ''}x\b \b${(last?.type ?? '').replace(/\r$/u, '')}\r\n`,
+      );
+      expect(reportOf(run).exitCode, run.transcript).toBe(0);
     },
   },
   {
@@ -460,6 +496,7 @@ const consentRules: readonly ConsentRule[] = [
       });
 
       declinedThenExitedByItself(site, run);
+      expect(run.transcript).toContain(`${lastAnswerPrompt(site)}\r\n`);
     },
   },
   {
@@ -472,6 +509,7 @@ const consentRules: readonly ConsentRule[] = [
       });
 
       declinedThenExitedByItself(site, run);
+      expect(run.transcript).toContain(`${lastAnswerPrompt(site)}\r\n`);
     },
   },
   ...terminationCases.map(

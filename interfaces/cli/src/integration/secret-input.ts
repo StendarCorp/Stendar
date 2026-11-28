@@ -919,18 +919,51 @@ export const readOwnedChunk = (input: {
     take();
   });
 
-type LineEcho =
+export type TypedLine =
   | { readonly kind: 'hidden' }
-  | { readonly kind: 'echoed'; readonly output: Writable; readonly limit: number };
+  | { readonly kind: 'echoed'; readonly limit: number };
+
+interface TypedEcho {
+  readonly typed: (value: number, length: number) => void;
+  readonly erased: (length: number) => void;
+  readonly whole: (length: number) => boolean;
+}
+
+const hiddenEcho: TypedEcho = {
+  typed: () => undefined,
+  erased: () => undefined,
+  whole: () => true,
+};
+
+const shownEcho = (output: Writable, limit: number): TypedEcho => {
+  let echoed = 0;
+  return {
+    typed: (value, length) => {
+      if (printableByte(value) && echoed === length - 1 && echoed < limit) {
+        echoed += 1;
+        output.write(String.fromCharCode(value));
+      }
+    },
+    erased: (length) => {
+      while (echoed > length) {
+        echoed -= 1;
+        output.write('\b \b');
+      }
+    },
+    whole: (length) => echoed === length,
+  };
+};
+
+const typedEcho = (typed: TypedLine, output: Writable): TypedEcho =>
+  typed.kind === 'hidden' ? hiddenEcho : shownEcho(output, typed.limit);
 
 const scanProtectedLine = async (
   stream: Readable,
   limit: number,
   owned: { readonly signal: AbortSignal } | undefined,
-  echo: LineEcho,
+  echo: TypedEcho,
 ): Promise<ProtectedLineResult> => {
   const collected: number[] = [];
-  let echoed = 0;
   const taken = (kind: 'line' | 'ended' | 'limit'): ProtectedLineResult => {
     const result = { kind, bytes: Buffer.from(collected) };
     if (owned !== undefined) collected.fill(0);
@@ -953,22 +986,11 @@ const scanProtectedLine = async (
         }
         if (backspaceBytes.has(value)) {
           dropLastUtf8Character(collected);
-          if (echo.kind === 'echoed' && echoed > collected.length) {
-            echoed -= 1;
-            echo.output.write('\b \b');
-          }
+          echo.erased(collected.length);
           continue;
         }
         collected.push(value);
-        if (
-          echo.kind === 'echoed' &&
-          printableByte(value) &&
-          echoed === collected.length - 1 &&
-          echoed < echo.limit
-        ) {
-          echoed += 1;
-          echo.output.write(String.fromCharCode(value));
-        }
+        echo.typed(value, collected.length);
         if (collected.length >= limit) {
           if (owned === undefined) keepUnread(stream, bytes, index + 1);
           else bytes.fill(0);
@@ -999,13 +1021,11 @@ const scanProtectedLine = async (
   }
 };
 
-const hiddenLine: LineEcho = { kind: 'hidden' };
-
-export const readProtectedLine = async (
+const scannedLine = async (
   stream: Readable,
   limit: number,
-  interrupted?: AbortSignal,
-  echo: LineEcho = hiddenLine,
+  interrupted: AbortSignal | undefined,
+  echo: TypedEcho,
 ): Promise<Buffer | typeof cancelledSecret> => {
   const scanned = await scanProtectedLine(
     stream,
@@ -1016,13 +1036,18 @@ export const readProtectedLine = async (
   return scanned.kind === 'cancelled' ? cancelledSecret : scanned.bytes;
 };
 
+export const readProtectedLine = (
+  stream: Readable,
+  limit: number,
+  interrupted?: AbortSignal,
+): Promise<Buffer | typeof cancelledSecret> => scannedLine(stream, limit, interrupted, hiddenEcho);
+
 export const readOwnedProtectedLine = (input: {
   readonly stream: Readable;
   readonly limit: number;
   readonly signal: AbortSignal;
-  readonly echo?: LineEcho;
 }): Promise<ProtectedLineResult> =>
-  scanProtectedLine(input.stream, input.limit, { signal: input.signal }, input.echo ?? hiddenLine);
+  scanProtectedLine(input.stream, input.limit, { signal: input.signal }, hiddenEcho);
 
 export const discardUnreadTerminalBytes = (stream: Readable): void => {
   unreadTerminalBytes.get(stream)?.fill(0);
@@ -1060,7 +1085,7 @@ export interface TerminalWait {
 const readWaitedLine = async (
   stream: Readable,
   limit: number,
-  echo: LineEcho,
+  echo: TypedEcho,
   wait: TerminalWait,
   interrupted: AbortSignal,
 ): Promise<Buffer | SecretRejection> => {
@@ -1069,12 +1094,7 @@ const readWaitedLine = async (
   const abort = (): void => controller.abort();
   interrupted.addEventListener('abort', abort, { once: true });
   try {
-    const scanned = await readOwnedProtectedLine({
-      stream,
-      limit,
-      signal: controller.signal,
-      echo,
-    });
+    const scanned = await scanProtectedLine(stream, limit, { signal: controller.signal }, echo);
     if (scanned.kind !== 'cancelled') return scanned.bytes;
     if (!controller.signal.aborted) return cancelledSecret;
     return { kind: 'rejected', message: wait.message };
@@ -1084,20 +1104,33 @@ const readWaitedLine = async (
   }
 };
 
+const unshownAnswerMessage =
+  'Stendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.';
+
+const shownWhole = (line: Buffer | SecretRejection, echo: TypedEcho): Buffer | SecretRejection => {
+  if (!Buffer.isBuffer(line) || echo.whole(line.byteLength)) return line;
+  line.fill(0);
+  return { kind: 'rejected', message: unshownAnswerMessage };
+};
+
 const readTerminalLine = (input: {
   readonly stream: Readable;
+  readonly output: Writable;
   readonly limit: number;
-  readonly echo: LineEcho;
+  readonly typed: TypedLine;
   readonly wait: TerminalWait | undefined;
   readonly unreadable: SecretRejection;
 }): Effect.Effect<Buffer | SecretRejection> =>
   Effect.callback<Buffer | SecretRejection>((resume) => {
     const interrupted = new AbortController();
+    const echo = typedEcho(input.typed, input.output);
     const read = (
       input.wait === undefined
-        ? readProtectedLine(input.stream, input.limit, interrupted.signal, input.echo)
-        : readWaitedLine(input.stream, input.limit, input.echo, input.wait, interrupted.signal)
-    ).catch((): SecretRejection => input.unreadable);
+        ? scannedLine(input.stream, input.limit, interrupted.signal, echo)
+        : readWaitedLine(input.stream, input.limit, echo, input.wait, interrupted.signal)
+    )
+      .then((line) => shownWhole(line, echo))
+      .catch((): SecretRejection => input.unreadable);
     void read.then((line) => resume(Effect.succeed(line)));
     return Effect.promise(async () => {
       interrupted.abort();
@@ -1307,7 +1340,10 @@ const promptedRead = <A, B>(input: {
           Effect.suspend(() =>
             zeroedBuffered(input.stream) === 'settled'
               ? read
-              : Effect.succeed(refused('interrupted')),
+              : Effect.sync(() => {
+                  input.output.write('\n');
+                  return refused('interrupted');
+                }),
           ),
         )
       : Effect.succeed(refused(drained)),
@@ -1373,17 +1409,15 @@ const echoedLine = (input: {
   Effect.callback<EchoedAnswer>((resume) => {
     const controller = new AbortController();
     const collected: number[] = [];
-    let echoed = 0;
+    const echo = shownEcho(input.output, input.echoLimit);
     let overflowed = false;
     const finished = (): EchoedAnswer => {
-      input.output.write('\n');
-      const whole = !overflowed && echoed === collected.length;
+      const whole = !overflowed && echo.whole(collected.length);
       const answer = Buffer.from(collected).toString('utf8').trim();
       collected.fill(0);
       return whole ? { kind: 'answered', answer } : { kind: 'declined' };
     };
     const declined = (): EchoedAnswer => {
-      input.output.write('\n');
       collected.fill(0);
       return { kind: 'declined' };
     };
@@ -1391,10 +1425,8 @@ const echoedLine = (input: {
       if (value === interruptByte || value === endOfInputByte) return declined();
       if (lineEndBytes.has(value)) return finished();
       if (backspaceBytes.has(value)) {
-        if (collected.pop() !== undefined && echoed > collected.length) {
-          echoed -= 1;
-          input.output.write('\b \b');
-        }
+        dropLastUtf8Character(collected);
+        echo.erased(collected.length);
         return undefined;
       }
       if (collected.length >= input.byteLimit) {
@@ -1402,10 +1434,7 @@ const echoedLine = (input: {
         return undefined;
       }
       collected.push(value);
-      if (printableByte(value) && echoed === collected.length - 1 && echoed < input.echoLimit) {
-        echoed += 1;
-        input.output.write(String.fromCharCode(value));
-      }
+      echo.typed(value, collected.length);
       return undefined;
     };
     const read = (async (): Promise<EchoedAnswer> => {
@@ -1480,6 +1509,12 @@ export const echoedAnswerAfterPrompt = (input: {
             input.stream.destroy();
             return { kind: 'declined' };
           }),
+    ).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          input.output.write('\n');
+        }),
+      ),
     ),
   );
 
@@ -1487,7 +1522,7 @@ export const readRawTerminalLine = (input: {
   readonly stream: SecretInputStream;
   readonly output: Writable;
   readonly prompt: string;
-  readonly shown: { readonly kind: 'hidden' } | { readonly kind: 'echoed'; readonly limit: number };
+  readonly typed: TypedLine;
   readonly limit: number;
   readonly wait: TerminalWait | undefined;
   readonly refusals: TerminalRefusals;
@@ -1508,11 +1543,9 @@ export const readRawTerminalLine = (input: {
           },
     read: readTerminalLine({
       stream: input.stream,
+      output: input.output,
       limit: input.limit,
-      echo:
-        input.shown.kind === 'hidden'
-          ? input.shown
-          : { kind: 'echoed', output: input.output, limit: input.shown.limit },
+      typed: input.typed,
       wait: input.wait,
       unreadable: { kind: 'rejected', message: input.refusals.unreadable },
     }),
@@ -1619,7 +1652,7 @@ export const readCommandSecret = (input: {
         stream: input.stdin,
         output: input.stderr,
         prompt: input.prompt ?? 'Credential: ',
-        shown: { kind: 'hidden' },
+        typed: { kind: 'hidden' },
         limit: input.readLimit + 1,
         wait: input.terminalWait,
         typedAhead: 'keep',

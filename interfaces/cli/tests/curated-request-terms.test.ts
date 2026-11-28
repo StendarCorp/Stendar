@@ -912,7 +912,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
       ['types no', 'no\n', 'no\n'],
       ['types yes at a page prompt', 'yes\n', 'ye\n'],
       ['types Ctrl-C', '\u0003', '\n'],
-      ['ends the input', null, ''],
+      ['ends the input', null, '\n'],
     ])(
       'declines with no decision call and no acceptance prompt when the human %s before the last page',
       async (_, answer, shown) => {
@@ -1211,7 +1211,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
       expect(result.screens).toHaveLength(1);
       expect(result.stderr).not.toContain(prompt);
       expect(result.stderr).toMatch(
-        /Press Enter to see rules \d+ to \d+ of 64, or type no to stop: The request was not accepted\. The terminal input could not be read\.\n$/u,
+        /Press Enter to see rules \d+ to \d+ of 64, or type no to stop: \nThe request was not accepted\. The terminal input could not be read\.\n$/u,
       );
     });
 

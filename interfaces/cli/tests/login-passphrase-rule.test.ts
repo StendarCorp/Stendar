@@ -288,7 +288,7 @@ describe('the login passphrase terminal rule', () => {
   });
 
   it('refuses a mistyped confirmation, leaves stdin unread, and releases the controlling terminal', async () => {
-    const confirming = separateTerminal(['confirmed']);
+    const confirming = separateTerminal(['confirn']);
     const stdin = new UnreadInput();
     const result = await read({
       source: source({ stdin, env: marked, controllingTerminal: () => confirming.terminal }).value,
