@@ -49,6 +49,8 @@ type HttpRefusal = 400 | 404 | 429;
 
 const KEEP_ALIVE_TIMEOUT_MILLISECONDS = 5_000;
 
+const STRICT_TRANSPORT_SECURITY = 'max-age=63072000';
+
 const peerRole = (role: RelayRole): RelayRole => (role === 'runtime' ? 'device' : 'runtime');
 
 const frameBytes = (data: RawData): Buffer =>
@@ -72,7 +74,7 @@ export const startRelay = async (options: {
   const refuseSocket = (socket: Duplex, status: HttpRefusal): void => {
     refusedSockets.add(socket);
     socket.end(
-      `HTTP/1.1 ${String(status)} ${STATUS_CODES[status] ?? ''}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
+      `HTTP/1.1 ${String(status)} ${STATUS_CODES[status] ?? ''}\r\nStrict-Transport-Security: ${STRICT_TRANSPORT_SECURITY}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
       () => {
         socket.destroy();
       },
@@ -303,6 +305,7 @@ export const startRelay = async (options: {
     },
     (request, response) => {
       if (refusedSockets.has(request.socket)) return;
+      response.setHeader('Strict-Transport-Security', STRICT_TRANSPORT_SECURITY);
       if (!limiter.admitRequest(request, response)) {
         response.writeHead(429, { Connection: 'close' }).end();
         return;
