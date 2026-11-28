@@ -178,7 +178,7 @@ describe('the login passphrase terminal rule', () => {
     });
     expect(valueOf(result)).toBe(passphrase);
     expect(confirming.output.text()).toBe(
-      `${markerConfirmationPrompt}${markerConfirmationPhrase}\n`,
+      `\r${markerConfirmationPrompt}${markerConfirmationPhrase}\n`,
     );
     expect(confirming.input.rawModes).toEqual([true, false]);
     expect(confirming.released()).toBe(1);
@@ -203,7 +203,7 @@ describe('the login passphrase terminal rule', () => {
       automation: true,
     });
     expect(valueOf(result)).toBe(passphrase);
-    expect(states[0]).toEqual({ text: markerConfirmationPrompt, raw: true });
+    expect(states[0]).toEqual({ text: `\r${markerConfirmationPrompt}`, raw: true });
     expect(states.every((state) => state.raw)).toBe(true);
     expect(input.rawModes).toEqual([true, false]);
   });
@@ -267,7 +267,7 @@ describe('the login passphrase terminal rule', () => {
       kind: 'rejected',
       message: loginPassphraseRefusals.confirmationMismatch,
     });
-    expect(confirming.output.text()).toBe(`${markerConfirmationPrompt}no\n`);
+    expect(confirming.output.text()).toBe(`\r${markerConfirmationPrompt}no\n`);
     expect(stdin.reads).toBe(0);
     expect(confirming.released()).toBe(1);
   });
@@ -313,7 +313,7 @@ describe('the login passphrase terminal rule', () => {
     const result = await read({ source: input.value, automation: false });
     expect(valueOf(result)).toBe(passphrase);
     expect(terminal.output.text()).toBe(
-      `${markerConfirmationPrompt}${markerConfirmationPhrase}\nLogin passphrase: \n`,
+      `\r${markerConfirmationPrompt}${markerConfirmationPhrase}\nLogin passphrase: \n`,
     );
   });
 
@@ -332,7 +332,7 @@ describe('the login passphrase terminal rule', () => {
       valueOf(await read({ source: input.value, automation: false, purpose: 'confirm-new' })),
     ).toBe(passphrase);
     expect(terminal.output.text()).toBe(
-      `${markerConfirmationPrompt}${markerConfirmationPhrase}\nLogin passphrase: \nConfirm login passphrase: \n`,
+      `\r${markerConfirmationPrompt}${markerConfirmationPhrase}\nLogin passphrase: \nConfirm login passphrase: \n`,
     );
   });
 
@@ -387,7 +387,7 @@ describe('the login passphrase terminal rule', () => {
     for (let step = 0; step < 200 && confirming.output.text() === ''; step += 1) {
       await vi.advanceTimersByTimeAsync(10);
     }
-    expect(confirming.output.text()).toBe(markerConfirmationPrompt);
+    expect(confirming.output.text()).toBe(`\r${markerConfirmationPrompt}`);
     await vi.advanceTimersByTimeAsync(1);
     await vi.advanceTimersByTimeAsync(terminalPromptWaitMilliseconds);
     await vi.advanceTimersByTimeAsync(1);

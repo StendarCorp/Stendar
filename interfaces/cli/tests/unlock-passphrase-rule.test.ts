@@ -177,7 +177,7 @@ describe('the unlock passphrase terminal rule', () => {
       unlock,
     );
     expect(confirming.output.text()).toBe(
-      `${markerConfirmationPrompt}${markerConfirmationPhrase}\n`,
+      `\r${markerConfirmationPrompt}${markerConfirmationPhrase}\n`,
     );
     expect(confirming.released()).toBe(1);
   });
@@ -206,7 +206,7 @@ describe('the unlock passphrase terminal rule', () => {
       unlock,
     );
     expect(terminal.output.text()).toBe(
-      `${markerConfirmationPrompt}${markerConfirmationPhrase}\nUnlock passphrase: \nConfirm unlock passphrase: \n`,
+      `\r${markerConfirmationPrompt}${markerConfirmationPhrase}\nUnlock passphrase: \nConfirm unlock passphrase: \n`,
     );
   });
 
@@ -233,7 +233,7 @@ describe('the unlock passphrase terminal rule', () => {
     );
     expect(second.kind === 'secret' ? second.reveal((text) => text) : second.message).toBe(login);
     expect(terminal.output.text()).toBe(
-      `${markerConfirmationPrompt}${markerConfirmationPhrase}\nUnlock passphrase: \nLogin passphrase: \n`,
+      `\r${markerConfirmationPrompt}${markerConfirmationPhrase}\nUnlock passphrase: \nLogin passphrase: \n`,
     );
   });
 

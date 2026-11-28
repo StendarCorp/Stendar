@@ -186,6 +186,35 @@ describe('askConsent on a terminal', () => {
     expect(await outcomeAt('Type yes: yeX'.length + 1)).toBe('confirmed');
   });
 
+  it('declines a yes when backspace would erase a character on the last column below terms of several lines, and confirms it one column wider', async () => {
+    const outcomeAt = async (columns: number) => {
+      const stdin = new PromptedTerminal(['yeX\u007fs']);
+      const stderr = new TerminalOutput({ rows: 24, columns }, answeringAfterPrompt(stdin));
+      return Effect.runPromise(
+        askConsent({ stderr, input: terminalOf(stdin) }, () =>
+          yesScreen(literal('Terms\n\nType yes: ')),
+        ),
+      );
+    };
+
+    expect(await outcomeAt('Type yes: yeX'.length)).toBe('declined');
+    expect(await outcomeAt('Type yes: yeX'.length + 1)).toBe('confirmed');
+  });
+
+  it('declines a yes when backspace would erase a character on the last column of a prompt that wraps, and confirms it one column wider', async () => {
+    const prompt = 'Please type yes: ';
+    const outcomeAt = async (columns: number) => {
+      const stdin = new PromptedTerminal(['yeX\u007fs']);
+      const stderr = new TerminalOutput({ rows: 24, columns }, answeringAfterPrompt(stdin));
+      return Effect.runPromise(
+        askConsent({ stderr, input: terminalOf(stdin) }, () => yesScreen(literal(prompt))),
+      );
+    };
+
+    expect(await outcomeAt((prompt.length + 'yeX'.length) / 2)).toBe('declined');
+    expect(await outcomeAt((prompt.length + 'yeX'.length) / 2 + 1)).toBe('confirmed');
+  });
+
   it('declines a yes when the terminal shrank silently before the answer was checked', async () => {
     const stdin = new PromptedTerminal(['yes']);
     const stderr = new TerminalOutput(standard, (output, chunk) => {
@@ -528,7 +557,7 @@ describe('askProtectedLine on a terminal', () => {
 
     expect({ typed: typedText(typed), shown: stderr.text }).toEqual({
       typed: 'global',
-      shown: `${choicePrompt}global\n`,
+      shown: `\r${choicePrompt}global\n`,
     });
   });
 
@@ -574,6 +603,33 @@ describe('askProtectedLine on a terminal', () => {
       'Stendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.',
     );
     expect(await typedAt(`${choicePrompt}declinX`.length + 1)).toBe('decline');
+  });
+
+  it('refuses an answer when backspace would reach back from the start of a row onto the last column of the row above, and takes it on a wider terminal', async () => {
+    const typedAt = async (columns: number) => {
+      const stdin = new PromptedTerminal(['declXZ\u007f\u007fine']);
+      const stderr = new TerminalOutput({ rows: 24, columns }, answeringAfterPrompt(stdin));
+      return typedText(await protectedChoice(stdin, stderr));
+    };
+
+    expect(await typedAt(`${choicePrompt}declX`.length)).toBe(
+      'Stendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.',
+    );
+    expect(await typedAt(`${choicePrompt}declXZ`.length + 1)).toBe('decline');
+  });
+
+  it('refuses an answer erased after the terminal width changed while it was typed, since the echoed row no longer sits where it was counted', async () => {
+    const stdin = new PromptedTerminal(['declinX\u007fe']);
+    const stderr = new TerminalOutput(standard, (output, chunk) => {
+      if (chunk === 'd') output.resize({ rows: 24, columns: `${choicePrompt}declinX`.length });
+      if (!isAnswerEcho(chunk)) stdin.answerPrompt();
+    });
+
+    const typed = await protectedChoice(stdin, stderr);
+
+    expect(typedText(typed)).toBe(
+      'Stendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.',
+    );
   });
 
   it('refuses an answer when the terminal shrank silently before the answer was checked', async () => {
@@ -677,7 +733,10 @@ describe('askConsent when stdin ends while it drains typed-ahead input', () => {
     });
     for (let at = 1; at < quietMilliseconds; at += 1) await vi.advanceTimersByTimeAsync(1);
 
-    expect({ outcome, shown: stderr.text }).toEqual({ outcome: 'declined', shown: 'Type yes: \n' });
+    expect({ outcome, shown: stderr.text }).toEqual({
+      outcome: 'declined',
+      shown: 'Type yes: \n',
+    });
     await pending;
   });
 });

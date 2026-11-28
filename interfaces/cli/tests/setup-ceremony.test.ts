@@ -2301,24 +2301,39 @@ describe('setup and login ceremonies', () => {
     }
   });
 
-  it('refuses a route choice holding a character the prompt did not show, ends the prompt line, and requests no admission', async () => {
-    const routePrompt = 'Route otherwise unmatched approvals to this human? [global/decline] ';
-    for (const typed of ['everyone', '\tglobal']) {
-      const paths = await layout();
-      try {
-        const setup = await run(['setup'], {
-          env: paths.env,
-          stdin: new AnsweringTerminal([typed]),
-          stdinIsTTY: true,
-        });
-        expect(setup.code, setup.err).toBe(2);
-        expect(setup.err).toContain(
-          `${routePrompt}${typed === 'everyone' ? 'everyon' : ''}\nStendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.`,
-        );
-        expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
-      } finally {
-        await release(paths);
-      }
+  it('refuses a route choice longer than every answer the prompt shows, ends the prompt line, and requests no admission', async () => {
+    const paths = await layout();
+    try {
+      const setup = await run(['setup'], {
+        env: paths.env,
+        stdin: new AnsweringTerminal(['everyone']),
+        stdinIsTTY: true,
+      });
+      expect(setup.code, setup.err).toBe(2);
+      expect(setup.err).toBe(
+        '\rRoute otherwise unmatched approvals to this human? [global/decline] everyon\nStendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.\n',
+      );
+      expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
+    } finally {
+      await release(paths);
+    }
+  });
+
+  it('refuses a route choice that starts with a tab the prompt cannot show, ends the prompt line, and requests no admission', async () => {
+    const paths = await layout();
+    try {
+      const setup = await run(['setup'], {
+        env: paths.env,
+        stdin: new AnsweringTerminal(['\tglobal']),
+        stdinIsTTY: true,
+      });
+      expect(setup.code, setup.err).toBe(2);
+      expect(setup.err).toBe(
+        '\rRoute otherwise unmatched approvals to this human? [global/decline] \nStendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.\n',
+      );
+      expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
+    } finally {
+      await release(paths);
     }
   });
 
@@ -2332,7 +2347,7 @@ describe('setup and login ceremonies', () => {
       });
       expect(setup.code, setup.err).toBe(2);
       expect(setup.err).toBe(
-        'Route otherwise unmatched approvals to this human? [global/decline] all\nChoose one of global or decline.\n',
+        '\rRoute otherwise unmatched approvals to this human? [global/decline] all\nChoose one of global or decline.\n',
       );
     } finally {
       await release(paths);

@@ -82,6 +82,8 @@ const freshOutput = <W extends Writable>(output: W): W => {
   return output;
 };
 
+const widthOf = (output: Writable) => (): number => viewOf(freshOutput(output)).width;
+
 interface ShownText {
   readonly visible: string;
   readonly view: TerminalView;
@@ -191,7 +193,7 @@ const answeredStep = (
         output: stderr,
         prompt: `${above}${step.shown}`,
         echoLimit: step.echo.length,
-        width: viewOf(stderr).width,
+        width: widthOf(stderr),
         byteLimit: typedAnswerByteLimit,
       }),
     );
@@ -281,7 +283,7 @@ export const askProtectedLine = (input: {
       shown,
       readRawTerminalLine({
         ...input,
-        typed: { kind: 'echoed', limit: input.echo.length, width: shown.view.width },
+        typed: { kind: 'echoed', limit: input.echo.length, width: widthOf(input.output) },
         typedAhead: 'discard',
       }),
     );
