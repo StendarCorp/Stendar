@@ -37,6 +37,7 @@ import {
   workspacePackageNames,
   writeThirdPartyNotices,
 } from '../../scripts/ci/release-tarball.ts';
+import { relativeReadmeLinks } from '../../scripts/ci/release-readme-links.ts';
 import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
 import { readModules } from '../../scripts/ci/modules.ts';
 import { requireLane } from '../applicability.js';
@@ -75,6 +76,17 @@ function dependencyEntries(manifest: Record<string, unknown>) {
 }
 
 describe('integration: package distribution', () => {
+  it('links every file from a workspace package README by its absolute address, because the release can ship the README without the file', () => {
+    expect(
+      relativeReadmeLinks(
+        packagePaths
+          .map((packagePath) => posix.join(packagePath, 'README.md'))
+          .filter((file) => existsSync(join(root, file)))
+          .map((file) => ({ file, source: readFileSync(join(root, file), 'utf8') })),
+      ),
+    ).toEqual([]);
+  });
+
   it('keeps every active workspace package private and unpublished', () => {
     expect(packages.length).toBeGreaterThan(1);
     for (const { packagePath, manifest } of packages) {
@@ -683,7 +695,7 @@ const releaseFaults: readonly {
     },
     failures: [
       'lib/mcp/README.md line 5 links ../../SECURITY.md, a path that the release does not ship',
-      `${sdkCoreDirectory}/README.md line 1 links /LICENSE, a path that the release does not ship`,
+      `${sdkCoreDirectory}/README.md line 1 links /LICENSE from the filesystem root, which a reader of the release cannot resolve`,
     ],
   },
 

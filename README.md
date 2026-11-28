@@ -22,13 +22,15 @@ The current build is an alpha for linux-x64. It does these things:
 - Keeps a hash-chained audit log, and exports it with a signed evidence manifest.
 - Reports the state of each part, with one next step for each problem, through `stendar doctor`.
 
-The alpha supports Ubuntu 24.04 LTS and Debian 13 on linux-x64, and Ubuntu 24.04 in WSL 2 on Windows 11. It does not support macOS, native Windows, WSL 1, or linux-arm64. It has no paper mode on Coinbase and no other venue. The only Stendar Corp. service the app can use is the optional Stendar-operated relay for a [paired phone](https://docs.stendar.com/guides/paired-phones/). It stays off unless you turn it on with `stendar relay enable --hosted`, it forwards end-to-end encrypted traffic that it cannot read, and it sees connection metadata such as IP addresses. Your funds stay in your Coinbase account, and your keys stay on your machine.
+The alpha supports Ubuntu 24.04 LTS and Debian 13 on linux-x64, and Ubuntu 24.04 in WSL 2 on Windows 11. It does not support macOS, native Windows, WSL 1, or linux-arm64. It has no paper mode on Coinbase and no other venue.
 
 The [documentation](https://docs.stendar.com) has a guide for each task and a reference for every command.
 
 ## Who builds Stendar
 
-Stendar Corp. builds and maintains Stendar, and [Licence](#licence) gives its licences. Stendar Corp. holds no funds or keys and places no orders. You or your agent propose each trade, and the local daemon on your machine sends the ones your policy allows, a standing authorization covers, or you approve to Coinbase, with your own API key. Apart from the optional relay for a paired phone, the app sends Stendar Corp. nothing. Stendar Corp. shows no ads and sells no data, and it charges nothing for the software or the relay today.
+Stendar Corp. builds and maintains Stendar, and [Licence](#licence) gives its licences. Stendar Corp. holds no funds or keys and places no orders. Your funds stay in your Coinbase account, and your keys stay on your machine. You or your agent propose each trade. The local daemon on your machine sends to Coinbase, with your own API key, each trade that your policy allows, a standing authorization covers, or you approve.
+
+The only Stendar Corp. service the app can use is the optional Stendar-operated relay for a [paired phone](https://docs.stendar.com/guides/paired-phones/). It stays off unless you turn it on with `stendar relay enable --hosted`, it forwards end-to-end encrypted traffic that it cannot read, and it sees connection metadata such as IP addresses. Apart from that relay, the app sends Stendar Corp. nothing. Stendar Corp. shows no ads and sells no data, and it charges nothing for the software or the relay today.
 
 ## Install the alpha
 
@@ -146,7 +148,7 @@ To ask a question, post it in [Discussions Q&A](https://github.com/StendarCorp/S
 
 If an exchange key or a bot token may be exposed, revoke it at Coinbase or with Telegram's BotFather first. Then tell us what happened.
 
-To report a security vulnerability, open a private vulnerability report on GitHub, or email support@stendar.com if you cannot use GitHub, as [SECURITY.md](https://github.com/StendarCorp/Stendar/blob/main/SECURITY.md) describes. Do not open a public issue for it.
+To report a security vulnerability, open a private vulnerability report on GitHub, or email support@stendar.com if the form is unavailable or you cannot use GitHub, as [SECURITY.md](https://github.com/StendarCorp/Stendar/blob/main/SECURITY.md) describes. Do not open a public issue for it.
 
 ## Risks
 

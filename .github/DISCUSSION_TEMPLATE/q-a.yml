@@ -1,0 +1,11 @@
+body:
+  - type: markdown
+    attributes:
+      value: Discussions are public. Never post a passphrase, a recovery code, an API key, a bot token, an agent credential, or an account identifier. Report a security vulnerability privately, as SECURITY.md describes, not here.
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What you want to do, what you ran, and the output of `stendar --version`.
+    validations:
+      required: true

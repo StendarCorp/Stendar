@@ -4,7 +4,7 @@ This page says how to report a vulnerability, what Stendar protects and from who
 
 ## Report a vulnerability
 
-Report a vulnerability privately on GitHub. Open [a private vulnerability report](https://github.com/StendarCorp/Stendar/security/advisories/new) from the repository's Security tab. Only you and the maintainers can read it. If you cannot use GitHub, email support@stendar.com instead. Do not open a public issue, pull request, or discussion about it.
+Report a vulnerability privately on GitHub. Open [a private vulnerability report](https://github.com/StendarCorp/Stendar/security/advisories/new) from the repository's Security tab. Only you and the maintainers can read it. If the form is unavailable or you cannot use GitHub, email support@stendar.com instead. Do not open a public issue, pull request, or discussion about it.
 
 You get a first reply within 3 business days.
 
