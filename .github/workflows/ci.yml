@@ -132,7 +132,7 @@ jobs:
           ./gitleaks version
           echo "${install_dir}" >> "${GITHUB_PATH}"
 
-      - name: Check gitleaks scans every tracked file but its config and the lockfile
+      - name: Scan the working tree and check that gitleaks read every tracked file
         run: node scripts/security/check-gitleaks-coverage.ts
 
       - name: Scan git history
@@ -140,15 +140,6 @@ jobs:
         run: |
           set -euo pipefail
           gitleaks git --config .gitleaks.toml --redact --ignore-gitleaks-allow --no-banner --log-opts="--all"
-
-      - name: Scan working tree
-        shell: bash
-        run: |
-          set -euo pipefail
-          tracked_tree="${RUNNER_TEMP}/tracked-tree"
-          mkdir -p "${tracked_tree}"
-          git ls-files -z | tar --null -T - -cf - | tar -C "${tracked_tree}" -xf -
-          gitleaks dir "${tracked_tree}" --config "${GITHUB_WORKSPACE}/.gitleaks.toml" --redact --ignore-gitleaks-allow --no-banner
 
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 15

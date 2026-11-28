@@ -26,7 +26,7 @@ const plantedToken = () =>
 
 const allowMarker = ['gitleaks', 'allow'].join(':');
 
-interface Finding {
+export interface Finding {
   readonly RuleID: string;
   readonly File: string;
   readonly StartLine: number;
@@ -96,57 +96,68 @@ type TrackedFiles = Scanner & {
   readonly read: (file: string) => Buffer;
 };
 
-function findMissedFiles({ gitleaks, config, files, read }: TrackedFiles): string[] {
-  return inScratch('stendar-gitleaks-coverage-', ({ tree, report }) => {
+export interface TreeScan {
+  readonly unscanned: readonly string[];
+  readonly findings: readonly Finding[];
+}
+
+function scanOnce({ gitleaks, config, files, read }: TrackedFiles): TreeScan {
+  return inScratch('stendar-gitleaks-tree-', ({ tree, report }) => {
+    const plantedAt = new Map<string, number>();
     for (const file of files) {
+      const contents = read(file);
+      plantedAt.set(file, contents.toString('utf8').split('\n').length + 1);
       mkdirSync(dirname(join(tree, file)), { recursive: true });
-      writeFileSync(join(tree, file), Buffer.concat([read(file), plantedLine()]));
+      writeFileSync(join(tree, file), Buffer.concat([contents, plantedLine()]));
     }
-    const found = new Set(
-      scanDirectory({ gitleaks, config, tree, report })
-        .filter((finding) => finding.RuleID === 'github-pat')
-        .map((finding) => relative(tree, finding.File)),
+    const findings = scanDirectory({ gitleaks, config, tree, report }).map((finding) => ({
+      ...finding,
+      File: relative(tree, finding.File),
+    }));
+    const isPlanted = (finding: Finding): boolean =>
+      plantedAt.get(finding.File) === finding.StartLine;
+    const scanned = new Set(
+      findings
+        .filter((finding) => isPlanted(finding) && finding.RuleID === 'github-pat')
+        .map((finding) => finding.File),
     );
-    return files.filter((file) => !found.has(file));
+    return {
+      unscanned: files.filter((file) => !scanned.has(file)),
+      findings: findings.filter((finding) => scanned.has(finding.File) && !isPlanted(finding)),
+    };
   });
 }
 
-export function findUnscannedFiles(input: TrackedFiles): string[] {
-  const missed = findMissedFiles(input);
-  return missed.length ? findMissedFiles({ ...input, files: missed }) : missed;
+export function scanTrackedFiles(input: TrackedFiles): TreeScan {
+  const first = scanOnce(input);
+  if (!first.unscanned.length) return first;
+  const second = scanOnce({ ...input, files: first.unscanned });
+  return { unscanned: second.unscanned, findings: [...first.findings, ...second.findings] };
 }
 
-type LockfileScan =
-  | { readonly kind: 'read'; readonly findings: readonly Finding[] }
-  | { readonly kind: 'not-read' };
+export const findSecretProblems = (findings: readonly Finding[]): string[] =>
+  findings.map(
+    (finding) =>
+      `${finding.File} line ${finding.StartLine} holds a ${finding.RuleID} finding. Remove the secret, or list a synthetic test value as a scanner fixture in scripts/security/secret-path-policy.json`,
+  );
 
-function scanLockfile({
+export function findLockfileFindings({
   gitleaks,
   config,
   contents,
-}: Scanner & { readonly contents: Buffer }): LockfileScan {
-  const plantedAt = contents.toString('utf8').split('\n').length + 1;
-  return inScratch('stendar-gitleaks-lockfile-', ({ tree, report }) => {
-    mkdirSync(tree);
-    writeFileSync(join(tree, 'lockfile.txt'), Buffer.concat([contents, plantedLine()]));
-    const findings = scanDirectory({ gitleaks, config, tree, report });
-    const read = findings.some(
-      (finding) => finding.RuleID === 'github-pat' && finding.StartLine === plantedAt,
-    );
-    return read
-      ? { kind: 'read', findings: findings.filter((finding) => finding.StartLine !== plantedAt) }
-      : { kind: 'not-read' };
+}: Scanner & { readonly contents: Buffer }): string[] {
+  const scan = scanTrackedFiles({
+    gitleaks,
+    config,
+    files: ['lockfile.txt'],
+    read: () => contents,
   });
-}
-
-export function findLockfileFindings(scan: Scanner & { readonly contents: Buffer }): string[] {
-  const first = scanLockfile(scan);
-  const scanned = first.kind === 'read' ? first : scanLockfile(scan);
-  if (scanned.kind === 'not-read')
+  if (scan.unscanned.length) {
     throw new Error(
       'gitleaks did not read the lockfile in two scans, so this check cannot tell whether it holds a secret',
     );
-  return scanned.findings.map(
+  }
+  return scan.findings.map(
     (finding) =>
       `pnpm-lock.yaml line ${finding.StartLine} holds a ${finding.RuleID} finding, which the default gitleaks allowlist hides. Remove the secret from the lockfile`,
   );
@@ -162,7 +173,7 @@ export function findCoverageProblems(
       .filter((file) => !skippedByGitleaks.includes(file))
       .map(
         (file) =>
-          `gitleaks skips ${file}. Its default allowlist skips files by name, so rename or remove the file`,
+          `gitleaks did not read ${file} in two scans. Its default allowlist skips files by name, so rename or remove the file`,
       ),
     ...skippedByGitleaks
       .filter((file) => tracked.has(file) && !unscanned.includes(file))
@@ -188,13 +199,16 @@ function main(): number {
     lstatSync(join(root, file)).isSymbolicLink()
       ? Buffer.from(readlinkSync(join(root, file)))
       : readFileSync(join(root, file));
-  const unscanned = findUnscannedFiles({ gitleaks, config, files, read });
-  const problems = [
-    ...findCoverageProblems(unscanned, files),
-    ...findLockfileFindings({ gitleaks, config, contents: read('pnpm-lock.yaml') }),
-  ];
-  for (const problem of problems) process.stderr.write(`${problem}.\n`);
-  return problems.length ? 1 : 0;
+  const { unscanned, findings } = scanTrackedFiles({ gitleaks, config, files, read });
+  const treeProblems = [...findCoverageProblems(unscanned, files), ...findSecretProblems(findings)];
+  for (const problem of treeProblems) process.stderr.write(`${problem}.\n`);
+  const lockfileProblems = findLockfileFindings({
+    gitleaks,
+    config,
+    contents: read('pnpm-lock.yaml'),
+  });
+  for (const problem of lockfileProblems) process.stderr.write(`${problem}.\n`);
+  return treeProblems.length || lockfileProblems.length ? 1 : 0;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
