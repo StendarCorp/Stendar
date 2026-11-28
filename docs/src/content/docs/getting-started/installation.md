@@ -181,12 +181,12 @@ To move to a new alpha build:
    stendar uninstall
    ```
 
-3. Move the old data aside, so that the new build starts fresh and you keep the old files until you no longer need them. Each move gets a suffix with the current time, so a later move never lands on an earlier one:
+3. Move the old data aside, so that the new build starts fresh and you keep the old files until you no longer need them. Each run gives both the same suffix with the current time, so a later run never lands on an earlier one:
 
    ```sh
    old=old-$(date -u +%Y%m%dT%H%M%SZ)
-   mv ~/.local/state/stendar ~/.local/state/stendar-"$old"
-   mv ~/.config/stendar ~/.config/stendar-"$old"
+   mv -T ~/.local/state/stendar ~/.local/state/stendar-"${old:?}" &&
+     mv -T ~/.config/stendar ~/.config/stendar-"${old:?}"
    ```
 
    On the agent's own computer profile, the state directory is `~/stendar/state`, so move that one instead of `~/.local/state/stendar`.

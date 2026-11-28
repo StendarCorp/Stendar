@@ -773,9 +773,12 @@ describe('the unlock source that setup prepares', () => {
     );
 
     if (!('message' in plan)) throw new Error('expected a refusal');
-    const advice = plan.message.slice(plan.message.indexOf('To start over'));
-    expect(advice).toMatch(/^To start over.*Move to a new build/u);
-    expect(advice).not.toMatch(/\b(?:delete|remove|rm|wipe|erase)\b/iu);
+    const kept = 'setup still does not replace the key or delete the custody';
+    expect(plan.message).toContain(kept);
+    expect(plan.message).toContain('follow Move to a new build in the headless server guide');
+    expect(plan.message.replace(kept, '')).not.toMatch(
+      /\b(?:delet|remov|rm\b|wip|eras|purg|destr|unlink)\w*/iu,
+    );
     expect(plan.message).not.toContain(SYSTEM_INSTALLATION.stateDirectory);
     expect(plan.message).not.toContain(SYSTEM_INSTALLATION.configDirectory);
   });
