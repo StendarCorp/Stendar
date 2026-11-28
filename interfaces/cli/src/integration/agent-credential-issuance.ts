@@ -445,9 +445,11 @@ const lostIssuanceCheck = (issuance: AgentIssuance, facts: KnownFacts): LostAnsw
         kind: 'agent-credential',
         rerun: issuance.rerun,
         stage:
-          facts.credentialRequestId === undefined
-            ? { kind: 'created', requestId: known.requestId }
-            : { kind: 'accepting', requestId: known.requestId },
+          facts.credentialRequestId !== undefined
+            ? { kind: 'accepting', requestId: known.requestId }
+            : facts.answerLost
+              ? { kind: 'created', requestId: known.requestId }
+              : { kind: 'failed-after-create', requestId: known.requestId },
       };
     case 'lost-create':
       return { kind: 'agent-credential', rerun: issuance.rerun, stage: { kind: 'lost-create' } };

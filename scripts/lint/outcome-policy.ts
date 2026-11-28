@@ -65,7 +65,6 @@ const typePositions: ReadonlySet<string> = new Set([
   'TSQualifiedName',
   'TSTypeQuery',
   'ImportSpecifier',
-  'ExportSpecifier',
 ]);
 
 const ownerOnlyImports: ReadonlyMap<string, ReadonlySet<string>> = new Map([
@@ -244,7 +243,12 @@ const plugin: Plugin = {
           context.report({ node, messageId: 'local', data: { what } });
         const checkImport = (source: Node | null | undefined, imported: readonly Imported[]) => {
           const from = staticString(source ?? null, sourceCode);
-          const owned = typeof from === 'string' ? ownerOnlyImports.get(from) : undefined;
+          if (typeof from !== 'string') {
+            for (const { node } of imported)
+              report(node, 'an import whose module is not a fixed string');
+            return;
+          }
+          const owned = ownerOnlyImports.get(from);
           if (owned === undefined) return;
           for (const { node, name } of imported) {
             if (name === undefined) report(node, `the whole module ${String(from)}`);
@@ -287,8 +291,12 @@ const plugin: Plugin = {
             if (node.importKind !== 'type') checkImport(node.source, specified(node.specifiers));
           },
           ExportNamedDeclaration(node) {
-            if (node.exportKind !== 'type' && node.source)
-              checkImport(node.source, specified(node.specifiers));
+            if (node.exportKind === 'type' || !node.source) return;
+            const exported = specified(node.specifiers);
+            checkImport(node.source, exported);
+            for (const { node: specifier, name } of exported)
+              if (name === outcomeUnknownClass)
+                report(specifier, `a use of ${outcomeUnknownClass} other than an instanceof test`);
           },
           ExportAllDeclaration(node) {
             if (node.exportKind !== 'type') checkImport(node.source, [{ node, name: undefined }]);
@@ -300,7 +308,18 @@ const plugin: Plugin = {
             if (importedOutcomeUnknown(node)) checkUse(node);
           },
           MemberExpression(node) {
-            if (!node.computed && node.property.name === outcomeUnknownClass) checkUse(node);
+            const name = node.computed
+              ? staticString(node.property, sourceCode)
+              : node.property.name;
+            if (name === outcomeUnknownClass) checkUse(node);
+          },
+          Property(node) {
+            if (
+              node.parent.type === 'ObjectPattern' &&
+              (node.computed ? staticString(node.key, sourceCode) : nameOrValue(node.key)) ===
+                outcomeUnknownClass
+            )
+              report(node, `a use of ${outcomeUnknownClass} other than an instanceof test`);
           },
         };
       },

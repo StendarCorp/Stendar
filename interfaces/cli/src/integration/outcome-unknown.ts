@@ -96,7 +96,7 @@ export class InvocationOutcomeUnknown extends Error {
   public readonly operationId: string;
   public readonly idempotencyKey: string | undefined;
   public readonly recoverable: boolean;
-  public readonly known: KnownChange;
+  readonly #known: KnownChange;
   public readonly credentialRequestId: string | undefined;
 
   public constructor(
@@ -119,12 +119,16 @@ export class InvocationOutcomeUnknown extends Error {
     this.operationId = input.operationId;
     this.idempotencyKey = input.idempotencyKey;
     this.recoverable = input.recoverable;
-    this.known = input.known ?? { kind: 'none' };
+    this.#known = input.known ?? { kind: 'none' };
     this.credentialRequestId = input.credentialRequestId;
   }
 
+  public get known(): KnownChange {
+    return this.#known;
+  }
+
   public get requestId(): string | undefined {
-    return knownRequestId(this.known);
+    return knownRequestId(this.#known);
   }
 }
 
@@ -181,11 +185,12 @@ export const beginChange = (
       onAbandoned(stopped(state));
     },
   });
+  const record = changesThisCommand;
   let unchanged = false;
   return {
     answered: () => {
       sent.answered();
-      if (!unchanged) changesThisCommand.made += 1;
+      if (!unchanged) record.made += 1;
     },
     lostAfter: (cause) => {
       const unknown =
@@ -202,11 +207,13 @@ let changesThisCommand = { made: 0 };
 
 export const recordingChanges = async <A>(command: () => Promise<A>): Promise<A> => {
   const outer = changesThisCommand;
-  changesThisCommand = { made: 0 };
+  const inner = { made: 0 };
+  changesThisCommand = inner;
   try {
     return await command();
   } finally {
     changesThisCommand = outer;
+    outer.made += inner.made;
   }
 };
 
@@ -309,7 +316,9 @@ export const lookingUp = async <A>(lookup: () => Promise<A>): Promise<A> => {
   try {
     return await lookup();
   } catch (cause) {
-    throw new LookupFailed(cause);
+    throw cause instanceof InvocationOutcomeUnknown || cause instanceof FailedAfterChange
+      ? cause
+      : new LookupFailed(cause);
   }
 };
 
@@ -428,6 +437,7 @@ export type RepeatedByDesign =
 export type AgentCredentialStage =
   | { readonly kind: 'lost-create' }
   | { readonly kind: 'created'; readonly requestId: string }
+  | { readonly kind: 'failed-after-create'; readonly requestId: string }
   | { readonly kind: 'accepting'; readonly requestId: string };
 
 export type LostAnswerAdvice =
@@ -497,6 +507,8 @@ const agentCredentialSteps = (
       return `No file was written, and this command sent no accept, so no credential was issued. It may have created a request that does not show yet. Check with: stendar requests list. If it shows a pending request to issue a credential that this command created just now, reject it with: stendar requests decide <request-id> --reject. Do not run ${rerun} again while this one may still complete: a second request would issue a second agent credential. ${notShownYet('request', 'request')}`;
     case 'created':
       return `No file was written. This command created request ${stage.requestId} and sent no accept, so no credential was issued. Do not run ${rerun} again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${stage.requestId}. If it is still pending, reject it with: stendar requests decide ${stage.requestId} --reject. Once it shows rejected or expired, it can no longer issue a credential.`;
+    case 'failed-after-create':
+      return `No file was written. This command created request ${stage.requestId}. Do not run ${rerun} again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${stage.requestId}. If it is still pending, reject it with: stendar requests decide ${stage.requestId} --reject. If it was accepted, it issued an agent credential whose secret this command did not write. ${credentialReceiptSteps(stage.requestId)} Once the request shows rejected or that credential is revoked, it leaves no agent credential behind.`;
     case 'accepting':
       return `No file was written. This command created request ${stage.requestId}, and the change can still complete for up to ${challengeLifetimeText}, while the decision challenge for this request lives. Do not run ${rerun} again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${stage.requestId}. If it is still pending, reject it with: stendar requests decide ${stage.requestId} --reject. If it was accepted, it issued an agent credential whose secret this command did not write. ${credentialReceiptSteps(stage.requestId)} Once the request shows rejected or that credential is revoked, it leaves no agent credential behind.`;
     default:

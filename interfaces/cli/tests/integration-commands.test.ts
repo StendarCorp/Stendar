@@ -5583,6 +5583,7 @@ describe('every CLI command in the command registry, classified by what a lost a
         new RegExp(`stendar (requests show|connections fulfill) ${made}`, 'u'),
       );
       expect(observed.err).not.toContain('it changed nothing');
+      expect(observed.err).not.toContain('sent no accept');
       expect(observed.err).not.toContain('curated command failed');
       expectNoRerunAdvice(observed.err, undefined);
     },

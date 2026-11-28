@@ -1180,21 +1180,36 @@ const lostSetupSteps: readonly {
   readonly write: string;
   readonly recoverable: boolean;
   readonly next: NextStep;
+  readonly createdBefore: boolean;
 }[] = [
   {
     step: 'create',
     write: 'authority.control-change.create',
     recoverable: true,
     next: lostSetupCreate,
+    createdBefore: false,
   },
   {
     step: 'create, with no recovery record',
     write: 'authority.control-change.create',
     recoverable: false,
     next: lostSetupCreate,
+    createdBefore: false,
   },
-  { step: 'begin', write: 'authority.decision.begin', recoverable: false, next: lostAfterBegin },
-  { step: 'accept', write: 'authority.decision.accept', recoverable: false, next: lostAfterAccept },
+  {
+    step: 'begin',
+    write: 'authority.decision.begin',
+    recoverable: false,
+    next: lostAfterBegin,
+    createdBefore: true,
+  },
+  {
+    step: 'accept',
+    write: 'authority.decision.accept',
+    recoverable: false,
+    next: lostAfterAccept,
+    createdBefore: true,
+  },
 ];
 
 describe('stendar mcp setup for an agent account on a system install', () => {
@@ -1346,53 +1361,70 @@ describe('stendar mcp setup for an agent account on a system install', () => {
 });
 
 describe('stendar mcp setup after an answer the daemon sent once a step may have run', () => {
-  describe.each(lostSetupSteps)('at its $step step', ({ write, recoverable, next }) => {
-    it.each(postHandlerAnswers)(
-      'reports a $status $code as outcome-unknown that may still complete, names how to check and revoke, writes no file and exits 6',
-      async (answer) => {
-        const keys: (string | undefined)[] = [];
-        const command = commandFor('claude-code');
-        const setup = await setUp(
-          command,
-          fakeDaemon({
-            failAt: {
-              operationId: write,
-              failure: (operationId, identity) => {
-                keys.push(identity?.idempotencyKey);
-                return outcomeUnknownAt(answer, operationId, identity, recoverable);
+  describe.each(lostSetupSteps)(
+    'at its $step step',
+    ({ write, recoverable, next, createdBefore }) => {
+      it.each(postHandlerAnswers)(
+        'reports a $status $code as outcome-unknown that may still complete, names how to check and revoke, writes no file and exits 6',
+        async (answer) => {
+          const keys: (string | undefined)[] = [];
+          const command = commandFor('claude-code');
+          const setup = await setUp(
+            command,
+            fakeDaemon({
+              failAt: {
+                operationId: write,
+                failure: (operationId, identity) => {
+                  keys.push(identity?.idempotencyKey);
+                  return outcomeUnknownAt(answer, operationId, identity, recoverable);
+                },
               },
-            },
-          }),
-        );
+            }),
+          );
 
-        expect(keys).toHaveLength(1);
-        expectOutcomeUnknown(setup, {
-          answer,
-          operationId: write,
-          idempotencyKey: keys[0] ?? null,
-          next,
-          recoverable,
-        });
-        expect(setup.daemon.invoked.map((call) => call.operationId)).not.toContain(
-          'authority.issuance-secret.reveal',
-        );
-        expect(existsSync(command.credentialFile.path)).toBe(false);
-      },
-    );
-
-    it('keeps a 429 RATE_LIMITED refusal sent before any handler runs as the protocol error it was', async () => {
-      const command = commandFor('claude-code');
-      const daemon = fakeDaemon({ failAt: { operationId: write, failure: refusedBeforeHandler } });
-
-      const rejected = await setUp(command, daemon).then(
-        () => undefined,
-        (cause: unknown) => failedAfterChange(cause).failure,
+          expect(keys).toHaveLength(1);
+          expectOutcomeUnknown(setup, {
+            answer,
+            operationId: write,
+            idempotencyKey: keys[0] ?? null,
+            next,
+            recoverable,
+          });
+          expect(setup.daemon.invoked.map((call) => call.operationId)).not.toContain(
+            'authority.issuance-secret.reveal',
+          );
+          expect(existsSync(command.credentialFile.path)).toBe(false);
+        },
       );
 
-      expect(rejected).toMatchObject({ status: 429, code: 'RATE_LIMITED' });
-      expect(existsSync(command.credentialFile.path)).toBe(false);
-    });
-  });
+      it('keeps a 429 RATE_LIMITED refusal sent before any handler runs as the protocol error it was, and after a created request names it with only checks', async () => {
+        const command = commandFor('claude-code');
+        const daemon = fakeDaemon({
+          failAt: { operationId: write, failure: refusedBeforeHandler },
+        });
+
+        const rejected = await setUp(command, daemon).then(
+          () => undefined,
+          (cause: unknown) => failedAfterChange(cause),
+        );
+
+        expect(rejected?.failure).toMatchObject({ status: 429, code: 'RATE_LIMITED' });
+        expect(rejected?.made).toEqual(
+          createdBefore
+            ? {
+                advice: {
+                  kind: 'agent-credential',
+                  rerun: 'stendar mcp setup claude-code',
+                  stage: { kind: 'failed-after-create', requestId: lostSetupRequest },
+                },
+                requestId: lostSetupRequest,
+              }
+            : undefined,
+        );
+        expect(existsSync(command.credentialFile.path)).toBe(false);
+      });
+    },
+  );
 
   it('prints the outcome-unknown result in the envelope with the request ID the connection last sent', async () => {
     const lastRequestId = `req_${'e'.repeat(32)}`;

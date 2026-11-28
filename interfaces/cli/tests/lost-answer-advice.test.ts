@@ -40,6 +40,11 @@ const everyAdvice = {
     {
       kind: 'agent-credential',
       rerun: 'stendar mcp setup codex',
+      stage: { kind: 'failed-after-create', requestId },
+    },
+    {
+      kind: 'agent-credential',
+      rerun: 'stendar mcp setup codex',
       stage: { kind: 'accepting', requestId },
     },
   ],

@@ -359,6 +359,22 @@ describe('integration: only a change the CLI began sending is classified as unce
     ],
     ['a re-export of the whole client protocol', "export * from '@stendar/client-protocol';"],
     [
+      'a re-export of InvocationOutcomeUnknown under another name',
+      "export { InvocationOutcomeUnknown as Lost } from './outcome-unknown.js';",
+    ],
+    [
+      'InvocationOutcomeUnknown destructured from a namespace import',
+      "import * as outcomes from './outcome-unknown.js'; const { InvocationOutcomeUnknown: Lost } = outcomes; export const lost = (cause: unknown) => new Lost({ answer: cause, operationId: 'x', idempotencyKey: undefined, recoverable: false });",
+    ],
+    [
+      'InvocationOutcomeUnknown read as a computed member',
+      "import * as outcomes from './outcome-unknown.js'; export const lost = (cause: unknown) => new outcomes['InvocationOutcomeUnknown']({ answer: cause, operationId: 'x', idempotencyKey: undefined, recoverable: false });",
+    ],
+    [
+      'a dynamic import whose module is not a fixed string',
+      'export const load = (name: string) => import(name);',
+    ],
+    [
       'a dynamic import of the client protocol',
       "export const protocol = () => import('@stendar/client-protocol');",
     ],

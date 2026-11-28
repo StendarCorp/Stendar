@@ -63,6 +63,7 @@ import {
   checkState,
   InvocationOutcomeUnknown,
   beginChange,
+  type ChangeInFlight,
   lookingUp,
   lostAnswerReport,
   type KnownFacts,
@@ -415,7 +416,7 @@ export const connectCuratedRuntime = (
       Effect.sync(() => secret.wipe()),
     );
     let lastRequestId: string | undefined;
-    let latestChange: object | undefined;
+    let latestChange: ChangeInFlight | undefined;
     const invoke = async (
       operationId: string,
       input: unknown = {},
@@ -453,12 +454,11 @@ export const connectCuratedRuntime = (
             }),
       };
       const changed = changedOperation(operationId, described, identity?.idempotencyKey);
-      const change = {};
-      const sent =
+      const sent: ChangeInFlight | undefined =
         changed === undefined
           ? undefined
           : beginChange(changed, (stopped) => {
-              if (change !== latestChange) return;
+              if (sent !== latestChange) return;
               reportOutcomeUnknownEnvelope(
                 runtime,
                 { lastRequestId: () => requestId },
@@ -466,7 +466,7 @@ export const connectCuratedRuntime = (
                 stopped,
               );
             });
-      if (sent !== undefined) latestChange = change;
+      if (sent !== undefined) latestChange = sent;
       const result = await openInstallationClient(
         endpoint,
         humanSessionCredential({
