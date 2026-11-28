@@ -1,3 +1,4 @@
+import { TerminationReceived } from '@stendar/control/resources/termination';
 import { Effect } from 'effect';
 
 export class LocalWorkFailed extends Error {
@@ -17,8 +18,14 @@ export class LocalWorkFailed extends Error {
   }
 }
 
+export type LocalWorkError = LocalWorkFailed | TerminationReceived;
+
 export const localWork = <A>(
   work: string,
   run: () => Promise<A>,
-): Effect.Effect<A, LocalWorkFailed> =>
-  Effect.tryPromise({ try: run, catch: (cause) => new LocalWorkFailed(work, cause) });
+): Effect.Effect<A, LocalWorkError> =>
+  Effect.tryPromise({
+    try: run,
+    catch: (cause) =>
+      cause instanceof TerminationReceived ? cause : new LocalWorkFailed(work, cause),
+  });

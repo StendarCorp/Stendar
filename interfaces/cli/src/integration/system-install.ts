@@ -27,7 +27,7 @@ import {
 import { replaceStateFileSync, requireReplaced } from '@stendar/control/resources/state-file';
 import { Effect } from 'effect';
 import { reportResult } from './curated-support.js';
-import { localWork, LocalWorkFailed } from './local-work.js';
+import { localWork, LocalWorkFailed, type LocalWorkError } from './local-work.js';
 import {
   resolveBuiltDaemonEntry,
   spawnEnrollmentDaemonAs,
@@ -990,19 +990,19 @@ const custodyKeyUnopened: SystemRefusal = {
     'systemd-creds could not open the sealed unlock key that opens the custody this install holds. Setup keeps that key, because custody opens with no other. Check systemd-creds on this host, then run sudo stendar setup --system again. If systemd-creds can never open the key again, for example after the TPM was reset, that custody cannot be opened, and setup still does not replace the key or delete the custody. To start over and keep the old data, follow Move to a new build in the headless server guide, which moves the old data aside.',
 };
 
-const openedUnlockKey = (host: SystemHost): Effect.Effect<Buffer | undefined, LocalWorkFailed> =>
+const openedUnlockKey = (host: SystemHost): Effect.Effect<Buffer | undefined, LocalWorkError> =>
   localWork('Opening the sealed unlock key', () => readUnlockKey(host));
 
 const custodyUnlockKey = (
   host: SystemHost,
-): Effect.Effect<UnlockPlan | SystemRefusal, LocalWorkFailed> =>
+): Effect.Effect<UnlockPlan | SystemRefusal, LocalWorkError> =>
   Effect.map(openedUnlockKey(host), (key) =>
     key === undefined ? custodyKeyUnopened : { source: 'unattended', key },
   );
 
 const sealedUnlockKey = (
   host: SystemHost,
-): Effect.Effect<UnlockPlan | SystemRefusal, LocalWorkFailed> =>
+): Effect.Effect<UnlockPlan | SystemRefusal, LocalWorkError> =>
   Effect.gen(function* () {
     const reused =
       recordedUnlockSource(host.paths) === 'unattended' ? yield* openedUnlockKey(host) : undefined;
@@ -1019,7 +1019,7 @@ const sealedUnlockKey = (
 export const prepareSetupUnlock = (
   host: SystemHost,
   choice: UnlockSourceChoice,
-): Effect.Effect<UnlockPlan | SystemRefusal | { readonly message: string }, LocalWorkFailed> =>
+): Effect.Effect<UnlockPlan | SystemRefusal | { readonly message: string }, LocalWorkError> =>
   Effect.gen(function* () {
     if (existsSync(custodyRecordPath(host.paths.configDirectory))) {
       const recorded = recordedUnlockSource(host.paths);

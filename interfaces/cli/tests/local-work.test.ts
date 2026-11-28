@@ -1,3 +1,4 @@
+import { TerminationReceived } from '@stendar/control/resources/termination';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 import { LocalWorkFailed, localWork } from '../src/integration/local-work.js';
@@ -20,5 +21,13 @@ describe('local work that fails', () => {
     const failure = await failureOf(Object.create(null));
 
     expect(failure.message).toBe('Reading the record failed: a value that is not an error');
+  });
+
+  it('passes a stop signal through unchanged so the command still reports that it stopped', async () => {
+    const stopped = new TerminationReceived('SIGINT');
+
+    const failure = await failureOf(stopped);
+
+    expect(failure).toBe(stopped);
   });
 });

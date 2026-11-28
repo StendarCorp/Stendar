@@ -47,7 +47,7 @@ import {
   text,
 } from './curated-support.js';
 import { integrationExitCodes } from './execute.js';
-import { localWork, type LocalWorkFailed } from './local-work.js';
+import { localWork, type LocalWorkError } from './local-work.js';
 import {
   agentClientDefaultScopes,
   approveOnCardScope,
@@ -549,7 +549,7 @@ const resolve = (
   runtime: McpRemoteRuntime,
   admit: boolean,
   unchanged: string,
-): Effect.Effect<Resolution, LocalWorkFailed> =>
+): Effect.Effect<Resolution, LocalWorkError> =>
   localWork('Looking up the remote holder account', async () => {
     const resolved = await resolveHolder(command.holder, runtime, admit, unchanged);
     return resolved.kind === 'refused'
@@ -752,7 +752,7 @@ const finishAdd =
   (
     issued: IssuedAgentCredential,
     store: RemoteCredentialStore,
-  ): Effect.Effect<number, LocalWorkFailed> =>
+  ): Effect.Effect<number, LocalWorkError> =>
     localWork('Writing the remote token file', async () => {
       const expiresAt = tokenExpiry(runtime.now(), command.lifetimeMilliseconds, issued.expiresAt);
       const written = await writeToken(runtime, store, expiresAt);

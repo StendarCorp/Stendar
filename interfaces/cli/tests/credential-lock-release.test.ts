@@ -14,7 +14,7 @@ const sink = (append: (chunk: string) => void) =>
   });
 
 describe('a credential command whose credential file lock cannot be released', () => {
-  it('keeps the exit code of its finished work and warns on stderr that a later run takes the lock over', async () => {
+  it('keeps the exit code of its finished work and names on stderr the lock file that may remain', async () => {
     const name = parseAgentCredentialName('desk');
     if (name === undefined) throw new Error('expected a credential name');
     let stderr = '';
@@ -47,7 +47,7 @@ describe('a credential command whose credential file lock cannot be released', (
 
     expect(code).toBe(0);
     expect(stderr).toBe(
-      'Releasing the credential file lock failed: EIO: i/o error, close. A later run takes the lock over once this process exits.\n',
+      'Releasing the credential file lock failed: EIO: i/o error, close. The lock file may remain at /home/desk/.config/agent-credentials/.desk.credential.lock. If a later stendar mcp command reports that another one is running, remove that file after confirming none is.\n',
     );
   });
 });

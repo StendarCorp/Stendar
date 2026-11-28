@@ -319,7 +319,7 @@ export const withCredentialStore = <Store extends CredentialStore>(
           Effect.catch((failed) =>
             Effect.sync(() => {
               runtime.stderr.write(
-                `${failed.message}. A later run takes the lock over once this process exits.\n`,
+                `${failed.message}. The lock file may remain at ${setupLockPath(subject.credentialFile)}. If a later stendar mcp command reports that another one is running, remove that file after confirming none is.\n`,
               );
             }),
           ),
