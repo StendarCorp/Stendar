@@ -427,7 +427,7 @@ const plugin: Plugin = {
         schema: ownerModulesSchema,
         messages: {
           local:
-            'Found a check against {{what}} outside the shared lost-answer classifier. Decide whether a failed call may still have taken effect with beginChange and lostAnswerOf in interfaces/cli/src/integration/outcome-unknown.ts in the CLI, or with classifyClientProtocolFailure from @stendar/client-protocol elsewhere, then branch on InvocationOutcomeUnknown. A local check reports a lost answer as a failure or advises a rerun that can repeat the change. Move the decision into the classifier; a suppression comment is not the fix.',
+            'Found a check against {{what}} outside the shared lost-answer classifier. Decide whether a failed call may still have taken effect with beginChange and lostAnswerOf in interfaces/cli/src/integration/outcome-unknown.ts in the CLI, with sendChange in ai/mcp/src/lost-answer.ts in the MCP server, or with classifyClientProtocolFailure from @stendar/client-protocol elsewhere, then branch on InvocationOutcomeUnknown. A local check reports a lost answer as a failure or advises a rerun that can repeat the change. Move the decision into the classifier; a suppression comment is not the fix.',
         },
       },
       create(context) {

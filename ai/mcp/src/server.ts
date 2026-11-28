@@ -311,6 +311,10 @@ const QueryInputSchema = z
   .refine((input) => input.wait === undefined || input.recover === undefined, {
     path: ['recover'],
     message: 'recover reads one record by key and cannot also wait',
+  })
+  .refine((input) => input.recover === undefined || Object.keys(input.arguments).length === 0, {
+    path: ['arguments'],
+    message: 'recover names its record by key and takes no arguments',
   });
 
 const LOST_CHECK_GUIDANCE = [
@@ -324,13 +328,10 @@ const LostCheckSchema = z
   .object({
     kind: z.literal('check'),
     tool: z.literal(QUERY_TOOL),
-    arguments: z
-      .object({
-        kind: OperationIdSchema,
-        arguments: QueryInputSchema.shape.arguments.optional(),
-        recover: QueryRecoverSchema.optional(),
-      })
-      .strict(),
+    arguments: z.union([
+      z.object({ kind: OperationIdSchema, recover: QueryRecoverSchema }).strict(),
+      z.object({ kind: OperationIdSchema, arguments: z.record(z.string(), z.unknown()) }).strict(),
+    ]),
     guidance: z.literal(LOST_CHECK_GUIDANCE),
   })
   .strict();
@@ -592,6 +593,16 @@ const EmergencyStopEnvelopeSchema = z.discriminatedUnion('outcome', [
   LostSchema.extend(emergencyStopIdentity),
 ]);
 
+const recoverableKey = (operationId: OperationReference['operationId'], input: z.ZodObject) => {
+  const key: unknown = input.shape.idempotencyKey;
+  if (!(key instanceof z.ZodType)) {
+    throw new TypeError(`${operationId} input must take an idempotencyKey`);
+  }
+  return input.extend({
+    idempotencyKey: key.and(RecoveryRequestSchema.shape.idempotencyKey),
+  });
+};
+
 const withoutCallerRequestId = (contract: {
   readonly operationId: OperationReference['operationId'];
   readonly input: z.ZodType;
@@ -599,9 +610,7 @@ const withoutCallerRequestId = (contract: {
   if (!(contract.input instanceof z.ZodObject)) {
     throw new TypeError(`${contract.operationId} input must be an object schema`);
   }
-  return contract.input
-    .omit({ callerRequestId: true })
-    .extend({ idempotencyKey: RecoveryRequestSchema.shape.idempotencyKey });
+  return recoverableKey(contract.operationId, contract.input.omit({ callerRequestId: true }));
 };
 
 const variantsWithoutCallerRequestId = (contract: {
@@ -616,9 +625,7 @@ const variantsWithoutCallerRequestId = (contract: {
     if (!(option instanceof z.ZodObject)) {
       throw new TypeError(`${contract.operationId} input variants must be object schemas`);
     }
-    return option
-      .omit({ callerRequestId: true })
-      .extend({ idempotencyKey: RecoveryRequestSchema.shape.idempotencyKey });
+    return recoverableKey(contract.operationId, option.omit({ callerRequestId: true }));
   });
   if (first === undefined) {
     throw new TypeError(`${contract.operationId} input must have at least one variant`);
@@ -1337,8 +1344,9 @@ type ReadAfterLoss<Contract extends DurableContract> = Contract extends {
   : [read: LostCheckArguments];
 
 type Invocation =
-  | { readonly input: unknown; readonly idempotencyKey?: undefined }
+  | { readonly kind: 'unkeyed'; readonly input: unknown }
   | {
+      readonly kind: 'keyed';
       readonly input: unknown;
       readonly idempotencyKey: string;
       readonly lostCheck: LostCheckArguments;
@@ -1355,6 +1363,7 @@ const durableInvocation =
     const { idempotencyKey } = parsed;
     const [read] = afterLoss;
     return {
+      kind: 'keyed',
       input: parsed,
       idempotencyKey,
       lostCheck: read ?? { kind: contract.operationId, recover: { idempotencyKey } },
@@ -1392,17 +1401,20 @@ const runOperation = async <Output extends KindedOutput>(request: {
   }
   const requestId = randomUUID();
   const invocation = request.invocation(requestId);
-  const { idempotencyKey } = invocation;
   const lost =
-    idempotencyKey === undefined
+    invocation.kind === 'unkeyed'
       ? unkeyedResponseLost
-      : responseLost({ requestId, idempotencyKey, check: invocation.lostCheck });
+      : responseLost({
+          requestId,
+          idempotencyKey: invocation.idempotencyKey,
+          check: invocation.lostCheck,
+        });
   const change = await sendChange(async () => {
     const result = await request.client.invoke({
       operation: description.contract,
       requestId,
       input: invocation.input,
-      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+      ...(invocation.kind === 'keyed' ? { idempotencyKey: invocation.idempotencyKey } : {}),
     });
     return result.kind === 'normalized-result'
       ? { kind: 'output' as const, output: request.contract.output.parse(result.output) }
@@ -1701,7 +1713,7 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
           client,
           described,
           contract: exchangePlanContract,
-          invocation: () => ({ input }),
+          invocation: () => ({ kind: 'unkeyed', input }),
           outcomes: EXCHANGE_PLAN_OUTCOMES,
           next: () => null,
         }),
@@ -1749,19 +1761,16 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
           outcomes: PLAN_PROPOSE_OUTCOMES,
           next: proposalNext,
         });
-        const relay =
-          shown !== null && proposed.outcome === 'succeeded'
-            ? await cardSessionAfterProposal(client)
-            : null;
-        if (shown !== null && relay !== null && proposed.outcome === 'succeeded') {
-          const card = await readCard({
-            relay,
-            proposal: proposed.result,
-            idempotencyKey,
-            host: shown.host,
-          });
-          if (card.kind === 'ask') asked.card = card.card;
-        }
+        if (shown === null || proposed.outcome !== 'succeeded') return proposed;
+        const relay = await cardSessionAfterProposal(client);
+        if (relay === null) return proposed;
+        const card = await readCard({
+          relay,
+          proposal: proposed.result,
+          idempotencyKey,
+          host: shown.host,
+        });
+        if (card.kind === 'ask') asked.card = card.card;
         return proposed;
       });
       if (asked.card !== null && shown?.surface === 'form') {

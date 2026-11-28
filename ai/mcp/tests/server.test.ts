@@ -5448,6 +5448,7 @@ const stateChangingTools = [
     tool: 'stendar_plan_propose',
     operation: 'action.propose',
     key: IDEMPOTENCY_KEY,
+    keyLimit: 128,
     input: PROPOSE_INPUT,
     call: (client: Client) => callPropose(client),
   },
@@ -5455,6 +5456,7 @@ const stateChangingTools = [
     tool: 'stendar_control_request_create',
     operation: 'authority.control-change.create',
     key: CONTROL_KEY,
+    keyLimit: 256,
     input: CONTROL_INPUT,
     call: (client: Client) => callControlRequest(client),
   },
@@ -5462,6 +5464,7 @@ const stateChangingTools = [
     tool: 'stendar_connection_request_create',
     operation: 'connections.enrollment-request.create',
     key: CONNECTION_KEY,
+    keyLimit: 128,
     input: CONNECTION_INPUT,
     call: (client: Client) => callConnectionRequest(client),
   },
@@ -5469,6 +5472,7 @@ const stateChangingTools = [
     tool: 'stendar_action_cancel',
     operation: 'action.cancel',
     key: CANCEL_KEY,
+    keyLimit: 128,
     input: CANCEL_INPUT,
     call: (client: Client) => callCancel(client),
   },
@@ -5476,6 +5480,7 @@ const stateChangingTools = [
     tool: 'stendar_emergency_stop',
     operation: 'authority.emergency.stop',
     key: STOP_KEY,
+    keyLimit: 256,
     input: STOP_INPUT,
     call: (client: Client) => callStop(client),
   },
@@ -5525,25 +5530,49 @@ describe('registered tools that take an idempotencyKey', () => {
   });
 });
 
-describe.each(stateChangingTools)('$tool idempotencyKey bound', ({ tool, operation, input }) => {
-  it.each(['policy change 1', 'req/1', '_k', 'é-key'])(
-    'refuses the key %j, which the recover check could not name, without reaching the runtime',
-    async (badKey) => {
+describe.each(stateChangingTools)(
+  '$tool idempotencyKey bound',
+  ({ tool, operation, input, keyLimit }) => {
+    it('sends a key at its contract limit and refuses one character more without reaching the runtime', async () => {
       const ready = invokedOperation(operation, () => {
         throw lostAfterWrite();
       });
       const { client } = await connect(ready.config);
 
-      const result = await client.callTool({
+      const longest = await client.callTool({
         name: tool,
-        arguments: { ...input, idempotencyKey: badKey },
+        arguments: { ...input, idempotencyKey: 'k'.repeat(keyLimit) },
+      });
+      const sentBeforeRefusal = ready.daemon.requests.length;
+      const tooLong = await client.callTool({
+        name: tool,
+        arguments: { ...input, idempotencyKey: 'k'.repeat(keyLimit + 1) },
       });
 
-      expect(result.isError).toBe(true);
-      expect(invocationsOf(ready.daemon.requests)).toEqual([]);
-    },
-  );
-});
+      expect(longest.structuredContent).toMatchObject({ outcome: 'lost' });
+      expect(tooLong.isError).toBe(true);
+      expect(ready.daemon.requests).toHaveLength(sentBeforeRefusal);
+    });
+
+    it.each(['policy change 1', 'req/1', '_k', 'é-key'])(
+      'refuses the key %j, which the recover check could not name, without reaching the runtime',
+      async (badKey) => {
+        const ready = invokedOperation(operation, () => {
+          throw lostAfterWrite();
+        });
+        const { client } = await connect(ready.config);
+
+        const result = await client.callTool({
+          name: tool,
+          arguments: { ...input, idempotencyKey: badKey },
+        });
+
+        expect(result.isError).toBe(true);
+        expect(invocationsOf(ready.daemon.requests)).toEqual([]);
+      },
+    );
+  },
+);
 
 describe.each(stateChangingTools)('$tool check after a lost answer', ({ operation, key, call }) => {
   it('names a stendar_query check that reads the original call by its key, and running it sends no second call', async () => {
