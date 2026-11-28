@@ -90,19 +90,22 @@ export class InvocationOutcomeUnknown extends Error {
   public get requestId(): string | undefined {
     return knownRequestId(this.known);
   }
-
-  public with(context: KnownContext): InvocationOutcomeUnknown {
-    const credentialRequestId = context.credentialRequestId ?? this.credentialRequestId;
-    return new InvocationOutcomeUnknown({
-      answer: this,
-      operationId: this.operationId,
-      idempotencyKey: this.idempotencyKey,
-      recoverable: this.recoverable,
-      known: context.known ?? this.known,
-      ...(credentialRequestId === undefined ? {} : { credentialRequestId }),
-    });
-  }
 }
+
+const withContext = (
+  unknown: InvocationOutcomeUnknown,
+  context: KnownContext,
+): InvocationOutcomeUnknown => {
+  const credentialRequestId = context.credentialRequestId ?? unknown.credentialRequestId;
+  return new InvocationOutcomeUnknown({
+    answer: unknown,
+    operationId: unknown.operationId,
+    idempotencyKey: unknown.idempotencyKey,
+    recoverable: unknown.recoverable,
+    known: context.known ?? unknown.known,
+    ...(credentialRequestId === undefined ? {} : { credentialRequestId }),
+  });
+};
 
 export const outcomeUnknownAfter = (
   cause: unknown,
@@ -134,11 +137,19 @@ export const abandonedOutcome = (
     recoverable: operation.recoverable ?? false,
   });
 
-type Advise = (unknown: InvocationOutcomeUnknown) => LostAnswerAdvice;
+export interface LostAnswerReporting {
+  readonly advise: (unknown: InvocationOutcomeUnknown) => LostAnswerAdvice;
+  readonly requestId?: string | undefined;
+}
+
+export interface LostAnswerReport {
+  readonly advice: LostAnswerAdvice;
+  readonly requestId?: string;
+}
 
 interface CommandScope {
   readonly context?: KnownContext;
-  readonly advise?: Advise;
+  readonly reporting?: LostAnswerReporting;
 }
 
 const commandScopes: CommandScope[] = [];
@@ -165,28 +176,60 @@ export const knowing =
       { context },
       effect.pipe(
         Effect.mapError((cause) =>
-          cause instanceof InvocationOutcomeUnknown ? cause.with(context) : cause,
+          cause instanceof InvocationOutcomeUnknown ? withContext(cause, context) : cause,
         ),
       ),
     );
 
 export const advising =
-  (advise: Advise) =>
+  (reporting: LostAnswerReporting) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-    within({ advise }, effect);
+    within({ reporting }, effect);
 
-export const stoppedChange = (
-  operation: Parameters<typeof outcomeUnknownAfter>[1],
-  state: ChangeState,
-): { readonly unknown: InvocationOutcomeUnknown; readonly advice: LostAnswerAdvice } => {
-  const unknown = commandScopes
-    .toReversed()
-    .reduce(
-      (known, scope) => (scope.context === undefined ? known : known.with(scope.context)),
-      abandonedOutcome(operation, state),
+const reportFrom = (
+  scopes: readonly CommandScope[],
+  unknown: InvocationOutcomeUnknown,
+): LostAnswerReport => {
+  const reporting = scopes.findLast((scope) => scope.reporting !== undefined)?.reporting;
+  if (reporting === undefined) return { advice: { kind: 'unnamed-state' } };
+  return {
+    advice: reporting.advise(unknown),
+    ...(reporting.requestId === undefined ? {} : { requestId: reporting.requestId }),
+  };
+};
+
+export const lostAnswerReport = (unknown: InvocationOutcomeUnknown): LostAnswerReport =>
+  reportFrom(commandScopes, unknown);
+
+export const reportingLostAnswers =
+  <B>(
+    reporting: LostAnswerReporting,
+    report: (unknown: InvocationOutcomeUnknown, lost: LostAnswerReport) => B,
+  ) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A | B, E, R> =>
+    advising(reporting)(
+      effect.pipe(
+        Effect.catch((cause) =>
+          cause instanceof InvocationOutcomeUnknown
+            ? Effect.sync(() => report(cause, lostAnswerReport(cause)))
+            : Effect.fail(cause),
+        ),
+      ),
     );
-  const advise = commandScopes.findLast((scope) => scope.advise !== undefined)?.advise;
-  return { unknown, advice: advise?.(unknown) ?? { kind: 'unnamed-state' } };
+
+export const sendingChange = (
+  operation: Parameters<typeof outcomeUnknownAfter>[1],
+): ((state: ChangeState) => LostAnswerReport & { readonly unknown: InvocationOutcomeUnknown }) => {
+  const scopes = [...commandScopes];
+  return (state) => {
+    const unknown = scopes
+      .toReversed()
+      .reduce(
+        (known, scope) => (scope.context === undefined ? known : withContext(known, scope.context)),
+        abandonedOutcome(operation, state),
+      );
+    return { unknown, ...reportFrom(scopes, unknown) };
+  };
 };
 
 export const outcomeUnknownAfterAttempts = (
@@ -310,7 +353,7 @@ const adviceSteps = (advice: LostAnswerAdvice): string => {
     case 'revoke-if-listed':
       return `If stendar credential list still lists ${advice.credentialId}, revoke it with: stendar credential revoke ${advice.credentialId}.`;
     case 'issued-credential':
-      return `This command was issued credential ${advice.credentialId} but did not get its secret, and that secret cannot be shown again. Revoke it with: stendar credential revoke ${advice.credentialId}.`;
+      return `This command was issued credential ${advice.credentialId} and stopped before it delivered that credential's secret, which cannot be shown again. Revoke it with: stendar credential revoke ${advice.credentialId}.`;
     case 'agent-credential':
       return agentCredentialSteps(advice);
     case 'repeat':

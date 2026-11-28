@@ -274,12 +274,14 @@ export const reportOutcomeUnknownEnvelope = (
   connection: Pick<CuratedConnection, 'lastRequestId'>,
   unknown: InvocationOutcomeUnknown,
   advice: LostAnswerAdvice,
+  requestId?: string,
 ): number => {
   const printed: string[] = [];
   const exitCode = reportOutcomeUnknown(
     { stdout: { write: (line: string) => printed.push(line) }, stderr: runtime.stderr },
     unknown,
     advice,
+    requestId,
   );
   writeCommandResults(runtime.stdout, { printed, exitCode, connection });
   return exitCode;

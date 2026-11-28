@@ -50,7 +50,7 @@ import {
   text,
 } from './curated-support.js';
 import type { MessagingConsentStep } from './curated-messaging.js';
-import { checkState, InvocationOutcomeUnknown } from './outcome-unknown.js';
+import { checkState, reportingLostAnswers } from './outcome-unknown.js';
 import type { SecretRead } from './secret-input.js';
 import { escaped, joined, literal } from './terminal-terms.js';
 
@@ -601,16 +601,7 @@ export const runRelayCommand = (
   runtime: RelayRuntime,
 ): Effect.Effect<number, unknown> =>
   runRelay(command, runtime).pipe(
-    Effect.catch((cause) =>
-      cause instanceof InvocationOutcomeUnknown
-        ? Effect.sync(() =>
-            reportOutcomeUnknownEnvelope(
-              runtime,
-              runtime.connection,
-              cause,
-              checkState('stendar relay status'),
-            ),
-          )
-        : Effect.fail(cause),
+    reportingLostAnswers({ advise: () => checkState('stendar relay status') }, (unknown, lost) =>
+      reportOutcomeUnknownEnvelope(runtime, runtime.connection, unknown, lost.advice),
     ),
   );

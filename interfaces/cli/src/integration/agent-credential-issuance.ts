@@ -28,6 +28,7 @@ import { integrationExitCodes } from './execute.js';
 import {
   advising,
   InvocationOutcomeUnknown,
+  reportingLostAnswers,
   outcomeUnknownAfter,
   outcomeUnknownStatement,
   type LostAnswerAdvice,
@@ -126,15 +127,18 @@ export const revoke = (
         unknown === undefined ? { kind: 'revoke-failed' } : { kind: 'revoke-unknown', unknown },
       );
     }),
+    advising({ advise: () => revokeAdvice(credentialId) }),
   );
+
+const revokeAdvice = (credentialId: string): LostAnswerAdvice => ({
+  kind: 'revoke-if-listed',
+  credentialId,
+});
 
 export const revokeMayStillComplete = (
   revocation: Extract<RevokeOutcome, { readonly kind: 'revoke-unknown' }>,
   credentialId: string,
-): string =>
-  outcomeUnknownStatement(revocation.unknown, {
-    advice: { kind: 'revoke-if-listed', credentialId },
-  });
+): string => outcomeUnknownStatement(revocation.unknown, { advice: revokeAdvice(credentialId) });
 
 export const failure = (
   runtime: CuratedOutput,
@@ -435,46 +439,42 @@ const lostIssuanceCheck = (
   issuance: AgentIssuance,
   unknown: InvocationOutcomeUnknown,
 ): LostAnswerAdvice => {
-  if (unknown.known.kind === 'issued-credential') {
-    return { kind: 'issued-credential', credentialId: unknown.known.credentialId };
+  const { known } = unknown;
+  switch (known.kind) {
+    case 'issued-credential':
+      return { kind: 'issued-credential', credentialId: known.credentialId };
+    case 'created-request':
+      return {
+        kind: 'agent-credential',
+        rerun: issuance.rerun,
+        stage:
+          unknown.credentialRequestId === undefined
+            ? { kind: 'created', requestId: known.requestId }
+            : { kind: 'accepting', requestId: known.requestId },
+      };
+    case 'lost-create':
+      return { kind: 'agent-credential', rerun: issuance.rerun, stage: { kind: 'lost-create' } };
+    case 'enrollment-request':
+    case 'none':
+      return { kind: 'unnamed-state' };
+    default:
+      return known satisfies never;
   }
-  const requestId = unknown.known.kind === 'created-request' ? unknown.known.requestId : undefined;
-  return {
-    kind: 'agent-credential',
-    rerun: issuance.rerun,
-    stage:
-      requestId === undefined
-        ? { kind: 'lost-create' }
-        : unknown.credentialRequestId === undefined
-          ? { kind: 'created', requestId }
-          : { kind: 'accepting', requestId },
-  };
 };
-
-export const reportOutcomeUnknownWith =
-  (
-    runtime: CuratedOutput & { readonly connection: CuratedConnection },
-    check: (unknown: InvocationOutcomeUnknown) => LostAnswerAdvice,
-  ) =>
-  (cause: unknown): Effect.Effect<number, unknown> =>
-    cause instanceof InvocationOutcomeUnknown
-      ? Effect.sync(() =>
-          reportOutcomeUnknownEnvelope(runtime, runtime.connection, cause, check(cause)),
-        )
-      : Effect.fail(cause);
 
 export const runAgentCredentialIssuance = <Store extends CredentialStore>(
   issuance: AgentIssuance,
   runtime: AgentIssuanceRuntime,
   makeStore: () => Store,
   finish: (issued: IssuedAgentCredential, store: Store) => Effect.Effect<number, unknown>,
-): Effect.Effect<number, unknown> => {
-  const check = (unknown: InvocationOutcomeUnknown) => lostIssuanceCheck(issuance, unknown);
-  return withCredentialStore(issuance, runtime, makeStore, (store, previous) =>
+): Effect.Effect<number, unknown> =>
+  withCredentialStore(issuance, runtime, makeStore, (store, previous) =>
     issueUnderLock(issuance, runtime, store, previous, (issued) => finish(issued, store)),
   ).pipe(
-    Effect.catch(reportOutcomeUnknownWith(runtime, check)),
-    advising(check),
+    reportingLostAnswers(
+      { advise: (unknown) => lostIssuanceCheck(issuance, unknown) },
+      (unknown, lost) =>
+        reportOutcomeUnknownEnvelope(runtime, runtime.connection, unknown, lost.advice),
+    ),
     exitingOnTermination,
   );
-};

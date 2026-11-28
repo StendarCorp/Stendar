@@ -24,7 +24,8 @@ import {
   checkState,
   outcomeUnknownAfter,
   outcomeUnknownStatement,
-  InvocationOutcomeUnknown,
+  reportingLostAnswers,
+  type InvocationOutcomeUnknown,
 } from './outcome-unknown.js';
 import { integrationExitCodes, type NotPromise } from './execute.js';
 import type { SecretRead } from './secret-input.js';
@@ -711,16 +712,9 @@ export const runMessagingCommand = (
   runtime: MessagingRuntime,
 ): Effect.Effect<number, unknown> =>
   runMessaging(command, runtime).pipe(
-    Effect.catch((cause) =>
-      cause instanceof InvocationOutcomeUnknown
-        ? Effect.sync(() =>
-            reportOutcomeUnknownEnvelope(
-              runtime,
-              runtime.connection,
-              cause,
-              checkState('stendar messaging status'),
-            ),
-          )
-        : Effect.fail(cause),
+    reportingLostAnswers(
+      { advise: () => checkState('stendar messaging status') },
+      (unknown, lost) =>
+        reportOutcomeUnknownEnvelope(runtime, runtime.connection, unknown, lost.advice),
     ),
   );

@@ -341,7 +341,7 @@ describe('a registered command that a second stop signal cuts off at a later cha
       expect({ code: stopped.code, advice: adviceOf(stopped.err) }).toEqual({
         code: 143,
         advice: [
-          `This command was issued credential ${credentialId} but did not get its secret, and that secret cannot be shown again. Revoke it with: stendar credential revoke ${credentialId}.`,
+          `This command was issued credential ${credentialId} and stopped before it delivered that credential's secret, which cannot be shown again. Revoke it with: stendar credential revoke ${credentialId}.`,
         ],
       });
     },
