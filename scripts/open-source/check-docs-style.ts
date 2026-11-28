@@ -27,6 +27,9 @@ const properNames = [
 ] as const;
 
 const skippedPrefixes = ['.agents/', '.claude/'];
+const userDocsPrefix = 'docs/src/content/docs/';
+const rootUserDocs = new Set(['README.md', 'CONTRIBUTING.md', 'SECURITY.md']);
+const paragraphLimit = 1200;
 const word = /[A-Za-z][A-Za-z0-9'.-]*/gu;
 const acronym = /^[A-Z](?:[A-Z0-9]+s?)?$/u;
 const innerCapital = /^[A-Za-z][a-z0-9]*[A-Z]/u;
@@ -75,12 +78,34 @@ function headingViolation({ file, line, text }: Heading): StyleViolation[] {
   ];
 }
 
+const isUserDoc = (file: string): boolean =>
+  file.startsWith(userDocsPrefix) || rootUserDocs.has(file);
+
+interface Paragraph {
+  readonly file: string;
+  readonly line: number;
+  readonly length: number;
+}
+
+function paragraphViolation({ file, line, length }: Paragraph): StyleViolation[] {
+  if (length <= paragraphLimit) return [];
+  return [
+    {
+      file,
+      line,
+      message: `paragraph has ${length} characters, more than the ${paragraphLimit} a user documentation paragraph may hold; split it into shorter paragraphs, steps, a list or a table`,
+    },
+  ];
+}
+
 export function checkDocsStyle({ file, source }: DocsSource): StyleViolation[] {
-  return markdownProse(source)
-    .filter((block) => block.kind !== 'paragraph')
-    .flatMap((block) =>
-      headingViolation({ file, line: block.line, text: proseText(block.segments) }),
-    );
+  return markdownProse(source).flatMap((block) => {
+    if (block.kind !== 'paragraph')
+      return headingViolation({ file, line: block.line, text: proseText(block.segments) });
+    if (!isUserDoc(file)) return [];
+    const length = block.segments.reduce((total, segment) => total + segment.value.length, 0);
+    return paragraphViolation({ file, line: block.line, length });
+  });
 }
 
 function trackedProse(root: string): string[] {
