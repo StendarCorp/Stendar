@@ -18,7 +18,8 @@
     { "name": "parse-policy", "specifier": "./scripts/lint/parse-policy.ts" },
     { "name": "dependency-policy", "specifier": "./scripts/lint/dependency-policy.ts" },
     { "name": "effect-promise-policy", "specifier": "./scripts/lint/effect-promise-policy.ts" },
-    { "name": "effect-generator-policy", "specifier": "./scripts/lint/effect-generator-policy.ts" }
+    { "name": "effect-generator-policy", "specifier": "./scripts/lint/effect-generator-policy.ts" },
+    { "name": "shell-command-policy", "specifier": "./scripts/lint/shell-command-policy.ts" }
   ],
   "env": {
     "builtin": true,
@@ -577,6 +578,54 @@
               {
                 "path": "control/src/resources/process-signal.ts",
                 "reason": "reads the process state, checks a recorded start time, and is the only linted code that sends a signal by PID or process group"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "shell-command-policy/one-quoting-helper": [
+          "error",
+          {
+            "owners": [
+              {
+                "path": "control/src/contracts/shell-words.ts",
+                "reason": "the one module that quotes words for a POSIX shell and for PowerShell"
+              }
+            ]
+          }
+        ],
+        "shell-command-policy/one-command-splitter": [
+          "error",
+          {
+            "owners": [
+              {
+                "path": "control/src/contracts/shell-words.ts",
+                "reason": "the one module that splits POSIX and PowerShell command lines into words"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "{ai,features,interfaces,sdk,tooling}/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "control/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "{apps,harness}/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "scripts/**/*.{js,mjs,cjs,ts,mts,cts}"
+      ],
+      "rules": {
+        "shell-command-policy/no-command-concatenation": [
+          "error",
+          {
+            "owners": [
+              {
+                "path": "control/src/contracts/shell-words.ts",
+                "reason": "the one module that joins quoted words into a command line"
               }
             ]
           }

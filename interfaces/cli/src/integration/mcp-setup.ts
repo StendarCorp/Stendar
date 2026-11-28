@@ -11,6 +11,12 @@ import {
   type ApprovalRouteCredential,
 } from '@stendar/control/authority/proposals';
 import {
+  posixCommand,
+  posixWord,
+  powerShellCommand,
+  type CommandWords,
+} from '@stendar/control/contracts/shell-words';
+import {
   DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS,
   OS_ACCOUNT_NAME_PATTERN,
 } from '@stendar/control/identity';
@@ -355,26 +361,18 @@ const windowsServer = (
   ],
 });
 
-const posixWord = (word: string): string =>
-  /^[A-Za-z0-9_./:=@%+,-]+$/u.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
+const commandLine = (form: EntryForm, words: CommandWords): string =>
+  form === 'windows' ? powerShellCommand(words) : posixCommand(words);
 
-const powerShellWord = (word: string): string =>
-  /^[A-Za-z0-9_./:=+\\-]+$/u.test(word)
-    ? word
-    : `'${word.replaceAll(/['\u2018\u2019\u201a\u201b]/gu, (quote) => `${quote}${quote}`)}'`;
-
-const commandLine = (form: EntryForm, words: readonly string[]): string =>
-  words.map(form === 'windows' ? powerShellWord : posixWord).join(' ');
-
-const serverWords = (server: ServerEntry): readonly string[] => [server.command, ...server.args];
+const serverWords = (server: ServerEntry): CommandWords => [server.command, ...server.args];
 
 const sshServer = (command: McpEntrySource, ssh: McpSshDestination): ServerEntry => ({
   command: 'ssh',
-  args: ['-T', `${ssh.user}@${ssh.host}`, ...serverWords(linuxServer(command))],
+  args: ['-T', `${ssh.user}@${ssh.host}`, ...serverWords(linuxServer(command)).map(posixWord)],
 });
 
 export const authorizedKeysLine = (command: McpEntrySource): string =>
-  `restrict,command="${serverWords(linuxServer(command)).join(' ')}" <public key>`;
+  `restrict,command="${posixCommand(serverWords(linuxServer(command))).replaceAll('"', '\\"')}" <public key>`;
 
 const mcpServersJson = (server: ServerEntry): string =>
   JSON.stringify({ mcpServers: { [serverName]: server } }, null, 2);
@@ -530,9 +528,15 @@ export const mcpClientDefaultScopes = (attendance: McpClientAttendance): readonl
     ? agentClientDefaultScopes
     : agentClientDefaultScopes.filter((scope) => scope !== ACTIONS_APPROVE_ON_CARD_SCOPE);
 
-const setupCommand = (command: ResolvedMcpSetupCommand): string =>
-  [
-    command.target.kind === 'own-account' ? 'stendar mcp setup' : 'sudo stendar mcp setup',
+const setupProgram = (command: ResolvedMcpSetupCommand): CommandWords =>
+  command.target.kind === 'own-account'
+    ? ['stendar', 'mcp', 'setup']
+    : ['sudo', 'stendar', 'mcp', 'setup'];
+
+const setupCommand = (command: ResolvedMcpSetupCommand): string => {
+  const attendance = attendanceFlag(command);
+  return posixCommand([
+    ...setupProgram(command),
     command.client,
     ...(command.target.kind === 'own-account'
       ? []
@@ -545,12 +549,13 @@ const setupCommand = (command: ResolvedMcpSetupCommand): string =>
     ...(command.lifetimeMilliseconds === DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS
       ? []
       : ['--expires-in', durationText(command.lifetimeMilliseconds)]),
-    ...(attendanceFlag(command) === undefined ? [] : [attendanceFlag(command)]),
+    ...(attendance === undefined ? [] : [attendance]),
     ...(command.ssh === undefined ? [] : ['--ssh', `${command.ssh.user}@${command.ssh.host}`]),
     ...(mcpClientDefaultScopes(command.attendance).every((scope) => command.scopes.includes(scope))
       ? []
       : ['--scope', ...command.scopes]),
-  ].join(' ');
+  ]);
+};
 
 const setupIssuance = (command: ResolvedMcpSetupCommand): AgentIssuance => ({
   name: command.name,

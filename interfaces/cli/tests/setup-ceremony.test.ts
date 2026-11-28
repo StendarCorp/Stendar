@@ -22,6 +22,7 @@ import {
   ClientProtocolError,
   CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL,
 } from '@stendar/client-protocol';
+import { adviceWords } from './advised-commands.js';
 import {
   connectionLostAnswer,
   lostAnswerStatement,
@@ -3752,13 +3753,10 @@ describe('setup and login ceremonies', () => {
             lost.err,
           );
 
-          const again = await run(
-            advised?.[1]?.replace('<unlock fd>', unlockFd()).split(' ') ?? [],
-            {
-              env: paths.env,
-              stdin: secretStdin(`${strongPassphrase}\n`),
-            },
-          );
+          const again = await run(adviceWords(advised?.[1]?.replace('<unlock fd>', unlockFd())), {
+            env: paths.env,
+            stdin: secretStdin(`${strongPassphrase}\n`),
+          });
           expect(again.code, again.err).toBe(0);
           expect(envelope(again.out).result).toMatchObject({ kind: 'enrolled' });
         } finally {
@@ -3899,7 +3897,9 @@ describe("the agent's own computer profile", () => {
       });
 
       expect(declined.code).toBe(2);
-      expect(declined.err).toContain('The install profile did not change.');
+      expect(declined.err).toContain(
+        "The install profile did not change. To use the agent's own computer profile, run stendar setup --profile agent-computer again and type yes.",
+      );
       expect(piped.code).toBe(2);
       expect(piped.err).toContain(consentRefusalText('no-terminal'));
       expect(existsSync(paths.record)).toBe(false);
@@ -4302,10 +4302,11 @@ describe('setup advice to run setup again', () => {
         unlockSecretFd: descriptor(given.unlockSecretFd),
         automation: given.automation === true,
       });
-      const words = again.setup
-        .replace('<passphrase fd>', String(given.secretFd))
-        .replace('<unlock fd>', String(given.unlockSecretFd))
-        .split(' ');
+      const words = adviceWords(
+        again.setup
+          .replace('<passphrase fd>', String(given.secretFd))
+          .replace('<unlock fd>', String(given.unlockSecretFd)),
+      );
 
       expect(words.slice(0, prefix.length + 1)).toEqual([...prefix, 'stendar']);
       expect(await parsedSetup(words.slice(prefix.length + 1))).toEqual(given);

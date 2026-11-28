@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { posixCommand, posixWord } from '@stendar/control/contracts/shell-words';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -47,8 +48,6 @@ export const scriptAvailable = (): boolean => {
   return probe.status === 0 && probe.stdout.includes('util-linux');
 };
 
-const shellQuote = (value: string): string => `'${value.split("'").join(`'\\''`)}'`;
-
 export type StdinSource =
   | { readonly kind: 'dev-null' }
   | { readonly kind: 'pipe'; readonly text: string };
@@ -59,15 +58,15 @@ const shellCommand = (
   stderrPath: string | undefined,
   modePath: string | undefined,
 ): string => {
-  const redirected = stderrPath === undefined ? command : `${command} 2> ${shellQuote(stderrPath)}`;
+  const redirected = stderrPath === undefined ? command : `${command} 2> ${posixWord(stderrPath)}`;
   const fed =
     stdinFrom === undefined
       ? redirected
       : stdinFrom.kind === 'dev-null'
         ? `${redirected} < /dev/null`
-        : `printf '%s' ${shellQuote(stdinFrom.text)} | ${redirected}`;
+        : `printf '%s' ${posixWord(stdinFrom.text)} | ${redirected}`;
   if (modePath !== undefined) {
-    return `${fed}; status=$?; stty -a > ${shellQuote(modePath)}; exit $status`;
+    return `${fed}; status=$?; stty -a > ${posixWord(modePath)}; exit $status`;
   }
   return stdinFrom?.kind === 'pipe' ? fed : `exec ${fed}`;
 };
@@ -560,11 +559,14 @@ export const runHarnessAtTerminal = async (input: {
     const gate =
       input.streamed === undefined
         ? ''
-        : `while [ ! -e ${shellQuote(gatePath)} ]; do sleep 0.01; done; `;
+        : `while [ ! -e ${posixWord(gatePath)} ]; do sleep 0.01; done; `;
     const loader = input.harness.endsWith('.ts') ? ['--import', 'tsx'] : [];
-    const command = [process.execPath, ...loader, input.harness, ...input.args(reportPath)]
-      .map(shellQuote)
-      .join(' ');
+    const command = posixCommand([
+      process.execPath,
+      ...loader,
+      input.harness,
+      ...input.args(reportPath),
+    ]);
     const sizeFirst =
       input.startSize === undefined
         ? ''

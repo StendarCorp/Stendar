@@ -59,6 +59,7 @@ import {
   beginChange,
   recordingChanges,
 } from '../src/integration/outcome-unknown.js';
+import { adviceWords } from './advised-commands.js';
 import { builtCliProcessesAtOnce, mapWithAtMost } from './limited-concurrency.js';
 import { credentialReceiptCheck, credentialReceiptSteps } from './outcome-unknown.js';
 import { repeatAdvice } from '../../../scripts/lint/rerun-advice.ts';
@@ -5289,7 +5290,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       followUp: (stderr) => {
         const named = /stendar (operation-recover \S+ \S+ --login)/u.exec(stderr)?.[1];
         assert(named !== undefined, `the report names no operation-recover check:\n${stderr}`);
-        return named.split(' ');
+        return adviceWords(named);
       },
     });
     const last = observed.out.trimEnd().split('\n').at(-1) ?? '';

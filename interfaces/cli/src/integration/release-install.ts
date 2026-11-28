@@ -26,6 +26,7 @@ import {
   systemInstallationPresent,
   readInstallationProfileRecord,
 } from '@stendar/client-protocol/installation';
+import { posixWord } from '@stendar/control/contracts/shell-words';
 import {
   encryptedCustodyFilePath,
   encryptedCustodyFileVariable,
@@ -365,7 +366,7 @@ const retainedDataRefusal = (
   if (directory !== undefined) {
     return {
       path: directory,
-      message: `Stendar keeps state or config in ${directory}, which lies inside or is reached through ${programFilesOf(layout)}. Move that directory out of the program files and set a path that does not pass through them, then run stendar ${command} again.`,
+      message: `Stendar keeps state or config in ${directory}, which lies inside or is reached through ${programFilesOf(layout)}. Move that directory out of the program files and set a path that does not pass through them, then run stendar ${posixWord(command)} again.`,
     };
   }
   const secretFile = retainedPathInProgramFiles(layout, [
@@ -378,7 +379,7 @@ const retainedDataRefusal = (
   if (secretFile === undefined) return undefined;
   return {
     path: secretFile,
-    message: `Stendar keeps the encrypted secret file at ${secretFile}, which lies inside or is reached through ${programFilesOf(layout)}. Move that file out of the program files and set ${encryptedCustodyFileVariable} to a path that does not pass through them, then run stendar ${command} again.`,
+    message: `Stendar keeps the encrypted secret file at ${secretFile}, which lies inside or is reached through ${programFilesOf(layout)}. Move that file out of the program files and set ${encryptedCustodyFileVariable} to a path that does not pass through them, then run stendar ${posixWord(command)} again.`,
   };
 };
 
@@ -395,7 +396,7 @@ const invalidInstallationPaths = (runtime: IntegrationRuntime, command: ReleaseC
       ? 'STENDAR_LOCAL_RUNTIME_STATE_DIR, STENDAR_LOCAL_RUNTIME_CONFIG_DIR, XDG_STATE_HOME, and XDG_CONFIG_HOME'
       : 'STENDAR_LOCAL_RUNTIME_STATE_DIR and STENDAR_LOCAL_RUNTIME_CONFIG_DIR';
   runtime.stderr.write(
-    `Stendar could not locate its state and config directories. Set HOME to an absolute path. When you set ${overrides}, give each one an absolute path with no leading space. Then run stendar ${command} again.\n`,
+    `Stendar could not locate its state and config directories. Set HOME to an absolute path. When you set ${overrides}, give each one an absolute path with no leading space. Then run stendar ${posixWord(command)} again.\n`,
   );
 };
 
@@ -459,7 +460,7 @@ const holdInstallLock = async (
     refuse(
       runtime,
       { kind: `${command}-refused`, reason: 'in-progress' },
-      `Another stendar install or uninstall is running. Run stendar ${command} again when it finishes.`,
+      `Another stendar install or uninstall is running. Run stendar ${posixWord(command)} again when it finishes.`,
     );
     return undefined;
   }

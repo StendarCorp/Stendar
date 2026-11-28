@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { posixCommand } from '@stendar/control/contracts/shell-words';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,8 +28,6 @@ interface TerminalRun {
   readonly output: string;
 }
 
-const shellQuoted = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
-
 interface TypingStep {
   readonly when: string;
   readonly type: string;
@@ -43,9 +42,7 @@ const runOnPseudoTerminal = (input: {
   new Promise((resolve, reject) => {
     const gateDirectory = mkdtempSync(join(tmpdir(), 'stendar-raw-mode-gate-'));
     const releasePath = join(gateDirectory, 'released');
-    const command = [process.execPath, '--import', 'tsx', harness, input.kind]
-      .map(shellQuoted)
-      .join(' ');
+    const command = posixCommand([process.execPath, '--import', 'tsx', harness, input.kind]);
     const terminal = spawn('script', ['-qec', command, '/dev/null'], {
       cwd: tsxDirectory,
       env: {

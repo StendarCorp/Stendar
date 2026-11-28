@@ -29,6 +29,7 @@ import {
   type DecisionMaterial,
 } from '@stendar/control/authority/proposals';
 import type { OperationReference } from '@stendar/control/contracts/domain-envelopes';
+import { posixCommand, posixWord } from '@stendar/control/contracts/shell-words';
 import { z } from 'zod';
 
 import { connectionClientIdentity } from './connection-client-identity.js';
@@ -181,7 +182,8 @@ const CARD_HEADING = 'Stendar asks you to approve';
 
 const expiryLine = (material: DecisionMaterial) => `This request expires at ${material.expiresAt}.`;
 
-const decideCommand = (actionId: string) => `stendar proposals decide ${actionId}`;
+export const decideCommand = (actionId: string): string =>
+  posixCommand(['stendar', 'proposals', 'decide', actionId]);
 
 const cardNotice = (offer: CardApproveOffer, actionId: string) =>
   offer === 'offered'
@@ -201,7 +203,7 @@ const cardMessage = (material: DecisionMaterial, offer: CardApproveOffer, action
 const appOutcomeTexts = (actionId: string) => ({
   approved_once: 'Approved. Stendar runs this action once.',
   rejected: 'Rejected. Stendar will not run this action.',
-  outcome_unknown: `Stendar could not confirm your answer, so it may have been recorded. Run \`stendar actions show ${actionId}\` to see whether it decided the action.`,
+  outcome_unknown: `Stendar could not confirm your answer, so it may have been recorded. Run \`stendar actions show ${posixWord(actionId)}\` to see whether it decided the action.`,
   above_cap: `This trade is above your card approval cap. To approve it, run \`${decideCommand(actionId)}\` or use your messaging channel.`,
   retry: 'Your answer did not reach Stendar, and nothing was decided. You can answer again.',
   not_decided: `Nothing was decided. Decide with \`${decideCommand(actionId)}\` or in your messaging channel.`,

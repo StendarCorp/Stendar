@@ -2,6 +2,12 @@ import { connectionOperationScopeSources } from '@stendar/connections/assembly';
 import type { Command } from 'commander';
 import { Effect } from 'effect';
 import {
+  placeholder,
+  type Placeholder,
+  posixAdvice,
+  posixWord,
+} from '@stendar/control/contracts/shell-words';
+import {
   cancelledSecretMessage,
   discardUnreadTerminalBytes,
   forbiddenSecretMessage,
@@ -42,7 +48,7 @@ interface KeyInputChoice {
   readonly acceptWithdrawalRisk: boolean;
   readonly keyFd: number | undefined;
   readonly loginFromDescriptor: boolean;
-  readonly inputArguments: readonly string[];
+  readonly inputArguments: readonly (string | Placeholder)[];
 }
 
 export type ConnectionsCommand =
@@ -129,8 +135,8 @@ const keyInputChoice = (source: Readonly<Record<string, unknown>>): KeyInputChoi
     keyFd,
     loginFromDescriptor: loginFd !== undefined,
     inputArguments: [
-      ...(keyFd === undefined ? [] : ['--key-fd', '<key fd>']),
-      ...(loginFd === undefined ? [] : ['--secret-fd', '<passphrase fd>']),
+      ...(keyFd === undefined ? [] : ['--key-fd', placeholder('key fd')]),
+      ...(loginFd === undefined ? [] : ['--secret-fd', placeholder('passphrase fd')]),
       ...(automationRequested(source) ? ['--automation'] : []),
     ],
   };
@@ -343,11 +349,11 @@ const printableKeyName =
 interface FulfillmentRetry {
   readonly requestId: string;
   readonly answers: EnrollmentAnswers;
-  readonly inputArguments: readonly string[];
+  readonly inputArguments: readonly (string | Placeholder)[];
 }
 
-const fulfillCommand = (requestId: string, options: readonly string[]): string =>
-  ['stendar connections fulfill', requestId, ...options].join(' ');
+const fulfillCommand = (requestId: string, options: readonly (string | Placeholder)[]): string =>
+  posixAdvice(['stendar', 'connections', 'fulfill', requestId, ...options]);
 
 const settlementArguments = ({ settlement }: EnrollmentAnswers): readonly string[] =>
   settlement === 'detect' ? [] : ['--settlement-asset', settlement];
@@ -355,14 +361,14 @@ const settlementArguments = ({ settlement }: EnrollmentAnswers): readonly string
 const sameKeyCommand = ({ requestId, answers, inputArguments }: FulfillmentRetry): string =>
   fulfillCommand(requestId, [
     '--key-name',
-    printableKeyName.test(answers.keyName) ? answers.keyName : '<key name>',
+    printableKeyName.test(answers.keyName) ? answers.keyName : placeholder('key name'),
     ...settlementArguments(answers),
     ...inputArguments,
   ]);
 
 const otherKeyCommand = ({ requestId, answers, inputArguments }: FulfillmentRetry): string =>
   fulfillCommand(requestId, [
-    ...(inputArguments.length === 0 ? [] : ['--key-name', '<key name>']),
+    ...(inputArguments.length === 0 ? [] : ['--key-name', placeholder('key name')]),
     ...settlementArguments(answers),
     ...inputArguments,
   ]);
@@ -776,7 +782,7 @@ const claimAndFulfill = (
     readonly answers: EnrollmentAnswers;
     readonly source: KeySource;
     readonly acceptWithdrawalRisk: boolean;
-    readonly inputArguments: readonly string[];
+    readonly inputArguments: readonly (string | Placeholder)[];
   },
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
@@ -892,7 +898,7 @@ const fulfillRequest = (
     if (request.kind === 'credential_replacement') {
       return rejectCommand(runtime, {
         code: 'CREDENTIAL_REPLACEMENT_UNAVAILABLE',
-        message: `Credential replacement is unavailable in this beta. Decline the request with: stendar connections decline ${command.requestId}`,
+        message: `Credential replacement is unavailable in this beta. Decline the request with: stendar connections decline ${posixWord(command.requestId)}`,
       });
     }
     const answers = yield* answersFor(runtime, command.key);
@@ -939,7 +945,7 @@ const outstandingObligationsLines = (
     'This connection has open actions. Disconnecting stops automatic reconciliation for them:',
     ...rejection.actions.map((action) => `  ${action.actionId} (${action.state})`),
     ...unlistedActionsLines(rejection.openActionCount - rejection.actions.length),
-    `To disconnect anyway, run: stendar connections disconnect ${connectionId} --acknowledge-outstanding ${rejection.acknowledgment}`,
+    `To disconnect anyway, run: stendar connections disconnect ${posixWord(connectionId)} --acknowledge-outstanding ${posixWord(rejection.acknowledgment)}`,
     '--acknowledge-outstanding gives up automatic recovery for these actions. Their exposure stays reserved until provider evidence or an uncertainty allowance restores it.',
     'The acknowledgment covers the open actions listed and counted above. If any of them change before you run it, Stendar refuses and lists them again.',
     '',

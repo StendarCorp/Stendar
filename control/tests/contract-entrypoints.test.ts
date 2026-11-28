@@ -23,6 +23,7 @@ const contractEntrypoints = [
   ...browserSafeEntrypoints,
   '@stendar/control/contracts/domain-envelopes',
   '@stendar/control/contracts/persistence-checks',
+  '@stendar/control/contracts/shell-words',
   '@stendar/control/contracts/signed-cursor',
   '@stendar/control/actions',
   '@stendar/control/audit',

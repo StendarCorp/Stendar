@@ -1,5 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import {
+  posixWords,
+  powerShellWords as splitPowerShellWords,
+  type SplitCommand,
+} from '@stendar/control/contracts/shell-words';
+import {
   chmodSync,
   existsSync,
   lstatSync,
@@ -20,6 +25,7 @@ import { Effect } from 'effect';
 import { parse as parseToml } from 'smol-toml';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { record, text } from '../src/integration/curated-support.js';
+import { adviceWords } from './advised-commands.js';
 import {
   createdRequestTold,
   credentialReceiptSteps,
@@ -172,73 +178,14 @@ const entry = (result: unknown, form: string, format: string): PrintedEntry => {
   return only;
 };
 
-const shellWords = (line: string): readonly string[] => {
-  const words: string[] = [];
-  let current = '';
-  let quoted = false;
-  let started = false;
-  for (const character of line) {
-    if (quoted) {
-      if (character === "'") quoted = false;
-      else current += character;
-    } else if (character === "'") {
-      quoted = true;
-      started = true;
-    } else if (character === ' ') {
-      if (started) words.push(current);
-      current = '';
-      started = false;
-    } else {
-      current += character;
-      started = true;
-    }
-  }
-  if (started) words.push(current);
-  return words;
+const splitWords = (split: SplitCommand): readonly string[] => {
+  expect(split.kind).toBe('words');
+  return split.kind === 'words' ? split.words : [];
 };
 
-const powerShellQuotes = new Set(["'", '\u2018', '\u2019', '\u201a', '\u201b']);
-const powerShellArgumentSpecial = /[\s'"`$&|;,(){}@#<>~%\u2013-\u201e]/u;
+const shellWords = (line: string): readonly string[] => splitWords(posixWords(line));
 
-const powerShellWords = (line: string): readonly string[] => {
-  const words: string[] = [];
-  let index = 0;
-  while (index < line.length) {
-    if (line[index] === ' ') {
-      index += 1;
-      continue;
-    }
-    if (powerShellQuotes.has(line[index] ?? '')) {
-      let word = '';
-      index += 1;
-      while (true) {
-        const character = line[index];
-        if (character === undefined) throw new Error('unterminated PowerShell string');
-        if (powerShellQuotes.has(character)) {
-          if (powerShellQuotes.has(line[index + 1] ?? '')) {
-            word += line[index + 1];
-            index += 2;
-            continue;
-          }
-          index += 1;
-          break;
-        }
-        word += character;
-        index += 1;
-      }
-      words.push(word);
-      continue;
-    }
-    const end = line.indexOf(' ', index);
-    const word = line.slice(index, end === -1 ? undefined : end);
-    if (powerShellArgumentSpecial.test(word)) {
-      throw new Error(`PowerShell would interpret the bare word ${word}`);
-    }
-    words.push(word);
-    index = end === -1 ? line.length : end;
-  }
-  return words;
-};
+const powerShellWords = (line: string): readonly string[] => splitWords(splitPowerShellWords(line));
 
 const serverOfJson = (json: string) => {
   const servers = record(record(JSON.parse(json))?.mcpServers);
@@ -1041,7 +988,7 @@ describe('stendar mcp setup options', () => {
 
   const advisedSetups = (stderr: string): readonly (readonly string[])[] =>
     [...stderr.matchAll(/[Rr]un stendar mcp setup (.+?) again/gu)].map((match) => {
-      const words = (match[1] ?? '').split(' ');
+      const words = adviceWords(match[1]);
       expect(words.every((word) => /^[a-z0-9:-]+$/u.test(word))).toBe(true);
       return words;
     });

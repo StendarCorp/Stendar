@@ -5,6 +5,7 @@ import {
   type ClientProtocolErrorOrigin,
   type ProtocolErrorCode,
 } from '@stendar/client-protocol';
+import { posixCommand, posixWord, type CommandWords } from '@stendar/control/contracts/shell-words';
 import { challengeLifetimeMilliseconds } from '@stendar/control/identity/sessions/assembly';
 import { Cause, Effect } from 'effect';
 import {
@@ -468,7 +469,10 @@ export type LostAnswerAdvice =
       readonly keptKey: boolean;
     };
 
-export const checkState = (check: string): LostAnswerAdvice => ({ kind: 'check-state', check });
+export const checkState = (words: CommandWords): LostAnswerAdvice => ({
+  kind: 'check-state',
+  check: posixCommand(words),
+});
 
 const notShownYet = (record: string, attempt: string): string =>
   `A list without the ${record} does not show that it failed, because Stendar cannot yet show that a lost ${attempt} never arrived.`;
@@ -477,10 +481,10 @@ const createdRequestCheck = (input: {
   readonly requestId: string;
   readonly accepting: boolean;
 }): string =>
-  `This command created request ${input.requestId}. Do not run the command again: that creates a second request, and accepting both makes the change twice.${input.accepting ? ` The change can still complete for up to ${challengeLifetimeText}, while the decision challenge for this request lives.` : ''} Check the request with: stendar requests show ${input.requestId}. If it is still pending, accept it with: stendar requests decide ${input.requestId} --accept. A request is accepted at most once.`;
+  `This command created request ${input.requestId}. Do not run the command again: that creates a second request, and accepting both makes the change twice.${input.accepting ? ` The change can still complete for up to ${challengeLifetimeText}, while the decision challenge for this request lives.` : ''} Check the request with: stendar requests show ${posixWord(input.requestId)}. If it is still pending, accept it with: stendar requests decide ${posixWord(input.requestId)} --accept. A request is accepted at most once.`;
 
 export const credentialReceiptSteps = (requestId: string): string =>
-  `Read the exact ID of that credential with: stendar requests receipt ${requestId}. If it says issued, revoke that credential with: stendar credential revoke <credential-id>. While it says pending, revoke nothing.`;
+  `Read the exact ID of that credential with: stendar requests receipt ${posixWord(requestId)}. If it says issued, revoke that credential with: stendar credential revoke <credential-id>. While it says pending, revoke nothing.`;
 
 export const credentialReceiptCheck = (requestId: string): string =>
   `If request ${requestId} issued a credential, this command did not print its secret, and that secret cannot be shown again. ${credentialReceiptSteps(requestId)}`;
@@ -501,7 +505,7 @@ const createdCredentialRequestSteps = (input: {
   readonly rerun: string;
   readonly stillCompleting: boolean;
 }): string =>
-  `No file was written. This command created request ${input.requestId}${input.stillCompleting ? `, and the change can still complete for up to ${challengeLifetimeText}, while the decision challenge for this request lives` : ''}. Do not run ${input.rerun} again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${input.requestId}. If it is still pending, reject it with: stendar requests decide ${input.requestId} --reject. If it was accepted, it issued an agent credential whose secret this command did not write. ${credentialReceiptSteps(input.requestId)} Once the request shows rejected or expired, or that credential is revoked, it leaves no agent credential behind.`;
+  `No file was written. This command created request ${input.requestId}${input.stillCompleting ? `, and the change can still complete for up to ${challengeLifetimeText}, while the decision challenge for this request lives` : ''}. Do not run ${input.rerun} again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${posixWord(input.requestId)}. If it is still pending, reject it with: stendar requests decide ${posixWord(input.requestId)} --reject. If it was accepted, it issued an agent credential whose secret this command did not write. ${credentialReceiptSteps(input.requestId)} Once the request shows rejected or expired, or that credential is revoked, it leaves no agent credential behind.`;
 
 const agentCredentialSteps = (
   advice: Extract<LostAnswerAdvice, { readonly kind: 'agent-credential' }>,
@@ -511,7 +515,7 @@ const agentCredentialSteps = (
     case 'lost-create':
       return `No file was written, and this command sent no accept, so no credential was issued. It may have created a request that does not show yet. Check with: stendar requests list. If it shows a pending request to issue a credential that this command created just now, reject it with: stendar requests decide <request-id> --reject. Do not run ${rerun} again while this one may still complete: a second request would issue a second agent credential. ${notShownYet('request', 'request')}`;
     case 'created':
-      return `No file was written. This command created request ${stage.requestId} and sent no accept, so no credential was issued. Do not run ${rerun} again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${stage.requestId}. If it is still pending, reject it with: stendar requests decide ${stage.requestId} --reject. Once it shows rejected or expired, it can no longer issue a credential.`;
+      return `No file was written. This command created request ${stage.requestId} and sent no accept, so no credential was issued. Do not run ${rerun} again yet: a second request would issue a second agent credential. Check the request with: stendar requests show ${posixWord(stage.requestId)}. If it is still pending, reject it with: stendar requests decide ${posixWord(stage.requestId)} --reject. Once it shows rejected or expired, it can no longer issue a credential.`;
     case 'failed-after-create':
       return createdCredentialRequestSteps({
         requestId: stage.requestId,
@@ -545,7 +549,7 @@ const adviceSteps = (advice: LostAnswerAdvice): string => {
     case 'created-request':
       return createdRequestCheck(advice);
     case 'enrollment-request':
-      return `${advice.createdHere ? `This command created enrollment request ${advice.requestId}. Do not run stendar connections add coinbase again: that creates a second enrollment request. ` : ''}Check the request with: stendar connections requests. If request ${advice.requestId} still waits for its key, finish it with: stendar connections fulfill ${advice.requestId}. A request is fulfilled at most once.`;
+      return `${advice.createdHere ? `This command created enrollment request ${advice.requestId}. Do not run stendar connections add coinbase again: that creates a second enrollment request. ` : ''}Check the request with: stendar connections requests. If request ${advice.requestId} still waits for its key, finish it with: stendar connections fulfill ${posixWord(advice.requestId)}. A request is fulfilled at most once.`;
     case 'stored-plan':
       return 'The daemon may have stored a plan. A stored plan stays inert and moves no money, and no command lists stored plans. Running stendar exchange plan again stores another plan, so propose only a plan ID and digest that a command printed, with: stendar exchange propose <plan-id> --digest <plan-digest>.';
     case 'raw-operation':
@@ -553,9 +557,9 @@ const adviceSteps = (advice: LostAnswerAdvice): string => {
     case 'unnamed-state':
       return 'Check the state this command changes with the list or show command that stendar --help names for it. Do not run the command again while this one may still complete: if it took effect, a second run can make the change twice.';
     case 'revoke-if-listed':
-      return `If stendar credential list still lists ${advice.credentialId}, revoke it with: stendar credential revoke ${advice.credentialId}.`;
+      return `If stendar credential list still lists ${advice.credentialId}, revoke it with: stendar credential revoke ${posixWord(advice.credentialId)}.`;
     case 'issued-credential':
-      return `This command was issued credential ${advice.credentialId}, and it may have stopped before it delivered that credential's secret, which cannot be shown again. If the secret is not where this command delivers it, revoke the credential with: stendar credential revoke ${advice.credentialId}.`;
+      return `This command was issued credential ${advice.credentialId}, and it may have stopped before it delivered that credential's secret, which cannot be shown again. If the secret is not where this command delivers it, revoke the credential with: stendar credential revoke ${posixWord(advice.credentialId)}.`;
     case 'agent-credential':
       return agentCredentialSteps(advice);
     case 'repeat':
@@ -571,7 +575,7 @@ const adviceSteps = (advice: LostAnswerAdvice): string => {
       ].join(' ');
     case 'recovery-attempt':
       return advice.keptKey
-        ? `Check it with: stendar recover --receipt --human ${advice.human} --attempt ${advice.attemptId} --client-key-fd <fd>, giving it the client key this command used. If the receipt shows no recovery, ${sameRecoveryCode}`
+        ? `Check it with: stendar recover --receipt --human ${posixWord(advice.human)} --attempt ${posixWord(advice.attemptId)} --client-key-fd <fd>, giving it the client key this command used. If the receipt shows no recovery, ${sameRecoveryCode}`
         : `This command kept no copy of its client key, so stendar recover --receipt cannot read this attempt. Check whether the replacement login passphrase logs in, for example with: stendar credential list. If it does not, ${sameRecoveryCode}`;
     default:
       return advice satisfies never;
@@ -633,12 +637,13 @@ export const outcomeUnknownStatement = (
   },
 ): string => {
   const { advice, recoverLogin = '--login', requestId } = told;
-  const recover = [
-    'stendar operation-recover',
+  const recover = posixCommand([
+    'stendar',
+    'operation-recover',
     unknown.operationId,
-    unknown.idempotencyKey ?? '',
+    ...(unknown.idempotencyKey === undefined ? [] : [unknown.idempotencyKey]),
     ...(recoverLogin === '--login' ? ['--login'] : []),
-  ].join(' ');
+  ]);
   const receipt =
     unknown.credentialRequestId === undefined || advice.kind === 'agent-credential'
       ? []

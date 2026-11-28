@@ -1,14 +1,12 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { Schema } from 'effect';
 import { load } from 'js-yaml';
 import { assert, describe, expect, it } from 'vitest';
 
-import {
-  enumerateWorkspacePackages,
-  patternToRegExp,
-} from '../../scripts/open-source/check-readiness-classifications.ts';
+import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
 import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/repository-facts.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
 import { matching } from '../matchers.js';
@@ -64,22 +62,23 @@ function securitySuiteFiles(): string[] {
     'package.json',
     Schema.Struct({ scripts: Schema.Record(Schema.String, Schema.String) }),
   );
-  const [runner, mode, flag, config, ...patterns] = scripts['test:security']!.split(/\s+/);
+  const expanded = spawnSync('bash', ['-c', 'eval "set -- $STENDAR_SCRIPT"; printf "%s\\0" "$@"'], {
+    cwd: root,
+    env: { PATH: process.env.PATH, STENDAR_SCRIPT: scripts['test:security'] ?? '' },
+    encoding: 'utf8',
+  });
+  const [runner, mode, flag, config, ...files] = expanded.stdout.split('\0').slice(0, -1);
   if (
+    expanded.status !== 0 ||
     [runner, mode, flag, config].join(' ') !==
       'vitest run --config tests/integration/vitest.config.ts' ||
-    patterns.some((pattern) => pattern.startsWith('-'))
+    files.some((file) => file.startsWith('-'))
   ) {
     throw new Error(
       'test:security must stay a vitest run of the integration config and file patterns',
     );
   }
-  return patterns.flatMap((pattern) => {
-    const matcher = patternToRegExp(basename(pattern));
-    return readdirSync(resolve(root, dirname(pattern)))
-      .filter((file) => matcher.test(file))
-      .map((file) => `${dirname(pattern)}/${file}`);
-  });
+  return files;
 }
 
 function workspacePackageImports(entries: readonly string[]): string[] {
