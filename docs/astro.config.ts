@@ -20,7 +20,7 @@ const siteNotices: AstroIntegration = {
 };
 
 export default defineConfig({
-  site: 'https://stendar-docs.pages.dev',
+  site: 'https://docs.stendar.com',
   vite: { build: { license: { fileName: viteLicenseFile } } },
   integrations: [
     starlight({

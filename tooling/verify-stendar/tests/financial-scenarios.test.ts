@@ -1723,7 +1723,7 @@ const passingMcpEmergency: McpStdioSliceObservation['emergency'] = {
 
 const mcpEnrollmentId = `cer_${'a'.repeat(32)}`;
 const otherEnrollmentId = `cer_${'b'.repeat(32)}`;
-const coinbaseGuide = 'https://stendar-docs.pages.dev/guides/coinbase/';
+const coinbaseGuide = 'https://docs.stendar.com/guides/coinbase/';
 const fulfillCommand = `stendar connections fulfill ${mcpEnrollmentId}`;
 const fulfillNext = {
   kind: 'human-step',
