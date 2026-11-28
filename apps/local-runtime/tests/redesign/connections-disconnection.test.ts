@@ -703,54 +703,46 @@ describe('disconnection idempotency', () => {
     });
   });
 
-  it('rejects an idempotency key and contract digest bound by a refresh of the same connection as an idempotency conflict, so the connection stays active and its handle stays in custody', async () => {
+  it('rejects a disconnect that repeats its idempotency key under a changed contract digest as an idempotency conflict and writes nothing', async () => {
     await withDisconnecting(async (subject) => {
-      const shared = { idempotencyKey: 'shared-key-1', operationContractDigest: 'f'.repeat(64) };
-      const refresh = await Effect.runPromise(
-        subject.runs.requestRefresh({
-          principal: human,
-          connectionId: subject.connectionId,
-          callerRequestId: 'refresh-request-1',
-          ...shared,
-        }),
-      );
-      expect(refresh.kind).toBe('requested');
+      const first = { idempotencyKey: 'upgraded-key-1', operationContractDigest: 'f'.repeat(64) };
+      expect((await subject.disconnect(first)).kind).toBe('disconnected');
       const before = await writtenRows(subject);
 
-      const conflict = await subject.disconnect(shared);
+      const conflict = await subject.disconnect({
+        ...first,
+        operationContractDigest: 'e'.repeat(64),
+      });
 
       expect(conflict).toEqual({
         kind: 'rejected',
         reason: 'idempotency_conflict',
       } satisfies DisconnectResult);
       expect(await writtenRows(subject)).toEqual(before);
-      expect(before.connection?.state).toBe('active');
-      expect(await subject.listedHandles()).toContain(subject.handle);
     });
   });
 
-  it('rejects a refresh whose idempotency key and contract digest were bound by a disconnect of the same connection as an idempotency conflict and writes nothing', async () => {
+  it('rejects a refresh that repeats its idempotency key under a changed contract digest as an idempotency conflict and writes nothing', async () => {
     await withDisconnecting(async (subject) => {
-      const shared = { idempotencyKey: 'shared-key-2', operationContractDigest: 'f'.repeat(64) };
-      expect((await subject.disconnect(shared)).kind).toBe('disconnected');
+      const refresh = (operationContractDigest: string) =>
+        Effect.runPromise(
+          subject.runs.requestRefresh({
+            principal: human,
+            connectionId: subject.connectionId,
+            callerRequestId: 'refresh-request-2',
+            idempotencyKey: 'upgraded-key-2',
+            operationContractDigest,
+          }),
+        );
+      expect((await refresh('f'.repeat(64))).kind).toBe('requested');
       const observationStatus = () =>
         subject.harness.query(
           'SELECT * FROM stendar_connections_observation_status WHERE connection_id = ?',
           [subject.connectionId],
         );
       const before = { rows: await writtenRows(subject), status: await observationStatus() };
-      expect(before.rows.connection?.state).toBe('disconnected');
 
-      const refresh = await Effect.runPromise(
-        subject.runs.requestRefresh({
-          principal: human,
-          connectionId: subject.connectionId,
-          callerRequestId: 'refresh-request-2',
-          ...shared,
-        }),
-      );
-
-      expect(refresh).toEqual({
+      expect(await refresh('e'.repeat(64))).toEqual({
         kind: 'rejected',
         reason: 'idempotency_conflict',
       } satisfies RefreshResult);

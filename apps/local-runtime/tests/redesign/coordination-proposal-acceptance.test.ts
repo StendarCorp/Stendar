@@ -613,20 +613,29 @@ describe('proposal acceptance coordinated transition', () => {
     });
   });
 
-  it('answers the same action for a repeated key under a changed operation contract digest', async () => {
+  it('rejects a repeated key under a changed operation contract digest as an idempotency mismatch and writes nothing', async () => {
     await withFinancialDatabase(async (harness) => {
       await installGlobalRoute(harness);
       const plan = await storedPlan(harness, agent);
-      const first = await accepted(harness, agent, proposalBody(plan));
+      await accepted(harness, agent, proposalBody(plan));
+      const before = {
+        actions: await actionRows(harness),
+        bindings: await bindingRows(harness),
+        audits: await acceptanceAudits(harness),
+      };
 
-      const upgraded = await accepted(
+      const upgraded = await accept(
         harness,
         agent,
         proposalBody(plan, { operationContractDigest: 'd'.repeat(64) }),
       );
 
-      expect(upgraded).toStrictEqual({ kind: 'accepted', action: first.action, replayed: true });
-      expect(await actionRows(harness)).toHaveLength(1);
+      expect(upgraded).toStrictEqual({ kind: 'rejected', reason: 'idempotency-mismatch' });
+      expect({
+        actions: await actionRows(harness),
+        bindings: await bindingRows(harness),
+        audits: await acceptanceAudits(harness),
+      }).toStrictEqual(before);
     });
   });
 

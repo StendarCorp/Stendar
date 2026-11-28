@@ -163,6 +163,7 @@ Pull requests run all three in the `pull-request-model` job. The model check and
 - **Emergency stop scopes.** The kernel stops work by workspace, binding or principal. The model has one stop that covers every action, which is the widest scope.
 - **Who may act.** Authentication, credentials, the CLI terminal and the trade-approval terminal rule are outside the model. It assumes a decision step is a human's when the code says so. `DecisionRoutes` says which routes are open and `PhonePasskey` whether a phone could confirm an approval; the WebAuthn assertion, its binding to the proposal's digests and the channel key behind a paired phone's emergency stop are outside the model, and their own tests cover them.
 - **One plan's expiry across actions.** Plan expiry is tracked per action, so with `SharedPlan` the shared plan could expire for one action and not the other. The shared-plan configurations leave plan expiry out.
+- **Idempotency keys.** Each modelled proposal is one accepted call, so a repeat under the same key is not modelled. `apps/local-runtime/tests/redesign/idempotency-key-schema.test.ts` checks that every store binds a key once per principal, workspace and operation, whatever the contract digest.
 - **The audit hash chain.** The model checks that each step writes an audit record, not how records are chained or stored.
 - **Trusted time.** The model treats the clock as trusted. Clock checks refuse work while time is uncertain, and their own tests cover them.
 

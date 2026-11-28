@@ -705,7 +705,7 @@ export interface ActionListCursor {
 }
 
 export const ActionRecoveryInputSchema = z
-  .object({ operationId: safeToken, operationContractDigest: digest, idempotencyKey: safeToken })
+  .object({ operationId: safeToken, idempotencyKey: safeToken })
   .strict();
 
 export type ActionRecoveryResult =

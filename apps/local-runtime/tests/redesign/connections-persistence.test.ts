@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Effect } from 'effect';
+import { Cause, Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   CONNECTIONS_PERSISTENCE_DEFINITIONS,
@@ -13,6 +13,7 @@ import {
   generateSecretEffectId,
   insertConnectionsIdempotencyBinding,
   lookupConnectionsIdempotencyBinding,
+  makeConnectionsRecovery,
   readConnection,
   readEnrollmentClaim,
   readEnrollmentRequest,
@@ -314,7 +315,7 @@ const lookupFor = (
   scope: Partial<
     Pick<
       ConnectionsIdempotencyBinding,
-      'principal' | 'workspaceId' | 'operationContractDigest' | 'idempotencyKey'
+      'principal' | 'workspaceId' | 'operationId' | 'idempotencyKey'
     >
   > = {},
 ) =>
@@ -322,7 +323,7 @@ const lookupFor = (
     access,
     principal: scope.principal ?? binding.principal,
     workspaceId: scope.workspaceId ?? binding.workspaceId,
-    operationContractDigest: scope.operationContractDigest ?? binding.operationContractDigest,
+    operationId: scope.operationId ?? binding.operationId,
     idempotencyKey: scope.idempotencyKey ?? binding.idempotencyKey,
   });
 
@@ -713,24 +714,26 @@ describe('connections idempotency bindings', () => {
     });
 
     expect(outcome.before).toBeNull();
-    const operationId = binding.operationId;
-    expect(classifyConnectionsIdempotency(outcome.before, { operationId, intentDigest })).toEqual({
-      kind: 'new',
-    });
+    const operationContractDigest = binding.operationContractDigest;
+    expect(
+      classifyConnectionsIdempotency(outcome.before, { operationContractDigest, intentDigest }),
+    ).toEqual({ kind: 'new' });
     expect(outcome.after).toEqual(binding);
-    expect(classifyConnectionsIdempotency(outcome.after, { operationId, intentDigest })).toEqual({
+    expect(
+      classifyConnectionsIdempotency(outcome.after, { operationContractDigest, intentDigest }),
+    ).toEqual({
       kind: 'replay',
       target: { kind: 'enrollment_request', id: requestIdentifier },
     });
     expect(
       classifyConnectionsIdempotency(outcome.after, {
-        operationId,
+        operationContractDigest,
         intentDigest: changedIntentDigest,
       }),
     ).toEqual({ kind: 'conflict' });
   });
 
-  it('classify a stored binding found under the same key and contract digest but recorded by another operation as a conflict, even with the same intent', async () => {
+  it('classify a stored binding found under the same operation and key but recorded under another contract digest as a conflict, even with the same intent', async () => {
     const stored = await withDatabase(async ({ resource, access }) => {
       await installSchema(resource);
       await Effect.runPromise(
@@ -743,16 +746,16 @@ describe('connections idempotency bindings', () => {
       );
     });
 
-    expect(stored?.operationId).toBe('connections.enrollment-request.create');
+    expect(stored).toEqual(binding);
     expect(
       classifyConnectionsIdempotency(stored, {
-        operationId: 'connections.enrollment-request.withdraw',
+        operationContractDigest: 'd'.repeat(64),
         intentDigest,
       }),
     ).toEqual({ kind: 'conflict' });
   });
 
-  it('find a binding only under its own principal, workspace, operation contract digest, and key', async () => {
+  it('find a binding only under its own principal, workspace, operation, and key', async () => {
     const lookups = await withDatabase(async ({ resource, access }) => {
       await installSchema(resource);
       await Effect.runPromise(
@@ -766,7 +769,7 @@ describe('connections idempotency bindings', () => {
             lookupFor(context, access, { principal: { kind: 'automation', id: 'agent-1' } }),
             lookupFor(context, access, { principal: { kind: 'agent', id: 'agent-2' } }),
             lookupFor(context, access, { workspaceId: 'workspace-2' }),
-            lookupFor(context, access, { operationContractDigest: 'd'.repeat(64) }),
+            lookupFor(context, access, { operationId: 'connections.enrollment-request.withdraw' }),
             lookupFor(context, access, { idempotencyKey: 'create-2' }),
           ]),
         ),
@@ -861,6 +864,66 @@ describe('connections idempotency bindings', () => {
         row: { ...bindingRow, ...override },
       }),
     ).toEqual(rejectedBy('CHECK'));
+  });
+
+  it('recovery fails as stored-fact corruption, never a recovered record, when a binding names a record kind its operation cannot make', async () => {
+    const outcomes = await withDatabase(async ({ resource, access }) => {
+      await installSchema(resource);
+      const corrupt: readonly ConnectionsIdempotencyBinding[] = [
+        {
+          ...binding,
+          operationId: 'connections.disconnect',
+          idempotencyKey: 'disconnect-1',
+          target: {
+            kind: 'enrollment_request',
+            id: EnrollmentRequestIdSchema.parse(requestIdentifier),
+          },
+        },
+        {
+          ...binding,
+          operationId: 'connections.enrollment-request.create',
+          idempotencyKey: 'create-connection-1',
+          target: { kind: 'connection', id: ConnectionIdSchema.parse(connectionIdentifier) },
+        },
+      ];
+      await Effect.runPromise(
+        resource.write((context) =>
+          Effect.sync(() => {
+            for (const stored of corrupt) {
+              insertConnectionsIdempotencyBinding(context, { access, binding: stored });
+            }
+          }),
+        ),
+      );
+      const unreachable = () =>
+        Effect.die(new Error('recovery read a record for a corrupt binding'));
+      const recovery = makeConnectionsRecovery({
+        resource,
+        access,
+        requests: { read: unreachable },
+        reads: { read: unreachable, currentVersion: unreachable },
+      });
+      return Promise.all(
+        corrupt.map((stored) =>
+          Effect.runPromise(
+            Effect.exit(
+              recovery.recover({
+                principal: { kind: 'agent', principalId: 'agent-1', workspaceId: 'default' },
+                operationId: stored.operationId,
+                idempotencyKey: stored.idempotencyKey,
+              }),
+            ),
+          ),
+        ),
+      );
+    });
+
+    expect(
+      outcomes.map((exit) => (exit._tag === 'Failure' ? Cause.squash(exit.cause) : exit)),
+    ).toEqual([
+      new ConnectionsStoredFactError({ fact: 'idempotency_binding', id: 'disconnect-1' }),
+      new ConnectionsStoredFactError({ fact: 'idempotency_binding', id: 'create-connection-1' }),
+    ]);
   });
 });
 

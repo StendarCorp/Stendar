@@ -1002,6 +1002,23 @@ describe('emergency stop transition', () => {
     });
   });
 
+  it('returns idempotency-mismatch and writes nothing when a key is repeated for the same scope under a changed operation contract digest', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await grantHumanStop(harness, globalScope);
+      await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
+      await pendingAction(harness);
+      const before = await durableState(harness);
+
+      const result = await stop(harness, {
+        ...stopInput(human, globalScope, 'stop-key-1'),
+        operationContractDigest: 'f'.repeat(64),
+      });
+
+      expect(result).toStrictEqual({ kind: 'rejected', reason: 'idempotency-mismatch' });
+      expect(await durableState(harness)).toStrictEqual(before);
+    });
+  });
+
   it('leaves no restriction, both actions unchanged, and no audit record when a storage fault hits transitionAction for the second of two actions', async () => {
     await withFinancialDatabase(async (harness) => {
       await grantHumanStop(harness, globalScope);

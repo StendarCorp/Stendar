@@ -582,11 +582,7 @@ describe('control-change requests', () => {
       const recovered = await Effect.runPromise(
         owner.recover({
           principal: agent,
-          body: {
-            operationId: 'authority.control-change.create',
-            operationContractDigest: digest,
-            idempotencyKey: 'idem-same',
-          },
+          body: { operationId: 'authority.control-change.create', idempotencyKey: 'idem-same' },
         }),
       );
       expect(recovered).toEqual({
@@ -598,14 +594,37 @@ describe('control-change requests', () => {
         await Effect.runPromise(
           owner.recover({
             principal: otherAgent,
-            body: {
-              operationId: 'authority.control-change.create',
-              operationContractDigest: digest,
-              idempotencyKey: 'idem-same',
-            },
+            body: { operationId: 'authority.control-change.create', idempotencyKey: 'idem-same' },
           }),
         ),
       ).toEqual({ kind: 'unknown' });
+    });
+  });
+
+  it('rejects a repeated key under a changed operation contract digest as an idempotency mismatch and keeps one request that recover still finds', async () => {
+    await withControlChanges(async ({ owner }) => {
+      const created = await accept(owner, agent, issueInput('idem-upgraded', 'Same'));
+
+      const upgraded = await Effect.runPromise(
+        owner.create({
+          principal: agent,
+          body: { ...issueInput('idem-upgraded', 'Same'), operationContractDigest: 'd'.repeat(64) },
+        }),
+      );
+
+      expect(upgraded).toEqual({ kind: 'rejected', reason: 'idempotency-mismatch' });
+      expect((await ownRequests(owner, agent)).map((request) => request.id)).toEqual([created.id]);
+      expect(
+        await Effect.runPromise(
+          owner.recover({
+            principal: agent,
+            body: {
+              operationId: 'authority.control-change.create',
+              idempotencyKey: 'idem-upgraded',
+            },
+          }),
+        ),
+      ).toEqual({ kind: 'recovered', requestId: created.id, recordVersion: created.recordVersion });
     });
   });
 
