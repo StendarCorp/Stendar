@@ -191,6 +191,7 @@ const answeredStep = (
         output: stderr,
         prompt: `${above}${step.shown}`,
         echoLimit: step.echo.length,
+        width: viewOf(stderr).width,
         byteLimit: typedAnswerByteLimit,
       }),
     );
@@ -280,7 +281,7 @@ export const askProtectedLine = (input: {
       shown,
       readRawTerminalLine({
         ...input,
-        typed: { kind: 'echoed', limit: input.echo.length },
+        typed: { kind: 'echoed', limit: input.echo.length, width: shown.view.width },
         typedAhead: 'discard',
       }),
     );

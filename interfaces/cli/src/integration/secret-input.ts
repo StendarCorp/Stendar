@@ -721,7 +721,7 @@ const dropLastUtf8Character = (bytes: number[]): void => {
   bytes.length = index;
 };
 
-export const tooLongSecretMessage = 'invalid-secret: too-long';
+const tooLongSecretMessage = 'invalid-secret: too-long';
 
 const cancelledSecret: SecretRejection = {
   kind: 'rejected',
@@ -919,9 +919,9 @@ export const readOwnedChunk = (input: {
     take();
   });
 
-export type TypedLine =
+type TypedLine =
   | { readonly kind: 'hidden' }
-  | { readonly kind: 'echoed'; readonly limit: number };
+  | { readonly kind: 'echoed'; readonly limit: number; readonly width: number };
 
 interface TypedEcho {
   readonly typed: (value: number, length: number) => void;
@@ -929,33 +929,53 @@ interface TypedEcho {
   readonly whole: (length: number) => boolean;
 }
 
+const endLine = (output: Writable): Effect.Effect<void> =>
+  Effect.sync(() => {
+    output.write('\n');
+  });
+
 const hiddenEcho: TypedEcho = {
   typed: () => undefined,
   erased: () => undefined,
   whole: () => true,
 };
 
-const shownEcho = (output: Writable, limit: number): TypedEcho => {
+interface EchoPlace {
+  readonly prompt: string;
+  readonly limit: number;
+  readonly width: number;
+}
+
+const shownEcho = (output: Writable, place: EchoPlace): TypedEcho => {
+  const column = (place.prompt.length - place.prompt.lastIndexOf('\n') - 1) % place.width;
+  const atRowEnd = (echoedCount: number): boolean => (column + echoedCount) % place.width === 0;
   let echoed = 0;
+  let unerasable = false;
   return {
     typed: (value, length) => {
-      if (printableByte(value) && echoed === length - 1 && echoed < limit) {
+      if (!unerasable && printableByte(value) && echoed === length - 1 && echoed < place.limit) {
         echoed += 1;
         output.write(String.fromCharCode(value));
       }
     },
     erased: (length) => {
-      while (echoed > length) {
+      while (!unerasable && echoed > length) {
+        if (atRowEnd(echoed)) {
+          unerasable = true;
+          return;
+        }
         echoed -= 1;
         output.write('\b \b');
       }
     },
-    whole: (length) => echoed === length,
+    whole: (length) => !unerasable && echoed === length,
   };
 };
 
-const typedEcho = (typed: TypedLine, output: Writable): TypedEcho =>
-  typed.kind === 'hidden' ? hiddenEcho : shownEcho(output, typed.limit);
+const typedEcho = (typed: TypedLine, output: Writable, prompt: string): TypedEcho =>
+  typed.kind === 'hidden'
+    ? hiddenEcho
+    : shownEcho(output, { prompt, limit: typed.limit, width: typed.width });
 
 const scanProtectedLine = async (
   stream: Readable,
@@ -1116,6 +1136,7 @@ const shownWhole = (line: Buffer | SecretRejection, echo: TypedEcho): Buffer | S
 const readTerminalLine = (input: {
   readonly stream: Readable;
   readonly output: Writable;
+  readonly prompt: string;
   readonly limit: number;
   readonly typed: TypedLine;
   readonly wait: TerminalWait | undefined;
@@ -1123,7 +1144,7 @@ const readTerminalLine = (input: {
 }): Effect.Effect<Buffer | SecretRejection> =>
   Effect.callback<Buffer | SecretRejection>((resume) => {
     const interrupted = new AbortController();
-    const echo = typedEcho(input.typed, input.output);
+    const echo = typedEcho(input.typed, input.output, input.prompt);
     const read = (
       input.wait === undefined
         ? scannedLine(input.stream, input.limit, interrupted.signal, echo)
@@ -1319,13 +1340,7 @@ const promptedRead = <A, B>(input: {
   const read = Effect.map(
     input.read,
     (value): PromptedRead<A | B> => ({ kind: 'read', value }),
-  ).pipe(
-    Effect.ensuring(
-      Effect.sync(() => {
-        input.output.write('\n');
-      }),
-    ),
-  );
+  ).pipe(Effect.ensuring(endLine(input.output)));
   const { typedAhead } = input;
   if (typedAhead.kind === 'keep') return Effect.andThen(write, read);
   const refused = (drained: UnsettledDrain): PromptedRead<A | B> => ({
@@ -1340,10 +1355,7 @@ const promptedRead = <A, B>(input: {
           Effect.suspend(() =>
             zeroedBuffered(input.stream) === 'settled'
               ? read
-              : Effect.sync(() => {
-                  input.output.write('\n');
-                  return refused('interrupted');
-                }),
+              : Effect.as(endLine(input.output), refused('interrupted')),
           ),
         )
       : Effect.succeed(refused(drained)),
@@ -1403,13 +1415,19 @@ const lineEndBytes = new Set([0x0a, 0x0d]);
 const echoedLine = (input: {
   readonly stream: Readable;
   readonly output: Writable;
+  readonly prompt: string;
   readonly echoLimit: number;
+  readonly width: number;
   readonly byteLimit: number;
 }): Effect.Effect<EchoedAnswer> =>
   Effect.callback<EchoedAnswer>((resume) => {
     const controller = new AbortController();
     const collected: number[] = [];
-    const echo = shownEcho(input.output, input.echoLimit);
+    const echo = shownEcho(input.output, {
+      prompt: input.prompt,
+      limit: input.echoLimit,
+      width: input.width,
+    });
     let overflowed = false;
     const finished = (): EchoedAnswer => {
       const whole = !overflowed && echo.whole(collected.length);
@@ -1493,6 +1511,7 @@ export const echoedAnswerAfterPrompt = (input: {
   readonly output: Writable;
   readonly prompt: string;
   readonly echoLimit: number;
+  readonly width: number;
   readonly byteLimit: number;
 }): Effect.Effect<EchoedAnswer> =>
   Effect.andThen(
@@ -1509,13 +1528,7 @@ export const echoedAnswerAfterPrompt = (input: {
             input.stream.destroy();
             return { kind: 'declined' };
           }),
-    ).pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          input.output.write('\n');
-        }),
-      ),
-    ),
+    ).pipe(Effect.ensuring(endLine(input.output))),
   );
 
 export const readRawTerminalLine = (input: {
@@ -1544,6 +1557,7 @@ export const readRawTerminalLine = (input: {
     read: readTerminalLine({
       stream: input.stream,
       output: input.output,
+      prompt: input.prompt,
       limit: input.limit,
       typed: input.typed,
       wait: input.wait,

@@ -2301,6 +2301,44 @@ describe('setup and login ceremonies', () => {
     }
   });
 
+  it('refuses a route choice holding a character the prompt did not show, ends the prompt line, and requests no admission', async () => {
+    const routePrompt = 'Route otherwise unmatched approvals to this human? [global/decline] ';
+    for (const typed of ['everyone', '\tglobal']) {
+      const paths = await layout();
+      try {
+        const setup = await run(['setup'], {
+          env: paths.env,
+          stdin: new AnsweringTerminal([typed]),
+          stdinIsTTY: true,
+        });
+        expect(setup.code, setup.err).toBe(2);
+        expect(setup.err).toContain(
+          `${routePrompt}${typed === 'everyone' ? 'everyon' : ''}\nStendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.`,
+        );
+        expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
+      } finally {
+        await release(paths);
+      }
+    }
+  });
+
+  it('forgets a two-byte character that backspace erased before the route choice, and never shows it', async () => {
+    const paths = await layout();
+    try {
+      const setup = await run(['setup'], {
+        env: paths.env,
+        stdin: new AnsweringTerminal(['\u00e9\u007fall']),
+        stdinIsTTY: true,
+      });
+      expect(setup.code, setup.err).toBe(2);
+      expect(setup.err).toBe(
+        'Route otherwise unmatched approvals to this human? [global/decline] all\nChoose one of global or decline.\n',
+      );
+    } finally {
+      await release(paths);
+    }
+  });
+
   it('takes a route choice typed after its prompt appeared when the process stalled on entering raw mode', async () => {
     const paths = await layout();
     try {

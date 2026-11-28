@@ -368,14 +368,13 @@ const consentRules: readonly ConsentRule[] = [
     },
   },
   {
-    rule: 'shows each answer typed after its prompt, but no passphrase, and ends that line so the next output starts on its own line',
+    rule: 'shows each answer typed after its prompt and ends that line so the next output starts on its own line',
     timed: false,
     holds: async (site) => {
       const run = await consentAtTerminal(site, {});
 
-      for (const answer of site.answers) {
-        const shown = answer.hidden === true ? '' : answer.type.replace(/\r$/u, '');
-        expect(run.transcript).toContain(`${answer.after}${shown}\r\n`);
+      for (const answer of site.answers.filter((typed) => typed.hidden !== true)) {
+        expect(run.transcript).toContain(`${answer.after}${answer.type.replace(/\r$/u, '')}\r\n`);
       }
     },
   },
@@ -718,6 +717,31 @@ for (const site of sites) {
     }
   });
 }
+
+describe('the unlock passphrase prompts of setup on a real terminal', () => {
+  it(
+    'show no character of the typed passphrase and end each passphrase line so the next output starts on its own line',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+      const unlock = sites.find((site) => site.site === 'setup-unlock-strength');
+      if (unlock === undefined) throw new Error('the matrix lists no setup-unlock-strength site');
+      const hidden = unlock.answers.filter((answer) => answer.hidden === true);
+
+      const run = await consentAtTerminal(unlock, {});
+
+      expect(hidden).not.toHaveLength(0);
+      for (const answer of hidden) {
+        expect(run.transcript).toContain(`${answer.after}\r\n`);
+        expect(run.transcript).not.toContain(answer.type.replace(/\r$/u, ''));
+      }
+    },
+    testBoundMilliseconds,
+  );
+});
 
 describe('the A2 policy consent prompt on a real terminal, across its pages', () => {
   it(
