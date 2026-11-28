@@ -1,0 +1,65 @@
+{
+  "source": "RFC 9380 curve25519_XMD:SHA-512_ELL2_RO_ and _NU_ test vectors: map_to_curve u to the Montgomery x of Q",
+  "vectors": [
+    {
+      "u": "0x005fe8a7b8fef0a16c105e6cadf5a6740b3365e18692a9c05bfbb4d97f645a6a",
+      "x": "0x36b4df0c864c64707cbf6cf36e9ee2c09a6cb93b28313c169be29561bb904f98"
+    },
+    {
+      "u": "0x1347edbec6a2b5d8c02e058819819bee177077c9d10a4ce165aab0fd0252261a",
+      "x": "0x3fa114783a505c0b2b2fbeef0102853c0b494e7757f2a089d0daae7ed9a0db2b"
+    },
+    {
+      "u": "0x49bed021c7a3748f09fa8cdfcac044089f7829d3531066ac9e74e0994e05bc7d",
+      "x": "0x16b3d86e056b7970fa00165f6f48d90b619ad618791661b7b5e1ec78be10eac1"
+    },
+    {
+      "u": "0x5c36525b663e63389d886105cee7ed712325d5a97e60e140aba7e2ce5ae851b6",
+      "x": "0x7ec29ddbf34539c40adfa98fcb39ec36368f47f30e8f888cc7e86f4d46e0c264"
+    },
+    {
+      "u": "0x6412b7485ba26d3d1b6c290a8e1435b2959f03721874939b21782df17323d160",
+      "x": "0x71de3dadfe268872326c35ac512164850860567aea0e7325e6b91a98f86533ad"
+    },
+    {
+      "u": "0x24c7b46c1c6d9a21d32f5707be1380ab82db1054fde82865d5c9e3d968f287b2",
+      "x": "0x5704069021f61e41779e2ba6b932268316d6d2a6f064f997a22fef16d1eaeaca"
+    },
+    {
+      "u": "0x5e123990f11bbb5586613ffabdb58d47f64bb5f2fa115f8ea8df0188e0c9e1b5",
+      "x": "0x7a94d45a198fb5daa381f45f2619ab279744efdd8bd8ed587fc5b65d6cea1df0"
+    },
+    {
+      "u": "0x5e8553eb00438a0bb1e7faa59dec6d8087f9c8011e5fb8ed9df31cb6c0d4ac19",
+      "x": "0x30506fb7a32136694abd61b6113770270debe593027a968a01f271e146e60c18"
+    },
+    {
+      "u": "0x20f481e85da7a3bf60ac0fb11ed1d0558fc6f941b3ac5469aa8b56ec883d6d7d",
+      "x": "0x02d606e2699b918ee36f2818f2bc5013e437e673c9f9b9cdc15fd0c5ee913970"
+    },
+    {
+      "u": "0x017d57fd257e9a78913999a23b52ca988157a81b09c5442501d07fed20869465",
+      "x": "0x38920e9b988d1ab7449c0fa9a6058192c0c797bb3d42ac345724341a1aa98745"
+    },
+    {
+      "u": "0x608d892b641f0328523802a6603427c26e55e6f27e71a91a478148d45b5093cd",
+      "x": "0x51125222da5e763d97f3c10fcc92ea6860b9ccbbd2eb1285728f566721c1e65b"
+    },
+    {
+      "u": "0x46f5b22494bfeaa7f232cc8d054be68561af50230234d7d1d63d1d9abeca8da5",
+      "x": "0x7d56d1e08cb0ccb92baf069c18c49bb5a0dcd927eff8dcf75ca921ef7f3e6eeb"
+    },
+    {
+      "u": "0x235fe40c443766ce7e18111c33862d66c3b33267efa50d50f9e8e5d252a40aaa",
+      "x": "0x3fbe66b9c9883d79e8407150e7c2a1c8680bee496c62fabe4619a72b3cabe90f"
+    },
+    {
+      "u": "0x001e92a544463bda9bd04ddbe3d6eed248f82de32f522669efc5ddce95f46f5b",
+      "x": "0x227e0bb89de700385d19ec40e857db6e6a3e634b1c32962f370d26f84ff19683"
+    },
+    {
+      "u": "0x1a68a1af9f663592291af987203393f707305c7bac9c8d63d6a729bdc553dc19",
+      "x": "0x3bcd651ee54d5f7b6013898aab251ee8ecc0688166fce6e9548d38472f6bd196"
+    }
+  ]
+}

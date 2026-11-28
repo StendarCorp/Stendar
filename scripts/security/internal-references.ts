@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { classifyAuthoredFilePath } from './authored-file-classification.ts';
 import { gitOutputLines, withoutRepositoryEnvironment } from './git-environment.ts';
-import { gitLineNumbers, linkedPath, markdownLinks, sourceLines } from './markdown.ts';
+import { entryAt, gitLineNumbers, linkedPath, markdownLinks, sourceLines } from './markdown.ts';
 import { notRegularFile, unreadableTrackedFile } from './read-failures.ts';
 
 interface Link {
@@ -32,12 +32,6 @@ interface Patch {
   readonly file: string;
   readonly source: string;
 }
-
-const entryAt = <Item>(items: readonly Item[], index: number): Item => {
-  const item = items[index];
-  if (item === undefined) throw new RangeError(`expected an entry at index ${String(index)}`);
-  return item;
-};
 
 const later = (left: number | undefined, right: number | undefined): boolean =>
   left !== undefined && right !== undefined && left > right;

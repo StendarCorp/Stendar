@@ -17,19 +17,22 @@ import type { ActivePairedPhoneLink } from '@stendar/control/coordination/paired
 import { humanId } from '@stendar/control/identity';
 import { StorageTransactionError } from '@stendar/control/resources';
 import {
+  encodePairingProof,
   encodePhoneMessage,
-  encodeTerminalCodeEntry,
   PAIRED_PHONE_PROTOCOL_VERSION,
   pairedPhonePrologue,
   parsePairingLink,
   parseRuntimeMessage,
+  type PairingProof,
   type RecentDecision,
+  type RuntimeMessage,
 } from '@stendar/paired-phone-protocol';
 import {
   MAX_FRAME_BYTES,
   StaticKey,
   initiateHandshake,
   initiatePairingHandshake,
+  offerCode,
   x25519PublicKey,
 } from '@stendar/relay-channel';
 import {
@@ -43,6 +46,7 @@ import type {
   RelaySocketEvents,
   RelayTransport,
 } from '../../src/adapters/relay-websocket.js';
+import { matching } from '../../../../tests/matchers.js';
 import {
   PHONE_INITIATIONS_PER_MINUTE,
   PHONE_REQUESTS_PER_MINUTE,
@@ -494,32 +498,69 @@ const pairToCode = async (
     return view;
   });
   const { session } = established;
-  const enter = async (entered: string): Promise<void> => {
-    const sealed = await session.seal(
-      new TextEncoder().encode(
-        encodeTerminalCodeEntry({
-          version: PAIRED_PHONE_PROTOCOL_VERSION,
-          type: 'terminal-code',
-          code: entered,
-        }),
-      ),
-    );
-    if (sealed.kind !== 'sealed') throw new Error('the phone session closed');
-    connection.events.onBinary(sealed.frame);
-  };
-  const replies = async (): Promise<readonly unknown[]> => {
-    const messages: unknown[] = [];
-    for (const frame of connection.frames.slice(1)) {
+  const received: unknown[] = [];
+  let openedFrames = 1;
+  let answersTaken = 0;
+  const readNew = async (): Promise<void> => {
+    for (let frame = connection.frames[openedFrames]; frame !== undefined; ) {
+      openedFrames += 1;
       const opened = await session.open(frame);
       if (opened.kind !== 'opened')
         throw new Error('the daemon sent a frame the phone cannot open');
       const parsed = parseRuntimeMessage(new TextDecoder().decode(opened.plaintext));
-      messages.push(parsed.kind === 'message' ? parsed.message : parsed);
+      received.push(parsed.kind === 'message' ? parsed.message : parsed);
+      frame = connection.frames[openedFrames];
     }
-    return messages;
+  };
+  const sendProof = async (proof: PairingProof): Promise<void> => {
+    const sealed = await session.seal(new TextEncoder().encode(encodePairingProof(proof)));
+    if (sealed.kind !== 'sealed') throw new Error('the phone session closed');
+    connection.events.onBinary(sealed.frame);
+  };
+  const enter = async (
+    entered: string,
+    options: { readonly beforeConfirming?: () => void | Promise<void> } = {},
+  ): Promise<void> => {
+    const offer = await offerCode({ code: entered, binding: session.binding });
+    await sendProof({
+      version: PAIRED_PHONE_PROTOCOL_VERSION,
+      type: 'code-share',
+      share: offer.share,
+    });
+    const answer = await vi.waitFor(async () => {
+      await readNew();
+      const next = received.filter(isCodeAnswer)[answersTaken];
+      if (next !== undefined) return next;
+      if (connection.closed) return null;
+      throw new Error('no code answer yet');
+    });
+    if (answer === null) return;
+    answersTaken += 1;
+    const confirmation = await offer.confirm(answer.share);
+    if (confirmation.kind !== 'confirmation') throw new Error('the daemon sent an invalid share');
+    await options.beforeConfirming?.();
+    await sendProof({
+      version: PAIRED_PHONE_PROTOCOL_VERSION,
+      type: 'code-confirmation',
+      tag: confirmation.tag,
+    });
+  };
+  const replies = async (): Promise<readonly unknown[]> => {
+    await readNew();
+    return received.filter((message) => !isCodeAnswer(message));
   };
   return { pairingId, connection, code: shown.code, read, enter, replies };
 };
+
+const isCodeAnswer = (
+  message: unknown,
+): message is Extract<RuntimeMessage, { readonly type: 'code-answer' }> =>
+  typeof message === 'object' &&
+  message !== null &&
+  'type' in message &&
+  message.type === 'code-answer' &&
+  'share' in message &&
+  message.share instanceof Uint8Array;
 
 const wrongCode = (code: string, offset: number): string =>
   String((Number(code) + offset) % 1_000_000).padStart(6, '0');
@@ -555,14 +596,14 @@ describe('entering the terminal code on the phone', () => {
             for (const offset of entries) {
               const before = await pairing.read();
               if (before.kind !== 'awaiting_code') break;
+              const repliesBefore = (await pairing.replies()).length;
               await pairing.enter(
                 offset === undefined ? pairing.code : wrongCode(pairing.code, offset),
               );
               await vi.waitFor(async () => {
                 const after = await pairing.read();
-                expect(
-                  after.kind !== 'awaiting_code' || after.attemptsLeft < before.attemptsLeft,
-                ).toBe(true);
+                const answered = (await pairing.replies()).length > repliesBefore;
+                expect(after.kind !== 'awaiting_code' || answered).toBe(true);
               });
             }
             const right = entries.indexOf(undefined);
@@ -610,7 +651,7 @@ describe('entering the terminal code on the phone', () => {
     for (const attemptsLeft of [2, 1, 0]) {
       await pairing.enter(wrongCode(pairing.code, 7));
       await vi.waitFor(() => {
-        expect(pairing.connection.frames).toHaveLength(4 - attemptsLeft);
+        expect(pairing.connection.frames).toHaveLength(7 - 2 * attemptsLeft);
       });
     }
 
@@ -619,6 +660,25 @@ describe('entering the terminal code on the phone', () => {
     });
     expect(audits).toEqual(['wrong_code']);
     expect(pairing.connection.closed).toBe(true);
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('shows the terminal the tries it showed before while the phone proves a code, so a right code never reads as a wrong one', async () => {
+    const { links, connections, supervised } = linksWith({
+      programs: { listActiveLinks: () => Effect.succeed([]) },
+    });
+    const pairing = await pairToCode(links, connections);
+    const whileProving: unknown[] = [];
+
+    await pairing.enter(pairing.code, {
+      beforeConfirming: async () => {
+        whileProving.push(await pairing.read());
+      },
+    });
+
+    expect(whileProving).toEqual([
+      matching.objectContaining({ kind: 'awaiting_code', attemptsLeft: 3 }),
+    ]);
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
 
@@ -754,9 +814,12 @@ describe('entering the terminal code on the phone', () => {
       },
     });
     const pairing = await pairToCode(links, connections);
-    pairing.connection.refuseSends = true;
 
-    await pairing.enter(pairing.code);
+    await pairing.enter(pairing.code, {
+      beforeConfirming: () => {
+        pairing.connection.refuseSends = true;
+      },
+    });
 
     await vi.waitFor(async () => {
       await expect(pairing.read()).resolves.toMatchObject({ kind: 'ended', reason: 'failed' });
@@ -783,9 +846,12 @@ describe('entering the terminal code on the phone', () => {
       },
     });
     const pairing = await pairToCode(links, connections);
-    pairing.connection.refuseSends = true;
 
-    await pairing.enter(pairing.code);
+    await pairing.enter(pairing.code, {
+      beforeConfirming: () => {
+        pairing.connection.refuseSends = true;
+      },
+    });
     await revoking.promise;
     const whileRevoking = await pairing.read();
     release.resolve();
@@ -910,7 +976,7 @@ describe('entering the terminal code on the phone', () => {
     const pairing = await pairToCode(links, connections);
     await pairing.enter(pairing.code);
     await vi.waitFor(() => {
-      expect(pairing.connection.frames).toHaveLength(2);
+      expect(pairing.connection.frames).toHaveLength(3);
     });
 
     await Effect.runPromise(Fiber.interrupt(supervised));
@@ -940,7 +1006,7 @@ describe('entering the terminal code on the phone', () => {
     await vi.waitFor(async () => {
       await expect(pairing.read()).resolves.toMatchObject({ kind: 'ended', reason: 'failed' });
     });
-    expect(pairing.connection.frames).toHaveLength(2);
+    expect(pairing.connection.frames).toHaveLength(3);
     expect(revoked).toEqual([phone.channelId]);
     expect(connections.every((connection) => connection.closed)).toBe(true);
     await Effect.runPromise(Fiber.interrupt(supervised));

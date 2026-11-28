@@ -25,15 +25,23 @@ Control's relay URL rule, which this module re-exports, accepts a `wss:` URL, or
 
 After pairing, both sides open the phone's permanent mailbox with a pinned handshake. `pairedPhonePrologue` gives its prologue, the ASCII bytes of `stendar-paired-phone-v1:` followed by the mailbox ID. A handshake on another mailbox binds another prologue and fails.
 
+## Proving the terminal code
+
+The phone never sends the code the person types. It proves the code with CPace, a password-authenticated key exchange, inside the pairing session, through `offerCode` and `createCodeVerifier` from [`@stendar/relay-channel`](../relay-channel/README.md). A middleman that runs one session with the phone and another with the daemon cannot relay the proof, because each proof is bound to the handshake hash and both static keys of its own session. Each try gives such a middleman one guess at the code.
+
+A try takes four messages in this order: `code-share`, `code-answer`, `code-confirmation`, then `terminal-code-refused` or `mailbox-assignment`. The daemon counts the try before it sends `code-answer`, and it sends its own tag only in `mailbox-assignment`, after the phone's tag matched. The daemon ends the pairing on a message out of this order, on a second share in one try, and on any other message, including the code itself. The phone counts its own tries and stops after three, whatever number of tries the other end says is left.
+
 ## Messages
 
 Every message is one JSON text with `version` 1 and a `type`, sealed as one transport frame.
 
 | Sender | Type                             | Meaning                                                                                                |
 | ------ | -------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| Phone  | `terminal-code`                  | Sent over the pairing session: the code the person typed from the terminal.                            |
+| Phone  | `code-share`                     | Sent over the pairing session: the phone's CPace share, made from the code the person typed.           |
+| Daemon | `code-answer`                    | Sent over the pairing session: the daemon's CPace share. It counts one of the person's tries.          |
+| Phone  | `code-confirmation`              | Sent over the pairing session: the phone's confirmation tag for this try.                              |
 | Daemon | `terminal-code-refused`          | Sent over the pairing session: the code was wrong, with how many tries are left.                       |
-| Daemon | `mailbox-assignment`             | Sent once, over the pairing session: the phone's permanent device token and the runtime token hash.    |
+| Daemon | `mailbox-assignment`             | Sent once, over the pairing session: the device token, the runtime token hash and the daemon's tag.    |
 | Phone  | `register-passkey`               | Answer a registration challenge with the browser's WebAuthn registration response. Accepted once.      |
 | Daemon | `passkey-registered`             | The daemon stored the passkey on the phone's record.                                                   |
 | Phone  | `list-waiting-proposals`         | List the proposals that wait for this person's decision.                                               |

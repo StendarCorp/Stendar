@@ -11,6 +11,7 @@ export {
   x25519PublicKey,
   type AwaitingCompletion,
   type AwaitingResponse,
+  type ChannelBinding,
   type FrameKind,
   type HandshakeFailed,
   type HandshakeFailureReason,
@@ -26,3 +27,13 @@ export {
   type SessionClosed,
   type X25519PublicKey,
 } from './channel.js';
+export {
+  createCodeVerifier,
+  offerCode,
+  type CodeAnswer,
+  type CodeCheck,
+  type CodeConfirmation,
+  type CodeOffer,
+  type CodeVerifier,
+  type InvalidShare,
+} from './pairing-code-proof.js';

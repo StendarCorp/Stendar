@@ -4,7 +4,7 @@ import {
   type PhoneRequest,
   type RuntimeMessage,
 } from '@stendar/paired-phone-protocol';
-import type { AwaitingResponse, Session } from '@stendar/relay-channel';
+import type { AwaitingResponse, ChannelBinding, Session } from '@stendar/relay-channel';
 import type { RelayRefusalCode, RelayRegistration } from '@stendar/relay-protocol';
 
 import { schedule } from './clock.js';
@@ -13,7 +13,7 @@ import { openRelaySocket, type RelayEvent } from './relay-socket.js';
 export type ChannelEvent =
   | { readonly kind: 'peer-offline' }
   | { readonly kind: 'handshaking' }
-  | { readonly kind: 'established' }
+  | { readonly kind: 'established'; readonly binding: ChannelBinding }
   | { readonly kind: 'handshake-failed' }
   | { readonly kind: 'handshake-unanswered' }
   | { readonly kind: 'message'; readonly message: RuntimeMessage }
@@ -102,7 +102,7 @@ export const openChannelSocket = (input: {
         }
         socket.send(established.frame);
         channel = { kind: 'established', session: established.session };
-        emit({ kind: 'established' });
+        emit({ kind: 'established', binding: established.session.binding });
         return;
       }
       case 'established': {

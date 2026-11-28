@@ -432,7 +432,7 @@ const showCode = (runtime: RelayRuntime, shown: ShownCode, before: ShownCode | u
   }
   if (shown.attemptsLeft < (before?.attemptsLeft ?? TERMINAL_CODE_ATTEMPTS)) {
     runtime.stderr.write(
-      `The phone sent a wrong code, ${tries(shown.attemptsLeft)}. If you did not type it, press Ctrl+C. Stendar stops taking codes for this pairing within ${String(RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS / 1000)} seconds of this command stopping.\n`,
+      `A phone did not prove the code, ${tries(shown.attemptsLeft)}. If you did not type a code, or your phone says Stendar did not accept a code that matches this one, press Ctrl+C. Stendar stops taking codes for this pairing within ${String(RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS / 1000)} seconds of this command stopping.\n`,
     );
   }
 };
@@ -535,7 +535,7 @@ const pair = (
         );
         if (followed.result.reason === 'wrong_code') {
           runtime.stderr.write(
-            `The phone sent a wrong code ${String(TERMINAL_CODE_ATTEMPTS)} times, so Stendar ended the pairing and stored no phone. If you did not type them, someone else opened the link. Run stendar relay pair again to pair your phone.\n`,
+            `A phone did not prove the code ${String(TERMINAL_CODE_ATTEMPTS)} times, so Stendar ended the pairing and stored no phone. If you did not type them, or you typed the code this terminal showed, someone else opened the link. Run stendar relay pair again to pair your phone.\n`,
           );
         }
         if (followed.result.reason === 'phone_kept') {
