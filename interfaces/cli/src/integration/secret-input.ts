@@ -933,8 +933,9 @@ export interface EchoLayout {
 
 type TypedLine = { readonly kind: 'hidden' } | ({ readonly kind: 'echoed' } & EchoLayout);
 
-interface TypedKeys {
+export interface TypedKeys {
   readonly declines: (byte: number) => boolean;
+  readonly cancelled: SecretRejection;
   readonly typed: (key: { readonly byte: number; readonly collected: number }) => void;
   readonly erased: (length: number) => void;
   readonly showedAll: (length: number) => boolean;
@@ -947,6 +948,7 @@ const endLine = (output: Writable): Effect.Effect<void> =>
 
 const hiddenKeys: TypedKeys = {
   declines: (byte) => byte === interruptByte,
+  cancelled: cancelledSecret,
   typed: () => undefined,
   erased: () => undefined,
   showedAll: () => true,
@@ -967,6 +969,7 @@ const shownKeys = (
   let unerasable = false;
   return {
     declines: (byte) => byte === interruptByte || byte === endOfInputByte,
+    cancelled: cancelledAnswer,
     typed: ({ byte, collected }) => {
       if (
         !unerasable &&
@@ -1058,26 +1061,20 @@ const scanProtectedLine = async (
   }
 };
 
-const scannedLine = async (
+export const readProtectedLine = async (
   stream: Readable,
   limit: number,
-  interrupted: AbortSignal | undefined,
-  echo: TypedKeys,
-): Promise<Buffer | typeof cancelledSecret> => {
+  interrupted?: AbortSignal,
+  echo: TypedKeys = hiddenKeys,
+): Promise<Buffer | SecretRejection> => {
   const scanned = await scanProtectedLine(
     stream,
     limit,
     interrupted === undefined ? undefined : { signal: interrupted },
     echo,
   );
-  return scanned.kind === 'cancelled' ? cancelledSecret : scanned.bytes;
+  return scanned.kind === 'cancelled' ? echo.cancelled : scanned.bytes;
 };
-
-export const readProtectedLine = (
-  stream: Readable,
-  limit: number,
-  interrupted?: AbortSignal,
-): Promise<Buffer | typeof cancelledSecret> => scannedLine(stream, limit, interrupted, hiddenKeys);
 
 export const readOwnedProtectedLine = (input: {
   readonly stream: Readable;
@@ -1133,7 +1130,7 @@ const readWaitedLine = async (
   try {
     const scanned = await scanProtectedLine(stream, limit, { signal: controller.signal }, echo);
     if (scanned.kind !== 'cancelled') return scanned.bytes;
-    if (!controller.signal.aborted) return cancelledSecret;
+    if (!controller.signal.aborted) return echo.cancelled;
     return { kind: 'rejected', message: wait.message };
   } finally {
     clearTimeout(timer);
@@ -1150,9 +1147,6 @@ const shownWhole = (line: Buffer | SecretRejection, echo: TypedKeys): Buffer | S
   return { kind: 'rejected', message: unshownAnswerMessage };
 };
 
-const cancelledFor = (typed: TypedLine): SecretRejection =>
-  typed.kind === 'hidden' ? cancelledSecret : cancelledAnswer;
-
 const readTerminalLine = (input: {
   readonly stream: Readable;
   readonly output: Writable;
@@ -1167,12 +1161,10 @@ const readTerminalLine = (input: {
     const echo = typedKeys(input.shownAs, input.output, input.prompt);
     const read = (
       input.wait === undefined
-        ? scannedLine(input.stream, input.limit, interrupted.signal, echo)
+        ? readProtectedLine(input.stream, input.limit, interrupted.signal, echo)
         : readWaitedLine(input.stream, input.limit, echo, input.wait, interrupted.signal)
     )
-      .then((line) =>
-        shownWhole(line === cancelledSecret ? cancelledFor(input.shownAs) : line, echo),
-      )
+      .then((line) => shownWhole(line, echo))
       .catch((): SecretRejection => input.unreadable);
     void read.then((line) => resume(Effect.succeed(line)));
     return Effect.promise(async () => {
@@ -1581,7 +1573,9 @@ export const readRawTerminalLine = (input: {
         : {
             kind: 'discard',
             refused: (drained) =>
-              drained === 'still-arriving' ? stillArrivingSecret : cancelledFor(input.shownAs),
+              drained === 'still-arriving'
+                ? stillArrivingSecret
+                : typedKeys(input.shownAs, input.output, input.prompt).cancelled,
           },
     read: readTerminalLine({
       stream: input.stream,

@@ -15,6 +15,7 @@ import {
   type PassphraseSource,
 } from '../src/integration/login-passphrase.js';
 import {
+  cancelledAnswerText,
   PromptedTerminal,
   promptedTerminal,
   separateTerminal,
@@ -282,7 +283,7 @@ describe('the login passphrase terminal rule', () => {
     });
     expect(result).toEqual({
       kind: 'rejected',
-      message: 'The answer was cancelled, so nothing was taken.',
+      message: cancelledAnswerText,
     });
     expect(confirming.output.text()).toBe('');
     expect(confirming.input.destroyed).toBe(true);

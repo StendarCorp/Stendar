@@ -20,6 +20,7 @@ import {
   type TermsText,
 } from '../src/integration/terminal-terms.js';
 import {
+  cancelledAnswerText,
   isAnswerEcho,
   onceTheCommandReads,
   PromptedTerminal,
@@ -310,8 +311,6 @@ describe('askConsent on a terminal', () => {
 });
 
 const choicePrompt = 'Route approvals here? [global/decline] ';
-
-const cancelledAnswerText = 'The answer was cancelled, so nothing was taken.';
 
 const protectedChoice = (stdin: PromptedTerminal | StreamingTerminal, output: Writable) =>
   Effect.runPromise(

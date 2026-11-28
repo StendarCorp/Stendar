@@ -109,6 +109,16 @@ describe('the protected terminal secret prompt', () => {
     expect(terminal.isRaw).toBe(false);
   });
 
+  it('takes Ctrl-D as a byte of the secret, because only Ctrl-C cancels a secret prompt', async () => {
+    const terminal = new TypedTerminal(['ab\u0004cd']);
+    const output = written();
+
+    const read = await readAtTerminal(terminal, output.stream);
+
+    expect(read.kind === 'secret' && read.reveal((text) => text)).toBe('ab\u0004cd');
+    expect(output.text()).toBe('Login passphrase: \n');
+  });
+
   it.each([
     ['leaves the terminal mode unchanged', () => undefined],
     [
