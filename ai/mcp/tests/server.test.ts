@@ -1821,6 +1821,16 @@ describe('stendar_query recover', () => {
     expect(ready.daemon.requests).toEqual([]);
   });
 
+  it('refuses recover combined with query arguments without reaching the runtime', async () => {
+    const ready = recoveringServer({ kind: 'record-unknown' });
+    const { client } = await connect(ready.config);
+
+    const result = await callQuery(client, { ...RECOVER_PROPOSAL, arguments: { cursor: 'c1' } });
+
+    expect(result.isError).toBe(true);
+    expect(ready.daemon.requests).toEqual([]);
+  });
+
   it('rejects the check as unavailable and sends no recovery when the runtime offers no recover facility', async () => {
     const ready = recoveringServer({ kind: 'record-unknown' });
     ready.state.facilities = ['describe', 'invoke', 'query', 'wait', 'ceremony'];

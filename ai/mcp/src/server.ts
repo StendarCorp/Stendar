@@ -300,10 +300,12 @@ const QueryRecoverSchema = z
   .object({ idempotencyKey: RecoveryRequestSchema.shape.idempotencyKey })
   .strict();
 
+const QueryArgumentsSchema = z.record(z.string(), z.unknown());
+
 const QueryInputSchema = z
   .object({
     kind: OperationIdSchema,
-    arguments: z.record(z.string(), z.unknown()).default({}),
+    arguments: QueryArgumentsSchema.default({}),
     wait: QueryWaitSchema.optional(),
     recover: QueryRecoverSchema.optional(),
   })
@@ -330,7 +332,7 @@ const LostCheckSchema = z
     tool: z.literal(QUERY_TOOL),
     arguments: z.union([
       z.object({ kind: OperationIdSchema, recover: QueryRecoverSchema }).strict(),
-      z.object({ kind: OperationIdSchema, arguments: z.record(z.string(), z.unknown()) }).strict(),
+      z.object({ kind: OperationIdSchema, arguments: QueryArgumentsSchema }).strict(),
     ]),
     guidance: z.literal(LOST_CHECK_GUIDANCE),
   })
