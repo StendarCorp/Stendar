@@ -13,6 +13,7 @@ import {
   findPictureFindings,
   findSecretProblems,
   scanTrackedFiles,
+  unreadPictures,
 } from './check-gitleaks-coverage.ts';
 import { resolveGitleaksBinary } from './pinned-gitleaks.ts';
 
@@ -173,7 +174,7 @@ describe('gitleaks coverage of tracked files', () => {
         ),
       ),
     ).toEqual([
-      '.github/logo.png is a PNG that gitleaks does not read, and its tEXt, caBX chunks can hold text that no scan sees. Keep only its IHDR, PLTE, tRNS, IDAT and IEND chunks, for example by exporting the image again without metadata',
+      '.github/logo.png is a PNG that gitleaks does not read, and its tEXt and caBX chunks can hold text that no scan sees. Keep only its IHDR, PLTE, tRNS, IDAT and IEND chunks, for example by exporting the image again without metadata',
     ]);
   });
 
@@ -196,27 +197,57 @@ describe('gitleaks coverage of tracked files', () => {
     ],
     ['a chunk length past the end of the file', declaredTooLong],
     ['no end chunk', header],
+    [
+      'data in its end chunk',
+      Buffer.concat([png().subarray(0, -12), pngChunk('IEND', Buffer.from('token'))]),
+    ],
+    [
+      'a header chunk longer than 13 bytes',
+      Buffer.concat([
+        pngSignature,
+        pngChunk('IHDR', Buffer.alloc(20)),
+        pngChunk('IDAT', Buffer.from([1])),
+        pngChunk('IEND'),
+      ]),
+    ],
+    ['a second header chunk', png(pngChunk('IHDR', Buffer.alloc(13)))],
   ])(
     'reports an unscanned PNG with %s as malformed, because bytes there hide from every scan',
     (_, bytes) => {
       expect(unreadPng(bytes)).toEqual([
-        '.github/logo.png starts like a PNG that gitleaks does not read, but its chunks do not end cleanly at IEND with valid checksums, so bytes in it can hide from every scan. Export the image again as a plain PNG',
+        '.github/logo.png starts like a PNG that gitleaks does not read, but its chunks do not form a plain PNG with one 13-byte IHDR first, four-letter types, valid checksums and an empty IEND at the end, so bytes in it can hide from every scan. Export the image again as a plain PNG',
       ]);
     },
   );
 
-  it('reports a secret written as raw bytes in an accepted PNG, and passes a PNG without one', () => {
-    const scan = (contents: Buffer): string[] =>
-      findPictureFindings({
-        gitleaks: resolveGitleaksBinary(),
-        config: CONFIG,
-        file: '.github/logo.png',
-        contents,
-      });
-    expect(scan(png(pngChunk('PLTE', Buffer.from(`\n${secret}\n`))))).toEqual([
+  const scanPicture = (contents: Buffer): string[] =>
+    findPictureFindings({
+      gitleaks: resolveGitleaksBinary(),
+      config: CONFIG,
+      file: '.github/logo.png',
+      contents,
+    });
+
+  it('reports a secret written as raw bytes in an accepted PNG', () => {
+    expect(scanPicture(png(pngChunk('PLTE', Buffer.from(`\n${secret}\n`))))).toEqual([
       '.github/logo.png holds a github-pat finding in its raw bytes, which gitleaks skips by its name. Remove the secret from the image',
     ]);
-    expect(scan(png())).toEqual([]);
+  });
+
+  it('passes an accepted PNG whose raw bytes hold no secret', () => {
+    expect(scanPicture(png())).toEqual([]);
+  });
+
+  it('sends only picture-only PNGs to the raw byte scan', () => {
+    const contents = new Map([
+      ['plain.png', png()],
+      ['tagged.png', png(pngChunk('tEXt', Buffer.from('a\0b')))],
+      ['broken.png', Buffer.concat([png(), Buffer.from('x')])],
+      ['icon.svg', Buffer.from('<svg></svg>')],
+    ]);
+    expect(
+      unreadPictures([...contents.keys()], (file) => contents.get(file) ?? Buffer.alloc(0)),
+    ).toEqual(['plain.png']);
   });
 
   it('reports a secret in the lockfile that the default allowlist would hide', () => {

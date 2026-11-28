@@ -194,26 +194,26 @@ export function findPictureFindings({
   );
 }
 
-const acceptedPictures = (unread: readonly string[], read: (file: string) => Buffer): string[] =>
-  unread.filter((file) => {
-    const contents = pngContents(read(file));
-    return contents.kind === 'png' && contents.otherChunks.length === 0;
-  });
+export const unreadPictures = (
+  unread: readonly string[],
+  read: (file: string) => Buffer,
+): string[] => unread.filter((file) => pngContents(read(file)).kind === 'picture-only');
 
-const pictureChunkList = `${pictureChunks.slice(0, -1).join(', ')} and ${pictureChunks.at(-1)}`;
+const listed = (items: readonly string[]): string =>
+  items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
 
 function unreadProblems(file: string, read: (file: string) => Buffer): string[] {
   const contents = pngContents(read(file));
   switch (contents.kind) {
-    case 'png':
-      return contents.otherChunks.length === 0
-        ? []
-        : [
-            `${file} is a PNG that gitleaks does not read, and its ${contents.otherChunks.join(', ')} chunks can hold text that no scan sees. Keep only its ${pictureChunkList} chunks, for example by exporting the image again without metadata`,
-          ];
+    case 'picture-only':
+      return [];
+    case 'other-chunks':
+      return [
+        `${file} is a PNG that gitleaks does not read, and its ${listed(contents.chunks)} chunks can hold text that no scan sees. Keep only its ${listed(pictureChunks)} chunks, for example by exporting the image again without metadata`,
+      ];
     case 'malformed':
       return [
-        `${file} starts like a PNG that gitleaks does not read, but its chunks do not end cleanly at IEND with valid checksums, so bytes in it can hide from every scan. Export the image again as a plain PNG`,
+        `${file} starts like a PNG that gitleaks does not read, but its chunks do not form a plain PNG with one 13-byte IHDR first, four-letter types, valid checksums and an empty IEND at the end, so bytes in it can hide from every scan. Export the image again as a plain PNG`,
       ];
     case 'not-png':
       return [
@@ -272,7 +272,7 @@ function main(): number {
     contents: read('pnpm-lock.yaml'),
   });
   for (const problem of lockfileProblems) process.stderr.write(`${problem}.\n`);
-  const pictureProblems = acceptedPictures(unread, read).flatMap((file) =>
+  const pictureProblems = unreadPictures(unread, read).flatMap((file) =>
     findPictureFindings({ gitleaks, config, file, contents: read(file) }),
   );
   for (const problem of pictureProblems) process.stderr.write(`${problem}.\n`);
