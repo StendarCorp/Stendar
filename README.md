@@ -1,4 +1,4 @@
-<p align="center"><img src="https://raw.githubusercontent.com/StendarCorp/Stendar/main/docs/public/stendar-logo.png" alt="Stendar logo" width="120"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/StendarCorp/Stendar/main/.github/stendar-logo.png" alt="Stendar logo" width="120"></p>
 
 # Stendar
 
