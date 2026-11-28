@@ -83,30 +83,36 @@ describe('idempotency key schema', () => {
     );
   });
 
-  it('finds no product source that filters a query on the operation contract digest, so every idempotency lookup matches its key', () => {
+  it('finds no workspace package source that compares the operation contract digest in a query, so every idempotency lookup matches its key', () => {
     const repository = path.resolve(import.meta.dirname, '../../../..');
-    const packageSources = (group: string): readonly string[] =>
-      readdirSync(path.join(repository, group), { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => path.join(group, entry.name, 'src'))
-        .filter((root) => existsSync(path.join(repository, root)));
-    const productRoots = [
-      'control/src',
-      'apps/local-runtime/src',
-      ...packageSources('harness'),
-      ...packageSources('features'),
-    ];
-    const filtering = productRoots.flatMap((root) =>
+    const workspace = readFileSync(path.join(repository, 'pnpm-workspace.yaml'), 'utf8');
+    const packagePatterns = workspace
+      .slice(workspace.indexOf('packages:'), workspace.indexOf('\ncatalog:'))
+      .split('\n')
+      .flatMap((line) => /^\s+-\s+'([^']+)'$/u.exec(line)?.slice(1) ?? []);
+    const packageRoots = packagePatterns.flatMap((pattern) =>
+      pattern.endsWith('/*')
+        ? readdirSync(path.join(repository, pattern.slice(0, -2)), { withFileTypes: true })
+            .filter((entry) => entry.isDirectory())
+            .map((entry) => path.join(pattern.slice(0, -2), entry.name))
+        : [pattern],
+    );
+    const sourceRoots = packageRoots
+      .map((root) => path.join(root, 'src'))
+      .filter((root) => existsSync(path.join(repository, root)));
+    const digestComparison =
+      /operation_contract_digest\s*(!=(?!=)|<>|==?(?!=)|\bIS\b|\bIN\b|\bLIKE\b|\bGLOB\b)/iu;
+    const filtering = sourceRoots.flatMap((root) =>
       readdirSync(path.join(repository, root), { recursive: true, encoding: 'utf8' })
         .map((entry) => path.join(root, entry))
         .filter(
           (file) =>
-            file.endsWith('.ts') &&
-            /operation_contract_digest\s*(=|IN\b)/u.test(
-              readFileSync(path.join(repository, file), 'utf8'),
-            ),
+            /\.[cm]?tsx?$/u.test(file) &&
+            digestComparison.test(readFileSync(path.join(repository, file), 'utf8')),
         ),
     );
+    const storeRoots = ['control/src', 'harness/connections/src'];
+    expect(sourceRoots.filter((root) => storeRoots.includes(root))).toEqual(storeRoots);
     expect(filtering).toEqual([]);
   });
 });
