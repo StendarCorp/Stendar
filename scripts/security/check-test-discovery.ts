@@ -279,7 +279,8 @@ function requiredArgument(index: number): string {
 }
 
 function typecheckProject(command: string): string {
-  const args = tokens(command);
+  const split = posixWords(command);
+  const args: readonly string[] = split.kind === 'words' ? split.words : [];
   const flag = args.findIndex((argument) => argument === '-p' || argument === '--project');
   const project = flag === -1 ? 'tsconfig.json' : args[flag + 1];
   const options = args.filter((_, index) => index > 0 && index !== flag && index !== flag + 1);
