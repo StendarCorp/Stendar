@@ -10,6 +10,7 @@ import {
   readlinkSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -24,7 +25,12 @@ import {
   setupReleaseRecordPath,
   setupReleaseRecordText,
 } from '@stendar/control/lifecycle';
+import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
+import {
+  SEED_SETTING,
+  propertyRunParameters,
+} from '../../../control/tests/support/property-runs.js';
 import cliPackage from '../package.json' with { type: 'json' };
 import type { HostFacts } from '../src/integration/host-platform.js';
 import { acquireComposedDaemonStartLock } from '../src/integration/child-env.js';
@@ -715,10 +721,7 @@ const agentComputerHome = async () => {
   rmSync(installed.state, { recursive: true });
   mkdirSync(state, { recursive: true, mode: 0o700 });
   writeFileSync(path.join(state, 'product.sqlite'), 'state\n');
-  writeFileSync(
-    installationProfileRecordPath(installed.config),
-    installationProfileRecordText({ profile: 'agent-computer', stateDirectory: state }),
-  );
+  recordAgentComputerProfile(installed.config, state);
   writeFileSync(
     setupReleaseRecordPath(installed.config),
     setupReleaseRecordText({ release: installed.release.version, stateDirectory: state }),
@@ -2057,4 +2060,368 @@ describe('setup in an installed release', () => {
     expect(lines[0]).toBe(licenseLine(release.root));
     expect(lines.indexOf('instanceIdleTimeout=-1')).toBeGreaterThan(0);
   });
+});
+
+const spotBases = [
+  'outside',
+  'data',
+  'beside-current',
+  'beside-releases',
+  'release',
+  'current',
+  'release-link-out',
+  'current-link-out',
+  'link-to-current',
+  'link-to-release',
+  'link-to-outside',
+  'current-hard-link-outside',
+  'current-hard-link-in-data',
+  'climb-from-release',
+] as const;
+
+interface Spot {
+  readonly base: (typeof spotBases)[number];
+  readonly tail: readonly string[];
+  readonly trailingSlash: boolean;
+  readonly present: boolean;
+}
+
+type DirectoryChoice =
+  | { readonly kind: 'default' }
+  | { readonly kind: 'variable' | 'xdg' | 'profile-record'; readonly spot: Spot }
+  | { readonly kind: 'relative-xdg' }
+  | { readonly kind: 'invalid'; readonly value: string };
+
+type SecretChoice =
+  | { readonly kind: 'default' }
+  | { readonly kind: 'absolute' | 'relative'; readonly spot: Spot };
+
+interface KeptLayout {
+  readonly state: DirectoryChoice;
+  readonly config: DirectoryChoice;
+  readonly secret: SecretChoice;
+}
+
+const spot: fc.Arbitrary<Spot> = fc.record({
+  base: fc.constantFrom(...spotBases),
+  tail: fc.array(fc.constantFrom('kept', 'nested'), { maxLength: 2 }),
+  trailingSlash: fc.boolean(),
+  present: fc.boolean(),
+});
+
+const validDirectoryChoice = (kinds: readonly ('variable' | 'xdg' | 'profile-record')[]) =>
+  fc.oneof(
+    { arbitrary: fc.constant<DirectoryChoice>({ kind: 'default' }), weight: 1 },
+    { arbitrary: fc.record({ kind: fc.constantFrom(...kinds), spot }), weight: 3 },
+  );
+
+const invalidDirectoryChoice: fc.Arbitrary<DirectoryChoice> = fc.oneof(
+  fc.constant<DirectoryChoice>({ kind: 'relative-xdg' }),
+  fc.record({
+    kind: fc.constant('invalid' as const),
+    value: fc.constantFrom('relative/path', ' /leading-space'),
+  }),
+);
+
+const secretChoice: fc.Arbitrary<SecretChoice> = fc.oneof(
+  fc.constant<SecretChoice>({ kind: 'default' }),
+  fc.record({ kind: fc.constantFrom('absolute', 'relative'), spot }),
+);
+
+const validKeptLayout: fc.Arbitrary<KeptLayout> = fc.record({
+  state: validDirectoryChoice(['variable', 'xdg', 'profile-record']),
+  config: validDirectoryChoice(['variable', 'xdg']),
+  secret: secretChoice,
+});
+
+const invalidKeptLayout: fc.Arbitrary<KeptLayout> = fc.oneof(
+  fc.record({
+    state: invalidDirectoryChoice,
+    config: fc.oneof(validDirectoryChoice(['variable', 'xdg']), invalidDirectoryChoice),
+    secret: secretChoice,
+  }),
+  fc.record({
+    state: validDirectoryChoice(['variable', 'xdg', 'profile-record']),
+    config: invalidDirectoryChoice,
+    secret: secretChoice,
+  }),
+);
+
+const withoutTrailingSlash = (location: string): string => location.replace(/\/+$/u, '');
+
+const keptFileOf = (directory: string): string => `${withoutTrailingSlash(directory)}/kept.txt`;
+
+const madeDirectories = (location: string): boolean => {
+  let prefix = '';
+  for (const name of location.split('/').filter((part) => part !== '')) {
+    prefix = `${prefix}/${name}`;
+    const info = statSync(prefix, { throwIfNoEntry: false });
+    if (info !== undefined && !info.isDirectory()) return false;
+    if (info === undefined) {
+      try {
+        mkdirSync(prefix);
+      } catch {
+        return false;
+      }
+    }
+  }
+  return true;
+};
+
+const leadOf = (location: string): string => {
+  const parts = location.split('/').filter((part) => part !== '');
+  let prefix = '';
+  let reached = { depth: 0, dev: statSync('/').dev, ino: statSync('/').ino };
+  for (const [index, name] of parts.entries()) {
+    prefix = `${prefix}/${name}`;
+    const info = statSync(prefix, { throwIfNoEntry: false });
+    if (info === undefined) break;
+    reached = { depth: index + 1, dev: info.dev, ino: info.ino };
+  }
+  if (reached.depth < parts.length) return JSON.stringify(reached);
+  const keptFile = statSync(location).isDirectory() ? keptFileOf(location) : location;
+  return JSON.stringify({
+    ...reached,
+    mark: existsSync(keptFile) ? readFileSync(keptFile, 'utf8') : undefined,
+  });
+};
+
+const recordAgentComputerProfile = (config: string, stateDirectory: string): void => {
+  writeFileSync(
+    installationProfileRecordPath(config),
+    installationProfileRecordText({ profile: 'agent-computer', stateDirectory }),
+  );
+};
+
+const keptLayoutHome = async (kept: KeptLayout) => {
+  const installed = await installedHome();
+  const { root, home, paths, release } = installed;
+  const inRelease = path.join(paths.releases, release.version);
+  for (const directory of ['outside', 'outside-linked', 'links']) {
+    mkdirSync(path.join(root, directory));
+  }
+  for (const name of ['current-notes', 'releases-notes']) mkdirSync(path.join(paths.data, name));
+  symlinkSync(path.join(root, 'outside-linked'), path.join(inRelease, 'out'));
+  symlinkSync(paths.current, path.join(root, 'links', 'to-current'));
+  symlinkSync(inRelease, path.join(root, 'links', 'to-release'));
+  symlinkSync(path.join(root, 'outside'), path.join(root, 'links', 'to-outside'));
+  symlinkSync(path.join(inRelease, 'lib', 'cli'), path.join(root, 'links', 'into-lib'));
+  const dataCopy = path.join(root, 'data-copy');
+  mkdirSync(path.join(dataCopy, 'releases', release.version), { recursive: true });
+  linkSync(paths.current, path.join(dataCopy, 'current-hard-link'));
+  linkSync(paths.current, path.join(paths.data, 'current-hard-link'));
+  const bases: Record<Spot['base'], string> = {
+    outside: path.join(root, 'outside'),
+    data: paths.data,
+    'beside-current': path.join(paths.data, 'current-notes'),
+    'beside-releases': path.join(paths.data, 'releases-notes'),
+    release: inRelease,
+    current: paths.current,
+    'release-link-out': path.join(inRelease, 'out'),
+    'current-link-out': path.join(paths.current, 'out'),
+    'link-to-current': path.join(root, 'links', 'to-current'),
+    'link-to-release': path.join(root, 'links', 'to-release'),
+    'link-to-outside': path.join(root, 'links', 'to-outside'),
+    'current-hard-link-outside': path.join(dataCopy, 'current-hard-link'),
+    'current-hard-link-in-data': path.join(paths.data, 'current-hard-link'),
+    'climb-from-release': `${path.join(root, 'links', 'into-lib')}/..`,
+  };
+  const spotPath = (place: Spot): string =>
+    `${bases[place.base]}${place.tail.map((name) => `/${name}`).join('')}${place.trailingSlash ? '/' : ''}`;
+  const env = baseEnv(home);
+  const keep = (location: string, wanted: boolean, mark: string): void => {
+    if (wanted && madeDirectories(location)) {
+      writeFileSync(keptFileOf(location), mark);
+      writeFileSync(`${withoutTrailingSlash(location)}/beside-kept.txt`, mark);
+    }
+  };
+  const directory = (
+    choice: DirectoryChoice,
+    variables: { readonly override: string; readonly xdg: string },
+    fallback: string,
+  ): string | undefined => {
+    switch (choice.kind) {
+      case 'default':
+        return fallback;
+      case 'relative-xdg':
+        env[variables.xdg] = 'relative/xdg';
+        return fallback;
+      case 'invalid':
+        env[variables.override] = choice.value;
+        return undefined;
+      case 'xdg': {
+        env[variables.xdg] = spotPath(choice.spot);
+        const location = path.join(spotPath(choice.spot), 'stendar');
+        keep(location, choice.spot.present, variables.override);
+        return location;
+      }
+      case 'variable':
+      case 'profile-record': {
+        const location =
+          choice.kind === 'variable'
+            ? spotPath(choice.spot)
+            : path.normalize(spotPath(choice.spot));
+        if (choice.kind === 'variable') env[variables.override] = location;
+        keep(location, choice.spot.present, variables.override);
+        return location;
+      }
+    }
+  };
+  const config = directory(
+    kept.config,
+    { override: 'STENDAR_LOCAL_RUNTIME_CONFIG_DIR', xdg: 'XDG_CONFIG_HOME' },
+    installed.config,
+  );
+  const state = directory(
+    kept.state,
+    { override: 'STENDAR_LOCAL_RUNTIME_STATE_DIR', xdg: 'XDG_STATE_HOME' },
+    installed.state,
+  );
+  if (state !== undefined && kept.state.kind === 'profile-record') {
+    if (
+      config !== undefined &&
+      existsSync(config) &&
+      madeDirectories(path.dirname(installationProfileRecordPath(config)))
+    ) {
+      recordAgentComputerProfile(config, state);
+    } else {
+      env.STENDAR_LOCAL_RUNTIME_STATE_DIR = state;
+    }
+  }
+  const secret = (): string | undefined => {
+    if (kept.secret.kind === 'default') {
+      return config === undefined ? undefined : path.join(config, 'secrets.enc.json');
+    }
+    const target = path.join(withoutTrailingSlash(spotPath(kept.secret.spot)), 'secrets.enc.json');
+    const realState =
+      state !== undefined && existsSync(state) ? realpathSync.native(state) : undefined;
+    const value =
+      kept.secret.kind === 'absolute'
+        ? target
+        : realState === undefined
+          ? undefined
+          : path.relative(realState, target);
+    if (value === undefined) return undefined;
+    env.STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE = value;
+    const location = path.resolve(realState ?? path.sep, value);
+    if (kept.secret.spot.present && madeDirectories(path.dirname(location))) {
+      writeFileSync(location, 'secret file\n');
+    }
+    return location;
+  };
+  const secretFile = secret();
+  return {
+    root,
+    paths,
+    release,
+    env,
+    keptPaths: [state, config, secretFile].filter((location) => location !== undefined),
+  };
+};
+
+const keptPathsThatDependOnProgramFiles = async (kept: KeptLayout): Promise<readonly number[]> => {
+  const shadow = await keptLayoutHome(kept);
+  try {
+    const before = shadow.keptPaths.map(leadOf);
+    removeProgramFiles(shadow.paths);
+    return shadow.keptPaths.flatMap((location, index) =>
+      leadOf(location) === before[index] ? [] : [index],
+    );
+  } finally {
+    rmSync(shadow.root, { recursive: true, force: true });
+  }
+};
+
+const keptTree = (location: string, data: string): string[] => {
+  const real = realpathSync.native(location);
+  const holdsProgramFiles = real === realpathSync.native(data);
+  return treeSnapshot(real).filter(
+    (entry) =>
+      !holdsProgramFiles ||
+      !['current', 'releases'].some(
+        (name) => entry === name || entry.startsWith(`${name} `) || entry.startsWith(`${name}/`),
+      ),
+  );
+};
+
+const keptLayoutRuns = propertyRunParameters(process.env[SEED_SETTING], {
+  seeded: 80,
+  random: 80,
+});
+
+const invalidLayoutRuns = propertyRunParameters(process.env[SEED_SETTING], {
+  seeded: 30,
+  random: 30,
+});
+
+describe.each([
+  ['uninstall', 'uninstall-refused'],
+  ['install', 'install-refused'],
+] as const)('stendar %s over generated layouts of kept data', (command, refusedKind) => {
+  const runCommand = (subject: Awaited<ReturnType<typeof keptLayoutHome>>) =>
+    run([command], {
+      env: subject.env,
+      ...(command === 'install' ? { release: subject.release } : {}),
+    });
+
+  it('refuses for data inside the program exactly when removing the program files would change where a kept path leads, names that path, and otherwise leaves every kept path leading to the same files', async () => {
+    await fc.assert(
+      fc.asyncProperty(validKeptLayout, async (kept) => {
+        const dependent = await keptPathsThatDependOnProgramFiles(kept);
+        const subject = await keptLayoutHome(kept);
+        try {
+          const workspaceBefore = treeSnapshot(subject.root);
+          const existing = subject.keptPaths.filter((location) => existsSync(location));
+          const leadsBefore = existing.map(leadOf);
+          const treesBefore = existing.map((location) =>
+            statSync(location).isDirectory() ? keptTree(location, subject.paths.data) : [],
+          );
+          const outcome = await runCommand(subject);
+          if (outcome.code === 0) {
+            expect(existing.map(leadOf)).toEqual(leadsBefore);
+            expect(
+              existing.map((location) =>
+                statSync(location).isDirectory() ? keptTree(location, subject.paths.data) : [],
+              ),
+            ).toEqual(treesBefore);
+          } else {
+            expect(treeSnapshot(subject.root)).toEqual(workspaceBefore);
+          }
+          const refusedForProgramData =
+            outcome.result?.kind === refusedKind && outcome.result.reason === 'data-inside-program';
+          expect(refusedForProgramData, outcome.stderr).toBe(dependent.length > 0);
+          if (refusedForProgramData) {
+            expect(dependent.map((index) => subject.keptPaths[index])).toContain(
+              outcome.result?.path,
+            );
+          } else if (command === 'uninstall' || outcome.result?.reason !== 'kept-data-unknown') {
+            expect(outcome.code, outcome.stderr).toBe(0);
+          }
+        } finally {
+          rmSync(subject.root, { recursive: true, force: true });
+        }
+      }),
+      keptLayoutRuns,
+    );
+  }, 300_000);
+
+  it('fails on an invalid path override and changes nothing', async () => {
+    await fc.assert(
+      fc.asyncProperty(invalidKeptLayout, async (kept) => {
+        const subject = await keptLayoutHome(kept);
+        try {
+          const workspaceBefore = treeSnapshot(subject.root);
+          const outcome = await runCommand(subject);
+          expect(outcome.result).toEqual({
+            kind: 'command-failed',
+            code: 'INVALID_INSTALLATION_PATHS',
+          });
+          expect(treeSnapshot(subject.root)).toEqual(workspaceBefore);
+        } finally {
+          rmSync(subject.root, { recursive: true, force: true });
+        }
+      }),
+      invalidLayoutRuns,
+    );
+  }, 300_000);
 });

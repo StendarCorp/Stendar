@@ -352,13 +352,13 @@ jobs:
         with:
           node-version-file: .nvmrc
 
-      - name: Check the money-moving model changed with the code it describes
+      - name: Check each formal model changed with the code it describes
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node formal/drift.ts "$BASE_SHA" "$HEAD_SHA"
 
-      - name: Model-check money-moving actions when the model or modelled code changed
+      - name: Model-check each formal model whose model or modelled code changed
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}

@@ -2,8 +2,8 @@ import diagnostics from 'node:diagnostics_channel';
 import { Socket } from 'node:net';
 import { ConsoleLogger } from '@stendar/core';
 import {
+  encodePairingProof,
   encodePhoneMessage,
-  encodeTerminalCodeEntry,
   PAIRED_PHONE_PROTOCOL_VERSION,
   pairedPhonePrologue,
   parsePairingLink,
@@ -17,7 +17,9 @@ import {
   StaticKey,
   initiateHandshake,
   initiatePairingHandshake,
+  offerCode,
   x25519PublicKey,
+  type CodeConfirmation,
   type Session,
 } from '@stendar/relay-channel';
 import {
@@ -204,6 +206,9 @@ export interface PairingPhone {
   readonly nextMessage: () => Promise<RuntimeMessage | { readonly kind: 'unreadable' }>;
   readonly sendSealed: (text: string) => Promise<void>;
   readonly enterCode: (code: string) => Promise<void>;
+  readonly daemonConfirmed: (
+    assignment: RuntimeMessage | { readonly kind: 'unreadable' },
+  ) => Promise<boolean>;
 }
 
 const sealedSender =
@@ -272,20 +277,45 @@ export const pairPhone = async (
   registered.socket.send(established.frame);
   const { session } = established;
   const sendSealed = sealedSender(registered.socket, session);
+  const held: (RuntimeMessage | { readonly kind: 'unreadable' })[] = [];
+  let confirmation: CodeConfirmation | null = null;
+  const nextMessage = () => held.shift() ?? receiveMessage(registered.socket, session);
   return {
     code,
     staticKey,
     socket: registered.socket,
-    nextMessage: () => receiveMessage(registered.socket, session),
+    nextMessage: () => Promise.resolve(nextMessage()),
     sendSealed,
-    enterCode: (entered) =>
-      sendSealed(
-        encodeTerminalCodeEntry({
+    enterCode: async (entered) => {
+      const offer = await offerCode({ code: entered, binding: session.binding });
+      await sendSealed(
+        encodePairingProof({
           version: PAIRED_PHONE_PROTOCOL_VERSION,
-          type: 'terminal-code',
-          code: entered,
+          type: 'code-share',
+          share: offer.share,
         }),
-      ),
+      );
+      const answer = await nextMessage();
+      if (!('type' in answer) || answer.type !== 'code-answer') {
+        held.push(answer);
+        return;
+      }
+      const confirmed = await offer.confirm(answer.share);
+      if (confirmed.kind !== 'confirmation') throw new Error('the daemon sent an invalid share');
+      confirmation = confirmed;
+      await sendSealed(
+        encodePairingProof({
+          version: PAIRED_PHONE_PROTOCOL_VERSION,
+          type: 'code-confirmation',
+          tag: confirmed.tag,
+        }),
+      );
+    },
+    daemonConfirmed: async (assignment) =>
+      'type' in assignment &&
+      assignment.type === 'mailbox-assignment' &&
+      confirmation !== null &&
+      confirmation.answerConfirms(assignment.confirmation),
   };
 };
 
