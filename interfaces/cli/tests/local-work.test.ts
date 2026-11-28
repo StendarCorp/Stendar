@@ -3,9 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { LocalWorkFailed, localWork } from '../src/integration/local-work.js';
 
 const failureOf = (rejection: unknown) =>
-  Effect.runPromise(
-    Effect.flip(localWork('Reading the record', () => Promise.reject<never>(rejection))),
-  );
+  Effect.runPromise(Effect.flip(localWork('Reading the record', () => Promise.reject(rejection))));
 
 describe('local work that fails', () => {
   it('names the step and the reason of a rejected error, keeping the cause', async () => {

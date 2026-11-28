@@ -17,6 +17,7 @@ import { Readable, Writable } from 'node:stream';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import cliPackage from '../package.json' with { type: 'json' };
+import { SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
 import type { HostFacts } from '../src/integration/host-platform.js';
 import {
   runIntegrationArgv,
@@ -725,7 +726,7 @@ describe('the unlock source that setup prepares', () => {
     expect(reused.asked()).toBe(0);
   });
 
-  it('refuses and keeps the sealed key of existing custody when systemd-creds cannot open it', async () => {
+  it('refuses and keeps the sealed key and the custody record when systemd-creds cannot open the key', async () => {
     const system = installedSystem();
     sealUnlockKey(system);
     writeFileSync(path.join(system.paths.configDirectory, 'custody.json'), '{}\n');
@@ -772,10 +773,11 @@ describe('the unlock source that setup prepares', () => {
     );
 
     if (!('message' in plan)) throw new Error('expected a refusal');
-    expect(plan.message).not.toContain(system.paths.stateDirectory);
-    expect(plan.message).not.toContain(system.paths.configDirectory);
-    expect(plan.message).not.toContain('uninstall');
-    expect(plan.message).toContain('Move to a new build');
+    const advice = plan.message.slice(plan.message.indexOf('To start over'));
+    expect(advice).toMatch(/^To start over.*Move to a new build/u);
+    expect(advice).not.toMatch(/\b(?:delete|remove|rm|wipe|erase)\b/iu);
+    expect(plan.message).not.toContain(SYSTEM_INSTALLATION.stateDirectory);
+    expect(plan.message).not.toContain(SYSTEM_INSTALLATION.configDirectory);
   });
 
   it('keeps the passphrase source of existing custody without asking again', async () => {

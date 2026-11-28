@@ -125,22 +125,23 @@ Stopping never waits for an approval. Obtain the authority to stop once, right a
 
 `sudo stendar install --system` refuses to install a newer or an older build over the installed one. A new build is a fresh install with fresh data, as [Move to a new alpha build](/getting-started/installation/#move-to-a-new-alpha-build) explains.
 
-1. Settle or cancel any open Coinbase orders, and wait for any action you started to finish.
+1. Settle or cancel any open Coinbase orders, and wait for any action you started to finish. If setup refused because systemd-creds cannot open the sealed unlock key, Stendar cannot reach that custody, so cancel open orders and check balances on Coinbase itself.
 2. Uninstall the old build. This stops and disables the service:
 
    ```sh
    sudo stendar uninstall --system
    ```
 
-3. Move the old data aside, with the sealed unlock key, so the new build starts fresh and you keep the old files until you no longer need them:
+3. Move the old data aside, with the sealed unlock key, so the new build starts fresh and you keep the old files until you no longer need them. Each move gets a suffix with the current time, so a later move never lands on an earlier one:
 
    ```sh
-   sudo mv /etc/stendar /etc/stendar-old
-   sudo mv /var/lib/stendar /var/lib/stendar-old
-   sudo mv /etc/credstore.encrypted/stendar.unlock-key /etc/credstore.encrypted/stendar.unlock-key-old
+   old=old-$(date -u +%Y%m%dT%H%M%SZ)
+   sudo mv /etc/stendar "/etc/stendar-$old"
+   sudo mv /var/lib/stendar "/var/lib/stendar-$old"
+   sudo mv /etc/credstore.encrypted/stendar.unlock-key "/etc/credstore.encrypted/stendar.unlock-key-$old"
    ```
 
-   Skip the last line when the service waited for a passphrase, since there is no sealed key.
+   Skip the last move when the service waited for a passphrase, since there is no sealed key. The old Coinbase API key stays live while you keep the old files. Revoke it at Coinbase when you no longer need them.
 
 4. Install and set up the new build as in [Install and set up](#install-and-set-up), then run `sudo stendar mcp setup` again for each agent account, because the new install issues new credentials.
 
