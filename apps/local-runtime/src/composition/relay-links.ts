@@ -144,6 +144,7 @@ export interface RelayLinksDependencies {
   readonly transport: RelayTransport;
   readonly loadStaticKey: () => Effect.Effect<CryptoKey, ResourceUnavailable>;
   readonly now: () => number;
+  readonly monotonicNow: () => number;
   readonly logWarning: (message: string) => void;
   readonly sleep?: (milliseconds: number) => Effect.Effect<void>;
   readonly random?: () => number;
@@ -357,7 +358,7 @@ const refusalCode = (refusal: PhoneRefusal): PairedPhoneErrorCode => {
 };
 
 export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks => {
-  const { programs, transport, now, logWarning } = dependencies;
+  const { programs, transport, now, monotonicNow, logWarning } = dependencies;
   const sleep = dependencies.sleep ?? ((milliseconds: number) => Effect.sleep(milliseconds));
   const random = dependencies.random ?? Math.random;
   const randomBytes = dependencies.randomBytes ?? nodeRandomBytes;
@@ -965,12 +966,15 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
     return Effect.as(startLink(phone.link), phone);
   };
 
-  const endPairing = (pairing: Pairing, reason: RelayPairingEndReason): void => {
+  const endPairing = (pairing: Pairing, reason: RelayPairingEndReason): boolean => {
     const current = pairing.state.current();
-    if (terminal(current) || !pairing.state.advance(current, { kind: 'ended', reason })) return;
+    if (terminal(current) || !pairing.state.advance(current, { kind: 'ended', reason })) {
+      return false;
+    }
     pairing.cancelExpiry();
     closeLink(pairing.link);
     pairing.link = null;
+    return true;
   };
 
   const expireIfDue = (pairing: Pairing): void => {
@@ -985,7 +989,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
   ): Effect.Effect<void> =>
     Effect.uninterruptible(
       Effect.gen(function* () {
-        endPairing(pairing, reason);
+        if (!endPairing(pairing, reason)) return;
         yield* programs
           .recordPairingAudit({
             humanId: pairing.humanId,
@@ -1023,8 +1027,19 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
     locked(
       Effect.gen(function* () {
         endPairing(pairing, 'failed');
-        yield* programs.revokePhone({ humanId: pairing.humanId, channelId });
-        closePhoneLink(channelId);
+        yield* programs.revokePhone({ humanId: pairing.humanId, channelId }).pipe(
+          Effect.tapError(() =>
+            Effect.sync(() => {
+              const current = pairing.state.current();
+              pairing.state.advance(current, { kind: 'ended', reason: 'phone_kept' });
+            }),
+          ),
+          Effect.ensuring(
+            Effect.sync(() => {
+              closePhoneLink(channelId);
+            }),
+          ),
+        );
       }),
     );
 
@@ -1169,7 +1184,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
     frame: Uint8Array,
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
-      if (now() - pairing.terminalReadAt > RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS) {
+      if (monotonicNow() - pairing.terminalReadAt > RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS) {
         yield* endAudited(pairing, 'cancelled');
         return;
       }
@@ -1252,7 +1267,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
           }
           const awaiting: PairingState = {
             kind: 'awaiting_code',
-            session: candidate.confirm(),
+            session: candidate.session(),
             initiatorKey: candidate.initiatorKey,
             shown: { code: newTerminalCode(), attemptsLeft: TERMINAL_CODE_ATTEMPTS },
           };
@@ -1335,7 +1350,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
           name,
           expiresAt,
           state: pairingStateCell({ kind: 'waiting', responder: minted.responder }),
-          terminalReadAt: now(),
+          terminalReadAt: monotonicNow(),
           link: null,
           cancelExpiry: () => {},
         };
@@ -1462,7 +1477,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
       Effect.sync(() => {
         const pairing = ownPairing(humanId, pairingId);
         if (pairing === null) return { kind: 'unknown' as const };
-        pairing.terminalReadAt = now();
+        pairing.terminalReadAt = monotonicNow();
         expireIfDue(pairing);
         return pairingView(pairing);
       }),
@@ -1471,8 +1486,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         const pairing = ownPairing(humanId, pairingId);
         if (pairing === null) return { kind: 'unknown' as const };
         expireIfDue(pairing);
-        if (terminal(pairing.state.current())) return { kind: 'not_open' as const };
-        endPairing(pairing, 'cancelled');
+        if (!endPairing(pairing, 'cancelled')) return { kind: 'not_open' as const };
         yield* programs.recordPairingAudit({
           humanId,
           event: 'cancelled',

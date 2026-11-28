@@ -289,6 +289,8 @@ const TerminalCodeEntrySchema = z.strictObject({
   code: TerminalCodeSchema,
 });
 export type TerminalCodeEntry = z.infer<typeof TerminalCodeEntrySchema>;
+export const TERMINAL_CODE_ENTRY_TYPE: TerminalCodeEntry['type'] =
+  TerminalCodeEntrySchema.shape.type.value;
 
 export const encodeTerminalCodeEntry = (entry: TerminalCodeEntry): string =>
   JSON.stringify(TerminalCodeEntrySchema.parse(entry));

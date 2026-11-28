@@ -21,6 +21,7 @@ import {
   type MessagingChannelId,
   type MessagingDecisionSettings,
   type PairedPhoneName,
+  type RelayPairingView,
 } from '@stendar/control/authority/messaging';
 import {
   TERMINAL_CODE_ATTEMPTS,
@@ -405,10 +406,10 @@ type FollowedPairing =
   | { readonly kind: 'ended'; readonly result: RecordValue }
   | { readonly kind: 'expired' };
 
-interface ShownCode {
-  readonly code: string;
-  readonly attemptsLeft: number;
-}
+type ShownCode = Pick<
+  Extract<RelayPairingView, { readonly kind: 'awaiting_code' }>,
+  'code' | 'attemptsLeft'
+>;
 
 const codeOf = (
   read: RecordValue,
@@ -428,9 +429,8 @@ const showCode = (runtime: RelayRuntime, shown: ShownCode, before: ShownCode | u
     runtime.stderr.write(
       `The phone connected. Type this code on the phone: ${shown.code.slice(0, 3)} ${shown.code.slice(3)}\nPairing ends after ${TERMINAL_CODE_ATTEMPTS} wrong codes.\n`,
     );
-    return;
   }
-  if (shown.attemptsLeft < before.attemptsLeft) {
+  if (shown.attemptsLeft < (before?.attemptsLeft ?? TERMINAL_CODE_ATTEMPTS)) {
     runtime.stderr.write(
       `The phone sent a wrong code, ${tries(shown.attemptsLeft)}. If you did not type it, press Ctrl+C. Stendar stops taking codes for this pairing within ${String(RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS / 1000)} seconds of this command stopping.\n`,
     );
@@ -513,6 +513,11 @@ const pair = (
             ? { kind: 'pairing-ended', pairingId, reason: followed.result.reason }
             : followed.result,
         );
+        if (followed.result.reason === 'phone_kept') {
+          runtime.stderr.write(
+            'The pairing failed after Stendar stored the phone, and Stendar could not remove it. Run `stendar relay devices list` and revoke the phone it lists.\n',
+          );
+        }
         return rejectedExitCode;
       case 'paired':
         line(runtime, { kind: 'paired', channelId: followed.channelId });

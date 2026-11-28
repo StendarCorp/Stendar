@@ -1592,6 +1592,7 @@ export const productionDaemon = (
       transport: input.relayTransport ?? webSocketRelayTransport,
       loadStaticKey: () => custody.relayStaticKey(),
       now: () => Effect.runSyncWith(relayContext)(clocks.disclosed.wallClockNow()),
+      monotonicNow: () => Effect.runSyncWith(relayContext)(clocks.disclosed.monotonicNow()),
       logWarning: (message) => {
         Effect.runForkWith(relayContext)(Effect.logWarning(message));
       },

@@ -287,14 +287,14 @@ const playDishonestInitiator = async (keys: {
 };
 
 describe('pairing a phone with the daemon', () => {
-  it('shows the phone static key on the daemon side and opens the session only on confirmation', async () => {
+  it('shows the phone static key on the daemon side and gives a session that opens what the phone sealed', async () => {
     const phone = await StaticKey.generate();
     const daemon = await showPairingCode();
 
     const { phoneSide, candidate } = await runPairing({ phone, ...daemon });
 
     expect(candidate.initiatorKey).toEqual(phone.publicKey);
-    const session = candidate.confirm();
+    const session = candidate.session();
     expect(await openText(session, await seal(phoneSide.session, 'paired'))).toBe('paired');
   });
 

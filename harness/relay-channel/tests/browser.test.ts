@@ -159,7 +159,7 @@ describe('the relay channel in headless Chrome', () => {
     const { page, origin } = await openChromePage();
     await page.navigate(`${origin}/`);
     const { phoneSide, candidate } = await pairPageWithDaemon(page);
-    const session = candidate.confirm();
+    const session = candidate.session();
 
     const opened = await session.open(bytes(textField(phoneSide, 'transport')));
     const reply = await session.seal(new TextEncoder().encode('proposal 43'));

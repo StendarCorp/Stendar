@@ -7,19 +7,26 @@ import {
   encodePairingCode,
   encodePhoneMessage,
   encodeRuntimeMessage,
+  encodeTerminalCodeEntry,
   pairedPhonePrologue,
   pairingLink,
   parsePairingCode,
   parsePairingLink,
   parsePhoneRequest,
   parseRuntimeMessage,
+  parseTerminalCodeEntry,
   PAIRED_PHONE_ERROR_CODES,
+  TERMINAL_CODE_ATTEMPTS,
   PhoneStopIdSchema,
   type PairingCode,
   type PhoneRequest,
   type RuntimeMessage,
 } from '../src/index.js';
-import { PHONE_REQUEST_TYPES, RUNTIME_MESSAGE_TYPES } from '../src/messages.js';
+import {
+  PHONE_REQUEST_TYPES,
+  RUNTIME_MESSAGE_TYPES,
+  TERMINAL_CODE_ENTRY_TYPE,
+} from '../src/messages.js';
 
 const base64urlOf = (bytes: Uint8Array): string =>
   btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''))
@@ -319,6 +326,8 @@ describe('runtime messages', () => {
   it('reads every message the runtime sends', () => {
     const messages: readonly RuntimeMessage[] = [
       { version: 1, type: 'mailbox-assignment', deviceToken, runtimeTokenHash },
+      { version: 1, type: 'terminal-code-refused', attemptsLeft: 0 },
+      { version: 1, type: 'terminal-code-refused', attemptsLeft: TERMINAL_CODE_ATTEMPTS - 1 },
       { version: 1, type: 'passkey-registered', requestId: 'r4' },
       {
         version: 1,
@@ -415,12 +424,42 @@ describe('runtime messages', () => {
     }
   });
 
+  it('refuses a wrong-code answer that leaves a negative number of tries or all of them', () => {
+    for (const attemptsLeft of [-1, TERMINAL_CODE_ATTEMPTS]) {
+      expect(
+        parseRuntimeMessage(
+          JSON.stringify({ version: 1, type: 'terminal-code-refused', attemptsLeft }),
+        ),
+      ).toEqual({ kind: 'invalid' });
+    }
+  });
+
   it('refuses a runtime message of another version', () => {
     expect(
       parseRuntimeMessage(
         JSON.stringify({ version: 2, type: 'passkey-registered', requestId: 'r' }),
       ),
     ).toEqual({ kind: 'invalid' });
+  });
+});
+
+describe('the code the phone sends from the terminal', () => {
+  it('reads an entry of six digits that it encoded', () => {
+    expect(
+      parseTerminalCodeEntry(
+        encodeTerminalCodeEntry({ version: 1, type: 'terminal-code', code: '012345' }),
+      ),
+    ).toEqual({ kind: 'entry', code: '012345' });
+  });
+
+  it.each([
+    { entry: '{"version":1,"type":"terminal-code","code":"01234"}', why: 'five digits' },
+    { entry: '{"version":1,"type":"terminal-code","code":"01234a"}', why: 'a letter' },
+    { entry: '{"version":1,"type":"terminal-code","code":"012345","x":1}', why: 'an extra field' },
+    { entry: '{"version":2,"type":"terminal-code","code":"012345"}', why: 'version 2' },
+    { entry: '{"version":1,"type":"terminal-code"', why: 'malformed JSON' },
+  ])('refuses an entry with $why', ({ entry }) => {
+    expect(parseTerminalCodeEntry(entry)).toEqual({ kind: 'invalid' });
   });
 });
 
@@ -434,6 +473,7 @@ describe('the package README message table', () => {
     expect(rows.toSorted()).toEqual(
       [
         ...PHONE_REQUEST_TYPES.map((type) => `Phone ${type}`),
+        `Phone ${TERMINAL_CODE_ENTRY_TYPE}`,
         ...RUNTIME_MESSAGE_TYPES.map((type) => `Daemon ${type}`),
       ].toSorted(),
     );

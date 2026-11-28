@@ -519,7 +519,7 @@ export const startTestStendar = async (input: {
         }
         const completed = await pairingCompletion(frame);
         if (completed.kind === 'failed') throw new Error(completed.reason);
-        session = completed.confirm();
+        session = completed.session();
         settleCandidate(completed);
       },
     });

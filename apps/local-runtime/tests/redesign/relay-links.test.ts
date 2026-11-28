@@ -227,6 +227,7 @@ const linksWith = (
     loadStaticKey: () =>
       Effect.promise(async () => (options.staticKey ?? (await StaticKey.generate())).privateKey),
     now: () => clock.now,
+    monotonicNow: () => clock.now,
     sleep: timers.sleep,
     logWarning: (message) => {
       warnings.push(message);
@@ -603,6 +604,33 @@ describe('entering the terminal code on the phone', () => {
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
 
+  it('stores the phone for the right code when the terminal kept reading the pairing, however long ago the pairing started', async () => {
+    let stored = 0;
+    const { links, connections, clock, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () => Effect.succeed([]),
+        storePairedPhone: () =>
+          Effect.sync(() => {
+            stored += 1;
+            return { kind: 'paired', channel: storedPhone() } as const;
+          }),
+      },
+    });
+    const pairing = await pairToCode(links, connections);
+
+    for (let read = 0; read < 3; read += 1) {
+      clock.now += RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS - 1;
+      await pairing.read();
+    }
+    clock.now += RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS - 1;
+    await pairing.enter(pairing.code);
+
+    await vi.waitFor(() => {
+      expect(stored).toBe(1);
+    });
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
   it('ends the pairing as cancelled, audits it and stores no phone when the right code arrives after the terminal stopped reading the pairing', async () => {
     const audits: string[] = [];
     let stored = 0;
@@ -716,6 +744,51 @@ describe('entering the terminal code on the phone', () => {
       await expect(pairing.read()).resolves.toMatchObject({ kind: 'ended', reason: 'failed' });
     });
     expect(revoked).toEqual([phone.channelId]);
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('ends the pairing as phone_kept when the stored phone cannot be revoked after the pairing failed', async () => {
+    const { links, connections, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () => Effect.succeed([]),
+        revokePhone: () => Effect.fail(new StorageTransactionError({ kind: 'operation-failed' })),
+      },
+    });
+    const pairing = await pairToCode(links, connections);
+    pairing.connection.refuseSends = true;
+
+    await pairing.enter(pairing.code);
+
+    await vi.waitFor(async () => {
+      await expect(pairing.read()).resolves.toMatchObject({ kind: 'ended', reason: 'phone_kept' });
+    });
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('measures how long the terminal stopped reading on the monotonic clock, so a wall clock set back does not keep the pairing taking codes', async () => {
+    const elapsed = { now: 0 };
+    let stored = 0;
+    const { links, connections, clock, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () => Effect.succeed([]),
+        storePairedPhone: () =>
+          Effect.sync(() => {
+            stored += 1;
+            return { kind: 'paired', channel: storedPhone() } as const;
+          }),
+      },
+      dependencies: { monotonicNow: () => elapsed.now },
+    });
+    const pairing = await pairToCode(links, connections);
+
+    clock.now -= 60_000;
+    elapsed.now += RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS + 1;
+    await pairing.enter(pairing.code);
+
+    await vi.waitFor(() => {
+      expect(pairing.connection.closed).toBe(true);
+    });
+    expect(stored).toBe(0);
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
 

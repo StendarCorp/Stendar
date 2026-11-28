@@ -35,7 +35,7 @@ Each side pins its peer's static key:
 
 - `initiatePairingHandshake()` and `initiateHandshake()` take `responderKey`, the daemon key. When the response decrypts to another key, the phone fails with `responder-key-mismatch` and writes no completion.
 - `respondToHandshake()` takes `initiatorKey`, the phone key that the daemon pinned at pairing. A completion from another key fails with `initiator-key-mismatch`.
-- A pairing responder accepts any initiator key. Its result is a `pairing-candidate` with the phone's `initiatorKey`, and `confirm()` returns the session.
+- A pairing responder accepts any initiator key. Its result is a `pairing-candidate` with the phone's `initiatorKey`, and `session()` returns the session.
 
 ## Pairing
 
@@ -60,11 +60,11 @@ The daemon must do the following:
 
 - Generate a new pairing secret with `crypto.getRandomValues()` for each pairing code, and create one pairing responder for that secret.
 - Show a new pairing code after a pairing handshake fails.
-- Store nothing about the phone until the person proves, over the session that `confirm()` returns, that they hold the phone and see the daemon's own screen. Stendar shows a random code at the terminal, and the phone sends it on that session.
+- Store nothing about the phone until the person proves, over the session that `session()` returns, that they hold the phone and see the daemon's own screen. Stendar shows a random code at the terminal, and the phone sends it on that session.
 
 ## Key commitment
 
-The initiation payload is SHA-256 of the ASCII label `stendar-relay-channel-commitment-v1`, the initiator's static public key, and 32 random bytes. The completion payload reveals the 32 bytes. The responder fails a completion whose key and bytes do not match the commitment with `commitment-mismatch`. An initiator therefore fixes its static key before it sees the response.
+The initiation payload is SHA-256 of the ASCII label `stendar-relay-channel-commitment-v1`, the initiator's static public key, and 32 random bytes. The completion payload reveals the 32 bytes. The responder fails a completion whose key and bytes do not match the commitment with `commitment-mismatch`. An initiator therefore fixes its static key before it sees the response. Only a holder of the pairing secret reaches a pairing session at all, and Stendar then gives each pairing link 3 tries at a 6-digit code that only its terminal shows.
 
 ## Frames
 

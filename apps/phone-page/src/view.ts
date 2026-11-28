@@ -6,7 +6,7 @@ import {
 } from '@stendar/paired-phone-protocol';
 
 import type { LinkStatus } from './paired-link.js';
-import type { PairingFailure, PairingProgress } from './pairing.js';
+import type { CodeEntry, PairingFailure, PairingProgress } from './pairing.js';
 import type { PasskeyFailureReason } from './passkey.js';
 import { proposalTerms, waitingProposalRow } from './terms.js';
 
@@ -249,9 +249,7 @@ const storedBeforePairing: Readonly<Record<StoredState, () => readonly Node[]>> 
   paired: () => [paragraph('This phone is paired already. Pairing again replaces that pairing.')],
 };
 
-const codeEntryNotice: Readonly<
-  Record<'ready' | 'checking' | 'wrong', (tries: string) => readonly Node[]>
-> = {
+const codeEntryNotice: Readonly<Record<CodeEntry, (tries: string) => readonly Node[]>> = {
   ready: (tries) => [paragraph(`You have ${tries}.`)],
   checking: () => [notice('Checking the code with Stendar.')],
   wrong: (tries) => [notice(`That is not the code the terminal shows. You have ${tries} left.`)],

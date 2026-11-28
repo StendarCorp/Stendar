@@ -437,7 +437,7 @@ export const respondToHandshake = async (
 export interface PairingCandidate {
   readonly kind: 'pairing-candidate';
   readonly initiatorKey: X25519PublicKey;
-  readonly confirm: () => Session;
+  readonly session: () => Session;
 }
 
 export interface PairingResponder {
@@ -456,7 +456,7 @@ export const createPairingResponder = (
       answerInitiation({ start, frame, limit }, (completed) => ({
         kind: 'pairing-candidate',
         initiatorKey: completed.initiatorKey,
-        confirm: () => completed.session,
+        session: () => completed.session,
       })),
     ),
   };

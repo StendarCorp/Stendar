@@ -16,14 +16,12 @@ import { openChannelSocket, type ChannelEvent, type ChannelSocket } from './chan
 
 export const PAIRING_HANDSHAKE_MILLISECONDS = 20_000;
 
+export type CodeEntry = 'ready' | 'checking' | 'wrong';
+
 export type PairingProgress =
   | { readonly kind: 'connecting' }
   | { readonly kind: 'waiting-for-stendar' }
-  | {
-      readonly kind: 'enter-code';
-      readonly attemptsLeft: number;
-      readonly entry: 'ready' | 'checking' | 'wrong';
-    };
+  | { readonly kind: 'enter-code'; readonly attemptsLeft: number; readonly entry: CodeEntry };
 
 export type PairingFailure =
   | 'code-not-open'
@@ -77,7 +75,7 @@ export const pairWithCode = (input: {
       fail(error instanceof Error ? error : new Error(String(error)));
     };
 
-    const awaitCode = (attemptsLeft: number, entry: 'ready' | 'wrong'): void => {
+    const awaitCode = (attemptsLeft: number, entry: Exclude<CodeEntry, 'checking'>): void => {
       step = { kind: 'entering', attemptsLeft };
       onProgress({ kind: 'enter-code', attemptsLeft, entry });
     };

@@ -256,6 +256,33 @@ describe('stendar relay pair', () => {
     });
   });
 
+  it('warns about a wrong code the phone sent before the terminal first showed the code', async () => {
+    const world = pairWith({
+      pairingReads: [awaiting(2), { kind: 'ended', pairingId, reason: 'expired' }],
+    });
+
+    await world.run(pair);
+
+    expect(world.stderr()).toContain('Type this code on the phone: 042 817');
+    expect(world.stderr()).toContain('The phone sent a wrong code, 2 tries left.');
+  });
+
+  it('tells the person to revoke the phone when the pairing ended with the phone still stored', async () => {
+    const world = pairWith({
+      pairingReads: [awaiting(3), { kind: 'ended', pairingId, reason: 'phone_kept' }],
+    });
+
+    const exitCode = await world.run(pair);
+
+    expect(exitCode).toBe(2);
+    expect(world.stderr()).toContain('Run `stendar relay devices list` and revoke the phone');
+    expect(lines(world.stdout()).at(-1)).toEqual({
+      kind: 'pairing-ended',
+      pairingId,
+      reason: 'phone_kept',
+    });
+  });
+
   it('cancels the pairing and reports a malformed response when the daemon shows a code that is not six digits', async () => {
     const world = pairWith({ pairingReads: [{ ...awaiting(3), code: '42817' }] });
 

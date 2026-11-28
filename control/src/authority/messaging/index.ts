@@ -526,6 +526,7 @@ export const RELAY_PAIRING_END_REASONS = [
   'wrong_code',
   'too_many_phones',
   'custody_unavailable',
+  'phone_kept',
 ] as const;
 export type RelayPairingEndReason = (typeof RELAY_PAIRING_END_REASONS)[number];
 export const RELAY_CONNECTION_STATES = ['idle', 'connecting', 'connected'] as const;
