@@ -272,6 +272,7 @@ export const permissionInterruptRefusal = (
     case 'output-not-terminal':
     case 'terminal-too-small':
     case 'input-still-arriving':
+    case 'answer-not-shown':
       return {
         code: 'STANDING_AUTHORIZATION_DECLINED',
         message: `The standing authorization was not confirmed. ${consentRefusalText(outcome.kind)}`,

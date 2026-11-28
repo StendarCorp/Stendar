@@ -16,6 +16,7 @@ import {
   type CuratedRuntime,
 } from '../src/integration/curated.js';
 import { registerProposalsCommands } from '../src/integration/curated-proposals.js';
+import { unshownAnswerMessage } from '../src/integration/secret-input.js';
 import { approvalValidityFromText } from '../src/integration/curated-support.js';
 import { failureEnvelope } from './failure-envelope.js';
 import { onceTheCommandReads } from './passphrase-terminal-harness.js';
@@ -1081,11 +1082,21 @@ describe('curated proposals commands', () => {
   });
 
   it.each([
-    ['interrupts the answer', '\u0003'],
-    ['types an answer longer than the answers it takes', 'rejected'],
+    [
+      'interrupts the answer',
+      '\u0003',
+      'The review stopped at your answer. Ctrl-C, Ctrl-D, or no at a page prompt stops it.',
+      'stopped_by_person',
+    ],
+    [
+      'types an answer longer than the answers it takes',
+      'rejected',
+      unshownAnswerMessage,
+      'answer-not-shown',
+    ],
   ])(
-    'review stops when the person %s, says how many it decided, and decides nothing more',
-    async (_case, typed) => {
+    'review stops when the person %s, says how many it decided and why, and decides nothing more',
+    async (_case, typed, why, stopped) => {
       const world = reviewWorld([...reviewIds].reverse());
 
       const result = await run(['proposals', 'review'], world.client, {
@@ -1096,12 +1107,12 @@ describe('curated proposals commands', () => {
       expect(result.exitCode).toBe(2);
       expect(operations(world)).toEqual([list, list, begin(reviewIds[0]), approve(reviewIds[0])]);
       expect(result.stderr).toContain(
-        'Stopped after deciding 1 of 3 proposals. Nothing more was decided. The review stopped at your answer. Ctrl-C, Ctrl-D, no at a page prompt, an answer longer than 7 characters, or a key that does not print stops it.\n',
+        `Stopped after deciding 1 of 3 proposals. Nothing more was decided. ${why}\n`,
       );
       expect(JSON.parse(result.stdout)).toMatchObject({
         result: {
           decided: [{ actionId: reviewIds[0], outcome: 'approved_once' }],
-          stopped: 'stopped_by_person',
+          stopped,
         },
       });
     },

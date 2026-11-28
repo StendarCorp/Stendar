@@ -193,7 +193,7 @@ describe('askConsent on a terminal', () => {
 
   it('declines a yes corrected with backspace when the prompt row and the longest answer would reach the last column, and confirms it one column wider', async () => {
     expect((await correctedYesAt(literal('Type yes: '), 'Type yes: yes'.length)).outcome).toBe(
-      'declined',
+      'answer-not-shown',
     );
     expect((await correctedYesAt(literal('Type yes: '), 'Type yes: yes'.length + 1)).outcome).toBe(
       'confirmed',
@@ -202,7 +202,7 @@ describe('askConsent on a terminal', () => {
 
   it('counts only the last row of terms of several lines when it decides whether a corrected yes can be redrawn', async () => {
     const prompt = literal('Terms\n\nType yes: ');
-    expect((await correctedYesAt(prompt, 'Type yes: yes'.length)).outcome).toBe('declined');
+    expect((await correctedYesAt(prompt, 'Type yes: yes'.length)).outcome).toBe('answer-not-shown');
     expect((await correctedYesAt(prompt, 'Type yes: yes'.length + 1)).outcome).toBe('confirmed');
   });
 
@@ -214,7 +214,9 @@ describe('askConsent on a terminal', () => {
   });
 
   it('declines a yes corrected with backspace when the wrapped row of the prompt and the longest answer would reach the last column', async () => {
-    expect((await correctedYesAt(literal('Please type yes: '), 10)).outcome).toBe('declined');
+    expect((await correctedYesAt(literal('Please type yes: '), 10)).outcome).toBe(
+      'answer-not-shown',
+    );
   });
 
   it('declines a yes when the terminal shrank silently before the answer was checked', async () => {
@@ -349,7 +351,7 @@ describe('askConsent shows no more of a typed answer than the fit check counted'
     const outcome = await askedOnce(stdin, stderr);
 
     expect({ outcome, shown: stderr.text }).toEqual({
-      outcome: 'declined',
+      outcome: 'answer-not-shown',
       shown: 'Type yes: yes\n',
     });
   });
@@ -361,7 +363,7 @@ describe('askConsent shows no more of a typed answer than the fit check counted'
     const outcome = await askedOnce(stdin, stderr);
 
     expect({ outcome, shown: stderr.text }).toEqual({
-      outcome: 'declined',
+      outcome: 'answer-not-shown',
       shown: 'Type yes:  ye\n',
     });
   });

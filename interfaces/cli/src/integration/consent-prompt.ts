@@ -6,6 +6,8 @@ import {
   inRawTerminalMode,
   readRawTerminalLine,
   stillArrivingMessage,
+  unshownAnswerMessage,
+  type EchoLayout,
   type SecretInputStream,
   type SecretRead,
   type TerminalRefusals,
@@ -36,7 +38,8 @@ export type ConsentRefusal =
   | 'no-terminal'
   | 'output-not-terminal'
   | 'terminal-too-small'
-  | 'input-still-arriving';
+  | 'input-still-arriving'
+  | 'answer-not-shown';
 
 export type ConsentOutcome = 'confirmed' | 'declined' | 'unreadable' | ConsentRefusal;
 
@@ -82,7 +85,11 @@ const freshOutput = <W extends Writable>(output: W): W => {
   return output;
 };
 
-const widthOf = (output: Writable) => (): number => viewOf(freshOutput(output)).width;
+const echoFor = (output: Writable, view: TerminalView, answer: string): EchoLayout => ({
+  limit: answer.length,
+  laidOutWidth: view.width,
+  width: () => viewOf(freshOutput(output)).width,
+});
 
 interface ShownText {
   readonly visible: string;
@@ -172,6 +179,7 @@ const answeredStep = (
   stderr: Writable,
   stdin: SecretInputStream,
   shown: ShownSteps,
+  typedAheadShown: boolean,
 ): Effect.Effect<StepOutcome> =>
   Effect.gen(function* () {
     const step = stepAt(shown);
@@ -192,11 +200,8 @@ const answeredStep = (
         stream: stdin,
         output: stderr,
         prompt: `${above}${step.shown}`,
-        echo: {
-          limit: step.echo.length,
-          laidOutWidth: viewOf(stderr).width,
-          width: widthOf(stderr),
-        },
+        typedAheadShown,
+        echo: echoFor(stderr, viewOf(stderr), step.echo),
         byteLimit: typedAnswerByteLimit,
       }),
     );
@@ -225,9 +230,9 @@ const consentSteps = (
         'unreadable',
         Effect.gen(function* () {
           const drained = yield* drainTypedAhead(stdin);
-          if (drained !== 'settled') {
+          if (drained.kind !== 'settled') {
             stdin.destroy();
-            return drainedRefusal(drained);
+            return drainedRefusal(drained.kind);
           }
           if (shown === undefined) {
             const screens = screensFor(screenOf(freshOutput(stderr)));
@@ -240,7 +245,7 @@ const consentSteps = (
               view: viewOf(stderr),
             };
           }
-          return yield* answeredStep(stderr, stdin, shown);
+          return yield* answeredStep(stderr, stdin, shown, drained.typedAheadShown);
         }),
       );
       if (outcome === 'unreadable') stdin.destroy();
@@ -286,12 +291,7 @@ export const askProtectedLine = (input: {
       shown,
       readRawTerminalLine({
         ...input,
-        typed: {
-          kind: 'echoed',
-          limit: input.echo.length,
-          laidOutWidth: shown.view.width,
-          width: widthOf(input.output),
-        },
+        typed: { kind: 'echoed', ...echoFor(input.output, shown.view, input.echo) },
         typedAhead: 'discard',
       }),
     );
@@ -313,6 +313,8 @@ export const consentRefusalText = (refusal: ConsentRefusal | 'unreadable'): stri
       return 'The terminal is too small to show the complete terms on one screen with the prompt. Make the terminal taller or wider and run the command again.';
     case 'input-still-arriving':
       return stillArrivingMessage;
+    case 'answer-not-shown':
+      return unshownAnswerMessage;
     case 'unreadable':
       return 'The terminal input could not be read.';
   }

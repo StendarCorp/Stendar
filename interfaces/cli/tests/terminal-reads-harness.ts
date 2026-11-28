@@ -55,6 +55,7 @@ const echoedAnswer = echoedAnswerAfterPrompt({
   stream,
   output: process.stderr,
   prompt: terminalReadPrompt,
+  typedAheadShown: false,
   echo: {
     limit: lineLimit,
     laidOutWidth: process.stderr.columns,
@@ -65,7 +66,7 @@ const echoedAnswer = echoedAnswerAfterPrompt({
 
 const reads: Record<TerminalReader, () => Promise<unknown>> = {
   'typed-ahead-drain': () =>
-    Effect.runPromise(inRawTerminalMode(stream, 'unavailable', drainTypedAhead(stream))),
+    Effect.runPromise(inRawTerminalMode<unknown>(stream, 'unavailable', drainTypedAhead(stream))),
   'owned-chunk-abandoned': () => readOwnedChunk({ stream, signal: abandonedSoon() }),
   'owned-line-abandoned': () =>
     readOwnedProtectedLine({ stream, limit: lineLimit, signal: abandonedSoon() }),

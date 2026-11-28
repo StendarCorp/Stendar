@@ -12,6 +12,7 @@ import {
 import { registerValuationCommands } from '../src/integration/curated-valuation.js';
 import { requireLane } from '../../../tests/applicability.js';
 import { failureEnvelope } from './failure-envelope.js';
+import { unshownAnswerMessage } from '../src/integration/secret-input.js';
 import { onceTheCommandReads } from './passphrase-terminal-harness.js';
 import {
   checkWith,
@@ -859,7 +860,6 @@ describe('stendar requests decide of a valuation settings change', () => {
     ['no', 'no\n', 'no'],
     ['an empty line', '\n', ''],
     ['YES', 'YES\n', 'YES'],
-    ['yes with more after it', 'yes please\n', 'yes'],
   ])(
     '--accept declines with exit 2 and makes no decision call when %s is typed at the prompt',
     async (_name, typed, shown) => {
@@ -882,6 +882,19 @@ describe('stendar requests decide of a valuation settings change', () => {
     expect(result.exitCode).toBe(2);
     expect(result.operations).toEqual(readsOnly);
     expect(JSON.parse(result.stdout)).toEqual(declinedLine);
+  });
+
+  it('--accept declines with exit 2, makes no decision call and says why when yes with more after it is typed at the prompt', async () => {
+    const result = await decideValuation('accepted', true, {
+      stdin: { kind: 'terminal', afterPrompt: { kind: 'typed', text: 'yes please\n' } },
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.operations).toEqual(readsOnly);
+    expect(JSON.parse(result.stdout)).toEqual(declinedLine);
+    expect(result.stderr).toBe(
+      `${termsAndPrompt}yes\nThe request was not accepted. ${unshownAnswerMessage}\n`,
+    );
   });
 
   it('--accept does not count a yes typed before the terms were shown', async () => {

@@ -10,7 +10,7 @@ import {
   type Size,
   tooSmall,
 } from './consent-terminal-sites.js';
-import { stillArrivingMessage } from '../src/integration/secret-input.js';
+import { stillArrivingMessage, unshownAnswerMessage } from '../src/integration/secret-input.js';
 import {
   answerInOrder,
   bundleHarness,
@@ -381,7 +381,7 @@ const consentRules: readonly ConsentRule[] = [
     },
   },
   {
-    rule: 'declines an answer that holds a character it did not show, such as a leading tab',
+    rule: 'declines an answer that holds a character it did not show, such as a leading tab, and says why',
     timed: false,
     holds: async (site) => {
       const run = await consentAtTerminal(site, {
@@ -389,6 +389,7 @@ const consentRules: readonly ConsentRule[] = [
       });
 
       declinedWithoutConsent(site, run);
+      expect(run.transcript).toContain(unshownAnswerMessage);
     },
   },
   {
@@ -396,6 +397,7 @@ const consentRules: readonly ConsentRule[] = [
     timed: false,
     holds: async (site) => {
       const run = await consentAtTerminal(site, {
+        size: { rows: 24, columns: 200 },
         onTranscript: answerPagesThenInOrder(withLastAnswer(site, (answer) => `x\u007f${answer}`)),
       });
 
@@ -404,12 +406,7 @@ const consentRules: readonly ConsentRule[] = [
       const typo = `${after}x\r\u001b[K`;
       const redrawn = run.transcript.indexOf(typo);
       expect(redrawn, run.transcript).toBeGreaterThan(-1);
-      const promptRow = run.transcript.slice(
-        run.transcript.lastIndexOf('\n', redrawn) + 1,
-        redrawn + after.length,
-      );
-      const cursorRow = promptRow.slice(promptRow.length - (promptRow.length % 80));
-      expect(run.transcript.slice(redrawn + typo.length)).toContain(`${cursorRow}${answer}\r\n`);
+      expect(run.transcript.slice(redrawn + typo.length)).toContain(`${after}${answer}\r\n`);
       expect(reportOf(run).exitCode, run.transcript).toBe(0);
     },
   },
