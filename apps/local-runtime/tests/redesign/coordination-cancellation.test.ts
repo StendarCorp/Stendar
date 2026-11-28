@@ -813,13 +813,16 @@ describe('creator withdrawal transition', () => {
     });
   });
 
-  it('returns idempotency-mismatch when a cancellation key is reused for a withdrawal of the same action', async () => {
+  it('returns idempotency-mismatch when a cancellation key is repeated under a changed operation contract digest', async () => {
     await withFinancialDatabase(async (harness) => {
       const { action } = await executingAction(harness);
       await cancel(harness, stopInput(agent, action, 'shared-key'));
       const before = await durableState(harness, action.record.id);
 
-      const result = await withdraw(harness, stopInput(agent, action, 'shared-key'));
+      const result = await cancel(harness, {
+        ...stopInput(agent, action, 'shared-key'),
+        operationContractDigest: 'e'.repeat(64),
+      });
 
       expect(result).toStrictEqual({ kind: 'rejected', reason: 'idempotency-mismatch' });
       expect(await durableState(harness, action.record.id)).toStrictEqual(before);

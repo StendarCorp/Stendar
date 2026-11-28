@@ -1,6 +1,9 @@
 import { Effect } from 'effect';
 import type { ProductDatabaseResource, StorageTransactionError } from '@stendar/control/resources';
+import { claimOperationId } from './claim-programs.js';
 import { readEnrollmentClaim } from './claims.js';
+import { disconnectOperationId } from './disconnection-programs.js';
+import { fulfillOperationId } from './fulfillment-programs.js';
 import { lookupConnectionsIdempotencyBinding } from './idempotency.js';
 import {
   CONNECTION_ENROLLMENT_REQUEST_RECORD_TYPE,
@@ -8,17 +11,38 @@ import {
   ConnectionIdSchema,
   ConnectionsStoredFactError,
   EnrollmentRequestIdSchema,
+  type ConnectionsIdempotencyTarget,
   type ConnectionsPrincipal,
 } from './index.js';
+import { refreshOperationId } from './observation-programs.js';
 import type { ConnectionsPersistenceAccess } from './persistence.js';
 import type { ConnectionReads } from './read-programs.js';
-import { requesterOf, type EnrollmentRequests } from './request-programs.js';
+import {
+  enrollmentRequestOperationIds,
+  requesterOf,
+  type EnrollmentRequests,
+} from './request-programs.js';
 import { readEnrollmentRequest } from './requests.js';
 
 export const CONNECTIONS_RECORD_TYPES = [
   CONNECTION_ENROLLMENT_REQUEST_RECORD_TYPE,
   CONNECTION_RECORD_TYPE,
 ] as const;
+
+type TargetKind = ConnectionsIdempotencyTarget['kind'];
+
+const targetKindsByOperation = new Map<string, readonly TargetKind[]>([
+  ...enrollmentRequestOperationIds.map(
+    (operationId) => [operationId, ['enrollment_request']] as const,
+  ),
+  [claimOperationId, ['claim']],
+  [fulfillOperationId, ['enrollment_request', 'connection']],
+  [refreshOperationId, ['connection']],
+  [disconnectOperationId, ['connection']],
+]);
+
+export const recoversOperation = (operationId: string): boolean =>
+  targetKindsByOperation.has(operationId);
 
 export type ConnectionsRecordType = (typeof CONNECTIONS_RECORD_TYPES)[number];
 
@@ -38,7 +62,6 @@ export interface ConnectionsRecovery {
   readonly recover: (input: {
     readonly principal: ConnectionsPrincipal;
     readonly operationId: string;
-    readonly operationContractDigest: string;
     readonly idempotencyKey: string;
   }) => Effect.Effect<ConnectionsRecoveryResult, StorageTransactionError>;
   readonly visibleVersion: (input: {
@@ -66,11 +89,17 @@ export const makeConnectionsRecovery = (dependencies: {
           access,
           principal: requesterOf(input.principal),
           workspaceId: input.principal.workspaceId,
-          operationContractDigest: input.operationContractDigest,
+          operationId: input.operationId,
           idempotencyKey: input.idempotencyKey,
         });
-        if (binding === null || binding.operationId !== input.operationId) return null;
+        if (binding === null) return null;
         const target = binding.target;
+        if (targetKindsByOperation.get(input.operationId)?.includes(target.kind) !== true) {
+          throw new ConnectionsStoredFactError({
+            fact: 'idempotency_binding',
+            id: input.idempotencyKey,
+          });
+        }
         switch (target.kind) {
           case 'enrollment_request':
             return { recordType: CONNECTION_ENROLLMENT_REQUEST_RECORD_TYPE, recordId: target.id };

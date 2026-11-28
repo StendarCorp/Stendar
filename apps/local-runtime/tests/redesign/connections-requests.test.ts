@@ -939,7 +939,7 @@ describe('connections enrollment request decisions', () => {
     });
   });
 
-  it('a decline that reuses the idempotency key and contract digest of a withdraw of the same request is an idempotency conflict and writes nothing', async () => {
+  it('a withdraw that repeats its idempotency key under a changed contract digest is an idempotency conflict and writes nothing', async () => {
     await withOwner({}, async (owner) => {
       const request = await createdRequest(owner, human);
       const shared = {
@@ -953,7 +953,11 @@ describe('connections enrollment request decisions', () => {
       expect(withdrawn.kind).toBe('withdrawn');
       const before = await writtenFacts(owner);
 
-      expect(await Effect.runPromise(owner.requests.decline(shared))).toEqual({
+      expect(
+        await Effect.runPromise(
+          owner.requests.withdraw({ ...shared, operationContractDigest: 'e'.repeat(64) }),
+        ),
+      ).toEqual({
         kind: 'rejected',
         reason: 'idempotency_conflict',
       });
