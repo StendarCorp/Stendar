@@ -142,6 +142,14 @@ const accepted = [
     'Effect.tryPromise held in a const whose failure is caught into a value',
     "import { Effect } from 'effect';\nconst read = Effect.tryPromise(() => Promise.resolve(1));\nexport const later = read.pipe(Effect.catch(() => Effect.succeed(0)));\n",
   ],
+  [
+    'Effect.tryPromise returned by a function whose own parameter is the one piped into Effect.orDie',
+    "import { Effect } from 'effect';\nexport function load(cached: boolean, run: () => Effect.Effect<number>) {\n  if (cached) return Effect.tryPromise(() => Promise.resolve(1));\n  return run().pipe(Effect.orDie);\n}\n",
+  ],
+  [
+    'Effect.tryPromise returned by a helper whose call is not turned into a defect',
+    "import { Effect } from 'effect';\nconst load = () => Effect.tryPromise(() => Promise.resolve(1));\nexport const later = load().pipe(Effect.catch(() => Effect.succeed(0)));\n",
+  ],
   ['another export of effect re-exported', "export { pipe } from 'effect';\n"],
   [
     'an exported value built with Effect',

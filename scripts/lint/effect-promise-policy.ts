@@ -252,9 +252,17 @@ const enclosingFunction = (node: Node): Node | undefined => {
   return current ?? undefined;
 };
 
+const declaredName = (declaration: Node): unknown =>
+  declaration.type === 'VariableDeclarator' || declaration.type === 'FunctionDeclaration'
+    ? declaration.id?.type === 'Identifier'
+      ? declaration.id.name
+      : undefined
+    : undefined;
+
 const usesOf = (declaration: Node, sourceCode: SourceCode): Node[] =>
   sourceCode
     .getDeclaredVariables(declaration)
+    .filter((variable) => variable.name === declaredName(declaration))
     .flatMap((variable) => variable.references.map((reference) => reference.identifier))
     .filter((identifier) => identifier.parent !== declaration);
 
