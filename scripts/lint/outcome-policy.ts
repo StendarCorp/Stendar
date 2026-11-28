@@ -288,10 +288,12 @@ const plugin: Plugin = {
         };
         const checkUse = (node: Node) => {
           const { parent } = node;
-          if (typePositions.has(parent.type)) return;
+          if (parent !== null && typePositions.has(parent.type)) return;
           if (
-            parent.type === 'BinaryExpression' &&
+            parent?.type === 'BinaryExpression' &&
+            'operator' in parent &&
             parent.operator === 'instanceof' &&
+            'right' in parent &&
             parent.right === node
           )
             return;
