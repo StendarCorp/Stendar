@@ -41,6 +41,9 @@ const targetKindsByOperation = new Map<string, readonly TargetKind[]>([
   [disconnectOperationId, ['connection']],
 ]);
 
+export const recoversOperation = (operationId: string): boolean =>
+  targetKindsByOperation.has(operationId);
+
 export type ConnectionsRecordType = (typeof CONNECTIONS_RECORD_TYPES)[number];
 
 export const isConnectionsRecordType = (recordType: string): recordType is ConnectionsRecordType =>

@@ -882,8 +882,8 @@ describe('connections idempotency bindings', () => {
         {
           ...binding,
           operationId: 'connections.enrollment-request.create',
-          idempotencyKey: 'create-claim-1',
-          target: { kind: 'claim', id: EnrollmentClaimIdSchema.parse(claimIdentifier) },
+          idempotencyKey: 'create-connection-1',
+          target: { kind: 'connection', id: ConnectionIdSchema.parse(connectionIdentifier) },
         },
       ];
       await Effect.runPromise(
@@ -922,7 +922,7 @@ describe('connections idempotency bindings', () => {
       outcomes.map((exit) => (exit._tag === 'Failure' ? Cause.squash(exit.cause) : exit)),
     ).toEqual([
       new ConnectionsStoredFactError({ fact: 'idempotency_binding', id: 'disconnect-1' }),
-      new ConnectionsStoredFactError({ fact: 'idempotency_binding', id: 'create-claim-1' }),
+      new ConnectionsStoredFactError({ fact: 'idempotency_binding', id: 'create-connection-1' }),
     ]);
   });
 });

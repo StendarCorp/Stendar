@@ -26,6 +26,7 @@ import {
   CONNECTIONS_RECORD_TYPES,
   isConnectionsRecordType,
   makeConnectionsRecovery,
+  recoversOperation,
   type ConnectionsRecordType,
 } from '../recovery.js';
 import type { EnrollmentRequests } from '../request-programs.js';
@@ -130,6 +131,12 @@ export const makeConnectionsOperationComposition = (dependencies: {
       throw new Error(`connections contract is not registered: ${operationId}`);
     }
     publishedDigests.set(operationId, published.contractDigest);
+    if (
+      definition.contract.lifecycle.recovery.kind === 'idempotency-binding' &&
+      !recoversOperation(operationId)
+    ) {
+      throw new Error(`connections recovery lists no binding targets for: ${operationId}`);
+    }
   }
   const recovery = makeConnectionsRecovery({
     resource: dependencies.resource,
