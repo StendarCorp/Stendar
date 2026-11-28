@@ -24,6 +24,7 @@ import {
   UnreadableTerminal,
   UnreadInput,
   terminalWritten,
+  unshownAnswerText,
   written,
 } from './passphrase-terminal-harness.js';
 import type { SecretInputStream, SecretRead } from '../src/integration/secret-input.js';
@@ -310,6 +311,19 @@ describe('the login passphrase terminal rule', () => {
       expect(confirming.released()).toBe(1);
     },
   );
+
+  it('refuses a confirmation longer than the prompt shows, even when it starts with confirm, and leaves stdin unread', async () => {
+    const confirming = separateTerminal(['confirmed']);
+    const stdin = new UnreadInput();
+    const result = await read({
+      source: source({ stdin, env: marked, controllingTerminal: () => confirming.terminal }).value,
+      automation: true,
+    });
+    expect(result).toEqual({ kind: 'rejected', message: unshownAnswerText });
+    expect(confirming.output.text()).toBe(`${markerConfirmationPrompt}confirm\n`);
+    expect(stdin.reads).toBe(0);
+    expect(confirming.released()).toBe(1);
+  });
 
   it('refuses a mistyped confirmation, leaves stdin unread, and releases the controlling terminal', async () => {
     const confirming = separateTerminal(['confirn']);
