@@ -71,7 +71,7 @@ export const lostRequest = (issuesCredential = false): NextStep =>
   );
 
 export const lostAction: NextStep = told(
-  `It may have created an action that does not show yet. Check with: stendar actions list. Do not propose the plan again while this proposal may still complete: a second proposal can become a second order. ${notShownYet('action', 'proposal')}`,
+  `It may have created an action that does not show yet. Check with: stendar actions list. A plan makes at most one action, so this proposal cannot place a second order for the same plan. Do not store a new plan for the same trade while this proposal may still complete: proposing that plan would be a second order. ${notShownYet('action', 'proposal')}`,
 );
 
 export const lostEnrollment: NextStep = told(
