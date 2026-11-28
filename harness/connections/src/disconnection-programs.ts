@@ -100,7 +100,7 @@ interface Eligible {
 }
 
 const providerRevocation = 'required_by_human';
-const disconnectOperationId = 'connections.disconnect';
+export const disconnectOperationId = 'connections.disconnect';
 const removalFailureMessage = 'connections disconnect handle removal failed';
 
 const acknowledgmentOf = (actions: ReadonlyArray<OpenAction>): string =>

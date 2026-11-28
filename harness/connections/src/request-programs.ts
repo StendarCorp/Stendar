@@ -230,6 +230,12 @@ const requestDecisions = {
   },
 } as const;
 
+export const enrollmentRequestOperationIds = [
+  createOperationId,
+  requestDecisions.withdraw.operationId,
+  requestDecisions.decline.operationId,
+] as const;
+
 export const makeEnrollmentRequests = (dependencies: {
   readonly resource: ProductDatabaseResource;
   readonly access: ConnectionsPersistenceAccess;

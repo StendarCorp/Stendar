@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Effect } from 'effect';
+import { Cause, Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   CONNECTIONS_PERSISTENCE_DEFINITIONS,
@@ -13,6 +13,7 @@ import {
   generateSecretEffectId,
   insertConnectionsIdempotencyBinding,
   lookupConnectionsIdempotencyBinding,
+  makeConnectionsRecovery,
   readConnection,
   readEnrollmentClaim,
   readEnrollmentRequest,
@@ -863,6 +864,66 @@ describe('connections idempotency bindings', () => {
         row: { ...bindingRow, ...override },
       }),
     ).toEqual(rejectedBy('CHECK'));
+  });
+
+  it('recovery fails as stored-fact corruption, never a recovered record, when a binding names a record kind its operation cannot make', async () => {
+    const outcomes = await withDatabase(async ({ resource, access }) => {
+      await installSchema(resource);
+      const corrupt: readonly ConnectionsIdempotencyBinding[] = [
+        {
+          ...binding,
+          operationId: 'connections.disconnect',
+          idempotencyKey: 'disconnect-1',
+          target: {
+            kind: 'enrollment_request',
+            id: EnrollmentRequestIdSchema.parse(requestIdentifier),
+          },
+        },
+        {
+          ...binding,
+          operationId: 'connections.enrollment-request.create',
+          idempotencyKey: 'create-claim-1',
+          target: { kind: 'claim', id: EnrollmentClaimIdSchema.parse(claimIdentifier) },
+        },
+      ];
+      await Effect.runPromise(
+        resource.write((context) =>
+          Effect.sync(() => {
+            for (const stored of corrupt) {
+              insertConnectionsIdempotencyBinding(context, { access, binding: stored });
+            }
+          }),
+        ),
+      );
+      const unreachable = () =>
+        Effect.die(new Error('recovery read a record for a corrupt binding'));
+      const recovery = makeConnectionsRecovery({
+        resource,
+        access,
+        requests: { read: unreachable },
+        reads: { read: unreachable, currentVersion: unreachable },
+      });
+      return Promise.all(
+        corrupt.map((stored) =>
+          Effect.runPromise(
+            Effect.exit(
+              recovery.recover({
+                principal: { kind: 'agent', principalId: 'agent-1', workspaceId: 'default' },
+                operationId: stored.operationId,
+                idempotencyKey: stored.idempotencyKey,
+              }),
+            ),
+          ),
+        ),
+      );
+    });
+
+    expect(
+      outcomes.map((exit) => (exit._tag === 'Failure' ? Cause.squash(exit.cause) : exit)),
+    ).toEqual([
+      new ConnectionsStoredFactError({ fact: 'idempotency_binding', id: 'disconnect-1' }),
+      new ConnectionsStoredFactError({ fact: 'idempotency_binding', id: 'create-claim-1' }),
+    ]);
   });
 });
 

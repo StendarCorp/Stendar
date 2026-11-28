@@ -124,7 +124,7 @@ interface ImportIntent {
   readonly handle: CredentialHandle;
 }
 
-const fulfillOperationId = 'connections.enrollment-request.fulfill';
+export const fulfillOperationId = 'connections.enrollment-request.fulfill';
 const providerCredentialPurpose = 'provider-credential';
 const sharedKeyRisk = 'shared_key_risk';
 const removalFailureMessage = 'connections fulfill handle removal failed';

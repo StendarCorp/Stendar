@@ -98,7 +98,7 @@ const samePermissions = (
   stored.canTransfer === observed.canTransfer;
 
 const providerCredentialPurpose = 'provider-credential';
-const refreshOperationId = 'connections.observe';
+export const refreshOperationId = 'connections.observe';
 const observationReadBoundMilliseconds = 120_000;
 
 export const wallClockMilliseconds = (now: ConnectionsTrustedNow): number =>

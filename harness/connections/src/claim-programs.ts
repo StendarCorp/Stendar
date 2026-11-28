@@ -62,7 +62,7 @@ export interface EnrollmentClaims {
   readonly expireDue: () => Effect.Effect<{ readonly expired: number }, StorageTransactionError>;
 }
 
-const claimOperationId = 'connections.enrollment-request.claim';
+export const claimOperationId = 'connections.enrollment-request.claim';
 
 const effectiveClaim = (
   claim: EnrollmentClaim,
