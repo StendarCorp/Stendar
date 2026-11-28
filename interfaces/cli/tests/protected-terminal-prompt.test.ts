@@ -279,7 +279,7 @@ describe('a protected terminal line read while typed-ahead input keeps arriving'
     expect({ promptWhileUnread, line: await line, prompt: prompted.text() }).toEqual({
       promptWhileUnread: '',
       line: 'typed-after',
-      prompt: 'Type it: \n',
+      prompt: '\r\u001b[KType it: \n',
     });
   });
 

@@ -192,8 +192,11 @@ const answeredStep = (
         stream: stdin,
         output: stderr,
         prompt: `${above}${step.shown}`,
-        echoLimit: step.echo.length,
-        width: widthOf(stderr),
+        echo: {
+          limit: step.echo.length,
+          laidOutWidth: viewOf(stderr).width,
+          width: widthOf(stderr),
+        },
         byteLimit: typedAnswerByteLimit,
       }),
     );
@@ -283,7 +286,12 @@ export const askProtectedLine = (input: {
       shown,
       readRawTerminalLine({
         ...input,
-        typed: { kind: 'echoed', limit: input.echo.length, width: widthOf(input.output) },
+        typed: {
+          kind: 'echoed',
+          limit: input.echo.length,
+          laidOutWidth: shown.view.width,
+          width: widthOf(input.output),
+        },
         typedAhead: 'discard',
       }),
     );

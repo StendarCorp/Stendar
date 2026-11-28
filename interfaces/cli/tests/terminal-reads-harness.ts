@@ -53,8 +53,11 @@ const echoedAnswer = echoedAnswerAfterPrompt({
   stream,
   output: process.stderr,
   prompt: terminalReadPrompt,
-  echoLimit: lineLimit,
-  width: () => process.stderr.columns,
+  echo: {
+    limit: lineLimit,
+    laidOutWidth: process.stderr.columns,
+    width: () => process.stderr.columns,
+  },
   byteLimit: lineLimit,
 });
 

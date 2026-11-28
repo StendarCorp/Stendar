@@ -895,7 +895,7 @@ describe('stendar requests decide of a valuation settings change', () => {
 
     expect(result.exitCode).toBe(2);
     expect(result.operations).toEqual(readsOnly);
-    expect(result.stderr).toBe(notTypedYes('no'));
+    expect(result.stderr).toBe(`\r\u001b[K${notTypedYes('no')}`);
   });
 
   it('--accept with stderr sent to a pipe declines with exit 2, shows no terms and makes no decision call', async (context) => {

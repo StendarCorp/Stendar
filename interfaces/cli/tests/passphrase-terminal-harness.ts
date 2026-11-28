@@ -122,7 +122,8 @@ export class TypedTerminal extends Readable implements SecretInputStream {
   }
 }
 
-export const isAnswerEcho = (chunk: string): boolean => chunk.length === 1 || chunk === '\b \b';
+export const isAnswerEcho = (chunk: string): boolean =>
+  chunk.length === 1 || chunk.startsWith('\r\u001b[K');
 
 export const written = (onWrite: (chunk: string) => void = () => undefined) => {
   let text = '';

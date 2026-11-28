@@ -401,10 +401,17 @@ const consentRules: readonly ConsentRule[] = [
         onTranscript: answerPagesThenInOrder(withLastAnswer(site, (answer) => `x\u007f${answer}`)),
       });
 
-      const last = site.answers.at(-1);
-      expect(run.transcript).toContain(
-        `${last?.after ?? ''}x\b \b${(last?.type ?? '').replace(/\r$/u, '')}\r\n`,
+      const after = site.answers.at(-1)?.after ?? '';
+      const answer = (site.answers.at(-1)?.type ?? '').replace(/\r$/u, '');
+      const typo = `${after}x\r\u001b[K`;
+      const redrawn = run.transcript.indexOf(typo);
+      expect(redrawn, run.transcript).toBeGreaterThan(-1);
+      const promptRow = run.transcript.slice(
+        run.transcript.lastIndexOf('\n', redrawn) + 1,
+        redrawn + after.length,
       );
+      const cursorRow = promptRow.slice(promptRow.length - (promptRow.length % 80));
+      expect(run.transcript.slice(redrawn + typo.length)).toContain(`${cursorRow}${answer}\r\n`);
       expect(reportOf(run).exitCode, run.transcript).toBe(0);
     },
   },
