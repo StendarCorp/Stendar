@@ -6,7 +6,13 @@ import process from 'node:process';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { checkDocsStyle, findDocsStyleViolations, unlinkedDocsPages } from './check-docs-style.ts';
+import {
+  checkDocsStyle,
+  docsAddress,
+  findDocsStyleViolations,
+  misaddressedDocsLinks,
+  unlinkedDocsPages,
+} from './check-docs-style.ts';
 import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
 import { matching } from '../../tests/matchers.js';
 
@@ -130,6 +136,13 @@ describe('docs style: tracked prose', () => {
   });
 });
 
+const at = (host: string, path = '/'): string => ['https:', '', host].join('/') + path;
+
+const siteConfiguration = {
+  'docs/astro.config.ts': `export default defineConfig({\n  site: '${at('docs.stendar.com')}',\n});\n`,
+  'docs/wrangler.toml': 'name = "stendar-docs"\n',
+};
+
 describe('docs style: the docs overview links every docs page', () => {
   const pages = [
     'docs/src/content/docs/index.md',
@@ -192,6 +205,7 @@ describe('docs style: the docs overview links every docs page', () => {
   it('reports a tracked docs page that the tracked overview does not link', () => {
     const root = repositoryWith({
       'README.md': '# Stendar\n',
+      ...siteConfiguration,
       'docs/src/content/docs/index.md': '# Overview\n\n- [MCP](/guides/mcp/)\n',
       'docs/src/content/docs/guides/mcp.md': '# MCP\n',
       'docs/src/content/docs/guides/cli.md': '# CLI\n',
@@ -263,5 +277,84 @@ describe('docs style: a user documentation paragraph holds at most 1,200 charact
   it('leaves paragraphs outside the docs site, README, CONTRIBUTING and SECURITY unmeasured', () => {
     expect(violationsIn('AGENTS.md', `${letters(1300)}\n`)).toEqual([]);
     expect(violationsIn('sdk/core/README.md', `${letters(1300)}\n`)).toEqual([]);
+  });
+});
+
+describe('docs style: links to the docs site use the address that site in docs/astro.config.ts owns', () => {
+  const address = docsAddress({
+    siteSource: siteConfiguration['docs/astro.config.ts'],
+    pagesSource: siteConfiguration['docs/wrangler.toml'],
+  });
+  const pages = ['docs/src/content/docs/index.md', 'docs/src/content/docs/guides/mcp.md'];
+  const linksIn = (source: string) =>
+    misaddressedDocsLinks({ address, pages, texts: [{ file: 'src/a.ts', source }] }).map(
+      ({ line, message }) => ({ line, message }),
+    );
+
+  it('accepts links to the owned address, to other sites and to reserved example hosts', () => {
+    expect(
+      linksIn(
+        [
+          at('docs.stendar.com', '/guides/mcp/'),
+          at('github.com', '/StendarCorp/Stendar/blob/main/README.md'),
+          at('example.com', '/guides/mcp/'),
+          at('docs.invalid', '/guides/mcp/'),
+        ].join('\n'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('refuses the Cloudflare Pages address and its preview addresses, and names the owned address of the same page', () => {
+    expect(
+      linksIn(
+        `see ${at('stendar-docs.pages.dev', '/guides/mcp')}.\n${at('abc.stendar-docs.pages.dev')}`,
+      ),
+    ).toEqual([
+      {
+        line: 1,
+        message: matching.stringContaining(
+          `a Cloudflare Pages address of the docs site; link ${at('docs.stendar.com', '/guides/mcp/')} instead, the address that site in docs/astro.config.ts owns`,
+        ),
+      },
+      { line: 2, message: matching.stringContaining(at('abc.stendar-docs.pages.dev', '')) },
+    ]);
+  });
+
+  it('refuses a link to a docs page on another host, so a copy of an old address fails', () => {
+    expect(linksIn(`'${at('docs.old.dev', '/guides/mcp/#setup')}'`)).toEqual([
+      {
+        line: 1,
+        message: matching.stringContaining('links the docs page /guides/mcp/ on docs.old.dev'),
+      },
+    ]);
+    expect(linksIn(at('docs.old.dev'))).toEqual([]);
+  });
+
+  it('fails when the site address or the Pages project name is missing, so no link passes unchecked', () => {
+    expect(() =>
+      docsAddress({ siteSource: 'export default {};\n', pagesSource: 'name = "a"\n' }),
+    ).toThrow('docs/astro.config.ts sets no site address');
+    expect(() =>
+      docsAddress({ siteSource: siteConfiguration['docs/astro.config.ts'], pagesSource: '' }),
+    ).toThrow('docs/wrangler.toml names no Cloudflare Pages project');
+  });
+
+  it('reads every tracked text file, skips binary files, and fails when the tracked site configuration is gone', () => {
+    const linked = {
+      'README.md': '# Stendar\n',
+      'docs/src/content/docs/index.md': '# Overview\n',
+      'src/connector.ts': `export const guide = '${at('stendar-docs.pages.dev', '/')}';\n`,
+      'assets/logo.png': `\u0000${at('stendar-docs.pages.dev')}`,
+    };
+    expect(findDocsStyleViolations(repositoryWith({ ...linked, ...siteConfiguration }))).toEqual([
+      {
+        file: 'src/connector.ts',
+        line: 1,
+        message: matching.stringContaining('a Cloudflare Pages address'),
+      },
+    ]);
+    expect(() => findDocsStyleViolations(repositoryWith(linked))).toThrow(
+      'docs/astro.config.ts sets no site address',
+    );
   });
 });

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 
@@ -108,14 +108,24 @@ export function checkDocsStyle({ file, source }: DocsSource): StyleViolation[] {
   });
 }
 
-function trackedProse(root: string): string[] {
-  return execFileSync('git', ['ls-files', '-z', '--', '*.md', '*.mdx'], {
+function trackedFiles(root: string, patterns: readonly string[]): string[] {
+  return execFileSync('git', ['ls-files', '-z', '--', ...patterns], {
     cwd: root,
     encoding: 'utf8',
     env: withoutRepositoryEnvironment(process.env),
   })
     .split('\0')
-    .filter((file) => file !== '' && !skippedPrefixes.some((prefix) => file.startsWith(prefix)));
+    .filter((file) => file !== '');
+}
+
+function readTracked(root: string, file: string): string {
+  return trackedFiles(root, [file]).includes(file) ? readFileSync(join(root, file), 'utf8') : '';
+}
+
+function trackedProse(root: string): string[] {
+  return trackedFiles(root, ['*.md', '*.mdx']).filter(
+    (file) => !skippedPrefixes.some((prefix) => file.startsWith(prefix)),
+  );
 }
 
 const docsPages = 'docs/src/content/docs/';
@@ -160,6 +170,92 @@ export function unlinkedDocsPages({ pages, overviewSource }: OverviewLinks): Sty
     }));
 }
 
+const siteConfig = 'docs/astro.config.ts';
+const pagesConfig = 'docs/wrangler.toml';
+const configuredSite = /^\s*site: '(?<site>[^']+)',$/mu;
+const pagesProject = /^name = "(?<name>[^"]+)"$/mu;
+const linkedAddress = /https?:\/\/[^\s"'`<>()[\]{}\\|^]+/gu;
+const trailingPunctuation = /[.,;:!?*]+$/u;
+const exampleHosts = /(?:^|\.)(?:example\.(?:com|net|org)|example|invalid|test|localhost)$/u;
+
+interface DocsAddress {
+  readonly site: URL;
+  readonly pagesHost: string;
+}
+
+export function docsAddress({
+  siteSource,
+  pagesSource,
+}: {
+  readonly siteSource: string;
+  readonly pagesSource: string;
+}): DocsAddress {
+  const site = configuredSite.exec(siteSource)?.groups?.['site'];
+  const name = pagesProject.exec(pagesSource)?.groups?.['name'];
+  const url = site === undefined ? null : URL.parse(site);
+  if (url === null) {
+    throw new Error(
+      `${siteConfig} sets no site address, so no docs link could be checked against it; set site to the docs site's https address`,
+    );
+  }
+  if (name === undefined) {
+    throw new Error(
+      `${pagesConfig} names no Cloudflare Pages project, so links to its pages.dev address could not be found; restore its name line`,
+    );
+  }
+  return { site: url, pagesHost: `${name}.pages.dev` };
+}
+
+interface AddressedTexts {
+  readonly address: DocsAddress;
+  readonly pages: readonly string[];
+  readonly texts: readonly DocsSource[];
+}
+
+function addressViolation({
+  address: { site, pagesHost },
+  routes,
+  target,
+}: {
+  readonly address: DocsAddress;
+  readonly routes: ReadonlySet<string>;
+  readonly target: string;
+}): string | undefined {
+  const url = URL.parse(target.replace(trailingPunctuation, ''));
+  if (url === null || url.host === site.host || exampleHosts.test(url.hostname)) return undefined;
+  const path = decodeURI(url.pathname);
+  const route = path.endsWith('/') ? path : `${path}/`;
+  const owner = `link ${new URL(route, site).href} instead, the address that site in ${siteConfig} owns`;
+  if (url.host === pagesHost || url.host.endsWith(`.${pagesHost}`)) {
+    return `links ${url.origin}, a Cloudflare Pages address of the docs site; ${owner}`;
+  }
+  return route !== '/' && routes.has(route)
+    ? `links the docs page ${route} on ${url.host}; ${owner}`
+    : undefined;
+}
+
+export function misaddressedDocsLinks({ address, pages, texts }: AddressedTexts): StyleViolation[] {
+  const routes = new Set(
+    pages.filter((page) => page.startsWith(docsPages)).map((page) => pageRoute(page)),
+  );
+  return texts.flatMap(({ file, source }) =>
+    [...source.matchAll(linkedAddress)].flatMap((match) => {
+      const message = addressViolation({ address, routes, target: match[0] });
+      return message === undefined
+        ? []
+        : [{ file, line: source.slice(0, match.index).split('\n').length, message }];
+    }),
+  );
+}
+
+function trackedTexts(root: string): DocsSource[] {
+  return trackedFiles(root, []).flatMap((file) => {
+    if (!lstatSync(join(root, file)).isFile()) return [];
+    const bytes = readFileSync(join(root, file));
+    return bytes.includes(0) ? [] : [{ file, source: bytes.toString('utf8') }];
+  });
+}
+
 export function findDocsStyleViolations(root: string): StyleViolation[] {
   const files = trackedProse(root);
   if (!files.includes('README.md')) {
@@ -174,10 +270,20 @@ export function findDocsStyleViolations(root: string): StyleViolation[] {
       `git ls-files found docs pages but no tracked ${docsOverview}, so no page could be checked for a link from the overview; restore the overview at that path`,
     );
   }
-  const overview = hasDocsPages
-    ? unlinkedDocsPages({ pages: files, overviewSource: read(docsOverview) })
+  const siteChecks = hasDocsPages
+    ? [
+        ...unlinkedDocsPages({ pages: files, overviewSource: read(docsOverview) }),
+        ...misaddressedDocsLinks({
+          address: docsAddress({
+            siteSource: readTracked(root, siteConfig),
+            pagesSource: readTracked(root, pagesConfig),
+          }),
+          pages: files,
+          texts: trackedTexts(root),
+        }),
+      ]
     : [];
-  return [...files.flatMap((file) => checkDocsStyle({ file, source: read(file) })), ...overview];
+  return [...files.flatMap((file) => checkDocsStyle({ file, source: read(file) })), ...siteChecks];
 }
 
 if (isDirectInvocation(import.meta.url)) {
