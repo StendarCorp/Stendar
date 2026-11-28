@@ -26,7 +26,7 @@ const plantedToken = () =>
 
 const allowMarker = ['gitleaks', 'allow'].join(':');
 
-export interface Finding {
+interface Finding {
   readonly RuleID: string;
   readonly File: string;
   readonly StartLine: number;
@@ -96,8 +96,8 @@ type TrackedFiles = Scanner & {
   readonly read: (file: string) => Buffer;
 };
 
-export interface TreeScan {
-  readonly unscanned: readonly string[];
+interface TreeScan {
+  readonly unread: readonly string[];
   readonly findings: readonly Finding[];
 }
 
@@ -116,23 +116,31 @@ function scanOnce({ gitleaks, config, files, read }: TrackedFiles): TreeScan {
     }));
     const isPlanted = (finding: Finding): boolean =>
       plantedAt.get(finding.File) === finding.StartLine;
-    const scanned = new Set(
+    const wasRead = new Set(
       findings
         .filter((finding) => isPlanted(finding) && finding.RuleID === 'github-pat')
         .map((finding) => finding.File),
     );
     return {
-      unscanned: files.filter((file) => !scanned.has(file)),
-      findings: findings.filter((finding) => scanned.has(finding.File) && !isPlanted(finding)),
+      unread: files.filter((file) => !wasRead.has(file)),
+      findings: findings.filter((finding) => wasRead.has(finding.File) && !isPlanted(finding)),
     };
   });
 }
 
 export function scanTrackedFiles(input: TrackedFiles): TreeScan {
   const first = scanOnce(input);
-  if (!first.unscanned.length) return first;
-  const second = scanOnce({ ...input, files: first.unscanned });
-  return { unscanned: second.unscanned, findings: [...first.findings, ...second.findings] };
+  const again = first.unread.filter((file) => !skippedByGitleaks.includes(file));
+  if (!again.length) return first;
+  const second = scanOnce({ ...input, files: again });
+  const unread = new Set([
+    ...first.unread.filter((file) => !again.includes(file)),
+    ...second.unread,
+  ]);
+  return {
+    unread: first.unread.filter((file) => unread.has(file)),
+    findings: [...first.findings, ...second.findings],
+  };
 }
 
 export const findSecretProblems = (findings: readonly Finding[]): string[] =>
@@ -152,7 +160,7 @@ export function findLockfileFindings({
     files: ['lockfile.txt'],
     read: () => contents,
   });
-  if (scan.unscanned.length) {
+  if (scan.unread.length) {
     throw new Error(
       'gitleaks did not read the lockfile in two scans, so this check cannot tell whether it holds a secret',
     );
@@ -164,19 +172,19 @@ export function findLockfileFindings({
 }
 
 export function findCoverageProblems(
-  unscanned: readonly string[],
+  unread: readonly string[],
   files: readonly string[],
 ): string[] {
   const tracked = new Set(files);
   return [
-    ...unscanned
+    ...unread
       .filter((file) => !skippedByGitleaks.includes(file))
       .map(
         (file) =>
-          `gitleaks did not read ${file} in two scans. Its default allowlist skips files by name, so rename or remove the file`,
+          `gitleaks read ${file} in neither of two scans. If gitleaks' default allowlist skips its name, rename or remove the file. Otherwise check that the file is readable and that the open-file limit is not exhausted`,
       ),
     ...skippedByGitleaks
-      .filter((file) => tracked.has(file) && !unscanned.includes(file))
+      .filter((file) => tracked.has(file) && !unread.includes(file))
       .map(
         (file) =>
           `gitleaks now scans ${file}. Remove it from skippedByGitleaks in scripts/security/check-gitleaks-coverage.ts`,
@@ -199,8 +207,8 @@ function main(): number {
     lstatSync(join(root, file)).isSymbolicLink()
       ? Buffer.from(readlinkSync(join(root, file)))
       : readFileSync(join(root, file));
-  const { unscanned, findings } = scanTrackedFiles({ gitleaks, config, files, read });
-  const treeProblems = [...findCoverageProblems(unscanned, files), ...findSecretProblems(findings)];
+  const { unread, findings } = scanTrackedFiles({ gitleaks, config, files, read });
+  const treeProblems = [...findCoverageProblems(unread, files), ...findSecretProblems(findings)];
   for (const problem of treeProblems) process.stderr.write(`${problem}.\n`);
   const lockfileProblems = findLockfileFindings({
     gitleaks,

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -82,7 +82,7 @@ describe('gitleaks coverage of tracked files', () => {
           '.gitleaks.toml',
           'pnpm-lock.yaml',
         ],
-      }).unscanned,
+      }).unread,
     ).toEqual([
       'tools/probe.bin',
       'docs/icon.svg',
@@ -100,25 +100,25 @@ describe('gitleaks coverage of tracked files', () => {
       read: () => Buffer.from(`export const token = '${secret}';\n`),
       files: ['control/src/index.ts'],
     });
-    expect(scan.unscanned).toEqual([]);
+    expect(scan.unread).toEqual([]);
     expect(findSecretProblems(scan.findings)).toEqual([secretAtLineOne('control/src/index.ts')]);
   });
 
   it('scans again a file that one gitleaks scan left out, and reports the secret the next scan finds', () => {
     const scan = scanLostFile('first');
-    expect(scan.unscanned).toEqual([]);
+    expect(scan.unread).toEqual([]);
     expect(findSecretProblems(scan.findings)).toEqual([secretAtLineOne('control/src/lost.ts')]);
   });
 
   it('reports a file that gitleaks left out of both scans as not read', () => {
-    expect(scanLostFile('every').unscanned).toEqual(['control/src/lost.ts']);
+    expect(scanLostFile('every').unread).toEqual(['control/src/lost.ts']);
   });
 
   it('allows only its config and the lockfile to go unscanned, and only while gitleaks skips them', () => {
     const files = ['a.ts', 'docs/icon.svg', '.gitleaks.toml', 'pnpm-lock.yaml'];
     expect(findCoverageProblems(['.gitleaks.toml', 'pnpm-lock.yaml'], files)).toEqual([]);
     expect(findCoverageProblems(['docs/icon.svg', '.gitleaks.toml'], files)).toEqual([
-      'gitleaks did not read docs/icon.svg in two scans. Its default allowlist skips files by name, so rename or remove the file',
+      "gitleaks read docs/icon.svg in neither of two scans. If gitleaks' default allowlist skips its name, rename or remove the file. Otherwise check that the file is readable and that the open-file limit is not exhausted",
       'gitleaks now scans pnpm-lock.yaml. Remove it from skippedByGitleaks in scripts/security/check-gitleaks-coverage.ts',
     ]);
   });
@@ -137,6 +137,33 @@ describe('gitleaks coverage of tracked files', () => {
     expect(() =>
       withGitleaksThatLoses({ file: 'lockfile.txt', scans: 'every' }, lockfileProblems),
     ).toThrow('gitleaks did not read the lockfile in two scans');
+  });
+
+  it('fails the working-tree scan and names the file and line of a tracked secret', () => {
+    const repository = mkdtempSync(join(tmpdir(), 'stendar-gitleaks-tracked-secret-'));
+    try {
+      copyFileSync(CONFIG, join(repository, '.gitleaks.toml'));
+      writeFileSync(join(repository, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+      mkdirSync(join(repository, 'control'));
+      writeFileSync(join(repository, 'control/index.ts'), `export const token = '${secret}';\n`);
+      for (const command of [
+        ['init', '-q'],
+        ['add', '.'],
+      ]) {
+        const git = spawnSync('git', command, { cwd: repository, encoding: 'utf8' });
+        expect(git.status, git.stderr).toBe(0);
+      }
+      const result = spawnSync(process.execPath, [CHECKER, resolveGitleaksBinary()], {
+        cwd: repository,
+        encoding: 'utf8',
+      });
+      expect({ status: result.status, stderr: result.stderr }).toEqual({
+        status: 1,
+        stderr: `${secretAtLineOne('control/index.ts')}.\n`,
+      });
+    } finally {
+      rmSync(repository, { recursive: true, force: true });
+    }
   });
 
   it('passes on the committed tree', () => {
