@@ -1120,8 +1120,12 @@ describe('stendar install --set-aside-old-data', () => {
     removeLaunchers(paths);
     const socketPath = path.join(state, 'ipc', 'runtime.sock');
     mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
-    const server = createServer((socket) => socket.end());
-    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    const server = createServer((socket) => {
+      socket.end();
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(socketPath, resolve);
+    });
     const configBefore = treeSnapshot(config);
 
     try {
@@ -1137,7 +1141,9 @@ describe('stendar install --set-aside-old-data', () => {
       expect(readFileSync(path.join(state, 'product.sqlite'), 'utf8')).toBe('state\n');
       expect(treeSnapshot(config)).toEqual(configBefore);
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
     }
   });
 
@@ -1157,8 +1163,12 @@ describe('stendar install --set-aside-old-data', () => {
     expect(existsSync(missingState)).toBe(false);
     expect(path.relative(missingState, located.socketPath).startsWith('..')).toBe(true);
     mkdirSync(path.dirname(located.socketPath), { recursive: true, mode: 0o700 });
-    const server = createServer((socket) => socket.end());
-    await new Promise<void>((resolve) => server.listen(located.socketPath, resolve));
+    const server = createServer((socket) => {
+      socket.end();
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(located.socketPath, resolve);
+    });
     const configBefore = treeSnapshot(config);
 
     try {
@@ -1172,7 +1182,9 @@ describe('stendar install --set-aside-old-data', () => {
       expect(existsSync(`${config}-old`)).toBe(false);
       expect(treeSnapshot(config)).toEqual(configBefore);
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
     }
   });
 

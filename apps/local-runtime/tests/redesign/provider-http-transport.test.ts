@@ -124,7 +124,9 @@ const startTlsServer = async (
     { cert: identity.certificatePem, key: identity.privateKeyPem },
     (incoming, response) => {
       const chunks: Buffer[] = [];
-      incoming.on('data', (chunk: Buffer) => chunks.push(chunk));
+      incoming.on('data', (chunk: Buffer) => {
+        chunks.push(chunk);
+      });
       incoming.on('end', () => {
         const recorded = {
           method: incoming.method ?? '',
@@ -142,7 +144,9 @@ const startTlsServer = async (
     connections += 1;
     socket.on('close', () => connectionClosed.resolve());
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
   closers.push(
     () =>
       new Promise<void>((resolve) => {
@@ -168,7 +172,9 @@ const startPlaintextServer = async (): Promise<LoopbackServer> => {
   server.on('connection', () => {
     connections += 1;
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
   closers.push(
     () =>
       new Promise<void>((resolve) => {
@@ -200,7 +206,9 @@ const startTcpServer = async (
     });
     onSocket(socket);
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
   closers.push(
     () =>
       new Promise<void>((resolve) => {
@@ -215,9 +223,13 @@ const startTcpServer = async (
 
 const unusedLoopbackPort = async (): Promise<number> => {
   const server = createNetServer();
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
   const { port } = server.address() as AddressInfo;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
+  await new Promise<void>((resolve) => {
+    server.close(() => resolve());
+  });
   return port;
 };
 
@@ -428,7 +440,9 @@ describe('provider HTTP transport adapter', () => {
     });
     const diagnostics: ProviderTransportDiagnostic[] = [];
     const { transport } = transportFor(server.port, {
-      onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+      onDiagnostic: (diagnostic) => {
+        diagnostics.push(diagnostic);
+      },
     });
 
     await sendSuccess(
@@ -482,12 +496,16 @@ describe('provider HTTP transport adapter', () => {
     });
     const diagnostics: ProviderTransportDiagnostic[] = [];
     const { transport } = transportFor(server.port, {
-      onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+      onDiagnostic: (diagnostic) => {
+        diagnostics.push(diagnostic);
+      },
     });
     const unresolvable = makeProviderHttpTransport({
       hostRules,
       resolveHost: () => Effect.fail(new Error('resolver unavailable')),
-      onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+      onDiagnostic: (diagnostic) => {
+        diagnostics.push(diagnostic);
+      },
     });
 
     await sendFailure(transport, providerRequest({ rail: 'verification_fixture' }));
@@ -808,7 +826,9 @@ describe('provider HTTP transport adapter', () => {
 
   it('reports a server that resets the connection before the TLS handshake completes as not sent with reason connect', async () => {
     const server = await startTcpServer((socket) => {
-      socket.once('data', () => socket.resetAndDestroy());
+      socket.once('data', () => {
+        socket.resetAndDestroy();
+      });
     });
     const { transport } = transportFor(server.port);
 
@@ -849,7 +869,9 @@ describe('provider HTTP transport adapter', () => {
   it('reports a connection lost partway through the response body as uncertain with reason reset', async () => {
     const server = await startTlsServer(trusted, (_request, response) => {
       response.writeHead(200, { 'Content-Length': '100' });
-      response.write('{"partial":', () => response.socket?.destroy());
+      response.write('{"partial":', () => {
+        response.socket?.destroy();
+      });
     });
     const { transport } = transportFor(server.port);
 
@@ -1089,7 +1111,9 @@ const bearerTransportFor = (
     bearerReader: bearer.reader,
     resolveHost: resolver.resolveHost,
     trustRoots: [trusted.certificatePem],
-    onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+    onDiagnostic: (diagnostic) => {
+      diagnostics.push(diagnostic);
+    },
   });
   return { transport, resolver, reads: bearer.reads };
 };
@@ -1562,7 +1586,9 @@ const telegramTransportFor = (
     bearerReader: bearer.reader,
     resolveHost: resolver.resolveHost,
     trustRoots: [telegramIdentity.certificatePem],
-    onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+    onDiagnostic: (diagnostic) => {
+      diagnostics.push(diagnostic);
+    },
   });
   return { transport, resolver, reads: bearer.reads };
 };
@@ -1874,7 +1900,9 @@ describe('provider HTTP transport adapter with the telegram destination', () => 
   it('returns a long-poll response that arrives after the default timeout when the request sets a longer timeout', async () => {
     const answerDelayMilliseconds = PROVIDER_REQUEST_TIMEOUT_DEFAULT_MILLISECONDS + 500;
     const server = await startTlsServer(telegramIdentity, (_request, response) => {
-      setTimeout(() => response.end('{"ok":true,"result":[]}'), answerDelayMilliseconds);
+      setTimeout(() => {
+        response.end('{"ok":true,"result":[]}');
+      }, answerDelayMilliseconds);
     });
     const { transport } = telegramTransportFor(server.port, {
       [TELEGRAM_HANDLE]: telegramEntry(botToken()),
@@ -1966,7 +1994,9 @@ describe('provider HTTP transport adapter with the telegram destination', () => 
         bearerReader: recordingBearerReader({ [TELEGRAM_HANDLE]: telegramEntry(token) }).reader,
         resolveHost: recordingResolver({ [TELEGRAM_HOST]: loopback(port) }).resolveHost,
         trustRoots: [trustRoot],
-        onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+        onDiagnostic: (diagnostic) => {
+          diagnostics.push(diagnostic);
+        },
       });
 
       const exit = await Effect.runPromiseExit(transport.send(telegramRequest(request)));

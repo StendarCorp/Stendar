@@ -711,7 +711,9 @@ describe('SQLite product database resource', () => {
     });
     await waitForChildOutput(child, 'committed');
     child.kill('SIGKILL');
-    await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+    await new Promise<void>((resolve) => {
+      child.once('exit', () => resolve());
+    });
 
     const value = await withResource(databasePath, (resource) =>
       resource.read((context) =>

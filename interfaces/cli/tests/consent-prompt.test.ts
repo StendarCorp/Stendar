@@ -700,7 +700,9 @@ describe('askConsent while typed-ahead input keeps arriving', () => {
     stdin.stopStreamingAfter(drainLimitMilliseconds / 2);
     const stderr = new TerminalOutput(standard, (_output, chunk) => {
       if (isAnswerEcho(chunk)) return;
-      onceTheCommandReads(stdin, () => stdin.push(Buffer.from('yes\r')));
+      onceTheCommandReads(stdin, () => {
+        stdin.push(Buffer.from('yes\r'));
+      });
     });
     try {
       const outcome = await advancedPastDrainLimit(

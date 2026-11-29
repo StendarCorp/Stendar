@@ -116,7 +116,9 @@ describe('protected secret custody resource', () => {
         });
       });
       child.kill('SIGKILL');
-      await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+      await new Promise<void>((resolve) => {
+        child.once('exit', () => resolve());
+      });
 
       await expect(
         Effect.runPromise(

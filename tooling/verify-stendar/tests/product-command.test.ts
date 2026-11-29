@@ -51,7 +51,9 @@ async function withUncaughtExceptions<T>(
   action: () => Promise<T>,
 ): Promise<{ readonly value: T; readonly uncaught: readonly unknown[] }> {
   const uncaught: unknown[] = [];
-  const record = (error: unknown) => uncaught.push(error);
+  const record = (error: unknown): void => {
+    uncaught.push(error);
+  };
   process.on('uncaughtExceptionMonitor', record);
   try {
     return { value: await action(), uncaught };

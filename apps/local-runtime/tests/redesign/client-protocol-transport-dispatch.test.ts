@@ -54,9 +54,12 @@ afterEach(async () => {
   for (const socket of sockets) socket.destroy();
   sockets.clear();
   await Promise.all(
-    servers
-      .splice(0)
-      .map((server) => new Promise<void>((resolve) => server.close(() => resolve()))),
+    servers.splice(0).map(
+      (server) =>
+        new Promise<void>((resolve) => {
+          server.close(() => resolve());
+        }),
+    ),
   );
   await Promise.all(
     directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
@@ -65,8 +68,12 @@ afterEach(async () => {
 
 const listen = (server: Server, socketPath: string): Promise<void> => {
   servers.push(server);
-  server.on('connection', (socket: Socket) => sockets.add(socket));
-  return new Promise((resolve) => server.listen(socketPath, resolve));
+  server.on('connection', (socket: Socket) => {
+    sockets.add(socket);
+  });
+  return new Promise((resolve) => {
+    server.listen(socketPath, resolve);
+  });
 };
 
 type Fault =

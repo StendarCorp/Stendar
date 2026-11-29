@@ -21,7 +21,10 @@ export class UnreadableTerminal extends UnreadInput {
   isRaw = false;
   setRawMode(mode: boolean): this {
     this.isRaw = mode;
-    if (mode) setImmediate(() => this.destroy(new Error('EIO')));
+    if (mode)
+      setImmediate(() => {
+        this.destroy(new Error('EIO'));
+      });
     return this;
   }
 }

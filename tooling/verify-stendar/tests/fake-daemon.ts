@@ -64,7 +64,9 @@ if (listenFile) {
 process.on('SIGTERM', () => {
   if (signalLog) appendFileSync(signalLog, `SIGTERM ${process.pid}\n`);
   if (ignoreTerm) return;
-  setTimeout(() => server.close(() => process.exit(0)), termExitDelayMs);
+  setTimeout(() => {
+    server.close(() => process.exit(0));
+  }, termExitDelayMs);
 });
 
 if (pidFile) {

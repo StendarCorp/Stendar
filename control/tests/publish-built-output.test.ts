@@ -95,7 +95,10 @@ describe('built output publish', () => {
         publishBuiltOutput(staging, destination);
         generation += 1;
         if (Atomics.load(counters, version) > 0) version = version === 0 ? 1 : 0;
-        if (generation % 25 === 0) await new Promise((resolve) => setImmediate(resolve));
+        if (generation % 25 === 0)
+          await new Promise((resolve) => {
+            setImmediate(resolve);
+          });
       }
       Atomics.store(counters, readerStop, 1);
       result = await reading;

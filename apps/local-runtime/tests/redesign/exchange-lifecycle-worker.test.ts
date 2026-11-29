@@ -257,7 +257,9 @@ const eventually = async (condition: () => boolean, timeoutMs: number): Promise<
   const deadline = Date.now() + timeoutMs;
   while (!condition()) {
     if (Date.now() >= deadline) return false;
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 25);
+    });
   }
   return true;
 };
@@ -418,7 +420,9 @@ describe('exchange lifecycle startup', () => {
       restarted +
       TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS +
       10 * ACTION_WORKER_IDLE_POLL_MILLISECONDS;
-    await new Promise((resolve) => setTimeout(resolve, trustedAndPolled - Date.now()));
+    await new Promise((resolve) => {
+      setTimeout(resolve, trustedAndPolled - Date.now());
+    });
     expect(actionState(layout, held.actionId)).toBe('scheduled');
     expect(callsOf(entries, 'lookup')[0]).toMatchObject({ subject: reconciling.actionId });
     expect(callsOf(entries, 'submit')).toStrictEqual([
@@ -466,7 +470,9 @@ describe('exchange lifecycle startup', () => {
 
     await daemon.stop();
     const afterStop = entries.length;
-    await new Promise((resolve) => setTimeout(resolve, 2 * RECONCILIATION_INTERVAL_MILLISECONDS));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 2 * RECONCILIATION_INTERVAL_MILLISECONDS);
+    });
 
     expect(entries.slice(-2)).toStrictEqual([
       { kind: 'call', method: 'submit-interrupted', subject: proposal.actionId },

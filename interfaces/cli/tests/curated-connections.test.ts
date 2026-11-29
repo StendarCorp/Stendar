@@ -539,7 +539,9 @@ const run = async ({
   readonly observe?: (text: string) => void;
 }) => {
   const channels: string[] = [];
-  const stdout = capture((text) => channels.push(`stdout:${text}`));
+  const stdout = capture((text) => {
+    channels.push(`stdout:${text}`);
+  });
   const stderr = capture((text) => {
     channels.push(`stderr:${text}`);
     observe?.(text);
@@ -882,7 +884,9 @@ class Terminal extends Readable implements SecretInputStream {
   private readonly waiting = new Map<string, () => void>();
 
   shown(prompt: string): Promise<void> {
-    return new Promise((resolve) => this.waiting.set(prompt, resolve));
+    return new Promise((resolve) => {
+      this.waiting.set(prompt, resolve);
+    });
   }
 
   arrive(value: string): void {
@@ -2131,7 +2135,9 @@ const laterRead = async (stream: Readable) => {
   const read = readProtectedLine(stream, 8_192);
   const settled = await Promise.race([
     read,
-    new Promise<typeof nothingBuffered>((resolve) => setImmediate(() => resolve(nothingBuffered))),
+    new Promise<typeof nothingBuffered>((resolve) => {
+      setImmediate(() => resolve(nothingBuffered));
+    }),
   ]);
   return Buffer.isBuffer(settled) ? settled.toString('utf8') : settled;
 };
@@ -2299,14 +2305,18 @@ describe('stendar connections command guard typing', () => {
 
 const settleTurns = async (turns: number) => {
   for (let turn = 0; turn < turns; turn += 1) {
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
   }
 };
 
 const consumed = async (terminal: Terminal) => {
   for (let turn = 0; turn < 50; turn += 1) {
     if (terminal.released.every((chunk) => chunk.every((byte) => byte === 0))) return;
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
   }
   throw new Error('the terminal chunks were never consumed');
 };
@@ -2327,7 +2337,9 @@ const forkOnTerminal = (input: {
         input: terminalInput(input.terminal),
         connect: () => scene.client,
         writeDescriptor: () => undefined,
-        afterOutput: (text) => stderr.stream.write(text),
+        afterOutput: (text) => {
+          stderr.stream.write(text);
+        },
       },
       scene.client,
     ),
@@ -2455,7 +2467,9 @@ describe('stendar connections terminal failures', () => {
         },
       },
     });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
 
     expect(result.exitCode).toBe(2);
     expect(terminal.isRaw).toBe(false);
@@ -2515,7 +2529,9 @@ describe('stendar connections terminal failures', () => {
 const zeroed = async (chunk: Buffer) => {
   for (let turn = 0; turn < 50; turn += 1) {
     if (chunk.every((byte) => byte === 0)) return;
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
   }
   throw new Error('the chunk was never consumed');
 };
@@ -2526,10 +2542,10 @@ describe('stendar connections interrupted piped key read', () => {
     const stdin = new Readable({ read() {} });
     const scene = world(enrollmentResponses());
     const claimed = new Promise<void>((resolve) => {
-      const check = () =>
-        operationsOf(scene.calls).includes('connections.enrollment-request.claim')
-          ? resolve()
-          : setImmediate(check);
+      const check = (): void => {
+        if (operationsOf(scene.calls).includes('connections.enrollment-request.claim')) resolve();
+        else setImmediate(check);
+      };
       check();
     });
     const tracking = trackSecretBuffers(pem.slice(10, 110));
@@ -2623,7 +2639,9 @@ describe('stendar connections closed and failed terminal streams', () => {
     const { scene, running } = onTerminal({
       settlement: undefined,
       afterLogin: async (terminal) => {
-        const closed = new Promise<void>((resolve) => terminal.once('close', () => resolve()));
+        const closed = new Promise<void>((resolve) => {
+          terminal.once('close', () => resolve());
+        });
         terminal.destroy();
         await closed;
         await settleTurns(2);
@@ -2640,8 +2658,12 @@ describe('stendar connections closed and failed terminal streams', () => {
     const { scene, running } = onTerminal({
       settlement: undefined,
       afterLogin: async (terminal) => {
-        const closed = new Promise<void>((resolve) => terminal.once('close', () => resolve()));
-        const failed = new Promise<void>((resolve) => terminal.once('error', () => resolve()));
+        const closed = new Promise<void>((resolve) => {
+          terminal.once('close', () => resolve());
+        });
+        const failed = new Promise<void>((resolve) => {
+          terminal.once('error', () => resolve());
+        });
         terminal.destroy(new Error('terminal failed'));
         await failed;
         await closed;

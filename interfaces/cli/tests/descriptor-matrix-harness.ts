@@ -36,15 +36,23 @@ const outcome = (fd: number) => {
 
 const ownSocket = async () => {
   const path = join(tmpdir(), `stendar-descriptor-matrix-${String(process.pid)}.sock`);
-  const server = createServer((socket) => socket.end());
-  await new Promise<void>((resolve) => server.listen(path, resolve));
+  const server = createServer((socket) => {
+    socket.end();
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(path, resolve);
+  });
   const before = new Set(openDescriptors());
   const socket = createConnection(path);
-  await new Promise<void>((resolve) => socket.once('connect', resolve));
+  await new Promise<void>((resolve) => {
+    socket.once('connect', resolve);
+  });
   const opened = openDescriptors().filter((fd) => !before.has(fd));
   const results = opened.map(outcome);
   socket.destroy();
-  await new Promise<void>((resolve) => server.close(() => resolve()));
+  await new Promise<void>((resolve) => {
+    server.close(() => resolve());
+  });
   rmSync(path, { force: true });
   return results;
 };

@@ -46,7 +46,13 @@ function repository(forbiddenNames: string[]): {
       forbiddenNames,
     })}\n`,
   );
-  return { root, write, track: () => git('add', '-A') };
+  return {
+    root,
+    write,
+    track: () => {
+      git('add', '-A');
+    },
+  };
 }
 
 describe('agent instruction wording check', () => {

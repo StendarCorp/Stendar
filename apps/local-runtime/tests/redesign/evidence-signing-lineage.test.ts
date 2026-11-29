@@ -17,12 +17,16 @@ const slowStore = (): ProtectedSecretValueStore & {
     stored: () => [...values.values()].join('\n'),
     get: (secretRef) =>
       Effect.promise(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 10);
+        });
         return values.get(secretRef) ?? null;
       }),
     set: (secretRef, value) =>
       Effect.promise(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 10);
+        });
         writes += 1;
         values.set(secretRef, value);
       }),

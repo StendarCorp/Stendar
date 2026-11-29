@@ -798,11 +798,15 @@ describe('system install endpoint owner check', () => {
     const trustRecordPath = path.join(runtimeDirectory, 'installation-trust.json');
     await writeFile(trustRecordPath, '{}\n', { mode: 0o644 });
     const server: Server = createServer();
-    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(socketPath, resolve);
+    });
     try {
       await run({ serviceDirectory: root, socketPath, trustRecordPath });
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
       await rm(root, { recursive: true, force: true });
     }
   };

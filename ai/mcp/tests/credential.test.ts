@@ -167,7 +167,9 @@ describe('agent credential file', () => {
     try {
       expect(await read(config)).toEqual({ kind: 'invalid', reason: 'not_owner_only' });
     } finally {
-      await new Promise((resolve) => socket.close(resolve));
+      await new Promise((resolve) => {
+        socket.close(resolve);
+      });
     }
   });
 
