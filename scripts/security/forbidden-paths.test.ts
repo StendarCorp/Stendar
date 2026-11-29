@@ -133,7 +133,8 @@ describe('generated secret filename policy', () => {
       credentialSecretFixtures: { path: string; matchParts: string[] }[];
       scannerFixtures: { paths: string[]; matchParts: string[] }[];
     };
-    const contents = new Map<string, string>([
+    const contents = new Map<string, string>();
+    for (const [path, text] of [
       ...policy.credentialSecretFixtures.map((fixture): [string, string] => [
         fixture.path,
         fixture.matchParts.join(''),
@@ -144,7 +145,9 @@ describe('generated secret filename policy', () => {
           `value = '${fixture.matchParts.join('')}'`,
         ]),
       ),
-    ]);
+    ]) {
+      contents.set(path, `${contents.get(path) ?? ''}${text}\n`);
+    }
     const read = (path: string) => contents.get(path) ?? '';
     const [missing, emptied] = [...contents.keys()];
     if (!missing || !emptied) throw new Error('The policy names fewer than two fixture files');
