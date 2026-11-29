@@ -153,7 +153,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - name: Start the job clock
         run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
@@ -264,7 +264,7 @@ jobs:
         run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/open-source/check-docs-style.test.ts
 
       - name: Check the job stayed inside its time budget
-        run: node scripts/ci/job-time-budget.ts 30
+        run: node scripts/ci/job-time-budget.ts 15
 
   pull-request-unit-tests:
     if: github.event_name == 'pull_request'
@@ -272,7 +272,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    timeout-minutes: 45
+    timeout-minutes: 30
     env:
       VITEST_MAX_WORKERS: 2
       STENDAR_TEST_LANE: ubuntu-latest
@@ -334,7 +334,7 @@ jobs:
         run: node scripts/ci/select-scope.ts --turbo test --concurrency=2 -- --shard=${{ matrix.shard }}/3 --passWithNoTests
 
       - name: Check the job stayed inside its time budget
-        run: node scripts/ci/job-time-budget.ts 45
+        run: node scripts/ci/job-time-budget.ts 30
 
   pull-request-model:
     if: github.event_name == 'pull_request'
@@ -342,7 +342,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    timeout-minutes: 45
+    timeout-minutes: 35
     steps:
       - name: Start the job clock
         run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
@@ -377,7 +377,7 @@ jobs:
         run: node formal/conformance/generate.ts --check --if-changed "$BASE_SHA" "$HEAD_SHA"
 
       - name: Check the job stayed inside its time budget
-        run: node scripts/ci/job-time-budget.ts 45
+        run: node scripts/ci/job-time-budget.ts 35
 
   pull-request-checks:
     if: always() && github.event_name == 'pull_request'
@@ -411,7 +411,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    timeout-minutes: 45
+    timeout-minutes: 10
     steps:
       - name: Start the job clock
         run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
@@ -495,7 +495,7 @@ jobs:
         run: node scripts/ci/select-scope.ts --check lint:types
 
       - name: Check the job stayed inside its time budget
-        run: node scripts/ci/job-time-budget.ts 45
+        run: node scripts/ci/job-time-budget.ts 10
 
   build-test:
     name: Build and test (${{ matrix.os }}, ${{ matrix.packages }})
@@ -503,7 +503,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
-    timeout-minutes: 60
+    timeout-minutes: 35
     env:
       VITEST_MAX_WORKERS: 2
       STENDAR_TEST_LANE: ${{ matrix.os }}
@@ -604,7 +604,7 @@ jobs:
           key: turbo-build-${{ runner.os }}-${{ github.sha }}
 
       - name: Check the job stayed inside its time budget
-        run: node scripts/ci/job-time-budget.ts 60
+        run: node scripts/ci/job-time-budget.ts 35
 
   verify-stendar:
     name: Verify Stendar end states (ubuntu-latest)
@@ -612,7 +612,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - name: Start the job clock
         run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
@@ -704,7 +704,7 @@ jobs:
           retention-days: 30
 
       - name: Check the job stayed inside its time budget
-        run: node scripts/ci/job-time-budget.ts 30
+        run: node scripts/ci/job-time-budget.ts 25
 
   coverage-baseline:
     name: Coverage baseline
@@ -765,7 +765,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    timeout-minutes: 60
+    timeout-minutes: 40
     env:
       VITEST_MAX_WORKERS: 2
       STENDAR_TEST_LANE: ubuntu-latest
@@ -826,7 +826,7 @@ jobs:
         run: corepack pnpm turbo run test:integration
 
       - name: Check the job stayed inside its time budget
-        run: node scripts/ci/job-time-budget.ts 60
+        run: node scripts/ci/job-time-budget.ts 40
 
   release-installed:
     name: Install the release tarball and verify it
@@ -834,7 +834,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-    timeout-minutes: 60
+    timeout-minutes: 15
     env:
       RELEASE_COMMIT: ${{ github.sha }}
       RELEASE_BETA: '1'
@@ -895,7 +895,7 @@ jobs:
         run: bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --gate
 
       - name: Check the job stayed inside its time budget
-        run: node scripts/ci/job-time-budget.ts 60
+        run: node scripts/ci/job-time-budget.ts 15
 
   supply-chain-firewall:
     if: github.event_name == 'workflow_dispatch' && inputs.extended_checks

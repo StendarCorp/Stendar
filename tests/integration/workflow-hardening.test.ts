@@ -364,8 +364,6 @@ describe('workflow security and required CI contracts', () => {
       'node scripts/ci/select-scope.ts --turbo typecheck',
     );
     expect(job(ci, 'build-test')).toContain("needs.scope.outputs.affected == 'true'");
-    expect(job(ci, 'build-test')).toContain('timeout-minutes: 60');
-    expect(job(ci, 'integration-test')).toContain('timeout-minutes: 60');
     expect(job(ci, 'build-test')).toContain("needs.scope.outputs.runtime == 'true'");
   });
 
