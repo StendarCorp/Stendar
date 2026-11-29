@@ -19,11 +19,8 @@ import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
 const manifestFile = '.agents/pstack.json';
 const vendorRoot = '.agents';
 const patchDirectory = '.agents/patches';
-const formatter = join(
-  dirname(createRequire(import.meta.url).resolve('oxfmt/package.json')),
-  'bin',
-  'oxfmt',
-);
+const formatter = (): string =>
+  join(dirname(createRequire(import.meta.url).resolve('oxfmt/package.json')), 'bin', 'oxfmt');
 
 export interface ForbiddenTextGroup {
   readonly paths: readonly string[];
@@ -260,7 +257,7 @@ export function refreshPstack(
           ),
       });
     }
-    execFileSync(process.execPath, [formatter, ...vendoredPaths(manifest)], {
+    execFileSync(process.execPath, [formatter(), ...vendoredPaths(manifest)], {
       cwd: root,
       stdio: 'ignore',
     });
@@ -292,7 +289,7 @@ export function refreshPstack(
       join(root, manifestFile),
       `${JSON.stringify({ ...manifest, commit, version }, null, 2)}\n`,
     );
-    execFileSync(process.execPath, [formatter, manifestFile], { cwd: root, stdio: 'ignore' });
+    execFileSync(process.execPath, [formatter(), manifestFile], { cwd: root, stdio: 'ignore' });
     return { commit, version, patches: patchFiles(root).map((file) => relative(root, file)) };
   });
 }
