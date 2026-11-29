@@ -82,7 +82,7 @@
     "typescript/require-await": "error",
     "typescript/restrict-template-expressions": "error",
     "typescript/strict-boolean-expressions": "off",
-    "typescript/strict-void-return": "off",
+    "typescript/strict-void-return": "error",
     "typescript/unbound-method": "off",
     "eslint/array-callback-return": "off",
     "eslint/max-classes-per-file": "off",
@@ -486,8 +486,7 @@
         "typescript/require-array-sort-compare": "error",
         "typescript/unbound-method": "error",
         "typescript/no-unsafe-type-assertion": "error",
-        "typescript/strict-boolean-expressions": "error",
-        "typescript/strict-void-return": "error"
+        "typescript/strict-boolean-expressions": "error"
       }
     },
     {

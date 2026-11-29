@@ -309,7 +309,11 @@ describe('local disclosure diagnostics file', () => {
 
     appendDisclosureDiagnostic(
       { stateDirectory: directory, diagnostic: recorded(2) },
-      { afterEntriesRead: () => clearFailure(directory) },
+      {
+        afterEntriesRead: () => {
+          clearFailure(directory);
+        },
+      },
     );
 
     expect(readFileSync(disclosureDiagnosticsPath(directory), 'utf8')).toBe(

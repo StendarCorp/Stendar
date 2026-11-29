@@ -186,7 +186,7 @@ const commanderCode = (cause: unknown): string =>
 const silenced = (command: Command): Command => {
   command.exitOverride();
   command.configureOutput({ writeOut: () => undefined, writeErr: () => undefined });
-  command.commands.forEach(silenced);
+  for (const child of command.commands) silenced(child);
   return command;
 };
 

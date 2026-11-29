@@ -65,7 +65,9 @@ const listening = async (args: readonly string[], env: NodeJS.ProcessEnv) => {
   return {
     url,
     stop: async (): Promise<string> => {
-      const exited = new Promise((resolve) => child.once('exit', resolve));
+      const exited = new Promise((resolve) => {
+        child.once('exit', resolve);
+      });
       child.kill('SIGTERM');
       await exited;
       return stderr;

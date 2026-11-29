@@ -137,7 +137,9 @@ const postWithoutCredential = async (
       reject(cause);
     };
     socket.once('error', fail);
-    socket.on('data', (chunk: Buffer) => chunks.push(chunk));
+    socket.on('data', (chunk: Buffer) => {
+      chunks.push(chunk);
+    });
     socket.once('secureConnect', () => {
       try {
         const peer = socket.getPeerCertificate(true);

@@ -39,7 +39,9 @@ const readArtifact = (body: string | undefined): typeof observerArtifactSchema.T
 
 it('projects a complete paused notice to private diagnostic evidence without serializing fixture identity, content, or credentials', () => {
   const writes: string[] = [];
-  const observer = createMessagingObserverProjection((_name, body) => writes.push(body));
+  const observer = createMessagingObserverProjection((_name, body) => {
+    writes.push(body);
+  });
   const record: TelegramFixtureRecord = {
     requests: [],
     counters: {
@@ -154,7 +156,9 @@ it('keeps the original thirty-second observation, hundred-millisecond polling an
   vi.setSystemTime(0);
   const reads: number[] = [];
   const writes: string[] = [];
-  const projection = createMessagingObserverProjection((_name, body) => writes.push(body));
+  const projection = createMessagingObserverProjection((_name, body) => {
+    writes.push(body);
+  });
   const result = messageAfter(
     { signal: new AbortController().signal },
     {
@@ -191,7 +195,9 @@ it('preserves a successful late-read return and marks its diagnostic timing inco
     editedAt: null,
   };
   const writes: string[] = [];
-  const projection = createMessagingObserverProjection((_name, body) => writes.push(body));
+  const projection = createMessagingObserverProjection((_name, body) => {
+    writes.push(body);
+  });
   let reads = 0;
   const result = await messageAfter(
     { signal: new AbortController().signal },
@@ -225,7 +231,9 @@ it('preserves a successful late-read return and marks its diagnostic timing inco
 it('preserves fixture read rejection without serializing the error or requesting another read', async () => {
   const failure = new Error('SECRET_ERROR_AND_TOKEN');
   const writes: string[] = [];
-  const projection = createMessagingObserverProjection((_name, body) => writes.push(body));
+  const projection = createMessagingObserverProjection((_name, body) => {
+    writes.push(body);
+  });
   let reads = 0;
   await expect(
     messageAfter(
@@ -250,7 +258,9 @@ it('preserves fixture read rejection without serializing the error or requesting
 
 it('bounds message overflow to inconclusive evidence without exposing identifiers', () => {
   const writes: string[] = [];
-  const projection = createMessagingObserverProjection((_name, body) => writes.push(body));
+  const projection = createMessagingObserverProjection((_name, body) => {
+    writes.push(body);
+  });
   const record = emptyRecord();
   projection.begin(30_000);
   projection.read({
@@ -285,7 +295,9 @@ it('keeps unavailable cached state inconclusive after a later valid conflict obs
   vi.useFakeTimers();
   vi.setSystemTime(0);
   const writes: string[] = [];
-  const projection = createMessagingObserverProjection((_name, body) => writes.push(body));
+  const projection = createMessagingObserverProjection((_name, body) => {
+    writes.push(body);
+  });
   projection.begin(30_000);
   const complete = {
     chatId: 4_400_001,
@@ -337,7 +349,9 @@ it('rejects invalid cached conflict variants without serializing their arbitrary
     { kind: 'detected', reason: 'SECRET_REASON' },
   ]) {
     const writes: string[] = [];
-    const projection = createMessagingObserverProjection((_name, body) => writes.push(body));
+    const projection = createMessagingObserverProjection((_name, body) => {
+      writes.push(body);
+    });
     projection.begin(Date.now() + 30_000);
     await enrolledMessages(
       { readRecord: async () => emptyRecord() },
@@ -374,7 +388,9 @@ it('propagates the final diagnostic writer failure through the actual pre-replac
 
 it('does not classify an empty keyboard row as a complete buttonless notice', async () => {
   const writes: string[] = [];
-  const projection = createMessagingObserverProjection((_name, body) => writes.push(body));
+  const projection = createMessagingObserverProjection((_name, body) => {
+    writes.push(body);
+  });
   projection.begin(Date.now() + 30_000);
   const record = emptyRecord();
   await enrolledMessages(
@@ -407,7 +423,9 @@ it('does not classify an empty keyboard row as a complete buttonless notice', as
 
 it('keeps unavailable expiry evidence inconclusive after a later complete cached state', async () => {
   const writes: string[] = [];
-  const projection = createMessagingObserverProjection((_name, body) => writes.push(body));
+  const projection = createMessagingObserverProjection((_name, body) => {
+    writes.push(body);
+  });
   projection.begin(Date.now() + 30_000);
   projection.expiry();
   await enrolledMessages(
@@ -427,7 +445,9 @@ it('keeps a first-read rollback at a positive epoch inconclusive at a later vali
   const origin = 1_000_000;
   vi.setSystemTime(origin);
   const writes: string[] = [];
-  const projection = createMessagingObserverProjection((_name, body) => writes.push(body));
+  const projection = createMessagingObserverProjection((_name, body) => {
+    writes.push(body);
+  });
   projection.begin(origin + 30_000);
   const complete = {
     chatId: 4_400_001,
@@ -471,7 +491,9 @@ it('detects overwritten complete content independently of unavailable cached sta
   vi.useFakeTimers();
   vi.setSystemTime(1_000_000);
   const writes: string[] = [];
-  const projection = createMessagingObserverProjection((_name, body) => writes.push(body));
+  const projection = createMessagingObserverProjection((_name, body) => {
+    writes.push(body);
+  });
   projection.begin(Date.now() + 30_000);
   const complete = {
     chatId: 4_400_001,

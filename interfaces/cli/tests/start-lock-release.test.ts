@@ -25,6 +25,7 @@ import {
   stopRecordedDaemon,
   stopRecordedDaemonUnderRetainedLock,
   type RetainedStartLock,
+  type StopDaemonDependencies,
 } from '../src/integration/daemon-launch.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
@@ -69,7 +70,12 @@ afterEach(async () => {
   lockRemoval.fault = undefined;
   lockRemoval.failuresLeft = Number.POSITIVE_INFINITY;
   await Promise.all(
-    servers.splice(0).map((server) => new Promise((resolve) => server.close(resolve))),
+    servers.splice(0).map(
+      (server) =>
+        new Promise((resolve) => {
+          server.close(resolve);
+        }),
+    ),
   );
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -170,9 +176,13 @@ const admittingDescriptor = async (root: string): Promise<Socket> => {
     });
   });
   servers.push(server);
-  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+  await new Promise<void>((resolve) => {
+    server.listen(socketPath, resolve);
+  });
   client.on('error', () => undefined);
-  await new Promise<void>((resolve) => client.connect(socketPath, resolve));
+  await new Promise<void>((resolve) => {
+    client.connect(socketPath, resolve);
+  });
   return client;
 };
 
@@ -335,7 +345,7 @@ describe('daemon lifecycle when releasing the start lock fails', () => {
             mkdirSync(installed.lockPath);
             return undefined;
           },
-          signal: vi.fn(),
+          signal: vi.fn<StopDaemonDependencies['signal']>(),
         },
       }),
     );
@@ -370,11 +380,14 @@ describe('daemon lifecycle when releasing the start lock fails', () => {
     const failedRelease = await Effect.runPromise(
       stopRecordedDaemon({
         stateDirectory: installed.stateDirectory,
-        dependencies: { readStartTimeTicks: () => undefined, signal: vi.fn() },
+        dependencies: {
+          readStartTimeTicks: () => undefined,
+          signal: vi.fn<StopDaemonDependencies['signal']>(),
+        },
       }),
     );
     lockRemoval.fault = undefined;
-    const signal = vi.fn();
+    const signal = vi.fn<StopDaemonDependencies['signal']>();
 
     const stopped = await Effect.runPromise(
       stopRecordedDaemon({
@@ -467,7 +480,7 @@ describe('daemon lifecycle when another holder replaced the start lock', () => {
             writeFileSync(installed.lockPath, replacement);
             return undefined;
           },
-          signal: vi.fn(),
+          signal: vi.fn<StopDaemonDependencies['signal']>(),
         },
       }),
     );

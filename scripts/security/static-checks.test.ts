@@ -402,7 +402,9 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
         'the static checks run has no pid, or exited before its process was recorded',
       );
     }
-    const exited = new Promise((done) => killed.on('exit', done));
+    const exited = new Promise((done) => {
+      killed.on('exit', done);
+    });
     await new Promise<void>((started) => {
       let output = '';
       killed.stdout.on('data', (chunk: Buffer) => {

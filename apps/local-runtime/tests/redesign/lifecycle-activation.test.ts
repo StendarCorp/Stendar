@@ -219,7 +219,9 @@ afterEach(async () => {
   for (const child of childProcesses.splice(0)) {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill('SIGKILL');
-      await new Promise((resolve) => child.once('exit', resolve));
+      await new Promise((resolve) => {
+        child.once('exit', resolve);
+      });
     }
   }
   for (const directory of temporaryDirectories.splice(0)) {
@@ -307,7 +309,9 @@ describe('lifecycle activation', () => {
         ...state,
         busyTimeoutMs: 100,
         migrationDefinitions: (resource) =>
-          migrationDefinitions(resource, () => events.push('migration')),
+          migrationDefinitions(resource, () => {
+            events.push('migration');
+          }),
         authorizeMigrations: authorizationFor,
         clock: clock(Date.UTC(2026, 8, 21), 1_000),
         storage,
@@ -888,7 +892,9 @@ describe('lifecycle activation', () => {
       ),
     );
     child.kill('SIGKILL');
-    await new Promise((resolve) => child.once('exit', resolve));
+    await new Promise((resolve) => {
+      child.once('exit', resolve);
+    });
     const acquired = await Effect.runPromise(
       Effect.scoped(
         acquireSqliteStateDirectoryOccupancy({
@@ -1766,7 +1772,9 @@ describe('lifecycle activation', () => {
       );
     });
     child.kill('SIGKILL');
-    await new Promise((resolve) => child.once('exit', resolve));
+    await new Promise((resolve) => {
+      child.once('exit', resolve);
+    });
 
     const restarted = await runScoped(
       activateLifecycle({

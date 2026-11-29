@@ -1544,9 +1544,12 @@ const foreignListeners: Server[] = [];
 
 afterEach(async () => {
   await Promise.all(
-    foreignListeners
-      .splice(0)
-      .map((server) => new Promise<void>((resolve) => server.close(() => resolve()))),
+    foreignListeners.splice(0).map(
+      (server) =>
+        new Promise<void>((resolve) => {
+          server.close(() => resolve());
+        }),
+    ),
   );
 });
 
@@ -1606,7 +1609,9 @@ const updateProductDatabase = (installed: LiveInstallation, statement: string): 
 
 const listenAt = (socketPath: string): Promise<void> =>
   new Promise((resolve, reject) => {
-    const server = createServer((socket) => socket.destroy());
+    const server = createServer((socket) => {
+      socket.destroy();
+    });
     foreignListeners.push(server);
     server.once('error', reject);
     server.listen(socketPath, () => {

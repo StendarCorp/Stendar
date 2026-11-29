@@ -1154,7 +1154,11 @@ describe('change verification typechecks the merge of the base and the head', ()
       const checkouts: string[] = [];
       const result = verifyChange({
         ...repo,
-        installRunner: installRunner({ onRun: ({ cwd }) => checkouts.push(cwd) }),
+        installRunner: installRunner({
+          onRun: ({ cwd }) => {
+            checkouts.push(cwd);
+          },
+        }),
         typecheckRunner: typecheckRunner({ status: outcome === 'typecheck-failed' ? 1 : 0 }),
         runner: passingRunner(repo),
       });
@@ -1428,7 +1432,9 @@ describe('change verification typechecks the merge of the base and the head', ()
       ...repo,
       typecheckRunner: typecheckRunner({
         status: 1,
-        onRun: ({ cwd }) => execFileSync('git', ['worktree', 'lock', cwd], { cwd }),
+        onRun: ({ cwd }) => {
+          execFileSync('git', ['worktree', 'lock', cwd], { cwd });
+        },
       }),
     });
     expect(result).toMatchObject({ status: 'failed', reason: 'typecheck-failed' });
@@ -1506,12 +1512,36 @@ describe('change verification checks formatting and lint on the merged tree', ()
     const result = verifyChange({
       ...repo,
       head: repo.commit(),
-      formatRunner: formatRunner({ onRun: () => order.push('format') }),
-      lintRunner: lintRunner({ onRun: () => order.push('lint') }),
-      typecheckRunner: typecheckRunner({ onRun: () => order.push('typecheck') }),
-      typeAwareLintRunner: typeAwareLintRunner({ onRun: () => order.push('type-aware-lint') }),
-      advisedCommandsRunner: advisedCommandsRunner({ onRun: () => order.push('advised-commands') }),
-      staticChecksRunner: staticChecksRunner({ onRun: () => order.push('static-checks') }),
+      formatRunner: formatRunner({
+        onRun: () => {
+          order.push('format');
+        },
+      }),
+      lintRunner: lintRunner({
+        onRun: () => {
+          order.push('lint');
+        },
+      }),
+      typecheckRunner: typecheckRunner({
+        onRun: () => {
+          order.push('typecheck');
+        },
+      }),
+      typeAwareLintRunner: typeAwareLintRunner({
+        onRun: () => {
+          order.push('type-aware-lint');
+        },
+      }),
+      advisedCommandsRunner: advisedCommandsRunner({
+        onRun: () => {
+          order.push('advised-commands');
+        },
+      }),
+      staticChecksRunner: staticChecksRunner({
+        onRun: () => {
+          order.push('static-checks');
+        },
+      }),
       runner: () => {
         order.push('full-verifier');
         return passingRunner(repo)();
@@ -1552,7 +1582,12 @@ describe('change verification checks formatting and lint on the merged tree', ()
       repo.write('runtime.ts', 'changed\n');
       const order: string[] = [];
       const step = (name: (typeof steps)[number], make: typeof formatRunner) =>
-        make({ status: name === failing ? 1 : 0, onRun: () => order.push(name) });
+        make({
+          status: name === failing ? 1 : 0,
+          onRun: () => {
+            order.push(name);
+          },
+        });
       const result = verifyChange({
         ...repo,
         head: repo.commit(),
@@ -1775,13 +1810,19 @@ describe('change verification runs the authored-files check before the full veri
       const repo = repository();
       repo.write(path, content);
       const order: string[] = [];
-      const tests = scriptTestsRunner({ onRun: () => order.push('script-tests') });
+      const tests = scriptTestsRunner({
+        onRun: () => {
+          order.push('script-tests');
+        },
+      });
       const result = verifyChange({
         ...repo,
         head: repo.commit(),
         scriptTestsRunner: tests,
         authoredFilesRunner: authoredFilesRunner(passingScan, {
-          onRun: () => order.push('authored-files'),
+          onRun: () => {
+            order.push('authored-files');
+          },
         }),
         runner: passingRunner(repo),
       });
@@ -1825,7 +1866,9 @@ describe('change verification runs the authored-files check before the full veri
       head: repo.commit(),
       scriptTestsRunner: scriptTestsRunner({ status: 1 }),
       authoredFilesRunner: authoredFilesRunner(passingScan, {
-        onRun: () => later.push('authored-files'),
+        onRun: () => {
+          later.push('authored-files');
+        },
       }),
       runner: () => {
         later.push('full-verifier');
@@ -1845,7 +1888,11 @@ describe('change verification runs the authored-files check before the full veri
     repo.write('runtime.ts', 'changed\n');
     const order: string[] = [];
     let invocation: unknown;
-    const scan = authoredFilesRunner(passingScan, { onRun: () => order.push('authored-files') });
+    const scan = authoredFilesRunner(passingScan, {
+      onRun: () => {
+        order.push('authored-files');
+      },
+    });
     const result = verifyChange({
       ...repo,
       head: repo.commit(),
@@ -1853,7 +1900,11 @@ describe('change verification runs the authored-files check before the full veri
         invocation = options;
         return scan(options);
       },
-      typecheckRunner: typecheckRunner({ onRun: () => order.push('typecheck') }),
+      typecheckRunner: typecheckRunner({
+        onRun: () => {
+          order.push('typecheck');
+        },
+      }),
       runner: () => {
         order.push('full-verifier');
         return passingRunner(repo)();
@@ -2201,7 +2252,11 @@ describe('change verification runs the exchange integration files when a money p
     const result = verifyChange({
       ...repo,
       base: main,
-      typeAwareLintRunner: typeAwareLintRunner({ onRun: () => order.push('type-aware-lint') }),
+      typeAwareLintRunner: typeAwareLintRunner({
+        onRun: () => {
+          order.push('type-aware-lint');
+        },
+      }),
       integrationRunner: integration,
       runner: () => {
         order.push('full-verifier');
