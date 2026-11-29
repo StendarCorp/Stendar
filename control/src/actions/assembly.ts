@@ -1161,13 +1161,15 @@ export type ActionListPage =
       readonly nextCursor: ActionListCursor | null;
     };
 
+const StateFilterSchema = z.array(z.enum(ACTION_STATES)).min(1).max(ACTION_STATES.length);
+
 const listStateFilter = (
   states: readonly unknown[] | undefined,
 ):
   | { readonly kind: 'filter'; readonly states: readonly ActionState[] | null }
   | { readonly kind: 'invalid' } => {
   if (states === undefined) return { kind: 'filter', states: null };
-  const parsed = z.array(z.enum(ACTION_STATES)).min(1).max(ACTION_STATES.length).safeParse(states);
+  const parsed = StateFilterSchema.safeParse(states);
   if (!parsed.success || new Set(parsed.data).size !== parsed.data.length) {
     return { kind: 'invalid' };
   }
@@ -1322,7 +1324,7 @@ const parseExpiryCandidate = (row: Row): ExpiryCandidate => {
     coverageKind: row.coverage_kind,
     approvalValidity: approvalValidityFromRow(row, id),
   });
-  const planId = typeof row.plan_id === 'string' ? row.plan_id : id;
+  const planId = typeof row.plan_id === 'string' ? row.plan_id : '';
   return {
     ...candidate,
     planValidUntil: parseStored(

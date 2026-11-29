@@ -784,6 +784,41 @@ describe('plan expiry', () => {
     });
   });
 
+  it('ends an action as plan_stale once its plan validUntil is reached when that time carries a +15:00 offset, and not one millisecond before', async () => {
+    await withExpiry(async (harness) => {
+      const fifteenHours = 54_000_000;
+      const { action } = await routedProposal(harness, 'proposal-key-far-offset', {
+        ...fourAtOne,
+        validUntil: iso(financialStart + planValidity + fifteenHours).replace('Z', '+15:00'),
+      });
+      harness.advance(planValidity - 1);
+
+      expect(await expireOnce(harness)).toStrictEqual(nothingExpired);
+
+      harness.advance(1);
+
+      expect(await expireOnce(harness)).toStrictEqual(oneExpired);
+      expect(await actionState(harness, action)).toMatchObject({ state: 'plan_stale' });
+    });
+  });
+
+  it('ends an action as plan_stale at the millisecond its plan validUntil names when that time has more than three fractional digits', async () => {
+    await withExpiry(async (harness) => {
+      const { action } = await routedProposal(harness, 'proposal-key-fine-time', {
+        ...fourAtOne,
+        validUntil: iso(financialStart + planValidity).replace('.000Z', '.0005Z'),
+      });
+      harness.advance(planValidity - 1);
+
+      expect(await expireOnce(harness)).toStrictEqual(nothingExpired);
+
+      harness.advance(1);
+
+      expect(await expireOnce(harness)).toStrictEqual(oneExpired);
+      expect(await actionState(harness, action)).toMatchObject({ state: 'plan_stale' });
+    });
+  });
+
   it('ends a claimed scheduled action holding reservations as plan_stale with plan_expired and releases its claim and every reservation in the same write', async () => {
     await withExpiry(async (harness) => {
       const grant = await createGrant(harness, { kind: 'none' });
@@ -805,6 +840,29 @@ describe('plan expiry', () => {
 });
 
 describe('approval expiry', () => {
+  it('cancels a scheduled action with approval_expired at the instant its stored approval expiry names when that time carries a +15:00 offset, and not one millisecond before', async () => {
+    await withExpiry(async (harness) => {
+      const fifteenHours = 54_000_000;
+      const { action: routed } = await routedProposal(harness);
+      const action = await approve(harness, routed, { kind: 'milliseconds', milliseconds: 60_000 });
+      await harness.financial.execute(
+        'UPDATE stendar_actions_records SET approval_valid_until = ? WHERE id = ?',
+        [iso(financialStart + 60_000 + fifteenHours).replace('Z', '+15:00'), action.record.id],
+      );
+      harness.advance(59_999);
+
+      expect(await expireOnce(harness)).toStrictEqual(nothingExpired);
+
+      harness.advance(1);
+
+      expect(await expireOnce(harness)).toStrictEqual(oneExpired);
+      expect(await actionState(harness, action)).toMatchObject({
+        state: 'cancelled',
+        terminal_cause: 'approval_expired',
+      });
+    });
+  });
+
   it('cancels a scheduled action approved for 60,000 milliseconds with approval_expired at 60,000 milliseconds and not one millisecond before', async () => {
     await withExpiry(async (harness) => {
       const { action: routed } = await routedProposal(harness);
