@@ -1,96 +1,63 @@
 import { Buffer } from 'node:buffer';
-import { createDecipheriv, createECDH, hkdfSync, randomBytes } from 'node:crypto';
+import { createECDH, randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { encryptWebPush } from '../../src/adapters/web-push.js';
+import { encryptWebPush, sealWebPush } from '../../src/adapters/web-push.js';
 
-const subscriber = () => {
+const rfc8291Example = {
+  plaintext: 'When I grow up, I want to be a watermelon',
+  senderPrivateKey: 'yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw',
+  receiverPublicKey:
+    'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4',
+  authSecret: 'BTBZMqHH6r4Tts7J_aSIgg',
+  salt: 'DGv6ra1nlYgDCS1FRnbzlw',
+  body: 'DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN',
+} as const;
+
+const subscription = () => {
   const keys = createECDH('prime256v1');
   keys.generateKeys();
-  const authentication = randomBytes(16);
   return {
-    keys,
-    subscription: {
-      p256dh: keys.getPublicKey().toString('base64url'),
-      auth: authentication.toString('base64url'),
-    },
-    authentication,
+    p256dh: keys.getPublicKey().toString('base64url'),
+    auth: randomBytes(16).toString('base64url'),
   };
 };
 
-const sealedBody = (input: Parameters<typeof encryptWebPush>[0]) => {
+const saltAndSenderKey = (input: Parameters<typeof encryptWebPush>[0]) => {
   const sealed = encryptWebPush(input);
   if (sealed.kind !== 'sealed') throw new Error(`expected a sealed push, got ${sealed.kind}`);
-  return Buffer.from(sealed.body);
-};
-
-const header = (body: Buffer) => {
-  const keyIdLength = body.readUInt8(20);
+  const body = Buffer.from(sealed.body);
   return {
-    salt: body.subarray(0, 16),
-    recordSize: body.readUInt32BE(16),
-    senderPublicKey: body.subarray(21, 21 + keyIdLength),
-    ciphertext: body.subarray(21 + keyIdLength),
+    salt: body.subarray(0, 16).toString('base64url'),
+    senderPublicKey: body.subarray(21, 21 + body.readUInt8(20)).toString('base64url'),
   };
-};
-
-const openAsSubscriber = (receiver: ReturnType<typeof subscriber>, body: Buffer) => {
-  const { salt, senderPublicKey, ciphertext } = header(body);
-  const keyInfo = Buffer.concat([
-    Buffer.from('WebPush: info\0', 'ascii'),
-    receiver.keys.getPublicKey(),
-    senderPublicKey,
-  ]);
-  const inputKeying = Buffer.from(
-    hkdfSync(
-      'sha256',
-      receiver.keys.computeSecret(senderPublicKey),
-      receiver.authentication,
-      keyInfo,
-      32,
-    ),
-  );
-  const contentKey = Buffer.from(
-    hkdfSync(
-      'sha256',
-      inputKeying,
-      salt,
-      Buffer.from('Content-Encoding: aes128gcm\0', 'ascii'),
-      16,
-    ),
-  );
-  const nonce = Buffer.from(
-    hkdfSync('sha256', inputKeying, salt, Buffer.from('Content-Encoding: nonce\0', 'ascii'), 12),
-  );
-  const decipher = createDecipheriv('aes-128-gcm', contentKey, nonce);
-  decipher.setAuthTag(ciphertext.subarray(-16));
-  return Buffer.concat([decipher.update(ciphertext.subarray(0, -16)), decipher.final()]);
 };
 
 describe('web push message encryption', () => {
-  it('seals a message that the subscriber opens with its key and authentication secret as an RFC 8291 single record', () => {
-    const receiver = subscriber();
-    const body = sealedBody({
-      subscription: receiver.subscription,
-      plaintext: Buffer.from('A proposal is waiting', 'utf8'),
+  it('produces the aes128gcm message of the RFC 8291 example from its keys, secret and salt', () => {
+    const sealed = sealWebPush({
+      subscription: {
+        p256dh: rfc8291Example.receiverPublicKey,
+        auth: rfc8291Example.authSecret,
+      },
+      plaintext: Buffer.from(rfc8291Example.plaintext, 'utf8'),
+      senderPrivateKey: Buffer.from(rfc8291Example.senderPrivateKey, 'base64url'),
+      salt: Buffer.from(rfc8291Example.salt, 'base64url'),
     });
 
-    expect({
-      recordSize: header(body).recordSize,
-      senderKeyPrefix:
-        header(body).senderPublicKey.length === 65 && header(body).senderPublicKey[0],
-      opened: openAsSubscriber(receiver, body).toString('utf8'),
-    }).toEqual({ recordSize: 4096, senderKeyPrefix: 4, opened: 'A proposal is waiting\u0002' });
+    expect(sealed.kind === 'sealed' ? Buffer.from(sealed.body).toString('base64url') : sealed).toBe(
+      rfc8291Example.body,
+    );
   });
 
   it('uses a new salt and a new sender key for every push to the same subscription', () => {
-    const receiver = subscriber();
+    const receiver = subscription();
     const [first, second] = [1, 2].map(() =>
-      header(sealedBody({ subscription: receiver.subscription, plaintext: Buffer.from('x') })),
+      saltAndSenderKey({ subscription: receiver, plaintext: Buffer.from('x') }),
     );
 
     expect({
-      sameSalt: first?.salt.equals(second?.salt ?? Buffer.alloc(0)),
-      sameSender: first?.senderPublicKey.equals(second?.senderPublicKey ?? Buffer.alloc(0)),
+      sameSalt: first?.salt === second?.salt,
+      sameSender: first?.senderPublicKey === second?.senderPublicKey,
     }).toEqual({ sameSalt: false, sameSender: false });
   });
 
@@ -100,10 +67,7 @@ describe('web push message encryption', () => {
 
     expect(
       encryptWebPush({
-        subscription: {
-          p256dh: notAPoint.toString('base64url'),
-          auth: randomBytes(16).toString('base64url'),
-        },
+        subscription: { p256dh: notAPoint.toString('base64url'), auth: subscription().auth },
         plaintext: Buffer.from('x'),
       }),
     ).toEqual({ kind: 'unusable-keys' });

@@ -42,12 +42,17 @@ export interface WebPushEncryptionInput {
   readonly plaintext: Uint8Array;
 }
 
-export const encryptWebPush = (input: WebPushEncryptionInput): SealedPush => {
+export const sealWebPush = (
+  input: WebPushEncryptionInput & {
+    readonly senderPrivateKey: Uint8Array;
+    readonly salt: Uint8Array;
+  },
+): SealedPush => {
   const receiverPublicKey = bytesOf(input.subscription.p256dh, WEB_PUSH_PUBLIC_KEY_BYTES);
   const authSecret = bytesOf(input.subscription.auth, WEB_PUSH_AUTH_SECRET_BYTES);
   if (receiverPublicKey === null || authSecret === null) return { kind: 'unusable-keys' };
   const sender = createECDH('prime256v1');
-  sender.generateKeys();
+  sender.setPrivateKey(input.senderPrivateKey);
   const senderPublicKey = sender.getPublicKey();
   let sharedSecret: Buffer;
   try {
@@ -62,7 +67,7 @@ export const encryptWebPush = (input: WebPushEncryptionInput): SealedPush => {
     }
     throw cause;
   }
-  const salt = randomBytes(SALT_BYTES);
+  const { salt } = input;
   const keyMaterial = hmac(
     hmac(authSecret, sharedSecret),
     ascii('WebPush: info\0'),
@@ -102,6 +107,16 @@ export const encryptWebPush = (input: WebPushEncryptionInput): SealedPush => {
       ]),
     ),
   };
+};
+
+export const encryptWebPush = (input: WebPushEncryptionInput): SealedPush => {
+  const sender = createECDH('prime256v1');
+  sender.generateKeys();
+  return sealWebPush({
+    ...input,
+    senderPrivateKey: sender.getPrivateKey(),
+    salt: randomBytes(SALT_BYTES),
+  });
 };
 
 export const vapidAuthorization = (input: {
