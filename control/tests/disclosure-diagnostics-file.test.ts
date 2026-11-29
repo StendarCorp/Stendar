@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import {
   appendFileSync,
   lstatSync,
@@ -26,8 +26,8 @@ import {
   findDisclosureDiagnostic,
 } from '@stendar/control/lifecycle/assembly';
 import { matching } from '../../tests/matchers.js';
-import { exitedProcess } from '../../tests/processes.js';
-import { recordProcess } from '@stendar/control/resources/process-signal';
+import { exitedProcess, neverAssignedPid, runningProcess } from '../../tests/processes.js';
+import type { RecordedProcess } from '@stendar/control/resources/process-signal';
 
 const directories: string[] = [];
 const holders: ChildProcess[] = [];
@@ -44,18 +44,15 @@ afterEach(() => {
     rmSync(directory, { recursive: true, force: true });
 });
 
-const runningProcess = (): { readonly pid: number } => {
-  const holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1_000_000)'], {
-    stdio: 'ignore',
-  });
-  holders.push(holder);
-  if (holder.pid === undefined) throw new Error('the running holder process did not start');
-  return { pid: holder.pid };
+const runningHolder = (): RecordedProcess => {
+  const { child, recorded } = runningProcess();
+  holders.push(child);
+  return recorded;
 };
 
 const plantLock = (
   directory: string,
-  holder: { readonly pid: number; readonly startTime?: string },
+  holder: Pick<RecordedProcess, 'pid'> & Partial<Pick<RecordedProcess, 'startTime'>>,
   suffix = '',
 ): string => {
   const contents = `${JSON.stringify(holder)}\n`;
@@ -243,14 +240,25 @@ describe('local disclosure diagnostics file', () => {
     },
   );
 
-  it('lets an append proceed past a lock whose holder pid now names another running process that started at a different time', () => {
+  it('lets an append proceed past a lock that names only a pid no process holds and removes that lock', () => {
     const directory = stateDirectory();
-    const { pid } = runningProcess();
-    plantLock(directory, { pid, startTime: `${recordProcess(pid)?.startTime ?? ''}1` });
+    plantLock(directory, { pid: neverAssignedPid() });
 
     appendDisclosureDiagnostic({ stateDirectory: directory, diagnostic: recorded(1) });
 
     expect(recordedEntries(directory)).toEqual([recorded(1)]);
+    expect(readdirSync(directory)).toEqual([path.basename(disclosureDiagnosticsPath(directory))]);
+  });
+
+  it('lets an append proceed past a lock whose holder pid now names another running process that started at a different time', () => {
+    const directory = stateDirectory();
+    const { pid, startTime } = runningHolder();
+    plantLock(directory, { pid, startTime: `${startTime}1` });
+
+    appendDisclosureDiagnostic({ stateDirectory: directory, diagnostic: recorded(1) });
+
+    expect(recordedEntries(directory)).toEqual([recorded(1)]);
+    expect(readdirSync(directory)).toEqual([path.basename(disclosureDiagnosticsPath(directory))]);
   });
 
   it('lets an append proceed past a lock naming this process when this process does not hold it, as after a crashed holder whose pid was reused', () => {
@@ -267,7 +275,7 @@ describe('local disclosure diagnostics file', () => {
     (operation) => {
       const directory = stateDirectory();
       appendDisclosureDiagnostic({ stateDirectory: directory, diagnostic: recorded(1) });
-      const held = plantLock(directory, runningProcess());
+      const held = plantLock(directory, runningHolder());
 
       expect(() => operations[operation](directory)).toThrow(
         matching.objectContaining({ code: 'DIAGNOSTICS_LOCK_HELD' }),
@@ -296,7 +304,7 @@ describe('local disclosure diagnostics file', () => {
   it('fails an append with DIAGNOSTICS_LOCK_HELD and leaves an abandoned lock alone while a running process is reclaiming it', async () => {
     const directory = stateDirectory();
     const abandoned = plantLock(directory, await exitedProcess());
-    plantLock(directory, runningProcess(), '.reclaim');
+    plantLock(directory, runningHolder(), '.reclaim');
 
     expect(() =>
       appendDisclosureDiagnostic({ stateDirectory: directory, diagnostic: recorded(1) }),

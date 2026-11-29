@@ -24,7 +24,8 @@ const directories: string[] = [];
 const procfs = processStat(process.pid) !== undefined;
 const procfsReason = 'process state is read from /proc';
 const ignoringTerm = `sh -c 'trap "" TERM; echo $$; exec sleep 30'`;
-const untilParentIsSleep = 'until [ "$(cat /proc/$PPID/comm)" = sleep ]; do sleep 0.01; done';
+const untilParentIsSleep =
+  'while [ "$(cat /proc/$PPID/comm 2>/dev/null)" = sh ]; do sleep 0.01; done';
 
 const start = (script: string, detached = false, command = 'sh'): ChildProcess => {
   const child = spawn(command, ['-c', script], { stdio: ['ignore', 'pipe', 'ignore'], detached });

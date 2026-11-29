@@ -29,6 +29,7 @@ import {
   verifyChange,
 } from '../ci/verify-change.ts';
 import { matching } from '../../tests/matchers.js';
+import { exitedProcess } from '../../tests/processes.js';
 
 const scratch: string[] = [];
 
@@ -1172,13 +1173,9 @@ describe('change verification typechecks the merge of the base and the head', ()
     }
   });
 
-  it('removes a merged checkout that a killed run left behind and keeps one it cannot prove is its own and dead', () => {
+  it('removes a merged checkout that a killed run left behind and keeps one it cannot prove is its own and dead', async () => {
     const repo = divergedRepository();
-    const dead = Number(
-      spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], {
-        encoding: 'utf8',
-      }).stdout,
-    );
+    const { pid: dead, startTime: deadStart } = await exitedProcess();
     const space = readlinkSync('/proc/self/ns/pid');
     const leftover = (owner: object, ...lock: string[]) => {
       const evidence = mkdtempSync(join(repo.evidenceParent, 'change-'));
@@ -1194,7 +1191,6 @@ describe('change verification typechecks the merge of the base and the head', ()
       );
       return realpathSync(join(evidence, 'merged'));
     };
-    const deadStart = '1';
     const liveStart = recordProcess(process.pid)?.startTime;
     const killed = [
       leftover({ pid: dead, startTime: deadStart, host: hostname(), space }),

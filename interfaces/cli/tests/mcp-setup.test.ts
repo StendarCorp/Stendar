@@ -59,7 +59,7 @@ import { localCredentialStore } from '../src/integration/credential-store.js';
 import { failedAfterChange } from '../src/integration/outcome-unknown.js';
 import type { AgentAccounts } from '../src/integration/agent-account.js';
 import { matching } from '../../../tests/matchers.js';
-import { exitedProcess } from '../../../tests/processes.js';
+import { exitedProcess, neverAssignedPid } from '../../../tests/processes.js';
 
 const oldId = credentialId('2');
 const laterId = credentialId('3');
@@ -676,6 +676,20 @@ describe('stendar mcp setup credential file', () => {
     expect(readdirSync(join(configDirectory, 'agent-credentials')).sort()).toEqual([
       'codex.credential',
     ]);
+  });
+
+  it('reclaims a setup lock that names only a pid no process holds', async () => {
+    mkdirSync(join(configDirectory, 'agent-credentials'), { mode: 0o700 });
+    writeFileSync(
+      join(configDirectory, 'agent-credentials', '.codex.credential.lock'),
+      `${JSON.stringify({ pid: neverAssignedPid() })}\n`,
+      { mode: 0o600 },
+    );
+
+    const { exitCode } = await setUp(commandFor('codex'));
+
+    expect(exitCode).toBe(0);
+    expect(readFileSync(credentialPath('codex'), 'utf8')).toBe(`${newSecret}\n`);
   });
 
   it('reclaims a setup lock left by a process that has exited', async () => {
