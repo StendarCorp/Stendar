@@ -86,12 +86,22 @@ jobs:
           HOME="$RUNNER_TEMP/release-installed-home" PATH=/usr/bin:/bin "$RUNNER_TEMP/release-unpacked/stendar-0.1.0-beta.${RELEASE_BETA}/bin/stendar" install
 
       - name: Verify Stendar end states against the installed release
+        id: verify
         env:
           STENDAR_VERIFY_BUILD: installed
           STENDAR_VERIFY_INSTALLED_BIN: ${{ runner.temp }}/release-installed-home/.local/bin
           STENDAR_VERIFY_EVIDENCE_DIR: ${{ runner.temp }}/stendar-installed-verifier-evidence
         shell: bash
         run: bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --gate
+
+      - name: Upload the installed-release verifier report
+        if: ${{ !cancelled() && steps.verify.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: verify-stendar-report-0.1.0-beta.${{ inputs.beta }}
+          path: ${{ runner.temp }}/stendar-installed-verifier-evidence/*/summary.json
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Upload the tarball, its SHA-256 and the phone page SHA-256
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

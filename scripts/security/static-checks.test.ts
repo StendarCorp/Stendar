@@ -17,6 +17,7 @@ import { load } from 'js-yaml';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { recordProcess, signalProcessGroup } from '../../control/src/resources/process-signal.ts';
+import { exitedProcess, neverAssignedPid } from '../../tests/processes.js';
 import {
   WORKFLOW_PATH,
   notChecks,
@@ -327,11 +328,7 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
         ),
       ),
     );
-    const dead = Number(
-      spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], {
-        encoding: 'utf8',
-      }).stdout,
-    );
+    const { pid: dead, startTime: deadStart } = await exitedProcess();
     const space = readlinkSync('/proc/self/ns/pid');
     const leftover = (name: string, owner: object, parent = temporary, ...lock: string[]) => {
       const directory = join(parent, name);
@@ -344,7 +341,6 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
       );
       return name;
     };
-    const deadStart = '1';
     const liveStart = processStartTime(process.pid);
     leftover(
       'stendar-static-checks-locked',
@@ -352,7 +348,11 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
       temporary,
       '--lock',
     );
-    leftover('stendar-static-checks-unrecorded', { pid: dead, host: hostname(), space });
+    leftover('stendar-static-checks-unrecorded', {
+      pid: neverAssignedPid(),
+      host: hostname(),
+      space,
+    });
     const kept = [
       leftover('stendar-static-checks-live', {
         pid: process.pid,

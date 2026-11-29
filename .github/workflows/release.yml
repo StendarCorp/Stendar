@@ -24,6 +24,7 @@ jobs:
       commit: ${{ steps.plan.outputs.commit }}
       beta: ${{ steps.plan.outputs.beta }}
       tag: ${{ steps.plan.outputs.tag }}
+      previous: ${{ steps.plan.outputs.previous }}
     steps:
       - name: Checkout the tag with main and its tags
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -65,6 +66,7 @@ jobs:
       RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
       RELEASE_BETA: ${{ needs.plan.outputs.beta }}
       RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+      RELEASE_PREVIOUS: ${{ needs.plan.outputs.previous }}
     steps:
       - name: Download the tarball and its SHA-256
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -111,4 +113,6 @@ jobs:
             --verify-tag \
             --latest \
             --title "Stendar 0.1.0-beta.${RELEASE_BETA}" \
-            --notes-file "$RUNNER_TEMP/release-notes.md"
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            --generate-notes \
+            --notes-start-tag "$RELEASE_PREVIOUS"
