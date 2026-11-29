@@ -355,7 +355,7 @@ describe('verify-stendar scenario runner', () => {
     expect(processRunning(secondPid)).toBe(false);
   });
 
-  it('reports how long the replacement daemon took from its launch until it answered with its own startup nonce', async () => {
+  it('reports a launch-to-ready time for the replacement daemon that is positive and no longer than the whole restart', async () => {
     const evidence = temporaryDirectory();
     const scratch = temporaryDirectory();
     const pidFile = join(evidence, 'daemon.pid');

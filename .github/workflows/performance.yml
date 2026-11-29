@@ -16,7 +16,6 @@ concurrency:
 jobs:
   performance-budgets:
     name: Measure daemon start, memory, and MCP call latency against their budgets
-    if: github.event_name != 'schedule' || github.repository == 'StendarCorp/Stendar'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

@@ -51,9 +51,8 @@ describe('performance history', () => {
   });
 
   it('refuses a report without measurements rather than recording an empty run', () => {
-    expect(() =>
-      historyEntry({ measuredAt: 'x', machine: { cpuModel: 'c', cpus: 1 } }, 'abc'),
-    ).toThrow();
+    const empty = { ...report('2026-11-29T07:20:00.000Z', 1), measurements: [] };
+    expect(() => historyEntry(empty, 'abc')).toThrow();
   });
 
   it('keeps the newest 365 runs, oldest first', () => {

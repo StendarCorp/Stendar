@@ -337,8 +337,8 @@ export async function driveMcpStdio(
     const calls: McpToolCallEvidence[] = [];
     const appCards: McpAppCardEvidence[] = [];
     for (const call of input.calls ?? []) {
-      const { answered, evidence: answer } = await answeredCall(client, call);
-      calls.push(answer);
+      const { answered, evidence: callEvidence } = await answeredCall(client, call);
+      calls.push(callEvidence);
       const appCard =
         appDecision === undefined
           ? undefined
@@ -346,7 +346,7 @@ export async function driveMcpStdio(
               client,
               {
                 meta: answered._meta,
-                modelContent: `${answer.text}${JSON.stringify(answered.structuredContent ?? null)}`,
+                modelContent: `${callEvidence.text}${JSON.stringify(answered.structuredContent ?? null)}`,
               },
               appDecision,
             );

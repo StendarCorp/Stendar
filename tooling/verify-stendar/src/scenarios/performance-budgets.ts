@@ -198,7 +198,7 @@ const failureOf = (call: McpToolCall, structuredContent: unknown): string => {
 };
 
 export interface PacedSession {
-  readonly failures: ReadonlyMap<string, number>;
+  failureList(): string[];
   call<T>(call: McpToolCall, schema: z.ZodType<T>): Promise<TimedCall<T>>;
   fail(failure: string): void;
 }
@@ -210,7 +210,10 @@ export const pacedSession = (session: Pick<McpStdioSession, 'callTool'>): PacedS
   };
   let nextStart = 0;
   return {
-    failures,
+    failureList: () =>
+      [...failures].map(([failure, count]) =>
+        count === 1 ? failure : `${failure} (${String(count)} times)`,
+      ),
     fail,
     call: async (call, schema) => {
       const wait = nextStart - performance.now();
@@ -248,24 +251,24 @@ const readCall = (actionId: string): McpToolCall => ({
   arguments: { kind: 'action.read', arguments: { actionId } },
 });
 
-export const readOnce = async (session: PacedSession, actionId: string) => {
+export const readOnce = async (
+  session: PacedSession,
+  actionId: string,
+): Promise<TimedCall<z.infer<typeof readSchema>>> => {
   const answered = await session.call(readCall(actionId), readSchema);
   if (answered.kind === 'answered' && answered.value.result.action.id !== actionId) {
     session.fail('action.read returned another action');
-    return undefined;
+    return { kind: 'failed' };
   }
-  return answered.kind === 'answered' ? answered.milliseconds : undefined;
+  return answered;
 };
-
-const failureList = (failures: ReadonlyMap<string, number>): string[] =>
-  [...failures].map(([failure, count]) => (count === 1 ? failure : `${failure} (${count} times)`));
 
 const measureMcp = async (context: ScenarioContext, mcp: McpStdioSession) => {
   const session = pacedSession(mcp);
   const warmup = await proposeOnce(session, 'performance-warmup-0');
   if (warmup.kind === 'failed') {
     return {
-      failures: session.failures,
+      failures: session.failureList(),
       propose: [],
       read: [],
       accepted: 0,
@@ -290,11 +293,11 @@ const measureMcp = async (context: ScenarioContext, mcp: McpStdioSession) => {
   const afterProposals = await sampleResidentMemory(context.daemonPid);
   const read: number[] = [];
   for (let index = 0; index < performanceWorkload.reads; index += 1) {
-    const milliseconds = await readOnce(session, readAction);
-    if (milliseconds !== undefined) read.push(milliseconds);
+    const answered = await readOnce(session, readAction);
+    if (answered.kind === 'answered') read.push(answered.milliseconds);
   }
   return {
-    failures: session.failures,
+    failures: session.failureList(),
     propose,
     read,
     accepted: actions.size,
@@ -345,7 +348,7 @@ const runPerformanceBudgets = async (context: ScenarioContext): Promise<Invarian
       'mcp-propose-latency': mcp.propose,
       'mcp-read-latency': mcp.read,
     },
-    failedCalls: failureList(mcp.failures),
+    failedCalls: mcp.failures,
     acceptedProposals: mcp.accepted,
   };
   const measurements = measured(observation);

@@ -10,7 +10,7 @@ const shownEntries = 14;
 const reportSchema = Schema.Struct({
   measuredAt: Schema.String,
   machine: Schema.Struct({ cpuModel: Schema.String, cpus: Schema.Number }),
-  measurements: Schema.Array(
+  measurements: Schema.NonEmptyArray(
     Schema.Struct({ id: Schema.String, unit: Schema.String, median: Schema.Number }),
   ),
 });

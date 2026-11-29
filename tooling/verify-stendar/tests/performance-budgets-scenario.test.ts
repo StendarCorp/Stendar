@@ -69,17 +69,21 @@ describe('performance-budgets scenario', () => {
   });
 
   it('reports the median, the 95th percentile and the range of the samples, and compares the median with the budget', () => {
-    expect(measure('mcp-read-latency', [40, 10, 30, 20])).toEqual({
+    const budget = performanceBudgets['mcp-read-latency'].median;
+    const samples = [budget + 3, budget - 3, budget + 1, budget - 2];
+
+    expect(measure('mcp-read-latency', samples)).toEqual({
       id: 'mcp-read-latency',
       unit: 'ms',
-      samples: [40, 10, 30, 20],
-      median: 25,
-      p95: 40,
-      min: 10,
-      max: 40,
-      budget: performanceBudgets['mcp-read-latency'].median,
+      samples,
+      median: budget - 0.5,
+      p95: budget + 3,
+      min: budget - 3,
+      max: budget + 3,
+      budget,
       withinBudget: true,
     });
+    expect(measure('mcp-read-latency', [budget + 1, budget + 2]).withinBudget).toBe(false);
   });
 
   it('passes every invariant, in declaration order, when every call succeeded and every median is inside its budget, even with one slow outlier', () => {
@@ -171,9 +175,9 @@ describe('paced MCP session of the performance run', () => {
     }
 
     expect(kinds).toEqual(['failed', 'failed', 'failed', 'answered']);
-    expect([...session.failures]).toEqual([
-      ['stendar_query was rejected with RATE_LIMITED', 2],
-      ['stendar_query returned no expected result', 1],
+    expect(session.failureList()).toEqual([
+      'stendar_query was rejected with RATE_LIMITED (2 times)',
+      'stendar_query returned no expected result',
     ]);
   });
 
@@ -184,8 +188,8 @@ describe('paced MCP session of the performance run', () => {
       recordingSession([readOf('action-1'), readOf('action-2')]).session,
     );
 
-    expect(await readOnce(session, 'action-1')).toBeGreaterThanOrEqual(0);
-    expect(await readOnce(session, 'action-1')).toBeUndefined();
-    expect([...session.failures]).toEqual([['action.read returned another action', 1]]);
+    expect((await readOnce(session, 'action-1')).kind).toBe('answered');
+    expect((await readOnce(session, 'action-1')).kind).toBe('failed');
+    expect(session.failureList()).toEqual(['action.read returned another action']);
   });
 });
