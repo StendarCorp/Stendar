@@ -54,6 +54,20 @@ const threeMainCommitsAndOneCommitMainNeverReached = (): Fixture => {
   return { root, commits, offMain };
 };
 
+const mainHistory = (count: number): { readonly root: string; readonly commits: string[] } => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'stendar-release-plan-')));
+  scratchRoots.push(root);
+  git(root, ['init', '--quiet', '--initial-branch', 'main']);
+  const commits = Array.from({ length: count }, (_, index) => {
+    writeFileSync(path.join(root, 'tracked.txt'), `${index + 1}\n`);
+    git(root, ['add', 'tracked.txt']);
+    git(root, ['commit', '--quiet', '-m', `commit ${index + 1}`]);
+    return git(root, ['rev-parse', 'HEAD']);
+  });
+  git(root, ['update-ref', 'refs/remotes/origin/main', commits.at(-1)!]);
+  return { root, commits };
+};
+
 describe('release number', () => {
   it('numbers a commit on main by the commits it contains, so each move of main raises it', () => {
     const { root, commits } = threeMainCommitsAndOneCommitMainNeverReached();
@@ -88,6 +102,17 @@ describe('nightly plan', () => {
       tag: 'nightly-0.1.0-beta.3',
       previous: undefined,
       reason: `main moved to ${commits[2]}`,
+    });
+  });
+
+  it('starts the release notes at the highest-numbered nightly, though beta.10 sorts before beta.9 by name', () => {
+    const { root, commits } = mainHistory(11);
+    git(root, ['tag', 'nightly-0.1.0-beta.9', commits[8]!]);
+    git(root, ['tag', 'nightly-0.1.0-beta.10', commits[9]!]);
+
+    expect(planNightly({ repositoryRoot: root, commit: commits[10]! })).toMatchObject({
+      tag: 'nightly-0.1.0-beta.11',
+      previous: 'nightly-0.1.0-beta.10',
     });
   });
 
@@ -151,16 +176,31 @@ describe('stable plan', () => {
     });
   });
 
-  it('starts the release notes at the newest earlier stable release, not at a nightly prerelease', () => {
-    const { root, commits } = threeMainCommitsAndOneCommitMainNeverReached();
+  it('starts the release notes at the highest-numbered earlier stable release, not at a nightly prerelease', () => {
+    const { root, commits } = mainHistory(11);
     for (const [index, commit] of commits.entries()) {
       git(root, ['tag', `nightly-0.1.0-beta.${index + 1}`, commit]);
     }
-    git(root, ['tag', 'v0.1.0-beta.1', commits[0]!]);
-    git(root, ['tag', 'v0.1.0-beta.3', commits[2]!]);
+    git(root, ['tag', 'v0.1.0-beta.9', commits[8]!]);
+    git(root, ['tag', 'v0.1.0-beta.10', commits[9]!]);
+    git(root, ['tag', 'v0.1.0-beta.11', commits[10]!]);
 
-    expect(planStable({ repositoryRoot: root, ref: 'refs/tags/v0.1.0-beta.3' })).toMatchObject({
-      tag: 'v0.1.0-beta.3',
+    expect(planStable({ repositoryRoot: root, ref: 'refs/tags/v0.1.0-beta.11' })).toMatchObject({
+      tag: 'v0.1.0-beta.11',
+      previous: 'v0.1.0-beta.10',
+    });
+  });
+
+  it('skips an earlier stable tag that the stable plan would refuse, so its pull requests stay in the next notes', () => {
+    const { root, commits } = mainHistory(4);
+    git(root, ['tag', 'nightly-0.1.0-beta.1', commits[0]!]);
+    git(root, ['tag', 'nightly-0.1.0-beta.4', commits[3]!]);
+    git(root, ['tag', 'v0.1.0-beta.1', commits[0]!]);
+    git(root, ['tag', 'v0.1.0-beta.2', commits[1]!]);
+    git(root, ['tag', 'v0.1.0-beta.9', commits[2]!]);
+    git(root, ['tag', 'v0.1.0-beta.4', commits[3]!]);
+
+    expect(planStable({ repositoryRoot: root, ref: 'refs/tags/v0.1.0-beta.4' })).toMatchObject({
       previous: 'v0.1.0-beta.1',
     });
   });

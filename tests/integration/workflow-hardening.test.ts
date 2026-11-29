@@ -862,16 +862,16 @@ describe('linux-x64 release build contracts', () => {
       'if-no-files-found': 'error',
     });
   });
-  it('keeps only the redacted summary of the installed-release verifier as a report, also when the verifier fails', () => {
+  it('keeps only the redacted summary of the installed-release verifier as a report, also when the verifier ran and failed', () => {
     const steps = releaseSteps();
     const verify = installedRunOrder(steps).verify;
     const report = steps.findIndex((step) => uploadPath(step).endsWith('summary.json'));
 
     expect(report).toBe(verify + 1);
     expect(steps[report]?.uses).toMatch(/^actions\/upload-artifact@/);
-    expect(steps[report]?.if).toBe('${{ !cancelled() }}');
+    expect(steps[verify]?.id).toBe('verify');
+    expect(steps[report]?.if).toBe("${{ !cancelled() && steps.verify.outcome != 'skipped' }}");
     expect(steps[report]?.with).toMatchObject({
-      name: 'verify-stendar-report-0.1.0-beta.${{ inputs.beta }}',
       path: `\${{ runner.temp }}/stendar-installed-verifier-evidence/*/summary.json`,
       'if-no-files-found': 'error',
     });

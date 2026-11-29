@@ -42,16 +42,35 @@ const previousRelease = ({
   repositoryRoot,
   commit,
   pattern,
+  released,
+}: CommitInput & {
+  readonly pattern: RegExp;
+  readonly released: (candidate: { readonly tag: string; readonly beta: string }) => boolean;
+}): string | undefined =>
+  git(repositoryRoot, ['tag', '--merged', commit])
+    .split('\n')
+    .flatMap((tag) => {
+      const beta = pattern.exec(tag)?.[1];
+      return beta === undefined ? [] : [{ tag, beta }];
+    })
+    .sort((left, right) => Number(right.beta) - Number(left.beta))
+    .find(released)?.tag;
+
+const promotedNightly = ({
+  repositoryRoot,
   tag,
-}: CommitInput & { readonly pattern: RegExp; readonly tag: string }): string | undefined => {
-  let previous: { readonly tag: string; readonly beta: number } | undefined;
-  for (const candidate of git(repositoryRoot, ['tag', '--merged', commit]).split('\n')) {
-    const match = pattern.exec(candidate);
-    if (match === null || candidate === tag) continue;
-    const beta = Number(match[1]);
-    if (previous === undefined || beta > previous.beta) previous = { tag: candidate, beta };
-  }
-  return previous?.tag;
+  beta,
+}: {
+  readonly repositoryRoot: string;
+  readonly tag: string;
+  readonly beta: string;
+}): boolean => {
+  const commit = tagCommit(repositoryRoot, tag);
+  return (
+    commit !== undefined &&
+    git(repositoryRoot, ['rev-list', '--count', commit]) === beta &&
+    tagCommit(repositoryRoot, nightlyTag(beta)) === commit
+  );
 };
 
 interface CommitInput {
@@ -117,7 +136,12 @@ export function planNightly({ repositoryRoot, commit }: CommitInput): NightlyPla
       `${tag} already marks ${taken}, not ${commit}; main's history was rewritten. Restore main to the history the nightly tags mark before publishing again.`,
     );
   }
-  const previous = previousRelease({ repositoryRoot, commit, pattern: nightlyTagPattern, tag });
+  const previous = previousRelease({
+    repositoryRoot,
+    commit,
+    pattern: nightlyTagPattern,
+    released: () => true,
+  });
   return { publish: true, commit, beta, tag, previous, reason: `main moved to ${commit}` };
 }
 
@@ -153,7 +177,13 @@ export function planStable({
       `commit ${commit} has no nightly prerelease ${nightly}; a stable release promotes only a commit that passed a nightly build`,
     );
   }
-  const previous = previousRelease({ repositoryRoot, commit, pattern: stableTagPattern, tag });
+  const previous = previousRelease({
+    repositoryRoot,
+    commit,
+    pattern: stableTagPattern,
+    released: (candidate) =>
+      candidate.tag !== tag && promotedNightly({ repositoryRoot, ...candidate }),
+  });
   return { publish: true, commit, beta, tag, previous, nightly };
 }
 
