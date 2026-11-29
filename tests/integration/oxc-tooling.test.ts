@@ -590,7 +590,7 @@ describe('integration: CLI test listeners through root lint', () => {
       files: { 'listener.test.ts': source },
     });
     expect(result.status, result.output).not.toBe(0);
-    expect(result.output).toContain('fixtureListener');
+    expect(result.output).toContain('no-restricted-imports');
   });
 
   it('accepts a CLI test that takes only the listener option types from the listener module', () => {
