@@ -25,7 +25,10 @@ import {
   temporaryLayout,
 } from './composition-harness.js';
 import { agentClient, issueAgent } from './exchange-lifecycle-flow.js';
-import { publishedOperation, publishedOperationIds } from '../fixtures/redesign/published-operations.js';
+import {
+  publishedOperation,
+  publishedOperationIds,
+} from '../fixtures/redesign/published-operations.js';
 
 afterEach(() => cleanupCompositionHarness());
 
