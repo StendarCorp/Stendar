@@ -32,6 +32,6 @@ export default defineConfig({
     testTimeout: 30000,
     hookTimeout: 30000,
     include: [...slice.tests],
-    exclude: [...configDefaults.exclude, '**/*.e2e.test.ts', ...slice.excludedTests],
+    exclude: [...configDefaults.exclude, '**/*.e2e.test.ts', ...slice.testsInstrumentationBreaks],
   },
 });

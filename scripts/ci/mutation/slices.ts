@@ -2,18 +2,18 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
-export interface DeclarationRange {
+interface DeclarationRange {
   readonly path: string;
   readonly from: string | undefined;
   readonly before: string | undefined;
 }
 
-export type MutateTarget = string | DeclarationRange;
+type MutateTarget = string | DeclarationRange;
 
-export interface MutationSlice {
+interface MutationSlice {
   readonly mutate: readonly [MutateTarget, ...MutateTarget[]];
   readonly tests: readonly [string, ...string[]];
-  readonly excludedTests: readonly string[];
+  readonly testsInstrumentationBreaks: readonly string[];
   readonly sourcePackages: readonly string[];
   readonly dryRunMinutes: number;
 }
@@ -75,7 +75,7 @@ const secretInputBoundaries = [
 const cliSlice = (mutate: MutationSlice['mutate']): MutationSlice => ({
   mutate,
   tests: ['interfaces/cli/tests/*.test.ts'],
-  excludedTests: [
+  testsInstrumentationBreaks: [
     'interfaces/cli/tests/acceptance-proof.test.ts',
     'interfaces/cli/tests/consent-prompt-guard.test.ts',
     'interfaces/cli/tests/held-process-lock.test.ts',
@@ -117,7 +117,7 @@ export const mutationSlices: ReadonlyMap<string, MutationSlice> = new Map([
         'apps/local-runtime/tests/redesign/control-change-capability-controls.test.ts',
         'apps/local-runtime/tests/redesign/coordination-*.test.ts',
       ],
-      excludedTests: [],
+      testsInstrumentationBreaks: [],
       sourcePackages: ['control'],
       dryRunMinutes: 5,
     },
@@ -138,7 +138,7 @@ export const mutationSlices: ReadonlyMap<string, MutationSlice> = new Map([
     {
       mutate: ['apps/local-runtime/src/adapters/client-protocol-listener.ts'],
       tests: ['apps/local-runtime/tests/redesign/client-protocol-listener*.test.ts'],
-      excludedTests: [],
+      testsInstrumentationBreaks: [],
       sourcePackages: [],
       dryRunMinutes: 5,
     },
@@ -148,7 +148,7 @@ export const mutationSlices: ReadonlyMap<string, MutationSlice> = new Map([
     {
       mutate: ['features/exchange/src/binding.ts', 'features/exchange/src/interpretation.ts'],
       tests: ['features/exchange/tests/*.test.ts'],
-      excludedTests: ['features/exchange/tests/contract-entrypoints.test.ts'],
+      testsInstrumentationBreaks: ['features/exchange/tests/contract-entrypoints.test.ts'],
       sourcePackages: ['control', 'features/exchange'],
       dryRunMinutes: 5,
     },
