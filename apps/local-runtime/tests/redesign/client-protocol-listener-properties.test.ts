@@ -180,7 +180,7 @@ const drive = async (
     ...request,
   }));
   const tailId = `${run}-tail`;
-  const { result } = await watchServerConnections(async (_closedAt, { firstClosedAt }) => {
+  const { result } = await watchServerConnections(async ({ firstClosedAt }) => {
     const closing = watchClosingStarts();
     const client = listener.connect();
     client.on('error', () => undefined);
@@ -284,7 +284,7 @@ describe('client protocol listener under generated client behaviour', () => {
   );
 
   it(
-    'answers each request a reading client sent in order, with its own answer or a 503 REQUEST_TIMEOUT, and after them only 408 or 503',
+    "gives a reading client its requests' answers in order, each its own answer or a 503 REQUEST_TIMEOUT, then only closing statuses",
     async () => {
       await fc.assert(
         fc.asyncProperty(
@@ -317,7 +317,7 @@ describe('client protocol listener under generated client behaviour', () => {
           scenariosWith({ stall: stallCompletingWhileClosing, reader: anyReader }),
           async (scenario) => {
             const { tailId } = await drive(listener, scenario);
-            expect([...handledIds].filter((id) => id === tailId)).toEqual([]);
+            expect(handledIds.has(tailId), `the handler ran for ${tailId}`).toBe(false);
           },
         ),
         runParameters(),

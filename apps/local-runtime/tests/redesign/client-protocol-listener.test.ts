@@ -260,7 +260,7 @@ const clientThatStopsReading = async (input: {
   let handled = 0;
   let allHandledAt = 0;
   const { result: closedAfterMs, serverConnections } = await watchServerConnections(
-    async (closedAt) => {
+    async ({ closedAt }) => {
       await input.withServer(
         {
           ...largeAnswerOverrides(100, async () => {
@@ -324,7 +324,7 @@ const clientThatTricklesAStalledRequestWithoutReading = async (input: {
   let handled = 0;
   let writesWhileClosing = 0;
   const { result: closedAfterClosingStartedMs, serverConnections } = await watchServerConnections(
-    async (closedAt) => {
+    async ({ closedAt }) => {
       let closingStartedAt = 0;
       await input.withServer(
         largeAnswerOverrides(closingRequestTimeoutMs, async () => {
@@ -514,7 +514,7 @@ const clientThatKeepsReadingAndPipeliningAfterAStall = async (input: {
   const handlers = answerOncePipelinedRequestsArrive(input.pipelinedRequests);
   let writesWhileClosing = 0;
   const { result: closedAfterClosingStartedMs, serverConnections } = await watchServerConnections(
-    async (closedAt) => {
+    async ({ closedAt }) => {
       let closingStartedAt = 0;
       await input.withServer(
         largeAnswerOverrides(closingRequestTimeoutMs, handlers.beforeAnswer),

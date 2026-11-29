@@ -50,7 +50,7 @@ export const listenerTestOptions = (
   ...overrides,
 });
 
-export const largeAnswerBytes = 63_000;
+const largeAnswerBytes = 63_000;
 
 export const largeAnswerFill = (): string => 'a'.repeat(largeAnswerBytes);
 
@@ -95,7 +95,7 @@ interface WatchedServerConnections {
 }
 
 export const watchServerConnections = async <T>(
-  operation: (closedAt: readonly number[], watched: WatchedServerConnections) => Promise<T>,
+  operation: (watched: WatchedServerConnections) => Promise<T>,
 ): Promise<{ readonly result: T; readonly serverConnections: number }> => {
   const serverSockets = new Set<Socket>();
   const closedAt: number[] = [];
@@ -121,7 +121,7 @@ export const watchServerConnections = async <T>(
   };
   subscribe('http.server.request.start', onRequestStart);
   try {
-    const result = await operation(closedAt, { closedAt, firstClosedAt });
+    const result = await operation({ closedAt, firstClosedAt });
     return { result, serverConnections: serverSockets.size };
   } finally {
     unsubscribe('http.server.request.start', onRequestStart);
