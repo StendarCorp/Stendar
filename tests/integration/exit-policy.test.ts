@@ -1,27 +1,19 @@
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import { ruleOwners } from '../rule-owners.js';
+import { lintWorkspaceFixture } from '../workspace-fixture.js';
 
 const repositoryRoot = resolve(import.meta.dirname, '../..');
 
 function lintFixture(source: string) {
-  const directory = mkdtempSync(join(repositoryRoot, 'control/src', 'exit-policy-fixture-'));
-  try {
-    const file = join(directory, 'program.ts');
-    writeFileSync(
-      file,
-      `import { Cause, Effect, Exit } from 'effect';\nexport { Cause, Exit };\ndeclare const work: Effect.Effect<number, Error>;\n${source}\n`,
-    );
-    const result = spawnSync('corepack', ['pnpm', 'lint', file], {
-      cwd: repositoryRoot,
-      encoding: 'utf8',
-    });
-    return { status: result.status, output: result.stdout + result.stderr };
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  return lintWorkspaceFixture({
+    parent: 'control/src',
+    files: {
+      'program.ts': `import { Cause, Effect, Exit } from 'effect';\nexport { Cause, Exit };\ndeclare const work: Effect.Effect<number, Error>;\n${source}\n`,
+    },
+  });
 }
 
 describe('integration: an Effect.exit result is read through its cause', () => {
@@ -66,19 +58,8 @@ describe('integration: an Effect.exit result is read through its cause', () => {
 const naturalExitRule = 'exit-policy(natural-exit)';
 
 function lintTestCode(source: string, name = 'harness.ts') {
-  const directory = mkdtempSync(join(repositoryRoot, 'tests/integration', 'exit-fixture-'));
-  try {
-    const file = join(directory, name);
-    writeFileSync(file, source);
-    const result = spawnSync('corepack', ['pnpm', 'lint', file], {
-      cwd: repositoryRoot,
-      encoding: 'utf8',
-    });
-    const output = result.stdout + result.stderr;
-    return { status: result.status, output, hits: output.split(naturalExitRule).length - 1 };
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  const result = lintWorkspaceFixture({ parent: 'tests/integration', files: { [name]: source } });
+  return { ...result, hits: result.output.split(naturalExitRule).length - 1 };
 }
 
 describe('integration: test code lets its process end by itself', () => {
@@ -127,25 +108,8 @@ describe('integration: test code lets its process end by itself', () => {
   });
 });
 
-interface ExitOwner {
-  readonly path: string;
-  readonly reason: string;
-}
-
-const exitOwners = (): readonly ExitOwner[] => {
-  const config = JSON.parse(readFileSync(join(repositoryRoot, '.oxlintrc.json'), 'utf8')) as {
-    readonly overrides: readonly { readonly rules?: Record<string, unknown> }[];
-  };
-  return config.overrides.flatMap((override) => {
-    const setting = override.rules?.['exit-policy/natural-exit'];
-    if (!Array.isArray(setting)) return [];
-    const options = setting[1] as { readonly owners?: ExitOwner[] };
-    return options.owners ?? [];
-  });
-};
-
 describe('integration: the exit-policy owners list', () => {
-  it.each(exitOwners().map((owner) => [owner.path] as const))(
+  it.each(ruleOwners('exit-policy/natural-exit').map((owner) => [owner.path] as const))(
     '%s exists and still ends its process with process.exit',
     (path) => {
       const absolute = join(repositoryRoot, path);

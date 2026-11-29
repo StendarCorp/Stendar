@@ -1,30 +1,22 @@
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 
+import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
+import { reasonedOwners, ruleSettings } from '../rule-owners.js';
+import { lintWorkspaceFixture } from '../workspace-fixture.js';
 
 const repositoryRoot = resolve(import.meta.dirname, '../..');
 const rule = 'time-policy(owned-timers)';
 
-type Context = 'source' | 'test';
+const contexts = Schema.Literals(['source', 'test']);
+type Context = typeof contexts.Type;
 
 const fixtureRoot: Record<Context, string> = { source: 'control/src', test: 'tests/integration' };
 
 function lintSource(source: string, context: Context, name = 'module.ts') {
-  const directory = mkdtempSync(join(repositoryRoot, fixtureRoot[context], 'time-fixture-'));
-  try {
-    const file = join(directory, name);
-    writeFileSync(file, source);
-    const result = spawnSync('corepack', ['pnpm', 'lint', file], {
-      cwd: repositoryRoot,
-      encoding: 'utf8',
-    });
-    const output = result.stdout + result.stderr;
-    return { status: result.status, output, hits: output.split(rule).length - 1 };
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  const result = lintWorkspaceFixture({ parent: fixtureRoot[context], files: { [name]: source } });
+  return { ...result, hits: result.output.split(rule).length - 1 };
 }
 
 const timers = [
@@ -145,22 +137,14 @@ describe('integration: timers only where time is owned', () => {
   });
 });
 
-interface Owner {
-  readonly path: string;
-  readonly reason: string;
-}
-
-const configuredOwners = (): { readonly context: Context; readonly owner: Owner }[] => {
-  const config = JSON.parse(readFileSync(join(repositoryRoot, '.oxlintrc.json'), 'utf8')) as {
-    readonly overrides: readonly { readonly rules?: Record<string, unknown> }[];
-  };
-  return config.overrides.flatMap((override) => {
-    const setting = override.rules?.['time-policy/owned-timers'];
-    if (!Array.isArray(setting)) return [];
-    const options = setting[1] as { readonly context: Context; readonly owners?: Owner[] };
-    return (options.owners ?? []).map((owner) => ({ context: options.context, owner }));
-  });
-};
+const configuredOwners = () =>
+  ruleSettings(
+    'time-policy/owned-timers',
+    Schema.Struct({
+      context: contexts,
+      owners: Schema.optionalKey(reasonedOwners),
+    }),
+  ).flatMap(({ context, owners }) => (owners ?? []).map((owner) => ({ context, owner })));
 
 describe('integration: the time-policy owners list', () => {
   const owners = configuredOwners();
