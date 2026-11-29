@@ -803,6 +803,10 @@
                 "reason": "implements the protocol record wait, which ends at its requested duration"
               },
               {
+                "path": "apps/local-runtime/tests/redesign/client-protocol-listener-properties.test.ts",
+                "reason": "runs slow and over-deadline handlers, trickles a stalled request on an interval, and bounds each close against the listener's real request and handler deadlines"
+              },
+              {
                 "path": "apps/local-runtime/tests/redesign/client-protocol-listener.test.ts",
                 "reason": "trickles and pipelines on intervals, resumes reading a set time into the closing window, and bounds each close against the listener's real request and closing deadlines"
               },

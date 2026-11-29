@@ -1,6 +1,4 @@
-import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { connect, Socket } from 'node:net';
-import { EventEmitter } from 'node:events';
 import { connect as connectTls, createServer as createTlsServer } from 'node:tls';
 import { chmod, mkdtemp, mkdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -47,6 +45,13 @@ import {
 import { encodeInstallationCertificate } from '../../src/adapters/installation-certificate.js';
 import { createProtectedSecretCustodyResource } from '../../src/adapters/protected-secret-custody.js';
 import {
+  largeAnswerOverrides,
+  listenerTestOptions,
+  statusCodesIn,
+  watchClosingStarts,
+  watchServerConnections,
+} from '../fixtures/redesign/client-protocol-listener.js';
+import {
   createTlsListenerIdentity,
   localIpcHost,
   pemCertificate,
@@ -63,7 +68,6 @@ import {
 } from '@stendar/control/contracts/domain-envelopes';
 import { matching } from '../../../../tests/matchers.js';
 
-const protocolDispatcher = createFixtureProtocolDispatcher();
 const authorization = (secret: string) =>
   createClientProtocolAuthorizationHeader({
     kind: 'non-human-credential',
@@ -77,47 +81,9 @@ const withTlsClient = async <T>(
     readonly socketPath: string;
   }) => Promise<T>,
 ): Promise<T> =>
-  withListener(options(listenerOptions), (server) =>
+  withListener(listenerTestOptions(listenerOptions), (server) =>
     operation({ client: clientFor(server), socketPath: server.socketPath }),
   );
-
-const options = (
-  overrides: Partial<ClientProtocolListenerOptions> = {},
-): ClientProtocolListenerOptions => ({
-  authenticate: (credential) =>
-    credential.kind === 'non-human-credential' && credential.secret === 'fixture-token'
-      ? fixturePrincipal
-      : undefined,
-  protocolMajor: 1,
-  catalogRevision: 'catalog_2026_09_19',
-  requestBytes: 2048,
-  responseBytes: 2048,
-  maximumWaitMs: 5000,
-  facilities: ['describe', 'invoke', 'query', 'recover', 'wait'],
-  ceremonyMethods: CeremonyMethodSchema.options,
-  ceremony: async (request) => ({
-    kind: 'ceremony-result',
-    method: request.method,
-    payload: request.payload,
-  }),
-  describe: (operationId) =>
-    operationId === fixtureOperation.operationId
-      ? {
-          contract: fixtureOperation,
-          artifact: fixtureContractArtifact,
-        }
-      : undefined,
-  invocationExecutionShape: protocolDispatcher.invocationExecutionShape,
-  invoke: protocolDispatcher.invoke,
-  query: protocolDispatcher.query,
-  recover: protocolDispatcher.recover,
-  wait: protocolDispatcher.wait,
-  requestTimeoutMs: 6000,
-  handlerDeadlineMs: 12000,
-  maximumRequestsPerWindow: 100,
-  rateLimitWindowMs: 1000,
-  ...overrides,
-});
 
 const withListener = async <T>(
   listenerOptions: ClientProtocolListenerOptions & { readonly peerUidReader?: PeerUidReader },
@@ -286,53 +252,6 @@ interface ClosedWhileWriting extends ServerConnectionClose {
   readonly closedAfterClosingStartedMs: number;
 }
 
-const watchServerConnections = async <T>(
-  operation: (closedAt: readonly number[]) => Promise<T>,
-): Promise<{ readonly result: T; readonly serverConnections: number }> => {
-  const serverSockets = new Set<Socket>();
-  const closedAt: number[] = [];
-  const onRequestStart = (message: unknown): void => {
-    if (
-      typeof message === 'object' &&
-      message !== null &&
-      'socket' in message &&
-      message.socket instanceof Socket &&
-      !serverSockets.has(message.socket)
-    ) {
-      serverSockets.add(message.socket);
-      message.socket.once('close', () => {
-        closedAt.push(Date.now());
-      });
-    }
-  };
-  subscribe('http.server.request.start', onRequestStart);
-  try {
-    const result = await operation(closedAt);
-    return { result, serverConnections: serverSockets.size };
-  } finally {
-    unsubscribe('http.server.request.start', onRequestStart);
-  }
-};
-
-const largeAnswerOverrides = (
-  requestTimeoutMs: number,
-  beforeAnswer: () => Promise<void>,
-): Partial<ClientProtocolListenerOptions> => ({
-  requestTimeoutMs,
-  maximumWaitMs: 50,
-  handlerDeadlineMs: 60_000,
-  responseBytes: 65_536,
-  maximumRequestsPerWindow: 1000,
-  ceremony: async (request) => {
-    await beforeAnswer();
-    return {
-      kind: 'ceremony-result',
-      method: request.method,
-      payload: { fill: 'a'.repeat(63_000) },
-    };
-  },
-});
-
 const clientThatStopsReading = async (input: {
   readonly pipelinedRequests: number;
   readonly lastHandlerHangs: boolean;
@@ -341,7 +260,7 @@ const clientThatStopsReading = async (input: {
   let handled = 0;
   let allHandledAt = 0;
   const { result: closedAfterMs, serverConnections } = await watchServerConnections(
-    async (closedAt) => {
+    async ({ closedAt }) => {
       await input.withServer(
         {
           ...largeAnswerOverrides(100, async () => {
@@ -389,9 +308,6 @@ const withTlsRawServer: WithRawServer = async (overrides, operation) => {
 const closingRequestTimeoutMs = 500;
 const unchangedWaitMilliseconds = 1000;
 
-const statusCodesIn = (received: string): number[] =>
-  [...received.matchAll(/HTTP\/1\.1 (\d{3}) /g)].map((match) => Number(match[1]));
-
 const clientThatTricklesAStalledRequestWithoutReading = async (input: {
   readonly answeredRequests: number;
   readonly stalledHeaders: string;
@@ -408,7 +324,7 @@ const clientThatTricklesAStalledRequestWithoutReading = async (input: {
   let handled = 0;
   let writesWhileClosing = 0;
   const { result: closedAfterClosingStartedMs, serverConnections } = await watchServerConnections(
-    async (closedAt) => {
+    async ({ closedAt }) => {
       let closingStartedAt = 0;
       await input.withServer(
         largeAnswerOverrides(closingRequestTimeoutMs, async () => {
@@ -447,46 +363,6 @@ const clientThatTricklesAStalledRequestWithoutReading = async (input: {
     },
   );
   return { serverConnections, writesWhileClosing, closedAfterClosingStartedMs };
-};
-
-const watchClosingStarts = (): {
-  readonly started: Promise<void>;
-  readonly startedAt: () => number;
-  readonly stop: () => void;
-} => {
-  let closingStarted = (): void => undefined;
-  let startedAt = 0;
-  const started = new Promise<void>((resolve) => {
-    closingStarted = resolve;
-  });
-  const watched = new Set<EventEmitter>();
-  const isEmitter = (value: unknown): value is EventEmitter => value instanceof EventEmitter;
-  const onRequestStart = (message: unknown): void => {
-    if (
-      typeof message !== 'object' ||
-      message === null ||
-      !('server' in message) ||
-      !isEmitter(message.server) ||
-      watched.has(message.server)
-    ) {
-      return;
-    }
-    watched.add(message.server);
-    message.server.on('clientError', (error: Error) => {
-      if (!('code' in error) || error.code !== 'ERR_HTTP_REQUEST_TIMEOUT' || startedAt !== 0)
-        return;
-      startedAt = Date.now();
-      closingStarted();
-    });
-  };
-  subscribe('http.server.request.start', onRequestStart);
-  return {
-    started,
-    startedAt: () => startedAt,
-    stop: () => {
-      unsubscribe('http.server.request.start', onRequestStart);
-    },
-  };
 };
 
 const answersReadAfterAStallWithNothingBeingHandled = async (input: {
@@ -638,7 +514,7 @@ const clientThatKeepsReadingAndPipeliningAfterAStall = async (input: {
   const handlers = answerOncePipelinedRequestsArrive(input.pipelinedRequests);
   let writesWhileClosing = 0;
   const { result: closedAfterClosingStartedMs, serverConnections } = await watchServerConnections(
-    async (closedAt) => {
+    async ({ closedAt }) => {
       let closingStartedAt = 0;
       await input.withServer(
         largeAnswerOverrides(closingRequestTimeoutMs, handlers.beforeAnswer),
@@ -707,7 +583,7 @@ const acceptedRecord = async (
 
 describe('client protocol listener', () => {
   it('returns only the complete unauthenticated liveness envelope', async () => {
-    await withListener(options(), async (server) => {
+    await withListener(listenerTestOptions(), async (server) => {
       const response = await server.fetch('/stendar/v1/live', {
         headers: {
           'stendar-protocol-major': '1',
@@ -722,7 +598,7 @@ describe('client protocol listener', () => {
   });
 
   it('returns every capability field without host identity or paths', async () => {
-    await withListener(options(), async (server) => {
+    await withListener(listenerTestOptions(), async (server) => {
       await expect(clientFor(server).capabilities()).resolves.toEqual({
         kind: 'capabilities',
         selectedMajor: 1,
@@ -741,8 +617,8 @@ describe('client protocol listener', () => {
   });
 
   it('mints a different opaque runtime identity for each listener instance', async () => {
-    const first = await startTlsLocalIpcTestListener(options());
-    const second = await startTlsLocalIpcTestListener(options());
+    const first = await startTlsLocalIpcTestListener(listenerTestOptions());
+    const second = await startTlsLocalIpcTestListener(listenerTestOptions());
     try {
       const firstCapabilities = await clientFor(first).capabilities();
       const secondCapabilities = await clientFor(second).capabilities();
@@ -755,7 +631,7 @@ describe('client protocol listener', () => {
   });
 
   it('returns the visible fixture contract artifact', async () => {
-    await withListener(options(), async (server) => {
+    await withListener(listenerTestOptions(), async (server) => {
       await expect(clientFor(server).describe(fixtureOperation.operationId)).resolves.toEqual({
         kind: 'operation-described',
         contract: fixtureOperation,
@@ -770,7 +646,7 @@ describe('client protocol listener', () => {
   it('routes every negotiated ceremony method through the handler seam', async () => {
     const received: string[] = [];
     await withListener(
-      options({
+      listenerTestOptions({
         ceremony: async (request) => {
           received.push(request.method);
           return {
@@ -805,7 +681,7 @@ describe('client protocol listener', () => {
   });
 
   it('rejects an unknown ceremony method as malformed protocol framing', async () => {
-    await withListener(options(), async (server) => {
+    await withListener(listenerTestOptions(), async (server) => {
       const response = await server.fetch('/stendar/v1/ceremonies', {
         method: 'POST',
         headers: {
@@ -846,7 +722,7 @@ describe('client protocol listener', () => {
       scopes: ['fixture.read'],
     });
     await withListener(
-      options({
+      listenerTestOptions({
         authenticate: (credential, request) => {
           credentials.push(credential);
           authenticationRequests.push(request);
@@ -920,7 +796,7 @@ describe('client protocol listener', () => {
   it('rejects malformed authentication framing before calling authentication', async () => {
     let authentications = 0;
     await withListener(
-      options({
+      listenerTestOptions({
         authenticate: () => {
           authentications += 1;
           return fixturePrincipal;
@@ -952,7 +828,7 @@ describe('client protocol listener', () => {
   it('deduplicates a durable invocation and rejects a changed intent without another record', async () => {
     const dispatcher = createFixtureProtocolDispatcher();
     await withListener(
-      options({
+      listenerTestOptions({
         invocationExecutionShape: dispatcher.invocationExecutionShape,
         invoke: dispatcher.invoke,
         query: dispatcher.query,
@@ -1005,7 +881,7 @@ describe('client protocol listener', () => {
   it('recovers an accepted record only for the owning principal', async () => {
     const dispatcher = createFixtureProtocolDispatcher();
     await withListener(
-      options({
+      listenerTestOptions({
         authenticate: (credential) =>
           credential.kind === 'non-human-credential' && credential.secret === 'fixture-token'
             ? fixturePrincipal
@@ -1066,7 +942,7 @@ describe('client protocol listener', () => {
       workspaceId: 'b:c',
     });
     await withListener(
-      options({
+      listenerTestOptions({
         authenticate: (credential) =>
           credential.kind === 'non-human-credential' && credential.secret === 'first-token'
             ? firstPrincipal
@@ -1106,7 +982,7 @@ describe('client protocol listener', () => {
   it('returns a changed record when the fixture advances during a wait', async () => {
     const dispatcher = createFixtureProtocolDispatcher();
     await withListener(
-      options({
+      listenerTestOptions({
         maximumWaitMs: 25,
         invocationExecutionShape: dispatcher.invocationExecutionShape,
         invoke: dispatcher.invoke,
@@ -1146,7 +1022,7 @@ describe('client protocol listener', () => {
   it('caps a wait above the negotiated maximum and returns current continuation timing', async () => {
     const dispatcher = createFixtureProtocolDispatcher();
     await withListener(
-      options({
+      listenerTestOptions({
         maximumWaitMs: 25,
         invocationExecutionShape: dispatcher.invocationExecutionShape,
         invoke: dispatcher.invoke,
@@ -1182,7 +1058,7 @@ describe('client protocol listener', () => {
   it('does not mutate a durable record when a waiting client disconnects', async () => {
     const dispatcher = createFixtureProtocolDispatcher();
     await withListener(
-      options({
+      listenerTestOptions({
         maximumWaitMs: 25,
         invocationExecutionShape: dispatcher.invocationExecutionShape,
         invoke: dispatcher.invoke,
@@ -1225,7 +1101,7 @@ describe('client protocol listener', () => {
   it('rejects an unknown query kind with a stable invocation code', async () => {
     const dispatcher = createFixtureProtocolDispatcher();
     await withListener(
-      options({
+      listenerTestOptions({
         invocationExecutionShape: dispatcher.invocationExecutionShape,
         invoke: dispatcher.invoke,
         query: dispatcher.query,
@@ -1253,7 +1129,7 @@ describe('client protocol listener', () => {
   it('rejects a mismatched query digest with a stable invocation code', async () => {
     const dispatcher = createFixtureProtocolDispatcher();
     await withListener(
-      options({
+      listenerTestOptions({
         invocationExecutionShape: dispatcher.invocationExecutionShape,
         invoke: dispatcher.invoke,
         query: dispatcher.query,
@@ -1280,7 +1156,7 @@ describe('client protocol listener', () => {
   it('rejects a query argument above its declared bound', async () => {
     const dispatcher = createFixtureProtocolDispatcher();
     await withListener(
-      options({
+      listenerTestOptions({
         invocationExecutionShape: dispatcher.invocationExecutionShape,
         invoke: dispatcher.invoke,
         query: dispatcher.query,
@@ -1309,7 +1185,7 @@ describe('client protocol listener', () => {
   it('rejects malformed and unsupported typed query arguments', async () => {
     const dispatcher = createFixtureProtocolDispatcher();
     await withListener(
-      options({
+      listenerTestOptions({
         invocationExecutionShape: dispatcher.invocationExecutionShape,
         invoke: dispatcher.invoke,
         query: dispatcher.query,
@@ -1338,7 +1214,7 @@ describe('client protocol listener', () => {
   it('rejects a cursor when another principal presents it', async () => {
     const dispatcher = createFixtureProtocolDispatcher();
     await withListener(
-      options({
+      listenerTestOptions({
         authenticate: (credential) =>
           credential.kind === 'non-human-credential' && credential.secret === 'fixture-token'
             ? fixturePrincipal
@@ -1387,7 +1263,7 @@ describe('client protocol listener', () => {
   it('rejects missing durable identities before invocation dispatch', async () => {
     let invocations = 0;
     await withListener(
-      options({
+      listenerTestOptions({
         invocationExecutionShape: () => 'durable',
         invoke: async () => {
           invocations += 1;
@@ -1433,7 +1309,7 @@ describe('client protocol listener', () => {
   it('rejects an unavailable invocation before dispatcher execution', async () => {
     let invocations = 0;
     await withListener(
-      options({
+      listenerTestOptions({
         invoke: async () => {
           invocations += 1;
           return {
@@ -1471,7 +1347,7 @@ describe('client protocol listener', () => {
   it('rejects a durable invocation with a mismatched exact contract before record creation', async () => {
     const dispatcher = createFixtureProtocolDispatcher();
     await withListener(
-      options({
+      listenerTestOptions({
         invocationExecutionShape: dispatcher.invocationExecutionShape,
         invoke: dispatcher.invoke,
         query: dispatcher.query,
@@ -1501,7 +1377,7 @@ describe('client protocol listener', () => {
   it('rejects a wait for another principal without disclosing the record', async () => {
     const dispatcher = createFixtureProtocolDispatcher();
     await withListener(
-      options({
+      listenerTestOptions({
         authenticate: (credential) =>
           credential.kind === 'non-human-credential' && credential.secret === 'fixture-token'
             ? fixturePrincipal
@@ -1538,7 +1414,7 @@ describe('client protocol listener', () => {
   it('rechecks record access before returning a changed wait result', async () => {
     const dispatcher = createFixtureProtocolDispatcher();
     await withListener(
-      options({
+      listenerTestOptions({
         invocationExecutionShape: dispatcher.invocationExecutionShape,
         invoke: dispatcher.invoke,
         query: dispatcher.query,
@@ -1572,7 +1448,7 @@ describe('client protocol listener', () => {
   });
 
   it('treats malformed invocation and query bodies as protocol errors', async () => {
-    await withListener(options(), async (server) => {
+    await withListener(listenerTestOptions(), async (server) => {
       for (const path of ['/stendar/v1/invocations', '/stendar/v1/queries']) {
         const response = await server.fetch(path, {
           method: 'POST',
@@ -1597,7 +1473,7 @@ describe('client protocol listener', () => {
     const dispatcher = createFixtureProtocolDispatcher();
     const requestId = `r${'x'.repeat(255)}`;
     await withListener(
-      options({
+      listenerTestOptions({
         invocationExecutionShape: dispatcher.invocationExecutionShape,
         invoke: dispatcher.invoke,
         query: dispatcher.query,
@@ -1635,7 +1511,7 @@ describe('client protocol listener', () => {
   });
 
   it('returns a hidden operation result indistinguishable from an unknown operation', async () => {
-    await withListener(options(), async (server) => {
+    await withListener(listenerTestOptions(), async (server) => {
       await expect(clientFor(server).describe(hiddenFixtureOperationId)).resolves.toEqual({
         kind: 'operation-unavailable',
       });
@@ -1648,7 +1524,7 @@ describe('client protocol listener', () => {
   });
 
   it('returns the documented protocol error for an unsupported major', async () => {
-    await withListener(options(), async (server) => {
+    await withListener(listenerTestOptions(), async (server) => {
       await expect(clientFor(server, 2).capabilities()).rejects.toMatchObject({
         status: 426,
         code: 'UNSUPPORTED_PROTOCOL_MAJOR',
@@ -1657,7 +1533,7 @@ describe('client protocol listener', () => {
   });
 
   it('returns the documented protocol error for an unsafe downgrade', async () => {
-    await withListener(options(), async (server) => {
+    await withListener(listenerTestOptions(), async (server) => {
       const downgrade = await server.fetch('/stendar/v1/capabilities', {
         method: 'POST',
         headers: {
@@ -1677,7 +1553,7 @@ describe('client protocol listener', () => {
   });
 
   it('returns the documented protocol error for malformed major framing', async () => {
-    await withListener(options(), async (server) => {
+    await withListener(listenerTestOptions(), async (server) => {
       const malformed = await server.fetch('/stendar/v1/capabilities', {
         method: 'POST',
         headers: {
@@ -1699,7 +1575,7 @@ describe('client protocol listener', () => {
   });
 
   it('returns the documented protocol error for malformed operation identifier framing', async () => {
-    await withListener(options(), async (server) => {
+    await withListener(listenerTestOptions(), async (server) => {
       const malformed = await server.fetch('/stendar/v1/operations/%E0%A4%A', {
         method: 'POST',
         headers: {
@@ -1722,7 +1598,7 @@ describe('client protocol listener', () => {
   it('rejects a decoded operation identifier that fails the shared operation-id schema before description dispatch', async () => {
     let descriptions = 0;
     await withListener(
-      options({
+      listenerTestOptions({
         describe: () => {
           descriptions += 1;
           return {
@@ -1759,7 +1635,7 @@ describe('client protocol listener', () => {
       readonly principal: VerifiedPrincipalContext;
     }> = [];
     await withListener(
-      options({
+      listenerTestOptions({
         describe: (operationId, principal) => {
           seen.push({ operationId, principal });
           return {
@@ -1790,7 +1666,7 @@ describe('client protocol listener', () => {
   it('rejects a body over the negotiated request limit before description dispatch', async () => {
     let descriptions = 0;
     await withListener(
-      options({
+      listenerTestOptions({
         requestBytes: 256,
         describe: () => {
           descriptions += 1;
@@ -1829,7 +1705,7 @@ describe('client protocol listener', () => {
 
   it('rate limits requests within the configured window', async () => {
     await withListener(
-      options({
+      listenerTestOptions({
         maximumRequestsPerWindow: 1,
       }),
       async (server) => {
@@ -1847,7 +1723,7 @@ describe('client protocol listener', () => {
 
   it('rate limits malformed protocol-major framing on the public liveness path', async () => {
     await withListener(
-      options({
+      listenerTestOptions({
         maximumRequestsPerWindow: 1,
       }),
       async (server) => {
@@ -1873,7 +1749,7 @@ describe('client protocol listener', () => {
 
   it('counts unsupported authenticated protocol attempts against pre-authentication rate limits', async () => {
     await withListener(
-      options({
+      listenerTestOptions({
         maximumRequestsPerWindow: 1,
       }),
       async (server) => {
@@ -1892,7 +1768,7 @@ describe('client protocol listener', () => {
 
   it('unauthenticated authenticator recovery cannot consume the authenticated request allowance', async () => {
     await withListener(
-      options({
+      listenerTestOptions({
         maximumRequestsPerWindow: 1,
       }),
       async (server) => {
@@ -1931,7 +1807,7 @@ describe('client protocol listener', () => {
     ] as const;
     for (const method of preSessionCeremonyMethods) {
       await withListener(
-        options({
+        listenerTestOptions({
           maximumRequestsPerWindow: 1,
         }),
         async (server) => {
@@ -1969,7 +1845,7 @@ describe('client protocol listener', () => {
       expiresAt: '2026-09-25T18:00:00.000Z',
     };
     await withListener(
-      options({
+      listenerTestOptions({
         ceremony: async (request) => ({
           kind: 'ceremony-result',
           method: request.method,
@@ -2011,7 +1887,7 @@ describe('client protocol listener', () => {
 
   it('requires a credential for session end and decision challenges', async () => {
     for (const method of ['identity.session.end', 'authority.decision-challenge.begin'] as const) {
-      await withListener(options(), async (server) => {
+      await withListener(listenerTestOptions(), async (server) => {
         const response = await server.fetch('/stendar/v1/ceremonies', {
           method: 'POST',
           headers: {
@@ -2032,7 +1908,7 @@ describe('client protocol listener', () => {
 
   it('refuses an unauthenticated ceremony the listener does not offer', async () => {
     await withListener(
-      options({
+      listenerTestOptions({
         ceremonyMethods: ['identity.authenticator.recover'],
       }),
       async (server) => {
@@ -2057,7 +1933,7 @@ describe('client protocol listener', () => {
 
   it('unauthenticated traffic cannot consume the authenticated request allowance', async () => {
     await withListener(
-      options({
+      listenerTestOptions({
         maximumRequestsPerWindow: 1,
       }),
       async (server) => {
@@ -2081,7 +1957,7 @@ describe('client protocol listener', () => {
 
   it('unauthenticated malformed protocol-major traffic cannot consume the authenticated allowance', async () => {
     await withListener(
-      options({
+      listenerTestOptions({
         maximumRequestsPerWindow: 1,
       }),
       async (server) => {
@@ -2110,7 +1986,7 @@ describe('client protocol listener', () => {
 
   it('rate limits invalid credentials before another authentication attempt', async () => {
     await withListener(
-      options({
+      listenerTestOptions({
         maximumRequestsPerWindow: 1,
       }),
       async (server) => {
@@ -2146,7 +2022,7 @@ describe('client protocol listener', () => {
       authenticationStarted = resolve;
     });
     await withListener(
-      options({
+      listenerTestOptions({
         maximumRequestsPerWindow: 1,
         authenticate: async (credential) => {
           authentications += 1;
@@ -2176,7 +2052,7 @@ describe('client protocol listener', () => {
   it('refuses a response limit too small for the mandatory protocol error envelope', async () => {
     await expect(
       startTlsLocalIpcTestListener(
-        options({
+        listenerTestOptions({
           responseBytes: 1,
         }),
       ),
@@ -2187,7 +2063,7 @@ describe('client protocol listener', () => {
 
   it('bounds an oversized describe response with a protocol error inside the negotiated limit', async () => {
     await withListener(
-      options({
+      listenerTestOptions({
         responseBytes: 128,
         describe: () => ({
           contract: fixtureOperation,
@@ -2224,7 +2100,7 @@ describe('client protocol listener', () => {
 
   it('terminates a stalled request body within the configured timeout and closes cleanly', async () => {
     const listener = await startTlsLocalIpcTestListener(
-      options({
+      listenerTestOptions({
         requestTimeoutMs: 50,
         maximumWaitMs: 25,
       }),
@@ -2260,7 +2136,7 @@ describe('client protocol listener', () => {
 
   it('serves a later request after a client disconnects before the body finishes', async () => {
     const listener = await startTlsLocalIpcTestListener(
-      options({
+      listenerTestOptions({
         requestTimeoutMs: 1000,
         maximumWaitMs: 500,
       }),
@@ -2308,7 +2184,7 @@ describe('client protocol listener', () => {
   it('refuses invalid protocol and limit configuration before binding', async () => {
     await expect(
       startTlsLocalIpcTestListener(
-        options({
+        listenerTestOptions({
           requestBytes: 0,
         }),
       ),
@@ -2322,7 +2198,9 @@ describe('client protocol listener', () => {
     ['below the request timeout', 5999],
     ['not an integer', 6000.5],
   ])('refuses a handler deadline %s before binding', async (_case, handlerDeadlineMs) => {
-    await expect(startTlsLocalIpcTestListener(options({ handlerDeadlineMs }))).rejects.toThrow(
+    await expect(
+      startTlsLocalIpcTestListener(listenerTestOptions({ handlerDeadlineMs })),
+    ).rejects.toThrow(
       'client protocol handler deadline must be an integer above the request timeout',
     );
   });
@@ -2330,7 +2208,7 @@ describe('client protocol listener', () => {
   it('answers both of two pipelined requests that are still being handled when the socket idle timeout passes', async () => {
     const delays = [200, 600];
     await withListener(
-      options({
+      listenerTestOptions({
         requestTimeoutMs: 100,
         maximumWaitMs: 50,
         ceremony: async (request) => {
@@ -2362,7 +2240,7 @@ describe('client protocol listener', () => {
     let calls = 0;
     try {
       await withListener(
-        options({
+        listenerTestOptions({
           ceremony: async (request) => {
             calls += 1;
             if (calls === 1) await gate;
@@ -2389,7 +2267,7 @@ describe('client protocol listener', () => {
   it('leaves no timer holding the runtime open once a pipelined request loses its connection before its answer', async () => {
     let calls = 0;
     await withListener(
-      options({
+      listenerTestOptions({
         handlerDeadlineMs: 60_000,
         ceremony: async (request) => {
           calls += 1;
@@ -2419,7 +2297,7 @@ describe('client protocol listener', () => {
   it('writes nothing for a late handler result after the deadline answer and keeps the connection usable', async () => {
     const finished = { count: 0 };
     await withListener(
-      options({
+      listenerTestOptions({
         requestTimeoutMs: 1000,
         maximumWaitMs: 50,
         handlerDeadlineMs: 1100,
@@ -2473,7 +2351,7 @@ describe('client protocol listener', () => {
       open = resolve;
     });
     await withListener(
-      options({
+      listenerTestOptions({
         requestTimeoutMs: 100,
         maximumWaitMs: 50,
         handlerDeadlineMs: 60_000,
@@ -2513,7 +2391,7 @@ describe('client protocol listener', () => {
   ])(
     'answers %s with only the bare HTTP framing error and closes the connection',
     async (_case, request, answer) => {
-      await withListener(options(), async (server) => {
+      await withListener(listenerTestOptions(), async (server) => {
         const exchange = rawHttpExchange(server);
         try {
           exchange.write(request);
@@ -2529,7 +2407,7 @@ describe('client protocol listener', () => {
   it('refuses a request timeout that cannot cover the negotiated maximum wait', async () => {
     await expect(
       startTlsLocalIpcTestListener(
-        options({
+        listenerTestOptions({
           maximumWaitMs: 1000,
           requestTimeoutMs: 1000,
         }),
@@ -2540,7 +2418,7 @@ describe('client protocol listener', () => {
   });
 
   it('requires authentication for capabilities without exposing an invocation rejection', async () => {
-    await withListener(options(), async (server) => {
+    await withListener(listenerTestOptions(), async (server) => {
       const client = createClientProtocolClient({
         protocolMajor: 1,
         transport: server.transport({
@@ -2593,7 +2471,7 @@ describe('installation-authenticated TLS local IPC listener', () => {
       await chmod(socketDirectory, 0o750);
       const identity = await createTlsListenerIdentity();
       const listener = await createTlsLocalIpcClientProtocolListener({
-        ...options(),
+        ...listenerTestOptions(),
         socketPath: join(socketDirectory, 'runtime.sock'),
         socketAccess: 'owner-and-group',
         secureContext: identity.secureContext,
@@ -2618,7 +2496,7 @@ describe('installation-authenticated TLS local IPC listener', () => {
       const identity = await createTlsListenerIdentity();
       await expect(
         createTlsLocalIpcClientProtocolListener({
-          ...options(),
+          ...listenerTestOptions(),
           socketPath: join(socketDirectory, 'runtime.sock'),
           socketAccess: 'owner-and-group',
           secureContext: identity.secureContext,
@@ -2639,7 +2517,7 @@ describe('installation-authenticated TLS local IPC listener', () => {
       const identity = await createTlsListenerIdentity();
       await expect(
         createTlsLocalIpcClientProtocolListener({
-          ...options(),
+          ...listenerTestOptions(),
           socketPath: join(socketDirectory, 'runtime.sock'),
           secureContext: identity.secureContext,
         }),
@@ -2688,7 +2566,7 @@ describe('installation-authenticated TLS local IPC listener', () => {
     const socketPath = join(root, 'ipc', 'runtime.sock');
     try {
       const listener = await createTlsLocalIpcClientProtocolListener({
-        ...options(),
+        ...listenerTestOptions(),
         socketPath,
         secureContext: await Effect.runPromise(
           custody.installationIdentitySecureContext({ certificatePem }),
@@ -2730,7 +2608,7 @@ describe('installation-authenticated TLS local IPC listener', () => {
       expiresAt: '2026-09-25T18:00:00.000Z',
     };
     const listener = await createTlsLocalIpcClientProtocolListener({
-      ...options({
+      ...listenerTestOptions({
         ceremony: async (request) => ({
           kind: 'ceremony-result',
           method: request.method,
@@ -2780,14 +2658,14 @@ describe('installation-authenticated TLS local IPC listener', () => {
     const identity = await createTlsListenerIdentity();
     const socketPath = join(root, 'ipc', 'runtime.sock');
     const first = await createTlsLocalIpcClientProtocolListener({
-      ...options(),
+      ...listenerTestOptions(),
       socketPath,
       secureContext: identity.secureContext,
     });
     try {
       await expect(
         createTlsLocalIpcClientProtocolListener({
-          ...options(),
+          ...listenerTestOptions(),
           socketPath,
           secureContext: identity.secureContext,
         }),
@@ -2800,7 +2678,7 @@ describe('installation-authenticated TLS local IPC listener', () => {
     }
 
     const replacement = await createTlsLocalIpcClientProtocolListener({
-      ...options(),
+      ...listenerTestOptions(),
       socketPath,
       secureContext: identity.secureContext,
     });
@@ -2813,7 +2691,7 @@ describe('installation-authenticated TLS local IPC listener', () => {
     const identity = await createTlsListenerIdentity();
     const socketPath = join(root, 'ipc', 'runtime.sock');
     const first = await createTlsLocalIpcClientProtocolListener({
-      ...options(),
+      ...listenerTestOptions(),
       socketPath,
       secureContext: identity.secureContext,
     });
@@ -2822,7 +2700,7 @@ describe('installation-authenticated TLS local IPC listener', () => {
       for (;;) {
         try {
           return await createTlsLocalIpcClientProtocolListener({
-            ...options(),
+            ...listenerTestOptions(),
             socketPath,
             secureContext: identity.secureContext,
           });
@@ -2929,7 +2807,7 @@ describe('installation-authenticated TLS local IPC listener', () => {
     const socketPath = join(root, 'ipc', 'runtime.sock');
     const presented = await createTlsListenerIdentity();
     const listener = await createTlsLocalIpcClientProtocolListener({
-      ...options(),
+      ...listenerTestOptions(),
       socketPath,
       secureContext: presented.secureContext,
     });
@@ -3190,7 +3068,7 @@ describe('client protocol listener handling time over pinned TLS', () => {
         authenticate: (credential, request) => {
           if (request.method === 'POST /stendar/v1/invocations')
             invocationsAuthenticated.push(request.method);
-          return options().authenticate(credential, request);
+          return listenerTestOptions().authenticate(credential, request);
         },
       },
     });
@@ -3311,7 +3189,7 @@ describe('client protocol listener answers after the invocation handler ran', ()
     for (const { failure, overrides, invoke } of postHandlerFailures) {
       let invocations = 0;
       await withListener(
-        options({
+        listenerTestOptions({
           ...overrides,
           invoke: async () => {
             invocations += 1;
@@ -3354,7 +3232,7 @@ describe('the connecting account on a system install', () => {
     const requests: ClientProtocolAuthenticationRequest[] = [];
     await withListener(
       {
-        ...options({
+        ...listenerTestOptions({
           authenticate: (credential, request) => {
             requests.push(request);
             return credential.kind === 'non-human-credential' ? fixturePrincipal : undefined;
@@ -3376,7 +3254,7 @@ describe('the connecting account on a system install', () => {
   it('passes no account when the listener has no account check', async () => {
     const requests: ClientProtocolAuthenticationRequest[] = [];
     await withListener(
-      options({
+      listenerTestOptions({
         authenticate: (_credential, request) => {
           requests.push(request);
           return fixturePrincipal;
@@ -3392,7 +3270,7 @@ describe('the connecting account on a system install', () => {
   it('refuses to start when it cannot read the account of its own test connection', async () => {
     await expect(
       startTlsLocalIpcTestListener({
-        ...options(),
+        ...listenerTestOptions(),
         peerUidReader: () => {
           throw new PeerUidUnavailable({ reason: 'fixture' });
         },
@@ -3403,7 +3281,7 @@ describe('the connecting account on a system install', () => {
   it('refuses to start when the account check reads a different account for its own connection', async () => {
     await expect(
       startTlsLocalIpcTestListener({
-        ...options({ requestTimeoutMs: 200, maximumWaitMs: 50 }),
+        ...listenerTestOptions({ requestTimeoutMs: 200, maximumWaitMs: 50 }),
         peerUidReader: () => (process.getuid?.() ?? 0) + 1,
       }),
     ).rejects.toBeInstanceOf(PeerAccountSelfTestFailed);
