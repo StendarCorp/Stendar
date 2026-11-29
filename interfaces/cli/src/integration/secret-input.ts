@@ -1082,7 +1082,7 @@ export const readOwnedProtectedLine = (input: {
 }): Promise<ProtectedLineResult> =>
   scanProtectedLine(input.stream, input.limit, { signal: input.signal }, hiddenKeys);
 
-export const discardUnreadTerminalBytes = (stream: Readable): void => {
+export const discardUnreadTerminalBytes = (stream: SecretInputStream): void => {
   unreadTerminalBytes.get(stream)?.fill(0);
   unreadTerminalBytes.delete(stream);
 };
