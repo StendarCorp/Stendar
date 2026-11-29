@@ -788,6 +788,7 @@
         "test-policy/runtime-contract": "error",
         "test-policy/typed-matchers": "error",
         "test-policy/cli-tree-once": "error",
+        "test-policy/compiler-at-module-scope": "error",
         "suppression-policy/no-suppression": [
           "error",
           {

@@ -1,4 +1,4 @@
-import { relative, resolve, sep } from 'node:path';
+import { dirname, relative, resolve, sep } from 'node:path';
 import {
   firstOption,
   isJsonObject,
@@ -46,6 +46,11 @@ export function listedOwner(owners: JsonValue | undefined, filename: string): bo
 
 export function repositoryPath(filename: string): string {
   return relative(repositoryRoot, filename).split(sep).join('/');
+}
+
+export function importedSourceFile(specifier: unknown, importer: string): string | undefined {
+  if (typeof specifier !== 'string' || !specifier.startsWith('.')) return undefined;
+  return resolve(dirname(importer), specifier).replace(/\.js$/u, '.ts');
 }
 
 export function ownedByConfiguredModule(context: Context): boolean {

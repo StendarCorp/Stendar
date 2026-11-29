@@ -1,4 +1,9 @@
-import { ownedByConfiguredModule, ownerModulesSchema, repositoryPath } from './owner-modules.ts';
+import {
+  importedSourceFile,
+  ownedByConfiguredModule,
+  ownerModulesSchema,
+  repositoryPath,
+} from './owner-modules.ts';
 import {
   firstOption,
   isJsonObject,
@@ -13,7 +18,6 @@ import {
   type Visitor,
 } from './plugin-api.ts';
 import { binding, nameOrValue, staticString, unwrapped } from './scope-binding.ts';
-import { dirname, resolve } from 'node:path';
 
 interface Specifier {
   readonly node: Node;
@@ -168,8 +172,8 @@ function processObject(
 }
 
 function importedFile(specifier: unknown, filename: string): string | undefined {
-  if (typeof specifier !== 'string' || !specifier.startsWith('.')) return undefined;
-  return repositoryPath(resolve(dirname(filename), specifier)).replace(/\.js$/u, '.ts');
+  const file = importedSourceFile(specifier, filename);
+  return file === undefined ? undefined : repositoryPath(file);
 }
 
 function leadingText(node: Node): string | null | undefined {
