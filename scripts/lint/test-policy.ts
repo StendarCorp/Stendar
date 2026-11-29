@@ -327,33 +327,83 @@ function identifierNode(value: object): value is NodeOf<'Identifier'> {
   return 'type' in value && value.type === 'Identifier';
 }
 
-function createCliReference(
+interface ImportedFunction {
+  readonly names: ReadonlySet<unknown>;
+  readonly fromModule: (definition: Definition) => boolean;
+  readonly holdsFunctions: (definition: Definition) => boolean;
+}
+
+function destructuredName(definition: Definition): unknown {
+  if (definition.type !== 'Variable' || definition.node.type !== 'VariableDeclarator')
+    return undefined;
+  const pattern = definition.node.id;
+  if (pattern.type !== 'ObjectPattern') return undefined;
+  const property = pattern.properties.find(
+    (candidate) => candidate.type === 'Property' && candidate.value === definition.name,
+  );
+  return property?.type === 'Property' && !property.computed && property.key.type === 'Identifier'
+    ? property.key.name
+    : undefined;
+}
+
+function heldFunctions(object: Node, sourceCode: SourceCode, wanted: ImportedFunction): boolean {
+  if (object.type !== 'Identifier') return false;
+  const definition = binding(object, sourceCode)?.defs[0];
+  return (
+    definition !== undefined && wanted.fromModule(definition) && wanted.holdsFunctions(definition)
+  );
+}
+
+function importedFunctionReference(
   callee: Node,
   sourceCode: SourceCode,
+  wanted: ImportedFunction,
   visited: Set<Node> = new Set(),
 ): boolean {
   if (visited.has(callee)) return false;
   visited.add(callee);
   if (callee.type === 'Identifier') {
     const definition = binding(callee, sourceCode)?.defs[0];
-    if (definition?.type === 'ImportBinding') return importedName(definition.node) === 'createCli';
-    if (definition?.type !== 'Variable' || definition.node.type !== 'VariableDeclarator')
+    if (definition === undefined) return false;
+    if (definition.type === 'ImportBinding')
+      return wanted.fromModule(definition) && wanted.names.has(importedName(definition.node));
+    if (definition.type !== 'Variable' || definition.node.type !== 'VariableDeclarator')
       return false;
     const init = definition.node.init;
+    if (definition.node.id.type === 'ObjectPattern')
+      return (
+        init !== null &&
+        wanted.names.has(destructuredName(definition)) &&
+        heldFunctions(init, sourceCode, wanted)
+      );
     return (
       definition.node.id.type === 'Identifier' &&
       (init?.type === 'Identifier' || init?.type === 'MemberExpression') &&
-      createCliReference(init, sourceCode, visited)
+      importedFunctionReference(init, sourceCode, wanted, visited)
     );
   }
-  if (callee.type !== 'MemberExpression' || callee.object.type !== 'Identifier') return false;
-  const definition = binding(callee.object, sourceCode)?.defs[0];
   return (
-    definition?.type === 'ImportBinding' &&
-    definition.node.type === 'ImportNamespaceSpecifier' &&
-    memberName(callee) === 'createCli'
+    callee.type === 'MemberExpression' &&
+    wanted.names.has(memberName(callee)) &&
+    heldFunctions(callee.object, sourceCode, wanted)
   );
 }
+
+const createCli: ImportedFunction = {
+  names: new Set(['createCli']),
+  fromModule: () => true,
+  holdsFunctions: (definition) => definition.node.type === 'ImportNamespaceSpecifier',
+};
+
+const typescriptCompiler: ImportedFunction = {
+  names: new Set(['createProgram', 'getPreEmitDiagnostics']),
+  fromModule: (definition) =>
+    definition.parent?.type === 'ImportDeclaration' &&
+    definition.parent.source.value === 'typescript',
+  holdsFunctions: (definition) =>
+    definition.node.type === 'ImportNamespaceSpecifier' ||
+    definition.node.type === 'ImportDefaultSpecifier',
+};
 
 function within(node: Node, region: Node): boolean {
   return node.start >= region.start && node.end <= region.end;
@@ -395,7 +445,7 @@ function changesPerRow({
 }
 
 function sameTreeEveryRow({ call, region, sourceCode }: RowCall): boolean {
-  if (!createCliReference(call.callee, sourceCode)) return false;
+  if (!importedFunctionReference(call.callee, sourceCode, createCli)) return false;
   return !call.arguments
     .flatMap((argument) => referencedIdentifiers(argument))
     .some((identifier) => changesPerRow({ identifier, call, region, sourceCode }));
@@ -428,9 +478,10 @@ function builtBy(builders: ReadonlySet<FunctionNode>, called: FunctionNode | und
   return called !== undefined && builders.has(called);
 }
 
-function treeBuildingFunctions(
+function buildingFunctions(
   calls: readonly NodeOf<'CallExpression'>[],
   sourceCode: SourceCode,
+  builds: (call: NodeOf<'CallExpression'>, owner: FunctionNode) => boolean,
 ): ReadonlySet<FunctionNode> {
   const builders = new Set<FunctionNode>();
   let grew = true;
@@ -439,10 +490,7 @@ function treeBuildingFunctions(
     for (const call of calls) {
       const owner = enclosingFunction(call);
       if (!owner || builders.has(owner)) continue;
-      if (
-        sameTreeEveryRow({ call, region: owner, sourceCode }) ||
-        builtBy(builders, calledFunction(call.callee, sourceCode))
-      ) {
+      if (builds(call, owner) || builtBy(builders, calledFunction(call.callee, sourceCode))) {
         builders.add(owner);
         grew = true;
       }
@@ -483,66 +531,23 @@ function perRowRegion(node: Node, sourceCode: SourceCode): Node | undefined {
   return undefined;
 }
 
-const fromTypescript = (definition: Definition): boolean =>
-  definition.type === 'ImportBinding' &&
-  definition.parent?.type === 'ImportDeclaration' &&
-  definition.parent.source.value === 'typescript';
+const timedCallees: ReadonlySet<unknown> = new Set([
+  'it',
+  'test',
+  'beforeAll',
+  'beforeEach',
+  'afterAll',
+  'afterEach',
+]);
 
-function createProgramReference(
-  callee: Node,
-  sourceCode: SourceCode,
-  visited: Set<Node> = new Set(),
-): boolean {
-  if (visited.has(callee)) return false;
-  visited.add(callee);
-  if (callee.type === 'Identifier') {
-    const definition = binding(callee, sourceCode)?.defs[0];
-    if (definition === undefined) return false;
-    if (fromTypescript(definition)) return importedName(definition.node) === 'createProgram';
-    if (definition.type !== 'Variable' || definition.node.type !== 'VariableDeclarator')
-      return false;
-    const init = definition.node.init;
-    return (
-      (init?.type === 'Identifier' || init?.type === 'MemberExpression') &&
-      createProgramReference(init, sourceCode, visited)
-    );
-  }
-  if (callee.type !== 'MemberExpression' || callee.object.type !== 'Identifier') return false;
-  const definition = binding(callee.object, sourceCode)?.defs[0];
-  return (
-    definition !== undefined &&
-    fromTypescript(definition) &&
-    definition.node.type !== 'ImportSpecifier' &&
-    memberName(callee) === 'createProgram'
-  );
-}
-
-function programBuildingFunctions(
-  calls: readonly NodeOf<'CallExpression'>[],
-  sourceCode: SourceCode,
-): ReadonlySet<FunctionNode> {
-  const builders = new Set<FunctionNode>();
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const call of calls) {
-      const owner = enclosingFunction(call);
-      if (!owner || builders.has(owner)) continue;
-      if (
-        createProgramReference(call.callee, sourceCode) ||
-        builtBy(builders, calledFunction(call.callee, sourceCode))
-      ) {
-        builders.add(owner);
-        grew = true;
-      }
-    }
-  }
-  return builders;
-}
-
-function insideTest(node: Node, sourceCode: SourceCode): boolean {
+function insideTimedCallback(node: Node, sourceCode: SourceCode): boolean {
   for (let current = node.parent; current; current = current.parent)
-    if (testCallback(current, sourceCode)) return true;
+    if (
+      functionExpression(current) &&
+      current.parent?.type === 'CallExpression' &&
+      timedCallees.has(frameworkReference(current.parent.callee, sourceCode)[0])
+    )
+      return true;
   return false;
 }
 
@@ -566,7 +571,9 @@ const plugin: Plugin = {
           },
           'Program:exit'() {
             const { sourceCode } = context;
-            const builders = treeBuildingFunctions(calls, sourceCode);
+            const builders = buildingFunctions(calls, sourceCode, (call, owner) =>
+              sameTreeEveryRow({ call, region: owner, sourceCode }),
+            );
             for (const call of calls) {
               const region = perRowRegion(call, sourceCode);
               if (
@@ -584,13 +591,13 @@ const plugin: Plugin = {
         };
       },
     },
-    'compiler-program-once': {
+    'compiler-at-module-scope': {
       meta: {
         type: 'problem',
         schema: [],
         messages: {
           inTest:
-            "Found a TypeScript createProgram call inside a test, directly or through a function in this file. Building the program counts against the test's time limit, and coverage slows the compiler several times over. Build the program once at module scope, where only collection waits for it, and read every test from it. A suppression comment is not the fix.",
+            'Found a TypeScript createProgram or getPreEmitDiagnostics call inside a test or a test hook, directly or through a function in this file. Compiler work there counts against the test or hook time limit, and coverage slows the compiler several times over. Build the program and read its answers at module scope, where only collection waits for them, and have each test compare the answers. A suppression comment is not the fix.',
         },
       },
       create(context) {
@@ -601,13 +608,12 @@ const plugin: Plugin = {
           },
           'Program:exit'() {
             const { sourceCode } = context;
-            const builders = programBuildingFunctions(calls, sourceCode);
+            const compiles = (call: NodeOf<'CallExpression'>) =>
+              importedFunctionReference(call.callee, sourceCode, typescriptCompiler);
+            const builders = buildingFunctions(calls, sourceCode, compiles);
             for (const call of calls) {
-              if (!insideTest(call, sourceCode)) continue;
-              if (
-                createProgramReference(call.callee, sourceCode) ||
-                builtBy(builders, calledFunction(call.callee, sourceCode))
-              )
+              if (!insideTimedCallback(call, sourceCode)) continue;
+              if (compiles(call) || builtBy(builders, calledFunction(call.callee, sourceCode)))
                 context.report({ node: call, messageId: 'inTest' });
             }
           },

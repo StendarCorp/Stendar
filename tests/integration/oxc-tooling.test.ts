@@ -550,12 +550,37 @@ describe('integration: runtime test syntax through root lint', () => {
       `import ts from 'typescript';\nconst program = () => ts.createProgram(roots, {});\nfunction checked() { return program().getTypeChecker(); }`,
       `checked()`,
     ],
-  ])('rejects a TypeScript program built inside a test through %s', (_name, imports, build) => {
+    [
+      'a destructured import',
+      `import ts from 'typescript';\nconst { createProgram } = ts;`,
+      `createProgram(roots, {})`,
+    ],
+    [
+      'diagnostics read from a module-scope program',
+      `import ts from 'typescript';\nconst built = ts.createProgram(roots, {});`,
+      `ts.getPreEmitDiagnostics(built)`,
+    ],
+  ])('rejects TypeScript compiler work inside a test through %s', (_name, imports, build) => {
     const result = lintRuntimeFixture(
       `import { it, expect } from 'vitest';\n${imports}\nconst roots = JSON.parse('["a.ts"]');\nit('reads the program', () => { expect(${build}).toBeTruthy(); });\n`,
     );
     expect(result.status, result.output).toBe(1);
-    expect(result.output).toContain('compiler-program-once');
+    expect(result.output).toContain('compiler-at-module-scope');
+  });
+
+  it('rejects a TypeScript program built in a beforeEach hook', () => {
+    const result = lintRuntimeFixture(
+      `import { beforeEach, it, expect } from 'vitest';\nimport ts from 'typescript';\nconst roots = JSON.parse('["a.ts"]');\nlet built;\nbeforeEach(() => { built = ts.createProgram(roots, {}); });\nit('reads the program', () => { expect(built.getRootFileNames()).toEqual(roots); });\n`,
+    );
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain('compiler-at-module-scope');
+  });
+
+  it('does not flag a createProgram function imported from a module other than typescript', () => {
+    const result = lintRuntimeFixture(
+      `import { it, expect } from 'vitest';\nimport { createProgram } from '../applicability.js';\nconst roots = JSON.parse('["a.ts"]');\nit('reads the names', () => { expect(createProgram(roots)).toEqual(roots); });\n`,
+    );
+    expect(result.output).not.toContain('compiler-at-module-scope');
   });
 
   it.each([
