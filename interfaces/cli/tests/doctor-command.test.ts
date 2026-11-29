@@ -49,6 +49,7 @@ import {
   runIntegrationArgv,
   type SecretInputStream,
 } from '../src/integration/index.js';
+import type { IntegrationRuntime } from '../src/integration/execute.js';
 import { systemPaths, type SystemHost } from '../src/integration/system-install.js';
 import { signalProcess } from '@stendar/control/resources/process-signal';
 import { launchDaemonsWithWallClockAhead } from './wall-clock-ahead-daemons.ts';
@@ -1332,7 +1333,7 @@ describe('stendar doctor with a fake login against a live daemon', () => {
     rmSync(live.root, { recursive: true, force: true });
   });
 
-  const doctorWith = async (login: DoctorLogin) => {
+  const doctorWith = async (login: DoctorLogin, page: Partial<IntegrationRuntime> = {}) => {
     if (live === undefined) throw new Error('the live daemon did not start');
     const { text, streams } = capture();
     const program = new Command();
@@ -1346,6 +1347,7 @@ describe('stendar doctor with a fake login against a live daemon', () => {
         platform: 'linux',
         stdinIsTTY: false,
         nodeEngineRange: cliPackage.engines.node,
+        ...page,
       }),
       login,
     );
@@ -1406,6 +1408,72 @@ describe('stendar doctor with a fake login against a live daemon', () => {
     expect(parts.filter((part) => part.needsAction === true)).toEqual([clockBehind]);
     expect(hostCausesOf(parts)).toContain('running');
     expect(err).toBe(`clock clock_behind: Correct the host clock.\n${reviewNotice}\n`);
+  }, 30_000);
+
+  const relayAnswers =
+    (relay: unknown): DoctorLogin =>
+    () =>
+      Effect.succeed({
+        invoke: async (operationId) =>
+          operationId === 'doctor.read'
+            ? { view: 'human', parts: [clockTrusted] }
+            : { kind: 'status', relay, phones: [] },
+      });
+  const enabledRelay = {
+    state: 'enabled',
+    endpoint: { kind: 'user-operated', url: 'wss://relay.example.test/relay' },
+    connection: 'connected',
+    admission: 'none',
+    lastRefusal: null,
+  };
+
+  it('exits 5 with a phone_page part when the page that the relay serves differs from the page this Stendar expects', async () => {
+    const fetched: string[] = [];
+    const { code, out, err } = await doctorWith(relayAnswers(enabledRelay), {
+      expectedPhonePage: { kind: 'expected', sha256: 'a'.repeat(64) },
+      fetchPageFile: async (url) => {
+        fetched.push(url.origin);
+        return { kind: 'read', bytes: new TextEncoder().encode(url.pathname) };
+      },
+    });
+
+    const step =
+      'Do not approve from the phone. Run `stendar relay check-page` to see both hashes, then run your own relay or wait until the relay serves the expected page. Run this yourself in a terminal. Never give the login passphrase, the unlock passphrase, or a key to an agent.';
+    expect(code).toBe(5);
+    expect({
+      origins: [...new Set(fetched)],
+      parts: partsOf(envelopeOf(out).result).filter((part) => part.kind === 'phone_page'),
+    }).toEqual({
+      origins: ['https://relay.example.test'],
+      parts: [
+        {
+          kind: 'phone_page',
+          subjectLabel: 'https://relay.example.test/',
+          state: 'changed',
+          cause: 'phone_page_changed',
+          needsAction: true,
+          step,
+        },
+      ],
+    });
+    expect(err).toBe(`phone_page phone_page_changed: ${step}\n${reviewNotice}\n`);
+  }, 30_000);
+
+  it('reads no page and shows no phone_page part while the relay is off', async () => {
+    const fetched: string[] = [];
+    const { code, out } = await doctorWith(relayAnswers({ state: 'disabled' }), {
+      expectedPhonePage: { kind: 'expected', sha256: 'a'.repeat(64) },
+      fetchPageFile: async (url) => {
+        fetched.push(url.href);
+        return { kind: 'failed', reason: 'status_404' };
+      },
+    });
+
+    expect(code).toBe(0);
+    expect({
+      fetched,
+      pageParts: partsOf(envelopeOf(out)).filter((part) => part.kind === 'phone_page'),
+    }).toEqual({ fetched: [], pageParts: [] });
   }, 30_000);
 
   it('lists each remote token with its credential, expiry and card scope, and warns about one that expires within 7 days', async () => {

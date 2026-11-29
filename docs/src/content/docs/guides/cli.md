@@ -122,7 +122,7 @@ When the lost answer belonged to the accept of a credential request, in `stendar
 
 `stendar mcp setup`, `stendar messaging telegram connect`, `stendar messaging telegram decisions`, `stendar messaging telegram token replace` and `stendar messaging telegram disconnect` report a lost answer the same way, and the last two keep their `replace-unconfirmed` and `disconnect-unconfirmed` results; the [MCP](/guides/mcp/) and [Telegram decisions](/guides/telegram-decisions/) guides give their checks.
 
-`stendar relay enable`, `stendar relay disable`, `stendar relay pair`, `stendar relay devices rename`, `stendar relay devices revoke` and `stendar relay devices decisions` report a lost answer the same way and name `stendar relay status` as the check, as the [Paired phones](/guides/paired-phones/) guide describes.
+`stendar relay enable`, `stendar relay disable`, `stendar relay pair`, `stendar relay devices rename`, `stendar relay devices revoke` and `stendar relay devices decisions` report a lost answer the same way and name `stendar relay status` as the check, as [Approve from your phone](/guides/paired-phones/) describes.
 
 A command can fail at a later step after an earlier step changed state. Then a failed lookup or an unsent request says that this step changed nothing, not the whole command. When the earlier step made a request or a credential, as when `stendar credential issue` created its request and then could not accept it, stderr says that the change stays in place and names its check, and `command-failed` carries the request's `requestId`. Do not run that command again, because the earlier change is already made.
 

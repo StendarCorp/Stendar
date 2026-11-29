@@ -344,7 +344,6 @@ export const LIFECYCLE_CAPABILITY_ACTIVATION = [
   { family: 'connector-sync', status: 'unavailable', restoringUnit: 'M4' },
   { family: 'provider-credentials', status: 'unavailable', restoringUnit: 'M4' },
   { family: 'agent-interfaces', status: 'active', restoringUnit: null },
-  { family: 'pairing-relay', status: 'unavailable', restoringUnit: 'M14' },
   { family: 'access-review', status: 'unavailable', restoringUnit: 'M15' },
   { family: 'holds', status: 'unavailable', restoringUnit: 'M15' },
   { family: 'evidence-export-requests', status: 'unavailable', restoringUnit: 'M15' },

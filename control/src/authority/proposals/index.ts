@@ -68,11 +68,17 @@ export interface ApprovalRouteCredential {
   readonly expiresAt: string;
 }
 
-export interface ApprovalRouteChannel {
+export type ApprovalRouteChannel = {
   readonly state: string;
   readonly conflict?: { readonly kind: string };
   readonly decisionSettings: { readonly kind: string } | null;
-}
+} & (
+  | { readonly channelKind: 'telegram' }
+  | { readonly channelKind: 'paired-phone'; readonly passkeyRegistered: boolean }
+);
+
+const canConfirmApproval = (channel: ApprovalRouteChannel): boolean =>
+  channel.channelKind === 'telegram' || channel.passkeyRegistered;
 
 export const offHostApprovalRouteExists = (input: {
   readonly credentials: readonly ApprovalRouteCredential[];
@@ -83,7 +89,8 @@ export const offHostApprovalRouteExists = (input: {
     (channel) =>
       channel.state === 'active' &&
       channel.conflict?.kind !== 'detected' &&
-      channel.decisionSettings?.kind === 'approve_and_reject',
+      channel.decisionSettings?.kind === 'approve_and_reject' &&
+      canConfirmApproval(channel),
   ) ||
   input.credentials.some(
     (credential) =>

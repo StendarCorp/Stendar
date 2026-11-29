@@ -1576,8 +1576,14 @@ describe('stendar mcp setup for a watched or unattended client on a system insta
       fakeDaemon({
         credentials: () => ({ kind: 'credentials', credentials: [] }),
         channels: [
-          { state: 'active', conflict: { kind: 'none' }, decisionSettings: { kind: 'notify' } },
           {
+            channelKind: 'telegram',
+            state: 'active',
+            conflict: { kind: 'none' },
+            decisionSettings: { kind: 'notify' },
+          },
+          {
+            channelKind: 'telegram',
             state: 'active',
             conflict: { kind: 'detected' },
             decisionSettings: { kind: 'approve_and_reject', cap: { kind: 'unbounded' } },
@@ -1609,8 +1615,23 @@ describe('stendar mcp setup for a watched or unattended client on a system insta
         credentials: () => ({ kind: 'credentials', credentials: [] }),
         channels: [
           {
+            channelKind: 'telegram',
             state: 'active',
             conflict: { kind: 'none' },
+            decisionSettings: { kind: 'approve_and_reject', cap: { kind: 'unbounded' } },
+          },
+        ],
+      },
+    ],
+    [
+      'a paired phone that holds a passkey and can approve',
+      {
+        credentials: () => ({ kind: 'credentials', credentials: [] }),
+        channels: [
+          {
+            channelKind: 'paired-phone',
+            state: 'active',
+            passkeyRegistered: true,
             decisionSettings: { kind: 'approve_and_reject', cap: { kind: 'unbounded' } },
           },
         ],

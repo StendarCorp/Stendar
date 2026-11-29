@@ -62,6 +62,7 @@ const doctorContract = makeDoctorReadOperation({
     readCurrentConnections: unread('connection'),
     countWaitingConnectionRequests: unread('request'),
     readMessagingChannels: unread('channel'),
+    readRelayStatus: unread('relay'),
   }),
 }).contract;
 

@@ -2625,6 +2625,7 @@ const messagingDoctorParts = async (
     countWaitingConnectionRequests: () =>
       Effect.die(new Error('the messaging part reads no connection request')),
     readMessagingChannels: owner.programs.read,
+    readRelayStatus: () => Effect.die(new Error('the messaging part reads no relay')),
   }).filter((source) => source.rows.some((row) => row.partKind === 'messaging_channel'));
   const parts = [];
   for (const source of sources) parts.push(...(await source.read(principal)));

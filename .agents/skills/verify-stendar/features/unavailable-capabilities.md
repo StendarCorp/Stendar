@@ -4,8 +4,8 @@ After M4, Stendar reports the families later units restore as unavailable. The a
 
 ## Sub-features
 
-- Capability placeholders for `workflow.run`, `wallet.custody`, `pairing.relay`, and `governance.review`
-- Lifecycle family status for workflows, wallets, pairing-relay, access-review, holds, and evidence-export-requests
+- Capability placeholders for `workflow.run`, `wallet.custody`, and `governance.review`
+- Lifecycle family status for workflows, wallets, access-review, holds, and evidence-export-requests
 - Lifecycle family status `active` with no restoring unit for agent-interfaces
 - `exchange.plan` available with no blocker, and the `exchange-execution` family active with no restoring unit
 - Retired `stendar local trading order preview` and `stendar local broker list` until M5

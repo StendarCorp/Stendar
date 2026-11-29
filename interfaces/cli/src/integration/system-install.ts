@@ -1042,7 +1042,7 @@ const hostKeyOnlyWarning =
   'This host has no TPM2, so systemd-creds sealed the unlock key with the host key alone. Anyone with root, or with a copy of the disk, can open custody. Choose --unlock-source passphrase on a fresh install to avoid that.\n';
 
 export const offHostRouteNotice =
-  'No off-host approval route: no watched client and no Telegram channel that can approve are set up, so a proposal outside your standing authorizations waits until it expires. Set up a client a person watches, such as one that connects over SSH with sudo stendar mcp setup <client> --for-user <agent-user> --watched --ssh <agent-user>@<host>, or connect Telegram with stendar messaging telegram connect and allow approvals there with: stendar messaging telegram decisions --mode approve-and-reject --cap <usd>';
+  'No off-host approval route: no watched client, no Telegram channel and no paired phone that can approve are set up, so a proposal outside your standing authorizations waits until it expires. Set up a client a person watches, such as one that connects over SSH with sudo stendar mcp setup <client> --for-user <agent-user> --watched --ssh <agent-user>@<host>. Or connect Telegram with stendar messaging telegram connect and allow approvals there with stendar messaging telegram decisions --mode approve-and-reject --cap <usd>. Or pair a phone with stendar relay pair, register a passkey on it, and allow approvals with stendar relay devices decisions <channelId> --mode approve-and-reject --cap <usd>.';
 
 export const systemSetupFinishedMessage = (source: UnlockSource): string =>
   `${

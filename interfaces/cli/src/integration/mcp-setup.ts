@@ -40,6 +40,7 @@ import {
   durationText,
   output,
   record,
+  type RecordValue,
   text,
 } from './curated-support.js';
 import {
@@ -656,16 +657,30 @@ const routeCredential = (value: unknown): ApprovalRouteCredential | undefined =>
     : undefined;
 };
 
+const routeChannelKind = (
+  source: RecordValue | undefined,
+):
+  | { readonly channelKind: 'telegram' }
+  | { readonly channelKind: 'paired-phone'; readonly passkeyRegistered: boolean }
+  | undefined => {
+  if (source?.channelKind === 'telegram') return { channelKind: 'telegram' };
+  if (source?.channelKind === 'paired-phone' && typeof source.passkeyRegistered === 'boolean') {
+    return { channelKind: 'paired-phone', passkeyRegistered: source.passkeyRegistered };
+  }
+  return undefined;
+};
+
 const routeChannel = (value: unknown): ApprovalRouteChannel | undefined => {
   const source = record(value);
   const state = text(source?.state);
   const conflict = text(record(source?.conflict)?.kind);
   const decisions = text(record(source?.decisionSettings)?.kind);
-  if (state === undefined) return undefined;
+  const kind = routeChannelKind(source);
+  if (state === undefined || kind === undefined) return undefined;
   const decisionSettings = decisions === undefined ? null : { kind: decisions };
   return conflict === undefined
-    ? { state, decisionSettings }
-    : { state, conflict: { kind: conflict }, decisionSettings };
+    ? { state, decisionSettings, ...kind }
+    : { state, conflict: { kind: conflict }, decisionSettings, ...kind };
 };
 
 const everyParsed = <A>(

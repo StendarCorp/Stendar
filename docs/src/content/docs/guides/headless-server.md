@@ -109,7 +109,7 @@ stendar messaging telegram decisions --mode approve-and-reject --cap <usd>
 
 [Telegram decisions](/guides/telegram-decisions/) explains each step and the weakness of a tap. Telegram adds protection only while it is not signed in on the server, so keep it on your phone. `stendar proposals decide <action-id>` over SSH, at a real terminal, works for every proposal.
 
-When the server has no watched client and no Telegram channel that can approve, `sudo stendar mcp setup` says that a proposal outside your standing authorizations waits until it expires, and `sudo stendar setup --system` says so when it finishes. `stendar doctor` shows `no_off_host_approval_route`. Neither blocks anything. [Approval route](/guides/troubleshooting/#approval-route) says what counts as a route.
+When the server has no watched client, no Telegram channel and no paired phone that can approve, `sudo stendar mcp setup` says that a proposal outside your standing authorizations waits until it expires, and `sudo stendar setup --system` says so when it finishes. `stendar doctor` shows `no_off_host_approval_route`. Neither blocks anything. [Approval route](/guides/troubleshooting/#approval-route) says what counts as a route.
 
 ## Reboots, outages and a locked service
 

@@ -211,7 +211,6 @@ const M3_CAPABILITY_TABLE = [
   { family: 'connector-sync', status: 'active', restoringUnit: null },
   { family: 'provider-credentials', status: 'active', restoringUnit: null },
   { family: 'agent-interfaces', status: 'active', restoringUnit: null },
-  { family: 'pairing-relay', status: 'unavailable', restoringUnit: 'M14' },
   { family: 'access-review', status: 'unavailable', restoringUnit: 'M15' },
   { family: 'holds', status: 'unavailable', restoringUnit: 'M15' },
   { family: 'evidence-export-requests', status: 'unavailable', restoringUnit: 'M15' },
