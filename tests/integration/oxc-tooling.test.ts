@@ -133,6 +133,15 @@ function lintRuntimeFixture(source: string) {
   return lintWorkspaceFixture({ parent: 'tests', files: { 'contract.test.ts': source } });
 }
 
+function lintCompilerFixture(body: string) {
+  const vitestNames = ['beforeAll', 'describe']
+    .filter((name) => body.includes(`${name}(`))
+    .concat('it', 'expect');
+  return lintRuntimeFixture(
+    `import { ${vitestNames.join(', ')} } from 'vitest';\nimport ts from 'typescript';\nconst roots = JSON.parse('["a.ts"]');\nconst build = () => ts.createProgram(roots, {});\n${body}\n`,
+  );
+}
+
 function lintTypeAwareFixture(source: string) {
   return lintWorkspaceFixture({
     parent: 'tests',
@@ -593,14 +602,14 @@ describe('integration: runtime test syntax through root lint', () => {
     const result = lintRuntimeFixture(
       `import { it, expect } from 'vitest';\nimport * as other from '../applicability.js';\nconst roots = JSON.parse('["a.ts"]');\nit('reads the names', () => { expect(other.createProgram(roots)).toEqual(roots); });\n`,
     );
-    expect(result.output).not.toContain('compiler-at-module-scope');
+    expect(result.status, result.output).toBe(0);
   });
 
   it('does not flag a createProgram function imported from a module other than typescript', () => {
     const result = lintRuntimeFixture(
       `import { it, expect } from 'vitest';\nimport { createProgram } from '../applicability.js';\nconst roots = JSON.parse('["a.ts"]');\nit('reads the names', () => { expect(createProgram(roots)).toEqual(roots); });\n`,
     );
-    expect(result.output).not.toContain('compiler-at-module-scope');
+    expect(result.status, result.output).toBe(0);
   });
 
   it.each([
@@ -636,6 +645,32 @@ describe('integration: runtime test syntax through root lint', () => {
     expect(result.status, result.output).toBe(0);
   });
 
+  it('rejects a function from a module that imports a module that builds a TypeScript program', () => {
+    const result = lintWorkspaceFixture({
+      parent: 'tests',
+      files: {
+        'program.ts': `import ts from 'typescript';\nexport const programFor = (roots: string[]) => ts.createProgram(roots, {});\n`,
+        'graph.ts': `import { programFor } from './program.js';\nexport const rootsOf = (roots: string[]) => programFor(roots).getRootFileNames();\n`,
+        'contract.test.ts': `import { it, expect } from 'vitest';\nimport { rootsOf } from './graph.js';\nconst roots = JSON.parse('["a.ts"]');\nit('reads the roots', () => { expect(rootsOf(roots)).toEqual(roots); });\n`,
+      },
+    });
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain('compiler-at-module-scope');
+  });
+
+  it.each([
+    ['a type checker', `built.getTypeChecker()`],
+    ['semantic diagnostics', `built.getSemanticDiagnostics()`],
+    ['declaration diagnostics', `built.getDeclarationDiagnostics()`],
+    ['global diagnostics', `built.getGlobalDiagnostics()`],
+  ])('rejects %s read inside a test from a program built at module scope', (_name, read) => {
+    const result = lintCompilerFixture(
+      `const built = build();\nit('reads the program', () => { expect(${read}).toBeTruthy(); });`,
+    );
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain('compiler-at-module-scope');
+  });
+
   it.each([
     [
       'an options timeout on the test',
@@ -658,14 +693,7 @@ describe('integration: runtime test syntax through root lint', () => {
       `let built;\nbeforeAll(() => { built = build(); }, 30_000);\nit('reads the program', () => { expect(built).toBeTruthy(); });`,
     ],
   ])('does not flag compiler work inside a test given %s of at least 30 s', (_name, body) => {
-    const result = lintRuntimeFixture(
-      `import { ${['beforeAll', 'describe']
-        .filter((name) => body.includes(`${name}(`))
-        .concat('it', 'expect')
-        .join(
-          ', ',
-        )} } from 'vitest';\nimport ts from 'typescript';\nconst roots = JSON.parse('["a.ts"]');\nconst build = () => ts.createProgram(roots, {});\n${body}\n`,
-    );
+    const result = lintCompilerFixture(body);
     expect(result.status, result.output).toBe(0);
   });
 
@@ -687,14 +715,7 @@ describe('integration: runtime test syntax through root lint', () => {
       `describe('the program', { timeout: 60_000 }, () => { let built;\nbeforeAll(() => { built = build(); });\nit('reads it', () => { expect(built).toBeTruthy(); }); });`,
     ],
   ])('rejects compiler work inside a test given %s', (_name, body) => {
-    const result = lintRuntimeFixture(
-      `import { ${['beforeAll', 'describe']
-        .filter((name) => body.includes(`${name}(`))
-        .concat('it', 'expect')
-        .join(
-          ', ',
-        )} } from 'vitest';\nimport ts from 'typescript';\nconst roots = JSON.parse('["a.ts"]');\nconst build = () => ts.createProgram(roots, {});\n${body}\n`,
-    );
+    const result = lintCompilerFixture(body);
     expect(result.status, result.output).toBe(1);
     expect(result.output).toContain('compiler-at-module-scope');
   });
@@ -703,6 +724,10 @@ describe('integration: runtime test syntax through root lint', () => {
     [
       'a program built at module scope',
       `const built = ts.createProgram(roots, {});\ndescribe('the program', () => { it('reads it', () => { expect(built.getRootFileNames()).toEqual(roots); }); });`,
+    ],
+    [
+      'type checker answers read at module scope',
+      `const built = ts.createProgram(roots, {});\nconst errors = built.getSemanticDiagnostics().length;\ndescribe('the program', () => { it('has no errors', () => { expect(errors).toBe(0); }); });`,
     ],
     [
       'a program built in a describe body',
