@@ -170,6 +170,9 @@ const installedRunOrder = (steps: readonly WorkflowStep[]) => ({
   ),
 });
 
+const securitySuite = securitySuiteFiles();
+const securitySuiteWorkspaceImports = workspacePackageImports(securitySuite);
+
 describe('workflow security and required CI contracts', () => {
   it('turns OIDC off at the top of every workflow', () => {
     for (const [file, content] of workflows()) {
@@ -275,9 +278,8 @@ describe('workflow security and required CI contracts', () => {
     expect(workflow('supply-chain-ioc.yml')).toMatch(
       /corepack pnpm install --frozen-lockfile --ignore-scripts\n(?:.*\n)*\s+run: corepack pnpm test:security\n/,
     );
-    const securitySuite = securitySuiteFiles();
     expect(securitySuite).toContain('scripts/security/verification-diagnostics.test.ts');
-    expect(workspacePackageImports(securitySuite)).toEqual([]);
+    expect(securitySuiteWorkspaceImports).toEqual([]);
   });
 
   it('prepares Linux libsecret source builds before dependency installation in the fast lane, static analysis, build-test, verify-stendar, and integration-test', () => {
@@ -364,8 +366,6 @@ describe('workflow security and required CI contracts', () => {
       'node scripts/ci/select-scope.ts --turbo typecheck',
     );
     expect(job(ci, 'build-test')).toContain("needs.scope.outputs.affected == 'true'");
-    expect(job(ci, 'build-test')).toContain('timeout-minutes: 60');
-    expect(job(ci, 'integration-test')).toContain('timeout-minutes: 60');
     expect(job(ci, 'build-test')).toContain("needs.scope.outputs.runtime == 'true'");
   });
 

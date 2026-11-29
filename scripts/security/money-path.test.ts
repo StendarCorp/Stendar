@@ -48,7 +48,7 @@ function touchesOf(changedFiles: string[], options: TouchOptions = {}) {
   });
 }
 
-describe('money-path helper', () => {
+describe('money-path helper', { timeout: 30_000 }, () => {
   it('answers yes for a change to the spending-limit policy code', () => {
     const file = 'control/src/authority/policy/index.ts';
     expect(touchesOf([file])).toEqual([
@@ -227,7 +227,7 @@ describe('money-path helper', () => {
   });
 });
 
-describe('boot inventory inputs', () => {
+describe('boot inventory inputs', { timeout: 30_000 }, () => {
   it('lists every file the inventory emitter loads', () => {
     const importsOf = repositoryImports(repoRoot);
     const loaded = new Set<string>();

@@ -41,7 +41,7 @@ afterEach(() => {
   }
 });
 
-describe('TypeScript import resolution', () => {
+describe('TypeScript import resolution', { timeout: 30_000 }, () => {
   it('checks implemented exports for a file outside the nearest tsconfig include without loading that project', () => {
     const root = createRepository({
       'package.json': JSON.stringify({ name: 'fixture-root', private: true }),
