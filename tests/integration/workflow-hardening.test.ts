@@ -557,6 +557,34 @@ describe('workflow security and required CI contracts', () => {
     expect(workflow('ci.yml')).not.toContain('mutation:baseline');
   });
 
+  it('measures the performance budgets daily and by dispatch in its own workflow, never in CI, and keeps only the measurements and the redacted summary', () => {
+    const performance = load(workflow('performance.yml')) as {
+      on: Record<string, unknown>;
+      jobs: Record<string, { steps: WorkflowStep[] }>;
+    };
+    const steps = performance.jobs['performance-budgets']!.steps;
+    const measured = steps.findIndex(
+      (step) =>
+        step.run === 'bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --performance',
+    );
+    const uploads = steps.filter((step) => step.uses?.startsWith('actions/upload-artifact@'));
+
+    expect(Object.keys(performance.on).sort()).toEqual(['schedule', 'workflow_dispatch']);
+    expect(measured).toBeGreaterThan(-1);
+    expect(steps[measured + 1]?.run).toBe(
+      'cat "$RUNNER_TEMP"/stendar-performance-evidence/*/performance.md | tee -a "$GITHUB_STEP_SUMMARY"',
+    );
+    expect(uploads.map(uploadPath)).toEqual([
+      [
+        '${{ runner.temp }}/stendar-performance-evidence/*/performance.json',
+        '${{ runner.temp }}/stendar-performance-evidence/*/performance.md',
+        '${{ runner.temp }}/stendar-performance-evidence/*/summary.json',
+        '',
+      ].join('\n'),
+    ]);
+    expect(workflow('ci.yml')).not.toContain('--performance');
+  });
+
   it('checks each formal model on pull requests only when the change touches that model or the code it describes, without a dependency install', () => {
     const steps = jobSteps('pull-request-model');
     const runs = steps.map((step) => step.run);

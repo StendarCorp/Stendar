@@ -220,19 +220,29 @@ function detachedStdioTransport(input: {
   return transport;
 }
 
-export async function driveMcpStdio(input: {
+interface McpStdioLaunch {
   readonly command: string;
   readonly args: readonly string[];
   readonly cwd: string;
   readonly env: NodeJS.ProcessEnv;
   readonly protocol: McpProtocolRevision;
-  readonly calls?: readonly McpToolCall[];
-  readonly elicitationReply?: McpElicitationReply;
-  readonly appDecision?: McpAppDecision;
-  readonly outputPath: string;
   readonly stderrPath: string;
   readonly signal: AbortSignal;
-}): Promise<McpStdioEvidence> {
+}
+
+interface ConnectedClient {
+  readonly client: Client;
+  readonly close: () => Promise<void>;
+}
+
+async function connectedClient(
+  input: McpStdioLaunch,
+  handlers: {
+    readonly elicitationReply?: McpElicitationReply;
+    readonly elicitations?: unknown[];
+    readonly apps: boolean;
+  },
+): Promise<ConnectedClient> {
   const env = Object.fromEntries(
     Object.entries(input.env).flatMap(([name, value]) =>
       value === undefined ? [] : [[name, value]],
@@ -248,15 +258,14 @@ export async function driveMcpStdio(input: {
       stderrChunks.push(chunk);
     },
   });
-  const { elicitationReply, appDecision } = input;
+  const { elicitationReply, elicitations } = handlers;
   const client = new Client(
     { name: 'verify-stendar', version: '1.0.0' },
-    clientOptions(input.protocol, elicitationReply !== undefined, appDecision !== undefined),
+    clientOptions(input.protocol, elicitationReply !== undefined, handlers.apps),
   );
-  const elicitations: unknown[] = [];
   if (elicitationReply !== undefined) {
     client.setRequestHandler('elicitation/create', (request) => {
-      elicitations.push(request.params);
+      elicitations?.push(request.params);
       return elicitationReply.content === undefined
         ? { action: elicitationReply.action }
         : { action: elicitationReply.action, content: { ...elicitationReply.content } };
@@ -267,8 +276,67 @@ export async function driveMcpStdio(input: {
   };
   if (input.signal.aborted) onAbort();
   else input.signal.addEventListener('abort', onAbort, { once: true });
+  const close = async () => {
+    input.signal.removeEventListener('abort', onAbort);
+    writeFileSync(input.stderrPath, Buffer.concat(stderrChunks), { mode: 0o600 });
+    await client.close();
+  };
   try {
     await client.connect(transport);
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  return { client, close };
+}
+
+const callEvidence = (
+  call: McpToolCall,
+  answered: Awaited<ReturnType<Client['callTool']>>,
+): McpToolCallEvidence => {
+  const text = textOf(answered.content);
+  return {
+    ...call,
+    isError: answered.isError === true,
+    structuredContent: answered.structuredContent ?? null,
+    text,
+    textBytes: Buffer.byteLength(text, 'utf8'),
+  };
+};
+
+export interface McpStdioSession {
+  callTool(call: McpToolCall): Promise<McpToolCallEvidence>;
+  close(): Promise<void>;
+}
+
+export async function openMcpStdioSession(input: McpStdioLaunch): Promise<McpStdioSession> {
+  const { client, close } = await connectedClient(input, { apps: false });
+  return {
+    callTool: async (call) =>
+      callEvidence(
+        call,
+        await client.callTool({ name: call.name, arguments: { ...call.arguments } }),
+      ),
+    close,
+  };
+}
+
+export async function driveMcpStdio(
+  input: McpStdioLaunch & {
+    readonly calls?: readonly McpToolCall[];
+    readonly elicitationReply?: McpElicitationReply;
+    readonly appDecision?: McpAppDecision;
+    readonly outputPath: string;
+  },
+): Promise<McpStdioEvidence> {
+  const { elicitationReply, appDecision } = input;
+  const elicitations: unknown[] = [];
+  const { client, close } = await connectedClient(input, {
+    ...(elicitationReply === undefined ? {} : { elicitationReply }),
+    elicitations,
+    apps: appDecision !== undefined,
+  });
+  try {
     const listed: Awaited<ReturnType<Client['listTools']>> & {
       readonly ttlMs?: unknown;
       readonly cacheScope?: unknown;
@@ -279,14 +347,8 @@ export async function driveMcpStdio(input: {
     const appCards: McpAppCardEvidence[] = [];
     for (const call of input.calls ?? []) {
       const answered = await client.callTool({ name: call.name, arguments: { ...call.arguments } });
-      const answerText = textOf(answered.content);
-      calls.push({
-        ...call,
-        isError: answered.isError === true,
-        structuredContent: answered.structuredContent ?? null,
-        text: answerText,
-        textBytes: Buffer.byteLength(answerText, 'utf8'),
-      });
+      const evidence = callEvidence(call, answered);
+      calls.push(evidence);
       const appCard =
         appDecision === undefined
           ? undefined
@@ -294,7 +356,7 @@ export async function driveMcpStdio(input: {
               client,
               {
                 meta: answered._meta,
-                modelContent: `${answerText}${JSON.stringify(answered.structuredContent ?? null)}`,
+                modelContent: `${evidence.text}${JSON.stringify(answered.structuredContent ?? null)}`,
               },
               appDecision,
             );
@@ -324,8 +386,6 @@ export async function driveMcpStdio(input: {
     writeFileSync(input.outputPath, `${JSON.stringify(evidence, null, 2)}\n`, { mode: 0o600 });
     return evidence;
   } finally {
-    input.signal.removeEventListener('abort', onAbort);
-    writeFileSync(input.stderrPath, Buffer.concat(stderrChunks), { mode: 0o600 });
-    await client.close();
+    await close();
   }
 }

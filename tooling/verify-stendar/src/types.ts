@@ -72,6 +72,10 @@ export interface InstalledRelease {
   readonly root: string;
 }
 
+export interface DaemonRestart {
+  readonly pid: number;
+  readonly launchToReadyMilliseconds: number;
+}
 export interface ScenarioContext {
   readonly root: string;
   readonly scratchRoot: string;
@@ -86,7 +90,7 @@ export interface ScenarioContext {
   readonly cli: ProductLaunch;
   readonly mcp: ProductLaunch;
   readonly installedRelease?: InstalledRelease;
-  restartDaemon(): Promise<void>;
+  restartDaemon(): Promise<DaemonRestart>;
   enrollThroughDescriptor?(): Promise<string>;
   runCli(args: readonly string[], input?: string): Promise<string>;
   runCliWithOutputDescriptor(

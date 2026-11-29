@@ -89,6 +89,14 @@ bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --gate
 
 The list lives in `tooling/verify-stendar/src/required-end-states.ts`. Each entry names a scenario and the builds and platforms that require it. The build is the one `STENDAR_VERIFY_BUILD` selects, and the platform is Node's `process.platform`. Gate mode runs the selected scenarios as usual. The run then fails when a listed scenario is not registered, on any build and platform, or when the list requires it for the run's build and platform and the run skips it. A run that passes `--scenario` ignores the list. Only `--gate` starts gate mode. The CI and release workflows and `pnpm verify:change` run the helper with `--gate`.
 
+Pass `--performance`, and no other argument, to measure performance instead of end states:
+
+```bash
+bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --performance
+```
+
+It runs only the `performance-budgets` module on the verification entry. Through one MCP session the module proposes 1,000 buys and reads one action 200 times, after a warm-up of 20 of each. It starts calls at least 50 ms apart so that the daemon's request rate limit refuses none of them. It samples the daemon's resident memory before and after the proposals, then restarts the daemon 7 times and times each launch until the new daemon answers its health check. The run fails when any call fails or when the median of a measurement exceeds its budget in `tooling/verify-stendar/src/scenarios/performance-budgets.ts`. It writes `performance.json` and the table `performance.md` to the evidence directory. The daily `Performance budgets` workflow runs this mode, prints the table in its job summary, and keeps both files as an artifact for 90 days. Read the benchmark-checklist skill before you change the workload or a budget.
+
 ## Evidence
 
 The helper keeps JSON responses, daemon logs, MCP child-start evidence, and `manifest.json` in the printed evidence directory. `manifest.json` records the run id, runtime nonce, covered scenarios, invariant results, and final result. Scenario details stay in the scenario evidence files. In gate mode, `summary.json` lists each gate failure under `gateFailures` with the scenario name and the reason, `not-registered` or `skipped`, and a gate failure makes the `manifest.json` result `failed`.

@@ -329,19 +329,20 @@ describe('verify-stendar scenario runner', () => {
     ).toBe(true);
   });
 
-  it('restarts the owned daemon on the same scratch state and releases the replacement', async () => {
+  it('restarts the owned daemon on the same scratch state, reports the replacement and how long it took to become ready, and releases the replacement', async () => {
     const evidence = temporaryDirectory();
     const scratch = temporaryDirectory();
     const pidFile = join(evidence, 'daemon.pid');
     let firstPid = 0;
     let secondPid = 0;
+    let restart = { pid: 0, launchToReadyMilliseconds: 0 };
     const result = await runVerifier({
       ...baseInput(packageRoot, evidence, scratch),
       scenarios: [
         scenario('restart', ['replacement-ready'], async (context) => {
           firstPid = readPid(pidFile);
           remember(firstPid);
-          await context.restartDaemon();
+          restart = await context.restartDaemon();
           secondPid = readPid(pidFile);
           remember(secondPid);
           return [passed('replacement-ready')];
@@ -351,6 +352,8 @@ describe('verify-stendar scenario runner', () => {
     });
     expect(result.exitCode).toBe(0);
     expect(secondPid).not.toBe(firstPid);
+    expect(restart.pid).toBe(secondPid);
+    expect(restart.launchToReadyMilliseconds).toBeGreaterThan(0);
     expect(processRunning(firstPid)).toBe(false);
     expect(processRunning(secondPid)).toBe(false);
   });

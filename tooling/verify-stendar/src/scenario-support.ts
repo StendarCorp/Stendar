@@ -102,7 +102,7 @@ export function createScenarioTools(options: {
   readonly installedRelease?: InstalledRelease;
   readonly secrets: string[];
   readonly scriptCommand: string;
-  readonly restartDaemon: () => Promise<void>;
+  readonly restartDaemon: ScenarioContext['restartDaemon'];
   readonly enrollThroughDescriptor?: ScenarioContext['enrollThroughDescriptor'];
   readonly readVenueRecord?: ScenarioContext['readVenueRecord'];
   readonly readCoinbaseRecord?: ScenarioContext['readCoinbaseRecord'];
