@@ -84,7 +84,7 @@ import {
   fixtureListener,
   type ClientProtocolListenerOptions,
 } from './owned-human-harness.js';
-import { publishedOperation } from '../../../apps/local-runtime/tests/redesign/published-operations.js';
+import { publishedOperation } from '../../../apps/local-runtime/tests/fixtures/redesign/published-operations.js';
 import { matching } from '../../../tests/matchers.js';
 import { cancelledSecretText } from './passphrase-terminal-harness.js';
 
@@ -4342,6 +4342,10 @@ describe('every CLI command in the command registry, classified by what a lost a
         invoked.outputDigest,
         '--contract-digest',
         invoked.contractDigest,
+        '--idempotency-key',
+        'idem_invoke_fixture',
+        '--request-id',
+        'req_invoke_fixture',
         '--login',
       ),
       told: `Do not invoke ${invoked.operationId} again to find out: if it took effect, a second invoke can make the change twice. Read the state that ${invoked.operationId} changes, for example with an operation that stendar capabilities lists.`,
@@ -4935,22 +4939,10 @@ describe('every CLI command in the command registry, classified by what a lost a
     }
   });
 
-  const recoveryOf = (operationId: string | undefined): string => {
-    if (operationId === undefined) return 'no named change';
-    if (recoveryCeremonies.some((method) => method === operationId)) {
-      return 'no recovery record, as a ceremony keeps none';
-    }
-    const { lifecycle: published } = publishedOperation(operationId).artifact;
-    return typeof published === 'object' &&
-      published !== null &&
-      'recovery' in published &&
-      typeof published.recovery === 'object' &&
-      published.recovery !== null &&
-      'kind' in published.recovery &&
-      published.recovery.kind === 'idempotency-binding'
-      ? 'a recovery record under its key'
-      : 'no recovery record';
-  };
+  const commandsThatBeginADecisionFirst: readonly string[] = [
+    'requests decide',
+    'proposals decide',
+  ];
   const runFirstChange = async (input: {
     readonly argv: (root: string, opened: number[]) => Promise<readonly string[]>;
     readonly reads: Readonly<Record<string, unknown>>;
@@ -5094,12 +5086,8 @@ describe('every CLI command in the command registry, classified by what a lost a
     ).toEqual([]);
   };
 
-  it.each(
-    changes.flatMap((row) =>
-      failures.map((failure) => ({ ...row, ...failure, lifecycle: recoveryOf(row.change) })),
-    ),
-  )(
-    '$command reports a $code on $change, its first daemon change after the reads it needs, when that change has $lifecycle, through the shared outcome-unknown report with no advice to repeat a change outside the repeats made by design, and exits 6',
+  it.each(changes.flatMap((row) => failures.map((failure) => ({ ...row, ...failure }))))(
+    '$command reports a $code on $change, its first daemon change after the reads it needs, through the shared outcome-unknown report with no advice to repeat a change outside the repeats made by design, and exits 6',
     async ({
       command,
       argv,
@@ -5356,7 +5344,7 @@ describe('every CLI command in the command registry, classified by what a lost a
     ),
   )(
     '$command reports a failed lookup of its first change before sending it as a failure that changed nothing, never as an outcome-unknown change',
-    async ({ argv, change, reads }) => {
+    async ({ command, argv, change, reads }) => {
       const observed = await runFirstChange({
         argv,
         reads,
@@ -5365,9 +5353,7 @@ describe('every CLI command in the command registry, classified by what a lost a
         },
         onChange: handlerThrew,
       });
-      const changedEarlier = Object.keys(reads ?? {}).some(
-        (operationId) => publishedOperation(operationId).artifact.stateEffect.kind !== 'read',
-      );
+      const changedEarlier = commandsThatBeginADecisionFirst.includes(command);
 
       expect(observed.changed).not.toContain(change);
       expect(observed.code, observed.err).toBe(3);

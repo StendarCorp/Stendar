@@ -155,12 +155,22 @@ const runUntil = async (input: {
   await writeEnrollmentRecord(paths.config);
   const human = humanSessionFixture();
   const opened: number[] = [];
+  let stepKey: string | undefined;
   const listener = await fixtureListener({
     ...listenerOptions({
       ...human.options,
       invoke: async (request) => {
         const operationId = request.operation.operationId;
         if (operationId === input.step) {
+          const sent = request.input;
+          if (
+            typeof sent === 'object' &&
+            sent !== null &&
+            'idempotencyKey' in sent &&
+            typeof sent.idempotencyKey === 'string'
+          ) {
+            stepKey = sent.idempotencyKey;
+          }
           if (input.ending === 'lost') throw new Error('fixture handler failed after it ran');
           process.emit('SIGTERM', 'SIGTERM');
           process.emit('SIGINT', 'SIGINT');
@@ -202,7 +212,7 @@ const runUntil = async (input: {
     await rm(paths.root, { recursive: true, force: true });
     vi.restoreAllMocks();
   }
-  return { ...captured.text(), code: input.ending === 'stopped' ? exits[0] : code };
+  return { ...captured.text(), code: input.ending === 'stopped' ? exits[0] : code, stepKey };
 };
 
 const uncertainLead = /^.*?, so the change (?:may still complete|may have taken effect)\. /mu;
@@ -211,11 +221,12 @@ const adviceOf = (stderr: string): readonly string[] =>
   stderr
     .split('\n')
     .filter((line) => uncertainLead.test(line))
-    .map((line) =>
-      line
-        .replace(uncertainLead, '')
-        .replace(/(stendar operation-recover \S+ )\S+/gu, '$1<idempotency-key>'),
-    );
+    .map((line) => line.replace(uncertainLead, ''));
+
+const keyNamed = (advice: readonly string[], stepKey: string | undefined): readonly string[] =>
+  stepKey === undefined
+    ? advice
+    : advice.map((line) => line.replaceAll(stepKey, '<the key this run sent>'));
 
 const resultRequestIds = (stdout: string): readonly unknown[] =>
   stdout
@@ -309,11 +320,11 @@ describe('a registered command that a second stop signal cuts off at a later cha
       expect(adviceOf(lost.err)[0]).toContain(names);
       expect({
         code: stopped.code,
-        advice: adviceOf(stopped.err),
+        advice: keyNamed(adviceOf(stopped.err), stopped.stepKey),
         requestId: resultRequestIds(stopped.out),
       }).toEqual({
         code: 143,
-        advice: adviceOf(lost.err),
+        advice: keyNamed(adviceOf(lost.err), lost.stepKey),
         requestId: resultRequestIds(lost.out),
       });
     },

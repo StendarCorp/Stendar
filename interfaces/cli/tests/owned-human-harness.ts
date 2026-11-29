@@ -13,6 +13,7 @@ import { Readable, Writable } from 'node:stream';
 import { createSecureContext } from 'node:tls';
 import { isDeepStrictEqual } from 'node:util';
 import { Effect } from 'effect';
+import { expect } from 'vitest';
 import {
   authenticationChallengeSigningBytes,
   sessionProofSigningBytes,
@@ -24,9 +25,10 @@ import {
 } from '@stendar/control/contracts/domain-envelopes';
 import { DAEMON_CLIENT_PROTOCOL_LIMITS } from '../../../apps/local-runtime/src/composition/daemon.js';
 import {
+  publishedExecution,
   publishedOperation,
   publishedOperationIds,
-} from '../../../apps/local-runtime/tests/redesign/published-operations.js';
+} from '../../../apps/local-runtime/tests/fixtures/redesign/published-operations.js';
 import { encodeInstallationCertificate } from '../../../apps/local-runtime/src/adapters/installation-certificate.js';
 import {
   createTlsLocalIpcClientProtocolListener,
@@ -149,7 +151,7 @@ export const listenerOptions = (
           }),
           artifact: { name: 'fixture' },
         },
-  invocationExecutionShape: () => 'immediate',
+  invocationExecutionShape: (operation) => publishedExecution(operation.operationId) ?? 'immediate',
   invoke: async (request) => ({
     revision: 'normalized-invocation-result.v1',
     kind: 'normalized-result',
@@ -188,9 +190,15 @@ export const listenerOptions = (
 
 type FixtureListenerOptions = Parameters<typeof createTlsLocalIpcClientProtocolListener>[0];
 
-const describedAsPublished =
+const refuseInTheRunningTest = (refusal: string): never => {
+  expect.soft(undefined, refusal).toBeDefined();
+  throw new Error(refusal);
+};
+
+export const describedAsPublished =
   (
     describe: ClientProtocolListenerOptions['describe'],
+    refuse: (refusal: string) => never = refuseInTheRunningTest,
   ): ClientProtocolListenerOptions['describe'] =>
   (operationId, caller) => {
     const answer = describe(operationId, caller);
@@ -202,7 +210,7 @@ const describedAsPublished =
         !isDeepStrictEqual(answer.contract, published.contract) ||
         !isDeepStrictEqual(answer.artifact, published.artifact)
       ) {
-        throw new Error(
+        refuse(
           `the fixture listener describes the published operation ${named} with a hand-written answer; describe it with publishedOperation`,
         );
       }

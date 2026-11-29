@@ -1123,8 +1123,8 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
 
   const defineRequestOperations = <View, Prompt, ReadPrompt>(
     contract: RequestContract<View, Prompt, ReadPrompt>,
+    contracts: ReturnType<typeof requestOperationContracts<View, Prompt, ReadPrompt>>,
   ) => {
-    const contracts = requestOperationContracts(contract);
     const viewOf = (request: ControlChangeRequestV2): View => {
       const view = contract.render(request);
       if (view === undefined) {
@@ -1339,8 +1339,10 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
 
     return { read, list, withdraw, begin, accept, decline, retry };
   };
-  const { read, list, withdraw, begin, accept, decline, retry } =
-    defineRequestOperations(m3RequestContract);
+  const { read, list, withdraw, begin, accept, decline, retry } = defineRequestOperations(
+    m3RequestContract,
+    controlChangeRequestContracts,
+  );
 
   const listRoutes = defineOperation({
     contract: routesListContract,

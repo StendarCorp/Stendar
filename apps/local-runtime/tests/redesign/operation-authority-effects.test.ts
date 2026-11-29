@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { isDeepStrictEqual } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
@@ -24,7 +25,7 @@ import {
   temporaryLayout,
 } from './composition-harness.js';
 import { agentClient, issueAgent } from './exchange-lifecycle-flow.js';
-import { publishedOperation, publishedOperationIds } from './published-operations.js';
+import { publishedOperation, publishedOperationIds } from '../fixtures/redesign/published-operations.js';
 
 afterEach(() => cleanupCompositionHarness());
 
@@ -242,7 +243,7 @@ describe('published operation fixtures', () => {
         continue;
       }
       const fixture: unknown = JSON.parse(JSON.stringify(publishedOperation(operationId)));
-      if (JSON.stringify(fixture) !== JSON.stringify({ contract, artifact })) {
+      if (!isDeepStrictEqual(fixture, { contract, artifact })) {
         violations.push(`${operationId}: the fixture differs from the production description`);
       }
     }

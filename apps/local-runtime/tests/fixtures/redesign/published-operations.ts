@@ -36,10 +36,10 @@ import { governanceOperationScopeSources } from '@stendar/control/governance/ope
 import { identityOperationScopeSources } from '@stendar/control/identity/operations';
 import { lifecyclePlaceholderOperations } from '@stendar/control/lifecycle/assembly';
 import { lifecycleStatusContract } from '@stendar/control/lifecycle/operations';
-import { makeDoctorPartSources } from '../../src/composition/daemon.js';
-import { auditOperationScopeSources } from '../../src/composition/identity-governance-operations.js';
-import { CONNECTION_LIFECYCLE_SCOPE_SOURCES } from '../../src/connections/operations.js';
-import { EXCHANGE_LIFECYCLE_SCOPE_SOURCES } from '../../src/exchange-lifecycle/operations.js';
+import { makeDoctorPartSources } from '../../../src/composition/daemon.js';
+import { auditOperationScopeSources } from '../../../src/composition/identity-governance-operations.js';
+import { CONNECTION_LIFECYCLE_SCOPE_SOURCES } from '../../../src/connections/operations.js';
+import { EXCHANGE_LIFECYCLE_SCOPE_SOURCES } from '../../../src/exchange-lifecycle/operations.js';
 
 const unanswered = (): Promise<never> =>
   Promise.reject(new Error('a published operation fixture answers no invocation'));
@@ -123,9 +123,9 @@ export const publishedOperation = (operationId: string) => {
       outputDigest: published.outputDigest,
       contractDigest: published.contractDigest,
     }),
-    artifact: published.artifact,
+    artifact: structuredClone(published.artifact),
   };
 };
 
-export const publishedStateEffect = (operationId: string): unknown =>
-  publishedOperation(operationId).artifact.stateEffect;
+export const publishedExecution = (operationId: string) =>
+  registry.resolve(operationId)?.contract.execution.kind;

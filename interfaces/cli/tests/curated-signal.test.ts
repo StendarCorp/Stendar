@@ -12,7 +12,7 @@ import type {
   MessagingRuntime,
 } from '../src/integration/curated-messaging.js';
 import { digest, lifecycle } from './owned-human-harness.js';
-import { publishedOperation } from '../../../apps/local-runtime/tests/redesign/published-operations.js';
+import { publishedOperation } from '../../../apps/local-runtime/tests/fixtures/redesign/published-operations.js';
 import { matching } from '../../../tests/matchers.js';
 
 const operationId = 'fixture.account.operation';

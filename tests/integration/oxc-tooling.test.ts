@@ -585,12 +585,20 @@ describe('integration: CLI test listeners through root lint', () => {
   const listenerModule =
     "'../../../../apps/local-runtime/src/adapters/client-protocol-listener.js'";
 
-  it('rejects a CLI test that starts the client protocol listener directly', () => {
-    const result = lintFixture(
+  it.each([
+    [
+      'a named import',
       `import { createTlsLocalIpcClientProtocolListener } from ${listenerModule};\nexport const start = createTlsLocalIpcClientProtocolListener;`,
-      ['lint'],
-      { parent: 'interfaces/cli/tests', name: 'listener.test.ts' },
-    );
+    ],
+    [
+      'a namespace import',
+      `import * as listener from ${listenerModule};\nexport const start = listener.createTlsLocalIpcClientProtocolListener;`,
+    ],
+  ])('rejects a CLI test that starts the client protocol listener through %s', (_label, source) => {
+    const result = lintFixture(source, ['lint'], {
+      parent: 'interfaces/cli/tests',
+      name: 'listener.test.ts',
+    });
     expect(result.status, result.output).not.toBe(0);
     expect(result.output).toContain('fixtureListener');
   });
