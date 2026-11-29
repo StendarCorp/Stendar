@@ -1,28 +1,15 @@
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-
 import { describe, expect, it } from 'vitest';
-
-const repositoryRoot = resolve(import.meta.dirname, '../..');
+import { lintWorkspaceFixture } from '../workspace-fixture.js';
 
 const header = `declare const left: { readonly observedAt: string; readonly sourceSequence: number | null };
 declare const right: { readonly observedAt: string; readonly sourceSequence: number | null };
 `;
 
 function lintFixture(source: string, root: string) {
-  const directory = mkdtempSync(join(repositoryRoot, root, 'evidence-order-fixture-'));
-  try {
-    const file = join(directory, 'application.ts');
-    writeFileSync(file, `${header}${source}\n`);
-    const result = spawnSync('corepack', ['pnpm', 'lint', file], {
-      cwd: repositoryRoot,
-      encoding: 'utf8',
-    });
-    return { status: result.status, output: result.stdout + result.stderr };
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  return lintWorkspaceFixture({
+    parent: root,
+    files: { 'application.ts': `${header}${source}\n` },
+  });
 }
 
 describe('integration: one owner orders and identifies provider evidence', () => {

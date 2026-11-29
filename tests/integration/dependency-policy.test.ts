@@ -1,10 +1,6 @@
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-
 import { describe, expect, it } from 'vitest';
+import { lintWorkspaceFixture } from '../workspace-fixture.js';
 
-const repositoryRoot = resolve(import.meta.dirname, '../..');
 const ruleName = 'dependency-policy(declared-import)';
 
 interface Manifest {
@@ -14,26 +10,13 @@ interface Manifest {
 }
 
 function lintPackage(manifest: Manifest, files: Readonly<Record<string, string>>) {
-  const directory = mkdtempSync(join(repositoryRoot, 'scripts/ci', 'dependency-policy-fixture-'));
-  try {
-    writeFileSync(
-      join(directory, 'package.json'),
-      JSON.stringify({ name: '@fixture/subject', type: 'module', ...manifest }),
-    );
-    const paths = Object.entries(files).map(([path, source]) => {
-      const file = join(directory, path);
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, source);
-      return file;
-    });
-    const result = spawnSync('corepack', ['pnpm', 'lint', ...paths], {
-      cwd: repositoryRoot,
-      encoding: 'utf8',
-    });
-    return { status: result.status, output: result.stdout + result.stderr };
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  return lintWorkspaceFixture({
+    parent: 'scripts/ci',
+    files: {
+      'package.json': JSON.stringify({ name: '@fixture/subject', type: 'module', ...manifest }),
+      ...files,
+    },
+  });
 }
 
 describe('integration: a package imports only packages its manifest declares, so a packed install resolves every import', () => {

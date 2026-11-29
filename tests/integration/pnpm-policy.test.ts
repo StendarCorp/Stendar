@@ -1,27 +1,19 @@
-import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import { lintWorkspaceFixture } from '../workspace-fixture.js';
 
 const repositoryRoot = resolve(import.meta.dirname, '../..');
 
 function lintFixture(source: string) {
-  const directory = mkdtempSync(join(repositoryRoot, 'scripts/ci', 'pnpm-policy-fixture-'));
-  try {
-    const file = join(directory, 'runner.mjs');
-    writeFileSync(
-      file,
-      `import { exec, execFileSync, spawn, spawnSync } from 'node:child_process';\nexport const args = ['--version'];\nexport const used = [exec, execFileSync, spawn, spawnSync];\n${source}\n`,
-    );
-    const result = spawnSync('corepack', ['pnpm', 'lint', file], {
-      cwd: repositoryRoot,
-      encoding: 'utf8',
-    });
-    return { status: result.status, output: result.stdout + result.stderr };
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  return lintWorkspaceFixture({
+    parent: 'scripts/ci',
+    files: {
+      'runner.mjs': `import { exec, execFileSync, spawn, spawnSync } from 'node:child_process';\nexport const args = ['--version'];\nexport const used = [exec, execFileSync, spawn, spawnSync];\n${source}\n`,
+    },
+  });
 }
 
 const bareShellPnpm = /(?:^|[;&|(!]|\bif|\bthen|\bdo|\belse)\s*pnpm\s/u;
