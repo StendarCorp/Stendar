@@ -414,12 +414,13 @@ interface SourceModule {
   readonly builds: boolean;
   readonly imports: readonly string[];
 }
-const sourceModules = new Map<string, SourceModule | undefined>();
 
 const importSource = (definition: Definition): unknown =>
   definition.parent?.type === 'ImportDeclaration' ? definition.parent.source.value : undefined;
 
-function sourceModule(file: string): SourceModule | undefined {
+type SourceModules = Map<string, SourceModule | undefined>;
+
+function sourceModule(file: string, sourceModules: SourceModules): SourceModule | undefined {
   if (sourceModules.has(file)) return sourceModules.get(file);
   const read = existsSync(file) ? readFileSync(file, 'utf8') : undefined;
   const found =
@@ -435,31 +436,38 @@ function sourceModule(file: string): SourceModule | undefined {
   return found;
 }
 
-function programModule(importer: string, specifier: unknown): boolean {
+function programModule(
+  importer: string,
+  specifier: unknown,
+  sourceModules: SourceModules,
+): boolean {
   const first = importedSourceFile(specifier, importer);
   const pending = first === undefined ? [] : [first];
   const visited = new Set<string>();
   for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
     if (visited.has(file)) continue;
     visited.add(file);
-    const found = sourceModule(file);
+    const found = sourceModule(file, sourceModules);
     if (found?.builds) return true;
     pending.push(...(found?.imports ?? []));
   }
   return false;
 }
 
-const compilerFunctions = (importer: string): ImportedFunction => ({
-  accepts: (definition, name) => {
-    const specifier = importSource(definition);
-    return specifier === 'typescript'
-      ? compilerNames.has(name)
-      : programModule(importer, specifier);
-  },
-  exposesMembers: (definition) =>
-    definition.node.type === 'ImportNamespaceSpecifier' ||
-    definition.node.type === 'ImportDefaultSpecifier',
-});
+function compilerFunctions(importer: string): ImportedFunction {
+  const sourceModules: SourceModules = new Map();
+  return {
+    accepts: (definition, name) => {
+      const specifier = importSource(definition);
+      return specifier === 'typescript'
+        ? compilerNames.has(name)
+        : programModule(importer, specifier, sourceModules);
+    },
+    exposesMembers: (definition) =>
+      definition.node.type === 'ImportNamespaceSpecifier' ||
+      definition.node.type === 'ImportDefaultSpecifier',
+  };
+}
 
 function within(node: Node, region: Node): boolean {
   return node.start >= region.start && node.end <= region.end;
@@ -699,7 +707,7 @@ const plugin: Plugin = {
         schema: [],
         messages: {
           timedCompile:
-            'Found TypeScript compiler work inside a test or a test hook with no time budget for it: a createProgram or getPreEmitDiagnostics call, a getTypeChecker, getSemanticDiagnostics, getDeclarationDiagnostics or getGlobalDiagnostics method call, or a function from a module that makes one of the first two calls, directly or through a function in this file. Compiler work counts against the test or hook time limit, and coverage slows the compiler several times over. Build the program and read its answers at module scope, where only collection waits for them, or pass the test, its describe block or the hook a timeout of at least {{minimum}} ms. A suppression comment is not the fix.',
+            'Found TypeScript compiler work inside a test or a test hook with no time budget for it: a createProgram or getPreEmitDiagnostics call, a getTypeChecker, getSemanticDiagnostics, getDeclarationDiagnostics or getGlobalDiagnostics method call, or a function from a module that makes one of the first two calls or reaches such a module through its relative imports, directly or through a function in this file. Compiler work counts against the test or hook time limit, and coverage slows the compiler several times over. Build the program and read its answers at module scope, where only collection waits for them, or pass the test, its describe block or the hook a timeout of at least {{minimum}} ms. A suppression comment is not the fix.',
         },
       },
       create(context) {
