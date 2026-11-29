@@ -359,6 +359,31 @@ describe('verify-stendar scenario runner', () => {
     expect(processRunning(secondPid)).toBe(false);
   });
 
+  it('reports a launch-to-ready time for the replacement daemon that is positive and no longer than the whole restart', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const timings: number[] = [];
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [
+        scenario('restart', ['replacement-timed'], async (context) => {
+          remember(readPid(pidFile));
+          const started = performance.now();
+          const restart = await context.restartDaemon();
+          timings.push(restart.launchToReadyMilliseconds, performance.now() - started);
+          remember(readPid(pidFile));
+          return [passed('replacement-timed')];
+        }),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    const [launchToReady = 0, wholeRestart = 0] = timings;
+    expect(result.exitCode).toBe(0);
+    expect(launchToReady).toBeGreaterThan(0);
+    expect(launchToReady).toBeLessThanOrEqual(wholeRestart);
+  });
+
   it.each([
     { build: 'workspace', installed: () => ({}) },
     {

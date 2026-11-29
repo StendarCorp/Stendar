@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import { lintWorkspaceFixture } from '../workspace-fixture.js';
 
 const repositoryRoot = resolve(import.meta.dirname, '../..');
 const rule = 'outcome-policy(classify-lost-answers)';
@@ -16,14 +16,7 @@ function lintFiles(files: string[]) {
 }
 
 function lintFixture(source: string, root = 'interfaces/cli/src/integration') {
-  const directory = mkdtempSync(join(repositoryRoot, root, 'outcome-policy-fixture-'));
-  try {
-    const file = join(directory, 'command.ts');
-    writeFileSync(file, source);
-    return lintFiles([file]);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  return lintWorkspaceFixture({ parent: root, files: { 'command.ts': source } });
 }
 
 describe('integration: lost answers classified only by the shared classifier', () => {

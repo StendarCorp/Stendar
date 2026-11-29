@@ -1,25 +1,10 @@
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-
 import { describe, expect, it } from 'vitest';
+import { lintWorkspaceFixture } from '../workspace-fixture.js';
 
-const repositoryRoot = resolve(import.meta.dirname, '../..');
 const rule = 'suppression-policy/no-suppression';
 
 function lintSource(source: string, root = 'control/src', name = 'module.ts') {
-  const directory = mkdtempSync(join(repositoryRoot, root, 'suppression-fixture-'));
-  try {
-    const file = join(directory, name);
-    writeFileSync(file, source);
-    const result = spawnSync('corepack', ['pnpm', 'lint', file], {
-      cwd: repositoryRoot,
-      encoding: 'utf8',
-    });
-    return { status: result.status, output: result.stdout + result.stderr };
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  return lintWorkspaceFixture({ parent: root, files: { [name]: source } });
 }
 
 describe('integration: no suppression directive in linted source', () => {

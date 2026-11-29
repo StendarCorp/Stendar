@@ -51,4 +51,20 @@ describe('verify-stendar CLI arguments', () => {
       written: ['scenario name must match [a-z0-9-]{1,64}\n'],
     });
   });
+
+  it('selects the performance run only when --performance is the sole argument', () => {
+    expect(parseRecording(['--performance'])).toEqual({
+      parsed: { kind: 'performance' },
+      written: [],
+    });
+    for (const argumentList of [
+      ['--performance', '--gate'],
+      ['--scenario', 'alpha', '--performance'],
+    ]) {
+      expect(parseRecording(argumentList)).toEqual({
+        parsed: { kind: 'usage-error' },
+        written: ['--performance takes no other argument\n'],
+      });
+    }
+  });
 });

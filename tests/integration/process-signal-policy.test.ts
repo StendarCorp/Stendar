@@ -1,28 +1,19 @@
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import { ruleOwners } from '../rule-owners.js';
+import { lintWorkspaceFixture } from '../workspace-fixture.js';
 
 const repositoryRoot = resolve(import.meta.dirname, '../..');
 const rule = 'process-signal-policy(signal-owner)';
 
 function lintSource(source: string, options: { name?: string; under?: string } = {}) {
-  const directory = mkdtempSync(
-    join(repositoryRoot, options.under ?? 'control/src', 'process-signal-fixture-'),
-  );
-  try {
-    const file = join(directory, options.name ?? 'module.ts');
-    writeFileSync(file, source);
-    const result = spawnSync('corepack', ['pnpm', 'lint', file], {
-      cwd: repositoryRoot,
-      encoding: 'utf8',
-    });
-    const output = result.stdout + result.stderr;
-    return { status: result.status, output, hits: output.split(rule).length - 1 };
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  const result = lintWorkspaceFixture({
+    parent: options.under ?? 'control/src',
+    files: { [options.name ?? 'module.ts']: source },
+  });
+  return { ...result, hits: result.output.split(rule).length - 1 };
 }
 
 const livenessBySignalZero = [
@@ -217,24 +208,8 @@ describe('integration: signals by PID have one owner', () => {
   });
 });
 
-interface Owner {
-  readonly path: string;
-  readonly reason: string;
-}
-
-const configuredOwners = (): readonly Owner[] => {
-  const config = JSON.parse(readFileSync(join(repositoryRoot, '.oxlintrc.json'), 'utf8')) as {
-    readonly overrides: readonly { readonly rules?: Record<string, unknown> }[];
-  };
-  return config.overrides.flatMap((override) => {
-    const setting = override.rules?.['process-signal-policy/signal-owner'];
-    if (!Array.isArray(setting)) return [];
-    return (setting[1] as { readonly owners?: Owner[] }).owners ?? [];
-  });
-};
-
 describe('integration: the process-signal-policy owners list', () => {
-  const owners = configuredOwners();
+  const owners = ruleOwners('process-signal-policy/signal-owner');
 
   it.each(owners.map((owner) => [owner.path, owner] as const))(
     '%s exists and still sends signals',

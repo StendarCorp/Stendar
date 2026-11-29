@@ -1,26 +1,16 @@
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import { ruleOwners } from '../rule-owners.js';
+import { lintWorkspaceFixture } from '../workspace-fixture.js';
 
 const repositoryRoot = resolve(import.meta.dirname, '../..');
 const rule = 'file-write-policy(state-file-helper)';
 
 function lintSource(source: string, name = 'module.ts') {
-  const directory = mkdtempSync(join(repositoryRoot, 'control/src', 'file-write-fixture-'));
-  try {
-    const file = join(directory, name);
-    writeFileSync(file, source);
-    const result = spawnSync('corepack', ['pnpm', 'lint', file], {
-      cwd: repositoryRoot,
-      encoding: 'utf8',
-    });
-    const output = result.stdout + result.stderr;
-    return { status: result.status, output, hits: output.split(rule).length - 1 };
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  const result = lintWorkspaceFixture({ parent: 'control/src', files: { [name]: source } });
+  return { ...result, hits: result.output.split(rule).length - 1 };
 }
 
 const writes = [
@@ -135,24 +125,8 @@ describe('integration: state files are written only through the state-file helpe
   });
 });
 
-interface Owner {
-  readonly path: string;
-  readonly reason: string;
-}
-
-const configuredOwners = (): readonly Owner[] => {
-  const config = JSON.parse(readFileSync(join(repositoryRoot, '.oxlintrc.json'), 'utf8')) as {
-    readonly overrides: readonly { readonly rules?: Record<string, unknown> }[];
-  };
-  return config.overrides.flatMap((override) => {
-    const setting = override.rules?.['file-write-policy/state-file-helper'];
-    if (!Array.isArray(setting)) return [];
-    return (setting[1] as { readonly owners?: Owner[] }).owners ?? [];
-  });
-};
-
 describe('integration: the file-write-policy owners list', () => {
-  const owners = configuredOwners();
+  const owners = ruleOwners('file-write-policy/state-file-helper');
 
   it('lists the state-file helper', () => {
     expect(owners.map(({ path }) => path)).toContain('control/src/resources/state-file.ts');

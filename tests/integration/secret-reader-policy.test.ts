@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import { lintWorkspaceFixture } from '../workspace-fixture.js';
 
 const repositoryRoot = resolve(import.meta.dirname, '../..');
 const rule = 'input-policy(secret-through-reader)';
@@ -16,16 +16,10 @@ function lintFiles(files: string[]) {
 }
 
 function lintFixture(source: string) {
-  const directory = mkdtempSync(
-    join(repositoryRoot, 'interfaces/cli/src/integration', 'secret-reader-fixture-'),
-  );
-  try {
-    const file = join(directory, 'command.ts');
-    writeFileSync(file, source);
-    return lintFiles([file]);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  return lintWorkspaceFixture({
+    parent: 'interfaces/cli/src/integration',
+    files: { 'command.ts': source },
+  });
 }
 
 describe('integration: CLI secrets read only through the shared secret reader', () => {

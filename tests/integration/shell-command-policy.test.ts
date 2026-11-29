@@ -1,31 +1,12 @@
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-
 import { describe, expect, it } from 'vitest';
+import { lintWorkspaceFixture } from '../workspace-fixture.js';
 
-const repositoryRoot = resolve(import.meta.dirname, '../..');
 const helper = (name: string): string =>
   `import { ${name} } from '@stendar/control/contracts/shell-words';\n`;
 
 function lintSource(rule: string, source: string) {
-  const directory = mkdtempSync(join(repositoryRoot, 'control/src', 'shell-command-fixture-'));
-  try {
-    const file = join(directory, 'module.ts');
-    writeFileSync(file, source);
-    const result = spawnSync('corepack', ['pnpm', 'lint', file], {
-      cwd: repositoryRoot,
-      encoding: 'utf8',
-    });
-    const output = result.stdout + result.stderr;
-    return {
-      status: result.status,
-      output,
-      hits: output.split(`shell-command-policy(${rule})`).length - 1,
-    };
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  const result = lintWorkspaceFixture({ parent: 'control/src', files: { 'module.ts': source } });
+  return { ...result, hits: result.output.split(`shell-command-policy(${rule})`).length - 1 };
 }
 
 const rejected = [
