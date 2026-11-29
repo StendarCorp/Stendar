@@ -36,4 +36,24 @@ describe('the shared headless Chrome page', () => {
     expect(await page.evaluate('location.hash')).toBe('#second');
     expect(await page.text()).toBe('one document');
   });
+
+  it('names each DevTools call the page still waits on, so a stalled test can report where it stopped', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const origin = await serveOnePage();
+    const page = await openChromePage({ profilePrefix: 'stendar-chrome-page-' });
+    await page.navigate(origin);
+    expect(page.waitingFor()).toEqual([]);
+
+    const stalled = Promise.allSettled([page.evaluate('new Promise(() => {})')]);
+
+    expect(page.waitingFor()).toEqual(['the answer to Runtime.evaluate']);
+    await page.navigate('about:blank');
+    const [outcome] = await stalled;
+    expect(outcome?.status).toBe('rejected');
+    expect(page.waitingFor()).toEqual([]);
+  });
 });
