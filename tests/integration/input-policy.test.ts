@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import { lintWorkspaceFixture } from '../workspace-fixture.js';
 
 const repositoryRoot = resolve(import.meta.dirname, '../..');
 
@@ -15,14 +15,7 @@ function lintFiles(files: string[]) {
 }
 
 function lintFixture(source: string, root = 'interfaces/cli/src/integration') {
-  const directory = mkdtempSync(join(repositoryRoot, root, 'input-policy-fixture-'));
-  try {
-    const file = join(directory, 'command.ts');
-    writeFileSync(file, source);
-    return lintFiles([file]);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  return lintWorkspaceFixture({ parent: root, files: { 'command.ts': source } });
 }
 
 describe('integration: CLI terminal input only through the shared helpers', () => {
@@ -208,14 +201,7 @@ describe('integration: CLI terminal reads let the command exit', () => {
 });
 
 function lintNamedFixture(name: string, source: string) {
-  const directory = mkdtempSync(join(repositoryRoot, 'control/src', 'regex-repeat-fixture-'));
-  try {
-    const file = join(directory, name);
-    writeFileSync(file, source);
-    return lintFiles([file]);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  return lintWorkspaceFixture({ parent: 'control/src', files: { [name]: source } });
 }
 
 describe('integration: regular expressions in source use bounded counted repeats', () => {

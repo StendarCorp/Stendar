@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { compileTypeScript } from './compile-typescript.ts';
 import { publishBuiltOutput } from './publish-built-output.ts';
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -11,14 +11,11 @@ const stagingDirectory = join(packageRoot, stagingName);
 const destinationDirectory = join(packageRoot, 'dist');
 
 rmSync(stagingDirectory, { recursive: true, force: true });
-const compiled = spawnSync('tsc', ['--outDir', stagingName], {
-  cwd: packageRoot,
-  stdio: 'inherit',
-});
-if (compiled.status !== 0) {
+const compiled = compileTypeScript({ projectDirectory: packageRoot, outDirectory: stagingName });
+if (compiled.kind === 'failed') {
   rmSync(stagingDirectory, { recursive: true, force: true });
-  if (compiled.error) process.stderr.write(`${compiled.error.message}\n`);
-  process.exit(compiled.status === null ? 1 : compiled.status);
+  process.stderr.write(`${compiled.reason}\n`);
+  process.exit(compiled.exitCode);
 }
 
 try {

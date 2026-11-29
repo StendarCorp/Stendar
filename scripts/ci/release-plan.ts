@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 
 const mainRef = 'refs/remotes/origin/main';
 const stableTagPattern = /^v0\.1\.0-beta\.([1-9][0-9]{0,8})$/;
+const nightlyTagPattern = /^nightly-0\.1\.0-beta\.([1-9][0-9]{0,8})$/;
 
 export const nightlyTag = (beta: string): string => `nightly-0.1.0-beta.${beta}`;
 export const stableTag = (beta: string): string => `v0.1.0-beta.${beta}`;
@@ -37,6 +38,41 @@ const tagCommit = (repositoryRoot: string, tag: string): string | undefined => {
   }
 };
 
+const previousRelease = ({
+  repositoryRoot,
+  commit,
+  pattern,
+  released,
+}: CommitInput & {
+  readonly pattern: RegExp;
+  readonly released: (candidate: { readonly tag: string; readonly beta: string }) => boolean;
+}): string | undefined =>
+  git(repositoryRoot, ['tag', '--merged', commit])
+    .split('\n')
+    .flatMap((tag) => {
+      const beta = pattern.exec(tag)?.[1];
+      return beta === undefined ? [] : [{ tag, beta }];
+    })
+    .sort((left, right) => Number(right.beta) - Number(left.beta))
+    .find(released)?.tag;
+
+const promotedNightly = ({
+  repositoryRoot,
+  tag,
+  beta,
+}: {
+  readonly repositoryRoot: string;
+  readonly tag: string;
+  readonly beta: string;
+}): boolean => {
+  const commit = tagCommit(repositoryRoot, tag);
+  return (
+    commit !== undefined &&
+    git(repositoryRoot, ['rev-list', '--count', commit]) === beta &&
+    tagCommit(repositoryRoot, nightlyTag(beta)) === commit
+  );
+};
+
 interface CommitInput {
   readonly repositoryRoot: string;
   readonly commit: string;
@@ -47,6 +83,7 @@ export interface NightlyPlan {
   readonly commit: string;
   readonly beta: string;
   readonly tag: string;
+  readonly previous: string | undefined;
   readonly reason: string;
 }
 
@@ -55,6 +92,7 @@ export interface StablePlan {
   readonly commit: string;
   readonly beta: string;
   readonly tag: string;
+  readonly previous: string | undefined;
   readonly nightly: string;
 }
 
@@ -83,7 +121,14 @@ export function planNightly({ repositoryRoot, commit }: CommitInput): NightlyPla
     'nightly-*',
   ]).split('\n');
   if (published.includes(tag)) {
-    return { publish: false, commit, beta, tag, reason: `${tag} already marks ${commit}` };
+    return {
+      publish: false,
+      commit,
+      beta,
+      tag,
+      previous: undefined,
+      reason: `${tag} already marks ${commit}`,
+    };
   }
   const taken = tagCommit(repositoryRoot, tag);
   if (taken !== undefined) {
@@ -91,7 +136,13 @@ export function planNightly({ repositoryRoot, commit }: CommitInput): NightlyPla
       `${tag} already marks ${taken}, not ${commit}; main's history was rewritten. Restore main to the history the nightly tags mark before publishing again.`,
     );
   }
-  return { publish: true, commit, beta, tag, reason: `main moved to ${commit}` };
+  const previous = previousRelease({
+    repositoryRoot,
+    commit,
+    pattern: nightlyTagPattern,
+    released: () => true,
+  });
+  return { publish: true, commit, beta, tag, previous, reason: `main moved to ${commit}` };
 }
 
 export function planStable({
@@ -126,13 +177,20 @@ export function planStable({
       `commit ${commit} has no nightly prerelease ${nightly}; a stable release promotes only a commit that passed a nightly build`,
     );
   }
-  return { publish: true, commit, beta, tag, nightly };
+  const previous = previousRelease({
+    repositoryRoot,
+    commit,
+    pattern: stableTagPattern,
+    released: (candidate) =>
+      candidate.tag !== tag && promotedNightly({ repositoryRoot, ...candidate }),
+  });
+  return { publish: true, commit, beta, tag, previous, nightly };
 }
 
 const writeOutputs = (plan: NightlyPlan | StablePlan): void => {
   const lines = Object.entries(plan)
     .filter(([key]) => key !== 'reason')
-    .map(([key, value]) => `${key}=${String(value)}\n`)
+    .map(([key, value]) => `${key}=${value === undefined ? '' : String(value)}\n`)
     .join('');
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, lines);
   process.stdout.write(lines);

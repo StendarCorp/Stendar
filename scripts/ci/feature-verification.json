@@ -9,14 +9,34 @@
     {
       "kind": "CLI command",
       "moduleIds": ["cli-integration", "package-cli"],
-      "marker": ".command(",
-      "declaration": "\\.(?:command|option|requiredOption|argument|alias)\\("
+      "declarations": [
+        {
+          "kind": "call",
+          "callee": "method",
+          "names": ["command", "option", "requiredOption", "argument", "alias"]
+        }
+      ]
     },
     {
       "kind": "MCP tool",
       "moduleIds": ["package-mcp"],
-      "marker": "registerTool(",
-      "declaration": "registerTool\\(|_TOOL = '|inputSchema:|outputSchema:|Hint:"
+      "declarations": [
+        {
+          "kind": "call",
+          "callee": "method-or-function",
+          "names": ["registerTool"],
+          "arguments": 1
+        },
+        {
+          "kind": "constant",
+          "suffixes": ["_TOOL"]
+        },
+        {
+          "kind": "property",
+          "names": ["inputSchema", "outputSchema"],
+          "suffixes": ["Hint"]
+        }
+      ]
     }
   ]
 }

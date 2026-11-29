@@ -557,6 +557,38 @@ describe('workflow security and required CI contracts', () => {
     expect(workflow('ci.yml')).not.toContain('mutation:baseline');
   });
 
+  it('measures the performance budgets daily and by dispatch in its own workflow, never in CI, keeps only the measurements, the redacted summary and the history, and saves the history only from main', () => {
+    const performance = load(workflow('performance.yml')) as {
+      on: Record<string, unknown>;
+      jobs: Record<string, { steps: WorkflowStep[] }>;
+    };
+    const steps = performance.jobs['performance-budgets']!.steps;
+    const measured = steps.findIndex(
+      (step) =>
+        step.run === 'bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --performance',
+    );
+    const uploads = steps.filter((step) => step.uses?.startsWith('actions/upload-artifact@'));
+
+    expect(Object.keys(performance.on).sort()).toEqual(['schedule', 'workflow_dispatch']);
+    expect(measured).toBeGreaterThan(-1);
+    expect(steps[measured + 1]?.run).toBe(
+      'cat "$RUNNER_TEMP"/stendar-performance-evidence/*/performance.md | tee -a "$GITHUB_STEP_SUMMARY"',
+    );
+    expect(uploads.map(uploadPath)).toEqual([
+      [
+        '${{ runner.temp }}/stendar-performance-evidence/*/performance.json',
+        '${{ runner.temp }}/stendar-performance-evidence/*/performance.md',
+        '${{ runner.temp }}/stendar-performance-evidence/*/summary.json',
+        '${{ runner.temp }}/performance-history/history.jsonl',
+        '',
+      ].join('\n'),
+    ]);
+    expect(steps.find((step) => step.uses?.startsWith('actions/cache/save@'))?.if).toContain(
+      "github.ref == 'refs/heads/main'",
+    );
+    expect(workflow('ci.yml')).not.toContain('--performance');
+  });
+
   it('checks each formal model on pull requests only when the change touches that model or the code it describes, without a dependency install', () => {
     const steps = jobSteps('pull-request-model');
     const runs = steps.map((step) => step.run);
@@ -759,6 +791,7 @@ interface ReleaseJob {
   with?: Record<string, string>;
   environment?: string;
   permissions?: Record<string, string>;
+  outputs?: Record<string, string>;
   env?: Record<string, string>;
   steps?: (WorkflowStep & { with?: Record<string, unknown> })[];
 }
@@ -775,6 +808,11 @@ const releaseContentsStep =
   /^STENDAR_RELEASE_TARBALL="\$RUNNER_TEMP\/release\/stendar-0\.1\.0-beta\.[^"]+-linux-x64\.tar\.gz" corepack pnpm test:release-contents$/m;
 
 const parsedWorkflow = (name: string) => load(workflow(name)) as ReleaseWorkflow;
+
+const uploadPath = (step: WorkflowStep & { with?: Record<string, unknown> }): string => {
+  const path = step.with?.path;
+  return typeof path === 'string' ? path : '';
+};
 
 function releaseSteps(): (WorkflowStep & { with?: Record<string, unknown> })[] {
   return Object.values(parsedWorkflow(releaseBuildWorkflow).jobs).flatMap(
@@ -840,7 +878,10 @@ describe('linux-x64 release build contracts', () => {
     const boot = steps.findIndex((step) =>
       /\bnode scripts\/ci\/release-boot\.ts\b/.test(step.run ?? ''),
     );
-    const upload = steps.findIndex((step) => step.uses?.startsWith('actions/upload-artifact@'));
+    const upload = steps.findIndex(
+      (step) =>
+        step.uses?.startsWith('actions/upload-artifact@') && uploadPath(step).includes('.tar.gz'),
+    );
 
     expect(build).toBeGreaterThanOrEqual(0);
     expect(contents).toBe(build + 1);
@@ -850,6 +891,20 @@ describe('linux-x64 release build contracts', () => {
     expect(installedRunOrder(steps).verify).toBeLessThan(upload);
     expect(steps[upload]?.with).toMatchObject({
       path: stringMatching(/\.tar\.gz\n.*\.tar\.gz\.sha256\n.*-phone-page\.sha256\n?$/s),
+      'if-no-files-found': 'error',
+    });
+  });
+  it('keeps only the redacted summary of the installed-release verifier as a report, also when the verifier ran and failed', () => {
+    const steps = releaseSteps();
+    const verify = installedRunOrder(steps).verify;
+    const report = steps.findIndex((step) => uploadPath(step).endsWith('summary.json'));
+
+    expect(report).toBe(verify + 1);
+    expect(steps[report]?.uses).toMatch(/^actions\/upload-artifact@/);
+    expect(steps[verify]?.id).toBe('verify');
+    expect(steps[report]?.if).toBe("${{ !cancelled() && steps.verify.outcome != 'skipped' }}");
+    expect(steps[report]?.with).toMatchObject({
+      path: `\${{ runner.temp }}/stendar-installed-verifier-evidence/*/summary.json`,
       'if-no-files-found': 'error',
     });
   });
@@ -923,6 +978,20 @@ describe('nightly and stable release contracts', () => {
       expect(steps[publish]?.run, name).toContain(
         `gh attestation verify \${tarball} --repo \${GITHUB_REPOSITORY} --signer-workflow \${GITHUB_REPOSITORY}/.github/workflows/${name}`,
       );
+    }
+  });
+
+  it('lists in the release notes the pull requests merged since the previous release of its channel, as the plan names it', () => {
+    for (const name of [nightlyWorkflow, stableWorkflow]) {
+      const { jobs } = parsedWorkflow(name);
+      const run = publishSteps(name).find((step) =>
+        /\bgh release create\b/.test(step.run ?? ''),
+      )?.run;
+
+      expect(jobs.plan?.outputs?.previous, name).toBe('${{ steps.plan.outputs.previous }}');
+      expect(jobs.publish?.env?.RELEASE_PREVIOUS, name).toBe('${{ needs.plan.outputs.previous }}');
+      expect(run, name).toMatch(/\s--generate-notes\s/);
+      expect(run, name).toMatch(/\s--notes-start-tag "\$RELEASE_PREVIOUS"\s*$/);
     }
   });
 

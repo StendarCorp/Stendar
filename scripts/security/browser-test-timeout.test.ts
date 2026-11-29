@@ -19,7 +19,7 @@ const bothTimeouts = `testTimeout: ${minimumBrowserTestTimeout}, hookTimeout: ${
 
 const headlessLauncher = "export const args = ['--headless=new'];\n";
 
-const sharedLauncherImport = `import { openChromePage } from '../../${sharedChromeLauncher.replace(/\.ts$/u, '.js')}';\nexport const open = openChromePage;\n`;
+const sharedLauncherImport = `import { openChromePage } from '../../../${sharedChromeLauncher.replace(/\.ts$/u, '.js')}';\nexport const open = openChromePage;\n`;
 
 const playwrightLauncher =
   "import { chromium } from 'playwright';\nexport const open = () => chromium.launch();\n";
@@ -126,6 +126,93 @@ describe('browser', () => {
     expect(playwright.checked).toBe(1);
     expect(shared.checked).toBe(1);
     expect([...playwright.issues, ...shared.issues]).toHaveLength(4);
+  });
+
+  it('finds a browser launch however the test loads its driver or launcher', async () => {
+    const launches = {
+      'a double-quoted shared launcher import': `import { openChromePage } from "../../../${sharedChromeLauncher.replace(/\.ts$/u, '.js')}";\nexport const open = openChromePage;\n`,
+      'a dynamic driver import':
+        "export const open = async () => (await import('playwright')).chromium.launch();\n",
+      'a re-exported shared launcher': `export { openChromePage } from '../../../${sharedChromeLauncher.replace(/\.ts$/u, '.js')}';\n`,
+      'a helper that launches':
+        "import { open } from '../src/helper.js';\nexport const run = open;\n",
+    };
+    const results = await Promise.all(
+      Object.values(launches).map((source) =>
+        browserTestTimeoutIssues(
+          fixture({
+            'apps/page/package.json': '{"name":"page"}',
+            'apps/page/tests/browser.test.ts': source,
+            'apps/page/src/helper.ts': headlessLauncher.replace('args', 'open'),
+            'apps/page/vitest.config.ts': config(bothTimeouts),
+          }),
+        ),
+      ),
+    );
+
+    expect(
+      Object.fromEntries(
+        Object.keys(launches).map((name, index) => [name, results[index]?.checked]),
+      ),
+    ).toEqual(Object.fromEntries(Object.keys(launches).map((name) => [name, 1])));
+  });
+
+  it('leaves a test alone that names a launch or the headless flag only in a string or a comment', async () => {
+    const { checked } = await browserTestTimeoutIssues(
+      fixture({
+        'apps/page/package.json': '{"name":"page"}',
+        'apps/page/tests/unit.test.ts': [
+          "import { chromium } from 'playwright';",
+          "export const note = 'call chromium.launch() with --headless to open one';",
+          '// chromium.launch();',
+          'export const kind = chromium.name();',
+          "export const isHeadless = (argument: string) => argument === '--headless';",
+          "export const isNewHeadless = (argument: string) => argument.startsWith('--headless=');",
+          '',
+        ].join('\n'),
+        'apps/page/vitest.config.ts': config("environment: 'node'"),
+      }),
+    );
+
+    expect(checked).toBe(0);
+  });
+
+  it('counts an import of the shared Chrome launcher as a launch whatever the launcher spells out', async () => {
+    const { issues } = await browserTestTimeoutIssues(
+      fixture({
+        [sharedChromeLauncher]: 'export const openChromePage = () => undefined;\n',
+        'apps/page/package.json': '{"name":"page"}',
+        'apps/page/tests/browser.test.ts': sharedLauncherImport,
+        'apps/page/vitest.config.ts': config("environment: 'node'"),
+      }),
+    );
+
+    expect(issues).toContain(
+      `apps/page/tests/browser.test.ts launches a browser, so apps/page/vitest.config.ts must set test.testTimeout instead of relying on Vitest's 5000 ms default; set it to ${minimumBrowserTestTimeout}.`,
+    );
+  });
+
+  it('reads a wide web of shared helpers that never launch a browser once per file rather than once per path', async () => {
+    const layers = 40;
+    const helpers: Record<string, string> = {};
+    for (let layer = 0; layer < layers; layer += 1) {
+      for (const side of ['a', 'b']) {
+        helpers[`apps/page/src/layer-${layer}-${side}.ts`] =
+          layer === layers - 1
+            ? 'export const done = true;\n'
+            : `import './layer-${layer + 1}-a.js';\nimport './layer-${layer + 1}-b.js';\n`;
+      }
+    }
+    const { checked } = await browserTestTimeoutIssues(
+      fixture({
+        'apps/page/package.json': '{"name":"page"}',
+        'apps/page/tests/browser.test.ts': "import '../src/layer-0-a.js';\n",
+        'apps/page/vitest.config.ts': config(bothTimeouts),
+        ...helpers,
+      }),
+    );
+
+    expect(checked).toBe(0);
   });
 
   it('checks the tests outside every workspace package against the configuration the integration script names', async () => {

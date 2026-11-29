@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import { lintWorkspaceFixture } from '../workspace-fixture.js';
 
 const repositoryRoot = resolve(import.meta.dirname, '../..');
 
@@ -15,14 +15,7 @@ function lintFiles(files: string[]) {
 }
 
 function lintFixture(source: string, root = 'sdk/core/src', filename = 'application.ts') {
-  const directory = mkdtempSync(join(repositoryRoot, root, 'logging-policy-fixture-'));
-  try {
-    const file = join(directory, filename);
-    writeFileSync(file, source);
-    return lintFiles([file]);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  return lintWorkspaceFixture({ parent: root, files: { [filename]: source } });
 }
 
 describe('integration: product logging through root lint', () => {

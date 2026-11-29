@@ -1003,6 +1003,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           if (!(await waitForProcessGone(daemon.current, releasedDaemonReapMs))) {
             throw new Error('the released daemon was not reaped before restart');
           }
+          const launchedAt = performance.now();
           const replacement = await launchDaemon(randomUUID(), 'restart');
           const replacementReady = await waitForReady(
             replacement,
@@ -1015,6 +1016,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             throw new Error('replacement daemon did not reach nonce-bound liveness');
           }
           daemon.current = replacement;
+          return { launchToReadyMilliseconds: performance.now() - launchedAt };
         },
       });
       yield* Effect.tryPromise({

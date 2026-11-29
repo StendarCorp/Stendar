@@ -1,10 +1,11 @@
-import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, posix, relative, resolve } from 'node:path';
 
 import { Schema } from 'effect';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { lintWorkspaceFixture } from '../workspace-fixture.js';
 import { matching } from '../matchers.js';
 
 const REPO_ROOT = resolve(process.cwd());
@@ -126,33 +127,18 @@ function extractJobBlock(workflow: string, jobName: string): string {
   return blockLines.join('\n');
 }
 
-function lintFixture(
-  source: string,
-  args: readonly string[],
-  { parent = 'tests', name = 'contract.test.ts' } = {},
-) {
-  const directory = mkdtempSync(join(REPO_ROOT, parent, 'lint-fixture-'));
-  try {
-    const file = join(directory, name);
-    writeFileSync(file, source);
-    const result = spawnSync('corepack', ['pnpm', ...args, file], {
-      cwd: REPO_ROOT,
-      encoding: 'utf8',
-    });
-    return { status: result.status, output: result.stdout + result.stderr };
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
-
 const CLI_SOURCE = "'../../interfaces/cli/src/cli.js'";
 
 function lintRuntimeFixture(source: string) {
-  return lintFixture(source, ['lint']);
+  return lintWorkspaceFixture({ parent: 'tests', files: { 'contract.test.ts': source } });
 }
 
 function lintTypeAwareFixture(source: string) {
-  return lintFixture(source, ['lint:types', '--']);
+  return lintWorkspaceFixture({
+    parent: 'tests',
+    files: { 'contract.test.ts': source },
+    script: 'lint:types',
+  });
 }
 
 describe('integration: runtime test syntax through root lint', () => {
@@ -566,17 +552,21 @@ describe('integration: control imports through root lint', () => {
       `import { exchange } from '../../../features/exchange/src/index.js';\nexport const value = exchange;`,
     ],
   ])('rejects control code that imports %s', (_label, source) => {
-    const result = lintFixture(source, ['lint'], { parent: 'control/src', name: 'boundary.ts' });
+    const result = lintWorkspaceFixture({
+      parent: 'control/src',
+      files: { 'boundary.ts': source },
+    });
     expect(result.status).not.toBe(0);
     expect(result.output).toContain('no-restricted-imports');
   });
 
   it('accepts control code that imports a Node built-in', () => {
-    const result = lintFixture(
-      `import { readFileSync } from 'node:fs';\nexport const value = readFileSync;`,
-      ['lint'],
-      { parent: 'control/src', name: 'boundary.ts' },
-    );
+    const result = lintWorkspaceFixture({
+      parent: 'control/src',
+      files: {
+        'boundary.ts': `import { readFileSync } from 'node:fs';\nexport const value = readFileSync;`,
+      },
+    });
     expect(result.output).not.toContain('no-restricted-imports');
   });
 });

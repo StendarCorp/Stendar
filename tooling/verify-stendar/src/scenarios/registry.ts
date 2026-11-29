@@ -11,6 +11,7 @@ import { mcpSetupScenario } from './mcp-setup.js';
 import { mcpStdioSliceScenario } from './mcp-stdio-slice.js';
 import { messagingDecisionScenario } from './messaging-decision.js';
 import { pairedPhoneScenario } from './paired-phone.js';
+import { performanceBudgetsScenario } from './performance-budgets.js';
 import { proposalDecisionScenario } from './proposal-decision.js';
 import { quickStartScenario } from './quick-start.js';
 import { releaseInstallScenario } from './release-install.js';
@@ -44,3 +45,5 @@ export const productionScenarios: readonly ScenarioModule[] = [
   connectionEnrollmentObservationScenario,
   coinbaseExchangeLifecycleScenario,
 ];
+
+export const performanceScenarios: readonly ScenarioModule[] = [performanceBudgetsScenario];

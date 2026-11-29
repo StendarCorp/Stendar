@@ -48,6 +48,7 @@ lines.on('line', (line) => {
   }
   if (message.method === 'tools/call') {
     const text = JSON.stringify({
+      pid: process.pid,
       terminal: terminalProbe(),
       environment: Object.keys(process.env).sort(),
     });
