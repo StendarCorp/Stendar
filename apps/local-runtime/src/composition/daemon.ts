@@ -13,6 +13,7 @@ import {
 import type { Socket } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { setFlagsFromString } from 'node:v8';
 import { Cause, Data, Effect, Fiber, Logger, References } from 'effect';
 import type { Scope } from 'effect/Scope';
 import { z } from 'zod';
@@ -1973,6 +1974,7 @@ export const productionDaemon = (
   });
 
 export const productionDaemonProgram = (input: ProductionDaemonInput = {}) => {
+  setFlagsFromString('--optimize-for-size');
   const logger =
     input.logger ??
     createDaemonLogger({
