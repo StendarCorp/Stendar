@@ -124,11 +124,12 @@ const calledInReaders = (built: ts.Program): Set<string> => {
   return called;
 };
 
+const built = program();
+const called = calledInReaders(built);
+const unproved = terminalFunctions(built).filter((name) => !called.has(name));
+
 describe('real-terminal proof of the terminal input functions', () => {
   it('names every secret-input function that takes the terminal input in a reader of the reads table that the real-terminal reads test runs', () => {
-    const built = program();
-    const called = calledInReaders(built);
-
-    expect(terminalFunctions(built).filter((name) => !called.has(name))).toEqual([]);
+    expect(unproved).toEqual([]);
   });
 });

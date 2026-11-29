@@ -1,6 +1,9 @@
-import { dirname, resolve } from 'node:path';
-
-import { ownedByConfiguredModule, ownerModulesSchema, repositoryPath } from './owner-modules.ts';
+import {
+  importedSourceFile,
+  ownedByConfiguredModule,
+  ownerModulesSchema,
+  repositoryPath,
+} from './owner-modules.ts';
 import {
   firstOption,
   isJsonObject,
@@ -73,8 +76,8 @@ interface Imported {
   readonly name: string | undefined;
 }
 function importedModulePath(from: string, filename: string): string | undefined {
-  if (!from.startsWith('.')) return undefined;
-  return repositoryPath(resolve(dirname(filename), from)).replace(/\.js$/u, '.ts');
+  const file = importedSourceFile(from, filename);
+  return file === undefined ? undefined : repositoryPath(file);
 }
 
 const typePositions: ReadonlySet<string> = new Set([
