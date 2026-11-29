@@ -16,13 +16,21 @@ import {
 } from '../src/scenarios/performance-budgets.js';
 import { performanceScenarios, productionScenarios } from '../src/scenarios/registry.js';
 
+const underBudget = (id: keyof typeof performanceBudgets) => {
+  const { median } = performanceBudgets[id];
+  return [median * 0.8, median * 0.9, median * 0.95];
+};
+
 const withinBudget: PerformanceObservation = {
   samples: {
-    'daemon-launch-to-ready': [900, 1_000, 1_100],
-    'idle-resident-memory': [150, 150, 151],
-    'resident-memory-after-proposals': [300, 301, 302],
-    'mcp-propose-latency': [10, 12, 14, 200],
-    'mcp-read-latency': [8, 9, 10],
+    'daemon-launch-to-ready': underBudget('daemon-launch-to-ready'),
+    'idle-resident-memory': underBudget('idle-resident-memory'),
+    'resident-memory-after-proposals': underBudget('resident-memory-after-proposals'),
+    'mcp-propose-latency': [
+      ...underBudget('mcp-propose-latency'),
+      performanceBudgets['mcp-propose-latency'].median * 10,
+    ],
+    'mcp-read-latency': underBudget('mcp-read-latency'),
   },
   failedCalls: [],
   acceptedProposals: performanceWorkload.proposals,
