@@ -50,6 +50,11 @@
     "reason": "Nightly prerelease from main, with a build attestation."
   },
   {
+    "path": ".github/workflows/performance.yml",
+    "classification": "public",
+    "reason": "Daily performance budgets for daemon start, memory, and MCP call latency."
+  },
+  {
     "path": ".github/workflows/pstack-upstream.yml",
     "classification": "public",
     "reason": "Weekly check that the vendored pstack copy matches upstream."
