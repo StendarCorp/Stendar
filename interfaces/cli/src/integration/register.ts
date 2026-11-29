@@ -215,6 +215,10 @@ export const resolveIntegrationRuntime = (
     ...(input?.ceremony === undefined ? {} : { ceremony: input.ceremony }),
     ...(input?.spawnSetupDaemon === undefined ? {} : { spawnSetupDaemon: input.spawnSetupDaemon }),
     ...(input?.release === undefined ? {} : { release: input.release }),
+    ...(input?.expectedPhonePage === undefined
+      ? {}
+      : { expectedPhonePage: input.expectedPhonePage }),
+    ...(input?.fetchPageFile === undefined ? {} : { fetchPageFile: input.fetchPageFile }),
     ...(input?.systemHost === undefined ? {} : { systemHost: input.systemHost }),
   };
 };

@@ -153,6 +153,7 @@ export const createCli = (dependencies: CliDependencies = {}): Command => {
     runtime: {
       ...dependencies.integrationCommand?.runtime,
       ...(nodeEngineRange === undefined ? {} : { nodeEngineRange }),
+      expectedPhonePage,
     },
   });
 

@@ -36,6 +36,29 @@ export const relayPageUrl = (relayUrl: string): string => {
   return page.href;
 };
 
+export const PHONE_PAGE_FILES = {
+  document: 'index.html',
+  script: 'page.js',
+  serviceWorker: 'service-worker.js',
+  style: 'page.css',
+  manifest: 'manifest.webmanifest',
+  licences: 'licenses.txt',
+} as const;
+
+export type PhonePageFileName = (typeof PHONE_PAGE_FILES)[keyof typeof PHONE_PAGE_FILES];
+
+export const PHONE_PAGE_FILE_NAMES: readonly PhonePageFileName[] = Object.values(PHONE_PAGE_FILES);
+
+export const phonePageListing = (fileSha256: ReadonlyMap<PhonePageFileName, string>): string =>
+  [...PHONE_PAGE_FILE_NAMES]
+    .sort()
+    .map((name) => {
+      const sha256 = fileSha256.get(name);
+      if (sha256 === undefined) throw new RangeError(`the phone page listing needs ${name}`);
+      return `${sha256}  ./${name}\n`;
+    })
+    .join('');
+
 export const BYTES_32_BASE64URL = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u;
 
 export const RelayTokenHashSchema = z.string().regex(BYTES_32_BASE64URL).brand<'RelayTokenHash'>();

@@ -4,7 +4,7 @@ import {
   type PhonePushSubscription,
 } from '@stendar/paired-phone-protocol';
 
-import { PAGE_FILES } from './document.js';
+import { PHONE_PAGE_FILES } from '@stendar/control/contracts/relay-wire';
 
 export type NotificationsSupport = 'supported' | 'home-screen-needed' | 'unsupported';
 
@@ -25,7 +25,7 @@ export const notificationsSupport = (): NotificationsSupport => {
 };
 
 export const prepareNotifications = async (): Promise<void> => {
-  await navigator.serviceWorker.register(PAGE_FILES.serviceWorker);
+  await navigator.serviceWorker.register(PHONE_PAGE_FILES.serviceWorker);
 };
 
 const sameKey = (held: ArrayBuffer | null, wanted: Uint8Array): boolean =>
