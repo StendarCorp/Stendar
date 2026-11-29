@@ -48,12 +48,6 @@ describe('verify-stendar composed scenarios', () => {
             blocker: null,
           },
           {
-            operationId: 'pairing.relay',
-            availability: 'unavailable',
-            restoringUnit: 'M14',
-            blocker: null,
-          },
-          {
             operationId: 'governance.review',
             availability: 'unavailable',
             restoringUnit: 'M15',
@@ -63,7 +57,6 @@ describe('verify-stendar composed scenarios', () => {
         [
           { family: 'workflows', status: 'unavailable', restoringUnit: 'M6' },
           { family: 'wallets', status: 'unavailable', restoringUnit: 'M7' },
-          { family: 'pairing-relay', status: 'unavailable', restoringUnit: 'M14' },
           { family: 'access-review', status: 'unavailable', restoringUnit: 'M15' },
           { family: 'holds', status: 'unavailable', restoringUnit: 'M15' },
           { family: 'evidence-export-requests', status: 'unavailable', restoringUnit: 'M15' },
@@ -89,12 +82,6 @@ describe('verify-stendar composed scenarios', () => {
             blocker: null,
           },
           {
-            operationId: 'pairing.relay',
-            availability: 'unavailable',
-            restoringUnit: 'M14',
-            blocker: null,
-          },
-          {
             operationId: 'governance.review',
             availability: 'unavailable',
             restoringUnit: 'M15',
@@ -104,7 +91,6 @@ describe('verify-stendar composed scenarios', () => {
         [
           { family: 'workflows', status: 'unavailable', restoringUnit: 'M3' },
           { family: 'wallets', status: 'unavailable', restoringUnit: 'M7' },
-          { family: 'pairing-relay', status: 'unavailable', restoringUnit: 'M14' },
           { family: 'access-review', status: 'unavailable', restoringUnit: 'M15' },
           { family: 'holds', status: 'unavailable', restoringUnit: 'M15' },
           { family: 'evidence-export-requests', status: 'unavailable', restoringUnit: 'M15' },
@@ -117,7 +103,7 @@ describe('verify-stendar composed scenarios', () => {
     expect(
       assessAgentInterfacesActive([
         { family: 'agent-interfaces', status: 'active', restoringUnit: null },
-        { family: 'pairing-relay', status: 'unavailable', restoringUnit: 'M14' },
+        { family: 'wallets', status: 'unavailable', restoringUnit: 'M7' },
       ]),
     ).toEqual([]);
   });
@@ -131,7 +117,7 @@ describe('verify-stendar composed scenarios', () => {
       'reports it active with a restoring unit',
       [{ family: 'agent-interfaces', status: 'active', restoringUnit: 'M14' }],
     ],
-    ['omits it', [{ family: 'pairing-relay', status: 'unavailable', restoringUnit: 'M14' }]],
+    ['omits it', [{ family: 'wallets', status: 'unavailable', restoringUnit: 'M7' }]],
   ])('rejects agent-interfaces as not active when lifecycle status %s', (_case, families) => {
     expect(assessAgentInterfacesActive(families)).toEqual([
       'agent-interfaces expected active with no restoring unit',

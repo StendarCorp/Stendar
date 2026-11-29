@@ -49,6 +49,7 @@ import {
   runIntegrationArgv,
   type SecretInputStream,
 } from '../src/integration/index.js';
+import type { IntegrationRuntime } from '../src/integration/execute.js';
 import { systemPaths, type SystemHost } from '../src/integration/system-install.js';
 import { signalProcess } from '@stendar/control/resources/process-signal';
 import { launchDaemonsWithWallClockAhead } from './wall-clock-ahead-daemons.ts';
@@ -1332,7 +1333,7 @@ describe('stendar doctor with a fake login against a live daemon', () => {
     rmSync(live.root, { recursive: true, force: true });
   });
 
-  const doctorWith = async (login: DoctorLogin) => {
+  const doctorWith = async (login: DoctorLogin, page: Partial<IntegrationRuntime> = {}) => {
     if (live === undefined) throw new Error('the live daemon did not start');
     const { text, streams } = capture();
     const program = new Command();
@@ -1346,6 +1347,7 @@ describe('stendar doctor with a fake login against a live daemon', () => {
         platform: 'linux',
         stdinIsTTY: false,
         nodeEngineRange: cliPackage.engines.node,
+        ...page,
       }),
       login,
     );
@@ -1408,6 +1410,104 @@ describe('stendar doctor with a fake login against a live daemon', () => {
     expect(err).toBe(`clock clock_behind: Correct the host clock.\n${reviewNotice}\n`);
   }, 30_000);
 
+  const relayAnswers =
+    (relay: unknown): DoctorLogin =>
+    () =>
+      Effect.succeed({
+        invoke: async (operationId) =>
+          operationId === 'doctor.read'
+            ? { view: 'human', parts: [clockTrusted] }
+            : { kind: 'status', relay, phones: [] },
+      });
+  const enabledRelay = {
+    state: 'enabled',
+    endpoint: { kind: 'user-operated', url: 'wss://relay.example.test/relay' },
+    connection: 'connected',
+    admission: 'none',
+    lastRefusal: null,
+  };
+
+  it('exits 5 with a phone_page part when the page that the relay serves differs from the page this Stendar expects', async () => {
+    const fetched: string[] = [];
+    const { code, out, err } = await doctorWith(relayAnswers(enabledRelay), {
+      expectedPhonePage: { kind: 'expected', sha256: 'a'.repeat(64) },
+      fetchPageFile: async (url) => {
+        fetched.push(url.origin);
+        return { kind: 'read', bytes: new TextEncoder().encode(url.pathname) };
+      },
+    });
+
+    const step =
+      'Do not approve from the phone. Run `stendar relay check-page` to see both hashes, then run your own relay or wait until the relay serves the expected page. Run this yourself in a terminal. Never give the login passphrase, the unlock passphrase, or a key to an agent.';
+    expect(code).toBe(5);
+    expect({
+      origins: [...new Set(fetched)],
+      parts: partsOf(envelopeOf(out).result).filter((part) => part.kind === 'phone_page'),
+    }).toEqual({
+      origins: ['https://relay.example.test'],
+      parts: [
+        {
+          kind: 'phone_page',
+          subjectLabel: 'user-operated',
+          state: 'changed',
+          cause: 'phone_page_changed',
+          needsAction: true,
+          step,
+        },
+      ],
+    });
+    expect(err).toBe(`phone_page phone_page_changed: ${step}\n${reviewNotice}\n`);
+  }, 30_000);
+
+  it('reports phone_page_matches, needing nothing, when the relay serves the page this Stendar expects', async () => {
+    const fileNames = [
+      'index.html',
+      'licenses.txt',
+      'manifest.webmanifest',
+      'page.css',
+      'page.js',
+      'service-worker.js',
+    ];
+    const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+    const listing = fileNames.map((name) => `${sha256(`/${name}`)}  ./${name}\n`).join('');
+    const { out } = await doctorWith(relayAnswers(enabledRelay), {
+      expectedPhonePage: { kind: 'expected', sha256: sha256(listing) },
+      fetchPageFile: async (url) => ({
+        kind: 'read',
+        bytes: new TextEncoder().encode(url.pathname),
+      }),
+    });
+
+    const envelope = envelopeOf(out);
+    const result = 'result' in envelope ? envelope.result : envelope;
+    expect(partsOf(result).filter((part) => part.kind === 'phone_page')).toEqual([
+      {
+        kind: 'phone_page',
+        subjectLabel: 'user-operated',
+        state: 'match',
+        cause: 'phone_page_matches',
+        needsAction: false,
+      },
+    ]);
+  }, 30_000);
+
+  it('reads no page and shows no phone_page part while the relay is off', async () => {
+    const fetched: string[] = [];
+    const { code, out } = await doctorWith(relayAnswers({ state: 'disabled' }), {
+      expectedPhonePage: { kind: 'expected', sha256: 'a'.repeat(64) },
+      fetchPageFile: async (url) => {
+        fetched.push(url.href);
+        return { kind: 'failed', reason: 'status_404' };
+      },
+    });
+
+    expect(code).toBe(0);
+    expect({
+      fetched,
+      pageParts: partsOf(envelopeOf(out)).filter((part) => part.kind === 'phone_page'),
+    }).toEqual({ fetched: [], pageParts: [] });
+  }, 30_000);
+
   it('lists each remote token with its credential, expiry and card scope, and warns about one that expires within 7 days', async () => {
     if (live === undefined) throw new Error('the live daemon did not start');
     const configDirectory = String(live.env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR);
@@ -1467,6 +1567,47 @@ describe('stendar doctor with a fake login against a live daemon', () => {
       ]);
       expect(parts.at(-1)).toEqual(clockTrusted);
       expect(err).toBe(`remote_token remote_token_expiring: ${step}\n${reviewNotice}\n`);
+    } finally {
+      rmSync(path.join(configDirectory, 'agent-credentials'), { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('prints a host part whose label is longer than a daemon part may be, because host parts are not daemon parts', async () => {
+    if (live === undefined) throw new Error('the live daemon did not start');
+    const configDirectory = String(live.env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR);
+    const later = daysFromNow(30);
+    const name = 'research-agent-on-the-shared-build-host';
+    writeRemoteAgent(configDirectory, name, {
+      credentialId: remoteCredentialId('3'),
+      tokenExpiresAt: later,
+    });
+    try {
+      const { out } = await doctorWith(() =>
+        Effect.succeed({
+          invoke: async (operationId) =>
+            operationId === 'doctor.read'
+              ? { view: 'human', parts: [clockTrusted] }
+              : {
+                  kind: 'credentials',
+                  credentials: [
+                    {
+                      id: remoteCredentialId('3'),
+                      scopes: ['actions:read'],
+                      expiresAt: daysFromNow(60).toISOString(),
+                      revoked: false,
+                    },
+                  ],
+                },
+        }),
+      );
+
+      const envelope = envelopeOf(out);
+      const labels = partsOf('result' in envelope ? envelope.result : envelope)
+        .filter((part) => part.kind === 'remote_token')
+        .map((part) => String(part.subjectLabel));
+      expect(labels).toHaveLength(1);
+      expect(labels[0]?.startsWith(`${name}: token until`)).toBe(true);
+      expect(labels[0]?.length).toBeGreaterThan(128);
     } finally {
       rmSync(path.join(configDirectory, 'agent-credentials'), { recursive: true, force: true });
     }

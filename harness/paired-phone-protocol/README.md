@@ -59,6 +59,10 @@ Every message is one JSON text with `version` 1 and a `type`, sealed as one tran
 | Phone  | `emergency-stop`                 | Stop everything, with a stop ID that the phone sends again when the person retries an unanswered stop. |
 | Daemon | `stopped`                        | Stendar stopped, with how many actions that stop cancelled.                                            |
 | Daemon | `already-stopped`                | Stendar had already taken a stop with this ID, so it stopped nothing more.                             |
+| Phone  | `read-notifications`             | Ask whether this phone gets a push when a proposal starts waiting, and for Stendar's push key.         |
+| Phone  | `turn-on-notifications`          | Store the browser's push subscription, whose endpoint is on a push service Stendar sends to.           |
+| Phone  | `turn-off-notifications`         | Delete the phone's push subscription.                                                                  |
+| Daemon | `notifications`                  | Whether the phone has a push subscription, with the public key that signs Stendar's pushes.            |
 | Daemon | `error`                          | A refused request, with its request ID when the request carried one.                                   |
 
 Each phone request carries a `requestId` of 1 to 64 base64url characters, and the answer repeats it. `register-passkey` and `decide` carry the fields of the browser's WebAuthn response, in unpadded base64url, as `src/messages.ts` defines them. To change the passkey, revoke the phone and pair it again.

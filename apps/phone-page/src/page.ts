@@ -9,6 +9,14 @@ import {
 } from '@stendar/paired-phone-protocol';
 import { StaticKey } from '@stendar/relay-channel';
 
+import {
+  heldSubscription,
+  inSafariTab,
+  notificationsSupport,
+  subscribeToPush,
+  unsubscribeFromPush,
+  type NotificationsSupport,
+} from './notifications.js';
 import { openPairedLink, type Answer, type PairedLink } from './paired-link.js';
 import { pairWithCode } from './pairing.js';
 import { confirmWithPasskey, createPasskey, newPasskeyUserId, newPhoneStopId } from './passkey.js';
@@ -25,6 +33,7 @@ import {
   type DecisionFailure,
   type DecisionOutcome,
   type LinkOffer,
+  type NotificationsView,
   type OpenedProposal,
   type PairedView,
   type PasskeyFailure,
@@ -41,6 +50,7 @@ interface Paired {
   pairing: StoredPairing;
   view: PairedView;
   unansweredStopId: PhoneStopId | null;
+  pushServerKey: Uint8Array<ArrayBuffer> | null;
   readonly link: PairedLink;
 }
 
@@ -82,8 +92,6 @@ const forgetFragment = (): void => {
   history.replaceState(null, '', `${location.pathname}${location.search}`);
 };
 
-const inSafariTab = (): boolean => 'standalone' in navigator && navigator.standalone === false;
-
 const listProposals = async (paired: Paired): Promise<void> => {
   const answer = await paired.link.ask({ type: 'list-waiting-proposals' });
   if (answer.kind === 'unanswered') return;
@@ -94,6 +102,32 @@ const listProposals = async (paired: Paired): Promise<void> => {
         : { kind: 'refused' },
   });
 };
+
+const notificationsReadable = (paired: Paired): boolean =>
+  paired.view.notifications.kind !== 'unavailable' && paired.view.notifications.kind !== 'changing';
+
+const syncNotifications = async (paired: Paired): Promise<void> => {
+  if (!notificationsReadable(paired)) return;
+  const answer = await paired.link.ask({ type: 'read-notifications' });
+  if (answer.kind === 'unanswered' || answer.message.type !== 'notifications') return;
+  if (!notificationsReadable(paired)) return;
+  paired.pushServerKey = answer.message.applicationServerKey;
+  updatePaired(paired, {
+    notifications: { kind: answer.message.enabled ? 'on' : 'off', problem: null },
+  });
+  const held = await heldSubscription(answer.message.applicationServerKey);
+  if (held.kind !== 'held' || !notificationsReadable(paired)) return;
+  if (answer.message.enabled) {
+    await paired.link.ask({ type: 'turn-on-notifications', subscription: held.subscription });
+  } else await unsubscribeFromPush();
+};
+
+const refreshPaired = async (paired: Paired): Promise<void> => {
+  await Promise.all([listProposals(paired), syncNotifications(paired)]);
+};
+
+const notificationsView = (support: NotificationsSupport): NotificationsView =>
+  support === 'supported' ? { kind: 'reading' } : { kind: 'unavailable', reason: support };
 
 const startPaired = (
   pairing: StoredPairing,
@@ -108,7 +142,7 @@ const startPaired = (
     onStatus: (status) => {
       if (opened === null) return;
       updatePaired(opened, { link: status });
-      if (status === 'connected') void listProposals(opened).catch(broken);
+      if (status === 'connected') void refreshPaired(opened).catch(broken);
     },
     onFailure: (error) => {
       if (opened !== null && current === opened) broken(error);
@@ -120,6 +154,7 @@ const startPaired = (
       link: 'connecting',
       storageKept: null,
       passkey: { kind: pairing.passkeyCredentialId === null ? 'missing' : 'registered' },
+      notifications: notificationsView(notificationsSupport()),
       proposals: { kind: 'loading' },
       opened: null,
       decision: { kind: 'none' },
@@ -127,6 +162,7 @@ const startPaired = (
       offer,
     },
     unansweredStopId: null,
+    pushServerKey: null,
     link,
   };
   opened = paired;
@@ -363,6 +399,58 @@ const registerPasskey = (paired: Paired): void => {
   })().catch(broken);
 };
 
+const turnOnNotifications = (paired: Paired): void => {
+  const key = paired.pushServerKey;
+  if (
+    paired.view.link !== 'connected' ||
+    paired.view.notifications.kind !== 'off' ||
+    key === null
+  ) {
+    return;
+  }
+  const permission = Notification.requestPermission();
+  updatePaired(paired, { notifications: { kind: 'changing' } });
+  void (async () => {
+    const subscribed = await subscribeToPush(permission, key);
+    if (subscribed.kind === 'failed') {
+      updatePaired(paired, { notifications: { kind: 'off', problem: subscribed.reason } });
+      return;
+    }
+    const answer = await paired.link.ask({
+      type: 'turn-on-notifications',
+      subscription: subscribed.subscription,
+    });
+    if (answer.kind === 'unanswered') {
+      updatePaired(paired, { notifications: { kind: 'off', problem: 'unanswered' } });
+      return;
+    }
+    if (answer.message.type !== 'notifications' || !answer.message.enabled) {
+      await unsubscribeFromPush();
+      updatePaired(paired, { notifications: { kind: 'off', problem: 'refused' } });
+      return;
+    }
+    updatePaired(paired, { notifications: { kind: 'on', problem: null } });
+  })().catch(broken);
+};
+
+const turnOffNotifications = (paired: Paired): void => {
+  if (paired.view.link !== 'connected' || paired.view.notifications.kind !== 'on') return;
+  updatePaired(paired, { notifications: { kind: 'changing' } });
+  void (async () => {
+    const answer = await paired.link.ask({ type: 'turn-off-notifications' });
+    if (answer.kind === 'unanswered') {
+      updatePaired(paired, { notifications: { kind: 'on', problem: 'unanswered' } });
+      return;
+    }
+    if (answer.message.type !== 'notifications' || answer.message.enabled) {
+      updatePaired(paired, { notifications: { kind: 'on', problem: 'refused' } });
+      return;
+    }
+    await unsubscribeFromPush();
+    updatePaired(paired, { notifications: { kind: 'off', problem: null } });
+  })().catch(broken);
+};
+
 const decide = (paired: Paired, actionId: string, outcome: DecisionOutcome): void => {
   if (paired.view.link !== 'connected' || paired.view.decision.kind === 'deciding') return;
   const refused = (reason: DecisionFailure): void => {
@@ -490,6 +578,12 @@ const actions: Actions = {
   registerPasskey: () => {
     if (current !== null) registerPasskey(current);
   },
+  turnOnNotifications: () => {
+    if (current !== null) turnOnNotifications(current);
+  },
+  turnOffNotifications: () => {
+    if (current !== null) turnOffNotifications(current);
+  },
   refresh: () => {
     if (current !== null) void listProposals(current).catch(broken);
   },
@@ -536,7 +630,7 @@ addEventListener('hashchange', () => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible' || current === null) return;
   current.link.wake();
-  if (current.view.link === 'connected') void listProposals(current).catch(broken);
+  if (current.view.link === 'connected') void refreshPaired(current).catch(broken);
 });
 
 void start().catch(broken);

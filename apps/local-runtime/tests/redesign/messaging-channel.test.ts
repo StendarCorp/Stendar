@@ -225,7 +225,7 @@ const telegramTransport = (
   send: (request: ProviderHttpRequest) =>
     Effect.gen(function* () {
       const method = request.path.replace(/^\//u, '');
-      const body: unknown = request.body === null ? null : JSON.parse(request.body);
+      const body: unknown = typeof request.body === 'string' ? JSON.parse(request.body) : null;
       world.requests.push({ method, body });
       if (request.destination.kind !== 'telegram' || request.credential.kind !== 'opaque_bearer') {
         return yield* Effect.fail(
@@ -2625,6 +2625,7 @@ const messagingDoctorParts = async (
     countWaitingConnectionRequests: () =>
       Effect.die(new Error('the messaging part reads no connection request')),
     readMessagingChannels: owner.programs.read,
+    readRelayStatus: () => Effect.die(new Error('the messaging part reads no relay')),
   }).filter((source) => source.rows.some((row) => row.partKind === 'messaging_channel'));
   const parts = [];
   for (const source of sources) parts.push(...(await source.read(principal)));

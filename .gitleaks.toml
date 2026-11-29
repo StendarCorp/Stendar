@@ -69,3 +69,17 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''(^|/)sdk/core/tests/logger\.test\.ts$''']
 regexes = ['''^0x4c0883a69102937d6231471b5dbb6204fe512961708279f21df4a96c6d3903fb$''']
+
+[[allowlists]]
+description = "Sender private key of the RFC 8291 Web Push encryption example"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)apps/local-runtime/tests/redesign/web-push\.test\.ts$''']
+regexes = ['''^yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw$''']
+
+[[allowlists]]
+description = "Authentication secret of the RFC 8291 Web Push encryption example"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)apps/local-runtime/tests/redesign/web-push\.test\.ts$''']
+regexes = ['''^BTBZMqHH6r4Tts7J_aSIgg$''']

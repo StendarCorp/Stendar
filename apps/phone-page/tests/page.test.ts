@@ -1,4 +1,4 @@
-import { createPublicKey } from 'node:crypto';
+import { createECDH, createPublicKey, randomBytes } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ConsoleLogger } from '@stendar/core';
@@ -258,6 +258,46 @@ const damageStoredPairing = `
   database.close();
 })()`;
 
+const pushKeys = {
+  p256dh: createECDH('prime256v1').generateKeys().toString('base64url'),
+  auth: randomBytes(16).toString('base64url'),
+};
+const pushEndpoint = 'https://fcm.googleapis.com/fcm/send/phone-page-test';
+
+const fakePushService = (options: {
+  readonly permission: NotificationPermission;
+  readonly endpoint: string;
+}) => `
+(() => {
+  globalThis.__push = { subscribed: [], unsubscribed: 0, held: null };
+  const bytes = (text) => Uint8Array.from(atob(text.replaceAll('-', '+').replaceAll('_', '/')), (character) => character.charCodeAt(0)).buffer;
+  const keys = ${JSON.stringify(pushKeys)};
+  Notification.requestPermission = () => Promise.resolve(${JSON.stringify(options.permission)});
+  PushManager.prototype.getSubscription = () => Promise.resolve(globalThis.__push.held);
+  PushManager.prototype.subscribe = (requested) => {
+    const key = new Uint8Array(requested.applicationServerKey);
+    globalThis.__push.subscribed.push({ userVisibleOnly: requested.userVisibleOnly, applicationServerKey: Array.from(key) });
+    globalThis.__push.held = {
+      endpoint: ${JSON.stringify(options.endpoint)},
+      options: { applicationServerKey: key.buffer },
+      getKey: (name) => bytes(keys[name]),
+      unsubscribe: () => {
+        globalThis.__push.unsubscribed += 1;
+        globalThis.__push.held = null;
+        return Promise.resolve(true);
+      },
+    };
+    return Promise.resolve(globalThis.__push.held);
+  };
+})()`;
+
+const pushServiceRecord = (page: ChromePage) =>
+  page.evaluate(
+    '({ subscribed: globalThis.__push.subscribed, unsubscribed: globalThis.__push.unsubscribed })',
+  );
+
+const requestTypes = (stendar: TestStendar) => stendar.requests().map((request) => request.type);
+
 describe('the phone page in headless Chrome', () => {
   it('asks for the code the terminal shows once the handshake completes, proves the code typed with or without its space to Stendar, and drops the pairing code from its address', async (context) => {
     requireLane(context, {
@@ -424,9 +464,10 @@ describe('the phone page in headless Chrome', () => {
         /approve|reject|stop/iu.test(label),
       ),
     ).toEqual(['Approve', 'Reject', 'Emergency stop']);
-    expect(harness.stendar.requests().map((request) => request.type)).toEqual([
+    expect(requestTypes(harness.stendar).sort()).toEqual([
       'list-waiting-proposals',
       'read-decision-material',
+      'read-notifications',
     ]);
   }, 60_000);
 
@@ -1148,5 +1189,156 @@ describe('the phone page in headless Chrome', () => {
 
     expect(await fragment(harness.page)).toBe('');
     expect(await buttonLabels(harness.page)).toContain('Pair with this link instead');
+  }, 60_000);
+  it('subscribes with the key Stendar sent only after the phone allows notifications, sends Stendar the subscription, and drops it when the person stops notifications', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    await pairPage(harness);
+    await harness.page.waitForText('Notify me');
+    await harness.page.evaluate(fakePushService({ permission: 'granted', endpoint: pushEndpoint }));
+
+    await harness.page.click('#turn-on-notifications');
+    await harness.page.waitForText(
+      'This phone gets a notification when a proposal starts waiting.',
+    );
+
+    expect(harness.stendar.pushSubscription()).toEqual({ endpoint: pushEndpoint, ...pushKeys });
+    expect(await pushServiceRecord(harness.page)).toEqual({
+      subscribed: [
+        { userVisibleOnly: true, applicationServerKey: [...harness.stendar.pushServerKey] },
+      ],
+      unsubscribed: 0,
+    });
+    expect(
+      await harness.page.evaluate(
+        'navigator.serviceWorker.getRegistration().then((registration) => new URL(registration.active.scriptURL).pathname)',
+      ),
+    ).toBe('/service-worker.js');
+
+    await harness.page.click('#turn-off-notifications');
+    await harness.page.waitForText('Notify me');
+
+    expect(harness.stendar.pushSubscription()).toBeNull();
+    expect(await pushServiceRecord(harness.page)).toEqual(
+      matching.objectContaining({ unsubscribed: 1 }),
+    );
+    expect(await harness.page.violations()).toEqual([]);
+  }, 60_000);
+
+  it('subscribes to nothing and sends Stendar nothing when the phone does not allow notifications', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    await pairPage(harness);
+    await harness.page.waitForText('Notify me');
+    await harness.page.evaluate(fakePushService({ permission: 'denied', endpoint: pushEndpoint }));
+
+    await harness.page.click('#turn-on-notifications');
+    await harness.page.waitForText('The phone did not allow notifications.');
+
+    expect(await pushServiceRecord(harness.page)).toEqual(
+      matching.objectContaining({ subscribed: [] }),
+    );
+    expect(requestTypes(harness.stendar)).not.toContain('turn-on-notifications');
+    expect(harness.stendar.pushSubscription()).toBeNull();
+  }, 60_000);
+
+  it('sends Stendar no subscription from a push service that Stendar does not send to, and drops that subscription', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    await pairPage(harness);
+    await harness.page.waitForText('Notify me');
+    await harness.page.evaluate(
+      fakePushService({ permission: 'granted', endpoint: 'https://push.example.test/phone' }),
+    );
+
+    await harness.page.click('#turn-on-notifications');
+    await harness.page.waitForText(
+      'Stendar sends only to the push services of Apple, Google and Mozilla.',
+    );
+
+    expect(await pushServiceRecord(harness.page)).toEqual(
+      matching.objectContaining({ unsubscribed: 1 }),
+    );
+    expect(requestTypes(harness.stendar)).not.toContain('turn-on-notifications');
+  }, 60_000);
+
+  it('drops the subscription on the phone when Stendar refuses it', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    await pairPage(harness);
+    await harness.page.waitForText('Notify me');
+    await harness.page.evaluate(fakePushService({ permission: 'granted', endpoint: pushEndpoint }));
+    harness.stendar.refuse('turn-on-notifications', 'invalid-request');
+
+    await harness.page.click('#turn-on-notifications');
+    await harness.page.waitForText('Stendar did not accept the change.');
+
+    expect(await pushServiceRecord(harness.page)).toEqual(
+      matching.objectContaining({ unsubscribed: 1 }),
+    );
+    expect(await buttonLabels(harness.page)).toContain('Notify me');
+  }, 60_000);
+
+  it('sends Stendar the subscription the browser holds now when the browser replaced the one Stendar has', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    await pairPage(harness);
+    await harness.page.waitForText('Notify me');
+    await harness.page.evaluate(fakePushService({ permission: 'granted', endpoint: pushEndpoint }));
+    await harness.page.click('#turn-on-notifications');
+    await harness.page.waitForText(
+      'This phone gets a notification when a proposal starts waiting.',
+    );
+    const replaced = `${pushEndpoint}-replaced`;
+
+    await harness.page.evaluate(
+      `globalThis.__push.held.endpoint = ${JSON.stringify(replaced)}; document.dispatchEvent(new Event('visibilitychange'))`,
+    );
+
+    await vi.waitFor(() => {
+      expect(harness.stendar.pushSubscription()).toEqual({ endpoint: replaced, ...pushKeys });
+    });
+  }, 60_000);
+
+  it('shows notifications as on when Stendar already sends them to this phone as the page opens again', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    await pairPage(harness);
+    await harness.page.waitForText('Notify me');
+    await harness.page.evaluate(fakePushService({ permission: 'granted', endpoint: pushEndpoint }));
+    await harness.page.click('#turn-on-notifications');
+    await harness.page.waitForText(
+      'This phone gets a notification when a proposal starts waiting.',
+    );
+
+    await harness.page.load(harness.origin);
+    await harness.page.waitForText('Connected');
+    await harness.page.waitForText('Stop notifications');
+
+    expect(await buttonLabels(harness.page)).not.toContain('Notify me');
   }, 60_000);
 });

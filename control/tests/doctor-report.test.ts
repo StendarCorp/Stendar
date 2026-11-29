@@ -172,3 +172,29 @@ describe('doctor part-source port', () => {
     ).toThrow(/gauge_steady/);
   });
 });
+
+describe('a daemon doctor part that the report schema would refuse', () => {
+  it.each([
+    ['a state with capitals', { cause: 'gauge_steady', state: 'STEADY' }, 'reports a state'],
+    [
+      'a label longer than the report allows',
+      { cause: 'gauge_steady', state: 'steady', subjectLabel: 'x'.repeat(129) },
+      'reports a subject longer than 128 characters',
+    ],
+    [
+      'an empty subject id',
+      { cause: 'gauge_steady', state: 'steady', subjectId: '' },
+      'reports a subject longer than 128 characters or empty',
+    ],
+  ])(
+    'fails the handler with %s, naming its cause, so a source test fails where the dispatched read would',
+    async (_case, observation, message) => {
+      const operation = makeDoctorReadOperation({
+        sources: [{ rows: [steadyRow], read: async () => [observation] }],
+      });
+      await expect(operation.handler({}, humanPrincipal)).rejects.toThrow(
+        `doctor cause gauge_steady ${message}`,
+      );
+    },
+  );
+});

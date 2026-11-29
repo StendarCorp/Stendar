@@ -31,6 +31,7 @@ import {
   noLimitPhrasePrompt,
   type NoLimitField,
 } from './no-limit-confirmation.js';
+import { integrationExitCodes } from './execute.js';
 import { escaped, joined, literal, type TermsText } from './terminal-terms.js';
 
 export type DecisionSettingsConsentStep =
@@ -59,8 +60,8 @@ export interface DecisionSettingsRequest {
   readonly confirmedNoLimit: ReadonlySet<NoLimitField>;
 }
 
-const rejectedExitCode = 2;
-const protocolErrorExitCode = 3;
+const rejectedExitCode = integrationExitCodes.rejection;
+const protocolErrorExitCode = integrationExitCodes.protocolError;
 const noLimitCap = 'no-limit';
 
 const decisionModes: Readonly<Record<string, MessagingDecisionSettings['kind']>> =

@@ -13,6 +13,7 @@ import {
 import type { Socket } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { setFlagsFromString } from 'node:v8';
 import { Cause, Data, Effect, Fiber, Logger, References } from 'effect';
 import type { Scope } from 'effect/Scope';
 import { z } from 'zod';
@@ -184,6 +185,7 @@ import {
 import { webSocketRelayTransport, type RelayTransport } from '../adapters/relay-websocket.js';
 import { makeRelayLinks } from './relay-links.js';
 import { makeProviderHttpTransport } from '../adapters/provider-http-transport.js';
+import { makePhonePush } from './phone-push.js';
 import { ownerDirectoryMode, ownerFileMode } from '../adapters/owner-restricted-sqlite.js';
 import {
   RegistrationInventorySchema,
@@ -317,6 +319,7 @@ const DAEMON_OWNED_FIBERS = [
   ...EXCHANGE_LIFECYCLE_OWNED_FIBERS,
   'messaging-delivery',
   'relay-links',
+  'phone-push',
 ] as const;
 const fixtureRoot = 'apps/local-runtime/tests/fixtures';
 const compositionModuleId = 'local-runtime-composition';
@@ -1581,6 +1584,7 @@ export const productionDaemon = (
       programs: { ...pairedPhonePrograms, ...coordination.pairedPhoneDecisions },
       transport: input.relayTransport ?? webSocketRelayTransport,
       loadStaticKey: () => custody.relayStaticKey(),
+      loadPushServerKey: () => Effect.map(custody.webPushKey(), (key) => key.publicKey),
       now: () => Effect.runSyncWith(relayContext)(clocks.disclosed.wallClockNow()),
       monotonicNow: () => Effect.runSyncWith(relayContext)(clocks.disclosed.monotonicNow()),
       logWarning: (message) => {
@@ -1588,6 +1592,15 @@ export const productionDaemon = (
       },
     });
     const relayRegistry = makeRelayOperationRegistry(relayLinks);
+    const phonePush = makePhonePush({
+      programs: pairedPhonePrograms,
+      transport: messagingTransport,
+      loadKey: () => custody.webPushKey(),
+      now: () => Effect.runSyncWith(relayContext)(clocks.disclosed.wallClockNow()),
+      logWarning: (message) => {
+        Effect.runForkWith(relayContext)(Effect.logWarning(message));
+      },
+    });
     const messagingDeliveries = makeMessagingDeliveryPrograms({
       resource,
       access,
@@ -1681,6 +1694,7 @@ export const productionDaemon = (
         readCurrentConnections: connectionPrograms.reads.listCurrent,
         countWaitingConnectionRequests: connectionPrograms.requests.countWaiting,
         readMessagingChannels: messagingPrograms.read,
+        readRelayStatus: relayLinks.status,
         systemInstall: layout.profile === 'system',
         readHumanCredentials: (human) =>
           Effect.runPromise(
@@ -1775,6 +1789,7 @@ export const productionDaemon = (
         Effect.andThen(Effect.never),
         Effect.scoped,
       ),
+      'phone-push': phonePush.run,
     };
     const ownedFibers: Fiber.Fiber<never>[] = [];
     for (const name of DAEMON_OWNED_FIBERS) {
@@ -1959,6 +1974,7 @@ export const productionDaemon = (
   });
 
 export const productionDaemonProgram = (input: ProductionDaemonInput = {}) => {
+  setFlagsFromString('--optimize-for-size');
   const logger =
     input.logger ??
     createDaemonLogger({

@@ -399,6 +399,7 @@ const withConnectionOwner = (run: (owner: ConnectionOwner) => Promise<void>) =>
               countWaitingConnectionRequests: requests.countWaiting,
               readMessagingChannels: () =>
                 Effect.die(new Error('the connection parts read no messaging channel')),
+              readRelayStatus: () => Effect.die(new Error('the connection parts read no relay')),
             }).filter((source) =>
               source.rows.some(
                 (row) => row.partKind === 'connection' || row.partKind === 'pending_requests',

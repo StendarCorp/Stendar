@@ -82,7 +82,6 @@ const M2_OPERATION_IDS = [
   'identity.session-lifetime.change',
   'identity.session-lifetime.read',
   'lifecycle.status',
-  'pairing.relay',
   'policy.evaluation',
   'wallet.custody',
   'workflow.run',

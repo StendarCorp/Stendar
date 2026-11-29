@@ -17,6 +17,7 @@ import {
   unwrapped,
 } from './scope-binding.ts';
 
+const exitCodeTable = 'integrationExitCodes';
 const exitTests: ReadonlySet<unknown> = new Set(['isSuccess', 'isFailure']);
 const runCalls: ReadonlySet<unknown> = new Set(['runPromise', 'runSync', 'runFork']);
 
@@ -211,6 +212,44 @@ const plugin: Plugin = {
               .map((reference) => referenceUse(reference.identifier));
             if (uses.includes('test') && uses.every((use) => use === 'test' || use === 'value'))
               context.report({ node, messageId: 'cause' });
+          },
+        };
+      },
+    },
+    'shared-exit-codes': {
+      meta: {
+        type: 'problem',
+        schema: [],
+        messages: {
+          shared:
+            'This module keeps its own number for an exit code. Take it from integrationExitCodes in interfaces/cli/src/integration/execute.ts, so each exit code has one writer.',
+        },
+      },
+      create(context) {
+        const numeric = (node: Node | null | undefined): boolean => {
+          const value = unwrapped(node);
+          return value?.type === 'Literal' && typeof value.value === 'number';
+        };
+        const exitCodeName = (node: Node): boolean =>
+          node.type === 'Identifier' && /exitcodes?$/iu.test(node.name);
+        return {
+          VariableDeclarator(node) {
+            const init = unwrapped(node.init);
+            if (!exitCodeName(node.id)) return;
+            if (numeric(init)) context.report({ node, messageId: 'shared' });
+            if (
+              init?.type === 'ObjectExpression' &&
+              !(node.id.type === 'Identifier' && node.id.name === exitCodeTable)
+            ) {
+              for (const property of init.properties) {
+                if (property.type === 'Property' && numeric(property.value))
+                  context.report({ node: property, messageId: 'shared' });
+              }
+            }
+          },
+          Property(node) {
+            if (exitCodeName(node.key) && numeric(node.value))
+              context.report({ node, messageId: 'shared' });
           },
         };
       },

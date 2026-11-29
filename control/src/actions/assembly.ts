@@ -1161,13 +1161,15 @@ export type ActionListPage =
       readonly nextCursor: ActionListCursor | null;
     };
 
+const StateFilterSchema = z.array(z.enum(ACTION_STATES)).min(1).max(ACTION_STATES.length);
+
 const listStateFilter = (
   states: readonly unknown[] | undefined,
 ):
   | { readonly kind: 'filter'; readonly states: readonly ActionState[] | null }
   | { readonly kind: 'invalid' } => {
   if (states === undefined) return { kind: 'filter', states: null };
-  const parsed = z.array(z.enum(ACTION_STATES)).min(1).max(ACTION_STATES.length).safeParse(states);
+  const parsed = StateFilterSchema.safeParse(states);
   if (!parsed.success || new Set(parsed.data).size !== parsed.data.length) {
     return { kind: 'invalid' };
   }
@@ -1275,6 +1277,87 @@ export const listNonTerminalActions = (
       `SELECT ${actionColumns} FROM ${recordsTable} WHERE state NOT IN (${sqlList(TERMINAL_ACTION_STATES)}) ORDER BY created_at ASC, id ASC`,
     )
     .map(parseActionRow);
+
+export const listActionsInStates = (
+  context: TransactionContext,
+  input: {
+    readonly access: ActionsPersistenceAccess;
+    readonly states: readonly [ActionState, ...ActionState[]];
+  },
+): readonly ActionRow[] =>
+  input.access
+    .queryRows(
+      context,
+      `SELECT ${actionColumns} FROM ${recordsTable} WHERE state IN (${input.states.map(() => '?').join(', ')}) ORDER BY created_at ASC, id ASC`,
+      input.states,
+    )
+    .map(parseActionRow);
+
+export const EXPIRING_ACTION_STATES = ['awaiting_approval', 'scheduled'] as const;
+
+const expiringStates: ReadonlySet<ActionState> = new Set(EXPIRING_ACTION_STATES);
+
+export const isExpiringState = (
+  state: ActionState,
+): state is (typeof EXPIRING_ACTION_STATES)[number] => expiringStates.has(state);
+
+const ExpiryCandidateSchema = z
+  .object({
+    id: ActionRecordSchema.shape.id,
+    version: ActionRecordSchema.shape.version,
+    state: z.enum(EXPIRING_ACTION_STATES),
+    coverageKind: z.enum(ACTION_COVERAGE_KINDS),
+    approvalValidity: ActionRowSchema.shape.approvalValidity,
+  })
+  .strict();
+
+export type ExpiryCandidate = z.infer<typeof ExpiryCandidateSchema> & {
+  readonly planValidUntil: StoredPlan['validUntil'];
+};
+
+const parseExpiryCandidate = (row: Row): ExpiryCandidate => {
+  const id = typeof row.id === 'string' ? row.id : '';
+  const candidate = parseStored('action', id, ExpiryCandidateSchema, {
+    id: row.id,
+    version: row.version,
+    state: row.state,
+    coverageKind: row.coverage_kind,
+    approvalValidity: approvalValidityFromRow(row, id),
+  });
+  const planId = typeof row.plan_id === 'string' ? row.plan_id : '';
+  return {
+    ...candidate,
+    planValidUntil: parseStored(
+      'plan',
+      planId,
+      StoredPlanSchema.shape.validUntil,
+      row.plan_valid_until,
+    ),
+  };
+};
+
+const sqliteTimeRoundingMarginMilliseconds = 1_000;
+
+const possiblyDueHorizonSeconds = (nowMilliseconds: number): number =>
+  (nowMilliseconds + sqliteTimeRoundingMarginMilliseconds) / 1_000;
+
+const possiblyDueBy = (column: string): string =>
+  `COALESCE(unixepoch(${column}, 'subsec') <= ?, 1)`;
+
+export const listExpiryCandidates = (
+  context: TransactionContext,
+  input: { readonly access: ActionsPersistenceAccess; readonly nowMilliseconds: number },
+): readonly ExpiryCandidate[] =>
+  input.access
+    .queryRows(
+      context,
+      `SELECT r.id AS id, r.plan_id AS plan_id, r.version AS version, r.state AS state, r.coverage_kind AS coverage_kind, r.approval_valid_until AS approval_valid_until, r.approval_no_expiry AS approval_no_expiry, p.valid_until AS plan_valid_until FROM ${recordsTable} AS r LEFT JOIN ${plansTable} AS p ON p.id = r.plan_id WHERE r.state IN (${sqlList(EXPIRING_ACTION_STATES)}) AND (${possiblyDueBy('p.valid_until')} OR (r.approval_valid_until IS NOT NULL AND ${possiblyDueBy('r.approval_valid_until')})) ORDER BY r.created_at ASC, r.id ASC`,
+      [
+        possiblyDueHorizonSeconds(input.nowMilliseconds),
+        possiblyDueHorizonSeconds(input.nowMilliseconds),
+      ],
+    )
+    .map(parseExpiryCandidate);
 
 export const listOpenActionsForBinding = (
   context: TransactionContext,

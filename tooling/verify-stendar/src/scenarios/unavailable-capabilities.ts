@@ -35,7 +35,6 @@ type Operation = z.infer<typeof operationSchema>;
 const unavailableFamilies = [
   { family: 'workflows', operationId: 'workflow.run', restoringUnit: 'M6' },
   { family: 'wallets', operationId: 'wallet.custody', restoringUnit: 'M7' },
-  { family: 'pairing-relay', operationId: 'pairing.relay', restoringUnit: 'M14' },
   { family: 'access-review', operationId: 'governance.review', restoringUnit: 'M15' },
   { family: 'holds', operationId: null, restoringUnit: 'M15' },
   { family: 'evidence-export-requests', operationId: null, restoringUnit: 'M15' },

@@ -162,6 +162,11 @@
                 "group": ["**/planning-v2.js", "**/planning-v2"],
                 "importNames": ["planExchangeV2"],
                 "message": "Plan an exchange through the exchange.plan operation, which refuses live limit orders while they are paused."
+              },
+              {
+                "group": ["**/web-push.js", "**/web-push"],
+                "importNames": ["sealWebPush"],
+                "message": "Encrypt a phone push with encryptWebPush, which uses a new sender key and salt for every message. sealWebPush takes both from its caller only so a test can check the RFC 8291 example, and reusing them reuses an AES-GCM nonce."
               }
             ]
           }
@@ -360,6 +365,10 @@
               {
                 "path": "apps/local-runtime/src/composition/messaging-delivery.ts",
                 "reason": "paces chat delivery, honours retry-after, and schedules the delivery, poll and sweep passes"
+              },
+              {
+                "path": "apps/local-runtime/src/composition/phone-push.ts",
+                "reason": "schedules the pass that pushes to a paired phone when a proposal starts waiting"
               },
               {
                 "path": "apps/local-runtime/src/composition/relay-links.ts",
@@ -659,6 +668,12 @@
       }
     },
     {
+      "files": ["interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "exit-policy/shared-exit-codes": "error"
+      }
+    },
+    {
       "files": ["control/src/contracts/canonical-json.ts"],
       "rules": {
         "stored-json/one-owner": "off"
@@ -788,6 +803,7 @@
         "test-policy/runtime-contract": "error",
         "test-policy/typed-matchers": "error",
         "test-policy/cli-tree-once": "error",
+        "test-policy/compiler-at-module-scope": "error",
         "suppression-policy/no-suppression": [
           "error",
           {

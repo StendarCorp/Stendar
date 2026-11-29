@@ -51,7 +51,8 @@ import { TerminationReceived } from '@stendar/control/resources/termination';
 import { Cause, Effect } from 'effect';
 import { locateInstallationEndpoint, type InstallationEndpoint } from './endpoints.js';
 import type { HostFacts } from './host-platform.js';
-import type { ReleaseSource } from './release-stamp.js';
+import type { PageFileFetch } from './phone-page-check.js';
+import type { ExpectedPhonePage, ReleaseSource } from './release-stamp.js';
 import {
   loginPassphraseReadLimit,
   readLoginPassphrase,
@@ -157,6 +158,8 @@ export interface IntegrationRuntime {
   readonly controllingTerminal?: OpenControllingTerminal;
   readonly nodeEngineRange?: string;
   readonly release?: ReleaseSource;
+  readonly expectedPhonePage?: ExpectedPhonePage;
+  readonly fetchPageFile?: PageFileFetch;
   readonly spawnSetupDaemon?: SpawnDaemon;
   readonly setupUnlockPassphrase?: () => Buffer;
   readonly systemHost?: SystemHost;

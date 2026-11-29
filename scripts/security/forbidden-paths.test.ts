@@ -133,7 +133,8 @@ describe('generated secret filename policy', () => {
       credentialSecretFixtures: { path: string; matchParts: string[] }[];
       scannerFixtures: { paths: string[]; matchParts: string[] }[];
     };
-    const contents = new Map<string, string>([
+    const contents = new Map<string, string>();
+    for (const [path, text] of [
       ...policy.credentialSecretFixtures.map((fixture): [string, string] => [
         fixture.path,
         fixture.matchParts.join(''),
@@ -144,7 +145,9 @@ describe('generated secret filename policy', () => {
           `value = '${fixture.matchParts.join('')}'`,
         ]),
       ),
-    ]);
+    ]) {
+      contents.set(path, `${contents.get(path) ?? ''}${text}\n`);
+    }
     const read = (path: string) => contents.get(path) ?? '';
     const [missing, emptied] = [...contents.keys()];
     if (!missing || !emptied) throw new Error('The policy names fewer than two fixture files');
@@ -157,6 +160,38 @@ describe('generated secret filename policy', () => {
     ).toEqual([
       `${missing} is not a tracked file. Point the fixture at the files that hold its secret, or remove it`,
       `${emptied} does not hold the secret its fixture names. Update the fixture's paths or matchParts, or remove it`,
+    ]);
+  });
+
+  it('reports a file that holds only one of the secrets that two fixtures name for it', () => {
+    const policy = JSON.parse(
+      readFileSync(join(REPO_ROOT, 'scripts/security/secret-path-policy.json'), 'utf8'),
+    ) as {
+      credentialSecretFixtures: { path: string; matchParts: string[] }[];
+      scannerFixtures: { paths: string[]; matchParts: string[] }[];
+    };
+    const shared = policy.scannerFixtures
+      .flatMap((fixture) => fixture.paths)
+      .find((path, index, paths) => paths.indexOf(path) !== index);
+    const [kept, dropped] = policy.scannerFixtures.filter(
+      (fixture) => shared !== undefined && fixture.paths.includes(shared),
+    );
+    if (shared === undefined || !kept || !dropped) {
+      throw new Error('The policy names no file that two scanner fixtures share');
+    }
+    const files = [
+      ...policy.credentialSecretFixtures.map((fixture) => fixture.path),
+      ...policy.scannerFixtures.flatMap((fixture) => fixture.paths),
+    ];
+    const read = (path: string) =>
+      path === shared
+        ? kept.matchParts.join('')
+        : [...policy.credentialSecretFixtures, ...policy.scannerFixtures]
+            .map((fixture) => fixture.matchParts.join(''))
+            .join('\n');
+
+    expect(findFixtureProblems({ files, read })).toEqual([
+      `${shared} does not hold the secret its fixture names. Update the fixture's paths or matchParts, or remove it`,
     ]);
   });
 

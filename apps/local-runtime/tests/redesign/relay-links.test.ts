@@ -75,6 +75,7 @@ const phone: ActivePairedPhoneLink = {
   phoneKey: PairedPhoneKeySchema.parse(`${'A'.repeat(42)}A`),
   deviceTokenHash: PairedPhoneDeviceTokenHashSchema.parse(`${'b'.repeat(42)}A`),
   relayCredentialHandle: RelayCredentialHandleSchema.parse(`rcr_${'c'.repeat(32)}`),
+  push: null,
 };
 
 const storedPhone = (channelId = phone.channelId): PairedPhoneChannel => ({
@@ -95,6 +96,7 @@ const storedPhone = (channelId = phone.channelId): PairedPhoneChannel => ({
       relayCredentialHandle: phone.relayCredentialHandle,
     },
     passkey: null,
+    push: null,
   },
 });
 
@@ -126,6 +128,9 @@ const programsWith = (
   listWaitingProposals: unused,
   readDecisionMaterial: unused,
   listRecentDecisions: unused,
+  readNotifications: unused,
+  setNotifications: unused,
+  dropRefusedPush: unused,
   beginPasskeyRegistration: unused,
   registerPasskey: unused,
   beginDecision: unused,
@@ -230,6 +235,7 @@ const linksWith = (
     transport,
     loadStaticKey: () =>
       Effect.promise(async () => (options.staticKey ?? (await StaticKey.generate())).privateKey),
+    loadPushServerKey: unused,
     now: () => clock.now,
     monotonicNow: () => clock.now,
     sleep: timers.sleep,

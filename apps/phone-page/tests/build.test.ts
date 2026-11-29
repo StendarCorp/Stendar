@@ -7,13 +7,20 @@ import { fileURLToPath } from 'node:url';
 import { PAGE_CONTENT_SECURITY_POLICY } from '@stendar/relay';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { bundlePageScript, englishZodLocale } from '../scripts/bundle.js';
+import { PAGE_SCRIPT_ENTRIES, bundlePageScript, englishZodLocale } from '../scripts/bundle.js';
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryRoot = resolve(packageRoot, '..', '..');
 const scratch = mkdtempSync(join(tmpdir(), 'stendar-phone-page-build-'));
 
-const pageFiles = ['index.html', 'licenses.txt', 'manifest.webmanifest', 'page.css', 'page.js'];
+const pageFiles = [
+  'index.html',
+  'licenses.txt',
+  'manifest.webmanifest',
+  'page.css',
+  'page.js',
+  'service-worker.js',
+];
 const legalLinks = ['https://stendar.com/legal/privacy', 'https://stendar.com/legal/terms'];
 
 const buildInto = (name: string, environment: Record<string, string> = {}) => {
@@ -128,7 +135,10 @@ describe('the phone page build', () => {
   });
 
   it('bundles beside its own source only zod, the relay and paired-phone protocol packages and the three zod-only control contracts the protocol and the terms need', async () => {
-    const { modules } = await bundlePageScript('page.js');
+    const { modules } = await bundlePageScript({
+      entry: PAGE_SCRIPT_ENTRIES.page,
+      scriptName: 'page.js',
+    });
 
     expect(modules.filter((module) => !module.includes('/node_modules/zod/'))).toEqual([
       '../../control/dist/contracts/decision-material.js',
@@ -149,6 +159,7 @@ describe('the phone page build', () => {
       'src/channel-socket.ts',
       'src/clock.ts',
       'src/index.ts',
+      'src/notifications.ts',
       'src/page.ts',
       'src/paired-link.ts',
       'src/pairing.ts',

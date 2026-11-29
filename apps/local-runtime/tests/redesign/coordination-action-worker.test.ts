@@ -209,9 +209,13 @@ interface ScheduledAction {
   readonly plan: StoredPlan;
 }
 
-const scheduleExchange = async (
+const createExchange = async (
   harness: FinancialHarness,
-  input: { readonly grant: string; readonly caller: string; readonly createdAt?: number },
+  input: {
+    readonly caller: string;
+    readonly createdAt?: number;
+    readonly initial: Parameters<typeof createActionRecord>[1]['initial'];
+  },
 ): Promise<ScheduledAction> => {
   const stored = await Effect.runPromise(
     makePlanStorage(dependencies(harness))(agent, () => ({
@@ -237,17 +241,38 @@ const scheduleExchange = async (
       coverageCutoff: 1,
       acceptedPolicyRevision: 1,
       explanation: null,
-      initial: {
-        state: 'scheduled',
-        terminalCause: null,
-        pendingReason: null,
-        coverage: grantCoverage(input.grant),
-      },
+      initial: input.initial,
       recordedAt: iso(input.createdAt ?? financialStart),
     }),
   );
   return { action, plan: stored.plan };
 };
+
+const scheduleExchange = (
+  harness: FinancialHarness,
+  input: { readonly grant: string; readonly caller: string; readonly createdAt?: number },
+): Promise<ScheduledAction> =>
+  createExchange(harness, {
+    caller: input.caller,
+    ...(input.createdAt === undefined ? {} : { createdAt: input.createdAt }),
+    initial: {
+      state: 'scheduled',
+      terminalCause: null,
+      pendingReason: null,
+      coverage: grantCoverage(input.grant),
+    },
+  });
+
+const exchangeAwaitingApproval = (harness: FinancialHarness, caller: string) =>
+  createExchange(harness, {
+    caller,
+    initial: {
+      state: 'awaiting_approval',
+      terminalCause: null,
+      pendingReason: null,
+      coverage: { kind: 'human_approval' },
+    },
+  });
 
 const item = <Kind extends ProviderEvidenceKind>(
   kind: Kind,
@@ -567,6 +592,24 @@ describe('kernel action worker', () => {
         },
       ]);
       expect(await reservationStatuses(harness, actionId)).toEqual(['consumed']);
+    });
+  });
+
+  it('an action awaiting approval whose stored record no longer parses does not stop the pass from running a scheduled action to succeeded', async () => {
+    await withFinancialDatabase(async (harness) => {
+      const fence = await prepareWorld(harness);
+      const grant = await createGrant(harness);
+      const { action: pending } = await exchangeAwaitingApproval(harness, 'caller-pending');
+      await harness.execute(
+        "UPDATE stendar_actions_records SET created_at = 'unreadable' WHERE id = ?",
+        [pending.record.id],
+      );
+      const { action } = await scheduleExchange(harness, { grant, caller: 'caller-covered' });
+
+      const pass = await runPass(harness, recordingPort().port, fence);
+
+      expect(pass).toEqual({ advanced: 1, cancellationsRun: 0 });
+      expect(await actionState(harness, action.record.id)).toBe('succeeded');
     });
   });
 

@@ -1,7 +1,7 @@
 import { Effect } from 'effect';
 import {
   grantReadOnlyAccess,
-  listNonTerminalActions,
+  listActionsInStates,
   listOpenCancellationRequests,
   readRestartHold,
   type ActionRow,
@@ -169,7 +169,7 @@ export const makeActionWorker = (dependencies: ActionWorkerDependencies): Action
       const pending = yield* resource.read((context) =>
         Effect.try({
           try: () => ({
-            actions: listNonTerminalActions(context, { access }),
+            actions: listActionsInStates(context, { access, states: ['scheduled'] }),
             requests: listOpenCancellationRequests(context, { access }),
             hold: readRestartHold(context, { access }),
           }),
@@ -178,7 +178,6 @@ export const makeActionWorker = (dependencies: ActionWorkerDependencies): Action
       );
       let advanced = 0;
       for (const action of pending.actions) {
-        if (action.record.state !== 'scheduled') continue;
         if (restartHoldBlocksUnstartedAction(pending.hold, action.createdAt, input.activatedAt)) {
           continue;
         }

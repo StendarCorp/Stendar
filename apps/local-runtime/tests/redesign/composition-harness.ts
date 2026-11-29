@@ -454,6 +454,10 @@ export const recordedDaemonLog = (layout: CompositionLayout) => {
   };
 };
 
+const fixedTransport = (transport: ProviderHttpTransport) => ({
+  acquire: () => Effect.succeed(transport),
+});
+
 export const startInProcessDaemon = async (input: {
   readonly layout: CompositionLayout;
   readonly registrationInventory?: unknown;
@@ -466,6 +470,7 @@ export const startInProcessDaemon = async (input: {
   };
   readonly verificationTransports?: ReadonlyMap<string, ProviderHttpTransport>;
   readonly relayTransport?: RelayTransport;
+  readonly messagingTransport?: ProviderHttpTransport;
   readonly admission?: AdmissionTiming;
 }): Promise<InProcessDaemon> => {
   const { client, daemonSide } = await admissionDescriptorPair();
@@ -511,6 +516,9 @@ export const startInProcessDaemon = async (input: {
         additionalSnapshotEntries: verificationLineageSnapshotEntries(input.lineagePosture),
         ...(input.controlledTime === undefined ? {} : { clock: input.controlledTime.readings }),
         ...(input.relayTransport === undefined ? {} : { relayTransport: input.relayTransport }),
+        ...(input.messagingTransport === undefined
+          ? {}
+          : { messagingTransport: fixedTransport(input.messagingTransport) }),
         ...(input.verificationTransports === undefined
           ? {}
           : { verificationTransports: input.verificationTransports }),

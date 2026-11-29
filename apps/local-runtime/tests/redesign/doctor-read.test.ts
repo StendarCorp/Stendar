@@ -382,6 +382,8 @@ const withEnrollmentOwner = async (
               readCurrentConnections: () => Effect.succeed([]),
               countWaitingConnectionRequests: () => Effect.succeed(0),
               readMessagingChannels: () => Effect.succeed([]),
+              readRelayStatus: () =>
+                Effect.succeed({ kind: 'status', relay: { state: 'disabled' }, phones: [] }),
             }),
           }),
         ] as readonly OperationDefinition[]);

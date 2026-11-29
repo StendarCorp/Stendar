@@ -1,5 +1,6 @@
 import type { Writable } from 'node:stream';
 import type { Command } from 'commander';
+import { defectOnRejection } from '@stendar/control/resources';
 import { exitingOnTermination } from '@stendar/control/resources/termination';
 import { Effect } from 'effect';
 import { encodeQR } from 'qr';
@@ -18,6 +19,7 @@ import {
   RELAY_PAIRING_START_OPERATION,
   RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS,
   RELAY_STATUS_READ_OPERATION,
+  RelayStatusViewSchema,
   RelayUrlSchema,
   TERMINAL_CODE_ATTEMPTS,
   TerminalCodeSchema,
@@ -54,7 +56,10 @@ import {
 } from './curated-support.js';
 import { listedChannels, type MessagingConsentStep } from './curated-messaging.js';
 import { checkState } from './outcome-unknown.js';
+import { checkPhonePage, type PageFileFetch, type PhonePageCheck } from './phone-page-check.js';
+import type { ExpectedPhonePage } from './release-stamp.js';
 import type { SecretRead } from './secret-input.js';
+import { integrationExitCodes } from './execute.js';
 import { literal } from './terminal-terms.js';
 
 export type RelayAdmissionKind = 'shared-secret' | 'admission-token';
@@ -73,6 +78,7 @@ export type RelayCommand =
     }
   | { readonly kind: 'relay-disable' }
   | { readonly kind: 'relay-status' }
+  | { readonly kind: 'relay-check-page' }
   | { readonly kind: 'relay-pair'; readonly name: PairedPhoneName }
   | { readonly kind: 'relay-devices-list' }
   | {
@@ -102,13 +108,15 @@ export interface RelayRuntime {
     readonly kind: RelayAdmissionKind;
   }) => Effect.Effect<SecretRead>;
   readonly confirmSteps: (steps: readonly MessagingConsentStep[]) => Effect.Effect<ConsentOutcome>;
+  readonly expectedPhonePage: ExpectedPhonePage;
+  readonly fetchPageFile: PageFileFetch;
 }
 
 const defaultPhoneName = 'Phone';
 const pairingReadMilliseconds = RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS / 5;
 const finishingMilliseconds = 2 * RELAY_PAIRING_CONFIRM_HANDSHAKE_MILLISECONDS;
-const rejectedExitCode = 2;
-const protocolErrorExitCode = 3;
+const rejectedExitCode = integrationExitCodes.rejection;
+const protocolErrorExitCode = integrationExitCodes.protocolError;
 const lightOnDark = '\u001b[97;40m';
 const resetColors = '\u001b[0m';
 
@@ -241,6 +249,15 @@ export const registerRelayCommands = (
       .description('Show the relay address, whether it is connected, and each phone')
       .option('--secret-fd <fd>'),
     (options) => ({ command: { kind: 'relay-status' }, secretFd: secretFd(options) }),
+  );
+  bind(
+    relay
+      .command('check-page')
+      .description(
+        'Fetch the phone page that the relay serves and compare its SHA-256 with the page this Stendar expects',
+      )
+      .option('--secret-fd <fd>'),
+    (options) => ({ command: { kind: 'relay-check-page' }, secretFd: secretFd(options) }),
   );
   bind(
     relay
@@ -601,6 +618,52 @@ const phoneDecisions = (
     });
   });
 
+const connectionFailureExitCode = integrationExitCodes.connectionFailure;
+
+const pageCheckExitCode: Readonly<Record<PhonePageCheck['kind'], number>> = {
+  match: integrationExitCodes.success,
+  'no-expected-hash': integrationExitCodes.success,
+  changed: rejectedExitCode,
+  unreachable: connectionFailureExitCode,
+};
+
+const pageCheckSentence = (check: PhonePageCheck): string => {
+  switch (check.kind) {
+    case 'match':
+      return `The phone page at ${check.page} matches the page this Stendar expects.`;
+    case 'no-expected-hash':
+      return `This Stendar build records no expected phone page, so compare ${check.served} with the phone page SHA-256 on the release page.`;
+    case 'changed':
+      return `The phone page at ${check.page} differs from the page this Stendar expects. Do not approve from the phone until the relay serves the expected page, or run your own relay.`;
+    case 'unreachable':
+      return `The phone page at ${check.page} could not be read (${check.file}: ${check.reason}), so nothing was compared.`;
+  }
+};
+
+const checkPage = (runtime: RelayRuntime): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const status = RelayStatusViewSchema.safeParse(
+      yield* invoke(runtime, RELAY_STATUS_READ_OPERATION, {}),
+    );
+    if (!status.success) return malformedResponse(runtime);
+    const relay = status.data.relay;
+    if (relay.state === 'disabled') {
+      line(runtime, { kind: 'command-failed', code: 'RELAY_DISABLED' });
+      runtime.stderr.write('The relay is off, so there is no page to check.\n');
+      return rejectedExitCode;
+    }
+    const check = yield* defectOnRejection(() =>
+      checkPhonePage({
+        relayUrl: relay.endpoint.url,
+        expected: runtime.expectedPhonePage,
+        fetchFile: runtime.fetchPageFile,
+      }),
+    );
+    line(runtime, { kind: 'page-check', check });
+    runtime.stderr.write(`${pageCheckSentence(check)}\n`);
+    return pageCheckExitCode[check.kind];
+  });
+
 const devicesList = (runtime: RelayRuntime): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
     const read = yield* invoke(runtime, MESSAGING_CHANNELS_READ_OPERATION, {});
@@ -624,6 +687,8 @@ const runRelay = (command: RelayCommand, runtime: RelayRuntime): Effect.Effect<n
       return Effect.map(invoke(runtime, RELAY_STATUS_READ_OPERATION, {}), (result) =>
         printed(runtime, result, new Set(['status'])),
       );
+    case 'relay-check-page':
+      return checkPage(runtime);
     case 'relay-pair':
       return pair(command, runtime);
     case 'relay-devices-list':

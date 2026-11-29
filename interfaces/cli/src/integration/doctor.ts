@@ -17,6 +17,11 @@ import {
   type DoctorPartObservation,
   type DoctorStep,
 } from '@stendar/control/doctor';
+import {
+  RELAY_STATUS_READ_OPERATION,
+  RelayStatusViewSchema,
+  type RelayEndpoint,
+} from '@stendar/control/authority/messaging';
 import { SYSTEM_INSTALLATION, type InstallationLayout } from '@stendar/control/lifecycle';
 import { generatedRequestId, integrationExitCodes, type IntegrationRuntime } from './execute.js';
 import {
@@ -45,6 +50,7 @@ import {
 } from './system-install.js';
 import type { UnlockSource } from './execute.js';
 import { listedCredentials, type ListedCredential } from './listed-credentials.js';
+import { checkPhonePage, phonePageSettings, type PhonePageCheck } from './phone-page-check.js';
 import {
   remoteTokenObservations,
   surveyRemoteTokens,
@@ -431,7 +437,48 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
       'Review the daemon log in the state directory, then send this report to support.',
     ),
   }),
+  hostRow({ partKind: 'phone_page', cause: 'phone_page_matches', needsAction: false, step: null }),
+  hostRow({
+    partKind: 'phone_page',
+    cause: 'phone_page_not_recorded',
+    needsAction: false,
+    step: secretStep(
+      'Compare the SHA-256 that `stendar relay check-page` prints with the phone page SHA-256 on the release page.',
+    ),
+  }),
+  hostRow({
+    partKind: 'phone_page',
+    cause: 'phone_page_changed',
+    needsAction: true,
+    step: secretStep(
+      'Do not approve from the phone. Run `stendar relay check-page` to see both hashes, then run your own relay or wait until the relay serves the expected page.',
+    ),
+  }),
+  hostRow({
+    partKind: 'phone_page',
+    cause: 'phone_page_unreachable',
+    needsAction: true,
+    step: secretStep(
+      'Run `stendar relay check-page` to see which page file could not be read, then check the relay.',
+    ),
+  }),
 ];
+
+const phonePageCause: Readonly<Record<PhonePageCheck['kind'], string>> = {
+  match: 'phone_page_matches',
+  'no-expected-hash': 'phone_page_not_recorded',
+  changed: 'phone_page_changed',
+  unreachable: 'phone_page_unreachable',
+};
+
+const phonePageObservation = (
+  check: PhonePageCheck,
+  endpointKind: RelayEndpoint['kind'],
+): DoctorPartObservation => ({
+  cause: phonePageCause[check.kind],
+  state: check.kind,
+  subjectLabel: endpointKind,
+});
 
 interface HostCheckContext {
   readonly platform: NodeJS.Platform;
@@ -716,10 +763,42 @@ export type DaemonParts =
   | { readonly kind: 'refused' }
   | { readonly kind: 'unread' };
 
+type RelayAddress =
+  | { readonly kind: 'on'; readonly url: string; readonly endpointKind: RelayEndpoint['kind'] }
+  | { readonly kind: 'off' }
+  | { readonly kind: 'unread' };
+
 interface DaemonRead {
   readonly daemon: DaemonParts;
   readonly credentials: readonly ListedCredential[] | undefined;
+  readonly relay: RelayAddress;
 }
+
+const unreadRelay: RelayAddress = { kind: 'unread' };
+
+const relayAddressOf = (read: unknown): RelayAddress => {
+  const status = RelayStatusViewSchema.safeParse(read);
+  if (!status.success) return unreadRelay;
+  return status.data.relay.state === 'enabled'
+    ? {
+        kind: 'on',
+        url: status.data.relay.endpoint.url,
+        endpointKind: status.data.relay.endpoint.kind,
+      }
+    : { kind: 'off' };
+};
+
+const readRelayAddress = (connection: DoctorConnection) =>
+  changeState(
+    connection,
+    {
+      succeeded: (read: unknown) => Effect.succeed(relayAddressOf(read)),
+      refused: () => Effect.succeed(unreadRelay),
+      outcomeUnknown: () => Effect.succeed(unreadRelay),
+    },
+    RELAY_STATUS_READ_OPERATION,
+    {},
+  ).pipe(Effect.orElseSucceed(() => unreadRelay));
 
 const optionalString = (value: unknown): value is string | undefined =>
   value === undefined || typeof value === 'string';
@@ -798,12 +877,18 @@ const readDaemonParts = (
       Effect.scoped(
         Effect.matchCauseEffect(login(key, secretFd, automation), {
           onFailure: () =>
-            Effect.succeed<DaemonRead>({ daemon: { kind: 'refused' }, credentials: undefined }),
+            Effect.succeed<DaemonRead>({
+              daemon: { kind: 'refused' },
+              credentials: undefined,
+              relay: unreadRelay,
+            }),
           onSuccess: (connection) =>
             Effect.gen(function* () {
               const daemon = yield* readDoctorDaemonParts(connection);
               const credentials = wantsCredentials ? yield* readCredentials(connection) : undefined;
-              return { daemon, credentials };
+              const relay =
+                daemon.kind === 'read' ? yield* readRelayAddress(connection) : unreadRelay;
+              return { daemon, credentials, relay };
             }),
         }),
       ),
@@ -883,20 +968,36 @@ export const registerDoctorCommand = (
       const live = await daemonAnswersLiveness(runtime);
       const hostParts = await doctorHostParts(runtime, live);
       const survey = await surveyOf(runtime);
-      const { daemon, credentials }: DaemonRead = live
+      const { daemon, credentials, relay }: DaemonRead = live
         ? await readDaemonParts(
             login,
             descriptor(text(record(options)?.secretFd)),
             automationRequested(options),
             survey.kind === 'read' && survey.entries.length > 0,
           )
-        : { daemon: { kind: 'unread' }, credentials: undefined };
+        : { daemon: { kind: 'unread' }, credentials: undefined, relay: unreadRelay };
       const remoteParts = remoteTokenObservations(survey, credentials, Date.now()).map(
         renderHostPart,
       );
+      const page = phonePageSettings(runtime);
+      const pageParts =
+        relay.kind !== 'on'
+          ? []
+          : [
+              renderHostPart(
+                phonePageObservation(
+                  await checkPhonePage({
+                    relayUrl: relay.url,
+                    expected: page.expectedPhonePage,
+                    fetchFile: page.fetchPageFile,
+                  }),
+                  relay.endpointKind,
+                ),
+              ),
+            ];
       writeDoctorReport({
         runtime,
-        parts: doctorReportParts([...hostParts, ...remoteParts], daemon),
+        parts: doctorReportParts([...hostParts, ...remoteParts, ...pageParts], daemon),
         daemonPartsRead: daemon.kind === 'read',
       });
     });
