@@ -10,7 +10,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
@@ -18,7 +19,11 @@ import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
 const manifestFile = '.agents/pstack.json';
 const vendorRoot = '.agents';
 const patchDirectory = '.agents/patches';
-const formatter = fileURLToPath(new URL('../../node_modules/.bin/oxfmt', import.meta.url));
+const formatter = join(
+  dirname(createRequire(import.meta.url).resolve('oxfmt/package.json')),
+  'bin',
+  'oxfmt',
+);
 
 export interface ForbiddenTextGroup {
   readonly paths: readonly string[];
@@ -255,7 +260,10 @@ export function refreshPstack(
           ),
       });
     }
-    execFileSync(formatter, vendoredPaths(manifest), { cwd: root, stdio: 'ignore' });
+    execFileSync(process.execPath, [formatter, ...vendoredPaths(manifest)], {
+      cwd: root,
+      stdio: 'ignore',
+    });
     for (const patch of patchFiles(root)) {
       try {
         git(['apply', '--whitespace=nowarn', patch], root);
@@ -284,7 +292,7 @@ export function refreshPstack(
       join(root, manifestFile),
       `${JSON.stringify({ ...manifest, commit, version }, null, 2)}\n`,
     );
-    execFileSync(formatter, [manifestFile], { cwd: root, stdio: 'ignore' });
+    execFileSync(process.execPath, [formatter, manifestFile], { cwd: root, stdio: 'ignore' });
     return { commit, version, patches: patchFiles(root).map((file) => relative(root, file)) };
   });
 }

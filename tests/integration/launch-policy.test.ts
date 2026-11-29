@@ -43,8 +43,8 @@ describe('integration: a command that a package installs in node_modules/.bin is
       "import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nrequire('node:child_process').spawnSync('tsc', []);",
     ],
     [
-      'a local run helper',
-      "import { spawnSync } from 'node:child_process';\nconst run = (command: string) => spawnSync(command, []);\nrun('tsc');",
+      'a node_modules/.bin path built with join',
+      "import { spawnSync } from 'node:child_process';\nimport { join } from 'node:path';\nconst tsx = join(import.meta.dirname, 'node_modules', '.bin', 'tsx');\nspawnSync(tsx, []);",
     ],
     [
       'a path into node_modules/.bin',
@@ -62,7 +62,7 @@ describe('integration: a command that a package installs in node_modules/.bin is
     expect(result.output).toContain('with process.execPath');
   });
 
-  it('accepts a launch of node itself, of commands that no package installs, and of a package command through a shell', () => {
+  it('accepts a launch of node itself, of commands that no package installs, of a package command through a shell, and calls that launch no process', () => {
     const result = lintSource(
       [
         "import { execSync, spawnSync } from 'node:child_process';",
@@ -70,6 +70,10 @@ describe('integration: a command that a package installs in node_modules/.bin is
         "spawnSync('git', ['status']);",
         "spawnSync('tsc', ['--version'], { shell: true });",
         "execSync('tsc --version');",
+        'const instance = (name: string) => name;',
+        "instance('stendar');",
+        'const tasks = { runPromise: (name: string) => name };',
+        "tasks.runPromise('vite');",
       ].join('\n') + '\n',
     );
 

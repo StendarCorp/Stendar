@@ -2,16 +2,15 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PAGE_CONTENT_SECURITY_POLICY } from '@stendar/relay';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { bundlePageScript } from '../scripts/bundle.js';
+import { bundlePageScript, englishZodLocale } from '../scripts/bundle.js';
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryRoot = resolve(packageRoot, '..', '..');
-const tsx = join(packageRoot, 'node_modules', '.bin', 'tsx');
 const scratch = mkdtempSync(join(tmpdir(), 'stendar-phone-page-build-'));
 
 const pageFiles = ['index.html', 'licenses.txt', 'manifest.webmanifest', 'page.css', 'page.js'];
@@ -19,7 +18,7 @@ const legalLinks = ['https://stendar.com/legal/privacy', 'https://stendar.com/le
 
 const buildInto = (name: string, environment: Record<string, string> = {}) => {
   const output = join(scratch, name);
-  const built = spawnSync(tsx, ['scripts/build.ts', output], {
+  const built = spawnSync(process.execPath, ['--import', 'tsx', 'scripts/build.ts', output], {
     cwd: packageRoot,
     encoding: 'utf8',
     env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', ...environment },
@@ -165,5 +164,14 @@ describe('the phone page build', () => {
     const zodLicence = readFileSync(join(packageRoot, 'node_modules', 'zod', 'LICENSE'), 'utf8');
 
     expect(built.text('licenses.txt')).toContain(zodLicence.trim());
+  });
+
+  it('keeps only the English zod messages when esbuild names the zod module with a Windows path', () => {
+    expect(
+      englishZodLocale({
+        importer: 'C:\\stendar\\node_modules\\zod\\v4\\classic\\external.js',
+        paths: win32,
+      }),
+    ).toBe('C:\\stendar\\node_modules\\zod\\v4\\locales\\en.js');
   });
 });

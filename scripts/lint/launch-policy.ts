@@ -1,14 +1,14 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { enumerateWorkspacePackages } from '../open-source/check-readiness-classifications.ts';
+import { deriveWorkspacePackages } from '../ci/repository-facts.ts';
 import type { Node, NodeOf, Plugin, SourceCode } from './plugin-api.ts';
 import { binding, memberName, specifierName, staticString, unwrapped } from './scope-binding.ts';
 
 const repositoryRoot = resolve(import.meta.dirname, '../..');
 const childProcessModules: ReadonlySet<unknown> = new Set(['child_process', 'node:child_process']);
-const launcherName = /^(?:spawn|execFile|run)/u;
+const launchers: ReadonlySet<unknown> = new Set(['spawn', 'spawnSync', 'execFile', 'execFileSync']);
 const shimExtension = /\.(?:cmd|ps1|exe)$/iu;
-const binPath = /(?:^|[\\/])node_modules[\\/]\.bin[\\/]/u;
+const binPath = /(?:^|[\\/])node_modules[\\/]\.bin(?:[\\/]|$)/u;
 
 const readPackageBins = (): ReadonlySet<string> => {
   const rootBins = join(repositoryRoot, 'node_modules', '.bin');
@@ -16,11 +16,10 @@ const readPackageBins = (): ReadonlySet<string> => {
     throw new Error(
       'launch-policy reads the package commands from node_modules/.bin, which is missing; run pnpm install --frozen-lockfile first',
     );
-  const workspace = readFileSync(join(repositoryRoot, 'pnpm-workspace.yaml'), 'utf8');
   const directories = [
     rootBins,
-    ...enumerateWorkspacePackages(repositoryRoot, workspace).map((root) =>
-      join(repositoryRoot, root, 'node_modules', '.bin'),
+    ...deriveWorkspacePackages(repositoryRoot).map((workspacePackage) =>
+      join(repositoryRoot, workspacePackage.path, 'node_modules', '.bin'),
     ),
   ].filter((directory) => existsSync(directory));
   return new Set(
@@ -32,7 +31,10 @@ const readPackageBins = (): ReadonlySet<string> => {
 
 let packageBins: ReadonlySet<string> | undefined;
 
-const importedName = (callee: NodeOf<'Identifier'>, sourceCode: SourceCode): string | undefined => {
+const childProcessImport = (
+  callee: NodeOf<'Identifier'>,
+  sourceCode: SourceCode,
+): string | undefined => {
   const definition = binding(callee, sourceCode)?.defs[0];
   return definition?.type === 'ImportBinding' &&
     definition.node.type === 'ImportSpecifier' &&
@@ -42,13 +44,41 @@ const importedName = (callee: NodeOf<'Identifier'>, sourceCode: SourceCode): str
     : undefined;
 };
 
-const launcher = (node: Node, sourceCode: SourceCode): boolean => {
+const launchesProcess = (node: Node, sourceCode: SourceCode): boolean => {
   const callee = unwrapped(node);
-  if (callee?.type === 'Identifier')
-    return launcherName.test(importedName(callee, sourceCode) ?? callee.name);
-  if (callee?.type !== 'MemberExpression') return false;
-  const name = memberName(callee, sourceCode);
-  return typeof name === 'string' && launcherName.test(name);
+  if (callee?.type === 'Identifier') return launchers.has(childProcessImport(callee, sourceCode));
+  return callee?.type === 'MemberExpression' && launchers.has(memberName(callee, sourceCode));
+};
+
+const pathParts = (
+  node: Node | null | undefined,
+  sourceCode: SourceCode,
+  seen: Set<Node> = new Set(),
+): readonly string[] => {
+  const current = unwrapped(node);
+  if (!current || seen.has(current)) return [];
+  seen.add(current);
+  const text = staticString(current, sourceCode);
+  if (typeof text === 'string') return [text];
+  if (current.type === 'CallExpression' || current.type === 'NewExpression')
+    return current.arguments.flatMap((argument) => pathParts(argument, sourceCode, seen));
+  if (current.type === 'TemplateLiteral')
+    return current.quasis.map((quasi) => quasi.value.cooked ?? '');
+  if (current.type === 'BinaryExpression' && current.operator === '+')
+    return [
+      [
+        ...pathParts(current.left, sourceCode, seen),
+        ...pathParts(current.right, sourceCode, seen),
+      ].join(''),
+    ];
+  if (current.type !== 'Identifier') return [];
+  const definition = binding(current, sourceCode)?.defs[0];
+  return definition?.type === 'Variable' &&
+    definition.parent?.type === 'VariableDeclaration' &&
+    definition.parent.kind === 'const' &&
+    definition.node.type === 'VariableDeclarator'
+    ? pathParts(definition.node.init, sourceCode, seen)
+    : [];
 };
 
 const throughShell = (node: Node | undefined, sourceCode: SourceCode): boolean => {
@@ -60,7 +90,11 @@ const throughShell = (node: Node | undefined, sourceCode: SourceCode): boolean =
       !property.computed &&
       property.key.type === 'Identifier' &&
       property.key.name === 'shell' &&
-      !(property.value.type === 'Literal' && property.value.value === false) &&
+      !(
+        property.value.type === 'Literal' &&
+        (property.value.value === false || property.value.value === null)
+      ) &&
+      !(property.value.type === 'Identifier' && property.value.name === 'undefined') &&
       staticString(property.value, sourceCode) !== '',
   );
 };
@@ -74,19 +108,19 @@ const plugin: Plugin = {
         schema: [],
         messages: {
           packageBin:
-            "Found {{command}} launched through node_modules/.bin. A package installs {{command}} there. On Windows that directory holds only .cmd and PowerShell shims, and spawn and execFile cannot run them without a shell. Resolve the package's JavaScript entry with createRequire(import.meta.url).resolve and run it with process.execPath, as control/scripts/compile-typescript.ts does. A suppression comment is not the fix.",
+            "Found a launch of {{command}}, a command that a package installs in node_modules/.bin. On Windows that directory holds only .cmd and PowerShell shims, and spawn and execFile cannot run them without a shell. Resolve the package's JavaScript entry with createRequire(import.meta.url).resolve and run it with process.execPath, as control/scripts/compile-typescript.ts does. A suppression comment is not the fix.",
         },
       },
       create(context) {
-        packageBins ??= readPackageBins();
-        const bins = packageBins;
+        const bins = (packageBins ??= readPackageBins());
         const sourceCode = context.sourceCode;
         return {
           CallExpression(node) {
-            if (!launcher(node.callee, sourceCode)) return;
-            const command = staticString(node.arguments[0], sourceCode);
-            if (typeof command !== 'string') return;
-            if (!bins.has(command) && !binPath.test(command)) return;
+            if (!launchesProcess(node.callee, sourceCode)) return;
+            const parts = pathParts(node.arguments[0], sourceCode);
+            const command = parts.join('/');
+            const named = parts.length === 1 && bins.has(command);
+            if (!named && !binPath.test(command)) return;
             if (node.arguments.slice(1).some((argument) => throughShell(argument, sourceCode)))
               return;
             context.report({ node, messageId: 'packageBin', data: { command } });
