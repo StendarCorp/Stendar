@@ -86,7 +86,22 @@ describe('nightly plan', () => {
       commit: commits[2],
       beta: '3',
       tag: 'nightly-0.1.0-beta.3',
+      previous: undefined,
       reason: `main moved to ${commits[2]}`,
+    });
+  });
+
+  it('starts the release notes at the newest nightly prerelease the commit contains, ignoring stable tags and tags off main', () => {
+    const { root, commits, offMain } = threeMainCommitsAndOneCommitMainNeverReached();
+    git(root, ['tag', 'nightly-0.1.0-beta.1', commits[0]!]);
+    git(root, ['tag', 'nightly-0.1.0-beta.2', commits[1]!]);
+    git(root, ['tag', 'v0.1.0-beta.2', commits[1]!]);
+    git(root, ['tag', 'nightly-0.1.0-beta.4', offMain]);
+
+    expect(planNightly({ repositoryRoot: root, commit: commits[2]! })).toMatchObject({
+      publish: true,
+      tag: 'nightly-0.1.0-beta.3',
+      previous: 'nightly-0.1.0-beta.2',
     });
   });
 
@@ -131,7 +146,22 @@ describe('stable plan', () => {
       commit: commits[1],
       beta: '2',
       tag: 'v0.1.0-beta.2',
+      previous: undefined,
       nightly: 'nightly-0.1.0-beta.2',
+    });
+  });
+
+  it('starts the release notes at the newest earlier stable release, not at a nightly prerelease', () => {
+    const { root, commits } = threeMainCommitsAndOneCommitMainNeverReached();
+    for (const [index, commit] of commits.entries()) {
+      git(root, ['tag', `nightly-0.1.0-beta.${index + 1}`, commit]);
+    }
+    git(root, ['tag', 'v0.1.0-beta.1', commits[0]!]);
+    git(root, ['tag', 'v0.1.0-beta.3', commits[2]!]);
+
+    expect(planStable({ repositoryRoot: root, ref: 'refs/tags/v0.1.0-beta.3' })).toMatchObject({
+      tag: 'v0.1.0-beta.3',
+      previous: 'v0.1.0-beta.1',
     });
   });
 
