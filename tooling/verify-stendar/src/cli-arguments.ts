@@ -6,6 +6,7 @@ export type CliArguments =
       readonly scenarioNames: RunVerifierInput['scenarioNames'];
       readonly gate: boolean;
     }
+  | { readonly kind: 'performance' }
   | { readonly kind: 'usage-error' };
 
 export interface DiagnosticOutput {
@@ -16,6 +17,11 @@ export function parseCliArguments(
   argumentList: readonly string[],
   stderr: DiagnosticOutput,
 ): CliArguments {
+  if (argumentList.includes('--performance')) {
+    if (argumentList.length === 1) return { kind: 'performance' };
+    stderr.write('--performance takes no other argument\n');
+    return { kind: 'usage-error' };
+  }
   const names: string[] = [];
   let gate = false;
 

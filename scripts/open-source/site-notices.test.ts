@@ -1,9 +1,10 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, win32 } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { licenseTexts, slashRelative } from './check-licenses.ts';
 import { bundledPackages, siteFileFailures, writeSiteNotices } from './site-notices.ts';
 
 const scratch: string[] = [];
@@ -92,5 +93,39 @@ describe('site third-party notices', () => {
     ).toEqual([
       'fonts/inter.woff2 is in the built site, but no bundler licence list or recorded package in scripts/open-source/site-notices.ts covers it; record the package that writes it',
     ]);
+  });
+
+  it('cover the same built files when Windows lists them with backslashes', () => {
+    const root = 'C:\\s\\stendar\\docs\\dist';
+    const files = [
+      'index.html',
+      '_astro\\common.DVhvUDfR.css',
+      '_astro\\ec.3a1b2c.js',
+      'pagefind\\pagefind-ui.js',
+      'pagefind\\pagefind-component-ui.css',
+    ].map((file) => slashRelative({ from: root, to: win32.join(root, file), paths: win32 }));
+
+    expect(siteFileFailures(files)).toEqual([]);
+  });
+
+  it('keep the heading of a licence in a folder when Windows lists it with backslashes', () => {
+    const root = mkdtempSync(join(tmpdir(), 'stendar-site-notices-'));
+    scratch.push(root);
+    const nested = join(root, 'LICENSE', 'LICENSE-ripgrep');
+    write(nested, 'ripgrep licence text');
+
+    expect(
+      licenseTexts([
+        {
+          name: 'LICENSE-ripgrep',
+          path: nested,
+          relativePath: slashRelative({
+            from: 'C:\\pkg',
+            to: 'C:\\pkg\\LICENSE\\LICENSE-ripgrep',
+            paths: win32,
+          }),
+        },
+      ]),
+    ).toEqual(['LICENSE/LICENSE-ripgrep:\n\nripgrep licence text']);
   });
 });
