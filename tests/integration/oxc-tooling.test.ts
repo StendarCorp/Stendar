@@ -470,6 +470,11 @@ describe('integration: runtime test syntax through root lint', () => {
       `for (const name of names) { expect(cliModule.createCli().name()).not.toBe(name); }`,
     ],
     [
+      'a loop body through a name destructured from a namespace import',
+      `import * as cliModule from ${CLI_SOURCE};\nconst { createCli: make } = cliModule;`,
+      `for (const name of names) { expect(make().name()).not.toBe(name); }`,
+    ],
+    [
       'a loop body whatever module createCli is imported from',
       `import { createCli } from '../../interfaces/cli/src/index.js';`,
       `for (const name of names) { expect(createCli().name()).not.toBe(name); }`,
@@ -556,6 +561,11 @@ describe('integration: runtime test syntax through root lint', () => {
       `createProgram(roots, {})`,
     ],
     [
+      'a destructured import with a default',
+      `import ts from 'typescript';\nconst { createProgram = undefined } = ts;`,
+      `createProgram(roots, {})`,
+    ],
+    [
       'diagnostics read from a module-scope program',
       `import ts from 'typescript';\nconst built = ts.createProgram(roots, {});`,
       `ts.getPreEmitDiagnostics(built)`,
@@ -568,12 +578,22 @@ describe('integration: runtime test syntax through root lint', () => {
     expect(result.output).toContain('compiler-at-module-scope');
   });
 
-  it('rejects a TypeScript program built in a beforeEach hook', () => {
+  it.each(['beforeAll', 'beforeEach', 'afterAll', 'afterEach'])(
+    'rejects a TypeScript program built in a %s hook',
+    (hook) => {
+      const result = lintRuntimeFixture(
+        `import { ${hook}, it, expect } from 'vitest';\nimport ts from 'typescript';\nconst roots = JSON.parse('["a.ts"]');\nlet built;\n${hook}(() => { built = ts.createProgram(roots, {}); });\nit('reads the program', () => { expect(built).toBeDefined(); });\n`,
+      );
+      expect(result.status, result.output).toBe(1);
+      expect(result.output).toContain('compiler-at-module-scope');
+    },
+  );
+
+  it('does not flag createProgram read from a namespace import of a module other than typescript', () => {
     const result = lintRuntimeFixture(
-      `import { beforeEach, it, expect } from 'vitest';\nimport ts from 'typescript';\nconst roots = JSON.parse('["a.ts"]');\nlet built;\nbeforeEach(() => { built = ts.createProgram(roots, {}); });\nit('reads the program', () => { expect(built.getRootFileNames()).toEqual(roots); });\n`,
+      `import { it, expect } from 'vitest';\nimport * as other from '../applicability.js';\nconst roots = JSON.parse('["a.ts"]');\nit('reads the names', () => { expect(other.createProgram(roots)).toEqual(roots); });\n`,
     );
-    expect(result.status, result.output).toBe(1);
-    expect(result.output).toContain('compiler-at-module-scope');
+    expect(result.output).not.toContain('compiler-at-module-scope');
   });
 
   it('does not flag a createProgram function imported from a module other than typescript', () => {

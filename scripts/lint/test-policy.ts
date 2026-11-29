@@ -339,14 +339,21 @@ function destructuredName(definition: Definition): unknown {
   const pattern = definition.node.id;
   if (pattern.type !== 'ObjectPattern') return undefined;
   const property = pattern.properties.find(
-    (candidate) => candidate.type === 'Property' && candidate.value === definition.name,
+    (candidate) =>
+      candidate.type === 'Property' &&
+      (candidate.value === definition.name ||
+        (candidate.value.type === 'AssignmentPattern' && candidate.value.left === definition.name)),
   );
   return property?.type === 'Property' && !property.computed && property.key.type === 'Identifier'
     ? property.key.name
     : undefined;
 }
 
-function heldFunctions(object: Node, sourceCode: SourceCode, wanted: ImportedFunction): boolean {
+function importsFunctionHolder(
+  object: Node,
+  sourceCode: SourceCode,
+  wanted: ImportedFunction,
+): boolean {
   if (object.type !== 'Identifier') return false;
   const definition = binding(object, sourceCode)?.defs[0];
   return (
@@ -374,7 +381,7 @@ function importedFunctionReference(
       return (
         init !== null &&
         wanted.names.has(destructuredName(definition)) &&
-        heldFunctions(init, sourceCode, wanted)
+        importsFunctionHolder(init, sourceCode, wanted)
       );
     return (
       definition.node.id.type === 'Identifier' &&
@@ -385,7 +392,7 @@ function importedFunctionReference(
   return (
     callee.type === 'MemberExpression' &&
     wanted.names.has(memberName(callee)) &&
-    heldFunctions(callee.object, sourceCode, wanted)
+    importsFunctionHolder(callee.object, sourceCode, wanted)
   );
 }
 
@@ -596,7 +603,7 @@ const plugin: Plugin = {
         type: 'problem',
         schema: [],
         messages: {
-          inTest:
+          timedCompile:
             'Found a TypeScript createProgram or getPreEmitDiagnostics call inside a test or a test hook, directly or through a function in this file. Compiler work there counts against the test or hook time limit, and coverage slows the compiler several times over. Build the program and read its answers at module scope, where only collection waits for them, and have each test compare the answers. A suppression comment is not the fix.',
         },
       },
@@ -614,7 +621,7 @@ const plugin: Plugin = {
             for (const call of calls) {
               if (!insideTimedCallback(call, sourceCode)) continue;
               if (compiles(call) || builtBy(builders, calledFunction(call.callee, sourceCode)))
-                context.report({ node: call, messageId: 'inTest' });
+                context.report({ node: call, messageId: 'timedCompile' });
             }
           },
         };
