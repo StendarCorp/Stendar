@@ -93,7 +93,9 @@ const acceptingRuntime = (connection: CuratedConnection) => {
   const stderr = capture((written) => {
     if (answered || !written.endsWith(acceptPrompt)) return;
     answered = true;
-    onceTheCommandReads(stdin, () => stdin.write('yes\n'));
+    onceTheCommandReads(stdin, () => {
+      stdin.write('yes\n');
+    });
   });
   const descriptors = new Map<number, string>();
   const value: CuratedRuntime & {
@@ -1677,7 +1679,9 @@ describe('curated command presentation', () => {
         withRecoverySecretCleanup(
           {
             codeBuffer,
-            wipeReplacement: () => replacementBuffer.fill(0),
+            wipeReplacement: () => {
+              replacementBuffer.fill(0);
+            },
             encodedBytes,
             keyMaterial,
           },

@@ -119,8 +119,12 @@ describe.each(drains)('when stdout drains $kind', (drain) => {
     it('stops the newest hold first', async () => {
       const { holdTermination } = await freshModule();
       const stopped: string[] = [];
-      holdTermination(() => stopped.push('outer'));
-      holdTermination(() => stopped.push('inner'));
+      holdTermination(() => {
+        stopped.push('outer');
+      });
+      holdTermination(() => {
+        stopped.push('inner');
+      });
 
       process.emit('SIGHUP', 'SIGHUP');
 
@@ -130,7 +134,9 @@ describe.each(drains)('when stdout drains $kind', (drain) => {
     it('ignores a repeated signal and keeps its handlers installed until cleanup finishes', async () => {
       const { holdTermination } = await freshModule();
       const stopped: string[] = [];
-      const hold = holdTermination((signal) => stopped.push(signal));
+      const hold = holdTermination((signal) => {
+        stopped.push(signal);
+      });
 
       process.emit('SIGHUP', 'SIGHUP');
       process.emit('SIGINT', 'SIGINT');
@@ -194,7 +200,9 @@ describe.each(drains)('when stdout drains $kind', (drain) => {
       process.emit('SIGTERM', 'SIGTERM');
       const stopped: string[] = [];
 
-      const cleanup = holdTermination((signal) => stopped.push(signal));
+      const cleanup = holdTermination((signal) => {
+        stopped.push(signal);
+      });
       first.release();
       await turns();
       const exitsWhileCleaning = [...exits];
@@ -227,7 +235,9 @@ describe.each(drains)('when stdout drains $kind', (drain) => {
         });
       });
       const stopped: string[] = [];
-      const cleaning = holdTermination((signal) => stopped.push(signal));
+      const cleaning = holdTermination((signal) => {
+        stopped.push(signal);
+      });
       const failing = holdTermination(() => {
         throw new Error('stop failed');
       });
@@ -376,7 +386,11 @@ describe.each(drains)('when stdout drains $kind', (drain) => {
       const result = Effect.runPromise(
         exitingOnTermination(
           Effect.gen(function* () {
-            beginStateChange({ abandoned: () => abandoned.push('create') });
+            beginStateChange({
+              abandoned: () => {
+                abandoned.push('create');
+              },
+            });
             yield* start;
             yield* reply.wait;
             return `printed before exit: ${String(exits.length === 0)}`;
@@ -479,7 +493,9 @@ describe.each(drains)('when stdout drains $kind', (drain) => {
         exitingOnTermination(
           Effect.gen(function* () {
             beginStateChange({
-              abandoned: () => abandoned.push(`before exit: ${String(exits.length === 0)}`),
+              abandoned: () => {
+                abandoned.push(`before exit: ${String(exits.length === 0)}`);
+              },
             });
             yield* start;
             return yield* Effect.never;
@@ -510,7 +526,11 @@ describe.each(drains)('when stdout drains $kind', (drain) => {
       const fiber = Effect.runFork(
         exitingOnTermination(
           Effect.gen(function* () {
-            beginStateChange({ abandoned: () => abandoned.push('accept') });
+            beginStateChange({
+              abandoned: () => {
+                abandoned.push('accept');
+              },
+            });
             yield* start;
             return yield* Effect.never;
           }),
@@ -539,7 +559,11 @@ describe.each(drains)('when stdout drains $kind', (drain) => {
         exitingOnTermination(
           exitingOnTermination(
             Effect.gen(function* () {
-              beginStateChange({ abandoned: () => abandoned.push('decide') });
+              beginStateChange({
+                abandoned: () => {
+                  abandoned.push('decide');
+                },
+              });
               yield* start;
               return yield* Effect.never;
             }),
@@ -564,7 +588,11 @@ describe.each(drains)('when stdout drains $kind', (drain) => {
       const fiber = Effect.runFork(
         exitingOnTermination(
           Effect.gen(function* () {
-            const sent = beginStateChange({ abandoned: (state) => abandoned.push(state) });
+            const sent = beginStateChange({
+              abandoned: (state) => {
+                abandoned.push(state);
+              },
+            });
             sent.answered();
             yield* start;
             return yield* Effect.never;
@@ -591,13 +619,21 @@ describe.each(drains)('when stdout drains $kind', (drain) => {
     it('runs the cut-off reports still registered before it reports the changes and exits', async () => {
       const { beginStateChange, exitingOnTermination, reportOnCutOff } = await freshModule();
       const reports: string[] = [];
-      reportOnCutOff(() => reports.push('withdrawn'))();
-      reportOnCutOff(() => reports.push('earlier results'));
+      reportOnCutOff(() => {
+        reports.push('withdrawn');
+      })();
+      reportOnCutOff(() => {
+        reports.push('earlier results');
+      });
       const { running, start } = started();
       const fiber = Effect.runFork(
         exitingOnTermination(
           Effect.gen(function* () {
-            beginStateChange({ abandoned: (state) => reports.push(`change ${state}`) });
+            beginStateChange({
+              abandoned: (state) => {
+                reports.push(`change ${state}`);
+              },
+            });
             yield* start;
             return yield* Effect.never;
           }),

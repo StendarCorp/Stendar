@@ -1719,7 +1719,9 @@ describe('recovery-code sets', () => {
           Effect.promise(async () => {
             inFlight += 1;
             maxInFlight = Math.max(maxInFlight, inFlight);
-            await new Promise((resolve) => setTimeout(resolve, 25));
+            await new Promise((resolve) => {
+              setTimeout(resolve, 25);
+            });
             inFlight -= 1;
             return hashVerifier(normalizedSecret, salt);
           }),

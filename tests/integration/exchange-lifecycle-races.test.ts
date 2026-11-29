@@ -254,7 +254,9 @@ describe('the verification daemon orders revocation, stop, and cancellation arou
       const deadline = Date.now() + replayWaitMilliseconds;
       let replay = outputOf(await cancelAction(cancelA));
       while (recordOf(replay?.request)?.state === 'awaiting_attempt' && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, replayPollMilliseconds));
+        await new Promise((resolve) => {
+          setTimeout(resolve, replayPollMilliseconds);
+        });
         replay = outputOf(await cancelAction(cancelA));
       }
       expect(replay).toMatchObject({

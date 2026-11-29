@@ -467,7 +467,9 @@ describe('connection enrollment and observation across SIGTERM and restarts of t
         layout,
         coinbaseConfiguration,
         handle: orphan,
-        onLaunch: (launch) => startedDaemons.push(launch),
+        onLaunch: (launch) => {
+          startedDaemons.push(launch);
+        },
       });
       try {
         await secondLaunch.held;

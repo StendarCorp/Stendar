@@ -159,13 +159,17 @@ const timer = setInterval(() => {
       ],
       { stdio: 'ignore' },
     );
-    const exited = new Promise<void>((resolve) => writer.once('exit', () => resolve()));
+    const exited = new Promise<void>((resolve) => {
+      writer.once('exit', () => resolve());
+    });
 
     let index = 0;
     while (writer.exitCode === null) {
       logger.info(`line ${String(index)} ${padding}`);
       index += 1;
-      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
     }
     await exited;
     logger.info(`line ${String(index)} ${padding}`);
@@ -668,7 +672,9 @@ setTimeout(() => {}, 10_000);
         stdio: ['ignore', 'ignore', launcherDescriptor(installed.currentLog)],
       },
     );
-    return new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
+    return new Promise<number | null>((resolve) => {
+      child.once('exit', (code) => resolve(code));
+    });
   };
 
   it.each(['throw', 'reject'] as const)(

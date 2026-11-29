@@ -3176,7 +3176,9 @@ const runBuiltCli = (
     child.stderr.on('data', (chunk: Buffer) => {
       stderr += chunk.toString('utf8');
     });
-    const timer = setTimeout(() => child.kill('SIGKILL'), 20_000);
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+    }, 20_000);
     child.once('close', (code, signal) => {
       clearTimeout(timer);
       resolve({ code, signal, stdout, stderr });
@@ -3282,7 +3284,9 @@ describe('curated invocations whose answer fails after the handler may have run'
         maximumWaitMs: 100,
         handlerDeadlineMs: 400,
         invoke: async () => {
-          await new Promise((resolve) => setTimeout(resolve, 1200));
+          await new Promise((resolve) => {
+            setTimeout(resolve, 1200);
+          });
           throw new Error('fixture handler finished after its deadline');
         },
       },
@@ -3710,7 +3714,9 @@ describe('mcp setup and messaging telegram commands whose answer fails after the
       failure: 'a passed handler deadline',
       code: 'REQUEST_TIMEOUT',
       fail: async (): Promise<never> => {
-        await new Promise((resolve) => setTimeout(resolve, 1200));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 1200);
+        });
         throw new Error('fixture handler finished after its deadline');
       },
     },
@@ -4811,7 +4817,9 @@ describe('every CLI command in the command registry, classified by what a lost a
     throw new Error('fixture handler failed after it ran');
   };
   const handlerPassedDeadline = async (): Promise<never> => {
-    await new Promise((resolve) => setTimeout(resolve, 1200));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1200);
+    });
     throw new Error('fixture handler finished after its deadline');
   };
   const brokeAfterHandler =

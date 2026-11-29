@@ -483,7 +483,9 @@ const watchClosingStarts = (): {
   return {
     started,
     startedAt: () => startedAt,
-    stop: () => unsubscribe('http.server.request.start', onRequestStart),
+    stop: () => {
+      unsubscribe('http.server.request.start', onRequestStart);
+    },
   };
 };
 
@@ -515,7 +517,9 @@ const answersReadAfterAStallWithNothingBeingHandled = async (input: {
           .poll(() => handled, { timeout: requestTimeoutMs })
           .toBe(input.pipelinedRequests);
         await Promise.race([closing.started, closed]);
-        await new Promise((resolve) => setTimeout(resolve, 0.5 * requestTimeoutMs));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 0.5 * requestTimeoutMs);
+        });
         client.setEncoding('utf8');
         client.on('data', (chunk: string) => {
           received += chunk;
@@ -590,7 +594,9 @@ const answersReadAfterCompletingAStalledRequest = async (input: {
           .toBe(input.pipelinedRequests);
         await Promise.race([closing.started, closed]);
         client.write(input.completion);
-        await new Promise((resolve) => setTimeout(resolve, 0.25 * requestTimeoutMs));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 0.25 * requestTimeoutMs);
+        });
         client.setEncoding('utf8');
         client.on('data', (chunk: string) => {
           received += chunk;
@@ -2328,7 +2334,9 @@ describe('client protocol listener', () => {
         requestTimeoutMs: 100,
         maximumWaitMs: 50,
         ceremony: async (request) => {
-          await new Promise((resolve) => setTimeout(resolve, delays.shift() ?? 0));
+          await new Promise((resolve) => {
+            setTimeout(resolve, delays.shift() ?? 0);
+          });
           return { kind: 'ceremony-result', method: request.method, payload: {} };
         },
       }),
@@ -2392,13 +2400,17 @@ describe('client protocol listener', () => {
       async (server) => {
         const timers = (): number =>
           process.getActiveResourcesInfo().filter((resource) => resource === 'Timeout').length;
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 300);
+        });
         const before = timers();
         const exchange = rawHttpExchange(server);
         exchange.write(ceremonyRequest().repeat(2));
         await expect.poll(() => calls, { timeout: 2000 }).toBe(2);
         exchange.close();
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 300);
+        });
         expect(timers()).toBe(before);
       },
     );
@@ -2412,7 +2424,9 @@ describe('client protocol listener', () => {
         maximumWaitMs: 50,
         handlerDeadlineMs: 1100,
         ceremony: async (request) => {
-          await new Promise((resolve) => setTimeout(resolve, 1500));
+          await new Promise((resolve) => {
+            setTimeout(resolve, 1500);
+          });
           finished.count += 1;
           return { kind: 'ceremony-result', method: request.method, payload: {} };
         },
@@ -2422,7 +2436,9 @@ describe('client protocol listener', () => {
         exchange.write(ceremonyRequest());
         await expect(exchange.statuses(1, 2000)).resolves.toEqual([503]);
         expect(finished.count).toBe(0);
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 500);
+        });
         expect(finished.count).toBe(1);
         exchange.write(
           [
@@ -2812,7 +2828,9 @@ describe('installation-authenticated TLS local IPC listener', () => {
           });
         } catch (cause) {
           if (cause instanceof LocalIpcStartupOccupied || cause instanceof LocalIpcSocketOccupied) {
-            await new Promise((resolve) => setTimeout(resolve, 1));
+            await new Promise((resolve) => {
+              setTimeout(resolve, 1);
+            });
             continue;
           }
           throw cause;
@@ -2894,7 +2912,9 @@ describe('installation-authenticated TLS local IPC listener', () => {
       await expect(client.capabilities()).rejects.toMatchObject({
         code: 'INSTALLATION_IDENTITY_MISMATCH',
       });
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 10);
+      });
       expect(applicationBytes).toBe(0);
     } finally {
       await new Promise<void>((resolve, reject) => {
@@ -2991,7 +3011,9 @@ describe('client protocol listener handling time over pinned TLS', () => {
   const slowCeremony =
     (milliseconds: number, finished: { count: number }) =>
     async (request: { readonly method: string }) => {
-      await new Promise((resolve) => setTimeout(resolve, milliseconds));
+      await new Promise((resolve) => {
+        setTimeout(resolve, milliseconds);
+      });
       finished.count += 1;
       return {
         kind: 'ceremony-result' as const,
@@ -3272,7 +3294,9 @@ describe('client protocol listener answers after the invocation handler ran', ()
       failure: 'the handler passes the handler deadline',
       overrides: { requestTimeoutMs: 100, maximumWaitMs: 50, handlerDeadlineMs: 300 },
       invoke: async () => {
-        await new Promise((resolve) => setTimeout(resolve, 800));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 800);
+        });
         return invocationResult({});
       },
     },
