@@ -253,7 +253,7 @@ describe('integration: the process-signal-policy owners list', () => {
 const exitedPidRule = 'process-signal-policy(exited-pid)';
 const exitedPidHits = (output: string): number => output.split(exitedPidRule).length - 1;
 
-describe('integration: a pid read from a process spawnSync already waited for is refused', () => {
+describe('integration: a pid of a process that spawnSync, execFileSync or execSync already waited for is refused', () => {
   it.each([
     [
       'a pid read from the spawnSync result',
@@ -286,6 +286,26 @@ describe('integration: a pid read from a process spawnSync already waited for is
     [
       'a pid printed by a shell that spawnSync waited for',
       "import { spawnSync } from 'node:child_process';\nexport const pid = Number(spawnSync('sh', ['-c', 'echo $$']).stdout);",
+    ],
+    [
+      'a pid printed by a background job of a shell that spawnSync waited for',
+      "import { spawnSync } from 'node:child_process';\nexport const pid = Number(spawnSync('sh', ['-c', 'true & echo $!']).stdout);",
+    ],
+    [
+      'a pid printed by a node process that execFileSync waited for',
+      "import { execFileSync } from 'node:child_process';\nexport const pid = Number(execFileSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']));",
+    ],
+    [
+      'a pid printed by a shell that execSync waited for',
+      "import { execSync } from 'node:child_process';\nexport const pid = Number(execSync('echo $$'));",
+    ],
+    [
+      'a pid printed by a script held in a const array',
+      "import { spawnSync } from 'node:child_process';\nconst script = ['-e', 'process.stdout.write(String(process.pid))'];\nexport const pid = Number(spawnSync(process.execPath, script).stdout);",
+    ],
+    [
+      'a pid printed by a script sent on stdin',
+      "import { spawnSync } from 'node:child_process';\nexport const pid = Number(spawnSync('sh', { input: 'echo $$' }).stdout);",
     ],
     [
       'a pid read from a namespace spawnSync result',

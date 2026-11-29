@@ -15,10 +15,11 @@ export const runningProcess = (): RunningProcess => {
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1_000_000)'], {
     stdio: 'ignore',
   });
-  const recorded = child.pid === undefined ? undefined : recordProcess(child.pid);
+  if (child.pid === undefined) throw new Error('the test process did not start');
+  const recorded = recordProcess(child.pid);
   if (recorded === undefined) {
     child.kill('SIGKILL');
-    throw new Error('the holder process could not be recorded from /proc');
+    throw new Error('the test process could not be recorded from /proc');
   }
   return { child, recorded };
 };
