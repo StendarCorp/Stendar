@@ -49,10 +49,7 @@ const literalText = (node: ts.Node | undefined): string | undefined =>
     ? node.text
     : undefined;
 
-const isArgument = (node: ts.Node): boolean =>
-  ts.isArrayLiteralExpression(node.parent) ||
-  ((ts.isCallExpression(node.parent) || ts.isNewExpression(node.parent)) &&
-    (node.parent.arguments ?? []).some((argument) => argument === node));
+const isArrayElement = (node: ts.Node): boolean => ts.isArrayLiteralExpression(node.parent);
 
 const noLaunch: LaunchFacts = { specifiers: [], launchesDirectly: false };
 
@@ -91,7 +88,7 @@ const launchFactsOf = (file: string, source: string): LaunchFacts => {
       }
     }
     const text = literalText(node);
-    if (text !== undefined && isHeadlessArgument(text) && isArgument(node)) headless = true;
+    if (text !== undefined && isHeadlessArgument(text) && isArrayElement(node)) headless = true;
     ts.forEachChild(node, read);
   };
   read(parsed);
@@ -109,8 +106,12 @@ const resolvedLocal = (
   const candidates = [
     target,
     target.replace(/\.([cm]?)js(x?)$/u, '.$1ts$2'),
+    target.replace(/\.js$/u, '.tsx'),
     `${target}.ts`,
+    `${target}.tsx`,
     `${target}/index.ts`,
+    `${target}/index.tsx`,
+    `${target}/index.js`,
   ];
   if (candidates.includes(sharedChromeLauncher)) return sharedChromeLauncher;
   return candidates.find((candidate) => tracked.has(candidate));
@@ -126,7 +127,7 @@ const browserLaunchFinder = (repoRoot: string, trackedFiles: readonly string[]) 
     facts.set(file, read);
     return read;
   };
-  const launching = new Set<string>();
+  const launching = new Set<string>([sharedChromeLauncher]);
   const launches = (file: string): boolean => {
     const seen = new Set([file]);
     const pending = [file];
@@ -139,7 +140,6 @@ const browserLaunchFinder = (repoRoot: string, trackedFiles: readonly string[]) 
       }
       for (const specifier of specifiers) {
         const local = resolvedLocal(current, specifier, tracked);
-        if (local === sharedChromeLauncher && !tracked.has(local)) launching.add(local);
         if (local === undefined || seen.has(local)) continue;
         seen.add(local);
         pending.push(local);
@@ -174,7 +174,8 @@ const literalMilliseconds = (node: ts.Node): number | undefined =>
   ts.isNumericLiteral(node) ? Number(node.text.replaceAll('_', '')) : undefined;
 
 const declaredTimeouts = (file: string, source: string): number[] => {
-  const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const parsed = parseScript(file, source);
+  if (parsed === undefined) return [];
   const declared: number[] = [];
   const read = (node: ts.Node): void => {
     if (ts.isCallExpression(node) && timeoutHolders.has(calledName(node.expression) ?? '')) {

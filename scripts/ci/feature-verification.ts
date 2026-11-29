@@ -5,7 +5,7 @@ import { Schema } from 'effect';
 import ts from 'typescript';
 
 import { contains, modulesPath, parseModules } from './modules.ts';
-import { parseScript, scriptKindOf } from './typescript-source.ts';
+import { parseScript } from './typescript-source.ts';
 
 const policySchema = Schema.Struct({
   featureMapRoot: Schema.String,
@@ -245,7 +245,7 @@ function interfacesAt(
 ): Map<string, InterfaceSurface> {
   const interfaces = new Map<string, InterfaceSurface>();
   for (const path of paths) {
-    if (!isProductSource(path) || scriptKindOf(path) === undefined) continue;
+    if (!isProductSource(path)) continue;
     const surface = surfaces.find(({ roots }) => roots.some((root) => contains(root, path)));
     if (surface === undefined) continue;
     interfaces.set(path, {

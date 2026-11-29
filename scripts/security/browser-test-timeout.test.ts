@@ -167,6 +167,7 @@ describe('browser', () => {
           '// chromium.launch();',
           'export const kind = chromium.name();',
           "export const isHeadless = (argument: string) => argument === '--headless';",
+          "export const isNewHeadless = (argument: string) => argument.startsWith('--headless=');",
           '',
         ].join('\n'),
         'apps/page/vitest.config.ts': config("environment: 'node'"),
@@ -174,6 +175,21 @@ describe('browser', () => {
     );
 
     expect(checked).toBe(0);
+  });
+
+  it('counts an import of the shared Chrome launcher as a launch whatever the launcher spells out', async () => {
+    const { issues } = await browserTestTimeoutIssues(
+      fixture({
+        [sharedChromeLauncher]: 'export const openChromePage = () => undefined;\n',
+        'apps/page/package.json': '{"name":"page"}',
+        'apps/page/tests/browser.test.ts': sharedLauncherImport,
+        'apps/page/vitest.config.ts': config("environment: 'node'"),
+      }),
+    );
+
+    expect(issues).toContain(
+      `apps/page/tests/browser.test.ts launches a browser, so apps/page/vitest.config.ts must set test.testTimeout instead of relying on Vitest's 5000 ms default; set it to ${minimumBrowserTestTimeout}.`,
+    );
   });
 
   it('reads a wide web of shared helpers that never launch a browser once per file rather than once per path', async () => {
