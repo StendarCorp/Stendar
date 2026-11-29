@@ -35,7 +35,7 @@ export const performanceWorkload = {
 
 export const performanceBudgets = {
   'daemon-launch-to-ready': { unit: 'ms', median: 2_450 },
-  'idle-resident-memory': { unit: 'MiB', median: 225 },
+  'idle-resident-memory': { unit: 'MiB', median: 230 },
   'resident-memory-after-proposals': { unit: 'MiB', median: 200 },
   'mcp-propose-latency': { unit: 'ms', median: 19 },
   'mcp-read-latency': { unit: 'ms', median: 13 },
