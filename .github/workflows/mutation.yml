@@ -15,11 +15,39 @@ concurrency:
 
 jobs:
   mutation-baseline:
-    name: Mutation baseline for limits, reservations, and policy
+    name: Mutation baseline for the ${{ matrix.slice }} slice
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.job-minutes }}
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - slice: kernel
+            run-minutes: 15
+            job-minutes: 30
+          - slice: exchange-evidence
+            run-minutes: 15
+            job-minutes: 30
+          - slice: listener
+            run-minutes: 120
+            job-minutes: 140
+          - slice: cli-consent-views
+            run-minutes: 150
+            job-minutes: 180
+          - slice: cli-secret-input-1
+            run-minutes: 300
+            job-minutes: 330
+          - slice: cli-secret-input-2
+            run-minutes: 300
+            job-minutes: 330
+          - slice: cli-secret-input-3
+            run-minutes: 300
+            job-minutes: 330
+          - slice: cli-secret-input-4
+            run-minutes: 300
+            job-minutes: 330
     steps:
       - name: Start the job clock
         run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
@@ -60,12 +88,13 @@ jobs:
         run: corepack pnpm install --frozen-lockfile
 
       - name: Build the packages the slice tests load
-        run: corepack pnpm turbo build --filter=local-runtime...
+        run: corepack pnpm turbo build --filter=local-runtime... --filter=@stendar/cli... --filter=@stendar/feature-exchange...
 
       - name: Run the mutation baseline
         id: mutation
-        timeout-minutes: 15
+        timeout-minutes: ${{ matrix.run-minutes }}
         env:
+          STENDAR_MUTATION_SLICE: ${{ matrix.slice }}
           STENDAR_MUTATION_REPORT_DIR: ${{ runner.temp }}/mutation-baseline
         run: corepack pnpm mutation:baseline
 
@@ -73,10 +102,10 @@ jobs:
         if: ${{ !cancelled() && (steps.mutation.outcome == 'success' || steps.mutation.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: mutation-baseline
+          name: mutation-baseline-${{ matrix.slice }}
           path: ${{ runner.temp }}/mutation-baseline/
           if-no-files-found: error
           retention-days: 30
 
       - name: Check the job stayed inside its time budget
-        run: node scripts/ci/job-time-budget.ts 30
+        run: node scripts/ci/job-time-budget.ts ${{ matrix.job-minutes }}

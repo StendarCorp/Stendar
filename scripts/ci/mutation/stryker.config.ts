@@ -1,23 +1,23 @@
-const reportDirectory = process.env.STENDAR_MUTATION_REPORT_DIR ?? 'reports/mutation';
+import { selectedMutationSlice } from './slices.ts';
+
+const { name, slice } = selectedMutationSlice();
+const reportDirectory = process.env.STENDAR_MUTATION_REPORT_DIR ?? `reports/mutation/${name}`;
 
 export default {
   testRunner: 'vitest',
   plugins: ['@stryker-mutator/vitest-runner'],
   vitest: {
     configFile: 'scripts/ci/mutation/vitest.config.ts',
+    pool: 'forks',
     related: false,
   },
-  mutate: [
-    'control/src/authority/policy/index.ts',
-    'control/src/authority/reservations/index.ts',
-    'control/src/authority/reservations/assembly.ts',
-    'control/src/authority/capability-controls/index.ts',
-  ],
+  mutate: [...slice.mutate],
   ignorePatterns: ['/archive', '/docs', '/reports', '/.turbo', '/.claude/skills'],
   coverageAnalysis: 'perTest',
   ignoreStatic: true,
   concurrency: 2,
   timeoutMS: 30000,
+  dryRunTimeoutMinutes: slice.dryRunMinutes,
   reporters: ['clear-text', 'progress', 'json', 'html'],
   jsonReporter: { fileName: `${reportDirectory}/mutation.json` },
   htmlReporter: { fileName: `${reportDirectory}/mutation.html` },

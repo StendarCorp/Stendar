@@ -8,6 +8,7 @@ import { assert, describe, expect, it } from 'vitest';
 
 import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
 import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/repository-facts.ts';
+import { mutationSlices } from '../../scripts/ci/mutation/slices.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
 import { matching } from '../matchers.js';
 
@@ -543,17 +544,35 @@ describe('workflow security and required CI contracts', () => {
     }
   });
 
-  it('runs the mutation baseline weekly and by dispatch in its own workflow, never in CI, within fifteen minutes', () => {
+  it('runs every mutation slice weekly and by dispatch in its own workflow, never in CI, each inside a step limit below its job limit', () => {
     const mutation = load(workflow('mutation.yml')) as {
       on: Record<string, unknown>;
-      jobs: Record<string, { steps: WorkflowStep[] }>;
+      jobs: Record<
+        string,
+        {
+          strategy: {
+            matrix: {
+              include: { slice: string; 'run-minutes': number; 'job-minutes': number }[];
+            };
+          };
+          steps: WorkflowStep[];
+        }
+      >;
     };
-    const steps = mutation.jobs['mutation-baseline']!.steps;
-    const run = steps.find((step) => step.run === 'corepack pnpm mutation:baseline');
+    const job = mutation.jobs['mutation-baseline']!;
+    const run = job.steps.find((step) => step.run === 'corepack pnpm mutation:baseline');
+    const slices = job.strategy.matrix.include;
 
     expect(Object.keys(mutation.on).sort()).toEqual(['schedule', 'workflow_dispatch']);
     expect(mutation.on.schedule).toEqual([{ cron: '41 4 * * 1' }]);
-    expect(run?.['timeout-minutes']).toBe(15);
+    expect(slices.map((entry) => entry.slice).sort()).toEqual(Object.keys(mutationSlices).sort());
+    expect(
+      slices.filter(
+        (entry) => !(entry['run-minutes'] > 0 && entry['run-minutes'] < entry['job-minutes']),
+      ),
+    ).toEqual([]);
+    expect(run?.env?.STENDAR_MUTATION_SLICE).toBe('${{ matrix.slice }}');
+    expect(String(run?.['timeout-minutes'])).toBe('${{ matrix.run-minutes }}');
     expect(workflow('ci.yml')).not.toContain('mutation:baseline');
   });
 
