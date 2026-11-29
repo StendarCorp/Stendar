@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import { execFileSync } from 'node:child_process';
 import { createHash, createPublicKey, generateKeyPairSync, X509Certificate } from 'node:crypto';
 import {
   existsSync,
@@ -14,6 +15,7 @@ import { connect as connectTls } from 'node:tls';
 import { build } from 'esbuild';
 import { Cause, Effect, Exit, Fiber } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL } from '@stendar/client-protocol';
 import { defineOperation } from '@stendar/control/contracts';
 import {
@@ -285,6 +287,39 @@ const daemonLogContexts = async (
 const idDigits = (digit: string): string => digit.repeat(32);
 
 describe('production composition root', () => {
+  it('a process that has built the daemon program keeps its JavaScript heap within 100 MB of its live data under sustained allocation churn', () => {
+    const daemonUrl = new URL('../../src/composition/daemon.ts', import.meta.url).href;
+    const output = execFileSync(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        '--expose-gc',
+        '--input-type=module',
+        '--eval',
+        `
+          const { productionDaemonProgram } = await import(${JSON.stringify(daemonUrl)});
+          productionDaemonProgram();
+          const recent = Array.from({ length: 64 }, () => null);
+          globalThis.gc();
+          const live = process.memoryUsage().heapUsed;
+          let peak = live;
+          for (let round = 0; round < 3_000; round += 1) {
+            recent[round % recent.length] = Array.from({ length: 2_000 }, (_, index) => ({ index, name: 'row-' + round + '-' + index }));
+            peak = Math.max(peak, process.memoryUsage().heapUsed);
+          }
+          process.stdout.write(JSON.stringify({ live, peak }));
+        `,
+      ],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 },
+    );
+    const { live, peak } = z
+      .object({ live: z.number(), peak: z.number() })
+      .parse(JSON.parse(output));
+
+    expect(peak - live).toBeLessThan(100 * 1024 * 1024);
+  }, 90_000);
+
   it('locates the same installation paths as the client and ignores a daemon token', () => {
     const home = '/home/stendar';
     const env: NodeJS.ProcessEnv = {
