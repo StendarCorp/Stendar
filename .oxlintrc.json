@@ -746,6 +746,7 @@
           }
         ],
         "logging-policy/no-global-console": "off",
+        "logging-policy/production-log-adapter": "error",
         "input-policy/bounded-regex-repeat": "off",
         "vitest/no-conditional-in-test": "off",
         "vitest/no-standalone-expect": "off",
@@ -1029,6 +1030,27 @@
           }
         ]
       }
+    },
+    {
+      "files": ["interfaces/cli/tests/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["**/client-protocol-listener.js", "**/client-protocol-listener"],
+                "importNames": ["createTlsLocalIpcClientProtocolListener"],
+                "message": "Start a CLI test listener with fixtureListener from tests/owned-human-harness.ts, which describes a published operation only with the answer its real registration gives."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["interfaces/cli/tests/owned-human-harness.ts"],
+      "rules": { "no-restricted-imports": "off" }
     },
     {
       "files": [

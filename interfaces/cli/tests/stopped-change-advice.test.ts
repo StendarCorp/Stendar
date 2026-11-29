@@ -3,17 +3,13 @@ import { closeSync, openSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  OperationReferenceSchema,
-  TraceCorrelationSchema,
-} from '@stendar/control/contracts/domain-envelopes';
-import { createTlsLocalIpcClientProtocolListener } from '../../../apps/local-runtime/src/adapters/client-protocol-listener.js';
+import { TraceCorrelationSchema } from '@stendar/control/contracts/domain-envelopes';
 import { runIntegrationArgv } from '../src/integration/index.js';
 import {
   digest,
+  fixtureListener,
   humanSessionFixture,
   layout,
-  lifecycle,
   listenerOptions,
   secretStdin,
   streams,
@@ -50,25 +46,9 @@ describe('a registered command that a second stop signal cuts off after it sent 
     await writeTrust(paths.config, identity);
     await writeEnrollmentRecord(paths.config);
     const human = humanSessionFixture();
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...listenerOptions({
         ...human.options,
-        describe: (operationId) => ({
-          contract: OperationReferenceSchema.parse({
-            revision: 'operation-reference.v1',
-            kind: 'operation-reference',
-            operationId,
-            contractVersion: 1,
-            inputDigest: digest,
-            outputDigest: digest,
-            contractDigest: digest,
-          }),
-          artifact: {
-            name: operationId,
-            stateEffect: { kind: operationId === 'authority.policy.read' ? 'read' : 'mutation' },
-            lifecycle: lifecycle({ kind: 'not-applicable' }),
-          },
-        }),
         invoke: async (request) => {
           if (request.operation.operationId !== 'authority.policy.read') {
             process.emit('SIGTERM', 'SIGTERM');
@@ -121,17 +101,6 @@ describe('a registered command that a second stop signal cuts off after it sent 
 const requestId = `ccr_${'1'.repeat(32)}`;
 const enrollmentId = `cer_${'f'.repeat(32)}`;
 const credentialId = `ncr_${'7'.repeat(32)}`;
-
-const contractFor = (operationId: string) =>
-  OperationReferenceSchema.parse({
-    revision: 'operation-reference.v1',
-    kind: 'operation-reference',
-    operationId,
-    contractVersion: 1,
-    inputDigest: digest,
-    outputDigest: digest,
-    contractDigest: digest,
-  });
 
 const answers: Readonly<Record<string, unknown>> = {
   'authority.control-change.create': {
@@ -186,20 +155,22 @@ const runUntil = async (input: {
   await writeEnrollmentRecord(paths.config);
   const human = humanSessionFixture();
   const opened: number[] = [];
-  const listener = await createTlsLocalIpcClientProtocolListener({
+  let stepKey: string | undefined;
+  const listener = await fixtureListener({
     ...listenerOptions({
       ...human.options,
-      describe: (operationId) => ({
-        contract: contractFor(operationId),
-        artifact: {
-          name: operationId,
-          stateEffect: { kind: 'mutation' },
-          lifecycle: lifecycle({ kind: 'not-applicable' }),
-        },
-      }),
       invoke: async (request) => {
         const operationId = request.operation.operationId;
         if (operationId === input.step) {
+          const sent = request.input;
+          if (
+            typeof sent === 'object' &&
+            sent !== null &&
+            'idempotencyKey' in sent &&
+            typeof sent.idempotencyKey === 'string'
+          ) {
+            stepKey = sent.idempotencyKey;
+          }
           if (input.ending === 'lost') throw new Error('fixture handler failed after it ran');
           process.emit('SIGTERM', 'SIGTERM');
           process.emit('SIGINT', 'SIGINT');
@@ -241,7 +212,7 @@ const runUntil = async (input: {
     await rm(paths.root, { recursive: true, force: true });
     vi.restoreAllMocks();
   }
-  return { ...captured.text(), code: input.ending === 'stopped' ? exits[0] : code };
+  return { ...captured.text(), code: input.ending === 'stopped' ? exits[0] : code, stepKey };
 };
 
 const uncertainLead = /^.*?, so the change (?:may still complete|may have taken effect)\. /mu;
@@ -251,6 +222,11 @@ const adviceOf = (stderr: string): readonly string[] =>
     .split('\n')
     .filter((line) => uncertainLead.test(line))
     .map((line) => line.replace(uncertainLead, ''));
+
+const keyNamed = (advice: readonly string[], stepKey: string | undefined): readonly string[] =>
+  stepKey === undefined
+    ? advice
+    : advice.map((line) => line.replaceAll(stepKey, '<the key this run sent>'));
 
 const resultRequestIds = (stdout: string): readonly unknown[] =>
   stdout
@@ -344,11 +320,11 @@ describe('a registered command that a second stop signal cuts off at a later cha
       expect(adviceOf(lost.err)[0]).toContain(names);
       expect({
         code: stopped.code,
-        advice: adviceOf(stopped.err),
+        advice: keyNamed(adviceOf(stopped.err), stopped.stepKey),
         requestId: resultRequestIds(stopped.out),
       }).toEqual({
         code: 143,
-        advice: adviceOf(lost.err),
+        advice: keyNamed(adviceOf(lost.err), lost.stepKey),
         requestId: resultRequestIds(lost.out),
       });
     },

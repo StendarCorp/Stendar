@@ -11,7 +11,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { createSecureContext } from 'node:tls';
+import { isDeepStrictEqual } from 'node:util';
 import { Effect } from 'effect';
+import { expect } from 'vitest';
 import {
   authenticationChallengeSigningBytes,
   sessionProofSigningBytes,
@@ -21,6 +23,12 @@ import {
   OperationReferenceSchema,
   TraceCorrelationSchema,
 } from '@stendar/control/contracts/domain-envelopes';
+import { DAEMON_CLIENT_PROTOCOL_LIMITS } from '../../../apps/local-runtime/src/composition/daemon.js';
+import {
+  publishedExecution,
+  publishedOperation,
+  publishedOperationIds,
+} from '../../../apps/local-runtime/tests/fixtures/redesign/published-operations.js';
 import { encodeInstallationCertificate } from '../../../apps/local-runtime/src/adapters/installation-certificate.js';
 import {
   createTlsLocalIpcClientProtocolListener,
@@ -114,8 +122,8 @@ export const listenerOptions = (
       : undefined,
   protocolMajor: 1,
   catalogRevision: 'catalog_cli_fixture',
-  requestBytes: 8192,
-  responseBytes: 8192,
+  requestBytes: DAEMON_CLIENT_PROTOCOL_LIMITS.requestBytes,
+  responseBytes: DAEMON_CLIENT_PROTOCOL_LIMITS.responseBytes,
   maximumWaitMs: 5000,
   facilities: ['describe', 'invoke', 'query', 'recover', 'wait', 'ceremony'],
   ceremonyMethods: [
@@ -128,19 +136,22 @@ export const listenerOptions = (
     method: request.method,
     payload: request.payload,
   }),
-  describe: () => ({
-    contract: OperationReferenceSchema.parse({
-      revision: 'operation-reference.v1',
-      kind: 'operation-reference',
-      operationId: 'fixture.account.read',
-      contractVersion: 1,
-      inputDigest: digest,
-      outputDigest: digest,
-      contractDigest: digest,
-    }),
-    artifact: { name: 'fixture' },
-  }),
-  invocationExecutionShape: () => 'immediate',
+  describe: (operationId) =>
+    publishedOperationIds.includes(operationId)
+      ? publishedOperation(operationId)
+      : {
+          contract: OperationReferenceSchema.parse({
+            revision: 'operation-reference.v1',
+            kind: 'operation-reference',
+            operationId: 'fixture.account.read',
+            contractVersion: 1,
+            inputDigest: digest,
+            outputDigest: digest,
+            contractDigest: digest,
+          }),
+          artifact: { name: 'fixture' },
+        },
+  invocationExecutionShape: (operation) => publishedExecution(operation.operationId) ?? 'immediate',
   invoke: async (request) => ({
     revision: 'normalized-invocation-result.v1',
     kind: 'normalized-result',
@@ -176,6 +187,44 @@ export const listenerOptions = (
   rateLimitWindowMs: 1000,
   ...overrides,
 });
+
+type FixtureListenerOptions = Parameters<typeof createTlsLocalIpcClientProtocolListener>[0];
+
+const refuseInTheRunningTest = (refusal: string): never => {
+  expect.soft(undefined, refusal).toBeDefined();
+  throw new Error(refusal);
+};
+
+export const describedAsPublished =
+  (
+    describe: ClientProtocolListenerOptions['describe'],
+    refuse: (refusal: string) => never = refuseInTheRunningTest,
+  ): ClientProtocolListenerOptions['describe'] =>
+  (operationId, caller) => {
+    const answer = describe(operationId, caller);
+    if (answer === undefined) return answer;
+    for (const named of new Set([operationId, answer.contract.operationId])) {
+      if (!publishedOperationIds.includes(named)) continue;
+      const published = publishedOperation(named);
+      if (
+        !isDeepStrictEqual(answer.contract, published.contract) ||
+        !isDeepStrictEqual(answer.artifact, published.artifact)
+      ) {
+        refuse(
+          `the fixture listener describes the published operation ${named} with a hand-written answer; describe it with publishedOperation`,
+        );
+      }
+    }
+    return answer;
+  };
+
+export const fixtureListener = (options: FixtureListenerOptions) =>
+  createTlsLocalIpcClientProtocolListener({
+    ...options,
+    describe: describedAsPublished(options.describe),
+  });
+
+export type { ClientProtocolListenerOptions };
 
 export const humanSessionFixture = (endSession: () => Promise<void> = async () => undefined) => {
   const publicKeys: Buffer[] = [];
@@ -391,7 +440,7 @@ export const exerciseOwnedHumanCommand = async <A, E>(input: {
   const human = humanSessionFixture(input.endSession);
   const borrowedSession = `hse_${'01'.repeat(16)}`;
   human.sessions.add(borrowedSession);
-  const listener = await createTlsLocalIpcClientProtocolListener({
+  const listener = await fixtureListener({
     ...listenerOptions({ ...input.listener, ...human.options }),
     socketPath: paths.socketPath,
     secureContext: identity.secureContext,

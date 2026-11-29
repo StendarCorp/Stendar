@@ -9,4 +9,4 @@ export {
   type TrustedProxyRange,
 } from './config.js';
 export { PAGE_CONTENT_SECURITY_POLICY } from './page.js';
-export { startRelay, type RunningRelay } from './relay.js';
+export { relayLogger, startRelay, type RunningRelay } from './relay.js';

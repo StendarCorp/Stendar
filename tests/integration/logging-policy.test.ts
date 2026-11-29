@@ -92,3 +92,63 @@ describe('integration: product logging through root lint', () => {
     expect(result.status, result.output).toBe(0);
   });
 });
+
+describe('integration: test log assertions through the production adapter', () => {
+  const testFixture = (source: string) => lintFixture(source, 'control/tests', 'records.test.ts');
+
+  it.each([
+    [
+      'named Logger import',
+      "import { Logger } from 'effect'; export const r = Logger.make(() => {});",
+    ],
+    [
+      'namespace effect import',
+      "import * as E from 'effect'; export const r = E.Logger.make(() => {});",
+    ],
+    [
+      'Logger module namespace',
+      "import * as L from 'effect/Logger'; export const r = L.make(() => {});",
+    ],
+    ['Logger module named make', "import { make } from 'effect/Logger'; export const r = make;"],
+    [
+      'aliased Logger',
+      "import { Logger } from 'effect'; const L = Logger; export const r = L.make(() => {});",
+    ],
+    [
+      'Logger destructured from the effect namespace',
+      "import * as E from 'effect'; const { Logger } = E; export const r = Logger.make(() => {});",
+    ],
+    [
+      'dynamic Logger module import',
+      "export const r = async () => (await import('effect/Logger')).make(() => {});",
+    ],
+    [
+      'dynamic effect import',
+      "export const r = async () => (await import('effect')).Logger.make(() => {});",
+    ],
+    ['required Logger module', "export const r = require('effect/Logger').make(() => {});"],
+    [
+      'destructured make',
+      "import { Logger } from 'effect'; const { make } = Logger; export const r = make;",
+    ],
+  ])('rejects a test logger built with %s', (_name, source) => {
+    const result = testFixture(source);
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain('production-log-adapter');
+  });
+
+  it('accepts a test that records logs through the production diagnostic logger', () => {
+    const result = testFixture(
+      "import { Logger } from 'effect'; import { disclosureDiagnosticLogger } from '@stendar/control/contracts/assembly'; export const r = Logger.layer([disclosureDiagnosticLogger(() => {})]);",
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('accepts Logger.make in product source, where the production adapters live', () => {
+    const result = lintFixture(
+      "import { Logger } from 'effect'; export const r = Logger.make(() => {});",
+      'control/src',
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+});

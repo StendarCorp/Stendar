@@ -10,7 +10,10 @@ export type ReadEnding =
   | 'rejected'
   | 'bytes'
   | 'answered'
-  | 'declined';
+  | 'declined'
+  | 'available'
+  | 'line'
+  | 'secret';
 
 export interface TerminalRead {
   readonly ends: ReadEnding;
@@ -20,6 +23,14 @@ export interface TerminalRead {
 const answerAtPrompt: readonly TypedAnswer[] = [{ after: terminalReadPrompt, type: 'yes\r' }];
 
 export const terminalReads = {
+  'raw-terminal-available': { ends: 'available', typed: [] },
+  'unread-bytes-discarded': {
+    ends: 'cancelled',
+    typed: [{ after: terminalReadPrompt, type: 'yes\rleft over\r' }],
+  },
+  'controlling-terminal-line-answered': { ends: 'bytes', typed: answerAtPrompt },
+  'protected-prompt-answered': { ends: 'line', typed: answerAtPrompt },
+  'command-secret-answered': { ends: 'secret', typed: answerAtPrompt },
   'typed-ahead-drain': { ends: 'settled', typed: [] },
   'owned-chunk-abandoned': { ends: 'abandoned', typed: [] },
   'owned-line-abandoned': { ends: 'cancelled', typed: [] },

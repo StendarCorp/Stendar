@@ -29,10 +29,6 @@ import {
   OperationReferenceSchema,
   TraceCorrelationSchema,
 } from '@stendar/control/contracts/domain-envelopes';
-import {
-  createTlsLocalIpcClientProtocolListener,
-  type ClientProtocolListenerOptions,
-} from '../../../apps/local-runtime/src/adapters/client-protocol-listener.js';
 import { createCli } from '../src/cli.js';
 import {
   forbiddenSecretMessage,
@@ -85,7 +81,10 @@ import {
   layout,
   secretStdin,
   exerciseOwnedHumanCommand,
+  fixtureListener,
+  type ClientProtocolListenerOptions,
 } from './owned-human-harness.js';
+import { publishedOperation } from '../../../apps/local-runtime/tests/fixtures/redesign/published-operations.js';
 import { matching } from '../../../tests/matchers.js';
 import { cancelledSecretText } from './passphrase-terminal-harness.js';
 
@@ -355,7 +354,7 @@ describe('client protocol integration commands', () => {
     const identity = await tlsIdentity();
     const paths = await layout();
     await writeTrust(paths.config, identity);
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...listenerOptions(),
       socketPath: paths.socketPath,
       secureContext: identity.secureContext,
@@ -388,7 +387,7 @@ describe('client protocol integration commands', () => {
     const identity = await tlsIdentity();
     const paths = await layout();
     await writeTrust(paths.config, identity);
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...listenerOptions(),
       socketPath: paths.socketPath,
       secureContext: identity.secureContext,
@@ -427,7 +426,7 @@ describe('client protocol integration commands', () => {
     const paths = await layout();
     await writeTrust(paths.config, trusted);
     let observedRequests = 0;
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...listenerOptions({
         authenticate: () => {
           observedRequests += 1;
@@ -567,7 +566,7 @@ describe('client protocol integration commands', () => {
     const identity = await tlsIdentity();
     const paths = await layout();
     await writeTrust(paths.config, identity);
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...listenerOptions(),
       socketPath: paths.socketPath,
       secureContext: identity.secureContext,
@@ -593,7 +592,7 @@ describe('client protocol integration commands', () => {
     const seen: string[] = [];
     const paths = await layout();
     await writeTrust(paths.config, identity);
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...listenerOptions({
         authenticate: (credential) => {
           if (credential.kind !== 'non-human-credential') return undefined;
@@ -627,7 +626,7 @@ describe('client protocol integration commands', () => {
     await writeTrust(paths.config, identity);
     await writeEnrollmentRecord(paths.config);
     const methods: string[] = [];
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...listenerOptions({
         ceremony: async (request) => {
           methods.push(request.method);
@@ -1430,7 +1429,7 @@ describe('client protocol integration commands', () => {
     const paths = await layout();
     await writeTrust(paths.config, identity);
     await writeEnrollmentRecord(paths.config);
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...listenerOptions({
         ceremony: async (request) =>
           request.method === 'identity.authentication.begin'
@@ -1527,7 +1526,7 @@ describe('client protocol integration commands', () => {
     const identity = await tlsIdentity();
     const paths = await layout();
     await writeTrust(paths.config, identity);
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...listenerOptions({
         invoke: async (request) => ({
           revision: 'invocation-rejected.v1',
@@ -1601,7 +1600,7 @@ describe('client protocol integration commands', () => {
     const identity = await tlsIdentity();
     const paths = await layout();
     await writeTrust(paths.config, identity);
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...listenerOptions(),
       socketPath: paths.socketPath,
       secureContext: identity.secureContext,
@@ -1629,7 +1628,7 @@ describe('client protocol integration commands', () => {
     await writeTrust(paths.config, identity);
     await writeEnrollmentRecord(paths.config);
     const human = humanSessionFixture();
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...listenerOptions(human.options),
       socketPath: paths.socketPath,
       secureContext: identity.secureContext,
@@ -1666,7 +1665,7 @@ describe('client protocol integration commands', () => {
       }),
     );
     const human = humanSessionFixture();
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...listenerOptions({
         ...human.options,
         invoke: async () => ({
@@ -1714,7 +1713,7 @@ describe('client protocol integration commands', () => {
       throw new Error('human-passphrase cleanup-secret');
     });
     let invocations = 0;
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...listenerOptions({
         ...human.options,
         invoke: async () => {
@@ -1881,7 +1880,7 @@ describe('client protocol integration commands', () => {
     const paths = await layout();
     await writeTrust(paths.config, identity);
     const human = humanSessionFixture();
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...listenerOptions(human.options),
       socketPath: paths.socketPath,
       secureContext: identity.secureContext,
@@ -1946,7 +1945,7 @@ describe('client protocol integration commands', () => {
       }),
     );
     const invoked: string[] = [];
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...listenerOptions({
         ...humanSessionFixture().options,
         invoke: async (request) => {
@@ -2000,22 +1999,13 @@ describe('client protocol integration commands', () => {
       message: 'capability family actions is unavailable until M3',
     };
     const invoked: string[] = [];
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...listenerOptions({
         ...humanSessionFixture().options,
         describe: (operationId) =>
           operationId === 'action.read'
             ? {
-                contract: OperationReferenceSchema.parse({
-                  revision: 'operation-reference.v1',
-                  kind: 'operation-reference',
-                  operationId: 'action.read',
-                  contractVersion: 1,
-                  inputDigest: digest,
-                  outputDigest: digest,
-                  contractDigest: digest,
-                }),
-                artifact: {},
+                ...publishedOperation('action.read'),
                 availability: 'unavailable',
                 restoringUnit: 'M3',
                 blocker,
@@ -2110,21 +2100,9 @@ describe('client protocol integration commands', () => {
         state: 'rejected',
       }),
     };
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...listenerOptions({
         ...human.options,
-        describe: (operationId) => ({
-          contract: OperationReferenceSchema.parse({
-            revision: 'operation-reference.v1',
-            kind: 'operation-reference',
-            operationId,
-            contractVersion: 1,
-            inputDigest: digest,
-            outputDigest: digest,
-            contractDigest: digest,
-          }),
-          artifact: {},
-        }),
         invoke: async (request) => {
           const operationId = request.operation.operationId;
           invoked.push(operationId);
@@ -2196,7 +2174,7 @@ describe('client protocol integration commands', () => {
     await writeTrust(paths.config, identity);
     await writeEnrollmentRecord(paths.config);
     const publicKeys: Buffer[] = [];
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...listenerOptions({
         authenticate: (credential) =>
           credential.kind === 'human-session-proof' && credential.sessionId === 'pending'
@@ -2455,19 +2433,6 @@ describe('client protocol integration commands', () => {
       contractDigest: digest,
     });
 
-  const secretBearingDescription = (operationId: string) => ({
-    contract: operationReference(operationId),
-    artifact: {
-      inputSchema: {
-        type: 'object',
-        properties: {
-          keyName: { type: 'string' },
-          privateKeyPem: { type: 'string', writeOnly: true },
-        },
-      },
-    },
-  });
-
   const invokeArgv = ({
     operationId,
     inputText,
@@ -2509,7 +2474,7 @@ describe('client protocol integration commands', () => {
     const invoked: unknown[] = [];
     const queried: unknown[] = [];
     const base = listenerOptions({ ...(input.human ? human.options : {}), ...input.overrides });
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...base,
       describe: (...args) => {
         described.push(args);
@@ -2825,7 +2790,7 @@ describe('client protocol integration commands', () => {
         argv: invokeArgv({ operationId: fulfillOperationId, inputText: key.text, extra: login }),
         secret,
         human: login.length > 0,
-        overrides: { describe: () => secretBearingDescription(fulfillOperationId) },
+        overrides: { describe: () => publishedOperation(fulfillOperationId) },
       });
 
       expect(refused.code).toBe(2);
@@ -2858,7 +2823,7 @@ describe('client protocol integration commands', () => {
         ],
         secret,
         human: login.length > 0,
-        overrides: { describe: () => secretBearingDescription(fulfillOperationId) },
+        overrides: { describe: () => publishedOperation(fulfillOperationId) },
       });
 
       expect(refused.code).toBe(2);
@@ -3139,7 +3104,7 @@ const runAgainstFixture = async (
   const identity = await tlsIdentity();
   const paths = await layout();
   await writeTrust(paths.config, identity);
-  const listener = await createTlsLocalIpcClientProtocolListener({
+  const listener = await fixtureListener({
     ...listenerOptions(overrides),
     socketPath: paths.socketPath,
     secureContext: identity.secureContext,
@@ -3201,7 +3166,7 @@ describe('a secret descriptor number the caller did not open', () => {
     const human = humanSessionFixture();
     const methods: string[] = [];
     const base = listenerOptions(human.options);
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...base,
       ceremonyMethods: [...base.ceremonyMethods, 'identity.enrollment.begin'],
       ceremony: async (request, ...rest) => {
@@ -3408,33 +3373,6 @@ describe('curated invocations whose answer fails after the handler may have run'
 });
 
 describe('a create-and-accept command whose accept answer is lost while the accept still runs', () => {
-  const notApplicable = { kind: 'not-applicable' };
-  const artifacts: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
-    'authority.control-change.create': {
-      name: 'create',
-      stateEffect: { kind: 'inert-create' },
-      lifecycle: lifecycle({
-        kind: 'idempotency-binding',
-        binding: 'principal-operation-key',
-        mismatch: 'reject',
-      }),
-    },
-    'authority.decision.begin': {
-      name: 'begin',
-      stateEffect: { kind: 'mutation' },
-      lifecycle: lifecycle(notApplicable),
-    },
-    'authority.decision.accept': {
-      name: 'accept',
-      stateEffect: { kind: 'human-decision' },
-      lifecycle: lifecycle(notApplicable),
-    },
-    'authority.control-change.read': {
-      name: 'read',
-      stateEffect: { kind: 'read' },
-      lifecycle: lifecycle(notApplicable),
-    },
-  };
   const standingDocument = {
     subject: { principalKind: 'agent', principalId: 'agent-7' },
     workspaceId: 'ws-main',
@@ -3525,24 +3463,12 @@ describe('a create-and-accept command whose accept answer is lost while the acce
         proposal: proposals.get(id),
         assignment: { version: 1, assignedHumanId: 'human_test', humanAuthorityEpoch: 1 },
       });
-      const listener = await createTlsLocalIpcClientProtocolListener({
+      const listener = await fixtureListener({
         ...listenerOptions({
           ...human.options,
           requestTimeoutMs: 200,
           maximumWaitMs: 100,
           handlerDeadlineMs: 400,
-          describe: (operationId) => ({
-            contract: OperationReferenceSchema.parse({
-              revision: 'operation-reference.v1',
-              kind: 'operation-reference',
-              operationId,
-              contractVersion: 1,
-              inputDigest: digest,
-              outputDigest: digest,
-              contractDigest: digest,
-            }),
-            artifact: artifacts[operationId] ?? { name: 'unknown' },
-          }),
           invoke: async (request) => {
             const operationId = request.operation.operationId;
             const input = request.input as { readonly requestId?: unknown };
@@ -3677,31 +3603,6 @@ describe('a create-and-accept command whose accept answer is lost while the acce
 });
 
 describe('mcp setup and messaging telegram commands whose answer fails after the handler may have run', () => {
-  const notApplicable = { kind: 'not-applicable' };
-  const artifactFor = (operationId: string) =>
-    operationId === 'messaging.channels.read'
-      ? {
-          name: operationId,
-          stateEffect: { kind: 'read' },
-          lifecycle: lifecycle(notApplicable),
-        }
-      : operationId === 'authority.control-change.create'
-        ? {
-            name: operationId,
-            stateEffect: { kind: 'inert-create' },
-            lifecycle: lifecycle({
-              kind: 'idempotency-binding',
-              binding: 'principal-operation-key',
-              mismatch: 'reject',
-            }),
-          }
-        : {
-            name: operationId,
-            stateEffect: {
-              kind: operationId === 'authority.decision.accept' ? 'human-decision' : 'mutation',
-            },
-            lifecycle: lifecycle(notApplicable),
-          };
   const failures = [
     {
       failure: 'a handler throw',
@@ -3872,7 +3773,7 @@ describe('mcp setup and messaging telegram commands whose answer fails after the
           requestId: traceRequestId ?? 'req_missing',
         }),
       });
-      const listener = await createTlsLocalIpcClientProtocolListener({
+      const listener = await fixtureListener({
         ...listenerOptions({
           ...human.options,
           ceremonyMethods: [
@@ -3896,18 +3797,6 @@ describe('mcp setup and messaging telegram commands whose answer fails after the
           requestTimeoutMs: 200,
           maximumWaitMs: 100,
           handlerDeadlineMs: 400,
-          describe: (operationId) => ({
-            contract: OperationReferenceSchema.parse({
-              revision: 'operation-reference.v1',
-              kind: 'operation-reference',
-              operationId,
-              contractVersion: 1,
-              inputDigest: digest,
-              outputDigest: digest,
-              contractDigest: digest,
-            }),
-            artifact: artifactFor(operationId),
-          }),
           wait: async (request) => ({
             kind: 'record-changed',
             record: request.record,
@@ -4020,6 +3909,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       return false;
     }
   };
+  const invoked = publishedOperation('authority.capability-controls.narrow').contract;
   const registry: Readonly<Record<string, Classified>> = {
     quote: retired,
     balance: retired,
@@ -4447,20 +4337,24 @@ describe('every CLI command in the command registry, classified by what a lost a
     invoke: {
       ...fixed(
         'invoke',
-        'fixture.account.change',
+        invoked.operationId,
         '--input',
         '{}',
         '--contract-version',
-        '1',
+        String(invoked.contractVersion),
         '--input-digest',
-        digest,
+        invoked.inputDigest,
         '--output-digest',
-        digest,
+        invoked.outputDigest,
         '--contract-digest',
-        digest,
+        invoked.contractDigest,
+        '--idempotency-key',
+        'idem_invoke_fixture',
+        '--request-id',
+        'req_invoke_fixture',
         '--login',
       ),
-      told: 'Do not invoke fixture.account.change again to find out: if it took effect, a second invoke can make the change twice. Read the state that fixture.account.change changes, for example with an operation that stendar capabilities lists.',
+      told: `Do not invoke ${invoked.operationId} again to find out: if it took effect, a second invoke can make the change twice. Read the state that ${invoked.operationId} changes, for example with an operation that stendar capabilities lists.`,
     },
     query: read,
     'operation-recover': read,
@@ -4794,7 +4688,7 @@ describe('every CLI command in the command registry, classified by what a lost a
     'connections disconnect': { change: 'connections.disconnect' },
     'mcp setup': { change: 'authority.control-change.create' },
     'mcp remote add': { change: 'authority.control-change.create' },
-    invoke: { change: 'fixture.account.change' },
+    invoke: { change: invoked.operationId },
   };
   const leaves = (command: Command, prefix: readonly string[] = []): string[] =>
     command.commands.flatMap((child) => {
@@ -5053,16 +4947,13 @@ describe('every CLI command in the command registry, classified by what a lost a
     }
   });
 
-  const notApplicable = lifecycle({ kind: 'not-applicable' });
-  const recordedUnderKey = lifecycle({
-    kind: 'idempotency-binding',
-    binding: 'principal-operation-key',
-    mismatch: 'reject',
-  });
+  const commandsThatBeginADecisionFirst: readonly string[] = [
+    'requests decide',
+    'proposals decide',
+  ];
   const runFirstChange = async (input: {
     readonly argv: (root: string, opened: number[]) => Promise<readonly string[]>;
     readonly reads: Readonly<Record<string, unknown>>;
-    readonly changeLifecycle?: typeof notApplicable;
     readonly answerChange?: (operationId: string) => unknown;
     readonly followUp?: (stderr: string) => readonly string[];
     readonly onDescribe?: (operationId: string, proxy: FaultingProxy) => void;
@@ -5087,7 +4978,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       assert(listening.proxy !== undefined, 'the fault proxy is not listening');
       return listening.proxy;
     };
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...listenerOptions({
         ...human.options,
         ceremonyMethods: [
@@ -5134,25 +5025,7 @@ describe('every CLI command in the command registry, classified by what a lost a
         handlerDeadlineMs: 400,
         describe: (operationId) => {
           if (!(operationId in input.reads)) input.onDescribe?.(operationId, proxied());
-          return {
-            contract: OperationReferenceSchema.parse({
-              revision: 'operation-reference.v1',
-              kind: 'operation-reference',
-              operationId,
-              contractVersion: 1,
-              inputDigest: digest,
-              outputDigest: digest,
-              contractDigest: digest,
-            }),
-            artifact: {
-              name: operationId,
-              stateEffect: { kind: operationId in input.reads ? 'read' : 'mutation' },
-              lifecycle:
-                operationId in input.reads
-                  ? notApplicable
-                  : (input.changeLifecycle ?? notApplicable),
-            },
-          };
+          return publishedOperation(operationId);
         },
         invoke: async (request) => {
           const operationId = request.operation.operationId;
@@ -5221,25 +5094,8 @@ describe('every CLI command in the command registry, classified by what a lost a
     ).toEqual([]);
   };
 
-  it.each(
-    changes.flatMap((row) => [
-      ...failures.map((failure) => ({
-        ...row,
-        ...failure,
-        lifecycle: 'no recovery record',
-        changeLifecycle: notApplicable,
-      })),
-      ...failures
-        .filter((failure) => failure.code === 'CONNECTION_LOST')
-        .map((failure) => ({
-          ...row,
-          ...failure,
-          lifecycle: 'a recovery record under its key',
-          changeLifecycle: recordedUnderKey,
-        })),
-    ]),
-  )(
-    '$command reports a $code on $change, its first daemon change after the reads it needs, when that change has $lifecycle, through the shared outcome-unknown report with no advice to repeat a change outside the repeats made by design, and exits 6',
+  it.each(changes.flatMap((row) => failures.map((failure) => ({ ...row, ...failure }))))(
+    '$command reports a $code on $change, its first daemon change after the reads it needs, through the shared outcome-unknown report with no advice to repeat a change outside the repeats made by design, and exits 6',
     async ({
       command,
       argv,
@@ -5251,12 +5107,10 @@ describe('every CLI command in the command registry, classified by what a lost a
       code,
       statement,
       fail,
-      changeLifecycle,
     }) => {
       const observed = await runFirstChange({
         argv,
         reads,
-        changeLifecycle,
         onChange: (_operationId, proxy) => fail(proxy),
       });
       const [first] = observed.changed;
@@ -5293,7 +5147,6 @@ describe('every CLI command in the command registry, classified by what a lost a
     const observed = await runFirstChange({
       argv,
       reads,
-      changeLifecycle: recordedUnderKey,
       onChange: (_operationId, proxy) => brokeAfterHandler('broken-record')(proxy),
       followUp: (stderr) => {
         const named = /stendar (operation-recover \S+ \S+ --login)/u.exec(stderr)?.[1];
@@ -5499,7 +5352,7 @@ describe('every CLI command in the command registry, classified by what a lost a
     ),
   )(
     '$command reports a failed lookup of its first change before sending it as a failure that changed nothing, never as an outcome-unknown change',
-    async ({ argv, change, reads }) => {
+    async ({ command, argv, change, reads }) => {
       const observed = await runFirstChange({
         argv,
         reads,
@@ -5508,11 +5361,12 @@ describe('every CLI command in the command registry, classified by what a lost a
         },
         onChange: handlerThrew,
       });
+      const changedEarlier = commandsThatBeginADecisionFirst.includes(command);
 
       expect(observed.changed).not.toContain(change);
       expect(observed.code, observed.err).toBe(3);
       expect(observed.err).toContain(
-        'Stendar could not look up this step before sending it, so the request was not sent, and it changed nothing.',
+        `Stendar could not look up this step before sending it, so the request was not sent, and ${changedEarlier ? 'this step changed nothing' : 'it changed nothing'}.`,
       );
       expect(observed.out).not.toContain('outcome-unknown');
       expect(observed.err).not.toContain('may still complete');
@@ -5665,12 +5519,26 @@ describe('every CLI command in the command registry, classified by what a lost a
   );
 
   it('invoke of a read reports a connection that breaks after the read ran as a lost connection with no outcome-unknown, and exits 4', async () => {
-    const { argv, change } = callerRow('invoke');
+    const read = publishedOperation('authority.policy.read').contract;
     const observed = await runFirstChange({
-      argv,
-      reads: { [change]: {} },
+      argv: async () => [
+        'invoke',
+        read.operationId,
+        '--input',
+        '{}',
+        '--contract-version',
+        String(read.contractVersion),
+        '--input-digest',
+        read.inputDigest,
+        '--output-digest',
+        read.outputDigest,
+        '--contract-digest',
+        read.contractDigest,
+        '--login',
+      ],
+      reads: { [read.operationId]: {} },
       readFor: (operationId, _changed, proxy) => {
-        if (operationId !== change) return undefined;
+        if (operationId !== read.operationId) return undefined;
         proxy.breakLatest('broken-record');
         throw new Error('fixture read ran, and its connection then broke');
       },

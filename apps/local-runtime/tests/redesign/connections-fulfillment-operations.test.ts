@@ -3,8 +3,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
-import { Effect, Logger, References } from 'effect';
+import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
+import { daemonLogs } from './daemon-logs.js';
 import { z } from 'zod';
 import {
   AUDIT_PERSISTENCE_DEFINITIONS,
@@ -14,7 +15,6 @@ import {
 import type { ConnectorDefinition } from '@stendar/control/connectors';
 import type { OperationDefinition } from '@stendar/control/contracts';
 import {
-  DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION,
   makeOperationDispatcher,
   makeOperationRegistry,
   type OperationDispatcher,
@@ -24,6 +24,7 @@ import {
   OperationReferenceSchema,
   TraceCorrelationSchema,
   VerifiedPrincipalContextSchema,
+  type DisclosureDiagnostic,
   type InvocationDispatchResult,
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
@@ -174,7 +175,7 @@ interface Harness {
   readonly verifierCalls: VerifierCall[];
   readonly setVerifierOutcome: (outcome: EnrollmentVerification) => void;
   readonly logLines: string[];
-  readonly diagnostics: unknown[];
+  readonly diagnostics: readonly DisclosureDiagnostic[];
   readonly invoke: (
     principal: VerifiedPrincipalContext,
     operationId: string,
@@ -331,14 +332,8 @@ const withHarness = async <A>(operation: (harness: Harness) => Promise<A>): Prom
           ),
         });
         const logLines: string[] = [];
-        const diagnostics: unknown[] = [];
-        const recorder = Logger.make(({ message, fiber, cause }) => {
-          const annotations = fiber.getRef(References.CurrentLogAnnotations);
-          logLines.push(inspect({ message, annotations, cause }, { depth: null }));
-          if (Object.hasOwn(annotations, DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION)) {
-            diagnostics.push(annotations[DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION]);
-          }
-        });
+        const diagnostics: DisclosureDiagnostic[] = [];
+        const recorder = daemonLogs([], diagnostics, logLines).layer;
         let traceNumber = 0;
         const invoke: Harness['invoke'] = (principal, operationId, input) => {
           const contract = registry.describe(OperationIdSchema.parse(operationId)) ?? {
@@ -370,7 +365,7 @@ const withHarness = async <A>(operation: (harness: Harness) => Promise<A>): Prom
                   requestId: `request-fulfillment-${traceNumber}`,
                 }),
               })
-              .pipe(Effect.provide(Logger.layer([recorder]))),
+              .pipe(Effect.provide(recorder)),
           );
         };
         return yield* Effect.promise(() =>

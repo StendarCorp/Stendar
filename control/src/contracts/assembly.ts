@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Buffer } from 'node:buffer';
-import { Effect } from 'effect';
+import { Effect, Logger, References } from 'effect';
 import { z } from 'zod';
 import { canonicalJsonSha256, parseJsonAnySpelling } from './canonical-json.js';
 import {
@@ -56,6 +56,26 @@ import {
 import { defectOnRejection } from '../resources/rejection.js';
 
 export const DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION = 'stendar.disclosureDiagnostic';
+
+export type ReportedDisclosureDiagnostic =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'diagnostic'; readonly diagnostic: DisclosureDiagnostic }
+  | { readonly kind: 'invalid' };
+
+export const reportedDisclosureDiagnostic = (
+  annotations: Readonly<Record<string, unknown>>,
+): ReportedDisclosureDiagnostic => {
+  const reported = annotations[DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION];
+  if (reported === undefined) return { kind: 'absent' };
+  const parsed = DisclosureDiagnosticSchema.safeParse(reported);
+  return parsed.success ? { kind: 'diagnostic', diagnostic: parsed.data } : { kind: 'invalid' };
+};
+
+export const disclosureDiagnosticLogger = (record: (diagnostic: DisclosureDiagnostic) => void) =>
+  Logger.make(({ fiber }) => {
+    const reported = reportedDisclosureDiagnostic(fiber.getRef(References.CurrentLogAnnotations));
+    if (reported.kind === 'diagnostic') record(reported.diagnostic);
+  });
 
 const REDACTED_DIAGNOSTIC_TEXT = '[redacted]';
 

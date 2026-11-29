@@ -1,16 +1,25 @@
 import { writeFileSync } from 'node:fs';
+import type { Writable } from 'node:stream';
 import { Effect } from 'effect';
 import {
+  discardUnreadTerminalBytes,
   drainTypedAhead,
   echoedAnswerAfterPrompt,
   inRawTerminalMode,
+  openControllingTerminal,
   processSecretInput,
+  rawTerminalAvailable,
+  readCommandSecret,
+  readOpenedFile,
   readOwnedChunk,
   readOwnedProtectedLine,
   readProtectedLine,
   readRawTerminalLine,
+  withProtectedTerminalPrompt,
+  type SecretInputStream,
   type TerminalWait,
 } from '../src/integration/secret-input.ts';
+import { defectOnRejection } from '@stendar/control/resources';
 import { harnessLoaded, holdUntilReleased } from './pty-driver.ts';
 import {
   drainedMarker,
@@ -39,10 +48,16 @@ const kindOf = (read: unknown): string =>
       ? String(read.kind)
       : String(read);
 
-const rawLine = (wait: Pick<TerminalWait, 'milliseconds'> | undefined) =>
-  readRawTerminalLine({
+const rawLine = (
+  wait: Pick<TerminalWait, 'milliseconds'> | undefined,
+  terminal: { readonly stream: SecretInputStream; readonly output: Writable } = {
     stream,
     output: process.stderr,
+  },
+) =>
+  readRawTerminalLine({
+    stream: terminal.stream,
+    output: terminal.output,
     prompt: terminalReadPrompt,
     shownAs: { kind: 'hidden' },
     limit: lineLimit,
@@ -64,7 +79,61 @@ const echoedAnswer = echoedAnswerAfterPrompt({
   byteLimit: lineLimit,
 });
 
+const readThenDiscard = async (): Promise<unknown> => {
+  process.stderr.write(terminalReadPrompt);
+  const line = await readProtectedLine(stream, lineLimit);
+  if (Buffer.isBuffer(line)) line.fill(0);
+  discardUnreadTerminalBytes(stream);
+  return readOwnedProtectedLine({ stream, limit: lineLimit, signal: abandonedSoon() });
+};
+
+const controllingTerminalLine = async (): Promise<unknown> => {
+  const terminal = openControllingTerminal();
+  if (terminal === undefined) return 'unopened';
+  try {
+    return await Effect.runPromise(
+      rawLine(undefined, { stream: terminal.input, output: terminal.output }),
+    );
+  } finally {
+    terminal.release();
+  }
+};
+
+const protectedPromptAnswer = withProtectedTerminalPrompt({
+  stream,
+  output: process.stderr,
+  prompt: terminalReadPrompt,
+  refusal: 'refused',
+  typedAhead: { kind: 'keep' },
+  read: defectOnRejection(() =>
+    readOwnedProtectedLine({ stream, limit: lineLimit, signal: new AbortController().signal }),
+  ),
+  discard: (read) => {
+    if ('bytes' in read) read.bytes.fill(0);
+  },
+});
+
+const commandSecret = readCommandSecret({
+  stdin: stream,
+  stderr: process.stderr,
+  stdinIsTTY: true,
+  secretFd: undefined,
+  login: false,
+  prompt: terminalReadPrompt,
+  readFileDescriptor: readOpenedFile,
+  readLimit: lineLimit,
+});
+
 const reads: Record<TerminalReader, () => Promise<unknown>> = {
+  'raw-terminal-available': () =>
+    Promise.resolve(rawTerminalAvailable(stream) ? 'available' : 'unavailable'),
+  'unread-bytes-discarded': () =>
+    Effect.runPromise(
+      inRawTerminalMode<unknown>(stream, 'unavailable', defectOnRejection(readThenDiscard)),
+    ),
+  'controlling-terminal-line-answered': controllingTerminalLine,
+  'protected-prompt-answered': () => Effect.runPromise(protectedPromptAnswer),
+  'command-secret-answered': () => Effect.runPromise(commandSecret),
   'typed-ahead-drain': () =>
     Effect.runPromise(inRawTerminalMode<unknown>(stream, 'unavailable', drainTypedAhead(stream))),
   'owned-chunk-abandoned': () => readOwnedChunk({ stream, signal: abandonedSoon() }),

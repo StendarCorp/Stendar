@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { Data, Effect, Logger, References } from 'effect';
+import { Data, Effect, Logger } from 'effect';
 import { z } from 'zod';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
@@ -13,12 +13,13 @@ import {
   type OperationDefinition,
 } from '@stendar/control/contracts';
 import {
-  DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION,
+  disclosureDiagnosticLogger,
   OperationRegistryValidationError,
   makeOperationDispatcher,
   makeOperationRegistry,
 } from '@stendar/control/contracts/assembly';
 import {
+  type DisclosureDiagnostic,
   DisclosureDiagnosticSchema,
   DurableRecordReferenceSchema,
   OperationIdSchema,
@@ -72,13 +73,10 @@ const agentPrincipal = VerifiedPrincipalContextSchema.parse({
 
 const withDiagnostics = async <A>(
   effect: Effect.Effect<A>,
-): Promise<{ readonly result: A; readonly diagnostics: readonly unknown[] }> => {
-  const diagnostics: unknown[] = [];
-  const recorder = Logger.make(({ fiber }) => {
-    const annotations = fiber.getRef(References.CurrentLogAnnotations);
-    if (Object.hasOwn(annotations, DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION)) {
-      diagnostics.push(annotations[DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION]);
-    }
+): Promise<{ readonly result: A; readonly diagnostics: readonly DisclosureDiagnostic[] }> => {
+  const diagnostics: DisclosureDiagnostic[] = [];
+  const recorder = disclosureDiagnosticLogger((diagnostic) => {
+    diagnostics.push(diagnostic);
   });
   const result = await Effect.runPromise(effect.pipe(Effect.provide(Logger.layer([recorder]))));
   return { result, diagnostics };

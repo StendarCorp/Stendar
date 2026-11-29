@@ -571,6 +571,39 @@ describe('integration: control imports through root lint', () => {
   });
 });
 
+describe('integration: CLI test listeners through root lint', () => {
+  const listenerModule =
+    "'../../../../apps/local-runtime/src/adapters/client-protocol-listener.js'";
+
+  it.each([
+    [
+      'a named import',
+      `import { createTlsLocalIpcClientProtocolListener } from ${listenerModule};\nexport const start = createTlsLocalIpcClientProtocolListener;`,
+    ],
+    [
+      'a namespace import',
+      `import * as listener from ${listenerModule};\nexport const start = listener.createTlsLocalIpcClientProtocolListener;`,
+    ],
+  ])('rejects a CLI test that starts the client protocol listener through %s', (_label, source) => {
+    const result = lintWorkspaceFixture({
+      parent: 'interfaces/cli/tests',
+      files: { 'listener.test.ts': source },
+    });
+    expect(result.status, result.output).not.toBe(0);
+    expect(result.output).toContain('no-restricted-imports');
+  });
+
+  it('accepts a CLI test that takes only the listener option types from the listener module', () => {
+    const result = lintWorkspaceFixture({
+      parent: 'interfaces/cli/tests',
+      files: {
+        'listener.test.ts': `import type { ClientProtocolListenerOptions } from ${listenerModule};\nexport type Options = ClientProtocolListenerOptions;`,
+      },
+    });
+    expect(result.output).not.toContain('no-restricted-imports');
+  });
+});
+
 describe('integration: Oxc tooling', () => {
   it('keeps Oxlint configured as the sole root linter', () => {
     const config = readJsonFile(

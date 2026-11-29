@@ -1,14 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { Effect, Logger, References } from 'effect';
+import { Effect, Logger } from 'effect';
 import { z } from 'zod';
 import { DISPATCHER_INVOCATION_REJECTION_CODES, defineOperation } from '@stendar/control/contracts';
 import {
-  DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION,
+  disclosureDiagnosticLogger,
   makeOperationDispatcher,
   makeOperationRegistry,
   type DisclosureProfileBuilder,
 } from '@stendar/control/contracts/assembly';
 import {
+  type DisclosureDiagnostic,
   NonHumanCredentialPrincipalContextSchema,
   OperationIdSchema,
   OperationReferenceSchema,
@@ -115,12 +116,9 @@ const fixture = (
   } = {},
 ) => {
   const received: { readonly operationId: string; readonly input: unknown }[] = [];
-  const diagnostics: unknown[] = [];
-  const recorder = Logger.make(({ fiber }) => {
-    const annotations = fiber.getRef(References.CurrentLogAnnotations);
-    if (Object.hasOwn(annotations, DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION)) {
-      diagnostics.push(annotations[DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION]);
-    }
+  const diagnostics: DisclosureDiagnostic[] = [];
+  const recorder = disclosureDiagnosticLogger((diagnostic) => {
+    diagnostics.push(diagnostic);
   });
   const runWith = <A>(effect: Effect.Effect<A>): Promise<A> =>
     Effect.runPromise(effect.pipe(Effect.provide(Logger.layer([recorder]))));

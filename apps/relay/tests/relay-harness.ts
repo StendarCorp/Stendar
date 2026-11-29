@@ -2,7 +2,6 @@ import { randomBytes } from 'node:crypto';
 import { request, type IncomingHttpHeaders, type IncomingMessage } from 'node:http';
 import { connect as connectTcp, type Socket } from 'node:net';
 
-import { ConsoleLogger } from '@stendar/core';
 import {
   RELAY_PATH,
   createRelayRegistration,
@@ -17,6 +16,7 @@ import { WebSocket } from 'ws';
 
 import {
   parseRelayConfig,
+  relayLogger,
   startRelay,
   type AdmissionCheck,
   type RelayClock,
@@ -324,14 +324,9 @@ export const startTestRelay = async (
   const clock = manualClock();
   const relay = await startRelay({
     config: parseRelayConfig({ STENDAR_RELAY_PORT: '0', ...options.env }),
-    logger: new ConsoleLogger(
-      {},
-      {
-        write: (_level, payload) => {
-          logLines.push(payload);
-        },
-      },
-    ),
+    logger: relayLogger((_level, payload) => {
+      logLines.push(payload);
+    }),
     clock,
     ...(options.admissionCheck === undefined ? {} : { admissionCheck: options.admissionCheck }),
   });

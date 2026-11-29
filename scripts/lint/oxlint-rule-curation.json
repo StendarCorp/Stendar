@@ -153,6 +153,11 @@
       "rules": ["no-restricted-imports"]
     },
     {
+      "id": "cli-fixture-listener-owner",
+      "reason": "The restricted-import rule starts every CLI test listener through fixtureListener, which refuses a hand-written describe answer for a published operation. It is off only in interfaces/cli/tests/owned-human-harness.ts, the harness that owns fixtureListener and its direct listener call.",
+      "rules": ["no-restricted-imports"]
+    },
+    {
       "id": "connection-client-identity-owner",
       "reason": "The MCP SDK deprecates getClientCapabilities and getClientVersion in favour of the per-request envelope, which only 2026-07-28 requests carry. On 2025-era connections those accessors are the SDK's only source of the client's declared elicitation support and name, and the SDK says they keep returning the initialize values there. The rule is off only in ai/mcp/src/connection-client-identity.ts, the one module that reads them.",
       "rules": ["typescript/no-deprecated"]

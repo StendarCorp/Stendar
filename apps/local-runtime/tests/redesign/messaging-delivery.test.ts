@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { Cause, Clock, Effect, Exit, Fiber, Logger, References } from 'effect';
+import { Cause, Clock, Effect, Exit, Fiber } from 'effect';
 import { TestClock } from 'effect/testing';
 import { afterEach, describe, expect, it } from 'vitest';
+import { daemonLogs, type DaemonLogEntry } from './daemon-logs.js';
 import { z } from 'zod';
 import { readActionRow, transitionAction, type ActionRow } from '@stendar/control/actions/assembly';
 import type { ActionTerminalCause, PlanDraft, StoredPlan } from '@stendar/control/actions';
@@ -1786,7 +1787,7 @@ describe('messaging delivery failures that land after the channel changed', () =
       {
         message:
           'messaging disconnect edit failed; the message keeps its old text and its buttons decide nothing',
-        annotations: { channelId: `mch_${'a'.repeat(32)}` },
+        context: { channelId: `mch_${'a'.repeat(32)}` },
       },
     ]);
   });
@@ -2063,29 +2064,14 @@ describe('messaging disconnect button edits under Telegram rate limits', () => {
   });
 });
 
-interface LogEntry {
-  readonly level: string;
-  readonly message: string;
-  readonly annotations: Readonly<Record<string, unknown>>;
-}
-
-const recordingLogs = (logs: LogEntry[]) =>
-  Logger.layer([
-    Logger.make(({ logLevel, message, fiber }) => {
-      logs.push({
-        level: String(logLevel).toLowerCase(),
-        message: (Array.isArray(message) ? message : [message]).map(String).join(' '),
-        annotations: { ...fiber.getRef(References.CurrentLogAnnotations) },
-      });
-    }),
-  ]);
+const recordingLogs = (logs: DaemonLogEntry[]) => daemonLogs(logs).layer;
 
 const warningsOf = async <A, E>(effect: Effect.Effect<A, E>) => {
-  const logs: LogEntry[] = [];
+  const logs: DaemonLogEntry[] = [];
   await Effect.runPromise(effect.pipe(Effect.provide(recordingLogs(logs))));
   return logs
     .filter((entry) => entry.level === 'warn')
-    .map(({ message, annotations }) => ({ message, annotations }));
+    .map(({ message, context }) => ({ message, context }));
 };
 
 describe('messaging tap result records', () => {
@@ -2107,7 +2093,7 @@ describe('messaging tap result records', () => {
         {
           message:
             'messaging tap result edit was not recorded; the delivery loop edits the message again',
-          annotations: { channelId: harness.channelId, error: 'StorageTransactionError' },
+          context: { channelId: harness.channelId, error: 'StorageTransactionError' },
         },
       ]);
       expect(await harness.deliveryRows()).toMatchObject([{ state: 'sent', message_id: 52 }]);
@@ -2875,7 +2861,7 @@ describe('messaging delivery secret-effect sweep', () => {
   it('logs a failed sweep at error level for a custody outage and at warning level for a storage fault, with only the sweep and error identifiers, and keeps polling and sweeping', async () => {
     await withDelivery(async (harness) => {
       const telegram = recordingTelegram();
-      const logs: LogEntry[] = [];
+      const logs: DaemonLogEntry[] = [];
       const failures = [
         new ResourceUnavailable({
           resource: 'protected-secret-custody',
@@ -2923,12 +2909,12 @@ describe('messaging delivery secret-effect sweep', () => {
         {
           level: 'error',
           message: 'messaging delivery secret effect sweep failed',
-          annotations: { sweep: 'secret_effects', error: 'ResourceUnavailable' },
+          context: { sweep: 'secret_effects', error: 'ResourceUnavailable' },
         },
         {
           level: 'warn',
           message: 'messaging delivery secret effect sweep failed',
-          annotations: { sweep: 'secret_effects', error: 'StorageTransactionError' },
+          context: { sweep: 'secret_effects', error: 'StorageTransactionError' },
         },
       ]);
       expect(JSON.stringify(logs)).not.toContain('injected');
@@ -2938,7 +2924,7 @@ describe('messaging delivery secret-effect sweep', () => {
   it('propagates a defect in a sweep unlogged and ends the messaging delivery fiber with it', async () => {
     await withDelivery(async (harness) => {
       const telegram = recordingTelegram();
-      const logs: LogEntry[] = [];
+      const logs: DaemonLogEntry[] = [];
       const defect = new Error('injected sweep defect');
       const programs = idleSweepPrograms(() => Effect.die(defect));
       const exit = await withTestClock(

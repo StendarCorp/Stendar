@@ -33,7 +33,6 @@ import {
 } from '@stendar/core/logger';
 import { descriptorDiagnosticWriter, writeDiagnosticLine } from '@stendar/core/logger-node';
 import {
-  DisclosureDiagnosticSchema,
   OperationReferenceSchema,
   TraceCorrelationSchema,
   type DisclosureDiagnostic,
@@ -44,9 +43,11 @@ import { OperationContractBoundarySchema, operationOrigin } from '@stendar/contr
 import {
   DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION,
   describeScopedOperation,
+  disclosureDiagnosticLogger,
   listScopedOperations,
   makeOperationRegistry,
   principalCanSeeOperation,
+  reportedDisclosureDiagnostic,
   type OperationDispatcher,
   type OperationRegistry,
 } from '@stendar/control/contracts/assembly';
@@ -1246,28 +1247,13 @@ const redactedCauseClassification = (
   return {};
 };
 
-type ReportedDiagnostic =
-  | { readonly kind: 'absent' }
-  | { readonly kind: 'diagnostic'; readonly diagnostic: DisclosureDiagnostic }
-  | { readonly kind: 'invalid' };
-
-const reportedDiagnostic = (reported: unknown): ReportedDiagnostic => {
-  if (reported === undefined) return { kind: 'absent' };
-  const parsed = DisclosureDiagnosticSchema.safeParse(reported);
-  return parsed.success ? { kind: 'diagnostic', diagnostic: parsed.data } : { kind: 'invalid' };
-};
-
-const effectLogger = (
-  logger: RuntimeLogger,
-  recordDiagnostic: (diagnostic: DisclosureDiagnostic) => void,
-) =>
+const effectLogger = (logger: RuntimeLogger) =>
   Logger.make(({ logLevel, message, cause, fiber }) => {
     const text = (Array.isArray(message) ? message : [message])
       .map((entry) => String(entry))
       .join(' ');
     const annotations = fiber.getRef(References.CurrentLogAnnotations);
-    const reported = annotations[DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION];
-    const diagnostic = reportedDiagnostic(reported);
+    const diagnostic = reportedDisclosureDiagnostic(annotations);
     const { forwarded, withheld } = forwardedLogAnnotations(annotations);
     if (diagnostic.kind === 'invalid') withheld.push(DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION);
     const context = {
@@ -1281,8 +1267,12 @@ const effectLogger = (
     else if (level === 'warn' || level === 'warning') logger.warn(text, context);
     else if (level === 'debug' || level === 'trace') logger.debug(text, context);
     else logger.info(text, context);
-    if (diagnostic.kind === 'diagnostic') recordDiagnostic(diagnostic.diagnostic);
   });
+
+export const daemonLogLayer = (
+  logger: RuntimeLogger,
+  recordDiagnostic: (diagnostic: DisclosureDiagnostic) => void,
+) => Logger.layer([effectLogger(logger), disclosureDiagnosticLogger(recordDiagnostic)]);
 
 const diagnosticRecorder =
   (logger: RuntimeLogger, stateDirectory: string | undefined) =>
@@ -1987,7 +1977,7 @@ export const productionDaemonProgram = (input: ProductionDaemonInput = {}) => {
     layout.kind === 'located' ? layout.stateDirectory : undefined,
   );
   return productionDaemon({ ...input, logger }).pipe(
-    Effect.provide(Logger.layer([effectLogger(logger, recordDiagnostic)])),
+    Effect.provide(daemonLogLayer(logger, recordDiagnostic)),
   );
 };
 

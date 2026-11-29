@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from 'node:crypto';
-import { Effect, Logger, References } from 'effect';
+import { Effect, Logger } from 'effect';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
@@ -8,12 +8,13 @@ import {
   type OperationDefinition,
 } from '@stendar/control/contracts';
 import {
-  DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION,
+  disclosureDiagnosticLogger,
   OperationRegistryValidationError,
   makeOperationDispatcher,
   makeOperationRegistry,
 } from '@stendar/control/contracts/assembly';
 import {
+  type DisclosureDiagnostic,
   OperationIdSchema,
   OperationReferenceSchema,
   TraceCorrelationSchema,
@@ -227,12 +228,9 @@ const invokeFulfillment = async (input: {
     disclosureProfiles: { 'fixture.result.summary': (output) => output },
   });
   const published = registry.describe(OperationIdSchema.parse(operationId));
-  const diagnostics: unknown[] = [];
-  const recorder = Logger.make(({ fiber }) => {
-    const annotations = fiber.getRef(References.CurrentLogAnnotations);
-    if (Object.hasOwn(annotations, DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION)) {
-      diagnostics.push(annotations[DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION]);
-    }
+  const diagnostics: DisclosureDiagnostic[] = [];
+  const recorder = disclosureDiagnosticLogger((diagnostic) => {
+    diagnostics.push(diagnostic);
   });
   const result = await Effect.runPromise(
     dispatcher

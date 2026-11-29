@@ -2,8 +2,9 @@ import { createHash, generateKeyPairSync, verify, type KeyObject } from 'node:cr
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Cause, Effect, Exit, Logger, References } from 'effect';
+import { Cause, Effect, Exit } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
+import { daemonLogs, type DaemonLogEntry } from './daemon-logs.js';
 import {
   AUDIT_PERSISTENCE_DEFINITIONS,
   appendAuditRecord,
@@ -71,12 +72,6 @@ interface VerifierCall {
   readonly confirmedSettlementAsset: FulfillInput['confirmedSettlementAsset'];
 }
 
-interface LogEntry {
-  readonly level: string;
-  readonly message: string;
-  readonly annotations: Readonly<Record<string, unknown>>;
-}
-
 interface CustodyFaults {
   readonly unavailable: Set<CustodyCall>;
   readonly halted: Map<CustodyCall, Effect.Effect<never>>;
@@ -101,7 +96,7 @@ interface Owner {
   readonly setVerifier: (script: VerifierScript) => void;
   readonly setClock: (now: ConnectionsTrustedNow) => void;
   readonly auditRecords: () => Promise<readonly AuditRecord[]>;
-  readonly logs: LogEntry[];
+  readonly logs: DaemonLogEntry[];
 }
 
 const directories: string[] = [];
@@ -269,16 +264,8 @@ const withOwner = async <A>(operation: (owner: Owner) => Promise<A>): Promise<A>
   let now = trustedAt(startMilliseconds);
   let script = signingVerifier(viewAndTrade);
   const verifierCalls: VerifierCall[] = [];
-  const logs: LogEntry[] = [];
-  const recordingLogs = Logger.layer([
-    Logger.make(({ logLevel, message, fiber }) => {
-      logs.push({
-        level: String(logLevel).toLowerCase(),
-        message: (Array.isArray(message) ? message : [message]).map(String).join(' '),
-        annotations: { ...fiber.getRef(References.CurrentLogAnnotations) },
-      });
-    }),
-  ]);
+  const logs: DaemonLogEntry[] = [];
+  const recordingLogs = daemonLogs(logs).layer;
   const verifier: ConnectionEnrollmentVerifier = {
     connectorId,
     verify: (input) => {
@@ -1457,7 +1444,7 @@ describe('connections fulfillment of new connections', () => {
         {
           level: 'error',
           message: 'connections fulfill handle removal failed',
-          annotations: {
+          context: {
             requestId,
             secretEffectId: abandoned?.secret_effect_id,
             error: 'ResourceUnavailable',
@@ -1500,7 +1487,7 @@ describe('connections fulfillment of new connections', () => {
         {
           level: 'warn',
           message: 'connections fulfill handle removal failed',
-          annotations: {
+          context: {
             requestId,
             secretEffectId: abandoned?.secret_effect_id,
             error: 'StorageTransactionError',
@@ -1596,7 +1583,7 @@ describe('connections fulfillment of new connections', () => {
         {
           level: 'warn',
           message: 'connections secret effect sweep removal failed',
-          annotations: {
+          context: {
             requestId: first.requestId,
             secretEffectId: stuck?.secret_effect_id,
             error: 'StorageTransactionError',

@@ -1,6 +1,7 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { Cause, Deferred, Effect, Exit, Fiber, Logger, References } from 'effect';
+import { Cause, Deferred, Effect, Exit, Fiber } from 'effect';
 import { describe, expect, it } from 'vitest';
+import { daemonLogs } from './daemon-logs.js';
 import { StoredPlanSchema, type StoredPlan } from '@stendar/control/actions';
 import {
   ResourceUnavailable,
@@ -215,22 +216,15 @@ const newWorld = (listed: ReadonlyArray<ConnectionRecord>): CatalogWorld => ({
   warnings: [],
 });
 
-const capturingWarnings = <A>(world: CatalogWorld, program: Effect.Effect<A>) =>
-  Effect.runPromise(
-    program.pipe(
-      Effect.provide(
-        Logger.layer([
-          Logger.make(({ logLevel, message, fiber }) => {
-            if (String(logLevel).toLowerCase() !== 'warn') return;
-            const annotations = fiber.getRef(References.CurrentLogAnnotations);
-            world.warnings.push(
-              `${(Array.isArray(message) ? message : [message]).map(String).join(' ')} ${String(annotations.connectionId)}`,
-            );
-          }),
-        ]),
-      ),
-    ),
-  );
+const capturingWarnings = async <A>(world: CatalogWorld, program: Effect.Effect<A>) => {
+  const logs = daemonLogs();
+  const value = await Effect.runPromise(program.pipe(Effect.provide(logs.layer)));
+  for (const entry of logs.entries) {
+    if (entry.level === 'warn')
+      world.warnings.push(`${entry.message} ${JSON.stringify(entry.context)}`);
+  }
+  return value;
+};
 
 describe('connection execution port catalog', () => {
   it('resolves a connection binding only for the workspace that owns the connection, and a static binding for any workspace', async () => {

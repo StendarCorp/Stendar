@@ -807,7 +807,7 @@ export type OwnedChunk =
   | { readonly kind: 'abandoned' };
 
 export const readOwnedChunk = (input: {
-  readonly stream: Readable;
+  readonly stream: SecretInputStream;
   readonly signal: AbortSignal;
 }): Promise<OwnedChunk> =>
   new Promise((resolve, reject) => {
@@ -997,7 +997,7 @@ const typedKeys = (typed: TypedLine, output: Writable, prompt: string): TypedKey
   typed.kind === 'hidden' ? hiddenKeys : shownKeys(output, { ...typed, prompt });
 
 const scanProtectedLine = async (
-  stream: Readable,
+  stream: SecretInputStream,
   limit: number,
   owned: { readonly signal: AbortSignal } | undefined,
   echo: TypedKeys,
@@ -1061,7 +1061,7 @@ const scanProtectedLine = async (
 };
 
 export const readProtectedLine = async (
-  stream: Readable,
+  stream: SecretInputStream,
   limit: number,
   interrupted?: AbortSignal,
   echo: TypedKeys = hiddenKeys,
@@ -1076,13 +1076,13 @@ export const readProtectedLine = async (
 };
 
 export const readOwnedProtectedLine = (input: {
-  readonly stream: Readable;
+  readonly stream: SecretInputStream;
   readonly limit: number;
   readonly signal: AbortSignal;
 }): Promise<ProtectedLineResult> =>
   scanProtectedLine(input.stream, input.limit, { signal: input.signal }, hiddenKeys);
 
-export const discardUnreadTerminalBytes = (stream: Readable): void => {
+export const discardUnreadTerminalBytes = (stream: SecretInputStream): void => {
   unreadTerminalBytes.get(stream)?.fill(0);
   unreadTerminalBytes.delete(stream);
 };

@@ -12,6 +12,7 @@ import type {
   MessagingRuntime,
 } from '../src/integration/curated-messaging.js';
 import { digest, lifecycle } from './owned-human-harness.js';
+import { publishedOperation } from '../../../apps/local-runtime/tests/fixtures/redesign/published-operations.js';
 import { matching } from '../../../tests/matchers.js';
 
 const operationId = 'fixture.account.operation';
@@ -345,14 +346,6 @@ describe('a Telegram disconnect whose reply was lost and that a signal reaches w
   });
 });
 
-const describedAs = (operation: string) => {
-  const described = describedChange();
-  return {
-    ...described,
-    contract: OperationReferenceSchema.parse({ ...described.contract, operationId: operation }),
-  };
-};
-
 const statementsIn = (err: string): readonly string[] =>
   err
     .split('\n')
@@ -518,7 +511,7 @@ describe('an agent credential revoke that a second signal cuts off before its an
     const credentialId = `ncr_${'8'.repeat(32)}`;
     const observed = exerciseOwnedHumanCommand({
       listener: {
-        describe: (operation) => describedAs(operation),
+        describe: (operation) => publishedOperation(operation),
         invoke: async () => {
           process.emit('SIGTERM', 'SIGTERM');
           process.emit('SIGINT', 'SIGINT');

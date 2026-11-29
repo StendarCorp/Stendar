@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { Cause, Effect, Exit, Fiber, Logger, References } from 'effect';
+import { Cause, Effect, Exit, Fiber } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { daemonLogs, type DaemonLogEntry } from './daemon-logs.js';
 import { appendAuditRecord, makeAuditPersistence } from '@stendar/control/audit/assembly';
 import type { ObservationBatch } from '@stendar/control/books';
 import {
@@ -76,12 +77,6 @@ type ReaderInput = Parameters<ConnectionObservationReader['read']>[0];
 type ReaderScript = (input: ReaderInput) => ReturnType<ConnectionObservationReader['read']>;
 type TrustedReading = Extract<ConnectionsTrustedNow, { readonly kind: 'trusted' }>;
 
-interface LogEntry {
-  readonly level: string;
-  readonly message: string;
-  readonly annotations: Readonly<Record<string, unknown>>;
-}
-
 interface SweepCustody {
   readonly listed: Set<string>;
   readonly deleteCalls: string[];
@@ -98,7 +93,7 @@ interface Fixture {
   readonly requests: EnrollmentRequests;
   readonly claims: EnrollmentClaims;
   readonly readerCalls: string[];
-  readonly logs: LogEntry[];
+  readonly logs: DaemonLogEntry[];
   readonly fiberReadings: () => number;
   readonly setReader: (connectionId: ConnectionId, script: ReaderScript) => void;
   readonly setClock: (now: ConnectionsTrustedNow) => void;
@@ -235,7 +230,7 @@ const withFixture = (run: (fixture: Fixture) => Promise<void>) =>
     let readings = 0;
     const scripts = new Map<string, ReaderScript>();
     const readerCalls: string[] = [];
-    const logs: LogEntry[] = [];
+    const logs: DaemonLogEntry[] = [];
     const reader: ConnectionObservationReader = {
       connectorId,
       read: (input) => {
@@ -305,13 +300,7 @@ const withFixture = (run: (fixture: Fixture) => Promise<void>) =>
           }),
       },
     });
-    const recorder = Logger.make(({ logLevel, message, fiber }) => {
-      logs.push({
-        level: String(logLevel).toLowerCase(),
-        message: (Array.isArray(message) ? message : [message]).map(String).join(' '),
-        annotations: { ...fiber.getRef(References.CurrentLogAnnotations) },
-      });
-    });
+    const recorder = daemonLogs(logs).layer;
     const running: Fiber.Fiber<never>[] = [];
     try {
       await run({
@@ -397,7 +386,7 @@ const withFixture = (run: (fixture: Fixture) => Promise<void>) =>
               secretEffects,
               idlePollMilliseconds,
               ...options,
-            }).pipe(Effect.provide(Logger.layer([recorder]))),
+            }).pipe(Effect.provide(recorder)),
           );
           running.push(fiber);
           return fiber;
@@ -859,10 +848,14 @@ describe('connections fiber concurrency and interruption', () => {
 
 const runFailureMessage = 'connections fiber observation run failed';
 
-const runFailureLog = (level: string, connectionId: ConnectionId, error: string): LogEntry => ({
+const runFailureLog = (
+  level: string,
+  connectionId: ConnectionId,
+  error: string,
+): DaemonLogEntry => ({
   level,
   message: runFailureMessage,
-  annotations: { connectionId, error },
+  context: { connectionId, error },
 });
 
 const injectStorageFault = (
@@ -921,7 +914,7 @@ describe('connections fiber failures', () => {
       const unread = await fixture.connect({ connectorId: 'unread-exchange' });
       const read = await fixture.connect();
       const defectLogs = () =>
-        fixture.logs.filter((entry) => entry.annotations.connectionId === unread);
+        fixture.logs.filter((entry) => entry.context.connectionId === unread);
 
       fixture.startFiber();
       await eventually(async () => {
@@ -1058,7 +1051,7 @@ describe('connections fiber failures', () => {
       expect(fixture.logs).toContainEqual({
         level: 'warn',
         message: 'connections fiber expiry sweep failed',
-        annotations: { sweep: 'enrollment_requests', error: 'StorageTransactionError' },
+        context: { sweep: 'enrollment_requests', error: 'StorageTransactionError' },
       });
     });
   });
@@ -1078,7 +1071,7 @@ describe('connections fiber failures', () => {
       expect(fixture.logs[0]).toEqual({
         level: 'warn',
         message: 'connections fiber iteration failed',
-        annotations: { error: 'StorageTransactionError' },
+        context: { error: 'StorageTransactionError' },
       });
 
       await fixture.harness.execute(
@@ -1105,15 +1098,9 @@ const sortedConnections = async (
 };
 
 const startOwnFiber = (fixture: Fixture, reading: () => Effect.Effect<ConnectionsTrustedNow>) => {
-  const logs: LogEntry[] = [];
+  const logs: DaemonLogEntry[] = [];
   let readings = 0;
-  const recorder = Logger.make(({ logLevel, message, fiber }) => {
-    logs.push({
-      level: String(logLevel).toLowerCase(),
-      message: (Array.isArray(message) ? message : [message]).map(String).join(' '),
-      annotations: { ...fiber.getRef(References.CurrentLogAnnotations) },
-    });
-  });
+  const recorder = daemonLogs(logs).layer;
   const fiber = Effect.runFork(
     makeConnectionsFiber({
       resource: fixture.harness.resource,
@@ -1128,7 +1115,7 @@ const startOwnFiber = (fixture: Fixture, reading: () => Effect.Effect<Connection
       claims: fixture.claims,
       secretEffects: fixture.secretEffects,
       idlePollMilliseconds,
-    }).pipe(Effect.provide(Logger.layer([recorder]))),
+    }).pipe(Effect.provide(recorder)),
   );
   const afterOwnIterations = async (iterations: number) => {
     const target = readings + iterations;
@@ -1349,7 +1336,7 @@ describe('connections fiber hold clock', () => {
           {
             level: 'error',
             message: 'connections fiber hold time read failed',
-            annotations: { connectionId: failing, error: 'RangeError' },
+            context: { connectionId: failing, error: 'RangeError' },
           },
         ]);
         expect(readsOf(fixture, next)).toBe(1);
@@ -1487,7 +1474,7 @@ describe('connections fiber secret-effect sweep', () => {
       const sweepFailure = {
         level: 'warn',
         message: 'connections fiber secret effect sweep failed',
-        annotations: { sweep: 'secret_effects', error: 'StorageTransactionError' },
+        context: { sweep: 'secret_effects', error: 'StorageTransactionError' },
       };
       expect(fixture.logs).toEqual([sweepFailure]);
 
@@ -1523,7 +1510,7 @@ describe('connections fiber secret-effect sweep', () => {
         {
           level: 'error',
           message: 'connections fiber secret effect sweep failed',
-          annotations: { sweep: 'secret_effects', error: 'TypeError' },
+          context: { sweep: 'secret_effects', error: 'TypeError' },
         },
       ]);
       expect(await secretEffectStateOf(fixture, stuck.secretEffectId)).toBe('intended');
@@ -1546,7 +1533,7 @@ describe('connections fiber secret-effect sweep', () => {
         {
           level: 'error',
           message: 'connections fiber secret effect sweep failed',
-          annotations: { sweep: 'secret_effects', error: 'ResourceUnavailable' },
+          context: { sweep: 'secret_effects', error: 'ResourceUnavailable' },
         },
       ]);
       expect(fixture.sweepCustody.deleteCalls).toEqual([]);
