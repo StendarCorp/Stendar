@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
+import { parseScript } from '../ci/typescript-source.ts';
 import { fieldOf, textOf } from '../ci/unknown-fields.ts';
 import {
   enumerateWorkspacePackages,
@@ -31,22 +32,125 @@ const configExtensions = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'];
 
 const testSource = /(?:^|\/)tests?\/|\.(?:test|spec)\.[cm]?[jt]sx?$/;
 
-const sharedLauncherImport = new RegExp(
-  `from '(?:\\.{1,2}/)+${sharedChromeLauncher.replace(/\.ts$/u, '\\.js')}'`,
-  'u',
-);
+const browserDrivers = new Set(['playwright', 'playwright-core', 'puppeteer', 'puppeteer-core']);
 
-const browserDriver = /from '(?:playwright|playwright-core|puppeteer|puppeteer-core)'/u;
+const browserTypes = new Set(['chromium', 'firefox', 'webkit', 'puppeteer', 'browserType']);
 
-const launchCall = /\.launch\s*\(/u;
+interface LaunchFacts {
+  readonly specifiers: readonly string[];
+  readonly launchesDirectly: boolean;
+}
 
-const namedLaunch = /\b(?:chromium|firefox|webkit|puppeteer|browserType)\s*\.\s*launch\s*\(/u;
+const isHeadlessArgument = (text: string): boolean =>
+  text === '--headless' || text.startsWith('--headless=');
 
-const launchesBrowser = (source: string): boolean =>
-  sharedLauncherImport.test(source) ||
-  source.includes('--headless') ||
-  namedLaunch.test(source) ||
-  (browserDriver.test(source) && launchCall.test(source));
+const literalText = (node: ts.Node | undefined): string | undefined =>
+  node !== undefined && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node))
+    ? node.text
+    : undefined;
+
+const isArrayElement = (node: ts.Node): boolean => ts.isArrayLiteralExpression(node.parent);
+
+const noLaunch: LaunchFacts = { specifiers: [], launchesDirectly: false };
+
+const launchFactsOf = (file: string, source: string): LaunchFacts => {
+  const parsed = parseScript(file, source);
+  if (parsed === undefined) return noLaunch;
+  const specifiers: string[] = [];
+  let headless = false;
+  let namedLaunch = false;
+  let anyLaunch = false;
+  const read = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      const specifier = literalText(node.moduleSpecifier);
+      if (specifier !== undefined) specifiers.push(specifier);
+      ts.forEachChild(node, (child) => {
+        if (child !== node.moduleSpecifier) read(child);
+      });
+      return;
+    }
+    if (ts.isExternalModuleReference(node)) {
+      const specifier = literalText(node.expression);
+      if (specifier !== undefined) specifiers.push(specifier);
+      return;
+    }
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const loadsModule =
+        callee.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(callee) && callee.text === 'require');
+      const specifier = loadsModule ? literalText(node.arguments[0]) : undefined;
+      if (specifier !== undefined) specifiers.push(specifier);
+      if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'launch') {
+        anyLaunch = true;
+        if (ts.isIdentifier(callee.expression) && browserTypes.has(callee.expression.text))
+          namedLaunch = true;
+      }
+    }
+    const text = literalText(node);
+    if (text !== undefined && isHeadlessArgument(text) && isArrayElement(node)) headless = true;
+    ts.forEachChild(node, read);
+  };
+  read(parsed);
+  const drivesBrowser = specifiers.some((specifier) => browserDrivers.has(specifier));
+  return { specifiers, launchesDirectly: headless || namedLaunch || (drivesBrowser && anyLaunch) };
+};
+
+const resolvedLocal = (
+  file: string,
+  specifier: string,
+  tracked: ReadonlySet<string>,
+): string | undefined => {
+  if (!specifier.startsWith('.')) return undefined;
+  const target = posix.normalize(posix.join(posix.dirname(file), specifier));
+  const candidates = [
+    target,
+    target.replace(/\.([cm]?)js(x?)$/u, '.$1ts$2'),
+    target.replace(/\.js$/u, '.tsx'),
+    `${target}.ts`,
+    `${target}.tsx`,
+    `${target}/index.ts`,
+    `${target}/index.tsx`,
+    `${target}/index.js`,
+  ];
+  if (candidates.includes(sharedChromeLauncher)) return sharedChromeLauncher;
+  return candidates.find((candidate) => tracked.has(candidate));
+};
+
+const browserLaunchFinder = (repoRoot: string, trackedFiles: readonly string[]) => {
+  const tracked = new Set(trackedFiles);
+  const facts = new Map<string, LaunchFacts>();
+  const factsOf = (file: string): LaunchFacts => {
+    const known = facts.get(file);
+    if (known !== undefined) return known;
+    const read = launchFactsOf(file, readFileSync(join(repoRoot, file), 'utf8'));
+    facts.set(file, read);
+    return read;
+  };
+  const launching = new Set<string>([sharedChromeLauncher]);
+  const launches = (file: string): boolean => {
+    const seen = new Set([file]);
+    const pending = [file];
+    for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+      if (launching.has(current)) break;
+      const { specifiers, launchesDirectly } = factsOf(current);
+      if (launchesDirectly) {
+        launching.add(current);
+        break;
+      }
+      for (const specifier of specifiers) {
+        const local = resolvedLocal(current, specifier, tracked);
+        if (local === undefined || seen.has(local)) continue;
+        seen.add(local);
+        pending.push(local);
+      }
+    }
+    const found = [...seen].some((reached) => launching.has(reached));
+    if (found) launching.add(file);
+    return found;
+  };
+  return launches;
+};
 
 const timeoutHolders = new Set([
   'it',
@@ -70,7 +174,8 @@ const literalMilliseconds = (node: ts.Node): number | undefined =>
   ts.isNumericLiteral(node) ? Number(node.text.replaceAll('_', '')) : undefined;
 
 const declaredTimeouts = (file: string, source: string): number[] => {
-  const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const parsed = parseScript(file, source);
+  if (parsed === undefined) return [];
   const declared: number[] = [];
   const read = (node: ts.Node): void => {
     if (ts.isCallExpression(node) && timeoutHolders.has(calledName(node.expression) ?? '')) {
@@ -143,12 +248,10 @@ export async function browserTestTimeoutIssues({
 }): Promise<{ issues: string[]; checked: number }> {
   const issues: string[] = [];
   let checked = 0;
+  const launchesBrowser = browserLaunchFinder(repoRoot, trackedFiles);
   for (const home of testHomes(repoRoot)) {
     const launchers = trackedFiles.filter(
-      (file) =>
-        home.holds(file) &&
-        testSource.test(file) &&
-        launchesBrowser(readFileSync(join(repoRoot, file), 'utf8')),
+      (file) => home.holds(file) && testSource.test(file) && launchesBrowser(file),
     );
     if (launchers.length === 0) continue;
     checked += 1;

@@ -249,3 +249,91 @@ describe('integration: the process-signal-policy owners list', () => {
     },
   );
 });
+
+const exitedPidRule = 'process-signal-policy(exited-pid)';
+const exitedPidHits = (output: string): number => output.split(exitedPidRule).length - 1;
+
+describe('integration: a pid of a process that spawnSync, execFileSync or execSync already waited for is refused', () => {
+  it.each([
+    [
+      'a pid read from the spawnSync result',
+      "import { spawnSync } from 'node:child_process';\nexport const pid = spawnSync('true').pid;",
+    ],
+    [
+      'a pid destructured from the spawnSync result',
+      "import { spawnSync } from 'node:child_process';\nexport const { pid } = spawnSync('true');",
+    ],
+    [
+      'a pid read from a const that holds the spawnSync result',
+      "import { spawnSync } from 'node:child_process';\nconst finished = spawnSync('true');\nexport const pid = finished.pid;",
+    ],
+    [
+      'a pid read from the result of an aliased spawnSync import',
+      "import { spawnSync as run } from 'node:child_process';\nexport const pid = run('true').pid;",
+    ],
+    [
+      'a pid read from the result of a required spawnSync',
+      "import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nexport const pid = require('node:child_process').spawnSync('true').pid;",
+    ],
+    [
+      'a pid assigned by destructuring the spawnSync result',
+      "import { spawnSync } from 'node:child_process';\nlet pid = 0;\n({ pid } = spawnSync('true'));\nexport const value = pid;",
+    ],
+    [
+      'a pid printed by a node process that spawnSync waited for',
+      "import { spawnSync } from 'node:child_process';\nexport const pid = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']).stdout);",
+    ],
+    [
+      'a pid printed by a shell that spawnSync waited for',
+      "import { spawnSync } from 'node:child_process';\nexport const pid = Number(spawnSync('sh', ['-c', 'echo $$']).stdout);",
+    ],
+    [
+      'a pid printed by a background job of a shell that spawnSync waited for',
+      "import { spawnSync } from 'node:child_process';\nexport const pid = Number(spawnSync('sh', ['-c', 'true & echo $!']).stdout);",
+    ],
+    [
+      'a pid printed by a node process that execFileSync waited for',
+      "import { execFileSync } from 'node:child_process';\nexport const pid = Number(execFileSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']));",
+    ],
+    [
+      'a pid printed by a shell that execSync waited for',
+      "import { execSync } from 'node:child_process';\nexport const pid = Number(execSync('echo $$'));",
+    ],
+    [
+      'a pid printed by a script held in a const array',
+      "import { spawnSync } from 'node:child_process';\nconst script = ['-e', 'process.stdout.write(String(process.pid))'];\nexport const pid = Number(spawnSync(process.execPath, script).stdout);",
+    ],
+    [
+      'a pid printed by a script sent on stdin',
+      "import { spawnSync } from 'node:child_process';\nexport const pid = Number(spawnSync('sh', { input: 'echo $$' }).stdout);",
+    ],
+    [
+      'a pid read from a namespace spawnSync result',
+      "import * as child from 'node:child_process';\nexport const pid = child.spawnSync('true').pid;",
+    ],
+  ])('rejects %s and names the recorded-process path', (_name, source) => {
+    const result = lintSource(`${source}\n`, {
+      under: 'tests/integration',
+      name: 'fixture.test.ts',
+    });
+
+    expect(result.status).not.toBe(0);
+    expect(exitedPidHits(result.output)).toBe(1);
+    expect(result.output).toContain('exitedProcess from tests/processes.ts');
+  });
+
+  it('accepts the status and output of a spawnSync result and the pid of a running child', () => {
+    const result = lintSource(
+      [
+        "import { spawn, spawnSync } from 'node:child_process';",
+        "const finished = spawnSync('true', { encoding: 'utf8' });",
+        'export const status = finished.status;',
+        'export const output = finished.stdout;',
+        "export const running = spawn('sleep', ['1']).pid;",
+      ].join('\n') + '\n',
+      { under: 'tests/integration', name: 'fixture.test.ts' },
+    );
+
+    expect(exitedPidHits(result.output)).toBe(0);
+  });
+});
