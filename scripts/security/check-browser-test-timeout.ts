@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { fieldOf, textOf } from '../ci/unknown-fields.ts';
@@ -31,22 +31,118 @@ const configExtensions = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'];
 
 const testSource = /(?:^|\/)tests?\/|\.(?:test|spec)\.[cm]?[jt]sx?$/;
 
-const sharedLauncherImport = new RegExp(
-  `from '(?:\\.{1,2}/)+${sharedChromeLauncher.replace(/\.ts$/u, '\\.js')}'`,
-  'u',
-);
+const browserDrivers = new Set(['playwright', 'playwright-core', 'puppeteer', 'puppeteer-core']);
 
-const browserDriver = /from '(?:playwright|playwright-core|puppeteer|puppeteer-core)'/u;
+const browserTypes = new Set(['chromium', 'firefox', 'webkit', 'puppeteer', 'browserType']);
 
-const launchCall = /\.launch\s*\(/u;
+const scriptSource = /\.[cm]?[jt]sx?$/u;
 
-const namedLaunch = /\b(?:chromium|firefox|webkit|puppeteer|browserType)\s*\.\s*launch\s*\(/u;
+interface LaunchFacts {
+  readonly specifiers: readonly string[];
+  readonly launchesDirectly: boolean;
+}
 
-const launchesBrowser = (source: string): boolean =>
-  sharedLauncherImport.test(source) ||
-  source.includes('--headless') ||
-  namedLaunch.test(source) ||
-  (browserDriver.test(source) && launchCall.test(source));
+const isHeadlessArgument = (text: string): boolean =>
+  text === '--headless' || text.startsWith('--headless=');
+
+const literalText = (node: ts.Node | undefined): string | undefined =>
+  node !== undefined && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node))
+    ? node.text
+    : undefined;
+
+const scriptKindOf = (file: string): ts.ScriptKind =>
+  file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+
+const launchFactsOf = (file: string, source: string): LaunchFacts => {
+  const parsed = ts.createSourceFile(
+    file,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    scriptKindOf(file),
+  );
+  const specifiers: string[] = [];
+  let headless = false;
+  let namedLaunch = false;
+  let anyLaunch = false;
+  const read = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      const specifier = literalText(node.moduleSpecifier);
+      if (specifier !== undefined) specifiers.push(specifier);
+      ts.forEachChild(node, (child) => {
+        if (child !== node.moduleSpecifier) read(child);
+      });
+      return;
+    }
+    if (ts.isExternalModuleReference(node)) {
+      const specifier = literalText(node.expression);
+      if (specifier !== undefined) specifiers.push(specifier);
+      return;
+    }
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const loadsModule =
+        callee.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(callee) && callee.text === 'require');
+      const specifier = loadsModule ? literalText(node.arguments[0]) : undefined;
+      if (specifier !== undefined) specifiers.push(specifier);
+      if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'launch') {
+        anyLaunch = true;
+        if (ts.isIdentifier(callee.expression) && browserTypes.has(callee.expression.text))
+          namedLaunch = true;
+      }
+    }
+    const text = literalText(node);
+    if (text !== undefined && isHeadlessArgument(text)) headless = true;
+    ts.forEachChild(node, read);
+  };
+  read(parsed);
+  const drivesBrowser = specifiers.some((specifier) => browserDrivers.has(specifier));
+  return { specifiers, launchesDirectly: headless || namedLaunch || (drivesBrowser && anyLaunch) };
+};
+
+const resolvedLocal = (
+  file: string,
+  specifier: string,
+  tracked: ReadonlySet<string>,
+): string | undefined => {
+  if (!specifier.startsWith('.')) return undefined;
+  const target = posix.normalize(posix.join(posix.dirname(file), specifier));
+  const candidates = [
+    target,
+    target.replace(/\.([cm]?)js(x?)$/u, '.$1ts$2'),
+    `${target}.ts`,
+    `${target}/index.ts`,
+  ];
+  if (candidates.includes(sharedChromeLauncher)) return sharedChromeLauncher;
+  return candidates.find((candidate) => tracked.has(candidate));
+};
+
+const browserLaunchFinder = (repoRoot: string, trackedFiles: readonly string[]) => {
+  const tracked = new Set(trackedFiles);
+  const facts = new Map<string, LaunchFacts>();
+  const factsOf = (file: string): LaunchFacts => {
+    const known = facts.get(file);
+    if (known !== undefined) return known;
+    const read = launchFactsOf(file, readFileSync(join(repoRoot, file), 'utf8'));
+    facts.set(file, read);
+    return read;
+  };
+  const launches = (file: string, visiting: ReadonlySet<string> = new Set()): boolean => {
+    if (!scriptSource.test(file) || visiting.has(file)) return false;
+    const { specifiers, launchesDirectly } = factsOf(file);
+    if (launchesDirectly) return true;
+    const next = new Set([...visiting, file]);
+    return specifiers.some((specifier) => {
+      const local = resolvedLocal(file, specifier, tracked);
+      return (
+        local !== undefined &&
+        (local === sharedChromeLauncher || (tracked.has(local) && launches(local, next)))
+      );
+    });
+  };
+  return launches;
+};
 
 const timeoutHolders = new Set([
   'it',
@@ -143,12 +239,10 @@ export async function browserTestTimeoutIssues({
 }): Promise<{ issues: string[]; checked: number }> {
   const issues: string[] = [];
   let checked = 0;
+  const launchesBrowser = browserLaunchFinder(repoRoot, trackedFiles);
   for (const home of testHomes(repoRoot)) {
     const launchers = trackedFiles.filter(
-      (file) =>
-        home.holds(file) &&
-        testSource.test(file) &&
-        launchesBrowser(readFileSync(join(repoRoot, file), 'utf8')),
+      (file) => home.holds(file) && testSource.test(file) && launchesBrowser(file),
     );
     if (launchers.length === 0) continue;
     checked += 1;

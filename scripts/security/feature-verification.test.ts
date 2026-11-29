@@ -45,7 +45,7 @@ const commandsV1 = [
   '',
 ].join('\n');
 
-function repository() {
+function repository(register = commandsV1) {
   const cwd = mkdtempSync(join(tmpdir(), 'stendar-feature-verification-'));
   repositories.push(cwd);
   const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -70,7 +70,7 @@ function repository() {
   };
   git('init', '-q', '--initial-branch=main');
   write('scripts/ci/modules.json', modules(['doctor.read']));
-  write('interfaces/cli/src/integration/register.ts', commandsV1);
+  write('interfaces/cli/src/integration/register.ts', register);
   write('interfaces/cli/src/integration/tests/register.test.ts', "program.command('fixture');\n");
   write(
     'ai/mcp/src/server.ts',
@@ -132,11 +132,53 @@ describe('feature changes the runtime verifier must cover', () => {
     const repo = repository();
     repo.write(
       'ai/mcp/src/server.ts',
-      "const STATUS_TOOL = 'stendar_status';\nregisterTool(STATUS_TOOL);\n  inputSchema: StatusInput,\n",
+      "const STATUS_TOOL = 'stendar_status';\nregisterTool(STATUS_TOOL, { inputSchema: StatusInput });\n",
     );
     expect(repo.check(repo.commit()).changes).toEqual([
       'MCP tool declarations in ai/mcp/src/server.ts',
     ]);
+  });
+
+  it('sees a changed option whose declaration is split over lines', () => {
+    const split = commandsV1.replace(
+      ".option('--json');",
+      "\n    .option(\n      '--json',\n    );",
+    );
+    const repo = repository(split);
+    repo.write('interfaces/cli/src/integration/register.ts', split.replace('--json', '--yaml'));
+    expect(repo.check(repo.commit()).changes).toEqual([
+      'CLI command declarations in interfaces/cli/src/integration/register.ts',
+    ]);
+  });
+
+  it('passes a command named only inside a string or a comment', () => {
+    const repo = repository();
+    repo.write(
+      'interfaces/cli/src/integration/register.ts',
+      commandsV1.replace(
+        '};',
+        "  const hint = \"run program.command('demo') or .option('--yaml')\";\n  // program.command('other');\n};",
+      ),
+    );
+    expect(repo.check(repo.commit())).toMatchObject({ changes: [], failures: [] });
+  });
+
+  it('passes a formatting-only change to the declarations', () => {
+    const repo = repository();
+    repo.write(
+      'interfaces/cli/src/integration/register.ts',
+      [
+        'export const register = (program) => {',
+        '  program',
+        '    .command("status" /* shown in help */)',
+        '    .option(',
+        '      "--json",',
+        '    );',
+        '};',
+        '',
+      ].join('\n'),
+    );
+    expect(repo.check(repo.commit())).toMatchObject({ changes: [], failures: [] });
   });
 
   it('fails a new operation contract', () => {

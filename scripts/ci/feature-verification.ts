@@ -1,7 +1,8 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
 import { Schema } from 'effect';
+import ts from 'typescript';
 
 import { contains, modulesPath, parseModules } from './modules.ts';
 
@@ -16,8 +17,24 @@ const policySchema = Schema.Struct({
     Schema.Struct({
       kind: Schema.String,
       moduleIds: Schema.Array(Schema.String),
-      marker: Schema.String,
-      declaration: Schema.String,
+      declarations: Schema.Array(
+        Schema.Union([
+          Schema.Struct({
+            node: Schema.Literal('call'),
+            names: Schema.Array(Schema.String),
+            arguments: Schema.optional(Schema.Number),
+          }),
+          Schema.Struct({
+            node: Schema.Literal('constant'),
+            suffixes: Schema.Array(Schema.String),
+          }),
+          Schema.Struct({
+            node: Schema.Literal('property'),
+            names: Schema.Array(Schema.String),
+            suffixes: Schema.Array(Schema.String),
+          }),
+        ]),
+      ),
     }),
   ),
 });
@@ -27,6 +44,14 @@ const policy = Schema.decodeUnknownSync(policySchema)(
 );
 
 type ModuleRecord = ReturnType<typeof parseModules>[number];
+
+type DeclarationRule = (typeof policy.interfaceSurfaces)[number]['declarations'][number];
+
+interface SurfaceRoots {
+  readonly kind: string;
+  readonly roots: readonly string[];
+  readonly declarations: readonly DeclarationRule[];
+}
 
 interface Revision {
   readonly cwd: string;
@@ -74,43 +99,131 @@ function modulesAt(revision: Revision): readonly ModuleRecord[] {
   return source === undefined ? [] : parseModules(source);
 }
 
-function markedFilesAt(
-  { cwd, commit }: Revision,
-  roots: readonly string[],
-  marker: string,
-): string[] {
-  if (roots.length === 0) return [];
-  const search = spawnSync(
-    'git',
-    ['grep', '-l', '-z', '-F', '-e', marker, commit, '--', ...roots],
-    {
-      cwd,
-      encoding: 'utf8',
-      maxBuffer,
-    },
-  );
-  if (search.status === 1) return [];
-  if (search.status !== 0)
-    throw new Error(
-      `git grep failed for ${marker} with status ${String(search.status)}: ${search.stderr.trim()}. Check that the commit exists in this clone (fetch it or unshallow the clone) and rerun; do not treat a failed search as no matches.`,
-    );
-  return search.stdout
-    .split('\0')
-    .filter(Boolean)
-    .map((entry) => entry.slice(commit.length + 1));
+const scriptKinds: Readonly<Record<string, ts.ScriptKind>> = {
+  '.ts': ts.ScriptKind.TS,
+  '.mts': ts.ScriptKind.TS,
+  '.cts': ts.ScriptKind.TS,
+  '.tsx': ts.ScriptKind.TSX,
+  '.js': ts.ScriptKind.JS,
+  '.mjs': ts.ScriptKind.JS,
+  '.cjs': ts.ScriptKind.JS,
+  '.jsx': ts.ScriptKind.JSX,
+};
+
+function scriptKindOf(path: string): ts.ScriptKind | undefined {
+  const extension = /\.[cm]?[jt]sx?$/u.exec(path)?.[0];
+  return extension === undefined ? undefined : scriptKinds[extension];
 }
 
-function interfaceDeclarations(
-  source: string | undefined,
-  declaration: string,
-): Map<string, number> {
-  const pattern = new RegExp(declaration, 'u');
-  const counts = new Map<string, number>();
-  for (const line of (source ?? '').split('\n')) {
-    if (!pattern.test(line)) continue;
-    const text = line.trim();
-    counts.set(text, (counts.get(text) ?? 0) + 1);
+const closingTokens = new Set([
+  ts.SyntaxKind.CloseParenToken,
+  ts.SyntaxKind.CloseBracketToken,
+  ts.SyntaxKind.CloseBraceToken,
+]);
+
+function canonicalText(node: ts.Node, source: ts.SourceFile): string {
+  const scanner = ts.createScanner(
+    ts.ScriptTarget.Latest,
+    true,
+    source.languageVariant,
+    node.getText(source),
+  );
+  const tokens: { readonly kind: ts.SyntaxKind; readonly text: string }[] = [];
+  const nesting: ('brace' | 'template')[] = [];
+  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    if (kind === ts.SyntaxKind.CloseBraceToken && nesting.at(-1) === 'template') {
+      kind = scanner.reScanTemplateToken(false);
+      if (kind === ts.SyntaxKind.TemplateTail) nesting.pop();
+    } else if (kind === ts.SyntaxKind.CloseBraceToken) {
+      nesting.pop();
+    } else if (kind === ts.SyntaxKind.OpenBraceToken) {
+      nesting.push('brace');
+    } else if (kind === ts.SyntaxKind.TemplateHead) {
+      nesting.push('template');
+    }
+    const text =
+      kind === ts.SyntaxKind.StringLiteral || kind === ts.SyntaxKind.NoSubstitutionTemplateLiteral
+        ? JSON.stringify(scanner.getTokenValue())
+        : scanner.getTokenText();
+    const previous = tokens.at(-1);
+    if (previous?.kind === ts.SyntaxKind.CommaToken && closingTokens.has(kind)) tokens.pop();
+    tokens.push({ kind, text });
   }
+  return tokens.map(({ text }) => text).join(' ');
+}
+
+function nameOf(node: ts.Node): string | undefined {
+  if (ts.isIdentifier(node) || ts.isStringLiteral(node) || ts.isPrivateIdentifier(node))
+    return node.text;
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  return undefined;
+}
+
+function matches(
+  name: string | undefined,
+  {
+    names = [],
+    suffixes = [],
+  }: { readonly names?: readonly string[]; readonly suffixes?: readonly string[] },
+): name is string {
+  return (
+    name !== undefined && (names.includes(name) || suffixes.some((suffix) => name.endsWith(suffix)))
+  );
+}
+
+function declarationOf(
+  node: ts.Node,
+  rule: DeclarationRule,
+  source: ts.SourceFile,
+): string | undefined {
+  switch (rule.node) {
+    case 'call': {
+      if (!ts.isCallExpression(node)) return undefined;
+      const name = nameOf(node.expression);
+      if (!matches(name, rule)) return undefined;
+      const given = node.arguments.slice(0, rule.arguments ?? node.arguments.length);
+      return `${name}(${given.map((argument) => canonicalText(argument, source)).join(', ')})`;
+    }
+    case 'constant': {
+      if (!ts.isVariableDeclaration(node) || node.initializer === undefined) return undefined;
+      const name = nameOf(node.name);
+      if (!matches(name, rule)) return undefined;
+      return `${name} = ${canonicalText(node.initializer, source)}`;
+    }
+    case 'property': {
+      if (ts.isShorthandPropertyAssignment(node)) {
+        const name = nameOf(node.name);
+        return matches(name, rule) ? name : undefined;
+      }
+      if (!ts.isPropertyAssignment(node)) return undefined;
+      const name = nameOf(node.name);
+      if (!matches(name, rule)) return undefined;
+      return `${name}: ${canonicalText(node.initializer, source)}`;
+    }
+  }
+}
+
+export function interfaceDeclarations({
+  path,
+  source,
+  declarations,
+}: {
+  readonly path: string;
+  readonly source: string | undefined;
+  readonly declarations: readonly DeclarationRule[];
+}): Map<string, number> {
+  const counts = new Map<string, number>();
+  const scriptKind = scriptKindOf(path);
+  if (source === undefined || scriptKind === undefined) return counts;
+  const parsed = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, scriptKind);
+  const visit = (node: ts.Node): void => {
+    for (const rule of declarations) {
+      const text = declarationOf(node, rule, parsed);
+      if (text !== undefined) counts.set(text, (counts.get(text) ?? 0) + 1);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(parsed);
   return counts;
 }
 
@@ -131,45 +244,56 @@ function operationsOf(modules: readonly ModuleRecord[]): Map<string, string> {
 
 function interfacesAt(
   revision: Revision,
-  rootsBySurface: readonly (readonly string[])[],
+  surfaces: readonly SurfaceRoots[],
+  paths: readonly string[],
 ): Map<string, InterfaceSurface> {
   const interfaces = new Map<string, InterfaceSurface>();
-  policy.interfaceSurfaces.forEach((surface, index) => {
-    for (const path of markedFilesAt(revision, rootsBySurface[index] ?? [], surface.marker)) {
-      if (!isProductSource(path)) continue;
-      interfaces.set(path, {
-        kind: surface.kind,
-        declarations: interfaceDeclarations(readAt(revision, path), surface.declaration),
-      });
-    }
-  });
+  for (const path of paths) {
+    if (!isProductSource(path) || scriptKindOf(path) === undefined) continue;
+    const surface = surfaces.find(({ roots }) => roots.some((root) => contains(root, path)));
+    if (surface === undefined) continue;
+    interfaces.set(path, {
+      kind: surface.kind,
+      declarations: interfaceDeclarations({
+        path,
+        source: readAt(revision, path),
+        declarations: surface.declarations,
+      }),
+    });
+  }
   return interfaces;
 }
 
-export function featureSurfaces({
+function featureSurfaces({
   before,
   after,
+  changedPaths,
 }: {
   readonly before: Revision;
   readonly after: Revision;
+  readonly changedPaths: readonly string[];
 }): { readonly before: FeatureSurface; readonly after: FeatureSurface } {
   const beforeModules = modulesAt(before);
   const afterModules = modulesAt(after);
-  const rootsBySurface = policy.interfaceSurfaces.map(({ moduleIds }) => [
-    ...new Set(
-      [...beforeModules, ...afterModules]
-        .filter((module) => moduleIds.includes(module.id))
-        .flatMap((module) => module.roots),
-    ),
-  ]);
+  const surfaces = policy.interfaceSurfaces.map(({ kind, moduleIds, declarations }) => ({
+    kind,
+    declarations,
+    roots: [
+      ...new Set(
+        [...beforeModules, ...afterModules]
+          .filter((module) => moduleIds.includes(module.id))
+          .flatMap((module) => module.roots),
+      ),
+    ],
+  }));
   return {
     before: {
       operations: operationsOf(beforeModules),
-      interfaces: interfacesAt(before, rootsBySurface),
+      interfaces: interfacesAt(before, surfaces, changedPaths),
     },
     after: {
       operations: operationsOf(afterModules),
-      interfaces: interfacesAt(after, rootsBySurface),
+      interfaces: interfacesAt(after, surfaces, changedPaths),
     },
   };
 }
@@ -270,6 +394,7 @@ export function runFeatureVerificationCheck({
   const { before, after } = featureSurfaces({
     before: { cwd, commit: mergeBase },
     after: { cwd, commit: head },
+    changedPaths,
   });
   return checkFeatureVerification({
     changedPaths,
