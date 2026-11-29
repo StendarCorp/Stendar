@@ -1,0 +1,131 @@
+import { Effect } from 'effect';
+import {
+  messagingChannelCancelContract,
+  messagingChannelConfirmContract,
+  messagingChannelConnectContract,
+  messagingChannelCredentialReplaceContract,
+  messagingChannelDisconnectContract,
+  messagingChannelsReadContract,
+  messagingDecisionSettingsChangeContract,
+  messagingDecisionSettingsReduceContract,
+  relayDeviceRenameContract,
+  relayDeviceRevokeContract,
+  relayDisableContract,
+  relayEnableContract,
+  relayPairingCancelContract,
+  relayPairingReadContract,
+  relayPairingStartContract,
+  relayStatusReadContract,
+} from '@stendar/control/authority/messaging/operations';
+import {
+  controlChangeCreateContract,
+  controlChangeCredentialReceiptContract,
+  controlChangeRequestContracts,
+  grantsReadContract,
+  issuanceSecretRevealContract,
+  routesHistoryContract,
+  routesListContract,
+  routesReplaceContract,
+} from '@stendar/control/authority/operations';
+import { booksBalanceOperationScopeSources } from '@stendar/control/books/operations';
+import { defineOperation, type OperationContract } from '@stendar/control/contracts';
+import { makeOperationRegistry } from '@stendar/control/contracts/assembly';
+import { OperationReferenceSchema } from '@stendar/control/contracts/domain-envelopes';
+import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
+import { governanceOperationScopeSources } from '@stendar/control/governance/operations';
+import { identityOperationScopeSources } from '@stendar/control/identity/operations';
+import { lifecyclePlaceholderOperations } from '@stendar/control/lifecycle/assembly';
+import { lifecycleStatusContract } from '@stendar/control/lifecycle/operations';
+import { makeDoctorPartSources } from '../../src/composition/daemon.js';
+import { auditOperationScopeSources } from '../../src/composition/identity-governance-operations.js';
+import { CONNECTION_LIFECYCLE_SCOPE_SOURCES } from '../../src/connections/operations.js';
+import { EXCHANGE_LIFECYCLE_SCOPE_SOURCES } from '../../src/exchange-lifecycle/operations.js';
+
+const unanswered = (): Promise<never> =>
+  Promise.reject(new Error('a published operation fixture answers no invocation'));
+
+const doctorContract = makeDoctorReadOperation({
+  sources: makeDoctorPartSources({
+    systemInstall: false,
+    readHumanCredentials: unanswered,
+    clock: { wallClockNow: () => Effect.die('a published operation fixture reads no clock') },
+    readEnrollmentState: unanswered,
+    activations: [],
+    readCurrentConnections: () => Effect.die('a published operation fixture reads no connection'),
+    countWaitingConnectionRequests: () =>
+      Effect.die('a published operation fixture counts no request'),
+    readMessagingChannels: () => Effect.die('a published operation fixture reads no channel'),
+  }),
+}).contract;
+
+const contracts: readonly OperationContract[] = [
+  controlChangeCreateContract,
+  controlChangeCredentialReceiptContract,
+  controlChangeRequestContracts.read,
+  controlChangeRequestContracts.list,
+  controlChangeRequestContracts.withdraw,
+  controlChangeRequestContracts.begin,
+  controlChangeRequestContracts.accept,
+  controlChangeRequestContracts.decline,
+  controlChangeRequestContracts.retry,
+  routesListContract,
+  routesReplaceContract,
+  routesHistoryContract,
+  grantsReadContract,
+  issuanceSecretRevealContract,
+  messagingChannelConnectContract,
+  messagingChannelConfirmContract,
+  messagingChannelCancelContract,
+  messagingChannelCredentialReplaceContract,
+  messagingChannelDisconnectContract,
+  messagingChannelsReadContract,
+  messagingDecisionSettingsChangeContract,
+  messagingDecisionSettingsReduceContract,
+  relayEnableContract,
+  relayDisableContract,
+  relayStatusReadContract,
+  relayPairingStartContract,
+  relayPairingReadContract,
+  relayPairingCancelContract,
+  relayDeviceRenameContract,
+  relayDeviceRevokeContract,
+  lifecycleStatusContract,
+  doctorContract,
+  ...lifecyclePlaceholderOperations.map((operation) => operation.contract),
+  ...identityOperationScopeSources,
+  ...governanceOperationScopeSources,
+  ...auditOperationScopeSources(),
+  ...booksBalanceOperationScopeSources,
+  ...EXCHANGE_LIFECYCLE_SCOPE_SOURCES,
+  ...CONNECTION_LIFECYCLE_SCOPE_SOURCES,
+];
+
+const registry = makeOperationRegistry(
+  contracts.map((contract) => defineOperation({ contract, handler: unanswered })),
+);
+
+export const publishedOperationIds: readonly string[] = registry.snapshot.operations.map(
+  (operation) => operation.operationId,
+);
+
+export const publishedOperation = (operationId: string) => {
+  const published = registry.describe(operationId);
+  if (published === undefined) {
+    throw new Error(`${operationId} is not a published operation contract`);
+  }
+  return {
+    contract: OperationReferenceSchema.parse({
+      revision: 'operation-reference.v1',
+      kind: 'operation-reference',
+      operationId: published.operationId,
+      contractVersion: published.contractVersion,
+      inputDigest: published.inputDigest,
+      outputDigest: published.outputDigest,
+      contractDigest: published.contractDigest,
+    }),
+    artifact: published.artifact,
+  };
+};
+
+export const publishedStateEffect = (operationId: string): unknown =>
+  publishedOperation(operationId).artifact.stateEffect;

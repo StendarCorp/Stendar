@@ -3,17 +3,13 @@ import { closeSync, openSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  OperationReferenceSchema,
-  TraceCorrelationSchema,
-} from '@stendar/control/contracts/domain-envelopes';
-import { createTlsLocalIpcClientProtocolListener } from '../../../apps/local-runtime/src/adapters/client-protocol-listener.js';
+import { TraceCorrelationSchema } from '@stendar/control/contracts/domain-envelopes';
 import { runIntegrationArgv } from '../src/integration/index.js';
 import {
   digest,
+  fixtureListener,
   humanSessionFixture,
   layout,
-  lifecycle,
   listenerOptions,
   secretStdin,
   streams,
@@ -50,25 +46,9 @@ describe('a registered command that a second stop signal cuts off after it sent 
     await writeTrust(paths.config, identity);
     await writeEnrollmentRecord(paths.config);
     const human = humanSessionFixture();
-    const listener = await createTlsLocalIpcClientProtocolListener({
+    const listener = await fixtureListener({
       ...listenerOptions({
         ...human.options,
-        describe: (operationId) => ({
-          contract: OperationReferenceSchema.parse({
-            revision: 'operation-reference.v1',
-            kind: 'operation-reference',
-            operationId,
-            contractVersion: 1,
-            inputDigest: digest,
-            outputDigest: digest,
-            contractDigest: digest,
-          }),
-          artifact: {
-            name: operationId,
-            stateEffect: { kind: operationId === 'authority.policy.read' ? 'read' : 'mutation' },
-            lifecycle: lifecycle({ kind: 'not-applicable' }),
-          },
-        }),
         invoke: async (request) => {
           if (request.operation.operationId !== 'authority.policy.read') {
             process.emit('SIGTERM', 'SIGTERM');
@@ -121,17 +101,6 @@ describe('a registered command that a second stop signal cuts off after it sent 
 const requestId = `ccr_${'1'.repeat(32)}`;
 const enrollmentId = `cer_${'f'.repeat(32)}`;
 const credentialId = `ncr_${'7'.repeat(32)}`;
-
-const contractFor = (operationId: string) =>
-  OperationReferenceSchema.parse({
-    revision: 'operation-reference.v1',
-    kind: 'operation-reference',
-    operationId,
-    contractVersion: 1,
-    inputDigest: digest,
-    outputDigest: digest,
-    contractDigest: digest,
-  });
 
 const answers: Readonly<Record<string, unknown>> = {
   'authority.control-change.create': {
@@ -186,17 +155,9 @@ const runUntil = async (input: {
   await writeEnrollmentRecord(paths.config);
   const human = humanSessionFixture();
   const opened: number[] = [];
-  const listener = await createTlsLocalIpcClientProtocolListener({
+  const listener = await fixtureListener({
     ...listenerOptions({
       ...human.options,
-      describe: (operationId) => ({
-        contract: contractFor(operationId),
-        artifact: {
-          name: operationId,
-          stateEffect: { kind: 'mutation' },
-          lifecycle: lifecycle({ kind: 'not-applicable' }),
-        },
-      }),
       invoke: async (request) => {
         const operationId = request.operation.operationId;
         if (operationId === input.step) {
@@ -250,7 +211,11 @@ const adviceOf = (stderr: string): readonly string[] =>
   stderr
     .split('\n')
     .filter((line) => uncertainLead.test(line))
-    .map((line) => line.replace(uncertainLead, ''));
+    .map((line) =>
+      line
+        .replace(uncertainLead, '')
+        .replace(/(stendar operation-recover \S+ )\S+/gu, '$1<idempotency-key>'),
+    );
 
 const resultRequestIds = (stdout: string): readonly unknown[] =>
   stdout

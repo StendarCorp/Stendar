@@ -7,8 +7,8 @@ import { createSecureContext } from 'node:tls';
 import type { Command } from 'commander';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { NonHumanCredentialPrincipalContextSchema } from '@stendar/control/contracts/domain-envelopes';
-import { createTlsLocalIpcClientProtocolListener } from '../../../apps/local-runtime/src/adapters/client-protocol-listener.js';
 import { encodeInstallationCertificate } from '../../../apps/local-runtime/src/adapters/installation-certificate.js';
+import { fixtureListener } from './owned-human-harness.js';
 import cliPackage from '../package.json' with { type: 'json' };
 import { createCli } from '../src/cli.js';
 import {
@@ -508,7 +508,7 @@ beforeAll(async () => {
       humanId: 'human_table',
     }),
   );
-  const listener = await createTlsLocalIpcClientProtocolListener({
+  const listener = await fixtureListener({
     authenticate: (credential) =>
       credential.kind === 'non-human-credential' ? undefined : principal,
     protocolMajor: 1,

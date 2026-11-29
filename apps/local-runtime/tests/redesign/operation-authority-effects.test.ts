@@ -1,7 +1,11 @@
 import { Buffer } from 'node:buffer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { ClientProtocolError, QueryRequestSchema } from '@stendar/client-protocol';
+import {
+  ClientProtocolError,
+  DescribeResultSchema,
+  QueryRequestSchema,
+} from '@stendar/client-protocol';
 import {
   connectionOperationScopeSources,
   requestOperationScopeSources,
@@ -20,6 +24,7 @@ import {
   temporaryLayout,
 } from './composition-harness.js';
 import { agentClient, issueAgent } from './exchange-lifecycle-flow.js';
+import { publishedOperation, publishedOperationIds } from './published-operations.js';
 
 afterEach(() => cleanupCompositionHarness());
 
@@ -128,7 +133,11 @@ const describedProductionOperations = async (label: string) => {
       .filter((operationId) => !registered.includes(operationId))
       .map((operationId) => `${operationId}: discovered but not registered in production`),
   ];
-  const described: { readonly operationId: string; readonly artifact: unknown }[] = [];
+  const described: {
+    readonly operationId: string;
+    readonly contract: unknown;
+    readonly artifact: unknown;
+  }[] = [];
   for (const operationId of discovered) {
     const result = await pastTheListenerRateLimit(() =>
       client(`${label}-describe-${operationId}`, operationId).describe(
@@ -136,7 +145,7 @@ const describedProductionOperations = async (label: string) => {
       ),
     );
     if (result.kind === 'operation-described') {
-      described.push({ operationId, artifact: result.artifact });
+      described.push({ operationId, contract: result.contract, artifact: result.artifact });
     } else {
       coverageViolations.push(`${operationId}: not described to the human or an agent`);
     }
@@ -214,4 +223,48 @@ describe('operation authority effects', () => {
     }
     expect(violations).toEqual([]);
   }, 180_000);
+});
+
+describe('published operation fixtures', () => {
+  it('describe exactly the operations the production daemon publishes, each with the contract and artifact the daemon describes', async () => {
+    const { described, coverageViolations } =
+      await describedProductionOperations('published-fixtures');
+    const violations = [...coverageViolations];
+    const daemonIds = described.map(({ operationId }) => operationId);
+    for (const operationId of publishedOperationIds) {
+      if (!daemonIds.includes(operationId)) {
+        violations.push(`${operationId}: a fixture the production daemon does not describe`);
+      }
+    }
+    for (const { operationId, contract, artifact } of described) {
+      if (!publishedOperationIds.includes(operationId)) {
+        violations.push(`${operationId}: described by the production daemon but not a fixture`);
+        continue;
+      }
+      const fixture: unknown = JSON.parse(JSON.stringify(publishedOperation(operationId)));
+      if (JSON.stringify(fixture) !== JSON.stringify({ contract, artifact })) {
+        violations.push(`${operationId}: the fixture differs from the production description`);
+      }
+    }
+    expect(violations).toEqual([]);
+  }, 180_000);
+
+  it('every published describe answer fits within the daemon client protocol response limit', () => {
+    const oversized = publishedOperationIds.flatMap((operationId) => {
+      const { contract, artifact } = publishedOperation(operationId);
+      const answer = DescribeResultSchema.parse({
+        kind: 'operation-described',
+        contract,
+        artifact,
+        availability: 'available',
+        restoringUnit: null,
+        blocker: null,
+      });
+      const bytes = Buffer.byteLength(JSON.stringify(answer));
+      return bytes > DAEMON_CLIENT_PROTOCOL_LIMITS.responseBytes
+        ? [`${operationId}: ${String(bytes)} bytes`]
+        : [];
+    });
+    expect(oversized).toEqual([]);
+  });
 });

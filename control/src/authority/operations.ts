@@ -394,6 +394,497 @@ const isClockUncertain = (error: unknown): boolean =>
   error instanceof AuthorityRouteClockUncertain ||
   (error instanceof Error && error.name === 'AuthorityRouteClockUncertain');
 
+const requestOperationContracts = <View, Prompt, ReadPrompt>(
+  contract: RequestContract<View, Prompt, ReadPrompt>,
+) => {
+  const decisionInput = {
+    requestId: token,
+    expectedRecordVersion: z.number().int().positive(),
+    expectedRevisionDigest: digest,
+    expectedAssignmentVersion: z.number().int().positive(),
+    sessionId: token,
+    challengeId: token,
+    challenge: contract.challenge.schema,
+    signature: encodedBytes,
+  };
+  const decisionOutput = z.union([
+    z
+      .object({
+        kind: z.literal('decided'),
+        outcome: z.enum(['accepted', 'rejected']),
+        credentialId: token.nullable(),
+        request: contract.view,
+      })
+      .strict(),
+    z.object({ kind: z.literal('unknown') }).strict(),
+    z.object({ kind: z.literal('forbidden') }).strict(),
+    z.object({ kind: z.literal('unsupported') }).strict(),
+    z.object({ kind: z.literal('authentication_required') }).strict(),
+    z.object({ kind: z.literal('clock_uncertain') }).strict(),
+    z
+      .object({
+        kind: z.enum([
+          'already_decided',
+          'requester_withdrawn',
+          'approval_expired',
+          'action_stale',
+          'assignment_stale',
+          'challenge_expired',
+        ]),
+        request: contract.view,
+      })
+      .strict(),
+  ]);
+  const decisionContract = <Input>(
+    operationId: string,
+    description: string,
+    input: z.ZodType<Input>,
+    authorityEffect: 'grants' | 'reduces',
+  ) => ({
+    ...contractBase(operationId, description, input, decisionOutput, ['operation-reference.v1']),
+    execution: { kind: 'immediate' as const },
+    stateEffect: { kind: 'human-decision' as const },
+    authorityEffect: { kind: authorityEffect },
+    access: accessFor('human', 'human-session', `${operationId}.result`, 'fresh-human-presence'),
+    lifecycle: immediateLifecycle('not-applicable'),
+  });
+  const acceptInput = z.object(decisionInput).strict();
+  return {
+    read: {
+      ...contractBase(
+        'authority.control-change.read',
+        'Read a control-change request visible to the requester or assignee. The assignee prompt carries no decision challenge, so its challenge expiry is null.',
+        requestIdSchema,
+        z.union([
+          z.object({ kind: z.literal('unknown') }).strict(),
+          z
+            .object({
+              kind: z.literal('visible'),
+              request: contract.view,
+              prompt: contract.readPrompt.nullable(),
+            })
+            .strict(),
+        ]),
+        ['operation-reference.v1', DECISION_PROMPT_V2_ENVELOPE_REVISION],
+        2,
+      ),
+      execution: { kind: 'immediate' as const },
+      stateEffect: { kind: 'read' as const },
+      authorityEffect: { kind: 'neither' as const },
+      access: accessFor('any', 'verified', 'authority.control-change.read.result', 'none'),
+      lifecycle: immediateLifecycle('observed-at'),
+    },
+    list: {
+      ...contractBase(
+        'authority.control-change.list',
+        'List control-change requests visible to the requester or assignee',
+        z
+          .object({
+            cursor: z.string().min(1).max(cursorByteReserve).optional(),
+          })
+          .strict(),
+        z.union([
+          z.object({ kind: z.literal('invalid-request') }).strict(),
+          z
+            .object({
+              kind: z.literal('listed'),
+              requests: z.array(contract.view).max(listedRequestLimit),
+              nextCursor: z.string().min(1).max(cursorByteReserve).nullable(),
+            })
+            .strict(),
+        ]),
+        ['operation-reference.v1', 'pagination.v1'],
+      ),
+      execution: { kind: 'immediate' as const },
+      stateEffect: { kind: 'read' as const },
+      authorityEffect: { kind: 'neither' as const },
+      access: accessFor('any', 'verified', 'authority.control-change.list.result', 'none'),
+      lifecycle: {
+        recovery: { kind: 'not-applicable' as const },
+        wait: { kind: 'not-applicable' as const },
+        pagination: {
+          kind: 'opaque-cursor' as const,
+          scopedToPrincipal: true as const,
+          expiring: true as const,
+        },
+        freshness: { kind: 'observed-at' as const, staleAfter: 'not-applicable' as const },
+        cancellationRequest: { kind: 'not-applicable' as const },
+        stableInvocationRejectionCodes: invocationRejectionCodes,
+      },
+    },
+    withdraw: {
+      ...contractBase(
+        'authority.control-change.withdraw',
+        'Withdraw a pending control-change request for its requester',
+        requestIdSchema,
+        z.union([
+          z.object({ kind: z.literal('unknown') }).strict(),
+          z.object({ kind: z.literal('forbidden') }).strict(),
+          z
+            .object({
+              kind: z.enum(['already_decided', 'approval_expired', 'requester_withdrawn']),
+              request: contract.view,
+            })
+            .strict(),
+        ]),
+        ['operation-reference.v1'],
+      ),
+      execution: { kind: 'immediate' as const },
+      stateEffect: { kind: 'mutation' as const },
+      authorityEffect: { kind: 'neither' as const },
+      access: accessFor('any', 'verified', 'authority.control-change.withdraw.result', 'none'),
+      lifecycle: immediateLifecycle('not-applicable'),
+    },
+    begin: {
+      ...contractBase(
+        'authority.decision.begin',
+        'Begin a human decision challenge for the assigned control-change request',
+        z
+          .object({
+            requestId: token,
+            sessionId: token,
+            proof: sessionProofSchema,
+          })
+          .strict(),
+        z.union([
+          z
+            .object({
+              kind: z.literal('begun'),
+              challengeId: token,
+              challenge: contract.challenge.schema,
+              expiresAt: timestamp,
+              prompt: contract.prompt,
+            })
+            .strict(),
+          z.object({ kind: z.literal('unknown') }).strict(),
+          z.object({ kind: z.literal('authentication_required') }).strict(),
+          z.object({ kind: z.literal('clock_uncertain') }).strict(),
+          z
+            .object({
+              kind: z.enum([
+                'approval_expired',
+                'requester_withdrawn',
+                'already_decided',
+                'assignment_stale',
+              ]),
+              request: contract.view,
+            })
+            .strict(),
+        ]),
+        ['operation-reference.v1', DECISION_PROMPT_ENVELOPE_REVISION],
+      ),
+      execution: { kind: 'immediate' as const },
+      stateEffect: { kind: 'mutation' as const },
+      authorityEffect: { kind: 'neither' as const },
+      access: accessFor(
+        'human',
+        'human-session',
+        'authority.decision.begin.result',
+        'fresh-human-presence',
+      ),
+      lifecycle: immediateLifecycle('not-applicable'),
+    },
+    accept: decisionContract(
+      CONTROL_CHANGE_ACCEPT_OPERATION,
+      'Accept a control-change request as its assigned human',
+      acceptInput,
+      'grants',
+    ),
+    decline: decisionContract(
+      'authority.decision.decline',
+      'Reject a control-change request or request changes to it as its assigned human',
+      z.object({ ...decisionInput, outcome: z.enum(['rejected', 'changes_requested']) }).strict(),
+      'reduces',
+    ),
+    retry: {
+      ...contractBase(
+        'authority.routing.retry',
+        'Retry routing for an unassigned control-change request',
+        z
+          .object({
+            requestId: token,
+            expectedRecordVersion: z.number().int().positive(),
+            expectedRevisionDigest: digest,
+          })
+          .strict(),
+        z.union([
+          z.object({ kind: z.literal('unknown') }).strict(),
+          z.object({ kind: z.literal('forbidden') }).strict(),
+          z.object({ kind: z.literal('invalid-request') }).strict(),
+          z
+            .object({
+              kind: z.enum([
+                'already_decided',
+                'approval_expired',
+                'requester_withdrawn',
+                'assignment-exists',
+                'stale',
+                'unavailable',
+                'assigned',
+              ]),
+              request: contract.view,
+            })
+            .strict(),
+        ]),
+        ['operation-reference.v1'],
+      ),
+      execution: { kind: 'immediate' as const },
+      stateEffect: { kind: 'mutation' as const },
+      authorityEffect: { kind: 'neither' as const },
+      access: accessFor('human', 'human-session', 'authority.routing.retry.result', 'none'),
+      lifecycle: immediateLifecycle('not-applicable'),
+    },
+    acceptInput,
+  };
+};
+
+export const controlChangeRequestContracts = requestOperationContracts(m3RequestContract);
+
+const credentialIdSchema = z.string().regex(CREDENTIAL_ID_PATTERN);
+const issuanceSecretSchema = z.string().regex(FORMATTED_CREDENTIAL_SECRET_PATTERN);
+
+export const routesHistoryContract = {
+  ...contractBase(
+    'authority.routes.history',
+    'Read approval route revision history',
+    z.object({ selector: RouteSelectorSchema }).strict(),
+    z.union([
+      z
+        .object({
+          kind: z.literal('history'),
+          revisions: z
+            .array(
+              z
+                .object({
+                  selectorKey: token,
+                  revision: z.number().int().positive(),
+                  mutation: z.enum(['replace', 'remove']),
+                  primaryHumanId: token.nullable(),
+                  fallback: fallbackSchema,
+                  actorHumanId: token,
+                  challengeId: token,
+                })
+                .strict(),
+            )
+            .max(routeHistoryLimit),
+        })
+        .strict(),
+      z
+        .object({
+          kind: z.literal('unsupported-selector'),
+          selectorKind: unsupportedSelectorKind,
+        })
+        .strict(),
+      z.object({ kind: z.literal('invalid-selector') }).strict(),
+    ]),
+    ['operation-reference.v1'],
+  ),
+  execution: { kind: 'immediate' as const },
+  stateEffect: { kind: 'read' as const },
+  authorityEffect: { kind: 'neither' as const },
+  access: accessFor('human', 'human-session', 'authority.routes.history.result', 'none'),
+  lifecycle: immediateLifecycle('observed-at'),
+};
+
+export const grantsReadContract = {
+  ...contractBase(
+    'authority.grants.read',
+    'Read approval-routing grants for the human principal',
+    z.object({}).strict(),
+    z
+      .object({
+        kind: z.literal('read'),
+        grants: z
+          .array(
+            z
+              .object({
+                id: token,
+                humanId: token,
+                permission: z.literal('approval_routing:manage'),
+                scope: z.literal('global'),
+                revokedAt: timestamp.nullable(),
+              })
+              .strict(),
+          )
+          .max(32),
+      })
+      .strict(),
+    ['operation-reference.v1'],
+  ),
+  execution: { kind: 'immediate' as const },
+  stateEffect: { kind: 'read' as const },
+  authorityEffect: { kind: 'neither' as const },
+  access: accessFor('human', 'human-session', 'authority.grants.read.result', 'none'),
+  lifecycle: immediateLifecycle('observed-at'),
+};
+
+export const issuanceSecretRevealContract = {
+  ...contractBase(
+    ISSUANCE_SECRET_REVEAL_OPERATION,
+    'Reveal one parked credential secret to the deciding human session',
+    z.object({ credentialId: credentialIdSchema }).strict(),
+    z.discriminatedUnion('kind', [
+      z
+        .object({
+          kind: z.literal('revealed'),
+          credentialId: credentialIdSchema,
+          secret: issuanceSecretSchema,
+        })
+        .strict(),
+      z
+        .object({
+          kind: z.literal('already_revealed'),
+          credentialId: credentialIdSchema,
+        })
+        .strict(),
+      z
+        .object({
+          kind: z.literal('expired'),
+          credentialId: credentialIdSchema,
+        })
+        .strict(),
+      z.object({ kind: z.literal('unknown') }).strict(),
+    ]),
+    ['operation-reference.v1'],
+  ),
+  execution: { kind: 'immediate' as const },
+  stateEffect: { kind: 'mutation' as const },
+  authorityEffect: { kind: 'neither' as const },
+  access: accessFor('human', 'human-session', ISSUANCE_SECRET_SINGLE_REVEAL_PROFILE, 'none'),
+  lifecycle: immediateLifecycle('not-applicable'),
+};
+
+export const controlChangeCredentialReceiptContract = {
+  ...contractBase(
+    'authority.control-change.credential-receipt',
+    'Name the exact credential that an accepted credential request issued, for a human who can read the request. A pending request is reported as pending, so no credential is named while the decision can still change.',
+    requestIdSchema,
+    z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('unknown') }).strict(),
+      z.object({ kind: z.literal('pending') }).strict(),
+      z
+        .object({
+          kind: z.literal('issued'),
+          credentialId: credentialIdSchema,
+        })
+        .strict(),
+      z
+        .object({
+          kind: z.literal('not-issued'),
+          state: requestStateSchema.exclude(['pending']),
+        })
+        .strict(),
+    ]),
+    ['operation-reference.v1'],
+  ),
+  execution: { kind: 'immediate' as const },
+  stateEffect: { kind: 'read' as const },
+  authorityEffect: { kind: 'neither' as const },
+  access: accessFor(
+    'human',
+    'human-session',
+    'authority.control-change.credential-receipt.result',
+    'none',
+  ),
+  lifecycle: immediateLifecycle('observed-at'),
+};
+
+export const routesListContract = {
+  ...contractBase(
+    'authority.routes.list',
+    'List active approval routes',
+    z.object({}).strict(),
+    z
+      .object({
+        kind: z.literal('listed'),
+        routes: z
+          .array(
+            z
+              .object({
+                selector: CanonicalRouteSelectorSchema,
+                selectorKey: token,
+                revision: z.number().int().positive(),
+                primaryHumanId: token,
+                fallback: fallbackSchema,
+                broken: z.boolean(),
+              })
+              .strict(),
+          )
+          .max(64),
+      })
+      .strict(),
+    ['operation-reference.v1'],
+  ),
+  execution: { kind: 'immediate' as const },
+  stateEffect: { kind: 'read' as const },
+  authorityEffect: { kind: 'neither' as const },
+  access: accessFor('human', 'human-session', 'authority.routes.list.result', 'none'),
+  lifecycle: immediateLifecycle('observed-at'),
+};
+
+export const routesReplaceContract = {
+  ...contractBase(
+    'authority.routes.replace',
+    'Replace an approval route with a fresh human challenge',
+    z
+      .object({
+        selector: RouteSelectorSchema,
+        expectedRevision: z.number().int().positive().nullable(),
+        primaryHumanId: token,
+        fallback: fallbackSchema,
+        challengeId: token,
+        signature: encodedBytes,
+      })
+      .strict(),
+    z.union([
+      z
+        .object({
+          kind: z.literal('replaced'),
+          selectorKey: token,
+          revision: z.number().int().positive(),
+        })
+        .strict(),
+      z.object({ kind: z.literal('forbidden') }).strict(),
+      z.object({ kind: z.literal('authentication_required') }).strict(),
+      z.object({ kind: z.literal('clock_uncertain') }).strict(),
+      z
+        .object({
+          kind: z.literal('unsupported-selector'),
+          selectorKind: unsupportedSelectorKind,
+        })
+        .strict(),
+      z.object({ kind: z.literal('invalid-selector') }).strict(),
+      z
+        .object({
+          kind: z.literal('rejected'),
+          reason: z.enum([
+            'challenge-mismatch',
+            'inactive-human',
+            'unknown-human',
+            'fallback-equals-primary',
+            'single-human-fallback',
+            'stale-revision',
+            'invalid-delay',
+            'invalid-revision',
+            'invalid-recorded-at',
+          ]),
+        })
+        .strict(),
+    ]),
+    ['operation-reference.v1'],
+  ),
+  execution: { kind: 'immediate' as const },
+  stateEffect: { kind: 'authority-change' as const },
+  authorityEffect: { kind: 'grants' as const },
+  access: accessFor(
+    'human',
+    'human-session',
+    'authority.routes.replace.result',
+    'fresh-human-presence',
+  ),
+  lifecycle: immediateLifecycle('not-applicable'),
+};
+
 export const controlChangeCreateContract = {
   ...contractBase(
     CONTROL_CHANGE_CREATE_OPERATION,
@@ -633,6 +1124,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
   const defineRequestOperations = <View, Prompt, ReadPrompt>(
     contract: RequestContract<View, Prompt, ReadPrompt>,
   ) => {
+    const contracts = requestOperationContracts(contract);
     const viewOf = (request: ControlChangeRequestV2): View => {
       const view = contract.render(request);
       if (view === undefined) {
@@ -644,30 +1136,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
     };
 
     const read = defineOperation({
-      contract: {
-        ...contractBase(
-          'authority.control-change.read',
-          'Read a control-change request visible to the requester or assignee. The assignee prompt carries no decision challenge, so its challenge expiry is null.',
-          requestIdSchema,
-          z.union([
-            z.object({ kind: z.literal('unknown') }).strict(),
-            z
-              .object({
-                kind: z.literal('visible'),
-                request: contract.view,
-                prompt: contract.readPrompt.nullable(),
-              })
-              .strict(),
-          ]),
-          ['operation-reference.v1', DECISION_PROMPT_V2_ENVELOPE_REVISION],
-          2,
-        ),
-        execution: { kind: 'immediate' },
-        stateEffect: { kind: 'read' },
-        authorityEffect: { kind: 'neither' },
-        access: accessFor('any', 'verified', 'authority.control-change.read.result', 'none'),
-        lifecycle: immediateLifecycle('observed-at'),
-      },
+      contract: contracts.read,
       handler: async (input, context) => {
         const result = await Effect.runPromise(
           dependencies.controlChanges.read(context, input.requestId),
@@ -689,40 +1158,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
     });
 
     const list = defineOperation({
-      contract: {
-        ...contractBase(
-          'authority.control-change.list',
-          'List control-change requests visible to the requester or assignee',
-          z
-            .object({
-              cursor: z.string().min(1).max(cursorByteReserve).optional(),
-            })
-            .strict(),
-          z.union([
-            z.object({ kind: z.literal('invalid-request') }).strict(),
-            z
-              .object({
-                kind: z.literal('listed'),
-                requests: z.array(contract.view).max(listedRequestLimit),
-                nextCursor: z.string().min(1).max(cursorByteReserve).nullable(),
-              })
-              .strict(),
-          ]),
-          ['operation-reference.v1', 'pagination.v1'],
-        ),
-        execution: { kind: 'immediate' },
-        stateEffect: { kind: 'read' },
-        authorityEffect: { kind: 'neither' },
-        access: accessFor('any', 'verified', 'authority.control-change.list.result', 'none'),
-        lifecycle: {
-          recovery: { kind: 'not-applicable' },
-          wait: { kind: 'not-applicable' },
-          pagination: { kind: 'opaque-cursor', scopedToPrincipal: true, expiring: true },
-          freshness: { kind: 'observed-at', staleAfter: 'not-applicable' },
-          cancellationRequest: { kind: 'not-applicable' },
-          stableInvocationRejectionCodes: invocationRejectionCodes,
-        },
-      },
+      contract: contracts.list,
       handler: async (input, context) => {
         const caller = principal(context);
         if (caller.kind === 'unverified') return { kind: 'invalid-request' as const };
@@ -790,29 +1226,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
     });
 
     const withdraw = defineOperation({
-      contract: {
-        ...contractBase(
-          'authority.control-change.withdraw',
-          'Withdraw a pending control-change request for its requester',
-          requestIdSchema,
-          z.union([
-            z.object({ kind: z.literal('unknown') }).strict(),
-            z.object({ kind: z.literal('forbidden') }).strict(),
-            z
-              .object({
-                kind: z.enum(['already_decided', 'approval_expired', 'requester_withdrawn']),
-                request: contract.view,
-              })
-              .strict(),
-          ]),
-          ['operation-reference.v1'],
-        ),
-        execution: { kind: 'immediate' },
-        stateEffect: { kind: 'mutation' },
-        authorityEffect: { kind: 'neither' },
-        access: accessFor('any', 'verified', 'authority.control-change.withdraw.result', 'none'),
-        lifecycle: immediateLifecycle('not-applicable'),
-      },
+      contract: contracts.withdraw,
       handler: async (input, context) => {
         const result = await Effect.runPromise(
           dependencies.controlChanges.withdraw(context, input.requestId),
@@ -823,55 +1237,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
     });
 
     const begin = defineOperation({
-      contract: {
-        ...contractBase(
-          'authority.decision.begin',
-          'Begin a human decision challenge for the assigned control-change request',
-          z
-            .object({
-              requestId: token,
-              sessionId: token,
-              proof: sessionProofSchema,
-            })
-            .strict(),
-          z.union([
-            z
-              .object({
-                kind: z.literal('begun'),
-                challengeId: token,
-                challenge: contract.challenge.schema,
-                expiresAt: timestamp,
-                prompt: contract.prompt,
-              })
-              .strict(),
-            z.object({ kind: z.literal('unknown') }).strict(),
-            z.object({ kind: z.literal('authentication_required') }).strict(),
-            z.object({ kind: z.literal('clock_uncertain') }).strict(),
-            z
-              .object({
-                kind: z.enum([
-                  'approval_expired',
-                  'requester_withdrawn',
-                  'already_decided',
-                  'assignment_stale',
-                ]),
-                request: contract.view,
-              })
-              .strict(),
-          ]),
-          ['operation-reference.v1', DECISION_PROMPT_ENVELOPE_REVISION],
-        ),
-        execution: { kind: 'immediate' },
-        stateEffect: { kind: 'mutation' },
-        authorityEffect: { kind: 'neither' },
-        access: accessFor(
-          'human',
-          'human-session',
-          'authority.decision.begin.result',
-          'fresh-human-presence',
-        ),
-        lifecycle: immediateLifecycle('not-applicable'),
-      },
+      contract: contracts.begin,
       handler: async (input, context) => {
         const result = await Effect.runPromise(
           dependencies.decisions.beginDecision({
@@ -898,58 +1264,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
       },
     });
 
-    const decisionInput = {
-      requestId: token,
-      expectedRecordVersion: z.number().int().positive(),
-      expectedRevisionDigest: digest,
-      expectedAssignmentVersion: z.number().int().positive(),
-      sessionId: token,
-      challengeId: token,
-      challenge: contract.challenge.schema,
-      signature: encodedBytes,
-    };
-    const decisionOutput = z.union([
-      z
-        .object({
-          kind: z.literal('decided'),
-          outcome: z.enum(['accepted', 'rejected']),
-          credentialId: token.nullable(),
-          request: contract.view,
-        })
-        .strict(),
-      z.object({ kind: z.literal('unknown') }).strict(),
-      z.object({ kind: z.literal('forbidden') }).strict(),
-      z.object({ kind: z.literal('unsupported') }).strict(),
-      z.object({ kind: z.literal('authentication_required') }).strict(),
-      z.object({ kind: z.literal('clock_uncertain') }).strict(),
-      z
-        .object({
-          kind: z.enum([
-            'already_decided',
-            'requester_withdrawn',
-            'approval_expired',
-            'action_stale',
-            'assignment_stale',
-            'challenge_expired',
-          ]),
-          request: contract.view,
-        })
-        .strict(),
-    ]);
-    const decisionContract = <Input>(
-      operationId: string,
-      description: string,
-      input: z.ZodType<Input>,
-      authorityEffect: 'grants' | 'reduces',
-    ) => ({
-      ...contractBase(operationId, description, input, decisionOutput, ['operation-reference.v1']),
-      execution: { kind: 'immediate' as const },
-      stateEffect: { kind: 'human-decision' as const },
-      authorityEffect: { kind: authorityEffect },
-      access: accessFor('human', 'human-session', `${operationId}.result`, 'fresh-human-presence'),
-      lifecycle: immediateLifecycle('not-applicable'),
-    });
-    const acceptInput = z.object(decisionInput).strict();
+    const { acceptInput } = contracts;
     const decideWith = async (
       input: z.infer<typeof acceptInput> & {
         readonly outcome: Parameters<typeof dependencies.decisions.decide>[0]['outcome'];
@@ -996,64 +1311,17 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
     };
 
     const accept = defineOperation({
-      contract: decisionContract(
-        CONTROL_CHANGE_ACCEPT_OPERATION,
-        'Accept a control-change request as its assigned human',
-        acceptInput,
-        'grants',
-      ),
+      contract: contracts.accept,
       handler: async (input, context) => decideWith({ ...input, outcome: 'accepted' }, context),
     });
 
     const decline = defineOperation({
-      contract: decisionContract(
-        'authority.decision.decline',
-        'Reject a control-change request or request changes to it as its assigned human',
-        z.object({ ...decisionInput, outcome: z.enum(['rejected', 'changes_requested']) }).strict(),
-        'reduces',
-      ),
+      contract: contracts.decline,
       handler: async (input, context) => decideWith(input, context),
     });
 
     const retry = defineOperation({
-      contract: {
-        ...contractBase(
-          'authority.routing.retry',
-          'Retry routing for an unassigned control-change request',
-          z
-            .object({
-              requestId: token,
-              expectedRecordVersion: z.number().int().positive(),
-              expectedRevisionDigest: digest,
-            })
-            .strict(),
-          z.union([
-            z.object({ kind: z.literal('unknown') }).strict(),
-            z.object({ kind: z.literal('forbidden') }).strict(),
-            z.object({ kind: z.literal('invalid-request') }).strict(),
-            z
-              .object({
-                kind: z.enum([
-                  'already_decided',
-                  'approval_expired',
-                  'requester_withdrawn',
-                  'assignment-exists',
-                  'stale',
-                  'unavailable',
-                  'assigned',
-                ]),
-                request: contract.view,
-              })
-              .strict(),
-          ]),
-          ['operation-reference.v1'],
-        ),
-        execution: { kind: 'immediate' },
-        stateEffect: { kind: 'mutation' },
-        authorityEffect: { kind: 'neither' },
-        access: accessFor('human', 'human-session', 'authority.routing.retry.result', 'none'),
-        lifecycle: immediateLifecycle('not-applicable'),
-      },
+      contract: contracts.retry,
       handler: async (input, context) => {
         const result = await Effect.runPromise(
           dependencies.controlChanges.retryRouting({ principal: context, body: input }),
@@ -1075,38 +1343,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
     defineRequestOperations(m3RequestContract);
 
   const listRoutes = defineOperation({
-    contract: {
-      ...contractBase(
-        'authority.routes.list',
-        'List active approval routes',
-        z.object({}).strict(),
-        z
-          .object({
-            kind: z.literal('listed'),
-            routes: z
-              .array(
-                z
-                  .object({
-                    selector: CanonicalRouteSelectorSchema,
-                    selectorKey: token,
-                    revision: z.number().int().positive(),
-                    primaryHumanId: token,
-                    fallback: fallbackSchema,
-                    broken: z.boolean(),
-                  })
-                  .strict(),
-              )
-              .max(64),
-          })
-          .strict(),
-        ['operation-reference.v1'],
-      ),
-      execution: { kind: 'immediate' },
-      stateEffect: { kind: 'read' },
-      authorityEffect: { kind: 'neither' },
-      access: accessFor('human', 'human-session', 'authority.routes.list.result', 'none'),
-      lifecycle: immediateLifecycle('observed-at'),
-    },
+    contract: routesListContract,
     handler: async () => {
       const routes = await Effect.runPromise(dependencies.authority.listRoutes());
       return {
@@ -1124,48 +1361,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
   });
 
   const routeHistory = defineOperation({
-    contract: {
-      ...contractBase(
-        'authority.routes.history',
-        'Read approval route revision history',
-        z.object({ selector: RouteSelectorSchema }).strict(),
-        z.union([
-          z
-            .object({
-              kind: z.literal('history'),
-              revisions: z
-                .array(
-                  z
-                    .object({
-                      selectorKey: token,
-                      revision: z.number().int().positive(),
-                      mutation: z.enum(['replace', 'remove']),
-                      primaryHumanId: token.nullable(),
-                      fallback: fallbackSchema,
-                      actorHumanId: token,
-                      challengeId: token,
-                    })
-                    .strict(),
-                )
-                .max(routeHistoryLimit),
-            })
-            .strict(),
-          z
-            .object({
-              kind: z.literal('unsupported-selector'),
-              selectorKind: unsupportedSelectorKind,
-            })
-            .strict(),
-          z.object({ kind: z.literal('invalid-selector') }).strict(),
-        ]),
-        ['operation-reference.v1'],
-      ),
-      execution: { kind: 'immediate' },
-      stateEffect: { kind: 'read' },
-      authorityEffect: { kind: 'neither' },
-      access: accessFor('human', 'human-session', 'authority.routes.history.result', 'none'),
-      lifecycle: immediateLifecycle('observed-at'),
-    },
+    contract: routesHistoryContract,
     handler: async (input) => {
       const result = await Effect.runPromise(
         dependencies.authority.readRouteHistory(input.selector),
@@ -1187,68 +1383,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
   });
 
   const replaceRoute = defineOperation({
-    contract: {
-      ...contractBase(
-        'authority.routes.replace',
-        'Replace an approval route with a fresh human challenge',
-        z
-          .object({
-            selector: RouteSelectorSchema,
-            expectedRevision: z.number().int().positive().nullable(),
-            primaryHumanId: token,
-            fallback: fallbackSchema,
-            challengeId: token,
-            signature: encodedBytes,
-          })
-          .strict(),
-        z.union([
-          z
-            .object({
-              kind: z.literal('replaced'),
-              selectorKey: token,
-              revision: z.number().int().positive(),
-            })
-            .strict(),
-          z.object({ kind: z.literal('forbidden') }).strict(),
-          z.object({ kind: z.literal('authentication_required') }).strict(),
-          z.object({ kind: z.literal('clock_uncertain') }).strict(),
-          z
-            .object({
-              kind: z.literal('unsupported-selector'),
-              selectorKind: unsupportedSelectorKind,
-            })
-            .strict(),
-          z.object({ kind: z.literal('invalid-selector') }).strict(),
-          z
-            .object({
-              kind: z.literal('rejected'),
-              reason: z.enum([
-                'challenge-mismatch',
-                'inactive-human',
-                'unknown-human',
-                'fallback-equals-primary',
-                'single-human-fallback',
-                'stale-revision',
-                'invalid-delay',
-                'invalid-revision',
-                'invalid-recorded-at',
-              ]),
-            })
-            .strict(),
-        ]),
-        ['operation-reference.v1'],
-      ),
-      execution: { kind: 'immediate' },
-      stateEffect: { kind: 'authority-change' },
-      authorityEffect: { kind: 'grants' },
-      access: accessFor(
-        'human',
-        'human-session',
-        'authority.routes.replace.result',
-        'fresh-human-presence',
-      ),
-      lifecycle: immediateLifecycle('not-applicable'),
-    },
+    contract: routesReplaceContract,
     handler: async (input, context) => {
       const caller = principal(context);
       if (caller.kind !== 'human-session' || !(await holdsRoutingGrant(caller))) {
@@ -1342,37 +1477,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
   });
 
   const readGrants = defineOperation({
-    contract: {
-      ...contractBase(
-        'authority.grants.read',
-        'Read approval-routing grants for the human principal',
-        z.object({}).strict(),
-        z
-          .object({
-            kind: z.literal('read'),
-            grants: z
-              .array(
-                z
-                  .object({
-                    id: token,
-                    humanId: token,
-                    permission: z.literal('approval_routing:manage'),
-                    scope: z.literal('global'),
-                    revokedAt: timestamp.nullable(),
-                  })
-                  .strict(),
-              )
-              .max(32),
-          })
-          .strict(),
-        ['operation-reference.v1'],
-      ),
-      execution: { kind: 'immediate' },
-      stateEffect: { kind: 'read' },
-      authorityEffect: { kind: 'neither' },
-      access: accessFor('human', 'human-session', 'authority.grants.read.result', 'none'),
-      lifecycle: immediateLifecycle('observed-at'),
-    },
+    contract: grantsReadContract,
     handler: async (_input, context) => {
       const caller = principal(context);
       if (caller.kind !== 'human-session') {
@@ -1394,44 +1499,8 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
     },
   });
 
-  const credentialIdSchema = z.string().regex(CREDENTIAL_ID_PATTERN);
-  const issuanceSecretSchema = z.string().regex(FORMATTED_CREDENTIAL_SECRET_PATTERN);
   const reveal = defineOperation({
-    contract: {
-      ...contractBase(
-        ISSUANCE_SECRET_REVEAL_OPERATION,
-        'Reveal one parked credential secret to the deciding human session',
-        z.object({ credentialId: credentialIdSchema }).strict(),
-        z.discriminatedUnion('kind', [
-          z
-            .object({
-              kind: z.literal('revealed'),
-              credentialId: credentialIdSchema,
-              secret: issuanceSecretSchema,
-            })
-            .strict(),
-          z
-            .object({
-              kind: z.literal('already_revealed'),
-              credentialId: credentialIdSchema,
-            })
-            .strict(),
-          z
-            .object({
-              kind: z.literal('expired'),
-              credentialId: credentialIdSchema,
-            })
-            .strict(),
-          z.object({ kind: z.literal('unknown') }).strict(),
-        ]),
-        ['operation-reference.v1'],
-      ),
-      execution: { kind: 'immediate' },
-      stateEffect: { kind: 'mutation' },
-      authorityEffect: { kind: 'neither' },
-      access: accessFor('human', 'human-session', ISSUANCE_SECRET_SINGLE_REVEAL_PROFILE, 'none'),
-      lifecycle: immediateLifecycle('not-applicable'),
-    },
+    contract: issuanceSecretRevealContract,
     handler: async (input, context) =>
       enqueueReveal(async () => {
         const caller = principal(context);
@@ -1521,40 +1590,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
   });
 
   const credentialReceipt = defineOperation({
-    contract: {
-      ...contractBase(
-        'authority.control-change.credential-receipt',
-        'Name the exact credential that an accepted credential request issued, for a human who can read the request. A pending request is reported as pending, so no credential is named while the decision can still change.',
-        requestIdSchema,
-        z.discriminatedUnion('kind', [
-          z.object({ kind: z.literal('unknown') }).strict(),
-          z.object({ kind: z.literal('pending') }).strict(),
-          z
-            .object({
-              kind: z.literal('issued'),
-              credentialId: credentialIdSchema,
-            })
-            .strict(),
-          z
-            .object({
-              kind: z.literal('not-issued'),
-              state: requestStateSchema.exclude(['pending']),
-            })
-            .strict(),
-        ]),
-        ['operation-reference.v1'],
-      ),
-      execution: { kind: 'immediate' },
-      stateEffect: { kind: 'read' },
-      authorityEffect: { kind: 'neither' },
-      access: accessFor(
-        'human',
-        'human-session',
-        'authority.control-change.credential-receipt.result',
-        'none',
-      ),
-      lifecycle: immediateLifecycle('observed-at'),
-    },
+    contract: controlChangeCredentialReceiptContract,
     handler: (input, context) =>
       Effect.runPromise(dependencies.controlChanges.credentialReceipt(context, input.requestId)),
   });

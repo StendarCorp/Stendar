@@ -581,6 +581,30 @@ describe('integration: control imports through root lint', () => {
   });
 });
 
+describe('integration: CLI test listeners through root lint', () => {
+  const listenerModule =
+    "'../../../../apps/local-runtime/src/adapters/client-protocol-listener.js'";
+
+  it('rejects a CLI test that starts the client protocol listener directly', () => {
+    const result = lintFixture(
+      `import { createTlsLocalIpcClientProtocolListener } from ${listenerModule};\nexport const start = createTlsLocalIpcClientProtocolListener;`,
+      ['lint'],
+      { parent: 'interfaces/cli/tests', name: 'listener.test.ts' },
+    );
+    expect(result.status, result.output).not.toBe(0);
+    expect(result.output).toContain('fixtureListener');
+  });
+
+  it('accepts a CLI test that takes only the listener option types from the listener module', () => {
+    const result = lintFixture(
+      `import type { ClientProtocolListenerOptions } from ${listenerModule};\nexport type Options = ClientProtocolListenerOptions;`,
+      ['lint'],
+      { parent: 'interfaces/cli/tests', name: 'listener.test.ts' },
+    );
+    expect(result.output).not.toContain('no-restricted-imports');
+  });
+});
+
 describe('integration: Oxc tooling', () => {
   it('keeps Oxlint configured as the sole root linter', () => {
     const config = readJsonFile(
