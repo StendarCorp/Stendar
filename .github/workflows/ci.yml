@@ -324,6 +324,9 @@ jobs:
         id: scope
         run: node scripts/ci/select-scope.ts
 
+      - name: Run the root contract tests before any package build
+        run: node scripts/ci/select-scope.ts --root-tests ${{ matrix.shard }}/3
+
       - name: Run unit tests
         env:
           CI_AFFECTED: ${{ steps.scope.outputs.affected }}

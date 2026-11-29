@@ -1,6 +1,17 @@
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
-import { selectCiScope, staticCheckArguments, turboArguments } from '../ci/select-scope.ts';
+import rootConfig from '../../tests/integration/vitest.config.ts';
+import {
+  readIntegrationSelection,
+  rootTestArguments,
+  selectCiScope,
+  staticCheckArguments,
+  turboArguments,
+} from '../ci/select-scope.ts';
+import type { RootTestSelection } from '../ci/select-scope.ts';
 
 const packages = [
   { name: '@stendar/core', path: 'sdk/core' },
@@ -219,5 +230,102 @@ describe('CI selection preserves checks for shared inputs', () => {
     expect(() => selectCiScope({ event: 'pull_request', changed: [], packages })).toThrow(
       'affected package graph',
     );
+  });
+});
+
+const selection = {
+  testPrefixes: ['tests/integration/coinbase-exchange-'],
+  fastLane: {
+    needsBuild: ['tests/integration/packed-install-launch.test.ts'],
+    slowLaneOnly: ['tests/integration/squashed-tree.test.ts'],
+    readers: [
+      {
+        reads: ['scripts/lint/', '.oxlintrc.json', 'pnpm-lock.yaml'],
+        tests: ['tests/integration/*-policy.test.ts'],
+      },
+    ],
+  },
+} satisfies RootTestSelection;
+
+const rootTests = (changed: string[]) =>
+  rootTestArguments({ changed, packages, selection, shard: '2/3' });
+
+const rootProject = [
+  'pnpm',
+  'exec',
+  'vitest',
+  'run',
+  '--config',
+  'tests/integration/vitest.config.ts',
+  '--shard=2/3',
+  '--passWithNoTests',
+];
+
+const alwaysExcluded = [
+  '--exclude',
+  'tests/integration/coinbase-exchange-*',
+  '--exclude',
+  'tests/integration/packed-install-launch.test.ts',
+  '--exclude',
+  'tests/integration/squashed-tree.test.ts',
+];
+
+describe('the pull request fast lane runs the root contract tests a change can break', () => {
+  it('runs no root test for a change only inside packages', () => {
+    expect(rootTests(['sdk/core/src/index.ts', 'interfaces/cli/README.md'])).toBeNull();
+  });
+
+  it.each([
+    '.github/workflows/ci.yml',
+    'scripts/security/check-workflow-hardening.ts',
+    'tests/integration/workflow-hardening.test.ts',
+    'tsconfig.json',
+    'README.md',
+  ])(
+    'runs the root project shard for %s without the money flows, the built-workspace tests, the slow-lane tests and the lint rule tests',
+    (file) => {
+      expect(rootTests(['sdk/core/src/index.ts', file])).toEqual([
+        ...rootProject,
+        ...alwaysExcluded,
+        '--exclude',
+        'tests/integration/*-policy.test.ts',
+      ]);
+    },
+  );
+
+  it.each([
+    'scripts/lint/time-policy.ts',
+    '.oxlintrc.json',
+    'tests/integration/time-policy.test.ts',
+  ])('adds the lint rule tests when %s changes', (file) => {
+    expect(rootTests([file])).toEqual([...rootProject, ...alwaysExcluded]);
+  });
+
+  it('refuses a shard that is not a part of a whole', () => {
+    expect(() =>
+      rootTestArguments({ changed: ['scripts/ci/x.ts'], packages, selection, shard: '1/3 --x' }),
+    ).toThrow('shard');
+  });
+
+  it('names only test files of the root project that the repository tracks', () => {
+    const root = path.resolve(import.meta.dirname, '../..');
+    const include = rootConfig.test?.include ?? [];
+    const rootTestFiles = execFileSync('git', ['ls-files', '-z', '--', '*.test.ts'], {
+      cwd: root,
+      encoding: 'utf8',
+    })
+      .split('\0')
+      .filter((file) => include.some((glob) => path.posix.matchesGlob(file, glob)));
+    const { testPrefixes, fastLane } = readIntegrationSelection();
+    const patterns = [
+      ...testPrefixes.map((prefix) => `${prefix}*`),
+      ...fastLane.needsBuild,
+      ...fastLane.slowLaneOnly,
+      ...fastLane.readers.flatMap((reader) => reader.tests),
+    ];
+    const unmatched = patterns.filter(
+      (pattern) => !rootTestFiles.some((file) => path.posix.matchesGlob(file, pattern)),
+    );
+    expect(unmatched).toEqual([]);
   });
 });
