@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
-import { Cause, Deferred, Effect, Exit, Fiber, Logger, References } from 'effect';
+import { Cause, Deferred, Effect, Exit, Fiber } from 'effect';
 import { TestClock } from 'effect/testing';
 import { afterEach, describe, expect, it } from 'vitest';
+import { daemonLogs } from './daemon-logs.js';
 import {
   ExecutionUncertain,
   type ActionCoverage,
@@ -489,28 +490,21 @@ const withTestClock = <A, E>(program: Effect.Effect<A, E>) =>
 interface CapturedWarning {
   readonly actionId: unknown;
   readonly cancellationRequestId: unknown;
-  readonly cause: string;
+  readonly error: unknown;
+  readonly errorCause: unknown;
 }
 
 const runCapturingWarnings = async <A>(program: Effect.Effect<A, StorageTransactionError>) => {
-  const warnings: CapturedWarning[] = [];
-  const result = await Effect.runPromise(
-    program.pipe(
-      Effect.provide(
-        Logger.layer([
-          Logger.make(({ logLevel, cause, fiber }) => {
-            if (String(logLevel).toLowerCase() !== 'warn') return;
-            const annotations = fiber.getRef(References.CurrentLogAnnotations);
-            warnings.push({
-              actionId: annotations.actionId,
-              cancellationRequestId: annotations.cancellationRequestId,
-              cause: Cause.pretty(cause),
-            });
-          }),
-        ]),
-      ),
-    ),
-  );
+  const logs = daemonLogs();
+  const result = await Effect.runPromise(program.pipe(Effect.provide(logs.layer)));
+  const warnings: CapturedWarning[] = logs.entries
+    .filter((entry) => entry.level === 'warn')
+    .map(({ context }) => ({
+      actionId: context.actionId,
+      cancellationRequestId: context.cancellationRequestId,
+      error: context.error,
+      errorCause: context.errorCause,
+    }));
   return { result, warnings };
 };
 
@@ -1234,7 +1228,7 @@ describe('reconciliation after a submission attempt', () => {
       expect(venue.lookups).toEqual([{ bindingId, correlationId: readable }]);
       expect(pass.warnings).toHaveLength(1);
       expect(pass.warnings[0]?.actionId).toBe(corrupt);
-      expect(pass.warnings[0]?.cause).toContain('ActionsStoredFactError');
+      expect(pass.warnings[0]?.error).toBe('ActionsStoredFactError');
       expect(await actionState(harness, corrupt)).toBe('reconciliation_required');
     });
   });
@@ -1632,7 +1626,10 @@ describe('reconciliation and cancellation passes that hold one failing action', 
       expect(venue.lookupRequests.map(({ request }) => request.correlationId)).toEqual([readable]);
       expect(pass.warnings).toHaveLength(1);
       expect(pass.warnings[0]?.actionId).toBe(corrupt);
-      expect(pass.warnings[0]?.cause).toContain('ActionsStoredFactError');
+      expect(pass.warnings[0]).toMatchObject({
+        error: 'StorageTransactionError',
+        errorCause: 'ActionsStoredFactError',
+      });
       expect(await actionState(harness, corrupt)).toBe('executing');
       expect(await reservationStatuses(harness, corrupt)).toEqual(['active']);
     });
@@ -1663,7 +1660,10 @@ describe('reconciliation and cancellation passes that hold one failing action', 
       expect(pass.warnings[0]?.cancellationRequestId).toBe(
         await cancellationRequestId(harness, corrupt),
       );
-      expect(pass.warnings[0]?.cause).toContain('ActionsStoredFactError');
+      expect(pass.warnings[0]).toMatchObject({
+        error: 'StorageTransactionError',
+        errorCause: 'ActionsStoredFactError',
+      });
     });
   });
 

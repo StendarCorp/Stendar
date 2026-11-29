@@ -1,19 +1,13 @@
 #!/usr/bin/env node
 import { holdTermination } from '@stendar/control/resources/termination';
-import { ConsoleLogger } from '@stendar/core';
 import { writeDiagnosticLine } from '@stendar/core/logger-node';
 
 import { RelayConfigError, parseRelayConfig } from './config.js';
-import { startRelay } from './relay.js';
+import { relayLogger, startRelay } from './relay.js';
 
-const logger = new ConsoleLogger(
-  { service: 'stendar-relay' },
-  {
-    write: (_level, payload) => {
-      writeDiagnosticLine(payload);
-    },
-  },
-);
+const logger = relayLogger((_level, payload) => {
+  writeDiagnosticLine(payload);
+});
 
 const failureReason = (cause: unknown): string => {
   if (cause instanceof RelayConfigError) return cause.message;

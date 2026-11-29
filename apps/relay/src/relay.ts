@@ -1,7 +1,7 @@
 import { STATUS_CODES, createServer, type IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 
-import type { Logger } from '@stendar/core';
+import { ConsoleLogger, type Logger } from '@stendar/core';
 import {
   RELAY_PATH,
   RELAY_REFUSAL_CLOSE_CODES,
@@ -55,6 +55,9 @@ const peerRole = (role: RelayRole): RelayRole => (role === 'runtime' ? 'device' 
 
 const frameBytes = (data: RawData): Buffer =>
   Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
+
+export const relayLogger = (write: (level: string, payload: string) => void): Logger =>
+  new ConsoleLogger({ service: 'stendar-relay' }, { write });
 
 export const startRelay = async (options: {
   readonly config: RelayConfig;

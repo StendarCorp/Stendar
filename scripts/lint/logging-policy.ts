@@ -1,5 +1,5 @@
 import type { Node, Plugin, SourceCode } from './plugin-api.ts';
-import { binding, nameOrValue } from './scope-binding.ts';
+import { binding, memberName, nameOrValue, specifierName, unwrapped } from './scope-binding.ts';
 
 const globalObjects: ReadonlySet<string> = new Set(['globalThis', 'global', 'window', 'self']);
 
@@ -38,6 +38,53 @@ function propertyName(
     definition.node.type === 'VariableDeclarator'
     ? propertyName(definition.node.init, sourceCode, visited)
     : undefined;
+}
+
+function importedFrom(definition: { readonly parent?: Node | null }): unknown {
+  return definition.parent?.type === 'ImportDeclaration'
+    ? definition.parent.source.value
+    : undefined;
+}
+
+function effectNamespace(node: Node | null | undefined, sourceCode: SourceCode): boolean {
+  const current = unwrapped(node);
+  if (current?.type !== 'Identifier') return false;
+  const definition = binding(current, sourceCode)?.defs[0];
+  return (
+    definition?.type === 'ImportBinding' &&
+    importedFrom(definition) === 'effect' &&
+    definition.node.type === 'ImportNamespaceSpecifier'
+  );
+}
+
+function loggerModule(
+  node: Node | null | undefined,
+  sourceCode: SourceCode,
+  visited: Set<Node> = new Set(),
+): boolean {
+  const current = unwrapped(node);
+  if (!current || visited.has(current)) return false;
+  visited.add(current);
+  if (current.type === 'MemberExpression')
+    return (
+      memberName(current, sourceCode) === 'Logger' && effectNamespace(current.object, sourceCode)
+    );
+  if (current.type !== 'Identifier') return false;
+  const definition = binding(current, sourceCode)?.defs[0];
+  if (definition?.type === 'Variable' && definition.node.type === 'VariableDeclarator')
+    return (
+      definition.node.id.type === 'Identifier' &&
+      loggerModule(definition.node.init, sourceCode, visited)
+    );
+  if (definition?.type !== 'ImportBinding') return false;
+  const source = importedFrom(definition);
+  const specifier = definition.node;
+  if (source === 'effect/Logger') return specifier.type !== 'ImportSpecifier';
+  return (
+    source === 'effect' &&
+    specifier.type === 'ImportSpecifier' &&
+    specifierName(specifier.imported) === 'Logger'
+  );
 }
 
 const plugin: Plugin = {
@@ -109,6 +156,42 @@ const plugin: Plugin = {
           },
           AssignmentExpression(node) {
             reportDestructure(node.left, node.right);
+          },
+        };
+      },
+    },
+    'production-log-adapter': {
+      meta: {
+        type: 'problem',
+        schema: [],
+        messages: {
+          adapter:
+            'Found Logger.make from effect in a test. A logger built in the test reads the log before the production adapter does, so a field the adapter drops still passes. Record the log through the production adapter instead: daemonLogs from apps/local-runtime/tests/redesign/daemon-logs.ts, or disclosureDiagnosticLogger from @stendar/control/contracts/assembly. A suppression comment is not the fix.',
+        },
+      },
+      create(context) {
+        const sourceCode = context.sourceCode;
+        return {
+          ImportDeclaration(node) {
+            if (node.source.value !== 'effect/Logger' || node.importKind === 'type') return;
+            for (const specifier of node.specifiers) {
+              if (
+                specifier.type === 'ImportSpecifier' &&
+                specifierName(specifier.imported) === 'make'
+              )
+                context.report({ node: specifier, messageId: 'adapter' });
+            }
+          },
+          MemberExpression(node) {
+            if (memberName(node, sourceCode) === 'make' && loggerModule(node.object, sourceCode))
+              context.report({ node, messageId: 'adapter' });
+          },
+          VariableDeclarator(node) {
+            if (node.id.type !== 'ObjectPattern' || !loggerModule(node.init, sourceCode)) return;
+            for (const property of node.id.properties) {
+              if (property.type === 'Property' && nameOrValue(property.key) === 'make')
+                context.report({ node: property, messageId: 'adapter' });
+            }
           },
         };
       },

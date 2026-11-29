@@ -3,8 +3,9 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { Effect, Logger } from 'effect';
+import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
+import { daemonLogs } from './daemon-logs.js';
 import {
   AUDIT_PERSISTENCE_DEFINITIONS,
   makeAuditPersistence,
@@ -568,12 +569,7 @@ describe('connection lifecycle assembly', () => {
       nowMilliseconds: Date.parse('2026-10-30T10:00:00.000Z'),
       recordedAt: '2026-10-30T10:00:00.000Z',
     };
-    const warnings: string[] = [];
-    const capture = Logger.make(({ logLevel, message }) => {
-      if (String(logLevel).toLowerCase().startsWith('warn')) {
-        warnings.push((Array.isArray(message) ? message : [message]).map(String).join(' '));
-      }
-    });
+    const logs = daemonLogs();
 
     const report = await withProductDatabase(databasePath, (resource, access) =>
       recoverConnectionSecretEffects({
@@ -582,7 +578,7 @@ describe('connection lifecycle assembly', () => {
         trustedTime: (_context: TransactionContext) => Effect.succeed(recoveredAt),
         appendAudit: connectionsAuditAppend(makeAuditPersistence({ resource, access })),
         custody: unreachableCustody,
-      }).pipe(Effect.provide(Logger.layer([capture]))),
+      }).pipe(Effect.provide(logs.layer)),
     );
     const states = await withProductDatabase(databasePath, (resource, access) =>
       resource.read((context) =>
@@ -595,8 +591,9 @@ describe('connection lifecycle assembly', () => {
     );
 
     expect(report).toEqual({ applied: 0, removed: 0, failed: 2 });
+    const warnings = logs.entries.filter((entry) => entry.level === 'warn');
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain('2 failed');
+    expect(warnings[0]?.message).toContain('2 failed');
     expect(states).toEqual(['intended', 'intended']);
   });
 });

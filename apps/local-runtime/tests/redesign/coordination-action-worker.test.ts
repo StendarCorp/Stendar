@@ -1,6 +1,7 @@
-import { Cause, Deferred, Effect, Fiber, Logger, References } from 'effect';
+import { Deferred, Effect, Fiber } from 'effect';
 import { TestClock } from 'effect/testing';
 import { afterEach, describe, expect, it } from 'vitest';
+import { daemonLogs } from './daemon-logs.js';
 import {
   ExecutionUncertain,
   type ActionCoverage,
@@ -471,27 +472,21 @@ const withTestClock = <A, E>(program: Effect.Effect<A, E>) =>
 interface LoggedWarning {
   readonly message: string;
   readonly actionId: unknown;
-  readonly cause: string;
+  readonly error: unknown;
+  readonly errorCause: unknown;
 }
 
 const capturingWarnings = async <A, E>(program: Effect.Effect<A, E>) => {
-  const warnings: LoggedWarning[] = [];
-  const value = await Effect.runPromise(
-    program.pipe(
-      Effect.provide(
-        Logger.layer([
-          Logger.make(({ logLevel, message, cause, fiber }) => {
-            if (String(logLevel).toLowerCase() !== 'warn') return;
-            warnings.push({
-              message: (Array.isArray(message) ? message : [message]).map(String).join(' '),
-              actionId: fiber.getRef(References.CurrentLogAnnotations).actionId,
-              cause: Cause.pretty(cause),
-            });
-          }),
-        ]),
-      ),
-    ),
-  );
+  const logs = daemonLogs();
+  const value = await Effect.runPromise(program.pipe(Effect.provide(logs.layer)));
+  const warnings: LoggedWarning[] = logs.entries
+    .filter((entry) => entry.level === 'warn')
+    .map(({ message, context }) => ({
+      message,
+      actionId: context.actionId,
+      error: context.error,
+      errorCause: context.errorCause,
+    }));
   return { value, warnings };
 };
 
@@ -866,7 +861,7 @@ describe('kernel action worker', () => {
       expect(pass.value).toEqual({ advanced: 1, cancellationsRun: 0 });
       expect(pass.warnings).toHaveLength(1);
       expect(pass.warnings[0]).toMatchObject({ actionId: faultedId });
-      expect(pass.warnings[0]?.cause).toContain('StorageTransactionError');
+      expect(pass.warnings[0]?.error).toBe('StorageTransactionError');
       expect(afterFault).toEqual({
         state: 'scheduled',
         claims: [],
@@ -911,7 +906,10 @@ describe('kernel action worker', () => {
       expect(pass.value).toEqual({ advanced: 1, cancellationsRun: 0 });
       expect(pass.warnings).toHaveLength(1);
       expect(pass.warnings[0]).toMatchObject({ actionId: unreadableId });
-      expect(pass.warnings[0]?.cause).toContain('live-control facts unreadable for this plan');
+      expect(pass.warnings[0]).toMatchObject({
+        error: 'StorageTransactionError',
+        errorCause: 'TypeError',
+      });
       expect(venue.submits.map((call) => call.actionId)).toEqual([readable.action.record.id]);
       expect(await actionState(harness, unreadableId)).toBe('scheduled');
       expect(await claimStatuses(harness, unreadableId)).toEqual([]);
@@ -1215,7 +1213,7 @@ describe('kernel action worker', () => {
       expect(faulted.value).toEqual({ advanced: 0, cancellationsRun: 0 });
       expect(faulted.warnings).toHaveLength(1);
       expect(faulted.warnings[0]).toMatchObject({ actionId });
-      expect(faulted.warnings[0]?.cause).toContain('StorageTransactionError');
+      expect(faulted.warnings[0]?.error).toBe('StorageTransactionError');
       expect(released.state).toBe('scheduled');
       expect(released.claims).not.toContain('active');
       expect(released.reservations).not.toContain('active');
@@ -1268,7 +1266,7 @@ describe('kernel action worker', () => {
       expect(faulted.value).toEqual({ advanced: 0, cancellationsRun: 0 });
       expect(faulted.warnings).toHaveLength(1);
       expect(faulted.warnings[0]).toMatchObject({ actionId });
-      expect(faulted.warnings[0]?.cause).toContain('StorageTransactionError');
+      expect(faulted.warnings[0]?.error).toBe('StorageTransactionError');
       expect(stuck.state).toBe('scheduled');
       expect(stuck.claims).toContain('active');
       expect(stuck.reservations).toContain('active');
@@ -1405,9 +1403,7 @@ describe('kernel action worker', () => {
       expect(pass.value).toEqual({ advanced: 0, cancellationsRun: 0 });
       expect(pass.warnings).toHaveLength(1);
       expect(pass.warnings[0]).toMatchObject({ actionId });
-      expect(pass.warnings[0]?.cause).toContain(
-        'no execution port serves effect type exchange on binding verification-venue',
-      );
+      expect(pass.warnings[0]?.error).toBe('TypeError');
       expect(venue.prepares).toEqual([]);
       expect(venue.submits).toEqual([]);
       expect(await actionState(harness, actionId)).toBe('scheduled');

@@ -2,9 +2,10 @@ import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Cause, Effect, Exit, Fiber, Logger, References } from 'effect';
+import { Cause, Effect, Exit, Fiber } from 'effect';
 import { WaitRequestSchema } from '@stendar/client-protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { daemonLogs, type DaemonLogEntry } from './daemon-logs.js';
 import { z } from 'zod';
 import {
   AUDIT_PERSISTENCE_DEFINITIONS,
@@ -129,12 +130,6 @@ import { matching } from '../../../../tests/matchers.js';
 const waitForCustody = { timeout: 10_000 };
 
 type CustodyCall = keyof MessagingCredentialCustody;
-
-interface LogEntry {
-  readonly level: string;
-  readonly message: string;
-  readonly annotations: Readonly<Record<string, unknown>>;
-}
 
 interface Installation {
   readonly databasePath: string;
@@ -450,31 +445,22 @@ const withOwner = async <A>(
 
 const run = <A, E>(effect: Effect.Effect<A, E>): Promise<A> => Effect.runPromise(effect);
 
-const recordingLogs = (logs: LogEntry[]) =>
-  Logger.layer([
-    Logger.make(({ logLevel, message, fiber }) => {
-      logs.push({
-        level: String(logLevel).toLowerCase(),
-        message: (Array.isArray(message) ? message : [message]).map(String).join(' '),
-        annotations: { ...fiber.getRef(References.CurrentLogAnnotations) },
-      });
-    }),
-  ]);
+const recordingLogs = (logs: DaemonLogEntry[]) => daemonLogs(logs).layer;
 
 const runRecordingLogs = async <A, E>(effect: Effect.Effect<A, E>) => {
-  const logs: LogEntry[] = [];
+  const logs: DaemonLogEntry[] = [];
   const result = await Effect.runPromise(effect.pipe(Effect.provide(recordingLogs(logs))));
   return { result, logs };
 };
 
 const runExitRecordingLogs = async <A, E>(effect: Effect.Effect<A, E>) => {
-  const logs: LogEntry[] = [];
+  const logs: DaemonLogEntry[] = [];
   const exit = await Effect.runPromiseExit(effect.pipe(Effect.provide(recordingLogs(logs))));
   return { exit, logs };
 };
 
 const expectNoSecretMaterialIn = (
-  logs: readonly LogEntry[],
+  logs: readonly DaemonLogEntry[],
   secrets: { readonly handle: string; readonly token: string },
 ) => {
   const serialized = JSON.stringify(logs);
@@ -756,7 +742,7 @@ describe('messaging channel connect', () => {
         {
           level: 'error',
           message: 'messaging channel connect handle removal failed',
-          annotations: {
+          context: {
             channelId: abandoned?.channelId,
             secretEffectId: abandoned?.secretEffectId,
             error: 'ResourceUnavailable',
@@ -858,7 +844,7 @@ describe('messaging channel connect', () => {
         {
           level: 'error',
           message: 'messaging channel connect handle removal failed',
-          annotations: {
+          context: {
             channelId: first.channelId,
             secretEffectId: deletion?.secretEffectId,
             error: 'ResourceUnavailable',
@@ -1281,7 +1267,7 @@ describe('messaging channel confirmation and cancel', () => {
         {
           level: 'error',
           message: 'messaging channel cancel handle removal failed',
-          annotations: {
+          context: {
             channelId: started.channelId,
             secretEffectId: deletion?.secretEffectId,
             error: 'ResourceUnavailable',
@@ -1330,7 +1316,7 @@ describe('messaging channel confirmation and cancel', () => {
         {
           level: 'warn',
           message: 'messaging channel cancel handle removal failed',
-          annotations: {
+          context: {
             channelId: started.channelId,
             secretEffectId: deletion?.secretEffectId,
             error: 'StorageTransactionError',
@@ -1475,7 +1461,7 @@ describe('the messaging runtime sweep of removable secret effects', () => {
         {
           level: 'error',
           message: 'messaging channel secret effect sweep removal failed',
-          annotations: {
+          context: {
             channelId: started.channelId,
             secretEffectId: deletion?.secretEffectId,
             error: 'ResourceUnavailable',
@@ -1549,7 +1535,7 @@ describe('the messaging runtime sweep of removable secret effects', () => {
         {
           level: 'warn',
           message: 'messaging channel secret effect sweep removal failed',
-          annotations: {
+          context: {
             channelId: started.channelId,
             secretEffectId: deletion?.secretEffectId,
             error: 'StorageTransactionError',
@@ -2553,7 +2539,7 @@ describe('messaging conflict detection', () => {
         {
           level: 'warn',
           message: 'messaging conflict was not recorded; the next poll asks again',
-          annotations: { channelId, error: 'StorageTransactionError' },
+          context: { channelId, error: 'StorageTransactionError' },
         },
       ]);
       expectNoSecretMaterialIn(logs, { handle: String(handle), token: botToken });

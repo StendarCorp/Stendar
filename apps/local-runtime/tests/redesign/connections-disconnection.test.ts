@@ -2,8 +2,9 @@ import { createHash, generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Cause, Effect, Exit, Logger, References } from 'effect';
+import { Cause, Effect, Exit } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { daemonLogs, type DaemonLogEntry } from './daemon-logs.js';
 import type { ActionClaim, ActionCoverage, PlanDraft, StoredPlan } from '@stendar/control/actions';
 import { createActionRecord, type ActionRow } from '@stendar/control/actions/assembly';
 import { appendAuditRecord, makeAuditPersistence } from '@stendar/control/audit/assembly';
@@ -81,12 +82,6 @@ type ReaderScript = (
   input: Parameters<ConnectionObservationReader['read']>[0],
 ) => ReturnType<ConnectionObservationReader['read']>;
 
-interface LogEntry {
-  readonly level: string;
-  readonly message: string;
-  readonly annotations: Readonly<Record<string, unknown>>;
-}
-
 interface Disconnecting {
   readonly harness: FinancialHarness;
   readonly connectionId: ConnectionId;
@@ -107,7 +102,7 @@ interface Disconnecting {
     deleteGate: Promise<void> | null;
     deleteCalls: number;
   };
-  readonly logs: LogEntry[];
+  readonly logs: DaemonLogEntry[];
   readonly signedHandles: string[];
   readonly readerCalls: string[];
   readonly setReader: (script: ReaderScript) => void;
@@ -403,16 +398,10 @@ const withDisconnecting = (
       operationContractDigest: disconnectContractDigest,
       ...input,
     });
-    const logs: LogEntry[] = [];
-    const recorder = Logger.make(({ logLevel, message, fiber }) => {
-      logs.push({
-        level: String(logLevel).toLowerCase(),
-        message: (Array.isArray(message) ? message : [message]).map(String).join(' '),
-        annotations: { ...fiber.getRef(References.CurrentLogAnnotations) },
-      });
-    });
+    const logs: DaemonLogEntry[] = [];
+    const recorder = daemonLogs(logs).layer;
     const disconnectRecordingLogs = (input?: Partial<DisconnectInput>) =>
-      disconnection.disconnect(inputOf(input)).pipe(Effect.provide(Logger.layer([recorder])));
+      disconnection.disconnect(inputOf(input)).pipe(Effect.provide(recorder));
     await run({
       harness,
       connectionId,
@@ -422,13 +411,9 @@ const withDisconnecting = (
       runs,
       secretEffects,
       retryRemovals: () =>
-        Effect.runPromise(
-          secretEffects.retryRemovals().pipe(Effect.provide(Logger.layer([recorder]))),
-        ),
+        Effect.runPromise(secretEffects.retryRemovals().pipe(Effect.provide(recorder))),
       retryRemovalsExit: () =>
-        Effect.runPromiseExit(
-          secretEffects.retryRemovals().pipe(Effect.provide(Logger.layer([recorder]))),
-        ),
+        Effect.runPromiseExit(secretEffects.retryRemovals().pipe(Effect.provide(recorder))),
       custodyFaults,
       logs,
       signedHandles,
@@ -846,7 +831,7 @@ describe('disconnection when the handle removal fails after the disconnect commi
         {
           level: 'error',
           message: 'connections disconnect handle removal failed',
-          annotations: {
+          context: {
             connectionId: subject.connectionId,
             secretEffectId: await deletionIntentId(subject),
             error: 'ResourceUnavailable',
@@ -886,7 +871,7 @@ describe('disconnection when the handle removal fails after the disconnect commi
         {
           level: 'warn',
           message: 'connections disconnect handle removal failed',
-          annotations: {
+          context: {
             connectionId: subject.connectionId,
             secretEffectId: await deletionIntentId(subject),
             error: 'StorageTransactionError',
@@ -961,7 +946,7 @@ describe('the runtime sweep of a deletion that the disconnect left for recovery'
         {
           level: 'error',
           message: 'connections secret effect sweep removal failed',
-          annotations: {
+          context: {
             connectionId: subject.connectionId,
             secretEffectId,
             error: 'ResourceUnavailable',
@@ -1030,7 +1015,7 @@ describe('the runtime sweep of a deletion that the disconnect left for recovery'
         {
           level: 'warn',
           message: 'connections secret effect sweep removal failed',
-          annotations: {
+          context: {
             connectionId: subject.connectionId,
             secretEffectId,
             error: 'StorageTransactionError',

@@ -732,6 +732,7 @@
           }
         ],
         "logging-policy/no-global-console": "off",
+        "logging-policy/production-log-adapter": "error",
         "input-policy/bounded-regex-repeat": "off",
         "vitest/no-conditional-in-test": "off",
         "vitest/no-standalone-expect": "off",
