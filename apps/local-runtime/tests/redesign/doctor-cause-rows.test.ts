@@ -38,6 +38,7 @@ const daemonRows: readonly DoctorCauseRow[] = makeDoctorPartSources({
   readCurrentConnections: unread('connections'),
   countWaitingConnectionRequests: unread('connection requests'),
   readMessagingChannels: unread('messaging'),
+  readRelayStatus: unread('relay'),
 }).flatMap((source) => source.rows);
 
 const registeredRows: readonly DoctorCauseRow[] = [...daemonRows, ...doctorHostRows];

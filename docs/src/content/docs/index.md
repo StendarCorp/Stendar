@@ -17,7 +17,7 @@ The current build is an alpha for linux-x64. It connects one Coinbase Advanced T
 - Connect Coinbase with [Coinbase](/guides/coinbase/) and [Connections](/guides/connections/).
 - Turn on and limit live trading with [Live trading controls](/guides/live-controls/).
 - Decide proposals, set policy and standing authorizations, and stop work with [Financial controls](/guides/financial-controls/).
-- Decide from a Telegram bot that you own with [Telegram decisions](/guides/telegram-decisions/), or from a phone with [Paired phones](/guides/paired-phones/).
+- Decide from a Telegram bot that you own with [Telegram decisions](/guides/telegram-decisions/), or from a phone with [Approve from your phone](/guides/paired-phones/).
 - Connect an AI client with [MCP server setup](/guides/mcp/), and an agent that runs elsewhere with [Remote agents](/guides/remote-agents/).
 - Run Stendar as a system service on a VPS with [Run Stendar on a headless Linux server](/guides/headless-server/).
 - Run Stendar on a computer that an AI agent controls with [Stendar on an agent's own computer](/guides/agent-computer/).

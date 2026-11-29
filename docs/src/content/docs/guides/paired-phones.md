@@ -1,6 +1,6 @@
 ---
-title: Paired phones
-description: Turn the relay on, pair a phone by typing the code the terminal shows, get notifications on it, see the relay status, and rename or revoke a paired phone.
+title: Approve from your phone
+description: Turn the relay on, check the phone page it serves, pair a phone, register its passkey, decide and stop from it, and revoke it when you lose it.
 sidebar:
   order: 20
 ---
@@ -18,6 +18,14 @@ Every `stendar relay` command needs your login passphrase. Enter it at the promp
 The daemon opens outbound WebSocket connections to the relay and opens no listener. The relay forwards end-to-end encrypted frames between the daemon and each paired phone, and it cannot read them. It does see connection metadata, such as IP addresses and connection times.
 
 The relay host also serves the phone page. A browser sends no part of the link after `#` in a request, so the pairing code in the link is not in any request the relay host receives. The page itself reads that part of the link, though, and it reads what the daemon sends the phone. A relay host that serves a hostile page can read both. Pair only through a relay host you trust to serve the Stendar phone page.
+
+## Choose the hosted relay or your own
+
+The Stendar-operated relay at `wss://relay.stendar.com/relay` needs nothing from you but `stendar relay enable --hosted`. Stendar Corp. runs it and serves the phone page from it, so you trust Stendar Corp. to serve the page your release expects. [Check the page the relay serves](#check-the-page-the-relay-serves) tells you whether it does.
+
+A relay you run yourself takes that trust back to you. The `stendar-relay` program and its container image are in the source repository, and the image holds the phone page built from the same commit. Two builds of one commit write the same page bytes, so a relay built from your release's commit serves the page that release expects. The [relay README](https://github.com/StendarCorp/Stendar/blob/main/apps/relay/README.md) says how to build and run it behind a reverse proxy that serves `wss:`, and the [phone page README](https://github.com/StendarCorp/Stendar/blob/main/apps/phone-page/README.md) says how to build and check the page. Then turn the relay on with its address, as below.
+
+Either way, the relay forwards only end-to-end encrypted frames and sees the connection metadata that [What the relay sees](#what-the-relay-sees) describes.
 
 ## Turn the relay on
 
@@ -62,6 +70,25 @@ The command prints `{"kind":"status","relay":{...},"phones":[...]}`. While the r
 - `lastRefusal`: the last refusal the relay sent, with its `code` and `at`, or `null`. The codes are `INVALID_MESSAGE`, `UNSUPPORTED_VERSION`, `MAILBOX_MISMATCH`, `MAILBOX_NOT_OPEN`, `ADMISSION_REFUSED`, `REGISTRATION_TIMEOUT`, `IDLE_TIMEOUT`, `RATE_LIMITED` and `REPLACED`. Turning the relay on or off clears it.
 
 Each entry of `phones` holds the phone's `channelId`, `name`, `lastContactAt`, and `connected`, which is true while the phone is on the relay. Stendar records `lastContactAt` at most once a minute for each phone.
+
+## Check the page the relay serves
+
+```bash
+stendar relay check-page
+```
+
+The command reads the six phone page files from the relay's page address: `index.html`, `page.js`, `service-worker.js`, `page.css`, `manifest.webmanifest` and `licenses.txt`. It hashes them the way the release records the page, as the SHA-256 of the `sha256sum` listing of the files sorted by name, and compares that with the phone page SHA-256 that `stendar --version` prints. It follows no redirect, gives each file 15 seconds, and stops reading a file at 4 MiB. It prints `{"kind":"page-check","check":{...}}` and one sentence on stderr. The check `kind` is one of:
+
+| `kind`             | Meaning                                                                                                                                                   | Exit |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
+| `match`            | The relay serves the page this release expects.                                                                                                           | `0`  |
+| `changed`          | The page differs, with the `expected` and `served` hashes. Do not approve from the phone until the relay serves the expected page, or run your own relay. | `2`  |
+| `no-expected-hash` | This build records no page hash, as a build from source does. Compare `served` with the phone page SHA-256 on the release page.                           | `0`  |
+| `unreachable`      | A page file could not be read, with the `file` and the `reason`, so nothing was compared.                                                                 | `4`  |
+
+While the relay is off, the command reads nothing, prints `{"kind":"command-failed","code":"RELAY_DISABLED"}`, and exits `2`. `stendar doctor` runs the same check while the relay is on and reports it in its phone page part.
+
+A match says the relay served the expected files to this computer when you ran the check. It cannot prove that the relay serves the same files to your phone, because the relay host chooses what it answers to each request. Run your own relay when that is not enough.
 
 ## Pair a phone
 
@@ -187,6 +214,20 @@ stendar relay devices revoke <channelId>
 `stendar relay devices list` prints `{"kind":"devices","devices":[...]}` with each paired phone, its state, its name, its decision settings, and whether it registered a passkey. Rename and revoke print `{"kind":"changed","channelId","version"}`, or exit `2` with `not_active` for a revoked phone and `unknown` for a channel that is not one of your phones.
 
 Revoking takes effect at once. The daemon closes the phone's relay connection and deletes its relay token from custody. Stendar keeps the phone's record, marked revoked. A revoked phone reads nothing, registers no passkey, decides nothing and cannot stop.
+
+## If you lose the phone
+
+Revoke it from your computer:
+
+```bash
+stendar relay devices revoke <channelId>
+```
+
+`stendar relay devices list` gives the channel ID. Until you revoke it, whoever holds the phone needs its screen lock to open it. An approval also needs the passkey, which asks for Face ID, Touch ID, a fingerprint or the screen lock, and only up to the phone's cap. A rejection and an emergency stop need only the open page, so someone holding the unlocked phone can reject proposals or stop everything. The phone cannot unlock the daemon or change what it may decide.
+
+## If the phone's browser storage is cleared
+
+The phone's private key and device token live in the page's IndexedDB storage in the phone's browser. When that storage is cleared, or when you remove the Home Screen app on iOS or iPadOS, the phone can no longer reach the daemon. Stendar keeps the phone's record. Revoke it, then pair the phone again with `stendar relay pair` and register a new passkey. `stendar doctor` reports a phone that never reached the daemon as `phone_never_contacted`, and a phone that stopped reaching it as offline with the seconds since its last contact.
 
 ## What a paired phone reads
 

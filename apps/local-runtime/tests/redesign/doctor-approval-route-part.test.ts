@@ -5,6 +5,7 @@ import {
   VerifiedPrincipalContextSchema,
 } from '@stendar/control/contracts/domain-envelopes';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
+import { RelayUrlSchema, type RelayStatusView } from '@stendar/control/authority/messaging';
 import { monotonicEpoch, type TrustedClockResource } from '@stendar/control/resources';
 import type {
   ApprovalRouteChannel,
@@ -12,6 +13,14 @@ import type {
 } from '@stendar/control/authority/proposals';
 import { makeDoctorApprovalRoutePart } from '../../src/composition/doctor-approval-route-part.js';
 import { matching } from '../../../../tests/matchers.js';
+
+const enabledRelay: RelayStatusView['relay'] = {
+  state: 'enabled',
+  endpoint: { kind: 'user-operated', url: RelayUrlSchema.parse('wss://relay.example.com/relay') },
+  connection: 'connected',
+  admission: 'none',
+  lastRefusal: null,
+};
 
 const now = Date.parse('2026-11-24T12:00:00.000Z');
 
@@ -61,6 +70,7 @@ const reportFor = async (
     readonly systemInstall?: boolean;
     readonly credentials?: readonly ApprovalRouteCredential[];
     readonly channels?: readonly ApprovalRouteChannel[];
+    readonly relay?: RelayStatusView['relay'];
   },
   principal: VerifiedPrincipalContext = human,
 ) => {
@@ -71,6 +81,8 @@ const reportFor = async (
         clock,
         readMessagingChannels: () => Effect.succeed(setting.channels ?? []),
         readHumanCredentials: async () => setting.credentials ?? [],
+        readRelayStatus: () =>
+          Effect.succeed({ kind: 'status', relay: setting.relay ?? enabledRelay, phones: [] }),
       }),
     ],
   });
@@ -86,10 +98,11 @@ describe('the off-host approval route doctor part', () => {
         credentialWith({ expiresAt: '2026-11-24T11:59:59.000Z' }),
       ],
       channels: [
-        { state: 'disconnected', decisionSettings: null },
-        { state: 'active', decisionSettings: { kind: 'notify' } },
-        { state: 'active', decisionSettings: { kind: 'reject' } },
+        { channelKind: 'telegram', state: 'disconnected', decisionSettings: null },
+        { channelKind: 'telegram', state: 'active', decisionSettings: { kind: 'notify' } },
+        { channelKind: 'telegram', state: 'active', decisionSettings: { kind: 'reject' } },
         {
+          channelKind: 'telegram',
           state: 'active',
           conflict: { kind: 'detected' },
           decisionSettings: { kind: 'approve_and_reject' },
@@ -110,15 +123,60 @@ describe('the off-host approval route doctor part', () => {
     ]);
   });
 
+  it('shows No off-host approval route when the only phone allowed to approve holds no passkey, because such a phone cannot confirm an approval', async () => {
+    const report = await reportFor({
+      channels: [
+        {
+          channelKind: 'paired-phone',
+          state: 'active',
+          passkeyRegistered: false,
+          decisionSettings: { kind: 'approve_and_reject' },
+        },
+      ],
+    });
+
+    expect(report.parts.map((part) => part.cause)).toEqual(['no_off_host_approval_route']);
+  });
+
+  it('shows No off-host approval route when the only phone that can approve is paired through a relay that is off, because the phone cannot reach the daemon', async () => {
+    const report = await reportFor({
+      relay: { state: 'disabled' },
+      channels: [
+        {
+          channelKind: 'paired-phone',
+          state: 'active',
+          passkeyRegistered: true,
+          decisionSettings: { kind: 'approve_and_reject' },
+        },
+      ],
+    });
+
+    expect(report.parts.map((part) => part.cause)).toEqual(['no_off_host_approval_route']);
+  });
+
   it.each([
     ['a watched client', { credentials: [credentialWith({})] }],
     [
-      'an active messaging channel that can approve',
+      'an active Telegram channel that can approve',
       {
         channels: [
           {
+            channelKind: 'telegram' as const,
             state: 'active',
             conflict: { kind: 'none' },
+            decisionSettings: { kind: 'approve_and_reject' },
+          },
+        ],
+      },
+    ],
+    [
+      'a paired phone that holds a passkey and can approve',
+      {
+        channels: [
+          {
+            channelKind: 'paired-phone' as const,
+            state: 'active',
+            passkeyRegistered: true,
             decisionSettings: { kind: 'approve_and_reject' },
           },
         ],

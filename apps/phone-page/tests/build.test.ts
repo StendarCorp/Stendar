@@ -158,7 +158,6 @@ describe('the phone page build', () => {
       '../../harness/relay-protocol/dist/protocol.js',
       'src/channel-socket.ts',
       'src/clock.ts',
-      'src/document.ts',
       'src/index.ts',
       'src/notifications.ts',
       'src/page.ts',
@@ -167,7 +166,6 @@ describe('the phone page build', () => {
       'src/passkey.ts',
       'src/relay-socket.ts',
       'src/stored-pairing.ts',
-      'src/style.ts',
       'src/terms.ts',
       'src/view.ts',
     ]);

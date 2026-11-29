@@ -259,12 +259,6 @@
           "registeredByModuleId": "local-runtime-composition"
         },
         {
-          "namespace": "pairing.relay",
-          "sourcePath": "control/src/lifecycle/operations.ts",
-          "targetInterface": "control/src/lifecycle/index.ts",
-          "registeredByModuleId": "local-runtime-composition"
-        },
-        {
           "namespace": "governance.review",
           "sourcePath": "control/src/lifecycle/operations.ts",
           "targetInterface": "control/src/lifecycle/index.ts",

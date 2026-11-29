@@ -1,3 +1,4 @@
+import { PHONE_PAGE_FILES } from '@stendar/control/contracts/relay-wire';
 import { pagePalette } from './style.js';
 
 const DIRECTIVE_SEPARATOR = '; ';
@@ -7,15 +8,6 @@ export const metaContentSecurityPolicy = (relayPolicy: string): string =>
     .split(DIRECTIVE_SEPARATOR)
     .filter((directive) => !directive.startsWith('frame-ancestors '))
     .join(DIRECTIVE_SEPARATOR);
-
-export const PAGE_FILES = {
-  document: 'index.html',
-  script: 'page.js',
-  serviceWorker: 'service-worker.js',
-  style: 'page.css',
-  manifest: 'manifest.webmanifest',
-  licences: 'licenses.txt',
-} as const;
 
 export const pageDocument = (relayPolicy: string): string =>
   [
@@ -28,9 +20,9 @@ export const pageDocument = (relayPolicy: string): string =>
     '<meta name="color-scheme" content="light dark">',
     `<meta name="theme-color" content="${pagePalette.light.paper}">`,
     '<title>Stendar</title>',
-    `<link rel="manifest" href="${PAGE_FILES.manifest}">`,
-    `<link rel="stylesheet" href="${PAGE_FILES.style}">`,
-    `<script type="module" src="${PAGE_FILES.script}"></script>`,
+    `<link rel="manifest" href="${PHONE_PAGE_FILES.manifest}">`,
+    `<link rel="stylesheet" href="${PHONE_PAGE_FILES.style}">`,
+    `<script type="module" src="${PHONE_PAGE_FILES.script}"></script>`,
     '</head>',
     '<body></body>',
     '</html>',

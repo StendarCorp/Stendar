@@ -19,6 +19,7 @@ import {
   DecimalSchema,
   RELAY_URL_MAXIMUM_LENGTH,
   RELAY_URL_PATTERN,
+  RelayRefusalCodeSchema,
   RelayTokenHashSchema,
   canonicalJsonStringify,
   compareDecimal,
@@ -563,6 +564,43 @@ export interface RelayStatusPhone {
 
 export const RELAY_ADMISSION_STATES = ['none', 'held', 'missing'] as const;
 export type RelayAdmissionState = (typeof RELAY_ADMISSION_STATES)[number];
+
+const relayTimestamp = z.string().min(1).max(64);
+
+export const RelayStatusViewSchema = z
+  .object({
+    kind: z.literal('status'),
+    relay: z.discriminatedUnion('state', [
+      z.object({ state: z.literal('disabled') }).strict(),
+      z
+        .object({
+          state: z.literal('enabled'),
+          endpoint: z
+            .object({ kind: z.enum(RELAY_ENDPOINT_KINDS), url: RelayUrlTextSchema })
+            .strict(),
+          connection: z.enum(RELAY_CONNECTION_STATES),
+          admission: z.enum(RELAY_ADMISSION_STATES),
+          lastRefusal: z
+            .object({ code: RelayRefusalCodeSchema, at: relayTimestamp })
+            .strict()
+            .nullable(),
+        })
+        .strict(),
+    ]),
+    phones: z
+      .array(
+        z
+          .object({
+            channelId: MessagingChannelIdSchema,
+            name: PairedPhoneNameSchema,
+            lastContactAt: relayTimestamp.nullable(),
+            connected: z.boolean(),
+          })
+          .strict(),
+      )
+      .max(MAXIMUM_OPEN_PAIRED_PHONES),
+  })
+  .strict();
 
 export type RelayAdmission =
   | { readonly kind: 'none' | 'missing' }

@@ -92,8 +92,8 @@ const messagingChannelRecordType = 'messaging-channel';
 const lostReplyFollowMilliseconds = 30_000;
 const waitSliceMilliseconds = 1_000;
 const largestTelegramId = 2 ** 52;
-const rejectedExitCode = 2;
-const protocolErrorExitCode = 3;
+const rejectedExitCode = integrationExitCodes.rejection;
+const protocolErrorExitCode = integrationExitCodes.protocolError;
 
 interface StartedConnect {
   readonly channelId: string;

@@ -4108,6 +4108,7 @@ describe('every CLI command in the command registry, classified by what a lost a
     'relay enable': fixed('relay', 'enable', '--url', 'wss://relay.example.test'),
     'relay disable': fixed('relay', 'disable'),
     'relay status': read,
+    'relay check-page': read,
     'relay pair': {
       kind: 'change',
       provedBy: {

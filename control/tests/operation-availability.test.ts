@@ -195,7 +195,6 @@ describe('operation availability', () => {
     );
     expect(humanById.get('workflow.run')?.restoringUnit).toBe('M6');
     expect(humanById.get('wallet.custody')?.restoringUnit).toBe('M7');
-    expect(humanById.get('pairing.relay')?.restoringUnit).toBe('M14');
     expect(humanById.get('governance.review')?.restoringUnit).toBe('M15');
     expect(humanById.get('lifecycle.status')?.availability).toBe('available');
     expect(agent.map((operation) => operation.operationId)).toEqual(['lifecycle.status']);

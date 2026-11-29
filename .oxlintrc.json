@@ -668,6 +668,12 @@
       }
     },
     {
+      "files": ["interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "exit-policy/shared-exit-codes": "error"
+      }
+    },
+    {
       "files": ["control/src/contracts/canonical-json.ts"],
       "rules": {
         "stored-json/one-owner": "off"

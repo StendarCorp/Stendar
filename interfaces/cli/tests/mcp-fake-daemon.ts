@@ -35,6 +35,7 @@ export const fakeDaemon = (
     readonly lastRequestId?: string;
     readonly credentials?: () => unknown;
     readonly channels?: readonly unknown[];
+    readonly relay?: unknown;
   } = {},
 ): FakeDaemon => {
   const invoked: { operationId: string; input: unknown }[] = [];
@@ -97,6 +98,9 @@ export const fakeDaemon = (
     }
     if (operationId === 'messaging.channels.read' && options.channels !== undefined) {
       return { kind: 'channels', channels: options.channels };
+    }
+    if (operationId === 'relay.status.read' && options.relay !== undefined) {
+      return { kind: 'status', relay: options.relay, phones: [] };
     }
     if (operationId === 'identity.credential.revoke') {
       const id = text(record(input)?.credentialId) ?? '';

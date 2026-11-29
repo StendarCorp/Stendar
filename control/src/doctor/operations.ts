@@ -10,15 +10,35 @@ import {
 } from '../contracts/operation-contract.js';
 import {
   DOCTOR_AGENT_FINAL_LINE,
+  DOCTOR_PART_STATE_PATTERN,
+  DOCTOR_PART_SUBJECT_MAXIMUM_LENGTH,
   doctorRowsByCause,
   renderDoctorPart,
   type DoctorCauseRow,
   type DoctorPart,
+  type DoctorPartObservation,
   type DoctorPartSource,
   type DoctorReport,
 } from './index.js';
 
 const MAXIMUM_PARTS = 256;
+
+const fitsSubject = (value: unknown): boolean =>
+  typeof value !== 'string' ||
+  (value.length > 0 && value.length <= DOCTOR_PART_SUBJECT_MAXIMUM_LENGTH);
+
+const checkDaemonObservation = (observation: DoctorPartObservation): void => {
+  if (typeof observation.state === 'string' && !DOCTOR_PART_STATE_PATTERN.test(observation.state)) {
+    throw new TypeError(
+      `doctor cause ${observation.cause} reports a state that is not lowercase letters, digits, _ or -`,
+    );
+  }
+  if (!fitsSubject(observation.subjectId) || !fitsSubject(observation.subjectLabel)) {
+    throw new TypeError(
+      `doctor cause ${observation.cause} reports a subject longer than ${DOCTOR_PART_SUBJECT_MAXIMUM_LENGTH} characters or empty`,
+    );
+  }
+};
 
 const nonEmpty = (values: readonly string[]): readonly [string, ...string[]] | undefined => {
   const [first, ...rest] = values;
@@ -38,9 +58,13 @@ const partSchema = (rows: readonly DoctorCauseRow[]) => {
           z
             .object({
               kind: z.literal(kind),
-              subjectId: z.string().min(1).max(128).exactOptional(),
-              subjectLabel: z.string().min(1).max(128).exactOptional(),
-              state: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/),
+              subjectId: z.string().min(1).max(DOCTOR_PART_SUBJECT_MAXIMUM_LENGTH).exactOptional(),
+              subjectLabel: z
+                .string()
+                .min(1)
+                .max(DOCTOR_PART_SUBJECT_MAXIMUM_LENGTH)
+                .exactOptional(),
+              state: z.string().regex(DOCTOR_PART_STATE_PATTERN),
               cause: z.enum(declared),
               needsAction: z.boolean(),
               count: z.number().int().nonnegative().exactOptional(),
@@ -132,6 +156,7 @@ export const makeDoctorReadOperation = (input: {
           if (row === undefined) {
             throw new TypeError('a doctor part source reported a cause it does not declare');
           }
+          checkDaemonObservation(observation);
           if (view === 'agent' && !agentSees(row, principal)) continue;
           parts.push(renderDoctorPart(row, observation, view));
         }

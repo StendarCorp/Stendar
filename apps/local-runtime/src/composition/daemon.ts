@@ -1693,6 +1693,7 @@ export const productionDaemon = (
         readCurrentConnections: connectionPrograms.reads.listCurrent,
         countWaitingConnectionRequests: connectionPrograms.requests.countWaiting,
         readMessagingChannels: messagingPrograms.read,
+        readRelayStatus: relayLinks.status,
         systemInstall: layout.profile === 'system',
         readHumanCredentials: (human) =>
           Effect.runPromise(

@@ -78,13 +78,16 @@ export {
   PAIRING_LINK_MAXIMUM_LENGTH,
   RELAY_URL_MAXIMUM_LENGTH,
   RELAY_URL_PATTERN,
+  PHONE_PAGE_FILES,
+  PHONE_PAGE_FILE_NAMES,
   RelayRefusalCodeSchema,
   RelayTokenHashSchema,
   isLoopbackHost,
+  phonePageListing,
   relayPageUrl,
   relaySocketUrl,
 } from './relay-wire.js';
-export type { RelayRefusalCode, RelayTokenHash } from './relay-wire.js';
+export type { PhonePageFileName, RelayRefusalCode, RelayTokenHash } from './relay-wire.js';
 export {
   WEBAUTHN_REJECTIONS,
   decodeBase64url,

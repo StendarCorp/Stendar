@@ -5,9 +5,14 @@ import {
 import path from 'node:path';
 import type { Command } from 'commander';
 import {
+  RELAY_STATUS_READ_OPERATION,
+  RelayStatusViewSchema,
+} from '@stendar/control/authority/messaging';
+import {
   ACTIONS_APPROVE_ON_CARD_SCOPE,
   offHostApprovalRouteExists,
   type ApprovalRouteChannel,
+  type ApprovalRouteChannelKind,
   type ApprovalRouteCredential,
 } from '@stendar/control/authority/proposals';
 import {
@@ -40,6 +45,7 @@ import {
   durationText,
   output,
   record,
+  type RecordValue,
   text,
 } from './curated-support.js';
 import {
@@ -641,6 +647,26 @@ const readList = (
     {},
   ).pipe(Effect.orElseSucceed(() => undefined));
 
+type RelayRead = 'enabled' | 'disabled' | 'unread';
+
+const relayReadOf = (result: unknown): RelayRead => {
+  const status = RelayStatusViewSchema.safeParse(result);
+  if (!status.success) return 'unread';
+  return status.data.relay.state;
+};
+
+const readRelay = (connection: CuratedConnection): Effect.Effect<RelayRead> =>
+  changeState(
+    connection,
+    {
+      succeeded: (result: unknown) => Effect.succeed(relayReadOf(result)),
+      refused: () => Effect.succeed<RelayRead>('unread'),
+      outcomeUnknown: () => Effect.succeed<RelayRead>('unread'),
+    },
+    RELAY_STATUS_READ_OPERATION,
+    {},
+  ).pipe(Effect.orElseSucceed((): RelayRead => 'unread'));
+
 const routeCredential = (value: unknown): ApprovalRouteCredential | undefined => {
   const source = record(value);
   const expiresAt = text(source?.expiresAt);
@@ -656,16 +682,27 @@ const routeCredential = (value: unknown): ApprovalRouteCredential | undefined =>
     : undefined;
 };
 
+const routeChannelKind = (
+  source: RecordValue | undefined,
+): ApprovalRouteChannelKind | undefined => {
+  if (source?.channelKind === 'telegram') return { channelKind: 'telegram' };
+  if (source?.channelKind === 'paired-phone' && typeof source.passkeyRegistered === 'boolean') {
+    return { channelKind: 'paired-phone', passkeyRegistered: source.passkeyRegistered };
+  }
+  return undefined;
+};
+
 const routeChannel = (value: unknown): ApprovalRouteChannel | undefined => {
   const source = record(value);
   const state = text(source?.state);
   const conflict = text(record(source?.conflict)?.kind);
   const decisions = text(record(source?.decisionSettings)?.kind);
-  if (state === undefined) return undefined;
+  const kind = routeChannelKind(source);
+  if (state === undefined || kind === undefined) return undefined;
   const decisionSettings = decisions === undefined ? null : { kind: decisions };
   return conflict === undefined
-    ? { state, decisionSettings }
-    : { state, conflict: { kind: conflict }, decisionSettings };
+    ? { state, decisionSettings, ...kind }
+    : { state, conflict: { kind: conflict }, decisionSettings, ...kind };
 };
 
 const everyParsed = <A>(
@@ -692,9 +729,18 @@ const offHostRouteOf = (
       routeChannel,
     );
     if (credentials === undefined || channels === undefined) return 'unknown';
-    return offHostApprovalRouteExists({ credentials, channels, nowMilliseconds: runtime.now() })
-      ? 'present'
-      : 'none';
+    const route = (relayEnabled: boolean) =>
+      offHostApprovalRouteExists({
+        credentials,
+        channels,
+        relayEnabled,
+        nowMilliseconds: runtime.now(),
+      });
+    if (route(false)) return 'present';
+    if (!channels.some((channel) => channel.channelKind === 'paired-phone')) return 'none';
+    const relay = yield* readRelay(runtime.connection);
+    if (relay === 'unread') return 'unknown';
+    return relay === 'enabled' && route(true) ? 'present' : 'none';
   });
 
 const accountRefused = (runtime: McpSetupRuntime, code: string, message: string): number =>

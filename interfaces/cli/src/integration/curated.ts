@@ -45,6 +45,7 @@ import {
 import { canonicalJsonBytes } from '@stendar/control/contracts';
 import { posixWord } from '@stendar/control/contracts/shell-words';
 import { Cause, Effect, type Exit, type Scope } from 'effect';
+import { phonePageSettings } from './phone-page-check.js';
 import {
   beginHumanAuthentication,
   changedOperation,
@@ -681,6 +682,7 @@ export const relayRuntime = (
   interactive: runtime.stdinIsTTY,
   terminalColumns: isTerminalOutput(runtime.stderr) ? screenOf(runtime.stderr).columns : undefined,
   now: () => Date.now(),
+  ...phonePageSettings(runtime),
   readAdmission: ({ fd, kind }) => {
     const { prompt, flag } = relayAdmissionPrompts[kind];
     return readCommandSecret({

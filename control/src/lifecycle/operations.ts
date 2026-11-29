@@ -82,13 +82,6 @@ export const lifecyclePlaceholderOperations = [
     'human-session',
   ),
   placeholder(
-    'pairing.relay',
-    'Pairing relay is not active',
-    'pairing-relay',
-    'human',
-    'human-session',
-  ),
-  placeholder(
     'governance.review',
     'Governance review is not active',
     'access-review',

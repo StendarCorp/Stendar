@@ -3,6 +3,7 @@ import {
   type ApprovalRouteChannel,
   type ApprovalRouteCredential,
 } from '@stendar/control/authority/proposals';
+import type { RelayOperationPrograms } from '@stendar/control/authority/messaging';
 import type { DoctorCauseRow, DoctorPartSource } from '@stendar/control/doctor';
 import { humanId, type HumanId } from '@stendar/control/identity';
 import { readTrustedTime } from '@stendar/control/lifecycle';
@@ -15,7 +16,7 @@ const rows: readonly DoctorCauseRow[] = [
     cause: 'no_off_host_approval_route',
     needsAction: true,
     step: {
-      text: 'No off-host approval route: a proposal outside your standing authorizations waits until it expires. Set up a client a person watches with `sudo stendar mcp setup <client> --for-user <agent-user> --watched --ssh <agent-user>@<host>`, or connect Telegram with `stendar messaging telegram connect` and allow approvals there with `stendar messaging telegram decisions --mode approve-and-reject --cap <usd>`.',
+      text: 'No off-host approval route: a proposal outside your standing authorizations waits until it expires. Set up a client a person watches with `sudo stendar mcp setup <client> --for-user <agent-user> --watched --ssh <agent-user>@<host>`, connect Telegram with `stendar messaging telegram connect` and allow approvals there with `stendar messaging telegram decisions --mode approve-and-reject --cap <usd>`, or pair a phone with `stendar relay pair`, register a passkey on it, and allow approvals with `stendar relay devices decisions <channelId> --mode approve-and-reject --cap <usd>`.',
       secret: true,
       reverses: false,
     },
@@ -30,6 +31,7 @@ export const makeDoctorApprovalRoutePart = (input: {
     readonly humanId: HumanId;
   }) => Effect.Effect<readonly ApprovalRouteChannel[], unknown>;
   readonly readHumanCredentials: (human: string) => Promise<readonly ApprovalRouteCredential[]>;
+  readonly readRelayStatus: RelayOperationPrograms['status'];
 }): DoctorPartSource => ({
   rows,
   read: async (principal) => {
@@ -40,9 +42,13 @@ export const makeDoctorApprovalRoutePart = (input: {
       input.readMessagingChannels({ humanId: humanId(principal.humanId) }),
     );
     const credentials = await input.readHumanCredentials(principal.humanId);
+    const relay = await Effect.runPromise(
+      input.readRelayStatus({ humanId: humanId(principal.humanId) }),
+    );
     return offHostApprovalRouteExists({
       credentials,
       channels,
+      relayEnabled: relay.relay.state === 'enabled',
       nowMilliseconds: time.checkpoint.wallClockMilliseconds,
     })
       ? []

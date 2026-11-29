@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,6 +25,8 @@ import {
   type RelayRuntime,
 } from '../src/integration/curated-relay.js';
 import type { CuratedConnection } from '../src/integration/curated-support.js';
+import type { PageFileRead } from '../src/integration/phone-page-check.js';
+import type { ExpectedPhonePage } from '../src/integration/release-stamp.js';
 import { failureEnvelope } from './failure-envelope.js';
 import { lostAnswers, lostAnswerStatement, outcomeUnknownAt } from './outcome-unknown.js';
 
@@ -59,8 +62,11 @@ const relayWorld = (options: {
   readonly interactive?: boolean;
   readonly terminalColumns?: number | undefined;
   readonly admissionRead?: 'secret' | 'rejected';
+  readonly expectedPhonePage?: ExpectedPhonePage;
+  readonly servedPage?: Readonly<Record<string, PageFileRead>>;
 }) => {
   const calls: Call[] = [];
+  const fetched: string[] = [];
   const events: string[] = [];
   const questions: string[] = [];
   const challenges: {
@@ -131,6 +137,13 @@ const relayWorld = (options: {
         events.push('confirm');
         return options.answer ?? 'declined';
       }),
+    expectedPhonePage: options.expectedPhonePage ?? { kind: 'none' },
+    fetchPageFile: (url) => {
+      fetched.push(url.href);
+      return Promise.resolve(
+        options.servedPage?.[url.href] ?? { kind: 'failed', reason: 'status_404' },
+      );
+    },
   };
   return {
     calls,
@@ -138,6 +151,7 @@ const relayWorld = (options: {
     events,
     questions,
     admissionReads,
+    fetched,
     now: () => now,
     stdout: stdout.value,
     stderr: stderr.value,
@@ -628,6 +642,140 @@ describe('stendar relay enable, disable and status', () => {
   });
 });
 
+const pageRoot = 'https://relay.example.test/';
+const servedFiles: Readonly<Record<string, string>> = {
+  'index.html': '<!doctype html><title>Stendar</title>',
+  'page.js': 'export {};',
+  'service-worker.js': 'self;',
+  'page.css': 'body{}',
+  'manifest.webmanifest': '{}',
+  'licenses.txt': 'AGPL-3.0-only',
+};
+const hex = (text: string): string => createHash('sha256').update(text).digest('hex');
+const pageSha256 = (files: Readonly<Record<string, string>>): string =>
+  hex(
+    Object.keys(files)
+      .sort()
+      .map((name) => `${hex(files[name] ?? '')}  ./${name}\n`)
+      .join(''),
+  );
+const served = (files: Readonly<Record<string, string>>): Record<string, PageFileRead> =>
+  Object.fromEntries(
+    Object.entries(files).map(([name, text]) => [
+      `${pageRoot}${name}`,
+      { kind: 'read' as const, bytes: new TextEncoder().encode(text) },
+    ]),
+  );
+const enabledStatus = {
+  kind: 'status',
+  relay: {
+    state: 'enabled',
+    endpoint: { kind: 'user-operated', url: 'wss://relay.example.test/relay' },
+    connection: 'connected',
+    admission: 'none',
+    lastRefusal: null,
+  },
+  phones: [],
+};
+
+describe('stendar relay check-page', () => {
+  it('reads every page file beside the relay address and reports a match with the SHA-256 that sha256sum gives for the page', async () => {
+    const world = relayWorld({
+      answers: { 'relay.status.read': enabledStatus },
+      expectedPhonePage: { kind: 'expected', sha256: pageSha256(servedFiles) },
+      servedPage: served(servedFiles),
+    });
+
+    expect(await world.run({ kind: 'relay-check-page' })).toBe(0);
+    expect({
+      fetched: [...world.fetched].sort(),
+      output: lines(world.stdout()),
+      stderr: world.stderr(),
+    }).toEqual({
+      fetched: Object.keys(servedFiles)
+        .map((name) => `${pageRoot}${name}`)
+        .sort(),
+      output: [
+        {
+          kind: 'page-check',
+          check: { kind: 'match', page: pageRoot, sha256: pageSha256(servedFiles) },
+        },
+      ],
+      stderr: `The phone page at ${pageRoot} matches the page this Stendar expects.\n`,
+    });
+  });
+
+  it('reports a changed page with both hashes, tells the person not to approve from the phone, and exits 2', async () => {
+    const changed = { ...servedFiles, 'page.js': 'sendCodeElsewhere();' };
+    const world = relayWorld({
+      answers: { 'relay.status.read': enabledStatus },
+      expectedPhonePage: { kind: 'expected', sha256: pageSha256(servedFiles) },
+      servedPage: served(changed),
+    });
+
+    expect(await world.run({ kind: 'relay-check-page' })).toBe(2);
+    expect(lines(world.stdout())).toEqual([
+      {
+        kind: 'page-check',
+        check: {
+          kind: 'changed',
+          page: pageRoot,
+          expected: pageSha256(servedFiles),
+          served: pageSha256(changed),
+        },
+      },
+    ]);
+    expect(world.stderr()).toContain('Do not approve from the phone');
+  });
+
+  it('names the file it could not read, compares nothing, and exits 4', async () => {
+    const { 'licenses.txt': _missing, ...withoutLicences } = servedFiles;
+    const world = relayWorld({
+      answers: { 'relay.status.read': enabledStatus },
+      expectedPhonePage: { kind: 'expected', sha256: pageSha256(servedFiles) },
+      servedPage: served(withoutLicences),
+    });
+
+    expect(await world.run({ kind: 'relay-check-page' })).toBe(4);
+    expect(lines(world.stdout())).toEqual([
+      {
+        kind: 'page-check',
+        check: { kind: 'unreachable', page: pageRoot, file: 'licenses.txt', reason: 'status_404' },
+      },
+    ]);
+  });
+
+  it('prints the served SHA-256 for the person to compare when the build records no expected page', async () => {
+    const world = relayWorld({
+      answers: { 'relay.status.read': enabledStatus },
+      servedPage: served(servedFiles),
+    });
+
+    expect(await world.run({ kind: 'relay-check-page' })).toBe(0);
+    expect(lines(world.stdout())).toEqual([
+      {
+        kind: 'page-check',
+        check: { kind: 'no-expected-hash', page: pageRoot, served: pageSha256(servedFiles) },
+      },
+    ]);
+  });
+
+  it('fetches nothing while the relay is off and exits 2', async () => {
+    const world = relayWorld({
+      answers: {
+        'relay.status.read': { kind: 'status', relay: { state: 'disabled' }, phones: [] },
+      },
+      expectedPhonePage: { kind: 'expected', sha256: pageSha256(servedFiles) },
+    });
+
+    expect(await world.run({ kind: 'relay-check-page' })).toBe(2);
+    expect({ fetched: world.fetched, output: lines(world.stdout()) }).toEqual({
+      fetched: [],
+      output: [{ kind: 'command-failed', code: 'RELAY_DISABLED' }],
+    });
+  });
+});
+
 describe('stendar relay devices', () => {
   const phone = {
     channelId,
@@ -871,6 +1019,7 @@ describe('stendar relay command line', () => {
     ],
     [['relay', 'disable'], { kind: 'relay-disable' }],
     [['relay', 'status'], { kind: 'relay-status' }],
+    [['relay', 'check-page'], { kind: 'relay-check-page' }],
     [['relay', 'pair'], { kind: 'relay-pair', name: 'Phone' }],
     [['relay', 'pair', '--name', 'Ada phone'], { kind: 'relay-pair', name: 'Ada phone' }],
     [['relay', 'devices', 'list'], { kind: 'relay-devices-list' }],
