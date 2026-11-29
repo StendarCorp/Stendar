@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { onTestFailed, onTestFinished, vi } from 'vitest';
+import { onTestFinished, vi } from 'vitest';
 import { stopChild } from '../control/src/resources/process-signal.js';
 
 export const browserExecutables = [
@@ -323,24 +323,22 @@ export const openChromePage = async (options: {
     stdio: ['ignore', 'ignore', 'pipe'],
     detached: true,
   });
-  const waits = browserWaits();
-  let waitingAtEnd: readonly string[] = [];
-  let closePage = (): void => {};
-  onTestFinished(async () => {
-    waitingAtEnd = waits.outstanding();
-    closePage();
-    await stopChild(browser, { group: true, signal: 'SIGKILL' });
-    rmSync(profile, { recursive: true, force: true, maxRetries: 10 });
-  });
   let stderr = '';
   browser.stderr.setEncoding('utf8').on('data', (chunk: string) => {
     stderr += chunk;
   });
-  onTestFailed(() => {
-    if (waitingAtEnd.length === 0) return;
-    throw new Error(
-      `the test failed while it waited for ${waitingAtEnd.join(' and ')}. The browser printed:\n${stderr}`,
-    );
+  const waits = browserWaits();
+  let closePage = (): void => {};
+  onTestFinished(async ({ task }) => {
+    const outstanding = waits.outstanding();
+    closePage();
+    await stopChild(browser, { group: true, signal: 'SIGKILL' });
+    rmSync(profile, { recursive: true, force: true, maxRetries: 10 });
+    if (task.result?.state === 'fail' && outstanding.length > 0) {
+      throw new Error(
+        `the test failed while it waited for ${outstanding.join(' and ')}. The browser printed:\n${stderr}`,
+      );
+    }
   });
   const output = (): string => stderr;
   const endpoint = await waits.during(

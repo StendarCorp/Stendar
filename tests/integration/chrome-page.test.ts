@@ -1,9 +1,12 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, onTestFinished } from 'vitest';
+import { createVitest } from 'vitest/node';
 
 import { requireLane } from '../applicability.js';
 import { browserPath, noBrowser, openChromePage } from '../chrome.js';
+import { matching } from '../matchers.js';
 
 const serveOnePage = async (): Promise<string> => {
   const server = createServer((_request, response) => {
@@ -51,9 +54,50 @@ describe('the shared headless Chrome page', () => {
     const stalled = Promise.allSettled([page.evaluate('new Promise(() => {})')]);
 
     expect(page.waitingFor()).toEqual(['the answer to Runtime.evaluate']);
+    expect(await page.evaluate('1 + 1')).toBe(2);
+    expect(page.waitingFor()).toEqual(['the answer to Runtime.evaluate']);
     await page.navigate('about:blank');
     const [outcome] = await stalled;
     expect(outcome?.status).toBe('rejected');
     expect(page.waitingFor()).toEqual([]);
+  });
+
+  it('adds the browser steps a failed test still waited on to its errors, and adds nothing to a failure with none outstanding', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const fixture = fileURLToPath(new URL('fixtures/browser-failure-report.ts', import.meta.url));
+    const exitCode = process.exitCode;
+    const vitest = await createVitest('test', {
+      config: false,
+      include: [fixture],
+      testTimeout: 3_000,
+      reporters: [{}],
+      watch: false,
+    });
+    try {
+      await vitest.start([fixture]);
+    } finally {
+      await vitest.close();
+      process.exitCode = exitCode;
+    }
+    const errors = Object.fromEntries(
+      vitest.state
+        .getFiles()
+        .flatMap((file) => file.tasks)
+        .map((task) => [task.name, (task.result?.errors ?? []).map((error) => error.message)]),
+    );
+
+    expect(errors['stalls in a page evaluation']).toEqual([
+      matching.stringContaining('Test timed out in 3000ms'),
+      matching.stringMatching(
+        /^the test failed while it waited for the answer to Runtime\.evaluate\. The browser printed:\n.*DevTools listening on/su,
+      ),
+    ]);
+    expect(errors['fails an assertion with no browser step outstanding']).toEqual([
+      matching.stringContaining('expected 2 to be 3'),
+    ]);
   });
 });
