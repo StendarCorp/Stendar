@@ -44,17 +44,24 @@ import { EXCHANGE_LIFECYCLE_SCOPE_SOURCES } from '../../../src/exchange-lifecycl
 const unanswered = (): Promise<never> =>
   Promise.reject(new Error('a published operation fixture answers no invocation'));
 
+const unread = (part: string) => () => Effect.die(`a published operation fixture reads no ${part}`);
+
 const doctorContract = makeDoctorReadOperation({
   sources: makeDoctorPartSources({
     systemInstall: false,
     readHumanCredentials: unanswered,
-    clock: { wallClockNow: () => Effect.die('a published operation fixture reads no clock') },
-    readEnrollmentState: unanswered,
+    clock: {
+      monotonicEpoch: unread('clock'),
+      monotonicNow: unread('clock'),
+      wallClockNow: unread('clock'),
+      readCheckpoint: unread('clock'),
+      writeCheckpoint: unread('clock'),
+    },
+    readEnrollmentState: unread('enrollment'),
     activations: [],
-    readCurrentConnections: () => Effect.die('a published operation fixture reads no connection'),
-    countWaitingConnectionRequests: () =>
-      Effect.die('a published operation fixture counts no request'),
-    readMessagingChannels: () => Effect.die('a published operation fixture reads no channel'),
+    readCurrentConnections: unread('connection'),
+    countWaitingConnectionRequests: unread('request'),
+    readMessagingChannels: unread('channel'),
   }),
 }).contract;
 
