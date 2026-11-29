@@ -1,0 +1,169 @@
+import type { MessagingChannelId } from '@stendar/control/authority/messaging';
+import type { PairedPhonePrograms } from '@stendar/control/coordination/paired-phone';
+import type { PhonePushSubscription } from '@stendar/control/contracts/paired-phone';
+import { relayPageUrl } from '@stendar/control/contracts/relay-wire';
+import type {
+  ProviderHttpTransport,
+  ResourceUnavailable,
+  StorageTransactionError,
+} from '@stendar/control/resources';
+import { Effect } from 'effect';
+import type { WebPushKey } from '../adapters/protected-secret-custody.js';
+import { sendProposalWaitingPush } from '../adapters/web-push.js';
+
+export const PHONE_PUSH_PASS_MILLISECONDS = 2_000;
+export const PHONE_PUSH_RETRY_BASE_MILLISECONDS = 30_000;
+export const PHONE_PUSH_RETRY_CAP_MILLISECONDS = 900_000;
+
+export interface PhonePushDependencies {
+  readonly programs: Pick<
+    PairedPhonePrograms,
+    'readRelaySettings' | 'listActiveLinks' | 'listWaitingProposals' | 'dropRefusedPush'
+  >;
+  readonly transport: ProviderHttpTransport;
+  readonly loadKey: () => Effect.Effect<WebPushKey, ResourceUnavailable>;
+  readonly now: () => number;
+  readonly logWarning: (message: string) => void;
+}
+
+interface PhoneWatch {
+  readonly endpoint: string;
+  notified: ReadonlySet<string>;
+  failures: number;
+  retryAt: number;
+}
+
+export interface PhonePush {
+  readonly pass: Effect.Effect<void, StorageTransactionError>;
+  readonly run: Effect.Effect<never>;
+}
+
+const retryDelay = (failures: number): number =>
+  Math.min(
+    PHONE_PUSH_RETRY_CAP_MILLISECONDS,
+    PHONE_PUSH_RETRY_BASE_MILLISECONDS * 2 ** (failures - 1),
+  );
+
+export const makePhonePush = (dependencies: PhonePushDependencies): PhonePush => {
+  const { programs, transport, loadKey, now, logWarning } = dependencies;
+  const watches = new Map<MessagingChannelId, PhoneWatch>();
+
+  const backOff = (watch: PhoneWatch, reason: string): void => {
+    watch.failures += 1;
+    watch.retryAt = now() + retryDelay(watch.failures);
+    logWarning(`a push to a paired phone did not go through (${reason})`);
+  };
+
+  const pushTo = (input: {
+    readonly channelId: MessagingChannelId;
+    readonly watch: PhoneWatch;
+    readonly waiting: ReadonlySet<string>;
+    readonly subscription: PhonePushSubscription;
+    readonly contact: string;
+  }): Effect.Effect<void, StorageTransactionError> =>
+    Effect.gen(function* () {
+      const { channelId, watch, waiting, subscription, contact } = input;
+      const loaded = yield* loadKey().pipe(
+        Effect.map((key) => ({ kind: 'loaded', key }) as const),
+        Effect.catchTag('ResourceUnavailable', (error) =>
+          Effect.succeed({ kind: 'unavailable', error } as const),
+        ),
+      );
+      if (loaded.kind === 'unavailable') {
+        backOff(watch, `the web push key could not be read: ${loaded.error._tag}`);
+        return;
+      }
+      const outcome = yield* sendProposalWaitingPush({
+        transport,
+        key: loaded.key,
+        subscription,
+        contact,
+        nowSeconds: Math.floor(now() / 1_000),
+      });
+      switch (outcome.kind) {
+        case 'sent':
+          watch.notified = waiting;
+          watch.failures = 0;
+          watch.retryAt = 0;
+          return;
+        case 'gone':
+        case 'unusable-keys': {
+          const refusal =
+            outcome.kind === 'gone' ? `status ${String(outcome.status)}` : 'unusable keys';
+          backOff(watch, `the push service refused the subscription: ${refusal}`);
+          yield* programs.dropRefusedPush({ channelId, endpoint: subscription.endpoint });
+          watches.delete(channelId);
+          logWarning(
+            'Stendar deleted the subscription of a paired phone that its push service refused',
+          );
+          return;
+        }
+        case 'retry':
+          backOff(watch, outcome.reason);
+          return;
+      }
+    });
+
+  const pass: PhonePush['pass'] = Effect.gen(function* () {
+    const settings = yield* programs.readRelaySettings();
+    if (settings.state !== 'enabled') {
+      watches.clear();
+      return;
+    }
+    const contact = new URL(relayPageUrl(settings.endpoint.url)).origin;
+    const links = yield* programs.listActiveLinks();
+    const subscribed = new Set<MessagingChannelId>();
+    for (const link of links) {
+      const subscription = link.push;
+      if (subscription === null) continue;
+      subscribed.add(link.channelId);
+      const read = yield* programs.listWaitingProposals({ channelId: link.channelId });
+      if (read.kind !== 'read') continue;
+      const entryOf = (proposal: { readonly actionId: string; readonly assignedAt: string }) =>
+        `${proposal.actionId} ${proposal.assignedAt}`;
+      const waiting: ReadonlySet<string> = new Set(read.value.map(entryOf));
+      const known = watches.get(link.channelId);
+      const watch =
+        known?.endpoint === subscription.endpoint
+          ? known
+          : {
+              endpoint: subscription.endpoint,
+              notified: new Set(
+                read.value
+                  .filter(
+                    (proposal) =>
+                      Date.parse(proposal.assignedAt) < Date.parse(subscription.enabledAt),
+                  )
+                  .map(entryOf),
+              ),
+              failures: 0,
+              retryAt: 0,
+            };
+      watches.set(link.channelId, watch);
+      if ([...waiting].every((entry) => watch.notified.has(entry))) {
+        watch.notified = waiting;
+        continue;
+      }
+      if (now() < watch.retryAt) continue;
+      yield* pushTo({ channelId: link.channelId, watch, waiting, subscription, contact });
+    }
+    for (const channelId of watches.keys()) {
+      if (!subscribed.has(channelId)) watches.delete(channelId);
+    }
+  });
+
+  const run: PhonePush['run'] = Effect.forever(
+    pass.pipe(
+      Effect.catchTag('StorageTransactionError', (error) =>
+        Effect.sync(() => {
+          logWarning(
+            `the paired phone push pass failed (${error._tag} ${error.kind}); the next pass retries`,
+          );
+        }),
+      ),
+      Effect.andThen(Effect.sleep(PHONE_PUSH_PASS_MILLISECONDS)),
+    ),
+  );
+
+  return { pass, run };
+};

@@ -128,7 +128,7 @@ Checks enforce the rule:
 - The same file plants a secret, a private key, an account number, and credential identifiers in the daemon log and audit records, and proves that none of them reaches the bundle file, stdout, or stderr.
 - `tests/integration/no-telemetry-dependencies.test.ts` fails when the production dependency tree of the CLI or the MCP server that the release deploys holds a known telemetry, crash-reporting, analytics, feature-flag, or update-check package.
 
-These checks cover the CLI process and the shipped dependency trees. They do not watch the daemon process. The daemon connects only to the services the user configures, such as Coinbase, a Telegram bot the user owns, or a relay the user turns on. It connects to Stendar Corp only when the user turns on the Stendar-operated relay. A feature that would send data to Stendar Corp changes this rule. It needs a maintainer's decision first and stays off until the user turns it on.
+These checks cover the CLI process and the shipped dependency trees. They do not watch the daemon process. The daemon connects only to the services the user configures, such as Coinbase, a Telegram bot the user owns, a relay the user turns on, or the push service of a paired phone whose notifications the user turns on. A push carries no proposal data. The push service sees when the daemon sends one and the origin of the relay's phone page, which each push names as its contact. It connects to Stendar Corp only when the user turns on the Stendar-operated relay. A feature that would send data to Stendar Corp changes this rule. It needs a maintainer's decision first and stays off until the user turns it on.
 
 ## Messaging activation limits
 

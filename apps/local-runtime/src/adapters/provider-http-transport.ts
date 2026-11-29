@@ -2,6 +2,7 @@ import { lookup } from 'node:dns/promises';
 import { validateHeaderName, validateHeaderValue } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import type { ExecutionPosture } from '@stendar/control/contracts';
+import { isWebPushServiceHost } from '@stendar/control/contracts/paired-phone';
 import {
   PROVIDER_RESPONSE_MAXIMUM_BYTES,
   providerRequestHost,
@@ -53,6 +54,7 @@ export interface ResolvedProviderAddress {
 }
 
 const PROVIDER_HTTPS_PORT = 443;
+const WEB_PUSH_RESPONSE_MAXIMUM_BYTES = 16_384;
 const TELEGRAM_PATH_SAFE_BOT_TOKEN = /^[0-9]+:[A-Za-z0-9_-]+$/u;
 const DEFAULT_RESPONSE_HEADER_ALLOWLIST = ['content-type', 'date', 'retry-after'] as const;
 const CONNECTION_LOSS_CODES = new Set(['ECONNRESET', 'EPIPE']);
@@ -140,7 +142,8 @@ type Admission =
       readonly handle: string;
       readonly bearerRules: MatchingRules;
     }
-  | { readonly kind: 'admitted_telegram'; readonly handle: string };
+  | { readonly kind: 'admitted_telegram'; readonly handle: string }
+  | { readonly kind: 'admitted_web_push' };
 
 const refused = (reason: ProviderTransportNotSent['reason']): Admission => ({
   kind: 'refused',
@@ -339,12 +342,35 @@ export const makeProviderHttpTransport = (input: {
     }
   };
 
+  const webPushAdmission = (
+    request: ProviderHttpRequest,
+    destination: Extract<ProviderRequestDestination, { readonly kind: 'web_push' }>,
+  ): Admission => {
+    if (!isWebPushServiceHost(destination.host)) {
+      return refused('host_not_allowed');
+    }
+    if (!isValidRequestShape(request) || request.method !== 'POST') {
+      return refused('request_invalid');
+    }
+    switch (request.credential.kind) {
+      case 'caller_signed':
+        return hasAuthorizationHeader(request)
+          ? { kind: 'admitted_web_push' }
+          : refused('request_invalid');
+      case 'none':
+      case 'opaque_bearer':
+        return refused('credential_host_not_allowed');
+    }
+  };
+
   const admission = (request: ProviderHttpRequest): Admission => {
     switch (request.destination.kind) {
       case 'connector_rail':
         return railAdmission(request, request.destination);
       case 'telegram':
         return telegramAdmission(request);
+      case 'web_push':
+        return webPushAdmission(request, request.destination);
     }
   };
 
@@ -479,6 +505,8 @@ export const makeProviderHttpTransport = (input: {
               return Effect.flatMap(withTelegramToken(request, admitted.handle), (sent) =>
                 deliver(sent, maximumResponseBytes),
               );
+            case 'admitted_web_push':
+              return deliver(request, WEB_PUSH_RESPONSE_MAXIMUM_BYTES);
           }
         };
         return programFor(admission(request)).pipe(

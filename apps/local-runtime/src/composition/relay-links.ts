@@ -35,6 +35,7 @@ import {
 import type {
   ActivePairedPhoneLink,
   PairedPhonePrograms,
+  PhoneNotifications,
   PhoneRead,
 } from '@stendar/control/coordination/paired-phone';
 import type {
@@ -151,6 +152,7 @@ export interface RelayLinksDependencies {
   readonly programs: PairedPhoneLinkPrograms;
   readonly transport: RelayTransport;
   readonly loadStaticKey: () => Effect.Effect<CryptoKey, ResourceUnavailable>;
+  readonly loadPushServerKey: () => Effect.Effect<Uint8Array<ArrayBuffer>, ResourceUnavailable>;
   readonly now: () => number;
   readonly monotonicNow: () => number;
   readonly logWarning: (message: string) => void;
@@ -640,16 +642,23 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
     read: Effect.Effect<PhoneRead<A>, StorageTransactionError>,
     answer: (value: A) => RuntimeMessage,
   ): Effect.Effect<RuntimeMessage> =>
+    answerReadWith(requestId, read, (value) => Effect.succeed(answer(value)));
+
+  const answerReadWith = <A>(
+    requestId: string,
+    read: Effect.Effect<PhoneRead<A>, StorageTransactionError>,
+    answer: (value: A) => Effect.Effect<RuntimeMessage>,
+  ): Effect.Effect<RuntimeMessage> =>
     read.pipe(
-      Effect.map((result) => {
+      Effect.flatMap((result) => {
         switch (result.kind) {
           case 'read':
             return answer(result.value);
           case 'not-found':
-            return errorMessage(requestId, 'not-found');
+            return Effect.succeed(errorMessage(requestId, 'not-found'));
           case 'relay-disabled':
           case 'unavailable':
-            return errorMessage(requestId, 'unavailable');
+            return Effect.succeed(errorMessage(requestId, 'unavailable'));
         }
       }),
       Effect.catchTag('StorageTransactionError', (error) =>
@@ -674,6 +683,33 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         }),
       ),
     );
+
+  const answerNotifications = (
+    requestId: string,
+    read: Effect.Effect<PhoneRead<PhoneNotifications>, StorageTransactionError>,
+  ): Effect.Effect<RuntimeMessage> =>
+    answerReadWith(requestId, read, ({ enabled }) =>
+      dependencies.loadPushServerKey().pipe(
+        Effect.map(
+          (applicationServerKey): RuntimeMessage => ({
+            version: PAIRED_PHONE_PROTOCOL_VERSION,
+            type: 'notifications',
+            requestId,
+            enabled,
+            applicationServerKey,
+          }),
+        ),
+        Effect.catchTag('ResourceUnavailable', pushKeyUnavailable(requestId)),
+      ),
+    );
+
+  const pushKeyUnavailable =
+    (requestId: string) =>
+    (error: ResourceUnavailable): Effect.Effect<RuntimeMessage> =>
+      Effect.sync(() => {
+        logWarning(`the web push key could not be read (${error._tag})`);
+        return errorMessage(requestId, 'unavailable');
+      });
 
   const answerRequest = (phone: PhoneLink, text: string): Effect.Effect<RuntimeMessage> => {
     const parsed = parsePhoneRequest(text);
@@ -788,6 +824,20 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
                 : errorMessage(requestId, refusalCode(decided.kind)),
         );
       }
+      case 'read-notifications':
+        return answerNotifications(requestId, programs.readNotifications({ channelId }));
+      case 'turn-on-notifications':
+        return dependencies.loadPushServerKey().pipe(
+          Effect.flatMap(() =>
+            answerNotifications(
+              requestId,
+              programs.setNotifications({ channelId, push: request.subscription }),
+            ),
+          ),
+          Effect.catchTag('ResourceUnavailable', pushKeyUnavailable(requestId)),
+        );
+      case 'turn-off-notifications':
+        return answerNotifications(requestId, programs.setNotifications({ channelId, push: null }));
       case 'emergency-stop':
         return answerDecision(
           requestId,

@@ -950,7 +950,9 @@ describe('Coinbase trade client batchCancel', () => {
       timeoutMilliseconds: 10_000,
       credential: { kind: 'caller_signed' },
     });
-    expect(JSON.parse(request?.body ?? 'null')).toStrictEqual({ order_ids: [LIMIT_ORDER_ID] });
+    expect(JSON.parse(typeof request?.body === 'string' ? request.body : 'null')).toStrictEqual({
+      order_ids: [LIMIT_ORDER_ID],
+    });
     expect(verifiedClaims(request?.headers.authorization).uri).toBe(
       'POST api.coinbase.com/api/v3/brokerage/orders/batch_cancel',
     );

@@ -12,17 +12,20 @@ import {
   PasskeyRegistrationSchema,
   PhoneDecisionOutcomeSchema,
   PhoneDecisionOutcomesSchema,
+  PhonePushSubscriptionSchema,
   PhoneStopIdSchema,
   RecentDecisionSchema,
   RegistrationChallengeSchema,
   TERMINAL_CODE_ATTEMPTS,
   TerminalCodeSchema,
+  WEB_PUSH_PUBLIC_KEY_BYTES,
   WaitingProposalSummarySchema,
   type DecisionChallenge,
   type PasskeyAssertion,
   type PasskeyRegistration,
   type PhoneDecisionOutcome,
   type PhoneDecisionOutcomes,
+  type PhonePushSubscription,
   type PhoneStopId,
   type RecentDecision,
   type RegistrationChallenge,
@@ -45,6 +48,7 @@ export {
   PasskeyRegistrationSchema,
   PhoneDecisionOutcomeSchema,
   PhoneDecisionOutcomesSchema,
+  PhonePushSubscriptionSchema,
   PhoneStopIdSchema,
   RecentDecisionSchema,
   RegistrationChallengeSchema,
@@ -57,6 +61,7 @@ export {
   type PasskeyRegistration,
   type PhoneDecisionOutcome,
   type PhoneDecisionOutcomes,
+  type PhonePushSubscription,
   type PhoneStopId,
   type RecentDecision,
   type RegistrationChallenge,
@@ -93,6 +98,7 @@ const encodedBytes = (length: number) =>
 
 const CodeShareSchema = encodedBytes(CODE_SHARE_BYTES);
 const CodeTagSchema = encodedBytes(CODE_TAG_BYTES);
+const PushServerKeySchema = encodedBytes(WEB_PUSH_PUBLIC_KEY_BYTES);
 
 const RequestIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u);
 
@@ -144,6 +150,18 @@ const PhoneRequestSchema = z.discriminatedUnion('type', [
     actionId: ActionIdSchema,
   }),
   z.strictObject({ version, type: z.literal('list-recent-decisions'), requestId: RequestIdSchema }),
+  z.strictObject({ version, type: z.literal('read-notifications'), requestId: RequestIdSchema }),
+  z.strictObject({
+    version,
+    type: z.literal('turn-on-notifications'),
+    requestId: RequestIdSchema,
+    subscription: PhonePushSubscriptionSchema,
+  }),
+  z.strictObject({
+    version,
+    type: z.literal('turn-off-notifications'),
+    requestId: RequestIdSchema,
+  }),
 ]);
 export type PhoneRequest = z.infer<typeof PhoneRequestSchema>;
 export type PhoneRequestType = PhoneRequest['type'];
@@ -228,6 +246,13 @@ const RuntimeMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('recent-decisions'),
     requestId: RequestIdSchema,
     decisions: z.array(RecentDecisionSchema).max(PAIRED_PHONE_LIST_LIMIT),
+  }),
+  z.strictObject({
+    version,
+    type: z.literal('notifications'),
+    requestId: RequestIdSchema,
+    enabled: z.boolean(),
+    applicationServerKey: PushServerKeySchema,
   }),
   z.strictObject({
     version,

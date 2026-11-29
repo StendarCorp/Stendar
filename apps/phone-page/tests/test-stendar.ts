@@ -13,6 +13,7 @@ import {
   type DecisionMaterial,
   type PairedPhoneErrorCode,
   type PhoneDecisionOutcome,
+  type PhonePushSubscription,
   type PhoneRequest,
   type PhoneRequestType,
   type RuntimeMessage,
@@ -140,6 +141,8 @@ export interface TestStendar {
   readonly passkey: Promise<ReceivedPasskey>;
   readonly decisions: () => readonly RecordedDecision[];
   readonly stops: () => number;
+  readonly pushServerKey: Uint8Array<ArrayBuffer>;
+  readonly pushSubscription: () => PhonePushSubscription | null;
   readonly pinnedSessions: () => number;
   readonly refuse: (type: PhoneRequestType, code: PairedPhoneErrorCode) => void;
   readonly stopAnswering: () => void;
@@ -183,6 +186,11 @@ export const startTestStendar = async (input: {
   const staticKey = await StaticKey.generate();
   const requests: PhoneRequest[] = [];
   const refusals = new Map<PhoneRequestType, PairedPhoneErrorCode>();
+  const pushServerKey = Uint8Array.of(
+    0x04,
+    ...globalThis.crypto.getRandomValues(new Uint8Array(64)),
+  );
+  let pushSubscription: PhonePushSubscription | null = null;
   const mailboxes: Mailbox[] = [];
   let answering = true;
   let answeringHandshakes = true;
@@ -387,6 +395,18 @@ export const startTestStendar = async (input: {
       }
       case 'list-recent-decisions':
         return { version: 1, type: 'recent-decisions', requestId, decisions: [] };
+      case 'read-notifications':
+      case 'turn-on-notifications':
+      case 'turn-off-notifications':
+        if (request.type === 'turn-on-notifications') pushSubscription = request.subscription;
+        if (request.type === 'turn-off-notifications') pushSubscription = null;
+        return {
+          version: 1,
+          type: 'notifications',
+          requestId,
+          enabled: pushSubscription !== null,
+          applicationServerKey: pushServerKey,
+        };
     }
   };
 
@@ -613,6 +633,8 @@ export const startTestStendar = async (input: {
     passkey,
     decisions: () => [...decisions],
     stops: () => stops,
+    pushServerKey,
+    pushSubscription: () => pushSubscription,
     pinnedSessions: () => pinnedSessions,
     refuse: (type, code) => {
       refusals.set(type, code);

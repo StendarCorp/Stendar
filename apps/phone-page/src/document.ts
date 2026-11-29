@@ -11,6 +11,7 @@ export const metaContentSecurityPolicy = (relayPolicy: string): string =>
 export const PAGE_FILES = {
   document: 'index.html',
   script: 'page.js',
+  serviceWorker: 'service-worker.js',
   style: 'page.css',
   manifest: 'manifest.webmanifest',
   licences: 'licenses.txt',

@@ -909,7 +909,7 @@ const recordingTelegram = (
         const method = request.path.slice(1);
         requests.push({
           method,
-          body: request.body === null ? null : JSON.parse(request.body),
+          body: typeof request.body === 'string' ? JSON.parse(request.body) : null,
           at: yield* Clock.currentTimeMillis,
           destination: request.destination.kind,
           credentialHandle:

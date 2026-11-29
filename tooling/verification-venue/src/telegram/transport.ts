@@ -91,10 +91,15 @@ const isValidRequestShape = (request: ProviderHttpRequest): boolean =>
     ([name, value]) => httpHeaderName.test(name) && httpHeaderValue.test(value),
   );
 
+const bodyText = (body: ProviderHttpRequest['body']): string => {
+  if (body === null) return '';
+  return typeof body === 'string' ? body : new TextDecoder().decode(body);
+};
+
 const carriesToken = (request: ProviderHttpRequest, token: string): boolean =>
   [
     request.path,
-    request.body ?? '',
+    bodyText(request.body),
     ...request.query.flat(),
     ...Object.entries(request.headers).flat(),
   ].some((part) => part.includes(token));
@@ -128,7 +133,7 @@ const requestParameters = (
   if (request.body === null) return parsedValue({});
   let decoded: unknown;
   try {
-    decoded = JSON.parse(request.body);
+    decoded = JSON.parse(bodyText(request.body));
   } catch {
     decoded = undefined;
   }

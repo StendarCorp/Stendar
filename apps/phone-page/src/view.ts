@@ -7,6 +7,7 @@ import {
 
 import type { LinkStatus } from './paired-link.js';
 import type { CodeEntry, PairingFailure, PairingProgress } from './pairing.js';
+import type { NotificationsSupport, SubscribeFailure } from './notifications.js';
 import type { PasskeyFailureReason } from './passkey.js';
 import { proposalTerms, waitingProposalRow } from './terms.js';
 
@@ -76,6 +77,13 @@ export type PasskeyView =
   | { readonly kind: 'missing' | 'registering' | 'registered' }
   | { readonly kind: 'failed'; readonly reason: PasskeyFailure };
 
+export type NotificationsProblem = SubscribeFailure | 'refused' | 'unanswered';
+
+export type NotificationsView =
+  | { readonly kind: 'reading' | 'changing' }
+  | { readonly kind: 'unavailable'; readonly reason: Exclude<NotificationsSupport, 'supported'> }
+  | { readonly kind: 'off' | 'on'; readonly problem: NotificationsProblem | null };
+
 export type OpenedProposal =
   | {
       readonly kind: 'reading' | 'gone' | 'unanswered' | 'unreadable';
@@ -92,6 +100,7 @@ export interface PairedView {
   readonly link: LinkStatus;
   readonly storageKept: boolean | null;
   readonly passkey: PasskeyView;
+  readonly notifications: NotificationsView;
   readonly proposals: ProposalList;
   readonly opened: OpenedProposal | null;
   readonly decision: DecisionView;
@@ -130,6 +139,8 @@ export interface Actions {
   readonly pairNewLink: () => void;
   readonly resume: () => void;
   readonly registerPasskey: () => void;
+  readonly turnOnNotifications: () => void;
+  readonly turnOffNotifications: () => void;
   readonly refresh: () => void;
   readonly openProposal: (actionId: string) => void;
   readonly closeProposal: () => void;
@@ -425,6 +436,65 @@ const passkeySection = (view: PairedView, actions: Actions): readonly Node[] => 
   }
 };
 
+const notificationsProblem: Readonly<Record<NotificationsProblem, string>> = {
+  denied:
+    "The phone did not allow notifications. Allow them for this page in the phone's settings, then try again.",
+  'not-subscribed': 'The browser did not set up notifications.',
+  'push-service-unsupported':
+    'This browser delivers notifications through a push service that Stendar does not send to. Stendar sends only to the push services of Apple, Google and Mozilla.',
+  refused: 'Stendar did not accept the change.',
+  unanswered:
+    'Stendar did not answer, so it may have made the change anyway. Try again when the page shows Connected.',
+};
+
+const notificationsSection = (view: PairedView, actions: Actions): readonly Node[] => {
+  const { notifications } = view;
+  const disabledUnlessConnected = view.link === 'connected' ? {} : { disabled: '' };
+  const problem =
+    'problem' in notifications && notifications.problem !== null
+      ? [paragraph(notificationsProblem[notifications.problem])]
+      : [];
+  switch (notifications.kind) {
+    case 'reading':
+      return [heading('Notifications'), paragraph('Checking with Stendar.')];
+    case 'changing':
+      return [heading('Notifications'), paragraph('Waiting for your phone and Stendar.')];
+    case 'unavailable':
+      return [
+        heading('Notifications'),
+        paragraph(
+          notifications.reason === 'home-screen-needed'
+            ? 'iPhone shows notifications only for a page opened from the home screen. Add this page with Share, then Add to Home Screen, and pair again from there, because the home screen copy keeps its own storage.'
+            : 'This browser cannot show notifications for this page.',
+        ),
+      ];
+    case 'off':
+      return [
+        heading('Notifications'),
+        paragraph(
+          'Stendar can notify this phone when a proposal starts waiting. The notification says only that a proposal is waiting. The push service of Apple, Google or Mozilla delivers it, and it sees when Stendar sends one.',
+        ),
+        ...problem,
+        button(
+          actions.turnOnNotifications,
+          { id: 'turn-on-notifications', ...disabledUnlessConnected },
+          'Notify me',
+        ),
+      ];
+    case 'on':
+      return [
+        heading('Notifications'),
+        paragraph('This phone gets a notification when a proposal starts waiting.'),
+        ...problem,
+        button(
+          actions.turnOffNotifications,
+          { id: 'turn-off-notifications', ...disabledUnlessConnected },
+          'Stop notifications',
+        ),
+      ];
+  }
+};
+
 const decisionFailure: Readonly<Record<DecisionFailure, string>> = {
   unsupported: 'This browser cannot use the passkey here.',
   'not-allowed': 'The phone did not confirm, or you cancelled it.',
@@ -691,6 +761,7 @@ const pairedContent = (view: PairedView, actions: Actions): readonly Node[] => {
       ? waitingProposals(view.proposals, actions)
       : openedProposal(view, actions)),
     ...passkeySection(view, actions),
+    ...notificationsSection(view, actions),
     ...stopSection(view, actions),
     ...(view.storageKept === false
       ? [

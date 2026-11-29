@@ -123,3 +123,75 @@ export const RecentDecisionSchema = z.strictObject({
   title: DecisionMaterialSchema.shape.title.nullable(),
 });
 export type RecentDecision = z.infer<typeof RecentDecisionSchema>;
+
+export const WEB_PUSH_SERVICE_HOSTS = [
+  'web.push.apple.com',
+  'fcm.googleapis.com',
+  'updates.push.services.mozilla.com',
+] as const;
+export type WebPushServiceHost = (typeof WEB_PUSH_SERVICE_HOSTS)[number];
+export const WEB_PUSH_ENDPOINT_MAXIMUM_LENGTH = 2_048;
+export const WEB_PUSH_PUBLIC_KEY_BYTES = 65;
+export const WEB_PUSH_AUTH_SECRET_BYTES = 16;
+
+const knownPushHosts: ReadonlySet<string> = new Set(WEB_PUSH_SERVICE_HOSTS);
+
+export const isWebPushServiceHost = (host: string): host is WebPushServiceHost =>
+  knownPushHosts.has(host);
+
+const PRINTABLE_PUSH_PATH = /^\/[!-~]*$/u;
+
+const isPushServiceEndpoint = (text: string): boolean => {
+  const url = URL.parse(text);
+  return (
+    url !== null &&
+    url.href === text &&
+    url.protocol === 'https:' &&
+    url.port === '' &&
+    url.username === '' &&
+    url.password === '' &&
+    url.search === '' &&
+    url.hash === '' &&
+    PRINTABLE_PUSH_PATH.test(url.pathname) &&
+    isWebPushServiceHost(url.hostname)
+  );
+};
+
+const BASE64URL_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const UNCOMPRESSED_POINT_PREFIX = /^B[A-P]/u;
+
+const unpaddedBase64urlOfBytes = (bytes: number) => {
+  const characters = Math.ceil((bytes * 4) / 3);
+  const unusedBits = characters * 6 - bytes * 8;
+  return z
+    .string()
+    .length(characters)
+    .regex(/^[A-Za-z0-9_-]+$/u)
+    .refine(
+      (text) => BASE64URL_ALPHABET.indexOf(text.slice(-1)) % 2 ** unusedBits === 0,
+      'the value must be canonical unpadded base64url',
+    );
+};
+
+export const PhonePushSubscriptionSchema = z.strictObject({
+  endpoint: z
+    .string()
+    .max(WEB_PUSH_ENDPOINT_MAXIMUM_LENGTH)
+    .refine(isPushServiceEndpoint, {
+      message: `the endpoint must be an https URL on ${WEB_PUSH_SERVICE_HOSTS.join(', ')}`,
+    }),
+  p256dh: unpaddedBase64urlOfBytes(WEB_PUSH_PUBLIC_KEY_BYTES)
+    .refine(
+      (text) => UNCOMPRESSED_POINT_PREFIX.test(text),
+      'the key must be an uncompressed point, which starts with the byte 0x04',
+    )
+    .describe(
+      'The browser subscription public key, an uncompressed P-256 point in unpadded base64url.',
+    ),
+  auth: unpaddedBase64urlOfBytes(WEB_PUSH_AUTH_SECRET_BYTES).describe(
+    'The browser subscription authentication secret in unpadded base64url.',
+  ),
+});
+export type PhonePushSubscription = z.infer<typeof PhonePushSubscriptionSchema>;
+
+export const PROPOSAL_WAITING_PUSH_TEXT = 'Stendar: a proposal is waiting';

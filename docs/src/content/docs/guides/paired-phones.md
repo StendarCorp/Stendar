@@ -1,6 +1,6 @@
 ---
 title: Paired phones
-description: Turn the relay on, pair a phone by typing the code the terminal shows, see the relay status, and rename or revoke a paired phone.
+description: Turn the relay on, pair a phone by typing the code the terminal shows, get notifications on it, see the relay status, and rename or revoke a paired phone.
 sidebar:
   order: 20
 ---
@@ -120,6 +120,16 @@ The daemon answers `passkey-registered`, or refuses with `assertion-rejected` an
 
 A phone registers one passkey. The daemon refuses a second one, so to change the passkey, revoke the phone and pair it again. `stendar relay devices list` says whether a phone registered one and when, so a registration you did not make is visible there. A phone with no passkey still rejects and stops; only an approval needs the passkey.
 
+## Get notifications on the phone
+
+Notifications are off until you turn them on. The page's Notify me button asks the phone to allow notifications, then subscribes the page with your browser's push service and sends the daemon that subscription over the encrypted channel. The daemon stores it with the phone's record and writes an audit record that names the push service, not the subscription address.
+
+When a proposal starts waiting on the phone, the daemon sends one push straight to the subscription's push service. Each push carries only the text `Stendar: a proposal is waiting`, encrypted for the page as [RFC 8291](https://www.rfc-editor.org/rfc/rfc8291) describes, and the page shows `A proposal is waiting for your decision.` whatever the push carries. Open the page to see which proposal waits. A push never goes through the relay or through Stendar Corp. The daemon signs each push with a key it creates for this install and holds in its protected secret custody, as [RFC 8292](https://www.rfc-editor.org/rfc/rfc8292) describes.
+
+The push service sees when the daemon sends a push, the address of the computer that sends it, and the encrypted push, which it cannot read. Each push also names the origin of your relay's phone page, such as `https://relay.example.com`, as its contact, as RFC 8292 asks, so the push service learns which relay you use. The daemon sends only to the push services of Apple, Google and Mozilla, at `web.push.apple.com`, `fcm.googleapis.com` and `updates.push.services.mozilla.com`, and the page sends the daemon no subscription from another one. Safari on iOS and iPadOS 16.4 and later, and current Chrome on Android, use those services. On iPhone and iPad, notifications work only on a page opened from the Home Screen.
+
+The page's Stop notifications button tells the daemon to delete the subscription, then drops it on the phone. When the browser replaces its subscription while the daemon still holds the old one, the page sends the daemon the new one the next time it opens. When the push service refused the old one first, the page shows notifications as off, and Notify me turns them on again. Revoking the phone deletes it too, and so does a push service that answers `404` or `410`, which means the subscription is gone. After any of these, the daemon sends that phone no push. While the relay is off, the daemon sends no push either, and it keeps the subscription for when you turn the relay on again. A push that fails for another reason, including a push service that refuses the daemon's signature, is tried again after 30 seconds, with the wait doubling after each failure up to 15 minutes. After the daemon starts again, it sends one push for any proposal that still waits, so a push it had not sent yet is not lost, though one you already got may come again. A push the push service could not deliver within an hour is dropped.
+
 ## Set what a phone may decide
 
 ```bash
@@ -185,8 +195,9 @@ Stendar answers only these reads for a paired phone, and each one returns only y
 - Up to 20 waiting proposals, newest first, each with its title and expiry.
 - The decision material of one waiting proposal, the same material `stendar proposals decide` shows.
 - Up to 20 of your recent decisions, newest first.
+- Whether notifications are on for that phone, with the public key the page subscribes with.
 
-The phone page asks for the first two. It shows the waiting proposals and the terms of the one you open. It does not ask for your recent decisions, so Stendar sends the page none.
+The phone page asks for the first two and the last. It shows the waiting proposals and the terms of the one you open. It does not ask for your recent decisions, so Stendar sends the page none.
 
 [Decide from the phone](#decide-from-the-phone) describes what a phone may decide, and [Stop everything from the phone](#stop-everything-from-the-phone) the one thing it can do with its key alone. While the relay is off, the daemon answers every phone read with `unavailable`. It answers a list with `unavailable` too, rather than a shorter list, when it cannot read one of the records the list names. It answers at most 60 requests in any minute on one phone's connection and closes the connection at the next one, and it answers at most 6 phone handshakes in any minute on one phone's mailbox.
 

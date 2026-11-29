@@ -1,4 +1,5 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { Buffer } from 'node:buffer';
+import { createDecipheriv, createECDH, createHash, hkdfSync, randomBytes } from 'node:crypto';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -36,7 +37,19 @@ import {
   readProposalDecision,
 } from '@stendar/control/authority/proposals/assembly';
 import { canonicalJsonStringify, EffectFactsSchema } from '@stendar/control/contracts';
-import { PhoneStopIdSchema, type PhoneStopId } from '@stendar/control/contracts/paired-phone';
+import {
+  PROPOSAL_WAITING_PUSH_TEXT,
+  PhonePushSubscriptionSchema,
+  PhoneStopIdSchema,
+  type PhonePushSubscription,
+  type PhoneStopId,
+} from '@stendar/control/contracts/paired-phone';
+import {
+  ResourceUnavailable,
+  StorageTransactionError,
+  type ProviderHttpRequest,
+  type ProviderHttpTransport,
+} from '@stendar/control/resources';
 import {
   NonHumanCredentialPrincipalContextSchema,
   type NonHumanCredentialPrincipalContext,
@@ -68,7 +81,14 @@ import {
   createProtectedSecretCustodyResource,
   relayCredentialCustody,
   type ProtectedSecretValueStore,
+  type WebPushKey,
 } from '../../src/adapters/protected-secret-custody.js';
+import {
+  PHONE_PUSH_RETRY_BASE_MILLISECONDS,
+  makePhonePush,
+  type PhonePush,
+  type PhonePushDependencies,
+} from '../../src/composition/phone-push.js';
 import {
   enrolledHuman,
   financialEpoch,
@@ -1661,5 +1681,476 @@ describe('what a paired phone may decide on a waiting proposal', () => {
     expect(result.aboveCap.outcomes).toEqual(['reject']);
     expect(result.underCap.outcomes).toEqual(['approve', 'reject']);
     expect(result.underCap.material.title).toBe('Buy 10 VTK-USD');
+  });
+});
+
+const pushEndpoint = 'https://fcm.googleapis.com/fcm/send/phone-subscription-1';
+
+const pushReceiver = () => {
+  const agent = createECDH('prime256v1');
+  agent.generateKeys();
+  const auth = randomBytes(16);
+  const receiverKey = agent.getPublicKey();
+  return {
+    subscription: (endpoint = pushEndpoint): PhonePushSubscription =>
+      PhonePushSubscriptionSchema.parse({
+        endpoint,
+        p256dh: receiverKey.toString('base64url'),
+        auth: auth.toString('base64url'),
+      }),
+    open: (body: string | Uint8Array | null): string => {
+      if (!(body instanceof Uint8Array)) throw new Error('expected an encrypted body');
+      const message = Buffer.from(body);
+      const salt = message.subarray(0, 16);
+      const keyLength = message.readUInt8(20);
+      const senderKey = message.subarray(21, 21 + keyLength);
+      const sealed = message.subarray(21 + keyLength);
+      const keyMaterial = Buffer.from(
+        hkdfSync(
+          'sha256',
+          agent.computeSecret(senderKey),
+          auth,
+          Buffer.concat([Buffer.from('WebPush: info\0'), receiverKey, senderKey]),
+          32,
+        ),
+      );
+      const derive = (info: string, length: number) =>
+        Buffer.from(hkdfSync('sha256', keyMaterial, salt, Buffer.from(info), length));
+      const decipher = createDecipheriv(
+        'aes-128-gcm',
+        derive('Content-Encoding: aes128gcm\0', 16),
+        derive('Content-Encoding: nonce\0', 12),
+      );
+      decipher.setAuthTag(sealed.subarray(sealed.length - 16));
+      const padded = Buffer.concat([
+        decipher.update(sealed.subarray(0, sealed.length - 16)),
+        decipher.final(),
+      ]);
+      if (padded.at(-1) !== 0x02) throw new Error('expected the last-record delimiter');
+      return padded.subarray(0, -1).toString('utf8');
+    },
+  };
+};
+
+const pushService = (statuses: readonly number[] = [201]) => {
+  const sent: ProviderHttpRequest[] = [];
+  const transport: ProviderHttpTransport = {
+    send: (request) =>
+      Effect.sync(() => {
+        sent.push(request);
+        return { status: statuses[sent.length - 1] ?? 201, headers: {}, body: '' };
+      }),
+  };
+  return { sent, transport };
+};
+
+const vapidOf = (request: ProviderHttpRequest) => {
+  const header = request.headers.authorization ?? '';
+  const match = /^vapid t=([^.]+)\.([^.]+)\.([^,]+), k=([A-Za-z0-9_-]+)$/u.exec(header);
+  if (match === null) throw new Error(`expected a VAPID authorization, got ${header}`);
+  const [, head = '', claims = '', signature = '', key = ''] = match;
+  return {
+    header: z
+      .strictObject({ typ: z.string(), alg: z.string() })
+      .parse(JSON.parse(Buffer.from(head, 'base64url').toString('utf8'))),
+    claims: z
+      .strictObject({ aud: z.string(), exp: z.number(), sub: z.string() })
+      .parse(JSON.parse(Buffer.from(claims, 'base64url').toString('utf8'))),
+    key: Buffer.from(key, 'base64url'),
+    verifies: async (): Promise<boolean> =>
+      crypto.subtle.verify(
+        { name: 'ECDSA', hash: 'SHA-256' },
+        await crypto.subtle.importKey(
+          'raw',
+          Buffer.from(key, 'base64url'),
+          { name: 'ECDSA', namedCurve: 'P-256' },
+          false,
+          ['verify'],
+        ),
+        Buffer.from(signature, 'base64url'),
+        new TextEncoder().encode(`${head}.${claims}`),
+      ),
+  };
+};
+
+const withPush = <A>(
+  statuses: readonly number[],
+  test: (input: {
+    readonly harness: Harness;
+    readonly service: ReturnType<typeof pushService>;
+    readonly push: PhonePush;
+    readonly start: (overrides?: Partial<PhonePushDependencies>) => PhonePush;
+    readonly key: WebPushKey;
+    readonly turn: (subscription: PhonePushSubscription | null) => Promise<unknown>;
+  }) => Promise<A>,
+): Promise<A> =>
+  withHarness(async (harness) => {
+    const service = pushService(statuses);
+    const custody = createProtectedSecretCustodyResource(memoryStore(new Map<string, string>()));
+    const key = await run(custody.webPushKey());
+    const start = (overrides: Partial<PhonePushDependencies> = {}): PhonePush =>
+      makePhonePush({
+        programs: harness.phones,
+        transport: service.transport,
+        loadKey: () => custody.webPushKey(),
+        now: () => harness.financial.readings.wallClockMilliseconds,
+        logWarning: () => {},
+        ...overrides,
+      });
+    return test({
+      harness,
+      service,
+      key,
+      start,
+      push: start(),
+      turn: async (subscription) => {
+        await harness.advance(1_000);
+        const turned = await run(
+          harness.phones.setNotifications({ channelId: harness.channelId, push: subscription }),
+        );
+        await harness.advance(1_000);
+        return turned;
+      },
+    });
+  });
+
+describe('pushing to a paired phone when a proposal starts waiting', () => {
+  it('sends nothing before the phone turns notifications on, nor for a proposal that already waited when it did', async () => {
+    const receiver = pushReceiver();
+    const sent = await withPush([], async ({ harness, service, push, turn }) => {
+      await harness.propose('before');
+      await run(push.pass);
+      const beforeTurningOn = service.sent.length;
+      await turn(receiver.subscription());
+      await run(push.pass);
+      await run(push.pass);
+      return { beforeTurningOn, afterTurningOn: service.sent.length };
+    });
+
+    expect(sent).toEqual({ beforeTurningOn: 0, afterTurningOn: 0 });
+  });
+
+  it("sends one push only to the subscription's endpoint, holding the fixed text and no proposal data", async () => {
+    const receiver = pushReceiver();
+    const result = await withPush([], async ({ harness, service, push, turn }) => {
+      await turn(receiver.subscription());
+      await run(push.pass);
+      const action = await harness.propose('waiting');
+      await run(push.pass);
+      await run(push.pass);
+      const [request] = service.sent;
+      if (request === undefined) throw new Error('expected a push');
+      return {
+        count: service.sent.length,
+        request,
+        text: receiver.open(request.body),
+        actionId: action.record.id,
+      };
+    });
+
+    expect(result.count).toBe(1);
+    expect(result.request).toMatchObject({
+      destination: { kind: 'web_push', host: 'fcm.googleapis.com' },
+      method: 'POST',
+      path: '/fcm/send/phone-subscription-1',
+      query: [],
+      credential: { kind: 'caller_signed' },
+      headers: matching.objectContaining({
+        'content-encoding': 'aes128gcm',
+        ttl: matching.stringMatching(/^[1-9][0-9]*$/u),
+      }),
+    });
+    expect(result.text).toBe(PROPOSAL_WAITING_PUSH_TEXT);
+    expect(result.text).not.toContain(result.actionId);
+    expect(result.text).not.toContain('VTK');
+  });
+
+  it("signs each push with Stendar's key for the push service's origin, naming the relay page's origin as its contact", async () => {
+    const receiver = pushReceiver();
+    const result = await withPush([], async ({ harness, service, push, key, turn }) => {
+      await turn(receiver.subscription());
+      await run(push.pass);
+      await harness.propose('signed');
+      await run(push.pass);
+      const [request] = service.sent;
+      if (request === undefined) throw new Error('expected a push');
+      const vapid = vapidOf(request);
+      return {
+        vapid,
+        verifies: await vapid.verifies(),
+        key: Buffer.from(key.publicKey),
+        now: Math.floor(harness.financial.readings.wallClockMilliseconds / 1_000),
+      };
+    });
+
+    expect(result.vapid.header).toEqual({ typ: 'JWT', alg: 'ES256' });
+    expect(result.vapid.claims).toMatchObject({
+      aud: 'https://fcm.googleapis.com',
+      sub: pageOrigin,
+    });
+    expect(result.vapid.claims.exp).toBeGreaterThan(result.now);
+    expect(result.vapid.claims.exp).toBeLessThanOrEqual(result.now + 86_400);
+    expect(result.vapid.key.equals(result.key)).toBe(true);
+    expect(result.verifies).toBe(true);
+  });
+
+  it('sends nothing after the phone turns notifications off', async () => {
+    const receiver = pushReceiver();
+    const sent = await withPush([], async ({ harness, service, push, turn }) => {
+      await turn(receiver.subscription());
+      await run(push.pass);
+      await turn(null);
+      await harness.propose('off');
+      await run(push.pass);
+      await run(push.pass);
+      return service.sent.length;
+    });
+
+    expect(sent).toBe(0);
+  });
+
+  it('sends nothing after the phone is revoked, and revoking deletes the subscription', async () => {
+    const receiver = pushReceiver();
+    const result = await withPush([], async ({ harness, service, push, turn }) => {
+      await turn(receiver.subscription());
+      await run(push.pass);
+      await run(
+        harness.phones.revokePhone({ humanId: enrolledHuman, channelId: harness.channelId }),
+      );
+      await harness.propose('revoked');
+      await run(push.pass);
+      return {
+        sent: service.sent.length,
+        stored: await harness.financial.query(
+          'SELECT state, push_endpoint, push_p256dh, push_auth, push_enabled_at FROM stendar_authority_messaging_channels WHERE channel_id = ?',
+          [harness.channelId],
+        ),
+      };
+    });
+
+    expect(result.sent).toBe(0);
+    expect(result.stored).toEqual([
+      {
+        state: 'disconnected',
+        push_endpoint: null,
+        push_p256dh: null,
+        push_auth: null,
+        push_enabled_at: null,
+      },
+    ]);
+  });
+
+  it('audits turning notifications on and off with the push service, never the endpoint', async () => {
+    const receiver = pushReceiver();
+    const audits = await withPush([], async ({ harness, turn }) => {
+      await turn(receiver.subscription());
+      await turn(receiver.subscription());
+      await turn(null);
+      return {
+        on: await auditRows(harness, 'messaging.paired-phone.notifications-on'),
+        off: await auditRows(harness, 'messaging.paired-phone.notifications-off'),
+        channelId: harness.channelId,
+      };
+    });
+
+    expect(audits.on.map((row) => evidenceOf(row.evidence_json))).toEqual([
+      matching.objectContaining({
+        channelId: audits.channelId,
+        channelKind: 'paired-phone',
+        pushService: 'fcm.googleapis.com',
+      }),
+    ]);
+    expect(audits.off.map((row) => evidenceOf(row.evidence_json))).toEqual([
+      matching.objectContaining({
+        channelId: audits.channelId,
+        channelKind: 'paired-phone',
+        reason: 'phone',
+      }),
+    ]);
+    expect(JSON.stringify([...audits.on, ...audits.off])).not.toContain('phone-subscription-1');
+  });
+
+  it('deletes the subscription when the push service says it is gone, and audits why', async () => {
+    const receiver = pushReceiver();
+    const result = await withPush([410], async ({ harness, service, push, turn }) => {
+      await turn(receiver.subscription());
+      await run(push.pass);
+      await harness.propose('gone');
+      await run(push.pass);
+      await harness.propose('after-gone');
+      await run(push.pass);
+      return {
+        sent: service.sent.length,
+        notifications: await run(
+          harness.phones.readNotifications({ channelId: harness.channelId }),
+        ),
+        off: (await auditRows(harness, 'messaging.paired-phone.notifications-off')).map((row) => ({
+          actor: row.actor_id,
+          evidence: evidenceOf(row.evidence_json),
+        })),
+      };
+    });
+
+    expect(result.sent).toBe(1);
+    expect(result.notifications).toEqual({ kind: 'read', value: { enabled: false } });
+    expect(result.off).toEqual([
+      {
+        actor: null,
+        evidence: matching.objectContaining({ reason: 'push_service_refused' }),
+      },
+    ]);
+  });
+
+  it('waits before trying a failed push again instead of sending on every pass', async () => {
+    const receiver = pushReceiver();
+    const sent = await withPush([503, 201], async ({ harness, service, push, turn }) => {
+      await turn(receiver.subscription());
+      await run(push.pass);
+      await harness.propose('retry');
+      await run(push.pass);
+      await run(push.pass);
+      const beforeTheWait = service.sent.length;
+      await harness.advance(PHONE_PUSH_RETRY_BASE_MILLISECONDS);
+      await run(push.pass);
+      await run(push.pass);
+      return { beforeTheWait, afterTheWait: service.sent.length };
+    });
+
+    expect(sent).toEqual({ beforeTheWait: 1, afterTheWait: 2 });
+  });
+  it('keeps the subscription and tries again later when the push service refuses the sender rather than the subscription', async () => {
+    const receiver = pushReceiver();
+    const result = await withPush([403, 201], async ({ harness, service, push, turn }) => {
+      await turn(receiver.subscription());
+      await run(push.pass);
+      await harness.propose('refused-sender');
+      await run(push.pass);
+      const notifications = await run(
+        harness.phones.readNotifications({ channelId: harness.channelId }),
+      );
+      await harness.advance(PHONE_PUSH_RETRY_BASE_MILLISECONDS);
+      await run(push.pass);
+      return { notifications, sent: service.sent.length };
+    });
+
+    expect(result).toEqual({ notifications: { kind: 'read', value: { enabled: true } }, sent: 2 });
+  });
+
+  it('sends a push that waited for its retry once Stendar starts again, rather than losing it', async () => {
+    const receiver = pushReceiver();
+    const sent = await withPush([503, 201], async ({ harness, service, push, start, turn }) => {
+      await turn(receiver.subscription());
+      await run(push.pass);
+      await harness.propose('before-restart');
+      await run(push.pass);
+      const restarted = start();
+      await run(restarted.pass);
+      await run(restarted.pass);
+      return service.sent.length;
+    });
+
+    expect(sent).toBe(2);
+  });
+
+  it('pauses pushes while the relay is off and resumes them for the same subscription once it is back on', async () => {
+    const receiver = pushReceiver();
+    const result = await withPush([], async ({ harness, service, push, turn }) => {
+      await turn(receiver.subscription());
+      await run(push.pass);
+      await run(harness.phones.disableRelay({ humanId: enrolledHuman }));
+      await harness.propose('relay-off');
+      await run(push.pass);
+      const whileOff = service.sent.length;
+      await run(
+        harness.phones.enableRelay({
+          humanId: enrolledHuman,
+          endpoint: relayEndpoint,
+          admission: base64url32(),
+        }),
+      );
+      await run(push.pass);
+      return {
+        whileOff,
+        afterOn: service.sent.length,
+        notifications: await run(
+          harness.phones.readNotifications({ channelId: harness.channelId }),
+        ),
+      };
+    });
+
+    expect(result).toEqual({
+      whileOff: 0,
+      afterOn: 1,
+      notifications: { kind: 'read', value: { enabled: true } },
+    });
+  });
+
+  it('sends a pending push to the subscription that replaced the one it failed on', async () => {
+    const receiver = pushReceiver();
+    const replaced = {
+      ...receiver.subscription(),
+      endpoint: 'https://fcm.googleapis.com/fcm/send/phone-subscription-2',
+    };
+    const paths = await withPush([503, 201], async ({ harness, service, push, turn }) => {
+      await turn(receiver.subscription());
+      await run(push.pass);
+      await harness.propose('replaced');
+      await run(push.pass);
+      await turn(replaced);
+      await run(push.pass);
+      return service.sent.map((request) => request.path);
+    });
+
+    expect(paths).toEqual(['/fcm/send/phone-subscription-1', '/fcm/send/phone-subscription-2']);
+  });
+
+  it('waits out the retry delay before reading an unreadable push key again', async () => {
+    const receiver = pushReceiver();
+    const reads = await withPush([], async ({ harness, start, turn }) => {
+      let attempts = 0;
+      const push = start({
+        loadKey: () =>
+          Effect.suspend(() => {
+            attempts += 1;
+            return Effect.fail(
+              new ResourceUnavailable({ resource: 'protected-secret-custody', cause: 'locked' }),
+            );
+          }),
+      });
+      await turn(receiver.subscription());
+      await run(push.pass);
+      await harness.propose('locked-key');
+      await run(push.pass);
+      await run(push.pass);
+      const beforeTheWait = attempts;
+      await harness.advance(PHONE_PUSH_RETRY_BASE_MILLISECONDS);
+      await run(push.pass);
+      return { beforeTheWait, afterTheWait: attempts };
+    });
+
+    expect(reads).toEqual({ beforeTheWait: 1, afterTheWait: 2 });
+  });
+
+  it('waits out the retry delay before pushing again to a refused subscription that Stendar could not delete', async () => {
+    const receiver = pushReceiver();
+    const sent = await withPush([410, 410], async ({ harness, service, start, turn }) => {
+      const push = start({
+        programs: {
+          ...harness.phones,
+          dropRefusedPush: () => Effect.fail(new StorageTransactionError({ kind: 'busy' })),
+        },
+      });
+      await turn(receiver.subscription());
+      await run(push.pass);
+      await harness.propose('undeletable');
+      await run(Effect.ignore(push.pass));
+      await run(Effect.ignore(push.pass));
+      const beforeTheWait = service.sent.length;
+      await harness.advance(PHONE_PUSH_RETRY_BASE_MILLISECONDS);
+      await run(Effect.ignore(push.pass));
+      return { beforeTheWait, afterTheWait: service.sent.length };
+    });
+
+    expect(sent).toEqual({ beforeTheWait: 1, afterTheWait: 2 });
   });
 });
