@@ -229,14 +229,16 @@ const grantCoverage = (id: string): ActionCoverage => ({
   standingAuthorizationVersion: 1,
 });
 
-const scheduleExchange = async (
+interface ExchangeInput {
+  readonly caller: string;
+  readonly envelope?: ExchangeEnvelopeV2;
+  readonly recordedAt?: string;
+}
+
+const createExchange = async (
   harness: FinancialHarness,
-  input: {
-    readonly grant: string;
-    readonly caller: string;
-    readonly envelope?: ExchangeEnvelopeV2;
-    readonly coverage?: ActionCoverage;
-    readonly recordedAt?: string;
+  input: ExchangeInput & {
+    readonly initial: Parameters<typeof createActionRecord>[1]['initial'];
   },
 ): Promise<{ readonly action: ActionRow; readonly plan: StoredPlan }> => {
   const envelope = input.envelope ?? tenAtOne;
@@ -264,17 +266,37 @@ const scheduleExchange = async (
       coverageCutoff: 1,
       acceptedPolicyRevision: 1,
       explanation: null,
-      initial: {
-        state: 'scheduled',
-        terminalCause: null,
-        pendingReason: null,
-        coverage: input.coverage ?? grantCoverage(input.grant),
-      },
+      initial: input.initial,
       recordedAt: input.recordedAt ?? iso(financialStart),
     }),
   );
   return { action, plan: stored.plan };
 };
+
+const scheduleExchange = (
+  harness: FinancialHarness,
+  input: ExchangeInput & { readonly grant: string; readonly coverage?: ActionCoverage },
+) =>
+  createExchange(harness, {
+    ...input,
+    initial: {
+      state: 'scheduled',
+      terminalCause: null,
+      pendingReason: null,
+      coverage: input.coverage ?? grantCoverage(input.grant),
+    },
+  });
+
+const exchangeAwaitingApproval = (harness: FinancialHarness, caller: string) =>
+  createExchange(harness, {
+    caller,
+    initial: {
+      state: 'awaiting_approval',
+      terminalCause: null,
+      pendingReason: null,
+      coverage: { kind: 'human_approval' },
+    },
+  });
 
 const item = <Kind extends ProviderEvidenceKind>(
   kind: Kind,
@@ -1168,6 +1190,32 @@ describe('reconciliation after a submission attempt', () => {
       ]);
       expect(await cancellationRequests(harness, actionId)).toMatchObject([{ state: 'confirmed' }]);
       expect(await actionState(harness, actionId)).toBe('partially_succeeded');
+    });
+  });
+
+  it('an action awaiting approval whose stored record no longer parses does not stop the reconcile pass from looking up a reconciling action', async () => {
+    await withWorld(async (world) => {
+      const { harness, venue } = world;
+      const { action: pending } = await exchangeAwaitingApproval(harness, 'caller-pending');
+      const { action: scheduled } = await scheduleExchange(harness, {
+        grant: world.grant,
+        caller: 'caller-scheduled',
+      });
+      const actionId = scheduled.record.id;
+      await runWorkerPass(world);
+      expect(await actionState(harness, actionId)).toBe('reconciliation_required');
+      await harness.execute(
+        "UPDATE stendar_actions_records SET created_at = 'unreadable' WHERE id = ?",
+        [pending.record.id],
+      );
+
+      expect(await reconcileOnce(world)).toEqual({
+        lookups: 1,
+        recorded: 0,
+        refused: 0,
+        skipped: 0,
+      });
+      expect(venue.lookups).toEqual([{ bindingId, correlationId: actionId }]);
     });
   });
 
