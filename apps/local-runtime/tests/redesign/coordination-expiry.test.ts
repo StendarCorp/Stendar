@@ -762,6 +762,28 @@ describe('plan expiry', () => {
     });
   });
 
+  it('ends an action as plan_stale once its plan validUntil is reached when that time is written with a non-UTC offset, and not one millisecond before', async () => {
+    await withExpiry(async (harness) => {
+      const twoHours = 7_200_000;
+      const { action } = await routedProposal(harness, 'proposal-key-offset', {
+        ...fourAtOne,
+        validUntil: iso(financialStart + planValidity + twoHours).replace('Z', '+02:00'),
+      });
+      harness.advance(planValidity - 1);
+
+      expect(await expireOnce(harness)).toStrictEqual(nothingExpired);
+      expect(await actionState(harness, action)).toMatchObject({ state: 'awaiting_approval' });
+
+      harness.advance(1);
+
+      expect(await expireOnce(harness)).toStrictEqual(oneExpired);
+      expect(await actionState(harness, action)).toMatchObject({
+        state: 'plan_stale',
+        terminal_cause: 'plan_expired',
+      });
+    });
+  });
+
   it('ends a claimed scheduled action holding reservations as plan_stale with plan_expired and releases its claim and every reservation in the same write', async () => {
     await withExpiry(async (harness) => {
       const grant = await createGrant(harness, { kind: 'none' });

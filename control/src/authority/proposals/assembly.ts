@@ -386,6 +386,8 @@ const nextAssignmentVersion = (
   return current + 1;
 };
 
+const ProposalMaterialSchema = z.json();
+
 export const insertProposalAssignment = (
   context: TransactionContext,
   input: {
@@ -414,7 +416,7 @@ export const insertProposalAssignment = (
       input.actionVersion,
       input.planDigest,
       input.materialDigest,
-      canonicalJsonStringify(z.json().parse(input.material)),
+      canonicalJsonStringify(ProposalMaterialSchema.parse(input.material)),
       assignmentVersion,
       input.route.selectorKey,
       input.route.revision,

@@ -1334,14 +1334,26 @@ const parseExpiryCandidate = (row: Row): ExpiryCandidate => {
   };
 };
 
+const sqliteTimeRoundingMarginMilliseconds = 1_000;
+
+const possiblyDueHorizonSeconds = (nowMilliseconds: number): number =>
+  (nowMilliseconds + sqliteTimeRoundingMarginMilliseconds) / 1_000;
+
+const possiblyDueBy = (column: string): string =>
+  `COALESCE(unixepoch(${column}, 'subsec') <= ?, 1)`;
+
 export const listExpiryCandidates = (
   context: TransactionContext,
-  input: { readonly access: ActionsPersistenceAccess },
+  input: { readonly access: ActionsPersistenceAccess; readonly nowMilliseconds: number },
 ): readonly ExpiryCandidate[] =>
   input.access
     .queryRows(
       context,
-      `SELECT r.id AS id, r.plan_id AS plan_id, r.version AS version, r.state AS state, r.coverage_kind AS coverage_kind, r.approval_valid_until AS approval_valid_until, r.approval_no_expiry AS approval_no_expiry, p.valid_until AS plan_valid_until FROM ${recordsTable} AS r LEFT JOIN ${plansTable} AS p ON p.id = r.plan_id WHERE r.state IN (${sqlList(EXPIRING_ACTION_STATES)}) ORDER BY r.created_at ASC, r.id ASC`,
+      `SELECT r.id AS id, r.plan_id AS plan_id, r.version AS version, r.state AS state, r.coverage_kind AS coverage_kind, r.approval_valid_until AS approval_valid_until, r.approval_no_expiry AS approval_no_expiry, p.valid_until AS plan_valid_until FROM ${recordsTable} AS r LEFT JOIN ${plansTable} AS p ON p.id = r.plan_id WHERE r.state IN (${sqlList(EXPIRING_ACTION_STATES)}) AND (${possiblyDueBy('p.valid_until')} OR (r.approval_valid_until IS NOT NULL AND ${possiblyDueBy('r.approval_valid_until')})) ORDER BY r.created_at ASC, r.id ASC`,
+      [
+        possiblyDueHorizonSeconds(input.nowMilliseconds),
+        possiblyDueHorizonSeconds(input.nowMilliseconds),
+      ],
     )
     .map(parseExpiryCandidate);
 

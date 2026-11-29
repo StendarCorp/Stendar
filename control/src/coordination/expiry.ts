@@ -218,9 +218,10 @@ export const makeExpiry = (dependencies: FinancialCoordinationDependencies): Exp
       return yield* Effect.try({
         try: () => {
           return {
-            expiring: listExpiryCandidates(context, { access }).filter(
-              (candidate) => dueEnding(candidate, now.nowMilliseconds) !== null,
-            ),
+            expiring: listExpiryCandidates(context, {
+              access,
+              nowMilliseconds: now.nowMilliseconds,
+            }).filter((candidate) => dueEnding(candidate, now.nowMilliseconds) !== null),
             awaitingAllowance: listActionsInStates(context, {
               access,
               states: ['reconciliation_required'],
