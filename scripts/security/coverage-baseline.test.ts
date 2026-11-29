@@ -333,4 +333,62 @@ describe('coverage baseline', () => {
       rmSync(scratch, { recursive: true, force: true });
     }
   });
+
+  it('counts a branch whose implicit else Vitest v8 maps with an empty location, so the map still decodes and the report counts both paths', () => {
+    const scratch = mkdtempSync(join(tmpdir(), 'stendar-coverage-maps-'));
+    const workspace = resolve(import.meta.dirname, '../..');
+    const sourceFile = 'apps/local-runtime/src/adapters/client-protocol-listener.ts';
+    const v8Entry = {
+      path: sourceFile,
+      statementMap: { 3: { start: { line: 194, column: 2 }, end: { line: 194, column: null } } },
+      s: { 3: 635 },
+      fnMap: {
+        0: {
+          name: '(anonymous_0)',
+          decl: { start: { line: 188, column: 17 }, end: { line: 188, column: null } },
+          loc: { start: { line: 193, column: 11 }, end: { line: 210, column: null } },
+          line: 193,
+        },
+      },
+      f: { 0: 635 },
+      branchMap: {
+        0: {
+          loc: { start: { line: 194, column: 2 }, end: { line: 194, column: null } },
+          type: 'if',
+          locations: [
+            { start: { line: 194, column: 2 }, end: { line: 194, column: null } },
+            { start: {}, end: {} },
+          ],
+          line: 194,
+        },
+      },
+      b: { 0: [8, 627] },
+    };
+    try {
+      const maps = join(scratch, 'maps');
+      mkdirSync(join(maps, 'apps/local-runtime', 'coverage'), { recursive: true });
+      writeFileSync(
+        join(maps, 'apps/local-runtime', 'coverage', 'coverage-final.json'),
+        JSON.stringify({ [sourceFile]: v8Entry }),
+      );
+      const out = join(scratch, 'report');
+
+      const report = run({ argv: ['--maps', maps, '--out', out], env: {}, repoRoot: workspace });
+
+      expect(report.exitCode).toBe(0);
+      const baseline: unknown = JSON.parse(
+        readFileSync(join(out, 'coverage-baseline.json'), 'utf8'),
+      );
+      expect(baseline).toMatchObject({
+        packages: matching.arrayContaining([
+          matching.objectContaining({
+            path: 'apps/local-runtime',
+            branches: matching.objectContaining({ total: 2, covered: 2 }),
+          }),
+        ]),
+      });
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
 });

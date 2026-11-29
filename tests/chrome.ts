@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { onTestFinished, vi } from 'vitest';
+import { onTestFailed, onTestFinished, vi } from 'vitest';
 import { stopChild } from '../control/src/resources/process-signal.js';
 
 export const browserExecutables = [
@@ -120,9 +120,20 @@ export interface ChromePage {
   readonly clearStorage: (origin: string) => Promise<void>;
 }
 
-const connectToPage = async (endpoint: string, output: () => string): Promise<ChromePage> => {
+interface BrowserProgress {
+  waitingFor: string;
+}
+
+const connectToPage = async (
+  endpoint: string,
+  output: () => string,
+  progress: BrowserProgress,
+): Promise<ChromePage> => {
+  progress.waitingFor = 'a page target';
   const socket = new WebSocket(await pageDebuggerUrl(endpoint, output));
+  progress.waitingFor = 'the page DevTools connection to open';
   await once(socket, 'open');
+  progress.waitingFor = 'nothing';
   let lastId = 0;
   const pending = new Map<
     number,
@@ -171,7 +182,9 @@ const connectToPage = async (endpoint: string, output: () => string): Promise<Ch
     const id = lastId;
     const reply = new Promise<unknown>((settle, fail) => pending.set(id, { settle, fail }));
     socket.send(JSON.stringify({ id, method, params }));
+    progress.waitingFor = `the answer to ${method}`;
     const message = await reply;
+    progress.waitingFor = 'nothing';
     const error = field(message, 'error');
     if (error !== undefined) throw new Error(`${method} failed: ${JSON.stringify(error)}`);
     return field(message, 'result');
@@ -288,5 +301,12 @@ export const openChromePage = async (options: {
   browser.stderr.setEncoding('utf8').on('data', (chunk: string) => {
     stderr += chunk;
   });
-  return connectToPage(await devtoolsEndpoint(browser, () => stderr), () => stderr);
+  const progress: BrowserProgress = { waitingFor: 'the browser to listen for DevTools' };
+  onTestFailed(() => {
+    throw new Error(
+      `the test failed while it waited for ${progress.waitingFor}. The browser printed:\n${stderr}`,
+    );
+  });
+  const output = (): string => stderr;
+  return connectToPage(await devtoolsEndpoint(browser, output), output, progress);
 };

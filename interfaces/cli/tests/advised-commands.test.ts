@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createCli } from '../src/cli.js';
 import {
-  advisedCommandProblems,
+  advisedCommandChecker,
   advisedCommands,
   commandLine,
   documentTexts,
@@ -33,6 +33,8 @@ const quietCli = () =>
       },
     },
   });
+
+const advisedCommandProblems = advisedCommandChecker(quietCli);
 
 const repository = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -71,7 +73,7 @@ const failuresIn = async (
   const failures: Failure[] = [];
   for (const { text, line, shell } of texts) {
     for (const advised of advisedCommands(text, shell)) {
-      const problems = await advisedCommandProblems(quietCli, advised);
+      const problems = await advisedCommandProblems(advised);
       if (problems.length > 0) {
         failures.push({ file, line, command: commandLine(advised.words), problems });
       }
