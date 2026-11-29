@@ -34,11 +34,11 @@ export const performanceWorkload = {
 } as const;
 
 export const performanceBudgets = {
-  'daemon-launch-to-ready': { unit: 'ms', median: 2_800 },
-  'idle-resident-memory': { unit: 'MiB', median: 240 },
-  'resident-memory-after-proposals': { unit: 'MiB', median: 460 },
-  'mcp-propose-latency': { unit: 'ms', median: 35 },
-  'mcp-read-latency': { unit: 'ms', median: 26 },
+  'daemon-launch-to-ready': { unit: 'ms', median: 2_750 },
+  'idle-resident-memory': { unit: 'MiB', median: 225 },
+  'resident-memory-after-proposals': { unit: 'MiB', median: 415 },
+  'mcp-propose-latency': { unit: 'ms', median: 18 },
+  'mcp-read-latency': { unit: 'ms', median: 13 },
 } as const satisfies Readonly<Record<string, { readonly unit: string; readonly median: number }>>;
 
 type MeasurementId = keyof typeof performanceBudgets;
