@@ -88,14 +88,22 @@ const serve = async (
     listeningPort: () => (listening.address() as AddressInfo | null)?.port,
     allowedHosts: [],
     allowedOrigins: [],
-    onRefused: (refusal) => refusals.push(refusal),
-    onError: (error) => errors.push(error),
+    onRefused: (refusal) => {
+      refusals.push(refusal);
+    },
+    onError: (error) => {
+      errors.push(error);
+    },
     ...overrides,
   });
-  await new Promise<void>((resolve) => listening.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => {
+    listening.listen(0, '127.0.0.1', resolve);
+  });
   cleanups.push(async () => {
     listening.closeAllConnections();
-    await new Promise<void>((resolve) => listening.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      listening.close(() => resolve());
+    });
     await endpoint.close();
   });
   const { port } = listening.address() as AddressInfo;
@@ -203,7 +211,9 @@ const leaver = (url: URL, server: Server) => {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
     });
-    outgoing.once('error', (error: NodeJS.ErrnoException) => clientErrors.push(error));
+    outgoing.once('error', (error: NodeJS.ErrnoException) => {
+      clientErrors.push(error);
+    });
     outgoing.write('{');
     await reached;
     outgoing.destroy();

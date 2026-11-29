@@ -97,7 +97,9 @@ export const fetchOverLocalIpc = (
       },
       (response) => {
         const chunks: Buffer[] = [];
-        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        response.on('data', (chunk: Buffer) => {
+          chunks.push(chunk);
+        });
         response.once('error', reject);
         response.once('end', () => {
           const body = Buffer.concat(chunks);

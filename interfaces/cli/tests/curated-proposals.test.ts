@@ -201,16 +201,22 @@ const run = async (
     if (written.endsWith(reviewPrompt) && reviewsAnswered < reviews) {
       const typed = terminal.reviewAnswers?.[reviewsAnswered] ?? terminal.answer;
       reviewsAnswered = reviews;
-      onceTheCommandReads(stdin, () => stdin.write(`${typed}\n`));
+      onceTheCommandReads(stdin, () => {
+        stdin.write(`${typed}\n`);
+      });
     }
     const pages = written.split(nextPagePrompt).length - 1;
     if (written.endsWith(nextPagePrompt) && pagesAnswered < pages) {
       pagesAnswered = pages;
-      onceTheCommandReads(stdin, () => stdin.write('\n'));
+      onceTheCommandReads(stdin, () => {
+        stdin.write('\n');
+      });
     }
     if (written.endsWith(approvalPrompt) && !approvalAnswered) {
       approvalAnswered = true;
-      onceTheCommandReads(stdin, () => stdin.write(`${terminal.answer}\n`));
+      onceTheCommandReads(stdin, () => {
+        stdin.write(`${terminal.answer}\n`);
+      });
     }
   });
   const value: CuratedRuntime & {

@@ -180,7 +180,9 @@ const connectToPage = async (
   const send = async (method: string, params: object = {}): Promise<unknown> => {
     lastId += 1;
     const id = lastId;
-    const reply = new Promise<unknown>((settle, fail) => pending.set(id, { settle, fail }));
+    const reply = new Promise<unknown>((settle, fail) => {
+      pending.set(id, { settle, fail });
+    });
     socket.send(JSON.stringify({ id, method, params }));
     progress.waitingFor = `the answer to ${method}`;
     const message = await reply;
@@ -214,7 +216,9 @@ const connectToPage = async (
     socket.close();
   });
   const navigate = async (url: string): Promise<void> => {
-    const loaded = new Promise<void>((settle) => events.set('Page.loadEventFired', settle));
+    const loaded = new Promise<void>((settle) => {
+      events.set('Page.loadEventFired', settle);
+    });
     const navigated = await send('Page.navigate', { url });
     const failure = field(navigated, 'errorText');
     if (typeof failure === 'string') throw new Error(`${url} did not load: ${failure}`);

@@ -949,7 +949,12 @@ const withTestClock = <A, E>(program: Effect.Effect<A, E>): Promise<A> =>
 
 const settle = Effect.gen(function* () {
   for (let round = 0; round < 20; round += 1) {
-    yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)));
+    yield* Effect.promise(
+      () =>
+        new Promise((resolve) => {
+          setImmediate(resolve);
+        }),
+    );
   }
 });
 
