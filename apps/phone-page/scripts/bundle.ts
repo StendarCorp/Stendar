@@ -4,11 +4,13 @@ import { build, type Plugin } from 'esbuild';
 
 export const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
+const zodModule = /[\\/]node_modules[\\/]zod[\\/]/u;
+
 const englishZodMessagesOnly: Plugin = {
   name: 'english-zod-messages-only',
   setup: (bundler) => {
     bundler.onResolve({ filter: /^\.\.\/locales\/index\.js$/ }, (target) =>
-      target.importer.includes('/node_modules/zod/')
+      zodModule.test(target.importer)
         ? { path: resolve(dirname(target.importer), '..', 'locales', 'en.js') }
         : undefined,
     );
