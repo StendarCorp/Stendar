@@ -2,7 +2,7 @@
 
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import path, { join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -500,6 +500,15 @@ export function readRecord(repositoryRoot: string): DependencyRecord {
 
 const licenseFileName = /^(?:licen[cs]e|copying|notice)(?:[.-].*)?$/i;
 
+export interface RelativeFile {
+  readonly from: string;
+  readonly to: string;
+  readonly paths?: Pick<typeof path, 'relative' | 'sep'>;
+}
+
+export const slashRelative = ({ from, to, paths = path }: RelativeFile): string =>
+  paths.relative(from, to).split(paths.sep).join('/');
+
 export const packageFiles = (directory: string): PackageFile[] => {
   const files: PackageFile[] = [];
   const visit = (current: string): void => {
@@ -509,7 +518,7 @@ export const packageFiles = (directory: string): PackageFile[] => {
       if (stats.isDirectory()) {
         if (name !== 'node_modules') visit(path);
       } else if (stats.isFile()) {
-        files.push({ name, path, relativePath: relative(directory, path) });
+        files.push({ name, path, relativePath: slashRelative({ from: directory, to: path }) });
       }
     }
   };

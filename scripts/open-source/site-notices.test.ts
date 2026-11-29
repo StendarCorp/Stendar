@@ -4,7 +4,8 @@ import { dirname, join, win32 } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { bundledPackages, siteFileFailures, sitePath, writeSiteNotices } from './site-notices.ts';
+import { licenseTexts, slashRelative } from './check-licenses.ts';
+import { bundledPackages, siteFileFailures, writeSiteNotices } from './site-notices.ts';
 
 const scratch: string[] = [];
 
@@ -102,8 +103,29 @@ describe('site third-party notices', () => {
       '_astro\\ec.3a1b2c.js',
       'pagefind\\pagefind-ui.js',
       'pagefind\\pagefind-component-ui.css',
-    ].map((file) => sitePath({ root, file: win32.join(root, file), paths: win32 }));
+    ].map((file) => slashRelative({ from: root, to: win32.join(root, file), paths: win32 }));
 
     expect(siteFileFailures(files)).toEqual([]);
+  });
+
+  it('keep the heading of a licence in a folder when Windows lists it with backslashes', () => {
+    const root = mkdtempSync(join(tmpdir(), 'stendar-site-notices-'));
+    scratch.push(root);
+    const nested = join(root, 'LICENSE', 'LICENSE-ripgrep');
+    write(nested, 'ripgrep licence text');
+
+    expect(
+      licenseTexts([
+        {
+          name: 'LICENSE-ripgrep',
+          path: nested,
+          relativePath: slashRelative({
+            from: 'C:\\pkg',
+            to: 'C:\\pkg\\LICENSE\\LICENSE-ripgrep',
+            paths: win32,
+          }),
+        },
+      ]),
+    ).toEqual(['LICENSE/LICENSE-ripgrep:\n\nripgrep licence text']);
   });
 });
