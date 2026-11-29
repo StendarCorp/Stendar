@@ -20,7 +20,13 @@ import { Schema } from 'effect';
 import { runFeatureVerificationCheck } from './feature-verification.ts';
 import { failureGuidance } from './verify-change-guidance.ts';
 import { moneyPathSourceRoots, readModules } from './modules.ts';
-import { changedFiles, packageGraph, selectCiScope, turboArguments } from './select-scope.ts';
+import {
+  changedFiles,
+  packageGraph,
+  readIntegrationSelection,
+  selectCiScope,
+  turboArguments,
+} from './select-scope.ts';
 import { ownerRecord, removeStaleCheckouts, withoutImplicitInstall } from './run-static-checks.ts';
 import { fieldOf } from './unknown-fields.ts';
 
@@ -128,22 +134,11 @@ type MergeOutcome =
   | { readonly kind: 'conflict' }
   | { readonly kind: 'merged'; readonly commit: string };
 
-const stringList = (value: unknown): value is readonly string[] =>
-  Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === 'string');
-
-const readIntegrationSelection = (): {
+const changedIntegrationRoots = (): {
   readonly changedRoots: readonly string[];
   readonly testPrefixes: readonly string[];
 } => {
-  const selection: unknown = JSON.parse(
-    readFileSync(new URL('./integration-selection.json', import.meta.url), 'utf8'),
-  );
-  const harnessRoots = fieldOf(selection, 'harnessRoots');
-  const testPrefixes = fieldOf(selection, 'testPrefixes');
-  if (!stringList(harnessRoots) || !stringList(testPrefixes))
-    throw new Error(
-      'scripts/ci/integration-selection.json needs harnessRoots and testPrefixes, each a non-empty list of paths',
-    );
+  const { harnessRoots, testPrefixes } = readIntegrationSelection();
   const moneyPathRoots = moneyPathSourceRoots(
     readModules(fileURLToPath(new URL('../..', import.meta.url))),
   );
@@ -155,7 +150,7 @@ const readIntegrationSelection = (): {
   };
 };
 
-export const integrationSelection = readIntegrationSelection();
+export const integrationSelection = changedIntegrationRoots();
 
 const { generatedRoots } = Schema.decodeUnknownSync(
   Schema.Struct({ generatedRoots: Schema.Array(Schema.String) }),
