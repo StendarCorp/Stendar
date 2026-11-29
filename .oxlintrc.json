@@ -20,6 +20,7 @@
     { "name": "effect-promise-policy", "specifier": "./scripts/lint/effect-promise-policy.ts" },
     { "name": "effect-generator-policy", "specifier": "./scripts/lint/effect-generator-policy.ts" },
     { "name": "shell-command-policy", "specifier": "./scripts/lint/shell-command-policy.ts" },
+    { "name": "temp-directory-policy", "specifier": "./scripts/lint/temp-directory-policy.ts" },
     { "name": "launch-policy", "specifier": "./scripts/lint/launch-policy.ts" }
   ],
   "env": {
@@ -730,6 +731,17 @@
               {
                 "path": "tooling/verify-stendar/tests/terminal-driver.test.ts",
                 "reason": "writes stand-in terminal programs that exit once they have read their answer, to drive the verifier's terminal driver"
+              }
+            ]
+          }
+        ],
+        "temp-directory-policy/outside-repository": [
+          "error",
+          {
+            "owners": [
+              {
+                "path": "interfaces/cli/tests/pty-driver.ts",
+                "reason": "bundles the program it drives in a terminal with esbuild, which keeps packages external, so the bundle sits under the package's node_modules/.cache, where Node resolves those packages"
               }
             ]
           }

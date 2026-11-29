@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { describe, expect, it } from 'vitest';
+import { withWorkspaceFixture } from '../workspace-fixture.js';
 
 const REPO_ROOT = resolve(process.cwd());
 
@@ -16,25 +16,32 @@ function ciLaneFixtureEnv(lane: string): NodeJS.ProcessEnv {
 }
 
 function runLaneFixture(input: { readonly lane: string; readonly condition: boolean }) {
-  const directory = mkdtempSync(join(REPO_ROOT, 'tests', 'lane-fixture-'));
-  try {
-    writeFileSync(
-      join(directory, 'contract.test.ts'),
-      `import { it, expect } from 'vitest';\nimport { requireLane } from '../applicability.js';\nit('observes the declared lane', (context) => { requireLane(context, { lane: 'macos-latest', condition: ${String(input.condition)}, reason: 'fixture condition is unmet' }); expect(JSON.parse('1')).toBe(1); });\n`,
-    );
-    const result = spawnSync(
-      'corepack',
-      ['pnpm', 'exec', 'vitest', 'run', '--root', directory, '--reporter', 'verbose'],
-      {
-        cwd: REPO_ROOT,
-        encoding: 'utf8',
-        env: ciLaneFixtureEnv(input.lane),
-      },
-    );
-    return { status: result.status, output: result.stdout + result.stderr };
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  const source = `import { it, expect } from 'vitest';\nimport { requireLane } from '../applicability.js';\nit('observes the declared lane', (context) => { requireLane(context, { lane: 'macos-latest', condition: ${String(input.condition)}, reason: 'fixture condition is unmet' }); expect(JSON.parse('1')).toBe(1); });\n`;
+  return withWorkspaceFixture(
+    { parent: 'tests', files: { 'contract.test.ts': source } },
+    (directory) => {
+      const result = spawnSync(
+        'corepack',
+        [
+          'pnpm',
+          'exec',
+          'vitest',
+          'run',
+          '--root',
+          directory,
+          '--no-cache',
+          '--reporter',
+          'verbose',
+        ],
+        {
+          cwd: REPO_ROOT,
+          encoding: 'utf8',
+          env: ciLaneFixtureEnv(input.lane),
+        },
+      );
+      return { status: result.status, output: result.stdout + result.stderr };
+    },
+  );
 }
 
 describe('requireLane', () => {

@@ -32,6 +32,8 @@
     "scripts/lint/oxlint-rule-curation.json",
     "tests/applicability.ts",
     "tests/matchers.ts",
+    "tests/rule-owners.ts",
+    "tests/workspace-fixture.ts",
     "tests/integration/**"
   ]
 }
