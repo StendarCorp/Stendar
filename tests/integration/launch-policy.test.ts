@@ -35,6 +35,22 @@ describe('integration: a command that a package installs in node_modules/.bin is
       "import { execFileSync } from 'node:child_process';\nexecFileSync('oxlint', ['.']);",
     ],
     [
+      'an aliased spawnSync import',
+      "import { spawnSync as launch } from 'node:child_process';\nlaunch('tsc', []);",
+    ],
+    [
+      'a spawnSync read from a required module',
+      "import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nrequire('node:child_process').spawnSync('tsc', []);",
+    ],
+    [
+      'a local run helper',
+      "import { spawnSync } from 'node:child_process';\nconst run = (command: string) => spawnSync(command, []);\nrun('tsc');",
+    ],
+    [
+      'a path into node_modules/.bin',
+      "import { spawnSync } from 'node:child_process';\nspawnSync('./node_modules/.bin/esbuild', []);",
+    ],
+    [
       'a namespace execFile with the name held in a const',
       "import * as child from 'node:child_process';\nconst compiler = 'tsc';\nchild.execFile(compiler, []);",
     ],
@@ -46,12 +62,14 @@ describe('integration: a command that a package installs in node_modules/.bin is
     expect(result.output).toContain('with process.execPath');
   });
 
-  it('accepts a launch of node itself and of commands that no package installs', () => {
+  it('accepts a launch of node itself, of commands that no package installs, and of a package command through a shell', () => {
     const result = lintSource(
       [
-        "import { spawnSync } from 'node:child_process';",
+        "import { execSync, spawnSync } from 'node:child_process';",
         "spawnSync(process.execPath, ['--version']);",
         "spawnSync('git', ['status']);",
+        "spawnSync('tsc', ['--version'], { shell: true });",
+        "execSync('tsc --version');",
       ].join('\n') + '\n',
     );
 
