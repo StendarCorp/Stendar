@@ -221,7 +221,10 @@ const terminal = (
   if (typedDuringDrain !== undefined) {
     const switchRawMode = stdin.setRawMode.bind(stdin);
     stdin.setRawMode = (mode: boolean) => {
-      if (mode && injectOnDrain()) onceTheCommandReads(stdin, () => stdin.write(typedDuringDrain));
+      if (mode && injectOnDrain())
+        onceTheCommandReads(stdin, () => {
+          stdin.write(typedDuringDrain);
+        });
       return switchRawMode(mode);
     };
   }

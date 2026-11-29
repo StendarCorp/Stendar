@@ -65,7 +65,9 @@ const waitForAgentAction = async (
         `action ${actionId} did not reach the expected state ${JSON.stringify(read)}`,
       );
     }
-    await new Promise((resolve) => setTimeout(resolve, actionPollMilliseconds));
+    await new Promise((resolve) => {
+      setTimeout(resolve, actionPollMilliseconds);
+    });
   }
 };
 

@@ -73,7 +73,9 @@ const lockWith = (documents: (() => unknown)[] = [firstKeys], { synchronous = fa
           await Promise.resolve();
           return next();
         },
-    onKeysUnavailable: (error) => failures.push(error),
+    onKeysUnavailable: (error) => {
+      failures.push(error);
+    },
   });
   return {
     check: (token: string | undefined) =>

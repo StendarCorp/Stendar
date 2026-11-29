@@ -55,7 +55,9 @@ const spawnDaemon = (input: {
     throw new Error('the daemon child has no startup failure pipe');
   const handoff = new Promise<Buffer>((resolve) => {
     const chunks: Buffer[] = [];
-    stream.on('data', (chunk: Buffer) => chunks.push(chunk));
+    stream.on('data', (chunk: Buffer) => {
+      chunks.push(chunk);
+    });
     stream.on('error', () => resolve(Buffer.concat(chunks)));
     stream.on('close', () => resolve(Buffer.concat(chunks)));
   });
@@ -77,15 +79,20 @@ const custodyUnder = async (layout: CompositionLayout, passphrase: string): Prom
 const exitCode = (child: ChildProcess): Promise<number | null> =>
   child.exitCode !== null
     ? Promise.resolve(child.exitCode)
-    : new Promise((resolve) => child.once('exit', (code) => resolve(code)));
+    : new Promise((resolve) => {
+        child.once('exit', (code) => resolve(code));
+      });
 
 const servers: Server[] = [];
 
 afterEach(async () => {
   await Promise.all(
-    servers
-      .splice(0)
-      .map((server) => new Promise<void>((resolve) => server.close(() => resolve()))),
+    servers.splice(0).map(
+      (server) =>
+        new Promise<void>((resolve) => {
+          server.close(() => resolve());
+        }),
+    ),
   );
 });
 
@@ -114,7 +121,9 @@ const updateProductDatabase = (layout: CompositionLayout, statement: string): vo
 
 const listenAt = (socketPath: string): Promise<void> =>
   new Promise((resolve, reject) => {
-    const server = createServer((socket) => socket.destroy());
+    const server = createServer((socket) => {
+      socket.destroy();
+    });
     servers.push(server);
     server.once('error', reject);
     server.listen(socketPath, () => {
@@ -270,7 +279,9 @@ describe('daemon startup failure handoff', () => {
       withStartupFailureChannel: true,
     });
     const stderr: Buffer[] = [];
-    child.stderr?.on('data', (chunk: Buffer) => stderr.push(chunk));
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr.push(chunk);
+    });
 
     expect(await exitCode(child)).toBe(78);
     const frame = await handoff;
@@ -357,7 +368,9 @@ describe('daemon startup failure handoff', () => {
       withStartupFailureChannel: false,
     });
     const stderr: Buffer[] = [];
-    child.stderr?.on('data', (chunk: Buffer) => stderr.push(chunk));
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr.push(chunk);
+    });
 
     expect(await exitCode(child)).toBe(78);
     expect(Buffer.concat(stderr).toString('utf8')).toContain(

@@ -241,7 +241,9 @@ describe('the unlock passphrase descriptor', () => {
         await readThroughHarness({
           fd: 3,
           stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
-          feed: (descriptor) => descriptor.end(),
+          feed: (descriptor) => {
+            descriptor.end();
+          },
         }),
       ),
     ).toEqual({ kind: 'rejected', message: 'The unlock passphrase is empty.', open: false });
@@ -252,7 +254,9 @@ describe('the unlock passphrase descriptor', () => {
       fd: 3,
       stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
       feed: (descriptor) => {
-        setTimeout(() => descriptor.end(), 1_000);
+        setTimeout(() => {
+          descriptor.end();
+        }, 1_000);
       },
     });
     expect(harnessResult(result)).toEqual({
@@ -295,8 +299,12 @@ describe('the unlock passphrase descriptor', () => {
       fd: 3,
       stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
       feed: (descriptor) => {
-        setTimeout(() => descriptor.write(passphrase.slice(0, 9)), 300);
-        setTimeout(() => descriptor.end(`${passphrase.slice(9)}\n`), 900);
+        setTimeout(() => {
+          descriptor.write(passphrase.slice(0, 9));
+        }, 300);
+        setTimeout(() => {
+          descriptor.end(`${passphrase.slice(9)}\n`);
+        }, 900);
       },
     });
     expect(harnessResult(result)).toEqual({

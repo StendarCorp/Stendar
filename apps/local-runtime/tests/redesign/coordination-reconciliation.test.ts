@@ -520,7 +520,12 @@ const reconcileCapturingWarnings = (
 
 const settle = Effect.gen(function* () {
   for (let round = 0; round < 5; round += 1) {
-    yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)));
+    yield* Effect.promise(
+      () =>
+        new Promise((resolve) => {
+          setImmediate(resolve);
+        }),
+    );
   }
 });
 

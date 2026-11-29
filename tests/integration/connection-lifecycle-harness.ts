@@ -3,7 +3,6 @@ import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { Effect } from 'effect';
 import { COINBASE_FIXTURE_STATE_FILE } from '../../tooling/verification-venue/src/coinbase/configuration.ts';
@@ -607,21 +606,30 @@ const tableCountsOf = (
   );
 };
 
+const localRuntimeNodeOutput = (args: readonly string[]): Promise<string> =>
+  new Promise((resolve, reject) => {
+    execFile(
+      process.execPath,
+      args,
+      { cwd: path.join(repositoryRoot, 'apps/local-runtime'), encoding: 'utf8' },
+      (error, stdout) => {
+        if (error) reject(error);
+        else resolve(stdout);
+      },
+    );
+  });
+
 export const productTableRowCounts = async (
   daemon: FixtureDaemon,
   tables: readonly string[],
 ): Promise<Readonly<Record<string, number>>> => {
-  const { stdout } = await promisify(execFile)(
-    process.execPath,
-    [
-      '--input-type=module',
-      '--eval',
-      productTableCountScript,
-      path.join(daemon.stateDirectory, 'product.sqlite'),
-      ...tables,
-    ],
-    { cwd: path.join(repositoryRoot, 'apps/local-runtime') },
-  );
+  const stdout = await localRuntimeNodeOutput([
+    '--input-type=module',
+    '--eval',
+    productTableCountScript,
+    path.join(daemon.stateDirectory, 'product.sqlite'),
+    ...tables,
+  ]);
   return tableCountsOf(tables, JSON.parse(stdout));
 };
 
@@ -1123,7 +1131,9 @@ export const runBuiltCli = (input: {
       failure ??= cause;
       if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
         child.kill('SIGTERM');
-        killTimer ??= setTimeout(() => child.kill('SIGKILL'), cliFailureKillMilliseconds);
+        killTimer ??= setTimeout(() => {
+          child.kill('SIGKILL');
+        }, cliFailureKillMilliseconds);
       }
     };
     child.once('error', (cause) => fail(new Error('the built CLI failed to start', { cause })));
@@ -1247,11 +1257,12 @@ const secretEffectReadScript = [
 ].join('\n');
 
 export const secretEffectRecords = async (layout: TemporaryLayout) => {
-  const { stdout } = await promisify(execFile)(
-    process.execPath,
-    ['--input-type=module', '--eval', secretEffectReadScript, productDatabasePath(layout)],
-    { cwd: path.join(repositoryRoot, 'apps/local-runtime') },
-  );
+  const stdout = await localRuntimeNodeOutput([
+    '--input-type=module',
+    '--eval',
+    secretEffectReadScript,
+    productDatabasePath(layout),
+  ]);
   const rows: unknown = JSON.parse(stdout);
   if (!Array.isArray(rows)) throw new Error(`expected secret-effect rows ${stdout}`);
   return rows.map((row: unknown) => ({

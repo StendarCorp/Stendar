@@ -3,14 +3,13 @@
   "groups": [
     {
       "id": "strictness-debt",
-      "reason": "These strictness rules still have violations outside package source, or fixing them needs design changes rather than mechanical edits. prefer-nullish-coalescing, require-array-sort-compare, unbound-method, no-unsafe-type-assertion, strict-boolean-expressions and strict-void-return are already errors in package source through an override. require-await is an error everywhere except tests, where async test doubles that return a value without awaiting remain. Outside it they mostly report test doubles that save or assert a method unbound on purpose.",
+      "reason": "These strictness rules still have violations outside package source, or fixing them needs design changes rather than mechanical edits. prefer-nullish-coalescing, require-array-sort-compare, unbound-method, no-unsafe-type-assertion and strict-boolean-expressions are already errors in package source through an override. require-await is an error everywhere except tests, where async test doubles that return a value without awaiting remain. Outside it they mostly report test doubles that save or assert a method unbound on purpose.",
       "rules": [
         "typescript/no-unsafe-type-assertion",
         "typescript/prefer-nullish-coalescing",
         "typescript/require-array-sort-compare",
         "typescript/require-await",
         "typescript/strict-boolean-expressions",
-        "typescript/strict-void-return",
         "typescript/unbound-method"
       ]
     },

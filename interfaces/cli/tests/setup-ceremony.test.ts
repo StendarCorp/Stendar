@@ -215,7 +215,9 @@ class AnsweringTerminal extends Readable implements SecretInputStream {
     const typed = this.pending;
     if (typed === undefined || written.endsWith('\n')) return;
     this.pending = undefined;
-    onceTheCommandReads(this, () => this.push(typed));
+    onceTheCommandReads(this, () => {
+      this.push(typed);
+    });
   }
 
   private answer(answer: string): void {

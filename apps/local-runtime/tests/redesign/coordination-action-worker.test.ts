@@ -462,7 +462,12 @@ const setClockTrusted = (harness: FinancialHarness) => {
 
 const settle = Effect.gen(function* () {
   for (let round = 0; round < 5; round += 1) {
-    yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)));
+    yield* Effect.promise(
+      () =>
+        new Promise((resolve) => {
+          setImmediate(resolve);
+        }),
+    );
   }
 });
 
@@ -991,7 +996,12 @@ describe('kernel action worker', () => {
             actionWorker(harness, venue.port).runActionWorkerPass(workerInput(fence)),
           );
           for (let step = 0; step < 4; step += 1) {
-            yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)));
+            yield* Effect.promise(
+              () =>
+                new Promise((resolve) => {
+                  setImmediate(resolve);
+                }),
+            );
             yield* TestClock.adjust(1_000);
           }
           return yield* Fiber.join(worker);

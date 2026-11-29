@@ -63,7 +63,9 @@ const runOnPseudoTerminal = (input: {
     let terminalClosed = false;
     const type = typingOnceWaiting({
       terminalPid: terminal.pid,
-      write: (text) => terminal.stdin.write(text),
+      write: (text) => {
+        terminal.stdin.write(text);
+      },
       closed: () => terminalClosed,
     });
     const releaseOnceForwarded = (): void => {

@@ -186,7 +186,9 @@ async function waitForPid(path: string, child?: ChildProcess): Promise<number> {
         `${path} held no positive pid within ${pidFileBudgetMs} ms; an empty or non-numeric pid file is rejected, because an empty file reads as 0 and signalling PID 0 would signal the process group`,
       );
     }
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
     pid = positivePidIn(path);
   }
   return pid;
@@ -297,7 +299,9 @@ async function waitForHarnessSteadyState(
     if (Date.now() - started > harnessSteadyStateBudgetMs) {
       throw new Error(`runner did not reach steady state: ${harness.output()}`);
     }
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
   }
 }
 
@@ -940,7 +944,9 @@ describe('verify-stendar scenario runner', () => {
           while (Date.now() < deadline) {
             const command = readFileSync(`/proc/${context.daemonPid}/cmdline`, 'utf8');
             if (!command.includes(shellPath)) return [passed('alpha-ready')];
-            await new Promise((resolve) => setTimeout(resolve, 20));
+            await new Promise((resolve) => {
+              setTimeout(resolve, 20);
+            });
           }
           return [
             {
@@ -992,9 +998,13 @@ describe('verify-stendar scenario runner', () => {
       if (Date.now() - started > daemonStartMilliseconds) {
         throw new Error('daemon start time was not proved');
       }
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 10);
+      });
     }
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
     writeFileSync(listenFile, '1');
     controller.abort();
     const result = await running;
@@ -2391,9 +2401,9 @@ describe('verify-stendar runner process release', () => {
     const daemonPid = readPid(pidFile);
     remember(daemonPid);
     harness.child.kill('SIGTERM');
-    const termExit = await new Promise<number | null>((resolve) =>
-      harness.child.once('exit', resolve),
-    );
+    const termExit = await new Promise<number | null>((resolve) => {
+      harness.child.once('exit', resolve);
+    });
     expect(termExit).not.toBeNull();
     expect(readFileSync(signalLog, 'utf8')).toContain(`SIGTERM ${daemonPid}`);
     expect(processRunning(daemonPid)).toBe(false);
@@ -2423,9 +2433,9 @@ describe('verify-stendar runner process release', () => {
       const daemonPid = readPid(pidFile);
       remember(daemonPid);
       harness.child.kill('SIGTERM');
-      const termExit = await new Promise<number | null>((resolve) =>
-        harness.child.once('exit', resolve),
-      );
+      const termExit = await new Promise<number | null>((resolve) => {
+        harness.child.once('exit', resolve);
+      });
 
       expect({
         daemonAlive: processRunning(daemonPid),
@@ -2458,9 +2468,9 @@ describe('verify-stendar runner process release', () => {
       const daemonPid = readPid(pidFile);
       remember(daemonPid);
       harness.child.kill('SIGHUP');
-      const hangupExit = await new Promise<number | null>((resolve) =>
-        harness.child.once('exit', resolve),
-      );
+      const hangupExit = await new Promise<number | null>((resolve) => {
+        harness.child.once('exit', resolve);
+      });
       expect(hangupExit).not.toBeNull();
       expect(existsSync(signalLog) ? readFileSync(signalLog, 'utf8') : '').toContain(
         `SIGTERM ${daemonPid}`,
@@ -2517,8 +2527,12 @@ describe('verify-stendar runner process release', () => {
       const orphanPid = readPid(killedPid);
       remember(orphanPid);
       killed.child.kill('SIGKILL');
-      await new Promise((resolve) => killed.child.once('exit', resolve));
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await new Promise((resolve) => {
+        killed.child.once('exit', resolve);
+      });
+      await new Promise((resolve) => {
+        setTimeout(resolve, 100);
+      });
       expect(existsSync(killedLog)).toBe(false);
       expect(processRunning(orphanPid)).toBe(true);
       const followUp = temporaryDirectory();

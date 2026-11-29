@@ -718,7 +718,10 @@ const decisionRuntime = (options: { readonly holdPauses?: boolean } = {}) => {
   };
 };
 
-const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+const flush = () =>
+  new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
 
 const track = <T>(promise: Promise<T>) => {
   let state:

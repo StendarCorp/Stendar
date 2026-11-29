@@ -231,7 +231,12 @@ describe.each(implementations)('$name state file replace', ({ replace, create })
 
     const replaced = await replace(
       { path: target, contents: newContents, mode: 0o600 },
-      { writeLimit: 7, duringWrite: () => seen.push(readFileSync(target, 'utf8')) },
+      {
+        writeLimit: 7,
+        duringWrite: () => {
+          seen.push(readFileSync(target, 'utf8'));
+        },
+      },
     );
 
     expect(replaced).toEqual({ kind: 'replaced' });

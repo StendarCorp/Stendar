@@ -51,7 +51,9 @@ async function exitedWithin(pidFile: string, timeoutMs: number): Promise<boolean
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (!processRunning(pid)) return true;
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 25);
+    });
   }
   return false;
 }
@@ -60,7 +62,9 @@ async function fileWithin(path: string, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!existsSync(path)) {
     if (Date.now() >= deadline) throw new Error(`${path} did not appear within ${timeoutMs} ms`);
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 25);
+    });
   }
 }
 

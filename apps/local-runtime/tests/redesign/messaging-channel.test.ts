@@ -599,7 +599,9 @@ describe('messaging channel connect', () => {
     },
     {
       reason: 'Telegram cannot be reached',
-      prepare: (world: TelegramWorld) => world.failingMethods.add('getMe'),
+      prepare: (world: TelegramWorld) => {
+        world.failingMethods.add('getMe');
+      },
       expected: 'telegram_unavailable',
     },
   ])(
@@ -1955,7 +1957,9 @@ describe('messaging credential replace', () => {
     {
       reason: 'getMe rejects the token',
       token: otherToken,
-      prepare: (world: TelegramWorld) => world.acceptedTokens.delete(otherToken),
+      prepare: (world: TelegramWorld) => {
+        world.acceptedTokens.delete(otherToken);
+      },
       expected: 'token_rejected',
     },
     {
@@ -1969,7 +1973,9 @@ describe('messaging credential replace', () => {
     {
       reason: 'Telegram cannot be reached',
       token: otherToken,
-      prepare: (world: TelegramWorld) => world.failingMethods.add('getMe'),
+      prepare: (world: TelegramWorld) => {
+        world.failingMethods.add('getMe');
+      },
       expected: 'telegram_unavailable',
     },
   ])(
@@ -2998,7 +3004,9 @@ describe('messaging daemon composition', () => {
     for (let attempt = 0; attempt < 100; attempt += 1) {
       conflicted = await humanDoctor(`doctor-human-conflict-${String(attempt)}`);
       if (messagingParts(conflicted)[0]?.cause === 'messaging_conflict_webhook_set') break;
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 100);
+      });
     }
     const [conflictPart] = messagingParts(conflicted);
     expect(conflictPart).toMatchObject({
@@ -3138,7 +3146,9 @@ describe('messaging daemon composition', () => {
     const world = newTelegramWorld();
     await startMessagingDaemon(layout, world);
     for (let attempt = 0; attempt < 100 && deliveryCount() !== 0; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 100);
+      });
     }
     expect(deliveryCount()).toBe(0);
     expect(world.requests.map((request) => request.method)).toContain('getUpdates');

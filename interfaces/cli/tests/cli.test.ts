@@ -95,9 +95,9 @@ const createSignedAuditExportFixture = (
 };
 
 const createOutputMock = (): Pick<Console, 'log' | 'warn' | 'error'> => ({
-  log: vi.fn(),
-  warn: vi.fn(),
-  error: vi.fn(),
+  log: vi.fn<Console['log']>(),
+  warn: vi.fn<Console['warn']>(),
+  error: vi.fn<Console['error']>(),
 });
 
 describe('stendar CLI', () => {

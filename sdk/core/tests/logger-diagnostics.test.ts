@@ -15,7 +15,14 @@ describe('diagnostic transport redaction', () => {
     const records: string[] = [];
     const cause = Object.assign(new Error('password=provider-secret'), { code: 'ECONNRESET' });
     const error = new Error('request failed', { cause });
-    const logger = new ConsoleLogger({}, { write: (_level, payload) => records.push(payload) });
+    const logger = new ConsoleLogger(
+      {},
+      {
+        write: (_level, payload) => {
+          records.push(payload);
+        },
+      },
+    );
     logger.error('operation failed', { error });
     const [record] = records;
     assert(record !== undefined);
@@ -30,7 +37,14 @@ describe('diagnostic transport redaction', () => {
   it('does not invoke serialization hooks that introduce credentials after redaction', () => {
     const records: string[] = [];
     let invoked = false;
-    const logger = new ConsoleLogger({}, { write: (_level, payload) => records.push(payload) });
+    const logger = new ConsoleLogger(
+      {},
+      {
+        write: (_level, payload) => {
+          records.push(payload);
+        },
+      },
+    );
     class Rejection {
       password = 'hidden-password';
       toJSON() {
@@ -62,7 +76,14 @@ describe('diagnostic transport redaction', () => {
   });
   it('scrubs credential assignments in messages and nested diagnostic strings', () => {
     const records: string[] = [];
-    const logger = new ConsoleLogger({}, { write: (_level, payload) => records.push(payload) });
+    const logger = new ConsoleLogger(
+      {},
+      {
+        write: (_level, payload) => {
+          records.push(payload);
+        },
+      },
+    );
     logger.error('request failed apiKey=opaque-provider-secret', {
       error: 'authorization: Bearer abcdefghijklmnopqrstuvwxyz123456',
       nested: { message: 'password=opaque-password' },
