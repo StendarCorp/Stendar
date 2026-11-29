@@ -1,7 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { Effect } from 'effect';
 import { z } from 'zod';
-import { RelayRefusalCodeSchema } from '../../contracts/index.js';
 import { TERMINAL_CODE_ATTEMPTS, TerminalCodeSchema } from '../../contracts/paired-phone.js';
 import { PAIRING_LINK_MAXIMUM_LENGTH } from '../../contracts/relay-wire.js';
 import {
@@ -43,8 +42,6 @@ import {
   TelegramUserIdSchema,
   MAXIMUM_OPEN_PAIRED_PHONES,
   PairedPhoneNameSchema,
-  RELAY_ADMISSION_STATES,
-  RELAY_CONNECTION_STATES,
   RELAY_DEVICE_RENAME_OPERATION,
   RELAY_DEVICE_REVOKE_OPERATION,
   RELAY_DISABLE_OPERATION,
@@ -57,6 +54,7 @@ import {
   RELAY_STATUS_READ_OPERATION,
   RelayAdmissionSchema,
   RelayPairingIdSchema,
+  RelayStatusViewSchema,
   RelayUrlSchema,
   RelayUrlTextSchema,
   type MessagingOperationPrograms,
@@ -445,38 +443,7 @@ export const relayStatusReadContract = {
     RELAY_STATUS_READ_OPERATION,
     "Read whether the relay is on, its address, whether the daemon's relay connections are up, and each of the human's paired phones with its last contact",
     z.object({}).strict(),
-    z
-      .object({
-        kind: z.literal('status'),
-        relay: z.discriminatedUnion('state', [
-          z.object({ state: z.literal('disabled') }).strict(),
-          z
-            .object({
-              state: z.literal('enabled'),
-              endpoint: relayEndpoint,
-              connection: z.enum(RELAY_CONNECTION_STATES),
-              admission: z.enum(RELAY_ADMISSION_STATES),
-              lastRefusal: z
-                .object({ code: RelayRefusalCodeSchema, at: timestamp })
-                .strict()
-                .nullable(),
-            })
-            .strict(),
-        ]),
-        phones: z
-          .array(
-            z
-              .object({
-                channelId,
-                name: PairedPhoneNameSchema,
-                lastContactAt: timestamp.nullable(),
-                connected: z.boolean(),
-              })
-              .strict(),
-          )
-          .max(MAXIMUM_OPEN_PAIRED_PHONES),
-      })
-      .strict(),
+    RelayStatusViewSchema,
   ),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },

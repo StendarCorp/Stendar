@@ -215,6 +215,30 @@ const plugin: Plugin = {
         };
       },
     },
+    'shared-exit-codes': {
+      meta: {
+        type: 'problem',
+        schema: [],
+        messages: {
+          shared:
+            'This module keeps its own number for an exit code. Take it from integrationExitCodes in interfaces/cli/src/integration/execute.ts, so each exit code has one writer.',
+        },
+      },
+      create(context) {
+        return {
+          VariableDeclarator(node) {
+            const init = unwrapped(node.init);
+            if (
+              node.id.type === 'Identifier' &&
+              /exitcode$/iu.test(node.id.name) &&
+              init?.type === 'Literal' &&
+              typeof init.value === 'number'
+            )
+              context.report({ node, messageId: 'shared' });
+          },
+        };
+      },
+    },
   },
 };
 

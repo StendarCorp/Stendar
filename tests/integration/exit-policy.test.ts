@@ -62,6 +62,34 @@ function lintTestCode(source: string, name = 'harness.ts') {
   return { ...result, hits: result.output.split(naturalExitRule).length - 1 };
 }
 
+function lintCliFixture(source: string) {
+  return lintWorkspaceFixture({
+    parent: 'interfaces/cli/src/integration',
+    files: { 'command.ts': `${source}\n` },
+  });
+}
+
+describe('integration: a CLI module takes its exit codes from the one exit code table', () => {
+  it.each([
+    [
+      'a rejection code',
+      'const rejectedExitCode = 2;\nexport const rejected = () => rejectedExitCode;',
+    ],
+    ['an exported connection failure code', 'export const connectionFailureExitCode = 4;'],
+  ])('rejects %s kept as its own number', (_name, source) => {
+    const result = lintCliFixture(source);
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain('exit-policy(shared-exit-codes)');
+  });
+
+  it('accepts a name for a code it reads from the table', () => {
+    const result = lintCliFixture(
+      'declare const integrationExitCodes: { readonly rejection: 2 };\nconst rejectedExitCode = integrationExitCodes.rejection;\nexport const rejected = () => rejectedExitCode;',
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+});
+
 describe('integration: test code lets its process end by itself', () => {
   it.each([
     ['a process.exit call', 'process.exit(0);\n'],

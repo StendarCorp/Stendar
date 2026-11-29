@@ -267,7 +267,7 @@ The relay gets one part for a human. Once the relay is on, its `subjectLabel` ho
 | `phone_contacted`       | No           | None                                                                                                                                                                                                                    | No             |
 | `phone_never_contacted` | No           | Open the phone page on the phone while the relay is on. If it was paired on a browser whose storage was cleared, revoke it with `stendar relay devices revoke <channelId>` and pair it again with `stendar relay pair`. | Yes            |
 
-Each paired phone gets its own part, with its channel ID in `subjectId` and its name in `subjectLabel`. Its `state` is `online` or `offline`, and its `ageSeconds` holds the seconds since the phone last reached the daemon. Doctor leaves `ageSeconds` out while the clock is uncertain.
+Each paired phone gets its own part, with its channel ID in `subjectId` and its name in `subjectLabel`. Its `state` is `online` or `offline`, and its `ageSeconds` holds the seconds since the phone last reached the daemon. A phone that never reached the daemon has the state `never` and no `ageSeconds`. Doctor leaves `ageSeconds` out while the clock is uncertain.
 
 ### Phone page
 

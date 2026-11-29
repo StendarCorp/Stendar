@@ -73,4 +73,4 @@ This feature proves unavailability on an ordinary installation, and that exchang
 
 HTTP handlers for connectors and agent identities may still exist in local-runtime. The composed capability posture and retired CLI are the user-facing contract this verifier asserts.
 
-Workflow runs stay unavailable on an ordinary installation until M6, and the pairing relay until M14.
+Workflow runs stay unavailable on an ordinary installation until M6.

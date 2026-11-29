@@ -4,12 +4,15 @@ import {
 } from '@stendar/client-protocol/installation';
 import path from 'node:path';
 import type { Command } from 'commander';
-import { RELAY_STATUS_READ_OPERATION } from '@stendar/control/authority/messaging';
-import { relayStatusReadContract } from '@stendar/control/authority/messaging/operations';
+import {
+  RELAY_STATUS_READ_OPERATION,
+  RelayStatusViewSchema,
+} from '@stendar/control/authority/messaging';
 import {
   ACTIONS_APPROVE_ON_CARD_SCOPE,
   offHostApprovalRouteExists,
   type ApprovalRouteChannel,
+  type ApprovalRouteChannelKind,
   type ApprovalRouteCredential,
 } from '@stendar/control/authority/proposals';
 import {
@@ -647,7 +650,7 @@ const readList = (
 type RelayRead = 'enabled' | 'disabled' | 'unread';
 
 const relayReadOf = (result: unknown): RelayRead => {
-  const status = relayStatusReadContract.output.safeParse(result);
+  const status = RelayStatusViewSchema.safeParse(result);
   if (!status.success) return 'unread';
   return status.data.relay.state;
 };
@@ -681,10 +684,7 @@ const routeCredential = (value: unknown): ApprovalRouteCredential | undefined =>
 
 const routeChannelKind = (
   source: RecordValue | undefined,
-):
-  | { readonly channelKind: 'telegram' }
-  | { readonly channelKind: 'paired-phone'; readonly passkeyRegistered: boolean }
-  | undefined => {
+): ApprovalRouteChannelKind | undefined => {
   if (source?.channelKind === 'telegram') return { channelKind: 'telegram' };
   if (source?.channelKind === 'paired-phone' && typeof source.passkeyRegistered === 'boolean') {
     return { channelKind: 'paired-phone', passkeyRegistered: source.passkeyRegistered };

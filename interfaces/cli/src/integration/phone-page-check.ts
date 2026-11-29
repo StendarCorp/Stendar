@@ -4,7 +4,7 @@ import {
   phonePageListing,
   relayPageUrl,
   type PhonePageFileName,
-} from '@stendar/control/contracts/relay-wire';
+} from '@stendar/control/contracts';
 import type { ExpectedPhonePage } from './release-stamp.js';
 
 export const PHONE_PAGE_FILE_BYTE_LIMIT = 4 * 1024 * 1024;
@@ -100,3 +100,14 @@ export const fetchPageFile: PageFileFetch = async (url) => {
     throw cause;
   }
 };
+
+export const phonePageSettings = (runtime: {
+  readonly expectedPhonePage?: ExpectedPhonePage;
+  readonly fetchPageFile?: PageFileFetch;
+}): {
+  readonly expectedPhonePage: ExpectedPhonePage;
+  readonly fetchPageFile: PageFileFetch;
+} => ({
+  expectedPhonePage: runtime.expectedPhonePage ?? { kind: 'none' },
+  fetchPageFile: runtime.fetchPageFile ?? fetchPageFile,
+});

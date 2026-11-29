@@ -19,9 +19,9 @@ import {
 } from '@stendar/control/doctor';
 import {
   RELAY_STATUS_READ_OPERATION,
+  RelayStatusViewSchema,
   type RelayEndpoint,
 } from '@stendar/control/authority/messaging';
-import { relayStatusReadContract } from '@stendar/control/authority/messaging/operations';
 import { SYSTEM_INSTALLATION, type InstallationLayout } from '@stendar/control/lifecycle';
 import { generatedRequestId, integrationExitCodes, type IntegrationRuntime } from './execute.js';
 import {
@@ -50,7 +50,7 @@ import {
 } from './system-install.js';
 import type { UnlockSource } from './execute.js';
 import { listedCredentials, type ListedCredential } from './listed-credentials.js';
-import { checkPhonePage, fetchPageFile, type PhonePageCheck } from './phone-page-check.js';
+import { checkPhonePage, phonePageSettings, type PhonePageCheck } from './phone-page-check.js';
 import {
   remoteTokenObservations,
   surveyRemoteTokens,
@@ -777,7 +777,7 @@ interface DaemonRead {
 const unreadRelay: RelayAddress = { kind: 'unread' };
 
 const relayAddressOf = (read: unknown): RelayAddress => {
-  const status = relayStatusReadContract.output.safeParse(read);
+  const status = RelayStatusViewSchema.safeParse(read);
   if (!status.success) return unreadRelay;
   return status.data.relay.state === 'enabled'
     ? {
@@ -979,6 +979,7 @@ export const registerDoctorCommand = (
       const remoteParts = remoteTokenObservations(survey, credentials, Date.now()).map(
         renderHostPart,
       );
+      const page = phonePageSettings(runtime);
       const pageParts =
         relay.kind !== 'on'
           ? []
@@ -987,8 +988,8 @@ export const registerDoctorCommand = (
                 phonePageObservation(
                   await checkPhonePage({
                     relayUrl: relay.url,
-                    expected: runtime.expectedPhonePage ?? { kind: 'none' },
-                    fetchFile: runtime.fetchPageFile ?? fetchPageFile,
+                    expected: page.expectedPhonePage,
+                    fetchFile: page.fetchPageFile,
                   }),
                   relay.endpointKind,
                 ),

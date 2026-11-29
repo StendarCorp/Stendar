@@ -285,6 +285,7 @@ const loginCommands: readonly LoginCommand[] = [
   enrolled(['relay', 'enable'], () => ['--url', 'wss://relay.example.test']),
   enrolled(['relay', 'disable']),
   enrolled(['relay', 'status']),
+  enrolled(['relay', 'check-page']),
   enrolled(['relay', 'pair']),
   enrolled(['relay', 'devices', 'list']),
   enrolled(['relay', 'devices', 'decisions'], () => [pairedPhoneId, '--mode', 'notify']),

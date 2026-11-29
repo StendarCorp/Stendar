@@ -68,14 +68,15 @@ export interface ApprovalRouteCredential {
   readonly expiresAt: string;
 }
 
+export type ApprovalRouteChannelKind =
+  | { readonly channelKind: 'telegram' }
+  | { readonly channelKind: 'paired-phone'; readonly passkeyRegistered: boolean };
+
 export type ApprovalRouteChannel = {
   readonly state: string;
   readonly conflict?: { readonly kind: string };
   readonly decisionSettings: { readonly kind: string } | null;
-} & (
-  | { readonly channelKind: 'telegram' }
-  | { readonly channelKind: 'paired-phone'; readonly passkeyRegistered: boolean }
-);
+} & ApprovalRouteChannelKind;
 
 const canConfirmApproval = (channel: ApprovalRouteChannel, relayEnabled: boolean): boolean =>
   channel.channelKind === 'telegram' || (relayEnabled && channel.passkeyRegistered);

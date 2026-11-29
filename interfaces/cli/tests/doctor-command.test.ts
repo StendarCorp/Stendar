@@ -1459,6 +1459,38 @@ describe('stendar doctor with a fake login against a live daemon', () => {
     expect(err).toBe(`phone_page phone_page_changed: ${step}\n${reviewNotice}\n`);
   }, 30_000);
 
+  it('reports phone_page_matches, needing nothing, when the relay serves the page this Stendar expects', async () => {
+    const fileNames = [
+      'index.html',
+      'licenses.txt',
+      'manifest.webmanifest',
+      'page.css',
+      'page.js',
+      'service-worker.js',
+    ];
+    const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+    const listing = fileNames.map((name) => `${sha256(`/${name}`)}  ./${name}\n`).join('');
+    const { out } = await doctorWith(relayAnswers(enabledRelay), {
+      expectedPhonePage: { kind: 'expected', sha256: sha256(listing) },
+      fetchPageFile: async (url) => ({
+        kind: 'read',
+        bytes: new TextEncoder().encode(url.pathname),
+      }),
+    });
+
+    const envelope = envelopeOf(out);
+    const result = 'result' in envelope ? envelope.result : envelope;
+    expect(partsOf(result).filter((part) => part.kind === 'phone_page')).toEqual([
+      {
+        kind: 'phone_page',
+        subjectLabel: 'user-operated',
+        state: 'match',
+        cause: 'phone_page_matches',
+        needsAction: false,
+      },
+    ]);
+  }, 30_000);
+
   it('reads no page and shows no phone_page part while the relay is off', async () => {
     const fetched: string[] = [];
     const { code, out } = await doctorWith(relayAnswers({ state: 'disabled' }), {

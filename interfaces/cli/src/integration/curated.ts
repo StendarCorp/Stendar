@@ -1,4 +1,3 @@
-import { fetchPageFile } from './phone-page-check.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
@@ -46,6 +45,7 @@ import {
 import { canonicalJsonBytes } from '@stendar/control/contracts';
 import { posixWord } from '@stendar/control/contracts/shell-words';
 import { Cause, Effect, type Exit, type Scope } from 'effect';
+import { phonePageSettings } from './phone-page-check.js';
 import {
   beginHumanAuthentication,
   changedOperation,
@@ -682,8 +682,7 @@ export const relayRuntime = (
   interactive: runtime.stdinIsTTY,
   terminalColumns: isTerminalOutput(runtime.stderr) ? screenOf(runtime.stderr).columns : undefined,
   now: () => Date.now(),
-  expectedPhonePage: runtime.expectedPhonePage ?? { kind: 'none' },
-  fetchPageFile: runtime.fetchPageFile ?? fetchPageFile,
+  ...phonePageSettings(runtime),
   readAdmission: ({ fd, kind }) => {
     const { prompt, flag } = relayAdmissionPrompts[kind];
     return readCommandSecret({

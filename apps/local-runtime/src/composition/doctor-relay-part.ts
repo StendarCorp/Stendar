@@ -1,4 +1,8 @@
-import type { RelayOperationPrograms, RelayStatusView } from '@stendar/control/authority/messaging';
+import type {
+  RelayConnectionState,
+  RelayOperationPrograms,
+  RelayStatusView,
+} from '@stendar/control/authority/messaging';
 import type {
   DoctorCauseRow,
   DoctorPartObservation,
@@ -9,7 +13,7 @@ import { readTrustedTime } from '@stendar/control/lifecycle';
 import type { TrustedClockResource } from '@stendar/control/resources';
 import { Effect } from 'effect';
 
-const stepNeedingLogin = (text: string): DoctorCauseRow['step'] => ({
+const secretStep = (text: string): DoctorCauseRow['step'] => ({
   text,
   secret: true,
   reverses: false,
@@ -30,7 +34,7 @@ const rows: readonly DoctorCauseRow[] = [
     'relay',
     'relay_connecting',
     true,
-    stepNeedingLogin(
+    secretStep(
       "Check this machine's network and the relay address that `stendar relay status` shows, then run `stendar doctor` again.",
     ),
   ),
@@ -38,7 +42,7 @@ const rows: readonly DoctorCauseRow[] = [
     'relay',
     'relay_refused',
     true,
-    stepNeedingLogin(
+    secretStep(
       'Run `stendar relay status` to see why the relay refused the daemon. For an admission refusal, run `stendar relay enable` again with the relay shared secret or admission token.',
     ),
   ),
@@ -47,11 +51,17 @@ const rows: readonly DoctorCauseRow[] = [
     'paired_phone',
     'phone_never_contacted',
     false,
-    stepNeedingLogin(
+    secretStep(
       'Open the phone page on the phone while the relay is on. If it was paired on a browser whose storage was cleared, revoke it with `stendar relay devices revoke <channelId>` and pair it again with `stendar relay pair`.',
     ),
   ),
 ];
+
+const relayConnectionCause: Readonly<Record<RelayConnectionState, string>> = {
+  idle: 'relay_idle',
+  connecting: 'relay_connecting',
+  connected: 'relay_connected',
+};
 
 const relayObservation = (relay: RelayStatusView['relay']): DoctorPartObservation => {
   if (relay.state === 'disabled') return { cause: 'relay_off', state: 'disabled' };
@@ -59,7 +69,7 @@ const relayObservation = (relay: RelayStatusView['relay']): DoctorPartObservatio
   if (relay.lastRefusal !== null && relay.connection !== 'connected') {
     return { cause: 'relay_refused', state: relay.lastRefusal.code.toLowerCase(), subjectLabel };
   }
-  return { cause: `relay_${relay.connection}`, state: relay.connection, subjectLabel };
+  return { cause: relayConnectionCause[relay.connection], state: relay.connection, subjectLabel };
 };
 
 const phoneObservation = (

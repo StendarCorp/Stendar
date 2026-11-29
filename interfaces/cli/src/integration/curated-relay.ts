@@ -19,6 +19,7 @@ import {
   RELAY_PAIRING_START_OPERATION,
   RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS,
   RELAY_STATUS_READ_OPERATION,
+  RelayStatusViewSchema,
   RelayUrlSchema,
   TERMINAL_CODE_ATTEMPTS,
   TerminalCodeSchema,
@@ -27,7 +28,6 @@ import {
   type PairedPhoneName,
   type RelayPairingView,
 } from '@stendar/control/authority/messaging';
-import { relayStatusReadContract } from '@stendar/control/authority/messaging/operations';
 import type { ConsentOutcome } from './consent-prompt.js';
 import {
   changeDecisionSettings,
@@ -59,6 +59,7 @@ import { checkState } from './outcome-unknown.js';
 import { checkPhonePage, type PageFileFetch, type PhonePageCheck } from './phone-page-check.js';
 import type { ExpectedPhonePage } from './release-stamp.js';
 import type { SecretRead } from './secret-input.js';
+import { integrationExitCodes } from './execute.js';
 import { literal } from './terminal-terms.js';
 
 export type RelayAdmissionKind = 'shared-secret' | 'admission-token';
@@ -114,8 +115,8 @@ export interface RelayRuntime {
 const defaultPhoneName = 'Phone';
 const pairingReadMilliseconds = RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS / 5;
 const finishingMilliseconds = 2 * RELAY_PAIRING_CONFIRM_HANDSHAKE_MILLISECONDS;
-const rejectedExitCode = 2;
-const protocolErrorExitCode = 3;
+const rejectedExitCode = integrationExitCodes.rejection;
+const protocolErrorExitCode = integrationExitCodes.protocolError;
 const lightOnDark = '\u001b[97;40m';
 const resetColors = '\u001b[0m';
 
@@ -617,7 +618,7 @@ const phoneDecisions = (
     });
   });
 
-const connectionFailureExitCode = 4;
+const connectionFailureExitCode = integrationExitCodes.connectionFailure;
 
 const pageCheckExitCode: Readonly<Record<PhonePageCheck['kind'], number>> = {
   match: 0,
@@ -641,7 +642,7 @@ const pageCheckSentence = (check: PhonePageCheck): string => {
 
 const checkPage = (runtime: RelayRuntime): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
-    const status = relayStatusReadContract.output.safeParse(
+    const status = RelayStatusViewSchema.safeParse(
       yield* invoke(runtime, RELAY_STATUS_READ_OPERATION, {}),
     );
     if (!status.success) return malformedResponse(runtime);
