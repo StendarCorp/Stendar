@@ -51,6 +51,10 @@ describe('integration: a command that a package installs in node_modules/.bin is
       "import { spawnSync } from 'node:child_process';\nspawnSync('./node_modules/.bin/esbuild', []);",
     ],
     [
+      'a node_modules/.bin path built in a template',
+      "import { spawnSync } from 'node:child_process';\nspawnSync(`${process.cwd()}/node_modules/.bin/tsc`, []);",
+    ],
+    [
       'a namespace execFile with the name held in a const',
       "import * as child from 'node:child_process';\nconst compiler = 'tsc';\nchild.execFile(compiler, []);",
     ],
@@ -62,7 +66,7 @@ describe('integration: a command that a package installs in node_modules/.bin is
     expect(result.output).toContain('with process.execPath');
   });
 
-  it('accepts a launch of node itself, of commands that no package installs, of a package command through a shell, and calls that launch no process', () => {
+  it('accepts a launch of node itself, of commands that no package installs, and of a package command through a shell', () => {
     const result = lintSource(
       [
         "import { execSync, spawnSync } from 'node:child_process';",
@@ -70,10 +74,21 @@ describe('integration: a command that a package installs in node_modules/.bin is
         "spawnSync('git', ['status']);",
         "spawnSync('tsc', ['--version'], { shell: true });",
         "execSync('tsc --version');",
+      ].join('\n') + '\n',
+    );
+
+    expect(result.hits).toBe(0);
+  });
+
+  it('accepts calls that take a package command name but launch no process', () => {
+    const result = lintSource(
+      [
         'const instance = (name: string) => name;',
         "instance('stendar');",
         'const tasks = { runPromise: (name: string) => name };',
         "tasks.runPromise('vite');",
+        'const terminal = { spawn: (name: string) => name };',
+        "terminal.spawn('vite');",
       ].join('\n') + '\n',
     );
 

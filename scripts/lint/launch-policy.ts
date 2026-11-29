@@ -2,7 +2,15 @@ import { existsSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { deriveWorkspacePackages } from '../ci/repository-facts.ts';
 import type { Node, NodeOf, Plugin, SourceCode } from './plugin-api.ts';
-import { binding, memberName, specifierName, staticString, unwrapped } from './scope-binding.ts';
+import {
+  binding,
+  boundTo,
+  memberName,
+  moduleName,
+  specifierName,
+  staticString,
+  unwrapped,
+} from './scope-binding.ts';
 
 const repositoryRoot = resolve(import.meta.dirname, '../..');
 const childProcessModules: ReadonlySet<unknown> = new Set(['child_process', 'node:child_process']);
@@ -44,10 +52,38 @@ const childProcessImport = (
     : undefined;
 };
 
+const childProcessRequire = (node: Node | null | undefined, sourceCode: SourceCode): boolean => {
+  const current = unwrapped(node);
+  return (
+    current?.type === 'CallExpression' &&
+    current.callee.type === 'Identifier' &&
+    current.callee.name === 'require' &&
+    childProcessModules.has(moduleName(current.arguments[0], sourceCode))
+  );
+};
+
+const childProcessObject = (node: Node, sourceCode: SourceCode): boolean => {
+  const current = unwrapped(node);
+  if (childProcessRequire(current, sourceCode)) return true;
+  if (current?.type !== 'Identifier') return false;
+  const definition = binding(current, sourceCode)?.defs[0];
+  if (
+    definition?.type === 'ImportBinding' &&
+    definition.node.type !== 'ImportSpecifier' &&
+    definition.parent?.type === 'ImportDeclaration'
+  )
+    return childProcessModules.has(definition.parent.source.value);
+  return boundTo(current, sourceCode, (value) => childProcessRequire(value, sourceCode));
+};
+
 const launchesProcess = (node: Node, sourceCode: SourceCode): boolean => {
   const callee = unwrapped(node);
   if (callee?.type === 'Identifier') return launchers.has(childProcessImport(callee, sourceCode));
-  return callee?.type === 'MemberExpression' && launchers.has(memberName(callee, sourceCode));
+  return (
+    callee?.type === 'MemberExpression' &&
+    launchers.has(memberName(callee, sourceCode)) &&
+    childProcessObject(callee.object, sourceCode)
+  );
 };
 
 const pathParts = (
@@ -63,7 +99,7 @@ const pathParts = (
   if (current.type === 'CallExpression' || current.type === 'NewExpression')
     return current.arguments.flatMap((argument) => pathParts(argument, sourceCode, seen));
   if (current.type === 'TemplateLiteral')
-    return current.quasis.map((quasi) => quasi.value.cooked ?? '');
+    return [current.quasis.map((quasi) => quasi.value.cooked ?? '').join('')];
   if (current.type === 'BinaryExpression' && current.operator === '+')
     return [
       [
