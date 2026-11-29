@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import type { McpToolCall, McpToolCallEvidence } from '../src/mcp-stdio-client.js';
@@ -142,15 +142,24 @@ describe('performance-budgets scenario', () => {
 });
 
 describe('paced MCP session of the performance run', () => {
-  it('starts each call at least the workload spacing after the previous one, so the daemon rate limit refuses none of them', async () => {
+  it('starts each call at least the workload spacing after the previous one, even when a call takes a fraction of a millisecond, so the daemon rate limit refuses none of them', async () => {
     const recorded = recordingSession(
-      Array.from(
-        { length: 4 },
-        () => (call: McpToolCall) => answer(call, false, { outcome: 'succeeded' }),
-      ),
+      Array.from({ length: 4 }, () => (call: McpToolCall) => {
+        vi.advanceTimersByTime(0.3);
+        return answer(call, false, { outcome: 'succeeded' });
+      }),
     );
-    const session = pacedSession(recorded.session);
-    for (let index = 0; index < 4; index += 1) await session.call(readCall, succeeded);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      const session = pacedSession(recorded.session);
+      const calls = (async () => {
+        for (let index = 0; index < 4; index += 1) await session.call(readCall, succeeded);
+      })();
+      await vi.runAllTimersAsync();
+      await calls;
+    } finally {
+      vi.useRealTimers();
+    }
 
     const gaps = recorded.starts
       .slice(1)

@@ -217,7 +217,7 @@ export const pacedSession = (session: Pick<McpStdioSession, 'callTool'>): PacedS
     fail,
     call: async (call, schema) => {
       for (let wait = nextStart - performance.now(); wait > 0; wait = nextStart - performance.now())
-        await delay(wait);
+        await delay(Math.ceil(wait));
       const started = performance.now();
       nextStart = started + performanceWorkload.callSpacingMilliseconds;
       const answered = await session.callTool(call);
