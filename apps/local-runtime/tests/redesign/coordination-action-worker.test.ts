@@ -874,7 +874,7 @@ describe('kernel action worker', () => {
     });
   });
 
-  it('a live-control facts reader that throws for one plan holds only that action with nothing written, logs the error with its action id, and the pass still runs the next action to succeeded', async () => {
+  it('a live-control facts reader that throws for one plan holds only that action with nothing written, logs the storage failure and its cause class with its action id, and the pass still runs the next action to succeeded', async () => {
     await withFinancialDatabase(async (harness) => {
       const fence = await prepareWorld(harness);
       const grant = await createGrant(harness);
@@ -1387,7 +1387,7 @@ describe('kernel action worker', () => {
     });
   });
 
-  it('a port list that serves a different effect type holds only that action with no active claim or reservation, logs the missing port with the action id, and the pass still ends', async () => {
+  it('a port list that serves a different effect type holds only that action with no active claim or reservation, logs the failure class with the action id, and the pass still ends', async () => {
     await withFinancialDatabase(async (harness) => {
       const fence = await prepareWorld(harness);
       const grant = await createGrant(harness);

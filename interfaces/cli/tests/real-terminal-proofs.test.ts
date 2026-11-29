@@ -125,7 +125,7 @@ const calledInReaders = (built: ts.Program): Set<string> => {
 };
 
 describe('real-terminal proof of the terminal input functions', () => {
-  it('runs every secret-input function that takes the terminal input in a reader that the real-terminal reads test drives', () => {
+  it('names every secret-input function that takes the terminal input in a reader of the reads table that the real-terminal reads test runs', () => {
     const built = program();
     const called = calledInReaders(built);
 

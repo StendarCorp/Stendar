@@ -46,7 +46,26 @@ function importedFrom(definition: { readonly parent?: Node | null }): unknown {
     : undefined;
 }
 
+function loadedModule(node: Node | null | undefined, sourceCode: SourceCode): unknown {
+  const current = unwrapped(node);
+  if (current?.type === 'AwaitExpression') {
+    const loaded = unwrapped(current.argument);
+    return loaded?.type === 'ImportExpression'
+      ? propertyName(loaded.source, sourceCode)
+      : undefined;
+  }
+  if (
+    current?.type === 'CallExpression' &&
+    current.callee.type === 'Identifier' &&
+    current.callee.name === 'require' &&
+    !binding(current.callee, sourceCode)?.defs.length
+  )
+    return propertyName(current.arguments[0], sourceCode);
+  return undefined;
+}
+
 function effectNamespace(node: Node | null | undefined, sourceCode: SourceCode): boolean {
+  if (loadedModule(node, sourceCode) === 'effect') return true;
   const current = unwrapped(node);
   if (current?.type !== 'Identifier') return false;
   const definition = binding(current, sourceCode)?.defs[0];
@@ -62,6 +81,7 @@ function loggerModule(
   sourceCode: SourceCode,
   visited: Set<Node> = new Set(),
 ): boolean {
+  if (loadedModule(node, sourceCode) === 'effect/Logger') return true;
   const current = unwrapped(node);
   if (!current || visited.has(current)) return false;
   visited.add(current);
@@ -71,11 +91,22 @@ function loggerModule(
     );
   if (current.type !== 'Identifier') return false;
   const definition = binding(current, sourceCode)?.defs[0];
-  if (definition?.type === 'Variable' && definition.node.type === 'VariableDeclarator')
+  if (definition?.type === 'Variable' && definition.node.type === 'VariableDeclarator') {
+    const { id, init } = definition.node;
+    if (id.type === 'Identifier') return loggerModule(init, sourceCode, visited);
     return (
-      definition.node.id.type === 'Identifier' &&
-      loggerModule(definition.node.init, sourceCode, visited)
+      id.type === 'ObjectPattern' &&
+      effectNamespace(init, sourceCode) &&
+      id.properties.some(
+        (property) =>
+          property.type === 'Property' &&
+          !property.computed &&
+          nameOrValue(property.key) === 'Logger' &&
+          property.value.type === 'Identifier' &&
+          property.value.name === current.name,
+      )
     );
+  }
   if (definition?.type !== 'ImportBinding') return false;
   const source = importedFrom(definition);
   const specifier = definition.node;
@@ -166,7 +197,7 @@ const plugin: Plugin = {
         schema: [],
         messages: {
           adapter:
-            'Found Logger.make from effect in a test. A logger built in the test reads the log before the production adapter does, so a field the adapter drops still passes. Record the log through the production adapter instead: daemonLogs from apps/local-runtime/tests/redesign/daemon-logs.ts, or disclosureDiagnosticLogger from @stendar/control/contracts/assembly. A suppression comment is not the fix.',
+            'Found Logger.make from effect in a test. A logger built in the test reads the log before the production log bridge does, so a field the bridge drops still passes. Record the log through the production bridge instead: daemonLogs from apps/local-runtime/tests/redesign/daemon-logs.ts, or disclosureDiagnosticLogger from @stendar/control/contracts/assembly. A suppression comment is not the fix.',
         },
       },
       create(context) {

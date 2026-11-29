@@ -133,8 +133,7 @@ const reads: Record<TerminalReader, () => Promise<unknown>> = {
     ),
   'controlling-terminal-line-answered': controllingTerminalLine,
   'protected-prompt-answered': () => Effect.runPromise(protectedPromptAnswer),
-  'command-secret-answered': () =>
-    Effect.runPromise(commandSecret).then((read) => ('kind' in read ? read : 'secret')),
+  'command-secret-answered': () => Effect.runPromise(commandSecret),
   'typed-ahead-drain': () =>
     Effect.runPromise(inRawTerminalMode<unknown>(stream, 'unavailable', drainTypedAhead(stream))),
   'owned-chunk-abandoned': () => readOwnedChunk({ stream, signal: abandonedSoon() }),

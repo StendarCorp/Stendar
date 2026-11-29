@@ -122,6 +122,19 @@ describe('integration: test log assertions through the production adapter', () =
       "import { Logger } from 'effect'; const L = Logger; export const r = L.make(() => {});",
     ],
     [
+      'Logger destructured from the effect namespace',
+      "import * as E from 'effect'; const { Logger } = E; export const r = Logger.make(() => {});",
+    ],
+    [
+      'dynamic Logger module import',
+      "export const r = async () => (await import('effect/Logger')).make(() => {});",
+    ],
+    [
+      'dynamic effect import',
+      "export const r = async () => (await import('effect')).Logger.make(() => {});",
+    ],
+    ['required Logger module', "export const r = require('effect/Logger').make(() => {});"],
+    [
       'destructured make',
       "import { Logger } from 'effect'; const { make } = Logger; export const r = make;",
     ],
