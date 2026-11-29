@@ -621,8 +621,8 @@ const phoneDecisions = (
 const connectionFailureExitCode = integrationExitCodes.connectionFailure;
 
 const pageCheckExitCode: Readonly<Record<PhonePageCheck['kind'], number>> = {
-  match: 0,
-  'no-expected-hash': 0,
+  match: integrationExitCodes.success,
+  'no-expected-hash': integrationExitCodes.success,
   changed: rejectedExitCode,
   unreachable: connectionFailureExitCode,
 };

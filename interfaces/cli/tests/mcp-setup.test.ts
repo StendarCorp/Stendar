@@ -1679,6 +1679,30 @@ describe('stendar mcp setup for a watched or unattended client on a system insta
     expect(setup.stderr).toContain('No off-host approval route');
   });
 
+  it('names no missing route, without reading the relay, when Telegram already gives one beside a paired phone', async () => {
+    const daemon = fakeDaemon({
+      credentials: () => ({ kind: 'credentials', credentials: [] }),
+      channels: [
+        approvingPhone,
+        {
+          channelKind: 'telegram',
+          state: 'active',
+          conflict: { kind: 'none' },
+          decisionSettings: { kind: 'approve_and_reject', cap: { kind: 'unbounded' } },
+        },
+      ],
+    });
+    const setup = await setUp(
+      systemCommand('claude-code', { attendance: { kind: 'given', attendance: 'unattended' } }),
+      daemon,
+      nodeStateFileSystem,
+      accountsAt(join(configDirectory, 'grok')),
+    );
+
+    expect(setup.result).toMatchObject({ offHostRoute: 'present' });
+    expect(daemon.invoked.map((call) => call.operationId)).not.toContain('relay.status.read');
+  });
+
   it('says it could not check the route when a phone could approve but the relay status cannot be read', async () => {
     const setup = await setUp(
       systemCommand('claude-code', { attendance: { kind: 'given', attendance: 'unattended' } }),

@@ -25,6 +25,7 @@ import {
   secretFd,
   succeededOrReported,
 } from './curated-support.js';
+import { integrationExitCodes } from './execute.js';
 import { isTerminalOutput, joined, literal } from './terminal-terms.js';
 import {
   acceptancePrompt,
@@ -157,11 +158,14 @@ const show = (
 const disableResults: Readonly<
   Record<DisableOutput['kind'], { readonly text: string; readonly exitCode: number }>
 > = {
-  disabled: { text: 'USDC parity valuation is off.', exitCode: 0 },
-  already_disabled: { text: 'USDC parity valuation was already off.', exitCode: 0 },
+  disabled: { text: 'USDC parity valuation is off.', exitCode: integrationExitCodes.success },
+  already_disabled: {
+    text: 'USDC parity valuation was already off.',
+    exitCode: integrationExitCodes.success,
+  },
   version_conflict: {
     text: 'The valuation setting changed after it was read. Nothing changed. Run the command again.',
-    exitCode: 2,
+    exitCode: integrationExitCodes.rejection,
   },
 };
 

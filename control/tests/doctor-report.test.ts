@@ -13,11 +13,7 @@ import {
   TraceCorrelationSchema,
   VerifiedPrincipalContextSchema,
 } from '@stendar/control/contracts/domain-envelopes';
-import {
-  renderDoctorPart,
-  type DoctorCauseRow,
-  type DoctorPartSource,
-} from '@stendar/control/doctor';
+import type { DoctorCauseRow, DoctorPartSource } from '@stendar/control/doctor';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 
 const exampleActivations = [
@@ -177,7 +173,7 @@ describe('doctor part-source port', () => {
   });
 });
 
-describe('rendering one doctor part', () => {
+describe('a daemon doctor part that the report schema would refuse', () => {
   it.each([
     ['a state with capitals', { cause: 'gauge_steady', state: 'STEADY' }, 'reports a state'],
     [
@@ -191,9 +187,12 @@ describe('rendering one doctor part', () => {
       'reports a subject longer than 128 characters or empty',
     ],
   ])(
-    'refuses an observation with %s, naming its cause, so a source test fails where the report would',
-    (_case, observation, message) => {
-      expect(() => renderDoctorPart(steadyRow, observation, 'human')).toThrow(
+    'fails the handler with %s, naming its cause, so a source test fails where the dispatched read would',
+    async (_case, observation, message) => {
+      const operation = makeDoctorReadOperation({
+        sources: [{ rows: [steadyRow], read: async () => [observation] }],
+      });
+      await expect(operation.handler({}, humanPrincipal)).rejects.toThrow(
         `doctor cause gauge_steady ${message}`,
       );
     },

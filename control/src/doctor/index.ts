@@ -99,29 +99,11 @@ const filledStep = (cause: string, step: DoctorStep, part: DoctorPart): string =
   return step.secret ? `${filled} ${DOCTOR_SECRET_STEP_TEXT}` : filled;
 };
 
-const fitsSubject = (value: unknown): boolean =>
-  typeof value !== 'string' ||
-  (value.length > 0 && value.length <= DOCTOR_PART_SUBJECT_MAXIMUM_LENGTH);
-
-const checkObservation = (observation: DoctorPartObservation): void => {
-  if (typeof observation.state === 'string' && !DOCTOR_PART_STATE_PATTERN.test(observation.state)) {
-    throw new TypeError(
-      `doctor cause ${observation.cause} reports a state that is not lowercase letters, digits, _ or -`,
-    );
-  }
-  if (!fitsSubject(observation.subjectId) || !fitsSubject(observation.subjectLabel)) {
-    throw new TypeError(
-      `doctor cause ${observation.cause} reports a subject longer than ${DOCTOR_PART_SUBJECT_MAXIMUM_LENGTH} characters or empty`,
-    );
-  }
-};
-
 export const renderDoctorPart = (
   row: DoctorCauseRow,
   observation: DoctorPartObservation,
   view: DoctorReport['view'],
 ): DoctorPart => {
-  checkObservation(observation);
   const part: DoctorPart = {
     kind: row.partKind,
     ...observation,

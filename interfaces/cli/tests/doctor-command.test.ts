@@ -1572,6 +1572,47 @@ describe('stendar doctor with a fake login against a live daemon', () => {
     }
   }, 30_000);
 
+  it('prints a host part whose label is longer than a daemon part may be, because host parts are not daemon parts', async () => {
+    if (live === undefined) throw new Error('the live daemon did not start');
+    const configDirectory = String(live.env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR);
+    const later = daysFromNow(30);
+    const name = 'research-agent-on-the-shared-build-host';
+    writeRemoteAgent(configDirectory, name, {
+      credentialId: remoteCredentialId('3'),
+      tokenExpiresAt: later,
+    });
+    try {
+      const { out } = await doctorWith(() =>
+        Effect.succeed({
+          invoke: async (operationId) =>
+            operationId === 'doctor.read'
+              ? { view: 'human', parts: [clockTrusted] }
+              : {
+                  kind: 'credentials',
+                  credentials: [
+                    {
+                      id: remoteCredentialId('3'),
+                      scopes: ['actions:read'],
+                      expiresAt: daysFromNow(60).toISOString(),
+                      revoked: false,
+                    },
+                  ],
+                },
+        }),
+      );
+
+      const envelope = envelopeOf(out);
+      const labels = partsOf('result' in envelope ? envelope.result : envelope)
+        .filter((part) => part.kind === 'remote_token')
+        .map((part) => String(part.subjectLabel));
+      expect(labels).toHaveLength(1);
+      expect(labels[0]?.startsWith(`${name}: token until`)).toBe(true);
+      expect(labels[0]?.length).toBeGreaterThan(128);
+    } finally {
+      rmSync(path.join(configDirectory, 'agent-credentials'), { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it('exits 5 with the host parts and no daemon part when doctor.read rejects after the login succeeds', async () => {
     const { code, out, err } = await doctorWith(
       answering(async () => {

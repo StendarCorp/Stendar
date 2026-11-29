@@ -729,18 +729,18 @@ const offHostRouteOf = (
       routeChannel,
     );
     if (credentials === undefined || channels === undefined) return 'unknown';
-    const relay = channels.some((channel) => channel.channelKind === 'paired-phone')
-      ? yield* readRelay(runtime.connection)
-      : 'disabled';
+    const route = (relayEnabled: boolean) =>
+      offHostApprovalRouteExists({
+        credentials,
+        channels,
+        relayEnabled,
+        nowMilliseconds: runtime.now(),
+      });
+    if (route(false)) return 'present';
+    if (!channels.some((channel) => channel.channelKind === 'paired-phone')) return 'none';
+    const relay = yield* readRelay(runtime.connection);
     if (relay === 'unread') return 'unknown';
-    return offHostApprovalRouteExists({
-      credentials,
-      channels,
-      relayEnabled: relay === 'enabled',
-      nowMilliseconds: runtime.now(),
-    })
-      ? 'present'
-      : 'none';
+    return relay === 'enabled' && route(true) ? 'present' : 'none';
   });
 
 const accountRefused = (runtime: McpSetupRuntime, code: string, message: string): number =>

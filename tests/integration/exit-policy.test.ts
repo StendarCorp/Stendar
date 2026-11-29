@@ -76,10 +76,19 @@ describe('integration: a CLI module takes its exit codes from the one exit code 
       'const rejectedExitCode = 2;\nexport const rejected = () => rejectedExitCode;',
     ],
     ['an exported connection failure code', 'export const connectionFailureExitCode = 4;'],
+    ['an exitCode field in a result', "export const reported = { kind: 'reported', exitCode: 2 };"],
+    ['a record of exit codes', 'export const checkExitCode = { match: 0, changed: 2 };'],
   ])('rejects %s kept as its own number', (_name, source) => {
     const result = lintCliFixture(source);
     expect(result.status, result.output).toBe(1);
     expect(result.output).toContain('exit-policy(shared-exit-codes)');
+  });
+
+  it('accepts the exit code table itself', () => {
+    const result = lintCliFixture(
+      'export const integrationExitCodes = { success: 0, rejection: 2 } as const;',
+    );
+    expect(result.status, result.output).toBe(0);
   });
 
   it('accepts a name for a code it reads from the table', () => {

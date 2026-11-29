@@ -672,7 +672,7 @@ export const contractResponse = <Output>(
   if (refusal === undefined) return { kind: 'reported', exitCode: malformed(runtime) };
   output(runtime, refusal.result);
   for (const line of refusalLines(refusal)) runtime.afterOutput(`${line}\n`);
-  return { kind: 'reported', exitCode: 2 };
+  return { kind: 'reported', exitCode: integrationExitCodes.rejection };
 };
 
 export const reportControlChangeAcceptance = (
