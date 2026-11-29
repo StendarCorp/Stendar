@@ -24,6 +24,7 @@ const directories: string[] = [];
 const procfs = processStat(process.pid) !== undefined;
 const procfsReason = 'process state is read from /proc';
 const ignoringTerm = `sh -c 'trap "" TERM; echo $$; exec sleep 30'`;
+const untilParentIsSleep = 'until [ "$(cat /proc/$PPID/comm)" = sleep ]; do sleep 0.01; done';
 
 const start = (script: string, detached = false, command = 'sh'): ChildProcess => {
   const child = spawn(command, ['-c', script], { stdio: ['ignore', 'pipe', 'ignore'], detached });
@@ -61,7 +62,9 @@ afterEach(async () => {
 describe('processRunning', () => {
   it('reports a zombie as not running and sends it no signal', async (context) => {
     requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
-    const zombie = await printedPid(start('sleep 0 & echo $!; exec sleep 30'));
+    const zombie = await printedPid(
+      start(`sh -c '${untilParentIsSleep}' & echo $!; exec sleep 30`),
+    );
     const startTime = processStat(zombie)?.startTime ?? '';
     await vi.waitFor(() => {
       expect(processStat(zombie)?.state).toBe('Z');
@@ -118,7 +121,9 @@ describe('readProcessEntry', () => {
 describe('signalProcessGroup', () => {
   it('reaches a live member while the group leader is an unreaped zombie', async (context) => {
     requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
-    const holder = start(`setsid sh -c 'sleep 30 & echo $$; exit 0' & exec sleep 30`);
+    const holder = start(
+      `setsid sh -c 'sleep 30 & echo $$; ${untilParentIsSleep}' & exec sleep 30`,
+    );
     const leaderPid = await printedPid(holder);
     const leader = { pid: leaderPid, startTime: processStat(leaderPid)?.startTime ?? '' };
     await vi.waitFor(() => {
