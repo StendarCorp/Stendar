@@ -5,6 +5,7 @@ import { Schema } from 'effect';
 import ts from 'typescript';
 
 import { contains, modulesPath, parseModules } from './modules.ts';
+import { parseScript, scriptKindOf } from './typescript-source.ts';
 
 const policySchema = Schema.Struct({
   featureMapRoot: Schema.String,
@@ -20,16 +21,17 @@ const policySchema = Schema.Struct({
       declarations: Schema.Array(
         Schema.Union([
           Schema.Struct({
-            node: Schema.Literal('call'),
+            kind: Schema.Literal('call'),
+            callee: Schema.Literals(['method', 'method-or-function']),
             names: Schema.Array(Schema.String),
-            arguments: Schema.optional(Schema.Number),
+            arguments: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
           }),
           Schema.Struct({
-            node: Schema.Literal('constant'),
+            kind: Schema.Literal('constant'),
             suffixes: Schema.Array(Schema.String),
           }),
           Schema.Struct({
-            node: Schema.Literal('property'),
+            kind: Schema.Literal('property'),
             names: Schema.Array(Schema.String),
             suffixes: Schema.Array(Schema.String),
           }),
@@ -99,64 +101,51 @@ function modulesAt(revision: Revision): readonly ModuleRecord[] {
   return source === undefined ? [] : parseModules(source);
 }
 
-const scriptKinds: Readonly<Record<string, ts.ScriptKind>> = {
-  '.ts': ts.ScriptKind.TS,
-  '.mts': ts.ScriptKind.TS,
-  '.cts': ts.ScriptKind.TS,
-  '.tsx': ts.ScriptKind.TSX,
-  '.js': ts.ScriptKind.JS,
-  '.mjs': ts.ScriptKind.JS,
-  '.cjs': ts.ScriptKind.JS,
-  '.jsx': ts.ScriptKind.JSX,
-};
-
-function scriptKindOf(path: string): ts.ScriptKind | undefined {
-  const extension = /\.[cm]?[jt]sx?$/u.exec(path)?.[0];
-  return extension === undefined ? undefined : scriptKinds[extension];
-}
-
 const closingTokens = new Set([
   ts.SyntaxKind.CloseParenToken,
   ts.SyntaxKind.CloseBracketToken,
   ts.SyntaxKind.CloseBraceToken,
 ]);
 
+const isJsDoc = (node: ts.Node): boolean =>
+  node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode;
+
 function canonicalText(node: ts.Node, source: ts.SourceFile): string {
-  const scanner = ts.createScanner(
-    ts.ScriptTarget.Latest,
-    true,
-    source.languageVariant,
-    node.getText(source),
-  );
   const tokens: { readonly kind: ts.SyntaxKind; readonly text: string }[] = [];
-  const nesting: ('brace' | 'template')[] = [];
-  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
-    if (kind === ts.SyntaxKind.CloseBraceToken && nesting.at(-1) === 'template') {
-      kind = scanner.reScanTemplateToken(false);
-      if (kind === ts.SyntaxKind.TemplateTail) nesting.pop();
-    } else if (kind === ts.SyntaxKind.CloseBraceToken) {
-      nesting.pop();
-    } else if (kind === ts.SyntaxKind.OpenBraceToken) {
-      nesting.push('brace');
-    } else if (kind === ts.SyntaxKind.TemplateHead) {
-      nesting.push('template');
+  const read = (current: ts.Node): void => {
+    if (isJsDoc(current)) return;
+    const children = current.getChildren(source);
+    if (children.length > 0) {
+      children.forEach(read);
+      return;
     }
-    const text =
-      kind === ts.SyntaxKind.StringLiteral || kind === ts.SyntaxKind.NoSubstitutionTemplateLiteral
-        ? JSON.stringify(scanner.getTokenValue())
-        : scanner.getTokenText();
-    const previous = tokens.at(-1);
-    if (previous?.kind === ts.SyntaxKind.CommaToken && closingTokens.has(kind)) tokens.pop();
-    tokens.push({ kind, text });
-  }
+    if (current.kind === ts.SyntaxKind.EndOfFileToken) return;
+    if (closingTokens.has(current.kind) && tokens.at(-1)?.kind === ts.SyntaxKind.CommaToken)
+      tokens.pop();
+    tokens.push({
+      kind: current.kind,
+      text:
+        ts.isStringLiteral(current) || ts.isNoSubstitutionTemplateLiteral(current)
+          ? JSON.stringify(current.text)
+          : current.getText(source),
+    });
+  };
+  read(node);
   return tokens.map(({ text }) => text).join(' ');
 }
 
 function nameOf(node: ts.Node): string | undefined {
-  if (ts.isIdentifier(node) || ts.isStringLiteral(node) || ts.isPrivateIdentifier(node))
-    return node.text;
-  if (ts.isPropertyAccessExpression(node)) return node.name.text;
-  return undefined;
+  return ts.isIdentifier(node) || ts.isStringLiteral(node) || ts.isPrivateIdentifier(node)
+    ? node.text
+    : undefined;
+}
+
+function calleeName(
+  callee: ts.Expression,
+  form: Extract<DeclarationRule, { readonly kind: 'call' }>['callee'],
+): string | undefined {
+  if (ts.isPropertyAccessExpression(callee)) return callee.name.text;
+  return form === 'method-or-function' ? nameOf(callee) : undefined;
 }
 
 function matches(
@@ -176,16 +165,24 @@ function declarationOf(
   rule: DeclarationRule,
   source: ts.SourceFile,
 ): string | undefined {
-  switch (rule.node) {
+  switch (rule.kind) {
     case 'call': {
       if (!ts.isCallExpression(node)) return undefined;
-      const name = nameOf(node.expression);
+      const name = calleeName(node.expression, rule.callee);
       if (!matches(name, rule)) return undefined;
       const given = node.arguments.slice(0, rule.arguments ?? node.arguments.length);
       return `${name}(${given.map((argument) => canonicalText(argument, source)).join(', ')})`;
     }
     case 'constant': {
-      if (!ts.isVariableDeclaration(node) || node.initializer === undefined) return undefined;
+      if (
+        !(
+          ts.isVariableDeclaration(node) ||
+          ts.isPropertyDeclaration(node) ||
+          ts.isEnumMember(node)
+        ) ||
+        node.initializer === undefined
+      )
+        return undefined;
       const name = nameOf(node.name);
       if (!matches(name, rule)) return undefined;
       return `${name} = ${canonicalText(node.initializer, source)}`;
@@ -203,7 +200,7 @@ function declarationOf(
   }
 }
 
-export function interfaceDeclarations({
+function interfaceDeclarations({
   path,
   source,
   declarations,
@@ -213,9 +210,8 @@ export function interfaceDeclarations({
   readonly declarations: readonly DeclarationRule[];
 }): Map<string, number> {
   const counts = new Map<string, number>();
-  const scriptKind = scriptKindOf(path);
-  if (source === undefined || scriptKind === undefined) return counts;
-  const parsed = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, scriptKind);
+  const parsed = source === undefined ? undefined : parseScript(path, source);
+  if (parsed === undefined) return counts;
   const visit = (node: ts.Node): void => {
     for (const rule of declarations) {
       const text = declarationOf(node, rule, parsed);

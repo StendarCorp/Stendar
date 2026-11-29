@@ -45,7 +45,10 @@ const commandsV1 = [
   '',
 ].join('\n');
 
-function repository(register = commandsV1) {
+function repository(
+  register = commandsV1,
+  server = "const STATUS_TOOL = 'stendar_status';\nregisterTool(STATUS_TOOL);\n",
+) {
   const cwd = mkdtempSync(join(tmpdir(), 'stendar-feature-verification-'));
   repositories.push(cwd);
   const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -72,10 +75,7 @@ function repository(register = commandsV1) {
   write('scripts/ci/modules.json', modules(['doctor.read']));
   write('interfaces/cli/src/integration/register.ts', register);
   write('interfaces/cli/src/integration/tests/register.test.ts', "program.command('fixture');\n");
-  write(
-    'ai/mcp/src/server.ts',
-    "const STATUS_TOOL = 'stendar_status';\nregisterTool(STATUS_TOOL);\n",
-  );
+  write('ai/mcp/src/server.ts', server);
   const base = commit();
   const check = (head: string) =>
     runFeatureVerificationCheck({
@@ -177,6 +177,25 @@ describe('feature changes the runtime verifier must cover', () => {
         '};',
         '',
       ].join('\n'),
+    );
+    expect(repo.check(repo.commit())).toMatchObject({ changes: [], failures: [] });
+  });
+
+  it('sees a changed schema bound that follows a regular expression literal', () => {
+    const server = (bound: number) =>
+      `registerTool('stendar_status', { inputSchema: z.string().regex(/https?:\\/\\/,)/).max(${bound}) });\n`;
+    const repo = repository(commandsV1, server(10));
+    repo.write('ai/mcp/src/server.ts', server(99));
+    expect(repo.check(repo.commit()).changes).toEqual([
+      'MCP tool declarations in ai/mcp/src/server.ts',
+    ]);
+  });
+
+  it('passes a plain function call that shares a command method name', () => {
+    const repo = repository();
+    repo.write(
+      'interfaces/cli/src/integration/register.ts',
+      commandsV1.replace('};', "  option('--yaml');\n};"),
     );
     expect(repo.check(repo.commit())).toMatchObject({ changes: [], failures: [] });
   });

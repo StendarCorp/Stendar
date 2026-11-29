@@ -166,9 +166,33 @@ describe('browser', () => {
           "export const note = 'call chromium.launch() with --headless to open one';",
           '// chromium.launch();',
           'export const kind = chromium.name();',
+          "export const isHeadless = (argument: string) => argument === '--headless';",
           '',
         ].join('\n'),
         'apps/page/vitest.config.ts': config("environment: 'node'"),
+      }),
+    );
+
+    expect(checked).toBe(0);
+  });
+
+  it('reads a wide web of shared helpers that never launch a browser once per file rather than once per path', async () => {
+    const layers = 40;
+    const helpers: Record<string, string> = {};
+    for (let layer = 0; layer < layers; layer += 1) {
+      for (const side of ['a', 'b']) {
+        helpers[`apps/page/src/layer-${layer}-${side}.ts`] =
+          layer === layers - 1
+            ? 'export const done = true;\n'
+            : `import './layer-${layer + 1}-a.js';\nimport './layer-${layer + 1}-b.js';\n`;
+      }
+    }
+    const { checked } = await browserTestTimeoutIssues(
+      fixture({
+        'apps/page/package.json': '{"name":"page"}',
+        'apps/page/tests/browser.test.ts': "import '../src/layer-0-a.js';\n",
+        'apps/page/vitest.config.ts': config(bothTimeouts),
+        ...helpers,
       }),
     );
 

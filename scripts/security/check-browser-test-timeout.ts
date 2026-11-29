@@ -2,6 +2,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
+import { parseScript } from '../ci/typescript-source.ts';
 import { fieldOf, textOf } from '../ci/unknown-fields.ts';
 import {
   enumerateWorkspacePackages,
@@ -35,8 +36,6 @@ const browserDrivers = new Set(['playwright', 'playwright-core', 'puppeteer', 'p
 
 const browserTypes = new Set(['chromium', 'firefox', 'webkit', 'puppeteer', 'browserType']);
 
-const scriptSource = /\.[cm]?[jt]sx?$/u;
-
 interface LaunchFacts {
   readonly specifiers: readonly string[];
   readonly launchesDirectly: boolean;
@@ -50,17 +49,16 @@ const literalText = (node: ts.Node | undefined): string | undefined =>
     ? node.text
     : undefined;
 
-const scriptKindOf = (file: string): ts.ScriptKind =>
-  file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+const isArgument = (node: ts.Node): boolean =>
+  ts.isArrayLiteralExpression(node.parent) ||
+  ((ts.isCallExpression(node.parent) || ts.isNewExpression(node.parent)) &&
+    (node.parent.arguments ?? []).some((argument) => argument === node));
+
+const noLaunch: LaunchFacts = { specifiers: [], launchesDirectly: false };
 
 const launchFactsOf = (file: string, source: string): LaunchFacts => {
-  const parsed = ts.createSourceFile(
-    file,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    scriptKindOf(file),
-  );
+  const parsed = parseScript(file, source);
+  if (parsed === undefined) return noLaunch;
   const specifiers: string[] = [];
   let headless = false;
   let namedLaunch = false;
@@ -93,7 +91,7 @@ const launchFactsOf = (file: string, source: string): LaunchFacts => {
       }
     }
     const text = literalText(node);
-    if (text !== undefined && isHeadlessArgument(text)) headless = true;
+    if (text !== undefined && isHeadlessArgument(text) && isArgument(node)) headless = true;
     ts.forEachChild(node, read);
   };
   read(parsed);
@@ -128,18 +126,28 @@ const browserLaunchFinder = (repoRoot: string, trackedFiles: readonly string[]) 
     facts.set(file, read);
     return read;
   };
-  const launches = (file: string, visiting: ReadonlySet<string> = new Set()): boolean => {
-    if (!scriptSource.test(file) || visiting.has(file)) return false;
-    const { specifiers, launchesDirectly } = factsOf(file);
-    if (launchesDirectly) return true;
-    const next = new Set([...visiting, file]);
-    return specifiers.some((specifier) => {
-      const local = resolvedLocal(file, specifier, tracked);
-      return (
-        local !== undefined &&
-        (local === sharedChromeLauncher || (tracked.has(local) && launches(local, next)))
-      );
-    });
+  const launching = new Set<string>();
+  const launches = (file: string): boolean => {
+    const seen = new Set([file]);
+    const pending = [file];
+    for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+      if (launching.has(current)) break;
+      const { specifiers, launchesDirectly } = factsOf(current);
+      if (launchesDirectly) {
+        launching.add(current);
+        break;
+      }
+      for (const specifier of specifiers) {
+        const local = resolvedLocal(current, specifier, tracked);
+        if (local === sharedChromeLauncher && !tracked.has(local)) launching.add(local);
+        if (local === undefined || seen.has(local)) continue;
+        seen.add(local);
+        pending.push(local);
+      }
+    }
+    const found = [...seen].some((reached) => launching.has(reached));
+    if (found) launching.add(file);
+    return found;
   };
   return launches;
 };

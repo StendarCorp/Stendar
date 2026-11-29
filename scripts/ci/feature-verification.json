@@ -11,7 +11,8 @@
       "moduleIds": ["cli-integration", "package-cli"],
       "declarations": [
         {
-          "node": "call",
+          "kind": "call",
+          "callee": "method",
           "names": ["command", "option", "requiredOption", "argument", "alias"]
         }
       ]
@@ -21,16 +22,17 @@
       "moduleIds": ["package-mcp"],
       "declarations": [
         {
-          "node": "call",
+          "kind": "call",
+          "callee": "method-or-function",
           "names": ["registerTool"],
           "arguments": 1
         },
         {
-          "node": "constant",
+          "kind": "constant",
           "suffixes": ["_TOOL"]
         },
         {
-          "node": "property",
+          "kind": "property",
           "names": ["inputSchema", "outputSchema"],
           "suffixes": ["Hint"]
         }
