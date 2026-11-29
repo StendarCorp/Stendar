@@ -1,0 +1,172 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
+
+interface DeclarationRange {
+  readonly path: string;
+  readonly from: string | undefined;
+  readonly before: string | undefined;
+}
+
+type MutateTarget = string | DeclarationRange;
+
+interface MutationSlice {
+  readonly mutate: readonly [MutateTarget, ...MutateTarget[]];
+  readonly tests: readonly [string, ...string[]];
+  readonly testsInstrumentationBreaks: readonly string[];
+  readonly sourcePackages: readonly string[];
+  readonly dryRunMinutes: number;
+}
+
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+
+const declaredName = (statement: ts.Statement): string | undefined => {
+  if (ts.isVariableStatement(statement)) {
+    const [declaration] = statement.declarationList.declarations;
+    return declaration !== undefined && ts.isIdentifier(declaration.name)
+      ? declaration.name.text
+      : undefined;
+  }
+  return (ts.isFunctionDeclaration(statement) ||
+    ts.isClassDeclaration(statement) ||
+    ts.isInterfaceDeclaration(statement) ||
+    ts.isTypeAliasDeclaration(statement)) &&
+    statement.name !== undefined
+    ? statement.name.text
+    : undefined;
+};
+
+const lineRange = (range: DeclarationRange): string => {
+  const file = ts.createSourceFile(
+    range.path,
+    readFileSync(`${root}${range.path}`, 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const lineOf = (position: number): number =>
+    file.getLineAndCharacterOfPosition(position).line + 1;
+  const startOf = (name: string): number => {
+    const statement = file.statements.find((candidate) => declaredName(candidate) === name);
+    if (statement === undefined) {
+      throw new Error(
+        `${range.path} has no top-level declaration named ${name}; move the mutation slice boundary to one it has`,
+      );
+    }
+    return lineOf(statement.getStart(file));
+  };
+  const first = range.from === undefined ? 1 : startOf(range.from);
+  const last = range.before === undefined ? lineOf(file.end) : startOf(range.before) - 1;
+  return `${range.path}:${String(first)}-${String(last)}`;
+};
+
+export const mutatePattern = (target: MutateTarget): string =>
+  typeof target === 'string' ? target : lineRange(target);
+
+const secretInput = 'interfaces/cli/src/integration/secret-input.ts';
+
+const secretInputBoundaries = [
+  'inlineValueOutsideCommandOptions',
+  'rejectsSecretChannel',
+  'tracksOpenDescriptors',
+  'ReadFileDescriptor',
+  'EchoLayout',
+] as const;
+
+const cliSlice = (mutate: MutationSlice['mutate']): MutationSlice => ({
+  mutate,
+  tests: ['interfaces/cli/tests/*.test.ts'],
+  testsInstrumentationBreaks: [
+    'interfaces/cli/tests/acceptance-proof.test.ts',
+    'interfaces/cli/tests/consent-prompt-guard.test.ts',
+    'interfaces/cli/tests/held-process-lock.test.ts',
+    'interfaces/cli/tests/outcome-unknown-type-contract.test.ts',
+    'interfaces/cli/tests/proposal-approval-proof.test.ts',
+    'interfaces/cli/tests/real-terminal-proofs.test.ts',
+    'interfaces/cli/tests/terms-text-types.test.ts',
+  ],
+  sourcePackages: [],
+  dryRunMinutes: 60,
+});
+
+const secretInputSlices = [undefined, ...secretInputBoundaries].map(
+  (from, index): readonly [string, MutationSlice] => [
+    `cli-secret-input-${String(index + 1)}`,
+    cliSlice([{ path: secretInput, from, before: secretInputBoundaries[index] }]),
+  ],
+);
+
+export const mutationSlices: ReadonlyMap<string, MutationSlice> = new Map([
+  [
+    'kernel',
+    {
+      mutate: [
+        'control/src/authority/policy/index.ts',
+        'control/src/authority/reservations/index.ts',
+        'control/src/authority/reservations/assembly.ts',
+        'control/src/authority/capability-controls/index.ts',
+      ],
+      tests: [
+        'control/tests/authority-policy-evaluator.test.ts',
+        'control/tests/authority-capability-controls.test.ts',
+        'control/tests/authority-policy-properties.test.ts',
+        'control/tests/authority-reservation-properties.test.ts',
+        'apps/local-runtime/tests/redesign/authority-reservations.test.ts',
+        'apps/local-runtime/tests/redesign/authority-capability-controls.test.ts',
+        'apps/local-runtime/tests/redesign/authority-financial-operations.test.ts',
+        'apps/local-runtime/tests/redesign/authority-standing-authorizations.test.ts',
+        'apps/local-runtime/tests/redesign/control-change-capability-controls.test.ts',
+        'apps/local-runtime/tests/redesign/coordination-*.test.ts',
+      ],
+      testsInstrumentationBreaks: [],
+      sourcePackages: ['control'],
+      dryRunMinutes: 5,
+    },
+  ],
+  [
+    'cli-consent-views',
+    cliSlice([
+      'interfaces/cli/src/integration/consent-prompt.ts',
+      'interfaces/cli/src/integration/curated-request-terms.ts',
+      'interfaces/cli/src/integration/proposal-terms.ts',
+      'interfaces/cli/src/integration/terminal-terms.ts',
+      'interfaces/cli/src/integration/terms-confirmation.ts',
+    ]),
+  ],
+  ...secretInputSlices,
+  [
+    'listener',
+    {
+      mutate: ['apps/local-runtime/src/adapters/client-protocol-listener.ts'],
+      tests: ['apps/local-runtime/tests/redesign/client-protocol-listener*.test.ts'],
+      testsInstrumentationBreaks: [],
+      sourcePackages: [],
+      dryRunMinutes: 5,
+    },
+  ],
+  [
+    'exchange-evidence',
+    {
+      mutate: ['features/exchange/src/binding.ts', 'features/exchange/src/interpretation.ts'],
+      tests: ['features/exchange/tests/*.test.ts'],
+      testsInstrumentationBreaks: ['features/exchange/tests/contract-entrypoints.test.ts'],
+      sourcePackages: ['control', 'features/exchange'],
+      dryRunMinutes: 5,
+    },
+  ],
+]);
+
+export const sliceSetting = 'STENDAR_MUTATION_SLICE';
+
+export const selectedMutationSlice = (): {
+  readonly name: string;
+  readonly slice: MutationSlice;
+} => {
+  const name = process.env[sliceSetting];
+  const slice = name === undefined ? undefined : mutationSlices.get(name);
+  if (name === undefined || slice === undefined) {
+    throw new Error(
+      `${sliceSetting} must name a mutation slice: ${[...mutationSlices.keys()].join(', ')}`,
+    );
+  }
+  return { name, slice };
+};

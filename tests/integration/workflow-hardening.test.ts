@@ -8,6 +8,8 @@ import { assert, describe, expect, it } from 'vitest';
 
 import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
 import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/repository-facts.ts';
+import { budgetShare } from '../../scripts/ci/job-time-budget.ts';
+import { mutatePattern, mutationSlices, sliceSetting } from '../../scripts/ci/mutation/slices.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
 import { matching } from '../matchers.js';
 
@@ -543,18 +545,86 @@ describe('workflow security and required CI contracts', () => {
     }
   });
 
-  it('runs the mutation baseline weekly and by dispatch in its own workflow, never in CI, within fifteen minutes', () => {
-    const mutation = load(workflow('mutation.yml')) as {
-      on: Record<string, unknown>;
-      jobs: Record<string, { steps: WorkflowStep[] }>;
-    };
-    const steps = mutation.jobs['mutation-baseline']!.steps;
-    const run = steps.find((step) => step.run === 'corepack pnpm mutation:baseline');
+  it('runs every mutation slice weekly and by dispatch in its own workflow, never in CI, with its run and setup inside the job time budget', () => {
+    const setupMinutes = 10;
+    const step = Schema.Struct({
+      run: Schema.optional(Schema.String),
+      env: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+      'timeout-minutes': Schema.optional(Schema.Union([Schema.Number, Schema.String])),
+    });
+    const mutation = Schema.decodeUnknownSync(
+      Schema.Struct({
+        on: Schema.Record(Schema.String, Schema.Unknown),
+        jobs: Schema.Struct({
+          'mutation-baseline': Schema.Struct({
+            strategy: Schema.Struct({
+              matrix: Schema.Struct({
+                include: Schema.Array(
+                  Schema.Struct({
+                    slice: Schema.String,
+                    'run-minutes': Schema.Number,
+                    'job-minutes': Schema.Number,
+                  }),
+                ),
+              }),
+            }),
+            steps: Schema.Array(step),
+          }),
+        }),
+      }),
+      { onExcessProperty: 'preserve' },
+    )(load(workflow('mutation.yml')));
+    const job = mutation.jobs['mutation-baseline'];
+    const run = job.steps.find((candidate) => candidate.run === 'corepack pnpm mutation:baseline');
+    const slices = job.strategy.matrix.include;
 
     expect(Object.keys(mutation.on).sort()).toEqual(['schedule', 'workflow_dispatch']);
     expect(mutation.on.schedule).toEqual([{ cron: '41 4 * * 1' }]);
-    expect(run?.['timeout-minutes']).toBe(15);
+    expect(slices.map((entry) => entry.slice).sort()).toEqual([...mutationSlices.keys()].sort());
+    expect(
+      slices.filter(
+        (entry) =>
+          !(
+            entry['run-minutes'] > 0 &&
+            entry['run-minutes'] + setupMinutes <= entry['job-minutes'] * budgetShare
+          ),
+      ),
+    ).toEqual([]);
+    expect(run?.env?.[sliceSetting]).toBe('${{ matrix.slice }}');
+    expect(run?.['timeout-minutes']).toBe('${{ matrix.run-minutes }}');
     expect(workflow('ci.yml')).not.toContain('mutation:baseline');
+  });
+
+  it('splits a mutated file across slices into line ranges that cover it once, from its first line to its last, and never also mutates it whole', () => {
+    const targets = [...mutationSlices.values()].flatMap((slice) => slice.mutate);
+    const splitPaths = new Set(
+      targets.flatMap((target) => (typeof target === 'string' ? [] : [target.path])),
+    );
+    const ranges = targets.flatMap((target) => {
+      if (typeof target === 'string') return [];
+      const range = /^(?<path>.+):(?<first>\d+)-(?<last>\d+)$/u.exec(mutatePattern(target))?.groups;
+      return [{ path: range?.path, first: Number(range?.first), last: Number(range?.last) }];
+    });
+
+    expect(splitPaths.size).toBeGreaterThan(0);
+    expect(
+      targets.filter((target) => typeof target === 'string' && splitPaths.has(target)),
+    ).toEqual([]);
+    for (const path of splitPaths) {
+      const lineCount = readFileSync(join(root, path), 'utf8').split('\n').length;
+      const ordered = ranges
+        .filter((range) => range.path === path)
+        .toSorted((left, right) => left.first - right.first);
+      expect(
+        ordered.map(({ first, last }, index) => ({
+          first,
+          last,
+          follows: index === 0 ? first === 1 : first === ordered[index - 1]!.last + 1,
+        })),
+        path,
+      ).toEqual(ordered.map(({ first, last }) => ({ first, last, follows: true })));
+      expect(ordered.at(-1)?.last, path).toBe(lineCount);
+    }
   });
 
   it('measures the performance budgets daily and by dispatch in its own workflow, never in CI, keeps only the measurements, the redacted summary and the history, and saves the history only from main', () => {

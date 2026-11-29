@@ -2,43 +2,36 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Schema } from 'effect';
 import { configDefaults, defineConfig } from 'vitest/config';
+import { selectedMutationSlice } from './slices.ts';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
-const controlManifestSchema = Schema.Struct({
+const manifestSchema = Schema.Struct({
+  name: Schema.String,
   exports: Schema.Record(Schema.String, Schema.Struct({ import: Schema.String })),
 });
-const controlManifest = Schema.decodeUnknownSync(controlManifestSchema)(
-  JSON.parse(readFileSync(`${root}control/package.json`, 'utf8')),
-);
 
-const controlSource = (target: { readonly import: string }): string =>
-  `${root}control/${target.import.replace(/^\.\/dist\//u, 'src/').replace(/\.js$/u, '.ts')}`;
+const sourceAliases = (packageDirectory: string) => {
+  const manifest = Schema.decodeUnknownSync(manifestSchema)(
+    JSON.parse(readFileSync(`${root}${packageDirectory}/package.json`, 'utf8')),
+  );
+  return Object.entries(manifest.exports).map(([subpath, target]) => ({
+    find: new RegExp(`^${manifest.name}${subpath.slice(1)}$`, 'u'),
+    replacement: `${root}${packageDirectory}/${target.import.replace(/^\.\/dist\//u, 'src/').replace(/\.js$/u, '.ts')}`,
+  }));
+};
+
+const { slice } = selectedMutationSlice();
 
 export default defineConfig({
   root,
-  resolve: {
-    alias: Object.entries(controlManifest.exports).map(([subpath, target]) => ({
-      find: new RegExp(`^@stendar/control${subpath.slice(1)}$`, 'u'),
-      replacement: controlSource(target),
-    })),
-  },
+  resolve: { alias: slice.sourcePackages.flatMap(sourceAliases) },
   test: {
     globals: false,
     environment: 'node',
+    env: { TZ: 'UTC' },
     testTimeout: 30000,
     hookTimeout: 30000,
-    include: [
-      'control/tests/authority-policy-evaluator.test.ts',
-      'control/tests/authority-capability-controls.test.ts',
-      'control/tests/authority-policy-properties.test.ts',
-      'control/tests/authority-reservation-properties.test.ts',
-      'apps/local-runtime/tests/redesign/authority-reservations.test.ts',
-      'apps/local-runtime/tests/redesign/authority-capability-controls.test.ts',
-      'apps/local-runtime/tests/redesign/authority-financial-operations.test.ts',
-      'apps/local-runtime/tests/redesign/authority-standing-authorizations.test.ts',
-      'apps/local-runtime/tests/redesign/control-change-capability-controls.test.ts',
-      'apps/local-runtime/tests/redesign/coordination-*.test.ts',
-    ],
-    exclude: [...configDefaults.exclude, '**/*.e2e.test.ts'],
+    include: [...slice.tests],
+    exclude: [...configDefaults.exclude, '**/*.e2e.test.ts', ...slice.testsInstrumentationBreaks],
   },
 });
