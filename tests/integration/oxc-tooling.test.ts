@@ -535,6 +535,48 @@ describe('integration: runtime test syntax through root lint', () => {
     );
     expect(result.status, result.output).toBe(0);
   });
+
+  it.each([
+    ['a default import', `import ts from 'typescript';`, `ts.createProgram(roots, {})`],
+    ['a namespace import', `import * as ts from 'typescript';`, `ts.createProgram(roots, {})`],
+    ['a named import', `import { createProgram } from 'typescript';`, `createProgram(roots, {})`],
+    [
+      'an alias',
+      `import ts from 'typescript';\nconst build = ts.createProgram;`,
+      `build(roots, {})`,
+    ],
+    [
+      'a helper in the same file',
+      `import ts from 'typescript';\nconst program = () => ts.createProgram(roots, {});\nfunction checked() { return program().getTypeChecker(); }`,
+      `checked()`,
+    ],
+  ])('rejects a TypeScript program built inside a test through %s', (_name, imports, build) => {
+    const result = lintRuntimeFixture(
+      `import { it, expect } from 'vitest';\n${imports}\nconst roots = JSON.parse('["a.ts"]');\nit('reads the program', () => { expect(${build}).toBeTruthy(); });\n`,
+    );
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain('compiler-program-once');
+  });
+
+  it.each([
+    [
+      'a program built at module scope',
+      `const built = ts.createProgram(roots, {});\ndescribe('the program', () => { it('reads it', () => { expect(built.getRootFileNames()).toEqual(roots); }); });`,
+    ],
+    [
+      'a program built in a describe body',
+      `describe('the program', () => { const built = ts.createProgram(roots, {}); it('reads it', () => { expect(built.getRootFileNames()).toEqual(roots); }); });`,
+    ],
+    [
+      'a createProgram method of another object',
+      `const compiler = { version: ts.version, createProgram: (names) => names };\ndescribe('the compiler', () => { it('reads the names', () => { expect(compiler.createProgram(roots)).toEqual(roots); }); });`,
+    ],
+  ])('does not flag %s', (_name, body) => {
+    const result = lintRuntimeFixture(
+      `import { describe, it, expect } from 'vitest';\nimport ts from 'typescript';\nconst roots = JSON.parse('["a.ts"]');\n${body}\n`,
+    );
+    expect(result.status, result.output).toBe(0);
+  });
 });
 
 describe('integration: control imports through root lint', () => {

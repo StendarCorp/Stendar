@@ -1,5 +1,5 @@
 import { dirname, resolve } from 'node:path';
-import type { Context, Node, NodeOf, Plugin, SourceCode } from './plugin-api.ts';
+import type { Context, Definition, Node, NodeOf, Plugin, SourceCode } from './plugin-api.ts';
 import { binding, nameOrValue } from './scope-binding.ts';
 
 const applicabilityModule = resolve(import.meta.dirname, '../../tests/applicability');
@@ -483,6 +483,69 @@ function perRowRegion(node: Node, sourceCode: SourceCode): Node | undefined {
   return undefined;
 }
 
+const fromTypescript = (definition: Definition): boolean =>
+  definition.type === 'ImportBinding' &&
+  definition.parent?.type === 'ImportDeclaration' &&
+  definition.parent.source.value === 'typescript';
+
+function createProgramReference(
+  callee: Node,
+  sourceCode: SourceCode,
+  visited: Set<Node> = new Set(),
+): boolean {
+  if (visited.has(callee)) return false;
+  visited.add(callee);
+  if (callee.type === 'Identifier') {
+    const definition = binding(callee, sourceCode)?.defs[0];
+    if (definition === undefined) return false;
+    if (fromTypescript(definition)) return importedName(definition.node) === 'createProgram';
+    if (definition.type !== 'Variable' || definition.node.type !== 'VariableDeclarator')
+      return false;
+    const init = definition.node.init;
+    return (
+      (init?.type === 'Identifier' || init?.type === 'MemberExpression') &&
+      createProgramReference(init, sourceCode, visited)
+    );
+  }
+  if (callee.type !== 'MemberExpression' || callee.object.type !== 'Identifier') return false;
+  const definition = binding(callee.object, sourceCode)?.defs[0];
+  return (
+    definition !== undefined &&
+    fromTypescript(definition) &&
+    definition.node.type !== 'ImportSpecifier' &&
+    memberName(callee) === 'createProgram'
+  );
+}
+
+function programBuildingFunctions(
+  calls: readonly NodeOf<'CallExpression'>[],
+  sourceCode: SourceCode,
+): ReadonlySet<FunctionNode> {
+  const builders = new Set<FunctionNode>();
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const call of calls) {
+      const owner = enclosingFunction(call);
+      if (!owner || builders.has(owner)) continue;
+      if (
+        createProgramReference(call.callee, sourceCode) ||
+        builtBy(builders, calledFunction(call.callee, sourceCode))
+      ) {
+        builders.add(owner);
+        grew = true;
+      }
+    }
+  }
+  return builders;
+}
+
+function insideTest(node: Node, sourceCode: SourceCode): boolean {
+  for (let current = node.parent; current; current = current.parent)
+    if (testCallback(current, sourceCode)) return true;
+  return false;
+}
+
 const plugin: Plugin = {
   meta: { name: 'test-policy' },
   rules: {
@@ -516,6 +579,36 @@ const plugin: Plugin = {
               for (const argument of call.arguments)
                 if (builtBy(builders, calledFunction(argument, sourceCode)))
                   context.report({ node: argument, messageId: 'perRow' });
+            }
+          },
+        };
+      },
+    },
+    'compiler-program-once': {
+      meta: {
+        type: 'problem',
+        schema: [],
+        messages: {
+          inTest:
+            "Found a TypeScript createProgram call inside a test, directly or through a function in this file. Building the program counts against the test's time limit, and coverage slows the compiler several times over. Build the program once at module scope, where only collection waits for it, and read every test from it. A suppression comment is not the fix.",
+        },
+      },
+      create(context) {
+        const calls: NodeOf<'CallExpression'>[] = [];
+        return {
+          CallExpression(node) {
+            calls.push(node);
+          },
+          'Program:exit'() {
+            const { sourceCode } = context;
+            const builders = programBuildingFunctions(calls, sourceCode);
+            for (const call of calls) {
+              if (!insideTest(call, sourceCode)) continue;
+              if (
+                createProgramReference(call.callee, sourceCode) ||
+                builtBy(builders, calledFunction(call.callee, sourceCode))
+              )
+                context.report({ node: call, messageId: 'inTest' });
             }
           },
         };
