@@ -8,7 +8,8 @@ import { assert, describe, expect, it } from 'vitest';
 
 import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
 import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/repository-facts.ts';
-import { mutationSlices } from '../../scripts/ci/mutation/slices.ts';
+import { budgetShare } from '../../scripts/ci/job-time-budget.ts';
+import { mutatePattern, mutationSlices } from '../../scripts/ci/mutation/slices.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
 import { matching } from '../matchers.js';
 
@@ -544,7 +545,8 @@ describe('workflow security and required CI contracts', () => {
     }
   });
 
-  it('runs every mutation slice weekly and by dispatch in its own workflow, never in CI, each inside a step limit below its job limit', () => {
+  it('runs every mutation slice weekly and by dispatch in its own workflow, never in CI, with its run and setup inside the job time budget', () => {
+    const setupMinutes = 10;
     const mutation = load(workflow('mutation.yml')) as {
       on: Record<string, unknown>;
       jobs: Record<
@@ -565,15 +567,48 @@ describe('workflow security and required CI contracts', () => {
 
     expect(Object.keys(mutation.on).sort()).toEqual(['schedule', 'workflow_dispatch']);
     expect(mutation.on.schedule).toEqual([{ cron: '41 4 * * 1' }]);
-    expect(slices.map((entry) => entry.slice).sort()).toEqual(Object.keys(mutationSlices).sort());
+    expect(slices.map((entry) => entry.slice).sort()).toEqual([...mutationSlices.keys()].sort());
     expect(
       slices.filter(
-        (entry) => !(entry['run-minutes'] > 0 && entry['run-minutes'] < entry['job-minutes']),
+        (entry) =>
+          !(
+            entry['run-minutes'] > 0 &&
+            entry['run-minutes'] + setupMinutes <= entry['job-minutes'] * budgetShare
+          ),
       ),
     ).toEqual([]);
     expect(run?.env?.STENDAR_MUTATION_SLICE).toBe('${{ matrix.slice }}');
     expect(String(run?.['timeout-minutes'])).toBe('${{ matrix.run-minutes }}');
     expect(workflow('ci.yml')).not.toContain('mutation:baseline');
+  });
+
+  it('splits a mutated file across slices into line ranges that cover it once, from its first line to its last', () => {
+    const ranges = new Map<string, { first: number; last: number }[]>();
+    for (const slice of mutationSlices.values()) {
+      for (const pattern of slice.mutate.map(mutatePattern)) {
+        const range = /^(?<path>.+):(?<first>\d+)-(?<last>\d+)$/u.exec(pattern)?.groups;
+        if (range?.path === undefined) continue;
+        ranges.set(range.path, [
+          ...(ranges.get(range.path) ?? []),
+          { first: Number(range.first), last: Number(range.last) },
+        ]);
+      }
+    }
+
+    expect([...ranges.keys()]).toEqual(['interfaces/cli/src/integration/secret-input.ts']);
+    for (const [path, parts] of ranges) {
+      const lineCount = readFileSync(join(root, path), 'utf8').split('\n').length;
+      const ordered = parts.toSorted((left, right) => left.first - right.first);
+      expect(
+        ordered.map(({ first, last }, index) => ({
+          first,
+          last,
+          follows: index === 0 ? first === 1 : first === ordered[index - 1]!.last + 1,
+        })),
+        path,
+      ).toEqual(ordered.map(({ first, last }) => ({ first, last, follows: true })));
+      expect(ordered.at(-1)?.last, path).toBe(lineCount);
+    }
   });
 
   it('measures the performance budgets daily and by dispatch in its own workflow, never in CI, keeps only the measurements, the redacted summary and the history, and saves the history only from main', () => {

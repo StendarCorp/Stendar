@@ -1,7 +1,7 @@
 import { pathToFileURL } from 'node:url';
 
 export const startVariable = 'STENDAR_JOB_STARTED_AT';
-const budgetShare = 0.8;
+export const budgetShare = 0.8;
 
 export interface JobTimeVerdict {
   readonly withinBudget: boolean;

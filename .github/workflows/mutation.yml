@@ -26,28 +26,34 @@ jobs:
         include:
           - slice: kernel
             run-minutes: 15
-            job-minutes: 30
+            job-minutes: 35
           - slice: exchange-evidence
             run-minutes: 15
-            job-minutes: 30
+            job-minutes: 35
           - slice: listener
             run-minutes: 120
-            job-minutes: 140
+            job-minutes: 165
           - slice: cli-consent-views
-            run-minutes: 150
-            job-minutes: 180
+            run-minutes: 120
+            job-minutes: 165
           - slice: cli-secret-input-1
-            run-minutes: 300
-            job-minutes: 330
+            run-minutes: 270
+            job-minutes: 350
           - slice: cli-secret-input-2
-            run-minutes: 300
-            job-minutes: 330
+            run-minutes: 270
+            job-minutes: 350
           - slice: cli-secret-input-3
-            run-minutes: 300
-            job-minutes: 330
+            run-minutes: 270
+            job-minutes: 350
           - slice: cli-secret-input-4
-            run-minutes: 300
-            job-minutes: 330
+            run-minutes: 270
+            job-minutes: 350
+          - slice: cli-secret-input-5
+            run-minutes: 270
+            job-minutes: 350
+          - slice: cli-secret-input-6
+            run-minutes: 270
+            job-minutes: 350
     steps:
       - name: Start the job clock
         run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"

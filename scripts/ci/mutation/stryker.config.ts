@@ -1,4 +1,4 @@
-import { selectedMutationSlice } from './slices.ts';
+import { mutatePattern, selectedMutationSlice } from './slices.ts';
 
 const { name, slice } = selectedMutationSlice();
 const reportDirectory = process.env.STENDAR_MUTATION_REPORT_DIR ?? `reports/mutation/${name}`;
@@ -11,7 +11,7 @@ export default {
     pool: 'forks',
     related: false,
   },
-  mutate: [...slice.mutate],
+  mutate: slice.mutate.map(mutatePattern),
   ignorePatterns: ['/archive', '/docs', '/reports', '/.turbo', '/.claude/skills'],
   coverageAnalysis: 'perTest',
   ignoreStatic: true,
