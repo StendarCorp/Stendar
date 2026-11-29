@@ -19,7 +19,8 @@
     { "name": "dependency-policy", "specifier": "./scripts/lint/dependency-policy.ts" },
     { "name": "effect-promise-policy", "specifier": "./scripts/lint/effect-promise-policy.ts" },
     { "name": "effect-generator-policy", "specifier": "./scripts/lint/effect-generator-policy.ts" },
-    { "name": "shell-command-policy", "specifier": "./scripts/lint/shell-command-policy.ts" }
+    { "name": "shell-command-policy", "specifier": "./scripts/lint/shell-command-policy.ts" },
+    { "name": "launch-policy", "specifier": "./scripts/lint/launch-policy.ts" }
   ],
   "env": {
     "builtin": true,
@@ -588,6 +589,7 @@
     {
       "files": ["**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
+        "launch-policy/package-bin": "error",
         "shell-command-policy/one-quoting-helper": [
           "error",
           {
