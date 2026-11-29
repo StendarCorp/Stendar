@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import {
   recordProcess,
@@ -11,11 +12,12 @@ export interface RunningProcess {
   readonly recorded: RecordedProcess;
 }
 
-export const runningProcess = (): RunningProcess => {
+export const runningProcess = async (): Promise<RunningProcess> => {
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1_000_000)'], {
     stdio: 'ignore',
   });
-  if (child.pid === undefined) throw new Error('the test process did not start');
+  await once(child, 'spawn');
+  if (child.pid === undefined) throw new Error('the test process started without a pid');
   const recorded = recordProcess(child.pid);
   if (recorded === undefined) {
     child.kill('SIGKILL');
@@ -25,7 +27,7 @@ export const runningProcess = (): RunningProcess => {
 };
 
 export const exitedProcess = async (): Promise<RecordedProcess> => {
-  const { child, recorded } = runningProcess();
+  const { child, recorded } = await runningProcess();
   await stopChild(child, { signal: 'SIGKILL' });
   return recorded;
 };

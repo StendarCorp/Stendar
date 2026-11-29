@@ -44,8 +44,8 @@ afterEach(() => {
     rmSync(directory, { recursive: true, force: true });
 });
 
-const runningHolder = (): RecordedProcess => {
-  const { child, recorded } = runningProcess();
+const runningHolder = async (): Promise<RecordedProcess> => {
+  const { child, recorded } = await runningProcess();
   holders.push(child);
   return recorded;
 };
@@ -250,9 +250,9 @@ describe('local disclosure diagnostics file', () => {
     expect(readdirSync(directory)).toEqual([path.basename(disclosureDiagnosticsPath(directory))]);
   });
 
-  it('lets an append proceed past a lock whose holder pid now names another running process that started at a different time', () => {
+  it('lets an append proceed past a lock whose holder pid now names another running process that started at a different time', async () => {
     const directory = stateDirectory();
-    const { pid, startTime } = runningHolder();
+    const { pid, startTime } = await runningHolder();
     plantLock(directory, { pid, startTime: `${startTime}1` });
 
     appendDisclosureDiagnostic({ stateDirectory: directory, diagnostic: recorded(1) });
@@ -272,10 +272,10 @@ describe('local disclosure diagnostics file', () => {
 
   it.each(['append', 'clear'] as const)(
     'fails %s with DIAGNOSTICS_LOCK_HELD while a running process holds the lock and leaves the files untouched',
-    (operation) => {
+    async (operation) => {
       const directory = stateDirectory();
       appendDisclosureDiagnostic({ stateDirectory: directory, diagnostic: recorded(1) });
-      const held = plantLock(directory, runningHolder());
+      const held = plantLock(directory, await runningHolder());
 
       expect(() => operations[operation](directory)).toThrow(
         matching.objectContaining({ code: 'DIAGNOSTICS_LOCK_HELD' }),
@@ -304,7 +304,7 @@ describe('local disclosure diagnostics file', () => {
   it('fails an append with DIAGNOSTICS_LOCK_HELD and leaves an abandoned lock alone while a running process is reclaiming it', async () => {
     const directory = stateDirectory();
     const abandoned = plantLock(directory, await exitedProcess());
-    plantLock(directory, runningHolder(), '.reclaim');
+    plantLock(directory, await runningHolder(), '.reclaim');
 
     expect(() =>
       appendDisclosureDiagnostic({ stateDirectory: directory, diagnostic: recorded(1) }),
