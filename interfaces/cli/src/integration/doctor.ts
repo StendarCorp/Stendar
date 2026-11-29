@@ -17,7 +17,10 @@ import {
   type DoctorPartObservation,
   type DoctorStep,
 } from '@stendar/control/doctor';
-import { RELAY_STATUS_READ_OPERATION } from '@stendar/control/authority/messaging';
+import {
+  RELAY_STATUS_READ_OPERATION,
+  type RelayEndpoint,
+} from '@stendar/control/authority/messaging';
 import { relayStatusReadContract } from '@stendar/control/authority/messaging/operations';
 import { SYSTEM_INSTALLATION, type InstallationLayout } from '@stendar/control/lifecycle';
 import { generatedRequestId, integrationExitCodes, type IntegrationRuntime } from './execute.js';
@@ -468,10 +471,13 @@ const phonePageCause: Readonly<Record<PhonePageCheck['kind'], string>> = {
   unreachable: 'phone_page_unreachable',
 };
 
-const phonePageObservation = (check: PhonePageCheck): DoctorPartObservation => ({
+const phonePageObservation = (
+  check: PhonePageCheck,
+  endpointKind: RelayEndpoint['kind'],
+): DoctorPartObservation => ({
   cause: phonePageCause[check.kind],
   state: check.kind,
-  subjectLabel: check.page,
+  subjectLabel: endpointKind,
 });
 
 interface HostCheckContext {
@@ -758,7 +764,7 @@ export type DaemonParts =
   | { readonly kind: 'unread' };
 
 type RelayAddress =
-  | { readonly kind: 'on'; readonly url: string }
+  | { readonly kind: 'on'; readonly url: string; readonly endpointKind: RelayEndpoint['kind'] }
   | { readonly kind: 'off' }
   | { readonly kind: 'unread' };
 
@@ -774,7 +780,11 @@ const relayAddressOf = (read: unknown): RelayAddress => {
   const status = relayStatusReadContract.output.safeParse(read);
   if (!status.success) return unreadRelay;
   return status.data.relay.state === 'enabled'
-    ? { kind: 'on', url: status.data.relay.endpoint.url }
+    ? {
+        kind: 'on',
+        url: status.data.relay.endpoint.url,
+        endpointKind: status.data.relay.endpoint.kind,
+      }
     : { kind: 'off' };
 };
 
@@ -980,6 +990,7 @@ export const registerDoctorCommand = (
                     expected: runtime.expectedPhonePage ?? { kind: 'none' },
                     fetchFile: runtime.fetchPageFile ?? fetchPageFile,
                   }),
+                  relay.endpointKind,
                 ),
               ),
             ];

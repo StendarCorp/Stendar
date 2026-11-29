@@ -10,6 +10,8 @@ import {
 } from '../contracts/operation-contract.js';
 import {
   DOCTOR_AGENT_FINAL_LINE,
+  DOCTOR_PART_STATE_PATTERN,
+  DOCTOR_PART_SUBJECT_MAXIMUM_LENGTH,
   doctorRowsByCause,
   renderDoctorPart,
   type DoctorCauseRow,
@@ -38,9 +40,13 @@ const partSchema = (rows: readonly DoctorCauseRow[]) => {
           z
             .object({
               kind: z.literal(kind),
-              subjectId: z.string().min(1).max(128).exactOptional(),
-              subjectLabel: z.string().min(1).max(128).exactOptional(),
-              state: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/),
+              subjectId: z.string().min(1).max(DOCTOR_PART_SUBJECT_MAXIMUM_LENGTH).exactOptional(),
+              subjectLabel: z
+                .string()
+                .min(1)
+                .max(DOCTOR_PART_SUBJECT_MAXIMUM_LENGTH)
+                .exactOptional(),
+              state: z.string().regex(DOCTOR_PART_STATE_PATTERN),
               cause: z.enum(declared),
               needsAction: z.boolean(),
               count: z.number().int().nonnegative().exactOptional(),

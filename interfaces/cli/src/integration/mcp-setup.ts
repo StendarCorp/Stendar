@@ -4,6 +4,8 @@ import {
 } from '@stendar/client-protocol/installation';
 import path from 'node:path';
 import type { Command } from 'commander';
+import { RELAY_STATUS_READ_OPERATION } from '@stendar/control/authority/messaging';
+import { relayStatusReadContract } from '@stendar/control/authority/messaging/operations';
 import {
   ACTIONS_APPROVE_ON_CARD_SCOPE,
   offHostApprovalRouteExists,
@@ -642,6 +644,26 @@ const readList = (
     {},
   ).pipe(Effect.orElseSucceed(() => undefined));
 
+type RelayRead = 'enabled' | 'disabled' | 'unread';
+
+const relayReadOf = (result: unknown): RelayRead => {
+  const status = relayStatusReadContract.output.safeParse(result);
+  if (!status.success) return 'unread';
+  return status.data.relay.state;
+};
+
+const readRelay = (connection: CuratedConnection): Effect.Effect<RelayRead> =>
+  changeState(
+    connection,
+    {
+      succeeded: (result: unknown) => Effect.succeed(relayReadOf(result)),
+      refused: () => Effect.succeed<RelayRead>('unread'),
+      outcomeUnknown: () => Effect.succeed<RelayRead>('unread'),
+    },
+    RELAY_STATUS_READ_OPERATION,
+    {},
+  ).pipe(Effect.orElseSucceed((): RelayRead => 'unread'));
+
 const routeCredential = (value: unknown): ApprovalRouteCredential | undefined => {
   const source = record(value);
   const expiresAt = text(source?.expiresAt);
@@ -707,7 +729,16 @@ const offHostRouteOf = (
       routeChannel,
     );
     if (credentials === undefined || channels === undefined) return 'unknown';
-    return offHostApprovalRouteExists({ credentials, channels, nowMilliseconds: runtime.now() })
+    const relay = channels.some((channel) => channel.channelKind === 'paired-phone')
+      ? yield* readRelay(runtime.connection)
+      : 'disabled';
+    if (relay === 'unread') return 'unknown';
+    return offHostApprovalRouteExists({
+      credentials,
+      channels,
+      relayEnabled: relay === 'enabled',
+      nowMilliseconds: runtime.now(),
+    })
       ? 'present'
       : 'none';
   });

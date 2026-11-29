@@ -1444,6 +1444,19 @@ describe('stendar mcp setup for a watched or unattended client on a system insta
     revoked: false,
     expiresAt: '2027-01-01T00:00:00.000Z',
   };
+  const approvingPhone = {
+    channelKind: 'paired-phone',
+    state: 'active',
+    passkeyRegistered: true,
+    decisionSettings: { kind: 'approve_and_reject', cap: { kind: 'unbounded' } },
+  };
+  const enabledRelay = {
+    state: 'enabled',
+    endpoint: { kind: 'user-operated', url: 'wss://relay.example.test/relay' },
+    connection: 'connected',
+    admission: 'none',
+    lastRefusal: null,
+  };
 
   it('issues an unattended client a credential without the card scope, so a card answer from it decides nothing', async () => {
     const home = join(configDirectory, 'grok');
@@ -1635,6 +1648,7 @@ describe('stendar mcp setup for a watched or unattended client on a system insta
             decisionSettings: { kind: 'approve_and_reject', cap: { kind: 'unbounded' } },
           },
         ],
+        relay: enabledRelay,
       },
     ],
   ])('names no missing route when %s exists', async (_label, existing) => {
@@ -1647,6 +1661,36 @@ describe('stendar mcp setup for a watched or unattended client on a system insta
 
     expect(setup.result).toMatchObject({ offHostRoute: 'present' });
     expect(setup.stderr).not.toContain('No off-host approval route');
+  });
+
+  it('names the missing route when the only phone that can approve is paired through a relay that is off', async () => {
+    const setup = await setUp(
+      systemCommand('claude-code', { attendance: { kind: 'given', attendance: 'unattended' } }),
+      fakeDaemon({
+        credentials: () => ({ kind: 'credentials', credentials: [] }),
+        channels: [approvingPhone],
+        relay: { state: 'disabled' },
+      }),
+      nodeStateFileSystem,
+      accountsAt(join(configDirectory, 'grok')),
+    );
+
+    expect(setup.result).toMatchObject({ offHostRoute: 'none' });
+    expect(setup.stderr).toContain('No off-host approval route');
+  });
+
+  it('says it could not check the route when a phone could approve but the relay status cannot be read', async () => {
+    const setup = await setUp(
+      systemCommand('claude-code', { attendance: { kind: 'given', attendance: 'unattended' } }),
+      fakeDaemon({
+        credentials: () => ({ kind: 'credentials', credentials: [] }),
+        channels: [approvingPhone],
+      }),
+      nodeStateFileSystem,
+      accountsAt(join(configDirectory, 'grok')),
+    );
+
+    expect(setup.result).toMatchObject({ offHostRoute: 'unknown' });
   });
 
   it('says it could not check the route, and names doctor, when the daemon does not list the credentials and channels', async () => {

@@ -1448,7 +1448,7 @@ describe('stendar doctor with a fake login against a live daemon', () => {
       parts: [
         {
           kind: 'phone_page',
-          subjectLabel: 'https://relay.example.test/',
+          subjectLabel: 'user-operated',
           state: 'changed',
           cause: 'phone_page_changed',
           needsAction: true,

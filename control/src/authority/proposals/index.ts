@@ -77,12 +77,13 @@ export type ApprovalRouteChannel = {
   | { readonly channelKind: 'paired-phone'; readonly passkeyRegistered: boolean }
 );
 
-const canConfirmApproval = (channel: ApprovalRouteChannel): boolean =>
-  channel.channelKind === 'telegram' || channel.passkeyRegistered;
+const canConfirmApproval = (channel: ApprovalRouteChannel, relayEnabled: boolean): boolean =>
+  channel.channelKind === 'telegram' || (relayEnabled && channel.passkeyRegistered);
 
 export const offHostApprovalRouteExists = (input: {
   readonly credentials: readonly ApprovalRouteCredential[];
   readonly channels: readonly ApprovalRouteChannel[];
+  readonly relayEnabled: boolean;
   readonly nowMilliseconds: number;
 }): boolean =>
   input.channels.some(
@@ -90,7 +91,7 @@ export const offHostApprovalRouteExists = (input: {
       channel.state === 'active' &&
       channel.conflict?.kind !== 'detected' &&
       channel.decisionSettings?.kind === 'approve_and_reject' &&
-      canConfirmApproval(channel),
+      canConfirmApproval(channel, input.relayEnabled),
   ) ||
   input.credentials.some(
     (credential) =>

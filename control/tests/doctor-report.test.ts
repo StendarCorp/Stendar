@@ -13,7 +13,11 @@ import {
   TraceCorrelationSchema,
   VerifiedPrincipalContextSchema,
 } from '@stendar/control/contracts/domain-envelopes';
-import type { DoctorCauseRow, DoctorPartSource } from '@stendar/control/doctor';
+import {
+  renderDoctorPart,
+  type DoctorCauseRow,
+  type DoctorPartSource,
+} from '@stendar/control/doctor';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 
 const exampleActivations = [
@@ -171,4 +175,27 @@ describe('doctor part-source port', () => {
       }),
     ).toThrow(/gauge_steady/);
   });
+});
+
+describe('rendering one doctor part', () => {
+  it.each([
+    ['a state with capitals', { cause: 'gauge_steady', state: 'STEADY' }, 'reports a state'],
+    [
+      'a label longer than the report allows',
+      { cause: 'gauge_steady', state: 'steady', subjectLabel: 'x'.repeat(129) },
+      'reports a subject longer than 128 characters',
+    ],
+    [
+      'an empty subject id',
+      { cause: 'gauge_steady', state: 'steady', subjectId: '' },
+      'reports a subject longer than 128 characters or empty',
+    ],
+  ])(
+    'refuses an observation with %s, naming its cause, so a source test fails where the report would',
+    (_case, observation, message) => {
+      expect(() => renderDoctorPart(steadyRow, observation, 'human')).toThrow(
+        `doctor cause gauge_steady ${message}`,
+      );
+    },
+  );
 });

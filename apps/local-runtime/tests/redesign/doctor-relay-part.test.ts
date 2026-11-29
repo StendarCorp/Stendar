@@ -124,7 +124,7 @@ describe('the relay and paired phone doctor parts', () => {
           kind: 'relay',
           cause,
           state: connection,
-          subjectLabel: relayUrl,
+          subjectLabel: 'user-operated',
           needsAction,
         }),
       ]);
@@ -144,10 +144,22 @@ describe('the relay and paired phone doctor parts', () => {
       matching.objectContaining({
         kind: 'relay',
         cause: 'relay_refused',
-        state: 'ADMISSION_REFUSED',
+        state: 'admission_refused',
         needsAction: true,
         step: matching.stringContaining('`stendar relay status`'),
       }),
+    ]);
+  });
+
+  it('report a relay at the longest address it accepts by its kind, so the part fits the report', async () => {
+    const longUrl = RelayUrlSchema.parse(`wss://relay.example.com/${'r'.repeat(990)}`);
+    const report = await reportFor({
+      relay: enabled({ endpoint: { kind: 'stendar-operated', url: longUrl } }),
+      phones: [],
+    });
+
+    expect(report.parts).toEqual([
+      matching.objectContaining({ cause: 'relay_connected', subjectLabel: 'stendar-operated' }),
     ]);
   });
 

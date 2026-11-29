@@ -55,9 +55,9 @@ const rows: readonly DoctorCauseRow[] = [
 
 const relayObservation = (relay: RelayStatusView['relay']): DoctorPartObservation => {
   if (relay.state === 'disabled') return { cause: 'relay_off', state: 'disabled' };
-  const subjectLabel = relay.endpoint.url;
+  const subjectLabel = relay.endpoint.kind;
   if (relay.lastRefusal !== null && relay.connection !== 'connected') {
-    return { cause: 'relay_refused', state: relay.lastRefusal.code, subjectLabel };
+    return { cause: 'relay_refused', state: relay.lastRefusal.code.toLowerCase(), subjectLabel };
   }
   return { cause: `relay_${relay.connection}`, state: relay.connection, subjectLabel };
 };
