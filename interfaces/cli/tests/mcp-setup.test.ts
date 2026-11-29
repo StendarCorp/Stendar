@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import {
   posixWords,
   powerShellWords as splitPowerShellWords,
@@ -60,6 +59,7 @@ import { localCredentialStore } from '../src/integration/credential-store.js';
 import { failedAfterChange } from '../src/integration/outcome-unknown.js';
 import type { AgentAccounts } from '../src/integration/agent-account.js';
 import { matching } from '../../../tests/matchers.js';
+import { exitedProcess, neverAssignedPid } from '../../../tests/processes.js';
 
 const oldId = credentialId('2');
 const laterId = credentialId('3');
@@ -678,12 +678,25 @@ describe('stendar mcp setup credential file', () => {
     ]);
   });
 
-  it('reclaims a setup lock left by a process that has exited', async () => {
+  it('reclaims a setup lock that names only a pid no process holds', async () => {
     mkdirSync(join(configDirectory, 'agent-credentials'), { mode: 0o700 });
-    const exited = spawnSync(process.execPath, ['-e', '']).pid;
     writeFileSync(
       join(configDirectory, 'agent-credentials', '.codex.credential.lock'),
-      `${JSON.stringify({ pid: exited })}\n`,
+      `${JSON.stringify({ pid: neverAssignedPid() })}\n`,
+      { mode: 0o600 },
+    );
+
+    const { exitCode } = await setUp(commandFor('codex'));
+
+    expect(exitCode).toBe(0);
+    expect(readFileSync(credentialPath('codex'), 'utf8')).toBe(`${newSecret}\n`);
+  });
+
+  it('reclaims a setup lock left by a process that has exited', async () => {
+    mkdirSync(join(configDirectory, 'agent-credentials'), { mode: 0o700 });
+    writeFileSync(
+      join(configDirectory, 'agent-credentials', '.codex.credential.lock'),
+      `${JSON.stringify(await exitedProcess())}\n`,
       { mode: 0o600 },
     );
 

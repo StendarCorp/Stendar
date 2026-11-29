@@ -50,6 +50,16 @@ const propertyReaders: ReadonlySet<unknown> = new Set([
   'Reflect.set',
 ]);
 
+const childProcessModules: ReadonlySet<unknown> = new Set(['child_process', 'node:child_process']);
+const pidReturningRunners: ReadonlySet<string> = new Set(['spawnSync']);
+const waitingRunners: ReadonlySet<string> = new Set(['spawnSync', 'execFileSync', 'execSync']);
+const printedPid = /process\.pid|\$\$|\$!/u;
+
+const exitedPidMessages = {
+  exitedPid:
+    'Found the pid of a process that spawnSync, execFileSync or execSync already waited for, read from its result or printed by the process. Once that process exits, the kernel can give its pid to another process, so a lock, pid file or signal that names the bare pid can match a stranger. Record the process with recordProcess from @stendar/control/resources/process-signal while it runs and keep its start time with the pid; a test that needs a process that has exited uses exitedProcess from tests/processes.ts. A suppression comment is not the fix.',
+};
+
 const messages = {
   signal:
     'Found {{what}} outside the process-signal owner. Use processRunning, signalProcess, signalProcessGroup, stopProcess or stopChild from @stendar/control/resources/process-signal: they read the process state instead of signal 0, which a zombie still answers, signal only a process whose recorded start time still matches, signal a group only while it is still ours, and never signal a child by PID after its exit was seen. A suppression comment is not the fix.',
@@ -65,6 +75,98 @@ function propertyKey(property: Property, sourceCode: SourceCode): string | null 
 const plugin: Plugin = {
   meta: { name: 'process-signal-policy' },
   rules: {
+    'exited-pid': {
+      meta: { type: 'problem', schema: [], messages: exitedPidMessages },
+      create(context) {
+        const sourceCode = context.sourceCode;
+        const importedName = (callee: NodeOf<'Identifier'>): string | undefined => {
+          const definition = binding(callee, sourceCode)?.defs[0];
+          return definition?.type === 'ImportBinding' &&
+            definition.node.type === 'ImportSpecifier' &&
+            definition.parent?.type === 'ImportDeclaration' &&
+            childProcessModules.has(definition.parent.source.value)
+            ? specifierName(definition.node.imported)
+            : undefined;
+        };
+        const waitedCall = (
+          node: Node | null | undefined,
+          names: ReadonlySet<string>,
+        ): NodeOf<'CallExpression'> | undefined => {
+          const current = unwrapped(node);
+          if (current?.type !== 'CallExpression') return undefined;
+          const callee = unwrapped(current.callee);
+          const name =
+            callee?.type === 'Identifier'
+              ? (importedName(callee) ?? callee.name)
+              : callee?.type === 'MemberExpression'
+                ? memberName(callee, sourceCode)
+                : undefined;
+          return typeof name === 'string' && names.has(name) ? current : undefined;
+        };
+        const waitedSpawn = (node: Node | null | undefined): boolean =>
+          waitedCall(node, pidReturningRunners) !== undefined;
+        const waitedResult = (node: Node | null | undefined): boolean => {
+          const current = unwrapped(node);
+          if (waitedSpawn(current)) return true;
+          return current?.type === 'Identifier' && boundTo(current, sourceCode, waitedSpawn);
+        };
+        const printsPid = (node: Node | null | undefined, seen: Set<Node> = new Set()): boolean => {
+          const current = unwrapped(node);
+          if (!current || seen.has(current)) return false;
+          seen.add(current);
+          if (current.type === 'ArrayExpression')
+            return current.elements.some((element) => printsPid(element, seen));
+          if (current.type === 'ObjectExpression')
+            return current.properties.some(
+              (property) =>
+                property.type === 'Property' &&
+                !property.computed &&
+                property.key.type === 'Identifier' &&
+                property.key.name === 'input' &&
+                printsPid(property.value, seen),
+            );
+          if (current.type === 'Identifier') {
+            const definition = binding(current, sourceCode)?.defs[0];
+            if (
+              definition?.type === 'Variable' &&
+              definition.parent?.type === 'VariableDeclaration' &&
+              definition.parent.kind === 'const' &&
+              definition.node.type === 'VariableDeclarator'
+            )
+              return printsPid(definition.node.init, seen);
+            return false;
+          }
+          const text = staticString(current, sourceCode);
+          return typeof text === 'string' && printedPid.test(text);
+        };
+        const reportPidProperty = (pattern: NodeOf<'ObjectPattern'>) => {
+          for (const property of pattern.properties)
+            if (property.type === 'Property' && propertyKey(property, sourceCode) === 'pid')
+              context.report({ node: property, messageId: 'exitedPid' });
+        };
+        return {
+          CallExpression(node) {
+            if (
+              waitedCall(node, waitingRunners) !== undefined &&
+              node.arguments.some((argument) => printsPid(argument))
+            )
+              context.report({ node, messageId: 'exitedPid' });
+          },
+          MemberExpression(node) {
+            if (memberName(node, sourceCode) === 'pid' && waitedResult(node.object))
+              context.report({ node, messageId: 'exitedPid' });
+          },
+          VariableDeclarator(node) {
+            if (node.id.type === 'ObjectPattern' && waitedResult(node.init))
+              reportPidProperty(node.id);
+          },
+          AssignmentExpression(node) {
+            if (node.left.type === 'ObjectPattern' && waitedResult(node.right))
+              reportPidProperty(node.left);
+          },
+        };
+      },
+    },
     'signal-owner': {
       meta: { type: 'problem', schema: [reasonedOwnerSchema], messages },
       create(context) {
