@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import type { Context, Definition, Node, NodeOf, Plugin, SourceCode } from './plugin-api.ts';
 import { binding, nameOrValue } from './scope-binding.ts';
@@ -328,8 +329,7 @@ function identifierNode(value: object): value is NodeOf<'Identifier'> {
 }
 
 interface ImportedFunction {
-  readonly names: ReadonlySet<unknown>;
-  readonly fromModule: (definition: Definition) => boolean;
+  readonly accepts: (definition: Definition, name: unknown) => boolean;
   readonly holdsFunctions: (definition: Definition) => boolean;
 }
 
@@ -349,15 +349,18 @@ function destructuredName(definition: Definition): unknown {
     : undefined;
 }
 
-function importsFunctionHolder(
+function heldFunction(
   object: Node,
+  name: unknown,
   sourceCode: SourceCode,
   wanted: ImportedFunction,
 ): boolean {
   if (object.type !== 'Identifier') return false;
   const definition = binding(object, sourceCode)?.defs[0];
   return (
-    definition !== undefined && wanted.fromModule(definition) && wanted.holdsFunctions(definition)
+    definition !== undefined &&
+    wanted.holdsFunctions(definition) &&
+    wanted.accepts(definition, name)
   );
 }
 
@@ -373,16 +376,12 @@ function importedFunctionReference(
     const definition = binding(callee, sourceCode)?.defs[0];
     if (definition === undefined) return false;
     if (definition.type === 'ImportBinding')
-      return wanted.fromModule(definition) && wanted.names.has(importedName(definition.node));
+      return wanted.accepts(definition, importedName(definition.node));
     if (definition.type !== 'Variable' || definition.node.type !== 'VariableDeclarator')
       return false;
     const init = definition.node.init;
     if (definition.node.id.type === 'ObjectPattern')
-      return (
-        init !== null &&
-        wanted.names.has(destructuredName(definition)) &&
-        importsFunctionHolder(init, sourceCode, wanted)
-      );
+      return init !== null && heldFunction(init, destructuredName(definition), sourceCode, wanted);
     return (
       definition.node.id.type === 'Identifier' &&
       (init?.type === 'Identifier' || init?.type === 'MemberExpression') &&
@@ -391,26 +390,53 @@ function importedFunctionReference(
   }
   return (
     callee.type === 'MemberExpression' &&
-    wanted.names.has(memberName(callee)) &&
-    importsFunctionHolder(callee.object, sourceCode, wanted)
+    heldFunction(callee.object, memberName(callee), sourceCode, wanted)
   );
 }
 
 const createCli: ImportedFunction = {
-  names: new Set(['createCli']),
-  fromModule: () => true,
+  accepts: (_definition, name) => name === 'createCli',
   holdsFunctions: (definition) => definition.node.type === 'ImportNamespaceSpecifier',
 };
 
-const typescriptCompiler: ImportedFunction = {
-  names: new Set(['createProgram', 'getPreEmitDiagnostics']),
-  fromModule: (definition) =>
-    definition.parent?.type === 'ImportDeclaration' &&
-    definition.parent.source.value === 'typescript',
+const compilerNames: ReadonlySet<unknown> = new Set(['createProgram', 'getPreEmitDiagnostics']);
+const compilerCall = /\b(?:createProgram|getPreEmitDiagnostics)\s*\(/u;
+const typescriptImport = /\bfrom\s+['"]typescript['"]/u;
+const sourceModule = /\.[cm]?[jt]sx?$/u;
+const programModules = new Map<string, boolean>();
+
+const importSource = (definition: Definition): unknown =>
+  definition.parent?.type === 'ImportDeclaration' ? definition.parent.source.value : undefined;
+
+function buildsPrograms(file: string): boolean {
+  const known = programModules.get(file);
+  if (known !== undefined) return known;
+  const text = readFileSync(file, 'utf8');
+  const builds = typescriptImport.test(text) && compilerCall.test(text);
+  programModules.set(file, builds);
+  return builds;
+}
+
+function programModule(importer: string, specifier: unknown): boolean {
+  if (typeof specifier !== 'string' || !specifier.startsWith('.')) return false;
+  const target = resolve(dirname(importer), specifier);
+  const file = [target, target.replace(/\.js$/u, '.ts')].find(
+    (candidate) => sourceModule.test(candidate) && existsSync(candidate),
+  );
+  return file !== undefined && buildsPrograms(file);
+}
+
+const compilerFunctions = (importer: string): ImportedFunction => ({
+  accepts: (definition, name) => {
+    const specifier = importSource(definition);
+    return specifier === 'typescript'
+      ? compilerNames.has(name)
+      : programModule(importer, specifier);
+  },
   holdsFunctions: (definition) =>
     definition.node.type === 'ImportNamespaceSpecifier' ||
     definition.node.type === 'ImportDefaultSpecifier',
-};
+});
 
 function within(node: Node, region: Node): boolean {
   return node.start >= region.start && node.end <= region.end;
@@ -538,24 +564,70 @@ function perRowRegion(node: Node, sourceCode: SourceCode): Node | undefined {
   return undefined;
 }
 
-const timedCallees: ReadonlySet<unknown> = new Set([
-  'it',
-  'test',
+const testCallNames: ReadonlySet<unknown> = new Set(['it', 'test']);
+const hookNames: ReadonlySet<unknown> = new Set([
   'beforeAll',
   'beforeEach',
   'afterAll',
   'afterEach',
 ]);
+const minimumCompilerTimeout = 30_000;
 
-function insideTimedCallback(node: Node, sourceCode: SourceCode): boolean {
-  for (let current = node.parent; current; current = current.parent)
-    if (
-      functionExpression(current) &&
-      current.parent?.type === 'CallExpression' &&
-      timedCallees.has(frameworkReference(current.parent.callee, sourceCode)[0])
-    )
-      return true;
-  return false;
+function constantNumber(
+  node: Node | null | undefined,
+  sourceCode: SourceCode,
+  visited: Set<Node> = new Set(),
+): number | undefined {
+  if (!node || visited.has(node)) return undefined;
+  visited.add(node);
+  if (node.type === 'Literal') return typeof node.value === 'number' ? node.value : undefined;
+  if (node.type !== 'Identifier') return undefined;
+  const definition = binding(node, sourceCode)?.defs[0];
+  return definition?.type === 'Variable' &&
+    definition.node.type === 'VariableDeclarator' &&
+    definition.parent?.type === 'VariableDeclaration' &&
+    definition.parent.kind === 'const'
+    ? constantNumber(definition.node.init, sourceCode, visited)
+    : undefined;
+}
+
+function declaredTimeout(
+  call: NodeOf<'CallExpression'>,
+  sourceCode: SourceCode,
+): number | undefined {
+  for (const argument of call.arguments) {
+    if (argument.type !== 'ObjectExpression') {
+      const value = constantNumber(argument, sourceCode);
+      if (value !== undefined) return value;
+      continue;
+    }
+    const timeout = argument.properties.find(
+      (property) =>
+        property.type === 'Property' &&
+        !property.computed &&
+        property.key.type === 'Identifier' &&
+        property.key.name === 'timeout',
+    );
+    if (timeout?.type === 'Property') return constantNumber(timeout.value, sourceCode) ?? 0;
+  }
+  return undefined;
+}
+
+function unbudgetedCompile(node: Node, sourceCode: SourceCode): boolean {
+  let enclosing: 'test' | 'hook' | undefined;
+  for (let current = node.parent; current; current = current.parent) {
+    if (!functionExpression(current) || current.parent?.type !== 'CallExpression') continue;
+    const call = current.parent;
+    const name = frameworkReference(call.callee, sourceCode)[0];
+    const declared = declaredTimeout(call, sourceCode);
+    if (enclosing === undefined && (testCallNames.has(name) || hookNames.has(name))) {
+      if (declared !== undefined) return declared < minimumCompilerTimeout;
+      enclosing = hookNames.has(name) ? 'hook' : 'test';
+    } else if (enclosing === 'test' && name === 'describe' && declared !== undefined) {
+      return declared < minimumCompilerTimeout;
+    }
+  }
+  return enclosing !== undefined;
 }
 
 const plugin: Plugin = {
@@ -604,7 +676,7 @@ const plugin: Plugin = {
         schema: [],
         messages: {
           timedCompile:
-            'Found a TypeScript createProgram or getPreEmitDiagnostics call inside a test or a test hook, directly or through a function in this file. Compiler work there counts against the test or hook time limit, and coverage slows the compiler several times over. Build the program and read its answers at module scope, where only collection waits for them, and have each test compare the answers. A suppression comment is not the fix.',
+            'Found TypeScript compiler work inside a test or a test hook with no time budget for it: a createProgram or getPreEmitDiagnostics call, or a function from a module that makes one, directly or through a function in this file. Compiler work counts against the test or hook time limit, and coverage slows the compiler several times over. Build the program and read its answers at module scope, where only collection waits for them, or pass the test, its describe block or the hook a timeout of at least {{minimum}} ms. A suppression comment is not the fix.',
         },
       },
       create(context) {
@@ -615,13 +687,18 @@ const plugin: Plugin = {
           },
           'Program:exit'() {
             const { sourceCode } = context;
+            const compiler = compilerFunctions(context.filename);
             const compiles = (call: NodeOf<'CallExpression'>) =>
-              importedFunctionReference(call.callee, sourceCode, typescriptCompiler);
+              importedFunctionReference(call.callee, sourceCode, compiler);
             const builders = buildingFunctions(calls, sourceCode, compiles);
             for (const call of calls) {
-              if (!insideTimedCallback(call, sourceCode)) continue;
+              if (!unbudgetedCompile(call, sourceCode)) continue;
               if (compiles(call) || builtBy(builders, calledFunction(call.callee, sourceCode)))
-                context.report({ node: call, messageId: 'timedCompile' });
+                context.report({
+                  node: call,
+                  messageId: 'timedCompile',
+                  data: { minimum: String(minimumCompilerTimeout) },
+                });
             }
           },
         };

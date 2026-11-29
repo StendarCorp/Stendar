@@ -271,14 +271,18 @@ describe('workflow security and required CI contracts', () => {
     expect(ioc).toContain('corepack pnpm security:ioc');
   });
 
-  it('keeps every module the IOC rule tests load free of workspace package imports', () => {
-    expect(workflow('supply-chain-ioc.yml')).toMatch(
-      /corepack pnpm install --frozen-lockfile --ignore-scripts\n(?:.*\n)*\s+run: corepack pnpm test:security\n/,
-    );
-    const securitySuite = securitySuiteFiles();
-    expect(securitySuite).toContain('scripts/security/verification-diagnostics.test.ts');
-    expect(workspacePackageImports(securitySuite)).toEqual([]);
-  });
+  it(
+    'keeps every module the IOC rule tests load free of workspace package imports',
+    { timeout: 30_000 },
+    () => {
+      expect(workflow('supply-chain-ioc.yml')).toMatch(
+        /corepack pnpm install --frozen-lockfile --ignore-scripts\n(?:.*\n)*\s+run: corepack pnpm test:security\n/,
+      );
+      const securitySuite = securitySuiteFiles();
+      expect(securitySuite).toContain('scripts/security/verification-diagnostics.test.ts');
+      expect(workspacePackageImports(securitySuite)).toEqual([]);
+    },
+  );
 
   it('prepares Linux libsecret source builds before dependency installation in the fast lane, static analysis, build-test, verify-stendar, and integration-test', () => {
     for (const name of [

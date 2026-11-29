@@ -604,6 +604,102 @@ describe('integration: runtime test syntax through root lint', () => {
   });
 
   it.each([
+    ['a named import', `import { programFor } from './program.js';`, `programFor(roots)`],
+    [
+      'a namespace import',
+      `import * as programs from './program.js';`,
+      `programs.programFor(roots)`,
+    ],
+  ])(
+    'rejects a function from a module that builds a TypeScript program, called in a test through %s',
+    (_name, imports, build) => {
+      const result = lintWorkspaceFixture({
+        parent: 'tests',
+        files: {
+          'program.ts': `import ts from 'typescript';\nexport const programFor = (roots: string[]) => ts.createProgram(roots, {});\n`,
+          'contract.test.ts': `import { it, expect } from 'vitest';\n${imports}\nconst roots = JSON.parse('["a.ts"]');\nit('reads the program', () => { expect(${build}).toBeTruthy(); });\n`,
+        },
+      });
+      expect(result.status, result.output).toBe(1);
+      expect(result.output).toContain('compiler-at-module-scope');
+    },
+  );
+
+  it('does not flag a function from a module that builds no TypeScript program', () => {
+    const result = lintWorkspaceFixture({
+      parent: 'tests',
+      files: {
+        'names.ts': `import ts from 'typescript';\nexport const programFor = (roots: string[]) => roots.map((root) => root + ts.version);\n`,
+        'contract.test.ts': `import { it, expect } from 'vitest';\nimport { programFor } from './names.js';\nconst roots = JSON.parse('["a.ts"]');\nit('reads the names', () => { expect(programFor(roots)).toHaveLength(1); });\n`,
+      },
+    });
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it.each([
+    [
+      'an options timeout on the test',
+      `it('reads the program', { timeout: 30_000 }, () => { expect(build()).toBeTruthy(); });`,
+    ],
+    [
+      'a timeout argument after the test function',
+      `it('reads the program', () => { expect(build()).toBeTruthy(); }, 30_000);`,
+    ],
+    [
+      'a timeout held in a constant',
+      `const budget = 45_000;\nit('reads the program', () => { expect(build()).toBeTruthy(); }, budget);`,
+    ],
+    [
+      'an options timeout on an enclosing describe',
+      `describe('the program', { timeout: 30_000 }, () => { describe('its roots', () => { it('reads it', () => { expect(build()).toBeTruthy(); }); }); });`,
+    ],
+    [
+      'a timeout argument on the hook',
+      `let built;\nbeforeAll(() => { built = build(); }, 30_000);\nit('reads the program', () => { expect(built).toBeTruthy(); });`,
+    ],
+  ])('does not flag compiler work inside a test given %s of at least 30 s', (_name, body) => {
+    const result = lintRuntimeFixture(
+      `import { ${['beforeAll', 'describe']
+        .filter((name) => body.includes(`${name}(`))
+        .concat('it', 'expect')
+        .join(
+          ', ',
+        )} } from 'vitest';\nimport ts from 'typescript';\nconst roots = JSON.parse('["a.ts"]');\nconst build = () => ts.createProgram(roots, {});\n${body}\n`,
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it.each([
+    [
+      'a test timeout under 30 s',
+      `describe('the program', { timeout: 60_000 }, () => { it('reads it', { timeout: 10_000 }, () => { expect(build()).toBeTruthy(); }); });`,
+    ],
+    [
+      'a describe timeout under 30 s',
+      `describe('the program', { timeout: 10_000 }, () => { it('reads it', () => { expect(build()).toBeTruthy(); }); });`,
+    ],
+    [
+      'a timeout that is not a constant number',
+      `it('reads the program', { timeout: Number(process.env.BUDGET) }, () => { expect(build()).toBeTruthy(); });`,
+    ],
+    [
+      'a describe timeout around a hook with none',
+      `describe('the program', { timeout: 60_000 }, () => { let built;\nbeforeAll(() => { built = build(); });\nit('reads it', () => { expect(built).toBeTruthy(); }); });`,
+    ],
+  ])('rejects compiler work inside a test given %s', (_name, body) => {
+    const result = lintRuntimeFixture(
+      `import { ${['beforeAll', 'describe']
+        .filter((name) => body.includes(`${name}(`))
+        .concat('it', 'expect')
+        .join(
+          ', ',
+        )} } from 'vitest';\nimport ts from 'typescript';\nconst roots = JSON.parse('["a.ts"]');\nconst build = () => ts.createProgram(roots, {});\n${body}\n`,
+    );
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain('compiler-at-module-scope');
+  });
+
+  it.each([
     [
       'a program built at module scope',
       `const built = ts.createProgram(roots, {});\ndescribe('the program', () => { it('reads it', () => { expect(built.getRootFileNames()).toEqual(roots); }); });`,
