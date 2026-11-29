@@ -12,5 +12,36 @@
     "tests/integration/coinbase-exchange-",
     "tests/integration/exchange-lifecycle-",
     "tests/integration/connection-lifecycle-"
-  ]
+  ],
+  "fastLane": {
+    "needsBuild": [
+      "tests/integration/built-process-lifecycle.test.ts",
+      "tests/integration/decision-material-renderers.test.ts",
+      "tests/integration/log-redaction-secret-shapes.test.ts",
+      "tests/integration/mcp-setup-default-scopes.test.ts",
+      "tests/integration/packed-install-launch.test.ts",
+      "tests/integration/publish-hardening.test.ts",
+      "tests/integration/verifier-diagnostics-catalog.test.ts",
+      "tests/integration/verify-stendar-credential-enrollment.test.ts",
+      "tests/integration/verify-stendar-mcp-stdio.test.ts"
+    ],
+    "slowLaneOnly": ["tests/integration/squashed-tree.test.ts"],
+    "readers": [
+      {
+        "reads": [
+          "scripts/lint/",
+          ".oxlintrc.json",
+          ".oxfmtrc.json",
+          "package.json",
+          "pnpm-lock.yaml"
+        ],
+        "tests": [
+          "tests/integration/*-policy.test.ts",
+          "tests/integration/oxc-tooling.test.ts",
+          "tests/integration/stored-json.test.ts",
+          "tests/integration/evidence-order.test.ts"
+        ]
+      }
+    ]
+  }
 }

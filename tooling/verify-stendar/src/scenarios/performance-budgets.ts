@@ -34,11 +34,11 @@ export const performanceWorkload = {
 } as const;
 
 export const performanceBudgets = {
-  'daemon-launch-to-ready': { unit: 'ms', median: 2_800 },
-  'idle-resident-memory': { unit: 'MiB', median: 240 },
-  'resident-memory-after-proposals': { unit: 'MiB', median: 460 },
-  'mcp-propose-latency': { unit: 'ms', median: 35 },
-  'mcp-read-latency': { unit: 'ms', median: 26 },
+  'daemon-launch-to-ready': { unit: 'ms', median: 2_750 },
+  'idle-resident-memory': { unit: 'MiB', median: 225 },
+  'resident-memory-after-proposals': { unit: 'MiB', median: 415 },
+  'mcp-propose-latency': { unit: 'ms', median: 18 },
+  'mcp-read-latency': { unit: 'ms', median: 13 },
 } as const satisfies Readonly<Record<string, { readonly unit: string; readonly median: number }>>;
 
 type MeasurementId = keyof typeof performanceBudgets;
@@ -216,8 +216,8 @@ export const pacedSession = (session: Pick<McpStdioSession, 'callTool'>): PacedS
       ),
     fail,
     call: async (call, schema) => {
-      const wait = nextStart - performance.now();
-      if (wait > 0) await delay(wait);
+      for (let wait = nextStart - performance.now(); wait > 0; wait = nextStart - performance.now())
+        await delay(Math.ceil(wait));
       const started = performance.now();
       nextStart = started + performanceWorkload.callSpacingMilliseconds;
       const answered = await session.callTool(call);

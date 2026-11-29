@@ -11,6 +11,16 @@
       "dependsOn": ["^build"],
       "outputs": ["dist/**", ".next/**", ".astro/**"]
     },
+    "@stendar/docs#build": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/scripts/open-source/check-licenses.ts",
+        "$TURBO_ROOT$/scripts/open-source/check-readiness-classifications.ts",
+        "$TURBO_ROOT$/scripts/open-source/site-notices.ts"
+      ],
+      "outputs": ["dist/**", ".astro/**"]
+    },
     "local-runtime#build": {
       "dependsOn": ["^build"],
       "inputs": [

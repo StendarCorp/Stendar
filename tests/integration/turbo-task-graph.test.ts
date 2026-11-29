@@ -4,7 +4,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join, matchesGlob, relative, resolve } from 'node:path';
 
 import { load } from 'js-yaml';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+
+import { posixWords } from '../../control/src/contracts/shell-words.ts';
 
 const REPO_ROOT = resolve(process.cwd());
 const MISSING_SCRIPT = '<NONEXISTENT>';
@@ -20,6 +23,7 @@ type PlannedTask = {
   readonly command: string;
   readonly directory: string;
   readonly outputs: readonly string[];
+  readonly inputs: readonly string[];
   readonly dependencies: readonly string[];
   readonly forwardedVariables: readonly string[];
   readonly cacheable: boolean;
@@ -80,13 +84,21 @@ function plannedTasks(
       const taskId = requiredString(at(task, ['taskId']), 'turbo task id');
       const cacheable = at(task, ['resolvedTaskDefinition', 'cache']);
       if (typeof cacheable !== 'boolean') throw new Error(`${taskId} cache must be a boolean`);
+      const directory = requiredString(at(task, ['directory']), `${taskId} directory`);
+      const inputs = at(task, ['inputs']);
+      if (typeof inputs !== 'object' || inputs === null) {
+        throw new Error(`${taskId} inputs must be a mapping`);
+      }
       return {
         taskId,
         task: requiredString(at(task, ['task']), `${taskId} task`),
         package: requiredString(at(task, ['package']), `${taskId} package`),
         command: requiredString(at(task, ['command']), `${taskId} command`),
-        directory: requiredString(at(task, ['directory']), `${taskId} directory`),
+        directory,
         outputs: stringList(at(task, ['resolvedTaskDefinition', 'outputs']), `${taskId} outputs`),
+        inputs: Object.keys(inputs).map((path) =>
+          relative(REPO_ROOT, resolve(REPO_ROOT, directory, path)),
+        ),
         dependencies: stringList(at(task, ['dependencies']), `${taskId} dependencies`),
         forwardedVariables: forwardedVariables(task, taskId),
         cacheable,
@@ -159,6 +171,103 @@ function gitIgnored(paths: readonly string[]): ReadonlySet<string> {
     throw new Error(`git check-ignore failed: ${result.stderr}`);
   }
   return new Set(result.stdout.split('\n').filter((path) => path !== ''));
+}
+
+const SOURCE_FILE = /\.[cm]?[jt]sx?$/;
+const TEST_SOURCE = /(?:^|\/)tests?\/|\.test\.[cm]?[jt]sx?$/;
+const RESOLUTION_CONFIG = 'tsconfig.json';
+
+function trackedFiles(): readonly string[] {
+  return execFileSync('git', ['ls-files'], { cwd: REPO_ROOT, encoding: 'utf8' })
+    .split('\n')
+    .filter((path) => path !== '');
+}
+
+function resolutionOptions(): ts.CompilerOptions {
+  const parsed = ts.getParsedCommandLineOfConfigFile(
+    resolve(REPO_ROOT, RESOLUTION_CONFIG),
+    {},
+    {
+      ...ts.sys,
+      onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
+        throw new Error(
+          `${RESOLUTION_CONFIG}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')}`,
+        );
+      },
+    },
+  );
+  if (parsed === undefined) throw new Error(`${RESOLUTION_CONFIG} must parse`);
+  return parsed.options;
+}
+
+function relativeImports(path: string): readonly string[] {
+  return ts
+    .preProcessFile(readFileSync(resolve(REPO_ROOT, path), 'utf8'), true, true)
+    .importedFiles.map(({ fileName }) => fileName)
+    .filter((specifier) => specifier.startsWith('.'));
+}
+
+function importedFile(importer: string, specifier: string, options: ts.CompilerOptions): string {
+  const resolved = ts.resolveModuleName(
+    specifier,
+    resolve(REPO_ROOT, importer),
+    options,
+    ts.sys,
+  ).resolvedModule;
+  if (resolved === undefined) {
+    throw new Error(`${importer} imports ${specifier}, which resolves to no file`);
+  }
+  return relative(REPO_ROOT, resolved.resolvedFileName);
+}
+
+function filesOutsidePackage(
+  build: PlannedTask,
+  tracked: readonly string[],
+  options: ts.CompilerOptions,
+): readonly string[] {
+  const commandFiles = build.command
+    .split(/\s*&&\s*/)
+    .flatMap((segment) => {
+      const split = posixWords(segment);
+      if (split.kind === 'unsupported') {
+        throw new Error(`${build.taskId} runs "${segment}", which is not one plain command`);
+      }
+      return split.words;
+    })
+    .filter((word) => SOURCE_FILE.test(word))
+    .map((word) => relative(REPO_ROOT, resolve(REPO_ROOT, build.directory, word)));
+  const pending = [
+    ...tracked.filter(
+      (path) =>
+        path.startsWith(`${build.directory}/`) &&
+        SOURCE_FILE.test(path) &&
+        !TEST_SOURCE.test(relative(build.directory, path)),
+    ),
+    ...commandFiles,
+  ];
+  const read = new Set<string>();
+  for (let path = pending.pop(); path !== undefined; path = pending.pop()) {
+    if (read.has(path)) continue;
+    read.add(path);
+    if (!SOURCE_FILE.test(path)) continue;
+    pending.push(
+      ...relativeImports(path).map((specifier) => importedFile(path, specifier, options)),
+    );
+  }
+  return [...read].filter((path) => !path.startsWith(`${build.directory}/`)).toSorted();
+}
+
+function turboTaskIds(): ReadonlySet<string> {
+  const tasks = at(JSON.parse(readFileSync(resolve(REPO_ROOT, 'turbo.json'), 'utf8')), ['tasks']);
+  if (typeof tasks !== 'object' || tasks === null) throw new Error('turbo.json must define tasks');
+  return new Set(Object.keys(tasks));
+}
+
+function addInputAdvice(taskId: string, path: string, defined: ReadonlySet<string>): string {
+  const input = `"$TURBO_ROOT$/${path}"`;
+  return defined.has(taskId)
+    ? `add ${input} to the inputs of "${taskId}" in turbo.json`
+    : `add a "${taskId}" task to turbo.json with the dependsOn of the shared build task, the outputs the package writes, and the inputs "$TURBO_DEFAULT$" and ${input}`;
 }
 
 function owningBuild(builds: readonly PlannedTask[], path: string): PlannedTask | undefined {
@@ -322,5 +431,27 @@ describe('turbo workspace task graph', () => {
 
     expect(named.length).toBeGreaterThan(0);
     expect(unrestored).toEqual([]);
+  });
+
+  it('hashes every file outside the package that a build imports, so a change to it never restores a stale build from the cache', () => {
+    const tracked = trackedFiles();
+    const options = resolutionOptions();
+    const defined = turboTaskIds();
+    const builds = plannedTasks(['build']).filter((task) => task.task === 'build');
+    const imported = builds.map((build) => ({
+      build,
+      outside: filesOutsidePackage(build, tracked, options),
+    }));
+    const unhashed = imported.flatMap(({ build, outside }) =>
+      outside
+        .filter((path) => !build.inputs.includes(path))
+        .map(
+          (path) =>
+            `${build.taskId} reads ${path}, which its turbo inputs leave out; ${addInputAdvice(build.taskId, path, defined)}`,
+        ),
+    );
+
+    expect(imported.some(({ outside }) => outside.length > 0)).toBe(true);
+    expect(unhashed).toEqual([]);
   });
 });

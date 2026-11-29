@@ -290,52 +290,54 @@ const behindPlaceholder = (
   return flagProblems(owners, `no ${pathText(path)} command`, advised.words.slice(index));
 };
 
-export const advisedCommandProblems = async (
-  createCli: () => Command,
-  advised: AdvisedCommand,
-): Promise<readonly string[]> => {
-  if (advised.kind !== 'bare' && advised.words[0] === 'help') {
-    return advisedCommandProblems(createCli, { ...advised, words: advised.words.slice(1) });
-  }
+export type AdvisedCommandCheck = (advised: AdvisedCommand) => Promise<readonly string[]>;
+
+export const advisedCommandChecker = (createCli: () => Command): AdvisedCommandCheck => {
   const program = createCli();
-  const path: Command[] = [program];
-  const problems: string[] = [];
-  let index = 0;
-  for (; index < advised.words.length; index += 1) {
-    const token = unquoted(advised.words[index] ?? '');
-    const current = path.at(-1) ?? program;
-    if (current.commands.length === 0 || isFlag(token)) break;
-    if (placeholder.test(token)) {
-      return [...problems, ...behindPlaceholder(path, advised, index + 1)];
+  const check: AdvisedCommandCheck = async (advised) => {
+    if (advised.kind !== 'bare' && advised.words[0] === 'help') {
+      return check({ ...advised, words: advised.words.slice(1) });
     }
-    const child = subcommand(current, token);
-    if (child === undefined) {
-      if (advised.kind === 'bare') return problems;
-      const runsAlone =
-        path.length > 1 &&
-        (
-          await parseWith(
-            createCli,
-            path.slice(1).map((command) => command.name()),
-          )
-        ).kind === 'runs';
-      if (!runsAlone) problems.push(`${pathText(path)} has no command ${token}`);
-      break;
+    const path: Command[] = [program];
+    const problems: string[] = [];
+    let index = 0;
+    for (; index < advised.words.length; index += 1) {
+      const token = unquoted(advised.words[index] ?? '');
+      const current = path.at(-1) ?? program;
+      if (current.commands.length === 0 || isFlag(token)) break;
+      if (placeholder.test(token)) {
+        return [...problems, ...behindPlaceholder(path, advised, index + 1)];
+      }
+      const child = subcommand(current, token);
+      if (child === undefined) {
+        if (advised.kind === 'bare') return problems;
+        const runsAlone =
+          path.length > 1 &&
+          (
+            await parseWith(
+              createCli,
+              path.slice(1).map((command) => command.name()),
+            )
+          ).kind === 'runs';
+        if (!runsAlone) problems.push(`${pathText(path)} has no command ${token}`);
+        break;
+      }
+      path.push(child);
+      const retired =
+        !visibleSubcommands(current).includes(child) ||
+        (child.commands.length > 0 && visibleSubcommands(child).length === 0);
+      if (retired && advised.toRun) problems.push(`${pathText(path)} is retired`);
     }
-    path.push(child);
-    const retired =
-      !visibleSubcommands(current).includes(child) ||
-      (child.commands.length > 0 && visibleSubcommands(child).length === 0);
-    if (retired && advised.toRun) problems.push(`${pathText(path)} is retired`);
-  }
-  problems.push(...flagProblems([...path].reverse(), pathText(path), advised.words.slice(index)));
-  if (advised.kind === 'code' && advised.toRun && problems.length === 0) {
-    const result = await parseWith(createCli, advised.words);
-    if (result.kind === 'rejected') {
-      problems.push(`${commandLine(advised.words)} does not parse: ${result.code}`);
+    problems.push(...flagProblems([...path].reverse(), pathText(path), advised.words.slice(index)));
+    if (advised.kind === 'code' && advised.toRun && problems.length === 0) {
+      const result = await parseWith(createCli, advised.words);
+      if (result.kind === 'rejected') {
+        problems.push(`${commandLine(advised.words)} does not parse: ${result.code}`);
+      }
     }
-  }
-  return problems;
+    return problems;
+  };
+  return check;
 };
 
 export const adviceWords = (line: string | undefined): string[] => {
