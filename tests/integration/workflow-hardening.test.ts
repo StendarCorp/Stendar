@@ -557,7 +557,7 @@ describe('workflow security and required CI contracts', () => {
     expect(workflow('ci.yml')).not.toContain('mutation:baseline');
   });
 
-  it('measures the performance budgets daily and by dispatch in its own workflow, never in CI, and keeps only the measurements and the redacted summary', () => {
+  it('measures the performance budgets daily and by dispatch in its own workflow, never in CI, keeps only the measurements, the redacted summary and the history, and saves the history only from main', () => {
     const performance = load(workflow('performance.yml')) as {
       on: Record<string, unknown>;
       jobs: Record<string, { steps: WorkflowStep[] }>;
@@ -579,9 +579,13 @@ describe('workflow security and required CI contracts', () => {
         '${{ runner.temp }}/stendar-performance-evidence/*/performance.json',
         '${{ runner.temp }}/stendar-performance-evidence/*/performance.md',
         '${{ runner.temp }}/stendar-performance-evidence/*/summary.json',
+        '${{ runner.temp }}/performance-history/history.jsonl',
         '',
       ].join('\n'),
     ]);
+    expect(steps.find((step) => step.uses?.startsWith('actions/cache/save@'))?.if).toContain(
+      "github.ref == 'refs/heads/main'",
+    );
     expect(workflow('ci.yml')).not.toContain('--performance');
   });
 

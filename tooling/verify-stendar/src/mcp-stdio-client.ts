@@ -232,16 +232,13 @@ interface McpStdioLaunch {
 
 interface ConnectedClient {
   readonly client: Client;
+  readonly elicitations: readonly unknown[];
   readonly close: () => Promise<void>;
 }
 
 async function connectedClient(
   input: McpStdioLaunch,
-  handlers: {
-    readonly elicitationReply?: McpElicitationReply;
-    readonly elicitations?: unknown[];
-    readonly apps: boolean;
-  },
+  handlers: { readonly elicitationReply?: McpElicitationReply; readonly apps: boolean },
 ): Promise<ConnectedClient> {
   const env = Object.fromEntries(
     Object.entries(input.env).flatMap(([name, value]) =>
@@ -258,14 +255,15 @@ async function connectedClient(
       stderrChunks.push(chunk);
     },
   });
-  const { elicitationReply, elicitations } = handlers;
+  const { elicitationReply } = handlers;
+  const elicitations: unknown[] = [];
   const client = new Client(
     { name: 'verify-stendar', version: '1.0.0' },
     clientOptions(input.protocol, elicitationReply !== undefined, handlers.apps),
   );
   if (elicitationReply !== undefined) {
     client.setRequestHandler('elicitation/create', (request) => {
-      elicitations?.push(request.params);
+      elicitations.push(request.params);
       return elicitationReply.content === undefined
         ? { action: elicitationReply.action }
         : { action: elicitationReply.action, content: { ...elicitationReply.content } };
@@ -287,21 +285,20 @@ async function connectedClient(
     await close();
     throw error;
   }
-  return { client, close };
+  return { client, elicitations, close };
 }
 
-const callEvidence = (
-  call: McpToolCall,
-  answered: Awaited<ReturnType<Client['callTool']>>,
-): McpToolCallEvidence => {
+const answeredCall = async (client: Client, call: McpToolCall) => {
+  const answered = await client.callTool({ name: call.name, arguments: { ...call.arguments } });
   const text = textOf(answered.content);
-  return {
+  const evidence: McpToolCallEvidence = {
     ...call,
     isError: answered.isError === true,
     structuredContent: answered.structuredContent ?? null,
     text,
     textBytes: Buffer.byteLength(text, 'utf8'),
   };
+  return { answered, evidence };
 };
 
 export interface McpStdioSession {
@@ -312,11 +309,7 @@ export interface McpStdioSession {
 export async function openMcpStdioSession(input: McpStdioLaunch): Promise<McpStdioSession> {
   const { client, close } = await connectedClient(input, { apps: false });
   return {
-    callTool: async (call) =>
-      callEvidence(
-        call,
-        await client.callTool({ name: call.name, arguments: { ...call.arguments } }),
-      ),
+    callTool: async (call) => (await answeredCall(client, call)).evidence,
     close,
   };
 }
@@ -330,10 +323,8 @@ export async function driveMcpStdio(
   },
 ): Promise<McpStdioEvidence> {
   const { elicitationReply, appDecision } = input;
-  const elicitations: unknown[] = [];
-  const { client, close } = await connectedClient(input, {
+  const { client, elicitations, close } = await connectedClient(input, {
     ...(elicitationReply === undefined ? {} : { elicitationReply }),
-    elicitations,
     apps: appDecision !== undefined,
   });
   try {
@@ -346,9 +337,8 @@ export async function driveMcpStdio(
     const calls: McpToolCallEvidence[] = [];
     const appCards: McpAppCardEvidence[] = [];
     for (const call of input.calls ?? []) {
-      const answered = await client.callTool({ name: call.name, arguments: { ...call.arguments } });
-      const evidence = callEvidence(call, answered);
-      calls.push(evidence);
+      const { answered, evidence: answer } = await answeredCall(client, call);
+      calls.push(answer);
       const appCard =
         appDecision === undefined
           ? undefined
@@ -356,7 +346,7 @@ export async function driveMcpStdio(
               client,
               {
                 meta: answered._meta,
-                modelContent: `${evidence.text}${JSON.stringify(answered.structuredContent ?? null)}`,
+                modelContent: `${answer.text}${JSON.stringify(answered.structuredContent ?? null)}`,
               },
               appDecision,
             );

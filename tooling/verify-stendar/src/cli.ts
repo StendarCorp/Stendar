@@ -3,6 +3,7 @@ import { runUntilTermination } from '@stendar/control/resources/termination';
 import { parseCliArguments } from './cli-arguments.js';
 import { requiredEndStates } from './required-end-states.js';
 import { runVerifier, verifierCleanupLimitMilliseconds } from './runner.js';
+import { performanceWorkload } from './scenarios/performance-budgets.js';
 import { performanceScenarios } from './scenarios/registry.js';
 
 const parsed = parseCliArguments(process.argv.slice(2), process.stderr);
@@ -12,14 +13,16 @@ if (parsed.kind === 'usage-error') {
 }
 
 const root = process.cwd();
-const performanceReadyPollMilliseconds = 10;
 await runUntilTermination(
   async (signal) => {
     const measuringPerformance = parsed.kind === 'performance';
     const result = await runVerifier({
       root,
       ...(measuringPerformance
-        ? { scenarios: performanceScenarios, startupIntervalMs: performanceReadyPollMilliseconds }
+        ? {
+            scenarios: performanceScenarios,
+            startupIntervalMs: performanceWorkload.readyPollMilliseconds,
+          }
         : {
             scenarioNames: parsed.scenarioNames,
             requiredEndStates: parsed.gate ? requiredEndStates : undefined,

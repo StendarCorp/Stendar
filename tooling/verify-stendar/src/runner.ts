@@ -1016,10 +1016,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             throw new Error('replacement daemon did not reach nonce-bound liveness');
           }
           daemon.current = replacement;
-          return {
-            pid: replacement.pid,
-            launchToReadyMilliseconds: performance.now() - launchedAt,
-          };
+          return { launchToReadyMilliseconds: performance.now() - launchedAt };
         },
       });
       yield* Effect.tryPromise({

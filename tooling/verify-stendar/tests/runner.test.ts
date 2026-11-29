@@ -329,20 +329,19 @@ describe('verify-stendar scenario runner', () => {
     ).toBe(true);
   });
 
-  it('restarts the owned daemon on the same scratch state, reports the replacement and how long it took to become ready, and releases the replacement', async () => {
+  it('restarts the owned daemon on the same scratch state and releases the replacement', async () => {
     const evidence = temporaryDirectory();
     const scratch = temporaryDirectory();
     const pidFile = join(evidence, 'daemon.pid');
     let firstPid = 0;
     let secondPid = 0;
-    let restart = { pid: 0, launchToReadyMilliseconds: 0 };
     const result = await runVerifier({
       ...baseInput(packageRoot, evidence, scratch),
       scenarios: [
         scenario('restart', ['replacement-ready'], async (context) => {
           firstPid = readPid(pidFile);
           remember(firstPid);
-          restart = await context.restartDaemon();
+          await context.restartDaemon();
           secondPid = readPid(pidFile);
           remember(secondPid);
           return [passed('replacement-ready')];
@@ -352,10 +351,33 @@ describe('verify-stendar scenario runner', () => {
     });
     expect(result.exitCode).toBe(0);
     expect(secondPid).not.toBe(firstPid);
-    expect(restart.pid).toBe(secondPid);
-    expect(restart.launchToReadyMilliseconds).toBeGreaterThan(0);
     expect(processRunning(firstPid)).toBe(false);
     expect(processRunning(secondPid)).toBe(false);
+  });
+
+  it('reports how long the replacement daemon took from its launch until it answered with its own startup nonce', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const timings: number[] = [];
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [
+        scenario('restart', ['replacement-timed'], async (context) => {
+          remember(readPid(pidFile));
+          const started = performance.now();
+          const restart = await context.restartDaemon();
+          timings.push(restart.launchToReadyMilliseconds, performance.now() - started);
+          remember(readPid(pidFile));
+          return [passed('replacement-timed')];
+        }),
+      ],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+    });
+    const [launchToReady = 0, wholeRestart = 0] = timings;
+    expect(result.exitCode).toBe(0);
+    expect(launchToReady).toBeGreaterThan(0);
+    expect(launchToReady).toBeLessThanOrEqual(wholeRestart);
   });
 
   it.each([

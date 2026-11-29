@@ -16,6 +16,7 @@ concurrency:
 jobs:
   performance-budgets:
     name: Measure daemon start, memory, and MCP call latency against their budgets
+    if: github.event_name != 'schedule' || github.repository == 'StendarCorp/Stendar'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -71,6 +72,30 @@ jobs:
         shell: bash
         run: cat "$RUNNER_TEMP"/stendar-performance-evidence/*/performance.md | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Restore the performance history
+        if: ${{ !cancelled() && (steps.performance.outcome == 'success' || steps.performance.outcome == 'failure') }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/performance-history
+          key: performance-history-${{ github.run_id }}
+          restore-keys: |
+            performance-history-
+
+      - name: Add this run to the performance history and print the trend
+        id: history
+        if: ${{ !cancelled() && (steps.performance.outcome == 'success' || steps.performance.outcome == 'failure') }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/performance-history"
+          node scripts/ci/performance-history.ts --report "$(ls "$RUNNER_TEMP"/stendar-performance-evidence/*/performance.json)" --history "$RUNNER_TEMP/performance-history/history.jsonl" --commit "$GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Save the performance history from main
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.history.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/performance-history
+          key: performance-history-${{ github.run_id }}
+
       - name: Upload the measurements
         if: ${{ !cancelled() && (steps.performance.outcome == 'success' || steps.performance.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -80,6 +105,7 @@ jobs:
             ${{ runner.temp }}/stendar-performance-evidence/*/performance.json
             ${{ runner.temp }}/stendar-performance-evidence/*/performance.md
             ${{ runner.temp }}/stendar-performance-evidence/*/summary.json
+            ${{ runner.temp }}/performance-history/history.jsonl
           if-no-files-found: error
           retention-days: 90
 

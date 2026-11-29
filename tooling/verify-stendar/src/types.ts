@@ -73,7 +73,6 @@ export interface InstalledRelease {
 }
 
 export interface DaemonRestart {
-  readonly pid: number;
   readonly launchToReadyMilliseconds: number;
 }
 export interface ScenarioContext {

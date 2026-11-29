@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 
+import type { McpToolCall, McpToolCallEvidence } from '../src/mcp-stdio-client.js';
 import { scenarioDeclarationFailures } from '../src/runner.js';
 import {
   measure,
+  pacedSession,
   performanceBudgets,
-  performanceBudgetsScenario,
   performanceInvariants,
   performanceResults,
   performanceTable,
   performanceWorkload,
+  readOnce,
   type PerformanceObservation,
 } from '../src/scenarios/performance-budgets.js';
 import { performanceScenarios, productionScenarios } from '../src/scenarios/registry.js';
@@ -28,11 +31,40 @@ const withinBudget: PerformanceObservation = {
 const statuses = (observation: PerformanceObservation) =>
   performanceResults(observation).map(({ id, status, detail }) => ({ id, status, detail }));
 
+const answer = (call: McpToolCall, isError: boolean, structuredContent: unknown) =>
+  ({
+    ...call,
+    isError,
+    structuredContent,
+    text: '',
+    textBytes: 0,
+  }) satisfies McpToolCallEvidence;
+
+const recordingSession = (answers: readonly ((call: McpToolCall) => McpToolCallEvidence)[]) => {
+  const starts: number[] = [];
+  let next = 0;
+  return {
+    starts,
+    session: {
+      callTool: async (call: McpToolCall) => {
+        starts.push(performance.now());
+        const reply = answers[next];
+        next += 1;
+        if (reply === undefined) throw new Error('the test session has no answer left');
+        return reply(call);
+      },
+    },
+  };
+};
+
+const readCall = { name: 'stendar_query', arguments: { kind: 'action.read' } };
+const succeeded = z.object({ outcome: z.literal('succeeded') });
+
 describe('performance-budgets scenario', () => {
-  it('runs only through the performance registry, on the verification entry, under the runner declaration rules', () => {
-    expect(performanceScenarios).toEqual([performanceBudgetsScenario]);
-    expect(productionScenarios).not.toContain(performanceBudgetsScenario);
-    expect(performanceBudgetsScenario.daemon.kind).toBe('verification-entry');
+  it('runs only in the performance run, never in the end-state run, and passes the runner declaration rules', () => {
+    expect(performanceScenarios.some((scenario) => productionScenarios.includes(scenario))).toBe(
+      false,
+    );
     expect(scenarioDeclarationFailures(performanceScenarios)).toEqual([]);
   });
 
@@ -57,17 +89,16 @@ describe('performance-budgets scenario', () => {
   });
 
   it('fails only the budget whose median is over it, naming the median and the budget', () => {
-    const budget = performanceBudgets['mcp-propose-latency'].median;
     const results = statuses({
       ...withinBudget,
-      samples: { ...withinBudget.samples, 'mcp-propose-latency': [budget + 1, budget + 2, 1] },
+      samples: { ...withinBudget.samples, 'mcp-propose-latency': [1, 501.25, 502] },
     });
 
     expect(results.filter(({ status }) => status === 'failed')).toEqual([
       {
         id: 'performance-mcp-propose-latency-within-budget',
         status: 'failed',
-        detail: `median ${(budget + 1).toFixed(1)} ms exceeds the budget of ${budget.toFixed(1)} ms`,
+        detail: `median 501.3 ms exceeds the budget of ${String(performanceBudgets['mcp-propose-latency'].median)}.0 ms`,
       },
     ]);
   });
@@ -76,15 +107,15 @@ describe('performance-budgets scenario', () => {
     const results = statuses({
       ...withinBudget,
       samples: { ...withinBudget.samples, 'mcp-read-latency': [] },
-      failedCalls: ['stendar_plan_propose was rejected with RATE_LIMITED'],
-      acceptedProposals: performanceWorkload.proposals - 1,
+      failedCalls: ['stendar_plan_propose was rejected with RATE_LIMITED (3 times)'],
+      acceptedProposals: 997,
     });
 
     expect(results.filter(({ status }) => status === 'failed')).toEqual([
       {
         id: 'performance-calls-succeeded',
         status: 'failed',
-        detail: `stendar_plan_propose was rejected with RATE_LIMITED; ${performanceWorkload.proposals - 1} of ${performanceWorkload.proposals} proposals were accepted`,
+        detail: `stendar_plan_propose was rejected with RATE_LIMITED (3 times); 997 of ${String(performanceWorkload.proposals)} proposals were accepted`,
       },
       {
         id: 'performance-mcp-read-latency-within-budget',
@@ -99,9 +130,62 @@ describe('performance-budgets scenario', () => {
       [
         '| Measurement | Median | p95 | Range | Budget (median) | Samples |',
         '| --- | --- | --- | --- | --- | --- |',
-        `| idle-resident-memory | 151.0 MiB | 152.0 MiB | 150.0 to 152.0 MiB | ${performanceBudgets['idle-resident-memory'].median.toFixed(1)} MiB | 3 |`,
+        `| idle-resident-memory | 151.0 MiB | 152.0 MiB | 150.0 to 152.0 MiB | ${String(performanceBudgets['idle-resident-memory'].median)}.0 MiB | 3 |`,
         '',
       ].join('\n'),
     );
+  });
+});
+
+describe('paced MCP session of the performance run', () => {
+  it('starts each call at least the workload spacing after the previous one, so the daemon rate limit refuses none of them', async () => {
+    const recorded = recordingSession(
+      Array.from(
+        { length: 4 },
+        () => (call: McpToolCall) => answer(call, false, { outcome: 'succeeded' }),
+      ),
+    );
+    const session = pacedSession(recorded.session);
+    for (let index = 0; index < 4; index += 1) await session.call(readCall, succeeded);
+
+    const gaps = recorded.starts
+      .slice(1)
+      .map((start, index) => start - (recorded.starts[index] ?? 0));
+    expect(gaps).toHaveLength(3);
+    expect(gaps.every((gap) => gap >= performanceWorkload.callSpacingMilliseconds - 1)).toBe(true);
+  });
+
+  it('counts each failure by its kind: a rejection by its error code, any other unexpected answer as no expected result', async () => {
+    const rejected = (call: McpToolCall) =>
+      answer(call, false, { outcome: 'rejected', error: { code: 'RATE_LIMITED' } });
+    const recorded = recordingSession([
+      rejected,
+      rejected,
+      (call) => answer(call, true, null),
+      (call) => answer(call, false, { outcome: 'succeeded' }),
+    ]);
+    const session = pacedSession(recorded.session);
+    const kinds = [];
+    for (let index = 0; index < 4; index += 1) {
+      kinds.push((await session.call(readCall, succeeded)).kind);
+    }
+
+    expect(kinds).toEqual(['failed', 'failed', 'failed', 'answered']);
+    expect([...session.failures]).toEqual([
+      ['stendar_query was rejected with RATE_LIMITED', 2],
+      ['stendar_query returned no expected result', 1],
+    ]);
+  });
+
+  it('times a read only when it returns the action it asked for, and counts a read of another action as a failure', async () => {
+    const readOf = (actionId: string) => (call: McpToolCall) =>
+      answer(call, false, { outcome: 'succeeded', result: { action: { id: actionId } } });
+    const session = pacedSession(
+      recordingSession([readOf('action-1'), readOf('action-2')]).session,
+    );
+
+    expect(await readOnce(session, 'action-1')).toBeGreaterThanOrEqual(0);
+    expect(await readOnce(session, 'action-1')).toBeUndefined();
+    expect([...session.failures]).toEqual([['action.read returned another action', 1]]);
   });
 });

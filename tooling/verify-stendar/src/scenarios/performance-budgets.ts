@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { availableParallelism, cpus, loadavg } from 'node:os';
 import { join } from 'node:path';
 
 import { z } from 'zod';
@@ -16,9 +17,9 @@ import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.
 import { builtCliEntry, builtMcpEntry, builtVerificationDaemonEntry } from '../types.js';
 import { exchangeProtocol, writeCredentialFile } from './mcp-stdio-slice.js';
 
-export const performanceRevision = 'stendar-performance.v1';
-export const performanceReportArtifact = 'performance.json';
-export const performanceTableArtifact = 'performance.md';
+const performanceRevision = 'stendar-performance.v1';
+const performanceReportArtifact = 'performance.json';
+const performanceTableArtifact = 'performance.md';
 
 export const performanceWorkload = {
   warmupCalls: 20,
@@ -29,6 +30,7 @@ export const performanceWorkload = {
   memorySampleMilliseconds: 200,
   settleMilliseconds: 2_000,
   callSpacingMilliseconds: 50,
+  readyPollMilliseconds: 10,
 } as const;
 
 export const performanceBudgets = {
@@ -39,7 +41,7 @@ export const performanceBudgets = {
   'mcp-read-latency': { unit: 'ms', median: 26 },
 } as const satisfies Readonly<Record<string, { readonly unit: string; readonly median: number }>>;
 
-export type MeasurementId = keyof typeof performanceBudgets;
+type MeasurementId = keyof typeof performanceBudgets;
 
 const measurementIds = Object.keys(performanceBudgets).filter(
   (id): id is MeasurementId => id in performanceBudgets,
@@ -47,7 +49,7 @@ const measurementIds = Object.keys(performanceBudgets).filter(
 
 export interface Measurement {
   readonly id: MeasurementId;
-  readonly unit: string;
+  readonly unit: (typeof performanceBudgets)[MeasurementId]['unit'];
   readonly samples: readonly number[];
   readonly median: number;
   readonly p95: number;
@@ -109,14 +111,13 @@ export const performanceTable = (measurements: readonly Measurement[]): string =
     '',
   ].join('\n');
 
-export const performanceInvariants = [
-  'performance-calls-succeeded',
-  'performance-daemon-launch-to-ready-within-budget',
-  'performance-idle-resident-memory-within-budget',
-  'performance-resident-memory-after-proposals-within-budget',
-  'performance-mcp-propose-latency-within-budget',
-  'performance-mcp-read-latency-within-budget',
-] as const;
+const callsInvariant = 'performance-calls-succeeded';
+const budgetInvariant = (id: MeasurementId) => `performance-${id}-within-budget`;
+
+export const performanceInvariants: readonly string[] = [
+  callsInvariant,
+  ...measurementIds.map(budgetInvariant),
+];
 
 const measured = (observation: PerformanceObservation): Measurement[] =>
   measurementIds
@@ -126,7 +127,7 @@ const measured = (observation: PerformanceObservation): Measurement[] =>
 export const performanceResults = (observation: PerformanceObservation): InvariantResult[] => {
   const measurements = new Map(measured(observation).map((entry) => [entry.id, entry]));
   return [
-    verdict('performance-calls-succeeded', [
+    verdict(callsInvariant, [
       ...observation.failedCalls,
       ...(observation.acceptedProposals === performanceWorkload.proposals
         ? []
@@ -137,7 +138,7 @@ export const performanceResults = (observation: PerformanceObservation): Invaria
     ...measurementIds.map((id) => {
       const entry = measurements.get(id);
       return verdict(
-        `performance-${id}-within-budget`,
+        budgetInvariant(id),
         entry === undefined
           ? ['the run stopped before this measurement had a sample']
           : entry.withinBudget
@@ -183,10 +184,9 @@ const readSchema = z.object({
 
 const performanceBuy = { quantity: '0.01', limitPrice: '1' };
 
-interface TimedCall<T> {
-  readonly milliseconds: number;
-  readonly value: T | undefined;
-}
+type TimedCall<T> =
+  | { readonly kind: 'answered'; readonly milliseconds: number; readonly value: T }
+  | { readonly kind: 'failed' };
 
 const rejectionSchema = z.object({ error: z.object({ code: z.string() }) });
 
@@ -197,16 +197,21 @@ const failureOf = (call: McpToolCall, structuredContent: unknown): string => {
     : `${call.name} returned no expected result`;
 };
 
-interface PacedSession {
-  readonly failures: string[];
+export interface PacedSession {
+  readonly failures: ReadonlyMap<string, number>;
   call<T>(call: McpToolCall, schema: z.ZodType<T>): Promise<TimedCall<T>>;
+  fail(failure: string): void;
 }
 
-const pacedSession = (session: McpStdioSession): PacedSession => {
-  const failures: string[] = [];
+export const pacedSession = (session: Pick<McpStdioSession, 'callTool'>): PacedSession => {
+  const failures = new Map<string, number>();
+  const fail = (failure: string) => {
+    failures.set(failure, (failures.get(failure) ?? 0) + 1);
+  };
   let nextStart = 0;
   return {
     failures,
+    fail,
     call: async (call, schema) => {
       const wait = nextStart - performance.now();
       if (wait > 0) await delay(wait);
@@ -215,9 +220,9 @@ const pacedSession = (session: McpStdioSession): PacedSession => {
       const answered = await session.callTool(call);
       const milliseconds = performance.now() - started;
       const parsed = answered.isError ? undefined : schema.safeParse(answered.structuredContent);
-      if (parsed?.success === true) return { milliseconds, value: parsed.data };
-      failures.push(failureOf(call, answered.structuredContent));
-      return { milliseconds, value: undefined };
+      if (parsed?.success === true) return { kind: 'answered', milliseconds, value: parsed.data };
+      fail(failureOf(call, answered.structuredContent));
+      return { kind: 'failed' };
     },
   };
 };
@@ -230,7 +235,7 @@ const proposeOnce = async (
     { name: 'stendar_exchange_plan', arguments: buyPlanInput(performanceBuy) },
     plannedSchema,
   );
-  if (planned.value === undefined) return { milliseconds: 0, value: undefined };
+  if (planned.kind === 'failed') return planned;
   const { planId, planDigest } = planned.value.result;
   return session.call(
     { name: 'stendar_plan_propose', arguments: { idempotencyKey: key, planId, planDigest } },
@@ -243,41 +248,69 @@ const readCall = (actionId: string): McpToolCall => ({
   arguments: { kind: 'action.read', arguments: { actionId } },
 });
 
+export const readOnce = async (session: PacedSession, actionId: string) => {
+  const answered = await session.call(readCall(actionId), readSchema);
+  if (answered.kind === 'answered' && answered.value.result.action.id !== actionId) {
+    session.fail('action.read returned another action');
+    return undefined;
+  }
+  return answered.kind === 'answered' ? answered.milliseconds : undefined;
+};
+
+const failureList = (failures: ReadonlyMap<string, number>): string[] =>
+  [...failures].map(([failure, count]) => (count === 1 ? failure : `${failure} (${count} times)`));
+
 const measureMcp = async (context: ScenarioContext, mcp: McpStdioSession) => {
   const session = pacedSession(mcp);
-  const { failures } = session;
   const warmup = await proposeOnce(session, 'performance-warmup-0');
-  const warmupAction = warmup.value?.result.action.id;
-  if (warmupAction === undefined) {
-    return { failures, propose: [], read: [], accepted: 0, idle: [], afterProposals: [] };
+  if (warmup.kind === 'failed') {
+    return {
+      failures: session.failures,
+      propose: [],
+      read: [],
+      accepted: 0,
+      idle: [],
+      afterProposals: [],
+    };
   }
-  for (let index = 1; index < performanceWorkload.warmupCalls; index += 1) {
-    await proposeOnce(session, `performance-warmup-${index}`);
-    await session.call(readCall(warmupAction), readSchema);
+  const readAction = warmup.value.result.action.id;
+  for (let index = 0; index < performanceWorkload.warmupCalls; index += 1) {
+    if (index > 0) await proposeOnce(session, `performance-warmup-${index}`);
+    await readOnce(session, readAction);
   }
   const idle = await sampleResidentMemory(context.daemonPid);
   const propose: number[] = [];
   const actions = new Set<string>();
   for (let index = 0; index < performanceWorkload.proposals; index += 1) {
     const proposed = await proposeOnce(session, `performance-proposal-${index}`);
-    if (proposed.value === undefined) continue;
+    if (proposed.kind === 'failed') continue;
     propose.push(proposed.milliseconds);
     actions.add(proposed.value.result.action.id);
   }
   const afterProposals = await sampleResidentMemory(context.daemonPid);
   const read: number[] = [];
   for (let index = 0; index < performanceWorkload.reads; index += 1) {
-    const answered: TimedCall<z.infer<typeof readSchema>> = await session.call(
-      readCall(warmupAction),
-      readSchema,
-    );
-    if (answered.value?.result.action.id === warmupAction) read.push(answered.milliseconds);
-    else if (answered.value !== undefined) failures.push('action.read returned another action');
+    const milliseconds = await readOnce(session, readAction);
+    if (milliseconds !== undefined) read.push(milliseconds);
   }
-  return { failures, propose, read, accepted: actions.size, idle, afterProposals };
+  return {
+    failures: session.failures,
+    propose,
+    read,
+    accepted: actions.size,
+    idle,
+    afterProposals,
+  };
 };
 
+const machine = () => ({
+  cpuModel: cpus()[0]?.model ?? 'unknown',
+  cpus: availableParallelism(),
+  loadAverage: loadavg(),
+});
+
 const runPerformanceBudgets = async (context: ScenarioContext): Promise<InvariantResult[]> => {
+  const machineAtStart = machine();
   await enroll(context);
   const agent = await issueAgent(context, 'Verifier performance agent');
   writeCredentialFile(context, agent.secret);
@@ -312,7 +345,7 @@ const runPerformanceBudgets = async (context: ScenarioContext): Promise<Invarian
       'mcp-propose-latency': mcp.propose,
       'mcp-read-latency': mcp.read,
     },
-    failedCalls: [...new Set(mcp.failures)],
+    failedCalls: failureList(mcp.failures),
     acceptedProposals: mcp.accepted,
   };
   const measurements = measured(observation);
@@ -321,6 +354,8 @@ const runPerformanceBudgets = async (context: ScenarioContext): Promise<Invarian
     `${JSON.stringify(
       {
         revision: performanceRevision,
+        measuredAt: new Date().toISOString(),
+        machine: machineAtStart,
         workload: performanceWorkload,
         failedCalls: observation.failedCalls,
         acceptedProposals: observation.acceptedProposals,
