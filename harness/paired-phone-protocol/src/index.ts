@@ -1,9 +1,11 @@
+export { fromBase64url, toBase64url } from './base64url.js';
 export {
   DecisionMaterialSchema,
   PAIRED_PHONE_ERROR_CODES,
   PAIRED_PHONE_LIST_LIMIT,
   PAIRED_PHONE_PROTOCOL_VERSION,
   PHONE_STOP_ID_BYTES,
+  PhonePushSubscriptionSchema,
   PhoneStopIdSchema,
   RecentDecisionSchema,
   TERMINAL_CODE_ATTEMPTS,
@@ -19,6 +21,7 @@ export {
   type PairedPhoneErrorCode,
   type PhoneDecisionOutcome,
   type PhoneDecisionOutcomes,
+  type PhonePushSubscription,
   type PhoneRequest,
   type PhoneRequestParse,
   type PhoneRequestType,

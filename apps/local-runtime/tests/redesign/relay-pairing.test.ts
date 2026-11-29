@@ -1,4 +1,5 @@
-import { randomBytes } from 'node:crypto';
+import { createECDH, randomBytes } from 'node:crypto';
+import type { ProviderHttpRequest } from '@stendar/control/resources';
 import { Effect, type Clock } from 'effect';
 import { TestClock } from 'effect/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -670,6 +671,97 @@ describe('pairing a phone', () => {
       kind: 'refused',
       closeCode: notOpen,
     });
+  }, 120_000);
+});
+
+describe('notifications on a paired phone', () => {
+  it("turns notifications on and off over the relay, and pushes to the subscription's endpoint only while they are on", async () => {
+    const relay = await startTestRelay();
+    const pushes: ProviderHttpRequest[] = [];
+    const daemon = await startDaemon(temporaryLayout(), {
+      ...verificationVenue,
+      messagingTransport: {
+        send: (request) =>
+          Effect.sync(() => {
+            pushes.push(request);
+            return { status: 201, headers: {}, body: '' };
+          }),
+      },
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'proposer', M3_AGENT_SCOPES);
+    await enableRelay(daemon, human, relay);
+    const paired = await completePairing(daemon, human, relay);
+    const phone = await paired.connect();
+    const subscription = {
+      endpoint: 'https://web.push.apple.com/QGuNh8aSdzi7_phone',
+      p256dh: createECDH('prime256v1').generateKeys().toString('base64url'),
+      auth: randomField(16),
+    };
+
+    const before = await phone.request({ version: 1, type: 'read-notifications', requestId: 'n1' });
+    const turnedOn = await phone.request({
+      version: 1,
+      type: 'turn-on-notifications',
+      requestId: 'n2',
+      subscription,
+    });
+    await planAndPropose(daemon, agent.credentialSecret, 'phone-push-on');
+    await vi.waitFor(
+      () => {
+        expect(pushes).toHaveLength(1);
+      },
+      { timeout: 10_000 },
+    );
+    const turnedOff = await phone.request({
+      version: 1,
+      type: 'turn-off-notifications',
+      requestId: 'n3',
+    });
+    await planAndPropose(daemon, agent.credentialSecret, 'phone-push-off');
+    const again = await phone.request({
+      version: 1,
+      type: 'turn-on-notifications',
+      requestId: 'n5',
+      subscription: { ...subscription, endpoint: 'https://web.push.apple.com/QGuNh8aSdzi7_again' },
+    });
+    await planAndPropose(daemon, agent.credentialSecret, 'phone-push-again');
+    await vi.waitFor(
+      () => {
+        expect(pushes).toHaveLength(2);
+      },
+      { timeout: 10_000 },
+    );
+    const refused = await phone.request(
+      JSON.stringify({
+        version: 1,
+        type: 'turn-on-notifications',
+        requestId: 'n4',
+        subscription: { ...subscription, endpoint: 'https://push.example.test/phone' },
+      }),
+    );
+
+    expect(before).toEqual({
+      version: 1,
+      type: 'notifications',
+      requestId: 'n1',
+      enabled: false,
+      applicationServerKey: matching.any(Uint8Array),
+    });
+    expect('applicationServerKey' in before && before.applicationServerKey).toHaveLength(65);
+    expect(turnedOn).toMatchObject({ type: 'notifications', requestId: 'n2', enabled: true });
+    expect(turnedOff).toMatchObject({ type: 'notifications', requestId: 'n3', enabled: false });
+    expect(again).toMatchObject({ type: 'notifications', requestId: 'n5', enabled: true });
+    expect(refused).toEqual({
+      version: 1,
+      type: 'error',
+      requestId: 'n4',
+      code: 'invalid-request',
+    });
+    expect(pushes.map((push) => [push.destination, push.path])).toEqual([
+      [{ kind: 'web_push', host: 'web.push.apple.com' }, '/QGuNh8aSdzi7_phone'],
+      [{ kind: 'web_push', host: 'web.push.apple.com' }, '/QGuNh8aSdzi7_again'],
+    ]);
   }, 120_000);
 });
 

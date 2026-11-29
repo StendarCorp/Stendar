@@ -11,6 +11,7 @@ import {
   TERMINAL_CODE_ATTEMPTS,
   TerminalCodeSchema,
   type PairedPhonePasskey,
+  type PhonePushSubscription,
   type TerminalCode,
 } from '../../contracts/paired-phone.js';
 import {
@@ -312,12 +313,15 @@ export interface PairedPhoneLink {
   readonly relayCredentialHandle: RelayCredentialHandle;
 }
 
+export type StoredPhonePush = PhonePushSubscription & { readonly enabledAt: string };
+
 export type PairedPhoneStatus =
   | {
       readonly state: 'active';
       readonly settings: MessagingDecisionSettings;
       readonly link: PairedPhoneLink;
       readonly passkey: (PairedPhonePasskey & { readonly registeredAt: string }) | null;
+      readonly push: StoredPhonePush | null;
     }
   | {
       readonly state: 'disconnected';

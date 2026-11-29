@@ -8,7 +8,12 @@ import {
 } from '../../contracts/persistence-checks.js';
 import {
   PairedPhoneChallengeIdSchema,
+  PhonePushSubscriptionSchema,
+  WEB_PUSH_AUTH_SECRET_BYTES,
+  WEB_PUSH_ENDPOINT_MAXIMUM_LENGTH,
+  WEB_PUSH_PUBLIC_KEY_BYTES,
   type PairedPhoneChallengeId,
+  type PhonePushSubscription,
 } from '../../contracts/paired-phone.js';
 import { RELAY_URL_MAXIMUM_LENGTH } from '../../contracts/relay-wire.js';
 import { signCountAdvances } from '../../contracts/webauthn.js';
@@ -120,6 +125,8 @@ export const MESSAGING_AUDIT_EVENTS = {
   phoneRenamed: 'messaging.paired-phone.renamed',
   phoneRevoked: 'messaging.paired-phone.revoked',
   phonePasskeyRegistered: 'messaging.paired-phone.passkey-registered',
+  phoneNotificationsOn: 'messaging.paired-phone.notifications-on',
+  phoneNotificationsOff: 'messaging.paired-phone.notifications-off',
   pairingStarted: 'messaging.paired-phone.pairing-started',
   pairingCancelled: 'messaging.paired-phone.pairing-cancelled',
   pairingWrongCode: 'messaging.paired-phone.pairing-wrong-code',
@@ -168,6 +175,8 @@ const positiveIntegerCheck = (column: string): string =>
 const hashCheck = (column: string): string =>
   `(length(${column}) = 64 AND ${column} NOT GLOB '*[^0-9a-f]*')`;
 const nonEmptyCheck = (column: string): string => `(length(${column}) > 0)`;
+const base64urlOfBytesCheck = (column: string, bytes: number): string =>
+  `(length(${column}) = ${String(Math.ceil((bytes * 4) / 3))} AND ${column} NOT GLOB '*[^A-Za-z0-9_-]*')`;
 const base64url32Check = (column: string): string =>
   `(length(${column}) = 43 AND ${column} NOT GLOB '*[^A-Za-z0-9_-]*')`;
 const nullColumns = (columns: readonly string[]): string =>
@@ -197,6 +206,10 @@ const pairedPhoneColumns = [
   'passkey_registered_at',
   'passkey_sign_count',
   'last_contact_at',
+  'push_endpoint',
+  'push_p256dh',
+  'push_auth',
+  'push_enabled_at',
 ] as const;
 const noDecisionSettings =
   'decision_mode IS NULL AND approve_cap_kind IS NULL AND approve_cap IS NULL';
@@ -215,8 +228,10 @@ const pairedPhoneLinkColumns =
   '(phone_key IS NULL) = (device_token_hash IS NULL) AND (phone_key IS NULL) = (relay_credential_handle IS NULL)';
 const passkeyColumns =
   '(passkey_credential_id IS NULL) = (passkey_public_key IS NULL) AND (passkey_credential_id IS NULL) = (passkey_algorithm IS NULL) AND (passkey_credential_id IS NULL) = (passkey_origin IS NULL) AND (passkey_credential_id IS NULL) = (passkey_registered_at IS NULL) AND (passkey_credential_id IS NULL) = (passkey_sign_count IS NULL) AND (passkey_credential_id IS NULL OR phone_key IS NOT NULL)';
+const pushColumns =
+  '(push_endpoint IS NULL) = (push_p256dh IS NULL) AND (push_endpoint IS NULL) = (push_auth IS NULL) AND (push_endpoint IS NULL) = (push_enabled_at IS NULL) AND (push_endpoint IS NULL OR phone_key IS NOT NULL)';
 const pairedPhoneState = `(state = 'active' AND phone_key IS NOT NULL AND decision_mode IS NOT NULL AND end_kind IS NULL) OR (state = 'disconnected' AND phone_key IS NULL AND ${noDecisionSettings} AND end_kind IN (${sqlList(PAIRED_PHONE_CHANNEL_END_KINDS)}))`;
-const pairedPhoneShape = `${nullColumns(telegramColumns)} AND name IS NOT NULL AND state IN (${sqlList(PAIRED_PHONE_CHANNEL_STATES)}) AND ${pairedPhoneLinkColumns} AND ${passkeyColumns} AND (${pairedPhoneState})`;
+const pairedPhoneShape = `${nullColumns(telegramColumns)} AND name IS NOT NULL AND state IN (${sqlList(PAIRED_PHONE_CHANNEL_STATES)}) AND ${pairedPhoneLinkColumns} AND ${passkeyColumns} AND ${pushColumns} AND (${pairedPhoneState})`;
 
 export const MESSAGING_PERSISTENCE_DEFINITIONS: readonly MessagingPersistenceDefinition[] = [
   {
@@ -249,6 +264,10 @@ export const MESSAGING_PERSISTENCE_DEFINITIONS: readonly MessagingPersistenceDef
       `passkey_registered_at TEXT CHECK (passkey_registered_at IS NULL OR ${nonEmptyCheck('passkey_registered_at')})`,
       "passkey_sign_count INTEGER CHECK (passkey_sign_count IS NULL OR (typeof(passkey_sign_count) = 'integer' AND passkey_sign_count >= 0 AND passkey_sign_count <= 4294967295))",
       `last_contact_at TEXT CHECK (last_contact_at IS NULL OR ${nonEmptyCheck('last_contact_at')})`,
+      `push_endpoint TEXT CHECK (push_endpoint IS NULL OR length(push_endpoint) BETWEEN 1 AND ${String(WEB_PUSH_ENDPOINT_MAXIMUM_LENGTH)})`,
+      `push_p256dh TEXT CHECK (push_p256dh IS NULL OR ${base64urlOfBytesCheck('push_p256dh', WEB_PUSH_PUBLIC_KEY_BYTES)})`,
+      `push_auth TEXT CHECK (push_auth IS NULL OR ${base64urlOfBytesCheck('push_auth', WEB_PUSH_AUTH_SECRET_BYTES)})`,
+      `push_enabled_at TEXT CHECK (push_enabled_at IS NULL OR ${nonEmptyCheck('push_enabled_at')})`,
       `decision_mode TEXT CHECK (decision_mode IS NULL OR decision_mode IN (${sqlList(MESSAGING_DECISION_MODES)}))`,
       `approve_cap_kind TEXT CHECK (approve_cap_kind IS NULL OR approve_cap_kind IN (${sqlList(MESSAGING_APPROVE_CAP_KINDS)}))`,
       `approve_cap TEXT CHECK (approve_cap IS NULL OR (${canonicalDecimalCheck('approve_cap')} AND approve_cap <> '0'))`,
@@ -540,6 +559,10 @@ const pairedPhoneRowSchema = z.object({
   passkey_registered_at: z.string().nullable(),
   passkey_sign_count: z.number().nullable(),
   last_contact_at: storedTime.nullable(),
+  push_endpoint: z.string().nullable(),
+  push_p256dh: z.string().nullable(),
+  push_auth: z.string().nullable(),
+  push_enabled_at: z.string().nullable(),
   decision_mode: z.enum(MESSAGING_DECISION_MODES).nullable(),
   approve_cap_kind: z.enum(MESSAGING_APPROVE_CAP_KINDS).nullable(),
   approve_cap: z.string().nullable(),
@@ -644,6 +667,7 @@ const pairedPhoneLinkSchema = z.object({
 });
 
 const storedPasskeySchema = PairedPhonePasskeySchema.extend({ registeredAt: storedTime });
+const storedPushSchema = PhonePushSubscriptionSchema.extend({ enabledAt: storedTime });
 
 const pairedPhoneStatus = (row: PairedPhoneRow): PairedPhoneStatus => {
   switch (row.state) {
@@ -666,6 +690,15 @@ const pairedPhoneStatus = (row: PairedPhoneRow): PairedPhoneStatus => {
                 origin: row.passkey_origin,
                 signCount: row.passkey_sign_count,
                 registeredAt: row.passkey_registered_at,
+              }),
+        push:
+          row.push_endpoint === null
+            ? null
+            : parseStored('channel', row.channel_id, storedPushSchema, {
+                endpoint: row.push_endpoint,
+                p256dh: row.push_p256dh,
+                auth: row.push_auth,
+                enabledAt: row.push_enabled_at,
               }),
       };
     case 'disconnected':
@@ -1427,6 +1460,32 @@ export const recordPairedPhonePasskey = (
     recordedAt: input.recordedAt,
   });
 
+export const recordPairedPhonePush = (
+  context: TransactionContext,
+  input: {
+    readonly access: MessagingPersistenceAccess;
+    readonly channel: PairedPhoneChannel;
+    readonly push: PhonePushSubscription | null;
+    readonly recordedAt: string;
+  },
+): PairedPhoneChannel =>
+  bumpedPairedPhone(context, {
+    access: input.access,
+    channel: input.channel,
+    assignments: 'push_endpoint = ?, push_p256dh = ?, push_auth = ?, push_enabled_at = ?',
+    parameters: [
+      input.push?.endpoint ?? null,
+      input.push?.p256dh ?? null,
+      input.push?.auth ?? null,
+      input.push === null
+        ? null
+        : input.channel.status.state === 'active' && input.channel.status.push !== null
+          ? input.channel.status.push.enabledAt
+          : input.recordedAt,
+    ],
+    recordedAt: input.recordedAt,
+  });
+
 export const recordPairedPhoneContact = (
   context: TransactionContext,
   input: {
@@ -1696,7 +1755,7 @@ export const revokePairedPhone = (
       access: input.access,
       channel,
       assignments:
-        "state = 'disconnected', phone_key = NULL, device_token_hash = NULL, relay_credential_handle = NULL, passkey_credential_id = NULL, passkey_public_key = NULL, passkey_algorithm = NULL, passkey_origin = NULL, passkey_registered_at = NULL, passkey_sign_count = NULL, decision_mode = NULL, approve_cap_kind = NULL, approve_cap = NULL, end_kind = 'revoked'",
+        "state = 'disconnected', phone_key = NULL, device_token_hash = NULL, relay_credential_handle = NULL, passkey_credential_id = NULL, passkey_public_key = NULL, passkey_algorithm = NULL, passkey_origin = NULL, passkey_registered_at = NULL, passkey_sign_count = NULL, push_endpoint = NULL, push_p256dh = NULL, push_auth = NULL, push_enabled_at = NULL, decision_mode = NULL, approve_cap_kind = NULL, approve_cap = NULL, end_kind = 'revoked'",
       parameters: [],
       recordedAt: input.recordedAt,
     }),

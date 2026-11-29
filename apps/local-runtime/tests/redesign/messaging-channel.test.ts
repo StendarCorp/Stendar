@@ -225,7 +225,7 @@ const telegramTransport = (
   send: (request: ProviderHttpRequest) =>
     Effect.gen(function* () {
       const method = request.path.replace(/^\//u, '');
-      const body: unknown = request.body === null ? null : JSON.parse(request.body);
+      const body: unknown = typeof request.body === 'string' ? JSON.parse(request.body) : null;
       world.requests.push({ method, body });
       if (request.destination.kind !== 'telegram' || request.credential.kind !== 'opaque_bearer') {
         return yield* Effect.fail(

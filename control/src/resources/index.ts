@@ -505,7 +505,8 @@ export type ProviderRequestCredential =
 
 export type ProviderRequestDestination =
   | { readonly kind: 'connector_rail'; readonly rail: ExecutionPosture; readonly host: string }
-  | { readonly kind: 'telegram' };
+  | { readonly kind: 'telegram' }
+  | { readonly kind: 'web_push'; readonly host: string };
 
 export interface ProviderHttpRequest {
   readonly destination: ProviderRequestDestination;
@@ -514,7 +515,7 @@ export interface ProviderHttpRequest {
   readonly pathTemplate: string;
   readonly query: ReadonlyArray<readonly [string, string]>;
   readonly headers: Readonly<Record<string, string>>;
-  readonly body: string | null;
+  readonly body: string | Uint8Array | null;
   readonly timeoutMilliseconds: number;
   readonly credential: ProviderRequestCredential;
 }
@@ -562,6 +563,8 @@ export const providerRequestHost = (destination: ProviderRequestDestination): st
       return destination.host;
     case 'telegram':
       return TELEGRAM_BOT_API_HOST;
+    case 'web_push':
+      return destination.host;
   }
 };
 

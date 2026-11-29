@@ -1170,6 +1170,43 @@ describe('relay custody', () => {
   );
 
   it.each(backends)(
+    'creates the web push key once, stores it at its own reference, and signs with a non-extractable P-256 key whose public key it returns each time, over $name',
+    async ({ open }) => {
+      const backend = await open();
+      const reference = `${installationScope}/protected-secret-custody:web-push-key`;
+      await expect(backend.read(reference)).resolves.toBeNull();
+
+      const first = await Effect.runPromise(backend.custody.webPushKey());
+      const stored = await backend.read(reference);
+      const second = await Effect.runPromise(backend.custody.webPushKey());
+      const payload = new TextEncoder().encode('header.claims');
+      const signature = await crypto.subtle.sign(
+        { name: 'ECDSA', hash: 'SHA-256' },
+        second.signingKey,
+        payload,
+      );
+      const verifier = await crypto.subtle.importKey(
+        'raw',
+        first.publicKey,
+        { name: 'ECDSA', namedCurve: 'P-256' },
+        false,
+        ['verify'],
+      );
+
+      expect(stored).not.toBeNull();
+      expect(await backend.read(reference)).toBe(stored);
+      expect(first.signingKey.extractable).toBe(false);
+      expect(first.signingKey.usages).toEqual(['sign']);
+      expect(first.publicKey).toHaveLength(65);
+      expect(first.publicKey[0]).toBe(4);
+      expect(Buffer.from(second.publicKey).equals(Buffer.from(first.publicKey))).toBe(true);
+      await expect(
+        crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, verifier, signature, payload),
+      ).resolves.toBe(true);
+    },
+  );
+
+  it.each(backends)(
     'creates the relay static key once, stores it at its own reference, and loads it as a non-extractable X25519 key with the same secret each time, over $name',
     async ({ open }) => {
       const backend = await open();

@@ -31,11 +31,19 @@ export interface PageBundle {
   readonly modules: readonly string[];
 }
 
-export const bundlePageScript = async (scriptName: string): Promise<PageBundle> => {
+export const PAGE_SCRIPT_ENTRIES = {
+  page: 'src/index.ts',
+  serviceWorker: 'src/service-worker.ts',
+} as const;
+
+export const bundlePageScript = async (input: {
+  readonly entry: (typeof PAGE_SCRIPT_ENTRIES)[keyof typeof PAGE_SCRIPT_ENTRIES];
+  readonly scriptName: string;
+}): Promise<PageBundle> => {
   const bundled = await build({
     absWorkingDir: packageRoot,
-    entryPoints: ['src/index.ts'],
-    outfile: scriptName,
+    entryPoints: [input.entry],
+    outfile: input.scriptName,
     bundle: true,
     format: 'esm',
     platform: 'browser',
@@ -49,7 +57,7 @@ export const bundlePageScript = async (scriptName: string): Promise<PageBundle> 
   });
   const [script] = bundled.outputFiles;
   if (script === undefined || bundled.outputFiles.length !== 1) {
-    throw new Error('esbuild must write exactly one page script');
+    throw new Error(`esbuild must write exactly one script for ${input.entry}`);
   }
   return { script: script.contents, modules: Object.keys(bundled.metafile.inputs).sort() };
 };

@@ -779,6 +779,41 @@ describe('integration: control imports through root lint', () => {
   });
 });
 
+describe('integration: web push encryption through root lint', () => {
+  const webPushModule = "'../adapters/web-push.js'";
+
+  it.each([
+    [
+      'a named import',
+      `import { sealWebPush } from ${webPushModule};\nexport const seal = sealWebPush;`,
+    ],
+    [
+      'a namespace import',
+      `import * as webPush from ${webPushModule};\nexport const seal = webPush.sealWebPush;`,
+    ],
+  ])(
+    'rejects production code that seals a push with its own key and salt through %s',
+    (_label, source) => {
+      const result = lintWorkspaceFixture({
+        parent: 'apps/local-runtime/src/composition',
+        files: { 'push.ts': source },
+      });
+      expect(result.status, result.output).not.toBe(0);
+      expect(result.output).toContain('no-restricted-imports');
+    },
+  );
+
+  it('accepts production code that encrypts a push with a new key and salt', () => {
+    const result = lintWorkspaceFixture({
+      parent: 'apps/local-runtime/src/composition',
+      files: {
+        'push.ts': `import { encryptWebPush } from ${webPushModule};\nexport const encrypt = encryptWebPush;`,
+      },
+    });
+    expect(result.output).not.toContain('no-restricted-imports');
+  });
+});
+
 describe('integration: CLI test listeners through root lint', () => {
   const listenerModule =
     "'../../../../apps/local-runtime/src/adapters/client-protocol-listener.js'";
