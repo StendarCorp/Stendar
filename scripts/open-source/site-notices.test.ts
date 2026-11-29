@@ -1,10 +1,10 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, win32 } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { bundledPackages, siteFileFailures, writeSiteNotices } from './site-notices.ts';
+import { bundledPackages, siteFileFailures, sitePath, writeSiteNotices } from './site-notices.ts';
 
 const scratch: string[] = [];
 
@@ -92,5 +92,18 @@ describe('site third-party notices', () => {
     ).toEqual([
       'fonts/inter.woff2 is in the built site, but no bundler licence list or recorded package in scripts/open-source/site-notices.ts covers it; record the package that writes it',
     ]);
+  });
+
+  it('cover the same built files when Windows lists them with backslashes', () => {
+    const root = 'C:\\s\\stendar\\docs\\dist';
+    const files = [
+      'index.html',
+      '_astro\\common.DVhvUDfR.css',
+      '_astro\\ec.3a1b2c.js',
+      'pagefind\\pagefind-ui.js',
+      'pagefind\\pagefind-component-ui.css',
+    ].map((file) => sitePath({ root, file: win32.join(root, file), paths: win32 }));
+
+    expect(siteFileFailures(files)).toEqual([]);
   });
 });

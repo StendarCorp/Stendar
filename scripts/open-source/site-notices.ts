@@ -6,7 +6,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, relative } from 'node:path';
+import path, { basename, dirname, join } from 'node:path';
 
 import { Schema } from 'effect';
 
@@ -195,10 +195,19 @@ const packageNotice = ({
   };
 };
 
+export interface BuiltFile {
+  readonly root: string;
+  readonly file: string;
+  readonly paths?: Pick<typeof path, 'relative' | 'sep'>;
+}
+
+export const sitePath = ({ root, file, paths = path }: BuiltFile): string =>
+  paths.relative(root, file).split(paths.sep).join('/');
+
 const listedFiles = (root: string): string[] =>
   readdirSync(root, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
-    .map((entry) => relative(root, join(entry.parentPath, entry.name)));
+    .map((entry) => sitePath({ root, file: join(entry.parentPath, entry.name) }));
 
 export function writeSiteNotices({
   repositoryRoot,
