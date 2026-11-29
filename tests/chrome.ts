@@ -118,11 +118,46 @@ export interface ChromePage {
   readonly addPlatformAuthenticator: (options: { readonly verifiesUser: boolean }) => Promise<void>;
   readonly credentialCount: () => Promise<number>;
   readonly clearStorage: (origin: string) => Promise<void>;
+  readonly waitingFor: () => readonly string[];
 }
 
-const connectToPage = async (endpoint: string, output: () => string): Promise<ChromePage> => {
-  const socket = new WebSocket(await pageDebuggerUrl(endpoint, output));
-  await once(socket, 'open');
+interface BrowserWaits {
+  readonly during: <Result>(step: string, work: Promise<Result>) => Promise<Result>;
+  readonly outstanding: () => readonly string[];
+}
+
+const browserWaits = (): BrowserWaits => {
+  const steps = new Map<number, string>();
+  let lastStep = 0;
+  return {
+    during: async (step, work) => {
+      lastStep += 1;
+      const id = lastStep;
+      steps.set(id, step);
+      try {
+        return await work;
+      } finally {
+        steps.delete(id);
+      }
+    },
+    outstanding: () => [...steps.values()],
+  };
+};
+
+interface OpenedPage {
+  readonly page: ChromePage;
+  readonly close: () => void;
+}
+
+const connectToPage = async (
+  endpoint: string,
+  output: () => string,
+  waits: BrowserWaits,
+): Promise<OpenedPage> => {
+  const socket = new WebSocket(
+    await waits.during('a page target', pageDebuggerUrl(endpoint, output)),
+  );
+  await waits.during('the page DevTools connection to open', once(socket, 'open'));
   let lastId = 0;
   const pending = new Map<
     number,
@@ -173,7 +208,7 @@ const connectToPage = async (endpoint: string, output: () => string): Promise<Ch
       pending.set(id, { settle, fail });
     });
     socket.send(JSON.stringify({ id, method, params }));
-    const message = await reply;
+    const message = await waits.during(`the answer to ${method}`, reply);
     const error = field(message, 'error');
     if (error !== undefined) throw new Error(`${method} failed: ${JSON.stringify(error)}`);
     return field(message, 'result');
@@ -199,9 +234,6 @@ const connectToPage = async (endpoint: string, output: () => string): Promise<Ch
     const shown = await evaluate('document.body.innerText');
     return typeof shown === 'string' ? shown : '';
   };
-  onTestFinished(() => {
-    socket.close();
-  });
   const navigate = async (url: string): Promise<void> => {
     const loaded = new Promise<void>((settle) => {
       events.set('Page.loadEventFired', settle);
@@ -210,10 +242,10 @@ const connectToPage = async (endpoint: string, output: () => string): Promise<Ch
     const failure = field(navigated, 'errorText');
     if (typeof failure === 'string') throw new Error(`${url} did not load: ${failure}`);
     if (field(navigated, 'loaderId') === undefined) return;
-    await loaded;
+    await waits.during(`the load event of ${url}`, loaded);
   };
   let authenticatorId: unknown;
-  return {
+  const page: ChromePage = {
     navigate,
     load: async (url) => {
       await navigate('about:blank');
@@ -272,6 +304,13 @@ const connectToPage = async (endpoint: string, output: () => string): Promise<Ch
     clearStorage: async (origin) => {
       await send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' });
     },
+    waitingFor: waits.outstanding,
+  };
+  return {
+    page,
+    close: () => {
+      socket.close();
+    },
   };
 };
 
@@ -284,13 +323,29 @@ export const openChromePage = async (options: {
     stdio: ['ignore', 'ignore', 'pipe'],
     detached: true,
   });
-  onTestFinished(async () => {
-    await stopChild(browser, { group: true, signal: 'SIGKILL' });
-    rmSync(profile, { recursive: true, force: true, maxRetries: 10 });
-  });
   let stderr = '';
   browser.stderr.setEncoding('utf8').on('data', (chunk: string) => {
     stderr += chunk;
   });
-  return connectToPage(await devtoolsEndpoint(browser, () => stderr), () => stderr);
+  const waits = browserWaits();
+  let closePage = (): void => {};
+  onTestFinished(async ({ task }) => {
+    const outstanding = waits.outstanding();
+    closePage();
+    await stopChild(browser, { group: true, signal: 'SIGKILL' });
+    rmSync(profile, { recursive: true, force: true, maxRetries: 10 });
+    if (task.result?.state === 'fail' && outstanding.length > 0) {
+      throw new Error(
+        `the test failed while it waited for ${outstanding.join(' and ')}. The browser printed:\n${stderr}`,
+      );
+    }
+  });
+  const output = (): string => stderr;
+  const endpoint = await waits.during(
+    'the browser to listen for DevTools',
+    devtoolsEndpoint(browser, output),
+  );
+  const opened = await connectToPage(endpoint, output, waits);
+  closePage = opened.close;
+  return opened.page;
 };

@@ -36,6 +36,8 @@ const excludedSourcePattern = /(?:\.d\.[cm]?ts|\.(?:test|spec)\.[cm]?[jt]sx?)$/;
 
 const positionSchema = Schema.Struct({ line: Schema.Number, column: Schema.Number });
 const rangeSchema = Schema.Struct({ start: positionSchema });
+const unplacedRangeSchema = Schema.Struct({ start: Schema.Record(Schema.String, Schema.Never) });
+const branchLocationSchema = Schema.Union([rangeSchema, unplacedRangeSchema]);
 const hitsSchema = Schema.Record(Schema.String, Schema.Number);
 
 const fileCoverageSchema = Schema.Struct({
@@ -51,7 +53,7 @@ const fileCoverageSchema = Schema.Struct({
     Schema.Struct({
       type: Schema.String,
       loc: Schema.optionalKey(rangeSchema),
-      locations: Schema.Array(rangeSchema),
+      locations: Schema.Array(branchLocationSchema),
     }),
   ),
   b: Schema.Record(Schema.String, Schema.Array(Schema.Number)),
@@ -66,9 +68,8 @@ const fileSummarySchema = Schema.Struct({
   functions: totalsSchema,
 });
 
-interface Range {
-  readonly start: { readonly line: number; readonly column: number };
-}
+type Range = typeof rangeSchema.Type;
+type BranchLocation = typeof branchLocationSchema.Type;
 
 interface FileCoverageData {
   readonly statementMap: Readonly<Record<string, Range>>;
@@ -78,7 +79,7 @@ interface FileCoverageData {
   readonly branchMap: Readonly<
     Record<
       string,
-      { readonly type: string; readonly loc?: Range; readonly locations: readonly Range[] }
+      { readonly type: string; readonly loc?: Range; readonly locations: readonly BranchLocation[] }
     >
   >;
   b: Record<string, readonly number[]>;
@@ -195,8 +196,8 @@ function group(
   };
 }
 
-const startKey = (range: Range | undefined): string => {
-  if (range === undefined)
+const startKey = (range: BranchLocation | undefined): string => {
+  if (range === undefined || !('line' in range.start))
     throw new TypeError(
       'A coverage map entry has no start location. Pass the coverage-final.json that Vitest wrote with the flags in COVERAGE_FLAGS.',
     );
