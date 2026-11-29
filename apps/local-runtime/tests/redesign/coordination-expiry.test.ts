@@ -357,8 +357,12 @@ const storePlan = async (harness: ExpiryHarness, envelope: ExchangeEnvelopeV2) =
   return stored.plan;
 };
 
-const routedProposal = async (harness: ExpiryHarness, key = 'proposal-key-1') => {
-  const plan = await storePlan(harness, fourAtOne);
+const routedProposal = async (
+  harness: ExpiryHarness,
+  key = 'proposal-key-1',
+  envelope: ExchangeEnvelopeV2 = fourAtOne,
+) => {
+  const plan = await storePlan(harness, envelope);
   const result = await Effect.runPromise(
     makeProposalAcceptance({
       ...dependencies(harness.financial),
@@ -923,6 +927,25 @@ describe('uncertainty allowance', () => {
 });
 
 describe('expiry guards', () => {
+  it('a pending action that is not yet due, whose stored plan no longer parses apart from its expiry time, does not stop the pass from expiring a due action', async () => {
+    await withExpiry(async (harness) => {
+      const { action: due } = await routedProposal(harness, 'proposal-key-due');
+      const { action: later } = await routedProposal(harness, 'proposal-key-later', {
+        ...fourAtOne,
+        validUntil: iso(financialStart + 2 * planValidity),
+      });
+      await harness.financial.execute(
+        "UPDATE stendar_actions_plans SET created_at = 'unreadable' WHERE id = ?",
+        [later.record.planId],
+      );
+      harness.advance(planValidity);
+
+      expect(await expireOnce(harness)).toStrictEqual(oneExpired);
+      expect(await actionState(harness, due)).toMatchObject({ state: 'plan_stale' });
+      expect(await actionState(harness, later)).toMatchObject({ state: 'awaiting_approval' });
+    });
+  });
+
   it('still ends an expired plan as plan_stale while the restart hold is set, because expiry ends work and never advances it', async () => {
     await withExpiry(async (harness) => {
       const { action } = await routedProposal(harness);

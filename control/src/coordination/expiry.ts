@@ -1,13 +1,16 @@
 import { Effect } from 'effect';
 import {
+  isExpiringState,
+  listActionsInStates,
   listAttemptsForAction,
-  listNonTerminalActions,
+  listExpiryCandidates,
   readActionRow,
   readActiveClaim,
   readStoredPlan,
   releaseClaim,
   transitionAction,
   type ActionRow,
+  type ExpiryCandidate,
 } from '../actions/assembly.js';
 import { ActionsStoredFactError, type StoredPlan } from '../actions/index.js';
 import { invalidateProposalAssignments } from '../authority/proposals/assembly.js';
@@ -47,10 +50,12 @@ type Ending =
 
 type Step = 'applied' | 'skipped';
 
+type ObservedAction = Pick<ActionRow['record'], 'id' | 'version' | 'state'>;
+
 interface StepInput {
   readonly dependencies: FinancialCoordinationDependencies;
   readonly appendAudit: AppendAudit;
-  readonly observed: ActionRow;
+  readonly observed: ObservedAction;
   readonly now: TrustedFinancialNow;
 }
 
@@ -71,33 +76,47 @@ const storedPlanOf = (
   return plan;
 };
 
-const dueEnding = (action: ActionRow, plan: StoredPlan, nowMilliseconds: number): Ending | null => {
-  const { state } = action.record;
-  if (state !== 'awaiting_approval' && state !== 'scheduled') return null;
-  if (Date.parse(plan.validUntil) <= nowMilliseconds) return planExpired;
+type DueFacts = Pick<ExpiryCandidate, 'coverageKind' | 'approvalValidity' | 'planValidUntil'> & {
+  readonly state: ActionRow['record']['state'];
+};
+
+const dueFactsOf = (action: ActionRow, plan: StoredPlan): DueFacts => ({
+  state: action.record.state,
+  coverageKind: action.record.coverage.kind,
+  approvalValidity: action.approvalValidity,
+  planValidUntil: plan.validUntil,
+});
+
+const dueEnding = (facts: DueFacts, nowMilliseconds: number): Ending | null => {
+  const { state } = facts;
+  if (!isExpiringState(state)) return null;
+  if (Date.parse(facts.planValidUntil) <= nowMilliseconds) return planExpired;
   if (
     state === 'scheduled' &&
-    action.record.coverage.kind === 'human_approval' &&
-    action.approvalValidity.kind === 'expires' &&
-    Date.parse(action.approvalValidity.validUntil) <= nowMilliseconds
+    facts.coverageKind === 'human_approval' &&
+    facts.approvalValidity.kind === 'expires' &&
+    Date.parse(facts.approvalValidity.validUntil) <= nowMilliseconds
   ) {
     return approvalExpired;
   }
   return null;
 };
 
-const unchangedSince = (current: ActionRow | null, observed: ActionRow): current is ActionRow =>
+const unchangedSince = (
+  current: ActionRow | null,
+  observed: ObservedAction,
+): current is ActionRow =>
   current !== null &&
-  current.record.version === observed.record.version &&
-  current.record.state === observed.record.state;
+  current.record.version === observed.version &&
+  current.record.state === observed.state;
 
 const endOnContext = (context: TransactionContext, input: StepInput): Step => {
   const { access } = input.dependencies;
   const { recordedAt } = input.now;
-  const action = readActionRow(context, access, input.observed.record.id);
+  const action = readActionRow(context, access, input.observed.id);
   if (!unchangedSince(action, input.observed)) return 'skipped';
   const plan = storedPlanOf(context, input.dependencies, action);
-  const ending = dueEnding(action, plan, input.now.nowMilliseconds);
+  const ending = dueEnding(dueFactsOf(action, plan), input.now.nowMilliseconds);
   if (ending === null) return 'skipped';
   const actionId = action.record.id;
   transitionAction(context, {
@@ -130,16 +149,17 @@ export const expireActionWhenDue = (
   input: Omit<StepInput, 'observed'> & { readonly actionId: string },
 ): Step => {
   const observed = readActionRow(context, input.dependencies.access, input.actionId);
-  return observed === null ? 'skipped' : endOnContext(context, { ...input, observed });
+  return observed === null
+    ? 'skipped'
+    : endOnContext(context, { ...input, observed: observed.record });
 };
 
-const awaitsAllowance = (action: ActionRow): boolean =>
-  action.record.state === 'reconciliation_required' &&
+const coveredByStandingAuthorization = (action: ActionRow): boolean =>
   action.record.coverage.kind === 'standing_authorization';
 
 const allowOnContext = (context: TransactionContext, input: StepInput): Step => {
   const { access } = input.dependencies;
-  const action = readActionRow(context, access, input.observed.record.id);
+  const action = readActionRow(context, access, input.observed.id);
   if (!unchangedSince(action, input.observed)) return 'skipped';
   const { coverage } = action.record;
   if (coverage.kind !== 'standing_authorization') return 'skipped';
@@ -197,17 +217,16 @@ export const makeExpiry = (dependencies: FinancialCoordinationDependencies): Exp
       if (now.kind === 'clock_uncertain') return null;
       return yield* Effect.try({
         try: () => {
-          const actions = listNonTerminalActions(context, { access });
           return {
-            expiring: actions.filter(
-              (action) =>
-                dueEnding(
-                  action,
-                  storedPlanOf(context, dependencies, action),
-                  now.nowMilliseconds,
-                ) !== null,
+            expiring: listExpiryCandidates(context, { access }).filter(
+              (candidate) => dueEnding(candidate, now.nowMilliseconds) !== null,
             ),
-            awaitingAllowance: actions.filter(awaitsAllowance),
+            awaitingAllowance: listActionsInStates(context, {
+              access,
+              states: ['reconciliation_required'],
+            })
+              .filter(coveredByStandingAuthorization)
+              .map((action) => action.record),
           };
         },
         catch: asStorageError,
@@ -217,7 +236,7 @@ export const makeExpiry = (dependencies: FinancialCoordinationDependencies): Exp
 
   const stepWrite = (
     step: (context: TransactionContext, input: StepInput) => Step,
-    observed: ActionRow,
+    observed: ObservedAction,
   ) =>
     resource.write((context) =>
       Effect.gen(function* () {

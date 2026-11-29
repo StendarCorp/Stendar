@@ -1276,6 +1276,75 @@ export const listNonTerminalActions = (
     )
     .map(parseActionRow);
 
+export const listActionsInStates = (
+  context: TransactionContext,
+  input: {
+    readonly access: ActionsPersistenceAccess;
+    readonly states: readonly [ActionState, ...ActionState[]];
+  },
+): readonly ActionRow[] =>
+  input.access
+    .queryRows(
+      context,
+      `SELECT ${actionColumns} FROM ${recordsTable} WHERE state IN (${input.states.map(() => '?').join(', ')}) ORDER BY created_at ASC, id ASC`,
+      input.states,
+    )
+    .map(parseActionRow);
+
+export const EXPIRING_ACTION_STATES = ['awaiting_approval', 'scheduled'] as const;
+
+const expiringStates: ReadonlySet<ActionState> = new Set(EXPIRING_ACTION_STATES);
+
+export const isExpiringState = (
+  state: ActionState,
+): state is (typeof EXPIRING_ACTION_STATES)[number] => expiringStates.has(state);
+
+const ExpiryCandidateSchema = z
+  .object({
+    id: ActionRecordSchema.shape.id,
+    version: ActionRecordSchema.shape.version,
+    state: z.enum(EXPIRING_ACTION_STATES),
+    coverageKind: z.enum(ACTION_COVERAGE_KINDS),
+    approvalValidity: ActionRowSchema.shape.approvalValidity,
+  })
+  .strict();
+
+export type ExpiryCandidate = z.infer<typeof ExpiryCandidateSchema> & {
+  readonly planValidUntil: StoredPlan['validUntil'];
+};
+
+const parseExpiryCandidate = (row: Row): ExpiryCandidate => {
+  const id = typeof row.id === 'string' ? row.id : '';
+  const candidate = parseStored('action', id, ExpiryCandidateSchema, {
+    id: row.id,
+    version: row.version,
+    state: row.state,
+    coverageKind: row.coverage_kind,
+    approvalValidity: approvalValidityFromRow(row, id),
+  });
+  const planId = typeof row.plan_id === 'string' ? row.plan_id : id;
+  return {
+    ...candidate,
+    planValidUntil: parseStored(
+      'plan',
+      planId,
+      StoredPlanSchema.shape.validUntil,
+      row.plan_valid_until,
+    ),
+  };
+};
+
+export const listExpiryCandidates = (
+  context: TransactionContext,
+  input: { readonly access: ActionsPersistenceAccess },
+): readonly ExpiryCandidate[] =>
+  input.access
+    .queryRows(
+      context,
+      `SELECT r.id AS id, r.plan_id AS plan_id, r.version AS version, r.state AS state, r.coverage_kind AS coverage_kind, r.approval_valid_until AS approval_valid_until, r.approval_no_expiry AS approval_no_expiry, p.valid_until AS plan_valid_until FROM ${recordsTable} AS r LEFT JOIN ${plansTable} AS p ON p.id = r.plan_id WHERE r.state IN (${sqlList(EXPIRING_ACTION_STATES)}) ORDER BY r.created_at ASC, r.id ASC`,
+    )
+    .map(parseExpiryCandidate);
+
 export const listOpenActionsForBinding = (
   context: TransactionContext,
   input: { readonly access: ActionsPersistenceAccess; readonly bindingId: string },

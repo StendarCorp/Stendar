@@ -2,8 +2,8 @@ import { Cause, Effect } from 'effect';
 import { z } from 'zod';
 import {
   grantReadOnlyAccess,
+  listActionsInStates,
   listAttemptsForAction,
-  listNonTerminalActions,
   proveAbsence,
   provenAbsenceHolds,
   readActionRow,
@@ -282,10 +282,12 @@ const boundedLookup = (call: Effect.Effect<LookupResult>): Effect.Effect<LookupR
     }),
   );
 
-const reconcilingStates: ReadonlySet<ActionRow['record']['state']> = new Set([
-  'executing',
-  'reconciliation_required',
-]);
+const reconcilingStateList = ['executing', 'reconciliation_required'] as const satisfies readonly [
+  ActionRow['record']['state'],
+  ...ActionRow['record']['state'][],
+];
+
+const reconcilingStates: ReadonlySet<ActionRow['record']['state']> = new Set(reconcilingStateList);
 
 export const makeReconciliation = (dependencies: ReconciliationDependencies): Reconciliation => {
   const { resource, access, clock, ports, portCatalog, inFlight, commitOutcome, providerRequests } =
@@ -299,8 +301,10 @@ export const makeReconciliation = (dependencies: ReconciliationDependencies): Re
       try: () => {
         const readable: ReconciliationTarget[] = [];
         const unreadable: UnreadableTarget[] = [];
-        for (const action of listNonTerminalActions(context, { access })) {
-          if (!reconcilingStates.has(action.record.state)) continue;
+        for (const action of listActionsInStates(context, {
+          access,
+          states: reconcilingStateList,
+        })) {
           const actionId = action.record.id;
           try {
             readable.push({
