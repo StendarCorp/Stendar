@@ -571,6 +571,7 @@
     {
       "files": ["**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
+        "process-signal-policy/exited-pid": "error",
         "process-signal-policy/signal-owner": [
           "error",
           {
