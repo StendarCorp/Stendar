@@ -311,7 +311,7 @@ describe('production composition root', () => {
           process.stdout.write(JSON.stringify({ live, peak }));
         `,
       ],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 60_000 },
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 },
     );
     const { live, peak } = z
       .object({ live: z.number(), peak: z.number() })
