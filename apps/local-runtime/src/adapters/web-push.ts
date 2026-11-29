@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { createECDH, createCipheriv, createHmac, randomBytes } from 'node:crypto';
+import { createECDH, createCipheriv, createHmac, randomBytes, type ECDH } from 'node:crypto';
 import {
   PROPOSAL_WAITING_PUSH_TEXT,
   WEB_PUSH_AUTH_SECRET_BYTES,
@@ -43,16 +43,15 @@ export interface WebPushEncryptionInput {
 }
 
 export const sealWebPush = (
-  input: WebPushEncryptionInput & {
-    readonly senderPrivateKey: Uint8Array;
-    readonly salt: Uint8Array;
-  },
+  input: WebPushEncryptionInput & { readonly sender: ECDH; readonly salt: Uint8Array },
 ): SealedPush => {
+  if (input.salt.length !== SALT_BYTES) {
+    throw new TypeError(`a web push salt is ${SALT_BYTES} bytes, not ${input.salt.length}`);
+  }
   const receiverPublicKey = bytesOf(input.subscription.p256dh, WEB_PUSH_PUBLIC_KEY_BYTES);
   const authSecret = bytesOf(input.subscription.auth, WEB_PUSH_AUTH_SECRET_BYTES);
   if (receiverPublicKey === null || authSecret === null) return { kind: 'unusable-keys' };
-  const sender = createECDH('prime256v1');
-  sender.setPrivateKey(input.senderPrivateKey);
+  const { sender } = input;
   const senderPublicKey = sender.getPublicKey();
   let sharedSecret: Buffer;
   try {
@@ -112,11 +111,7 @@ export const sealWebPush = (
 export const encryptWebPush = (input: WebPushEncryptionInput): SealedPush => {
   const sender = createECDH('prime256v1');
   sender.generateKeys();
-  return sealWebPush({
-    ...input,
-    senderPrivateKey: sender.getPrivateKey(),
-    salt: randomBytes(SALT_BYTES),
-  });
+  return sealWebPush({ ...input, sender, salt: randomBytes(SALT_BYTES) });
 };
 
 export const vapidAuthorization = (input: {

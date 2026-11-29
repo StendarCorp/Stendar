@@ -162,6 +162,11 @@
                 "group": ["**/planning-v2.js", "**/planning-v2"],
                 "importNames": ["planExchangeV2"],
                 "message": "Plan an exchange through the exchange.plan operation, which refuses live limit orders while they are paused."
+              },
+              {
+                "group": ["**/web-push.js", "**/web-push"],
+                "importNames": ["sealWebPush"],
+                "message": "Encrypt a phone push with encryptWebPush, which uses a new sender key and salt for every message. sealWebPush takes both from its caller only so a test can check the RFC 8291 example, and reusing them reuses an AES-GCM nonce."
               }
             ]
           }

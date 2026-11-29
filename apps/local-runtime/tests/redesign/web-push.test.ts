@@ -34,13 +34,15 @@ const saltAndSenderKey = (input: Parameters<typeof encryptWebPush>[0]) => {
 
 describe('web push message encryption', () => {
   it('produces the aes128gcm message of the RFC 8291 example from its keys, secret and salt', () => {
+    const sender = createECDH('prime256v1');
+    sender.setPrivateKey(Buffer.from(rfc8291Example.senderPrivateKey, 'base64url'));
     const sealed = sealWebPush({
       subscription: {
         p256dh: rfc8291Example.receiverPublicKey,
         auth: rfc8291Example.authSecret,
       },
       plaintext: Buffer.from(rfc8291Example.plaintext, 'utf8'),
-      senderPrivateKey: Buffer.from(rfc8291Example.senderPrivateKey, 'base64url'),
+      sender,
       salt: Buffer.from(rfc8291Example.salt, 'base64url'),
     });
 
@@ -61,13 +63,30 @@ describe('web push message encryption', () => {
     }).toEqual({ sameSalt: false, sameSender: false });
   });
 
+  it('refuses to seal a push with a salt that is not 16 bytes', () => {
+    const sender = createECDH('prime256v1');
+    sender.generateKeys();
+
+    expect(() =>
+      sealWebPush({
+        subscription: subscription(),
+        plaintext: Buffer.from('x'),
+        sender,
+        salt: randomBytes(15),
+      }),
+    ).toThrow('a web push salt is 16 bytes, not 15');
+  });
+
   it('encrypts nothing for a subscription key that is not a point on P-256', () => {
     const notAPoint = Buffer.alloc(65, 7);
     notAPoint[0] = 4;
 
     expect(
       encryptWebPush({
-        subscription: { p256dh: notAPoint.toString('base64url'), auth: subscription().auth },
+        subscription: {
+          p256dh: notAPoint.toString('base64url'),
+          auth: randomBytes(16).toString('base64url'),
+        },
         plaintext: Buffer.from('x'),
       }),
     ).toEqual({ kind: 'unusable-keys' });
