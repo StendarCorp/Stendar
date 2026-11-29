@@ -355,7 +355,9 @@ describe('Coinbase trade client createOrder', () => {
       timeoutMilliseconds: 10_000,
       credential: { kind: 'caller_signed' },
     });
-    expect(JSON.parse(request?.body ?? 'null')).toStrictEqual(MARKET_BUY_CREATE_BODY);
+    expect(JSON.parse(typeof request?.body === 'string' ? request.body : 'null')).toStrictEqual(
+      MARKET_BUY_CREATE_BODY,
+    );
     expect(verifiedClaims(request?.headers.authorization)).toEqual({
       iss: 'cdp',
       sub: KEY_NAME,
@@ -552,7 +554,7 @@ describe('Coinbase trade client previewOrder', () => {
       query: [],
       credential: { kind: 'caller_signed' },
     });
-    expect(JSON.parse(request?.body ?? 'null')).toStrictEqual({
+    expect(JSON.parse(typeof request?.body === 'string' ? request.body : 'null')).toStrictEqual({
       product_id: 'BTC-USD',
       side: 'BUY',
       order_configuration: CAPPED_MARKET_CONFIGURATION,

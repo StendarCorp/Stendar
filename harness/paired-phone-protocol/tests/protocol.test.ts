@@ -256,6 +256,40 @@ describe('phone requests', () => {
     ).toThrow();
   });
 
+  it('takes a push subscription only with an uncompressed P-256 point and keys in canonical unpadded base64url', () => {
+    const point = Buffer.alloc(65, 0x11);
+    point[0] = 0x04;
+    const auth = Buffer.alloc(16, 0x22);
+    const turnOn = (p256dh: string, secret: string): string =>
+      JSON.stringify({
+        version: 1,
+        type: 'turn-on-notifications',
+        requestId: 'n1',
+        subscription: {
+          endpoint: 'https://fcm.googleapis.com/fcm/send/abc',
+          p256dh,
+          auth: secret,
+        },
+      });
+    const compressed = Buffer.from(point);
+    compressed[0] = 0x05;
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const strayBits = (text: string): string =>
+      `${text.slice(0, -1)}${alphabet.charAt(alphabet.indexOf(text.slice(-1)) + 1)}`;
+    const refused = { kind: 'refusal', code: 'invalid-request', requestId: 'n1' };
+
+    expect(
+      parsePhoneRequest(turnOn(point.toString('base64url'), auth.toString('base64url'))).kind,
+    ).toBe('request');
+    expect(
+      [
+        turnOn(compressed.toString('base64url'), auth.toString('base64url')),
+        turnOn(strayBits(point.toString('base64url')), auth.toString('base64url')),
+        turnOn(point.toString('base64url'), strayBits(auth.toString('base64url'))),
+      ].map(parsePhoneRequest),
+    ).toEqual([refused, refused, refused]);
+  });
+
   it('refuses a request type it does not define as unsupported, and answers to its request ID', () => {
     expect(
       parsePhoneRequest(

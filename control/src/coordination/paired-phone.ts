@@ -14,6 +14,7 @@ import {
   PAIRED_PHONE_LIST_LIMIT,
   type OpenedProposal,
   type PhoneDecisionOutcomes,
+  type PhonePushSubscription,
   type RecentDecision,
   type WaitingProposalSummary,
 } from '../contracts/paired-phone.js';
@@ -31,6 +32,7 @@ import {
   readRelaySecretEffect,
   readRelaySettings,
   recordPairedPhoneContact,
+  recordPairedPhonePush,
   recordRelaySecretEffectIntent,
   renamePairedPhone,
   revokePairedPhone,
@@ -54,6 +56,7 @@ import {
   type RelayCredentialHandle,
   type RelayEndpoint,
   type RelaySettings,
+  type StoredPhonePush,
 } from '../authority/messaging/index.js';
 import { DEFAULT_WORKSPACE_ID, type HumanId } from '../identity/index.js';
 import {
@@ -85,6 +88,11 @@ export interface ActivePairedPhoneLink {
   readonly phoneKey: PairedPhoneKey;
   readonly deviceTokenHash: PairedPhoneDeviceTokenHash;
   readonly relayCredentialHandle: RelayCredentialHandle;
+  readonly push: StoredPhonePush | null;
+}
+
+export interface PhoneNotifications {
+  readonly enabled: boolean;
 }
 
 export type RelayEnableResult =
@@ -118,6 +126,17 @@ export interface PairedPhoneReadPort {
   readonly listRecentDecisions: (input: {
     readonly channelId: MessagingChannelId;
   }) => Effect.Effect<PhoneRead<readonly RecentDecision[]>, StorageTransactionError>;
+  readonly readNotifications: (input: {
+    readonly channelId: MessagingChannelId;
+  }) => Effect.Effect<PhoneRead<PhoneNotifications>, StorageTransactionError>;
+  readonly setNotifications: (input: {
+    readonly channelId: MessagingChannelId;
+    readonly push: PhonePushSubscription | null;
+  }) => Effect.Effect<PhoneRead<PhoneNotifications>, StorageTransactionError>;
+  readonly dropRefusedPush: (input: {
+    readonly channelId: MessagingChannelId;
+    readonly endpoint: string;
+  }) => Effect.Effect<void, StorageTransactionError>;
 }
 
 export interface PairedPhonePrograms extends PairedPhoneReadPort {
@@ -211,6 +230,7 @@ const activeLink = (channel: PairedPhoneChannel): ActivePairedPhoneLink | null =
         channelId: channel.channelId,
         humanId: channel.humanId,
         ...channel.status.link,
+        push: channel.status.push,
       }
     : null;
 
@@ -464,6 +484,73 @@ export const makePairedPhonePrograms = (
       ),
     ];
   };
+
+  const pushServiceOf = (push: PhonePushSubscription): string => new URL(push.endpoint).hostname;
+
+  const setNotifications: PairedPhonePrograms['setNotifications'] = ({ channelId, push }) =>
+    runSingleOwnerWrite({
+      requireTrustedTime: false,
+      write: (context, { recordedAt, appendAudit }): PhoneRead<PhoneNotifications> => {
+        if (readRelaySettings(context, { access }).state !== 'enabled') {
+          return { kind: 'relay-disabled' };
+        }
+        const phone = activePhone(context, channelId);
+        if (phone?.status.state !== 'active') return { kind: 'not-found' };
+        const held = phone.status.push;
+        if (
+          held?.endpoint === push?.endpoint &&
+          held?.p256dh === push?.p256dh &&
+          held?.auth === push?.auth
+        ) {
+          return { kind: 'read', value: { enabled: push !== null } };
+        }
+        const changed = recordPairedPhonePush(context, {
+          access,
+          channel: phone,
+          push,
+          recordedAt,
+        });
+        audit(appendAudit, context, {
+          eventType:
+            push === null
+              ? MESSAGING_AUDIT_EVENTS.phoneNotificationsOff
+              : MESSAGING_AUDIT_EVENTS.phoneNotificationsOn,
+          actorId: changed.humanId,
+          evidence: {
+            channelId: changed.channelId,
+            channelKind: changed.kind,
+            ...(push === null ? { reason: 'phone' } : { pushService: pushServiceOf(push) }),
+          },
+          recordedAt,
+        });
+        return { kind: 'read', value: { enabled: push !== null } };
+      },
+    });
+
+  const dropRefusedPush: PairedPhonePrograms['dropRefusedPush'] = ({ channelId, endpoint }) =>
+    runSingleOwnerWrite({
+      requireTrustedTime: false,
+      write: (context, { recordedAt, appendAudit }): void => {
+        const phone = activePhone(context, channelId);
+        if (phone?.status.state !== 'active' || phone.status.push?.endpoint !== endpoint) return;
+        const changed = recordPairedPhonePush(context, {
+          access,
+          channel: phone,
+          push: null,
+          recordedAt,
+        });
+        audit(appendAudit, context, {
+          eventType: MESSAGING_AUDIT_EVENTS.phoneNotificationsOff,
+          actorId: null,
+          evidence: {
+            channelId: changed.channelId,
+            channelKind: changed.kind,
+            reason: 'push_service_refused',
+          },
+          recordedAt,
+        });
+      },
+    });
 
   const enableRelay: PairedPhonePrograms['enableRelay'] = ({ humanId, endpoint, admission }) =>
     Effect.gen(function* () {
@@ -826,6 +913,16 @@ export const makePairedPhonePrograms = (
             }
           : { kind: 'unavailable' };
       }),
+    readNotifications: ({ channelId }) =>
+      readForPhone(
+        channelId,
+        (_context, phone): PhoneRead<PhoneNotifications> =>
+          phone.status.state === 'active'
+            ? { kind: 'read', value: { enabled: phone.status.push !== null } }
+            : { kind: 'not-found' },
+      ),
+    setNotifications,
+    dropRefusedPush,
     listRecentDecisions: ({ channelId }) =>
       readForPhone(channelId, (context, phone): PhoneRead<readonly RecentDecision[]> => {
         const decisions: RecentDecision[] = [];

@@ -58,12 +58,22 @@ export interface RelayStaticKeyCustody {
   readonly relayStaticKey: () => Effect.Effect<CryptoKey, ResourceUnavailable>;
 }
 
+export interface WebPushKey {
+  readonly signingKey: CryptoKey;
+  readonly publicKey: Uint8Array<ArrayBuffer>;
+}
+
+export interface WebPushKeyCustody {
+  readonly webPushKey: () => Effect.Effect<WebPushKey, ResourceUnavailable>;
+}
+
 export interface ProtectedSecretCustodyAdapter
   extends
     ProtectedSecretCustodyResource,
     ProtectedSecretHandleCustody,
     ProtectedBearerReadPort,
-    RelayStaticKeyCustody {
+    RelayStaticKeyCustody,
+    WebPushKeyCustody {
   readonly installationIdentitySecureContext: (input: {
     readonly certificatePem: string;
   }) => Effect.Effect<SecureContext, ResourceUnavailable | ProtectedSecretMissing>;
@@ -91,6 +101,7 @@ const handlePatterns: Readonly<Record<ProtectedHandlePurpose, RegExp>> = {
 };
 
 const RELAY_STATIC_KEY_REFERENCE = 'protected-secret-custody:relay-static-key';
+const WEB_PUSH_KEY_REFERENCE = 'protected-secret-custody:web-push-key';
 
 interface StoredHandleKey {
   readonly purpose: ProtectedHandlePurpose;
@@ -428,12 +439,83 @@ const relayStaticPrivateKey = (record: string): Effect.Effect<CryptoKey, Resourc
     });
   });
 
+const newWebPushKeyRecord = (): string => {
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  return JSON.stringify({
+    purpose: 'web-push-key',
+    algorithm: 'ecdsa-p256',
+    privateKeyPem: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+  });
+};
+
+const importWebPushKey = async (privateKeyPem: string): Promise<WebPushKey> => {
+  const privateKey = createPrivateKey(privateKeyPem);
+  if (
+    privateKey.asymmetricKeyType !== 'ec' ||
+    privateKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1'
+  ) {
+    throw new Error('the web push key is not a P-256 key');
+  }
+  const signingKey = await crypto.subtle.importKey(
+    'pkcs8',
+    privateKey.export({ type: 'pkcs8', format: 'der' }),
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign'],
+  );
+  const publicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
+  const exported = await crypto.subtle.exportKey(
+    'raw',
+    await crypto.subtle.importKey('spki', publicKey, { name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'verify',
+    ]),
+  );
+  return { signingKey, publicKey: new Uint8Array(exported) };
+};
+
+const webPushKeyOf = (record: string): Effect.Effect<WebPushKey, ResourceUnavailable> =>
+  Effect.flatMap(parseJson(record), (parsed) => {
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      !('purpose' in parsed) ||
+      parsed.purpose !== 'web-push-key' ||
+      !('algorithm' in parsed) ||
+      parsed.algorithm !== 'ecdsa-p256' ||
+      !('privateKeyPem' in parsed) ||
+      typeof parsed.privateKeyPem !== 'string'
+    ) {
+      return Effect.fail(malformedRecord());
+    }
+    const { privateKeyPem } = parsed;
+    return Effect.tryPromise({
+      try: () => importWebPushKey(privateKeyPem),
+      catch: custodyFailure,
+    });
+  });
+
 export const createProtectedSecretCustodyResource = (
   store: ProtectedSecretValueStore,
 ): ProtectedSecretCustodyAdapter => {
   const generationPermit = Semaphore.makeUnsafe(1);
   const handlePermit = Semaphore.makeUnsafe(1);
-  const relayStaticKeyPermit = Semaphore.makeUnsafe(1);
+  const storedKey = <Key>(input: {
+    readonly reference: string;
+    readonly create: () => string;
+    readonly open: (record: string) => Effect.Effect<Key, ResourceUnavailable>;
+  }): (() => Effect.Effect<Key, ResourceUnavailable>) => {
+    const permit = Semaphore.makeUnsafe(1);
+    return () =>
+      permit.withPermit(
+        Effect.gen(function* () {
+          const existing = yield* store.get(input.reference);
+          if (existing !== null) return yield* input.open(existing);
+          const record = yield* Effect.try({ try: input.create, catch: custodyFailure });
+          yield* store.set(input.reference, record);
+          return yield* input.open(record);
+        }),
+      );
+  };
   const readHandleIndex = (purpose: ProtectedHandlePurpose) =>
     Effect.flatMap(store.get(handleIndexReference(purpose)), (value) =>
       parseHandleIndex(purpose, value),
@@ -617,16 +699,16 @@ export const createProtectedSecretCustodyResource = (
           }),
         ),
       ),
-    relayStaticKey: () =>
-      relayStaticKeyPermit.withPermit(
-        Effect.gen(function* () {
-          const existing = yield* store.get(RELAY_STATIC_KEY_REFERENCE);
-          if (existing !== null) return yield* relayStaticPrivateKey(existing);
-          const record = yield* Effect.try({ try: newRelayStaticKeyRecord, catch: custodyFailure });
-          yield* store.set(RELAY_STATIC_KEY_REFERENCE, record);
-          return yield* relayStaticPrivateKey(record);
-        }),
-      ),
+    relayStaticKey: storedKey({
+      reference: RELAY_STATIC_KEY_REFERENCE,
+      create: newRelayStaticKeyRecord,
+      open: relayStaticPrivateKey,
+    }),
+    webPushKey: storedKey({
+      reference: WEB_PUSH_KEY_REFERENCE,
+      create: newWebPushKeyRecord,
+      open: webPushKeyOf,
+    }),
     listHandles: ({ purpose }) =>
       handlePermit.withPermit(
         Effect.gen(function* () {

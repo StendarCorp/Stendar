@@ -362,6 +362,10 @@
                 "reason": "paces chat delivery, honours retry-after, and schedules the delivery, poll and sweep passes"
               },
               {
+                "path": "apps/local-runtime/src/composition/phone-push.ts",
+                "reason": "schedules the pass that pushes to a paired phone when a proposal starts waiting"
+              },
+              {
                 "path": "apps/local-runtime/src/composition/relay-links.ts",
                 "reason": "waits out the relay reconnect backoff and ends an open pairing at its expiry"
               },

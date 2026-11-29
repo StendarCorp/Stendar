@@ -12,13 +12,14 @@ pnpm --filter @stendar/phone-page build
 
 The build writes the page files to `dist/page` and the page SHA-256 to `dist/page.sha256`:
 
-| File                   | Content                                                                    |
-| ---------------------- | -------------------------------------------------------------------------- |
-| `index.html`           | The document, with its own copy of the content security policy.            |
-| `page.js`              | One minified ES module that holds the page code and every bundled package. |
-| `page.css`             | The stylesheet, with light and dark colours.                               |
-| `manifest.webmanifest` | The web app manifest, so the page can be added to the home screen.         |
-| `licenses.txt`         | The page's licence and the licence of each third-party package it bundles. |
+| File                   | Content                                                                                                  |
+| ---------------------- | -------------------------------------------------------------------------------------------------------- |
+| `index.html`           | The document, with its own copy of the content security policy.                                          |
+| `page.js`              | One minified ES module that holds the page code and every bundled package.                               |
+| `page.css`             | The stylesheet, with light and dark colours.                                                             |
+| `service-worker.js`    | The service worker, which shows a fixed notification for each push and opens the page when it is tapped. |
+| `manifest.webmanifest` | The web app manifest, so the page can be added to the home screen.                                       |
+| `licenses.txt`         | The page's licence and the licence of each third-party package it bundles.                               |
 
 Two builds of one commit write the same bytes, whatever the clock, locale, time zone, or checkout path. The page SHA-256 is the SHA-256 of the `sha256sum` listing of the page files sorted by name. Check a page directory with:
 
@@ -84,6 +85,8 @@ Emergency stop asks once and then stops everything, on the phone's key alone. Th
 The page needs a secure context, WebCrypto X25519, IndexedDB that stores a `CryptoKey`, and WebAuthn with a platform authenticator. Current Safari on iOS and iPadOS and current Chrome on Android have them.
 
 On iOS and iPadOS, Safari and each Home Screen app keep separate storage, so the page tells the person in a Safari tab to add it to the Home Screen first and pair from there. The manifest names no start URL, so the Home Screen app opens at the link the person added. WebKit exempts a Home Screen app's own domain from the seven-day deletion of script-writable storage that applies to a Safari tab.
+
+Notifications need a service worker, the Push API and the Notification API. On iPhone and iPad they work only on a page opened from the Home Screen, so a Safari tab says so instead of offering Notify me. The page sends the person's Stendar daemon, over the encrypted channel, only a subscription on the push service of Apple, Google or Mozilla. The service worker shows the same text for every push and never reads what the push carries.
 
 The page footer links to the [privacy policy](https://stendar.com/legal/privacy) and the [terms](https://stendar.com/legal/terms). They open in a new tab. The page never fetches them.
 

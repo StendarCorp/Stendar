@@ -6,7 +6,7 @@ import { z } from 'zod';
 
 import { PAGE_FILES, pageDocument, pageManifest } from '../src/document.js';
 import { pageStylesheet } from '../src/style.js';
-import { bundlePageScript, packageRoot } from './bundle.js';
+import { PAGE_SCRIPT_ENTRIES, bundlePageScript, packageRoot } from './bundle.js';
 
 const output = resolve(process.argv[2] ?? join(packageRoot, 'dist'));
 const page = join(output, 'page');
@@ -14,7 +14,15 @@ const page = join(output, 'page');
 const sha256Hex = (bytes: Uint8Array | string): string =>
   createHash('sha256').update(bytes).digest('hex');
 
-const { script, modules } = await bundlePageScript(PAGE_FILES.script);
+const pageScript = await bundlePageScript({
+  entry: PAGE_SCRIPT_ENTRIES.page,
+  scriptName: PAGE_FILES.script,
+});
+const serviceWorker = await bundlePageScript({
+  entry: PAGE_SCRIPT_ENTRIES.serviceWorker,
+  scriptName: PAGE_FILES.serviceWorker,
+});
+const modules = [...new Set([...pageScript.modules, ...serviceWorker.modules])];
 
 const zodLocale = /\/node_modules\/zod\/.*\/locales\/([^/]+)\.js$/u;
 const bundledLocales = modules.flatMap((input) => {
@@ -60,7 +68,8 @@ const licences = [
 
 const files: Readonly<Record<string, string | Uint8Array>> = {
   [PAGE_FILES.document]: pageDocument(PAGE_CONTENT_SECURITY_POLICY),
-  [PAGE_FILES.script]: script,
+  [PAGE_FILES.script]: pageScript.script,
+  [PAGE_FILES.serviceWorker]: serviceWorker.script,
   [PAGE_FILES.style]: pageStylesheet(),
   [PAGE_FILES.manifest]: pageManifest(),
   [PAGE_FILES.licences]: licences,

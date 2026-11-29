@@ -93,6 +93,7 @@ interface RecordedRequest {
   readonly url: string;
   readonly headers: IncomingMessage['headers'];
   readonly body: string;
+  readonly bytes: Buffer;
 }
 
 interface LoopbackServer {
@@ -133,6 +134,7 @@ const startTlsServer = async (
           url: incoming.url ?? '',
           headers: incoming.headers,
           body: Buffer.concat(chunks).toString('utf8'),
+          bytes: Buffer.concat(chunks),
         };
         requests.push(recorded);
         requestReceived.resolve();
@@ -432,6 +434,21 @@ describe('provider HTTP transport adapter', () => {
       body: '{"side":"BUY","note":"é"}',
     });
     expect(server.requests[0]!.headers['content-type']).toBe('application/json');
+  });
+
+  it('sends a byte body exactly as given', async () => {
+    const server = await startTlsServer(trusted, (_request, response) => {
+      response.end('{}');
+    });
+    const { transport } = transportFor(server.port);
+    const bytes = Uint8Array.of(0x00, 0xff, 0x80, 0x02, 0xc3);
+
+    await sendSuccess(
+      transport,
+      providerRequest({ method: 'POST', path: '/api/v3/brokerage/orders', body: bytes }),
+    );
+
+    expect(server.requests[0]?.bytes.equals(Buffer.from(bytes))).toBe(true);
   });
 
   it('records one diagnostic per request with host, method, path template, status, outcome, and latency, and no header, query, path, or body text', async () => {
@@ -1122,6 +1139,74 @@ const expectNoTrace = (value: unknown, key: string): void => {
   expect(inspect(value, { depth: null, showHidden: true })).not.toContain(key);
   expect(JSON.stringify(value) ?? '').not.toContain(key);
 };
+
+describe('provider HTTP transport adapter for web push', () => {
+  const pushRequest = (overrides: Partial<ProviderHttpRequest> = {}): ProviderHttpRequest => ({
+    destination: { kind: 'web_push', host: 'fcm.googleapis.com' },
+    method: 'POST',
+    path: '/fcm/send/subscription-1',
+    pathTemplate: '/{subscription}',
+    query: [],
+    headers: { authorization: 'vapid t=a.b.c, k=key', 'content-encoding': 'aes128gcm' },
+    body: Uint8Array.of(1, 2, 3),
+    timeoutMilliseconds: 5_000,
+    credential: { kind: 'caller_signed' },
+    ...overrides,
+  });
+
+  it.each([
+    {
+      why: 'a host that is not a push service Stendar sends to',
+      request: pushRequest({ destination: { kind: 'web_push', host: CREDENTIAL_HOST } }),
+      reason: 'host_not_allowed',
+    },
+    {
+      why: 'a push service host spelled with a trailing dot',
+      request: pushRequest({ destination: { kind: 'web_push', host: 'fcm.googleapis.com.' } }),
+      reason: 'host_not_allowed',
+    },
+    {
+      why: 'no VAPID authorization',
+      request: pushRequest({ headers: { 'content-encoding': 'aes128gcm' } }),
+      reason: 'request_invalid',
+    },
+    { why: 'a GET', request: pushRequest({ method: 'GET' }), reason: 'request_invalid' },
+    {
+      why: 'a bearer from custody',
+      request: pushRequest({
+        headers: {},
+        credential: { kind: 'opaque_bearer', handle: 'provider-handle' },
+      }),
+      reason: 'credential_host_not_allowed',
+    },
+  ])('refuses $why before resolving any host', async ({ request, reason }) => {
+    const resolver = recordingResolver({});
+    const transport = makeProviderHttpTransport({
+      hostRules,
+      resolveHost: resolver.resolveHost,
+      trustRoots: [trusted.certificatePem],
+    });
+
+    const failure = await sendFailure(transport, request);
+
+    expect(failure).toMatchObject({ _tag: 'ProviderTransportNotSent', reason });
+    expect(resolver.calls).toEqual([]);
+  });
+
+  it('resolves only the push service host of an admitted push', async () => {
+    const resolver = recordingResolver({});
+    const transport = makeProviderHttpTransport({
+      hostRules,
+      resolveHost: resolver.resolveHost,
+      trustRoots: [trusted.certificatePem],
+    });
+
+    const failure = await sendFailure(transport, pushRequest());
+
+    expect(failure).toMatchObject({ _tag: 'ProviderTransportNotSent', reason: 'dns' });
+    expect(resolver.calls).toEqual(['fcm.googleapis.com']);
+  });
+});
 
 describe('provider HTTP transport adapter with an opaque bearer entry', () => {
   it("inserts the bound bearer as its slot's declared header on a request to its connector's brokerage host, reading it once from provider-credential custody", async () => {
