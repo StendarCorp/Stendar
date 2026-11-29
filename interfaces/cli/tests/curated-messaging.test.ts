@@ -502,7 +502,9 @@ describe('stendar messaging telegram connect', () => {
       stdin.end();
       if (endsBeforePrompt) {
         stdin.resume();
-        await new Promise((resolve) => stdin.once('end', resolve));
+        await new Promise((resolve) => {
+          stdin.once('end', resolve);
+        });
       }
       const stderr = capture();
       const terminal = messagingRuntime(
@@ -630,7 +632,9 @@ describe('stendar messaging telegram connect', () => {
       channelId,
       end: { kind: 'conflict', reason: 'webhook_set' },
     });
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     expect(harness.stderr()).toContain('@BotFather');
     expect(harness.stderr()).toContain('stendar messaging telegram connect');
   });
@@ -794,7 +798,9 @@ describe('stendar messaging telegram commands whose reply is lost after the comm
       channelId,
       version: 5,
     });
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     expect(harness.stderr()).toContain(
       "Anyone who holds that token can still read and edit the bot's messages.",
     );
@@ -831,7 +837,9 @@ describe('stendar messaging telegram commands whose reply is lost after the comm
     expect(
       harness.world.events.filter((event) => event.startsWith('wait:')).length,
     ).toBeLessThanOrEqual(5);
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     expect(harness.stderr()).toContain(
       "Anyone who holds that token can still read and edit the bot's messages.",
     );
@@ -919,7 +927,9 @@ describe('stendar messaging telegram commands whose reply is lost after the comm
       expect(harness.stderr()).toContain(
         unconfirmedReport('messaging.channel.credential.replace', lead),
       );
-      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
       expect(harness.stderr()).toContain(
         "Anyone who holds that token can still read and edit the bot's messages.",
       );
@@ -980,7 +990,9 @@ describe('stendar messaging telegram commands whose recovery cannot read the dae
         channelId,
         version: 5,
       });
-      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
       expect(harness.stderr()).toContain(
         "Anyone who holds that token can still read and edit the bot's messages.",
       );
@@ -1073,7 +1085,9 @@ describe('stendar messaging telegram commands whose recovery cannot read the dae
       expect(harness.stderr()).toContain(
         unconfirmedReport('messaging.channel.credential.replace', lead),
       );
-      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
       expect(harness.stderr()).toContain(
         "Anyone who holds that token can still read and edit the bot's messages.",
       );
@@ -1371,7 +1385,9 @@ describe('stendar messaging telegram decisions', () => {
   it('states that Telegram approvals have no per-action limit and refuses no limit without a terminal or --confirm-no-per-action-limit, before it begins a challenge', async () => {
     const harness = messagingWorld({ readResult: activeChannel({ kind: 'notify' }) });
     expect(await harness.run(decisionsCommand(approvalsWithoutLimit, true))).toBe(2);
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     expect(harness.stderr()).toContain('Approvals from Telegram have no per-action limit.');
     expect(harness.stderr()).toContain(
       'No terminal can confirm no per-action limit. Pass --confirm-no-per-action-limit to confirm it.',
@@ -1838,7 +1854,9 @@ describe('stendar messaging bot token refusals name the bot token option', () =>
 
   it('refuses piped stdin that fails to read with advice to pass --bot-token-fd, never --secret-fd', async () => {
     const stdin = new PassThrough();
-    setImmediate(() => stdin.destroy(new Error('EIO')));
+    setImmediate(() => {
+      stdin.destroy(new Error('EIO'));
+    });
     const message = await refusedRead({ stdin, stdinIsTTY: false });
     expect(message).toContain('--bot-token-fd');
     expect(message).not.toContain('--secret-fd');
@@ -1939,7 +1957,9 @@ describe.each(lostMessagingSteps)(
         });
 
         const exitCode = await harness.run(input);
-        await new Promise((resolve) => setImmediate(resolve));
+        await new Promise((resolve) => {
+          setImmediate(resolve);
+        });
         const lines = harness.stdout().trimEnd().split('\n');
 
         expect(lines).toHaveLength(printedBefore + 1);

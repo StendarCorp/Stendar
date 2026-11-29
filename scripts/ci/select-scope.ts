@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import type { ExecFileSyncOptions, StdioOptions } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { Schema } from 'effect';
@@ -100,6 +101,11 @@ const unreadRootPaths = [
 const listed = (entries: readonly string[], file: string): boolean =>
   entries.some((entry) => (entry.endsWith('/') ? file.startsWith(entry) : file === entry));
 
+const insidePackage = (file: string, packages: readonly WorkspacePackage[]): boolean =>
+  packages.some((pkg) => file.startsWith(`${pkg.path}/`));
+
+const isRootMarkdown = (file: string): boolean => !file.includes('/') && file.endsWith('.md');
+
 const fullScope: CiScope = { affected: false, runtime: true, packages: [] };
 
 const shaRequirement =
@@ -120,15 +126,14 @@ export function selectCiScope(options: {
   if (event !== 'pull_request') return fullScope;
   const added = new Set<string>();
   for (const file of changed) {
-    if (packages.some((pkg) => file.startsWith(`${pkg.path}/`))) continue;
+    if (insidePackage(file, packages)) continue;
     if (listed(workspaceWideInputs, file)) return fullScope;
     const readers = rootFileReaders.filter((reader) => reader.reads(file));
     const scans = repositoryScans.filter((scan) => scan.scans(file));
     for (const { packages: names } of [...readers, ...scans]) {
       for (const name of names) added.add(name);
     }
-    const isRootMarkdown = !file.includes('/') && file.endsWith('.md');
-    if (readers.length === 0 && !isRootMarkdown && !listed(unreadRootPaths, file)) {
+    if (readers.length === 0 && !isRootMarkdown(file) && !listed(unreadRootPaths, file)) {
       return fullScope;
     }
   }
@@ -145,6 +150,74 @@ export function selectCiScope(options: {
       affectedPackages.includes('local-runtime') || readingPackages.includes('local-runtime'),
     packages: readingPackages,
   };
+}
+
+const integrationSelectionSchema = Schema.Struct({
+  harnessRoots: Schema.NonEmptyArray(Schema.String),
+  testPrefixes: Schema.NonEmptyArray(Schema.String),
+  fastLane: Schema.Struct({
+    needsBuild: Schema.Array(Schema.String),
+    slowLaneOnly: Schema.Array(Schema.String),
+    readers: Schema.Array(
+      Schema.Struct({
+        reads: Schema.NonEmptyArray(Schema.String),
+        tests: Schema.NonEmptyArray(Schema.String),
+      }),
+    ),
+  }),
+});
+
+export type IntegrationSelection = typeof integrationSelectionSchema.Type;
+
+export type RootTestSelection = Pick<IntegrationSelection, 'testPrefixes' | 'fastLane'>;
+
+export function readIntegrationSelection(): IntegrationSelection {
+  return Schema.decodeUnknownSync(integrationSelectionSchema)(
+    JSON.parse(readFileSync(new URL('./integration-selection.json', import.meta.url), 'utf8')),
+  );
+}
+
+const shardPattern = /^[1-9][0-9]*\/[1-9][0-9]*$/;
+
+export function rootTestArguments(options: {
+  readonly changed: readonly string[];
+  readonly packages: readonly WorkspacePackage[];
+  readonly selection: RootTestSelection;
+  readonly shard: string;
+}): [string, ...string[]] | null {
+  const { changed, packages, selection, shard } = options;
+  if (!shardPattern.test(shard))
+    throw new Error(
+      `Unexpected root test shard: ${shard}. Pass the shard as index/count, such as 1/3.`,
+    );
+  const rootChanges = changed.filter((file) => !insidePackage(file, packages));
+  if (rootChanges.length === 0) return null;
+  const { testPrefixes, fastLane } = selection;
+  const unaffectedGroups = fastLane.readers.filter(
+    (reader) =>
+      !rootChanges.some(
+        (file) =>
+          listed(reader.reads, file) ||
+          reader.tests.some((pattern) => path.posix.matchesGlob(file, pattern)),
+      ),
+  );
+  const excluded = [
+    ...testPrefixes.map((prefix) => `${prefix}*`),
+    ...fastLane.needsBuild,
+    ...fastLane.slowLaneOnly,
+    ...unaffectedGroups.flatMap((reader) => reader.tests),
+  ];
+  return [
+    'pnpm',
+    'exec',
+    'vitest',
+    'run',
+    '--config',
+    'tests/integration/vitest.config.ts',
+    `--shard=${shard}`,
+    '--passWithNoTests',
+    ...excluded.flatMap((pattern) => ['--exclude', pattern]),
+  ];
 }
 
 export function turboArguments(
@@ -250,6 +323,20 @@ export function changedFiles(
     .filter(Boolean);
 }
 
+function pullRequestCommits(): { readonly base: string; readonly head: string } {
+  const base = process.env.TURBO_SCM_BASE;
+  const head = process.env.TURBO_SCM_HEAD;
+  if (
+    base === undefined ||
+    head === undefined ||
+    !commitPattern.test(base) ||
+    !commitPattern.test(head)
+  ) {
+    throw new Error(shaRequirement);
+  }
+  return { base, head };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (process.argv[2] === '--check') {
     const args = staticCheckArguments(
@@ -273,6 +360,23 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     execFileSync('corepack', args, { stdio: 'inherit' });
     process.exit(0);
   }
+  if (process.argv[2] === '--root-tests') {
+    const args = rootTestArguments({
+      changed: changedFiles(pullRequestCommits()),
+      packages: packageGraph([]),
+      selection: readIntegrationSelection(),
+      shard: String(process.argv[3]),
+    });
+    if (args) {
+      process.stdout.write(`corepack ${args.join(' ')}\n`);
+      execFileSync('corepack', args, { stdio: 'inherit' });
+    } else {
+      process.stdout.write(
+        'No changed file sits outside the workspace packages, so no root test runs.\n',
+      );
+    }
+    process.exit(0);
+  }
   const event = process.env.GITHUB_EVENT_NAME;
   if (!event)
     throw new Error(
@@ -280,19 +384,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     );
   let scope = fullScope;
   if (event === 'pull_request') {
-    const base = process.env.TURBO_SCM_BASE;
-    const head = process.env.TURBO_SCM_HEAD;
-    if (
-      base === undefined ||
-      head === undefined ||
-      !commitPattern.test(base) ||
-      !commitPattern.test(head)
-    ) {
-      throw new Error(shaRequirement);
-    }
     scope = selectCiScope({
       event,
-      changed: changedFiles({ base, head }),
+      changed: changedFiles(pullRequestCommits()),
       packages: packageGraph([]),
       affectedPackages: packageGraph(['--affected']).map((pkg) => pkg.name),
     });

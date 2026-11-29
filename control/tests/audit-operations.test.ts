@@ -711,7 +711,9 @@ describe('audit operation contracts', () => {
         return result;
       },
     );
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 30);
+    });
     expect(secondSettled).toBe(false);
     signGate.resolve();
     const completed = await Promise.all([first, second]);

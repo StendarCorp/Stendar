@@ -179,7 +179,9 @@ const mcpInitialize = (
 
 const waitForExit = async (pid: number): Promise<boolean> => {
   for (let attempt = 0; attempt < 100 && processRunning(pid); attempt += 1) {
-    await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+    await new Promise((resolveWait) => {
+      setTimeout(resolveWait, 100);
+    });
   }
   return !processRunning(pid);
 };

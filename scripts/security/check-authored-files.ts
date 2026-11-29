@@ -294,7 +294,11 @@ function scanYamlFindings({
   let tokens: CST.Token[];
   let errors: YAMLError[];
   try {
-    tokens = [...new Parser(lineCounter.addNewLine).parse(source)];
+    tokens = [
+      ...new Parser((offset) => {
+        lineCounter.addNewLine(offset);
+      }).parse(source),
+    ];
     errors = [...new Composer().compose(tokens, true, source.length)].flatMap(
       (document) => document.errors,
     );

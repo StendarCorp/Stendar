@@ -235,7 +235,9 @@ export const requestPage = (
       { host: '127.0.0.1', port, path, method: options.method ?? 'GET', headers: options.headers },
       (response) => {
         const chunks: Buffer[] = [];
-        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        response.on('data', (chunk: Buffer) => {
+          chunks.push(chunk);
+        });
         response.on('end', () => {
           resolve({
             status: response.statusCode ?? 0,

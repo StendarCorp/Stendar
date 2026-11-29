@@ -28,6 +28,7 @@ import {
   startRecordedDaemon,
   stopRecordedDaemon,
   type SpawnedDaemon,
+  type StopDaemonDependencies,
 } from '../src/integration/daemon-launch.js';
 import { requireLane } from '../../../tests/applicability.js';
 import { matching } from '../../../tests/matchers.js';
@@ -237,7 +238,9 @@ const observeStop = async <A>(input: {
       if (reported || Date.now() > deadline) {
         throw new Error(`no timer was pending after ${signal} before the launch reported`);
       }
-      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
     }
   };
   await untilTimerPendingAfter('SIGTERM');
@@ -335,7 +338,12 @@ const servers: Server[] = [];
 
 afterEach(async () => {
   await Promise.all(
-    servers.splice(0).map((server) => new Promise((resolve) => server.close(resolve))),
+    servers.splice(0).map(
+      (server) =>
+        new Promise((resolve) => {
+          server.close(resolve);
+        }),
+    ),
   );
 });
 
@@ -350,9 +358,13 @@ const admissionChannel = async (
     peer.once('data', () => onRequest(peer, client));
   });
   servers.push(server);
-  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+  await new Promise<void>((resolve) => {
+    server.listen(socketPath, resolve);
+  });
   client.on('error', () => undefined);
-  await new Promise<void>((resolve) => client.connect(socketPath, resolve));
+  await new Promise<void>((resolve) => {
+    client.connect(socketPath, resolve);
+  });
   return client;
 };
 
@@ -402,16 +414,22 @@ const answeringSetupChild = async (handedOff: DaemonStartupFailureReason) => {
     }),
   );
   const handoff = new PassThrough();
-  child.once('exit', () => handoff.end(daemonStartupFailureFrame(handedOff)));
+  child.once('exit', () => {
+    handoff.end(daemonStartupFailureFrame(handedOff));
+  });
   stdio[startupFailureSlot] = handoff;
   return { root, child };
 };
 
 const listenOn = async (socketPath: string): Promise<void> => {
   await mkdir(dirname(socketPath), { recursive: true });
-  const server = createServer((socket) => socket.destroy());
+  const server = createServer((socket) => {
+    socket.destroy();
+  });
   servers.push(server);
-  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+  await new Promise<void>((resolve) => {
+    server.listen(socketPath, resolve);
+  });
 };
 
 const missingNodeHarness = fileURLToPath(new URL('./missing-node-harness.ts', import.meta.url));
@@ -468,7 +486,7 @@ describe('curated daemon lifecycle', () => {
   it('sends no signal and reports not-running for a recorded process ID that another process now holds', async () => {
     const root = await state('100');
     const before = await readFile(join(root, 'daemon-process.json'), 'utf8');
-    const signal = vi.fn();
+    const signal = vi.fn<StopDaemonDependencies['signal']>();
 
     const result = await Effect.runPromise(
       stopRecordedDaemon({
@@ -491,7 +509,7 @@ describe('curated daemon lifecycle', () => {
   it('sends no signal and reports not-running for a daemon recorded under an earlier boot whose process ID and start ticks match again', async () => {
     const root = await state('100');
     const before = await readFile(join(root, 'daemon-process.json'), 'utf8');
-    const signal = vi.fn();
+    const signal = vi.fn<StopDaemonDependencies['signal']>();
 
     const result = await Effect.runPromise(
       stopRecordedDaemon({
@@ -513,7 +531,7 @@ describe('curated daemon lifecycle', () => {
 
   it('sends SIGTERM to the recorded daemon when the host boot ID cannot be read and the process identity matches', async () => {
     const root = await state('100');
-    const signal = vi.fn();
+    const signal = vi.fn<StopDaemonDependencies['signal']>();
     let polls = 0;
 
     const result = await Effect.runPromise(
@@ -541,7 +559,7 @@ describe('curated daemon lifecycle', () => {
     async (end) => {
       const root = await state('100', end);
       const before = await readFile(join(root, 'daemon-process.json'), 'utf8');
-      const signal = vi.fn();
+      const signal = vi.fn<StopDaemonDependencies['signal']>();
 
       const result = await Effect.runPromise(
         stopRecordedDaemon({
@@ -564,7 +582,7 @@ describe('curated daemon lifecycle', () => {
 
   it('sends SIGTERM once to the recorded daemon and records that it stopped', async () => {
     const root = await state('100');
-    const signal = vi.fn();
+    const signal = vi.fn<StopDaemonDependencies['signal']>();
     let polls = 0;
 
     const result = await Effect.runPromise(
@@ -601,7 +619,7 @@ describe('curated daemon lifecycle', () => {
 
   it('reports stopped when the recorded process ID is taken by a new process while stop waits, and signals only the recorded daemon', async () => {
     const root = await state('100');
-    const signal = vi.fn();
+    const signal = vi.fn<StopDaemonDependencies['signal']>();
 
     const result = await Effect.runPromise(
       stopRecordedDaemon({
@@ -682,7 +700,7 @@ describe('curated daemon lifecycle', () => {
         dependencies: {
           bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
           readStartTimeTicks: () => '100',
-          signal: vi.fn(),
+          signal: vi.fn<StopDaemonDependencies['signal']>(),
           alive: () => {
             polls += 1;
             return polls === 1;
@@ -700,7 +718,7 @@ describe('curated daemon lifecycle', () => {
   it('reports unavailable after stopping the recorded daemon when the stopped record cannot be written', async () => {
     const root = await state('100');
     const before = await readFile(join(root, 'daemon-process.json'), 'utf8');
-    const signal = vi.fn();
+    const signal = vi.fn<StopDaemonDependencies['signal']>();
     let polls = 0;
 
     const result = await Effect.runPromise(
@@ -731,7 +749,7 @@ describe('curated daemon lifecycle', () => {
   it('sends no signal and reports unavailable while a daemon start holds the start lock', async () => {
     const root = await state('100');
     const before = await readFile(join(root, 'daemon-process.json'), 'utf8');
-    const signal = vi.fn();
+    const signal = vi.fn<StopDaemonDependencies['signal']>();
 
     const result = await whileStartLockHeld(root, () =>
       Effect.runPromise(
@@ -759,7 +777,7 @@ describe('curated daemon lifecycle', () => {
   it('reports the start lock as unavailable with its parse error and sends no signal, instead of reporting a start in progress, when the start lock file is not valid JSON', async () => {
     const root = await state('100');
     await writeFile(join(root, 'composed-daemon-start.lock'), 'not-json');
-    const signal = vi.fn();
+    const signal = vi.fn<StopDaemonDependencies['signal']>();
 
     const stopped = await Effect.runPromise(
       stopRecordedDaemon({
@@ -790,7 +808,7 @@ describe('curated daemon lifecycle', () => {
         dependencies: {
           bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
           readStartTimeTicks: () => '100',
-          signal: vi.fn(),
+          signal: vi.fn<StopDaemonDependencies['signal']>(),
           alive: () => false,
           sleep: () => Effect.void,
           writeRunRecord: unwritableRunRecord,
@@ -1430,7 +1448,9 @@ describe('curated daemon lifecycle', () => {
     roots.push(root);
     const daemon = exitingDaemon(daemonStartupFailureFrame('lineage_mismatch'));
     await once(daemon.child, 'exit');
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
@@ -1485,7 +1505,9 @@ describe('curated daemon lifecycle', () => {
                   if (child.exitCode === null && child.signalCode === null) {
                     await once(child, 'exit');
                   }
-                  await new Promise<void>((resolve) => setImmediate(resolve));
+                  await new Promise<void>((resolve) => {
+                    setImmediate(resolve);
+                  });
                 }),
               ),
             ),
@@ -2190,17 +2212,23 @@ describe("setup's daemon start", () => {
   it.each([
     [
       'the admission channel closes before the daemon exit is observed',
-      (peer: Socket) => peer.end(),
+      (peer: Socket) => {
+        peer.end();
+      },
       'enrollment admission closed',
     ],
     [
       'the admission channel fails',
-      (_peer: Socket, client: Socket) => client.destroy(new Error('read ECONNRESET')),
+      (_peer: Socket, client: Socket) => {
+        client.destroy(new Error('read ECONNRESET'));
+      },
       'read ECONNRESET',
     ],
     [
       'the admission reply is malformed',
-      (peer: Socket) => peer.write('not-json\n'),
+      (peer: Socket) => {
+        peer.write('not-json\n');
+      },
       'malformed admission response',
     ],
     ...(
@@ -2213,10 +2241,11 @@ describe("setup's daemon start", () => {
       ([shape, humanId]) =>
         [
           `the initialized admission names a human ID that is ${shape}`,
-          (peer: Socket) =>
+          (peer: Socket) => {
             peer.write(
               `${JSON.stringify({ version: 'enrollment-admission.v1', kind: 'initialized', humanId })}\n`,
-            ),
+            );
+          },
           'unexpected admission response',
         ] as const,
     ),
@@ -2779,7 +2808,9 @@ describe('daemon start watches the daemon it spawned', () => {
     roots.push(root);
     const daemon = exitingDaemon(daemonStartupFailureFrame('unlock_passphrase_rejected'));
     await once(daemon.child, 'exit');
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({

@@ -440,7 +440,9 @@ describe('the real-terminal driver', () => {
       const written: string[] = [];
       const type = typingOnceWaiting({
         terminalPid: terminal.pid,
-        write: (text) => written.push(text),
+        write: (text) => {
+          written.push(text);
+        },
         closed: () => terminalClosed,
       });
       await startedLooping(terminal);

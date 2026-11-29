@@ -646,7 +646,9 @@ export const runHarnessAtTerminal = async (input: {
     let transcript = '';
     const type = typingOnceWaiting({
       terminalPid: child.pid,
-      write: (text) => child.stdin.write(text),
+      write: (text) => {
+        child.stdin.write(text);
+      },
       closed: () => terminalClosed,
       afterWrite: () => streamOnTranscript(transcript),
       release: releaseOnceForwarded,

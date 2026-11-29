@@ -43,7 +43,12 @@ const servers: Server[] = [];
 
 afterEach(async () => {
   await Promise.all(
-    servers.splice(0).map((server) => new Promise((resolve) => server.close(resolve))),
+    servers.splice(0).map(
+      (server) =>
+        new Promise((resolve) => {
+          server.close(resolve);
+        }),
+    ),
   );
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -150,9 +155,13 @@ const fakeSystem = (
       return;
     }
     writeFileSync(paths.trustRecordPath, '{}\n');
-    const server = createServer((socket) => socket.destroy());
+    const server = createServer((socket) => {
+      socket.destroy();
+    });
     servers.push(server);
-    await new Promise<void>((resolve) => server.listen(paths.socketPath, resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(paths.socketPath, resolve);
+    });
   };
   const system: FakeSystem = {
     paths,

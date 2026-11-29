@@ -608,7 +608,9 @@ describe('governance acknowledgment records', () => {
     try {
       await waitForChildOutput(child, 'committed');
       child.kill('SIGKILL');
-      await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+      await new Promise<void>((resolve) => {
+        child.once('exit', () => resolve());
+      });
     } finally {
       stopChild(child);
     }
@@ -626,7 +628,9 @@ describe('governance acknowledgment records', () => {
     try {
       await waitForChildOutput(child, 'holding');
       child.kill('SIGKILL');
-      await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+      await new Promise<void>((resolve) => {
+        child.once('exit', () => resolve());
+      });
     } finally {
       stopChild(child);
     }

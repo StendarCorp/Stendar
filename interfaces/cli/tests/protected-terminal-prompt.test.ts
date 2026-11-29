@@ -237,7 +237,9 @@ describe('a protected terminal line read that discards typed-ahead input', () =>
     expect(await rawLine(terminal, written().stream, 'keep')).toBe('first');
 
     const prompted = written(() => {
-      onceTheCommandReads(terminal, () => terminal.push(Buffer.from('typed-after\r')));
+      onceTheCommandReads(terminal, () => {
+        terminal.push(Buffer.from('typed-after\r'));
+      });
     });
     expect(await rawLine(terminal, prompted.stream, 'discard')).toBe('typed-after');
     expect(prompted.text()).toBe('Type it: \n');
@@ -424,7 +426,9 @@ describe('a protected terminal secret read that is interrupted', () => {
           readLimit: 8192,
         }),
       );
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 20);
+      });
       await Effect.runPromise(Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber))));
     } finally {
       terminal.destroy();
@@ -458,13 +462,17 @@ describe('a protected terminal secret read that is interrupted', () => {
             ...(terminalWait === undefined ? {} : { terminalWait }),
           }),
         );
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 20);
+        });
         const exit = await Effect.runPromise(
           Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber))),
         );
         expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
         terminal.push(late);
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 50);
+        });
       } finally {
         tracking.stop();
         late.fill(0);
@@ -502,7 +510,9 @@ describe('a protected terminal secret read that is interrupted', () => {
             ...(terminalWait === undefined ? {} : { terminalWait }),
           }),
         );
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 20);
+        });
         terminal.push(chunk);
         process.nextTick(() => {
           Effect.runFork(Fiber.interrupt(fiber));

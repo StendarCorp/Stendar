@@ -1374,7 +1374,9 @@ export const waitForAction = async (input: {
         `action ${input.actionId} did not reach ${input.states.join(' or ')}: ${JSON.stringify(last)}`,
       );
     }
-    await new Promise((resolve) => setTimeout(resolve, actionPollMilliseconds));
+    await new Promise((resolve) => {
+      setTimeout(resolve, actionPollMilliseconds);
+    });
   }
 };
 
