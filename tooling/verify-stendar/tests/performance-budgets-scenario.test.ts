@@ -156,7 +156,7 @@ describe('paced MCP session of the performance run', () => {
       .slice(1)
       .map((start, index) => start - (recorded.starts[index] ?? 0));
     expect(gaps).toHaveLength(3);
-    expect(gaps.every((gap) => gap >= performanceWorkload.callSpacingMilliseconds - 1)).toBe(true);
+    expect(gaps.every((gap) => gap >= performanceWorkload.callSpacingMilliseconds)).toBe(true);
   });
 
   it('counts each failure by its kind: a rejection by its error code, any other unexpected answer as no expected result', async () => {
