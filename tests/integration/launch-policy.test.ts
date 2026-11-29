@@ -43,7 +43,7 @@ describe('integration: a command that a package installs in node_modules/.bin is
 
     expect(result.status).not.toBe(0);
     expect(result.hits).toBe(1);
-    expect(result.output).toContain('run it with process.execPath');
+    expect(result.output).toContain('with process.execPath');
   });
 
   it('accepts a launch of node itself and of commands that no package installs', () => {

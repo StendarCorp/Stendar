@@ -22,7 +22,7 @@ const binDirectories = (): readonly string[] => {
     .filter((directory) => existsSync(directory));
 };
 
-const packageBins = (): ReadonlySet<string> => {
+const readPackageBins = (): ReadonlySet<string> => {
   const directories = binDirectories();
   if (!directories.includes(join(repositoryRoot, 'node_modules', '.bin')))
     throw new Error(
@@ -35,6 +35,8 @@ const packageBins = (): ReadonlySet<string> => {
   );
 };
 
+let packageBins: ReadonlySet<string> | undefined;
+
 const plugin: Plugin = {
   meta: { name: 'launch-policy' },
   rules: {
@@ -44,11 +46,12 @@ const plugin: Plugin = {
         schema: [],
         messages: {
           packageBin:
-            "Found {{command}} launched by its bare name. {{command}} is a command that a package installs in node_modules/.bin, and on Windows that directory holds only .cmd and PowerShell shims, which spawn and execFile cannot run without a shell, so the launch fails there. Resolve the package's JavaScript entry with createRequire(import.meta.url).resolve and run it with process.execPath, as control/scripts/compile-typescript.ts does. A suppression comment is not the fix.",
+            "Found {{command}} launched by its bare name. A package installs {{command}} in node_modules/.bin. On Windows that directory holds only .cmd and PowerShell shims, and spawn and execFile cannot run them without a shell. Resolve the package's JavaScript entry with createRequire(import.meta.url).resolve and run it with process.execPath, as control/scripts/compile-typescript.ts does. A suppression comment is not the fix.",
         },
       },
       create(context) {
-        const bins = packageBins();
+        packageBins ??= readPackageBins();
+        const bins = packageBins;
         const sourceCode = context.sourceCode;
         return {
           CallExpression(node) {

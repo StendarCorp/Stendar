@@ -11,11 +11,11 @@ const stagingDirectory = join(packageRoot, stagingName);
 const destinationDirectory = join(packageRoot, 'dist');
 
 rmSync(stagingDirectory, { recursive: true, force: true });
-const compiled = compileTypeScript(packageRoot, stagingName);
-if (compiled.status !== 0) {
+const compiled = compileTypeScript({ projectDirectory: packageRoot, outDirectory: stagingName });
+if (compiled.kind === 'failed') {
   rmSync(stagingDirectory, { recursive: true, force: true });
-  if (compiled.error) process.stderr.write(`${compiled.error.message}\n`);
-  process.exit(compiled.status === null ? 1 : compiled.status);
+  process.stderr.write(`${compiled.reason}\n`);
+  process.exit(compiled.exitCode);
 }
 
 try {
