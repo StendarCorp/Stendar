@@ -50,9 +50,12 @@ const propertyReaders: ReadonlySet<unknown> = new Set([
   'Reflect.set',
 ]);
 
+const childProcessModules: ReadonlySet<unknown> = new Set(['child_process', 'node:child_process']);
+const printedPid = /process\.pid|\$\$|\$!/u;
+
 const exitedPidMessages = {
   exitedPid:
-    'Found the pid of a process that spawnSync already waited for. Once that process exits, the kernel can give its pid to another process, so a lock, pid file or signal that names the bare pid can match a stranger. Record the process with recordProcess from @stendar/control/resources/process-signal while it runs and keep its start time with the pid; a test that needs a process that has exited uses exitedProcess from tests/processes.ts. A suppression comment is not the fix.',
+    'Found the pid of a process that spawnSync already waited for, read from its result or printed by the process. Once that process exits, the kernel can give its pid to another process, so a lock, pid file or signal that names the bare pid can match a stranger. Record the process with recordProcess from @stendar/control/resources/process-signal while it runs and keep its start time with the pid; a test that needs a process that has exited uses exitedProcess from tests/processes.ts. A suppression comment is not the fix.',
 };
 
 const messages = {
@@ -74,23 +77,59 @@ const plugin: Plugin = {
       meta: { type: 'problem', schema: [], messages: exitedPidMessages },
       create(context) {
         const sourceCode = context.sourceCode;
-        const waitedSpawn = (node: Node | null | undefined): boolean =>
-          namedCall(node, 'spawnSync') !== undefined;
+        const importedSpawnSync = (callee: NodeOf<'Identifier'>): boolean => {
+          const definition = binding(callee, sourceCode)?.defs[0];
+          return (
+            definition?.type === 'ImportBinding' &&
+            definition.node.type === 'ImportSpecifier' &&
+            specifierName(definition.node.imported) === 'spawnSync' &&
+            definition.parent?.type === 'ImportDeclaration' &&
+            childProcessModules.has(definition.parent.source.value)
+          );
+        };
+        const waitedSpawn = (node: Node | null | undefined): boolean => {
+          const current = unwrapped(node);
+          if (current?.type !== 'CallExpression') return false;
+          const callee = unwrapped(current.callee);
+          if (callee?.type === 'Identifier')
+            return callee.name === 'spawnSync' || importedSpawnSync(callee);
+          return (
+            callee?.type === 'MemberExpression' && memberName(callee, sourceCode) === 'spawnSync'
+          );
+        };
         const waitedResult = (node: Node | null | undefined): boolean => {
           const current = unwrapped(node);
           if (waitedSpawn(current)) return true;
           return current?.type === 'Identifier' && boundTo(current, sourceCode, waitedSpawn);
         };
+        const printsPid = (node: Node | null | undefined): boolean => {
+          const current = unwrapped(node);
+          if (current?.type === 'ArrayExpression')
+            return current.elements.some((element) => printsPid(element));
+          const text = staticString(current, sourceCode);
+          return typeof text === 'string' && printedPid.test(text);
+        };
+        const reportPidProperty = (pattern: NodeOf<'ObjectPattern'>) => {
+          for (const property of pattern.properties)
+            if (property.type === 'Property' && propertyKey(property, sourceCode) === 'pid')
+              context.report({ node: property, messageId: 'exitedPid' });
+        };
         return {
+          CallExpression(node) {
+            if (waitedSpawn(node) && node.arguments.some((argument) => printsPid(argument)))
+              context.report({ node, messageId: 'exitedPid' });
+          },
           MemberExpression(node) {
             if (memberName(node, sourceCode) === 'pid' && waitedResult(node.object))
               context.report({ node, messageId: 'exitedPid' });
           },
           VariableDeclarator(node) {
-            if (node.id.type !== 'ObjectPattern' || !waitedResult(node.init)) return;
-            for (const property of node.id.properties)
-              if (property.type === 'Property' && propertyKey(property, sourceCode) === 'pid')
-                context.report({ node: property, messageId: 'exitedPid' });
+            if (node.id.type === 'ObjectPattern' && waitedResult(node.init))
+              reportPidProperty(node.id);
+          },
+          AssignmentExpression(node) {
+            if (node.left.type === 'ObjectPattern' && waitedResult(node.right))
+              reportPidProperty(node.left);
           },
         };
       },

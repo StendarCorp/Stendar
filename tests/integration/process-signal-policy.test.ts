@@ -268,6 +268,26 @@ describe('integration: a pid read from a process spawnSync already waited for is
       "import { spawnSync } from 'node:child_process';\nconst finished = spawnSync('true');\nexport const pid = finished.pid;",
     ],
     [
+      'a pid read from the result of an aliased spawnSync import',
+      "import { spawnSync as run } from 'node:child_process';\nexport const pid = run('true').pid;",
+    ],
+    [
+      'a pid read from the result of a required spawnSync',
+      "import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nexport const pid = require('node:child_process').spawnSync('true').pid;",
+    ],
+    [
+      'a pid assigned by destructuring the spawnSync result',
+      "import { spawnSync } from 'node:child_process';\nlet pid = 0;\n({ pid } = spawnSync('true'));\nexport const value = pid;",
+    ],
+    [
+      'a pid printed by a node process that spawnSync waited for',
+      "import { spawnSync } from 'node:child_process';\nexport const pid = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']).stdout);",
+    ],
+    [
+      'a pid printed by a shell that spawnSync waited for',
+      "import { spawnSync } from 'node:child_process';\nexport const pid = Number(spawnSync('sh', ['-c', 'echo $$']).stdout);",
+    ],
+    [
       'a pid read from a namespace spawnSync result',
       "import * as child from 'node:child_process';\nexport const pid = child.spawnSync('true').pid;",
     ],
