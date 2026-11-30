@@ -51,14 +51,16 @@ const displayName = displayNameBound
   .trim()
   .min(1)
   .refine((value) => !/[\u0000-\u001f\u007f]/u.test(value));
-const registeredHuman = safeToken.refine((value) => {
-  try {
-    humanId(value);
-    return true;
-  } catch {
-    return false;
-  }
-});
+const registeredHuman = safeToken
+  .refine((value) => {
+    try {
+      humanId(value);
+      return true;
+    } catch {
+      return false;
+    }
+  })
+  .transform(humanId);
 
 const issueCredentialWire = z
   .object({
