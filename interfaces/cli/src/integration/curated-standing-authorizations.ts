@@ -169,6 +169,7 @@ const requestStandingAuthorization = (
       terminal: runtime.input,
       confirmedNoLimit: command.confirmedNoLimit,
       question: literal('Create this standing authorization?'),
+      notices: [],
     });
     if (interrupted.kind !== 'confirmed' && interrupted.kind !== 'shown-without-terminal') {
       return refusedByInterrupt(runtime, interrupted);

@@ -5,7 +5,7 @@ import {
   MAX_FIELD_ISSUES,
   type FieldIssue,
 } from '../../contracts/domain-envelopes.js';
-import { humanId, OsAccountSchema, type HumanId } from '../../identity/index.js';
+import { humanId, OsAccountSchema, type HumanId, type OsAccount } from '../../identity/index.js';
 import {
   CapabilityControlsDecisionNotesShape,
   CapabilityControlsDocumentSchema,
@@ -414,6 +414,70 @@ export type ControlChangeReadResult<
 > =
   | { readonly kind: 'unknown' }
   | { readonly kind: 'visible'; readonly request: ControlChangeRequest<Proposal> };
+
+type ProposalOf<Kind extends ControlChangeKindV2> = Extract<
+  ControlChangeProposalV2,
+  { readonly kind: Kind }
+>;
+
+export type ControlChangeGrantTerms =
+  | Pick<ProposalOf<'create_standing_authorization'>, 'kind' | 'document'>
+  | (Pick<ProposalOf<'grant_emergency_authority'>, 'kind' | 'capability' | 'scope'> & {
+      readonly holderHumanId: string;
+    })
+  | (Pick<ProposalOf<'issue_credential'>, 'kind' | 'principalKind' | 'displayName'> & {
+      readonly scopes: readonly string[];
+      readonly osAccount: OsAccount | null;
+    });
+
+export const controlChangeGrantTerms = (
+  request: Pick<ControlChangeRequestV2, 'requester' | 'proposal'>,
+): ControlChangeGrantTerms | null => {
+  const { proposal } = request;
+  switch (proposal.kind) {
+    case 'create_standing_authorization':
+      return { kind: proposal.kind, document: proposal.document };
+    case 'grant_emergency_authority':
+      return request.requester.kind === 'human'
+        ? {
+            kind: proposal.kind,
+            capability: proposal.capability,
+            scope: proposal.scope,
+            holderHumanId: request.requester.id,
+          }
+        : null;
+    case 'issue_credential':
+      return {
+        kind: proposal.kind,
+        principalKind: proposal.principalKind,
+        displayName: proposal.displayName,
+        scopes: [...proposal.scopes].sort(),
+        osAccount: proposal.osAccount ?? null,
+      };
+    case 'change_credential_scopes':
+    case 'change_route_management_grant':
+    case 'change_policy':
+    case 'change_valuation_settings':
+    case 'change_capability_controls':
+      return null;
+    default: {
+      const unreachable: never = proposal;
+      throw new TypeError(`unknown control-change kind ${String(unreachable)}`);
+    }
+  }
+};
+
+export interface ControlChangeSameTerms {
+  readonly active: readonly string[];
+  readonly pending: readonly ControlChangeRequestId[];
+}
+
+export const ControlChangeSameTermsWireSchema = z
+  .object({
+    active: z.array(z.string().min(1).max(256)),
+    pending: z.array(z.string().min(1).max(256)),
+  })
+  .strict();
 
 export type ControlChangeCredentialReceipt =
   | { readonly kind: 'unknown' }

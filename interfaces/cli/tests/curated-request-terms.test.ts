@@ -79,11 +79,13 @@ const requestWorld = (
     secret,
     readPrompt = null,
     sameTerms = null,
+    routedAfterFirstRead = false,
   }: {
     readonly proposalOnLaterReads?: unknown;
     readonly secret?: string;
     readonly readPrompt?: unknown;
     readonly sameTerms?: unknown;
+    readonly routedAfterFirstRead?: boolean;
   } = {},
 ) => {
   const calls: InvokeCall[] = [];
@@ -91,8 +93,9 @@ const requestWorld = (
   const invoke = vi.fn(async (operationId: string, input?: unknown) => {
     calls.push({ operationId, input });
     switch (operationId) {
-      case 'authority.control-change.read':
+      case 'authority.control-change.read': {
         reads += 1;
+        const unrouted = routedAfterFirstRead && reads === 1;
         return {
           kind: 'visible',
           request: {
@@ -101,12 +104,17 @@ const requestWorld = (
             recordVersion: 1,
             revisionDigest,
             decisionEpoch: 1,
-            assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
+            assignment: unrouted
+              ? null
+              : { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
             proposal: reads === 1 ? proposal : proposalOnLaterReads,
           },
-          ...(readPrompt === noReadPrompt ? {} : { prompt: readPrompt }),
-          sameTerms,
+          ...(readPrompt === noReadPrompt ? {} : { prompt: unrouted ? null : readPrompt }),
+          sameTerms: unrouted ? null : sameTerms,
         };
+      }
+      case 'authority.routing.retry':
+        return { kind: 'assigned' };
       case 'authority.decision.begin':
         return decisionBegun;
       case 'authority.decision.accept':
@@ -2118,6 +2126,32 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
       );
       expect(result.stderr).toBe(
         `The request was not accepted. An active emergency grant already has these terms: "${activeGrant}". Stendar accepts no second one while it stays active. Reject this request with --reject.\n`,
+      );
+    });
+
+    it('refuses before it shows the terms when the read after routing first finds an active emergency grant with its terms', async () => {
+      const activeGrant = `emg_${'c'.repeat(32)}`;
+      const deciding = requestWorld(emergencyGrant({ kind: 'global' }), {
+        readPrompt: emergencyReadPrompt(),
+        sameTerms: { active: [activeGrant], pending: [] },
+        routedAfterFirstRead: true,
+      });
+
+      const result = await decide('accepted', deciding);
+
+      expect(result.exitCode).toBe(2);
+      expect(result.callsAtPrompt).toBeUndefined();
+      expect(deciding.calls.map((call) => call.operationId)).toEqual([
+        'authority.control-change.read',
+        'authority.routing.retry',
+        'authority.control-change.read',
+      ]);
+      expect(JSON.parse(result.stdout)).toEqual(
+        failureEnvelope({
+          kind: 'requests-decide-declined',
+          requestId,
+          sameTermsActive: [activeGrant],
+        }),
       );
     });
 

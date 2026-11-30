@@ -241,6 +241,7 @@ import {
   coinbaseExchangeCapabilityActivation,
   executionBindingAssembledRecord,
   makeConnectionExecutionPortCatalog,
+  controlChangeActiveGrantReaders,
   m5AcceptanceAppliers,
   m5DecisionBaselines,
   type ExchangeLifecycleInput,
@@ -1468,6 +1469,7 @@ export const productionDaemon = (
       clock: clocks.disclosed,
       runtimeInstanceId: activated.admissionEpoch.instanceId,
       appendAudit: append,
+      activeGrants: controlChangeActiveGrantReaders,
     };
     const controlChanges = createControlChangeOwner(controlChangeInput);
     const sessionsForAuthority = yield* createIdentityGovernanceSurface({

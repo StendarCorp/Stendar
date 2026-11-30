@@ -38,6 +38,7 @@ import {
   categoryForControlChangeKindV2,
   controlChangeDisclosure,
   controlChangeDisclosureDigest,
+  controlChangeGrantTerms,
   controlChangeRequestId,
   controlChangeRevisionDigest,
   secretMaterialFieldIssues,
@@ -58,6 +59,8 @@ import {
   type ControlChangeRequestV2,
   type ControlChangeRetryResult,
   type ControlChangeCredentialReceipt,
+  type ControlChangeGrantTerms,
+  type ControlChangeSameTerms,
   type ControlChangeWithdrawalResult,
   type SecretMaterialFieldIssues,
   ControlChangeRecoveryInputSchema,
@@ -1020,6 +1023,69 @@ const printableRuntimeInstanceId = (value: string): string => {
   return value;
 };
 
+export type ControlChangeActiveGrantReaders = {
+  readonly [Kind in ControlChangeGrantTerms['kind']]: (
+    context: TransactionContext,
+    input: {
+      readonly access: AuthorityPersistenceAccess;
+      readonly terms: Extract<ControlChangeGrantTerms, { readonly kind: Kind }>;
+      readonly now: number;
+    },
+  ) => readonly string[];
+};
+
+const activeGrantsWithTerms = (
+  context: TransactionContext,
+  input: {
+    readonly access: AuthorityPersistenceAccess;
+    readonly readers: ControlChangeActiveGrantReaders;
+    readonly terms: ControlChangeGrantTerms;
+    readonly now: number;
+  },
+): readonly string[] => {
+  const { access, readers, terms, now } = input;
+  switch (terms.kind) {
+    case 'create_standing_authorization':
+      return readers.create_standing_authorization(context, { access, terms, now });
+    case 'grant_emergency_authority':
+      return readers.grant_emergency_authority(context, { access, terms, now });
+    case 'issue_credential':
+      return readers.issue_credential(context, { access, terms, now });
+  }
+};
+
+const requestGrantTerms = <Proposal extends ControlChangeProposalV2>(
+  request: RequestRow<Proposal>,
+): ControlChangeGrantTerms | null =>
+  controlChangeGrantTerms({
+    requester: { kind: request.requesterKind, id: request.requesterId },
+    proposal: request.proposal,
+  });
+
+const pendingRequestsWithTerms = <Proposal extends ControlChangeProposalV2>(
+  context: TransactionContext,
+  input: {
+    readonly store: RequestStore<Proposal>;
+    readonly requestId: ControlChangeRequestId;
+    readonly terms: ControlChangeGrantTerms;
+    readonly now: number;
+  },
+): readonly ControlChangeRequestId[] => {
+  const shown = canonicalJsonStringify(input.terms);
+  return input.store.access
+    .queryRows(
+      context,
+      `SELECT id FROM ${input.store.tables.requests} WHERE kind = ? AND state = 'pending' AND expires_at > ? AND id <> ? ORDER BY rowid`,
+      [input.terms.kind, new Date(input.now).toISOString(), input.requestId],
+    )
+    .flatMap((row) => {
+      const other = typeof row.id === 'string' ? loadRequest(context, input.store, row.id) : null;
+      if (other === null) throw new TypeError('pending control-change request disappeared');
+      const terms = requestGrantTerms(other);
+      return terms !== null && canonicalJsonStringify(terms) === shown ? [other.id] : [];
+    });
+};
+
 interface ControlChangeOwnerInput {
   readonly resource: ProductDatabaseResource;
   readonly access: AuthorityPersistenceAccess;
@@ -1031,6 +1097,7 @@ interface ControlChangeOwnerInput {
   };
   readonly runtimeInstanceId: string;
   readonly appendAudit: (context: TransactionContext, record: ControlChangeAuditRecord) => void;
+  readonly activeGrants?: ControlChangeActiveGrantReaders;
 }
 
 const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
@@ -1051,7 +1118,12 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
   const withVisibleRequest = <Result>(
     principal: unknown,
     requestId: string,
-    answer: (context: TransactionContext, request: ControlChangeRequest<Proposal>) => Result,
+    answer: (
+      context: TransactionContext,
+      request: ControlChangeRequest<Proposal>,
+      row: RequestRow<Proposal>,
+      time: ClockSample,
+    ) => Result,
   ): Effect.Effect<Result | { readonly kind: 'unknown' }, Error> =>
     Effect.gen(function* () {
       const parsedPrincipal = VerifiedPrincipalContextSchema.safeParse(principal);
@@ -1061,7 +1133,7 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
         Effect.sync(() => {
           const opened = visible(context, work(time), parsedPrincipal.data, requestId);
           return 'request' in opened
-            ? answer(context, opened.request)
+            ? answer(context, opened.request, opened.row, time)
             : { kind: 'unknown' as const };
         }),
       );
@@ -1107,6 +1179,36 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
         kind: 'visible' as const,
         request,
       })),
+    sameTerms: (
+      principal: unknown,
+      requestId: string,
+    ): Effect.Effect<ControlChangeSameTerms | null, Error> =>
+      Effect.map(
+        withVisibleRequest(principal, requestId, (context, request, row, time) => {
+          const terms = requestGrantTerms(row);
+          if (request.state !== 'pending' || terms === null || input.activeGrants === undefined) {
+            return { kind: 'none' as const };
+          }
+          return {
+            kind: 'same-terms' as const,
+            sameTerms: {
+              active: activeGrantsWithTerms(context, {
+                access: input.access,
+                readers: input.activeGrants,
+                terms,
+                now: time.now,
+              }),
+              pending: pendingRequestsWithTerms(context, {
+                store,
+                requestId: request.id,
+                terms,
+                now: time.now,
+              }),
+            },
+          };
+        }),
+        (result) => (result.kind === 'same-terms' ? result.sameTerms : null),
+      ),
     credentialReceipt: (
       principal: unknown,
       requestId: string,

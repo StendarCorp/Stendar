@@ -70,6 +70,7 @@ import {
   ControlChangeDecisionMaterialSchema,
   ControlChangeDecisionMaterialWireSchema,
   ControlChangeProposalV2WireSchema,
+  ControlChangeSameTermsWireSchema,
   controlChangeRequestId,
   type ControlChangeRequestV2,
 } from './control-changes/index.js';
@@ -453,7 +454,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
     read: {
       ...contractBase(
         'authority.control-change.read',
-        'Read a control-change request visible to the requester or assignee. The assignee prompt carries no decision challenge, so its challenge expiry is null.',
+        'Read a control-change request visible to the requester or assignee. The assignee prompt carries no decision challenge, so its challenge expiry is null. For a pending standing authorization, emergency grant or credential, the assignee also gets sameTerms: the active grants and the other pending requests with the same terms.',
         requestIdSchema,
         z.union([
           z.object({ kind: z.literal('unknown') }).strict(),
@@ -462,6 +463,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
               kind: z.literal('visible'),
               request: contract.view,
               prompt: contract.readPrompt.nullable(),
+              sameTerms: ControlChangeSameTermsWireSchema.nullable(),
             })
             .strict(),
         ]),
@@ -1135,6 +1137,15 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
       return view;
     };
 
+    const publishedSameTerms = async (context: unknown, requestId: string) => {
+      const sameTerms = await Effect.runPromise(
+        dependencies.controlChanges.sameTerms(context, requestId),
+      );
+      return sameTerms === null
+        ? null
+        : { active: [...sameTerms.active], pending: [...sameTerms.pending] };
+    };
+
     const read = defineOperation({
       contract: contracts.read,
       handler: async (input, context) => {
@@ -1145,14 +1156,14 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
         const view = contract.render(result.request);
         if (view === undefined) return { kind: 'unknown' as const };
         const caller = principal(context);
-        const prompt =
-          caller.kind !== 'unverified' && assignedHuman(caller, result.request)
-            ? contract.renderReadPrompt(controlChangeReadPrompt(result.request))
-            : null;
+        const assignee = caller.kind !== 'unverified' && assignedHuman(caller, result.request);
         return {
           kind: 'visible' as const,
           request: view,
-          prompt,
+          prompt: assignee
+            ? contract.renderReadPrompt(controlChangeReadPrompt(result.request))
+            : null,
+          sameTerms: assignee ? await publishedSameTerms(context, input.requestId) : null,
         };
       },
     });

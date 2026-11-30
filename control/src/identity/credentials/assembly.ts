@@ -770,6 +770,47 @@ export const createCredentialOwner = (input: {
 
 export type CredentialOwner = ReturnType<typeof createCredentialOwner>;
 
+export const activeCredentialsWithTerms = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly principalKind: 'agent' | 'automation';
+    readonly displayName: string;
+    readonly scopes: readonly string[];
+    readonly osAccount: OsAccount | null;
+    readonly now: number;
+  },
+): readonly CredentialId[] => {
+  const osAccount =
+    input.osAccount === null
+      ? { sql: 'a.credential_id IS NULL', parameters: [] }
+      : {
+          sql: 'a.uid = ? AND a.name = ?',
+          parameters: [input.osAccount.uid, input.osAccount.name],
+        };
+  return input.access
+    .queryRows(
+      context,
+      `SELECT c.id FROM stendar_identity_credentials c
+       JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id
+       LEFT JOIN stendar_identity_credential_os_accounts a ON a.credential_id = c.id
+       WHERE p.kind = ? AND p.display_name = ? AND p.workspace_id = ? AND c.scopes_json = ? AND c.revoked_at IS NULL AND c.expires_at > ? AND ${osAccount.sql}
+       ORDER BY c.rowid`,
+      [
+        input.principalKind,
+        input.displayName,
+        DEFAULT_WORKSPACE_ID,
+        JSON.stringify([...input.scopes].sort()),
+        new Date(input.now).toISOString(),
+        ...osAccount.parameters,
+      ],
+    )
+    .map((row) => {
+      if (typeof row.id !== 'string') throw new TypeError('stored credential has no ID');
+      return credentialId(row.id);
+    });
+};
+
 type CredentialIssueRequest = Parameters<CredentialOwner['issueCredential']>[1];
 type CredentialScopeRequest = Parameters<CredentialOwner['changeCredentialScopes']>[1];
 type CredentialRevokeRequest = Parameters<CredentialOwner['revokeCredential']>[1];

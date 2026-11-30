@@ -72,11 +72,11 @@ stendar requests decide <request-id> --accept
 
 An agent can also create credential, scope, route management, and policy requests, so `requests decide --accept` prints the proposed terms on stderr before it accepts. The terms depend on the kind of request:
 
-- A credential issuance shows the principal kind, the name, each scope, and the expiry.
+- A credential issuance shows the principal kind, the name, each scope, and the expiry. When an active credential has the same principal kind, name, OS account, and scopes, or another pending request asks for the same credential, the command names each of them above the prompt and says that accepting issues another credential.
 - A credential scope change shows the credential ID and every scope the credential keeps.
 - A route management change shows whether it grants or revokes route management, and for which human.
 - A policy change shows each rule with its result or limit and its match.
-- A request from another human for emergency authority shows the capability, the scope, and the human the grant goes to. It shows the scope ID and the human's ID in full, never shortened. It breaks each row of these terms that is wider than the terminal into rows narrower than it. When the terminal is too small to show these terms with the prompt on one screen, the command says so, exits `2` with `requests-decide-declined`, and leaves the request undecided.
+- A request from another human for emergency authority shows the capability, the scope, and the human the grant goes to. It shows the scope ID and the human's ID in full, never shortened. It breaks each row of these terms that is wider than the terminal into rows narrower than it. When the terminal is too small to show these terms with the prompt on one screen, the command says so, exits `2` with `requests-decide-declined`, and leaves the request undecided. When that human already holds an active grant with the same capability and scope, the command refuses before it shows the terms, as [Financial controls](/guides/financial-controls/#emergency-stop-and-resume) describes.
 
 Names and IDs from the request appear in quotes, with every character outside printable ASCII escaped, and each of those rows fits in 80 columns. A long account, instrument, or effect type list shows its first eight values and a count of the rest. When a list is shortened, it names the `stendar requests show` command that prints every value.
 

@@ -8,6 +8,7 @@ import { humanId } from '@stendar/control/identity';
 import {
   IDENTITY_PERSISTENCE_DEFINITIONS,
   commitEnrollmentHuman,
+  type IdentityPersistenceAccess,
 } from '@stendar/control/identity/assembly';
 import {
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
@@ -17,6 +18,7 @@ import {
   ListedCredentialsSchema,
   ListedPrincipalSchema,
   ListedPrincipalsSchema,
+  activeCredentialsWithTerms,
   closedCredentialScopes,
   applyAcceptedCredentialChange,
   createCredentialOwner,
@@ -47,6 +49,7 @@ const withCredentials = async <A>(
   run: (input: {
     readonly resource: SqliteProductDatabaseResource;
     readonly owner: CredentialOwner;
+    readonly access: IdentityPersistenceAccess;
     readonly databasePath: string;
     readonly comparisons: () => number;
   }) => Promise<A>,
@@ -97,7 +100,7 @@ const withCredentials = async <A>(
           },
         });
         return yield* Effect.promise(() =>
-          run({ resource, owner, databasePath, comparisons: () => comparisons }),
+          run({ resource, owner, access, databasePath, comparisons: () => comparisons }),
         );
       }),
     ),
@@ -606,6 +609,49 @@ describe('identity non-human credentials', () => {
       expect(listed.credentials.map((credential) => credential.osAccount)).toEqual([
         { uid: 1001, name: 'agent-one' },
       ]);
+    });
+  });
+
+  it('finds only the unrevoked, unexpired credentials with the same principal kind, name, OS account and scope set', async () => {
+    await withCredentials(async ({ resource, owner, access }) => {
+      const issue = async (
+        overrides: Partial<Parameters<CredentialOwner['issueCredential']>[1]>,
+      ) => {
+        const issued = await write(resource, (context) =>
+          owner.issueCredential(context, { ...issueInput, ...overrides }),
+        );
+        if (issued.kind !== 'issued') throw new Error('expected issuance');
+        return issued.credential.id;
+      };
+      const matching = await issue({});
+      const bound = await issue({ osAccount: { uid: 1001, name: 'agent-one' } });
+      const revoked = await issue({});
+      await write(resource, (context) =>
+        owner.revokeCredential(context, {
+          credentialId: credentialId(revoked),
+          actor: humanReader,
+          revokedAt: issuedAt,
+        }),
+      );
+      await issue({ expiresAt: iso(Date.parse(issuedAt) + dayMilliseconds) });
+      await issue({ scopes: ['identity.read', 'audit.read'] });
+      await issue({ displayName: 'Other agent' });
+      await issue({ kind: 'automation' });
+      const now = Date.parse(issuedAt) + 2 * dayMilliseconds;
+      const found = (osAccount: { readonly uid: number; readonly name: string } | null) =>
+        read(resource, (context) =>
+          activeCredentialsWithTerms(context, {
+            access,
+            principalKind: 'agent',
+            displayName: 'Ledger agent',
+            scopes: ['identity.read'],
+            osAccount,
+            now,
+          }),
+        );
+
+      expect(await found(null)).toStrictEqual([matching]);
+      expect(await found({ uid: 1001, name: 'agent-one' })).toStrictEqual([bound]);
     });
   });
 
