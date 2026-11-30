@@ -366,7 +366,7 @@ describe('exchange interpretation evidence rules', () => {
     expect(interpretation.books?.fills).toStrictEqual([]);
   });
 
-  it('treats a fill whose fee is in an asset other than the planned fee asset as uncertainty and does not count it before any order status arrives', () => {
+  it('treats a fill whose fee is outside the control currency as uncertainty and does not count it before any order status arrives', () => {
     const interpretation = interpret(exactTen, [
       accepted(1),
       fill(2, 'v-1-f1', '4', '0.98', '0.01', 'EUR'),
