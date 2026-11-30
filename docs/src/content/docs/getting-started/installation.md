@@ -201,6 +201,8 @@ To move to a new alpha build:
 
 The old directories hold the encrypted secret file and the agent credential files. When you set `STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE` to a path outside both directories, the secret file does not move, and `stendar install` says to move it aside too before setup. When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them. A command that removes all local data after a typed confirmation, and in-place upgrades, come after the alpha.
 
+`stendar setup` refuses, and starts no daemon, when the state directory holds a database and the config directory holds neither `setup-release.json` nor `enrollment-receipt.json`, as happens when only the config directory moved aside. It names the state directory. Move that directory aside too, or restore the config directory that set it up, then run setup again.
+
 ## Uninstall
 
 ```sh
