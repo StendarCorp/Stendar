@@ -243,7 +243,7 @@ On the [system service](/getting-started/installation/#a-headless-linux-server),
 
 ## Answer a prompt at the terminal
 
-These rules hold for every prompt that asks you to accept terms, confirm an account or the AI client marker, or make a setup choice.
+These rules hold for every prompt that asks you to accept terms, confirm an account or the AI client marker, make a setup choice, or choose the Coinbase settlement asset.
 
 - Before it shows the terms and the prompt, the command discards anything typed ahead and waits until typing stops for 50 milliseconds. When the terminal showed that input on the row where the prompt starts, the command clears the row first. When typed input keeps arriving for a full second without that pause, it shows neither, says `Typed input kept arriving at the prompt, so none of it was taken as the answer.`, and exits `2`. Each command's own section names the result it prints.
 - The command also discards anything that reaches the terminal as the prompt appears. Only what you type after the prompt appears counts. A key pressed at the very instant the prompt appears may be discarded, or may still count.

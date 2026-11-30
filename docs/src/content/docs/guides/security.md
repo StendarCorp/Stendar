@@ -54,7 +54,7 @@ Login passphrase verification proves knowledge of the login passphrase. Stendar 
 
 ## Terminal prompt limits
 
-A prompt that asks you to accept terms, confirm an account, or make a setup choice checks that the terms, the prompt, and the row your answer is typed onto fit on the terminal, and reads the terminal size again when you answer. Stendar accepts these limits for the alpha:
+A prompt that asks you to accept terms, confirm an account, make a setup choice, or choose the Coinbase settlement asset checks that the terms, the prompt, and the row your answer is typed onto fit on the terminal, and reads the terminal size again when you answer. Stendar accepts these limits for the alpha:
 
 - A resize in about the last 0.2 milliseconds before the command checks your answer can go unseen.
 - A terminal that does not reflow its lines when it resizes can cut off the end of the prompt line.

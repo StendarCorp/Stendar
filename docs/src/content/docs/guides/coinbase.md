@@ -62,7 +62,7 @@ Stendar signs Coinbase requests with ES256, which is ECDSA on the P-256 curve. C
    ```
 
 4. At `Coinbase API key name:`, type the key name. The terminal shows what you type. To skip this prompt, pass `--key-name organizations/<org-id>/apiKeys/<key-id>`.
-5. At the settlement prompt, type `USD`, `USDC`, or `detect`. The section on the settlement asset explains the choice. To skip this prompt, pass `--settlement-asset USD`, `--settlement-asset USDC`, or `--settlement-asset detect`.
+5. At the settlement prompt, type `USD`, `USDC`, or `detect` after the prompt appears. The command discards anything typed before the prompt, including a block pasted at the key name prompt, and shows what you type. The section on the settlement asset explains the choice. To skip this prompt, pass `--settlement-asset USD`, `--settlement-asset USDC`, or `--settlement-asset detect`.
 6. At `Coinbase EC private key:`, paste the whole PEM block, from its BEGIN line to its END line. The terminal does not show the key. A one-line copy that holds literal `\n` sequences also works.
 
 To answer an agent's request instead, run `stendar connections fulfill <requestId>`. It takes the same `--key-name`, `--settlement-asset`, `--accept-withdrawal-risk`, `--key-fd`, and `--secret-fd` flags.
@@ -142,7 +142,7 @@ Canadian Coinbase accounts settle USD markets in USDC. Coinbase's API does not r
 - `USD` or `USDC` records that value.
 - `detect` reads the portfolio's first page of accounts. A `USD` account means `USD`. Otherwise a `USDC` account means `USDC`.
 
-The prompt reads `Settlement asset for USD markets (USD, USDC, or detect) [detect]: `. If you press Enter without an answer, the command asks you to type `USD`, `USDC`, or `detect` to confirm.
+The prompt reads `Settlement asset for USD markets (USD, USDC, or detect) [detect]: `. If you press Enter without an answer, the command asks you to type `USD`, `USDC`, or `detect` to confirm. Both prompts follow the rules in [Answer a prompt at the terminal](/guides/cli/#answer-a-prompt-at-the-terminal). Each one takes only an answer typed after it appears, and shows your typing up to six characters, the length of `detect`. Ctrl-C or Ctrl-D cancels the command before it creates or claims a request. The prompts need stderr on the terminal and room for the prompt and six characters. Otherwise the command exits `2` before it creates or claims a request. Pass `--settlement-asset` to skip both prompts.
 
 If detection finds neither account, the command prints the following message and exits non-zero:
 

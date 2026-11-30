@@ -8,6 +8,7 @@ import {
   posixWord,
 } from '@stendar/control/contracts/shell-words';
 import {
+  cancelledAnswerMessage,
   cancelledSecretMessage,
   discardUnreadTerminalBytes,
   forbiddenSecretMessage,
@@ -17,7 +18,9 @@ import {
   type ProtectedLineResult,
   withProtectedTerminalPrompt,
   type SecretInputStream,
+  type TerminalRefusals,
 } from './secret-input.js';
+import { askProtectedLine } from './consent-prompt.js';
 import {
   changeState,
   containsSecretField,
@@ -41,7 +44,9 @@ import { automationRequested } from './login-passphrase.js';
 import { knowing, lostAmong } from './outcome-unknown.js';
 import { agentComputerBrowserAdvice, onAgentComputer } from './agent-computer.js';
 
-type SettlementChoice = 'USD' | 'USDC' | 'detect';
+const settlementChoices = ['USD', 'USDC', 'detect'] as const;
+
+type SettlementChoice = (typeof settlementChoices)[number];
 
 interface KeyInputChoice {
   readonly keyName: string | undefined;
@@ -114,7 +119,7 @@ export const isConnectionsCommand = <Command extends { readonly kind: string }>(
   connectionsCommandKinds.has(command.kind);
 
 const settlementChoice = (value: unknown): SettlementChoice | undefined =>
-  value === 'USD' || value === 'USDC' || value === 'detect' ? value : undefined;
+  settlementChoices.find((choice) => choice === value);
 
 const keyInputChoice = (source: Readonly<Record<string, unknown>>): KeyInputChoice => {
   const settlement = settlementChoice(source.settlementAsset);
@@ -519,15 +524,15 @@ const protectedLine = (stdin: SecretInputStream, limit: number): Effect.Effect<O
 
 const unfinishedLineMessage = (
   line: Exclude<ProtectedLineResult, { readonly kind: 'line' }> | { readonly kind: 'unreadable' },
-  tooLong: string,
+  refusals: { readonly tooLong: string; readonly cancelled: string },
 ): string => {
   switch (line.kind) {
     case 'ended':
       return inputEndedMessage;
     case 'limit':
-      return tooLong;
+      return refusals.tooLong;
     case 'cancelled':
-      return cancelledSecretMessage;
+      return refusals.cancelled;
     case 'unreadable':
       return unreadableAnswer.message;
   }
@@ -558,7 +563,10 @@ const terminalPemLines = (stdin: SecretInputStream): Effect.Effect<KeyRead> => {
         wipeAll(lines);
         return {
           kind: 'rejected' as const,
-          message: unfinishedLineMessage(read, 'The private key is longer than 8,192 bytes.'),
+          message: unfinishedLineMessage(read, {
+            tooLong: 'The private key is longer than 8,192 bytes.',
+            cancelled: cancelledSecretMessage,
+          }),
         };
       }
       const line = read.bytes;
@@ -635,8 +643,14 @@ const terminalAnswer = (
   Effect.gen(function* () {
     runtime.stderr.write(prompt);
     const read = yield* protectedLine(stdin, limit + 1);
-    if (read.kind !== 'line')
-      return { message: unfinishedLineMessage(read, 'The answer is too long.') };
+    if (read.kind !== 'line') {
+      return {
+        message: unfinishedLineMessage(read, {
+          tooLong: 'The answer is too long.',
+          cancelled: cancelledAnswerMessage,
+        }),
+      };
+    }
     const answer = read.bytes.toString('utf8').trim();
     read.bytes.fill(0);
     return answer;
@@ -654,22 +668,49 @@ const promptedKeyName = (
     return { message: 'A key name is required.' };
   });
 
+const settlementRefusals: TerminalRefusals = {
+  unavailable: 'A protected terminal is required. Pass --settlement-asset USD, USDC, or detect.',
+  unreadable: 'The terminal input could not be read. Pass --settlement-asset USD, USDC, or detect.',
+};
+
+const longestSettlementChoice = settlementChoices.reduce((longest, choice) =>
+  choice.length > longest.length ? choice : longest,
+);
+
+const settlementAnswer = (
+  runtime: CuratedRuntime,
+  stdin: SecretInputStream,
+  prompt: string,
+): Effect.Effect<string | { readonly message: string }> =>
+  Effect.map(
+    askProtectedLine({
+      stream: stdin,
+      output: runtime.stderr,
+      prompt,
+      echo: longestSettlementChoice,
+      limit: settlementByteLimit,
+      wait: undefined,
+      refusals: settlementRefusals,
+    }),
+    (typed) => {
+      if (!Buffer.isBuffer(typed)) return { message: typed.message };
+      const answer = typed.toString('utf8').trim();
+      typed.fill(0);
+      return answer;
+    },
+  );
+
 const promptedSettlement = (
   runtime: CuratedRuntime,
   stdin: SecretInputStream,
 ): Effect.Effect<SettlementChoice | { readonly message: string }> =>
   Effect.gen(function* () {
     runtime.stderr.write(settlementNotice);
-    const answer = yield* terminalAnswer(runtime, stdin, settlementPrompt, settlementByteLimit);
+    const answer = yield* settlementAnswer(runtime, stdin, settlementPrompt);
     if (typeof answer !== 'string') return answer;
     if (answer !== '') return settlementChoice(answer) ?? invalidSettlementAnswer;
     for (let blanks = 0; blanks < blankAnswerLimit; ) {
-      const confirmation = yield* terminalAnswer(
-        runtime,
-        stdin,
-        settlementConfirmationPrompt,
-        settlementByteLimit,
-      );
+      const confirmation = yield* settlementAnswer(runtime, stdin, settlementConfirmationPrompt);
       if (typeof confirmation !== 'string') return confirmation;
       if (confirmation !== '') return settlementChoice(confirmation) ?? invalidSettlementAnswer;
       blanks += 1;

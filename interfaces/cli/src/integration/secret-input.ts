@@ -728,10 +728,9 @@ export const cancelledSecretMessage = 'The secret input was cancelled.';
 
 const cancelledSecret: SecretRejection = { kind: 'rejected', message: cancelledSecretMessage };
 
-const cancelledAnswer: SecretRejection = {
-  kind: 'rejected',
-  message: 'The answer was cancelled, so nothing was taken.',
-};
+export const cancelledAnswerMessage = 'The answer was cancelled, so nothing was taken.';
+
+const cancelledAnswer: SecretRejection = { kind: 'rejected', message: cancelledAnswerMessage };
 
 export const stillArrivingMessage =
   'Typed input kept arriving at the prompt, so none of it was taken as the answer. Run the command again and type the answer after the prompt appears.';

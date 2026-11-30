@@ -79,6 +79,8 @@ const keyPrompt = 'Coinbase EC private key: ';
 const keyNamePrompt = 'Coinbase API key name: ';
 const confirmationPrompt = 'Confirm or correct the settlement asset (type USD, USDC, or detect): ';
 const inputEndedLine = 'The terminal input ended before the answer was complete.\n';
+const settlementUnreadableLine =
+  'The terminal input could not be read. Pass --settlement-asset USD, USDC, or detect.\n';
 const notConfirmedLine =
   'The settlement asset was not confirmed. Run the command again and type USD, USDC, or detect.\n';
 const keyName = 'organizations/org-1/apiKeys/key-1';
@@ -2640,9 +2642,7 @@ describe('stendar connections terminal failures', () => {
     const result = await running;
     expect(result.exitCode).toBe(2);
     expect(scene.calls).toEqual([]);
-    expect(result.stderr).toContain(
-      'The terminal input could not be read. Pass the private key with --key-fd <fd>.\n',
-    );
+    expect(result.stderr).toContain(settlementUnreadableLine);
     for (const chunk of terminal.released) expect(chunk.every((byte) => byte === 0)).toBe(true);
   });
 });
@@ -2795,9 +2795,7 @@ describe('stendar connections closed and failed terminal streams', () => {
     const result = await running;
     expect(result.exitCode).toBe(2);
     expect(scene.calls).toEqual([]);
-    expect(result.stderr).toContain(
-      'The terminal input could not be read. Pass the private key with --key-fd <fd>.\n',
-    );
+    expect(result.stderr).toContain(settlementUnreadableLine);
   });
 
   it('restores the terminal mode and sends no fulfillment when the terminal is destroyed after PEM lines accumulated', async () => {

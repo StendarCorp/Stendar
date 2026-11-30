@@ -211,7 +211,7 @@ Stendar accepts these risks for the alpha:
 
 ### Terminal prompt limits
 
-Every prompt that asks you to accept terms, confirm an account, or make a setup choice checks that the terms, the prompt, and the row your answer is typed onto fit on the terminal before it shows them. When you answer, it reads the terminal size again. It declines when the terms no longer fit, or when a resize signal arrived while it waited, since a shrink and a restore can arrive as one signal. Stendar accepts these limits for the alpha:
+Every prompt that asks you to accept terms, confirm an account, make a setup choice, or choose the Coinbase settlement asset checks that the terms, the prompt, and the row your answer is typed onto fit on the terminal before it shows them. When you answer, it reads the terminal size again. It declines when the terms no longer fit, or when a resize signal arrived while it waited, since a shrink and a restore can arrive as one signal. Stendar accepts these limits for the alpha:
 
 - A resize in about the last 0.2 milliseconds before the command checks your answer can go unseen.
 - A terminal that does not reflow its lines when it resizes can cut off the end of the prompt line. The check counts rows at the width they were written, but it cannot see what such a terminal clipped.
