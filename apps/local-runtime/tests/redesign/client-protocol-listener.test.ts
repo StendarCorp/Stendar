@@ -1476,9 +1476,14 @@ describe('client protocol listener', () => {
     );
   });
 
-  it('treats malformed invocation and query bodies as protocol errors', async () => {
+  it('treats a malformed invocation, query, recovery or wait body as a protocol error naming that request kind', async () => {
     await withListener(listenerTestOptions(), async (server) => {
-      for (const path of ['/stendar/v1/invocations', '/stendar/v1/queries']) {
+      for (const [path, requestKind] of [
+        ['/stendar/v1/invocations', 'invocation'],
+        ['/stendar/v1/queries', 'query'],
+        ['/stendar/v1/recoveries', 'recovery'],
+        ['/stendar/v1/waits', 'wait'],
+      ] as const) {
         const response = await server.fetch(path, {
           method: 'POST',
           headers: {
@@ -1490,9 +1495,10 @@ describe('client protocol listener', () => {
         });
 
         expect(response.status).toBe(400);
-        await expect(response.json()).resolves.toMatchObject({
+        await expect(response.json()).resolves.toEqual({
           kind: 'protocol-error',
           code: 'MALFORMED_FRAME',
+          message: `${requestKind} request framing is malformed`,
         });
       }
     });
@@ -2465,6 +2471,725 @@ describe('client protocol listener', () => {
         }),
       );
     });
+  });
+});
+
+describe('client protocol listener request framing, routing and limits', () => {
+  const protocolRequest = (
+    server: TlsLocalIpcTestListener,
+    path: string,
+    init: {
+      readonly method?: string;
+      readonly secret?: string;
+      readonly body?: string;
+    } = {},
+  ): Promise<Response> =>
+    server.fetch(path, {
+      method: init.method ?? 'POST',
+      headers: {
+        ...(init.secret === undefined ? {} : { authorization: authorization(init.secret) }),
+        'content-type': 'application/json',
+        'stendar-protocol-major': '1',
+      },
+      ...(init.body === undefined ? {} : { body: init.body }),
+    });
+
+  const protocolErrorOf = async (
+    response: Response,
+  ): Promise<{ readonly status: number; readonly body: unknown }> => ({
+    status: response.status,
+    body: await response.json(),
+  });
+
+  const withClockAt = async <T>(
+    operation: (setElapsedMs: (elapsedMs: number) => void) => Promise<T>,
+  ): Promise<T> => {
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'], now: start });
+    try {
+      return await operation((elapsedMs) => {
+        vi.setSystemTime(start + elapsedMs);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  const rateLimited = {
+    kind: 'protocol-error',
+    code: 'RATE_LIMITED',
+    message: 'request rate exceeds the listener limit',
+  };
+
+  it('accepts a body of exactly the request limit and refuses one a byte longer', async () => {
+    const bodyOf = (bytes: number): string =>
+      JSON.stringify({ padding: 'x'.repeat(bytes - '{"padding":""}'.length) });
+    await withListener(listenerTestOptions({ requestBytes: 256 }), async (server) => {
+      const atLimit = await protocolRequest(server, '/stendar/v1/capabilities', {
+        secret: 'fixture-token',
+        body: bodyOf(256),
+      });
+      expect(atLimit.status).toBe(200);
+      await expect(atLimit.json()).resolves.toMatchObject({ kind: 'capabilities' });
+      await expect(
+        protocolErrorOf(
+          await protocolRequest(server, '/stendar/v1/capabilities', {
+            secret: 'fixture-token',
+            body: bodyOf(257),
+          }),
+        ),
+      ).resolves.toEqual({
+        status: 413,
+        body: {
+          kind: 'protocol-error',
+          code: 'REQUEST_BODY_TOO_LARGE',
+          message: 'request body exceeds the negotiated limit',
+        },
+      });
+    });
+  });
+
+  it('reads an empty authenticated body as an empty request and authenticates its empty payload', async () => {
+    const requests: ClientProtocolAuthenticationRequest[] = [];
+    await withListener(
+      listenerTestOptions({
+        authenticate: (_credential, request) => {
+          requests.push(request);
+          return fixturePrincipal;
+        },
+      }),
+      async (server) => {
+        const response = await protocolRequest(server, '/stendar/v1/capabilities', {
+          secret: 'fixture-token',
+        });
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toMatchObject({ kind: 'capabilities' });
+      },
+    );
+    expect(requests).toEqual([
+      {
+        method: 'POST /stendar/v1/capabilities',
+        payloadDigest: createHash('sha256').update('').digest('hex'),
+        payload: Buffer.alloc(0),
+        requestId: undefined,
+      },
+    ]);
+  });
+
+  it('refuses a body that is not JSON as malformed framing without authenticating it', async () => {
+    let authentications = 0;
+    await withListener(
+      listenerTestOptions({
+        authenticate: () => {
+          authentications += 1;
+          return fixturePrincipal;
+        },
+      }),
+      async (server) => {
+        await expect(
+          protocolErrorOf(
+            await protocolRequest(server, '/stendar/v1/capabilities', {
+              secret: 'fixture-token',
+              body: '{"unterminated',
+            }),
+          ),
+        ).resolves.toEqual({
+          status: 400,
+          body: {
+            kind: 'protocol-error',
+            code: 'MALFORMED_FRAME',
+            message: 'request body framing is malformed',
+          },
+        });
+      },
+    );
+    expect(authentications).toBe(0);
+  });
+
+  it('hands authentication a request id only when the JSON body carries one as a string', async () => {
+    const requestIds: unknown[] = [];
+    await withListener(
+      listenerTestOptions({
+        authenticate: (_credential, request) => {
+          requestIds.push(request.requestId);
+          return fixturePrincipal;
+        },
+      }),
+      async (server) => {
+        for (const body of [
+          '{"requestId":"request-1"}',
+          '{"requestId":5}',
+          '{}',
+          'null',
+          '[]',
+          '"request-2"',
+        ]) {
+          const response = await protocolRequest(server, '/stendar/v1/capabilities', {
+            secret: 'fixture-token',
+            body,
+          });
+          expect(response.status).toBe(200);
+        }
+      },
+    );
+    expect(requestIds).toEqual([
+      'request-1',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it('reads the protocol major only from a header of decimal digits', async () => {
+    const malformedMajor = {
+      status: 400,
+      body: {
+        kind: 'protocol-error',
+        code: 'MALFORMED_FRAME',
+        message: 'protocol major framing is malformed',
+      },
+    };
+    await withListener(listenerTestOptions(), async (server) => {
+      const livenessWith = async (major: string | undefined) =>
+        protocolErrorOf(
+          await server.fetch('/stendar/v1/live', {
+            headers: major === undefined ? {} : { 'stendar-protocol-major': major },
+          }),
+        );
+      for (const major of [undefined, '', 'x1', '1x', '1.0', '-1']) {
+        await expect(livenessWith(major)).resolves.toEqual(malformedMajor);
+      }
+      await expect(livenessWith('10')).resolves.toEqual({
+        status: 426,
+        body: {
+          kind: 'protocol-error',
+          code: 'UNSUPPORTED_PROTOCOL_MAJOR',
+          message: 'protocol major is not supported',
+        },
+      });
+    });
+  });
+
+  it('answers an authenticated request that matches no POST route with the generic malformed-framing error and runs no handler', async () => {
+    const handled: string[] = [];
+    await withListener(
+      listenerTestOptions({
+        describe: () => {
+          handled.push('describe');
+          return undefined;
+        },
+        invoke: async () => {
+          handled.push('invoke');
+          throw new Error('fixture invocation must not run');
+        },
+        query: async () => {
+          handled.push('query');
+          throw new Error('fixture query must not run');
+        },
+        recover: async () => {
+          handled.push('recover');
+          throw new Error('fixture recovery must not run');
+        },
+        wait: async () => {
+          handled.push('wait');
+          throw new Error('fixture wait must not run');
+        },
+        ceremony: async () => {
+          handled.push('ceremony');
+          throw new Error('fixture ceremony must not run');
+        },
+      }),
+      async (server) => {
+        for (const [method, path] of [
+          ['PUT', '/stendar/v1/capabilities'],
+          ['PUT', `/stendar/v1/operations/${fixtureOperation.operationId}`],
+          ['PUT', '/stendar/v1/invocations'],
+          ['PUT', '/stendar/v1/queries'],
+          ['PUT', '/stendar/v1/recoveries'],
+          ['PUT', '/stendar/v1/waits'],
+          ['PUT', '/stendar/v1/ceremonies'],
+          ['POST', '/stendar/v1/operations'],
+          ['POST', '/stendar/v1/unknown'],
+        ] as const) {
+          await expect(
+            protocolErrorOf(
+              await protocolRequest(server, path, { method, secret: 'fixture-token', body: '{}' }),
+            ),
+          ).resolves.toEqual({
+            status: 400,
+            body: {
+              kind: 'protocol-error',
+              code: 'MALFORMED_FRAME',
+              message: 'protocol request framing is malformed',
+            },
+          });
+        }
+      },
+    );
+    expect(handled).toEqual([]);
+  });
+
+  it('serves nothing without a credential except liveness by GET and pre-session ceremonies by POST to the ceremony route', async () => {
+    let ceremonies = 0;
+    const preSessionCeremony = JSON.stringify({
+      method: 'identity.authentication.begin',
+      payload: {},
+    });
+    await withListener(
+      listenerTestOptions({
+        ceremony: async (request) => {
+          ceremonies += 1;
+          return { kind: 'ceremony-result', method: request.method, payload: {} };
+        },
+      }),
+      async (server) => {
+        for (const [method, path, body] of [
+          ['POST', '/stendar/v1/live', '{}'],
+          ['GET', '/stendar/v1/capabilities', undefined],
+          ['PUT', '/stendar/v1/ceremonies', preSessionCeremony],
+          ['POST', '/stendar/v1/capabilities', preSessionCeremony],
+        ] as const) {
+          await expect(
+            protocolErrorOf(
+              await protocolRequest(server, path, {
+                method,
+                ...(body === undefined ? {} : { body }),
+              }),
+            ),
+          ).resolves.toEqual({
+            status: 401,
+            body: {
+              kind: 'protocol-error',
+              code: 'AUTHENTICATION_REQUIRED',
+              message: 'authentication is required',
+            },
+          });
+        }
+      },
+    );
+    expect(ceremonies).toBe(0);
+  });
+
+  it.each([
+    ['is not JSON', '{"method":'],
+    ['is JSON but not a ceremony request', '{"payload":{}}'],
+  ])(
+    'refuses an unauthenticated ceremony body that %s as needing authentication without running a ceremony',
+    async (_case, body) => {
+      let ceremonies = 0;
+      await withListener(
+        listenerTestOptions({
+          ceremony: async (request) => {
+            ceremonies += 1;
+            return { kind: 'ceremony-result', method: request.method, payload: {} };
+          },
+        }),
+        async (server) => {
+          await expect(
+            protocolErrorOf(await protocolRequest(server, '/stendar/v1/ceremonies', { body })),
+          ).resolves.toEqual({
+            status: 401,
+            body: {
+              kind: 'protocol-error',
+              code: 'AUTHENTICATION_REQUIRED',
+              message: 'authentication is required',
+            },
+          });
+        },
+      );
+      expect(ceremonies).toBe(0);
+    },
+  );
+
+  it('refuses an authenticated ceremony whose method the listener does not offer as malformed framing without running it', async () => {
+    let ceremonies = 0;
+    await withListener(
+      listenerTestOptions({
+        ceremonyMethods: ['identity.authenticator.recover'],
+        ceremony: async (request) => {
+          ceremonies += 1;
+          return { kind: 'ceremony-result', method: request.method, payload: {} };
+        },
+      }),
+      async (server) => {
+        await expect(
+          protocolErrorOf(
+            await protocolRequest(server, '/stendar/v1/ceremonies', {
+              secret: 'fixture-token',
+              body: JSON.stringify({ method: 'identity.session.end', payload: {} }),
+            }),
+          ),
+        ).resolves.toEqual({
+          status: 400,
+          body: {
+            kind: 'protocol-error',
+            code: 'MALFORMED_FRAME',
+            message: 'ceremony request framing is malformed',
+          },
+        });
+      },
+    );
+    expect(ceremonies).toBe(0);
+  });
+
+  it('refuses an unauthenticated ceremony body over the request limit before running the ceremony', async () => {
+    let ceremonies = 0;
+    await withListener(
+      listenerTestOptions({
+        requestBytes: 256,
+        ceremony: async (request) => {
+          ceremonies += 1;
+          return { kind: 'ceremony-result', method: request.method, payload: {} };
+        },
+      }),
+      async (server) => {
+        await expect(
+          protocolErrorOf(
+            await protocolRequest(server, '/stendar/v1/ceremonies', {
+              body: JSON.stringify({
+                method: 'identity.authentication.begin',
+                payload: { padding: 'x'.repeat(300) },
+              }),
+            }),
+          ),
+        ).resolves.toEqual({
+          status: 413,
+          body: {
+            kind: 'protocol-error',
+            code: 'REQUEST_BODY_TOO_LARGE',
+            message: 'request body exceeds the negotiated limit',
+          },
+        });
+      },
+    );
+    expect(ceremonies).toBe(0);
+  });
+
+  it('returns the whole result of an unauthenticated pre-session ceremony other than enrollment begin', async () => {
+    const challenge = { kind: 'challenge', challengeId: 'challenge-1', nonce: 'bm9uY2U=' };
+    await withListener(
+      listenerTestOptions({
+        ceremony: async (request) => ({
+          kind: 'ceremony-result',
+          method: request.method,
+          payload: challenge,
+        }),
+      }),
+      async (server) => {
+        const response = await protocolRequest(server, '/stendar/v1/ceremonies', {
+          body: JSON.stringify({ method: 'identity.authentication.begin', payload: {} }),
+        });
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toEqual({
+          kind: 'ceremony-result',
+          method: 'identity.authentication.begin',
+          payload: challenge,
+        });
+      },
+    );
+  });
+
+  it('returns the startup nonce in the liveness answer when the runtime has one', async () => {
+    const startupNonce = 'startup-nonce-0123456789';
+    await withListener(listenerTestOptions({ startupNonce }), async (server) => {
+      await expect(clientFor(server).liveness()).resolves.toEqual({
+        kind: 'live',
+        startupNonce,
+      });
+    });
+  });
+
+  it('returns the availability, restoring unit and blocker that the describe port reports', async () => {
+    const blocker = {
+      revision: 'blocker.v1',
+      kind: 'blocker',
+      code: 'FIXTURE_BLOCKED',
+      retryable: true,
+      message: 'fixture operation is blocked',
+    } as const;
+    await withListener(
+      listenerTestOptions({
+        describe: () => ({
+          contract: fixtureOperation,
+          artifact: fixtureContractArtifact,
+          availability: 'limited',
+          restoringUnit: 'M2',
+          blocker,
+        }),
+      }),
+      async (server) => {
+        await expect(clientFor(server).describe(fixtureOperation.operationId)).resolves.toEqual({
+          kind: 'operation-described',
+          contract: fixtureOperation,
+          artifact: fixtureContractArtifact,
+          availability: 'limited',
+          restoringUnit: 'M2',
+          blocker,
+        });
+      },
+    );
+  });
+
+  it('lists the operations that its operations port scopes to the authenticated principal', async () => {
+    const principals: VerifiedPrincipalContext[] = [];
+    const listing = {
+      operationId: fixtureOperation.operationId,
+      availability: 'limited',
+      restoringUnit: 'M2',
+      blocker: null,
+    } as const;
+    await withListener(
+      listenerTestOptions({
+        operations: (principal) => {
+          principals.push(principal);
+          return [listing];
+        },
+      }),
+      async (server) => {
+        await expect(clientFor(server).capabilities()).resolves.toMatchObject({
+          kind: 'capabilities',
+          operations: [listing],
+        });
+      },
+    );
+    expect(principals).toEqual([fixturePrincipal]);
+  });
+
+  it.each([
+    {
+      shape: undefined,
+      identity: { requestId: 'request-unavailable' },
+      code: 'OPERATION_UNAVAILABLE',
+      field: 'operation',
+      message: 'operation is not available',
+      tracedRequestId: 'request-unavailable',
+    },
+    {
+      shape: undefined,
+      identity: {},
+      code: 'OPERATION_UNAVAILABLE',
+      field: 'operation',
+      message: 'operation is not available',
+      tracedRequestId: 'unknown-operation',
+    },
+    {
+      shape: 'contract-mismatch',
+      identity: { requestId: 'request-mismatch' },
+      code: 'OPERATION_CONTRACT_MISMATCH',
+      field: 'operation',
+      message: 'operation contract does not match the accepted contract',
+      tracedRequestId: 'request-mismatch',
+    },
+    {
+      shape: 'contract-mismatch',
+      identity: {},
+      code: 'OPERATION_CONTRACT_MISMATCH',
+      field: 'operation',
+      message: 'operation contract does not match the accepted contract',
+      tracedRequestId: 'contract-mismatch',
+    },
+    {
+      shape: 'durable',
+      identity: { requestId: 'request-durable' },
+      code: 'DURABLE_IDENTITY_REQUIRED',
+      field: 'idempotencyKey',
+      message: 'idempotencyKey is required for durable acceptance',
+      tracedRequestId: 'request-durable',
+    },
+    {
+      shape: 'durable',
+      identity: { idempotencyKey: 'intent-durable' },
+      code: 'DURABLE_IDENTITY_REQUIRED',
+      field: 'requestId',
+      message: 'requestId is required for durable acceptance',
+      tracedRequestId: 'missing-request-id',
+    },
+  ] as const)(
+    'answers an invocation the listener rejects itself as $code on $field with a complete non-retryable rejection traced to $tracedRequestId',
+    async ({ shape, identity, code, field, message, tracedRequestId }) => {
+      let invocations = 0;
+      await withListener(
+        listenerTestOptions({
+          invocationExecutionShape: () => shape,
+          invoke: async () => {
+            invocations += 1;
+            throw new Error('fixture invocation must not run');
+          },
+        }),
+        async (server) => {
+          await expect(
+            clientFor(server).invoke({ operation: fixtureOperation, input: {}, ...identity }),
+          ).resolves.toEqual({
+            revision: 'invocation-rejected.v1',
+            kind: 'invocation-rejected',
+            code,
+            retryable: false,
+            fieldIssues: [
+              { revision: 'field-issue.v1', kind: 'field-issue', path: [field], code, message },
+            ],
+            nextActions: [],
+            trace: {
+              revision: 'trace-correlation.v1',
+              kind: 'trace-correlation',
+              traceId: matching.stringMatching(/^trace_[a-f0-9]{64}$/),
+              requestId: tracedRequestId,
+            },
+          });
+        },
+      );
+      expect(invocations).toBe(0);
+    },
+  );
+
+  it('delivers an answer of exactly the response limit and refuses one a byte longer', async () => {
+    const describeOptions = (responseBytes: number) =>
+      listenerTestOptions({
+        responseBytes,
+        describe: () => ({ contract: fixtureOperation, artifact: { fill: 'x' } }),
+      });
+    const describeAnswer = async (responseBytes: number) =>
+      withListener(describeOptions(responseBytes), async (server) => {
+        const response = await protocolRequest(
+          server,
+          `/stendar/v1/operations/${fixtureOperation.operationId}`,
+          { secret: 'fixture-token', body: '{}' },
+        );
+        return { status: response.status, bytes: Buffer.from(await response.arrayBuffer()) };
+      });
+    const unbounded = await describeAnswer(2048);
+    expect(unbounded.status).toBe(200);
+    const answerBytes = unbounded.bytes.byteLength;
+    await expect(describeAnswer(answerBytes)).resolves.toEqual(unbounded);
+    const overLimit = await describeAnswer(answerBytes - 1);
+    expect(overLimit.status).toBe(500);
+    expect(JSON.parse(overLimit.bytes.toString('utf8'))).toEqual({
+      kind: 'protocol-error',
+      code: 'MALFORMED_RESPONSE',
+      message: 'protocol response exceeds the negotiated limit',
+    });
+  });
+
+  it('labels an answer, a protocol error and the over-limit error as JSON', async () => {
+    await withListener(
+      listenerTestOptions({
+        responseBytes: 128,
+        describe: () => ({ contract: fixtureOperation, artifact: { fill: 'x'.repeat(1024) } }),
+      }),
+      async (server) => {
+        const answers = [
+          await server.fetch('/stendar/v1/live', { headers: { 'stendar-protocol-major': '1' } }),
+          await protocolRequest(server, '/stendar/v1/capabilities'),
+          await protocolRequest(server, `/stendar/v1/operations/${fixtureOperation.operationId}`, {
+            secret: 'fixture-token',
+            body: '{}',
+          }),
+        ];
+        expect(answers.map((answer) => answer.status)).toEqual([200, 401, 500]);
+        expect(answers.map((answer) => answer.headers.get('content-type'))).toEqual([
+          'application/json',
+          'application/json',
+          'application/json',
+        ]);
+      },
+    );
+  });
+
+  it('admits requests again once the rate window has fully passed, and not a millisecond before', async () => {
+    await withClockAt(async (setElapsedMs) => {
+      await withListener(
+        listenerTestOptions({ maximumRequestsPerWindow: 1, rateLimitWindowMs: 1000 }),
+        async (server) => {
+          const liveness = async () =>
+            protocolErrorOf(
+              await server.fetch('/stendar/v1/live', {
+                headers: { 'stendar-protocol-major': '1' },
+              }),
+            );
+          await expect(liveness()).resolves.toEqual({ status: 200, body: { kind: 'live' } });
+          setElapsedMs(999);
+          await expect(liveness()).resolves.toEqual({ status: 429, body: rateLimited });
+          setElapsedMs(1000);
+          await expect(liveness()).resolves.toEqual({ status: 200, body: { kind: 'live' } });
+          setElapsedMs(1999);
+          await expect(liveness()).resolves.toEqual({ status: 429, body: rateLimited });
+        },
+      );
+    });
+  });
+
+  it('bounds authentications in progress even after the rate window resets, and frees the slot once authentication finishes', async () => {
+    let authentications = 0;
+    let started = (): void => undefined;
+    const authenticationStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let finish = (): void => undefined;
+    const authenticationFinished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    await withClockAt(async (setElapsedMs) => {
+      await withListener(
+        listenerTestOptions({
+          maximumRequestsPerWindow: 1,
+          rateLimitWindowMs: 1000,
+          authenticate: async () => {
+            authentications += 1;
+            if (authentications === 1) {
+              started();
+              await authenticationFinished;
+            }
+            return fixturePrincipal;
+          },
+        }),
+        async (server) => {
+          const capabilities = () =>
+            protocolRequest(server, '/stendar/v1/capabilities', { secret: 'fixture-token' });
+          const first = capabilities();
+          await authenticationStarted;
+          setElapsedMs(1000);
+          await expect(protocolErrorOf(await capabilities())).resolves.toEqual({
+            status: 429,
+            body: rateLimited,
+          });
+          expect(authentications).toBe(1);
+          finish();
+          expect((await first).status).toBe(200);
+          setElapsedMs(2000);
+          expect((await capabilities()).status).toBe(200);
+          expect(authentications).toBe(2);
+        },
+      );
+    });
+  });
+
+  it('refuses an authenticated request over the authenticated allowance even when the authentication window has just reset', async () => {
+    let authentications = 0;
+    await withClockAt(async (setElapsedMs) => {
+      await withListener(
+        listenerTestOptions({
+          maximumRequestsPerWindow: 2,
+          rateLimitWindowMs: 1000,
+          authenticate: (credential, request) => {
+            authentications += 1;
+            return listenerTestOptions().authenticate(credential, request);
+          },
+        }),
+        async (server) => {
+          const statusWith = async (secret: string) =>
+            (await protocolRequest(server, '/stendar/v1/capabilities', { secret })).status;
+          setElapsedMs(1000);
+          const statuses = [await statusWith('invalid-token')];
+          setElapsedMs(1500);
+          statuses.push(await statusWith('fixture-token'));
+          setElapsedMs(2000);
+          statuses.push(await statusWith('fixture-token'), await statusWith('fixture-token'));
+          expect(statuses).toEqual([401, 200, 200, 429]);
+        },
+      );
+    });
+    expect(authentications).toBe(4);
   });
 });
 
