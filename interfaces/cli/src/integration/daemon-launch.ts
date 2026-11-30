@@ -493,7 +493,7 @@ const untakenStartLock = (cause: unknown) => ({
   detail: `daemon start lock could not be taken (${failureCode(cause)})`,
 });
 
-const attemptStartLock = (stateDirectory: string) =>
+export const attemptStartLock = (stateDirectory: string) =>
   acquireComposedDaemonStartLock(stateDirectory).then(
     (release) => ({ kind: 'held' as const, release }),
     (cause: unknown) => {

@@ -52,9 +52,10 @@ const changeErrors = compileErrors(
 import type { HeldProcessLock } from './process-lock.js';
 declare const lock: HeldProcessLock;
 declare const layout: ReleaseLayout;
-declare const daemon: DaemonScope;`,
+declare const daemon: DaemonScope;
+declare const warn: (line: string) => void;`,
   {
-    guarded: `await ReleaseChange.whileDaemonQuiet({ lock, layout, daemon }, (change) => {
+    guarded: `await ReleaseChange.whileDaemonQuiet({ lock, layout, daemon, warn }, (change) => {
   placeRelease(change, '/unpacked', '/releases/0.1.0-beta.3');
 });`,
     minted: `placeRelease(new ReleaseChange(lock, layout), '/unpacked', '/releases/0.1.0-beta.3');`,

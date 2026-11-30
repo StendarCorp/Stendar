@@ -63,8 +63,12 @@ import {
   releaseSourceOf,
   removeInstalled,
   replaceWithLink,
+  occupiedMessage,
+  warnOn,
   type DaemonOccupant,
   type DaemonScope,
+  type KeptRefusal,
+  type OccupantAdvice,
   type ReleaseLayout,
 } from './release-install.js';
 import { releaseBetaNumber } from './release-stamp.js';
@@ -167,31 +171,28 @@ export const installationLayoutOf = (runtime: IntegrationRuntime): InstallationL
     profileRecord: readInstallationProfileRecord,
   });
 
-type SystemRefusalReason =
-  | 'not-root'
-  | 'unsupported-host'
-  | 'systemd-too-old'
-  | 'not-a-release'
-  | 'unexpected-entry'
-  | 'older-version'
-  | 'upgrade-unavailable'
-  | 'kept-data-unknown'
-  | 'account-unusable'
-  | 'service-running'
-  | DaemonOccupant['reason']
-  | 'not-installed'
-  | 'in-progress'
-  | 'unattended'
-  | 'unlock-source-fixed'
-  | 'unlock-key-unavailable'
-  | 'unlock-key-unclaimed'
-  | 'unlock-descriptor';
-
-interface SystemRefusal {
-  readonly reason: SystemRefusalReason;
-  readonly message: string;
-  readonly path?: string;
-}
+type SystemRefusal = { readonly message: string } & (
+  | {
+      readonly reason:
+        | 'not-root'
+        | 'unsupported-host'
+        | 'systemd-too-old'
+        | 'not-a-release'
+        | 'unexpected-entry'
+        | 'account-unusable'
+        | 'service-running'
+        | 'not-installed'
+        | 'in-progress'
+        | 'unattended'
+        | 'unlock-source-fixed'
+        | 'unlock-key-unavailable'
+        | 'unlock-key-unclaimed'
+        | 'unlock-descriptor';
+      readonly path?: string;
+    }
+  | DaemonOccupant
+  | KeptRefusal['refusal']
+);
 
 type SystemCommand =
   | 'install'
@@ -209,12 +210,12 @@ const refuseSystem = (
   command: SystemCommand,
   refusal: SystemRefusal,
 ): void => {
+  const { message, ...reported } = refusal;
   reportResult(runtime, integrationExitCodes.rejection, {
     kind: `system-${command.replace(' ', '-')}-refused`,
-    reason: refusal.reason,
-    ...(refusal.path === undefined ? {} : { path: refusal.path }),
+    ...reported,
   });
-  runtime.stderr.write(`${refusal.message}\n`);
+  runtime.stderr.write(`${message}\n`);
 };
 
 const systemdVersionOf = (output: string): number | undefined => {
@@ -448,12 +449,16 @@ const releaseRefusal = (
   if (installed.kind === 'installed' && installed.beta > beta) {
     return {
       reason: 'older-version',
+      installed: installed.version,
+      release: version,
       message: `${installed.version} is installed. Stendar does not downgrade to ${version}.`,
     };
   }
   if (installed.kind === 'installed' && installed.beta < beta) {
     return {
       reason: 'upgrade-unavailable',
+      installed: installed.version,
+      release: version,
       message: `${installed.version} is installed. This build cannot upgrade it to ${version}.`,
     };
   }
@@ -466,39 +471,31 @@ const systemDaemonScope = (runtime: IntegrationRuntime, host: SystemHost): Daemo
   host: hostFactsOf(runtime),
 });
 
+const stopServiceAccountDaemon = `List the processes of the ${SYSTEM_INSTALLATION.serviceAccount} account with pgrep -u ${SYSTEM_INSTALLATION.serviceAccount} -a, stop any stendar daemon among them with sudo kill and its process ID`;
+
+const serviceAccountAdvice: OccupantAdvice = {
+  daemon: 'The daemon that sudo stendar setup --system started',
+  stopDaemon: (pid) => `Let that setup finish, or stop the process with sudo kill ${String(pid)}`,
+  starter: 'A sudo stendar setup --system',
+  afterStart: 'Let that setup finish',
+  stopAny: stopServiceAccountDaemon,
+  stopSocket:
+    'Stop the service with sudo stendar daemon stop, let any sudo stendar setup --system finish',
+};
+
 const occupiedRefusal = (
   host: SystemHost,
   command: 'install' | 'uninstall',
   occupant: DaemonOccupant,
-): SystemRefusal => {
-  const state = host.paths.stateDirectory;
-  const nothing = command === 'install' ? 'changed nothing' : 'removed nothing';
-  const again = `run sudo ${systemInvocation(command)} again`;
-  switch (occupant.reason) {
-    case 'daemon-running':
-      return {
-        reason: occupant.reason,
-        message: `The daemon that sudo stendar setup --system started, process ${String(occupant.pid)}, still runs on the state in ${state}, so Stendar ${nothing}. Let that setup finish, or stop the process with sudo kill ${String(occupant.pid)}, then ${again}.`,
-      };
-    case 'daemon-starting':
-      return {
-        reason: occupant.reason,
-        message: `A sudo stendar setup --system is starting a daemon on the state in ${state}, so Stendar ${nothing}. When that setup finishes, ${again}.`,
-      };
-    case 'daemon-record-unreadable':
-      return {
-        reason: occupant.reason,
-        path: occupant.path,
-        message: `${occupant.path} could not be read, so Stendar cannot tell whether a daemon still runs on the state in ${state}, and it ${nothing}. Stop any stendar daemon that the ${SYSTEM_INSTALLATION.serviceAccount} account runs, remove that file, then ${again}.`,
-      };
-    case 'socket-in-use':
-      return {
-        reason: occupant.reason,
-        path: occupant.path,
-        message: `A process answers on the Stendar socket ${occupant.path}, so Stendar ${nothing}. Stop the service with sudo stendar daemon stop, let any sudo stendar setup --system finish, then ${again}.`,
-      };
-  }
-};
+): SystemRefusal => ({
+  ...occupant,
+  message: occupiedMessage(occupant, {
+    state: host.paths.stateDirectory,
+    again: `sudo ${systemInvocation(command)}`,
+    nothing: command === 'install' ? 'changed nothing' : 'removed nothing',
+    advice: serviceAccountAdvice,
+  }),
+});
 
 const serviceDirectories = (paths: SystemPaths): readonly string[] => [
   paths.configDirectory,
@@ -552,11 +549,7 @@ export const installSystem = async (runtime: IntegrationRuntime): Promise<void> 
         'To start fresh and keep the old files, follow Move to a new build in the headless server guide, or install the build that set them up.',
     });
     if (kept !== undefined) {
-      refuseSystem(runtime, 'install', {
-        reason: kept.refusal.reason,
-        message: kept.message,
-        ...('path' in kept.refusal ? { path: kept.refusal.path } : {}),
-      });
+      refuseSystem(runtime, 'install', { ...kept.refusal, message: kept.message });
       return;
     }
     if (serviceRuns(await systemServiceState(host))) {
@@ -568,7 +561,7 @@ export const installSystem = async (runtime: IntegrationRuntime): Promise<void> 
     }
     const target = path.join(layout.releases, version);
     const changed = await ReleaseChange.whileDaemonQuiet(
-      { lock, layout, daemon: systemDaemonScope(runtime, host) },
+      { lock, layout, daemon: systemDaemonScope(runtime, host), warn: warnOn(runtime) },
       async (change): Promise<SystemRefusal | undefined> => {
         const accounts = await ensureAccounts(host);
         if ('reason' in accounts) return accounts;
@@ -669,7 +662,7 @@ export const uninstallSystem = async (runtime: IntegrationRuntime): Promise<void
       return;
     }
     const changed = await ReleaseChange.whileDaemonQuiet(
-      { lock, layout, daemon: systemDaemonScope(runtime, host) },
+      { lock, layout, daemon: systemDaemonScope(runtime, host), warn: warnOn(runtime) },
       async (change) => {
         const removed: string[] = [];
         if (existsSync(host.paths.unitPath)) {
