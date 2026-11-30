@@ -10,9 +10,11 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { createMcpHandler } from '@modelcontextprotocol/server';
 import { agentRemoteTokenDigest, formatAgentRemoteTokenRecord } from '@stendar/control/lifecycle';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { matching } from '../../../tests/matchers.js';
 import { parseCredentialName, readAgentRemoteToken } from '../src/credential.js';
 import { remoteTokenChecker } from '../src/remote-token.js';
 import type { SecondLock, SecondLockCheck } from '../src/second-lock.js';
@@ -440,6 +442,56 @@ describe('stendar-mcp-http endpoint', () => {
     expect(
       (await post(url, { authorization, 'transfer-encoding': 'chunked' }, oversized)).status,
     ).toBe(413);
+  });
+
+  it('rejects tool arguments over the element limit before dispatch and serves the next call', async () => {
+    const { env } = installation();
+    const systemInstallation = vi.fn(() => false);
+    const handler = createMcpHandler(() =>
+      createMCPServer({ credentialName, platform: 'linux', env, systemInstallation }),
+    );
+    cleanups.push(() => handler.close());
+    const client = new Client({ name: 'http-test-client', version: '0.0.0' });
+    cleanups.push(() => client.close());
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(`http://localhost${MCP_HTTP_PATH}`), {
+        fetch: (input, init) => handler.fetch(new Request(input, init)),
+      }),
+    );
+
+    const limit = 16_384;
+    const rejected = await client.callTool({
+      name: 'stendar_query',
+      arguments: {
+        kind: 'action.list',
+        arguments: { samples: Array.from({ length: limit - 2 }, () => null) },
+      },
+    });
+
+    expect(rejected).toMatchObject({
+      isError: true,
+      content: [{ type: 'text', text: matching.stringContaining(`maximum of ${limit} elements`) }],
+    });
+    expect(systemInstallation).not.toHaveBeenCalled();
+
+    const ordinary = await client.callTool({
+      name: 'stendar_approval_card_answer',
+      arguments: {
+        card: 'example-card',
+        actionId: 'example-action',
+        planDigest: 'a'.repeat(64),
+        materialDigest: 'b'.repeat(64),
+        decision: 'reject',
+      },
+    });
+
+    expect(ordinary).toMatchObject({
+      structuredContent: {
+        outcome: 'succeeded',
+        card: { kind: 'not_decided', reason: 'not_shown' },
+      },
+    });
+    expect(ordinary).not.toHaveProperty('isError', true);
   });
 
   it('answers 500 and reports the cause when the token check fails', async () => {

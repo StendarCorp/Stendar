@@ -23,6 +23,8 @@ The server starts without a running daemon, a trust record, or a credential. The
 
 The server serves MCP revision 2026-07-28 and the 2025-11-25, 2025-06-18, and 2025-03-26 revisions. Every tool behaves the same on each revision.
 
+On stdio and HTTP, each tool call can have up to 16,384 object members and array items combined across its arguments, including nested values. A call over the limit returns a tool error before Stendar runs the tool.
+
 ## Keep the credential in an owner-only file
 
 On every tool call the server reads `<config directory>/agent-credentials/<name>.credential`. The config directory comes from the installation layout and follows `STENDAR_LOCAL_RUNTIME_CONFIG_DIR` when you set it. The server checks these conditions on every call:

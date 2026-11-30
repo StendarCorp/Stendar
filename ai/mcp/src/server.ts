@@ -129,6 +129,7 @@ const SERVER_INSTRUCTIONS = [
 ].join('\n');
 
 const SUPPORTED_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'];
+const MAX_TOOL_INPUT_ELEMENTS = 16_384;
 const ONE_HOUR_PRIVATE = { ttlMs: 3_600_000, cacheScope: 'private' } as const;
 const CAPABILITIES_TOOL = 'stendar_capabilities';
 const CAPABILITIES_FACILITY = 'capabilities';
@@ -1592,6 +1593,7 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
     { name: config.name ?? 'stendar', version: config.version ?? '0.1.0' },
     {
       supportedProtocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
+      maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS,
       capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
       cacheHints: { 'tools/list': ONE_HOUR_PRIVATE, 'server/discover': ONE_HOUR_PRIVATE },
       instructions: SERVER_INSTRUCTIONS,

@@ -14,6 +14,8 @@ stendar-mcp-stdio --credential <name>
 
 The server serves MCP revision 2026-07-28, with a private one-hour cache hint on `tools/list` and `server/discover`, and the 2025-11-25, 2025-06-18, and 2025-03-26 revisions. It exits when stdin closes and on `SIGINT`, `SIGTERM` or `SIGHUP`, and at most five seconds after the signal.
 
+Both transports apply the [tool argument limit](https://docs.stendar.com/guides/mcp/#start-the-server-with-a-credential-name) before validating the tool's input schema.
+
 ## HTTP mode
 
 ```sh
