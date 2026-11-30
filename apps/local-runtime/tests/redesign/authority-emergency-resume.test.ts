@@ -993,6 +993,39 @@ describe('authority emergency resume', () => {
     });
   });
 
+  it('returns idempotency_conflict for a resume key repeated after a later stop of its scope, keeping that stop in force and writing nothing', async () => {
+    await withDatabase(async (harness) => {
+      const stopGrant = await acceptEmergencyAuthority(harness, 'idem-stop', 'stop', globalScope);
+      await acceptEmergencyAuthority(harness, 'idem-resume', 'resume', globalScope);
+      const stopAgain = (idempotencyKey: string) =>
+        stop(harness, {
+          actor: human,
+          scope: connectorA,
+          authority: { kind: 'emergency_grant', grantId: stopGrant.id },
+          idempotencyKey,
+        });
+      await stopAgain('idem-stop-a1');
+      const first = await resume(harness, {
+        principal: human,
+        scope: connectorA,
+        idempotencyKey: 'idem-resume-a',
+      });
+      expect(first.kind).toBe('resumed');
+      const restriction = await stopAgain('idem-stop-a2');
+      const before = await tableContents(harness);
+
+      expect(
+        await resume(harness, {
+          principal: human,
+          scope: connectorA,
+          idempotencyKey: 'idem-resume-a',
+        }),
+      ).toStrictEqual({ kind: 'idempotency_conflict' });
+      expect(await tableContents(harness)).toStrictEqual(before);
+      expect(await activeRestrictions(harness)).toStrictEqual([restriction]);
+    });
+  });
+
   it('returns not_stopped for a scope that was never stopped, for a scope already resumed, and for a global scope while only a connector is stopped, writing nothing', async () => {
     await withDatabase(async (harness) => {
       const stopGrant = await acceptEmergencyAuthority(harness, 'idem-stop', 'stop', globalScope);
