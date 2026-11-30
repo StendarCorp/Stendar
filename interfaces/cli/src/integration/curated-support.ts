@@ -341,6 +341,50 @@ export const succeededOrReported = {
   ...commandReports,
 };
 
+const maximumCursorPages = 10;
+
+export type CursorPageVisit = 'next' | 'found' | 'malformed';
+
+export type CursorWalk =
+  | { readonly kind: 'walked'; readonly more: boolean }
+  | { readonly kind: 'refused'; readonly result: unknown }
+  | { readonly kind: 'malformed' };
+
+export const walkCursorPages = (
+  connection: CuratedConnection,
+  input: {
+    readonly operationId: string;
+    readonly limit: number;
+    readonly entries: (listed: RecordValue) => unknown;
+    readonly visit: (entries: readonly unknown[]) => CursorPageVisit;
+  },
+): Effect.Effect<CursorWalk, unknown> =>
+  Effect.gen(function* () {
+    const requestedCursors = new Set<string>();
+    let cursor: string | undefined;
+    for (let page = 0; page < maximumCursorPages; page += 1) {
+      const read = yield* changeState(connection, succeededOrReported, input.operationId, {
+        limit: input.limit,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+      const listed = record(read);
+      if (listed === undefined || containsSecretField(read)) return { kind: 'malformed' };
+      if (listed.kind !== 'listed') return { kind: 'refused', result: read };
+      const entries = input.entries(listed);
+      if (!Array.isArray(entries)) return { kind: 'malformed' };
+      const visited = input.visit(entries);
+      if (visited === 'malformed') return { kind: 'malformed' };
+      if (visited === 'found' || listed.nextCursor === null) {
+        return { kind: 'walked', more: false };
+      }
+      const next = text(listed.nextCursor);
+      if (next === undefined || requestedCursors.has(next)) return { kind: 'malformed' };
+      requestedCursors.add(next);
+      cursor = next;
+    }
+    return { kind: 'walked', more: true };
+  });
+
 export const simple = (
   runtime: CuratedRuntime,
   connection: CuratedConnection,

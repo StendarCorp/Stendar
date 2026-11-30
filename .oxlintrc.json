@@ -21,7 +21,8 @@
     { "name": "effect-generator-policy", "specifier": "./scripts/lint/effect-generator-policy.ts" },
     { "name": "shell-command-policy", "specifier": "./scripts/lint/shell-command-policy.ts" },
     { "name": "temp-directory-policy", "specifier": "./scripts/lint/temp-directory-policy.ts" },
-    { "name": "launch-policy", "specifier": "./scripts/lint/launch-policy.ts" }
+    { "name": "launch-policy", "specifier": "./scripts/lint/launch-policy.ts" },
+    { "name": "pagination-policy", "specifier": "./scripts/lint/pagination-policy.ts" }
   ],
   "env": {
     "builtin": true,
@@ -670,7 +671,8 @@
     {
       "files": ["interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
-        "exit-policy/shared-exit-codes": "error"
+        "exit-policy/shared-exit-codes": "error",
+        "pagination-policy/counted-cursor-pages": "error"
       }
     },
     {

@@ -1455,6 +1455,30 @@ describe('stendar standing-authorizations revoke', () => {
     );
   });
 
+  it('exits 3 as a malformed runtime response without revoking when every list page names another new cursor', async () => {
+    let listCalls = 0;
+    const grants = world((operationId) => {
+      if (operationId !== 'authority.standing-authorization.list') return { kind: 'revoked' };
+      listCalls += 1;
+      return {
+        kind: 'listed',
+        grants: [{ ...listedGrant(7), id: otherGrantId }],
+        nextCursor: `cursor.page-${listCalls}`,
+      };
+    });
+
+    const result = await run(['standing-authorizations', 'revoke', grantId], grants.client);
+
+    expect(result.exitCode).toBe(3);
+    expect(grants.calls).toHaveLength(10);
+    expect(grants.calls.map((call) => call.operationId)).not.toContain(
+      'authority.standing-authorization.revoke',
+    );
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+    );
+  });
+
   it('prints a refusal returned for the second list page and exits 2 without revoking', async () => {
     const uncertain = {
       kind: 'clock_uncertain',

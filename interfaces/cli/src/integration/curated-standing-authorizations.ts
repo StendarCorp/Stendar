@@ -1,9 +1,8 @@
 import type { Command } from 'commander';
 import { Effect } from 'effect';
 import {
-  changeState,
-  containsSecretField,
   createAndAcceptControlChange,
+  type CursorPageVisit,
   type CuratedBinder,
   type CuratedConnection,
   type CuratedRuntime,
@@ -18,8 +17,8 @@ import {
   resultExitCode,
   secretFd,
   simple,
-  succeededOrReported,
   text,
+  walkCursorPages,
 } from './curated-support.js';
 import {
   confirmedNoLimitFields,
@@ -196,35 +195,28 @@ type ListedGrant =
 const findListedGrant = (
   connection: CuratedConnection,
   id: string,
-): Effect.Effect<ListedGrant, unknown> =>
-  Effect.gen(function* () {
-    const requestedCursors = new Set<string>();
-    let cursor: string | undefined;
-    while (true) {
-      const page = yield* changeState(
-        connection,
-        succeededOrReported,
-        STANDING_AUTHORIZATION_LIST_OPERATION,
-        {
-          limit: revokeListPageLimit,
-          ...(cursor === undefined ? {} : { cursor }),
-        },
-      );
-      const listed = record(page);
-      if (listed === undefined || containsSecretField(page)) return { kind: 'malformed' };
-      if (listed.kind !== 'listed') return { kind: 'refused', result: page };
-      if (!Array.isArray(listed.grants)) return { kind: 'malformed' };
-      const grant = listed.grants.map((entry) => record(entry)).find((entry) => entry?.id === id);
+): Effect.Effect<ListedGrant, unknown> => {
+  let grant: RecordValue | undefined;
+  const visit = (entries: readonly unknown[]): CursorPageVisit => {
+    const found = entries.map((entry) => record(entry)).find((entry) => entry?.id === id);
+    if (found === undefined) return 'next';
+    grant = found;
+    return 'found';
+  };
+  return Effect.map(
+    walkCursorPages(connection, {
+      operationId: STANDING_AUTHORIZATION_LIST_OPERATION,
+      limit: revokeListPageLimit,
+      entries: (listed) => listed.grants,
+      visit,
+    }),
+    (walk): ListedGrant => {
+      if (walk.kind !== 'walked') return walk;
       if (grant !== undefined) return { kind: 'found', grant };
-      if (listed.nextCursor === null) return { kind: 'missing' };
-      const nextCursor = text(listed.nextCursor);
-      if (nextCursor === undefined || requestedCursors.has(nextCursor)) {
-        return { kind: 'malformed' };
-      }
-      requestedCursors.add(nextCursor);
-      cursor = nextCursor;
-    }
-  });
+      return walk.more ? { kind: 'malformed' } : { kind: 'missing' };
+    },
+  );
+};
 
 const revokeStandingAuthorization = (
   command: Extract<

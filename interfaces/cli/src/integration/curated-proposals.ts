@@ -26,6 +26,8 @@ import {
   approvalValidityFromText,
   changeState,
   containsSecretField,
+  type CursorPageVisit,
+  type CursorWalk,
   type CuratedBinder,
   type CuratedConnection,
   type CuratedRuntime,
@@ -41,6 +43,7 @@ import {
   simple,
   succeededOrReported,
   text,
+  walkCursorPages,
 } from './curated-support.js';
 import { automationRequested } from './login-passphrase.js';
 import {
@@ -112,7 +115,6 @@ const proposalsSuccessKinds: ReadonlySet<string> = new Set([
 
 const PROPOSAL_ASSIGNMENTS_LIST_OPERATION = 'authority.proposal-assignments.list';
 const decisionListPageLimit = 100;
-const reviewMaxPages = 10;
 
 const decisionFromOptions = (options: unknown): ProposalDecision => {
   const source = record(options) ?? {};
@@ -234,35 +236,36 @@ type ListedProposal =
   | { readonly kind: 'refused'; readonly result: unknown }
   | { readonly kind: 'malformed' };
 
+const walkAssignments = (
+  connection: CuratedConnection,
+  visit: (entries: readonly unknown[]) => CursorPageVisit,
+): Effect.Effect<CursorWalk, unknown> =>
+  walkCursorPages(connection, {
+    operationId: PROPOSAL_ASSIGNMENTS_LIST_OPERATION,
+    limit: decisionListPageLimit,
+    entries: (listed) => listed.proposals,
+    visit,
+  });
+
 const findListedProposal = (
   connection: CuratedConnection,
   actionId: string,
-): Effect.Effect<ListedProposal, unknown> =>
-  Effect.gen(function* () {
-    const requestedCursors = new Set<string>();
-    let cursor: string | undefined;
-    while (true) {
-      const page = yield* invoke(connection, PROPOSAL_ASSIGNMENTS_LIST_OPERATION, {
-        limit: decisionListPageLimit,
-        ...(cursor === undefined ? {} : { cursor }),
-      });
-      const listed = record(page);
-      if (listed === undefined) return { kind: 'malformed' };
-      if (listed.kind !== 'listed') return { kind: 'refused', result: page };
-      if (!Array.isArray(listed.proposals)) return { kind: 'malformed' };
-      const item = listed.proposals
-        .map((entry) => record(entry))
-        .find((entry) => entry?.actionId === actionId);
-      if (item !== undefined) return { kind: 'found', item };
-      if (listed.nextCursor === null) return { kind: 'missing' };
-      const nextCursor = text(listed.nextCursor);
-      if (nextCursor === undefined || requestedCursors.has(nextCursor)) {
-        return { kind: 'malformed' };
-      }
-      requestedCursors.add(nextCursor);
-      cursor = nextCursor;
-    }
+): Effect.Effect<ListedProposal, unknown> => {
+  let item: RecordValue | undefined;
+  const visit = (entries: readonly unknown[]): CursorPageVisit => {
+    const found = entries
+      .map((entry) => record(entry))
+      .find((entry) => entry?.actionId === actionId);
+    if (found === undefined) return 'next';
+    item = found;
+    return 'found';
+  };
+  return Effect.map(walkAssignments(connection, visit), (walk): ListedProposal => {
+    if (walk.kind !== 'walked') return walk;
+    if (item !== undefined) return { kind: 'found', item };
+    return walk.more ? { kind: 'malformed' } : { kind: 'missing' };
   });
+};
 
 const challengeMaterial = (
   actionId: string,
@@ -610,49 +613,12 @@ const waitingProposal = (entry: unknown): WaitingEntry => {
   };
 };
 
-type PageVisit = 'next' | 'found' | 'malformed';
-
-type AssignmentWalk =
-  | { readonly kind: 'walked'; readonly found: boolean; readonly more: boolean }
-  | { readonly kind: 'refused'; readonly result: unknown }
-  | { readonly kind: 'malformed' };
-
-const walkAssignments = (
-  connection: CuratedConnection,
-  visit: (entries: readonly unknown[]) => PageVisit,
-): Effect.Effect<AssignmentWalk, unknown> =>
-  Effect.gen(function* () {
-    const requestedCursors = new Set<string>();
-    let cursor: string | undefined;
-    for (let page = 0; page < reviewMaxPages; page += 1) {
-      const read = yield* invoke(connection, PROPOSAL_ASSIGNMENTS_LIST_OPERATION, {
-        limit: decisionListPageLimit,
-        ...(cursor === undefined ? {} : { cursor }),
-      });
-      const listed = record(read);
-      if (listed === undefined || containsSecretField(read)) return { kind: 'malformed' };
-      if (listed.kind !== 'listed') return { kind: 'refused', result: read };
-      if (!Array.isArray(listed.proposals)) return { kind: 'malformed' };
-      const visited = visit(listed.proposals);
-      if (visited === 'malformed') return { kind: 'malformed' };
-      if (visited === 'found') return { kind: 'walked', found: true, more: false };
-      if (listed.nextCursor === null) return { kind: 'walked', found: false, more: false };
-      const nextCursor = text(listed.nextCursor);
-      if (nextCursor === undefined || requestedCursors.has(nextCursor)) {
-        return { kind: 'malformed' };
-      }
-      requestedCursors.add(nextCursor);
-      cursor = nextCursor;
-    }
-    return { kind: 'walked', found: false, more: true };
-  });
-
 const waitingProposals = (
   connection: CuratedConnection,
 ): Effect.Effect<WaitingProposals, unknown> => {
   const newestFirst: WaitingProposal[] = [];
   const seen = new Set<string>();
-  const visit = (entries: readonly unknown[]): PageVisit => {
+  const visit = (entries: readonly unknown[]): CursorPageVisit => {
     for (const entry of entries) {
       const read = waitingProposal(entry);
       if (read.kind === 'malformed') return 'malformed';
@@ -732,7 +698,7 @@ const currentAssignment = (
   shown: WaitingProposal,
 ): Effect.Effect<CurrentAssignment, unknown> => {
   let current: WaitingProposal | undefined;
-  const visit = (entries: readonly unknown[]): PageVisit => {
+  const visit = (entries: readonly unknown[]): CursorPageVisit => {
     const entry = entries.find((candidate) => record(candidate)?.actionId === shown.actionId);
     if (entry === undefined) return 'next';
     const read = waitingProposal(entry);
