@@ -161,24 +161,24 @@ Each remote token that `stendar mcp remote add` wrote gets a `remote_token` part
 
 ### Start failure
 
-| Cause                        | Needs action | Next step                                                                                                                                          | Needs a secret |
-| ---------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| `unlock_passphrase_rejected` | Yes          | Run `stendar daemon start` with the right unlock passphrase.                                                                                       | Yes            |
-| `custody_file_missing`       | Yes          | Send this report to support.                                                                                                                       | No             |
-| `custody_unavailable`        | Yes          | Send this report to support.                                                                                                                       | No             |
-| `installation_occupied`      | Yes          | Another daemon uses this installation. Run `stendar daemon stop`.                                                                                  | No             |
-| `legacy_state_layout`        | Yes          | Send this report to support.                                                                                                                       | No             |
-| `migration_blocked`          | Yes          | This build cannot open state that an earlier build set up. Stop the daemon, move the state and config directories aside, then run `stendar setup`. | No             |
-| `lineage_mismatch`           | Yes          | Send this report to support.                                                                                                                       | No             |
-| `release_files_missing`      | Yes          | Install the release again.                                                                                                                         | No             |
-| `directory_refused`          | Yes          | Choose a directory in the Linux file system and set the state or config directory variable to it.                                                  | No             |
-| `socket_in_use`              | Yes          | Another process holds the daemon socket. Run `stendar daemon stop`.                                                                                | No             |
-| `socket_not_private`         | Yes          | Remove the daemon socket directory that another user owns or others can open, then run `stendar daemon start`.                                     | No             |
-| `start_in_progress`          | No           | Wait for the other start, then run `stendar doctor` again.                                                                                         | No             |
-| `readiness_timeout`          | Yes          | Run `stendar daemon start` again. If it fails again, send this report to support.                                                                  | Yes            |
-| `untyped`                    | Yes          | Review the daemon log in the state directory, then send this report to support.                                                                    | No             |
+| Cause                        | Needs action | Next step                                                                                                                            | Needs a secret |
+| ---------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------ | -------------- |
+| `unlock_passphrase_rejected` | Yes          | Run `stendar daemon start` with the right unlock passphrase.                                                                         | Yes            |
+| `custody_file_missing`       | Yes          | Send this report to support.                                                                                                         | No             |
+| `custody_unavailable`        | Yes          | Send this report to support.                                                                                                         | No             |
+| `installation_occupied`      | Yes          | Another daemon uses this installation. Run `stendar daemon stop`.                                                                    | No             |
+| `legacy_state_layout`        | Yes          | Send this report to support.                                                                                                         | No             |
+| `migration_blocked`          | Yes          | This build cannot open the state that a different build set up. Start over as "Move to a new alpha build" in the install guide says. | Yes            |
+| `lineage_mismatch`           | Yes          | Send this report to support.                                                                                                         | No             |
+| `release_files_missing`      | Yes          | Install the release again.                                                                                                           | No             |
+| `directory_refused`          | Yes          | Choose a directory in the Linux file system and set the state or config directory variable to it.                                    | No             |
+| `socket_in_use`              | Yes          | Another process holds the daemon socket. Run `stendar daemon stop`.                                                                  | No             |
+| `socket_not_private`         | Yes          | Remove the daemon socket directory that another user owns or others can open, then run `stendar daemon start`.                       | No             |
+| `start_in_progress`          | No           | Wait for the other start, then run `stendar doctor` again.                                                                           | No             |
+| `readiness_timeout`          | Yes          | Run `stendar daemon start` again. If it fails again, send this report to support.                                                    | Yes            |
+| `untyped`                    | Yes          | Review the daemon log in the state directory, then send this report to support.                                                      | No             |
 
-`migration_blocked` means the stored tables differ from the ones this build expects. The alpha's stored formats can still change between builds, and a new alpha build starts with fresh data, as [Move to a new alpha build](/getting-started/installation/#move-to-a-new-alpha-build) says. `stendar install --set-aside-old-data` moves the state and config directories aside when another release set them up. It moves nothing when the state was set up by a build with the same release number, so move both directories aside by hand in that case. Then run `stendar setup`, and run `stendar mcp setup` again for each AI client.
+`migration_blocked` means the stored tables differ from the ones this build expects. The alpha's stored formats can still change between builds, so the daemon cannot open that state. Start over as [Move to a new alpha build](/getting-started/installation/#move-to-a-new-alpha-build) describes. That section also covers a build with the same release number, where you move the directories aside yourself.
 
 `untyped` means the daemon exited without reporting a reason. Doctor names the daemon log but does not print its path or any line from it. Review any log line before you share it, because logs can hold more than the report does.
 
