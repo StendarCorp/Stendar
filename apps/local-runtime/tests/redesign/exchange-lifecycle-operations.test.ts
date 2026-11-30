@@ -864,7 +864,7 @@ describe('exchange lifecycle operations', () => {
     ).toEqual([path.basename(lockFile)]);
   }, 120_000);
 
-  it('accepts the human issuing an agent credential with every M3 agent scope and the credential authenticates', async () => {
+  it('accepts the human issuing an agent credential with every M3 agent scope, keeps the scopes in sorted order, and the credential authenticates', async () => {
     const daemon = await startInProcessDaemon({
       layout: temporaryLayout(),
       ...ordinary,
@@ -877,7 +877,19 @@ describe('exchange lifecycle operations', () => {
         kind: 'decided',
         outcome: 'accepted',
         credentialId: agent.credentialId,
-        request: { state: 'accepted', proposal: { scopes: M3_AGENT_SCOPES } },
+        request: {
+          state: 'accepted',
+          proposal: {
+            scopes: [
+              'actions:cancel',
+              'actions:propose',
+              'actions:read',
+              'books:read',
+              'exchange:plan',
+              'standing-authorizations:read',
+            ],
+          },
+        },
       },
     });
     const self = await invokeSecret(daemon, agent.credentialSecret, 'identity.self.read', {});
