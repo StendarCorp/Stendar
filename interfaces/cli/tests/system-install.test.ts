@@ -1,3 +1,5 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
 import {
   chmodSync,
   existsSync,
@@ -16,16 +18,30 @@ import path from 'node:path';
 import { createServer, type Server } from 'node:net';
 import { Readable, Writable } from 'node:stream';
 import { Effect } from 'effect';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  readDaemonRunRecord,
+  readProcessStartTime,
+  writeDaemonRunRecord,
+} from '@stendar/client-protocol/installation';
 import cliPackage from '../package.json' with { type: 'json' };
 import {
   setupReleaseRecordPath,
   setupReleaseRecordText,
   SYSTEM_INSTALLATION,
 } from '@stendar/control/lifecycle';
-import { acquireComposedDaemonStartLock } from '../src/integration/child-env.js';
+import {
+  acquireComposedDaemonStartLock,
+  composedDaemonStartLockPath,
+} from '../src/integration/child-env.js';
+import {
+  daemonExitWaitMs,
+  startCollectingStartupFailure,
+} from '../src/integration/daemon-launch.js';
+import { integrationExitCodes } from '../src/integration/execute.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
 import {
+  resolveIntegrationRuntime,
   runIntegrationArgv,
   type ReleaseStamp,
   type SecretInputStream,
@@ -33,6 +49,7 @@ import {
 import { LocalWorkFailed } from '../src/integration/local-work.js';
 import { HeldProcessLock } from '../src/integration/process-lock.js';
 import {
+  executeSystemSetup,
   offHostRouteNotice,
   prepareSetupUnlock,
   storeUnlockKey,
@@ -1094,4 +1111,200 @@ describe('the message a finished system setup prints', () => {
       expect(message.split('No off-host approval route')).toHaveLength(2);
     },
   );
+});
+
+const setupChildren: ChildProcess[] = [];
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await Promise.all(
+    setupChildren.splice(0).map(async (child) => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const exited = once(child, 'exit');
+      child.kill('SIGKILL');
+      await exited;
+    }),
+  );
+});
+
+const printed = (child: ChildProcess, line: string): Promise<void> =>
+  new Promise((resolve, reject) => {
+    let output = '';
+    const detach = (): void => {
+      child.stdout?.off('data', onData);
+      child.off('exit', onExit);
+    };
+    const onData = (chunk: Buffer): void => {
+      output += chunk.toString('utf8');
+      if (!output.split('\n').includes(line)) return;
+      detach();
+      resolve();
+    };
+    const onExit = (): void => {
+      detach();
+      reject(new Error(`the setup daemon exited before it printed ${line}`));
+    };
+    child.stdout?.on('data', onData);
+    child.once('exit', onExit);
+  });
+
+const setupDaemonChild = async (onSigterm: string) => {
+  const script = [
+    "const { mkdirSync, rmSync } = require('node:fs');",
+    'const keepAlive = setInterval(() => undefined, 1000);',
+    "process.on('SIGTERM', () => {",
+    "  process.stdout.write('sigterm\\n');",
+    `  ${onSigterm}`,
+    '});',
+    "process.stdout.write('ready\\n');",
+  ].join('\n');
+  const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'] });
+  setupChildren.push(child);
+  const sigtermReceived = printed(child, 'sigterm');
+  sigtermReceived.catch(() => undefined);
+  await printed(child, 'ready');
+  const { pid } = child;
+  const startTimeTicks = pid === undefined ? undefined : readProcessStartTime(pid);
+  if (pid === undefined || startTimeTicks === undefined) {
+    throw new Error('the setup daemon has no process identity');
+  }
+  return { child, pid, startTimeTicks, sigtermReceived };
+};
+
+const setUpSystem = (
+  system: FakeSystem,
+  daemon: { readonly child: ChildProcess; readonly pid: number; readonly startTimeTicks: string },
+  recordRun: (stateDirectory: string) => void = (stateDirectory) => {
+    writeDaemonRunRecord(stateDirectory, {
+      version: 'daemon-process.v1',
+      boot: { kind: 'unknown' },
+      pid: daemon.pid,
+      startTimeTicks: daemon.startTimeTicks,
+      startedAt: '2026-11-15T06:00:00.000Z',
+      end: { kind: 'started' },
+    });
+  },
+) => {
+  let stderr = '';
+  const runtime = resolveIntegrationRuntime({
+    stdin: Readable.from([]) as SecretInputStream,
+    stdout: new Writable({
+      write(_chunk, _encoding, callback) {
+        callback();
+      },
+    }),
+    stderr: new Writable({
+      write(chunk, _encoding, callback) {
+        stderr += String(chunk);
+        callback();
+      },
+    }),
+    env: { HOME: '/root', PATH: '/usr/bin' },
+    platform: 'linux',
+    stdinIsTTY: false,
+    setExitCode: () => undefined,
+    host: facts(),
+    systemHost: system.host,
+    spawnSetupDaemon: () => Effect.succeed(startCollectingStartupFailure(daemon.child)),
+  });
+  const finished = Effect.runPromise(
+    executeSystemSetup(
+      runtime,
+      (setupRuntime) =>
+        Effect.gen(function* () {
+          const spawnDaemon = setupRuntime.spawnSetupDaemon;
+          if (spawnDaemon === undefined) return integrationExitCodes.protocolError;
+          yield* spawnDaemon({
+            env: {},
+            stateDirectory: system.paths.stateDirectory,
+            unlockPassphrase: Buffer.from(fixturePassphrase),
+          });
+          recordRun(system.paths.stateDirectory);
+          return integrationExitCodes.success;
+        }),
+      { requested: 'passphrase', choose: Effect.succeed('passphrase') },
+    ),
+  );
+  return { finished, stderr: () => stderr };
+};
+
+const serviceTurnedOn = (system: FakeSystem): string[] =>
+  system.calls.filter(
+    (call) => call.startsWith('systemctl enable') || call.startsWith('systemctl start'),
+  );
+
+describe('sudo stendar setup --system once the setup ceremony finishes', () => {
+  it('stops the daemon that setup started, then enables and starts the service', async () => {
+    const system = installedSystem();
+    const daemon = await setupDaemonChild('clearInterval(keepAlive);');
+
+    const setup = setUpSystem(system, daemon);
+
+    expect(await setup.finished).toBe(integrationExitCodes.success);
+    expect(readDaemonRunRecord(system.paths.stateDirectory)).toMatchObject({
+      kind: 'present',
+      record: { pid: daemon.pid, end: { kind: 'stopped' } },
+    });
+    expect(serviceTurnedOn(system)).toEqual([
+      'systemctl enable stendar.service',
+      'systemctl start stendar.service',
+    ]);
+    expect(setup.stderr()).toContain(systemSetupFinishedMessage('passphrase'));
+  });
+
+  it('neither enables nor starts the service, names the process and says how to stop it, when the daemon that setup started still runs after the stop wait', async () => {
+    const system = installedSystem();
+    const daemon = await setupDaemonChild('');
+    vi.useFakeTimers({ toFake: ['Date'] });
+
+    const setup = setUpSystem(system, daemon);
+    await daemon.sigtermReceived;
+    vi.setSystemTime(Date.now() + daemonExitWaitMs);
+
+    expect(await setup.finished).toBe(integrationExitCodes.protocolError);
+    expect(serviceTurnedOn(system)).toEqual([]);
+    expect(daemon.child.exitCode).toBeNull();
+    expect(setup.stderr()).toContain(
+      `the daemon it started, process ${String(daemon.pid)}, still ran ${String(daemonExitWaitMs / 1000)} seconds after SIGTERM`,
+    );
+    expect(setup.stderr()).toContain(
+      `stop it with sudo kill ${String(daemon.pid)}, then run sudo stendar setup --system again`,
+    );
+  });
+
+  it('neither enables nor starts the service and says the start lock stayed, not that the daemon could not be stopped, when the start lock cannot be released after the daemon stopped', async () => {
+    const system = installedSystem();
+    const lock = composedDaemonStartLockPath(system.paths.stateDirectory);
+    const daemon = await setupDaemonChild(
+      `rmSync(${JSON.stringify(lock)}); mkdirSync(${JSON.stringify(lock)}); clearInterval(keepAlive);`,
+    );
+
+    const setup = setUpSystem(system, daemon);
+
+    expect(await setup.finished).toBe(integrationExitCodes.protocolError);
+    expect(serviceTurnedOn(system)).toEqual([]);
+    expect(readDaemonRunRecord(system.paths.stateDirectory)).toMatchObject({
+      kind: 'present',
+      record: { pid: daemon.pid, end: { kind: 'stopped' } },
+    });
+    expect(setup.stderr()).toContain(
+      `The daemon that setup started no longer runs, but setup could not release the daemon start lock ${lock} (EISDIR)`,
+    );
+    expect(setup.stderr()).not.toContain('could not be stopped');
+  });
+
+  it('neither enables nor starts the service and names the run record when setup cannot read whether its daemon still runs', async () => {
+    const system = installedSystem();
+    const daemon = await setupDaemonChild('clearInterval(keepAlive);');
+    const record = path.join(system.paths.stateDirectory, 'daemon-process.json');
+
+    const setup = setUpSystem(system, daemon, () => {
+      writeFileSync(record, 'not a run record\n');
+    });
+
+    expect(await setup.finished).toBe(integrationExitCodes.protocolError);
+    expect(serviceTurnedOn(system)).toEqual([]);
+    expect(daemon.child.exitCode).toBeNull();
+    expect(setup.stderr()).toContain(`could not read the daemon run record ${record}`);
+  });
 });
