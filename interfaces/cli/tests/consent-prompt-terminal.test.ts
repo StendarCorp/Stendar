@@ -366,7 +366,7 @@ const withLastAnswer = (
 
 const pastEveryByteLimit = 'x'.repeat(100);
 
-const typedPastLimitThenEnded = (
+const typedPastLimitThenEnter = (
   site: ConsentSiteCase,
 ): ((transcript: string, type: TypeAtTerminal) => void) => {
   const typeEarlier = answerInOrder(site.answers.slice(0, -1));
@@ -414,7 +414,7 @@ const consentRules: readonly ConsentRule[] = [
     holds: async (site) => {
       const run = await consentAtTerminal(site, {
         leftoverAfterExit: true,
-        onTranscript: typedPastLimitThenEnded(site),
+        onTranscript: typedPastLimitThenEnter(site),
       });
 
       declinedWithoutConsent(site, run);

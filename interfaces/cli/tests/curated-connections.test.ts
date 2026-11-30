@@ -1067,7 +1067,18 @@ describe('stendar connections key input', () => {
         privateKeyPem: pem,
         confirmedSettlementAsset: 'USDC',
       });
-      expect(result.terminal.events.slice(0, 17)).toEqual([
+      const prompts = [
+        portfolioAdvice,
+        keyNamePrompt,
+        settlementNotice,
+        settlementPrompt,
+        keyPrompt,
+      ];
+      const modesAndPrompts = result.terminal.events.filter(
+        (event) =>
+          event.startsWith('raw:') || prompts.some((prompt) => event === `stderr:${prompt}`),
+      );
+      expect(modesAndPrompts.slice(0, 11)).toEqual([
         'raw:true',
         'raw:false',
         `stderr:${portfolioAdvice}`,
@@ -1075,17 +1086,12 @@ describe('stendar connections key input', () => {
         `stderr:${settlementNotice}`,
         'raw:true',
         `stderr:${settlementPrompt}`,
-        'stderr:U',
-        'stderr:S',
-        'stderr:D',
-        'stderr:C',
-        'stderr:\n',
         'raw:false',
         'raw:true',
         `stderr:${keyPrompt}`,
-        'stderr:\n',
         'raw:false',
       ]);
+      expect(result.stderr).toContain(`${settlementPrompt}USDC\n${keyPrompt}\n`);
       expect(result.terminal.isRaw).toBe(false);
     },
   );
@@ -1107,20 +1113,9 @@ describe('stendar connections key input', () => {
       });
 
       expect(result.exitCode).toBe(0);
-      const shown = result.terminal.events.filter((event) => event.startsWith('stderr:'));
-      expect(shown).toEqual([
-        `stderr:${portfolioAdvice}`,
-        `stderr:${keyNamePrompt}`,
-        `stderr:${settlementNotice}`,
-        `stderr:${settlementPrompt}`,
-        'stderr:U',
-        'stderr:S',
-        'stderr:D',
-        'stderr:\n',
-        `stderr:${keyPrompt}`,
-        'stderr:\n',
-        `stderr:${sharedKeyRiskLine}\n`,
-      ]);
+      expect(result.stderr).toBe(
+        `${portfolioAdvice}${keyNamePrompt}${settlementNotice}${settlementPrompt}USD\n${keyPrompt}\n${sharedKeyRiskLine}\n`,
+      );
     },
   );
 

@@ -142,15 +142,24 @@ export const written = (onWrite: (chunk: string) => void = () => undefined) => {
 
 export const nothingUnread = 'nothing unread';
 
-export const unreadAfterTheCommand = async (stdin: SecretInputStream): Promise<string> => {
-  const later = await Promise.race([
-    readProtectedLine(stdin, 1024, new AbortController().signal),
-    new Promise<typeof nothingUnread>((resolve) => {
-      setImmediate(() => resolve(nothingUnread));
-    }),
-  ]);
-  if (typeof later === 'string') return later;
-  return later.kind === 'line' ? later.bytes.toString('utf8') : later.kind;
+const endOfUnread = Buffer.from('\r');
+
+export const unreadAfterTheCommand = async (
+  stdin: Readable & SecretInputStream,
+): Promise<string> => {
+  let reading = true;
+  const later = readProtectedLine(stdin, 1024, new AbortController().signal).finally(() => {
+    reading = false;
+  });
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  if (reading && !stdin.readableEnded && !stdin.destroyed) stdin.push(Buffer.from(endOfUnread));
+  const line = await later;
+  if (line.kind !== 'line') return line.kind;
+  const unread = line.bytes.toString('utf8');
+  line.bytes.fill(0);
+  return unread === '' ? nothingUnread : unread;
 };
 
 export const onceTheCommandReads = (stream: EventEmitter, typed: () => void): void => {
