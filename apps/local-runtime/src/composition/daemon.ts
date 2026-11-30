@@ -23,6 +23,7 @@ import {
   SecretEffectIdSchema,
 } from '@stendar/connections';
 import {
+  CONNECTIONS_FIBER_SWEEPS,
   isConnectionsRecordType,
   makeConnectionBindingSource,
   type ConnectionsOperationComposition,
@@ -143,6 +144,7 @@ import {
 } from '@stendar/control/lifecycle/assembly';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 import {
+  LOG_ERROR_TAGS,
   ResourceUnavailable,
   isObservedTrustedClockCheckpoint,
   monotonicEpoch,
@@ -1199,8 +1201,8 @@ const FORWARDED_LOG_ANNOTATIONS = {
   secretEffectId: z.union([SecretEffectIdSchema, MessagingSecretEffectIdSchema]),
   channelId: MessagingChannelIdSchema,
   requestId: EnrollmentRequestIdSchema,
-  error: z.string().regex(LOG_ERROR_CLASSIFICATION),
-  sweep: z.string().regex(/^[a-z][a-z_]{0,63}$/u),
+  error: z.enum(LOG_ERROR_TAGS),
+  sweep: z.enum(CONNECTIONS_FIBER_SWEEPS),
 } satisfies Readonly<Record<string, z.ZodType<string>>>;
 
 const forwardedLogAnnotations = (

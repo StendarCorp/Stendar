@@ -17,6 +17,7 @@ import {
 } from '@stendar/control/authority/messaging';
 import {
   leaveSecretEffectForRecovery,
+  type LogErrorTag,
   type ProviderHttpRequest,
   type ProviderHttpTransport,
   type ProviderTransportNotSent,
@@ -277,7 +278,12 @@ const answerTaps = (input: {
             Effect.catchTag('StorageTransactionError', (error) =>
               Effect.logWarning(
                 'messaging tap result edit was not recorded; the delivery loop edits the message again',
-              ).pipe(Effect.annotateLogs({ channelId: input.target.channelId, error: error._tag })),
+              ).pipe(
+                Effect.annotateLogs({
+                  channelId: input.target.channelId,
+                  error: error._tag satisfies LogErrorTag,
+                }),
+              ),
             ),
           );
       }),
@@ -316,7 +322,12 @@ const pollChannel = (input: {
             Effect.catchTag('StorageTransactionError', (error) =>
               Effect.logWarning(
                 'messaging conflict was not recorded; the next poll asks again',
-              ).pipe(Effect.annotateLogs({ channelId: input.target.channelId, error: error._tag })),
+              ).pipe(
+                Effect.annotateLogs({
+                  channelId: input.target.channelId,
+                  error: error._tag satisfies LogErrorTag,
+                }),
+              ),
             ),
           );
       }

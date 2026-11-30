@@ -2,7 +2,10 @@ import type { Scope } from 'effect';
 import { Data, Effect } from 'effect';
 import type { ExecutionPosture } from '../contracts/index.js';
 
+import type { LogErrorTag } from './log-error-tags.js';
+
 export { defectOnRejection } from './rejection.js';
+export { LOG_ERROR_TAGS, logErrorTag, type LogErrorTag } from './log-error-tags.js';
 export { SECRET_REDACTION_MARKER, Secret, SecretWiped } from './secret.js';
 
 declare const TransactionContextTypeId: unique symbol;
@@ -641,7 +644,9 @@ export const leaveSecretEffectForRecovery = (
 ): Effect.Effect<void> => {
   const logFailure =
     (log: typeof Effect.logWarning) => (error: ResourceUnavailable | StorageTransactionError) =>
-      log(failure.message).pipe(Effect.annotateLogs({ ...failure.annotations, error: error._tag }));
+      log(failure.message).pipe(
+        Effect.annotateLogs({ ...failure.annotations, error: error._tag satisfies LogErrorTag }),
+      );
   return removal.pipe(
     Effect.catchTags({
       ResourceUnavailable: logFailure(Effect.logError),
