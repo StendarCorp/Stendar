@@ -52,7 +52,7 @@ When the person taps Pair, the page drops the code from the address bar and asks
 - the relay URL and Stendar's static public key,
 - the phone's permanent device token and the runtime token hash,
 - the phone's private key, which the page can use and cannot export,
-- the SHA-256 of the pairing codes of its last 16 pairings, so a home screen app that opens at an older link resumes the current pairing,
+- the SHA-256 of up to 16 recent pairing links, each one once: each pairing's own link and, when the page tried the link it opened at and then paired from another, that link too, so a Home Screen app that opens at an older link resumes the current pairing,
 - a random user ID for the phone's passkey, kept when the phone pairs again,
 - the ID of the phone's passkey, once one is registered.
 
@@ -61,6 +61,8 @@ After pairing, and each time it opens, the page joins its permanent mailbox and 
 When the page holds a pairing and opens at a link that it did not pair with, it keeps running that pairing. For a new link it offers to pair with the link instead. For a link made for another relay it names that relay.
 
 When the browser cleared the page storage, or the page holds a record that it cannot use, the page says that the key is gone, whether or not it opens at a link. It tells the person to revoke the old phone with `stendar relay devices revoke <channel ID>` and pair again. When pairing fails after the page sent a code, Stendar may count the phone as paired, so the page gives the same advice.
+
+A failed pairing offers the same paste box as an unpaired page. A Home Screen app reopens at the link it was added with, and a new link opened on iOS or iPadOS may go to Safari instead of that app. So when the saved link was already used or has expired, the paste box is how the app gets a new one. After the page tried the link it opened at and then paired from a pasted link, it remembers both, so the app resumes that pairing instead of offering the used link again.
 
 ## Passkey
 

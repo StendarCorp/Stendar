@@ -1169,6 +1169,7 @@ const runPrepared = (
           login: false,
           readFileDescriptor: runtime.readFileDescriptor,
           readLimit: secretReadLimit,
+          typedAhead: 'keep',
         });
     if (secret.kind === 'rejected') {
       return rejectPrepared({ runtime, prepared, requestId, message: secret.message });

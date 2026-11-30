@@ -8,6 +8,7 @@ import {
   markerConfirmationPhrase,
   markerConfirmationPrompt,
   markerGate,
+  markerNotice,
   readLoginPassphrase,
   terminalPromptWaitMilliseconds,
   type MarkerGate,
@@ -15,6 +16,7 @@ import {
 } from '../src/integration/login-passphrase.js';
 import {
   promptedTerminal,
+  promptedTerminalTypingAhead,
   separateTerminal,
   StuckTerminal,
   TypedTerminal,
@@ -29,6 +31,7 @@ import {
 
 const unlock = 'unlock-rule-passphrase-8813';
 const login = 'unlock-rule-login-passphrase-2207';
+const loginFd = 4;
 
 afterEach(() => {
   vi.useRealTimers();
@@ -43,7 +46,7 @@ const source = (overrides: Partial<PassphraseSource> = {}) => {
     stdinIsTTY: false,
     readFileDescriptor: ({ fd }) => {
       descriptorReads.push(fd);
-      return Buffer.from(`${unlock}\n`);
+      return Buffer.from(`${fd === loginFd ? login : unlock}\n`);
     },
     env: {},
     platform: 'linux',
@@ -78,6 +81,25 @@ const valueOf = (result: UnlockPassphraseRead): string => {
 };
 
 const marked = { CLAUDECODE: '1' } as const;
+
+const readLogin = async (input: {
+  readonly source: PassphraseSource;
+  readonly secretFd?: number;
+  readonly automation: boolean;
+  readonly markerGate: MarkerGate;
+}): Promise<string> => {
+  const result = await Effect.runPromise(
+    readLoginPassphrase({
+      source: input.source,
+      purpose: 'login',
+      secretFd: input.secretFd,
+      readLimit: loginPassphraseReadLimit,
+      automation: input.automation,
+      markerGate: input.markerGate,
+    }),
+  );
+  return result.kind === 'secret' ? result.reveal((text) => text) : `rejected: ${result.message}`;
+};
 
 describe('the unlock passphrase terminal rule', () => {
   it('refuses an unlock passphrase descriptor without the automation flag and leaves it unread', async () => {
@@ -194,8 +216,8 @@ describe('the unlock passphrase terminal rule', () => {
     expect(confirming.released()).toBe(1);
   });
 
-  it('asks for the confirmation before the unlock passphrase, and not again for its repeat', async () => {
-    const terminal = promptedTerminal([markerConfirmationPhrase, unlock, unlock]);
+  it('shows the marker notice before the unlock passphrase and not again for its repeat, without asking for the typed confirmation', async () => {
+    const terminal = promptedTerminal([unlock, unlock]);
     const input = source({
       stdin: terminal.input,
       stderr: terminal.output.stream,
@@ -206,12 +228,56 @@ describe('the unlock passphrase terminal rule', () => {
       unlock,
     );
     expect(terminal.output.text()).toBe(
-      `${markerConfirmationPrompt}${markerConfirmationPhrase}\nUnlock passphrase: \nConfirm unlock passphrase: \n`,
+      `${markerNotice}\nUnlock passphrase: \nConfirm unlock passphrase: \n`,
     );
   });
 
-  it('asks for the confirmation once in a command that reads the unlock and then the login passphrase', async () => {
-    const terminal = promptedTerminal([markerConfirmationPhrase, unlock, login]);
+  it('with a marker set, discards an unlock passphrase typed before its prompt appeared and takes the one typed after', async () => {
+    const terminal = promptedTerminal([unlock]);
+    terminal.input.push(Buffer.from('typed-before-the-notice\r'));
+    const input = source({
+      stdin: terminal.input,
+      stderr: terminal.output.stream,
+      stdinIsTTY: true,
+      env: marked,
+    });
+    expect(valueOf(await read({ source: input.value, automation: false }))).toBe(unlock);
+    expect(terminal.output.text()).toBe(`${markerNotice}\n\r\u001b[KUnlock passphrase: \n`);
+  });
+
+  it('with a marker set, discards typing from before the confirm prompt and takes the unlock passphrase typed after it', async () => {
+    const terminal = promptedTerminalTypingAhead({
+      answers: [unlock, unlock],
+      afterTheFirstAnswer: 'typed-before-the-confirm\r',
+    });
+    const input = source({
+      stdin: terminal.input,
+      stderr: terminal.output.stream,
+      stdinIsTTY: true,
+      env: marked,
+    });
+    expect(valueOf(await read({ source: input.value, automation: false, confirm: true }))).toBe(
+      unlock,
+    );
+    expect(terminal.output.text()).toBe(
+      `${markerNotice}\nUnlock passphrase: \n\r\u001b[KConfirm unlock passphrase: \n`,
+    );
+  });
+
+  it('without a marker, takes an unlock passphrase typed at the terminal before its prompt appeared', async () => {
+    const terminal = promptedTerminal(['never-read']);
+    terminal.input.push(Buffer.from(`${unlock}\r`));
+    const input = source({
+      stdin: terminal.input,
+      stderr: terminal.output.stream,
+      stdinIsTTY: true,
+    });
+    expect(valueOf(await read({ source: input.value, automation: false }))).toBe(unlock);
+    expect(terminal.output.text()).toBe('Unlock passphrase: \n');
+  });
+
+  it('shows the marker notice once in a command that reads the unlock and then the login passphrase at the terminal', async () => {
+    const terminal = promptedTerminal([unlock, login]);
     const input = source({
       stdin: terminal.input,
       stderr: terminal.output.stream,
@@ -222,23 +288,19 @@ describe('the unlock passphrase terminal rule', () => {
     expect(valueOf(await read({ source: input.value, automation: false, markerGate: gate }))).toBe(
       unlock,
     );
-    const second = await Effect.runPromise(
-      readLoginPassphrase({
-        source: input.value,
-        purpose: 'login',
-        readLimit: loginPassphraseReadLimit,
-        automation: false,
-        markerGate: gate,
-      }),
+    expect(await readLogin({ source: input.value, automation: false, markerGate: gate })).toBe(
+      login,
     );
-    expect(second.kind === 'secret' ? second.reveal((text) => text) : second.message).toBe(login);
     expect(terminal.output.text()).toBe(
-      `${markerConfirmationPrompt}${markerConfirmationPhrase}\nUnlock passphrase: \nLogin passphrase: \n`,
+      `${markerNotice}\nUnlock passphrase: \nLogin passphrase: \n`,
     );
   });
 
-  it('asks again in the same command after a confirmation was refused', async () => {
-    const terminal = promptedTerminal(['no', markerConfirmationPhrase, unlock]);
+  it('with a marker set, discards typing from before a login prompt that follows the notice line and takes the login passphrase typed after it', async () => {
+    const terminal = promptedTerminalTypingAhead({
+      answers: [unlock, login],
+      afterTheFirstAnswer: 'typed-before-the-login\r',
+    });
     const input = source({
       stdin: terminal.input,
       stderr: terminal.output.stream,
@@ -246,13 +308,145 @@ describe('the unlock passphrase terminal rule', () => {
       env: marked,
     });
     const gate = markerGate();
-    expect(await read({ source: input.value, automation: false, markerGate: gate })).toEqual({
+    expect(valueOf(await read({ source: input.value, automation: false, markerGate: gate }))).toBe(
+      unlock,
+    );
+    expect(await readLogin({ source: input.value, automation: false, markerGate: gate })).toBe(
+      login,
+    );
+    expect(terminal.output.text()).toBe(
+      `${markerNotice}\nUnlock passphrase: \n\r\u001b[KLogin passphrase: \n`,
+    );
+  });
+
+  it('still asks for the typed confirmation at the controlling terminal before a descriptor read that follows a terminal read in the same command', async () => {
+    const terminal = promptedTerminal([unlock]);
+    const confirming = separateTerminal([markerConfirmationPhrase]);
+    const input = source({
+      stdin: terminal.input,
+      stderr: terminal.output.stream,
+      stdinIsTTY: true,
+      env: marked,
+      controllingTerminal: () => confirming.terminal,
+    });
+    const gate = markerGate();
+    expect(valueOf(await read({ source: input.value, automation: false, markerGate: gate }))).toBe(
+      unlock,
+    );
+    expect(input.descriptorReads).toEqual([]);
+    expect(
+      await readLogin({
+        source: input.value,
+        secretFd: loginFd,
+        automation: true,
+        markerGate: gate,
+      }),
+    ).toBe(login);
+    expect(confirming.output.text()).toBe(
+      `${markerConfirmationPrompt}${markerConfirmationPhrase}\n`,
+    );
+    expect(input.descriptorReads).toEqual([loginFd]);
+    expect(terminal.output.text()).toBe(`${markerNotice}\nUnlock passphrase: \n`);
+  });
+
+  it('shows the notice before a terminal read that follows a confirmed descriptor read in the same command', async () => {
+    const terminal = promptedTerminal([login]);
+    const confirming = separateTerminal([markerConfirmationPhrase]);
+    const input = source({
+      stdin: terminal.input,
+      stderr: terminal.output.stream,
+      stdinIsTTY: true,
+      env: marked,
+      controllingTerminal: () => confirming.terminal,
+    });
+    const gate = markerGate();
+    expect(
+      valueOf(
+        await read({ source: input.value, automation: true, unlockSecretFd: 3, markerGate: gate }),
+      ),
+    ).toBe(unlock);
+    expect(await readLogin({ source: input.value, automation: false, markerGate: gate })).toBe(
+      login,
+    );
+    expect(confirming.output.text()).toBe(
+      `${markerConfirmationPrompt}${markerConfirmationPhrase}\n`,
+    );
+    expect(terminal.output.text()).toBe(`${markerNotice}\nLogin passphrase: \n`);
+  });
+
+  it('refuses a descriptor read that follows a terminal read in the same command when no terminal can confirm it', async () => {
+    const terminal = promptedTerminal([unlock]);
+    const input = source({
+      stdin: terminal.input,
+      stderr: terminal.output.stream,
+      stdinIsTTY: true,
+      env: marked,
+    });
+    const gate = markerGate();
+    expect(valueOf(await read({ source: input.value, automation: false, markerGate: gate }))).toBe(
+      unlock,
+    );
+    expect(
+      await readLogin({
+        source: input.value,
+        secretFd: loginFd,
+        automation: true,
+        markerGate: gate,
+      }),
+    ).toBe(`rejected: ${loginPassphraseRefusals.confirmationUnavailable}`);
+    expect(input.descriptorReads).toEqual([]);
+  });
+
+  it('asks for the typed confirmation once in a command that reads the unlock and then the login passphrase from descriptors', async () => {
+    const confirming = separateTerminal([markerConfirmationPhrase]);
+    let opened = 0;
+    const input = source({
+      env: marked,
+      controllingTerminal: () => {
+        opened += 1;
+        return confirming.terminal;
+      },
+    });
+    const gate = markerGate();
+    expect(
+      valueOf(
+        await read({ source: input.value, automation: true, unlockSecretFd: 3, markerGate: gate }),
+      ),
+    ).toBe(unlock);
+    expect(
+      await readLogin({
+        source: input.value,
+        secretFd: loginFd,
+        automation: true,
+        markerGate: gate,
+      }),
+    ).toBe(login);
+    expect(opened).toBe(1);
+    expect(input.descriptorReads).toEqual([3, loginFd]);
+  });
+
+  it('asks for the typed confirmation again in the same command after one was refused', async () => {
+    const refusedAt = separateTerminal(['no']);
+    const confirmedAt = separateTerminal([markerConfirmationPhrase]);
+    const terminals = [refusedAt.terminal, confirmedAt.terminal];
+    const input = source({ env: marked, controllingTerminal: () => terminals.shift() });
+    const gate = markerGate();
+    expect(
+      await read({ source: input.value, automation: true, unlockSecretFd: 3, markerGate: gate }),
+    ).toEqual({
       kind: 'rejected',
       message: loginPassphraseRefusals.confirmationMismatch,
     });
-    expect(valueOf(await read({ source: input.value, automation: false, markerGate: gate }))).toBe(
-      unlock,
+    expect(input.descriptorReads).toEqual([]);
+    expect(
+      valueOf(
+        await read({ source: input.value, automation: true, unlockSecretFd: 3, markerGate: gate }),
+      ),
+    ).toBe(unlock);
+    expect(confirmedAt.output.text()).toBe(
+      `${markerConfirmationPrompt}${markerConfirmationPhrase}\n`,
     );
+    expect(input.descriptorReads).toEqual([3]);
   });
 
   it('gives up on an unlock passphrase prompt that receives no input after the fixed wait', async () => {

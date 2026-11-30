@@ -122,6 +122,7 @@ const commandSecret = readCommandSecret({
   prompt: terminalReadPrompt,
   readFileDescriptor: readOpenedFile,
   readLimit: lineLimit,
+  typedAhead: 'keep',
 });
 
 const reads: Record<TerminalReader, () => Promise<unknown>> = {

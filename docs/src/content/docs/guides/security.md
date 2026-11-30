@@ -26,7 +26,7 @@ Stendar expects you to run a coding agent, such as Claude Code or Cursor, as the
 Stendar protects you in these ways:
 
 - Commands read the login passphrase and the unlock passphrase at a terminal. A command refuses either one from a pipe or a descriptor unless it carries `--automation`, which is for scripts you write and run yourself.
-- When an AI client sets an environment variable that Stendar knows, Stendar also asks you to type `confirm` at the terminal before it reads either passphrase. Stendar knows the variables of Claude Code, Codex, Copilot, Gemini CLI, Cline, and several other clients, and `CURSOR_AGENT` and `GROK_BOT_CLAIM_PRINCIPAL`, which Grok Bot reported in the shell of its own computer. The confirmation needs stderr on the terminal and refuses when typed input keeps arriving for a full second before it appears.
+- When an AI client sets an environment variable that Stendar knows, Stendar writes a notice line or asks for a typed confirmation before it reads either passphrase. Before a passphrase you type at the terminal, it writes the notice line above the prompt. Before every passphrase prompt at a marked terminal, `Confirm login passphrase: ` and `Confirm unlock passphrase: ` included, it discards anything you typed before the prompt appeared. Before a passphrase that `--automation` reads from standard input or a descriptor, it asks you to type `confirm` at the controlling terminal. Stendar knows the variables of Claude Code, Codex, Copilot, Gemini CLI, Cline, and several other clients, and `CURSOR_AGENT` and `GROK_BOT_CLAIM_PRINCIPAL`, which Grok Bot reported in the shell of its own computer. The confirmation and every passphrase prompt at a marked terminal refuse when typed input keeps arriving for a full second before the prompt appears. The [CLI guide](/guides/cli/#automation) lists the other prompts that refuse the same way.
 - Only `stendar setup` enrolls you, and `stendar daemon start` refuses an installation that setup has not enrolled.
 - Stendar refuses a Coinbase key that can transfer funds unless you pass `--accept-withdrawal-risk`.
 - You choose every standing-authorization limit, and the permission interrupt reminds you that any agent with a shell on this OS account can use the grant. The limits bound an agent that uses Stendar's commands, not one that rewrites `product.sqlite`.
@@ -36,7 +36,7 @@ An agent on your account can still do these things:
 - Read and rewrite `product.sqlite`, which the alpha does not encrypt. That includes your books, balances, audit records, and messaging settings, and the rows that decide who you are and what is allowed, such as standing-authorization limits.
 - Read every agent credential file and act as another agent with broader scopes.
 - Replace the `stendar` launcher and capture either passphrase when you type it.
-- Clear the environment variables that trigger the confirmation, or type the confirmation when it has a terminal tool or computer use.
+- Clear the environment variables that trigger the notice line and the confirmation, or type the confirmation when it has a terminal tool or computer use.
 - Use a standing authorization within its limits.
 - Answer its own approval card, when its credential holds `actions:approve-on-card`, by running its own MCP client and claiming to be any app. Stendar records that answer as yours. A card approval cap, if you set one, bounds it. None is set by default. Leaving the scope off the credential removes the card.
 
