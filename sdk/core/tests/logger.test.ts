@@ -559,6 +559,23 @@ describe('ConsoleLogger path placeholders', () => {
       "cwd <home> and '<state>'",
     );
   });
+
+  it('replaces directory prefixes and secrets in context keys and keeps every entry whose keys redact alike', () => {
+    const secretKeys = [
+      `0x${randomBytes(32).toString('hex')}`,
+      `0x${randomBytes(32).toString('hex')}`,
+    ];
+
+    expect(
+      logged('opened', {
+        sizes: { '/home/ada/.local/state/stendar/runtime.db': 4096, '/home/ada/notes.txt': 12 },
+        holders: { [secretKeys[0]!]: 'first', [secretKeys[1]!]: 'second' },
+      }).context,
+    ).toEqual({
+      sizes: { '<state>/runtime.db': 4096, '<home>/notes.txt': 12 },
+      holders: { '[REDACTED]': 'first', '[REDACTED] (2)': 'second' },
+    });
+  });
 });
 
 describe('logRedactor', () => {
