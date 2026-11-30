@@ -38,6 +38,13 @@ const contexts = [
   { context: 'in a JSON string', of: (value: string) => JSON.stringify({ note: `near ${value}` }) },
   { context: 'after a percent escape', of: (value: string) => `GET /v1/x?q=%3D${value}&venue=1` },
   { context: 'after an escaped line break', of: (value: string) => JSON.stringify(`a\n${value}`) },
+  { context: 'right after a long s', of: (value: string) => `near ſ${value} for coinbase` },
+  { context: 'right before a long s', of: (value: string) => `near ${value}ſ for coinbase` },
+  { context: 'right after a Kelvin sign', of: (value: string) => `near K${value} for coinbase` },
+  {
+    context: 'right before a Kelvin sign',
+    of: (value: string) => `near ${value}K for coinbase`,
+  },
 ];
 const cases = [
   ...stendarSecrets.flatMap((secret) => contexts.map((context) => ({ ...secret, ...context }))),
