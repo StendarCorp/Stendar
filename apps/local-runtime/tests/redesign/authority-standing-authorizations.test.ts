@@ -784,7 +784,14 @@ describe('standing authorization creation through control-change acceptance', ()
       const renewed = await createGrant(harness, standing);
       const repeated = await createGrant(harness, expiring);
 
-      expect(new Set([revoked, expired, renewed, repeated]).size).toBe(4);
+      expect((await grantRows(harness)).map((row) => ({ id: row.id, status: row.status }))).toEqual(
+        [
+          { id: revoked, status: 'revoked' },
+          { id: expired, status: 'active' },
+          { id: renewed, status: 'active' },
+          { id: repeated, status: 'active' },
+        ],
+      );
     });
   });
 
