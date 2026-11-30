@@ -35,24 +35,92 @@ const PATH_NAME_CHARACTER = String.raw`[\p{L}\p{N}._~%+-]`;
 
 const escapedForPattern = (text: string): string => text.replace(/[.*+?^${}()|[\]\\/]/gu, '\\$&');
 
+const WINDOWS_DIRECTORY_PATTERN = /^(?:[A-Za-z]:[\\/]|\\\\)/u;
+const WINDOWS_DRIVE_PATTERN = /^[A-Za-z]:/u;
+const WINDOWS_SEPARATOR_PATTERN = /[\\/]+/u;
+const WINDOWS_SEPARATOR = String.raw`(?:\\+|\/)`;
+const URL_UNRESERVED_CHARACTER = /^[A-Za-z0-9._~-]$/u;
+const utf8 = new TextEncoder();
+
+const percentEncodedSource = (character: string): string =>
+  [...utf8.encode(character)]
+    .map((byte) =>
+      `%${byte.toString(16).padStart(2, '0')}`.replace(
+        /[a-f]/gu,
+        (digit) => `[${digit}${digit.toUpperCase()}]`,
+      ),
+    )
+    .join('');
+
+const segmentSource = (segment: string): string =>
+  [...segment]
+    .map((character) =>
+      URL_UNRESERVED_CHARACTER.test(character)
+        ? escapedForPattern(character)
+        : `(?:${escapedForPattern(character)}|${percentEncodedSource(character)})`,
+    )
+    .join('');
+
+interface Spelling {
+  readonly prefix: string;
+  readonly source: string;
+  readonly placeholder: string;
+}
+
+interface Spellings {
+  readonly exact: readonly Spelling[];
+  readonly anyCase: readonly Spelling[];
+}
+
+const spellingsOf = ({ prefix, placeholder }: PathPlaceholder): Spellings => {
+  if (!WINDOWS_DIRECTORY_PATTERN.test(prefix)) {
+    const source = prefix
+      .split('/')
+      .map(segmentSource)
+      .join(String.raw`\/`);
+    return { exact: [{ prefix, source, placeholder }], anyCase: [] };
+  }
+  const separated = prefix
+    .split(WINDOWS_SEPARATOR_PATTERN)
+    .map(segmentSource)
+    .join(WINDOWS_SEPARATOR);
+  const source = WINDOWS_DRIVE_PATTERN.test(prefix) ? String.raw`\/?${separated}` : separated;
+  return { exact: [], anyCase: [{ prefix, source, placeholder }] };
+};
+
+const spellingReplacer = (
+  spellings: readonly Spelling[],
+  flags: string,
+): ((text: string) => string) => {
+  const ordered = [
+    ...new Map(spellings.map((spelling) => [spelling.source, spelling] as const)).values(),
+  ].toSorted((left, right) => right.prefix.length - left.prefix.length);
+  if (ordered.length === 0) return (text) => text;
+  const alternatives = ordered.map(({ source }) => `(${source})`).join('|');
+  const pattern = new RegExp(
+    `(?<!${PATH_NAME_CHARACTER})(?:${alternatives})(?!${PATH_NAME_CHARACTER})`,
+    flags,
+  );
+  return (text) =>
+    text.replace(pattern, (found: string, ...groups: unknown[]) => {
+      const matched = groups.slice(0, ordered.length).findIndex((group) => group !== undefined);
+      return ordered[matched]?.placeholder ?? found;
+    });
+};
+
 const pathPlaceholderReplacer = (
   placeholders: readonly PathPlaceholder[],
 ): ((text: string) => string) => {
-  const byPrefix = new Map(
-    placeholders
-      .filter(({ prefix }) => prefix.length > 0)
-      .map(({ prefix, placeholder }) => [prefix, placeholder] as const),
+  const spellings = placeholders.filter(({ prefix }) => prefix.length > 0).map(spellingsOf);
+  const anyCase = spellingReplacer(
+    spellings.flatMap((spelling) => spelling.anyCase),
+    'giu',
   );
-  if (byPrefix.size === 0) return (text) => text;
-  const alternatives = [...byPrefix.keys()]
-    .toSorted((left, right) => right.length - left.length)
-    .map(escapedForPattern)
-    .join('|');
-  const pattern = new RegExp(
-    `(?<!${PATH_NAME_CHARACTER})(?:${alternatives})(?!${PATH_NAME_CHARACTER})`,
+  const exact = spellingReplacer(
+    spellings.flatMap((spelling) => spelling.exact),
     'gu',
   );
-  return (text) => text.replace(pattern, (prefix) => byPrefix.get(prefix) ?? prefix);
+  return (text) => exact(anyCase(text));
 };
 
 const writeToConsole = (level: LogLevel, payload: string): void => {

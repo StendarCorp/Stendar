@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import type { Socket } from 'node:net';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { setFlagsFromString } from 'node:v8';
 import { Cause, Data, Effect, Fiber, Logger, References } from 'effect';
 import type { Scope } from 'effect/Scope';
@@ -1150,13 +1150,10 @@ const directoryPlaceholders = (
     if (configured === undefined) return [];
     const directory = path.resolve(configured);
     if (path.dirname(directory) === directory) return [];
-    const spellings = new Set(
-      [directory, realDirectory(directory)].flatMap((spelling) => [
-        spelling,
-        pathToFileURL(spelling).pathname,
-      ]),
-    );
-    return [...spellings].map((prefix) => ({ prefix, placeholder }));
+    return [...new Set([directory, realDirectory(directory)])].map((prefix) => ({
+      prefix,
+      placeholder,
+    }));
   });
 
 export const createDaemonLogger = (input: {
