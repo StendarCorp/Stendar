@@ -2,7 +2,7 @@ import type { Writable } from 'node:stream';
 import { Option } from 'commander';
 import { Effect } from 'effect';
 import { aiClientMarkers } from './ai-client-markers.js';
-import { askProtectedLine } from './consent-prompt.js';
+import { askProtectedLine, consentRefusalText } from './consent-prompt.js';
 import {
   discardUnreadTerminalBytes,
   integrationOptions,
@@ -16,6 +16,7 @@ import {
   type TerminalWait,
   wipedOnFailure,
 } from './secret-input.js';
+import { isTerminalOutput } from './terminal-terms.js';
 
 export const automationFlag = '--automation';
 export const acceptLoginPassphraseFlag = integrationOptions.acceptLoginPassphrase;
@@ -25,7 +26,7 @@ export const loginPassphraseReadLimit = 8192;
 export const terminalPromptWaitMilliseconds = 120_000;
 export const markerConfirmationPhrase = 'confirm';
 export const markerConfirmationPrompt = `An AI agent may have started this command. If you are running it yourself, type "${markerConfirmationPhrase}" to continue: `;
-const markerNotice =
+export const markerNotice =
   'An AI agent may have started this command. Type your passphrase only if you started it yourself.';
 
 export const loginPassphraseRefusals = {
@@ -94,11 +95,11 @@ export type RejectedRead = Extract<SecretRead, { kind: 'rejected' }>;
 
 const rejected = (message: string): RejectedRead => ({ kind: 'rejected', message });
 
-export type MarkerConfirmation = { readonly kind: 'confirmed' } | RejectedRead;
+export type MarkerClearance = { readonly kind: 'cleared' } | RejectedRead;
 
-const confirmed: MarkerConfirmation = { kind: 'confirmed' };
+const cleared: MarkerClearance = { kind: 'cleared' };
 
-const typedConfirmation = (terminal: ControllingTerminal): Effect.Effect<MarkerConfirmation> =>
+const typedConfirmation = (terminal: ControllingTerminal): Effect.Effect<MarkerClearance> =>
   Effect.map(
     askProtectedLine({
       stream: terminal.input,
@@ -112,15 +113,15 @@ const typedConfirmation = (terminal: ControllingTerminal): Effect.Effect<MarkerC
         unreadable: loginPassphraseRefusals.confirmationUnavailable,
       },
     }),
-    (typed): MarkerConfirmation => {
+    (typed): MarkerClearance => {
       if (!Buffer.isBuffer(typed)) return typed;
       const matched = typed.toString('utf8') === markerConfirmationPhrase;
       typed.fill(0);
-      return matched ? confirmed : rejected(loginPassphraseRefusals.confirmationMismatch);
+      return matched ? cleared : rejected(loginPassphraseRefusals.confirmationMismatch);
     },
   );
 
-const confirmMarker = (source: PassphraseSource): Effect.Effect<MarkerConfirmation> =>
+const confirmMarker = (source: PassphraseSource): Effect.Effect<MarkerClearance> =>
   Effect.acquireUseRelease(
     Effect.sync(() => (source.controllingTerminal ?? controllingTerminalFor(source.platform))()),
     (terminal) =>
@@ -139,26 +140,28 @@ export interface MarkerGate {
   readonly confirm: (
     source: PassphraseSource,
     channel: PassphraseChannel,
-  ) => Effect.Effect<MarkerConfirmation>;
+  ) => Effect.Effect<MarkerClearance>;
 }
 
-type MarkerGateState = 'unwarned' | 'noticed' | 'confirmed';
-
 export const markerGate = (): MarkerGate => {
-  let state: MarkerGateState = 'unwarned';
+  let noticeShown = false;
+  let confirmationTyped = false;
   return {
     confirm: (source, channel) => {
-      if (state === 'confirmed') return Effect.succeed(confirmed);
       if (channel.kind === 'terminal') {
         return Effect.sync(() => {
-          if (state === 'unwarned') source.stderr.write(`${markerNotice}\n`);
-          state = 'noticed';
-          return confirmed;
+          if (!isTerminalOutput(source.stderr)) {
+            return rejected(consentRefusalText('output-not-terminal'));
+          }
+          if (!noticeShown) source.stderr.write(`${markerNotice}\n`);
+          noticeShown = true;
+          return cleared;
         });
       }
-      return Effect.tap(confirmMarker(source), (confirmation) =>
+      if (confirmationTyped) return Effect.succeed(cleared);
+      return Effect.tap(confirmMarker(source), (clearance) =>
         Effect.sync(() => {
-          if (confirmation.kind === 'confirmed') state = 'confirmed';
+          confirmationTyped = clearance.kind === 'cleared';
         }),
       );
     },
@@ -188,8 +191,8 @@ export const terminalRuleRefusal = (input: {
       return rejected(loginPassphraseRefusals.terminalRequired);
     }
     if (!input.confirmMarker || !aiClientMarkerSet(input.source.env)) return undefined;
-    const confirmation = yield* input.markerGate.confirm(input.source, input.channel);
-    return confirmation.kind === 'rejected' ? confirmation : undefined;
+    const clearance = yield* input.markerGate.confirm(input.source, input.channel);
+    return clearance.kind === 'rejected' ? clearance : undefined;
   });
 
 export const readLoginPassphrase = (input: {

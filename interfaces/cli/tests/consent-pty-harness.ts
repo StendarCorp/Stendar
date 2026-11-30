@@ -571,7 +571,7 @@ const markerConfirmed = async (): Promise<number> => {
   const confirmation = await Effect.runPromise(
     markerGate().confirm(markerSource, { kind: 'descriptor', fd: 3 }),
   );
-  if (confirmation.kind === 'confirmed') {
+  if (confirmation.kind === 'cleared') {
     operations.push('login.marker.confirmed');
     return 0;
   }

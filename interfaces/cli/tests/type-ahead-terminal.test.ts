@@ -162,7 +162,7 @@ describe('a typed confirmation on a real terminal counts only when typed after i
       });
 
       expect(run.code, run.transcript).toBe(0);
-      expect(run.report).toEqual({ kind: 'confirmed' });
+      expect(run.report).toEqual({ kind: 'cleared' });
     },
     testBoundMilliseconds,
   );
@@ -185,7 +185,7 @@ describe('a typed confirmation on a real terminal counts only when typed after i
       });
 
       expect(run.code, run.transcript).toBe(0);
-      expect(run.report).toEqual({ kind: 'confirmed' });
+      expect(run.report).toEqual({ kind: 'cleared' });
     },
     testBoundMilliseconds,
   );
