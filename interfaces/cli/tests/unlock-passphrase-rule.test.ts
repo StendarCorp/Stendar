@@ -248,7 +248,7 @@ describe('the unlock passphrase terminal rule', () => {
   it('with a marker set, discards typing from before the confirm prompt and takes the unlock passphrase typed after it', async () => {
     const terminal = promptedTerminalTypingAhead({
       answers: [unlock, unlock],
-      beforeTheSecondPrompt: 'typed-before-the-confirm\r',
+      afterTheFirstAnswer: 'typed-before-the-confirm\r',
     });
     const input = source({
       stdin: terminal.input,

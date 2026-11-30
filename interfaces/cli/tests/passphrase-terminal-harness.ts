@@ -187,7 +187,7 @@ export const promptedTerminal = (lines: readonly string[]) => {
 
 export const promptedTerminalTypingAhead = (typing: {
   readonly answers: readonly string[];
-  readonly beforeTheSecondPrompt: string;
+  readonly afterTheFirstAnswer: string;
 }) => {
   const input = new PromptedTerminal(typing.answers);
   const answering = answeringItsPrompts(input);
@@ -200,7 +200,7 @@ export const promptedTerminalTypingAhead = (typing: {
     endedLines += 1;
     if (endedLines !== 1) return;
     setImmediate(() => {
-      input.push(Buffer.from(typing.beforeTheSecondPrompt));
+      input.push(Buffer.from(typing.afterTheFirstAnswer));
     });
   });
   return { input, output };
