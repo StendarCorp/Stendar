@@ -1,6 +1,6 @@
 # Login passphrase terminal rule
 
-Stendar reads the login passphrase at the terminal the human opened. A login command refuses a piped passphrase and an inherited descriptor unless the caller passes the hidden automation flag, and the refusal never names that flag. When an AI client marker is set and the human types the passphrase at the terminal, the command writes a warning line above the passphrase prompt and asks for nothing else. When a marker is set and the flag reads the passphrase from standard input or a descriptor, the human must first type a fixed confirmation at the controlling terminal. A command with a marker and no terminal is refused, even with the flag.
+Stendar reads the login passphrase at the terminal the human opened. A login command refuses a piped passphrase and an inherited descriptor unless the caller passes the hidden automation flag, and the refusal never names that flag. When an AI client marker is set and the human types the passphrase at the terminal, the command writes a notice line above the passphrase prompt and asks for nothing else. When a marker is set and the flag reads the passphrase from standard input or a descriptor, the human must first type a fixed confirmation at the controlling terminal. A command with a marker and no terminal is refused, even with the flag.
 
 ## Sub-features
 
@@ -9,7 +9,7 @@ Stendar reads the login passphrase at the terminal the human opened. A login com
 - `--automation` admits a piped login passphrase when no marker is set
 - With `CLAUDECODE` set, a command that has no controlling terminal is refused with `confirmation-required`, even with `--automation`
 - With `CLAUDECODE` set, `--automation`, and the passphrase on `--secret-fd`, a wrong confirmation at the controlling terminal is refused with `confirmation-mismatch`
-- With `CLAUDECODE` set at a terminal, the warning line comes before the passphrase prompt, no typed confirmation is asked, and the command succeeds
+- With `CLAUDECODE` set at a terminal, the notice line comes before the passphrase prompt, no typed confirmation is asked, and the command succeeds
 - The typed passphrase is not echoed
 - With `CLAUDECODE` set, `--automation`, and the passphrase on `--secret-fd`, the human confirms at the controlling terminal, and the command reads the passphrase from the descriptor
 
@@ -34,7 +34,7 @@ The feature passes when:
 - the marked run without a terminal exits 2 with `confirmation-required` on stderr
 - no refusal names `automation` on stdout or stderr
 - the mistyped descriptor run exits 2 with `confirmation-mismatch`
-- the terminal run exits 0, shows the warning line before `Login passphrase: `, and never shows the confirmation prompt
+- the terminal run exits 0, shows the notice line before `Login passphrase: `, and never shows the confirmation prompt
 - the terminal run's transcript holds no redaction mark, so the typed passphrase was not echoed
 - the flagged descriptor run exits 0, shows the confirmation prompt, and never shows `Login passphrase: `
 
