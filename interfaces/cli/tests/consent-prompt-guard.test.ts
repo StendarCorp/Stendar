@@ -333,3 +333,75 @@ describe('every consent screen and page layout decides fit with one predicate', 
     ]);
   });
 });
+
+const notAnswerReads = new Set([
+  'drainTypedAhead',
+  'inRawTerminalMode',
+  'createInterface',
+  'question',
+]);
+
+const answerPrompts = new Set(
+  [...answerReads, ...helperEntryPoints].filter((name) => !notAnswerReads.has(name)),
+);
+
+const refusalConstructors = new Set(['rejected']);
+
+const refusalShaped = (node: ts.ObjectLiteralExpression): boolean => {
+  const names = node.properties.map((property) =>
+    property.name !== undefined && ts.isIdentifier(property.name) ? property.name.text : '',
+  );
+  return names.includes('message') && names.every((name) => name === 'message' || name === 'kind');
+};
+
+const inside = (node: ts.Node, ancestor: ts.Node): boolean => {
+  for (let parent: ts.Node | undefined = node; parent !== undefined; parent = parent.parent) {
+    if (parent === ancestor) return true;
+  }
+  return false;
+};
+
+interface MintedRefusal {
+  readonly file: string;
+  readonly scope: string;
+  readonly refusal: string;
+}
+
+const mintedWhereAnswersAreRead = (): readonly MintedRefusal[] =>
+  sourceFiles(sourceRoot).flatMap((path) => {
+    const file = relative(sourceRoot, path).split('\\').join('/');
+    if (helperModules.has(file)) return [];
+    const source = ts.createSourceFile(
+      path,
+      readFileSync(path, 'utf8'),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const reading: ts.CallExpression[] = [];
+    const minted: ts.Node[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node)) {
+        const called = calledName(node);
+        if (called !== undefined && answerPrompts.has(called)) reading.push(node);
+        if (called !== undefined && refusalConstructors.has(called)) minted.push(node);
+      }
+      if (ts.isObjectLiteralExpression(node) && refusalShaped(node)) minted.push(node);
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    const readingScopes = new Set(reading.map(enclosingScope));
+    return minted
+      .filter((node) => readingScopes.has(enclosingScope(node)))
+      .filter((node) => !reading.some((read) => inside(node, read)))
+      .map((node) => ({
+        file,
+        scope: enclosingScope(node),
+        refusal: node.getText().replace(/\s+/g, ' '),
+      }));
+  });
+
+describe('every CLI prompt that refuses the answer it read takes the input still arriving first', () => {
+  it('builds no refusal of its own where it reads a terminal answer, so each one leaves through the drained refusal', () => {
+    expect(mintedWhereAnswersAreRead()).toEqual([]);
+  });
+});

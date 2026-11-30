@@ -11,6 +11,7 @@ import {
   type ConsentScreens,
   type ConsentTerminal,
 } from '../src/integration/consent-prompt.js';
+import { readChoice } from '../src/integration/ceremony.js';
 import { readProtectedLine } from '../src/integration/secret-input.js';
 import {
   escaped,
@@ -35,6 +36,7 @@ import {
   fakeStreamingTimers,
   StreamingTerminal,
   streamedInto,
+  streamIntervalMilliseconds,
   typedAfter,
 } from './streaming-terminal.js';
 
@@ -1017,5 +1019,42 @@ describe('readableAfterResize when the terminal grows wider', () => {
     });
 
     expect(readable).toBe(false);
+  });
+});
+
+const typedThenMoreArriving =
+  (stdin: TypingTerminal, answer: string, arriving: string) =>
+  (_output: TerminalOutput, chunk: string): void => {
+    if (isAnswerEcho(chunk)) return;
+    onceTheCommandReads(stdin, () => {
+      stdin.typeNow(answer);
+      typedAfter(stdin, arriving, streamIntervalMilliseconds);
+    });
+  };
+
+const refusalText = (answer: string | { readonly message: string }): string =>
+  typeof answer === 'string' ? answer : answer.message;
+
+describe('a setup choice prompt that refuses the answer it read', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('takes the line arriving after an answer that is none of its choices, so the shell is left none of it', async () => {
+    fakeStreamingTimers();
+    const stdin = new TypingTerminal([]);
+    const stderr = new TerminalOutput(
+      standard,
+      typedThenMoreArriving(stdin, 'glbal\r', 'left over\r'),
+    );
+
+    const answer = await advancedPastDrainLimit(
+      Effect.runPromise(readChoice({ stdin, stderr }, choicePrompt, ['global', 'decline'])),
+    );
+
+    expect({ refusal: refusalText(answer), unread: await unreadAfterTheCommand(stdin) }).toEqual({
+      refusal: 'Choose one of global or decline.',
+      unread: nothingUnread,
+    });
   });
 });

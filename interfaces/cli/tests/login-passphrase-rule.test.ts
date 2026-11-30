@@ -16,6 +16,9 @@ import {
 } from '../src/integration/login-passphrase.js';
 import {
   cancelledAnswerText,
+  isAnswerEcho,
+  nothingUnread,
+  onceTheCommandReads,
   PromptedTerminal,
   promptedTerminal,
   separateTerminal,
@@ -24,9 +27,16 @@ import {
   UnreadableTerminal,
   UnreadInput,
   terminalWritten,
+  unreadAfterTheCommand,
   unshownAnswerText,
   written,
 } from './passphrase-terminal-harness.js';
+import {
+  advancedPastDrainLimit,
+  fakeStreamingTimers,
+  streamIntervalMilliseconds,
+  typedAfter,
+} from './streaming-terminal.js';
 import type { SecretInputStream, SecretRead } from '../src/integration/secret-input.js';
 
 const passphrase = 'login-rule-passphrase-4471';
@@ -518,5 +528,53 @@ describe('the login passphrase terminal rule on native Windows', () => {
       automation: false,
     });
     expect(valueOf(result)).toBe(passphrase);
+  });
+});
+
+const confirmingWhileMoreArrives = (answer: string, arriving: string) => {
+  const input = new TypedTerminal([]);
+  let released = 0;
+  const output = terminalWritten((chunk) => {
+    if (isAnswerEcho(chunk)) return;
+    onceTheCommandReads(input, () => {
+      input.push(Buffer.from(answer));
+      typedAfter(input, arriving, streamIntervalMilliseconds);
+    });
+  });
+  return {
+    input,
+    terminal: {
+      input,
+      output: output.stream,
+      release: () => {
+        released += 1;
+      },
+    },
+    released: () => released,
+  };
+};
+
+describe('the login marker confirmation that refuses the answer it read', () => {
+  it('takes the line arriving after a confirmation that is not the phrase, so the shell is left none of it', async () => {
+    fakeStreamingTimers();
+    const confirming = confirmingWhileMoreArrives('no\r', 'left over\r');
+    const stdin = new UnreadInput();
+
+    const result = await advancedPastDrainLimit(
+      read({
+        source: source({ stdin, env: marked, controllingTerminal: () => confirming.terminal })
+          .value,
+        automation: true,
+      }),
+    );
+
+    expect({ result, unread: await unreadAfterTheCommand(confirming.input) }).toEqual({
+      result: { kind: 'rejected', message: loginPassphraseRefusals.confirmationMismatch },
+      unread: nothingUnread,
+    });
+    expect({ reads: stdin.reads, released: confirming.released() }).toEqual({
+      reads: 0,
+      released: 1,
+    });
   });
 });
