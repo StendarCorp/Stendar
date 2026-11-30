@@ -775,20 +775,6 @@ export const answerCallerRequestLines = async (
   }
 };
 
-const nextTerminalChunk = async (stream: Readable): Promise<Buffer | undefined> => {
-  const iterator = stream.iterator({ destroyOnReturn: false });
-  try {
-    const next = await iterator.next();
-    return next.done === true ? undefined : chunkBytes(next.value);
-  } finally {
-    try {
-      await iterator.return?.();
-    } finally {
-      pauseOnceNoReaderRemains(stream);
-    }
-  }
-};
-
 const keepUnread = (stream: Readable, bytes: Buffer, from: number): void => {
   if (from < bytes.byteLength) unreadTerminalBytes.set(stream, Buffer.from(bytes.subarray(from)));
   bytes.fill(0);
@@ -1057,7 +1043,7 @@ const discardedPastLimit = async (input: {
 const scanProtectedLine = async (
   stream: SecretInputStream,
   limit: number,
-  owned: { readonly signal: AbortSignal } | undefined,
+  owned: { readonly signal: AbortSignal },
   echo: TypedKeys,
 ): Promise<ProtectedLineResult> => {
   const collected: number[] = [];
@@ -1090,10 +1076,6 @@ const scanProtectedLine = async (
         collected.push(value);
         echo.typed({ byte: value, collected: collected.length });
         if (collected.length >= limit) {
-          if (owned === undefined) {
-            keepUnread(stream, bytes, index + 1);
-            return taken('limit');
-          }
           collected.fill(0);
           const past = await discardedPastLimit({
             stream,
@@ -1106,12 +1088,6 @@ const scanProtectedLine = async (
         }
       }
       bytes.fill(0);
-      if (owned === undefined) {
-        const chunk = await nextTerminalChunk(stream);
-        if (chunk === undefined) return taken('ended');
-        bytes = chunk;
-        continue;
-      }
       const next = await readOwnedChunk({ stream, signal: owned.signal });
       if (next.kind === 'abandoned') {
         collected.fill(0);
@@ -1121,10 +1097,8 @@ const scanProtectedLine = async (
       bytes = next.bytes;
     }
   } catch (cause) {
-    if (owned !== undefined) {
-      bytes.fill(0);
-      collected.fill(0);
-    }
+    bytes.fill(0);
+    collected.fill(0);
     throw cause;
   }
 };
@@ -1132,15 +1106,10 @@ const scanProtectedLine = async (
 export const readProtectedLine = async (
   stream: SecretInputStream,
   limit: number,
-  interrupted?: AbortSignal,
+  interrupted: AbortSignal,
   echo: TypedKeys = hiddenKeys,
 ): Promise<TerminalLine> => {
-  const scanned = await scanProtectedLine(
-    stream,
-    limit,
-    interrupted === undefined ? undefined : { signal: interrupted },
-    echo,
-  );
+  const scanned = await scanProtectedLine(stream, limit, { signal: interrupted }, echo);
   return scanned.kind === 'cancelled' ? echo.cancelled : scanned;
 };
 

@@ -1273,7 +1273,7 @@ describe('client protocol integration commands', () => {
     stream.end(Buffer.from(input.typed));
     const lines: unknown[] = [];
     for (let read = 0; read < input.reads; read += 1) {
-      const line = await readProtectedLine(stream, input.limit);
+      const line = await readProtectedLine(stream, input.limit, new AbortController().signal);
       lines.push(line.kind === 'line' ? line.bytes.toString('utf8') : line);
     }
     return lines;
@@ -1358,10 +1358,10 @@ describe('client protocol integration commands', () => {
     ]);
   });
 
-  it('readProtectedLine reports a line that reaches its limit without its bytes and carries the remainder to the next read', async () => {
-    expect(await protectedLines({ typed: 'abcdef\n', limit: 4, reads: 2 })).toEqual([
+  it('readProtectedLine reports a line that reaches its limit without its bytes and discards the rest of it through its line end, leaving none of it for the next read', async () => {
+    expect(await protectedLines({ typed: 'abcdef\nghi\n', limit: 4, reads: 2 })).toEqual([
       { kind: 'limit' },
-      'ef',
+      { kind: 'ended' },
     ]);
   });
 
@@ -1975,7 +1975,7 @@ describe('client protocol integration commands', () => {
       expect(refused.code).toBe(3);
       expect(refused.err).toContain('AUTHENTICATION_REJECTED');
       expect(invoked).toEqual([]);
-      const later = await readProtectedLine(terminal, 64);
+      const later = await readProtectedLine(terminal, 64, new AbortController().signal);
       expect(later).toEqual({ kind: 'ended' });
       expect(refused.out).not.toContain('LEFTOVER-AFTER-LOGIN');
       expect(refused.err).not.toContain('LEFTOVER-AFTER-LOGIN');

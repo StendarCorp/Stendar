@@ -144,7 +144,7 @@ export const nothingUnread = 'nothing unread';
 
 export const unreadAfterTheCommand = async (stdin: SecretInputStream): Promise<string> => {
   const later = await Promise.race([
-    readProtectedLine(stdin, 1024),
+    readProtectedLine(stdin, 1024, new AbortController().signal),
     new Promise<typeof nothingUnread>((resolve) => {
       setImmediate(() => resolve(nothingUnread));
     }),

@@ -111,7 +111,7 @@ describe('askConsent on a terminal', () => {
   it('does not count bytes left over from an earlier prompt as the answer', async () => {
     const stdin = new PromptedTerminal(['no']);
     stdin.push(Buffer.from('my passphrase\ryes\r'));
-    const passphrase = await readProtectedLine(stdin, 1024);
+    const passphrase = await readProtectedLine(stdin, 1024, new AbortController().signal);
     expect(passphrase.kind === 'line' ? passphrase.bytes.toString('utf8') : passphrase).toBe(
       'my passphrase',
     );

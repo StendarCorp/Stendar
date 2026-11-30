@@ -2272,7 +2272,7 @@ describe('stendar connections delayed line feed', () => {
 const nothingBuffered = Symbol('nothing buffered');
 
 const laterRead = async (stream: Readable) => {
-  const read = readProtectedLine(stream, 8_192);
+  const read = readProtectedLine(stream, 8_192, new AbortController().signal);
   const settled = await Promise.race([
     read,
     new Promise<typeof nothingBuffered>((resolve) => {

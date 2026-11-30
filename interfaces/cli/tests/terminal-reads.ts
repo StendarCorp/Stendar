@@ -36,7 +36,6 @@ export const terminalReads = {
   'line-abandoned': { ends: 'rejected', typed: [] },
   'waited-line-timed-out': { ends: 'rejected', typed: [] },
   'line-answered': { ends: 'line', typed: answerAtPrompt },
-  'unsignalled-line-answered': { ends: 'line', typed: answerAtPrompt },
   'echoed-answer': { ends: 'answered', typed: answerAtPrompt },
   'typed-between-drain-and-prompt': {
     ends: 'declined',

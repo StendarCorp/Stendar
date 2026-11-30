@@ -77,7 +77,7 @@ const echoedAnswer = echoedAnswerAfterPrompt({
 
 const readThenDiscard = async (): Promise<unknown> => {
   process.stderr.write(terminalReadPrompt);
-  const line = await readProtectedLine(stream, lineLimit);
+  const line = await readProtectedLine(stream, lineLimit, new AbortController().signal);
   if (line.kind === 'line') line.bytes.fill(0);
   discardUnreadTerminalBytes(stream);
   return readOwnedProtectedLine({ stream, limit: lineLimit, signal: abandonedSoon() });
@@ -139,10 +139,6 @@ const reads: Record<TerminalReader, () => Promise<unknown>> = {
   'waited-line-timed-out': () =>
     Effect.runPromise(rawLine({ milliseconds: abandonAfterMilliseconds })),
   'line-answered': () => Effect.runPromise(rawLine(undefined)),
-  'unsignalled-line-answered': () => {
-    process.stderr.write(terminalReadPrompt);
-    return readProtectedLine(stream, lineLimit);
-  },
   'echoed-answer': () =>
     Effect.runPromise(inRawTerminalMode(stream, { kind: 'unreadable' }, echoedAnswer)),
   'typed-between-drain-and-prompt': () =>
