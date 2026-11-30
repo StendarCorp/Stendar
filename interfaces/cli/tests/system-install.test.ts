@@ -1401,6 +1401,7 @@ describe('sudo stendar setup --system once the setup ceremony finishes', () => {
     expect(serviceTurnedOn(system)).toEqual([]);
     expect(daemon.child.exitCode).toBeNull();
     expect(setup.stderr()).toContain(`could not read the daemon run record ${record}`);
+    expect(setup.stderr()).toContain('pgrep -u stendar -a');
   });
 });
 
@@ -1411,6 +1412,78 @@ describe('the unlock key that a system setup seals', () => {
   };
   const sealedKey = (system: FakeSystem): string =>
     path.join(system.paths.encryptedCredentialDirectory, 'stendar.unlock-key');
+
+  it('is neither sealed nor removed, and the setup does not run, while another system service command holds the system lock', async () => {
+    const system = installedSystem();
+    const { runtime, stderr } = systemSetupRuntime(system);
+    const lock = await HeldProcessLock.acquire(
+      path.join(system.paths.programDirectory, '.install.lock'),
+      { label: 'test system lock', holder: 'test', held: () => new Error('held') },
+    );
+    let ran = false;
+    try {
+      const code = await Effect.runPromise(
+        executeSystemSetup(
+          runtime,
+          () =>
+            Effect.sync(() => {
+              ran = true;
+              return integrationExitCodes.success;
+            }),
+          unattended,
+        ),
+      );
+
+      expect(code).toBe(integrationExitCodes.rejection);
+      expect(ran).toBe(false);
+      expect(stderr()).toContain('Run sudo stendar setup --system again when it finishes.');
+      expect(system.calls.some((call) => call.startsWith('systemd-creds encrypt'))).toBe(false);
+      expect(existsSync(system.paths.encryptedCredentialDirectory)).toBe(false);
+    } finally {
+      await lock.release();
+    }
+  });
+
+  it('is kept, with the refusal naming it, and no staged key is left, when another key reached the sealed key path while this setup sealed its own', async () => {
+    const system = installedSystem();
+    const host: SystemHost = {
+      ...system.host,
+      run: async (command, args, input) => {
+        const outcome = await system.host.run(command, args, input);
+        if (command === 'systemd-creds' && args[0] === 'encrypt') {
+          writeFileSync(sealedKey(system), 'sealed by another setup');
+        }
+        return outcome;
+      },
+    };
+
+    const plan = await Effect.runPromise(prepareSetupUnlock(host, unattended));
+
+    expect(plan).toMatchObject({ reason: 'unlock-key-unclaimed', path: sealedKey(system) });
+    expect(readFileSync(sealedKey(system), 'utf8')).toBe('sealed by another setup');
+    expect(readdirSync(system.paths.encryptedCredentialDirectory)).toEqual(['stendar.unlock-key']);
+  });
+
+  it('is left in place when another key replaced the one this setup sealed before the setup ended without custody', async () => {
+    const system = installedSystem();
+    const { runtime } = systemSetupRuntime(system);
+
+    const code = await Effect.runPromise(
+      executeSystemSetup(
+        runtime,
+        () =>
+          Effect.sync(() => {
+            rmSync(sealedKey(system));
+            writeFileSync(sealedKey(system), 'sealed by another setup');
+            return integrationExitCodes.rejection;
+          }),
+        unattended,
+      ),
+    );
+
+    expect(code).toBe(integrationExitCodes.rejection);
+    expect(readFileSync(sealedKey(system), 'utf8')).toBe('sealed by another setup');
+  });
 
   it('is removed again when the setup ends before any custody record claims it', async () => {
     const system = installedSystem();

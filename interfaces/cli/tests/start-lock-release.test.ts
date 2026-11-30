@@ -25,6 +25,7 @@ import {
   stopRecordedDaemon,
   stopRecordedDaemonUnderRetainedLock,
   type RetainedStartLock,
+  type SpawnDaemon,
   type StopDaemonDependencies,
 } from '../src/integration/daemon-launch.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
@@ -35,6 +36,7 @@ import { processRunning, signalProcess } from '@stendar/control/resources/proces
 const lockRemoval = vi.hoisted(() => ({
   lockFileName: 'composed-daemon-start.lock',
   fault: undefined as Error | undefined,
+  passesLeft: 0,
   failuresLeft: Number.POSITIVE_INFINITY,
 }));
 
@@ -49,8 +51,12 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         lockRemoval.failuresLeft > 0 &&
         String(target).endsWith(lockRemoval.lockFileName)
       ) {
-        lockRemoval.failuresLeft -= 1;
-        throw lockRemoval.fault;
+        if (lockRemoval.passesLeft > 0) {
+          lockRemoval.passesLeft -= 1;
+        } else {
+          lockRemoval.failuresLeft -= 1;
+          throw lockRemoval.fault;
+        }
       }
       await actual.rm(...args);
     },
@@ -68,6 +74,7 @@ const servers: Server[] = [];
 
 afterEach(async () => {
   lockRemoval.fault = undefined;
+  lockRemoval.passesLeft = 0;
   lockRemoval.failuresLeft = Number.POSITIVE_INFINITY;
   await Promise.all(
     servers.splice(0).map(
@@ -515,7 +522,10 @@ const setupInstallation = () => {
   };
 };
 
-const runRealSetup = async (installed: ReturnType<typeof setupInstallation>) => {
+const runRealSetup = async (
+  installed: ReturnType<typeof setupInstallation>,
+  spawnSetupDaemon?: SpawnDaemon,
+) => {
   let out = '';
   let err = '';
   const code = await runIntegrationArgv(
@@ -540,6 +550,7 @@ const runRealSetup = async (installed: ReturnType<typeof setupInstallation>) => 
       env: installed.env,
       platform: 'linux',
       stdinIsTTY: false,
+      ...(spawnSetupDaemon === undefined ? {} : { spawnSetupDaemon }),
     },
   );
   const line = out
@@ -626,6 +637,22 @@ describe('stendar setup cleanup of the daemon it started when only the first sta
       expect(again.result).toMatchObject({ kind: 'enrolled' });
     });
   }, 240_000);
+});
+
+describe('stendar setup cleanup of a daemon it started that never answered admission', () => {
+  it('says the daemon start lock could not be released, and not that the daemon could not be stopped, when only the stop after the failed setup cannot release that lock', async () => {
+    const installed = setupInstallation();
+    lockRemoval.fault = ioError();
+    lockRemoval.passesLeft = 1;
+
+    const failed = await runRealSetup(installed, () =>
+      Effect.succeed(startCollectingStartupFailure(launchedChild())),
+    );
+
+    expect(failed.code, failed.err).toBe(4);
+    expect(failed.err).toContain(releaseFailedDetail);
+    expect(failed.err).not.toContain('could not be stopped');
+  });
 });
 
 describe('stendar setup cleanup of the daemon it started when every start-lock removal fails', () => {

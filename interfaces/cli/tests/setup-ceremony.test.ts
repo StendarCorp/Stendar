@@ -2604,6 +2604,26 @@ describe('setup and login ceremonies', () => {
     }
   });
 
+  it('refuses before it asks where to route approvals when the state directory holds a database that no record in the fresh config ties to this install', async () => {
+    const paths = await layout();
+    try {
+      await writeFile(join(paths.state, 'product.sqlite'), '');
+
+      const setup = await run(['setup'], {
+        env: paths.env,
+        stdin: new AnsweringTerminal(['global', 'decline']),
+        stdinIsTTY: true,
+      });
+
+      expect(setup.code, setup.err).toBe(2);
+      expect(setup.err).toContain(`Move ${paths.state} aside, or restore the config directory`);
+      expect(setup.err).not.toContain('Route otherwise unmatched approvals');
+      expect(existsSync(join(paths.config, 'setup-release.json'))).toBe(false);
+    } finally {
+      await release(paths);
+    }
+  });
+
   it('rejects an unknown route choice before admission', async () => {
     const paths = await layout();
     try {
