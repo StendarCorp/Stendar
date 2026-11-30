@@ -11,6 +11,7 @@ import {
   cancelledSecretMessage,
   discardUnreadTerminalBytes,
   forbiddenSecretMessage,
+  inputEndedMessage,
   readBounded,
   readOwnedProtectedLine,
   type ProtectedLineResult,
@@ -492,12 +493,10 @@ const unreadableAnswer = {
   message: 'The terminal input could not be read. Pass the private key with --key-fd <fd>.',
 } as const;
 
-const inputEndedMessage = 'The terminal input ended before the answer was complete.';
-
 type OwnedLine = ProtectedLineResult | { readonly kind: 'unreadable' };
 
 const wipeOwnedLine = (line: OwnedLine): void => {
-  if (line.kind === 'line' || line.kind === 'ended' || line.kind === 'limit') line.bytes.fill(0);
+  if (line.kind === 'line') line.bytes.fill(0);
 };
 
 const protectedLine = (stdin: SecretInputStream, limit: number): Effect.Effect<OwnedLine> =>
@@ -524,10 +523,8 @@ const unfinishedLineMessage = (
 ): string => {
   switch (line.kind) {
     case 'ended':
-      line.bytes.fill(0);
       return inputEndedMessage;
     case 'limit':
-      line.bytes.fill(0);
       return tooLong;
     case 'cancelled':
       return cancelledSecretMessage;

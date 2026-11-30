@@ -110,7 +110,7 @@ describe('askConsent on a terminal', () => {
     const stdin = new PromptedTerminal(['no']);
     stdin.push(Buffer.from('my passphrase\ryes\r'));
     const passphrase = await readProtectedLine(stdin, 1024);
-    expect(Buffer.isBuffer(passphrase) ? passphrase.toString('utf8') : passphrase).toBe(
+    expect(passphrase.kind === 'line' ? passphrase.bytes.toString('utf8') : passphrase).toBe(
       'my passphrase',
     );
     const stderr = new TerminalOutput(standard, answeringAfterPrompt(stdin));

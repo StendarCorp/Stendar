@@ -257,8 +257,8 @@ const rawLine = (
       typedAhead,
     }),
   ).then((line) =>
-    Buffer.isBuffer(line)
-      ? line.toString('utf8')
+    line.kind === 'line'
+      ? line.bytes.toString('utf8')
       : line.kind === 'rejected'
         ? `rejected: ${line.message}`
         : line.kind,

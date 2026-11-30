@@ -4,6 +4,7 @@ import {
   drainTypedAhead,
   echoedAnswerAfterPrompt,
   inRawTerminalMode,
+  inputEndedMessage,
   readRawTerminalLine,
   stillArrivingMessage,
   unshownAnswerMessage,
@@ -293,12 +294,18 @@ export const askProtectedLine = (input: {
         typedAhead: 'discard',
       }),
     );
-    if (Buffer.isBuffer(typed)) {
-      if (readable) return typed;
-      typed.fill(0);
-      return refusedLine('terminal-too-small');
+    switch (typed.kind) {
+      case 'line':
+        if (readable) return typed.bytes;
+        typed.bytes.fill(0);
+        return refusedLine('terminal-too-small');
+      case 'limit':
+        return refusedLine('answer-not-shown');
+      case 'ended':
+        return { kind: 'rejected', message: inputEndedMessage };
+      case 'rejected':
+        return typed;
     }
-    return typed;
   });
 
 export const consentRefusalText = (refusal: ConsentRefusal | 'unreadable'): string => {

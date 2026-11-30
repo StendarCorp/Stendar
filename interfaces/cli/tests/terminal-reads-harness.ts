@@ -42,11 +42,7 @@ const lineLimit = 64;
 const abandonedSoon = (): AbortSignal => AbortSignal.timeout(abandonAfterMilliseconds);
 
 const kindOf = (read: unknown): string =>
-  Buffer.isBuffer(read)
-    ? 'bytes'
-    : typeof read === 'object' && read !== null && 'kind' in read
-      ? String(read.kind)
-      : String(read);
+  typeof read === 'object' && read !== null && 'kind' in read ? String(read.kind) : String(read);
 
 const rawLine = (
   wait: Pick<TerminalWait, 'milliseconds'> | undefined,
@@ -82,7 +78,7 @@ const echoedAnswer = echoedAnswerAfterPrompt({
 const readThenDiscard = async (): Promise<unknown> => {
   process.stderr.write(terminalReadPrompt);
   const line = await readProtectedLine(stream, lineLimit);
-  if (Buffer.isBuffer(line)) line.fill(0);
+  if (line.kind === 'line') line.bytes.fill(0);
   discardUnreadTerminalBytes(stream);
   return readOwnedProtectedLine({ stream, limit: lineLimit, signal: abandonedSoon() });
 };
@@ -170,4 +166,6 @@ const reads: Record<TerminalReader, () => Promise<unknown>> = {
 
 const read = await reads[reader]();
 writeFileSync(reportPath, `${JSON.stringify({ reader, read: kindOf(read) })}\n`);
-if (Buffer.isBuffer(read)) read.fill(0);
+if (typeof read === 'object' && read !== null && 'bytes' in read && Buffer.isBuffer(read.bytes)) {
+  read.bytes.fill(0);
+}

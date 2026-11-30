@@ -2139,7 +2139,9 @@ const laterRead = async (stream: Readable) => {
       setImmediate(() => resolve(nothingBuffered));
     }),
   ]);
-  return Buffer.isBuffer(settled) ? settled.toString('utf8') : settled;
+  return typeof settled === 'symbol' || settled.kind !== 'line'
+    ? settled
+    : settled.bytes.toString('utf8');
 };
 
 describe('stendar connections settlement answers at end of input', () => {

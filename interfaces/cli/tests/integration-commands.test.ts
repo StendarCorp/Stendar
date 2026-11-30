@@ -1274,7 +1274,7 @@ describe('client protocol integration commands', () => {
     const lines: unknown[] = [];
     for (let read = 0; read < input.reads; read += 1) {
       const line = await readProtectedLine(stream, input.limit);
-      lines.push(Buffer.isBuffer(line) ? line.toString('utf8') : line);
+      lines.push(line.kind === 'line' ? line.bytes.toString('utf8') : line);
     }
     return lines;
   };
@@ -1351,12 +1351,18 @@ describe('client protocol integration commands', () => {
     ).toEqual(['one', 'two', 'three', '', 'four']);
   });
 
-  it('readProtectedLine returns the bytes of an unterminated line at end of input, then empty lines', async () => {
-    expect(await protectedLines({ typed: 'tail', limit: 64, reads: 2 })).toEqual(['tail', '']);
+  it('readProtectedLine reports an unterminated line at end of input as ended and returns none of its bytes', async () => {
+    expect(await protectedLines({ typed: 'tail', limit: 64, reads: 2 })).toEqual([
+      { kind: 'ended' },
+      { kind: 'ended' },
+    ]);
   });
 
-  it('readProtectedLine returns the first limit bytes and carries the remainder to the next read', async () => {
-    expect(await protectedLines({ typed: 'abcdef\n', limit: 3, reads: 2 })).toEqual(['abc', 'def']);
+  it('readProtectedLine reports a line that reaches its limit without its bytes and carries the remainder to the next read', async () => {
+    expect(await protectedLines({ typed: 'abcdef\n', limit: 4, reads: 2 })).toEqual([
+      { kind: 'limit' },
+      'ef',
+    ]);
   });
 
   it('readProtectedLine drops the last character on backspace', async () => {
@@ -1366,7 +1372,7 @@ describe('client protocol integration commands', () => {
   it('readProtectedLine reports cancellation on an interrupt and discards the rest of that chunk', async () => {
     expect(await protectedLines({ typed: 'ab\u0003cd\n', limit: 64, reads: 2 })).toEqual([
       { kind: 'rejected', message: cancelledSecretText },
-      '',
+      { kind: 'ended' },
     ]);
   });
 
@@ -1970,7 +1976,7 @@ describe('client protocol integration commands', () => {
       expect(refused.err).toContain('AUTHENTICATION_REJECTED');
       expect(invoked).toEqual([]);
       const later = await readProtectedLine(terminal, 64);
-      expect(Buffer.isBuffer(later) ? later.toString('utf8') : later).toBe('');
+      expect(later).toEqual({ kind: 'ended' });
       expect(refused.out).not.toContain('LEFTOVER-AFTER-LOGIN');
       expect(refused.err).not.toContain('LEFTOVER-AFTER-LOGIN');
     } finally {

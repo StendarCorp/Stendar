@@ -797,9 +797,15 @@ const keepUnread = (stream: Readable, bytes: Buffer, from: number): void => {
 
 export type ProtectedLineResult =
   | { readonly kind: 'line'; readonly bytes: Buffer }
-  | { readonly kind: 'ended'; readonly bytes: Buffer }
-  | { readonly kind: 'limit'; readonly bytes: Buffer }
+  | { readonly kind: 'ended' }
+  | { readonly kind: 'limit' }
   | { readonly kind: 'cancelled' };
+
+export type TerminalLine =
+  | Exclude<ProtectedLineResult, { readonly kind: 'cancelled' }>
+  | SecretRejection;
+
+export const inputEndedMessage = 'The terminal input ended before the answer was complete.';
 
 export type OwnedChunk =
   | { readonly kind: 'chunk'; readonly bytes: Buffer }
@@ -1004,8 +1010,9 @@ const scanProtectedLine = async (
 ): Promise<ProtectedLineResult> => {
   const collected: number[] = [];
   const taken = (kind: 'line' | 'ended' | 'limit'): ProtectedLineResult => {
-    const result = { kind, bytes: Buffer.from(collected) };
-    if (owned !== undefined) collected.fill(0);
+    const result: ProtectedLineResult =
+      kind === 'line' ? { kind, bytes: Buffer.from(collected) } : { kind };
+    collected.fill(0);
     return result;
   };
   let bytes = unreadTerminalBytes.get(stream) ?? Buffer.alloc(0);
@@ -1065,14 +1072,14 @@ export const readProtectedLine = async (
   limit: number,
   interrupted?: AbortSignal,
   echo: TypedKeys = hiddenKeys,
-): Promise<Buffer | SecretRejection> => {
+): Promise<TerminalLine> => {
   const scanned = await scanProtectedLine(
     stream,
     limit,
     interrupted === undefined ? undefined : { signal: interrupted },
     echo,
   );
-  return scanned.kind === 'cancelled' ? echo.cancelled : scanned.bytes;
+  return scanned.kind === 'cancelled' ? echo.cancelled : scanned;
 };
 
 export const readOwnedProtectedLine = (input: {
@@ -1121,14 +1128,14 @@ const readWaitedLine = async (
   echo: TypedKeys,
   wait: TerminalWait,
   interrupted: AbortSignal,
-): Promise<Buffer | SecretRejection> => {
+): Promise<TerminalLine> => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), wait.milliseconds);
   const abort = (): void => controller.abort();
   interrupted.addEventListener('abort', abort, { once: true });
   try {
     const scanned = await scanProtectedLine(stream, limit, { signal: controller.signal }, echo);
-    if (scanned.kind !== 'cancelled') return scanned.bytes;
+    if (scanned.kind !== 'cancelled') return scanned;
     if (!controller.signal.aborted) return echo.cancelled;
     return { kind: 'rejected', message: wait.message };
   } finally {
@@ -1140,10 +1147,14 @@ const readWaitedLine = async (
 export const unshownAnswerMessage =
   'Stendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.';
 
-const shownWhole = (line: Buffer | SecretRejection, echo: TypedKeys): Buffer | SecretRejection => {
-  if (!Buffer.isBuffer(line) || echo.showedAll(line.byteLength)) return line;
-  line.fill(0);
+const shownWhole = (line: TerminalLine, echo: TypedKeys): TerminalLine => {
+  if (line.kind !== 'line' || echo.showedAll(line.bytes.byteLength)) return line;
+  line.bytes.fill(0);
   return { kind: 'rejected', message: unshownAnswerMessage };
+};
+
+const wipeLine = (line: TerminalLine): void => {
+  if (line.kind === 'line') line.bytes.fill(0);
 };
 
 const readTerminalLine = (input: {
@@ -1154,8 +1165,8 @@ const readTerminalLine = (input: {
   readonly shownAs: TypedLine;
   readonly wait: TerminalWait | undefined;
   readonly unreadable: SecretRejection;
-}): Effect.Effect<Buffer | SecretRejection> =>
-  Effect.callback<Buffer | SecretRejection>((resume) => {
+}): Effect.Effect<TerminalLine> =>
+  Effect.callback<TerminalLine>((resume) => {
     const interrupted = new AbortController();
     const echo = typedKeys(input.shownAs, input.output, input.prompt);
     const read = (
@@ -1169,7 +1180,7 @@ const readTerminalLine = (input: {
     return Effect.callback<void>((settled) => {
       interrupted.abort();
       void read.then((late) => {
-        if (Buffer.isBuffer(late)) late.fill(0);
+        wipeLine(late);
         settled(Effect.void);
       });
     });
@@ -1560,7 +1571,7 @@ export const readRawTerminalLine = (input: {
   readonly wait: TerminalWait | undefined;
   readonly refusals: TerminalRefusals;
   readonly typedAhead: 'keep' | 'discard';
-}): Effect.Effect<Buffer | SecretRejection> =>
+}): Effect.Effect<TerminalLine> =>
   withProtectedTerminalPrompt({
     stream: input.stream,
     output: input.output,
@@ -1585,9 +1596,7 @@ export const readRawTerminalLine = (input: {
       wait: input.wait,
       unreadable: { kind: 'rejected', message: input.refusals.unreadable },
     }),
-    discard: (read) => {
-      if (Buffer.isBuffer(read)) read.fill(0);
-    },
+    discard: wipeLine,
   });
 
 const leastTerminalQuietMilliseconds = 50;
@@ -1664,14 +1673,15 @@ export const readCommandSecret = (input: {
   Effect.gen(function* () {
     const newPassphrase = input.newPassphrase === true;
     const inputRefusals = input.inputRefusals ?? secretInputRefusals;
+    const tooLong: SecretRejection = {
+      kind: 'rejected',
+      message: input.login
+        ? tooLongSecretMessage
+        : 'The credential is not accepted by the protocol.',
+    };
     const overflow = (owned: Buffer): SecretRead => {
       owned.fill(0);
-      return {
-        kind: 'rejected',
-        message: input.login
-          ? tooLongSecretMessage
-          : 'The credential is not accepted by the protocol.',
-      };
+      return tooLong;
     };
     if (input.secretFd !== undefined) {
       const secretFd = input.secretFd;
@@ -1689,7 +1699,7 @@ export const readCommandSecret = (input: {
       });
     }
     if (input.stdinIsTTY) {
-      const owned = yield* readRawTerminalLine({
+      const typed = yield* readRawTerminalLine({
         stream: input.stdin,
         output: input.stderr,
         prompt: input.prompt ?? 'Credential: ',
@@ -1699,9 +1709,16 @@ export const readCommandSecret = (input: {
         typedAhead: 'keep',
         refusals: input.terminalRefusals ?? secretOptionRefusals,
       });
-      if (!Buffer.isBuffer(owned)) return owned;
-      if (owned.byteLength > input.readLimit) return overflow(owned);
-      return finish({ value: owned, owned, newPassphrase });
+      switch (typed.kind) {
+        case 'line':
+          return finish({ value: typed.bytes, owned: typed.bytes, newPassphrase });
+        case 'limit':
+          return tooLong;
+        case 'ended':
+          return { kind: 'rejected', message: inputEndedMessage };
+        case 'rejected':
+          return typed;
+      }
     }
     const owned = yield* readBuffer(
       () => readBounded(input.stdin, input.readLimit + 1),

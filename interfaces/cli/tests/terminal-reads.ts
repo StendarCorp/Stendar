@@ -8,7 +8,6 @@ export type ReadEnding =
   | 'abandoned'
   | 'cancelled'
   | 'rejected'
-  | 'bytes'
   | 'answered'
   | 'declined'
   | 'available'
@@ -28,7 +27,7 @@ export const terminalReads = {
     ends: 'cancelled',
     typed: [{ after: terminalReadPrompt, type: 'yes\rleft over\r' }],
   },
-  'controlling-terminal-line-answered': { ends: 'bytes', typed: answerAtPrompt },
+  'controlling-terminal-line-answered': { ends: 'line', typed: answerAtPrompt },
   'protected-prompt-answered': { ends: 'line', typed: answerAtPrompt },
   'command-secret-answered': { ends: 'secret', typed: answerAtPrompt },
   'typed-ahead-drain': { ends: 'settled', typed: [] },
@@ -36,8 +35,8 @@ export const terminalReads = {
   'owned-line-abandoned': { ends: 'cancelled', typed: [] },
   'line-abandoned': { ends: 'rejected', typed: [] },
   'waited-line-timed-out': { ends: 'rejected', typed: [] },
-  'line-answered': { ends: 'bytes', typed: answerAtPrompt },
-  'unsignalled-line-answered': { ends: 'bytes', typed: answerAtPrompt },
+  'line-answered': { ends: 'line', typed: answerAtPrompt },
+  'unsignalled-line-answered': { ends: 'line', typed: answerAtPrompt },
   'echoed-answer': { ends: 'answered', typed: answerAtPrompt },
   'typed-between-drain-and-prompt': {
     ends: 'declined',
