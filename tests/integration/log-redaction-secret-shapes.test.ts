@@ -1,9 +1,12 @@
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { CREDENTIAL_SECRET_PREFIX } from '@stendar/control/contracts';
+import { CREDENTIAL_SECRET_PREFIX, containsSecretMaterial } from '@stendar/control/contracts';
+import { generateRecoveryCodeMaterial } from '@stendar/control/identity/recovery/assembly';
 import { newAgentRemoteToken } from '@stendar/control/lifecycle';
 import { logRedactor } from '@stendar/core/logger';
 
+const [compactRecoveryCode = ''] = generateRecoveryCodeMaterial().codes;
+const groupedRecoveryCode = (compactRecoveryCode.match(/.{4}/gu) ?? []).join('-');
 const telegramBotToken = `123456789:AA${randomBytes(25).toString('base64url')}`;
 const stendarSecrets = [
   {
@@ -11,11 +14,9 @@ const stendarSecrets = [
     value: `${CREDENTIAL_SECRET_PREFIX}ncr_${randomBytes(16).toString('hex')}_${randomBytes(32).toString('base64url')}`,
   },
   { name: 'a remote agent token', value: newAgentRemoteToken() },
-  { name: 'a grouped recovery code', value: 'ABCD-EFGH-JKMN-PQRS-TVWX' },
-  {
-    name: 'a Telegram bot token',
-    value: telegramBotToken,
-  },
+  { name: 'a grouped recovery code', value: groupedRecoveryCode },
+  { name: 'a compact recovery code', value: compactRecoveryCode },
+  { name: 'a Telegram bot token', value: telegramBotToken },
   {
     name: 'a Coinbase EC private key',
     value: String(
@@ -26,23 +27,35 @@ const stendarSecrets = [
     ),
   },
 ];
+const contexts = [
+  { context: 'in free text', of: (value: string) => `request failed near ${value} for coinbase` },
+  { context: 'in a JSON string', of: (value: string) => JSON.stringify({ note: `near ${value}` }) },
+  { context: 'after a percent escape', of: (value: string) => `GET /v1/x?q=%3D${value}&venue=1` },
+  { context: 'after an escaped line break', of: (value: string) => JSON.stringify(`a\n${value}`) },
+];
+const cases = [
+  ...stendarSecrets.flatMap((secret) => contexts.map((context) => ({ ...secret, ...context }))),
+  {
+    name: 'a Telegram bot token',
+    value: telegramBotToken,
+    context: 'in its Bot API URL',
+    of: (value: string) => `fetch failed for https://api.telegram.org/bot${value}/getUpdates`,
+  },
+];
+const secretPieces = (value: string): readonly string[] =>
+  value.split('\n').filter((line) => line.length > 16 && !line.startsWith('-----'));
 
-describe('the shared log redactor', () => {
-  it.each(stendarSecrets)('removes $name from free log text', ({ value }) => {
-    const redacted = logRedactor().text(`request failed near ${value} for venue coinbase`);
+describe('a Stendar secret in text', () => {
+  it.each(cases.map((secret) => [`${secret.name} ${secret.context}`, secret] as const))(
+    'leaves the log line and is flagged in operation output for %s',
+    (_title, { value, of }) => {
+      const text = of(value);
+      const redacted = logRedactor().text(text);
 
-    const secretLines = value
-      .split('\n')
-      .filter((line) => line.length > 20 && !line.startsWith('-----'));
-    expect(secretLines.filter((line) => redacted.includes(line))).toEqual([]);
-    expect(redacted).toContain('for venue coinbase');
-  });
-
-  it('removes a Telegram bot token from its Bot API URL', () => {
-    const redacted = logRedactor().text(
-      `fetch failed for https://api.telegram.org/bot${telegramBotToken}/getUpdates`,
-    );
-
-    expect(redacted).not.toContain(telegramBotToken.slice(10));
-  });
+      expect({
+        logged: secretPieces(value).filter((piece) => redacted.includes(piece)),
+        flagged: containsSecretMaterial(text),
+      }).toEqual({ logged: [], flagged: true });
+    },
+  );
 });
