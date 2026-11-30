@@ -137,7 +137,7 @@ describe('stendar-mcp-http binary', () => {
     },
   );
 
-  it.each([
+  const toolInputLimits = [
     { setting: 'implicit default', args: [], limit: 16_384, warns: false },
     {
       setting: 'explicit default',
@@ -147,9 +147,30 @@ describe('stendar-mcp-http binary', () => {
     },
     { setting: 'lowered', args: ['--max-tool-input-elements=16383'], limit: 16_383, warns: false },
     { setting: 'raised', args: ['--max-tool-input-elements', '16385'], limit: 16_385, warns: true },
-  ])(
-    'enforces the $setting tool input element limit and warns only above the default',
-    async ({ args, limit, warns }) => {
+  ];
+
+  it.each(toolInputLimits)(
+    'warns at startup only when the $setting tool input element limit exceeds the default',
+    async ({ args, warns }) => {
+      const server = await listening(['--listen', '127.0.0.1:0', ...args], emptyInstallation());
+      try {
+        if (warns) {
+          expect(server.startupStderr).toContain('--max-tool-input-elements is above the default');
+          expect(server.startupStderr).toContain(
+            'A higher limit lets one request use more memory and can make the server stop responding.',
+          );
+        } else {
+          expect(server.startupStderr).not.toContain('--max-tool-input-elements');
+        }
+      } finally {
+        server.kill();
+      }
+    },
+  );
+
+  it.each(toolInputLimits)(
+    'dispatches tool calls at the $setting input element limit and rejects calls above it',
+    async ({ args, limit }) => {
       const env = emptyInstallation();
       const token = `stendar_mcp_${randomBytes(32).toString('base64url')}`;
       writeRemoteToken(env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR, token);
@@ -160,15 +181,6 @@ describe('stendar-mcp-http binary', () => {
       });
 
       try {
-        if (warns) {
-          expect(server.startupStderr).toContain('--max-tool-input-elements is above the default');
-          expect(server.startupStderr).toContain(
-            'A higher limit lets one request use more memory and can make the server stop responding.',
-          );
-        } else {
-          expect(server.startupStderr).not.toContain('--max-tool-input-elements');
-        }
-
         await client.connect(transport);
         await expect(client.callTool(queryWithInputElements(limit))).resolves.toMatchObject({
           isError: true,
