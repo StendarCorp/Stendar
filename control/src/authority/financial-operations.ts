@@ -223,7 +223,9 @@ export const proposalDecisionBeginContract = {
         'unknown',
         'forbidden',
         'authentication_required',
+        'challenge_limit',
         'clock_uncertain',
+        'material_changed',
         'assignment_stale',
       ]),
       actionStaleSchema,
@@ -948,7 +950,9 @@ export interface ProposalOperationDependencies {
     | { readonly kind: 'forbidden' }
     | { readonly kind: 'action_stale'; readonly action: ProposalActionRow }
     | { readonly kind: 'authentication_required' }
+    | { readonly kind: 'challenge_limit' }
     | { readonly kind: 'clock_uncertain' }
+    | { readonly kind: 'material_changed' }
     | { readonly kind: 'assignment_stale' }
   >;
   readonly decideProposal: (input: {
@@ -1115,7 +1119,9 @@ export const createProposalOperations = (dependencies: ProposalOperationDependen
           return { kind: result.kind, ...actionView(result.action) };
         case 'assignment_stale':
         case 'authentication_required':
+        case 'challenge_limit':
         case 'clock_uncertain':
+        case 'material_changed':
         case 'forbidden':
         case 'unknown':
         default:

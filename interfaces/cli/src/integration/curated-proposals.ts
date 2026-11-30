@@ -19,6 +19,7 @@ import { posixWord } from '@stendar/control/contracts/shell-words';
 import {
   CHALLENGE_BEGIN_METHOD,
   challengeLifetimeMilliseconds,
+  maximumOutstandingChallengesPerHuman,
 } from '@stendar/control/identity/sessions/assembly';
 import { Effect } from 'effect';
 import {
@@ -672,6 +673,7 @@ type SkipReason = 'skipped' | 'changed' | 'expired' | 'policy_denied' | 'emergen
 
 type StopReason =
   | 'authentication_required'
+  | 'challenge_limit'
   | 'session_rejected'
   | 'clock_uncertain'
   | 'stopped_by_person'
@@ -690,6 +692,7 @@ const changedKinds: ReadonlySet<string> = new Set([
   'forbidden',
   'assignment_stale',
   'action_stale',
+  'material_changed',
 ]);
 
 const reviewedFrom = (value: unknown, actionId: string): Reviewed => {
@@ -708,7 +711,11 @@ const reviewedFrom = (value: unknown, actionId: string): Reviewed => {
   if (kind === 'policy_denied' || kind === 'emergency_stop') {
     return { kind: 'skipped', reason: kind };
   }
-  if (kind === 'authentication_required' || kind === 'clock_uncertain') {
+  if (
+    kind === 'authentication_required' ||
+    kind === 'challenge_limit' ||
+    kind === 'clock_uncertain'
+  ) {
     return { kind: 'stopped', reason: kind };
   }
   return { kind: 'malformed' };
@@ -816,7 +823,9 @@ const skippedLine = (actionId: string, reason: SkipReason): string => {
 const stoppedText = (reason: StopReason): string => {
   switch (reason) {
     case 'authentication_required':
-      return `The daemon refused the decision challenge for the next proposal. Your login session may have ended, too many decision challenges may be open, or the proposal may have changed. Open challenges expire within ${challengeLifetimeMilliseconds / 60_000} minutes. Run stendar proposals review again to decide the rest.`;
+      return 'The daemon refused the decision challenge for the next proposal. Your login session may have ended. Run stendar proposals review again to decide the rest.';
+    case 'challenge_limit':
+      return `The daemon already holds ${maximumOutstandingChallengesPerHuman} decision challenges open for you, so it began none for the next proposal. They expire within ${challengeLifetimeMilliseconds / 60_000} minutes. Run stendar proposals review again to decide the rest.`;
     case 'session_rejected':
       return 'The daemon did not accept your login session, so it has likely ended. Run stendar proposals review again to decide the rest.';
     case 'clock_uncertain':

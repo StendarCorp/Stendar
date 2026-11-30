@@ -713,6 +713,20 @@ describe('curated proposals commands', () => {
     expect(world.signatures).toEqual([]);
   });
 
+  it.each([{ kind: 'challenge_limit' }, { kind: 'material_changed' }] as const)(
+    'decide prints the $kind refusal of its begin and exits two without signing or deciding',
+    async (refusal) => {
+      const world = decisionWorld({ first: listed([actionId], null) }, refusal);
+
+      const result = await run(['proposals', 'decide', actionId, '--reject'], world.client);
+
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal));
+      expect(world.signatures).toEqual([]);
+      expect(decisionCall(world)).toBeUndefined();
+    },
+  );
+
   it('decide treats a begun result without its expectations as malformed and never decides', async () => {
     const world = decisionWorld(
       { first: listed([actionId], null) },
@@ -1283,7 +1297,7 @@ describe('curated proposals commands', () => {
       expect(result.exitCode).toBe(2);
       expect(world.calls.map((call) => call.actionId)).not.toContain(reviewIds[2]);
       expect(result.stderr).toContain(
-        'Stopped after deciding 1 of 3 proposals. Nothing more was decided. The daemon refused the decision challenge for the next proposal. Your login session may have ended, too many decision challenges may be open, or the proposal may have changed. Open challenges expire within 2 minutes. Run stendar proposals review again to decide the rest.\n',
+        'Stopped after deciding 1 of 3 proposals. Nothing more was decided. The daemon refused the decision challenge for the next proposal. Your login session may have ended. Run stendar proposals review again to decide the rest.\n',
       );
       expect(JSON.parse(result.stdout)).toHaveProperty('result', {
         kind: 'reviewed',
@@ -1294,6 +1308,47 @@ describe('curated proposals commands', () => {
       });
     },
   );
+
+  it('review stops and says the open decision challenges reached their limit, and decides nothing more', async () => {
+    const world = reviewWorld([...reviewIds].reverse(), {
+      [reviewIds[1]]: { begin: { kind: 'challenge_limit' } },
+    });
+
+    const result = await run(['proposals', 'review'], world.client, { answer: 'yes' });
+
+    expect(result.exitCode).toBe(2);
+    expect(world.calls.map((call) => call.actionId)).not.toContain(reviewIds[2]);
+    expect(result.stderr).toContain(
+      'Stopped after deciding 1 of 3 proposals. Nothing more was decided. The daemon already holds 8 decision challenges open for you, so it began none for the next proposal. They expire within 2 minutes. Run stendar proposals review again to decide the rest.\n',
+    );
+    expect(JSON.parse(result.stdout)).toHaveProperty('result', {
+      kind: 'reviewed',
+      decided: [{ actionId: reviewIds[0], outcome: 'approved_once' }],
+      skipped: [],
+      stopped: 'challenge_limit',
+      more: false,
+    });
+  });
+
+  it('review skips a proposal whose begin says its material changed, and decides the next one', async () => {
+    const world = reviewWorld([...reviewIds].reverse(), {
+      [reviewIds[1]]: { begin: { kind: 'material_changed' } },
+    });
+
+    const result = await run(['proposals', 'review'], world.client, { answer: 'yes' });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain(
+      `Skipped ${reviewIds[1]}: it changed or ended after its terms were shown. Nothing was decided.\n`,
+    );
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      decided: [
+        { actionId: reviewIds[0], outcome: 'approved_once' },
+        { actionId: reviewIds[2], outcome: 'approved_once' },
+      ],
+      skipped: [{ actionId: reviewIds[1], reason: 'changed' }],
+    });
+  });
 
   const sessionRejected = new ClientProtocolError({
     status: 401,

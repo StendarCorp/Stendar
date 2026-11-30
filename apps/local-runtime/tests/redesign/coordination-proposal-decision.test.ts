@@ -53,6 +53,7 @@ import {
   CHALLENGE_BEGIN_METHOD,
   acquireHumanSessions,
   defaultSessionLifetimeMinutes,
+  maximumOutstandingChallengesPerHuman,
   authenticationChallengeSigningBytes,
   decisionChallengeSigningBytes,
   sessionProofSigningBytes,
@@ -730,6 +731,45 @@ describe('proposal decision begin', () => {
       );
 
       expect(begun).toStrictEqual({ kind: 'authentication_required' });
+    });
+  });
+
+  it('refuses a begin past the open decision challenge limit as challenge_limit', async () => {
+    await withDecisions(async (harness) => {
+      const { action } = await routedProposal(harness);
+      for (let open = 0; open < maximumOutstandingChallengesPerHuman; open += 1) {
+        expect(await beginFor(harness, action, harness.human)).toMatchObject({ kind: 'begun' });
+      }
+
+      const refused = await beginFor(harness, action, harness.human);
+
+      expect(refused).toStrictEqual({ kind: 'challenge_limit' });
+    });
+  });
+
+  it('refuses a begin whose proof signs material the assignment does not hold as material_changed', async () => {
+    await withDecisions(async (harness) => {
+      const { action } = await routedProposal(harness);
+      const otherMaterial = proposalDecisionChallengeMaterial({
+        actionId: action.record.id,
+        actionVersion: action.record.version + 1,
+        planDigest: action.record.planDigest,
+        materialDigest: exchangeMaterialDigest,
+        assignmentVersion: 1,
+        decisionEpoch: 1,
+        humanAuthorityEpoch: 1,
+      });
+
+      const refused = await Effect.runPromise(
+        harness.programs.beginProposalDecision({
+          principal: harness.human,
+          actionId: action.record.id,
+          sessionId: harness.session.sessionId,
+          proof: proofFor(harness, otherMaterial),
+        }),
+      );
+
+      expect(refused).toStrictEqual({ kind: 'material_changed' });
     });
   });
 });

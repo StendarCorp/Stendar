@@ -276,6 +276,7 @@
         "control/tests/authority-messaging.test.ts",
         "control/tests/authority-policy-evaluator.test.ts",
         "control/tests/authority-policy-properties.test.ts",
+        "control/tests/authority-decision-begin-rejections.test.ts",
         "control/tests/authority-proposal-decision-contract.test.ts",
         "control/tests/authority-proposal-operations.test.ts",
         "control/tests/authority-reservation-properties.test.ts",

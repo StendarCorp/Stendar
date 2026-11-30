@@ -217,7 +217,10 @@ export type DecisionChallengeRejection =
   | 'clock_uncertain'
   | 'challenge_expired';
 
-export type DecisionBeginRejection = Exclude<DecisionChallengeRejection, 'challenge_expired'>;
+export type DecisionBeginRejection =
+  | Exclude<DecisionChallengeRejection, 'challenge_expired'>
+  | 'challenge_limit'
+  | 'material_changed';
 
 const challengeResult = (
   reason: SessionTransitionReason,
@@ -275,7 +278,20 @@ const beginRejection = (
   request: ControlChangeRequestV2,
 ): DecisionBeginResult => {
   const kind = decisionBeginRejection(rejection);
-  return kind === 'assignment_stale' ? { kind, request } : { kind };
+  switch (kind) {
+    case 'assignment_stale':
+      return { kind, request };
+    case 'authentication_required':
+    case 'clock_uncertain':
+      return { kind };
+    case 'challenge_limit':
+    case 'material_changed':
+      return { kind: 'authentication_required' };
+    default: {
+      const unreachable: never = kind;
+      throw new TypeError(`unknown decision begin result ${String(unreachable)}`);
+    }
+  }
 };
 
 export const decisionBeginRejection = (rejection: SessionRejection): DecisionBeginRejection => {
@@ -285,6 +301,11 @@ export const decisionBeginRejection = (rejection: SessionRejection): DecisionBeg
       return 'clock_uncertain';
     case 'authority-epoch':
       return 'assignment_stale';
+    case 'challenge-limit':
+      return 'challenge_limit';
+    case 'payload-digest':
+    case 'material':
+      return 'material_changed';
     case 'malformed':
     case 'expired':
     case 'consumed':
@@ -293,7 +314,6 @@ export const decisionBeginRejection = (rejection: SessionRejection): DecisionBeg
     case 'client-key':
     case 'invalid-signature':
     case 'invalid-client-key':
-    case 'challenge-limit':
     case 'session-limit':
     case 'released':
     case 'wrong-secret':
@@ -301,7 +321,6 @@ export const decisionBeginRejection = (rejection: SessionRejection): DecisionBeg
     case 'credential-stale':
     case 'admission-limited':
     case 'inactive-human':
-    case 'payload-digest':
     case 'payload-bounds':
     case 'request-replay':
     case 'request-limit':
@@ -312,7 +331,6 @@ export const decisionBeginRejection = (rejection: SessionRejection): DecisionBeg
     case 'credential-replaced':
     case 'method':
     case 'operation':
-    case 'material':
     case 'human':
     case 'lifetime-bounds':
     case 'stale-version':
