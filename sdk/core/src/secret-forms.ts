@@ -15,16 +15,16 @@ const recoveryCodeCharacter = `[${RECOVERY_CODE_ALPHABET}]`;
 
 export const SECRET_FORMS = {
   privateKey:
-    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|[\s\S]*$)/iu,
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|[\s\S]*$)/i,
   stendarSecret: new RegExp(
     `${wordStart}${stendarSecretPrefix}[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*`,
-    'iu',
+    'i',
   ),
   recoveryCode: new RegExp(
     `${wordStart}${recoveryCodeCharacter}{4}(?:-${recoveryCodeCharacter}{4}){4}\\b`,
-    'iu',
+    'i',
   ),
-  compactRecoveryCode: new RegExp(`${wordStart}${recoveryCodeCharacter}{20}\\b`, 'iu'),
+  compactRecoveryCode: new RegExp(`${wordStart}${recoveryCodeCharacter}{20}\\b`, 'i'),
   telegramBotToken: new RegExp(`${tokenStart}[0-9]{5,16}:[A-Za-z0-9_-]{30}[A-Za-z0-9_-]*`, 'u'),
 } as const satisfies Readonly<Record<string, RegExp>>;
 

@@ -69,7 +69,7 @@ const SENSITIVE_VALUE_IN_TEXT_PATTERN = new RegExp(
     ...Object.values(TOKEN_SECRET_FORMS).map((form) => form.source),
     URL_PASSWORD_IN_TEXT,
   ].join('|'),
-  'giu',
+  'gi',
 );
 const BASELINE_PLAIN_SHAPE_PATTERN =
   /[1-9A-HJ-NP-Za-km-z]{86,88}|0x[0-9a-fA-F]{64}|bearer\s+[A-Za-z0-9._~+/=-]{16}[A-Za-z0-9._~+/=-]*/gi;
