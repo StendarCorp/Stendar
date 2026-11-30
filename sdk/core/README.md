@@ -1,6 +1,6 @@
 # @stendar/core
 
-A structured logger that redacts secrets before it writes. The daemon composition and the MCP server use it.
+A structured logger that redacts secrets before it writes, and the table of secret forms it shares with the disclosure scan in `@stendar/control`. The daemon composition and the MCP server use the logger.
 
 ## Structured logging
 
