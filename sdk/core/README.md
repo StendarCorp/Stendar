@@ -23,7 +23,7 @@ Node diagnostic adapters can import `writeDiagnosticLine` from `@stendar/core/lo
 
 ## Secret forms
 
-`@stendar/core/secret-forms` exports `SECRET_FORMS`, the regular expressions for the secrets that both the log redactor and the disclosure scan in `@stendar/control` find in text: private key blocks, Stendar secrets, grouped and compact recovery codes, and Telegram bot tokens. It also exports `STENDAR_SECRET_PREFIXES` and `RECOVERY_CODE_ALPHABET`, which the code that issues those secrets reads. The `secret-form-policy/one-owner` lint rule refuses a copy of a form in other package source.
+`@stendar/core/secret-forms` exports `SECRET_FORMS`, the regular expressions for the secrets that both the log redactor and the disclosure scan in `@stendar/control` find in text: private key blocks, Stendar secrets, grouped and compact recovery codes, and Telegram bot tokens. It also exports `STENDAR_SECRET_PREFIXES` and `RECOVERY_CODE_ALPHABET`, which the code that issues those secrets reads, and `GROUPED_RECOVERY_CODE`, which matches a whole grouped recovery code and nothing around it. The `secret-form-policy/one-owner` lint rule refuses a copy of a form in other package source.
 
 ## Environment values
 

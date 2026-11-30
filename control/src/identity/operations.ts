@@ -1,4 +1,4 @@
-import { SECRET_FORMS } from '@stendar/core/secret-forms';
+import { GROUPED_RECOVERY_CODE } from '@stendar/core/secret-forms';
 import { Effect } from 'effect';
 import { z } from 'zod';
 import {
@@ -38,7 +38,6 @@ import {
 
 const invocationRejectionCodes = [...DISPATCHER_INVOCATION_REJECTION_CODES];
 const credentialIdPattern = CREDENTIAL_ID_PATTERN;
-const recoveryCodePattern = new RegExp(`^(?:${SECRET_FORMS.recoveryCode.source})$`, 'u');
 const setIdPattern = /^rcs_[0-9a-f]{32}$/u;
 
 const readLifecycle = {
@@ -200,7 +199,7 @@ export const identityRecoveryCodesReplaceContract = contractFor(
         kind: z.literal('recovery-codes-replaced'),
         count: z.literal(recoveryCodeCount),
         codes: z
-          .array(z.string().regex(recoveryCodePattern))
+          .array(z.string().regex(GROUPED_RECOVERY_CODE))
           .min(recoveryCodeCount)
           .max(recoveryCodeCount),
         version: z.number().int().positive(),
