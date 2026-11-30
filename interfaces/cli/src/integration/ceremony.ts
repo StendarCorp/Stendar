@@ -49,6 +49,7 @@ import {
   hasEnrolledReceipt,
   installationHoldsState,
   readEnrollmentClient,
+  readSetupReleaseRecord,
   writeSetupReleaseRecord,
   writeEnrollmentClient,
   type EnrollmentClientFields,
@@ -1175,7 +1176,7 @@ const executeSetup = (
     }
     const releaseRecorded = recordSetupRelease(runtime, layout);
     if (releaseRecorded !== undefined) {
-      return fail(runtime, integrationExitCodes.protocolError, requestId, releaseRecorded);
+      return fail(runtime, releaseRecorded.code, requestId, releaseRecorded.message);
     }
     const admitted = yield* prepareDaemonAdmission({
       platform: runtime.platform,
@@ -1612,20 +1613,47 @@ const probeState = (stateDirectory: string): StateProbe => {
   }
 };
 
+const unrecordedStateRefusal = (input: {
+  readonly stateDirectory: string;
+  readonly configDirectory: string;
+}): string | undefined =>
+  readSetupReleaseRecord(input.configDirectory).kind === 'absent' &&
+  readEnrollmentClient(input.configDirectory).kind === 'absent'
+    ? `Setup found Stendar's database in ${input.stateDirectory}, and neither ${setupReleaseRecordPath(input.configDirectory)} nor ${enrollmentClientPath(input.configDirectory)} ties it to this install, so another build may have set it up. Move ${input.stateDirectory} aside, or restore the config directory that set it up, then run setup again.`
+    : undefined;
+
+const existingState = (input: {
+  readonly directory: string;
+  readonly configDirectory: string;
+}): ProfileState | { readonly kind: 'refused'; readonly message: string } => {
+  const refusal = unrecordedStateRefusal({
+    stateDirectory: input.directory,
+    configDirectory: input.configDirectory,
+  });
+  return refusal === undefined
+    ? { kind: 'existing', directory: input.directory }
+    : { kind: 'refused', message: refusal };
+};
+
 const profileStateDirectory = (input: {
   readonly current: string;
   readonly home: string;
+  readonly configDirectory: string;
   readonly wanted: RecordedInstallationProfile;
   readonly installed: boolean;
-}): ProfileState | Extract<StateProbe, { readonly kind: 'unreadable' }> => {
+}): ProfileState | { readonly kind: 'refused'; readonly message: string } => {
   const current = probeState(input.current);
-  if (current.kind === 'unreadable') return current;
-  if (current.kind === 'holds') return { kind: 'existing', directory: input.current };
+  if (current.kind === 'unreadable') return { kind: 'refused', message: current.message };
+  if (current.kind === 'holds') {
+    return existingState({ directory: input.current, configDirectory: input.configDirectory });
+  }
   const agentDirectory = agentComputerStateDirectory(input.home);
   if (input.wanted === 'agent-computer') {
     const agent = probeState(agentDirectory);
-    if (agent.kind === 'unreadable') return agent;
-    if (agent.kind === 'holds') return { kind: 'existing', directory: agentDirectory };
+    if (agent.kind === 'unreadable') return { kind: 'refused', message: agent.message };
+    if (agent.kind === 'holds') {
+      return existingState({ directory: agentDirectory, configDirectory: input.configDirectory });
+    }
   }
   if (input.installed) return { kind: 'new', directory: input.current };
   return input.wanted === 'agent-computer'
@@ -1641,12 +1669,18 @@ const stateOverrideVariable = 'STENDAR_LOCAL_RUNTIME_STATE_DIR';
 const recordSetupRelease = (
   runtime: IntegrationRuntime,
   layout: { readonly configDirectory: string; readonly stateDirectory: string },
-): string | undefined => {
+): { readonly code: number; readonly message: string } | undefined => {
+  const stopped = 'Setup stopped before it started the daemon.';
   const probed = probeState(layout.stateDirectory);
   if (probed.kind === 'unreadable') {
-    return `${probed.message} Setup stopped before it started the daemon.`;
+    return { code: integrationExitCodes.protocolError, message: `${probed.message} ${stopped}` };
   }
-  if (probed.kind === 'holds') return undefined;
+  if (probed.kind === 'holds') {
+    const refusal = unrecordedStateRefusal(layout);
+    return refusal === undefined
+      ? undefined
+      : { code: integrationExitCodes.rejection, message: `${refusal} ${stopped}` };
+  }
   const { stamp } = releaseSourceOf(runtime);
   try {
     writeSetupReleaseRecord(layout.configDirectory, {
@@ -1655,7 +1689,10 @@ const recordSetupRelease = (
     });
     return undefined;
   } catch (cause) {
-    return `The setup release record ${setupReleaseRecordPath(layout.configDirectory)} could not be written${errnoSuffix(cause)}. Setup stopped before it started the daemon.`;
+    return {
+      code: integrationExitCodes.protocolError,
+      message: `The setup release record ${setupReleaseRecordPath(layout.configDirectory)} could not be written${errnoSuffix(cause)}. ${stopped}`,
+    };
   }
 };
 
@@ -1740,10 +1777,11 @@ const chooseInstallProfile = (
     const state = profileStateDirectory({
       current: layout.stateDirectory,
       home: layout.homeDirectory,
+      configDirectory: layout.configDirectory,
       wanted,
       installed,
     });
-    if (state.kind === 'unreadable') {
+    if (state.kind === 'refused') {
       return { kind: 'refused', message: `${state.message} The install profile did not change.` };
     }
     const recorded = recordProfile({
