@@ -61,14 +61,48 @@ const failureText = (cause: unknown): string => {
 
 const maximumReportedCauses = 8;
 const systemErrorCodes: ReadonlySet<string> = new Set(Object.keys(constants.errno));
-const nodeResolverOrSqliteErrorCode = /^(?:ERR|EAI|SQLITE)_[A-Z_]{1,60}$/u;
+const NAME_RESOLUTION_ERROR_CODES = ['EAI_AGAIN', 'EAI_NODATA', 'EAI_NONAME'] as const;
+const MODULE_LOAD_ERROR_CODES = [
+  'ERR_DLOPEN_FAILED',
+  'ERR_INTERNAL_ASSERTION',
+  'ERR_INVALID_MODULE_SPECIFIER',
+  'ERR_INVALID_PACKAGE_CONFIG',
+  'ERR_INVALID_PACKAGE_TARGET',
+  'ERR_MODULE_NOT_FOUND',
+  'ERR_PACKAGE_IMPORT_NOT_DEFINED',
+  'ERR_PACKAGE_PATH_NOT_EXPORTED',
+  'ERR_REQUIRE_ESM',
+  'ERR_UNKNOWN_FILE_EXTENSION',
+  'ERR_UNSUPPORTED_DIR_IMPORT',
+] as const;
+const SQLITE_RESULT_CODES = [
+  'SQLITE_AUTH',
+  'SQLITE_BUSY',
+  'SQLITE_CANTOPEN',
+  'SQLITE_CONSTRAINT',
+  'SQLITE_CORRUPT',
+  'SQLITE_ERROR',
+  'SQLITE_FULL',
+  'SQLITE_IOERR',
+  'SQLITE_LOCKED',
+  'SQLITE_MISUSE',
+  'SQLITE_NOMEM',
+  'SQLITE_NOTADB',
+  'SQLITE_PERM',
+  'SQLITE_READONLY',
+] as const;
+const startupErrorCodes: ReadonlySet<string> = new Set([
+  ...NAME_RESOLUTION_ERROR_CODES,
+  ...MODULE_LOAD_ERROR_CODES,
+  ...SQLITE_RESULT_CODES,
+]);
 const stackHeaderName = /^[A-Za-z_$][\w$]*/u;
 const stackFrame = /^ {4}at \S/u;
 
 const reportedErrorCode = (error: Error): string | undefined => {
   const code = 'code' in error ? error.code : undefined;
   if (typeof code !== 'string') return undefined;
-  return systemErrorCodes.has(code) || nodeResolverOrSqliteErrorCode.test(code) ? code : undefined;
+  return systemErrorCodes.has(code) || startupErrorCodes.has(code) ? code : undefined;
 };
 
 const classifiedErrors = (
