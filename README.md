@@ -187,3 +187,4 @@ pnpm test
 ```
 
 [AGENTS.md](https://github.com/StendarCorp/Stendar/blob/main/AGENTS.md) holds the repository rules for people and coding agents.
+
