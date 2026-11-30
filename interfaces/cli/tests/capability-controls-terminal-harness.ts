@@ -49,6 +49,7 @@ const daemonAnswers: Readonly<Record<string, unknown>> = {
   'authority.control-change.read': {
     kind: 'visible',
     prompt: null,
+    sameTerms: null,
     request: {
       ...pendingRequest,
       proposal: {

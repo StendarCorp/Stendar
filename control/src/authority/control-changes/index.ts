@@ -492,17 +492,21 @@ export const controlChangeGrantTerms = (
   }
 };
 
-export interface ControlChangeSameTerms {
-  readonly active: readonly string[];
-  readonly pending: readonly ControlChangeRequestId[];
-}
+export const CONTROL_CHANGE_GRANT_REFUSED_WHILE_ACTIVE = {
+  create_standing_authorization: true,
+  grant_emergency_authority: true,
+  issue_credential: false,
+} as const satisfies Readonly<Record<ControlChangeGrantTerms['kind'], boolean>>;
 
 export const ControlChangeSameTermsWireSchema = z
   .object({
     active: z.array(z.string().min(1).max(256)),
     pending: z.array(z.string().min(1).max(256)),
+    refusesWhileActive: z.boolean(),
   })
   .strict();
+
+export type ControlChangeSameTerms = z.infer<typeof ControlChangeSameTermsWireSchema>;
 
 export type ControlChangeCredentialReceipt =
   | { readonly kind: 'unknown' }

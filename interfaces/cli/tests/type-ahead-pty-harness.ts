@@ -165,6 +165,7 @@ const connection: CuratedConnection = {
             proposal: proposals[prompt],
           },
           prompt: readPrompts[prompt],
+          sameTerms: null,
         };
       case 'authority.decision.begin':
         return {

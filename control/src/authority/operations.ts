@@ -454,7 +454,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
     read: {
       ...contractBase(
         'authority.control-change.read',
-        'Read a control-change request visible to the requester or assignee. The assignee prompt carries no decision challenge, so its challenge expiry is null. For a pending standing authorization, emergency grant or credential, the assignee also gets sameTerms: the active grants and the other pending requests with the same terms.',
+        'Read a control-change request visible to the requester or assignee. The assignee prompt carries no decision challenge, so its challenge expiry is null. For a pending standing authorization, emergency grant or credential, the assignee also gets sameTerms: the active grants and the other pending requests with the same terms, and whether Stendar refuses to accept the request while one of those grants is active.',
         requestIdSchema,
         z.union([
           z.object({ kind: z.literal('unknown') }).strict(),
@@ -1137,15 +1137,6 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
       return view;
     };
 
-    const publishedSameTerms = async (context: unknown, requestId: string) => {
-      const sameTerms = await Effect.runPromise(
-        dependencies.controlChanges.sameTerms(context, requestId),
-      );
-      return sameTerms === null
-        ? null
-        : { active: [...sameTerms.active], pending: [...sameTerms.pending] };
-    };
-
     const read = defineOperation({
       contract: contracts.read,
       handler: async (input, context) => {
@@ -1163,7 +1154,11 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
           prompt: assignee
             ? contract.renderReadPrompt(controlChangeReadPrompt(result.request))
             : null,
-          sameTerms: assignee ? await publishedSameTerms(context, input.requestId) : null,
+          sameTerms: assignee
+            ? await Effect.runPromise(
+                dependencies.controlChanges.sameTerms(context, input.requestId),
+              )
+            : null,
         };
       },
     });

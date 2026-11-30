@@ -470,7 +470,7 @@ describe('exchange lifecycle authority composition', () => {
     ]);
   }, 120_000);
 
-  it('reports to the assignee and not the requester each active grant and each other pending request with the terms of the request read, and whether Stendar refuses the request while such a grant is active', async () => {
+  it('reports to the assignee and not the requester each active grant and each other pending request with the terms of the request read, and whether Stendar refuses the request while such a grant is active, as acceptance then does', async () => {
     const layout = temporaryLayout();
     const daemon = await startInProcessDaemon({ layout, ...ordinary });
     const human = await authenticateHuman(daemon, 'global');
@@ -490,42 +490,50 @@ describe('exchange lifecycle authority composition', () => {
     await acceptAsHuman(daemon, human, 'emergency-first', resumeAuthority);
     const requestIdOf = (created: unknown) =>
       textField(recordOf(recordOf(created)?.output)?.request, 'id');
-    const credentialAgain = requestIdOf(
-      await createAsHuman(daemon, human, 'credential-again', credential),
-    );
+    const again = {
+      credential: await createAsHuman(daemon, human, 'credential-again', credential),
+      standing: await createAsAgent(daemon, agent.credentialSecret, 'standing-again', standing),
+      emergency: await createAsHuman(daemon, human, 'emergency-again', resumeAuthority),
+    };
     const credentialThird = requestIdOf(
       await createAsHuman(daemon, human, 'credential-third', credential),
     );
-    const standingAgain = requestIdOf(
-      await createAsAgent(daemon, agent.credentialSecret, 'standing-again', standing),
-    );
-    const emergencyAgain = requestIdOf(
-      await createAsHuman(daemon, human, 'emergency-again', resumeAuthority),
-    );
-    const assigneeRead = async (requestId: string) =>
-      recordOf(
-        recordOf(
-          await invokeOperation(
-            daemon,
-            human.privateKey,
-            human.session,
-            'authority.control-change.read',
-            { requestId },
-            `read-${requestId}`,
-          ),
-        )?.output,
-      )?.sameTerms;
+    const assigneeRead = (created: unknown) =>
+      invokeOperation(
+        daemon,
+        human.privateKey,
+        human.session,
+        'authority.control-change.read',
+        { requestId: requestIdOf(created) },
+        `read-${requestIdOf(created)}`,
+      );
+    const read = {
+      credential: await assigneeRead(again.credential),
+      standing: await assigneeRead(again.standing),
+      emergency: await assigneeRead(again.emergency),
+    };
+    const sameTermsOf = (visible: unknown) => recordOf(recordOf(visible)?.output)?.sameTerms;
     const reported = {
-      credential: await assigneeRead(credentialAgain),
-      standing: await assigneeRead(standingAgain),
-      emergency: await assigneeRead(emergencyAgain),
+      credential: sameTermsOf(read.credential),
+      standing: sameTermsOf(read.standing),
+      emergency: sameTermsOf(read.emergency),
     };
     const requesterRead = await invokeSecret(
       daemon,
       agent.credentialSecret,
       'authority.control-change.read',
-      { requestId: standingAgain },
+      { requestId: requestIdOf(again.standing) },
     );
+    const acceptedKind = async (label: string, visible: unknown) =>
+      recordOf(
+        recordOf(await decideControlChange(daemon, human, visible, 'accepted', `accept-${label}`))
+          ?.output,
+      )?.kind;
+    const accepted = {
+      credential: await acceptedKind('credential', read.credential),
+      standing: await acceptedKind('standing', read.standing),
+      emergency: await acceptedKind('emergency', read.emergency),
+    };
     await daemon.stop();
     const ids = (table: string) =>
       readRows(layout, `SELECT id FROM ${table} ORDER BY rowid`).map((row) => textField(row, 'id'));
@@ -545,6 +553,11 @@ describe('exchange lifecycle authority composition', () => {
     expect(requesterRead).toMatchObject({
       kind: 'normalized-result',
       output: { kind: 'visible', prompt: null, sameTerms: null },
+    });
+    expect(accepted).toStrictEqual({
+      credential: 'decided',
+      standing: 'action_stale',
+      emergency: 'action_stale',
     });
   }, 120_000);
 

@@ -3509,6 +3509,7 @@ describe('a create-and-accept command whose accept answer is lost while the acce
                   kind: 'visible',
                   request: requestRecord(String(input.requestId)),
                   prompt: null,
+                  sameTerms: null,
                 });
               case 'authority.control-change.credential-receipt': {
                 const id = String(input.requestId);
@@ -4449,6 +4450,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       assignment: { version: 1, assignedHumanId: 'human_test', humanAuthorityEpoch: 2 },
     },
     prompt: null,
+    sameTerms: null,
   };
   const assignedProposal = {
     kind: 'listed',

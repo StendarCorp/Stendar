@@ -1141,6 +1141,7 @@ const decideWorld = (
             },
           },
           prompt: null,
+          sameTerms: null,
         };
       case 'authority.decision.begin':
         return decisionBegun;

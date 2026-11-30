@@ -284,6 +284,7 @@ const answers = (operationId: string): unknown => {
         },
         prompt:
           site === 'emergency' ? { requestId, actor: { kind: 'human', id: 'human-2' } } : null,
+        sameTerms: null,
       };
     case 'authority.capability-controls.read':
       return {

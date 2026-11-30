@@ -172,6 +172,7 @@ const assignedIssuanceInvoke = (
           assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
         },
         prompt: null,
+        sameTerms: null,
       };
     }
     if (operationId === 'authority.decision.begin') {
@@ -590,6 +591,7 @@ describe('curated command presentation', () => {
             },
           },
           prompt: null,
+          sameTerms: null,
         };
       }
       if (operationId === 'authority.decision.begin') {
@@ -693,6 +695,7 @@ describe('curated command presentation', () => {
             assignment,
           },
           prompt: null,
+          sameTerms: null,
         };
       }
       if (operationId === 'authority.routing.retry') {
@@ -845,6 +848,7 @@ describe('curated command presentation', () => {
             },
           },
           prompt: null,
+          sameTerms: null,
         };
       }
       if (operationId === 'authority.decision.begin') {
@@ -949,6 +953,7 @@ describe('curated command presentation', () => {
           assignment: null,
         },
         prompt: null,
+        sameTerms: null,
       };
     });
     const result = runtime(connection(invoke));
@@ -1190,6 +1195,7 @@ describe('curated command presentation', () => {
             },
           },
           prompt: null,
+          sameTerms: null,
         };
       }
       if (operationId === 'authority.decision.begin') {
@@ -1802,6 +1808,7 @@ const assignedIssuanceRequest = {
     assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
   },
   prompt: null,
+  sameTerms: null,
 };
 
 const assignedIssuanceBegun = {

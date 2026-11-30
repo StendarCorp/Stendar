@@ -758,6 +758,7 @@ const decideValuation = async (
             },
           },
           prompt: null,
+          sameTerms: null,
         };
       case 'authority.decision.begin':
         return decisionBegun;

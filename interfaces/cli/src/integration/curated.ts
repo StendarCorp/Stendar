@@ -1657,7 +1657,7 @@ const confirmAcceptanceTerms = (
         requestId: input.requestId,
         proposal,
         readPrompt: input.readPrompt,
-        disclosures: sameTermsDisclosures(proposal.kind, input.sameTerms),
+        disclosures: sameTermsDisclosures(input.sameTerms),
       });
   }
 };
@@ -1683,14 +1683,13 @@ const requestsDecide = (
       output(runtime, opened);
       return resultExitCode(opened, successfulResultKinds);
     }
-    const read = sameTermsRead(visible.sameTerms);
+    const proposed = record(request.proposal);
+    const read = sameTermsRead(visible.sameTerms, text(proposed?.kind));
     if (read.kind === 'malformed') return malformed(runtime);
     const { sameTerms } = read;
-    const proposed = record(request.proposal);
     if (command.outcome === 'accepted') {
       const refused = refusedForActiveSameTerms(runtime, {
         requestId: command.requestId,
-        kind: text(proposed?.kind),
         sameTerms,
       });
       if (refused !== undefined) return refused;
@@ -1716,7 +1715,7 @@ const requestsDecide = (
         terminal: runtime.input,
         confirmedNoLimit: command.confirmedNoLimit,
         question: literal('Accept this standing authorization?'),
-        notices: sameTermsDisclosures('create_standing_authorization', sameTerms),
+        notices: sameTermsDisclosures(sameTerms),
       });
       if (interrupted.kind === 'unavailable') {
         return refuseRequestAcceptance(runtime, {
@@ -1775,11 +1774,10 @@ const requestsDecide = (
     }
     let decision: RequestDecision = { outcome: 'rejected' };
     if (command.outcome === 'accepted') {
-      const reread = sameTermsRead(record(refreshed)?.sameTerms);
+      const reread = sameTermsRead(record(refreshed)?.sameTerms, text(proposal?.kind));
       if (reread.kind === 'malformed') return malformed(runtime);
       const refused = refusedForActiveSameTerms(runtime, {
         requestId: command.requestId,
-        kind: text(proposal?.kind),
         sameTerms: reread.sameTerms,
       });
       if (refused !== undefined) return refused;

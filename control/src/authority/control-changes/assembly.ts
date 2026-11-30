@@ -35,6 +35,7 @@ import {
   CONTROL_CHANGE_REQUEST_LIFETIME_MILLISECONDS,
   ControlChangeCreateInputV2Schema,
   ControlChangeProposalV2Schema,
+  CONTROL_CHANGE_GRANT_REFUSED_WHILE_ACTIVE,
   categoryForControlChangeKindV2,
   controlChangeDisclosure,
   controlChangeDisclosureDigest,
@@ -1194,18 +1195,23 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
           return {
             kind: 'same-terms' as const,
             sameTerms: {
-              active: activeGrantsWithTerms(context, {
-                access: input.access,
-                readers: input.activeGrants,
-                terms,
-                now: time.now,
-              }),
-              pending: pendingRequestsWithTerms(context, {
-                store,
-                requestId: request.id,
-                terms,
-                now: time.now,
-              }),
+              active: [
+                ...activeGrantsWithTerms(context, {
+                  access: input.access,
+                  readers: input.activeGrants,
+                  terms,
+                  now: time.now,
+                }),
+              ],
+              pending: [
+                ...pendingRequestsWithTerms(context, {
+                  store,
+                  requestId: request.id,
+                  terms,
+                  now: time.now,
+                }),
+              ],
+              refusesWhileActive: CONTROL_CHANGE_GRANT_REFUSED_WHILE_ACTIVE[terms.kind],
             },
           };
         }),
