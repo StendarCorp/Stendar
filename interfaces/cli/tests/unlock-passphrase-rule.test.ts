@@ -16,6 +16,7 @@ import {
 } from '../src/integration/login-passphrase.js';
 import {
   promptedTerminal,
+  promptedTerminalTypingAhead,
   separateTerminal,
   StuckTerminal,
   TypedTerminal,
@@ -229,6 +230,50 @@ describe('the unlock passphrase terminal rule', () => {
     expect(terminal.output.text()).toBe(
       `${markerNotice}\nUnlock passphrase: \nConfirm unlock passphrase: \n`,
     );
+  });
+
+  it('with a marker set, discards an unlock passphrase typed before its prompt appeared and takes the one typed after', async () => {
+    const terminal = promptedTerminal([unlock]);
+    terminal.input.push(Buffer.from('typed-before-the-notice\r'));
+    const input = source({
+      stdin: terminal.input,
+      stderr: terminal.output.stream,
+      stdinIsTTY: true,
+      env: marked,
+    });
+    expect(valueOf(await read({ source: input.value, automation: false }))).toBe(unlock);
+    expect(terminal.output.text()).toBe(`${markerNotice}\n\r\u001b[KUnlock passphrase: \n`);
+  });
+
+  it('with a marker set, discards typing from before the confirm prompt and takes the unlock passphrase typed after it', async () => {
+    const terminal = promptedTerminalTypingAhead({
+      answers: [unlock, unlock],
+      beforeTheSecondPrompt: 'typed-before-the-confirm\r',
+    });
+    const input = source({
+      stdin: terminal.input,
+      stderr: terminal.output.stream,
+      stdinIsTTY: true,
+      env: marked,
+    });
+    expect(valueOf(await read({ source: input.value, automation: false, confirm: true }))).toBe(
+      unlock,
+    );
+    expect(terminal.output.text()).toBe(
+      `${markerNotice}\nUnlock passphrase: \n\r\u001b[KConfirm unlock passphrase: \n`,
+    );
+  });
+
+  it('without a marker, takes an unlock passphrase typed at the terminal before its prompt appeared', async () => {
+    const terminal = promptedTerminal(['never-read']);
+    terminal.input.push(Buffer.from(`${unlock}\r`));
+    const input = source({
+      stdin: terminal.input,
+      stderr: terminal.output.stream,
+      stdinIsTTY: true,
+    });
+    expect(valueOf(await read({ source: input.value, automation: false }))).toBe(unlock);
+    expect(terminal.output.text()).toBe('Unlock passphrase: \n');
   });
 
   it('shows the marker notice once in a command that reads the unlock and then the login passphrase at the terminal', async () => {

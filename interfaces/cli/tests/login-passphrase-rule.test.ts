@@ -6,6 +6,7 @@ import { consentRefusalText } from '../src/integration/consent-prompt.js';
 import {
   automationFlag,
   loginPassphraseReadLimit,
+  confirmLoginPassphrasePrompt,
   controllingTerminalFor,
   loginPassphrasePrompt,
   loginPassphraseRefusals,
@@ -21,6 +22,7 @@ import {
   cancelledAnswerText,
   PromptedTerminal,
   promptedTerminal,
+  promptedTerminalTypingAhead,
   separateTerminal,
   StuckTerminal,
   TypedTerminal,
@@ -413,6 +415,28 @@ describe('the login passphrase terminal rule', () => {
     ).toBe(passphrase);
     expect(terminal.output.text()).toBe(
       `${markerNotice}\nLogin passphrase: \nConfirm login passphrase: \n`,
+    );
+  });
+
+  it('with a marker set, discards typing from before the confirm prompt and takes the new login passphrase typed after it', async () => {
+    const terminal = promptedTerminalTypingAhead({
+      answers: [passphrase, passphrase],
+      beforeTheSecondPrompt: 'typed-before-the-confirm\r',
+    });
+    const input = source({
+      stdin: terminal.input,
+      stderr: terminal.output.stream,
+      stdinIsTTY: true,
+      env: marked,
+    });
+    expect(valueOf(await read({ source: input.value, automation: false, purpose: 'new' }))).toBe(
+      passphrase,
+    );
+    expect(
+      valueOf(await read({ source: input.value, automation: false, purpose: 'confirm-new' })),
+    ).toBe(passphrase);
+    expect(terminal.output.text()).toBe(
+      `${markerNotice}\n${loginPassphrasePrompt}\n\r\u001b[K${confirmLoginPassphrasePrompt}\n`,
     );
   });
 

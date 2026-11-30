@@ -173,10 +173,35 @@ export const terminalWritten = (onWrite: (chunk: string) => void = () => undefin
   return output;
 };
 
+const answeringItsPrompts =
+  (input: PromptedTerminal) =>
+  (chunk: string): void => {
+    if (!isAnswerEcho(chunk) && !chunk.endsWith('\n')) input.answerPrompt();
+  };
+
 export const promptedTerminal = (lines: readonly string[]) => {
   const input = new PromptedTerminal(lines);
+  const output = terminalWritten(answeringItsPrompts(input));
+  return { input, output };
+};
+
+export const promptedTerminalTypingAhead = (typing: {
+  readonly answers: readonly string[];
+  readonly beforeTheSecondPrompt: string;
+}) => {
+  const input = new PromptedTerminal(typing.answers);
+  const answering = answeringItsPrompts(input);
+  let endedLines = 0;
   const output = terminalWritten((chunk) => {
-    if (!isAnswerEcho(chunk) && !chunk.endsWith('\n')) input.answerPrompt();
+    if (chunk !== '\n') {
+      answering(chunk);
+      return;
+    }
+    endedLines += 1;
+    if (endedLines !== 1) return;
+    setImmediate(() => {
+      input.push(Buffer.from(typing.beforeTheSecondPrompt));
+    });
   });
   return { input, output };
 };
