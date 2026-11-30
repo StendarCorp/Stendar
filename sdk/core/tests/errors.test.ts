@@ -328,6 +328,19 @@ describe('sanitizeErrorText on secrets named by a header, a flag, an environment
       JSON.stringify({ kty: 'EC', crv: 'P-256', x: 'x0', y: 'y0', d: plantedSecret }),
     ],
     ['the private member of an inspected JSON web key', inspect({ kty: 'OKP', d: plantedSecret })],
+    [
+      'the private member of the second key in a JSON web key set',
+      JSON.stringify({
+        keys: [
+          { kty: 'EC', x: 'x0' },
+          { kty: 'RSA', n: 'n0', d: plantedSecret },
+        ],
+      }),
+    ],
+    [
+      'the private member of a JSON web key in escaped JSON',
+      JSON.stringify(JSON.stringify({ kty: 'OKP', crv: 'Ed25519', x: 'x0', d: plantedSecret })),
+    ],
     ['a GitHub token environment name', `GITHUB_TOKEN=${plantedSecret}`],
     ['an npm token environment name', `NPM_TOKEN=${plantedSecret}`],
     ['an AWS secret key environment name', `AWS_SECRET_ACCESS_KEY=${plantedSecret}`],
@@ -345,6 +358,21 @@ describe('sanitizeErrorText on keys that name no secret', () => {
 
     expect(sanitizeErrorText(text)).toBe(text);
   });
+
+  it('leaves the value of a public key or idempotency key environment name', () => {
+    const text = 'COINBASE_PUBLIC_KEY=pk-value ORDER_IDEMPOTENCY_KEY=idem-value';
+
+    expect(sanitizeErrorText(text)).toBe(text);
+  });
+
+  it('leaves members of an object beside a JSON web key that share names with its private members', () => {
+    const text = JSON.stringify({
+      key: { kty: 'EC', crv: 'P-256', x: 'x0', y: 'y0' },
+      page: { p: '2', q: 'search', d: 'day' },
+    });
+
+    expect(sanitizeErrorText(text)).toBe(text);
+  });
 });
 
 describe('isSensitiveContextKey', () => {
@@ -353,6 +381,13 @@ describe('isSensitiveContextKey', () => {
     expect(isSensitiveContextKey('x-api-key')).toBe(true);
     expect(isSensitiveContextKey('inputToken')).toBe(false);
     expect(isSensitiveContextKey('tokenMint')).toBe(false);
+  });
+
+  it('matches no public key or idempotency key environment name and still matches another key name', () => {
+    expect(isSensitiveContextKey('COINBASE_PUBLIC_KEY')).toBe(false);
+    expect(isSensitiveContextKey('PUBLIC_KEY')).toBe(false);
+    expect(isSensitiveContextKey('IDEMPOTENCY_KEY')).toBe(false);
+    expect(isSensitiveContextKey('COINBASE_SIGNING_KEY')).toBe(true);
   });
 });
 
