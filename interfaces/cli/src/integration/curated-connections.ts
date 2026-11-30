@@ -15,6 +15,7 @@ import {
   inputEndedMessage,
   readBounded,
   readOwnedProtectedLine,
+  stillArrivingMessage,
   type ProtectedLineResult,
   withProtectedTerminalPrompt,
   type SecretInputStream,
@@ -531,6 +532,8 @@ const unfinishedLineMessage = (
       return inputEndedMessage;
     case 'limit':
       return refusals.tooLong;
+    case 'still-arriving':
+      return stillArrivingMessage;
     case 'cancelled':
       return refusals.cancelled;
     case 'unreadable':

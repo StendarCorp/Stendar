@@ -301,6 +301,8 @@ export const askProtectedLine = (input: {
         return refusedLine('terminal-too-small');
       case 'limit':
         return refusedLine('answer-not-shown');
+      case 'still-arriving':
+        return refusedLine('input-still-arriving');
       case 'ended':
         return { kind: 'rejected', message: inputEndedMessage };
       case 'rejected':
