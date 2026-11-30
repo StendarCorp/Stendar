@@ -1,11 +1,33 @@
-import { connect, Socket } from 'node:net';
-import { connect as connectTls, createServer as createTlsServer } from 'node:tls';
-import { chmod, mkdtemp, mkdir, rm, stat } from 'node:fs/promises';
+import {
+  connect,
+  createServer as createNetServer,
+  Socket,
+  type Server as NetServer,
+} from 'node:net';
+import {
+  connect as connectTls,
+  createSecureContext,
+  createServer as createTlsServer,
+  type ConnectionOptions,
+} from 'node:tls';
+import {
+  chmod,
+  link,
+  lstat,
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { Effect } from 'effect';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   CeremonyMethodSchema,
   CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL,
@@ -19,12 +41,15 @@ import {
 import {
   createTlsLocalIpcClientProtocolListener,
   InsecureLocalIpcDirectory,
+  InsecureLocalIpcSocket,
   localIpcEndpoint,
   LocalIpcStartupOccupied,
   LocalIpcSocketOccupied,
   PeerAccountSelfTestFailed,
   type ClientProtocolAuthenticationRequest,
   type ClientProtocolListenerOptions,
+  type TlsLocalIpcClientProtocolListener,
+  type TlsLocalIpcClientProtocolListenerOptions,
 } from '../../src/adapters/client-protocol-listener.js';
 import {
   loadPeerUidReader,
@@ -53,6 +78,7 @@ import {
 } from '../fixtures/redesign/client-protocol-listener.js';
 import {
   createTlsListenerIdentity,
+  fetchOverLocalIpc,
   localIpcHost,
   pemCertificate,
   startTlsLocalIpcTestListener,
@@ -223,6 +249,9 @@ const rawSocketExchange = (socket: Socket) => {
 };
 
 const rawHttpExchange = (server: TlsLocalIpcTestListener) => rawSocketExchange(server.connect());
+
+const openPipes = (): number =>
+  process.getActiveResourcesInfo().filter((resource) => resource === 'PipeWrap').length;
 
 const rawTlsExchange = (socketPath: string) =>
   rawSocketExchange(
@@ -2440,6 +2469,89 @@ describe('client protocol listener', () => {
 });
 
 describe('installation-authenticated TLS local IPC listener', () => {
+  const withSocketPath = async <T>(operation: (socketPath: string) => Promise<T>): Promise<T> => {
+    const root = await mkdtemp(join(tmpdir(), 'stendar-ipc-path-'));
+    try {
+      return await operation(join(root, 'ipc', 'runtime.sock'));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  };
+
+  const listenAt = async (
+    socketPath: string,
+    options: Partial<TlsLocalIpcClientProtocolListenerOptions> = {},
+  ): Promise<TlsLocalIpcClientProtocolListener> =>
+    createTlsLocalIpcClientProtocolListener({
+      ...listenerTestOptions(),
+      socketPath,
+      secureContext: (await createTlsListenerIdentity()).secureContext,
+      ...options,
+    });
+
+  const refusalOf = (starting: Promise<TlsLocalIpcClientProtocolListener>): Promise<unknown> =>
+    starting.then(
+      async (listener) => {
+        await listener.close();
+        return undefined;
+      },
+      (cause: unknown) => cause,
+    );
+
+  const livenessStatusAt = async (socketPath: string): Promise<number> =>
+    (
+      await fetchOverLocalIpc(socketPath, '/stendar/v1/live', {
+        headers: { 'stendar-protocol-major': '1' },
+      })
+    ).status;
+
+  const listenOn = (server: NetServer, path: string): Promise<void> =>
+    new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(path, () => {
+        server.off('error', reject);
+        resolve();
+      });
+    });
+
+  const closeNetServer = (server: NetServer): Promise<void> =>
+    new Promise((resolve, reject) => {
+      server.close((cause) => {
+        if (cause) reject(cause);
+        else resolve();
+      });
+    });
+
+  const staleSocketAt = async (path: string, mode: number): Promise<void> => {
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    const holder = createNetServer();
+    await listenOn(holder, `${path}.holder`);
+    await link(`${path}.holder`, path);
+    await closeNetServer(holder);
+    await chmod(path, mode);
+  };
+
+  const startupLeaseName = (socketPath: string): string =>
+    `\0stendar-ipc-startup-${createHash('sha256').update(socketPath).digest('hex')}`;
+
+  const tlsHandshake = (
+    socketPath: string,
+    options: Pick<ConnectionOptions, 'maxVersion' | 'ALPNProtocols'>,
+  ): Promise<string | false | null> =>
+    new Promise((resolve, reject) => {
+      const socket = connectTls({
+        socket: connect(socketPath),
+        servername: localIpcHost,
+        rejectUnauthorized: false,
+        ...options,
+      });
+      socket.once('secureConnect', () => {
+        resolve(socket.alpnProtocol);
+        socket.destroy();
+      });
+      socket.once('error', reject);
+    });
+
   it('declares Unix sockets and Windows named pipes as the platform endpoints', () => {
     expect(
       localIpcEndpoint({
@@ -2530,6 +2642,191 @@ describe('installation-authenticated TLS local IPC listener', () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it.each([
+    ['owner', 0o700, 0o600],
+    ['owner-and-group', 0o750, 0o660],
+  ] as const)(
+    'creates a missing socket directory and its socket with only the permissions that %s access grants',
+    async (socketAccess, directoryMode, socketMode) => {
+      const previousUmask = process.umask(0o022);
+      try {
+        await withSocketPath(async (socketPath) => {
+          const listener = await listenAt(socketPath, { socketAccess });
+          try {
+            expect((await stat(dirname(socketPath))).mode & 0o777).toBe(directoryMode);
+            expect((await stat(socketPath)).mode & 0o777).toBe(socketMode);
+          } finally {
+            await listener.close();
+          }
+        });
+      } finally {
+        process.umask(previousUmask);
+      }
+    },
+  );
+
+  it('refuses a socket directory reached through a symbolic link', async () => {
+    await withSocketPath(async (socketPath) => {
+      const socketDirectory = dirname(socketPath);
+      const target = `${socketDirectory}-target`;
+      await mkdir(target, { mode: 0o700 });
+      await symlink(target, socketDirectory);
+      const refused = await refusalOf(listenAt(socketPath));
+      expect(refused).toBeInstanceOf(InsecureLocalIpcDirectory);
+      expect(refused).toMatchObject({ path: socketDirectory });
+    });
+  });
+
+  it('refuses a socket directory that another account owns, even when only its owner can enter it', async () => {
+    await withSocketPath(async (socketPath) => {
+      const ownUid = process.getuid?.() ?? 0;
+      const otherAccount = vi.spyOn(process, 'getuid').mockReturnValue(ownUid + 1);
+      try {
+        expect(await refusalOf(listenAt(socketPath))).toEqual(
+          new InsecureLocalIpcDirectory({ path: dirname(socketPath), mode: '0700' }),
+        );
+      } finally {
+        otherAccount.mockRestore();
+      }
+    });
+  });
+
+  it('refuses a socket directory when the system cannot report which account the listener runs as', async () => {
+    await withSocketPath(async (socketPath) => {
+      const getuid = process.getuid;
+      delete process.getuid;
+      try {
+        expect(await refusalOf(listenAt(socketPath))).toEqual(
+          new InsecureLocalIpcDirectory({ path: dirname(socketPath), mode: '0700' }),
+        );
+      } finally {
+        Reflect.set(process, 'getuid', getuid);
+      }
+    });
+  });
+
+  it('refuses a socket name too long for the file system on every attempt, binding nothing in the socket directory', async () => {
+    await withSocketPath(async (socketPath) => {
+      const socketDirectory = dirname(socketPath);
+      const longSocketPath = join(socketDirectory, 's'.repeat(300));
+      const refusals = [
+        await refusalOf(listenAt(longSocketPath)),
+        await refusalOf(listenAt(longSocketPath)),
+      ];
+      expect(refusals).toEqual([
+        matching.objectContaining({ code: 'ENAMETOOLONG' }),
+        matching.objectContaining({ code: 'ENAMETOOLONG' }),
+      ]);
+      await expect(readdir(socketDirectory)).resolves.toEqual([]);
+    });
+  });
+
+  it('refuses to replace a regular file at the socket path and leaves the file in place', async () => {
+    await withSocketPath(async (socketPath) => {
+      await mkdir(dirname(socketPath), { mode: 0o700 });
+      await writeFile(socketPath, 'not a socket', { mode: 0o600 });
+      expect(await refusalOf(listenAt(socketPath))).toEqual(
+        new InsecureLocalIpcSocket({ path: socketPath, mode: '0600' }),
+      );
+      await expect(readFile(socketPath, 'utf8')).resolves.toBe('not a socket');
+    });
+  });
+
+  it('refuses to replace a stale socket that other accounts can reach and leaves it in place', async () => {
+    await withSocketPath(async (socketPath) => {
+      await staleSocketAt(socketPath, 0o666);
+      expect(await refusalOf(listenAt(socketPath))).toEqual(
+        new InsecureLocalIpcSocket({ path: socketPath, mode: '0666' }),
+      );
+      expect((await lstat(socketPath)).isSocket()).toBe(true);
+    });
+  });
+
+  it('replaces a stale socket that no listener answers on and serves from its path', async () => {
+    await withSocketPath(async (socketPath) => {
+      await staleSocketAt(socketPath, 0o600);
+      const listener = await listenAt(socketPath);
+      try {
+        await expect(livenessStatusAt(socketPath)).resolves.toBe(200);
+      } finally {
+        await listener.close();
+      }
+    });
+  });
+
+  it('refuses a socket path that a running listener serves and leaves that listener reachable', async () => {
+    await withSocketPath(async (socketPath) => {
+      const running = await listenAt(socketPath);
+      try {
+        expect(await refusalOf(listenAt(socketPath))).toEqual(
+          new LocalIpcSocketOccupied({ path: socketPath }),
+        );
+        await expect(livenessStatusAt(socketPath)).resolves.toBe(200);
+      } finally {
+        await running.close();
+      }
+    });
+  });
+
+  it('refuses to start while another process holds the startup lease every listener takes for that socket path, and binds nothing', async () => {
+    await withSocketPath(async (socketPath) => {
+      const lease = createNetServer();
+      await listenOn(lease, startupLeaseName(socketPath));
+      try {
+        expect(await refusalOf(listenAt(socketPath))).toEqual(
+          new LocalIpcStartupOccupied({ path: socketPath }),
+        );
+        await expect(lstat(socketPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await closeNetServer(lease);
+      }
+      const listener = await listenAt(socketPath);
+      await listener.close();
+    });
+  });
+
+  it('releases the socket path, the startup lease and every server it opened when startup fails after binding', async () => {
+    await withSocketPath(async (socketPath) => {
+      const pipesBefore = openPipes();
+      const refused = await refusalOf(
+        listenAt(socketPath, {
+          peerUidReader: () => {
+            throw new PeerUidUnavailable({ reason: 'fixture' });
+          },
+        }),
+      );
+      expect(refused).toBeInstanceOf(PeerAccountSelfTestFailed);
+      await expect(lstat(socketPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect.poll(openPipes).toBe(pipesBefore);
+      const replacement = await listenAt(socketPath);
+      await replacement.close();
+    });
+  });
+
+  it('refuses a client that offers only TLS 1.2', async () => {
+    await withListener(listenerTestOptions(), async (server) => {
+      await expect(
+        tlsHandshake(server.socketPath, {
+          maxVersion: 'TLSv1.2',
+          ALPNProtocols: [CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL],
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION' });
+    });
+  });
+
+  it('refuses a client that offers only another application protocol', async () => {
+    await withListener(listenerTestOptions(), async (server) => {
+      await expect(
+        tlsHandshake(server.socketPath, { ALPNProtocols: ['http/1.1'] }),
+      ).rejects.toMatchObject({ code: 'ERR_SSL_TLSV1_ALERT_NO_APPLICATION_PROTOCOL' });
+      await expect(
+        tlsHandshake(server.socketPath, {
+          ALPNProtocols: ['http/1.1', CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL],
+        }),
+      ).resolves.toBe(CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL);
+    });
   });
 
   it('serves the installation certificate through the custody installation identity secure context', async () => {
@@ -3251,6 +3548,19 @@ describe('the connecting account on a system install', () => {
     ]);
   });
 
+  it('leaves only its listening socket open once the account check of its own test connection passes', async () => {
+    const pipesBefore = openPipes();
+    const listener = await startTlsLocalIpcTestListener({
+      ...listenerTestOptions(),
+      peerUidReader: loadPeerUidReader(),
+    });
+    try {
+      await expect.poll(openPipes).toBe(pipesBefore + 1);
+    } finally {
+      await listener.close();
+    }
+  });
+
   it('passes no account when the listener has no account check', async () => {
     const requests: ClientProtocolAuthenticationRequest[] = [];
     await withListener(
@@ -3275,7 +3585,11 @@ describe('the connecting account on a system install', () => {
           throw new PeerUidUnavailable({ reason: 'fixture' });
         },
       }),
-    ).rejects.toBeInstanceOf(PeerAccountSelfTestFailed);
+    ).rejects.toEqual(
+      new PeerAccountSelfTestFailed({
+        reason: 'the listener could not read the connecting account',
+      }),
+    );
   });
 
   it('refuses to start when the account check reads a different account for its own connection', async () => {
@@ -3284,7 +3598,36 @@ describe('the connecting account on a system install', () => {
         ...listenerTestOptions({ requestTimeoutMs: 200, maximumWaitMs: 50 }),
         peerUidReader: () => (process.getuid?.() ?? 0) + 1,
       }),
-    ).rejects.toBeInstanceOf(PeerAccountSelfTestFailed);
+    ).rejects.toEqual(
+      new PeerAccountSelfTestFailed({
+        reason: 'the listener did not see its own test connection in time',
+      }),
+    );
+  });
+
+  it('refuses to start with an account check when its own test connection cannot complete the TLS handshake', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'stendar-ipc-self-test-'));
+    try {
+      const refused = await createTlsLocalIpcClientProtocolListener({
+        ...listenerTestOptions(),
+        socketPath: join(root, 'ipc', 'runtime.sock'),
+        secureContext: createSecureContext({}),
+        peerUidReader: loadPeerUidReader(),
+      }).then(
+        async (listener) => {
+          await listener.close();
+          return undefined;
+        },
+        (cause: unknown) => cause,
+      );
+      expect(refused).toBeInstanceOf(PeerAccountSelfTestFailed);
+      expect(refused).toMatchObject({
+        reason: 'the listener could not connect to itself',
+        cause: matching.any(Error),
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('refuses to load an addon file that is not the account check', () => {
