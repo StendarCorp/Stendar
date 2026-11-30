@@ -533,7 +533,7 @@ const decideRequest = async (
     sessionId: harness.session.sessionId,
     use: { kind: 'method' as const, methodId: CHALLENGE_BEGIN_METHOD },
     payloadDigest: createHash('sha256').update(payload).digest('hex'),
-    requestId: `decision-${outcome}`,
+    requestId: `decision-${request.id}-${outcome}`,
     clientTimestamp: '2026-10-08T00:00:00.000Z',
   };
   const begun = await Effect.runPromise(
@@ -575,7 +575,11 @@ const decideRequest = async (
   );
 };
 
-const createStandingRequest = async (harness: Harness, standing: StandingAuthorizationDocument) => {
+const createStandingRequest = async (
+  harness: Harness,
+  standing: StandingAuthorizationDocument,
+  idempotencyKey = 'idem-standing',
+) => {
   const owner = createControlChangeOwner({
     resource: harness.resource,
     access: harness.access,
@@ -590,8 +594,8 @@ const createStandingRequest = async (harness: Harness, standing: StandingAuthori
     owner.create({
       principal: agentPrincipal('agent-1', standing.workspaceId),
       body: {
-        idempotencyKey: 'idem-standing',
-        callerRequestId: 'caller-standing',
+        idempotencyKey,
+        callerRequestId: `caller-${idempotencyKey}`,
         operationId: 'authority.control-change.create',
         operationContractDigest: 'ab'.repeat(32),
         proposal: { kind: 'create_standing_authorization', document: standing },
@@ -718,6 +722,26 @@ describe('standing authorization creation through control-change acceptance', ()
         [],
       );
       expect(await auditRows(harness)).toEqual(auditedBefore);
+    });
+  });
+
+  it('refuses to accept a second request for a standing authorization identical to an active one, leaving one grant and the second request pending', async () => {
+    await withDatabase(async (harness) => {
+      const standing = document();
+      const first = await createStandingRequest(harness, standing, 'idem-standing-1');
+      await decideRequest(harness, first, 'accepted');
+      const second = await createStandingRequest(harness, standing, 'idem-standing-2');
+      expect(second.id).not.toBe(first.id);
+
+      const decided = await decideRequest(harness, second, 'accepted');
+
+      expect(decided).toEqual({
+        kind: 'action_stale',
+        request: matching.objectContaining({ id: second.id, state: 'pending' }),
+      });
+      expect((await grantRows(harness)).map((row) => row.accepted_request_id)).toEqual([
+        first.id,
+      ]);
     });
   });
 

@@ -577,6 +577,29 @@ describe('authority emergency grants and stop authority', () => {
     });
   });
 
+  it('refuses to accept a second request for an emergency grant identical to an active one, leaving one grant and the second request pending', async () => {
+    await withDatabase(async (harness) => {
+      const { request: first } = await acceptEmergencyAuthority(
+        harness,
+        'idem-stop-1',
+        'stop',
+        connectorA,
+      );
+      const second = await requestEmergencyAuthority(harness, 'idem-stop-2', 'stop', connectorA);
+      expect(second.id).not.toBe(first.id);
+
+      const decided = await (await prepareAcceptance(harness, second))();
+
+      expect(decided).toStrictEqual({
+        kind: 'action_stale',
+        request: matching.objectContaining({ id: second.id, state: 'pending' }),
+      });
+      expect((await grants(harness)).map((grant) => grant.acceptedRequestId)).toStrictEqual([
+        first.id,
+      ]);
+    });
+  });
+
   it('gives no stop authority over a connector through a resume grant or a stop grant for another connector', async () => {
     await withDatabase(async (harness) => {
       await acceptEmergencyAuthority(harness, 'idem-resume', 'resume', globalScope);
