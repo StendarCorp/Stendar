@@ -1,5 +1,4 @@
 import { randomBytes } from 'node:crypto';
-import { once } from 'node:events';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import {
   createServer,
@@ -97,6 +96,9 @@ const serve = async (
     },
     ...overrides,
   });
+  await new Promise<void>((resolve) => {
+    listening.listen(0, '127.0.0.1', resolve);
+  });
   cleanups.push(async () => {
     listening.closeAllConnections();
     await new Promise<void>((resolve) => {
@@ -104,9 +106,6 @@ const serve = async (
     });
     await endpoint.close();
   });
-  const listeningReady = once(listening, 'listening');
-  listening.listen(0, '127.0.0.1');
-  await listeningReady;
   const { port } = listening.address() as AddressInfo;
   return {
     url: new URL(`http://127.0.0.1:${String(port)}${MCP_HTTP_PATH}`),
