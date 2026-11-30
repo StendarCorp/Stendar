@@ -2423,6 +2423,20 @@ describe('client protocol listener', () => {
       `GET /stendar/v1/live HTTP/1.1\r\nX-Fill: ${'a'.repeat(20_000)}\r\n\r\n`,
       'HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n',
     ],
+    [
+      'a request body chunk whose extension is over the chunk extension size limit',
+      [
+        'POST /stendar/v1/ceremonies HTTP/1.1',
+        `Host: ${localIpcHost}`,
+        'Content-Type: application/json',
+        'Stendar-Protocol-Major: 1',
+        'Transfer-Encoding: chunked',
+        '',
+        `1;${'a'.repeat(20_000)}`,
+        '',
+      ].join('\r\n'),
+      'HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\n\r\n',
+    ],
   ])(
     'answers %s with only the bare HTTP framing error and closes the connection',
     async (_case, request, answer) => {
@@ -4360,4 +4374,433 @@ describe('the connecting account on a system install', () => {
       PeerUidUnavailable,
     );
   });
+});
+
+describe('client protocol listener disconnect and close', () => {
+  const preSessionCeremony = JSON.stringify({
+    method: 'identity.authentication.begin',
+    payload: {},
+  });
+
+  const unauthenticatedCeremony = (server: TlsLocalIpcTestListener): Promise<Response> =>
+    server.fetch('/stendar/v1/ceremonies', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'stendar-protocol-major': '1' },
+      body: preSessionCeremony,
+    });
+
+  const signalled = () => {
+    let signal = (): void => undefined;
+    const happened = new Promise<void>((resolve) => {
+      signal = resolve;
+    });
+    return { happened, signal: () => signal() };
+  };
+
+  it('aborts the wait it is serving once the waiting client disconnects', async () => {
+    const dispatcher = createFixtureProtocolDispatcher();
+    const waitStarted = signalled();
+    const signals: AbortSignal[] = [];
+    await withListener(
+      listenerTestOptions({
+        invocationExecutionShape: dispatcher.invocationExecutionShape,
+        invoke: dispatcher.invoke,
+        wait: (request, _principal, signal) => {
+          signals.push(signal);
+          waitStarted.signal();
+          return new Promise((resolve) => {
+            signal.addEventListener('abort', () => {
+              resolve({
+                kind: 'record-unchanged',
+                record: request.record,
+                version: request.lastObservedVersion,
+                continuationAfterMs: 0,
+              });
+            });
+          });
+        },
+      }),
+      async (server) => {
+        const output = await acceptedRecord(server, {
+          requestId: 'request-abort-1',
+          idempotencyKey: 'intent-abort',
+        });
+        const controller = new AbortController();
+        const waiting = server.fetch('/stendar/v1/waits', {
+          method: 'POST',
+          headers: {
+            authorization: authorization('fixture-token'),
+            'content-type': 'application/json',
+            'stendar-protocol-major': '1',
+          },
+          body: JSON.stringify({
+            record: output.record,
+            lastObservedVersion: output.version,
+            durationMs: 1000,
+            requestId: 'request-abort-2',
+          }),
+          signal: controller.signal,
+        });
+        await waitStarted.happened;
+        expect(signals.map((signal) => signal.aborted)).toEqual([false]);
+        controller.abort();
+        await expect(waiting).rejects.toThrow();
+        await expect.poll(() => signals.map((signal) => signal.aborted)).toEqual([true]);
+      },
+    );
+  });
+
+  it('writes nothing more and keeps the connection usable when a handler fails in the same turn as its deadline answer', async () => {
+    const handlerDeadlineMs = 1100;
+    const handlerStarted = signalled();
+    await withListener(
+      listenerTestOptions({
+        requestTimeoutMs: 1000,
+        maximumWaitMs: 50,
+        handlerDeadlineMs,
+        ceremony: async () => {
+          const deadlinePassed = new Promise((resolve) => {
+            setTimeout(resolve, handlerDeadlineMs);
+          });
+          handlerStarted.signal();
+          await deadlinePassed;
+          throw new Error('the handler failed as its deadline passed');
+        },
+      }),
+      async (server) => {
+        const exchange = rawHttpExchange(server);
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          exchange.write(ceremonyRequest());
+          await handlerStarted.happened;
+          vi.advanceTimersByTime(handlerDeadlineMs);
+        } finally {
+          vi.useRealTimers();
+        }
+        await expect(exchange.statuses(1, 2000)).resolves.toEqual([503]);
+        exchange.write(
+          [
+            'GET /stendar/v1/live HTTP/1.1',
+            `Host: ${localIpcHost}`,
+            'Stendar-Protocol-Major: 1',
+            '',
+            '',
+          ].join('\r\n'),
+        );
+        await expect(exchange.statuses(2, 2000)).resolves.toEqual([503, 200]);
+        expect(exchange.text()).toContain('"code":"REQUEST_TIMEOUT"');
+        expect(exchange.text()).not.toContain('MALFORMED_RESPONSE');
+        exchange.close();
+      },
+    );
+  });
+
+  const stalledHeaders = `GET /stendar/v1/live HTTP/1.1\r\nHost: ${localIpcHost}\r\nX-Fill: `;
+  const stalledBody = [
+    'POST /stendar/v1/capabilities HTTP/1.1',
+    `Host: ${localIpcHost}`,
+    `Authorization: ${authorization('fixture-token')}`,
+    'Content-Type: application/json',
+    'Stendar-Protocol-Major: 1',
+    'Content-Length: 1000',
+    '',
+    '{',
+  ].join('\r\n');
+
+  it.each([
+    [
+      'headers stall past the request timeout as the first request on its connection',
+      0,
+      stalledHeaders,
+      'a',
+    ],
+    [
+      'headers stall past the request timeout after an answered request on the same connection',
+      1,
+      stalledHeaders,
+      'a',
+    ],
+    [
+      'body stalls past the request timeout while the listener waits to read it',
+      0,
+      stalledBody,
+      ' ',
+    ],
+  ] as const)(
+    'answers a request whose %s, with nothing in flight, with only a bare 408 and closes the connection',
+    async (_stall, answeredBefore, stalledRequest, trickled) => {
+      await withListener(
+        listenerTestOptions({ requestTimeoutMs: 500, maximumWaitMs: 50, handlerDeadlineMs: 1000 }),
+        async (server) => {
+          const exchange = rawHttpExchange(server);
+          exchange.write(
+            `GET /stendar/v1/live HTTP/1.1\r\nHost: ${localIpcHost}\r\nStendar-Protocol-Major: 1\r\n\r\n`.repeat(
+              answeredBefore,
+            ),
+          );
+          await expect(exchange.statuses(answeredBefore, 2000)).resolves.toEqual(
+            Array.from({ length: answeredBefore }, () => 200),
+          );
+          const answered = exchange.text();
+          exchange.write(stalledRequest);
+          const trickle = [50, 100, 150, 200, 250].map((afterMs) =>
+            setTimeout(() => {
+              exchange.write(trickled);
+            }, afterMs),
+          );
+          try {
+            await expect(exchange.closedWithin(2000)).resolves.toBeLessThan(2000);
+            expect(exchange.text().slice(answered.length)).toBe(
+              'HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n',
+            );
+          } finally {
+            for (const pending of trickle) clearTimeout(pending);
+            exchange.close();
+          }
+        },
+      );
+    },
+  );
+
+  it('closes a connection left idle after its last answer once the request timeout passes', async () => {
+    await withListener(
+      listenerTestOptions({ requestTimeoutMs: 500, maximumWaitMs: 50, handlerDeadlineMs: 1000 }),
+      async (server) => {
+        const exchange = rawHttpExchange(server);
+        try {
+          exchange.write(
+            `GET /stendar/v1/live HTTP/1.1\r\nHost: ${localIpcHost}\r\nStendar-Protocol-Major: 1\r\n\r\n`,
+          );
+          await expect(exchange.statuses(1, 2000)).resolves.toEqual([200]);
+          await expect(exchange.closedWithin(2500)).resolves.toBeLessThan(2500);
+        } finally {
+          exchange.close();
+        }
+      },
+    );
+  });
+
+  it('closes a closing connection as soon as its last answer is delivered, without waiting for the closing deadline', async () => {
+    const requestTimeoutMs = 1000;
+    const handlerReleased = signalled();
+    const { result: closedAfterClosingStartedMs } = await watchServerConnections(
+      async ({ firstClosedAt }) =>
+        withTlsClient(
+          {
+            requestTimeoutMs,
+            maximumWaitMs: 50,
+            handlerDeadlineMs: 60_000,
+            ceremony: async (request) => {
+              await handlerReleased.happened;
+              return { kind: 'ceremony-result', method: request.method, payload: {} };
+            },
+          },
+          async ({ socketPath }) => {
+            const closing = watchClosingStarts();
+            const exchange = rawTlsExchange(socketPath);
+            try {
+              const [[, stalledHeaders]] = stalledPipelinedRequests(localIpcHost);
+              exchange.write(ceremonyRequestTo(localIpcHost, []) + stalledHeaders);
+              await closing.started;
+              const closedAt = await firstClosedAt;
+              await expect(exchange.statuses(1, 0)).resolves.toEqual([503]);
+              return closedAt - closing.startedAt();
+            } finally {
+              closing.stop();
+              handlerReleased.signal();
+              exchange.close();
+            }
+          },
+        ),
+    );
+    expect(closedAfterClosingStartedMs).toBeLessThan(requestTimeoutMs / 2);
+  });
+
+  it('leaves no timer of its own pending once a closing connection has closed', async () => {
+    const handlerReleased = signalled();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { result: pendingTimers } = await watchServerConnections(async ({ firstClosedAt }) =>
+        withTlsClient(
+          {
+            requestTimeoutMs: 1000,
+            maximumWaitMs: 50,
+            handlerDeadlineMs: 60_000,
+            ceremony: async (request) => {
+              await handlerReleased.happened;
+              return { kind: 'ceremony-result', method: request.method, payload: {} };
+            },
+          },
+          async ({ socketPath }) => {
+            const exchange = rawTlsExchange(socketPath);
+            try {
+              const [[, stalledHeaders]] = stalledPipelinedRequests(localIpcHost);
+              exchange.write(ceremonyRequestTo(localIpcHost, []) + stalledHeaders);
+              await firstClosedAt;
+              return vi.getTimerCount();
+            } finally {
+              handlerReleased.signal();
+              exchange.close();
+            }
+          },
+        ),
+      );
+      expect(pendingTimers).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('answers a liveness request that arrives after its connection starts closing with a typed REQUEST_TIMEOUT instead of serving it', async () => {
+    const { statuses, text } = await answersReadAfterCompletingAStalledRequest({
+      pipelinedRequests: 40,
+      stalledRequest: `GET /stendar/v1/live HTTP/1.1\r\nHost: ${localIpcHost}\r\n`,
+      completion: 'Stendar-Protocol-Major: 1\r\n\r\n',
+      withServer: withTlsRawServer,
+    });
+    expect(statuses).toEqual([...Array.from({ length: 40 }, () => 200), 503]);
+    expect(text).toContain('"code":"REQUEST_TIMEOUT"');
+    expect(text).toContain('a later request on this connection stalled');
+  });
+
+  it('spends no rate allowance on a request it turns away because its connection is closing', async () => {
+    const maximumRequestsPerWindow = 40;
+    const laterLiveness: number[] = [];
+    const withServerThenLiveness: WithRawServer = async (overrides, operation) => {
+      await withTlsClient(overrides, async ({ socketPath }) => {
+        await operation(
+          () =>
+            connectTls({
+              socket: connect(socketPath),
+              servername: localIpcHost,
+              ALPNProtocols: [CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL],
+              rejectUnauthorized: false,
+            }),
+          ceremonyRequestTo(localIpcHost, []),
+        );
+        for (let request = 0; request < maximumRequestsPerWindow; request += 1) {
+          const response = await fetchOverLocalIpc(socketPath, '/stendar/v1/live', {
+            headers: { 'stendar-protocol-major': '1' },
+          });
+          laterLiveness.push(response.status);
+        }
+      });
+    };
+    const { statuses } = await answersReadAfterCompletingAStalledRequest({
+      pipelinedRequests: maximumRequestsPerWindow,
+      stalledRequest: `GET /stendar/v1/live HTTP/1.1\r\nHost: ${localIpcHost}\r\n`,
+      completion: 'Stendar-Protocol-Major: 1\r\n\r\n',
+      withServer: withServerThenLiveness,
+      overrides: { maximumRequestsPerWindow, rateLimitWindowMs: 60_000 },
+    });
+    expect(statuses).toEqual([...Array.from({ length: maximumRequestsPerWindow }, () => 200), 503]);
+    expect(laterLiveness).toEqual(Array.from({ length: maximumRequestsPerWindow }, () => 200));
+  });
+
+  it('lets an answer that completes within the shutdown bound reach its client before the listener closes', async () => {
+    const ceremonyStarted = signalled();
+    const ceremonyFinished = signalled();
+    const listener = await startTlsLocalIpcTestListener(
+      listenerTestOptions({
+        shutdownBoundMs: 500,
+        ceremony: async (request) => {
+          ceremonyStarted.signal();
+          await ceremonyFinished.happened;
+          return { kind: 'ceremony-result', method: request.method, payload: { finished: true } };
+        },
+      }),
+    );
+    const answer = unauthenticatedCeremony(listener);
+    await ceremonyStarted.happened;
+    const closing = listener.close();
+    ceremonyFinished.signal();
+    const response = await answer;
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      kind: 'ceremony-result',
+      method: 'identity.authentication.begin',
+      payload: { finished: true },
+    });
+    await expect(closing).resolves.toBeUndefined();
+  });
+
+  it('closes the connections still in use at once when the listener has no shutdown bound', async () => {
+    const ceremonyStarted = signalled();
+    const listener = await startTlsLocalIpcTestListener(
+      listenerTestOptions({
+        ceremony: async (request) => {
+          ceremonyStarted.signal();
+          await new Promise<void>(() => undefined);
+          return { kind: 'ceremony-result', method: request.method, payload: {} };
+        },
+      }),
+    );
+    const answer = unauthenticatedCeremony(listener).then(
+      () => 'answered',
+      () => 'cut',
+    );
+    await ceremonyStarted.happened;
+    await expect(
+      Promise.race([
+        listener.close().then(() => 'closed'),
+        new Promise((resolve) => {
+          setTimeout(resolve, 3000, 'still open');
+        }),
+      ]),
+    ).resolves.toBe('closed');
+    await expect(answer).resolves.toBe('cut');
+  });
+
+  it('leaves no timer of its own pending once a listener with a shutdown bound has closed', async () => {
+    const listener = await startTlsLocalIpcTestListener(
+      listenerTestOptions({ shutdownBoundMs: 60_000 }),
+    );
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await listener.close();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes the connections still in use once the shutdown bound passes', async () => {
+    const ceremonyStarted = signalled();
+    const listener = await startTlsLocalIpcTestListener(
+      listenerTestOptions({
+        shutdownBoundMs: 300,
+        ceremony: async (request) => {
+          ceremonyStarted.signal();
+          await new Promise<void>(() => undefined);
+          return { kind: 'ceremony-result', method: request.method, payload: {} };
+        },
+      }),
+    );
+    const answer = unauthenticatedCeremony(listener).then(
+      () => 'answered',
+      () => 'cut',
+    );
+    await ceremonyStarted.happened;
+    await expect(
+      Promise.race([
+        listener.close().then(() => 'closed'),
+        new Promise((resolve) => {
+          setTimeout(resolve, 3000, 'still open');
+        }),
+      ]),
+    ).resolves.toBe('closed');
+    await expect(answer).resolves.toBe('cut');
+  });
+
+  it.each([
+    ['without a shutdown bound', {}],
+    ['with a shutdown bound', { shutdownBoundMs: 100 }],
+  ] as const)(
+    'rejects a second close %s because the listener is no longer running',
+    async (_case, overrides) => {
+      const listener = await startTlsLocalIpcTestListener(listenerTestOptions(overrides));
+      await listener.close();
+      await expect(listener.close()).rejects.toMatchObject({ code: 'ERR_SERVER_NOT_RUNNING' });
+    },
+  );
 });
