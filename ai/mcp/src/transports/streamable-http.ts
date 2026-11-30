@@ -11,7 +11,7 @@ import { createMCPServer, type MCPServerConfig } from '../server.js';
 
 export const MCP_HTTP_PATH = AGENT_REMOTE_MCP_PATH;
 export const MAXIMUM_BODY_BYTES = 1_048_576;
-const DEFAULT_MAX_TOOL_INPUT_ELEMENTS = 16_384;
+export const DEFAULT_MAX_TOOL_INPUT_ELEMENTS = 16_384;
 export const MAXIMUM_CONCURRENT_REQUESTS = 16;
 export const MAXIMUM_SUBSCRIPTION_STREAMS = 4;
 export const FAILURE_LIMIT = 10;

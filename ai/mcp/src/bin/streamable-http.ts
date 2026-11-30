@@ -18,6 +18,7 @@ import { remoteTokenChecker } from '../remote-token.js';
 import { cloudflareAccessLock, tailscaleLoginLock, type SecondLock } from '../second-lock.js';
 import {
   createHttpEndpoint,
+  DEFAULT_MAX_TOOL_INPUT_ELEMENTS,
   MCP_HTTP_PATH,
   type HttpRefusal,
 } from '../transports/streamable-http.js';
@@ -186,6 +187,15 @@ function main(): void {
       parseAllowedHost(value) ??
       fail(`--allowed-host ${value} is not a host name, such as agent.example.com.`),
   );
+
+  if (
+    maxToolInputElements !== undefined &&
+    maxToolInputElements > DEFAULT_MAX_TOOL_INPUT_ELEMENTS
+  ) {
+    logger.warn(
+      '--max-tool-input-elements is above the default. A higher limit lets one request use more memory and can make the server stop responding.',
+    );
+  }
 
   const logRefusal = oncePerMinute((line) => {
     logger.warn(line);

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { agentRemoteTokenDigest, formatAgentRemoteTokenRecord } from '@stendar/control/lifecycle';
 import { afterEach, describe, expect, it } from 'vitest';
+import { queryWithInputElements } from '../fixtures/query-with-input-elements.js';
 
 const builtHttpEntry = fileURLToPath(new URL('../../dist/bin/streamable-http.js', import.meta.url));
 const roots: string[] = [];
@@ -66,6 +67,7 @@ const listening = async (args: readonly string[], env: NodeJS.ProcessEnv) => {
   });
   return {
     url,
+    startupStderr: stderr,
     stop: async (): Promise<string> => {
       const exited = new Promise((resolve) => {
         child.once('exit', resolve);
@@ -125,7 +127,7 @@ describe('stendar-mcp-http binary', () => {
     expect(malformed.stderr).toContain('--allowed-host agent.example.com:443 is not a host name');
   });
 
-  it.each(['0', '-1', '1.5', 'Infinity', '9007199254740992'])(
+  it.each(['0', '-1', '1.5', '0x10', 'Infinity', '9007199254740992'])(
     'refuses %s as a tool input element limit',
     (value) => {
       const result = run(['--credential', 'test-agent', `--max-tool-input-elements=${value}`]);
@@ -136,41 +138,51 @@ describe('stendar-mcp-http binary', () => {
   );
 
   it.each([
-    { setting: 'default', args: [], limit: 16_384 },
-    { setting: 'overridden', args: ['--max-tool-input-elements', '16385'], limit: 16_385 },
-  ])('enforces the $setting tool input element limit', async ({ args, limit }) => {
-    const env = emptyInstallation();
-    const token = `stendar_mcp_${randomBytes(32).toString('base64url')}`;
-    writeRemoteToken(env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR, token);
-    const server = await listening(['--listen', '127.0.0.1:0', ...args], env);
-    const client = new Client({ name: 'http-launcher-test', version: '0.0.0' });
-    const transport = new StreamableHTTPClientTransport(new URL(server.url), {
-      requestInit: { headers: { authorization: `Bearer ${token}` } },
-    });
-
-    try {
-      await client.connect(transport);
-      const queryWithInputElements = (elements: number) =>
-        client.callTool({
-          name: 'stendar_query',
-          arguments: {
-            kind: 'action.list',
-            arguments: { samples: Array.from({ length: elements - 3 }, () => null) },
-          },
-        });
-
-      await expect(queryWithInputElements(limit)).resolves.toMatchObject({
-        isError: true,
-        structuredContent: { error: { code: 'credential_file_invalid', reason: 'missing' } },
+    { setting: 'implicit default', args: [], limit: 16_384, warns: false },
+    {
+      setting: 'explicit default',
+      args: ['--max-tool-input-elements=16384'],
+      limit: 16_384,
+      warns: false,
+    },
+    { setting: 'lowered', args: ['--max-tool-input-elements=16383'], limit: 16_383, warns: false },
+    { setting: 'raised', args: ['--max-tool-input-elements', '16385'], limit: 16_385, warns: true },
+  ])(
+    'enforces the $setting tool input element limit and warns only above the default',
+    async ({ args, limit, warns }) => {
+      const env = emptyInstallation();
+      const token = `stendar_mcp_${randomBytes(32).toString('base64url')}`;
+      writeRemoteToken(env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR, token);
+      const server = await listening(['--listen', '127.0.0.1:0', ...args], env);
+      const client = new Client({ name: 'http-launcher-test', version: '0.0.0' });
+      const transport = new StreamableHTTPClientTransport(new URL(server.url), {
+        requestInit: { headers: { authorization: `Bearer ${token}` } },
       });
-      const rejected = await queryWithInputElements(limit + 1);
-      expect(rejected.isError).toBe(true);
-      expect(rejected).not.toHaveProperty('structuredContent');
-    } finally {
-      server.kill();
-      await client.close();
-    }
-  });
+
+      try {
+        if (warns) {
+          expect(server.startupStderr).toContain('--max-tool-input-elements is above the default');
+          expect(server.startupStderr).toContain(
+            'A higher limit lets one request use more memory and can make the server stop responding.',
+          );
+        } else {
+          expect(server.startupStderr).not.toContain('--max-tool-input-elements');
+        }
+
+        await client.connect(transport);
+        await expect(client.callTool(queryWithInputElements(limit))).resolves.toMatchObject({
+          isError: true,
+          structuredContent: { error: { code: 'credential_file_invalid', reason: 'missing' } },
+        });
+        const rejected = await client.callTool(queryWithInputElements(limit + 1));
+        expect(rejected.isError).toBe(true);
+        expect(rejected).not.toHaveProperty('structuredContent');
+      } finally {
+        server.kill();
+        await client.close();
+      }
+    },
+  );
 
   it('refuses two second locks at once', () => {
     const both = run([

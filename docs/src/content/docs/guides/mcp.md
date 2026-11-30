@@ -176,7 +176,7 @@ An expired or revoked credential returns `AUTHENTICATION_REJECTED` with `stendar
 
 An agent that runs on a hosted platform cannot start a stdio server on your machine. For it, `stendar install` also links `stendar-mcp-http`, which serves the same tools over MCP Streamable HTTP. It listens on `127.0.0.1:7341` by default. Stendar runs no tunnel and hosts nothing. You put your own tunnel in front of it, such as Cloudflare Tunnel or Tailscale Serve, and that tunnel decides who on the network can reach the port. The [remote agents guide](/guides/remote-agents/) walks through both tunnels, what a stolen token can do, and every way to turn the endpoint off.
 
-By default, a Streamable HTTP tool call can have up to 16,384 object members and array items combined across its arguments, including nested values. A call over the limit returns a tool error before Stendar runs the tool. To change the limit, add `--max-tool-input-elements <count>` to `stendar-mcp-http`. Use a positive decimal integer up to `9007199254740991`. A higher limit lets each call use more server resources.
+By default, a Streamable HTTP tool call can have up to 16,384 object members and array items combined across its arguments, including nested values. A call over the limit returns a tool error before Stendar runs the tool. To change the limit, add `--max-tool-input-elements <count>` to `stendar-mcp-http`. Use a positive decimal integer up to `9007199254740991`. Above the default, the server warns on stderr at startup. A higher limit lets one request use more memory and can make the server stop responding.
 
 Give each remote agent its own name:
 

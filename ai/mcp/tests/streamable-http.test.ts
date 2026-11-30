@@ -25,6 +25,7 @@ import {
   MCP_HTTP_PATH,
   type HttpEndpointOptions,
 } from '../src/transports/streamable-http.js';
+import { queryWithInputElements } from './fixtures/query-with-input-elements.js';
 
 const credentialName = parseCredentialName('grok-bot');
 if (credentialName === undefined) throw new Error('test credential name is invalid');
@@ -128,15 +129,6 @@ const callCapabilities = async (url: URL, token: string | undefined) =>
   (await connectClient(url, token)).callTool({ name: 'stendar_capabilities', arguments: {} });
 
 const toolInputLimit = 16_384;
-
-const queryWithInputElements = (client: Client, elements: number) =>
-  client.callTool({
-    name: 'stendar_query',
-    arguments: {
-      kind: 'action.list',
-      arguments: { samples: Array.from({ length: elements - 3 }, () => null) },
-    },
-  });
 
 const post = (
   url: URL,
@@ -462,11 +454,11 @@ describe('stendar-mcp-http endpoint', () => {
     const { url } = await serve(env);
     const client = await connectClient(url, token);
 
-    await expect(queryWithInputElements(client, toolInputLimit)).resolves.toMatchObject(
+    await expect(client.callTool(queryWithInputElements(toolInputLimit))).resolves.toMatchObject(
       reachedTools,
     );
 
-    const rejected = await queryWithInputElements(client, toolInputLimit + 1);
+    const rejected = await client.callTool(queryWithInputElements(toolInputLimit + 1));
     expect(rejected.isError).toBe(true);
     expect(rejected).not.toHaveProperty('structuredContent');
   });
@@ -478,7 +470,7 @@ describe('stendar-mcp-http endpoint', () => {
     const { url } = await serve(env);
     const client = await connectClient(url, token);
 
-    const rejected = await queryWithInputElements(client, toolInputLimit + 1);
+    const rejected = await client.callTool(queryWithInputElements(toolInputLimit + 1));
     expect(rejected.isError).toBe(true);
     expect(rejected).not.toHaveProperty('structuredContent');
 
