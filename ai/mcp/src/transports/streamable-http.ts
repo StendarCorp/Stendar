@@ -11,7 +11,7 @@ import { createMCPServer, type MCPServerConfig } from '../server.js';
 
 export const MCP_HTTP_PATH = AGENT_REMOTE_MCP_PATH;
 export const MAXIMUM_BODY_BYTES = 1_048_576;
-const MAX_TOOL_INPUT_ELEMENTS = 16_384;
+const DEFAULT_MAX_TOOL_INPUT_ELEMENTS = 16_384;
 export const MAXIMUM_CONCURRENT_REQUESTS = 16;
 export const MAXIMUM_SUBSCRIPTION_STREAMS = 4;
 export const FAILURE_LIMIT = 10;
@@ -35,6 +35,7 @@ export type HttpRefusal =
 
 export interface HttpEndpointOptions {
   readonly serverConfig: Omit<MCPServerConfig, 'maxToolInputElements'>;
+  readonly maxToolInputElements?: number;
   readonly checkBearer: (token: string | undefined) => Promise<BearerCheck>;
   readonly secondLock?: SecondLock;
   readonly listeningPort: () => number | undefined;
@@ -222,9 +223,9 @@ const sendWebResponse = async (
 export function createHttpEndpoint(options: HttpEndpointOptions): HttpEndpoint {
   const now = options.now ?? Date.now;
   const throttle = failureThrottle(now);
+  const maxToolInputElements = options.maxToolInputElements ?? DEFAULT_MAX_TOOL_INPUT_ELEMENTS;
   const handler = createMcpHandler(
-    () =>
-      createMCPServer({ ...options.serverConfig, maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS }),
+    () => createMCPServer({ ...options.serverConfig, maxToolInputElements }),
     {
       maxSubscriptions: MAXIMUM_SUBSCRIPTION_STREAMS,
       ...(options.onError === undefined ? {} : { onerror: options.onError }),

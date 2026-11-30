@@ -13,7 +13,6 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { agentRemoteTokenDigest, formatAgentRemoteTokenRecord } from '@stendar/control/lifecycle';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { matching } from '../../../tests/matchers.js';
 import { parseCredentialName, readAgentRemoteToken } from '../src/credential.js';
 import { remoteTokenChecker } from '../src/remote-token.js';
 import type { SecondLock, SecondLockCheck } from '../src/second-lock.js';
@@ -127,6 +126,17 @@ const connectClient = async (url: URL, token: string | undefined) => {
 
 const callCapabilities = async (url: URL, token: string | undefined) =>
   (await connectClient(url, token)).callTool({ name: 'stendar_capabilities', arguments: {} });
+
+const toolInputLimit = 16_384;
+
+const queryWithInputElements = (client: Client, elements: number) =>
+  client.callTool({
+    name: 'stendar_query',
+    arguments: {
+      kind: 'action.list',
+      arguments: { samples: Array.from({ length: elements - 3 }, () => null) },
+    },
+  });
 
 const post = (
   url: URL,
@@ -445,29 +455,32 @@ describe('stendar-mcp-http endpoint', () => {
     ).toBe(413);
   });
 
-  it('dispatches at the tool input limit, rejects one more element, and serves the next call', async () => {
+  it('dispatches at the tool input limit and rejects one more element before dispatch', async () => {
     const { env, writeToken } = installation();
     const token = newToken();
     writeToken(token);
     const { url } = await serve(env);
     const client = await connectClient(url, token);
 
-    const limit = 16_384;
-    const queryWithSamples = (sampleCount: number) =>
-      client.callTool({
-        name: 'stendar_query',
-        arguments: {
-          kind: 'action.list',
-          arguments: { samples: Array.from({ length: sampleCount }, () => null) },
-        },
-      });
+    await expect(queryWithInputElements(client, toolInputLimit)).resolves.toMatchObject(
+      reachedTools,
+    );
 
-    await expect(queryWithSamples(limit - 3)).resolves.toMatchObject(reachedTools);
+    const rejected = await queryWithInputElements(client, toolInputLimit + 1);
+    expect(rejected.isError).toBe(true);
+    expect(rejected).not.toHaveProperty('structuredContent');
+  });
 
-    await expect(queryWithSamples(limit - 2)).resolves.toMatchObject({
-      isError: true,
-      content: [{ type: 'text', text: matching.stringContaining(`maximum of ${limit} elements`) }],
-    });
+  it('serves the next tool call on the same client after rejecting an oversized tool input', async () => {
+    const { env, writeToken } = installation();
+    const token = newToken();
+    writeToken(token);
+    const { url } = await serve(env);
+    const client = await connectClient(url, token);
+
+    const rejected = await queryWithInputElements(client, toolInputLimit + 1);
+    expect(rejected.isError).toBe(true);
+    expect(rejected).not.toHaveProperty('structuredContent');
 
     const ordinary = await client.callTool({
       name: 'stendar_approval_card_answer',

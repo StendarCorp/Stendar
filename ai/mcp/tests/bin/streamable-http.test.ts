@@ -1,8 +1,10 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { agentRemoteTokenDigest, formatAgentRemoteTokenRecord } from '@stendar/control/lifecycle';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -121,6 +123,53 @@ describe('stendar-mcp-http binary', () => {
 
     expect(malformed.status).toBe(2);
     expect(malformed.stderr).toContain('--allowed-host agent.example.com:443 is not a host name');
+  });
+
+  it.each(['0', '-1', '1.5', 'Infinity', '9007199254740992'])(
+    'refuses %s as a tool input element limit',
+    (value) => {
+      const result = run(['--credential', 'test-agent', `--max-tool-input-elements=${value}`]);
+
+      expect(result.stderr).toContain('--max-tool-input-elements must be a positive safe integer');
+      expect(result.status).toBe(2);
+    },
+  );
+
+  it.each([
+    { setting: 'default', args: [], limit: 16_384 },
+    { setting: 'overridden', args: ['--max-tool-input-elements', '16385'], limit: 16_385 },
+  ])('enforces the $setting tool input element limit', async ({ args, limit }) => {
+    const env = emptyInstallation();
+    const token = `stendar_mcp_${randomBytes(32).toString('base64url')}`;
+    writeRemoteToken(env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR, token);
+    const server = await listening(['--listen', '127.0.0.1:0', ...args], env);
+    const client = new Client({ name: 'http-launcher-test', version: '0.0.0' });
+    const transport = new StreamableHTTPClientTransport(new URL(server.url), {
+      requestInit: { headers: { authorization: `Bearer ${token}` } },
+    });
+
+    try {
+      await client.connect(transport);
+      const queryWithInputElements = (elements: number) =>
+        client.callTool({
+          name: 'stendar_query',
+          arguments: {
+            kind: 'action.list',
+            arguments: { samples: Array.from({ length: elements - 3 }, () => null) },
+          },
+        });
+
+      await expect(queryWithInputElements(limit)).resolves.toMatchObject({
+        isError: true,
+        structuredContent: { error: { code: 'credential_file_invalid', reason: 'missing' } },
+      });
+      const rejected = await queryWithInputElements(limit + 1);
+      expect(rejected.isError).toBe(true);
+      expect(rejected).not.toHaveProperty('structuredContent');
+    } finally {
+      server.kill();
+      await client.close();
+    }
   });
 
   it('refuses two second locks at once', () => {
