@@ -149,10 +149,19 @@ export interface LogRedactor {
   readonly value: (value: unknown) => unknown;
 }
 
-const distinctKey = (key: string, taken: Set<string>): string => {
-  let candidate = key;
-  for (let copy = 2; taken.has(candidate); copy += 1) candidate = `${key} (${copy})`;
-  taken.add(candidate);
+const distinctKey = (key: string, nextCopy: Map<string, number>): string => {
+  let copy = nextCopy.get(key);
+  if (copy === undefined) {
+    nextCopy.set(key, 2);
+    return key;
+  }
+  let candidate = `${key} (${copy})`;
+  while (nextCopy.has(candidate)) {
+    copy += 1;
+    candidate = `${key} (${copy})`;
+  }
+  nextCopy.set(key, copy + 1);
+  nextCopy.set(candidate, 2);
   return candidate;
 };
 
@@ -182,7 +191,7 @@ export const logRedactor = (pathPlaceholders: readonly PathPlaceholder[] = []): 
       }
       visiting.add(value);
       const holder: ContextKeyHolder = 'kty' in value ? 'json-web-key' : 'plain';
-      const keys = new Set<string>();
+      const nextCopy = new Map<string, number>();
       const sanitized = Object.fromEntries(
         Object.entries(
           value instanceof Error
@@ -195,7 +204,7 @@ export const logRedactor = (pathPlaceholders: readonly PathPlaceholder[] = []): 
               }
             : value,
         ).map(([key, entryValue]) => [
-          distinctKey(redactText(key), keys),
+          distinctKey(redactText(key), nextCopy),
           isSensitiveContextKey(key, holder) ? REDACTED_VALUE : redactValue(entryValue, visiting),
         ]),
       );
