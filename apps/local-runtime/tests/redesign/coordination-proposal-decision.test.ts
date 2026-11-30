@@ -39,6 +39,7 @@ import { makePlanStorage } from '@stendar/control/coordination/plan-storage';
 import { makeProposalAcceptance } from '@stendar/control/coordination/proposal-acceptance';
 import {
   makeProposalDecision,
+  type ProposalDecisionPrecondition,
   type ProposalDecisionPrograms,
 } from '@stendar/control/coordination/proposal-decision';
 import { createIdentityOwner } from '@stendar/control/identity/assembly';
@@ -639,6 +640,36 @@ const markTrustedTimeBehind = async (harness: DecisionHarness) => {
   harness.financial.readings.monotonicMilliseconds = monotonicMilliseconds + 1_000;
 };
 
+const openChallenges = async (harness: DecisionHarness): Promise<number> => {
+  const ephemeral = await Effect.runPromise(harness.sessions.readEphemeralState());
+  if (ephemeral.kind !== 'ephemeral') throw new Error(`expected ephemeral state ${ephemeral.kind}`);
+  return ephemeral.challengeCount;
+};
+
+type RefusedPrecondition = Exclude<ProposalDecisionPrecondition['kind'], 'ready'>;
+
+interface PreconditionRefusal {
+  readonly refuse: (harness: DecisionHarness) => Promise<unknown>;
+  readonly choice: DecisionChoice;
+}
+
+const preconditionRefusals: Readonly<Record<RefusedPrecondition, PreconditionRefusal>> = {
+  action_stale: {
+    refuse: () => Promise.resolve(undefined),
+    choice: { expectedActionVersion: 2 },
+  },
+  assignment_stale: {
+    refuse: () => Promise.resolve(undefined),
+    choice: { expectedAssignmentVersion: 2 },
+  },
+  emergency_stop: { refuse: stopAgentSelf, choice: {} },
+  policy_denied: {
+    refuse: (harness) =>
+      acceptPolicyDocument(harness, venueAccountRule('deny-venue-account', 'deny')),
+    choice: {},
+  },
+};
+
 const expectUndecided = async (harness: DecisionHarness, action: ActionRow) => {
   expect(await decisionRows(harness)).toStrictEqual([]);
   expect(await decisionAudits(harness)).toStrictEqual([]);
@@ -1223,4 +1254,38 @@ describe('proposal decision atomicity', () => {
       });
     },
   );
+});
+
+describe('proposal decision challenge accounting', () => {
+  it.each(Object.entries(preconditionRefusals))(
+    'spends the decision challenge of a decision refused with %s, leaving no open challenge',
+    async (kind, { refuse, choice }) => {
+      await withDecisions(async (harness) => {
+        const { action } = await routedProposal(harness);
+        const signed = await challengeFor(harness, action);
+        await refuse(harness);
+
+        const result = await decide(harness, action, signed, choice);
+
+        expect(result.kind).toBe(kind);
+        expect(await openChallenges(harness)).toBe(0);
+        await expectUndecided(harness, action);
+      });
+    },
+  );
+
+  it('begins an eleventh decision challenge after ten decisions that policy refused, because a refusal holds no challenge open', async () => {
+    await withDecisions(async (harness) => {
+      const { action } = await routedProposal(harness);
+      await acceptPolicyDocument(harness, venueAccountRule('deny-venue-account', 'deny'));
+      for (let refused = 0; refused < 10; refused += 1) {
+        const signed = await challengeFor(harness, action);
+        expect(await decide(harness, action, signed)).toMatchObject({ kind: 'policy_denied' });
+      }
+
+      const begun = await beginFor(harness, action, harness.human);
+
+      expect(begun).toMatchObject({ kind: 'begun' });
+    });
+  });
 });
