@@ -351,6 +351,7 @@ const controlChangeOwner = (harness: Harness) =>
 
 const decisionOwner = (harness: Harness, acceptanceAppliers: ControlChangeAcceptanceAppliers) =>
   createDecisionOwner({
+    activeGrants: noActiveGrants,
     resource: harness.resource,
     sessions: harness.sessions,
     access: harness.access,

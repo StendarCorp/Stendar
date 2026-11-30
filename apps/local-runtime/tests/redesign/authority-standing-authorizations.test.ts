@@ -98,7 +98,10 @@ import {
   openSqliteProductDatabase,
   type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
-import { m3AcceptanceAppliers } from '../../src/exchange-lifecycle/assembly.js';
+import {
+  controlChangeActiveGrantReaders,
+  m3AcceptanceAppliers,
+} from '../../src/exchange-lifecycle/assembly.js';
 import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
 import { noActiveGrants } from './control-change-no-active-grants.js';
@@ -512,6 +515,7 @@ const decideRequest = async (
   outcome: 'accepted' | 'rejected',
 ) => {
   const decisions = createDecisionOwner({
+    activeGrants: controlChangeActiveGrantReaders,
     resource: harness.resource,
     sessions: harness.sessions,
     access: harness.access,

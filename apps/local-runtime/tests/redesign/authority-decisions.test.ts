@@ -332,6 +332,7 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
           scopes: ['books.read', 'books.write'],
         });
         const decisions = createDecisionOwner({
+          activeGrants: noActiveGrants,
           resource,
           sessions,
           access,

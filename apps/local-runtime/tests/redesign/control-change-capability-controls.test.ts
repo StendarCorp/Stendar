@@ -405,6 +405,7 @@ const m5Wiring = (harness: Harness): DecisionWiring => ({
 
 const decisionOwner = (harness: Harness, wiring: DecisionWiring = m5Wiring(harness)) =>
   createDecisionOwner({
+    activeGrants: noActiveGrants,
     resource: harness.resource,
     sessions: harness.sessions,
     access: harness.access,

@@ -1089,6 +1089,25 @@ const pendingRequestsWithTerms = <Proposal extends ControlChangeProposalV2>(
     });
 };
 
+export const activeGrantsRefusingAcceptance = (
+  context: TransactionContext,
+  input: {
+    readonly access: AuthorityPersistenceAccess;
+    readonly activeGrants: ControlChangeActiveGrantReaders;
+    readonly request: Pick<ControlChangeRequestV2, 'requester' | 'proposal'>;
+    readonly now: number;
+  },
+): readonly string[] => {
+  const terms = controlChangeGrantTerms(input.request);
+  if (terms === null || !CONTROL_CHANGE_GRANT_REFUSED_WHILE_ACTIVE[terms.kind]) return [];
+  return activeGrantsWithTerms(context, {
+    access: input.access,
+    readers: input.activeGrants,
+    terms,
+    now: input.now,
+  });
+};
+
 interface ControlChangeOwnerInput {
   readonly resource: ProductDatabaseResource;
   readonly access: AuthorityPersistenceAccess;

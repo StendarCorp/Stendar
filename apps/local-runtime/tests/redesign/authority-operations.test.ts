@@ -443,6 +443,7 @@ const withOperations = async <A>(
           scopes: ['books.read', 'books.write'],
         });
         const decisions = createDecisionOwner({
+          activeGrants: noActiveGrants,
           resource,
           sessions,
           access,

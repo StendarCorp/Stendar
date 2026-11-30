@@ -361,6 +361,7 @@ const requestPolicyChange = async (
 
 const acceptWithPolicyApplier = async (harness: Harness, request: ControlChangeRequestV2) => {
   const decisions = createDecisionOwner({
+    activeGrants: noActiveGrants,
     resource: harness.resource,
     sessions: harness.sessions,
     access: harness.access,

@@ -1511,6 +1511,7 @@ export const productionDaemon = (
       appendAudit: append,
       acceptanceAppliers: m5AcceptanceAppliers(append),
       decisionBaselines: m5DecisionBaselines,
+      activeGrants: controlChangeActiveGrantReaders,
     });
     const authority = createAuthorityOwner({ resource, access });
     const authorityComposition = makeAuthorityOperationComposition({

@@ -355,6 +355,7 @@ const decisionOwner = (
   } = {},
 ) =>
   createDecisionOwner({
+    activeGrants: noActiveGrants,
     resource: harness.resource,
     sessions: harness.sessions,
     access: harness.access,

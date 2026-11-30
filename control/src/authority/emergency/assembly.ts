@@ -997,16 +997,6 @@ export const applyAcceptedEmergencyAuthority = (
   const { request } = input;
   if (request.requester.kind !== 'human') throw new EmergencyAuthorityGrantRejected();
   const { capability, scope } = request.proposal;
-  if (
-    activeEmergencyGrantsWithTerms(context, {
-      access: input.access,
-      holderHumanId: request.requester.id,
-      capability,
-      scope,
-    }).length > 0
-  ) {
-    throw new EmergencyAuthorityGrantRejected();
-  }
   const id = emergencyGrantId(`emg_${randomBytes(16).toString('hex')}`);
   const scopeKey = emergencyScopeKey(scope);
   input.access.execute(

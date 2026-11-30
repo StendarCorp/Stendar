@@ -348,14 +348,7 @@ export const applyAcceptedStandingAuthorization = (
 ): void => {
   const { access, request } = input;
   const document = request.proposal.document;
-  if (
-    document.workspaceId !== request.workspaceId ||
-    activeStandingAuthorizationsWithDocument(context, {
-      access,
-      document,
-      now: Date.parse(input.recordedAt),
-    }).length > 0
-  ) {
+  if (document.workspaceId !== request.workspaceId) {
     throw new ControlChangeAcceptanceRejected();
   }
   const id = standingAuthorizationId(`sta_${randomBytes(16).toString('hex')}`);

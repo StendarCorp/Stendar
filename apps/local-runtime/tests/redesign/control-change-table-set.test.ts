@@ -250,6 +250,7 @@ const withV2Tables = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
           appendAudit: append,
         });
         const decisions = createDecisionOwner({
+          activeGrants: noActiveGrants,
           resource,
           sessions,
           access,

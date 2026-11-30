@@ -156,6 +156,7 @@ await Effect.runPromise(
         scopes: ['books.read', 'books.write'],
       });
       const decisions = createDecisionOwner({
+        activeGrants: noActiveGrants,
         resource,
         sessions,
         access,
