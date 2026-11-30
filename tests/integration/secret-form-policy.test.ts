@@ -60,6 +60,14 @@ describe('integration: one table in the core package holds the secret forms', ()
     expect(result.status, result.output).toBe(0);
   });
 
+  it('accepts product source that matches a clock time of digit groups', () => {
+    const result = lintFixture(
+      'control/src',
+      'export const clock = /^[0-9]{2}:[0-9]{2}:[0-9]{2}$/u;',
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+
   it('accepts a test that states a secret form as evidence', () => {
     const result = lintFixture(
       'control/tests',

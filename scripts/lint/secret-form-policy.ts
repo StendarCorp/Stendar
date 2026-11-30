@@ -8,7 +8,8 @@ const secretFormMarkers = {
   stendarSecret: /stendar_(?:\(\?:)?(?:credential|agent|automation|mcp)[_|]/iu,
   recoveryCode: recoveryCodeAlphabet,
   compactRecoveryCode: recoveryCodeAlphabet,
-  telegramBotToken: /\{5,16\}:/u,
+  telegramBotToken:
+    /(?:\[0-9\]|\\d)(?:\{\d+(?:,\d*)?\}|[+*])?:(?:\[[^\]]*(?:A-Z|a-z|\\w)[^\]]*\]|\\w)\{\d/u,
 } as const satisfies Readonly<Record<SecretFormName, RegExp>>;
 
 const markedForms = Object.entries(secretFormMarkers);
