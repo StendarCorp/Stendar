@@ -690,7 +690,13 @@ describe('daemon failure line', () => {
       logger,
       coded(
         'ECONNRESET',
-        coded('SQLITE_BUSY', coded('ERR_MODULE_NOT_FOUND', coded('QWERTYUIOPASDFGHJKLZXCVBNM'))),
+        coded(
+          'SQLITE_CANTOPEN',
+          coded(
+            'ERR_MODULE_NOT_FOUND',
+            coded('ERR_UNLISTED_STARTUP_CODE', coded('QWERTYUIOPASDFGHJKLZXCVBNM')),
+          ),
+        ),
       ),
     );
 
@@ -699,12 +705,14 @@ describe('daemon failure line', () => {
       context: {
         errors: [
           { error: 'Error', code: 'ECONNRESET' },
-          { error: 'Error', code: 'SQLITE_BUSY' },
+          { error: 'Error', code: 'SQLITE_CANTOPEN' },
           { error: 'Error', code: 'ERR_MODULE_NOT_FOUND' },
+          { error: 'Error' },
           { error: 'Error' },
         ],
       },
     });
+    expect(line).not.toContain('ERR_UNLISTED_STARTUP_CODE');
     expect(line).not.toContain('QWERTYUIOPASDFGHJKLZXCVBNM');
   });
 });
