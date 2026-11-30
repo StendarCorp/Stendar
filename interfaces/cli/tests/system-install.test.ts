@@ -22,6 +22,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   readDaemonRunRecord,
   readProcessStartTime,
+  recordEncryptedFileCustody,
   writeDaemonRunRecord,
 } from '@stendar/client-protocol/installation';
 import cliPackage from '../package.json' with { type: 'json' };
@@ -37,6 +38,7 @@ import {
 import {
   daemonExitWaitMs,
   startCollectingStartupFailure,
+  type SpawnDaemon,
 } from '../src/integration/daemon-launch.js';
 import { integrationExitCodes } from '../src/integration/execute.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
@@ -56,6 +58,7 @@ import {
   systemSetupFinishedMessage,
   type SystemHost,
   type SystemPaths,
+  type UnlockSourceChoice,
 } from '../src/integration/system-install.js';
 import { adviceWords } from './advised-commands.js';
 import { promptedTerminal } from './passphrase-terminal-harness.js';
@@ -1057,22 +1060,33 @@ describe('the unlock source that setup prepares', () => {
     expect(existsSync(system.paths.encryptedCredentialDirectory)).toBe(false);
   });
 
-  it('removes a key left by an earlier setup that never made custody when the person now chooses the passphrase', async () => {
-    const system = installedSystem();
-    sealUnlockKey(system);
+  it.each([
+    ['a passphrase at each start', 'passphrase'],
+    ['unattended start', 'unattended'],
+  ] as const)(
+    'refuses before it asks, names the sealed unlock key and keeps it unchanged, when setup would choose %s and no custody record claims that key',
+    async (_choice, source) => {
+      const system = installedSystem();
+      sealUnlockKey(system);
+      const sealed = path.join(system.paths.encryptedCredentialDirectory, 'stendar.unlock-key');
+      writeFileSync(sealed, 'sealed by an earlier setup');
+      const choice = chosen(source);
 
-    const plan = await Effect.runPromise(
-      prepareSetupUnlock(system.host, {
-        requested: 'passphrase',
-        choose: chosen('passphrase').choose,
-      }),
-    );
+      const plan = await Effect.runPromise(
+        prepareSetupUnlock(system.host, { requested: undefined, choose: choice.choose }),
+      );
 
-    expect(plan).toEqual({ source: 'passphrase' });
-    expect(
-      existsSync(path.join(system.paths.encryptedCredentialDirectory, 'stendar.unlock-key')),
-    ).toBe(false);
-  });
+      expect(plan).toMatchObject({
+        reason: 'unlock-key-unclaimed',
+        message: matching.stringContaining(
+          `Setup found the sealed unlock key ${sealed}, and no custody record ${path.join(system.paths.configDirectory, 'custody.json')} claims it.`,
+        ),
+      });
+      expect(choice.asked()).toBe(0);
+      expect(readFileSync(sealed, 'utf8')).toBe('sealed by an earlier setup');
+      expect(system.calls.some((call) => call.startsWith('systemd-creds encrypt'))).toBe(false);
+    },
+  );
 
   it('seals nothing when the person chooses the passphrase at each start', async () => {
     const system = installedSystem();
@@ -1171,20 +1185,7 @@ const setupDaemonChild = async (onSigterm: string) => {
   return { child, pid, startTimeTicks, sigtermReceived };
 };
 
-const setUpSystem = (
-  system: FakeSystem,
-  daemon: { readonly child: ChildProcess; readonly pid: number; readonly startTimeTicks: string },
-  recordRun: (stateDirectory: string) => void = (stateDirectory) => {
-    writeDaemonRunRecord(stateDirectory, {
-      version: 'daemon-process.v1',
-      boot: { kind: 'unknown' },
-      pid: daemon.pid,
-      startTimeTicks: daemon.startTimeTicks,
-      startedAt: '2026-11-15T06:00:00.000Z',
-      end: { kind: 'started' },
-    });
-  },
-) => {
+const systemSetupRuntime = (system: FakeSystem, spawnSetupDaemon?: SpawnDaemon) => {
   let stderr = '';
   const runtime = resolveIntegrationRuntime({
     stdin: Readable.from([]) as SecretInputStream,
@@ -1205,8 +1206,28 @@ const setUpSystem = (
     setExitCode: () => undefined,
     host: facts(),
     systemHost: system.host,
-    spawnSetupDaemon: () => Effect.succeed(startCollectingStartupFailure(daemon.child)),
+    ...(spawnSetupDaemon === undefined ? {} : { spawnSetupDaemon }),
   });
+  return { runtime, stderr: () => stderr };
+};
+
+const setUpSystem = (
+  system: FakeSystem,
+  daemon: { readonly child: ChildProcess; readonly pid: number; readonly startTimeTicks: string },
+  recordRun: (stateDirectory: string) => void = (stateDirectory) => {
+    writeDaemonRunRecord(stateDirectory, {
+      version: 'daemon-process.v1',
+      boot: { kind: 'unknown' },
+      pid: daemon.pid,
+      startTimeTicks: daemon.startTimeTicks,
+      startedAt: '2026-11-15T06:00:00.000Z',
+      end: { kind: 'started' },
+    });
+  },
+) => {
+  const { runtime, stderr } = systemSetupRuntime(system, () =>
+    Effect.succeed(startCollectingStartupFailure(daemon.child)),
+  );
   const finished = Effect.runPromise(
     executeSystemSetup(
       runtime,
@@ -1225,7 +1246,7 @@ const setUpSystem = (
       { requested: 'passphrase', choose: Effect.succeed('passphrase') },
     ),
   );
-  return { finished, stderr: () => stderr };
+  return { finished, stderr };
 };
 
 const serviceTurnedOn = (system: FakeSystem): string[] =>
@@ -1306,5 +1327,47 @@ describe('sudo stendar setup --system once the setup ceremony finishes', () => {
     expect(serviceTurnedOn(system)).toEqual([]);
     expect(daemon.child.exitCode).toBeNull();
     expect(setup.stderr()).toContain(`could not read the daemon run record ${record}`);
+  });
+});
+
+describe('the unlock key that a system setup seals', () => {
+  const unattended: UnlockSourceChoice = {
+    requested: 'unattended',
+    choose: Effect.succeed('unattended'),
+  };
+  const sealedKey = (system: FakeSystem): string =>
+    path.join(system.paths.encryptedCredentialDirectory, 'stendar.unlock-key');
+
+  it('is removed again when the setup ends before any custody record claims it', async () => {
+    const system = installedSystem();
+    const { runtime } = systemSetupRuntime(system);
+
+    const code = await Effect.runPromise(
+      executeSystemSetup(runtime, () => Effect.succeed(integrationExitCodes.rejection), unattended),
+    );
+
+    expect(code).toBe(integrationExitCodes.rejection);
+    expect(system.calls.some((call) => call.startsWith('systemd-creds encrypt'))).toBe(true);
+    expect(existsSync(sealedKey(system))).toBe(false);
+  });
+
+  it('stays once a custody record claims it, even when the setup then fails', async () => {
+    const system = installedSystem();
+    const { runtime } = systemSetupRuntime(system);
+
+    const code = await Effect.runPromise(
+      executeSystemSetup(
+        runtime,
+        () =>
+          Effect.sync(() => {
+            recordEncryptedFileCustody(system.paths.configDirectory);
+            return integrationExitCodes.rejection;
+          }),
+        unattended,
+      ),
+    );
+
+    expect(code).toBe(integrationExitCodes.rejection);
+    expect(existsSync(sealedKey(system))).toBe(true);
   });
 });
