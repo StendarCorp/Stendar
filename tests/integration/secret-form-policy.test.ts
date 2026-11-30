@@ -29,6 +29,14 @@ describe('integration: one table in the core package holds the secret forms', ()
       'a Telegram bot token shape',
       "export const shape = new RegExp('[0-9]{5,16}:[A-Za-z0-9_-]{30}', 'u');",
     ],
+    [
+      'a Telegram bot token shape with other digit bounds',
+      'export const shape = /\\d{8,10}:[\\w-]{35}/u;',
+    ],
+    [
+      'a Telegram bot token shape with an unbounded bot id',
+      "export const shape = new RegExp('[0-9]+:[A-Za-z0-9_-]{35}', 'u');",
+    ],
   ])('rejects %s in product source', (_name, source) => {
     const result = lintFixture('control/src', source);
     expect(result.status, result.output).toBe(1);
@@ -36,18 +44,27 @@ describe('integration: one table in the core package holds the secret forms', ()
     expect(result.output).toContain('@stendar/core/secret-forms');
   });
 
-  it('accepts product source that reads the forms from the table and a test that states one as evidence', () => {
-    const product = lintFixture(
+  it('accepts product source that reads the forms from the table', () => {
+    const result = lintFixture(
       'control/src',
       "import { SECRET_FORMS } from '@stendar/core/secret-forms';\nexport const leaks = (text: string) => SECRET_FORMS.privateKey.test(text);",
     );
-    const test = lintFixture(
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('accepts product source that checks a whole bot token holds only URL path characters', () => {
+    const result = lintFixture(
+      'control/src',
+      'export const pathSafe = (token: string) => /^[0-9]+:[A-Za-z0-9_-]+$/u.test(token);',
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('accepts a test that states a secret form as evidence', () => {
+    const result = lintFixture(
       'control/tests',
       'export const leaked = (text: string) => /PRIVATE KEY|stendar_mcp_/u.test(text);',
     );
-    expect({ product: product.status, test: test.status }, product.output + test.output).toEqual({
-      product: 0,
-      test: 0,
-    });
+    expect(result.status, result.output).toBe(0);
   });
 });
