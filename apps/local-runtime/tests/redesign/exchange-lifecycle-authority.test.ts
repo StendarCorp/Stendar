@@ -470,7 +470,7 @@ describe('exchange lifecycle authority composition', () => {
     ]);
   }, 120_000);
 
-  it('reports to the assignee and not the requester each active grant and each other pending request with the terms of the request read', async () => {
+  it('reports to the assignee and not the requester each active grant and each other pending request with the terms of the request read, and whether Stendar refuses the request while such a grant is active', async () => {
     const layout = temporaryLayout();
     const daemon = await startInProcessDaemon({ layout, ...ordinary });
     const human = await authenticateHuman(daemon, 'global');
@@ -534,9 +534,13 @@ describe('exchange lifecycle authority composition', () => {
 
     expect([standingGrants.length, emergencyGrants.length]).toStrictEqual([1, 1]);
     expect(reported).toStrictEqual({
-      credential: { active: [agent.credentialId], pending: [credentialThird] },
-      standing: { active: standingGrants, pending: [] },
-      emergency: { active: emergencyGrants, pending: [] },
+      credential: {
+        active: [agent.credentialId],
+        pending: [credentialThird],
+        refusesWhileActive: false,
+      },
+      standing: { active: standingGrants, pending: [], refusesWhileActive: true },
+      emergency: { active: emergencyGrants, pending: [], refusesWhileActive: true },
     });
     expect(requesterRead).toMatchObject({
       kind: 'normalized-result',

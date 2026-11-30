@@ -1298,7 +1298,11 @@ describe('stendar requests decide permission interrupt for a standing authorizat
 
   it('names each other pending request with the same terms just above the prompt and says only one of them can be accepted', async () => {
     const pendingRequest = `ccr_${'d'.repeat(32)}`;
-    const decided = decideWorld(grantDocument, { active: [], pending: [pendingRequest] });
+    const decided = decideWorld(grantDocument, {
+      active: [],
+      pending: [pendingRequest],
+      refusesWhileActive: true,
+    });
     const result = await decideRun(decided.client, { input: terminalAnswering('yes') });
 
     expect(result.exitCode).toBe(0);
@@ -1309,7 +1313,11 @@ describe('stendar requests decide permission interrupt for a standing authorizat
   });
 
   it('refuses before the interrupt and decides nothing when an active standing authorization already has its terms', async () => {
-    const decided = decideWorld(grantDocument, { active: [grantId], pending: [] });
+    const decided = decideWorld(grantDocument, {
+      active: [grantId],
+      pending: [],
+      refusesWhileActive: true,
+    });
     const result = await decideRun(decided.client, { input: terminalAnswering('yes') });
 
     expect(result.exitCode).toBe(2);
