@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { inspect } from 'node:util';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -296,6 +296,41 @@ describe('sanitizeErrorText on values longer than one token', () => {
     ['a value in escaped JSON', String.raw`body {\"apiKey\":\"esc-planted\"}`, 'esc-planted'],
   ])('removes %s', (_name, line, planted) => {
     expect(sanitizeErrorText(line)).not.toContain(planted);
+  });
+});
+
+const plantedSecret = randomBytes(24).toString('base64url');
+const quotedArgument = (argument: string): string => inspect(['node', 'stendar', argument]);
+
+describe('sanitizeErrorText on secrets named by a header, a flag, an environment name or a key member', () => {
+  it.each([
+    ['a key that a single quote directly precedes', `failed 'api_key=${plantedSecret}'`],
+    ['a key that a double quote directly precedes', `failed "api_key=${plantedSecret}"`],
+    ['a flag assignment in an inspected argument list', quotedArgument(`--token=${plantedSecret}`)],
+    ['a password flag assignment', `spawn stendar --password=${plantedSecret} now`],
+    ['a passphrase flag and its next argument', `spawn stendar --passphrase ${plantedSecret} now`],
+    [
+      'a passphrase flag and its next element in an inspected argument list',
+      inspect(['stendar', '--passphrase', plantedSecret]),
+    ],
+    ['a cookie after another cookie', `Cookie: theme=dark; session=${plantedSecret}`],
+    ['a set-cookie value', `set-cookie: session=${plantedSecret}; Path=/; HttpOnly`],
+    ['a Coinbase legacy key header', `CB-ACCESS-KEY: ${plantedSecret}`],
+    ['a Coinbase legacy signature header', `CB-ACCESS-SIGN: ${plantedSecret}`],
+    ['the plural tokens key', JSON.stringify({ tokens: [plantedSecret] })],
+    [
+      'the private member of a JSON web key',
+      JSON.stringify({ kty: 'EC', crv: 'P-256', x: 'x0', y: 'y0', d: plantedSecret }),
+    ],
+    ['the private member of an inspected JSON web key', inspect({ kty: 'OKP', d: plantedSecret })],
+    ['a GitHub token environment name', `GITHUB_TOKEN=${plantedSecret}`],
+    ['an npm token environment name', `NPM_TOKEN=${plantedSecret}`],
+    ['an AWS secret key environment name', `AWS_SECRET_ACCESS_KEY=${plantedSecret}`],
+    ['an apiToken key', `apiToken: '${plantedSecret}'`],
+    ['an AWS security token header', `x-amz-security-token: ${plantedSecret}`],
+    ['a proxy authorization header', `Proxy-Authorization: Basic ${plantedSecret}`],
+  ])('removes %s', (_name, line) => {
+    expect(sanitizeErrorText(line)).not.toContain(plantedSecret);
   });
 });
 
