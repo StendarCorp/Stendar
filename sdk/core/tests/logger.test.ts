@@ -578,6 +578,48 @@ describe('ConsoleLogger path placeholders', () => {
   });
 });
 
+describe('logRedactor on Windows and file URL spellings of a directory', () => {
+  const redactor = logRedactor([
+    { prefix: 'C:\\Users\\Ada Lovelace', placeholder: '<home>' },
+    { prefix: 'C:\\Users\\Ada Lovelace\\AppData\\Local\\Stendar', placeholder: '<state>' },
+    { prefix: '/home/ada/Application Support', placeholder: '<config>' },
+  ]);
+
+  it.each([
+    ['its own spelling', 'open C:\\Users\\Ada Lovelace\\notes.txt', 'open <home>\\notes.txt'],
+    ['forward slashes', 'open C:/Users/Ada Lovelace/notes.txt', 'open <home>/notes.txt'],
+    [
+      'a file URL',
+      'at file:///C:/Users/Ada%20Lovelace/AppData/Local/Stendar/lib/main.js:9:1',
+      'at file://<state>/lib/main.js:9:1',
+    ],
+    [
+      'another case',
+      'open c:\\users\\ada lovelace\\appdata\\local\\stendar\\runtime.db',
+      'open <state>\\runtime.db',
+    ],
+    [
+      'escaped backslashes',
+      "{ path: 'C:\\\\Users\\\\Ada Lovelace\\\\x' }",
+      "{ path: '<home>\\\\x' }",
+    ],
+    [
+      'the file URL of a POSIX directory with a space',
+      'at file:///home/ada/Application%20Support/x.js',
+      'at file://<config>/x.js',
+    ],
+  ])('replaces the directory written in %s with its placeholder', (_form, text, expected) => {
+    expect(redactor.text(text)).toBe(expected);
+  });
+
+  it('leaves a sibling directory, another drive and a POSIX directory in another case unchanged', () => {
+    const text =
+      'kept C:\\Users\\Ada Lovelace2\\x D:\\Users\\Ada Lovelace\\x /HOME/ADA/Application Support';
+
+    expect(redactor.text(text)).toBe(text);
+  });
+});
+
 describe('logRedactor', () => {
   const placeholders = [{ prefix: '/home/ada', placeholder: '<home>' }];
 
