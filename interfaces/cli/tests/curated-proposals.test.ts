@@ -256,13 +256,18 @@ const run = async (
   return { stdout: stdout.value(), stderr: stderr.value(), connects, ...outcome };
 };
 
-const decisionWorld = (pages: Readonly<Record<string, unknown>>, beginResult: unknown = begun) => {
+const decisionWorld = (
+  pages: Readonly<Record<string, unknown>> | ((cursor: string, listCall: number) => unknown),
+  beginResult: unknown = begun,
+) => {
+  let listCalls = 0;
   const calls: { readonly operationId: string; readonly input: unknown }[] = [];
   const invoke = vi.fn(async (operationId: string, input?: unknown) => {
     calls.push({ operationId, input });
     if (operationId === 'authority.proposal-assignments.list') {
       const cursor = (input as { readonly cursor?: string }).cursor ?? 'first';
-      return pages[cursor];
+      listCalls += 1;
+      return typeof pages === 'function' ? pages(cursor, listCalls) : pages[cursor];
     }
     if (operationId === 'authority.proposal-decision.begin') return beginResult;
     if (operationId === 'authority.proposal-decision.approve') return decided('approved_once');
@@ -673,6 +678,24 @@ describe('curated proposals commands', () => {
       }),
     );
     expect(world.calls).toHaveLength(2);
+  });
+
+  it('decide stops at its page cap when every page carries another next cursor, and begins no challenge', async () => {
+    const world = decisionWorld((_cursor, listCall) =>
+      listCall > 40 ? listed([otherActionId], null) : listed([otherActionId], `cursor.${listCall}`),
+    );
+
+    const result = await run(['proposals', 'decide', actionId, '--approve'], world.client);
+
+    expect(result.exitCode).toBe(3);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({
+        kind: 'command-failed',
+        code: 'MALFORMED_RESPONSE',
+      }),
+    );
+    expect(world.calls).toHaveLength(10);
+    expect(world.proofs).toEqual([]);
   });
 
   it('decide treats listed decision material that cannot form a challenge as malformed and never begins one', async () => {
