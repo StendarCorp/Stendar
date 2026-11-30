@@ -1,3 +1,4 @@
+import type { Readable } from 'node:stream';
 import { vi } from 'vitest';
 import { TypedTerminal } from './passphrase-terminal-harness.js';
 
@@ -20,18 +21,39 @@ export const advancedPastDrainLimit = async <A>(pending: Promise<A>): Promise<A>
   return pending;
 };
 
+export interface TypingStream {
+  readonly start: () => void;
+  readonly stopAfter: (milliseconds: number) => void;
+  readonly stop: () => void;
+}
+
+export const streamedInto = (stream: Pick<Readable, 'push'>, text: string): TypingStream => {
+  let streaming: NodeJS.Timeout | undefined;
+  const stop = (): void => clearInterval(streaming);
+  return {
+    start: () => {
+      streaming = setInterval(() => {
+        stream.push(Buffer.from(text));
+      }, streamIntervalMilliseconds);
+    },
+    stopAfter: (milliseconds) => {
+      setTimeout(stop, milliseconds);
+    },
+    stop,
+  };
+};
+
 export class StreamingTerminal extends TypedTerminal {
-  private readonly streaming: NodeJS.Timeout;
+  private readonly streaming: TypingStream;
   constructor(text: string) {
     super([]);
-    this.streaming = setInterval(() => {
-      this.push(Buffer.from(text));
-    }, streamIntervalMilliseconds);
+    this.streaming = streamedInto(this, text);
+    this.streaming.start();
   }
   stopStreaming(): void {
-    clearInterval(this.streaming);
+    this.streaming.stop();
   }
   stopStreamingAfter(milliseconds: number): void {
-    setTimeout(() => this.stopStreaming(), milliseconds);
+    this.streaming.stopAfter(milliseconds);
   }
 }

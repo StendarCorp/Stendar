@@ -165,6 +165,17 @@ export const afterEachWrite =
       },
     });
 
+export const typedInTwoBursts = (
+  type: TypeAtTerminal,
+  input: { readonly first: string; readonly second: string; readonly pauseMilliseconds: number },
+): void => {
+  type(input.first, {
+    written: () => {
+      setTimeout(() => type(input.second), input.pauseMilliseconds);
+    },
+  });
+};
+
 const goneProcessCodes: readonly unknown[] = ['ENOENT', 'ESRCH'];
 
 const readOfLiveProcess = (path: string): string | undefined => {

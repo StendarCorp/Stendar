@@ -27,6 +27,7 @@ import {
   streamedInputArgument,
   streamingStartsMarker,
   typeAfterHeldShrinkAndRestore,
+  typedInTwoBursts,
   type TypeAtTerminal,
   afterEachWrite,
   typeAfterResize,
@@ -386,10 +387,10 @@ const typedPastLimitThenEnter = (
     }
     if (transcript.slice(shownAt + prompt.length).startsWith('x')) {
       typed = 'line-end';
-      type('TAIL\r', {
-        written: () => {
-          setTimeout(() => type('again\r'), burstAfterEnterMilliseconds);
-        },
+      typedInTwoBursts(type, {
+        first: 'TAIL\r',
+        second: 'again\r',
+        pauseMilliseconds: burstAfterEnterMilliseconds,
       });
     }
   };

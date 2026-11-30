@@ -34,7 +34,7 @@ import {
   drainLimitMilliseconds,
   fakeStreamingTimers,
   StreamingTerminal,
-  streamIntervalMilliseconds,
+  streamedInto,
 } from './streaming-terminal.js';
 
 interface Size {
@@ -425,21 +425,6 @@ const typedPastLimitThen =
     });
   };
 
-const streamedFrom = (stdin: TypingTerminal) => {
-  let streaming: NodeJS.Timeout | undefined;
-  return {
-    start: (): void => {
-      streaming = setInterval(() => {
-        stdin.typeNow('y');
-      }, streamIntervalMilliseconds);
-    },
-    stopAfter: (milliseconds: number): void => {
-      setTimeout(() => clearInterval(streaming), milliseconds);
-    },
-    stop: (): void => clearInterval(streaming),
-  };
-};
-
 describe('askConsent after the Enter of an answer typed past its byte limit', () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -478,7 +463,7 @@ describe('askConsent after the Enter of an answer typed past its byte limit', ()
   it('declines with the still-arriving reason when typing keeps arriving for a second after the Enter', async () => {
     fakeStreamingTimers();
     const stdin = new TypingTerminal([]);
-    const stream = streamedFrom(stdin);
+    const stream = streamedInto(stdin, 'y');
     const stderr = new TerminalOutput(standard, typedPastLimitThen(stdin, stream.start));
     try {
       const outcome = await advancedPastDrainLimit(askedOnce(stdin, stderr));
@@ -918,7 +903,7 @@ describe('askProtectedLine while typed-ahead input keeps arriving', () => {
   it('refuses with the still-arriving reason when typing keeps arriving for a second after the Enter of a choice typed past its byte limit', async () => {
     fakeStreamingTimers();
     const stdin = new TypingTerminal([]);
-    const stream = streamedFrom(stdin);
+    const stream = streamedInto(stdin, 'y');
     const stderr = new TerminalOutput(standard, typedPastLimitThen(stdin, stream.start));
     try {
       const typed = await advancedPastDrainLimit(protectedChoice(stdin, stderr));
@@ -932,7 +917,7 @@ describe('askProtectedLine while typed-ahead input keeps arriving', () => {
   it('refuses a choice typed past its byte limit as not shown, not as timed out, when its wait runs out while it discards the typing after Enter', async () => {
     fakeStreamingTimers();
     const stdin = new TypingTerminal([]);
-    const stream = streamedFrom(stdin);
+    const stream = streamedInto(stdin, 'y');
     const waitMilliseconds = drainLimitMilliseconds / 5;
     const stderr = new TerminalOutput(
       standard,
