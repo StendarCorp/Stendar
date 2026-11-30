@@ -211,7 +211,7 @@ The old directories hold the encrypted secret file and the agent credential file
    echo "$state" "$config"
    ```
 
-   On the agent's own computer profile, unless you set `STENDAR_LOCAL_RUNTIME_STATE_DIR`, set `state` to the `stateDirectory` field of `install-profile.json` in the config directory, without a trailing slash. A fresh install on that profile uses `~/stendar/state`.
+   When the config directory holds `install-profile.json` and you did not set `STENDAR_LOCAL_RUNTIME_STATE_DIR`, set `state` to its `stateDirectory` field, without a trailing slash. The agent's own computer profile records one, and a fresh install on that profile uses `~/stendar/state`.
 
 3. In the same shell, move both directories aside. Each run gives both the same suffix with the current time, so a later run never moves a directory into an earlier one:
 
