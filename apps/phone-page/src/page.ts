@@ -57,6 +57,7 @@ interface Paired {
 let offered: Offer | null = null;
 let current: Paired | null = null;
 let codeEntry: ((code: TerminalCode) => void) | null = null;
+let openedAtDigest: string | null = null;
 
 const show = (screen: Screen): void => {
   if (screen.kind !== 'paired' && current !== null) {
@@ -230,7 +231,7 @@ const offer = async (codeText: string, loaded: LoadedPairing): Promise<void> => 
 
 const storedPairing = (
   code: PairingCode,
-  digest: string,
+  digests: readonly string[],
   outcome: Pick<StoredPairing, 'deviceToken' | 'runtimeTokenHash'>,
   staticKey: StaticKey,
   previous: LoadedPairing,
@@ -242,7 +243,7 @@ const storedPairing = (
   runtimeTokenHash: outcome.runtimeTokenHash,
   privateKey: staticKey.privateKey,
   pairingCodeDigests: [
-    digest,
+    ...digests,
     ...(previous.kind === 'paired' ? previous.pairing.pairingCodeDigests : []),
   ].slice(0, REMEMBERED_PAIRING_LINKS),
   passkeyUserId: previous.kind === 'paired' ? previous.pairing.passkeyUserId : newPasskeyUserId(),
@@ -276,7 +277,11 @@ const pairOffered = async (
     });
     return;
   }
-  const stored = storedPairing(offer.code, offer.digest, outcome, staticKey, previous);
+  const digests =
+    openedAtDigest === null || openedAtDigest === offer.digest
+      ? [offer.digest]
+      : [offer.digest, openedAtDigest];
+  const stored = storedPairing(offer.code, digests, outcome, staticKey, previous);
   try {
     await savePairing(stored);
   } catch (cause) {
@@ -612,6 +617,7 @@ const start = async (): Promise<void> => {
   const loaded = await loadPairing();
   const fragment = location.hash.slice(1);
   if (fragment !== '') {
+    openedAtDigest = await sha256Hex(fragment);
     await offer(fragment, loaded);
     return;
   }

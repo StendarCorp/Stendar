@@ -232,6 +232,11 @@ const pairingInstructions = (actions: Actions): readonly Node[] => [
   ...pastedLinkEntry(actions),
 ];
 
+const pairingAgainInstructions = (actions: Actions): readonly Node[] => [
+  paragraph('Run ', command('stendar relay pair'), ' again and paste the new link here.'),
+  ...pastedLinkEntry(actions),
+];
+
 const linkProblem: Readonly<Record<LinkProblem, () => readonly Node[]>> = {
   none: () => [],
   invalid: () => [
@@ -821,12 +826,7 @@ const mainContent = (screen: Screen, actions: Actions): readonly Node[] => {
         heading('Pairing did not finish'),
         ...pairingFailure[screen.reason](),
         ...pairingFailureAdvice(screen.reason, screen.codeSent, screen.stored),
-        paragraph(
-          'Run ',
-          command('stendar relay pair'),
-          ' again and open the new link on this phone. You can also paste the new link here.',
-        ),
-        ...pastedLinkEntry(actions),
+        ...pairingAgainInstructions(actions),
         ...(screen.stored === 'paired'
           ? [button(actions.resume, { id: 'resume' }, "Back to this phone's pairing")]
           : []),

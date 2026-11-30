@@ -634,7 +634,7 @@ describe('the phone page in headless Chrome', () => {
     expect(failed).toContain(revokeCommand);
   }, 60_000);
 
-  it('pairs with a pasted new link when a Home Screen app opens at a link that another pairing already used', async (context) => {
+  it('pairs with a pasted new link when a Home Screen app opens at a used link, and resumes that pairing when the app opens at the used link again', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
       condition: browserPath !== undefined,
@@ -655,8 +655,11 @@ describe('the phone page in headless Chrome', () => {
     await harness.page.waitForText('This pairs the phone with the Stendar');
     await pairFromOpenLink(harness.page, newer);
     await confirmPairing(harness.page, newer);
+    await harness.page.load(harness.pairing.link);
+    await harness.page.waitForText('Connected');
+    await harness.page.waitForText(listedTitle);
 
-    expect(await harness.page.text()).toContain('Connected');
+    expect(await harness.page.text()).not.toContain('This link is for a new pairing.');
   }, 60_000);
 
   it('says that the key is gone when the page cannot use its stored pairing, even when it opens at a pairing link', async (context) => {
