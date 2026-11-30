@@ -3,6 +3,8 @@ import {
   DecimalSchema,
   EffectFactsSchema,
   ExecutionPostureSchema,
+  InstantSchema,
+  OffsetDateTimeSchema,
   compareDecimal,
   decimalToScaled,
   scaledToDecimal,
@@ -36,12 +38,12 @@ const strictlyIncreasing =
   (values: readonly T[]): boolean =>
     values.every((value, index) => index === 0 || compare(values[index - 1]!, value) < 0);
 
-type ListOrder = 'canonical' | 'wire';
+type DocumentForm = 'canonical' | 'wire';
 
 const filterSchema = <T>(
   item: z.ZodType<T>,
   compare: (left: T, right: T) => number,
-  order: ListOrder,
+  form: DocumentForm,
 ) =>
   z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('any') }).strict(),
@@ -49,7 +51,7 @@ const filterSchema = <T>(
       .object({
         kind: z.literal('list'),
         values:
-          order === 'canonical'
+          form === 'canonical'
             ? z.array(item).min(1).refine(strictlyIncreasing(compare))
             : z.array(item).min(1),
       })
@@ -69,7 +71,9 @@ const compareExecutionBindings = (left: ExecutionBinding, right: ExecutionBindin
   compareByCodeUnit(left.bindingId, right.bindingId) || left.revision - right.revision;
 
 const windowMillisecondsSchema = z.number().int().positive();
-const expiresAtSchema = z.iso.datetime({ offset: true });
+
+const expiresAtSchema = (form: DocumentForm) =>
+  form === 'canonical' ? InstantSchema : OffsetDateTimeSchema;
 
 export const StandingAuthorizationSubjectSchema = z
   .object({
@@ -78,21 +82,21 @@ export const StandingAuthorizationSubjectSchema = z
   })
   .strict();
 
-const documentSchema = (order: ListOrder) =>
+const documentSchema = (form: DocumentForm) =>
   z
     .object({
       subject: StandingAuthorizationSubjectSchema,
       workspaceId: EffectFactsSchema.shape.workspaceId,
       effectType: EffectFactsSchema.shape.effectType,
-      accounts: filterSchema(EffectFactsSchema.shape.accountId, compareByCodeUnit, order),
+      accounts: filterSchema(EffectFactsSchema.shape.accountId, compareByCodeUnit, form),
       instruments: filterSchema(
         EffectFactsSchema.shape.instrumentIds.element,
         compareByCodeUnit,
-        order,
+        form,
       ),
-      sides: filterSchema(EffectFactsSchema.shape.side, compareByCodeUnit, order),
-      executionPostures: filterSchema(ExecutionPostureSchema, compareByCodeUnit, order),
-      executionBindings: filterSchema(executionBindingSchema, compareExecutionBindings, order),
+      sides: filterSchema(EffectFactsSchema.shape.side, compareByCodeUnit, form),
+      executionPostures: filterSchema(ExecutionPostureSchema, compareByCodeUnit, form),
+      executionBindings: filterSchema(executionBindingSchema, compareExecutionBindings, form),
       perActionNotional: z.discriminatedUnion('kind', [
         z.object({ kind: z.literal('bounded'), amount: DecimalSchema }).strict(),
         z.object({ kind: z.literal('unbounded') }).strict(),
@@ -118,7 +122,7 @@ const documentSchema = (order: ListOrder) =>
         z.object({ kind: z.literal('unbounded') }).strict(),
       ]),
       expiry: z.discriminatedUnion('kind', [
-        z.object({ kind: z.literal('at'), expiresAt: expiresAtSchema }).strict(),
+        z.object({ kind: z.literal('at'), expiresAt: expiresAtSchema(form) }).strict(),
         z.object({ kind: z.literal('no_expiry') }).strict(),
       ]),
       composition: z.discriminatedUnion('kind', [
@@ -172,7 +176,7 @@ const acceptsValue = (filter: Filter<string>, value: string): boolean =>
   accepts(filter, (candidate) => candidate === value);
 
 const parseExpiresAt = (expiresAt: string): string => {
-  const parsed = expiresAtSchema.safeParse(expiresAt);
+  const parsed = InstantSchema.safeParse(expiresAt);
   if (!parsed.success) {
     throw new TypeError('standing authorization expiry must be an offset datetime', {
       cause: parsed.error,

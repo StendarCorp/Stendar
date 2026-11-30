@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { canonicalJsonSha256, secretMaterialPaths } from '../../contracts/index.js';
+import {
+  InstantSchema,
+  OffsetDateTimeSchema,
+  canonicalJsonSha256,
+  secretMaterialPaths,
+} from '../../contracts/index.js';
 import {
   FIELD_ISSUE_ENVELOPE_REVISION,
   MAX_FIELD_ISSUES,
@@ -46,7 +51,7 @@ const displayName = displayNameBound
   .trim()
   .min(1)
   .refine((value) => !/[\u0000-\u001f\u007f]/u.test(value));
-const registeredHuman = safeToken.refine((value): value is HumanId => {
+const registeredHuman = safeToken.refine((value) => {
   try {
     humanId(value);
     return true;
@@ -54,7 +59,6 @@ const registeredHuman = safeToken.refine((value): value is HumanId => {
     return false;
   }
 });
-const expiresAt = z.iso.datetime({ offset: true });
 
 const issueCredentialWire = z
   .object({
@@ -62,12 +66,14 @@ const issueCredentialWire = z
     principalKind: z.enum(['agent', 'automation']),
     displayName: displayNameWire,
     scopes: scopesWire,
-    expiresAt,
+    expiresAt: OffsetDateTimeSchema,
     osAccount: OsAccountSchema.optional(),
   })
   .strict();
 
-const issueCredentialRequestWire = issueCredentialWire.extend({ expiresAt: expiresAt.optional() });
+const issueCredentialRequestWire = issueCredentialWire.extend({
+  expiresAt: OffsetDateTimeSchema.optional(),
+});
 
 const changeCredentialScopesWire = z
   .object({
@@ -93,8 +99,16 @@ export const ControlChangeProposalWireSchema = z.discriminatedUnion('kind', [
   changeRouteManagementGrantWire,
 ]);
 
-const issueCredential = issueCredentialWire.extend({ displayName, scopes });
-const issueCredentialRequest = issueCredentialRequestWire.extend({ displayName, scopes });
+const issueCredential = issueCredentialWire.extend({
+  displayName,
+  scopes,
+  expiresAt: InstantSchema,
+});
+const issueCredentialRequest = issueCredentialRequestWire.extend({
+  displayName,
+  scopes,
+  expiresAt: InstantSchema.optional(),
+});
 const changeCredentialScopes = changeCredentialScopesWire.extend({ scopes });
 const changeRouteManagementGrant = changeRouteManagementGrantWire.extend({
   targetHumanId: registeredHuman,
@@ -163,6 +177,13 @@ const flagSecretMaterial = (proposal: unknown, context: z.RefinementCtx): void =
   }
 };
 
+const inScopeOrder = <
+  Proposal extends { readonly kind: string; readonly scopes?: readonly string[] },
+>(
+  proposal: Proposal,
+): Proposal =>
+  proposal.scopes === undefined ? proposal : { ...proposal, scopes: proposal.scopes.toSorted() };
+
 export type SecretMaterialFieldIssues = readonly [FieldIssue, ...FieldIssue[]];
 
 export const secretMaterialFieldIssues = (
@@ -188,7 +209,8 @@ export const secretMaterialFieldIssues = (
 
 export const ControlChangeProposalSchema = z
   .discriminatedUnion('kind', [issueCredential, changeCredentialScopes, changeRouteManagementGrant])
-  .superRefine(flagSecretMaterial);
+  .superRefine(flagSecretMaterial)
+  .transform((proposal) => inScopeOrder(proposal));
 
 const plainNonIssueV2WireVariants = [
   changeCredentialScopesWire,
@@ -222,7 +244,8 @@ export const ControlChangeProposalV2WireSchema = z.discriminatedUnion('kind', [
 
 export const ControlChangeProposalV2Schema = z
   .discriminatedUnion('kind', [issueCredential, ...nonIssueV2Variants])
-  .superRefine(flagSecretMaterial);
+  .superRefine(flagSecretMaterial)
+  .transform((proposal) => inScopeOrder(proposal));
 
 export const ControlChangeCreateProposalWireSchema = z.discriminatedUnion('kind', [
   issueCredentialRequestWire,
@@ -231,7 +254,8 @@ export const ControlChangeCreateProposalWireSchema = z.discriminatedUnion('kind'
 
 const ControlChangeCreateProposalV2Schema = z
   .discriminatedUnion('kind', [issueCredentialRequest, ...nonIssueV2Variants])
-  .superRefine(flagSecretMaterial);
+  .superRefine(flagSecretMaterial)
+  .transform((proposal) => inScopeOrder(proposal));
 
 export const ControlChangeDecisionMaterialWireSchema = z.discriminatedUnion('kind', [
   issueCredentialWire,
@@ -245,7 +269,8 @@ export const ControlChangeDecisionMaterialSchema = z
     ...plainNonIssueV2Variants,
     changeCapabilityControls.extend(CapabilityControlsDecisionNotesShape),
   ])
-  .superRefine(flagSecretMaterial);
+  .superRefine(flagSecretMaterial)
+  .transform((proposal) => inScopeOrder(proposal));
 
 const createInputShape = {
   idempotencyKey: safeToken,
@@ -451,7 +476,7 @@ export const controlChangeGrantTerms = (
         kind: proposal.kind,
         principalKind: proposal.principalKind,
         displayName: proposal.displayName,
-        scopes: [...proposal.scopes].sort(),
+        scopes: proposal.scopes,
         osAccount: proposal.osAccount ?? null,
       };
     case 'change_credential_scopes':
