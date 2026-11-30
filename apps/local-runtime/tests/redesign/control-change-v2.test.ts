@@ -74,6 +74,7 @@ import {
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
 import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
+import { noActiveGrants } from './control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -339,6 +340,7 @@ const ownerClock = {
 
 const m3Owner = (harness: Harness) =>
   createControlChangeOwner({
+    activeGrants: noActiveGrants,
     resource: harness.resource,
     access: harness.access,
     clock: ownerClock,

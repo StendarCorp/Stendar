@@ -65,6 +65,7 @@ import {
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
 import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
+import { noActiveGrants } from './control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -241,6 +242,7 @@ const withV2Tables = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
           appendAuditRecord(context, { persistence, record });
         };
         const owner = createControlChangeOwner({
+          activeGrants: noActiveGrants,
           resource,
           access,
           clock,

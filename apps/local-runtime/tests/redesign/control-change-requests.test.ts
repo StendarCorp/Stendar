@@ -60,6 +60,7 @@ import {
   type HumanWorkspaceAuditView,
 } from '../fixtures/redesign/audit-chain.js';
 import { matching } from '../../../../tests/matchers.js';
+import { noActiveGrants } from './control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -301,6 +302,7 @@ const withControlChanges = async <A>(
         const persistence = makeAuditPersistence({ resource, access });
         const failAudit = { current: false };
         const owner = createControlChangeOwner({
+          activeGrants: noActiveGrants,
           resource,
           access,
           clock,
@@ -450,6 +452,7 @@ const reopen = async (databasePath: string) =>
         const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 2_000 });
         if (resource.kind !== 'healthy') throw new Error('expected healthy database');
         const owner = createControlChangeOwner({
+          activeGrants: noActiveGrants,
           resource,
           access: {
             queryRows: (context, sql, parameters) =>

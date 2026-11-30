@@ -4,6 +4,7 @@ import { createControlChangeOwner } from '@stendar/control/authority/control-cha
 import { NonHumanCredentialPrincipalContextSchema } from '@stendar/control/contracts/domain-envelopes';
 import { monotonicEpoch, type TrustedClockResource } from '@stendar/control/resources';
 import { openSqliteProductDatabase } from '../../src/adapters/sqlite-product-database.js';
+import { noActiveGrants } from './control-change-no-active-grants.js';
 
 const databasePath = process.argv[2];
 if (databasePath === undefined || databasePath.length === 0) {
@@ -47,6 +48,7 @@ await Effect.runPromise(
       const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 2_000 });
       if (resource.kind !== 'healthy') throw new Error('expected healthy database');
       const owner = createControlChangeOwner({
+        activeGrants: noActiveGrants,
         resource,
         access: {
           queryRows: (context, sql, parameters) =>

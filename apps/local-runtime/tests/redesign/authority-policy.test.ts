@@ -70,6 +70,7 @@ import {
 } from '../../src/adapters/sqlite-product-database.js';
 import { m3AcceptanceAppliers } from '../../src/exchange-lifecycle/assembly.js';
 import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
+import { noActiveGrants } from './control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -335,6 +336,7 @@ const requestPolicyChange = async (
   principal = agent,
 ): Promise<ControlChangeRequestV2> => {
   const owner = createControlChangeOwner({
+    activeGrants: noActiveGrants,
     resource: harness.resource,
     access: harness.access,
     clock: ownerClock,

@@ -1071,7 +1071,7 @@ const pendingRequestsWithTerms = <Proposal extends ControlChangeProposalV2>(
     readonly now: number;
   },
 ): readonly ControlChangeRequestId[] => {
-  const shown = canonicalJsonStringify(input.terms);
+  const termsKey = canonicalJsonStringify(input.terms);
   return input.store.access
     .queryRows(
       context,
@@ -1079,10 +1079,12 @@ const pendingRequestsWithTerms = <Proposal extends ControlChangeProposalV2>(
       [input.terms.kind, new Date(input.now).toISOString(), input.requestId],
     )
     .flatMap((row) => {
-      const other = typeof row.id === 'string' ? loadRequest(context, input.store, row.id) : null;
+      if (typeof row.id !== 'string')
+        throw new TypeError('stored control-change request has no ID');
+      const other = loadRequest(context, input.store, row.id);
       if (other === null) throw new TypeError('pending control-change request disappeared');
       const terms = requestGrantTerms(other);
-      return terms !== null && canonicalJsonStringify(terms) === shown ? [other.id] : [];
+      return terms !== null && canonicalJsonStringify(terms) === termsKey ? [other.id] : [];
     });
 };
 
@@ -1097,7 +1099,7 @@ interface ControlChangeOwnerInput {
   };
   readonly runtimeInstanceId: string;
   readonly appendAudit: (context: TransactionContext, record: ControlChangeAuditRecord) => void;
-  readonly activeGrants?: ControlChangeActiveGrantReaders;
+  readonly activeGrants: ControlChangeActiveGrantReaders;
 }
 
 const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
@@ -1186,7 +1188,7 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
       Effect.map(
         withVisibleRequest(principal, requestId, (context, request, row, time) => {
           const terms = requestGrantTerms(row);
-          if (request.state !== 'pending' || terms === null || input.activeGrants === undefined) {
+          if (request.state !== 'pending' || terms === null) {
             return { kind: 'none' as const };
           }
           return {

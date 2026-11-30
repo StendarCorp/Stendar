@@ -82,6 +82,7 @@ import {
 } from '../../src/adapters/sqlite-product-database.js';
 import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
+import { noActiveGrants } from './control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -430,6 +431,7 @@ const withOperations = async <A>(
           appendAuditRecord(context, { persistence, record });
         };
         const controlChanges = createControlChangeOwner({
+          activeGrants: noActiveGrants,
           resource,
           access,
           clock,

@@ -85,6 +85,7 @@ import {
 } from '../fixtures/redesign/audit-chain.js';
 import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
+import { noActiveGrants } from './control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -319,6 +320,7 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
           appendAuditRecord(context, { persistence, record });
         };
         const owner = createControlChangeOwner({
+          activeGrants: noActiveGrants,
           resource,
           access,
           clock,

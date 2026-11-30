@@ -28,6 +28,7 @@ import {
 import { acquireAuthenticationAdmissionController } from '@stendar/control/identity/throttle/assembly';
 import { monotonicEpoch, type PassphraseDerivationResource } from '@stendar/control/resources';
 import { openSqliteProductDatabase } from '../../src/adapters/sqlite-product-database.js';
+import { noActiveGrants } from './control-change-no-active-grants.js';
 
 const databasePath = process.argv[2];
 if (databasePath === undefined || databasePath.length === 0) {
@@ -141,6 +142,7 @@ await Effect.runPromise(
       }
       const persistence = makeAuditPersistence({ resource, access });
       const controls = createControlChangeOwner({
+        activeGrants: noActiveGrants,
         resource,
         access,
         clock,
