@@ -4,6 +4,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   rmSync,
@@ -18,6 +19,7 @@ import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import cliPackage from '../package.json' with { type: 'json' };
 import { SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
+import { acquireComposedDaemonStartLock } from '../src/integration/child-env.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
 import {
   runIntegrationArgv,
@@ -81,7 +83,10 @@ const unpackedRelease = (root: string, beta: number) => {
   return { version, root: releaseRoot, stamp };
 };
 
-const facts = (kernelRelease = '6.8.0-45-generic'): HostFacts => ({
+const facts = (
+  kernelRelease = '6.8.0-45-generic',
+  processStartTime: HostFacts['processStartTime'] = () => undefined,
+): HostFacts => ({
   kernelRelease: () => kernelRelease,
   mountTable: () => '/dev/sdc / ext4 rw,relatime 0 0\n',
   linuxUser: () => 'root',
@@ -89,7 +94,7 @@ const facts = (kernelRelease = '6.8.0-45-generic'): HostFacts => ({
   windowsProfileDirectory: async () => ({ kind: 'unavailable', reason: 'not used' }),
   wslVersion: async () => ({ kind: 'unavailable', reason: 'not used' }),
   bootIdentity: () => ({ kind: 'unknown' }),
-  processStartTime: () => undefined,
+  processStartTime,
 });
 
 type StartResult = 'ready' | 'locked' | 'failed';
@@ -238,6 +243,7 @@ const run = async (
     readonly system: FakeSystem;
     readonly release?: { readonly root: string; readonly stamp: ReleaseStamp };
     readonly kernelRelease?: string;
+    readonly processStartTime?: HostFacts['processStartTime'];
     readonly typed?: readonly string[];
   },
 ) => {
@@ -264,7 +270,7 @@ const run = async (
     env: { HOME: '/root', PATH: '/usr/bin' },
     platform: 'linux',
     stdinIsTTY: terminal !== undefined,
-    host: facts(input.kernelRelease),
+    host: facts(input.kernelRelease, input.processStartTime),
     nodeEngineRange: cliPackage.engines.node,
     systemHost: input.system.host,
     ...(input.release === undefined ? {} : { release: input.release }),
@@ -404,6 +410,94 @@ describe('stendar install --system', () => {
     expect(
       (await run(['install', '--system'], { system, release: unpackedRelease(base, 1) })).result,
     ).toEqual({ kind: 'system-install-refused', reason: 'older-version' });
+  });
+});
+
+const treeOf = (root: string): string[] =>
+  readdirSync(root, { recursive: true, encoding: 'utf8' })
+    .map((entry) => {
+      const location = path.join(root, entry);
+      const info = lstatSync(location);
+      if (info.isSymbolicLink()) return `${entry} -> ${readlinkSync(location)}`;
+      return info.isDirectory() ? `${entry}/` : `${entry}: ${readFileSync(location, 'utf8')}`;
+    })
+    .sort();
+
+const setupDaemonPid = 4321;
+const setupDaemonTicks = '100';
+
+const setupDaemonHolds = {
+  'the setup daemon runs': {
+    hold: async (state: string) => {
+      writeFileSync(
+        path.join(state, 'daemon-process.json'),
+        `${JSON.stringify({
+          version: 'daemon-process.v1',
+          boot: { kind: 'unknown' },
+          pid: setupDaemonPid,
+          startTimeTicks: setupDaemonTicks,
+          startedAt: '2026-11-15T06:00:00.000Z',
+          end: { kind: 'started' },
+        })}\n`,
+      );
+      return async () => undefined;
+    },
+    reason: 'daemon-running',
+  },
+  'a setup holds the daemon start lock': {
+    hold: (state: string) => acquireComposedDaemonStartLock(state),
+    reason: 'daemon-starting',
+  },
+} as const;
+
+describe('stendar install --system and uninstall --system while the service or its setup daemon uses the release', () => {
+  it('refuses to install while the service runs, says to stop it first, and changes nothing', async () => {
+    const system = fakeSystem();
+    const base = path.dirname(system.paths.programDirectory);
+    await run(['install', '--system'], { system, release: unpackedRelease(base, 1) });
+    rmSync(path.join(system.paths.launcherDirectory, 'stendar'));
+    system.service = 'active';
+    const before = treeOf(base);
+
+    const refused = await run(['install', '--system'], {
+      system,
+      release: unpackedRelease(base, 1),
+    });
+
+    expect(refused.result).toEqual({ kind: 'system-install-refused', reason: 'service-running' });
+    expect(refused.stderr).toContain('sudo stendar daemon stop');
+    expect(treeOf(base)).toEqual(before);
+  });
+
+  it.each(
+    (['install', 'uninstall'] as const).flatMap((command) =>
+      Object.entries(setupDaemonHolds).map(([holds, held]) => [command, holds, held] as const),
+    ),
+  )('refuses %s --system while %s and changes nothing', async (command, _holds, held) => {
+    const system = fakeSystem();
+    const base = path.dirname(system.paths.programDirectory);
+    await run(['install', '--system'], { system, release: unpackedRelease(base, 1) });
+    system.installed = true;
+    rmSync(path.join(system.paths.launcherDirectory, 'stendar'));
+    const releaseHold = await held.hold(system.paths.stateDirectory);
+    try {
+      const before = treeOf(base);
+
+      const refused = await run([command, '--system'], {
+        system,
+        release: unpackedRelease(base, 1),
+        processStartTime: (pid) => (pid === setupDaemonPid ? setupDaemonTicks : undefined),
+      });
+
+      expect(refused.result).toEqual({
+        kind: `system-${command}-refused`,
+        reason: held.reason,
+      });
+      expect(refused.stderr).toContain(`run sudo stendar ${command} --system again`);
+      expect(treeOf(base)).toEqual(before);
+    } finally {
+      await releaseHold();
+    }
   });
 });
 

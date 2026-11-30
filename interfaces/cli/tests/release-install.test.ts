@@ -41,6 +41,22 @@ import {
   type ReleaseStamp,
   type SecretInputStream,
 } from '../src/integration/index.js';
+import { compileErrors } from './type-probe.js';
+
+const changeErrors = compileErrors(
+  `import { placeRelease, ReleaseChange, type DaemonScope, type ReleaseLayout } from './release-install.js';
+import type { HeldProcessLock } from './process-lock.js';
+declare const lock: HeldProcessLock;
+declare const layout: ReleaseLayout;
+declare const daemon: DaemonScope;`,
+  {
+    guarded: `await ReleaseChange.whileDaemonQuiet({ lock, layout, daemon }, (change) => {
+  placeRelease(change, '/unpacked', '/releases/0.1.0-beta.3');
+});`,
+    minted: `placeRelease(new ReleaseChange(lock, layout), '/unpacked', '/releases/0.1.0-beta.3');`,
+    forged: `placeRelease({ layout: () => layout }, '/unpacked', '/releases/0.1.0-beta.3');`,
+  },
+);
 
 const roots: string[] = [];
 
@@ -1426,6 +1442,14 @@ const daemonHolds = {
     refusal: { reason: 'daemon-starting' },
   },
 } as const;
+
+describe('a change to the installed release', () => {
+  it('compiles only with the evidence that the daemon guard hands its work', () => {
+    expect(changeErrors.guarded).toStrictEqual([]);
+    expect(changeErrors.minted.join('\n')).toContain('private');
+    expect(changeErrors.forged.join('\n')).toContain('#lock');
+  });
+});
 
 describe('stendar install and uninstall while a daemon holds the kept state', () => {
   it.each(
