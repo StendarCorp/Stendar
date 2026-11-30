@@ -9,6 +9,7 @@ import {
   controlChangeRevisionDigest,
   type ControlChangeKindV2,
 } from '@stendar/control/authority/control-changes';
+import { matching } from '../../tests/matchers.js';
 
 const digest = 'a'.repeat(64);
 
@@ -317,14 +318,15 @@ const instantSpellings = (value: string): readonly string[] => {
 const respellings = (value: unknown): readonly unknown[] => {
   if (typeof value === 'string') return instantSpellings(value);
   if (Array.isArray(value)) {
+    const list: readonly unknown[] = value;
     const reordered =
-      value.length > 1 && value.every((entry) => typeof entry === 'string')
-        ? [[...value].reverse()]
+      list.length > 1 && list.every((entry) => typeof entry === 'string')
+        ? [list.toReversed()]
         : [];
     return [
       ...reordered,
-      ...value.flatMap((entry, index) =>
-        respellings(entry).map((respelled) => value.with(index, respelled)),
+      ...list.flatMap((entry, index) =>
+        respellings(entry).map((respelled) => list.with(index, respelled)),
       ),
     ];
   }
@@ -357,7 +359,7 @@ describe('control-change revision digest', () => {
         .map(({ kind }) => kind)
         .toSorted(),
     ).toEqual(
-      expect.arrayContaining([
+      matching.arrayContaining([
         'change_credential_scopes',
         'create_standing_authorization',
         'issue_credential',
