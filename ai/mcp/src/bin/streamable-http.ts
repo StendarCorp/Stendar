@@ -16,6 +16,7 @@ import { holdTermination } from '@stendar/control/resources/termination';
 import { parseCredentialName } from '../credential.js';
 import { remoteTokenChecker } from '../remote-token.js';
 import { cloudflareAccessLock, tailscaleLoginLock, type SecondLock } from '../second-lock.js';
+import { parseMaxToolInputElements } from '../tool-input-limit.js';
 import {
   createHttpEndpoint,
   DEFAULT_MAX_TOOL_INPUT_ELEMENTS,
@@ -66,15 +67,6 @@ const oncePerMinute = (write: (line: string) => void) => {
 const fail = (message: string): never => {
   logger.error(message);
   process.exit(2);
-};
-
-const parseMaxToolInputElements = (value: string | undefined): number | undefined => {
-  if (value === undefined) return undefined;
-  const limit = Number(value);
-  if (!/^\d+$/u.test(value) || !Number.isSafeInteger(limit) || limit < 1) {
-    return fail('--max-tool-input-elements must be a positive safe integer written in decimal.');
-  }
-  return limit;
 };
 
 interface ChosenLock {
@@ -164,7 +156,12 @@ function main(): void {
     );
     return;
   }
-  const maxToolInputElements = parseMaxToolInputElements(values['max-tool-input-elements']);
+  const limitArgument = values['max-tool-input-elements'];
+  const maxToolInputElements =
+    limitArgument === undefined
+      ? undefined
+      : (parseMaxToolInputElements(limitArgument) ??
+        fail('--max-tool-input-elements must be a positive safe integer written in decimal.'));
   const listen =
     values.listen === undefined
       ? { host: DEFAULT_HOST, port: DEFAULT_PORT }

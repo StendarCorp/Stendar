@@ -46,8 +46,11 @@ The agent's credential decides what the remote agent can do, as with stdio. The 
 `src/index.ts` exports:
 
 - `createMCPServer(config)`, which returns the MCP server with its tools and instructions. `config` names the credential, the platform, and the environment that locates the installation.
+- `parseMaxToolInputElements(value)`, which accepts a positive safe integer from 1 through `Number.MAX_SAFE_INTEGER` or a string of decimal digits in that range. It returns a `MaxToolInputElements` value or `undefined` for invalid input.
 - `connectStdio(factory)`, which serves a server factory over stdin and stdout for every supported MCP revision.
 - `parseCredentialName(value)`, which returns a credential name when the value follows the naming rule.
+
+For Streamable HTTP, pass the parsed value as `HttpEndpointOptions.maxToolInputElements`. When you omit the option, the endpoint limits tool arguments to 16,384 object members and array items combined, including nested values. If you build your own HTTP adapter, pass the parsed value as `MCPServerConfig.maxToolInputElements`. When you omit the option from `createMCPServer`, the server sets no element limit.
 
 ## Credential file
 

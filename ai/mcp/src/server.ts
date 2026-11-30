@@ -95,6 +95,7 @@ import {
   type CredentialName,
 } from './credential.js';
 import { retryableProtocolCode, sendChange, settleRead } from './lost-answer.js';
+import type { MaxToolInputElements } from './tool-input-limit.js';
 
 export type InstallationConnector = (
   input: Parameters<typeof createInstallationClient>[0],
@@ -116,7 +117,7 @@ export interface MCPServerConfig {
   readonly now?: () => Date;
   readonly name?: string;
   readonly version?: string;
-  readonly maxToolInputElements?: number;
+  readonly maxToolInputElements?: MaxToolInputElements;
 }
 
 const SERVER_INSTRUCTIONS = [

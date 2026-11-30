@@ -137,19 +137,16 @@ describe('stendar-mcp-http binary', () => {
     },
   );
 
-  const toolInputLimits = [
-    { setting: 'implicit default', args: [], limit: 16_384, warns: false },
-    {
-      setting: 'explicit default',
-      args: ['--max-tool-input-elements=16384'],
-      limit: 16_384,
-      warns: false,
-    },
+  const toolInputOverrides = [
     { setting: 'lowered', args: ['--max-tool-input-elements=16383'], limit: 16_383, warns: false },
     { setting: 'raised', args: ['--max-tool-input-elements', '16385'], limit: 16_385, warns: true },
   ];
 
-  it.each(toolInputLimits)(
+  it.each([
+    { setting: 'implicit default', args: [], warns: false },
+    { setting: 'explicit default', args: ['--max-tool-input-elements=16384'], warns: false },
+    ...toolInputOverrides,
+  ])(
     'warns at startup only when the $setting tool input element limit exceeds the default',
     async ({ args, warns }) => {
       const server = await listening(['--listen', '127.0.0.1:0', ...args], emptyInstallation());
@@ -168,7 +165,7 @@ describe('stendar-mcp-http binary', () => {
     },
   );
 
-  it.each(toolInputLimits)(
+  it.each(toolInputOverrides)(
     'dispatches tool calls at the $setting input element limit and rejects calls above it',
     async ({ args, limit }) => {
       const env = emptyInstallation();

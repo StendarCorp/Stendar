@@ -8,10 +8,11 @@ import {
 import { AGENT_REMOTE_MCP_PATH } from '@stendar/control/lifecycle';
 import type { SecondLock, SecondLockCheck } from '../second-lock.js';
 import { createMCPServer, type MCPServerConfig } from '../server.js';
+import { DEFAULT_MAX_TOOL_INPUT_ELEMENTS, type MaxToolInputElements } from '../tool-input-limit.js';
 
 export const MCP_HTTP_PATH = AGENT_REMOTE_MCP_PATH;
 export const MAXIMUM_BODY_BYTES = 1_048_576;
-export const DEFAULT_MAX_TOOL_INPUT_ELEMENTS = 16_384;
+export { DEFAULT_MAX_TOOL_INPUT_ELEMENTS };
 export const MAXIMUM_CONCURRENT_REQUESTS = 16;
 export const MAXIMUM_SUBSCRIPTION_STREAMS = 4;
 export const FAILURE_LIMIT = 10;
@@ -35,7 +36,7 @@ export type HttpRefusal =
 
 export interface HttpEndpointOptions {
   readonly serverConfig: Omit<MCPServerConfig, 'maxToolInputElements'>;
-  readonly maxToolInputElements?: number;
+  readonly maxToolInputElements?: MaxToolInputElements;
   readonly checkBearer: (token: string | undefined) => Promise<BearerCheck>;
   readonly secondLock?: SecondLock;
   readonly listeningPort: () => number | undefined;
