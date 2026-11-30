@@ -163,6 +163,8 @@ const readSnapshotExports = ['ReadSnapshot', 'Unchanged'];
 
 const secretHolderExports = ['SECRET_REDACTION_MARKER', 'Secret', 'SecretWiped'];
 
+const logErrorTagExports = ['LOG_ERROR_TAGS', 'logErrorTag'];
+
 const processTimerAndNetworkResourceTypes = [
   'Immediate',
   'Timeout',
@@ -263,7 +265,7 @@ describe('control contract entrypoints', () => {
     30_000,
   );
 
-  it('expose the provider transport, secret-effect, read-snapshot and secret holder contracts from the built resources entrypoint beside its released exports', () => {
+  it('expose the provider transport, secret-effect, read-snapshot, secret holder and log error tag contracts from the built resources entrypoint beside its released exports', () => {
     const child = runInFreshProcess(
       `const loaded = await import('@stendar/control/resources'); process.stdout.write(JSON.stringify(Object.keys(loaded)));`,
     );
@@ -274,6 +276,7 @@ describe('control contract entrypoints', () => {
         ...providerTransportAndSecretEffectExports,
         ...readSnapshotExports,
         ...secretHolderExports,
+        ...logErrorTagExports,
       ].sort(),
     );
   });
