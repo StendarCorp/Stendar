@@ -40,12 +40,35 @@ function valid(version: string): string | null {
   return result;
 }
 
+function validRange(range: string): string | null {
+  const result = callSemver('validRange', [range]);
+  return typeof result === 'string' ? result : null;
+}
+
+function comparatorBoundaryVersions(comparator: string): string[] {
+  const boundary = comparator.replace(/^[<>=]+/, '');
+  const release = boundary.replace(/-.*$/s, '');
+  if (release === '*') return [];
+
+  const nextRelease = ['patch', 'minor', 'major']
+    .map((part) => callSemver('inc', [release, part]))
+    .find((version) => typeof version === 'string' && valid(version) !== null);
+  const versions = typeof nextRelease === 'string' ? [release, nextRelease] : [release];
+  if (boundary !== release) {
+    versions.push(`${release}-0`, boundary, `${boundary}.0`);
+  }
+  return versions;
+}
+
 function isSubrange(range: unknown, floor: string): boolean {
-  return (
-    typeof range === 'string' &&
-    typeof callSemver('validRange', [range]) === 'string' &&
-    callSemver('subset', [range, floor]) === true
-  );
+  if (typeof range !== 'string') return false;
+  const declaration = validRange(range);
+  const allowed = validRange(floor);
+  if (declaration === null || allowed === null) return false;
+
+  const comparators = `${declaration}||${allowed}`.split(/[\s|]+/);
+  const versions = new Set(['0.0.0', ...comparators.flatMap(comparatorBoundaryVersions)]);
+  return [...versions].every((version) => !satisfies(version, range) || satisfies(version, floor));
 }
 
 function entries(value: unknown): [string, unknown][] {
@@ -89,6 +112,14 @@ function selectorParts(selector: string): { name: string; version: string } {
   return versionStart > 0
     ? { name: selector.slice(0, versionStart), version: selector.slice(versionStart + 1) }
     : { name: selector, version: '' };
+}
+
+function dependencySpecifier(name: string, range: unknown) {
+  if (typeof range !== 'string' || !range.startsWith('npm:')) {
+    return { name, version: range };
+  }
+  const specifier = range.slice('npm:'.length);
+  return validRange(specifier) === null ? selectorParts(specifier) : { name, version: specifier };
 }
 
 function unresolvedPackages(lockfile: Record<string, unknown>, names: Iterable<string>): string[] {
@@ -138,10 +169,7 @@ function securityFloorViolations({
         catalogName === 'default' ? (namedCatalog ?? workspace.catalog) : namedCatalog;
       range = fieldOf(catalog, name);
     }
-    const dependency =
-      typeof range === 'string' && range.startsWith('npm:')
-        ? selectorParts(range.slice('npm:'.length))
-        : { name, version: range };
+    const dependency = dependencySpecifier(name, range);
     const floor = securityFloors.get(dependency.name);
     return floor === undefined || isSubrange(dependency.version, floor)
       ? []
@@ -299,6 +327,35 @@ describe('integration: pnpm lockfile overrides', () => {
     expect(securityFloorViolations({ declarations, workspace })).toEqual([]);
   });
 
+  describe('dependency declarations', () => {
+    it.each([
+      ['sharp', '>0.35.4'],
+      ['sharp', '>0.35.4 <0.36.0'],
+      ['astro', '>6.4.5 <7.0.0'],
+      ['sharp', '^0.35.5 || >0.34.5 <0.34.6'],
+      ['vite', '>7.3.4 <8.0.0 || >=8.0.16'],
+    ])('accepts %s at %s when every matching version is patched', (name, range) => {
+      const declarations = [{ location: `package.json dependencies.${name}`, name, range }];
+
+      expect(securityFloorViolations({ declarations, workspace })).toEqual([]);
+    });
+
+    it.each([
+      ['astro', '^6.4.3', '>=6.4.6'],
+      ['sharp', '^0.34.5', '>=0.35.5'],
+      ['sharp', 'npm:^0.34.5', '>=0.35.5'],
+      ['astro', '>6.4.5 <6.4.6-beta.1', '>=6.4.6'],
+      ['vite', '>=7.3.5 <8.0.17', '^7.3.5 || >=8.0.16'],
+    ])('rejects %s at %s when a matching version is outside the floor', (name, range, floor) => {
+      const location = `package.json dependencies.${name}`;
+      const declarations = [{ location, name, range }];
+
+      expect(securityFloorViolations({ declarations, workspace })).toEqual([
+        `${location} must declare a range contained in ${floor}`,
+      ]);
+    });
+  });
+
   describe('catalog declarations', () => {
     const catalogWorkspace = parseDependencyConfiguration(`catalog:
   astro: ^6.4.7
@@ -307,6 +364,7 @@ catalogs:
   tools:
     astro: ^6.4.5
     astro-alias: npm:astro@^6.4.5
+    sharp: npm:^0.34.5
     vite: ^7.3.6
 `);
 
@@ -324,6 +382,7 @@ catalogs:
       ['vite', 'catalog:', '^7.3.5 || >=8.0.16'],
       ['astro', 'catalog:tools', '>=6.4.6'],
       ['astro-alias', 'catalog:tools', '>=6.4.6'],
+      ['sharp', 'catalog:tools', '>=0.35.5'],
     ])(
       'rejects %s using %s when the catalog range admits a version below the floor',
       (name, range, floor) => {
