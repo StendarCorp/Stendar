@@ -560,7 +560,15 @@ describe('ConsoleLogger path placeholders', () => {
     );
   });
 
-  it('replaces directory prefixes and secrets in context keys and keeps every entry whose keys redact alike', () => {
+  it('replaces directory prefixes in context keys', () => {
+    expect(
+      logged('opened', {
+        sizes: { '/home/ada/.local/state/stendar/runtime.db': 4096, '/home/ada/notes.txt': 12 },
+      }).context,
+    ).toEqual({ sizes: { '<state>/runtime.db': 4096, '<home>/notes.txt': 12 } });
+  });
+
+  it('replaces secrets in context keys and keeps every entry whose keys redact alike, numbering the later ones', () => {
     const secretKeys = [
       `0x${randomBytes(32).toString('hex')}`,
       `0x${randomBytes(32).toString('hex')}`,
@@ -568,13 +576,9 @@ describe('ConsoleLogger path placeholders', () => {
 
     expect(
       logged('opened', {
-        sizes: { '/home/ada/.local/state/stendar/runtime.db': 4096, '/home/ada/notes.txt': 12 },
         holders: { [secretKeys[0]!]: 'first', [secretKeys[1]!]: 'second' },
       }).context,
-    ).toEqual({
-      sizes: { '<state>/runtime.db': 4096, '<home>/notes.txt': 12 },
-      holders: { '[REDACTED]': 'first', '[REDACTED] (2)': 'second' },
-    });
+    ).toEqual({ holders: { '[REDACTED]': 'first', '[REDACTED] (2)': 'second' } });
   });
 });
 
