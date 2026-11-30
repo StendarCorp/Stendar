@@ -634,17 +634,20 @@ describe('identity non-human credentials', () => {
         }),
       );
       await issue({ expiresAt: iso(Date.parse(issuedAt) + dayMilliseconds) });
-      await issue({ scopes: ['identity.read', 'audit.read'] });
+      const wider = await issue({ scopes: ['identity.read', 'audit.read'] });
       await issue({ displayName: 'Other agent' });
       await issue({ kind: 'automation' });
       const now = Date.parse(issuedAt) + 2 * dayMilliseconds;
-      const found = (osAccount: { readonly uid: number; readonly name: string } | null) =>
+      const found = (
+        osAccount: { readonly uid: number; readonly name: string } | null,
+        scopes: readonly string[] = ['identity.read'],
+      ) =>
         read(resource, (context) =>
           activeCredentialsWithTerms(context, {
             access,
             principalKind: 'agent',
             displayName: 'Ledger agent',
-            scopes: ['identity.read'],
+            scopes,
             osAccount,
             now,
           }),
@@ -652,6 +655,8 @@ describe('identity non-human credentials', () => {
 
       expect(await found(null)).toStrictEqual([matching]);
       expect(await found({ uid: 1001, name: 'agent-one' })).toStrictEqual([bound]);
+      expect(await found(null, ['audit.read', 'identity.read'])).toStrictEqual([wider]);
+      expect(await found(null, ['identity.read', 'audit.read'])).toStrictEqual([wider]);
     });
   });
 

@@ -258,6 +258,8 @@ const canonicalScopes = (
   return Object.freeze([...seen].sort());
 };
 
+const scopesColumn = (scopes: readonly string[]): string => JSON.stringify(scopes.toSorted());
+
 const displayNameAllowed = (value: string): boolean =>
   value.length > 0 && value.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(value);
 
@@ -564,7 +566,7 @@ export const createCredentialOwner = (input: {
             issuedCredentialId,
             issuedPrincipalId,
             verifier,
-            JSON.stringify(scopes),
+            scopesColumn(scopes),
             expiresAt,
             issuedAt,
           ],
@@ -629,7 +631,7 @@ export const createCredentialOwner = (input: {
       input.access.execute(
         context,
         'UPDATE stendar_identity_credentials SET scopes_json = ?, version = version + 1 WHERE id = ? AND revoked_at IS NULL AND version = ?',
-        [JSON.stringify(scopes), request.credentialId, expectedVersion],
+        [scopesColumn(scopes), request.credentialId, expectedVersion],
       );
       const changes = input.access.queryRows(context, 'SELECT changes() AS count')[0];
       if (changes?.count !== 1) {
@@ -800,7 +802,7 @@ export const activeCredentialsWithTerms = (
         input.principalKind,
         input.displayName,
         DEFAULT_WORKSPACE_ID,
-        JSON.stringify([...input.scopes].sort()),
+        scopesColumn(input.scopes),
         new Date(input.now).toISOString(),
         ...osAccount.parameters,
       ],
