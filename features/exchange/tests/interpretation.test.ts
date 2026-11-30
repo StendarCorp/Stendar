@@ -1443,23 +1443,12 @@ describe('exchange interpretation with provider-timestamp ordering', () => {
     }
   });
 
-  it('interprets a working status, a filled status and a not-found lookup observed at one instant as the filled order its counted fill supports, in every arrival order', () => {
-    const arrivals = [
-      oneInstantAcrossKinds,
-      [
-        oneInstant.accepted,
-        oneInstant.fillOfTen,
-        oneInstant.working,
-        oneInstant.lookup,
-        oneInstant.finished,
-      ],
-    ];
-
+  it('interprets a working status, a filled status and a not-found lookup observed at one instant, with the lookup below the working status by fact digest, as the filled order its counted fill supports, in every arrival order', () => {
     expect(
       providerEvidenceFactDigest(oneInstant.lookup) <
         providerEvidenceFactDigest(oneInstant.working),
     ).toBe(true);
-    for (const arrival of arrivals) {
+    for (const arrival of arrivalOrders(oneInstantAcrossKinds)) {
       expect(interpret(exactTen, arrival, providerTimestampFacts)).toStrictEqual({
         status: 'succeeded',
         financialResult: { filledQuantity: '10', unfilledQuantity: '0', incurredFees: '0.01' },
@@ -1489,7 +1478,7 @@ describe('exchange interpretation with provider-timestamp ordering', () => {
     }
   });
 
-  it('records the observation of the newest fact in books provenance, in every arrival order of two legal spellings of one instant', () => {
+  it('records the observation of the fact with the greatest digest at the latest instant in books provenance, in every arrival order of two legal spellings of one instant', () => {
     const newestFact = providerEvidenceFactDigest(terminalStatusSpelledWithOffset);
 
     expect(newestFact > providerEvidenceFactDigest(oneInstant.finished)).toBe(true);
