@@ -1,6 +1,6 @@
 # Login passphrase terminal rule
 
-Stendar reads the login passphrase at the terminal the human opened. A login command refuses a piped passphrase and an inherited descriptor unless the caller passes the hidden automation flag, and the refusal never names that flag. When an AI client marker is set and the human types the passphrase at the terminal, the command writes a notice line above the passphrase prompt and asks for nothing else. When a marker is set and the flag reads the passphrase from standard input or a descriptor, the human must first type a fixed confirmation at the controlling terminal. A command with a marker and no terminal is refused, even with the flag.
+Stendar reads the login passphrase at the terminal the human opened. A login command refuses a piped passphrase and an inherited descriptor unless the caller passes the hidden automation flag, and the refusal never names that flag. When an AI client marker is set and the human types the passphrase at the terminal, the command writes a notice line above the passphrase prompt and asks for nothing else. Each marked passphrase prompt, the confirm prompts included, discards anything typed before the prompt appeared, and refuses while typing keeps arriving without a pause. When a marker is set and the flag reads the passphrase from standard input or a descriptor, the human must first type a fixed confirmation at the controlling terminal. A command with a marker and no terminal is refused, even with the flag.
 
 ## Sub-features
 
