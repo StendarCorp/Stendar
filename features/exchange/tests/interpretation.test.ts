@@ -134,6 +134,46 @@ const orderStatus = (
   remainingQuantity: string,
 ) => item('order_status', sequence, { orderRef: 'v-1', status, filledQuantity, remainingQuantity });
 
+const providerTimestampFacts: InterpretationFacts = {
+  ordering: 'provider_timestamp',
+  maximumFillsPerOrder: 4,
+};
+
+const timedItem = <Kind extends ProviderEvidenceKind>(
+  kind: Kind,
+  second: number,
+  payload: Parameters<typeof exchangeEvidence<Kind>>[0]['payload'],
+  observed: string = observedAt(second),
+) =>
+  exchangeEvidence({
+    kind,
+    payload,
+    sourceSequence: null,
+    observedAt: observed,
+    executionPosture: 'verification_fixture',
+  });
+
+const timedFill = (second: number, fillRef: string, quantity: string, price = '1') =>
+  timedItem('fill', second, {
+    orderRef: 'v-1',
+    fillRef,
+    quantity,
+    price,
+    fee: '0.01',
+    feeAsset: 'USD',
+  });
+
+const timedStatus = (
+  second: number,
+  status: 'working' | 'filled' | 'partially_filled_terminal' | 'cancelled',
+  filledQuantity: string,
+  remainingQuantity: string,
+) =>
+  timedItem('order_status', second, { orderRef: 'v-1', status, filledQuantity, remainingQuantity });
+
+const timedAccepted = (second = 1) =>
+  timedItem('submission_accepted', second, { orderRef: 'v-1', correlationId: actionIdText });
+
 const sixOfTenEvidence = [
   accepted(1),
   fill(2, 'v-1-f1', '4', '0.98'),
@@ -196,6 +236,94 @@ const completeTenFill = [
   orderStatus(3, 'filled', '10', '0'),
 ];
 
+const offsetSpelling = (observed: string) => `${observed.slice(0, -1)}-00:00`;
+
+const terminalStatusSpelledWithOffset = timedItem(
+  'order_status',
+  2,
+  {
+    orderRef: 'v-1',
+    status: 'partially_filled_terminal',
+    filledQuantity: '7',
+    remainingQuantity: '3',
+  },
+  offsetSpelling(observedAt(2)),
+);
+
+const oneInstant = {
+  accepted: timedAccepted(2),
+  fillOfTen: timedFill(2, 'v-1-f1', '10'),
+  working: timedStatus(2, 'working', '3', '7'),
+  finished: timedStatus(2, 'filled', '10', '0'),
+  lookup: timedItem('lookup_not_found', 2, { acceptanceClosed: true }),
+};
+
+const oneInstantAcrossKinds = [
+  oneInstant.accepted,
+  oneInstant.fillOfTen,
+  oneInstant.working,
+  oneInstant.finished,
+  oneInstant.lookup,
+];
+
+const oneInstantTwoSpellings = [
+  oneInstant.accepted,
+  oneInstant.finished,
+  terminalStatusSpelledWithOffset,
+];
+
+const oneInstantWithCancellation = [
+  timedAccepted(2),
+  timedFill(2, 'v-1-f1', '10'),
+  timedStatus(2, 'cancelled', '10', '0'),
+  timedItem('cancellation_pending', 2, {}),
+];
+
+const oneSequenceAcrossKinds = [
+  accepted(2),
+  fill(2, 'v-1-f1', '10', '1'),
+  orderStatus(2, 'filled', '10', '0'),
+  item('uncertain', 2, { reason: 'provider_timeout' }),
+];
+
+const arrivalOrders = <Item>(items: readonly Item[]): readonly (readonly Item[])[] =>
+  items.length <= 1
+    ? [items]
+    : items.flatMap((held, index) =>
+        arrivalOrders([...items.slice(0, index), ...items.slice(index + 1)]).map((rest) => [
+          held,
+          ...rest,
+        ]),
+      );
+
+const arrivalCases = [
+  {
+    shape: 'facts reported one per source sequence',
+    facts: venueFacts,
+    evidence: sixOfTenEvidence,
+  },
+  {
+    shape: 'four facts at one source sequence',
+    facts: venueFacts,
+    evidence: oneSequenceAcrossKinds,
+  },
+  {
+    shape: 'five facts observed at one instant',
+    facts: providerTimestampFacts,
+    evidence: oneInstantAcrossKinds,
+  },
+  {
+    shape: 'a pending cancellation at one instant',
+    facts: providerTimestampFacts,
+    evidence: oneInstantWithCancellation,
+  },
+  {
+    shape: 'one instant spelled two legal ways',
+    facts: providerTimestampFacts,
+    evidence: oneInstantTwoSpellings,
+  },
+] as const;
+
 describe('exchange interpretation of the six-of-ten scenario', () => {
   it('reports six filled, four unfilled, and an unmet exact-ten objective with resolved exposure and books facts', () => {
     const interpretation = interpret(exactTen, sixOfTenEvidence);
@@ -236,24 +364,16 @@ describe('exchange interpretation of the six-of-ten scenario', () => {
 });
 
 describe('exchange interpretation evidence rules', () => {
-  it('gives the same interpretation for every arrival order of the evidence', () => {
-    const inOrder = interpret(exactTen, sixOfTenEvidence);
-    const arrivals = [
-      [...sixOfTenEvidence].reverse(),
-      [...sixOfTenEvidence.slice(2), ...sixOfTenEvidence.slice(0, 2)],
-      [
-        ...sixOfTenEvidence.slice(4),
-        ...sixOfTenEvidence.slice(1, 2),
-        ...sixOfTenEvidence.slice(3, 4),
-        ...sixOfTenEvidence.slice(0, 1),
-        ...sixOfTenEvidence.slice(2, 3),
-      ],
-    ];
+  it.each(arrivalCases)(
+    'gives the same interpretation for every arrival order of $shape under $facts.ordering ordering',
+    ({ facts, evidence }) => {
+      const expected = interpret(exactTen, evidence, facts);
 
-    for (const arrival of arrivals) {
-      expect(interpret(exactTen, arrival)).toStrictEqual(inOrder);
-    }
-  });
+      for (const arrival of arrivalOrders(evidence)) {
+        expect(interpret(exactTen, arrival, facts)).toStrictEqual(expected);
+      }
+    },
+  );
 
   it('counts a repeated fill reference once in the filled quantity, fees, and books', () => {
     const interpretation = interpret(exactTen, [
@@ -1140,45 +1260,6 @@ describe('exchange books identifiers', () => {
   });
 });
 
-const providerTimestampFacts: InterpretationFacts = {
-  ordering: 'provider_timestamp',
-  maximumFillsPerOrder: 4,
-};
-
-const timedItem = <Kind extends ProviderEvidenceKind>(
-  kind: Kind,
-  second: number,
-  payload: Parameters<typeof exchangeEvidence<Kind>>[0]['payload'],
-) =>
-  exchangeEvidence({
-    kind,
-    payload,
-    sourceSequence: null,
-    observedAt: observedAt(second),
-    executionPosture: 'verification_fixture',
-  });
-
-const timedFill = (second: number, fillRef: string, quantity: string, price = '1') =>
-  timedItem('fill', second, {
-    orderRef: 'v-1',
-    fillRef,
-    quantity,
-    price,
-    fee: '0.01',
-    feeAsset: 'USD',
-  });
-
-const timedStatus = (
-  second: number,
-  status: 'working' | 'filled' | 'partially_filled_terminal' | 'cancelled',
-  filledQuantity: string,
-  remainingQuantity: string,
-) =>
-  timedItem('order_status', second, { orderRef: 'v-1', status, filledQuantity, remainingQuantity });
-
-const timedAccepted = (second = 1) =>
-  timedItem('submission_accepted', second, { orderRef: 'v-1', correlationId: actionIdText });
-
 describe('exchange interpretation with provider-timestamp ordering', () => {
   it('orders fills by observation time and carries the latest observation with a null source sequence into books provenance', () => {
     const interpretation = interpret(
@@ -1359,6 +1440,69 @@ describe('exchange interpretation with provider-timestamp ordering', () => {
       for (const arrival of [evidence, [...evidence].reverse()]) {
         expect(interpret(envelope, arrival, providerTimestampFacts).status).toBe(status);
       }
+    }
+  });
+
+  it('interprets a working status, a filled status and a not-found lookup observed at one instant as the filled order its counted fill supports, in every arrival order', () => {
+    const arrivals = [
+      oneInstantAcrossKinds,
+      [
+        oneInstant.accepted,
+        oneInstant.fillOfTen,
+        oneInstant.working,
+        oneInstant.lookup,
+        oneInstant.finished,
+      ],
+    ];
+
+    expect(
+      providerEvidenceFactDigest(oneInstant.lookup) <
+        providerEvidenceFactDigest(oneInstant.working),
+    ).toBe(true);
+    for (const arrival of arrivals) {
+      expect(interpret(exactTen, arrival, providerTimestampFacts)).toStrictEqual({
+        status: 'succeeded',
+        financialResult: { filledQuantity: '10', unfilledQuantity: '0', incurredFees: '0.01' },
+        objectiveMet: true,
+        exposure: { kind: 'resolved', actualNotional: '10.01', actualCount: 1 },
+        cancellation: 'none',
+        books: {
+          executionPosture: 'verification_fixture',
+          provenance: { bindingId, sourceSequence: null, observedAt: observedAt(2) },
+          actionId: actionIdText,
+          proposingPrincipalKind: 'agent',
+          proposingPrincipalId: 'agent-1',
+          order: limitBuyOrder('filled'),
+          fills: [
+            {
+              id: fillIdText('v-1-f1'),
+              providerFillRef: 'v-1-f1',
+              quantity: '10',
+              price: '1',
+              fee: { id: feeIdText('v-1-f1'), amount: '0.01', asset: 'USD' },
+            },
+          ],
+          terminalSummary: { status: 'filled' },
+        },
+        observations: null,
+      });
+    }
+  });
+
+  it('records the observation of the newest fact in books provenance, in every arrival order of two legal spellings of one instant', () => {
+    const newestFact = providerEvidenceFactDigest(terminalStatusSpelledWithOffset);
+
+    expect(newestFact > providerEvidenceFactDigest(oneInstant.finished)).toBe(true);
+    expect(newestFact > providerEvidenceFactDigest(oneInstant.accepted)).toBe(true);
+    for (const arrival of arrivalOrders(oneInstantTwoSpellings)) {
+      const interpretation = interpret(exactTen, arrival, providerTimestampFacts);
+
+      expect(interpretation.books?.provenance).toStrictEqual({
+        bindingId,
+        sourceSequence: null,
+        observedAt: offsetSpelling(observedAt(2)),
+      });
+      expect(ExchangeConsequencesSchema.safeParse(interpretation.books).success).toBe(true);
     }
   });
 });
