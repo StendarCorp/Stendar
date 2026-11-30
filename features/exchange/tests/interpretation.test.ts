@@ -99,15 +99,19 @@ const item = <Kind extends ProviderEvidenceKind>(
   kind: Kind,
   sourceSequence: number,
   payload: Parameters<typeof exchangeEvidence<Kind>>[0]['payload'],
-  executionPosture: Parameters<
-    typeof exchangeEvidence<Kind>
-  >[0]['executionPosture'] = 'verification_fixture',
+  {
+    executionPosture = 'verification_fixture',
+    observed = observedAt(sourceSequence),
+  }: {
+    readonly executionPosture?: Parameters<typeof exchangeEvidence<Kind>>[0]['executionPosture'];
+    readonly observed?: string;
+  } = {},
 ) =>
   exchangeEvidence({
     kind,
     payload,
     sourceSequence,
-    observedAt: observedAt(sourceSequence),
+    observedAt: observed,
     executionPosture,
   });
 
@@ -351,18 +355,25 @@ describe('exchange interpretation evidence rules', () => {
     expect(interpretation.books).toBeNull();
   });
 
-  it('treats a fill it cannot count as uncertainty before any order status arrives', () => {
-    const uncountable = [
-      [fill(2, 'v-1-f1', '4', '0.98'), fill(3, 'v-1-f1', '5', '0.98')],
-      [fill(2, 'v-1-f1', '4', '0.98', '0.01', 'EUR')],
-    ];
+  it('treats a fill reference reported again with a different quantity as uncertainty and counts neither report before any order status arrives', () => {
+    const interpretation = interpret(exactTen, [
+      accepted(1),
+      fill(2, 'v-1-f1', '4', '0.98'),
+      fill(3, 'v-1-f1', '5', '0.98'),
+    ]);
 
-    for (const fills of uncountable) {
-      const interpretation = interpret(exactTen, [accepted(1), ...fills]);
+    expectUnresolvedOpenOrder(interpretation);
+    expect(interpretation.books?.fills).toStrictEqual([]);
+  });
 
-      expectUnresolvedOpenOrder(interpretation);
-      expect(interpretation.books?.fills).toStrictEqual([]);
-    }
+  it('treats a fill whose fee is in an asset other than the planned fee asset as uncertainty and does not count it before any order status arrives', () => {
+    const interpretation = interpret(exactTen, [
+      accepted(1),
+      fill(2, 'v-1-f1', '4', '0.98', '0.01', 'EUR'),
+    ]);
+
+    expectUnresolvedOpenOrder(interpretation);
+    expect(interpretation.books?.fills).toStrictEqual([]);
   });
 
   it('orders the books fills by the earliest report of each fill when a fill is reported again later', () => {
@@ -626,16 +637,16 @@ describe('exchange interpretation of unsupported or contradictory terminal evide
     expect(interpretation.books?.fills).toStrictEqual(sixOfTenFills);
   });
 
-  it('leaves the order unresolved when the venue reports the order working again after reporting it filled', () => {
+  it('leaves the order unresolved when the venue reports the order working again after reporting it filled, with the fill report arriving last', () => {
     const interpretation = interpret(exactTen, [
       accepted(1),
-      fill(2, 'v-1-f1', '4', '0.98'),
-      orderStatus(3, 'filled', '10', '0'),
-      orderStatus(4, 'working', '4', '6'),
+      orderStatus(2, 'filled', '10', '0'),
+      orderStatus(3, 'working', '10', '0'),
+      fill(4, 'v-1-f1', '10', '1'),
     ]);
 
     expectUnresolvedOpenOrder(interpretation);
-    expect(interpretation.financialResult?.filledQuantity).toBe('4');
+    expect(interpretation.financialResult?.filledQuantity).toBe('10');
   });
 
   it('keeps the books order working and the outcome uncertain when a fill follows a rejected submission', () => {
@@ -1018,7 +1029,12 @@ describe('exchange interpretation of unsupported or contradictory terminal evide
 
   it('keeps a full fill unresolved and publishes no books when evidence posture differs from the plan', () => {
     const fullFill = (posture: 'live_rail' | 'paper_mode') => [
-      item('submission_accepted', 1, { orderRef: 'v-1', correlationId: actionIdText }, posture),
+      item(
+        'submission_accepted',
+        1,
+        { orderRef: 'v-1', correlationId: actionIdText },
+        { executionPosture: posture },
+      ),
       item(
         'fill',
         2,
@@ -1030,13 +1046,13 @@ describe('exchange interpretation of unsupported or contradictory terminal evide
           fee: '0.01',
           feeAsset: 'USD',
         },
-        posture,
+        { executionPosture: posture },
       ),
       item(
         'order_status',
         3,
         { orderRef: 'v-1', status: 'filled', filledQuantity: '10', remainingQuantity: '0' },
-        posture,
+        { executionPosture: posture },
       ),
     ];
 
@@ -1050,7 +1066,12 @@ describe('exchange interpretation of unsupported or contradictory terminal evide
     }
 
     const olderMismatch = interpret(exactTen, [
-      item('submission_accepted', 1, { orderRef: 'v-1', correlationId: actionIdText }, 'live_rail'),
+      item(
+        'submission_accepted',
+        1,
+        { orderRef: 'v-1', correlationId: actionIdText },
+        { executionPosture: 'live_rail' },
+      ),
       fill(2, 'v-1-f1', '10', '1'),
       orderStatus(3, 'filled', '10', '0'),
     ]);
@@ -1300,6 +1321,45 @@ describe('exchange interpretation with provider-timestamp ordering', () => {
     );
 
     expect(interpretation.status).toBe('succeeded');
+  });
+
+  it('treats two different finished statuses observed at the same time as contested even when the one with the larger digest would resolve the order', () => {
+    const filled = timedStatus(3, 'filled', '10', '0');
+    const cancelled = timedStatus(3, 'cancelled', '0', '0');
+    const evidence = [timedAccepted(1), timedFill(2, 'v-1-f1', '10'), filled, cancelled];
+
+    const filledDigestIsLarger =
+      providerEvidenceFactDigest(filled) > providerEvidenceFactDigest(cancelled);
+
+    expect(filledDigestIsLarger).toBe(true);
+    for (const arrival of [evidence, [...evidence].reverse()]) {
+      expectUnresolvedOpenOrder(interpret(exactTen, arrival, providerTimestampFacts));
+    }
+  });
+
+  it('orders a not-found lookup and a finished status observed at the same time by fact digest, not by status finality', () => {
+    const lookup = timedItem('lookup_not_found', 3, { acceptanceClosed: true });
+    const exactSeven = envelopeWith({
+      quantity: '7',
+      completion: { kind: 'exact', quantity: '7' },
+    });
+    const cases = [
+      { envelope: exactTen, quantity: '10', lookupNewest: true, status: 'uncertain' },
+      { envelope: exactSeven, quantity: '7', lookupNewest: false, status: 'succeeded' },
+    ];
+
+    for (const { envelope, quantity, lookupNewest, status } of cases) {
+      const filled = timedStatus(3, 'filled', quantity, '0');
+      const evidence = [timedAccepted(1), timedFill(2, 'v-1-f1', quantity), filled, lookup];
+
+      const lookupDigestIsLarger =
+        providerEvidenceFactDigest(lookup) > providerEvidenceFactDigest(filled);
+
+      expect(lookupDigestIsLarger).toBe(lookupNewest);
+      for (const arrival of [evidence, [...evidence].reverse()]) {
+        expect(interpret(envelope, arrival, providerTimestampFacts).status).toBe(status);
+      }
+    }
   });
 });
 
@@ -1899,7 +1959,7 @@ describe('exchange interpretation of an uncertainty that later cancel evidence f
   );
 });
 
-describe('exchange interpretation of evidence ordering ties', () => {
+describe('exchange interpretation of source-sequence ordering ties', () => {
   it('ranks a status without a source sequence below every sequenced status under source-sequence ordering, even when it was observed later', () => {
     const interpretation = interpret(exactTen, [
       accepted(0),
@@ -1917,20 +1977,18 @@ describe('exchange interpretation of evidence ordering ties', () => {
   });
 
   it('carries the highest source sequence into books provenance even when that evidence was observed before lower-sequence evidence', () => {
-    const acceptedObservedLater = exchangeEvidence({
-      kind: 'submission_accepted',
-      payload: { orderRef: 'v-1', correlationId: actionIdText },
-      sourceSequence: 1,
-      observedAt: observedAt(9),
-      executionPosture: 'verification_fixture',
-    });
-    const workingObservedEarlier = exchangeEvidence({
-      kind: 'order_status',
-      payload: { orderRef: 'v-1', status: 'working', filledQuantity: '0', remainingQuantity: '10' },
-      sourceSequence: 2,
-      observedAt: observedAt(5),
-      executionPosture: 'verification_fixture',
-    });
+    const acceptedObservedLater = item(
+      'submission_accepted',
+      1,
+      { orderRef: 'v-1', correlationId: actionIdText },
+      { observed: observedAt(9) },
+    );
+    const workingObservedEarlier = item(
+      'order_status',
+      2,
+      { orderRef: 'v-1', status: 'working', filledQuantity: '0', remainingQuantity: '10' },
+      { observed: observedAt(5) },
+    );
 
     for (const arrival of [
       [acceptedObservedLater, workingObservedEarlier],
@@ -1941,41 +1999,6 @@ describe('exchange interpretation of evidence ordering ties', () => {
         sourceSequence: 2,
         observedAt: observedAt(5),
       });
-    }
-  });
-
-  it('treats two different finished statuses observed at the same time as contested even when the one with the larger digest would resolve the order', () => {
-    const filled = timedStatus(3, 'filled', '10', '0');
-    const cancelled = timedStatus(3, 'cancelled', '0', '0');
-    const evidence = [timedAccepted(1), timedFill(2, 'v-1-f1', '10'), filled, cancelled];
-
-    expect(providerEvidenceFactDigest(filled) > providerEvidenceFactDigest(cancelled)).toBe(true);
-    for (const arrival of [evidence, [...evidence].reverse()]) {
-      expectUnresolvedOpenOrder(interpret(exactTen, arrival, providerTimestampFacts));
-    }
-  });
-
-  it('orders a not-found lookup and a finished status observed at the same time by fact digest, not by status finality', () => {
-    const lookup = timedItem('lookup_not_found', 3, { acceptanceClosed: true });
-    const exactSeven = envelopeWith({
-      quantity: '7',
-      completion: { kind: 'exact', quantity: '7' },
-    });
-    const cases = [
-      { envelope: exactTen, quantity: '10', lookupNewest: true, status: 'uncertain' },
-      { envelope: exactSeven, quantity: '7', lookupNewest: false, status: 'succeeded' },
-    ];
-
-    for (const { envelope, quantity, lookupNewest, status } of cases) {
-      const filled = timedStatus(3, 'filled', quantity, '0');
-      const evidence = [timedAccepted(1), timedFill(2, 'v-1-f1', quantity), filled, lookup];
-
-      expect(providerEvidenceFactDigest(lookup) > providerEvidenceFactDigest(filled)).toBe(
-        lookupNewest,
-      );
-      for (const arrival of [evidence, [...evidence].reverse()]) {
-        expect(interpret(envelope, arrival, providerTimestampFacts).status).toBe(status);
-      }
     }
   });
 });
