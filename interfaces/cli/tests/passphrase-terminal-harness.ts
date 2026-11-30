@@ -147,15 +147,8 @@ const endOfUnread = Buffer.from('\r');
 export const unreadAfterTheCommand = async (
   stdin: Readable & SecretInputStream,
 ): Promise<string> => {
-  let reading = true;
-  const later = readProtectedLine(stdin, 1024, new AbortController().signal).finally(() => {
-    reading = false;
-  });
-  await new Promise<void>((resolve) => {
-    setImmediate(resolve);
-  });
-  if (reading && !stdin.readableEnded && !stdin.destroyed) stdin.push(Buffer.from(endOfUnread));
-  const line = await later;
+  if (!stdin.readableEnded && !stdin.destroyed) stdin.push(Buffer.from(endOfUnread));
+  const line = await readProtectedLine(stdin, 1024, new AbortController().signal);
   if (line.kind !== 'line') return line.kind;
   const unread = line.bytes.toString('utf8');
   line.bytes.fill(0);
