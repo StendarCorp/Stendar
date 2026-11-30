@@ -14,6 +14,7 @@ import {
   type OpenControllingTerminal,
   type SecretRead,
   type TerminalWait,
+  type TypedAheadTreatment,
   wipedOnFailure,
 } from './secret-input.js';
 import { isTerminalOutput } from './terminal-terms.js';
@@ -176,13 +177,17 @@ export const passphraseChannel = (input: {
   return { kind: input.stdinIsTTY ? 'terminal' : 'piped' };
 };
 
-export const terminalRuleRefusal = (input: {
+export type TerminalRuleClearance =
+  | { readonly kind: 'allowed'; readonly typedAhead: TypedAheadTreatment }
+  | RejectedRead;
+
+export const terminalRuleClearance = (input: {
   readonly source: PassphraseSource;
   readonly channel: PassphraseChannel;
   readonly automation: boolean;
   readonly confirmMarker: boolean;
   readonly markerGate: MarkerGate;
-}): Effect.Effect<RejectedRead | undefined> =>
+}): Effect.Effect<TerminalRuleClearance> =>
   Effect.gen(function* () {
     if (input.channel.kind !== 'terminal' && !input.automation) {
       return rejected(loginPassphraseRefusals.terminalRequired);
@@ -190,9 +195,14 @@ export const terminalRuleRefusal = (input: {
     if (input.channel.kind === 'terminal' && !rawTerminalAvailable(input.source.stdin)) {
       return rejected(loginPassphraseRefusals.terminalRequired);
     }
-    if (!input.confirmMarker || !aiClientMarkerSet(input.source.env)) return undefined;
+    const marked = aiClientMarkerSet(input.source.env);
+    const allowed: TerminalRuleClearance = {
+      kind: 'allowed',
+      typedAhead: marked && input.channel.kind === 'terminal' ? 'discard' : 'keep',
+    };
+    if (!input.confirmMarker || !marked) return allowed;
     const clearance = yield* input.markerGate.confirm(input.source, input.channel);
-    return clearance.kind === 'rejected' ? clearance : undefined;
+    return clearance.kind === 'rejected' ? clearance : allowed;
   });
 
 export const readLoginPassphrase = (input: {
@@ -204,7 +214,7 @@ export const readLoginPassphrase = (input: {
   readonly markerGate?: MarkerGate;
 }): Effect.Effect<SecretRead> =>
   Effect.gen(function* () {
-    const refusal = yield* terminalRuleRefusal({
+    const clearance = yield* terminalRuleClearance({
       source: input.source,
       channel: passphraseChannel({
         stdinIsTTY: input.source.stdinIsTTY,
@@ -214,7 +224,7 @@ export const readLoginPassphrase = (input: {
       confirmMarker: input.purpose !== 'confirm-new',
       markerGate: input.markerGate ?? markerGate(),
     });
-    if (refusal !== undefined) return refusal;
+    if (clearance.kind === 'rejected') return clearance;
     return yield* readCommandSecret({
       stdin: input.source.stdin,
       stderr: input.source.stderr,
@@ -228,6 +238,7 @@ export const readLoginPassphrase = (input: {
       readLimit: input.readLimit,
       terminalWait,
       terminalRefusals: terminalRuleRefusals,
+      typedAhead: clearance.typedAhead,
     });
   });
 

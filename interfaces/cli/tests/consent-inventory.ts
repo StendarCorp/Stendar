@@ -192,7 +192,7 @@ export const consentSites: readonly ConsentSite[] = [
     row: 'A13',
     asks: 'the AI client marker confirmation before a login or unlock passphrase read from a descriptor or a pipe',
     route: [
-      { file: 'integration/login-passphrase.ts', scope: 'terminalRuleRefusal' },
+      { file: 'integration/login-passphrase.ts', scope: 'terminalRuleClearance' },
       { file: 'integration/login-passphrase.ts', scope: 'confirm' },
       { file: 'integration/login-passphrase.ts', scope: 'confirmMarker' },
       { file: 'integration/login-passphrase.ts', scope: 'typedConfirmation' },

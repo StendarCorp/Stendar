@@ -2,7 +2,7 @@ import { Effect } from 'effect';
 import {
   markerGate,
   passphraseChannel,
-  terminalRuleRefusal,
+  terminalRuleClearance,
   terminalRuleRefusals,
   terminalWait,
   type MarkerGate,
@@ -17,6 +17,7 @@ import {
   stripOneNewline,
   type ReadFileDescriptor,
   type SecretRead,
+  type TypedAheadTreatment,
   wipedOnFailure,
 } from './secret-input.js';
 
@@ -60,36 +61,48 @@ const fromDescriptor = (fd: number, read: ReadFileDescriptor): UnlockPassphraseR
   }
 };
 
-const prompted = (source: PassphraseSource, prompt: string): Effect.Effect<SecretRead> =>
+const prompted = (input: {
+  readonly source: PassphraseSource;
+  readonly prompt: string;
+  readonly typedAhead: TypedAheadTreatment;
+}): Effect.Effect<SecretRead> =>
   readCommandSecret({
-    stdin: source.stdin,
-    stderr: source.stderr,
+    stdin: input.source.stdin,
+    stderr: input.source.stderr,
     stdinIsTTY: true,
     secretFd: undefined,
     login: true,
     newPassphrase: true,
-    prompt,
-    readFileDescriptor: source.readFileDescriptor,
+    prompt: input.prompt,
+    readFileDescriptor: input.source.readFileDescriptor,
     readLimit: secretReadLimit,
     terminalWait,
     terminalRefusals: terminalRuleRefusals,
+    typedAhead: input.typedAhead,
   });
 
 const fromTerminal = (input: {
   readonly source: PassphraseSource;
   readonly confirm: boolean;
+  readonly typedAhead: TypedAheadTreatment;
 }): Effect.Effect<UnlockPassphraseRead> =>
   Effect.gen(function* () {
-    const first = yield* prompted(input.source, unlockPassphrasePrompt);
+    const first = yield* prompted({
+      source: input.source,
+      prompt: unlockPassphrasePrompt,
+      typedAhead: input.typedAhead,
+    });
     if (first.kind === 'rejected') return rejected(first.message);
     if (!input.confirm) {
       const result = first.reveal(unlocked);
       first.wipe();
       return result;
     }
-    const second = yield* prompted(input.source, confirmUnlockPassphrasePrompt).pipe(
-      wipedOnFailure(first),
-    );
+    const second = yield* prompted({
+      source: input.source,
+      prompt: confirmUnlockPassphrasePrompt,
+      typedAhead: input.typedAhead,
+    }).pipe(wipedOnFailure(first));
     if (second.kind === 'rejected') {
       first.wipe();
       return rejected(second.message);
@@ -114,20 +127,24 @@ export const readUnlockPassphrase = (input: {
       stdinIsTTY: input.source.stdinIsTTY,
       descriptor: input.unlockSecretFd,
     });
-    const refusal = yield* terminalRuleRefusal({
+    const clearance = yield* terminalRuleClearance({
       source: input.source,
       channel,
       automation: input.automation,
       confirmMarker: channel.kind !== 'piped',
       markerGate: input.markerGate ?? markerGate(),
     });
-    if (refusal !== undefined) return refusal;
+    if (clearance.kind === 'rejected') return clearance;
     switch (channel.kind) {
       case 'descriptor':
         return fromDescriptor(channel.fd, input.source.readFileDescriptor);
       case 'piped':
         return rejected(unlockPassphraseRequiredMessage);
       case 'terminal':
-        return yield* fromTerminal({ source: input.source, confirm: input.confirm });
+        return yield* fromTerminal({
+          source: input.source,
+          confirm: input.confirm,
+          typedAhead: clearance.typedAhead,
+        });
     }
   });

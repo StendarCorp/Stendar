@@ -7,6 +7,7 @@ import {
   automationFlag,
   loginPassphraseReadLimit,
   controllingTerminalFor,
+  loginPassphrasePrompt,
   loginPassphraseRefusals,
   markerConfirmationPhrase,
   markerConfirmationPrompt,
@@ -355,6 +356,33 @@ describe('the login passphrase terminal rule', () => {
     expect(terminal.output.text()).toBe(
       'An AI agent may have started this command. Type your passphrase only if you started it yourself.\nLogin passphrase: \n',
     );
+  });
+
+  it('with a marker set, discards a passphrase typed before the notice line and its prompt and takes the one typed after', async () => {
+    const terminal = promptedTerminal([passphrase]);
+    terminal.input.push(Buffer.from('typed-before-the-notice\r'));
+    const input = source({
+      stdin: terminal.input,
+      stderr: terminal.output.stream,
+      stdinIsTTY: true,
+      env: marked,
+    });
+    const result = await read({ source: input.value, automation: false });
+    expect(valueOf(result)).toBe(passphrase);
+    expect(terminal.output.text()).toBe(`${markerNotice}\n\r\u001b[K${loginPassphrasePrompt}\n`);
+  });
+
+  it('without a marker, takes a passphrase typed at the terminal before its prompt appeared', async () => {
+    const terminal = promptedTerminal(['never-read']);
+    terminal.input.push(Buffer.from(`${passphrase}\r`));
+    const input = source({
+      stdin: terminal.input,
+      stderr: terminal.output.stream,
+      stdinIsTTY: true,
+    });
+    const result = await read({ source: input.value, automation: false });
+    expect(valueOf(result)).toBe(passphrase);
+    expect(terminal.output.text()).toBe(`${loginPassphrasePrompt}\n`);
   });
 
   it('with a marker set, refuses a passphrase typed at the terminal when stderr is not a terminal, before any notice, prompt, or read', async () => {
