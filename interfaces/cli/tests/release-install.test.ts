@@ -46,6 +46,7 @@ import {
   type SecretInputStream,
 } from '../src/integration/index.js';
 import { matching } from '../../../tests/matchers.js';
+import { treeEntries, treeSnapshot } from './file-tree.js';
 import { compileDiagnostics } from './type-probe.js';
 
 const changeErrors = compileDiagnostics(
@@ -173,25 +174,6 @@ const run = async (
     typeof parsed === 'object' && parsed !== null && 'result' in parsed ? parsed.result : parsed;
   return { code, result: envelope as Record<string, unknown> | undefined, stdout, stderr };
 };
-
-const treeEntries = (root: string, prefix = ''): string[] =>
-  readdirSync(root)
-    .flatMap((name) => {
-      const entry = path.join(prefix, name);
-      const info = lstatSync(path.join(root, name));
-      return info.isDirectory() && !info.isSymbolicLink()
-        ? [entry, ...treeEntries(path.join(root, name), entry)]
-        : [entry];
-    })
-    .sort();
-
-const treeSnapshot = (root: string): string[] =>
-  treeEntries(root).map((entry) => {
-    const location = path.join(root, entry);
-    const info = lstatSync(location);
-    if (info.isSymbolicLink()) return `${entry} -> ${readlinkSync(location)}`;
-    return info.isDirectory() ? entry : `${entry}: ${readFileSync(location, 'utf8')}`;
-  });
 
 const groupOrOtherWritable = (root: string): string[] =>
   [root, ...treeEntries(root).map((entry) => path.join(root, entry))].filter((entry) => {

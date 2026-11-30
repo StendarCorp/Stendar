@@ -1,5 +1,4 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { once } from 'node:events';
 import {
   chmodSync,
   existsSync,
@@ -18,7 +17,8 @@ import path from 'node:path';
 import { createServer, type Server } from 'node:net';
 import { Readable, Writable } from 'node:stream';
 import { Effect } from 'effect';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { stopChild } from '@stendar/control/resources/process-signal';
 import {
   readDaemonRunRecord,
   readProcessStartTime,
@@ -36,7 +36,6 @@ import {
   composedDaemonStartLockPath,
 } from '../src/integration/child-env.js';
 import {
-  daemonExitWaitMs,
   startCollectingStartupFailure,
   type SpawnDaemon,
 } from '../src/integration/daemon-launch.js';
@@ -61,6 +60,7 @@ import {
   type UnlockSourceChoice,
 } from '../src/integration/system-install.js';
 import { adviceWords } from './advised-commands.js';
+import { treeSnapshot } from './file-tree.js';
 import { compileDiagnostics } from './type-probe.js';
 import { promptedTerminal } from './passphrase-terminal-harness.js';
 import { matching } from '../../../tests/matchers.js';
@@ -448,16 +448,6 @@ describe('stendar install --system', () => {
   });
 });
 
-const treeOf = (root: string): string[] =>
-  readdirSync(root, { recursive: true, encoding: 'utf8' })
-    .map((entry) => {
-      const location = path.join(root, entry);
-      const info = lstatSync(location);
-      if (info.isSymbolicLink()) return `${entry} -> ${readlinkSync(location)}`;
-      return info.isDirectory() ? `${entry}/` : `${entry}: ${readFileSync(location, 'utf8')}`;
-    })
-    .sort();
-
 const setupDaemonPid = 4321;
 const setupDaemonTicks = '100';
 
@@ -492,7 +482,7 @@ describe('stendar install --system and uninstall --system while the service or i
     await run(['install', '--system'], { system, release: unpackedRelease(base, 1) });
     rmSync(path.join(system.paths.launcherDirectory, 'stendar'));
     system.service = 'active';
-    const before = treeOf(base);
+    const before = treeSnapshot(base);
 
     const refused = await run(['install', '--system'], {
       system,
@@ -501,7 +491,7 @@ describe('stendar install --system and uninstall --system while the service or i
 
     expect(refused.result).toEqual({ kind: 'system-install-refused', reason: 'service-running' });
     expect(refused.stderr).toContain('sudo stendar daemon stop');
-    expect(treeOf(base)).toEqual(before);
+    expect(treeSnapshot(base)).toEqual(before);
   });
 
   it.each(
@@ -516,7 +506,7 @@ describe('stendar install --system and uninstall --system while the service or i
     rmSync(path.join(system.paths.launcherDirectory, 'stendar'));
     const releaseHold = await held.hold(system.paths.stateDirectory);
     try {
-      const before = treeOf(base);
+      const before = treeSnapshot(base);
 
       const refused = await run([command, '--system'], {
         system,
@@ -529,7 +519,7 @@ describe('stendar install --system and uninstall --system while the service or i
         ...held.refusal,
       });
       expect(refused.stderr).toContain(`run sudo stendar ${command} --system again`);
-      expect(treeOf(base)).toEqual(before);
+      expect(treeSnapshot(base)).toEqual(before);
     } finally {
       await releaseHold();
     }
@@ -545,7 +535,7 @@ describe('stendar install --system and uninstall --system while the service or i
       rmSync(path.join(system.paths.launcherDirectory, 'stendar'));
       const lock = composedDaemonStartLockPath(system.paths.stateDirectory);
       writeFileSync(lock, 'not a lock\n');
-      const before = treeOf(base);
+      const before = treeSnapshot(base);
 
       const refused = await run([command, '--system'], {
         system,
@@ -560,7 +550,7 @@ describe('stendar install --system and uninstall --system while the service or i
       });
       expect(refused.stderr).toContain(`could not take the daemon start lock ${lock}`);
       expect(refused.stderr).toContain(`run sudo stendar ${command} --system again`);
-      expect(treeOf(base)).toEqual(before);
+      expect(treeSnapshot(base)).toEqual(before);
     },
   );
 
@@ -659,7 +649,7 @@ describe('stendar install --system over kept system state', () => {
       const { base, release, record } = await setUpByBuild(system, 3);
       damage(record, system.paths.stateDirectory);
       rmSync(path.join(system.paths.launcherDirectory, 'stendar'));
-      const before = treeOf(base);
+      const before = treeSnapshot(base);
 
       const refused = await run(['install', '--system'], { system, release });
 
@@ -670,7 +660,7 @@ describe('stendar install --system over kept system state', () => {
       });
       expect(refused.stderr).toContain(system.paths.stateDirectory);
       expect(refused.stderr).toContain('Move to a new build in the headless server guide');
-      expect(treeOf(base)).toEqual(before);
+      expect(treeSnapshot(base)).toEqual(before);
     },
   );
 
@@ -685,7 +675,7 @@ describe('stendar install --system over kept system state', () => {
         stateDirectory: system.paths.stateDirectory,
       }),
     );
-    const before = treeOf(base);
+    const before = treeSnapshot(base);
 
     const refused = await run(['install', '--system'], { system, release });
 
@@ -695,7 +685,7 @@ describe('stendar install --system over kept system state', () => {
       installed: '0.1.0-beta.2',
       release: release.version,
     });
-    expect(treeOf(base)).toEqual(before);
+    expect(treeSnapshot(base)).toEqual(before);
   });
 
   it('repairs the program files over state and config that this build set up, and keeps every kept file', async () => {
@@ -703,8 +693,8 @@ describe('stendar install --system over kept system state', () => {
     const { release } = await setUpByBuild(system, 3);
     rmSync(path.join(system.paths.programDirectory, 'releases'), { recursive: true });
     rmSync(path.join(system.paths.launcherDirectory, 'stendar'));
-    const stateBefore = treeOf(system.paths.stateDirectory);
-    const configBefore = treeOf(system.paths.configDirectory);
+    const stateBefore = treeSnapshot(system.paths.stateDirectory);
+    const configBefore = treeSnapshot(system.paths.configDirectory);
 
     const repaired = await run(['install', '--system'], { system, release });
 
@@ -715,8 +705,8 @@ describe('stendar install --system over kept system state', () => {
     expect(
       existsSync(path.join(system.paths.programDirectory, 'releases', release.version, 'bin')),
     ).toBe(true);
-    expect(treeOf(system.paths.stateDirectory)).toEqual(stateBefore);
-    expect(treeOf(system.paths.configDirectory)).toEqual(configBefore);
+    expect(treeSnapshot(system.paths.stateDirectory)).toEqual(stateBefore);
+    expect(treeSnapshot(system.paths.configDirectory)).toEqual(configBefore);
   });
 });
 
@@ -1205,14 +1195,8 @@ describe('the message a finished system setup prints', () => {
 const setupChildren: ChildProcess[] = [];
 
 afterEach(async () => {
-  vi.useRealTimers();
   await Promise.all(
-    setupChildren.splice(0).map(async (child) => {
-      if (child.exitCode !== null || child.signalCode !== null) return;
-      const exited = once(child, 'exit');
-      child.kill('SIGKILL');
-      await exited;
-    }),
+    setupChildren.splice(0).map((child) => stopChild(child, { signal: 'SIGKILL' })),
   );
 });
 
@@ -1260,7 +1244,11 @@ const setupDaemonChild = async (onSigterm: string) => {
   return { child, pid, startTimeTicks, sigtermReceived };
 };
 
-const systemSetupRuntime = (system: FakeSystem, spawnSetupDaemon?: SpawnDaemon) => {
+const systemSetupRuntime = (
+  system: FakeSystem,
+  spawnSetupDaemon?: SpawnDaemon,
+  setupDaemonExitWaitMs?: number,
+) => {
   let stderr = '';
   const runtime = resolveIntegrationRuntime({
     stdin: Readable.from([]) as SecretInputStream,
@@ -1282,6 +1270,7 @@ const systemSetupRuntime = (system: FakeSystem, spawnSetupDaemon?: SpawnDaemon) 
     host: facts(),
     systemHost: system.host,
     ...(spawnSetupDaemon === undefined ? {} : { spawnSetupDaemon }),
+    ...(setupDaemonExitWaitMs === undefined ? {} : { setupDaemonExitWaitMs }),
   });
   return { runtime, stderr: () => stderr };
 };
@@ -1289,19 +1278,27 @@ const systemSetupRuntime = (system: FakeSystem, spawnSetupDaemon?: SpawnDaemon) 
 const setUpSystem = (
   system: FakeSystem,
   daemon: { readonly child: ChildProcess; readonly pid: number; readonly startTimeTicks: string },
-  recordRun: (stateDirectory: string) => void = (stateDirectory) => {
-    writeDaemonRunRecord(stateDirectory, {
-      version: 'daemon-process.v1',
-      boot: { kind: 'unknown' },
-      pid: daemon.pid,
-      startTimeTicks: daemon.startTimeTicks,
-      startedAt: '2026-11-15T06:00:00.000Z',
-      end: { kind: 'started' },
-    });
-  },
+  options: {
+    readonly recordRun?: (stateDirectory: string) => void;
+    readonly exitWaitMs?: number;
+  } = {},
 ) => {
-  const { runtime, stderr } = systemSetupRuntime(system, () =>
-    Effect.succeed(startCollectingStartupFailure(daemon.child)),
+  const recordRun =
+    options.recordRun ??
+    ((stateDirectory: string) => {
+      writeDaemonRunRecord(stateDirectory, {
+        version: 'daemon-process.v1',
+        boot: { kind: 'unknown' },
+        pid: daemon.pid,
+        startTimeTicks: daemon.startTimeTicks,
+        startedAt: '2026-11-15T06:00:00.000Z',
+        end: { kind: 'started' },
+      });
+    });
+  const { runtime, stderr } = systemSetupRuntime(
+    system,
+    () => Effect.succeed(startCollectingStartupFailure(daemon.child)),
+    options.exitWaitMs,
   );
   const finished = Effect.runPromise(
     executeSystemSetup(
@@ -1351,17 +1348,15 @@ describe('sudo stendar setup --system once the setup ceremony finishes', () => {
   it('neither enables nor starts the service, names the process and says how to stop it, when the daemon that setup started still runs after the stop wait', async () => {
     const system = installedSystem();
     const daemon = await setupDaemonChild('');
-    vi.useFakeTimers({ toFake: ['Date'] });
 
-    const setup = setUpSystem(system, daemon);
-    await daemon.sigtermReceived;
-    vi.setSystemTime(Date.now() + daemonExitWaitMs);
+    const setup = setUpSystem(system, daemon, { exitWaitMs: 200 });
 
     expect(await setup.finished).toBe(integrationExitCodes.protocolError);
+    await daemon.sigtermReceived;
     expect(serviceTurnedOn(system)).toEqual([]);
     expect(daemon.child.exitCode).toBeNull();
     expect(setup.stderr()).toContain(
-      `the daemon it started, process ${String(daemon.pid)}, still ran ${String(daemonExitWaitMs / 1000)} seconds after SIGTERM`,
+      `the daemon it started, process ${String(daemon.pid)}, still ran 0.2 seconds after SIGTERM`,
     );
     expect(setup.stderr()).toContain(
       `stop it with sudo kill ${String(daemon.pid)}, then run sudo stendar setup --system again`,
@@ -1394,8 +1389,10 @@ describe('sudo stendar setup --system once the setup ceremony finishes', () => {
     const daemon = await setupDaemonChild('clearInterval(keepAlive);');
     const record = path.join(system.paths.stateDirectory, 'daemon-process.json');
 
-    const setup = setUpSystem(system, daemon, () => {
-      writeFileSync(record, 'not a run record\n');
+    const setup = setUpSystem(system, daemon, {
+      recordRun: () => {
+        writeFileSync(record, 'not a run record\n');
+      },
     });
 
     expect(await setup.finished).toBe(integrationExitCodes.protocolError);
