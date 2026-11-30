@@ -55,6 +55,7 @@ const SENSITIVE_CONTEXT_KEY_SUFFIX_TERMS = [
 ] as const;
 const ENVIRONMENT_SECRET_NAME_PATTERN =
   /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:TOKEN|KEY|SECRET|PASSWORD|PASSPHRASE|CREDENTIALS?)$/u;
+const ENVIRONMENT_PUBLIC_VALUE_NAME_PATTERN = /(?:^|_)(?:PUBLIC|IDEMPOTENCY)_KEY$/u;
 const JSON_WEB_KEY_PRIVATE_MEMBERS = new Set(['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k']);
 const JSON_WEB_KEY_IN_TEXT_PATTERN = /(?<![A-Za-z0-9_])kty\\*["'`]?\s*[:=]/u;
 const { privateKey: PRIVATE_KEY_BLOCK_IN_TEXT_PATTERN, ...TOKEN_SECRET_FORMS } = SECRET_FORMS;
@@ -104,7 +105,8 @@ export const isSensitiveContextKey = (key: string, holder: ContextKeyHolder = 'p
   if (
     SENSITIVE_CONTEXT_KEY_EXACT.has(compactKey) ||
     SENSITIVE_CONTEXT_KEY_EXACT.has(lastSegment) ||
-    ENVIRONMENT_SECRET_NAME_PATTERN.test(rawLastSegment)
+    (ENVIRONMENT_SECRET_NAME_PATTERN.test(rawLastSegment) &&
+      !ENVIRONMENT_PUBLIC_VALUE_NAME_PATTERN.test(rawLastSegment))
   ) {
     return true;
   }
@@ -243,8 +245,53 @@ interface Span {
 const holdsNoValue = (value: AssignedValue, start: number): boolean =>
   value.end - start <= value.opening.length + value.closing.length;
 
-const keyHolderOf = (text: string): ContextKeyHolder =>
-  JSON_WEB_KEY_IN_TEXT_PATTERN.test(text) ? 'json-web-key' : 'plain';
+const jsonWebKeyObjects = (text: string): readonly Span[] => {
+  const keyMembers = Array.from(
+    text.matchAll(new RegExp(JSON_WEB_KEY_IN_TEXT_PATTERN.source, 'gu')),
+    (found) => found.index,
+  );
+  const objects: Span[] = [];
+  const opened: { readonly start: number; holdsKey: boolean }[] = [];
+  let quote = '';
+  let member = 0;
+  if (keyMembers.length === 0) return objects;
+  for (let index = 0; index < text.length; index += 1) {
+    for (; (keyMembers[member] ?? text.length) <= index; member += 1) {
+      const holder = opened.at(-1);
+      if (holder === undefined) return [{ start: 0, end: text.length }];
+      holder.holdsKey = true;
+    }
+    const character = text.charAt(index);
+    if (quote !== '') {
+      if (character === '\\') index += 1;
+      else if (character === quote) quote = '';
+    } else if (character === '"' || character === "'" || character === '`') {
+      quote = character;
+    } else if (character === '{') {
+      opened.push({ start: index, holdsKey: false });
+    } else if (character === '}') {
+      const closed = opened.pop();
+      if (closed?.holdsKey === true) objects.push({ start: closed.start, end: index + 1 });
+    }
+  }
+  for (const left of opened)
+    if (left.holdsKey) objects.push({ start: left.start, end: text.length });
+  return mergedSpans(objects);
+};
+
+const keyHolderAt = (text: string): ((index: number) => ContextKeyHolder) => {
+  const objects = jsonWebKeyObjects(text);
+  return (index) => {
+    let low = 0;
+    let high = objects.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if ((objects[middle]?.end ?? 0) <= index) low = middle + 1;
+      else high = middle;
+    }
+    return (objects[low]?.start ?? text.length) <= index ? 'json-web-key' : 'plain';
+  };
+};
 
 interface KeyedValueMatch {
   readonly key: string;
@@ -276,14 +323,14 @@ const keyedValueSpans = (
 };
 
 const sensitiveAssignmentSpans = (text: string): readonly Span[] => {
-  const holder = keyHolderOf(text);
+  const holderAt = keyHolderAt(text);
   return keyedValueSpans(text, ASSIGNMENT_KEY_IN_TEXT_PATTERN, (found) => {
     const separator = found[4] ?? '=';
     const afterSeparator = found.index + found[0].lastIndexOf(separator) + separator.length;
     const valueStart = found.index + found[0].length;
     return {
       key: found[3] ?? '',
-      holder,
+      holder: holderAt(found.index),
       valueStarts: separator === '=>' ? [valueStart, afterSeparator - 1] : [valueStart],
       resumeAt: afterSeparator,
     };
