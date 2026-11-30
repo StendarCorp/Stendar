@@ -53,9 +53,12 @@ import {
   launcherNames,
   launcherTarget,
   placeRelease,
+  ReleaseChange,
   releaseSourceOf,
   removeInstalled,
   replaceWithLink,
+  type DaemonOccupant,
+  type DaemonScope,
   type ReleaseLayout,
 } from './release-install.js';
 import { releaseBetaNumber } from './release-stamp.js';
@@ -168,6 +171,7 @@ type SystemRefusalReason =
   | 'upgrade-unavailable'
   | 'account-unusable'
   | 'service-running'
+  | DaemonOccupant['reason']
   | 'not-installed'
   | 'in-progress'
   | 'unattended'
@@ -448,6 +452,46 @@ const releaseRefusal = (
   return undefined;
 };
 
+const systemDaemonScope = (runtime: IntegrationRuntime, host: SystemHost): DaemonScope => ({
+  stateDirectory: host.paths.stateDirectory,
+  socketPath: host.paths.socketPath,
+  host: hostFactsOf(runtime),
+});
+
+const occupiedRefusal = (
+  host: SystemHost,
+  command: 'install' | 'uninstall',
+  occupant: DaemonOccupant,
+): SystemRefusal => {
+  const state = host.paths.stateDirectory;
+  const nothing = command === 'install' ? 'changed nothing' : 'removed nothing';
+  const again = `run sudo ${systemInvocation(command)} again`;
+  switch (occupant.reason) {
+    case 'daemon-running':
+      return {
+        reason: occupant.reason,
+        message: `The daemon that sudo stendar setup --system started, process ${String(occupant.pid)}, still runs on the state in ${state}, so Stendar ${nothing}. Let that setup finish, or stop the process with sudo kill ${String(occupant.pid)}, then ${again}.`,
+      };
+    case 'daemon-starting':
+      return {
+        reason: occupant.reason,
+        message: `A sudo stendar setup --system is starting a daemon on the state in ${state}, so Stendar ${nothing}. When that setup finishes, ${again}.`,
+      };
+    case 'daemon-record-unreadable':
+      return {
+        reason: occupant.reason,
+        path: occupant.path,
+        message: `${occupant.path} could not be read, so Stendar cannot tell whether a daemon still runs on the state in ${state}, and it ${nothing}. Stop any stendar daemon that the ${SYSTEM_INSTALLATION.serviceAccount} account runs, remove that file, then ${again}.`,
+      };
+    case 'socket-in-use':
+      return {
+        reason: occupant.reason,
+        path: occupant.path,
+        message: `A process answers on the Stendar socket ${occupant.path}, so Stendar ${nothing}. Stop the service with sudo stendar daemon stop, let any sudo stendar setup --system finish, then ${again}.`,
+      };
+  }
+};
+
 const serviceDirectories = (paths: SystemPaths): readonly string[] => [
   paths.configDirectory,
   paths.stateDirectory,
@@ -493,35 +537,50 @@ export const installSystem = async (runtime: IntegrationRuntime): Promise<void> 
       refuseSystem(runtime, 'install', stale);
       return;
     }
-    const accounts = await ensureAccounts(host);
-    if ('reason' in accounts) {
-      refuseSystem(runtime, 'install', accounts);
+    if (serviceRuns(await systemServiceState(host))) {
+      refuseSystem(runtime, 'install', {
+        reason: 'service-running',
+        message: `The Stendar service is running, so Stendar changed nothing. Stop it with sudo stendar daemon stop, then run sudo stendar install --system again.`,
+      });
       return;
     }
-    for (const directory of serviceDirectories(host.paths)) {
-      const directoryRefusal = ownedDirectory(
-        host,
-        directory,
-        { uid: accounts.serviceUid, gid: accounts.serviceGid },
-        0o700,
-      );
-      if (directoryRefusal !== undefined) {
-        refuseSystem(runtime, 'install', directoryRefusal);
-        return;
-      }
-    }
-    ensureServiceLog(host, accounts);
-    const daemonEntry = path.relative(source.root, resolveBuiltDaemonEntry());
-    mkdirSync(layout.releases, { recursive: true, mode: 0o755 });
     const target = path.join(layout.releases, version);
-    placeRelease(lock, layout, source.root, target);
-    replaceWithLink(lock, layout, layout.current, path.join('releases', version));
-    mkdirSync(layout.bin, { recursive: true, mode: 0o755 });
-    for (const name of launcherNames) {
-      replaceWithLink(lock, layout, launcherLink(layout, name), launcherTarget(layout, name));
+    const changed = await ReleaseChange.whileDaemonQuiet(
+      { lock, layout, daemon: systemDaemonScope(runtime, host) },
+      async (change): Promise<SystemRefusal | undefined> => {
+        const accounts = await ensureAccounts(host);
+        if ('reason' in accounts) return accounts;
+        for (const directory of serviceDirectories(host.paths)) {
+          const directoryRefusal = ownedDirectory(
+            host,
+            directory,
+            { uid: accounts.serviceUid, gid: accounts.serviceGid },
+            0o700,
+          );
+          if (directoryRefusal !== undefined) return directoryRefusal;
+        }
+        ensureServiceLog(host, accounts);
+        const daemonEntry = path.relative(source.root, resolveBuiltDaemonEntry());
+        mkdirSync(layout.releases, { recursive: true, mode: 0o755 });
+        placeRelease(change, source.root, target);
+        replaceWithLink(change, layout.current, path.join('releases', version));
+        mkdirSync(layout.bin, { recursive: true, mode: 0o755 });
+        for (const name of launcherNames) {
+          replaceWithLink(change, launcherLink(layout, name), launcherTarget(layout, name));
+        }
+        writeRootFile(host.paths.unitPath, systemUnit({ paths: host.paths, daemonEntry }));
+        await host.run('systemctl', ['daemon-reload']);
+        return undefined;
+      },
+    );
+    const refused =
+      changed.kind === 'occupied'
+        ? occupiedRefusal(host, 'install', changed.occupant)
+        : changed.value;
+    if (refused !== undefined) {
+      refuseSystem(runtime, 'install', refused);
+      return;
     }
-    writeRootFile(host.paths.unitPath, systemUnit({ paths: host.paths, daemonEntry }));
-    await host.run('systemctl', ['daemon-reload']);
     reportResult(runtime, integrationExitCodes.success, {
       kind: 'system-installed',
       version,
@@ -587,28 +646,39 @@ export const uninstallSystem = async (runtime: IntegrationRuntime): Promise<void
       });
       return;
     }
-    const removed: string[] = [];
-    if (existsSync(host.paths.unitPath)) {
-      await host.run('systemctl', ['disable', SYSTEM_INSTALLATION.unitName]);
-      rmSync(host.paths.unitPath, { force: true });
-      await host.run('systemctl', ['daemon-reload']);
-      removed.push(host.paths.unitPath);
+    const changed = await ReleaseChange.whileDaemonQuiet(
+      { lock, layout, daemon: systemDaemonScope(runtime, host) },
+      async (change) => {
+        const removed: string[] = [];
+        if (existsSync(host.paths.unitPath)) {
+          await host.run('systemctl', ['disable', SYSTEM_INSTALLATION.unitName]);
+          rmSync(host.paths.unitPath, { force: true });
+          await host.run('systemctl', ['daemon-reload']);
+          removed.push(host.paths.unitPath);
+        }
+        for (const name of launcherNames) {
+          if (launcherLinkState(layout, name) === 'managed') {
+            const link = launcherLink(layout, name);
+            removeInstalled(change, link);
+            removed.push(link);
+          }
+        }
+        if (entryKind(layout.current) === 'link') {
+          removeInstalled(change, layout.current);
+          removed.push(layout.current);
+        }
+        if (existsSync(layout.releases)) {
+          removeInstalled(change, layout.releases);
+          removed.push(layout.releases);
+        }
+        return removed;
+      },
+    );
+    if (changed.kind === 'occupied') {
+      refuseSystem(runtime, 'uninstall', occupiedRefusal(host, 'uninstall', changed.occupant));
+      return;
     }
-    for (const name of launcherNames) {
-      if (launcherLinkState(layout, name) === 'managed') {
-        const link = launcherLink(layout, name);
-        removeInstalled(lock, layout, link);
-        removed.push(link);
-      }
-    }
-    if (entryKind(layout.current) === 'link') {
-      removeInstalled(lock, layout, layout.current);
-      removed.push(layout.current);
-    }
-    if (existsSync(layout.releases)) {
-      removeInstalled(lock, layout, layout.releases);
-      removed.push(layout.releases);
-    }
+    const removed = changed.value;
     const unlockKey = unlockKeyPath(host.paths);
     const retained = {
       state: host.paths.stateDirectory,
