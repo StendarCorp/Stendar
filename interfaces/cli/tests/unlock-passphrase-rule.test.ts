@@ -296,6 +296,29 @@ describe('the unlock passphrase terminal rule', () => {
     );
   });
 
+  it('with a marker set, discards typing from before a login prompt that follows the notice line and takes the login passphrase typed after it', async () => {
+    const terminal = promptedTerminalTypingAhead({
+      answers: [unlock, login],
+      afterTheFirstAnswer: 'typed-before-the-login\r',
+    });
+    const input = source({
+      stdin: terminal.input,
+      stderr: terminal.output.stream,
+      stdinIsTTY: true,
+      env: marked,
+    });
+    const gate = markerGate();
+    expect(valueOf(await read({ source: input.value, automation: false, markerGate: gate }))).toBe(
+      unlock,
+    );
+    expect(await readLogin({ source: input.value, automation: false, markerGate: gate })).toBe(
+      login,
+    );
+    expect(terminal.output.text()).toBe(
+      `${markerNotice}\nUnlock passphrase: \n\r\u001b[KLogin passphrase: \n`,
+    );
+  });
+
   it('still asks for the typed confirmation at the controlling terminal before a descriptor read that follows a terminal read in the same command', async () => {
     const terminal = promptedTerminal([unlock]);
     const confirming = separateTerminal([markerConfirmationPhrase]);
