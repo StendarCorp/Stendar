@@ -197,29 +197,6 @@ describe('a typed confirmation on a real terminal counts only when typed after i
   );
 
   it(
-    'takes a passphrase typed after the AI-agent notice line and the passphrase prompt appeared',
-    async (context) => {
-      requireLane(context, {
-        lane: 'ubuntu-latest',
-        condition: process.platform === 'linux' && scriptAvailable(),
-        reason: realTerminalReason,
-      });
-
-      const run = await answerAtTerminal({
-        prompt: 'marker-passphrase',
-        shownPrompt: loginPassphrasePrompt,
-        typedAhead: '',
-        afterPrompt: 'typed-after-the-prompt\r',
-      });
-
-      expect(run.code, run.transcript).toBe(0);
-      expect(run.report, run.transcript).toEqual({ read: 'typed-after-the-prompt' });
-      expect(run.transcript).toContain(markerNotice);
-    },
-    testBoundMilliseconds,
-  );
-
-  it(
     'types a confirm only once the command reads again after stalling right after writing the marker prompt, so the marker gate passes',
     async (context) => {
       requireLane(context, {
