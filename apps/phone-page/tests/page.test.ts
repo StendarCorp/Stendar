@@ -1201,6 +1201,37 @@ describe('the phone page in headless Chrome', () => {
     expect(await fragment(harness.page)).toBe('');
   }, 60_000);
 
+  it('still names the other relay when it reopens at the other relay link it opened at before pairing from a later link', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    const otherRelayLink = pairingLink({
+      relayUrl: 'wss://relay.example/relay',
+      deviceToken: createRelayToken(),
+      runtimeTokenHash: await hashRelayToken(createRelayToken()),
+      responderKey: globalThis.crypto.getRandomValues(new Uint8Array(32)),
+      pairingSecret: globalThis.crypto.getRandomValues(new Uint8Array(32)),
+    });
+    const otherRelayAddress = `${harness.origin}/${new URL(otherRelayLink).hash}`;
+    await harness.page.load(otherRelayAddress);
+    await harness.page.waitForText('relay.example');
+    await harness.page.evaluate(
+      `location.hash = ${JSON.stringify(new URL(harness.pairing.link).hash)}`,
+    );
+    await harness.page.waitForText('This pairs the phone with the Stendar');
+    await pairFromOpenLink(harness.page, harness.pairing);
+    await confirmPairing(harness.page, harness.pairing);
+
+    await harness.page.load(otherRelayAddress);
+    await harness.page.waitForText('Connected');
+    await harness.page.waitForText(listedTitle);
+
+    expect(await harness.page.text()).toContain('relay.example');
+  }, 60_000);
+
   it('drops a new pairing link from its address while it keeps running the pairing it has', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',

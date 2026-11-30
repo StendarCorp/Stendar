@@ -57,7 +57,7 @@ interface Paired {
 let offered: Offer | null = null;
 let current: Paired | null = null;
 let codeEntry: ((code: TerminalCode) => void) | null = null;
-let openedAtDigest: string | null = null;
+let launchLink: { readonly digest: string; tried: boolean } | null = null;
 
 const show = (screen: Screen): void => {
   if (screen.kind !== 'paired' && current !== null) {
@@ -188,8 +188,7 @@ const showReadyToPair = (offer: Offer, stored: LoadedPairing['kind']): void => {
   });
 };
 
-const offer = async (codeText: string, loaded: LoadedPairing): Promise<void> => {
-  const digest = await sha256Hex(codeText);
+const offer = async (codeText: string, digest: string, loaded: LoadedPairing): Promise<void> => {
   if (loaded.kind === 'paired' && loaded.pairing.pairingCodeDigests.includes(digest)) {
     forgetFragment();
     startPaired(loaded.pairing, loaded.staticKey, null);
@@ -243,8 +242,10 @@ const storedPairing = (
   runtimeTokenHash: outcome.runtimeTokenHash,
   privateKey: staticKey.privateKey,
   pairingCodeDigests: [
-    ...digests,
-    ...(previous.kind === 'paired' ? previous.pairing.pairingCodeDigests : []),
+    ...new Set([
+      ...digests,
+      ...(previous.kind === 'paired' ? previous.pairing.pairingCodeDigests : []),
+    ]),
   ].slice(0, REMEMBERED_PAIRING_LINKS),
   passkeyUserId: previous.kind === 'paired' ? previous.pairing.passkeyUserId : newPasskeyUserId(),
   passkeyCredentialId: null,
@@ -277,10 +278,7 @@ const pairOffered = async (
     });
     return;
   }
-  const digests =
-    openedAtDigest === null || openedAtDigest === offer.digest
-      ? [offer.digest]
-      : [offer.digest, openedAtDigest];
+  const digests = [offer.digest, ...(launchLink?.tried === true ? [launchLink.digest] : [])];
   const stored = storedPairing(offer.code, digests, outcome, staticKey, previous);
   try {
     await savePairing(stored);
@@ -301,6 +299,7 @@ const pair = async (): Promise<void> => {
   if (offered === null) return;
   const chosen = offered;
   offered = null;
+  if (launchLink?.digest === chosen.digest) launchLink.tried = true;
   forgetFragment();
   if ('storage' in navigator) void navigator.storage.persist().catch(broken);
   const previous = await loadPairing();
@@ -558,7 +557,7 @@ const openProposal = async (paired: Paired, actionId: string): Promise<void> => 
 };
 
 const offerFromStorage = async (codeText: string): Promise<void> => {
-  await offer(codeText, await loadPairing());
+  await offer(codeText, await sha256Hex(codeText), await loadPairing());
 };
 
 const actions: Actions = {
@@ -617,8 +616,8 @@ const start = async (): Promise<void> => {
   const loaded = await loadPairing();
   const fragment = location.hash.slice(1);
   if (fragment !== '') {
-    openedAtDigest = await sha256Hex(fragment);
-    await offer(fragment, loaded);
+    launchLink = { digest: await sha256Hex(fragment), tried: false };
+    await offer(fragment, launchLink.digest, loaded);
     return;
   }
   if (loaded.kind === 'paired') {

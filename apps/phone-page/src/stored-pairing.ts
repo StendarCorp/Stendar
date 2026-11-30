@@ -18,7 +18,8 @@ const StoredPairingSchema = z.strictObject({
   pairingCodeDigests: z
     .array(z.string().regex(/^[0-9a-f]{64}$/u))
     .min(1)
-    .max(REMEMBERED_PAIRING_LINKS),
+    .max(REMEMBERED_PAIRING_LINKS)
+    .refine((digests) => new Set(digests).size === digests.length),
   passkeyUserId: z.string().regex(/^[A-Za-z0-9_-]{22}$/u),
   passkeyCredentialId: z.string().nullable(),
 });
