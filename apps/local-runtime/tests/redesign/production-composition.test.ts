@@ -1,6 +1,12 @@
 import Database from 'better-sqlite3';
 import { execFileSync } from 'node:child_process';
-import { createHash, createPublicKey, generateKeyPairSync, X509Certificate } from 'node:crypto';
+import {
+  createHash,
+  createPublicKey,
+  generateKeyPairSync,
+  randomBytes,
+  X509Certificate,
+} from 'node:crypto';
 import {
   existsSync,
   mkdtempSync,
@@ -463,12 +469,14 @@ describe('production composition root', () => {
         error: `E${'r'.repeat(64)}`,
         sweep: `pcr_${idDigits('2')}`,
       },
+      { error: `K${randomBytes(32).toString('hex').slice(1)}`, sweep: 'enrollment_secrets' },
     ]);
 
     expect(contexts).toStrictEqual([
       { withheldAnnotations: 'connectionId,secretEffectId,channelId,requestId,error,sweep' },
       { withheldAnnotations: 'connectionId,secretEffectId,channelId,requestId,error,sweep' },
       { withheldAnnotations: 'connectionId,secretEffectId,requestId,error,sweep' },
+      { withheldAnnotations: 'error,sweep' },
     ]);
   }, 120_000);
 
