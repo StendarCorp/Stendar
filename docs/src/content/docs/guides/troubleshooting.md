@@ -178,7 +178,7 @@ Each remote token that `stendar mcp remote add` wrote gets a `remote_token` part
 | `readiness_timeout`          | Yes          | Run `stendar daemon start` again. If it fails again, send this report to support.                                                                                                            | Yes            |
 | `untyped`                    | Yes          | Review the daemon log in the state directory, then send this report to support.                                                                                                              | No             |
 
-`migration_blocked` means the stored state does not match the tables this build expects. The alpha's stored formats can still change between builds, so start over as [Start over on the same version](/getting-started/installation/#start-over-on-the-same-version) describes.
+For `migration_blocked`, the alpha's stored formats can still change between builds, so start over as [Start over on the same version](/getting-started/installation/#start-over-on-the-same-version) describes.
 
 `untyped` means the daemon exited without reporting a reason. Doctor names the daemon log but does not print its path or any line from it. Review any log line before you share it, because logs can hold more than the report does.
 
