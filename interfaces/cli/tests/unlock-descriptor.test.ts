@@ -685,17 +685,25 @@ describe('the caller descriptor check on the descriptor itself', () => {
     );
   });
 
-  it('refuses a directory and accepts a file, a pipe and a socket', () => {
-    const descriptors = new Map([
-      [3, stats({ kind: 'directory', ino: 0xe2 })],
-      [4, stats({ kind: 'file', ino: 0xe3 })],
-      [5, stats({ kind: 'fifo', ino: 0xe4 })],
-      [6, stats({ kind: 'socket', ino: 0xe5 })],
-    ]);
-    const facts = simulatedProcess({ platform: 'linux', descriptors });
+  const descriptorKinds = new Map([
+    [3, stats({ kind: 'directory', ino: 0xe2 })],
+    [4, stats({ kind: 'file', ino: 0xe3 })],
+    [5, stats({ kind: 'fifo', ino: 0xe4 })],
+    [6, stats({ kind: 'socket', ino: 0xe5 })],
+  ]);
 
-    expect([3, 4, 5, 6].map((fd) => callerDescriptorRefusal(fd, facts))).toEqual([
+  it('refuses a descriptor that names a directory', () => {
+    const facts = simulatedProcess({ platform: 'linux', descriptors: descriptorKinds });
+
+    expect(callerDescriptorRefusal(3, facts)).toBe(
       'The secret input descriptor must name a file, pipe, or socket',
+    );
+  });
+
+  it('accepts a descriptor that names a file, a pipe or a socket', () => {
+    const facts = simulatedProcess({ platform: 'linux', descriptors: descriptorKinds });
+
+    expect([4, 5, 6].map((fd) => callerDescriptorRefusal(fd, facts))).toEqual([
       undefined,
       undefined,
       undefined,

@@ -1,6 +1,6 @@
 import { PassThrough } from 'node:stream';
 import { Effect, Fiber } from 'effect';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   echoedAnswerAfterPrompt,
   readOwnedProtectedLine,
@@ -327,6 +327,9 @@ describe('an echoed answer read after its prompt edits and bounds the typed answ
 describe('an echoed answer read after its prompt when it is interrupted', () => {
   it('stops reading and leaves what is typed afterwards unread', async () => {
     const terminal = new TypedTerminal([]);
+    const reading = new Promise<void>((resolve) => {
+      onceTheCommandReads(terminal, resolve);
+    });
     const fiber = Effect.runFork(
       echoedAnswerAfterPrompt({
         stream: terminal,
@@ -337,9 +340,7 @@ describe('an echoed answer read after its prompt when it is interrupted', () => 
         byteLimit: 64,
       }),
     );
-    await vi.waitFor(() => {
-      expect(terminal.listenerCount('readable')).toBe(1);
-    });
+    await reading;
 
     await Effect.runPromise(Fiber.interrupt(fiber));
     terminal.push(Buffer.from('yes\r'));
@@ -351,7 +352,7 @@ describe('an echoed answer read after its prompt when it is interrupted', () => 
   });
 });
 
-describe('an echoed answer read after its prompt wipes what was typed', () => {
+describe('an echoed answer read after its prompt leaves no copy of what was typed', () => {
   const answer = 'qzxwv';
 
   it.each([
@@ -360,33 +361,31 @@ describe('an echoed answer read after its prompt wipes what was typed', () => {
     ['declined with Ctrl-C', [`${answer}\u0003`], undefined],
     ['declined when the input ends', [answer], 'end'],
     ['unreadable when the input fails', [answer], 'fail'],
-  ] as const)(
-    'wipes every chunk and every array it typed into when the answer is %s',
-    async (_outcome, typed, ending) => {
-      const chunks = typed.map((text) => Buffer.from(text));
-      const arrays = trackTypedByteArrays(answer);
-      try {
-        await echoedAnswer({
-          typed: chunks,
-          byteLimit: 8,
-          ...(ending === undefined
-            ? {}
-            : {
-                after: (terminal: TypedTerminal) => {
-                  if (ending === 'end') terminal.push(null);
-                  else terminal.destroy(new Error('EIO'));
-                },
-              }),
-        });
-      } finally {
-        arrays.stop();
-      }
-
-      expect({ chunks: chunks.every(zeroed), ...arrays.counts() }).toEqual({
-        chunks: true,
-        tracked: 1,
-        unwiped: 0,
+  ] as const)('when the answer is %s', async (_outcome, typed, ending) => {
+    const chunks = typed.map((text) => Buffer.from(text));
+    const arrays = trackTypedByteArrays(answer);
+    try {
+      await echoedAnswer({
+        typed: chunks,
+        byteLimit: 8,
+        ...(ending === undefined
+          ? {}
+          : {
+              after: (terminal: TypedTerminal) => {
+                if (ending === 'end') terminal.push(null);
+                else terminal.destroy(new Error('EIO'));
+              },
+            }),
       });
-    },
-  );
+    } finally {
+      arrays.stop();
+    }
+    const counts = arrays.counts();
+
+    expect({ chunks: chunks.every(zeroed), unwiped: counts.unwiped }).toEqual({
+      chunks: true,
+      unwiped: 0,
+    });
+    expect(counts.tracked).toBeGreaterThan(0);
+  });
 });

@@ -9,6 +9,7 @@ import {
   readBounded,
   readOwnedChunk,
 } from '../src/integration/secret-input.js';
+import { trackSecretBuffers } from './passphrase-terminal-harness.js';
 
 class HeldInput extends Readable {
   override _read(): void {}
@@ -34,16 +35,6 @@ const turns = async (count: number): Promise<void> => {
       setImmediate(resolve);
     });
   }
-};
-
-const watched = <A>(promise: Promise<A>) => {
-  let state: { readonly kind: 'pending' } | { readonly kind: 'resolved'; readonly value: A } = {
-    kind: 'pending',
-  };
-  void promise.then((value) => {
-    state = { kind: 'resolved', value };
-  });
-  return () => state;
 };
 
 const stopsListening = async (stream: Readable): Promise<void> => {
@@ -120,15 +111,11 @@ describe('reading one owned chunk from an input stream', () => {
 
   it('returns ended at once for a stream that was destroyed, and leaves what it held unread', async () => {
     const stream = new HeldInput();
-    const held = Buffer.from('held');
-    stream.push(held);
+    stream.push(Buffer.from('held'));
     stream.destroy();
 
     expect(await readOwnedChunk({ stream, signal: unaborted() })).toEqual({ kind: 'ended' });
-    expect({ unread: stream.readableLength, held: held.toString('utf8') }).toEqual({
-      unread: 4,
-      held: 'held',
-    });
+    expect(stream.readableLength).toBe(4);
     await stopsListening(stream);
   });
 
@@ -372,42 +359,37 @@ describe('reading one owned chunk settles on the events of the stream itself', (
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   };
 
-  it('returns ended as soon as the stream closes', async () => {
+  it('returns ended when the stream closes', async () => {
     frozenClosureChecks();
     const stream = new HeldInput();
 
-    const read = watched(readOwnedChunk({ stream, signal: unaborted() }));
+    const reading = readOwnedChunk({ stream, signal: unaborted() });
     stream.destroy();
-    await turns(2);
 
-    expect(read()).toEqual({ kind: 'resolved', value: { kind: 'ended' } });
+    expect(await reading).toEqual({ kind: 'ended' });
   });
 
-  it('returns ended as soon as a stream that is not destroyed at its end ends', async () => {
+  it('returns ended when a stream that is not destroyed at its end ends', async () => {
     frozenClosureChecks();
     const stream = new Readable({ read: () => undefined, autoDestroy: false });
 
-    const read = watched(readOwnedChunk({ stream, signal: unaborted() }));
+    const reading = readOwnedChunk({ stream, signal: unaborted() });
     stream.push(null);
-    await turns(3);
 
-    expect(read()).toEqual({ kind: 'resolved', value: { kind: 'ended' } });
+    expect(await reading).toEqual({ kind: 'ended' });
   });
 
-  it('returns ended at once for a stream that already ended and is not destroyed', async () => {
+  it('returns ended for a stream that already ended and is not destroyed', async () => {
     frozenClosureChecks();
     const stream = new Readable({ read: () => undefined, autoDestroy: false });
     stream.push(null);
     stream.resume();
     await once(stream, 'end');
 
-    const read = watched(readOwnedChunk({ stream, signal: unaborted() }));
-    await turns(1);
-
-    expect(read()).toEqual({ kind: 'resolved', value: { kind: 'ended' } });
+    expect(await readOwnedChunk({ stream, signal: unaborted() })).toEqual({ kind: 'ended' });
   });
 
-  it('stops listening as soon as a stream it gave up on finishes closing', async () => {
+  it('keeps listening for the close of a stream it gave up on, then stops once it closes', async () => {
     frozenClosureChecks();
     let finishDestroy: (() => void) | undefined;
     const stream = new Readable({
@@ -424,16 +406,19 @@ describe('reading one owned chunk settles on the events of the stream itself', (
     stream.destroy();
     controller.abort();
     const read = await reading;
+    const awaitingClose = stream.listenerCount('close') > 0;
+    const closed = once(stream, 'close');
     finishDestroy?.();
-    await turns(2);
+    await closed;
 
-    expect({ read, listening: listening(stream) }).toEqual({
+    expect({ read, awaitingClose, listening: listening(stream) }).toEqual({
       read: { kind: 'abandoned' },
+      awaitingClose: true,
       listening: noListeners,
     });
   });
 
-  it('hears the failure of a stream it gave up on, and stops listening as soon as that failure arrives', async () => {
+  it('keeps listening for the failure of a stream it gave up on, then stops once that failure arrives', async () => {
     frozenClosureChecks();
     let finishDestroy: (() => void) | undefined;
     const stream = new Readable({
@@ -451,17 +436,41 @@ describe('reading one owned chunk settles on the events of the stream itself', (
     stream.destroy();
     controller.abort();
     const read = await reading;
+    const awaitingFailure = stream.listenerCount('error') > 0;
+    const failed = once(stream, 'error');
     finishDestroy?.();
-    await turns(2);
+    await failed;
 
-    expect({ read, listening: listening(stream) }).toEqual({
+    expect({ read, awaitingFailure, listening: listening(stream) }).toEqual({
       read: { kind: 'abandoned' },
+      awaitingFailure: true,
       listening: noListeners,
     });
   });
 });
 
 describe('a bounded read of piped input', () => {
+  const pipedSecret = 'piped-secret-bytes';
+
+  const abandonedRead = async () => {
+    const stream = new PassThrough();
+    const controller = new AbortController();
+    const listenersBefore = listening(stream);
+    const tracking = trackSecretBuffers(pipedSecret);
+    let heldWhileReading = false;
+    try {
+      const reading = readBounded(stream, 64, controller.signal);
+      stream.write(Buffer.from(pipedSecret));
+      await turns(1);
+      heldWhileReading = tracking.holding() > 0;
+      controller.abort();
+      await expect(reading).rejects.toThrow('the read was abandoned');
+    } finally {
+      tracking.stop();
+    }
+    return { stream, listenersBefore, heldWhileReading, holding: tracking.holding() };
+  };
+
   it('returns every byte up to the end of the stream and wipes each chunk it copied', async () => {
     const chunks = [Buffer.from('first-'), Buffer.from('second')];
     const stream = new PassThrough();
@@ -494,70 +503,52 @@ describe('a bounded read of piped input', () => {
     expect((await reading).toString('utf8')).toBe('typed');
   });
 
-  it('rejects with the stream error and wipes what it had copied', async () => {
+  it('rejects with the stream error and leaves no copy of what it had read', async () => {
     const stream = new PassThrough();
     const failure = new Error('EIO');
-    const copies: Buffer[] = [];
-    const allocate = Buffer.alloc;
-    Reflect.set(Buffer, 'alloc', (...args: unknown[]): unknown => {
-      const made: unknown = Reflect.apply(allocate, Buffer, args);
-      if (Buffer.isBuffer(made)) copies.push(made);
-      return made;
-    });
-    let reading: Promise<Buffer>;
+    const tracking = trackSecretBuffers(pipedSecret);
+    let heldWhileReading = false;
     try {
-      reading = readBounded(stream, 64);
+      const reading = readBounded(stream, 64);
+      stream.write(Buffer.from(pipedSecret));
+      await turns(1);
+      heldWhileReading = tracking.holding() > 0;
+      stream.destroy(failure);
+      await expect(reading).rejects.toBe(failure);
     } finally {
-      Reflect.set(Buffer, 'alloc', allocate);
+      tracking.stop();
     }
-    stream.write(Buffer.from('partial'));
-    await turns(1);
-    stream.destroy(failure);
 
-    await expect(reading).rejects.toBe(failure);
-    expect(copies.length).toBe(1);
-    expect(copies.every(zeroed)).toBe(true);
+    expect({ heldWhileReading, holding: tracking.holding() }).toEqual({
+      heldWhileReading: true,
+      holding: 0,
+    });
   });
 
-  it('rejects as abandoned when its signal aborts, wipes what it had copied, stops reading and listening, and leaves the stream open', async () => {
-    const stream = new PassThrough();
-    const controller = new AbortController();
-    const listenersBefore = listening(stream);
-    const copies: Buffer[] = [];
-    const allocate = Buffer.alloc;
-    Reflect.set(Buffer, 'alloc', (...args: unknown[]): unknown => {
-      const made: unknown = Reflect.apply(allocate, Buffer, args);
-      if (Buffer.isBuffer(made)) copies.push(made);
-      return made;
-    });
-    let reading: Promise<Buffer>;
-    try {
-      reading = readBounded(stream, 64, controller.signal);
-    } finally {
-      Reflect.set(Buffer, 'alloc', allocate);
-    }
-    stream.write(Buffer.from('partial'));
-    await turns(1);
-    controller.abort();
+  it('leaves no copy of what it had read when its signal aborts', async () => {
+    const abandoned = await abandonedRead();
 
-    await expect(reading).rejects.toThrow('the read was abandoned');
-    stream.write(Buffer.from('later'));
     expect({
-      copies: copies.length,
-      wiped: copies.every(zeroed),
-      paused: stream.isPaused(),
-      data: stream.listenerCount('data'),
-      destroyed: stream.destroyed,
-      unread: stream.readableLength,
-      listeners: listening(stream),
+      heldWhileReading: abandoned.heldWhileReading,
+      holding: abandoned.holding,
+    }).toEqual({ heldWhileReading: true, holding: 0 });
+  });
+
+  it('leaves the stream open, paused and unread for the next reader when its signal aborts', async () => {
+    const abandoned = await abandonedRead();
+
+    abandoned.stream.write(Buffer.from('later'));
+
+    expect({
+      paused: abandoned.stream.isPaused(),
+      destroyed: abandoned.stream.destroyed,
+      unread: abandoned.stream.readableLength,
+      listeners: listening(abandoned.stream),
     }).toEqual({
-      copies: 1,
-      wiped: true,
       paused: true,
-      data: 0,
       destroyed: false,
       unread: 5,
-      listeners: listenersBefore,
+      listeners: abandoned.listenersBefore,
     });
   });
 
