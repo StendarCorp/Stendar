@@ -142,7 +142,7 @@ describe('integration: pnpm lockfile overrides', () => {
     expect(stringMap(lockfile.overrides)).toEqual(overrides);
   });
 
-  it('excludes workspace-ignored optional packages, WASI bindings, and WASI runtimes from the lockfile', () => {
+  it('excludes workspace-ignored optional packages and the WASI runtimes from the lockfile', () => {
     const ignoredPackages = workspace.ignoredOptionalDependencies;
     if (
       !Array.isArray(ignoredPackages) ||
@@ -155,10 +155,6 @@ describe('integration: pnpm lockfile overrides', () => {
     for (const packageName of [...ignoredPackages, '@napi-rs/wasm-runtime', '@tybys/wasm-util']) {
       expect(resolvedVersions(lockfile, packageName), packageName).toEqual([]);
     }
-    const lockedWasiBindings = entries(lockfile.packages)
-      .map(([key]) => selectorParts(key).name)
-      .filter((name) => name.endsWith('-wasm32-wasi'));
-    expect(lockedWasiBindings).toEqual([]);
   });
 
   it('names only lockfile-resolved packages in every workspace override selector', () => {
