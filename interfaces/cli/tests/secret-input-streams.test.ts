@@ -50,7 +50,9 @@ describe('reading one owned chunk from an input stream', () => {
 
     const read = await readOwnedChunk({ stream, signal: unaborted() });
     const listenersOnceRead = listening(stream);
-    await turns(1);
+    await vi.waitFor(() => {
+      expect(stream.isPaused()).toBe(true);
+    });
 
     expect({ read, listenersOnceRead, paused: stream.isPaused() }).toEqual({
       read: { kind: 'chunk', bytes: Buffer.from('typed') },
@@ -630,7 +632,9 @@ describe('answering caller request lines from stdin', () => {
         stdin.write('ok\nabcde');
       },
     });
-    await turns(1);
+    await vi.waitFor(() => {
+      expect(stdin.isPaused()).toBe(true);
+    });
     stdin.write('more\n');
 
     expect({

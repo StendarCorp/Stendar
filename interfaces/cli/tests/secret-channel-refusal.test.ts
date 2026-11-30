@@ -81,28 +81,37 @@ describe('the secret channel refusal for command tokens', () => {
     expect(rejectsSecretChannel(tokens, noSecrets)).toBe(true);
   });
 
-  it.each([
+  const secretVariables = [
     'STENDAR_PASSPHRASE',
     'STENDAR_SECRET',
     'STENDAR_PASSWORD',
     'STENDAR_LOCAL_RUNTIME_SECRET_STORE_PASSPHRASE',
-  ])('refuses an integration command when %s is set, even to nothing', (name) => {
-    const env = { ...noSecrets, [name]: '' };
+  ];
 
-    expect({
-      integration: rejectsSecretChannel(['invoke'], env),
-      afterSeparator: rejectsSecretChannel(['--', 'wait'], env),
-      otherCommand: rejectsSecretChannel(['doctor'], env),
-      help: rejectsSecretChannel(['invoke', '--help'], env),
-      shortHelp: rejectsSecretChannel(['setup', '-h'], env),
-    }).toEqual({
-      integration: true,
-      afterSeparator: true,
-      otherCommand: false,
-      help: false,
-      shortHelp: false,
-    });
-  });
+  it.each(secretVariables)(
+    'refuses an integration command when %s is set, even to nothing',
+    (name) => {
+      const env = { ...noSecrets, [name]: '' };
+
+      expect({
+        integration: rejectsSecretChannel(['invoke'], env),
+        afterSeparator: rejectsSecretChannel(['--', 'wait'], env),
+      }).toEqual({ integration: true, afterSeparator: true });
+    },
+  );
+
+  it.each(secretVariables)(
+    'accepts a command outside the integration commands and a help request when %s is set',
+    (name) => {
+      const env = { ...noSecrets, [name]: '' };
+
+      expect({
+        otherCommand: rejectsSecretChannel(['doctor'], env),
+        help: rejectsSecretChannel(['invoke', '--help'], env),
+        shortHelp: rejectsSecretChannel(['setup', '-h'], env),
+      }).toEqual({ otherCommand: false, help: false, shortHelp: false });
+    },
+  );
 
   it('accepts an integration command when only other variables are set', () => {
     expect(rejectsSecretChannel(['invoke'], { ...noSecrets, STENDAR_TOKEN_FILE: '/tmp/x' })).toBe(

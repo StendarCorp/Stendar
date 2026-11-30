@@ -1311,9 +1311,11 @@ describe('draining typed-ahead input from a terminal', () => {
   });
 
   const settledState = async (terminal: TypedTerminal) => {
-    await new Promise<void>((resolve) => {
-      setImmediate(resolve);
-    });
+    for (let turn = 0; turn < 100 && !terminal.isPaused(); turn += 1) {
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+    }
     return {
       timers: vi.getTimerCount(),
       readable: terminal.listenerCount('readable'),
