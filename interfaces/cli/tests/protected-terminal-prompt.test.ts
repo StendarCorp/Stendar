@@ -14,6 +14,7 @@ import {
   widenTerminalQuietWindow,
 } from '../src/integration/secret-input.js';
 import {
+  inputEndedText,
   PipedInput,
   trackSecretAllocations,
   trackSecretBuffers,
@@ -140,6 +141,38 @@ describe('the protected terminal secret prompt', () => {
       expect(terminal.reads).toBe(0);
       expect(terminal.isRaw).toBe(false);
       expect(terminal.rawModes).toEqual([true, false]);
+    },
+  );
+});
+
+describe('a protected terminal secret read whose input ends before Enter', () => {
+  it.each([
+    ['without a prompt timeout', undefined],
+    ['with a prompt timeout', { milliseconds: 60_000, message: 'timed out' }],
+  ] as const)(
+    'refuses the passphrase typed so far and takes none of it as the secret, %s',
+    async (_wait, terminalWait) => {
+      const terminal = new TypedTerminal([]);
+      terminal.push(Buffer.from(typedSecret));
+      terminal.push(null);
+
+      const read = await Effect.runPromise(
+        readCommandSecret({
+          stdin: terminal,
+          stderr: written().stream,
+          stdinIsTTY: true,
+          secretFd: undefined,
+          login: true,
+          prompt: 'Login passphrase: ',
+          readFileDescriptor: () => {
+            throw new Error('this read uses the terminal');
+          },
+          readLimit: 8192,
+          ...(terminalWait === undefined ? {} : { terminalWait }),
+        }),
+      );
+
+      expect(read).toEqual({ kind: 'rejected', message: inputEndedText });
     },
   );
 });

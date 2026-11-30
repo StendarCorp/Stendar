@@ -21,6 +21,7 @@ import {
 } from '../src/integration/terminal-terms.js';
 import {
   cancelledAnswerText,
+  inputEndedText,
   isAnswerEcho,
   onceTheCommandReads,
   PromptedTerminal,
@@ -568,6 +569,24 @@ describe('askConsent and askProtectedLine read the terminal size fresh when they
 });
 
 describe('askProtectedLine on a terminal', () => {
+  it('refuses a choice whose input ends before Enter, though every character of it was shown', async () => {
+    const stdin = new TypingTerminal([]);
+    const stderr = new TerminalOutput(standard, (_output, chunk) => {
+      if (isAnswerEcho(chunk)) return;
+      onceTheCommandReads(stdin, () => {
+        stdin.typeNow('global');
+        stdin.push(null);
+      });
+    });
+
+    const typed = await protectedChoice(stdin, stderr);
+
+    expect({ said: typedText(typed), shown: stderr.text }).toEqual({
+      said: inputEndedText,
+      shown: `${choicePrompt}global\n`,
+    });
+  });
+
   it('returns the line typed after the prompt appeared', async () => {
     const stdin = new PromptedTerminal(['global']);
     const stderr = new TerminalOutput(standard, answeringAfterPrompt(stdin));
