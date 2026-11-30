@@ -4,6 +4,8 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { fieldOf } from '../../scripts/ci/unknown-fields.ts';
+import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
 import { parseDependencyConfiguration } from '../../scripts/security/ioc-rules.ts';
 
 const require = createRequire(import.meta.url);
@@ -35,6 +37,14 @@ function valid(version: string): string | null {
   return result;
 }
 
+function isSubrange(range: unknown, floor: string): boolean {
+  return (
+    typeof range === 'string' &&
+    typeof callSemver('validRange', [range]) === 'string' &&
+    callSemver('subset', [range, floor]) === true
+  );
+}
+
 function entries(value: unknown): [string, unknown][] {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('Expected a configuration mapping');
@@ -53,11 +63,21 @@ function stringMap(value: unknown): Record<string, string> {
   );
 }
 
-function readConfiguration(file: string): Record<string, unknown> {
-  const parsed: unknown = parseDependencyConfiguration(
-    readFileSync(resolve(process.cwd(), file), 'utf8'),
+const dependencySections = [
+  'dependencies',
+  'devDependencies',
+  'optionalDependencies',
+  'peerDependencies',
+];
+
+function dependencyDeclarations(configuration: unknown) {
+  return dependencySections.flatMap((section) =>
+    entries(fieldOf(configuration, section) ?? {}).map(([name, value]) => ({
+      section,
+      name,
+      value,
+    })),
   );
-  return Object.fromEntries(entries(parsed));
 }
 
 function resolvedVersions(lockfile: Record<string, unknown>, packageName: string): string[] {
@@ -79,9 +99,28 @@ function unresolvedPackages(lockfile: Record<string, unknown>, names: Iterable<s
   return [...names].filter((name) => resolvedVersions(lockfile, name).length === 0);
 }
 
-const workspace = readConfiguration('pnpm-workspace.yaml');
-const lockfile = readConfiguration('pnpm-lock.yaml');
+const root = process.cwd();
+const workspaceYaml = readFileSync(resolve(root, 'pnpm-workspace.yaml'), 'utf8');
+const lockfileYaml = readFileSync(resolve(root, 'pnpm-lock.yaml'), 'utf8');
+const workspace = parseDependencyConfiguration(workspaceYaml);
+const lockfile = parseDependencyConfiguration(lockfileYaml);
 const overrides = stringMap(workspace.overrides);
+const securityFloors = new Map([
+  ['axios', '>=1.18.1'],
+  ['astro', '>=6.4.6'],
+  ['dompurify', '>=3.4.11'],
+  ['form-data', '>=4.0.6'],
+  ['hono', '>=4.12.25'],
+  ['lodash', '>=4.18.1'],
+  ['qs', '>=6.15.3'],
+  ['sharp', '>=0.35.5'],
+  ['smol-toml', '>=1.9.0'],
+  ['@ungap/structured-clone', '>=1.3.2'],
+  ['js-yaml', '^3.15.1 || >=4.3.1'],
+  ['undici', '>=7.29.0'],
+  ['vite', '^7.3.5 || >=8.0.16'],
+  ['ws', '^7.5.11 || >=8.21.0'],
+]);
 
 describe('integration: pnpm lockfile overrides', () => {
   it('keeps pnpm policy out of package.json so workspace configuration remains its single writer', () => {
@@ -196,22 +235,7 @@ describe('integration: pnpm lockfile overrides', () => {
     }
   });
 
-  it.each([
-    ['axios', '>=1.18.1'],
-    ['astro', '>=6.4.6'],
-    ['dompurify', '>=3.4.11'],
-    ['form-data', '>=4.0.6'],
-    ['hono', '>=4.12.25'],
-    ['lodash', '>=4.18.1'],
-    ['qs', '>=6.15.3'],
-    ['sharp', '>=0.35.5'],
-    ['smol-toml', '>=1.9.0'],
-    ['@ungap/structured-clone', '>=1.3.2'],
-    ['js-yaml', '^3.15.1 || >=4.3.1'],
-    ['undici', '>=7.29.0'],
-    ['vite', '^7.3.5 || >=8.0.16'],
-    ['ws', '^7.5.11 || >=8.21.0'],
-  ])(
+  it.each([...securityFloors])(
     'keeps resolved %s outside previously remediated vulnerable releases',
     (packageName, safeRange) => {
       for (const version of resolvedVersions(lockfile, packageName)) {
@@ -223,10 +247,44 @@ describe('integration: pnpm lockfile overrides', () => {
     },
   );
 
-  it('does not restore known unsafe release deprecation markers', () => {
-    const text = readFileSync(resolve(process.cwd(), 'pnpm-lock.yaml'), 'utf8');
+  it('keeps manifest ranges and lockfile importer specifiers within the security floors', () => {
+    const manifestPaths = [
+      'package.json',
+      ...enumerateWorkspacePackages(root, workspaceYaml).map((path) => `${path}/package.json`),
+    ];
+    const declarations = [
+      ...manifestPaths.flatMap((path) => {
+        const manifest: unknown = JSON.parse(readFileSync(resolve(root, path), 'utf8'));
+        return dependencyDeclarations(manifest).map(({ section, name, value }) => ({
+          location: `${path} ${section}.${name}`,
+          name,
+          range: value,
+        }));
+      }),
+      ...entries(lockfile.importers).flatMap(([path, importer]) =>
+        dependencyDeclarations(importer).map(({ section, name, value }) => ({
+          location: `pnpm-lock.yaml importers[${path}].${section}.${name}.specifier`,
+          name,
+          range: fieldOf(value, 'specifier'),
+        })),
+      ),
+    ];
+    const violations = declarations.flatMap(({ location, name, range }) => {
+      const dependency =
+        typeof range === 'string' && range.startsWith('npm:')
+          ? selectorParts(range.slice('npm:'.length))
+          : { name, version: range };
+      const floor = securityFloors.get(dependency.name);
+      return floor === undefined || isSubrange(dependency.version, floor)
+        ? []
+        : [`${location} must declare a range contained in ${floor}`];
+    });
 
-    expect(text).not.toContain('Potential CWE-502 - Update to 1.3.1 or higher');
-    expect(text).not.toContain('Bad release. Please use lodash@4.17.21 instead.');
+    expect(violations).toEqual([]);
+  });
+
+  it('does not restore known unsafe release deprecation markers', () => {
+    expect(lockfileYaml).not.toContain('Potential CWE-502 - Update to 1.3.1 or higher');
+    expect(lockfileYaml).not.toContain('Bad release. Please use lodash@4.17.21 instead.');
   });
 });
