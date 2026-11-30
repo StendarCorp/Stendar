@@ -188,7 +188,7 @@ const showReadyToPair = (offer: Offer, stored: LoadedPairing['kind']): void => {
   });
 };
 
-const offer = async (codeText: string, digest: string, loaded: LoadedPairing): Promise<void> => {
+const offer = (codeText: string, digest: string, loaded: LoadedPairing): void => {
   if (loaded.kind === 'paired' && loaded.pairing.pairingCodeDigests.includes(digest)) {
     forgetFragment();
     startPaired(loaded.pairing, loaded.staticKey, null);
@@ -557,7 +557,7 @@ const openProposal = async (paired: Paired, actionId: string): Promise<void> => 
 };
 
 const offerFromStorage = async (codeText: string): Promise<void> => {
-  await offer(codeText, await sha256Hex(codeText), await loadPairing());
+  offer(codeText, await sha256Hex(codeText), await loadPairing());
 };
 
 const actions: Actions = {
@@ -617,7 +617,7 @@ const start = async (): Promise<void> => {
   const fragment = location.hash.slice(1);
   if (fragment !== '') {
     launchLink = { digest: await sha256Hex(fragment), tried: false };
-    await offer(fragment, launchLink.digest, loaded);
+    offer(fragment, launchLink.digest, loaded);
     return;
   }
   if (loaded.kind === 'paired') {
