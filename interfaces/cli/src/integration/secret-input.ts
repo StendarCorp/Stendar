@@ -1002,6 +1002,59 @@ const shownKeys = (
 const typedKeys = (typed: TypedLine, output: Writable, prompt: string): TypedKeys =>
   typed.kind === 'hidden' ? hiddenKeys : shownKeys(output, { ...typed, prompt });
 
+type PastLimitEnding = 'line-end' | 'declined' | undefined;
+
+const pastLimitEnding = (bytes: Buffer, declines: (byte: number) => boolean): PastLimitEnding => {
+  for (const value of bytes) {
+    if (declines(value)) return 'declined';
+    if (lineEndBytes.has(value)) return 'line-end';
+  }
+  return undefined;
+};
+
+type PastLimitRead = 'limit' | 'cancelled';
+
+const discardedUntilQuiet = async (input: {
+  readonly stream: SecretInputStream;
+  readonly signal: AbortSignal;
+}): Promise<PastLimitRead> => {
+  const settling = new AbortController();
+  const settleLimit = setTimeout(() => settling.abort(), terminalSettleLimitMilliseconds);
+  try {
+    for (;;) {
+      const quiet = new AbortController();
+      const quietWait = setTimeout(() => quiet.abort(), terminalQuietMilliseconds);
+      const next = await readOwnedChunk({
+        stream: input.stream,
+        signal: AbortSignal.any([input.signal, settling.signal, quiet.signal]),
+      }).finally(() => clearTimeout(quietWait));
+      if (next.kind !== 'chunk') return input.signal.aborted ? 'cancelled' : 'limit';
+      next.bytes.fill(0);
+    }
+  } finally {
+    clearTimeout(settleLimit);
+  }
+};
+
+const discardedPastLimit = async (input: {
+  readonly stream: SecretInputStream;
+  readonly rest: Buffer;
+  readonly signal: AbortSignal;
+  readonly declines: (byte: number) => boolean;
+}): Promise<PastLimitRead> => {
+  let bytes = input.rest;
+  for (;;) {
+    const ending = pastLimitEnding(bytes, input.declines);
+    bytes.fill(0);
+    if (ending === 'declined') return 'cancelled';
+    if (ending === 'line-end') return discardedUntilQuiet(input);
+    const next = await readOwnedChunk({ stream: input.stream, signal: input.signal });
+    if (next.kind === 'abandoned') return 'cancelled';
+    if (next.kind === 'ended') return 'limit';
+    bytes = next.bytes;
+  }
+};
+
 const scanProtectedLine = async (
   stream: SecretInputStream,
   limit: number,
@@ -1038,9 +1091,19 @@ const scanProtectedLine = async (
         collected.push(value);
         echo.typed({ byte: value, collected: collected.length });
         if (collected.length >= limit) {
-          if (owned === undefined) keepUnread(stream, bytes, index + 1);
-          else bytes.fill(0);
-          return taken('limit');
+          if (owned === undefined) {
+            keepUnread(stream, bytes, index + 1);
+            return taken('limit');
+          }
+          collected.fill(0);
+          const past = await discardedPastLimit({
+            stream,
+            rest: bytes.subarray(index + 1),
+            signal: owned.signal,
+            declines: echo.declines,
+          });
+          bytes.fill(0);
+          return { kind: past };
         }
       }
       bytes.fill(0);
