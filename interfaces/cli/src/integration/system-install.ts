@@ -474,7 +474,7 @@ const systemDaemonScope = (runtime: IntegrationRuntime, host: SystemHost): Daemo
   host: hostFactsOf(runtime),
 });
 
-const stopServiceAccountDaemon = `List the processes of the ${SYSTEM_INSTALLATION.serviceAccount} account with pgrep -u ${SYSTEM_INSTALLATION.serviceAccount} -a, stop any stendar daemon among them with sudo kill and its process ID`;
+const stopServiceAccountDaemon = `List the processes of the ${SYSTEM_INSTALLATION.serviceAccount} account with pgrep -a -u ${SYSTEM_INSTALLATION.serviceAccount}, stop any stendar daemon among them with sudo kill and its process ID`;
 
 const serviceAccountAdvice: OccupantAdvice = {
   daemon: 'The daemon that sudo stendar setup --system started',

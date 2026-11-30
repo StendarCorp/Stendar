@@ -1399,7 +1399,7 @@ describe('sudo stendar setup --system once the setup ceremony finishes', () => {
     expect(serviceTurnedOn(system)).toEqual([]);
     expect(daemon.child.exitCode).toBeNull();
     expect(setup.stderr()).toContain(`could not read the daemon run record ${record}`);
-    expect(setup.stderr()).toContain('pgrep -u stendar -a');
+    expect(setup.stderr()).toContain('pgrep -a -u stendar');
   });
 });
 
