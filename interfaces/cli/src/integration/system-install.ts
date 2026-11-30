@@ -1179,7 +1179,7 @@ export const executeSystemSetup = (
       giveServiceItsFiles(host, accounts);
       ensureServiceLog(host, accounts);
       prepareRuntimeDirectory(host, accounts);
-      return spawnEnrollmentDaemonAs(account)(input);
+      return (runtime.spawnSetupDaemon ?? spawnEnrollmentDaemonAs(account))(input);
     };
     const unattendedKey = plan.source === 'unattended' ? plan.key : undefined;
     return yield* Effect.gen(function* () {

@@ -62,7 +62,7 @@ import type { UnlockPassphraseRead } from './unlock-passphrase.js';
 
 const readyTimeoutMs = 90_000;
 const livenessTimeoutMs = 5_000;
-const daemonExitWaitMs = 10_000;
+export const daemonExitWaitMs = 10_000;
 const admissionDescriptorSlot = 3;
 const unlockPassphraseDescriptorSlot = 4;
 const startupFailureDescriptorSlot = 5;
