@@ -73,8 +73,6 @@ const SENSITIVE_VALUE_IN_TEXT_PATTERN = new RegExp(
 );
 const BASELINE_PLAIN_SHAPE_PATTERN =
   /[1-9A-HJ-NP-Za-km-z]{86,88}|0x[0-9a-fA-F]{64}|bearer\s+[A-Za-z0-9._~+/=-]{16}[A-Za-z0-9._~+/=-]*/gi;
-const BASELINE_KEY_BEGIN_PATTERN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/gi;
-const BASELINE_KEY_END_PATTERN = /-----END [A-Z ]*PRIVATE KEY-----/gi;
 const BASELINE_WEB_TOKEN_START_PATTERN = /eyj/gi;
 const WEB_TOKEN_RUN_PATTERN = /[A-Za-z0-9_-]*/y;
 const BASELINE_ASSIGNMENT_IN_TEXT_PATTERN =
@@ -351,24 +349,9 @@ const webTokenFinder = () => {
   };
 };
 
-const keyBlockFinder = () => {
-  let knownEnd: Span | null | undefined;
-  return (text: string, from: number): Span | null => {
-    if (knownEnd === null) return null;
-    const begin = firstMatch(BASELINE_KEY_BEGIN_PATTERN, text, from);
-    if (begin === null) return null;
-    const beginEnd = begin.index + begin[0].length;
-    if (knownEnd === undefined || knownEnd.start < beginEnd) {
-      const end = firstMatch(BASELINE_KEY_END_PATTERN, text, beginEnd);
-      knownEnd = end === null ? null : { start: end.index, end: end.index + end[0].length };
-    }
-    return knownEnd === null ? null : { start: begin.index, end: knownEnd.end };
-  };
-};
-
 const baselineShapeSpans = (text: string): readonly Span[] => {
-  const finders = [nextPlainShape, webTokenFinder(), keyBlockFinder()];
-  const pending: (Span | null | undefined)[] = [undefined, undefined, undefined];
+  const finders = [nextPlainShape, webTokenFinder()];
+  const pending: (Span | null | undefined)[] = [undefined, undefined];
   const spans: Span[] = [];
   let resumeAt = 0;
   for (;;) {

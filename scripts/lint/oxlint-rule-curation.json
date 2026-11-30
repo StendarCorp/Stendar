@@ -149,7 +149,7 @@
     },
     {
       "id": "secret-form-owner",
-      "reason": "The one-owner rule sends every secret form, Stendar secret prefix and the recovery code alphabet in package source through @stendar/core/secret-forms, so the log redactor and the disclosure scan catch the same forms. It is off only in sdk/core/src/secret-forms.ts, the table itself, and sdk/core/src/errors.ts, the redactor that adds the shapes it redacts only in logs and keeps the earlier redactor's passes.",
+      "reason": "The one-owner rule sends every secret form, Stendar secret prefix and the recovery code alphabet in package source through @stendar/core/secret-forms, so the log redactor and the disclosure scan catch the same forms. It is off only in sdk/core/src/secret-forms.ts, the table itself.",
       "rules": ["secret-form-policy/one-owner"]
     },
     {
