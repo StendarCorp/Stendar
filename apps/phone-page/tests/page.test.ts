@@ -634,6 +634,31 @@ describe('the phone page in headless Chrome', () => {
     expect(failed).toContain(revokeCommand);
   }, 60_000);
 
+  it('pairs with a pasted new link when a Home Screen app opens at a link that another pairing already used', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    await pairPage(harness);
+    await harness.page.clearStorage(harness.origin);
+    await harness.page.load(harness.pairing.link);
+    await harness.page.click('#pair');
+    await harness.page.waitForText('The relay has no open pairing for this link.');
+    const newer = await harness.stendar.openPairing();
+
+    await harness.page.evaluate(
+      `document.querySelector('#pairing-link').value = ${JSON.stringify(newer.link)}`,
+    );
+    await harness.page.click('#use-link');
+    await harness.page.waitForText('This pairs the phone with the Stendar');
+    await pairFromOpenLink(harness.page, newer);
+    await confirmPairing(harness.page, newer);
+
+    expect(await harness.page.text()).toContain('Connected');
+  }, 60_000);
+
   it('says that the key is gone when the page cannot use its stored pairing, even when it opens at a pairing link', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',

@@ -62,6 +62,8 @@ When the page holds a pairing and opens at a link that it did not pair with, it 
 
 When the browser cleared the page storage, or the page holds a record that it cannot use, the page says that the key is gone, whether or not it opens at a link. It tells the person to revoke the old phone with `stendar relay devices revoke <channel ID>` and pair again. When pairing fails after the page sent a code, Stendar may count the phone as paired, so the page gives the same advice.
 
+A failed pairing offers the same paste box as an unpaired page. A Home Screen app always reopens at the link it was added with, and opening a new link on iOS or iPadOS goes to Safari, not to that app. So when the saved link was already used or has run out, the paste box is the only way to give the app a new one.
+
 ## Passkey
 
 The paired page offers to register a passkey while it is connected to Stendar. It asks Stendar for the registration challenge first, then asks for a platform authenticator with user verification required, prefers a discoverable credential, asks for no attestation, and takes ES256 only. It sends Stendar the passkey only when the authenticator data says the phone verified the person. The message carries the challenge ID, the credential ID, the client data and the attestation object, and Stendar reads the public key, the origin and the user-verification flag out of those signed bytes rather than from anything the page says about itself. Every attempt uses the stored user ID, so a retry replaces the phone's earlier passkey for this page instead of adding another.

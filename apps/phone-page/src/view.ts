@@ -203,7 +203,7 @@ const maybePairedAlready = (): readonly Node[] => [
   revokeAndPairAgain(),
 ];
 
-const pairingInstructions = (actions: Actions): readonly Node[] => {
+const pastedLinkEntry = (actions: Actions): readonly Node[] => {
   const input = element('input', {
     id: 'pairing-link',
     type: 'url',
@@ -212,11 +212,6 @@ const pairingInstructions = (actions: Actions): readonly Node[] => {
     placeholder: 'Pairing link',
   });
   return [
-    paragraph(
-      'To pair, run ',
-      command('stendar relay pair'),
-      ' at the terminal and open the link it shows on this phone. You can also paste the link here.',
-    ),
     input,
     button(
       () => {
@@ -227,6 +222,15 @@ const pairingInstructions = (actions: Actions): readonly Node[] => {
     ),
   ];
 };
+
+const pairingInstructions = (actions: Actions): readonly Node[] => [
+  paragraph(
+    'To pair, run ',
+    command('stendar relay pair'),
+    ' at the terminal and open the link it shows on this phone. You can also paste the link here.',
+  ),
+  ...pastedLinkEntry(actions),
+];
 
 const linkProblem: Readonly<Record<LinkProblem, () => readonly Node[]>> = {
   none: () => [],
@@ -817,7 +821,12 @@ const mainContent = (screen: Screen, actions: Actions): readonly Node[] => {
         heading('Pairing did not finish'),
         ...pairingFailure[screen.reason](),
         ...pairingFailureAdvice(screen.reason, screen.codeSent, screen.stored),
-        paragraph('Run ', command('stendar relay pair'), ' again and open the new link.'),
+        paragraph(
+          'Run ',
+          command('stendar relay pair'),
+          ' again and open the new link on this phone. You can also paste the new link here.',
+        ),
+        ...pastedLinkEntry(actions),
         ...(screen.stored === 'paired'
           ? [button(actions.resume, { id: 'resume' }, "Back to this phone's pairing")]
           : []),
