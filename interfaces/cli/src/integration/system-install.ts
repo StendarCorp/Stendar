@@ -48,6 +48,7 @@ import {
   entryKind,
   installedVersion,
   isCompleteRelease,
+  keptInstallationOf,
   launcherLink,
   launcherLinkState,
   launcherNames,
@@ -169,6 +170,7 @@ type SystemRefusalReason =
   | 'unexpected-entry'
   | 'older-version'
   | 'upgrade-unavailable'
+  | 'kept-data-unknown'
   | 'account-unusable'
   | 'service-running'
   | DaemonOccupant['reason']
@@ -535,6 +537,20 @@ export const installSystem = async (runtime: IntegrationRuntime): Promise<void> 
     const stale = releaseRefusal(layout, beta, version);
     if (stale !== undefined) {
       refuseSystem(runtime, 'install', stale);
+      return;
+    }
+    const { refusal: kept } = keptInstallationOf(host.paths, {
+      version,
+      beta,
+      advice:
+        'To start fresh and keep the old files, follow Move to a new build in the headless server guide, or install the build that set them up.',
+    });
+    if (kept !== undefined) {
+      refuseSystem(runtime, 'install', {
+        reason: kept.refusal.reason,
+        message: kept.message,
+        ...('path' in kept.refusal ? { path: kept.refusal.path } : {}),
+      });
       return;
     }
     if (serviceRuns(await systemServiceState(host))) {

@@ -626,10 +626,22 @@ interface KeptData {
   readonly config: string;
 }
 
-const keptDataOf = (installation: LocatedInstallation): KeptData | undefined =>
-  installationHoldsState(installation.stateDirectory)
-    ? { state: installation.stateDirectory, config: installation.configDirectory }
-    : undefined;
+type KeptRefusal = {
+  readonly refusal:
+    | { readonly reason: 'kept-data-unknown'; readonly path: string }
+    | {
+        readonly reason: 'older-version' | 'upgrade-unavailable';
+        readonly installed: string;
+        readonly release: string;
+      };
+  readonly message: string;
+};
+
+interface KeptCheck {
+  readonly version: string;
+  readonly beta: number;
+  readonly advice: string;
+}
 
 const recordProblem = (record: SetupReleaseRecord, kept: KeptData): string => {
   switch (record.kind) {
@@ -649,23 +661,17 @@ const recordDescribes = (
   kept: KeptData,
 ): boolean => path.resolve(record.stateDirectory) === path.resolve(kept.state);
 
-const keptDataRefusal = (input: {
-  readonly kept: KeptData;
-  readonly version: string;
-  readonly beta: number;
-}): { readonly refusal: InstallRefusal; readonly message: string } | undefined => {
-  const { kept, version, beta } = input;
+const keptDataRefusal = (kept: KeptData, check: KeptCheck): KeptRefusal | undefined => {
+  const { version, beta, advice } = check;
   const record = readSetupReleaseRecord(kept.config);
   const keptVersion =
     record.kind === 'recorded' && recordDescribes(record, kept) ? record.release : undefined;
   const keptBeta = keptVersion === undefined ? undefined : releaseBetaNumber(keptVersion);
-  const setAsideAdvice =
-    'Run stendar install --set-aside-old-data to move both directories aside and install fresh, as a new alpha build needs, or install the build that set them up.';
   if (keptVersion === undefined || keptBeta === undefined) {
     const recordPath = setupReleaseRecordPath(kept.config);
     return {
       refusal: { reason: 'kept-data-unknown', path: recordPath },
-      message: `Stendar keeps state in ${kept.state} and config in ${kept.config}, and ${recordPath} ${recordProblem(record, kept)}, so Stendar cannot tell which release set them up. ${setAsideAdvice}`,
+      message: `Stendar keeps state in ${kept.state} and config in ${kept.config}, and ${recordPath} ${recordProblem(record, kept)}, so Stendar cannot tell which release set them up. ${advice}`,
     };
   }
   if (keptBeta === beta) return undefined;
@@ -675,27 +681,21 @@ const keptDataRefusal = (input: {
       installed: keptVersion,
       release: version,
     },
-    message: `${keptVersion} set up the state in ${kept.state}, and ${version} cannot use it. ${setAsideAdvice}`,
+    message: `${keptVersion} set up the state in ${kept.state}, and ${version} cannot use it. ${advice}`,
   };
 };
 
-const keptConfigRefusal = (input: {
-  readonly config: string;
-  readonly version: string;
-  readonly beta: number;
-}): { readonly refusal: InstallRefusal; readonly message: string } | undefined => {
-  const { config, version, beta } = input;
+const keptConfigRefusal = (config: string, check: KeptCheck): KeptRefusal | undefined => {
+  const { version, beta, advice } = check;
   const record = readSetupReleaseRecord(config);
   const recordPath = setupReleaseRecordPath(config);
-  const setAsideAdvice =
-    'Run stendar install --set-aside-old-data to move the state and config directories aside and install fresh, as a new alpha build needs, or install the build that set them up.';
   switch (record.kind) {
     case 'absent':
       return undefined;
     case 'unreadable':
       return {
         refusal: { reason: 'kept-data-unknown', path: recordPath },
-        message: `Stendar keeps config in ${config}, and ${recordPath} could not be read, so Stendar cannot tell which release set it up. ${setAsideAdvice}`,
+        message: `Stendar keeps config in ${config}, and ${recordPath} could not be read, so Stendar cannot tell which release set it up. ${advice}`,
       };
     case 'recorded': {
       if (record.release === version) return undefined;
@@ -709,10 +709,26 @@ const keptConfigRefusal = (input: {
                 installed: record.release,
                 release: version,
               },
-        message: `${record.release} set up the config in ${config}, and ${version} cannot use it. ${setAsideAdvice}`,
+        message: `${record.release} set up the config in ${config}, and ${version} cannot use it. ${advice}`,
       };
     }
   }
+};
+
+export const keptInstallationOf = (
+  directories: { readonly stateDirectory: string; readonly configDirectory: string },
+  check: KeptCheck,
+): { readonly kept: KeptData | undefined; readonly refusal: KeptRefusal | undefined } => {
+  const kept = installationHoldsState(directories.stateDirectory)
+    ? { state: directories.stateDirectory, config: directories.configDirectory }
+    : undefined;
+  return {
+    kept,
+    refusal:
+      kept === undefined
+        ? keptConfigRefusal(directories.configDirectory, check)
+        : keptDataRefusal(kept, check),
+  };
 };
 
 interface SetAsideMove {
@@ -910,11 +926,12 @@ const installUnderLock = async (
     );
     return;
   }
-  const found = keptDataOf(installation);
-  const keptRefusal =
-    found === undefined
-      ? keptConfigRefusal({ config: installation.configDirectory, version, beta })
-      : keptDataRefusal({ kept: found, version, beta });
+  const { kept: found, refusal: keptRefusal } = keptInstallationOf(installation, {
+    version,
+    beta,
+    advice:
+      'Run stendar install --set-aside-old-data to move the state and config directories aside and install fresh, as a new alpha build needs, or install the build that set them up.',
+  });
   const freshStart = input.setAsideOldData && (keptRefusal !== undefined || found === undefined);
   if (keptRefusal !== undefined && !freshStart) {
     refuse(runtime, { kind: 'install-refused', ...keptRefusal.refusal }, keptRefusal.message);

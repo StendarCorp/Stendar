@@ -123,7 +123,7 @@ Stopping never waits for an approval. Obtain the authority to stop once, right a
 
 ## Move to a new build
 
-`sudo stendar install --system` refuses to install a newer or an older build over the installed one. A new build is a fresh install with fresh data, as [Move to a new alpha build](/getting-started/installation/#move-to-a-new-alpha-build) explains.
+`sudo stendar install --system` refuses to install a newer or an older build over the installed one. It also refuses to install over `/var/lib/stendar` and `/etc/stendar` when `/etc/stendar/setup-release.json` names another build or another state directory, or is missing or unreadable while `/var/lib/stendar` holds a database. A new build is a fresh install with fresh data, as [Move to a new alpha build](/getting-started/installation/#move-to-a-new-alpha-build) explains.
 
 1. Settle or cancel any open Coinbase orders, and wait for any action you started to finish. If setup refused because systemd-creds cannot open the sealed unlock key, Stendar cannot reach that custody, so cancel open orders and check balances on Coinbase itself.
 2. Uninstall the old build. This stops and disables the service:
