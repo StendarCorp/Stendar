@@ -1,4 +1,4 @@
-import { isSensitiveContextKey, sanitizeErrorText } from './errors.js';
+import { isSensitiveContextKey, sanitizeErrorText, type ContextKeyHolder } from './errors.js';
 
 export type LogContext = Record<string, unknown>;
 
@@ -30,7 +30,6 @@ const LOG_LEVEL_PRIORITY: Record<LogLevel, number> = {
   warn: 2,
 };
 
-const SENSITIVE_KEY_PATTERN = /^[1-9A-HJ-NP-Za-km-z]{86,88}$|^0x[0-9a-fA-F]{64}$/;
 const REDACTED_VALUE = '[REDACTED]';
 const PATH_NAME_CHARACTER = String.raw`[\p{L}\p{N}._~%+-]`;
 
@@ -85,11 +84,7 @@ export interface LogRedactor {
 export const logRedactor = (pathPlaceholders: readonly PathPlaceholder[] = []): LogRedactor => {
   const withPlaceholders = pathPlaceholderReplacer(pathPlaceholders);
   const redactValue = (value: unknown, visiting: WeakSet<object>): unknown => {
-    if (typeof value === 'string') {
-      return SENSITIVE_KEY_PATTERN.test(value)
-        ? REDACTED_VALUE
-        : withPlaceholders(sanitizeErrorText(value));
-    }
+    if (typeof value === 'string') return withPlaceholders(sanitizeErrorText(value));
 
     if (Array.isArray(value)) {
       if (visiting.has(value)) {
@@ -110,6 +105,7 @@ export const logRedactor = (pathPlaceholders: readonly PathPlaceholder[] = []): 
         throw new TypeError('Circular log context');
       }
       visiting.add(value);
+      const holder: ContextKeyHolder = 'kty' in value ? 'json-web-key' : 'plain';
       const sanitized = Object.fromEntries(
         Object.entries(
           value instanceof Error
@@ -122,7 +118,7 @@ export const logRedactor = (pathPlaceholders: readonly PathPlaceholder[] = []): 
               }
             : value,
         ).map(([key, entryValue]) => {
-          if (isSensitiveContextKey(key)) {
+          if (isSensitiveContextKey(key, holder)) {
             return [key, REDACTED_VALUE];
           }
           return [key, redactValue(entryValue, visiting)];

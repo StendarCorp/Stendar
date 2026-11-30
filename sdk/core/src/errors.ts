@@ -13,6 +13,7 @@ const SENSITIVE_CONTEXT_KEY_EXACT = new Set([
   'auth',
   'credential',
   'credentials',
+  'tokens',
 ]);
 const SENSITIVE_CONTEXT_KEY_SUBSTRING_TERMS = [
   'apiprivatekey',
@@ -37,8 +38,23 @@ const SENSITIVE_CONTEXT_KEY_SUBSTRING_TERMS = [
   'recoverycode',
   'bottoken',
   'relaytoken',
+  'apitoken',
+  'securitytoken',
+  'accesskey',
+  'accesssign',
 ] as const;
-const SENSITIVE_CONTEXT_KEY_SUFFIX_TERMS = ['secret', 'credential', 'credentials'] as const;
+const SENSITIVE_CONTEXT_KEY_SUFFIX_TERMS = [
+  'secret',
+  'credential',
+  'credentials',
+  'authorization',
+  'cookie',
+  'cookies',
+] as const;
+const ENVIRONMENT_SECRET_NAME_PATTERN =
+  /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:TOKEN|KEY|SECRET|PASSWORD|PASSPHRASE|CREDENTIALS?)$/u;
+const JSON_WEB_KEY_PRIVATE_MEMBERS = new Set(['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k']);
+const JSON_WEB_KEY_IN_TEXT_PATTERN = /(?<![A-Za-z0-9_])kty\\*["'`]?\s*[:=]/u;
 const PRIVATE_KEY_BLOCK_IN_TEXT_PATTERN =
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|[\s\S]*$)/gi;
 const SENSITIVE_VALUE_IN_TEXT_PATTERN =
@@ -52,22 +68,34 @@ const WEB_TOKEN_RUN_PATTERN = /[A-Za-z0-9_-]*/y;
 const BASELINE_ASSIGNMENT_IN_TEXT_PATTERN =
   /(^|[?&;,\s])(api[_-]?private[_-]?key|private[_-]?key|secret[_-]?key|api[_-]?key|authorization|credentials?|mnemonic|password|token|secret|seed|auth)\s*([:=])\s*(?!\/\/)([^\s&;,"']+)/gi;
 const ASSIGNMENT_KEY_IN_TEXT_PATTERN =
-  /(^|[?&;,\s{([])(\\*["'`]?)([A-Za-z][A-Za-z0-9_.-]*)\2\s*(=>|[:=])\s*/g;
+  /(^|[?&;,\s{(["'`])(\\*["'`]?)([A-Za-z][A-Za-z0-9_.-]*)\2\s*(=>|[:=])\s*/g;
+const COMMAND_LINE_FLAG_IN_TEXT_PATTERN =
+  /(?<![A-Za-z0-9_-])--?([A-Za-z][A-Za-z0-9_-]*)(?:=|[ \t]+|\\*["'`][ \t]*,[ \t]*(?:\r?\n[ \t]*)?)/g;
 const UNQUOTED_TOKEN_PATTERN = /^[^\s&;,"']+/;
 const AUTHORIZATION_SCHEME_PATTERN = /^(?:basic|bearer|digest|negotiate|token)$/i;
 const FOLLOWING_TOKEN_PATTERN = /^[ \t]+[^\s&;,"']+/;
 const FOLLOWING_WORD_PATTERN = /^(?:[ \t]+|[ \t]*,[ \t]*)[A-Za-z]+(?![^\s&;,"'`}\]])/;
 const WORD_LIST_KEY_PATTERN = /mnemonic|seed|phrase/i;
+const HEADER_LINE_KEY_PATTERN = /cookie/i;
+const HEADER_LINE_VALUE_PATTERN = /^[^\r\n"'`\\]*/;
 const OPENING_QUOTE_PATTERN = /^\\*["'`]/;
 const CONTINUED_STRING_PATTERN = /^[ \t]*\+[ \t]*(?:\r?\n[ \t]*)?(?=\\*["'`])/;
 const FOLLOWING_GROUP_PATTERN = /^[ \t]*(?:\{|<|\[(?!REDACTED\]))/;
 
 const normalizeContextKey = (key: string): string => key.replace(/[^a-z0-9]/gi, '').toLowerCase();
 
-export const isSensitiveContextKey = (key: string): boolean => {
+export type ContextKeyHolder = 'plain' | 'json-web-key';
+
+export const isSensitiveContextKey = (key: string, holder: ContextKeyHolder = 'plain'): boolean => {
+  if (holder === 'json-web-key' && JSON_WEB_KEY_PRIVATE_MEMBERS.has(key)) return true;
+  const rawLastSegment = key.slice(key.lastIndexOf('.') + 1);
   const compactKey = normalizeContextKey(key);
-  const lastSegment = normalizeContextKey(key.slice(key.lastIndexOf('.') + 1));
-  if (SENSITIVE_CONTEXT_KEY_EXACT.has(compactKey) || SENSITIVE_CONTEXT_KEY_EXACT.has(lastSegment)) {
+  const lastSegment = normalizeContextKey(rawLastSegment);
+  if (
+    SENSITIVE_CONTEXT_KEY_EXACT.has(compactKey) ||
+    SENSITIVE_CONTEXT_KEY_EXACT.has(lastSegment) ||
+    ENVIRONMENT_SECRET_NAME_PATTERN.test(rawLastSegment)
+  ) {
     return true;
   }
   return (
@@ -133,6 +161,9 @@ const withFollowingGroups = (text: string, end: number): number => {
 const unquotedValueEnd = (text: string, start: number, key: string): number => {
   const token = UNQUOTED_TOKEN_PATTERN.exec(text.slice(start))?.[0] ?? '';
   let end = start + token.length;
+  if (HEADER_LINE_KEY_PATTERN.test(key)) {
+    return start + (HEADER_LINE_VALUE_PATTERN.exec(text.slice(start))?.[0].length ?? 0);
+  }
   if (AUTHORIZATION_SCHEME_PATTERN.test(token)) {
     end += FOLLOWING_TOKEN_PATTERN.exec(text.slice(end))?.[0].length ?? 0;
   }
@@ -202,13 +233,17 @@ interface Span {
 const holdsNoValue = (value: AssignedValue, start: number): boolean =>
   value.end - start <= value.opening.length + value.closing.length;
 
+const keyHolderOf = (text: string): ContextKeyHolder =>
+  JSON_WEB_KEY_IN_TEXT_PATTERN.test(text) ? 'json-web-key' : 'plain';
+
 const sensitiveAssignmentSpans = (text: string): readonly Span[] => {
   const pattern = new RegExp(ASSIGNMENT_KEY_IN_TEXT_PATTERN.source, 'g');
+  const holder = keyHolderOf(text);
   const spans: Span[] = [];
   for (let found = pattern.exec(text); found !== null; found = pattern.exec(text)) {
     const separator = found[4] ?? '=';
     const afterSeparator = found.index + found[0].lastIndexOf(separator) + separator.length;
-    if (!isSensitiveContextKey(found[3] ?? '')) {
+    if (!isSensitiveContextKey(found[3] ?? '', holder)) {
       pattern.lastIndex = afterSeparator;
       continue;
     }
@@ -223,6 +258,21 @@ const sensitiveAssignmentSpans = (text: string): readonly Span[] => {
       pattern.lastIndex = afterSeparator;
       continue;
     }
+    spans.push({ start: valueStart + value.opening.length, end: value.end - value.closing.length });
+    pattern.lastIndex = value.end;
+  }
+  return spans;
+};
+
+const sensitiveFlagSpans = (text: string): readonly Span[] => {
+  const pattern = new RegExp(COMMAND_LINE_FLAG_IN_TEXT_PATTERN.source, 'g');
+  const spans: Span[] = [];
+  for (let found = pattern.exec(text); found !== null; found = pattern.exec(text)) {
+    const name = found[1] ?? '';
+    const valueStart = found.index + found[0].length;
+    if (!isSensitiveContextKey(name)) continue;
+    const value = assignedValue(text, valueStart, name);
+    if (holdsNoValue(value, valueStart)) continue;
     spans.push({ start: valueStart + value.opening.length, end: value.end - value.closing.length });
     pattern.lastIndex = value.end;
   }
@@ -407,6 +457,7 @@ const baselinePasses = [baselineShapeSpans, baselineAssignmentSpans];
 const passes = [
   patternSpans(PRIVATE_KEY_BLOCK_IN_TEXT_PATTERN),
   sensitiveAssignmentSpans,
+  sensitiveFlagSpans,
   patternSpans(SENSITIVE_VALUE_IN_TEXT_PATTERN),
 ];
 
