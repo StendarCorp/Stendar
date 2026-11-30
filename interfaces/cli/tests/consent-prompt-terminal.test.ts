@@ -88,6 +88,7 @@ const consentAtTerminal = (
     readonly stderrToFile?: boolean;
     readonly unassigned?: boolean;
     readonly exitsByItself?: boolean;
+    readonly leftoverAfterExit?: boolean;
     readonly stallAfter?: string;
     readonly stallBefore?: string;
     readonly streamed?: { readonly text: string; readonly startsWhen?: () => boolean };
@@ -114,6 +115,7 @@ const consentAtTerminal = (
     },
     ...(input.stderrToFile === true ? { stderrToFile: true } : {}),
     ...(input.exitsByItself === true ? { terminalModeAfterExit: true } : {}),
+    ...(input.leftoverAfterExit === true ? { leftoverAfterExit: true } : {}),
     ...(input.stallAfter === undefined && input.stallBefore === undefined
       ? {}
       : { holdsUntilReleased: true }),
@@ -355,7 +357,45 @@ const withLastAnswer = (
   ),
 });
 
+const pastEveryByteLimit = 'x'.repeat(100);
+
+const typedPastLimitThenEnded = (
+  site: ConsentSiteCase,
+): ((transcript: string, type: TypeAtTerminal) => void) => {
+  const typeEarlier = answerInOrder(site.answers.slice(0, -1));
+  const prompt = lastAnswerPrompt(site);
+  let typed: 'nothing' | 'past-limit' | 'line-end' = 'nothing';
+  return (transcript, type) => {
+    typeEarlier(transcript, type);
+    const shownAt = transcript.lastIndexOf(prompt);
+    if (shownAt === -1 || typed === 'line-end') return;
+    if (typed === 'nothing') {
+      typed = 'past-limit';
+      type(pastEveryByteLimit);
+      return;
+    }
+    if (transcript.slice(shownAt + prompt.length).startsWith('x')) {
+      typed = 'line-end';
+      type('TAIL\r');
+    }
+  };
+};
+
 const consentRules: readonly ConsentRule[] = [
+  {
+    rule: 'declines an answer typed past its byte limit only after the Enter that ends it, so none of that typing reaches the shell',
+    timed: true,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        leftoverAfterExit: true,
+        onTranscript: typedPastLimitThenEnded(site),
+      });
+
+      declinedWithoutConsent(site, run);
+      expect(run.transcript).toContain(unshownAnswerText);
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+    },
+  },
   {
     rule: 'shows no more of an overlong typed answer than the row the fit check counted, and declines it',
     timed: false,

@@ -23,8 +23,10 @@ import {
   cancelledAnswerText,
   inputEndedText,
   isAnswerEcho,
+  nothingUnread,
   onceTheCommandReads,
   PromptedTerminal,
+  unreadAfterTheCommand,
   unshownAnswerText,
 } from './passphrase-terminal-harness.js';
 import {
@@ -584,6 +586,50 @@ describe('askProtectedLine on a terminal', () => {
     expect({ said: typedText(typed), shown: stderr.text }).toEqual({
       said: inputEndedText,
       shown: `${choicePrompt}global\n`,
+    });
+  });
+
+  it('keeps reading a choice typed past its byte limit through the Enter that ends it, so none of that typing is left for the shell', async () => {
+    const stdin = new TypingTerminal([]);
+    const stderr = new TerminalOutput(standard, (_output, chunk) => {
+      if (isAnswerEcho(chunk)) return;
+      onceTheCommandReads(stdin, () => {
+        onceTheCommandReads(stdin, () => stdin.typeNow('tail\r'));
+        stdin.typeNow('x'.repeat(70));
+      });
+    });
+
+    const typed = await protectedChoice(stdin, stderr);
+
+    expect({
+      said: typedText(typed),
+      shown: stderr.text,
+      left: await unreadAfterTheCommand(stdin),
+    }).toEqual({
+      said: unshownAnswerText,
+      shown: `${choicePrompt}${'x'.repeat('decline'.length)}\n`,
+      left: nothingUnread,
+    });
+  });
+
+  it('keeps discarding the burst that follows the Enter of a choice typed past its byte limit until the terminal goes quiet', async () => {
+    const stdin = new TypingTerminal([]);
+    const stderr = new TerminalOutput(standard, (_output, chunk) => {
+      if (isAnswerEcho(chunk)) return;
+      onceTheCommandReads(stdin, () => {
+        onceTheCommandReads(stdin, () => {
+          onceTheCommandReads(stdin, () => stdin.typeNow('again\r'));
+          stdin.typeNow('tail\rmore');
+        });
+        stdin.typeNow('x'.repeat(70));
+      });
+    });
+
+    const typed = await protectedChoice(stdin, stderr);
+
+    expect({ said: typedText(typed), left: await unreadAfterTheCommand(stdin) }).toEqual({
+      said: unshownAnswerText,
+      left: nothingUnread,
     });
   });
 

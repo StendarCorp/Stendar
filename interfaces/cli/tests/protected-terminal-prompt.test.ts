@@ -15,6 +15,7 @@ import {
 } from '../src/integration/secret-input.js';
 import {
   inputEndedText,
+  nothingUnread,
   PipedInput,
   trackSecretAllocations,
   trackSecretBuffers,
@@ -22,6 +23,7 @@ import {
   UnreadInput,
   UnrestorableTerminal,
   onceTheCommandReads,
+  unreadAfterTheCommand,
   written,
 } from './passphrase-terminal-harness.js';
 import {
@@ -175,6 +177,36 @@ describe('a protected terminal secret read whose input ends before Enter', () =>
       expect(read).toEqual({ kind: 'rejected', message: inputEndedText });
     },
   );
+});
+
+describe('a protected terminal secret read typed past its byte limit', () => {
+  it('refuses the passphrase as too long only after the Enter that ends it, so none of that typing is left for the shell', async () => {
+    const terminal = new TypedTerminal([]);
+    onceTheCommandReads(terminal, () => {
+      onceTheCommandReads(terminal, () => terminal.push(Buffer.from('tail\r')));
+      terminal.push(Buffer.from('p'.repeat(40)));
+    });
+
+    const read = await Effect.runPromise(
+      readCommandSecret({
+        stdin: terminal,
+        stderr: written().stream,
+        stdinIsTTY: true,
+        secretFd: undefined,
+        login: true,
+        prompt: 'Login passphrase: ',
+        readFileDescriptor: () => {
+          throw new Error('this read uses the terminal');
+        },
+        readLimit: 16,
+      }),
+    );
+
+    expect({ read, left: await unreadAfterTheCommand(terminal) }).toEqual({
+      read: { kind: 'rejected', message: 'invalid-secret: too-long' },
+      left: nothingUnread,
+    });
+  });
 });
 
 const typeAtEachPrompt = (input: {

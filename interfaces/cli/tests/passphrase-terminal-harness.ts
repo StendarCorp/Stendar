@@ -1,7 +1,7 @@
 import type { EventEmitter } from 'node:events';
 import { Readable, Writable } from 'node:stream';
 import type { ControllingTerminal } from '../src/integration/login-passphrase.js';
-import type { SecretInputStream } from '../src/integration/secret-input.js';
+import { readProtectedLine, type SecretInputStream } from '../src/integration/secret-input.js';
 
 export class UnreadInput extends Readable implements SecretInputStream {
   reads = 0;
@@ -138,6 +138,19 @@ export const written = (onWrite: (chunk: string) => void = () => undefined) => {
     },
   });
   return { stream, text: () => text };
+};
+
+export const nothingUnread = 'nothing unread';
+
+export const unreadAfterTheCommand = async (stdin: SecretInputStream): Promise<string> => {
+  const later = await Promise.race([
+    readProtectedLine(stdin, 1024),
+    new Promise<typeof nothingUnread>((resolve) => {
+      setImmediate(() => resolve(nothingUnread));
+    }),
+  ]);
+  if (typeof later === 'string') return later;
+  return later.kind === 'line' ? later.bytes.toString('utf8') : later.kind;
 };
 
 export const onceTheCommandReads = (stream: EventEmitter, typed: () => void): void => {

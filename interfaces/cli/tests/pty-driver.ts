@@ -52,11 +52,13 @@ export type StdinSource =
   | { readonly kind: 'dev-null' }
   | { readonly kind: 'pipe'; readonly text: string };
 
+const leftoverWaitTenthsOfASecond = 5;
+
 const shellCommand = (
   command: string,
   stdinFrom: StdinSource | undefined,
   stderrPath: string | undefined,
-  modePath: string | undefined,
+  afterExit: { readonly modePath: string | undefined; readonly leftoverPath: string | undefined },
 ): string => {
   const redirected = stderrPath === undefined ? command : `${command} 2> ${posixWord(stderrPath)}`;
   const fed =
@@ -65,9 +67,16 @@ const shellCommand = (
       : stdinFrom.kind === 'dev-null'
         ? `${redirected} < /dev/null`
         : `printf '%s' ${posixWord(stdinFrom.text)} | ${redirected}`;
-  if (modePath !== undefined) {
-    return `${fed}; status=$?; stty -a > ${posixWord(modePath)}; exit $status`;
-  }
+  const checks = [
+    ...(afterExit.modePath === undefined ? [] : [`stty -a > ${posixWord(afterExit.modePath)}`]),
+    ...(afterExit.leftoverPath === undefined
+      ? []
+      : [
+          `stty -icanon -echo min 0 time ${String(leftoverWaitTenthsOfASecond)}`,
+          `dd bs=4096 count=1 of=${posixWord(afterExit.leftoverPath)} 2> /dev/null`,
+        ]),
+  ];
+  if (checks.length > 0) return `${fed}; status=$?; ${checks.join('; ')}; exit $status`;
   return stdinFrom?.kind === 'pipe' ? fed : `exec ${fed}`;
 };
 
@@ -77,6 +86,7 @@ export interface PtyRun {
   readonly report: unknown;
   readonly stderrFile?: string;
   readonly terminalModeAfterExit?: string;
+  readonly leftoverAfterExit?: string;
 }
 
 export const harnessTerminalQuietMilliseconds = 500;
@@ -541,6 +551,7 @@ export const runHarnessAtTerminal = async (input: {
   readonly startSize?: TerminalSize;
   readonly stderrToFile?: boolean;
   readonly terminalModeAfterExit?: boolean;
+  readonly leftoverAfterExit?: boolean;
   readonly holdsUntilReleased?: boolean;
   readonly loadBoundMilliseconds?: number;
   readonly onTranscript: (transcript: string, type: TypeAtTerminal) => void;
@@ -553,6 +564,7 @@ export const runHarnessAtTerminal = async (input: {
     const reportPath = join(root, 'report.json');
     const stderrPath = input.stderrToFile === true ? join(root, 'stderr.txt') : undefined;
     const modePath = input.terminalModeAfterExit === true ? join(root, 'stty.txt') : undefined;
+    const leftoverPath = input.leftoverAfterExit === true ? join(root, 'leftover.txt') : undefined;
     const gatePath = join(root, 'stream-ready');
     const releasePath = join(root, 'released');
     const loadedPath = join(root, 'loaded');
@@ -577,7 +589,7 @@ export const runHarnessAtTerminal = async (input: {
         '-q',
         '-e',
         '-c',
-        `${gate}${sizeFirst}${shellCommand(command, input.stdinFrom, stderrPath, modePath)}`,
+        `${gate}${sizeFirst}${shellCommand(command, input.stdinFrom, stderrPath, { modePath, leftoverPath })}`,
         '/dev/null',
       ],
       {
@@ -675,12 +687,17 @@ export const runHarnessAtTerminal = async (input: {
       stderrPath === undefined ? undefined : await readFile(stderrPath, 'utf8').catch(() => '');
     const terminalModeAfterExit =
       modePath === undefined ? undefined : await readFile(modePath, 'utf8').catch(() => '');
+    const leftoverAfterExit =
+      leftoverPath === undefined
+        ? undefined
+        : await readFile(leftoverPath, 'utf8').catch(() => undefined);
     return {
       code,
       transcript: boundReached === undefined ? transcript : `${transcript}\n${boundReached}`,
       report,
       ...(stderrFile === undefined ? {} : { stderrFile }),
       ...(terminalModeAfterExit === undefined ? {} : { terminalModeAfterExit }),
+      ...(leftoverAfterExit === undefined ? {} : { leftoverAfterExit }),
     };
   } finally {
     finished = true;
