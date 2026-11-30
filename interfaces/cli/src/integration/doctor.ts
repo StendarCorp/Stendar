@@ -381,7 +381,9 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     partKind: 'start_failure',
     cause: 'migration_blocked',
     needsAction: true,
-    step: plainStep('Keep the pre-upgrade copy and send this report to support.'),
+    step: plainStep(
+      'This build cannot open state that an earlier build set up. Stop the daemon, move the state and config directories aside, then run `stendar setup`.',
+    ),
   }),
   hostRow({
     partKind: 'start_failure',
