@@ -743,6 +743,34 @@ describe('standing authorization creation through control-change acceptance', ()
     });
   });
 
+  it.each(['2026-10-20T00:00:00Z', '2026-10-20T01:00:00+01:00', '2026-10-20T00:00:00.000000Z'])(
+    'refuses to accept a request for a standing authorization identical to an active one but for its expiry spelled %s, leaving one grant',
+    async (spelling) => {
+      await withDatabase(async (harness) => {
+        const expiring = document({
+          expiry: { kind: 'at', expiresAt: '2026-10-20T00:00:00.000Z' },
+        });
+        const first = await createStandingRequest(harness, expiring, 'idem-standing-1');
+        await decideRequest(harness, first, 'accepted');
+        const second = await createStandingRequest(
+          harness,
+          { ...expiring, expiry: { kind: 'at', expiresAt: spelling } },
+          'idem-standing-2',
+        );
+
+        const decided = await decideRequest(harness, second, 'accepted');
+
+        expect(decided).toEqual({
+          kind: 'action_stale',
+          request: matching.objectContaining({ id: second.id, state: 'pending' }),
+        });
+        expect((await grantRows(harness)).map((row) => row.accepted_request_id)).toEqual([
+          first.id,
+        ]);
+      });
+    },
+  );
+
   it('accepts a request whose document matches only a revoked or an expired standing authorization', async () => {
     await withDatabase(async (harness) => {
       const standing = document();

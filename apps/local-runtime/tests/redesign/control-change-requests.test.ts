@@ -644,6 +644,24 @@ describe('control-change requests', () => {
     });
   });
 
+  it('coalesces an agent request onto its pending request for the same credential when the expiry is spelled in another zone and the scopes come in another order', async () => {
+    await withControlChanges(async ({ owner }) => {
+      const first = await accept(
+        owner,
+        agent,
+        issueInput('idem-first', 'Agent', ['audit.read', 'books.read']),
+      );
+      const respelled = issueInput('idem-respelled', 'Agent', ['books.read', 'audit.read']);
+      const again = await accept(owner, agent, {
+        ...respelled,
+        proposal: { ...respelled.proposal, expiresAt: '2027-01-01T01:00:00+01:00' },
+      });
+
+      expect(again.id).toBe(first.id);
+      expect(await ownRequests(owner, agent)).toHaveLength(1);
+    });
+  });
+
   it('makes requester withdrawal terminal, invalidates the assignment, and forbids another principal', async () => {
     await withControlChanges(async ({ owner, installRoute }) => {
       await installRoute({ kind: 'global' });
