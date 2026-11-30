@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { ConsoleLogger, logRedactor, type LogLevel } from '../src/logger.js';
 import { matching } from '../../../tests/matchers.js';
 
@@ -398,6 +399,20 @@ describe('ConsoleLogger', () => {
       tokenMint: 'So11111111111111111111111111111111111111112',
       tokenAddress: '0xabc',
       chain: 'solana',
+    });
+  });
+
+  it('redacts the private members of a JSON web key in context and keeps its public members and a d field outside a key', () => {
+    const write = vi.fn<(level: LogLevel, payload: string) => void>();
+    const secret = randomBytes(32).toString('base64url');
+    new ConsoleLogger({}, { write }).warn('signing key refused', {
+      jwk: { kty: 'EC', crv: 'P-256', x: 'public-x', y: 'public-y', d: secret },
+      point: { d: 'distance' },
+    });
+
+    expect(parsePayload(write.mock.calls[0]![1]).context).toEqual({
+      jwk: { kty: 'EC', crv: 'P-256', x: 'public-x', y: 'public-y', d: '[REDACTED]' },
+      point: { d: 'distance' },
     });
   });
 
