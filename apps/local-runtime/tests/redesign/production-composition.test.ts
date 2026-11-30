@@ -80,6 +80,7 @@ import {
   unlockedEnv,
   type CompositionLayout,
 } from './composition-harness.js';
+import { daemonLogs } from './daemon-logs.js';
 import { recordingExecutionBindingAssembly } from './exchange-lifecycle-binding.js';
 import { Secret } from '@stendar/control/resources';
 import { matching } from '../../../../tests/matchers.js';
@@ -479,6 +480,32 @@ describe('production composition root', () => {
       { withheldAnnotations: 'error,sweep' },
     ]);
   }, 120_000);
+
+  it('writes Unclassified for the error and its nested cause of a logged cause whose names are API-key-shaped, and never the names', async () => {
+    const tag = `K${randomBytes(32).toString('hex').slice(1)}`;
+    const causeName = `K${randomBytes(32).toString('hex').slice(1)}`;
+    const failure = Object.assign(
+      new Error('reconciliation target failed', {
+        cause: Object.assign(new Error('stored fact unreadable'), { name: causeName }),
+      }),
+      { _tag: tag },
+    );
+    const logs = daemonLogs();
+
+    await Effect.runPromise(
+      Effect.logWarning('reconciliation target failed', Cause.fail(failure)).pipe(
+        Effect.provide(logs.layer),
+      ),
+    );
+
+    expect({
+      contexts: logs.entries.map(({ context }) => context),
+      named: logs.lines.filter((line) => line.includes(tag) || line.includes(causeName)),
+    }).toStrictEqual({
+      contexts: [{ error: 'Unclassified', errorCause: 'Unclassified' }],
+      named: [],
+    });
+  });
 
   it('listens on no socket but the runtime socket while it waits for admission on its descriptor', async () => {
     const layout = temporaryLayout();
