@@ -1651,6 +1651,28 @@ export const drainTypedAhead = (stream: SecretInputStream): Effect.Effect<Draine
     return zeroedUntilQuiet(stream);
   });
 
+export interface RefusedAnswerText {
+  readonly refused: string;
+  readonly cancelled: string;
+}
+
+const refusedAnswerText = (drained: DrainedTerminal, text: RefusedAnswerText): string => {
+  switch (drained.kind) {
+    case 'settled':
+      return text.refused;
+    case 'still-arriving':
+      return stillArrivingMessage;
+    case 'interrupted':
+      return text.cancelled;
+  }
+};
+
+export const refusalAfterProtectedRead = (input: {
+  readonly stream: SecretInputStream;
+  readonly text: RefusedAnswerText;
+}): Effect.Effect<string> =>
+  Effect.map(drainTypedAhead(input.stream), (drained) => refusedAnswerText(drained, input.text));
+
 export const echoedAnswerAfterPrompt = (input: {
   readonly stream: SecretInputStream;
   readonly output: Writable;

@@ -15,6 +15,7 @@ import {
   inputEndedMessage,
   readBounded,
   readOwnedProtectedLine,
+  refusalAfterProtectedRead,
   stillArrivingMessage,
   type ProtectedLineResult,
   withProtectedTerminalPrompt,
@@ -410,7 +411,7 @@ const settlementPrompt = 'Settlement asset for USD markets (USD, USDC, or detect
 const settlementConfirmationPrompt =
   'Confirm or correct the settlement asset (type USD, USDC, or detect): ';
 const blankAnswerLimit = 3;
-const invalidSettlementAnswer = { message: 'Answer USD, USDC, or detect.' } as const;
+const invalidSettlementMessage = 'Answer USD, USDC, or detect.';
 const keyNameByteLimit = 1_024;
 const settlementByteLimit = 16;
 
@@ -554,40 +555,31 @@ const startsPem = (line: Buffer): boolean => {
 
 const endsPem = (line: Buffer): boolean => pemEndMarkers.every((marker) => line.includes(marker));
 
-const terminalPemLines = (stdin: SecretInputStream): Effect.Effect<KeyRead> => {
-  const lines: Buffer[] = [];
-  return Effect.gen(function* () {
+const keyTooLongMessage = 'The private key is longer than 8,192 bytes.';
+
+type HeldKey = Extract<KeyRead, { readonly kind: 'key' }>;
+
+const readPemLines = (stdin: SecretInputStream, lines: Buffer[]): Effect.Effect<HeldKey, string> =>
+  Effect.gen(function* () {
     let used = 0;
     let begun = false;
     for (;;) {
       const read = yield* protectedLine(stdin, keyByteLimit - used + 1);
       if (read.kind !== 'line') {
-        wipeAll(lines);
-        return {
-          kind: 'rejected' as const,
-          message: unfinishedLineMessage(read, {
-            tooLong: 'The private key is longer than 8,192 bytes.',
+        return yield* Effect.fail(
+          unfinishedLineMessage(read, {
+            tooLong: keyTooLongMessage,
             cancelled: cancelledSecretMessage,
           }),
-        };
+        );
       }
       const line = read.bytes;
       lines.push(line);
       used += line.byteLength + 1;
-      if (used > keyByteLimit) {
-        wipeAll(lines);
-        return {
-          kind: 'rejected' as const,
-          message: 'The private key is longer than 8,192 bytes.',
-        };
-      }
+      if (used > keyByteLimit) return yield* Effect.fail(keyTooLongMessage);
       if (!begun && line.byteLength > 0) {
         if (!startsPem(line)) {
-          wipeAll(lines);
-          return {
-            kind: 'rejected' as const,
-            message: 'The private key must start with its BEGIN line.',
-          };
+          return yield* Effect.fail('The private key must start with its BEGIN line.');
         }
         begun = true;
       }
@@ -595,8 +587,24 @@ const terminalPemLines = (stdin: SecretInputStream): Effect.Effect<KeyRead> => {
     }
     const kept = lines.filter((line) => line.byteLength > 0);
     const separated = kept.flatMap((line, index) => (index === 0 ? [line] : [newline, line]));
-    return keyFromBytes(Buffer.concat(separated), lines);
-  }).pipe(
+    const key = keyFromBytes(Buffer.concat(separated), lines);
+    if (key.kind !== 'key') return yield* Effect.fail(key.message);
+    return key;
+  });
+
+const terminalPemLines = (stdin: SecretInputStream): Effect.Effect<KeyRead> => {
+  const lines: Buffer[] = [];
+  return readPemLines(stdin, lines).pipe(
+    Effect.catch((refused: string) =>
+      Effect.gen(function* () {
+        wipeAll(lines);
+        const message = yield* refusalAfterProtectedRead({
+          stream: stdin,
+          text: { refused, cancelled: cancelledSecretMessage },
+        });
+        return { kind: 'rejected' as const, message };
+      }),
+    ),
     Effect.onExit((exit) =>
       Effect.sync(() => {
         if (exit._tag === 'Failure') wipeAll(lines);
@@ -658,6 +666,18 @@ const terminalAnswer = (
     return answer;
   });
 
+const refusedTerminalAnswer = (
+  stdin: SecretInputStream,
+  refused: string,
+): Effect.Effect<{ readonly message: string }> =>
+  Effect.map(
+    refusalAfterProtectedRead({
+      stream: stdin,
+      text: { refused, cancelled: cancelledAnswerMessage },
+    }),
+    (message) => ({ message }),
+  );
+
 const promptedKeyName = (
   runtime: CuratedRuntime,
   stdin: SecretInputStream,
@@ -667,7 +687,7 @@ const promptedKeyName = (
       const answer = yield* terminalAnswer(runtime, stdin, keyNamePrompt, keyNameByteLimit);
       if (answer !== '') return answer;
     }
-    return { message: 'A key name is required.' };
+    return yield* refusedTerminalAnswer(stdin, 'A key name is required.');
   });
 
 const settlementRefusals: PromptRefusals = {
@@ -702,17 +722,26 @@ const promptedSettlement = (
     runtime.stderr.write(settlementNotice);
     const answer = yield* settlementAnswer(runtime, stdin, settlementPrompt);
     if (typeof answer !== 'string') return answer;
-    if (answer !== '') return settlementChoice(answer) ?? invalidSettlementAnswer;
+    if (answer !== '') {
+      return (
+        settlementChoice(answer) ?? (yield* refusedTerminalAnswer(stdin, invalidSettlementMessage))
+      );
+    }
     for (let blanks = 0; blanks < blankAnswerLimit; ) {
       const confirmation = yield* settlementAnswer(runtime, stdin, settlementConfirmationPrompt);
       if (typeof confirmation !== 'string') return confirmation;
-      if (confirmation !== '') return settlementChoice(confirmation) ?? invalidSettlementAnswer;
+      if (confirmation !== '') {
+        return (
+          settlementChoice(confirmation) ??
+          (yield* refusedTerminalAnswer(stdin, invalidSettlementMessage))
+        );
+      }
       blanks += 1;
     }
-    return {
-      message:
-        'The settlement asset was not confirmed. Run the command again and type USD, USDC, or detect.',
-    };
+    return yield* refusedTerminalAnswer(
+      stdin,
+      'The settlement asset was not confirmed. Run the command again and type USD, USDC, or detect.',
+    );
   });
 
 const answersFor = (

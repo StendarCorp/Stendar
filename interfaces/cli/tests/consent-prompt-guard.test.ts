@@ -66,7 +66,7 @@ const dataEntryReads: readonly DataEntryRead[] = [
     file: 'integration/curated-connections.ts',
     scope: 'protectedLine',
     reads: 'the Coinbase API key name and each line of the Coinbase EC private key',
-    calledFrom: ['terminalAnswer', 'terminalPemLines'],
+    calledFrom: ['terminalAnswer', 'readPemLines'],
   },
   {
     file: 'integration/curated-connections.ts',

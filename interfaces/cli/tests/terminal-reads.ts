@@ -8,6 +8,7 @@ export type ReadEnding =
   | 'abandoned'
   | 'cancelled'
   | 'rejected'
+  | 'refused'
   | 'answered'
   | 'declined'
   | 'available'
@@ -25,6 +26,10 @@ export const terminalReads = {
   'raw-terminal-available': { ends: 'available', typed: [] },
   'unread-bytes-discarded': {
     ends: 'cancelled',
+    typed: [{ after: terminalReadPrompt, type: 'yes\rleft over\r' }],
+  },
+  'refusal-after-read': {
+    ends: 'refused',
     typed: [{ after: terminalReadPrompt, type: 'yes\rleft over\r' }],
   },
   'controlling-terminal-line-answered': { ends: 'line', typed: answerAtPrompt },
