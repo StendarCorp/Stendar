@@ -1,10 +1,10 @@
-import { SECRET_FORMS } from '@stendar/core/secret-forms';
+import { SECRET_FORMS, STENDAR_SECRET_PREFIXES } from '@stendar/core/secret-forms';
 
 const { recoveryCode, compactRecoveryCode, ...formsBesideRecoveryCodes } = SECRET_FORMS;
 const credentialIdSource = 'ncr_[0-9a-f]{32}';
 const issuanceSecretSuffixSource = '[A-Za-z0-9_-]{43}';
 
-export const CREDENTIAL_SECRET_PREFIX = 'stendar_credential_';
+export const CREDENTIAL_SECRET_PREFIX = STENDAR_SECRET_PREFIXES.credential;
 export const CREDENTIAL_ID_PATTERN = new RegExp(`^${credentialIdSource}$`, 'u');
 export const ISSUANCE_SECRET_SUFFIX_PATTERN = new RegExp(`^${issuanceSecretSuffixSource}$`, 'u');
 export const FORMATTED_CREDENTIAL_SECRET_PATTERN = new RegExp(

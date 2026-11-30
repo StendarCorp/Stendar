@@ -1,3 +1,4 @@
+import { SECRET_FORMS } from '@stendar/core/secret-forms';
 import { Effect } from 'effect';
 import { z } from 'zod';
 import {
@@ -37,7 +38,7 @@ import {
 
 const invocationRejectionCodes = [...DISPATCHER_INVOCATION_REJECTION_CODES];
 const credentialIdPattern = CREDENTIAL_ID_PATTERN;
-const recoveryCodePattern = /^[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){4}$/u;
+const recoveryCodePattern = new RegExp(`^(?:${SECRET_FORMS.recoveryCode.source})$`, 'u');
 const setIdPattern = /^rcs_[0-9a-f]{32}$/u;
 
 const readLifecycle = {

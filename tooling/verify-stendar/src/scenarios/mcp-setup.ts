@@ -124,7 +124,7 @@ const fileFailures = (observed: McpSetupObservation): string[] => {
       `the agent-credentials directory mode is ${(file.directoryMode & 0o777).toString(8)}, not 700`,
     );
   }
-  if (forbiddenEvidenceMaterial(file.secret) !== 'credential-secret') {
+  if (forbiddenEvidenceMaterial(file.secret) !== 'stendarSecret') {
     failures.push('the credential file holds no agent credential secret');
   }
   return failures;
