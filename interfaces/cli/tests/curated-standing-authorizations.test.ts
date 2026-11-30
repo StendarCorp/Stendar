@@ -723,7 +723,7 @@ describe('stendar standing-authorizations request permission interrupt', () => {
   });
 });
 
-const decideWorld = (document: unknown) =>
+const decideWorld = (document: unknown, sameTerms: unknown = null) =>
   world((operationId) => {
     if (operationId === 'authority.control-change.read') {
       return {
@@ -737,6 +737,7 @@ const decideWorld = (document: unknown) =>
           assignment: assignedTo('human-1'),
         },
         prompt: null,
+        sameTerms,
       };
     }
     if (operationId === 'authority.decision.begin') return decisionBegun;
@@ -1291,6 +1292,38 @@ describe('stendar requests decide permission interrupt for a standing authorizat
     );
     expect(decided.calls.map((call) => call.operationId)).toEqual([
       'authority.control-change.read',
+      'authority.control-change.read',
+    ]);
+  });
+
+  it('names each other pending request with the same terms just above the prompt and says only one of them can be accepted', async () => {
+    const pendingRequest = `ccr_${'d'.repeat(32)}`;
+    const decided = decideWorld(grantDocument, { active: [], pending: [pendingRequest] });
+    const result = await decideRun(decided.client, { input: terminalAnswering('yes') });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain(
+      `${agentShellLine}Also pending with the same terms: request "${pendingRequest}"\nStendar accepts only one of these requests while its grant stays active.\nAccept this standing authorization? Type yes to continue: `,
+    );
+    expect(decided.calls.at(-1)?.operationId).toBe('authority.decision.accept');
+  });
+
+  it('refuses before the interrupt and decides nothing when an active standing authorization already has its terms', async () => {
+    const decided = decideWorld(grantDocument, { active: [grantId], pending: [] });
+    const result = await decideRun(decided.client, { input: terminalAnswering('yes') });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toBe(
+      `The request was not accepted. An active standing authorization already has these terms: "${grantId}". Stendar accepts no second one while it stays active. Reject this request with --reject.\n`,
+    );
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({
+        kind: 'requests-decide-declined',
+        requestId,
+        sameTermsActive: [grantId],
+      }),
+    );
+    expect(decided.calls.map((call) => call.operationId)).toEqual([
       'authority.control-change.read',
     ]);
   });

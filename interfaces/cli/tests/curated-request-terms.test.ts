@@ -78,10 +78,12 @@ const requestWorld = (
     proposalOnLaterReads = proposal,
     secret,
     readPrompt = null,
+    sameTerms = null,
   }: {
     readonly proposalOnLaterReads?: unknown;
     readonly secret?: string;
     readonly readPrompt?: unknown;
+    readonly sameTerms?: unknown;
   } = {},
 ) => {
   const calls: InvokeCall[] = [];
@@ -103,6 +105,7 @@ const requestWorld = (
             proposal: reads === 1 ? proposal : proposalOnLaterReads,
           },
           ...(readPrompt === noReadPrompt ? {} : { prompt: readPrompt }),
+          sameTerms,
         };
       case 'authority.decision.begin':
         return decisionBegun;
@@ -527,6 +530,38 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
         'Scope: "account:read"',
         'Scope: "audit:read"',
         'Expiry: ends Wednesday, December 16, 2026 at 2:00:00 PM UTC (2026-12-16T14:00:00.000Z)',
+        '',
+        `${prompt}yes`,
+        secret,
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it('names each active credential and other pending request with the same terms above the prompt and says that accepting issues another credential', async () => {
+    const secret = `stendar_secret_${randomBytes(12).toString('hex')}`;
+    const activeCredential = `ncr_${'c'.repeat(32)}`;
+    const pendingRequest = `ccr_${'d'.repeat(32)}`;
+    const deciding = requestWorld(issueCredential, {
+      secret,
+      sameTerms: { active: [activeCredential], pending: [pendingRequest] },
+    });
+
+    const result = await decide('accepted', deciding);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toBe(
+      [
+        'Proposed credential',
+        'Principal: agent',
+        'Name: "research worker"',
+        'Scope: "account:read"',
+        'Scope: "audit:read"',
+        'Expiry: ends Wednesday, December 16, 2026 at 2:00:00 PM UTC (2026-12-16T14:00:00.000Z)',
+        '',
+        `Already active with the same terms: credential "${activeCredential}"`,
+        `Also pending with the same terms: request "${pendingRequest}"`,
+        'Accepting issues another credential with these terms.',
         '',
         `${prompt}yes`,
         secret,
@@ -2059,6 +2094,32 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
         expect(result.screens[0]!.at(-1)).toBe(prompt);
       },
     );
+
+    it('refuses with no terms, prompt or decision call when an active emergency grant already has its terms', async () => {
+      const activeGrant = `emg_${'c'.repeat(32)}`;
+      const deciding = requestWorld(emergencyGrant({ kind: 'global' }), {
+        readPrompt: emergencyReadPrompt(),
+        sameTerms: { active: [activeGrant], pending: [] },
+      });
+
+      const result = await decide('accepted', deciding);
+
+      expect(result.exitCode).toBe(2);
+      expect(result.callsAtPrompt).toBeUndefined();
+      expect(deciding.calls.map((call) => call.operationId)).toEqual([
+        'authority.control-change.read',
+      ]);
+      expect(JSON.parse(result.stdout)).toEqual(
+        failureEnvelope({
+          kind: 'requests-decide-declined',
+          requestId,
+          sameTermsActive: [activeGrant],
+        }),
+      );
+      expect(result.stderr).toBe(
+        `The request was not accepted. An active emergency grant already has these terms: "${activeGrant}". Stendar accepts no second one while it stays active. Reject this request with --reject.\n`,
+      );
+    });
 
     it.each([
       ['too narrow for a longest valid scope ID', { rows: 24, columns: 12 }, longestToken('ws-')],

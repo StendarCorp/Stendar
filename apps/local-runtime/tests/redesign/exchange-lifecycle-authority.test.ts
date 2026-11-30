@@ -470,6 +470,80 @@ describe('exchange lifecycle authority composition', () => {
     ]);
   }, 120_000);
 
+  it('reports to the assignee and not the requester each active grant and each other pending request with the terms of the request read', async () => {
+    const layout = temporaryLayout();
+    const daemon = await startInProcessDaemon({ layout, ...ordinary });
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human);
+    const standing = {
+      kind: 'create_standing_authorization',
+      document: standingDocument(agent.principalId),
+    };
+    const credential = {
+      kind: 'issue_credential',
+      principalKind: 'agent',
+      displayName: 'Agent',
+      scopes: ['audit:read'],
+      expiresAt: '2027-01-01T00:00:00.000Z',
+    };
+    await acceptAsHuman(daemon, human, 'standing-first', standing);
+    await acceptAsHuman(daemon, human, 'emergency-first', resumeAuthority);
+    const requestIdOf = (created: unknown) =>
+      textField(recordOf(recordOf(created)?.output)?.request, 'id');
+    const credentialAgain = requestIdOf(
+      await createAsHuman(daemon, human, 'credential-again', credential),
+    );
+    const credentialThird = requestIdOf(
+      await createAsHuman(daemon, human, 'credential-third', credential),
+    );
+    const standingAgain = requestIdOf(
+      await createAsAgent(daemon, agent.credentialSecret, 'standing-again', standing),
+    );
+    const emergencyAgain = requestIdOf(
+      await createAsHuman(daemon, human, 'emergency-again', resumeAuthority),
+    );
+    const assigneeRead = async (requestId: string) =>
+      recordOf(
+        recordOf(
+          await invokeOperation(
+            daemon,
+            human.privateKey,
+            human.session,
+            'authority.control-change.read',
+            { requestId },
+            `read-${requestId}`,
+          ),
+        )?.output,
+      )?.sameTerms;
+    const reported = {
+      credential: await assigneeRead(credentialAgain),
+      standing: await assigneeRead(standingAgain),
+      emergency: await assigneeRead(emergencyAgain),
+    };
+    const requesterRead = await invokeSecret(
+      daemon,
+      agent.credentialSecret,
+      'authority.control-change.read',
+      { requestId: standingAgain },
+    );
+    await daemon.stop();
+    const ids = (table: string) =>
+      readRows(layout, `SELECT id FROM ${table} ORDER BY rowid`).map((row) => textField(row, 'id'));
+    const standingGrants = ids('stendar_authority_standing_authorizations');
+    const emergencyGrants = ids('stendar_authority_emergency_grants');
+
+    expect([standingGrants.length, emergencyGrants.length]).toStrictEqual([1, 1]);
+    expect(reported).toStrictEqual({
+      credential: { active: [agent.credentialId], pending: [credentialThird] },
+      standing: { active: standingGrants, pending: [] },
+      emergency: { active: emergencyGrants, pending: [] },
+    });
+    expect(requesterRead).toMatchObject({
+      kind: 'normalized-result',
+      output: { kind: 'visible', prompt: null, sameTerms: null },
+    });
+  }, 120_000);
+
   it('rejects an agent emergency authority request and an agent standing authorization for another principal as invalid requests', async () => {
     const layout = temporaryLayout();
     const daemon = await startInProcessDaemon({ layout, ...ordinary });
