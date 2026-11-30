@@ -544,7 +544,6 @@ const decideOnContext = (
     },
     nowMilliseconds: input.nowMilliseconds,
   });
-  if (precondition.kind !== 'ready') return precondition;
   const verification = verifyProposalDecisionChallenge(context, {
     sessions: dependencies.sessions,
     session,
@@ -554,6 +553,7 @@ const decideOnContext = (
     material: challengeMaterial(proposal),
     humanId: session.humanId,
   });
+  if (precondition.kind !== 'ready') return precondition;
   if (verification.kind !== 'verified') return verification;
   const committed = commitProposalDecision(context, {
     dependencies,

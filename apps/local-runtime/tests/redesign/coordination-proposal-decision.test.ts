@@ -1058,7 +1058,7 @@ describe('proposal decision staleness', () => {
     });
   });
 
-  it('returns policy_denied naming the rule after a stricter policy denies the account, leaving the action and the challenge unchanged', async () => {
+  it('returns policy_denied naming the rule after a stricter policy denies the account, leaving the action unchanged and taking a fresh challenge for the rejection', async () => {
     await withDecisions(async (harness) => {
       const { action } = await routedProposal(harness);
       const signed = await challengeFor(harness, action);
@@ -1073,7 +1073,12 @@ describe('proposal decision staleness', () => {
         control: 'policy_rule',
       });
       await expectUndecided(harness, action);
-      const rejected = await decide(harness, action, signed, { outcome: 'rejected' });
+      expect(await decide(harness, action, signed, { outcome: 'rejected' })).toStrictEqual({
+        kind: 'challenge_expired',
+      });
+      const rejected = await decide(harness, action, await challengeFor(harness, action), {
+        outcome: 'rejected',
+      });
       expect(rejected).toMatchObject({ kind: 'decided', outcome: 'rejected' });
     });
   });
