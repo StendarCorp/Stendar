@@ -4,11 +4,13 @@ import {
   ControlChangeCreateInputSchema,
   ControlChangeCreateInputV2Schema,
   ControlChangeProposalSchema,
+  ControlChangeProposalV2Schema,
   ControlChangeProposalWireSchema,
   categoryForControlChangeKind,
   controlChangeRevisionDigest,
   type ControlChangeKindV2,
 } from '@stendar/control/authority/control-changes';
+import { humanId, type HumanId } from '@stendar/control/identity';
 import { matching } from '../../tests/matchers.js';
 
 const digest = 'a'.repeat(64);
@@ -373,5 +375,30 @@ describe('control-change revision digest', () => {
         ]),
       ),
     ).toEqual(Object.fromEntries(digestsByKind.map(({ kind }) => [kind, 0])));
+  });
+});
+
+describe('control-change route management proposal', () => {
+  it('parses the target human into the branded human ID that the acceptance applier takes', () => {
+    const parsed = ControlChangeProposalV2Schema.safeParse({
+      kind: 'change_route_management_grant',
+      targetHumanId: 'human-1',
+      change: 'grant',
+      expectedGrantVersion: 1,
+    });
+    if (!parsed.success || parsed.data.kind !== 'change_route_management_grant') {
+      throw new Error('expected a valid route management proposal');
+    }
+    const target: HumanId = parsed.data.targetHumanId;
+
+    expect(target).toBe(humanId('human-1'));
+    expect(
+      ControlChangeProposalV2Schema.safeParse({
+        kind: 'change_route_management_grant',
+        targetHumanId: 'not a human id',
+        change: 'grant',
+        expectedGrantVersion: 1,
+      }).success,
+    ).toBe(false);
   });
 });
