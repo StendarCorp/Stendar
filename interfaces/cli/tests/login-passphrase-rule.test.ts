@@ -2,13 +2,17 @@ import { Readable, Writable } from 'node:stream';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { aiClientMarkers } from '../src/integration/ai-client-markers.js';
+import { consentRefusalText } from '../src/integration/consent-prompt.js';
 import {
   automationFlag,
   loginPassphraseReadLimit,
+  confirmLoginPassphrasePrompt,
   controllingTerminalFor,
+  loginPassphrasePrompt,
   loginPassphraseRefusals,
   markerConfirmationPhrase,
   markerConfirmationPrompt,
+  markerNotice,
   readLoginPassphrase,
   terminalPromptWaitMilliseconds,
   type LoginPassphrasePurpose,
@@ -18,6 +22,7 @@ import {
   cancelledAnswerText,
   PromptedTerminal,
   promptedTerminal,
+  promptedTerminalTypingAhead,
   separateTerminal,
   StuckTerminal,
   TypedTerminal,
@@ -340,8 +345,8 @@ describe('the login passphrase terminal rule', () => {
     expect(confirming.released()).toBe(1);
   });
 
-  it('asks for the confirmation before the passphrase on the same terminal when stdin is the terminal', async () => {
-    const terminal = promptedTerminal([markerConfirmationPhrase, passphrase]);
+  it('with a marker set, writes the notice line and reads a passphrase typed at the terminal without asking for the typed confirmation', async () => {
+    const terminal = promptedTerminal([passphrase]);
     const input = source({
       stdin: terminal.input,
       stderr: terminal.output.stream,
@@ -351,12 +356,51 @@ describe('the login passphrase terminal rule', () => {
     const result = await read({ source: input.value, automation: false });
     expect(valueOf(result)).toBe(passphrase);
     expect(terminal.output.text()).toBe(
-      `${markerConfirmationPrompt}${markerConfirmationPhrase}\nLogin passphrase: \n`,
+      'An AI agent may have started this command. Type your passphrase only if you started it yourself.\nLogin passphrase: \n',
     );
   });
 
-  it('asks for the confirmation once in a command, not again for the repeated new passphrase', async () => {
-    const terminal = promptedTerminal([markerConfirmationPhrase, passphrase, passphrase]);
+  it('with a marker set, discards a passphrase typed before the notice line and its prompt and takes the one typed after', async () => {
+    const terminal = promptedTerminal([passphrase]);
+    terminal.input.push(Buffer.from('typed-before-the-notice\r'));
+    const input = source({
+      stdin: terminal.input,
+      stderr: terminal.output.stream,
+      stdinIsTTY: true,
+      env: marked,
+    });
+    const result = await read({ source: input.value, automation: false });
+    expect(valueOf(result)).toBe(passphrase);
+    expect(terminal.output.text()).toBe(`${markerNotice}\n\r\u001b[K${loginPassphrasePrompt}\n`);
+  });
+
+  it('without a marker, takes a passphrase typed at the terminal before its prompt appeared', async () => {
+    const terminal = promptedTerminal(['never-read']);
+    terminal.input.push(Buffer.from(`${passphrase}\r`));
+    const input = source({
+      stdin: terminal.input,
+      stderr: terminal.output.stream,
+      stdinIsTTY: true,
+    });
+    const result = await read({ source: input.value, automation: false });
+    expect(valueOf(result)).toBe(passphrase);
+    expect(terminal.output.text()).toBe(`${loginPassphrasePrompt}\n`);
+  });
+
+  it('with a marker set, refuses a passphrase typed at the terminal when stderr is not a terminal, before any notice, prompt, or read', async () => {
+    const terminal = new TypedTerminal([passphrase]);
+    const input = source({ stdin: terminal, stdinIsTTY: true, env: marked });
+    const result = await read({ source: input.value, automation: false });
+    expect(result).toEqual({
+      kind: 'rejected',
+      message: consentRefusalText('output-not-terminal'),
+    });
+    expect(input.stderr()).toBe('');
+    expect(terminal.rawModes).toEqual([]);
+  });
+
+  it('shows the marker notice once in a command, not again for the repeated new passphrase', async () => {
+    const terminal = promptedTerminal([passphrase, passphrase]);
     const input = source({
       stdin: terminal.input,
       stderr: terminal.output.stream,
@@ -370,7 +414,29 @@ describe('the login passphrase terminal rule', () => {
       valueOf(await read({ source: input.value, automation: false, purpose: 'confirm-new' })),
     ).toBe(passphrase);
     expect(terminal.output.text()).toBe(
-      `${markerConfirmationPrompt}${markerConfirmationPhrase}\nLogin passphrase: \nConfirm login passphrase: \n`,
+      `${markerNotice}\nLogin passphrase: \nConfirm login passphrase: \n`,
+    );
+  });
+
+  it('with a marker set, discards typing from before the confirm prompt and takes the new login passphrase typed after it', async () => {
+    const terminal = promptedTerminalTypingAhead({
+      answers: [passphrase, passphrase],
+      afterTheFirstAnswer: 'typed-before-the-confirm\r',
+    });
+    const input = source({
+      stdin: terminal.input,
+      stderr: terminal.output.stream,
+      stdinIsTTY: true,
+      env: marked,
+    });
+    expect(valueOf(await read({ source: input.value, automation: false, purpose: 'new' }))).toBe(
+      passphrase,
+    );
+    expect(
+      valueOf(await read({ source: input.value, automation: false, purpose: 'confirm-new' })),
+    ).toBe(passphrase);
+    expect(terminal.output.text()).toBe(
+      `${markerNotice}\n${loginPassphrasePrompt}\n\r\u001b[K${confirmLoginPassphrasePrompt}\n`,
     );
   });
 
@@ -477,8 +543,8 @@ describe('the login passphrase terminal rule on native Windows', () => {
     expect(accepted.descriptorReads).toEqual([0]);
   });
 
-  it('confirms a marker and reads the passphrase at the console when stdin is the console', async () => {
-    const terminal = promptedTerminal([markerConfirmationPhrase, passphrase]);
+  it('reads the passphrase at the console with a marker set after the notice, without the typed confirmation, when stdin is the console', async () => {
+    const terminal = promptedTerminal([passphrase]);
     const result = await read({
       source: windows({
         stdin: terminal.input,
@@ -489,5 +555,6 @@ describe('the login passphrase terminal rule on native Windows', () => {
       automation: false,
     });
     expect(valueOf(result)).toBe(passphrase);
+    expect(terminal.output.text()).toBe(`${markerNotice}\nLogin passphrase: \n`);
   });
 });
