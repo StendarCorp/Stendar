@@ -20,6 +20,7 @@ import {
 import {
   custodyRecordPath,
   daemonLogPath,
+  daemonRunRecordPath,
   openDaemonLog,
   systemInstallationPresent,
   readInstallationProfileRecord,
@@ -27,14 +28,18 @@ import {
 import { replaceStateFileSync, requireReplaced } from '@stendar/control/resources/state-file';
 import { Effect } from 'effect';
 import { reportResult } from './curated-support.js';
+import { composedDaemonStartLockPath } from './child-env.js';
 import { localWork, LocalWorkFailed, type LocalWorkError } from './local-work.js';
 import {
+  daemonExitWaitMs,
   resolveBuiltDaemonEntry,
   spawnEnrollmentDaemonAs,
   stopRecordedDaemon,
   waitForServiceStart,
   type DaemonAccount,
+  type HeldStopResult,
   type SpawnDaemon,
+  type StopDaemonResult,
 } from './daemon-launch.js';
 import {
   integrationExitCodes,
@@ -1137,6 +1142,39 @@ export const systemSetupFinishedMessage = (source: UnlockSource): string =>
       : `Stendar now runs as the ${SYSTEM_INSTALLATION.unitName} system service. After a restart it waits locked and runs nothing. ${unlockStep}`
   }\n${offHostRouteNotice}\n`;
 
+const setupAgain = 'run sudo stendar setup --system again';
+
+const serviceNotTurnedOn = 'so setup did not enable or start the service';
+
+const unstoppedSetupDaemon = (stateDirectory: string, stop: HeldStopResult): string | undefined => {
+  switch (stop.kind) {
+    case 'stopped':
+    case 'not-running':
+      return undefined;
+    case 'exit-timeout': {
+      const pid = String(stop.pid);
+      return `Setup finished, but the daemon it started, process ${pid}, still ran ${String(daemonExitWaitMs / 1000)} seconds after SIGTERM, ${serviceNotTurnedOn}. Wait for process ${pid} to exit, or stop it with sudo kill ${pid}, then ${setupAgain}.`;
+    }
+    case 'record-unreadable':
+      return `Setup finished, but it could not read the daemon run record ${daemonRunRecordPath(stateDirectory)} and cannot tell whether the daemon it started still runs, ${serviceNotTurnedOn}. Stop the stendar daemon that runs on ${stateDirectory}, move the run record aside, then ${setupAgain}.`;
+    case 'start-lock-unavailable':
+      return `Setup finished, but it could not take the daemon start lock ${composedDaemonStartLockPath(stateDirectory)} to stop the daemon it started (${stop.detail}), ${serviceNotTurnedOn}. Repair the lock file, then ${setupAgain}.`;
+    case 'unavailable':
+      return `Setup finished, but it could not stop the daemon it started (${stop.detail}), ${serviceNotTurnedOn}. Resolve that, then ${setupAgain}.`;
+    default:
+      return stop satisfies never;
+  }
+};
+
+const setupDaemonStopRefusal = (
+  stateDirectory: string,
+  result: StopDaemonResult,
+): string | undefined =>
+  result.kind === 'start-lock-release-failed'
+    ? (unstoppedSetupDaemon(stateDirectory, result.stop) ??
+      `The daemon that setup started no longer runs, but setup could not release the daemon start lock ${composedDaemonStartLockPath(stateDirectory)} (${result.error}), ${serviceNotTurnedOn}. Once this command has exited, ${setupAgain}.`)
+    : unstoppedSetupDaemon(stateDirectory, result);
+
 export const executeSystemSetup = (
   runtime: IntegrationRuntime,
   runSetup: (runtime: IntegrationRuntime) => Effect.Effect<number, unknown>,
@@ -1192,7 +1230,15 @@ export const executeSystemSetup = (
       });
       const passphrase = captured;
       if (code !== integrationExitCodes.success || passphrase === undefined) return code;
-      yield* stopRecordedDaemon({ stateDirectory: host.paths.stateDirectory });
+      const stopRefusal = setupDaemonStopRefusal(
+        host.paths.stateDirectory,
+        yield* stopRecordedDaemon({ stateDirectory: host.paths.stateDirectory }),
+      );
+      if (stopRefusal !== undefined) {
+        runtime.stderr.write(`${stopRefusal}\n`);
+        runtime.setExitCode(integrationExitCodes.protocolError);
+        return integrationExitCodes.protocolError;
+      }
       giveServiceItsFiles(host, accounts);
       yield* localWork('Enabling the Stendar service', () =>
         host.run('systemctl', ['enable', SYSTEM_INSTALLATION.unitName]),

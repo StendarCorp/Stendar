@@ -37,6 +37,8 @@ sudo stendar setup --system
 
 Install creates the `stendar` account and the `stendar-clients` group, and enables nothing. Setup runs the setup ceremony at your terminal, then enables and starts `stendar.service`, so it starts at every boot.
 
+Before it enables the service, setup stops the daemon that ran the ceremony. When that daemon still runs 10 seconds after setup asks it to stop, or setup cannot tell whether it stopped, setup leaves the service off, names the process or file in the way, and says what to do before you run `sudo stendar setup --system` again.
+
 Setup asks how the service unlocks custody after a restart. It preselects unattended start, and `--unlock-source unattended` or `--unlock-source passphrase` answers without the question. Choose once: setup cannot change the unlock source of existing custody.
 
 | Unlock source            | What you get                                                                                                      | What it costs                                                                                                                                                                                                      |

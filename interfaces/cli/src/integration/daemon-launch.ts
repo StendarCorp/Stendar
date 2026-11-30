@@ -520,6 +520,7 @@ export interface StartLockRetained extends StartLockReleaseFailed {
 
 interface StartLockReleaseFailure {
   readonly detail: string;
+  readonly error: string;
   readonly retained: RetainedStartLock;
 }
 
@@ -532,8 +533,10 @@ const releaseStartLock = (
     ? Effect.tryPromise({ try: lock.release, catch: (cause) => cause }).pipe(
         Effect.catch((cause) =>
           Effect.sync(() => {
+            const error = failureCode(cause);
             onReleaseFailed({
-              detail: `daemon start lock could not be released (${failureCode(cause)}); run \`stendar daemon status\` to see whether the daemon runs`,
+              detail: `daemon start lock could not be released (${error}); run \`stendar daemon status\` to see whether the daemon runs`,
+              error,
               retained: { stateDirectory, release: lock.release },
             });
           }),
@@ -656,14 +659,20 @@ const launchedRun = (
   };
 };
 
-export type StopDaemonResult =
+export type HeldStopResult =
   | { readonly kind: 'stopped'; readonly pid: number }
   | { readonly kind: 'not-running' }
   | { readonly kind: 'record-unreadable' }
   | { readonly kind: 'exit-timeout'; readonly pid: number }
   | StartLockUnavailable
-  | StartLockReleaseFailed
   | { readonly kind: 'unavailable'; readonly detail: string };
+
+export interface StopStartLockReleaseFailed extends StartLockReleaseFailed {
+  readonly error: string;
+  readonly stop: HeldStopResult;
+}
+
+export type StopDaemonResult = HeldStopResult | StopStartLockReleaseFailed;
 
 export interface StopDaemonDependencies {
   readonly bootIdentity: () => HostBootIdentity;
@@ -694,7 +703,7 @@ interface StopDaemonInput {
 const stopHoldingStartLock = (
   input: StopDaemonInput,
   holdStartLock: HoldStartLock,
-): Effect.Effect<StopDaemonResult> =>
+): Effect.Effect<HeldStopResult> =>
   Effect.scoped(
     Effect.gen(function* () {
       const dependencies = { ...defaultStopDependencies, ...input.dependencies };
@@ -742,10 +751,20 @@ const stopHoldingStartLock = (
     exitingOnTermination,
   );
 
+const stopLockReleaseFailed = (
+  stop: HeldStopResult,
+  failure: StartLockReleaseFailure,
+): StopStartLockReleaseFailed => ({
+  kind: 'start-lock-release-failed',
+  detail: failure.detail,
+  error: failure.error,
+  stop,
+});
+
 export const stopRecordedDaemon = (input: StopDaemonInput): Effect.Effect<StopDaemonResult> =>
   reportingStartLockRelease(
     (holdStartLock) => stopHoldingStartLock(input, holdStartLock),
-    startLockReleaseFailed,
+    stopLockReleaseFailed,
   );
 
 export const stopRecordedDaemonUnderRetainedLock = (

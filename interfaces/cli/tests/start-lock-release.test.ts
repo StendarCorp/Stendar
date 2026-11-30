@@ -331,7 +331,7 @@ describe('daemon lifecycle when releasing the start lock fails', () => {
     expect(existsSync(installed.lockPath)).toBe(true);
   });
 
-  it('reports the release failure with the error code and leaves the path in place when the start lock was replaced by a directory during a stop', async () => {
+  it('reports the release failure with the error code and what the stop found, and leaves the path in place, when the start lock was replaced by a directory during a stop', async () => {
     const installed = installation();
     writeRunRecord(installed.stateDirectory);
 
@@ -354,6 +354,8 @@ describe('daemon lifecycle when releasing the start lock fails', () => {
       kind: 'start-lock-release-failed',
       detail:
         'daemon start lock could not be released (EISDIR); run `stendar daemon status` to see whether the daemon runs',
+      error: 'EISDIR',
+      stop: { kind: 'not-running' },
     });
     expect(existsSync(installed.lockPath)).toBe(true);
   });
