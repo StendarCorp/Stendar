@@ -6,7 +6,10 @@ import { describe, expect, it } from 'vitest';
 
 import { fieldOf } from '../../scripts/ci/unknown-fields.ts';
 import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
-import { parseDependencyConfiguration } from '../../scripts/security/ioc-rules.ts';
+import {
+  manifestDependencySections,
+  parseDependencyConfiguration,
+} from '../../scripts/security/ioc-rules.ts';
 
 const require = createRequire(import.meta.url);
 const semver: unknown = require('semver');
@@ -63,15 +66,8 @@ function stringMap(value: unknown): Record<string, string> {
   );
 }
 
-const dependencySections = [
-  'dependencies',
-  'devDependencies',
-  'optionalDependencies',
-  'peerDependencies',
-];
-
 function dependencyDeclarations(configuration: unknown) {
-  return dependencySections.flatMap((section) =>
+  return manifestDependencySections.flatMap((section) =>
     entries(fieldOf(configuration, section) ?? {}).map(([name, value]) => ({
       section,
       name,
@@ -121,6 +117,37 @@ const securityFloors = new Map([
   ['vite', '^7.3.5 || >=8.0.16'],
   ['ws', '^7.5.11 || >=8.21.0'],
 ]);
+
+function securityFloorViolations({
+  declarations,
+  workspace,
+}: {
+  readonly declarations: readonly {
+    readonly location: string;
+    readonly name: string;
+    readonly range: unknown;
+  }[];
+  readonly workspace: ReturnType<typeof parseDependencyConfiguration>;
+}): string[] {
+  return declarations.flatMap(({ location, name, range: declaredRange }) => {
+    let range = declaredRange;
+    if (typeof range === 'string' && range.startsWith('catalog:')) {
+      const catalogName = range.slice('catalog:'.length).trim() || 'default';
+      const namedCatalog = fieldOf(workspace.catalogs, catalogName);
+      const catalog =
+        catalogName === 'default' ? (namedCatalog ?? workspace.catalog) : namedCatalog;
+      range = fieldOf(catalog, name);
+    }
+    const dependency =
+      typeof range === 'string' && range.startsWith('npm:')
+        ? selectorParts(range.slice('npm:'.length))
+        : { name, version: range };
+    const floor = securityFloors.get(dependency.name);
+    return floor === undefined || isSubrange(dependency.version, floor)
+      ? []
+      : [`${location} must declare a range contained in ${floor}`];
+  });
+}
 
 describe('integration: pnpm lockfile overrides', () => {
   it('keeps pnpm policy out of package.json so workspace configuration remains its single writer', () => {
@@ -269,18 +296,45 @@ describe('integration: pnpm lockfile overrides', () => {
         })),
       ),
     ];
-    const violations = declarations.flatMap(({ location, name, range }) => {
-      const dependency =
-        typeof range === 'string' && range.startsWith('npm:')
-          ? selectorParts(range.slice('npm:'.length))
-          : { name, version: range };
-      const floor = securityFloors.get(dependency.name);
-      return floor === undefined || isSubrange(dependency.version, floor)
-        ? []
-        : [`${location} must declare a range contained in ${floor}`];
+    expect(securityFloorViolations({ declarations, workspace })).toEqual([]);
+  });
+
+  describe('catalog declarations', () => {
+    const catalogWorkspace = parseDependencyConfiguration(`catalog:
+  astro: ^6.4.7
+  vite: ^7.3.4
+catalogs:
+  tools:
+    astro: ^6.4.5
+    astro-alias: npm:astro@^6.4.5
+    vite: ^7.3.6
+`);
+
+    it.each([
+      ['astro', 'catalog:'],
+      ['astro', 'catalog:default'],
+      ['vite', 'catalog:tools'],
+    ])('accepts %s using %s when the catalog range meets the floor', (name, range) => {
+      const declarations = [{ location: `package.json dependencies.${name}`, name, range }];
+
+      expect(securityFloorViolations({ declarations, workspace: catalogWorkspace })).toEqual([]);
     });
 
-    expect(violations).toEqual([]);
+    it.each([
+      ['vite', 'catalog:', '^7.3.5 || >=8.0.16'],
+      ['astro', 'catalog:tools', '>=6.4.6'],
+      ['astro-alias', 'catalog:tools', '>=6.4.6'],
+    ])(
+      'rejects %s using %s when the catalog range admits a version below the floor',
+      (name, range, floor) => {
+        const location = `pnpm-lock.yaml importers[.].dependencies.${name}.specifier`;
+        const declarations = [{ location, name, range }];
+
+        expect(securityFloorViolations({ declarations, workspace: catalogWorkspace })).toEqual([
+          `${location} must declare a range contained in ${floor}`,
+        ]);
+      },
+    );
   });
 
   it('does not restore known unsafe release deprecation markers', () => {

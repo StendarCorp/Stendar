@@ -5,6 +5,7 @@ import { dirname, join, posix, relative, resolve } from 'node:path';
 import { Schema } from 'effect';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { manifestDependencySections } from '../../scripts/security/ioc-rules.ts';
 import { lintWorkspaceFixture } from '../workspace-fixture.js';
 import { matching } from '../matchers.js';
 
@@ -1220,19 +1221,12 @@ describe('integration: Oxc tooling', () => {
   });
 
   it('keeps package.json dependency map keys in lexicographic order', () => {
-    const mapNames = [
-      'dependencies',
-      'devDependencies',
-      'optionalDependencies',
-      'peerDependencies',
-    ] as const;
-
     for (const manifestPath of collectPackageManifests()) {
       const relativePath = manifestPath.slice(REPO_ROOT.length + 1);
 
       const manifest = readJsonFile(relativePath, unknownRecord);
 
-      for (const mapName of mapNames) {
+      for (const mapName of manifestDependencySections) {
         const map = manifest[mapName];
         if (map === undefined) {
           continue;

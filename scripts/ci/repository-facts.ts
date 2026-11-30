@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { load } from 'js-yaml';
 import { enumerateWorkspacePackages } from '../open-source/check-readiness-classifications.ts';
+import { manifestDependencySections } from '../security/ioc-rules.ts';
 
 export type JsonRecord = Readonly<Record<string, unknown>>;
 
@@ -79,6 +80,10 @@ function stringMap(value: unknown, location: string): Record<string, string> {
   );
 }
 
+const dependencyValidationOrder = manifestDependencySections.toSorted(
+  (left, right) => Number(left === 'devDependencies') - Number(right === 'devDependencies'),
+);
+
 function packageManifest(repoRoot: string, packagePath: string): PackageManifest {
   const manifestPath = packagePath ? `${packagePath}/package.json` : 'package.json';
   const manifest = objectValue(readJson(join(repoRoot, manifestPath)), manifestPath);
@@ -86,12 +91,7 @@ function packageManifest(repoRoot: string, packagePath: string): PackageManifest
     throw new Error(`${manifestPath}: expected name to be a string`);
   }
   const scripts = stringMap(manifest.scripts, `${manifestPath}#scripts`);
-  for (const dependencyClass of [
-    'dependencies',
-    'optionalDependencies',
-    'peerDependencies',
-    'devDependencies',
-  ]) {
+  for (const dependencyClass of dependencyValidationOrder) {
     stringMap(manifest[dependencyClass], `${manifestPath}#${dependencyClass}`);
   }
   return {

@@ -39,6 +39,7 @@ import {
 } from '../../scripts/ci/release-tarball.ts';
 import { relativeReadmeLinks } from '../../scripts/ci/release-readme-links.ts';
 import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
+import { manifestDependencySections } from '../../scripts/security/ioc-rules.ts';
 import { readModules } from '../../scripts/ci/modules.ts';
 import { requireLane } from '../applicability.js';
 import { matching } from '../matchers.js';
@@ -323,12 +324,6 @@ describe('integration: built MCP package contents', () => {
 const localRuntimePath = 'apps/local-runtime';
 const localRuntimeSource = `${localRuntimePath}/src`;
 const localRuntimeDist = `${localRuntimePath}/dist`;
-const manifestDependencyBlocks = [
-  'dependencies',
-  'devDependencies',
-  'optionalDependencies',
-  'peerDependencies',
-];
 const builtExtensions = ['.d.ts.map', '.js.map', '.d.ts', '.js'];
 
 function underRoot(file: string, directory: string): boolean {
@@ -377,7 +372,7 @@ describe('integration: legacy runtime release exclusion', () => {
 
   it('declares no Stendar package outside the workspace in any local-runtime dependency block', () => {
     const manifest = readManifest(localRuntimePath);
-    const declared = manifestDependencyBlocks.flatMap((blockName) => {
+    const declared = manifestDependencySections.flatMap((blockName) => {
       const block = manifest[blockName];
       if (typeof block !== 'object' || block === null) return [];
       return Object.keys(block);
