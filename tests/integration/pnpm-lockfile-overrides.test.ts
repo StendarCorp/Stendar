@@ -197,6 +197,9 @@ describe('integration: pnpm lockfile overrides', () => {
   });
 
   it.each([
+    ['@modelcontextprotocol/client', '>=2.3.0'],
+    ['@modelcontextprotocol/core', '>=2.3.0'],
+    ['@modelcontextprotocol/server', '>=2.3.0'],
     ['axios', '>=1.18.1'],
     ['astro', '>=6.4.6'],
     ['dompurify', '>=3.4.11'],
