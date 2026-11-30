@@ -147,6 +147,7 @@ import {
   LOG_ERROR_TAGS,
   logErrorTag,
   ResourceUnavailable,
+  type LogAnnotations,
   type LogErrorTag,
   isObservedTrustedClockCheckpoint,
   monotonicEpoch,
@@ -234,6 +235,7 @@ import { proposalNoticeShowsEveryTermsLine } from '@stendar/messaging';
 import {
   makeTelegramBotCheck,
   makeTelegramButtonClear,
+  MESSAGING_DELIVERY_SWEEPS,
   runMessagingDelivery,
 } from './messaging-delivery.js';
 import {
@@ -1194,7 +1196,24 @@ export const createDaemonLogger = (input: {
   );
 };
 
-const FORWARDED_LOG_ANNOTATIONS = {
+type ForwardedLogAnnotation = Exclude<
+  keyof LogAnnotations,
+  typeof DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION
+>;
+
+type ClosedValueSchema<Schema> = Schema extends z.ZodType
+  ? string extends z.output<Schema>
+    ? never
+    : Schema
+  : never;
+
+const closedLogAnnotationSchemas = <
+  Schemas extends Readonly<Record<ForwardedLogAnnotation, z.ZodType<string>>>,
+>(
+  schemas: Schemas & { readonly [Key in keyof Schemas]: ClosedValueSchema<Schemas[Key]> },
+): Schemas => schemas;
+
+const FORWARDED_LOG_ANNOTATIONS = closedLogAnnotationSchemas({
   actionId: ActionIdSchema,
   cancellationRequestId: CancellationRequestIdSchema,
   connectionId: ConnectionIdSchema,
@@ -1202,8 +1221,8 @@ const FORWARDED_LOG_ANNOTATIONS = {
   channelId: MessagingChannelIdSchema,
   requestId: EnrollmentRequestIdSchema,
   error: z.enum(LOG_ERROR_TAGS),
-  sweep: z.enum(CONNECTIONS_FIBER_SWEEPS),
-} satisfies Readonly<Record<string, z.ZodType<string>>>;
+  sweep: z.enum([...CONNECTIONS_FIBER_SWEEPS, ...MESSAGING_DELIVERY_SWEEPS]),
+});
 
 const forwardedLogAnnotations = (
   annotations: Readonly<Record<string, unknown>>,

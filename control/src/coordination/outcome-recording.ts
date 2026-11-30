@@ -53,7 +53,12 @@ import {
   type Decimal,
 } from '../contracts/index.js';
 import { readCurrentExecutionGeneration } from '../lifecycle/assembly.js';
-import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
+import {
+  annotateLog,
+  type LogAnnotations,
+  type StorageTransactionError,
+  type TransactionContext,
+} from '../resources/index.js';
 import { asStorageError, executionAudit, type AppendAudit } from './execution-start.js';
 import {
   FINANCIAL_AUDIT_EVENTS,
@@ -167,7 +172,7 @@ export const holdingFailures = <A, E, R>(
   hold: {
     readonly whenHeld: A;
     readonly message: string;
-    readonly annotations: Readonly<Record<string, string>>;
+    readonly annotations: Omit<LogAnnotations, 'error'>;
   },
 ): Effect.Effect<A, E, R> =>
   program.pipe(
@@ -175,7 +180,7 @@ export const holdingFailures = <A, E, R>(
       Cause.hasInterrupts(cause)
         ? Effect.failCause(cause)
         : Effect.logWarning(hold.message, cause).pipe(
-            Effect.annotateLogs(hold.annotations),
+            annotateLog(hold.annotations),
             Effect.as(hold.whenHeld),
           ),
     ),

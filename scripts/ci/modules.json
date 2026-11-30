@@ -775,6 +775,9 @@
       "id": "control-resources",
       "roots": [
         "control/src/resources",
+        "control/tests/log-error-tags.test.ts",
+        "control/tests/log-annotations.test.ts",
+        "control/tests/fixtures/log-annotations-compile-fail",
         "control/tests/secret-effects.test.ts",
         "control/tests/read-snapshot.test.ts",
         "control/tests/secret-holder.test.ts",

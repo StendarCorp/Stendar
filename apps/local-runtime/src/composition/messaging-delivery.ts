@@ -16,8 +16,8 @@ import {
   type TelegramChatId,
 } from '@stendar/control/authority/messaging';
 import {
+  annotateLog,
   leaveSecretEffectForRecovery,
-  type LogErrorTag,
   type ProviderHttpRequest,
   type ProviderHttpTransport,
   type ProviderTransportNotSent,
@@ -182,7 +182,7 @@ export const makeTelegramButtonClear =
           ) {
             yield* Effect.logWarning(
               'messaging disconnect edit failed; the message keeps its old text and its buttons decide nothing',
-            ).pipe(Effect.annotateLogs({ channelId }));
+            ).pipe(annotateLog({ channelId }));
             break;
           }
           waitedMilliseconds += retryAfterMilliseconds;
@@ -278,12 +278,7 @@ const answerTaps = (input: {
             Effect.catchTag('StorageTransactionError', (error) =>
               Effect.logWarning(
                 'messaging tap result edit was not recorded; the delivery loop edits the message again',
-              ).pipe(
-                Effect.annotateLogs({
-                  channelId: input.target.channelId,
-                  error: error._tag satisfies LogErrorTag,
-                }),
-              ),
+              ).pipe(annotateLog({ channelId: input.target.channelId, error: error._tag })),
             ),
           );
       }),
@@ -322,12 +317,7 @@ const pollChannel = (input: {
             Effect.catchTag('StorageTransactionError', (error) =>
               Effect.logWarning(
                 'messaging conflict was not recorded; the next poll asks again',
-              ).pipe(
-                Effect.annotateLogs({
-                  channelId: input.target.channelId,
-                  error: error._tag satisfies LogErrorTag,
-                }),
-              ),
+              ).pipe(annotateLog({ channelId: input.target.channelId, error: error._tag })),
             ),
           );
       }
@@ -632,6 +622,10 @@ const runPollLoop = (input: {
     ),
   );
 
+export const MESSAGING_DELIVERY_SWEEPS = ['secret_effects'] as const;
+
+type MessagingDeliverySweep = (typeof MESSAGING_DELIVERY_SWEEPS)[number];
+
 const runSecretEffectSweepLoop = (input: {
   readonly programs: Pick<MessagingChannelPrograms, 'retryRemovals'>;
   readonly secretEffectSweepMilliseconds?: number;
@@ -639,7 +633,7 @@ const runSecretEffectSweepLoop = (input: {
   Effect.forever(
     Effect.sleep(input.secretEffectSweepMilliseconds ?? secretEffectSweepMillisecondsDefault).pipe(
       Effect.andThen(
-        leaveSecretEffectForRecovery(input.programs.retryRemovals(), {
+        leaveSecretEffectForRecovery<MessagingDeliverySweep>(input.programs.retryRemovals(), {
           message: 'messaging delivery secret effect sweep failed',
           annotations: { sweep: 'secret_effects' },
         }),

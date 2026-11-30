@@ -48,7 +48,12 @@ import {
 import { DEFAULT_WORKSPACE_ID } from '@stendar/control/identity';
 import type { LifecycleCapabilityActivation, LineagePosture } from '@stendar/control/lifecycle';
 import { LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS } from '@stendar/control/lifecycle/assembly';
-import { logErrorTag, type LogErrorTag, type TransactionContext } from '@stendar/control/resources';
+import {
+  annotateLog,
+  logErrorTag,
+  type LogErrorTag,
+  type TransactionContext,
+} from '@stendar/control/resources';
 import { ConnectionIdSchema, type ConnectionRecord } from '@stendar/connections';
 import type { ConnectionBindingSource } from '@stendar/connections/assembly';
 import type { ExchangeExecutionBinding } from '@stendar/feature-exchange';
@@ -311,7 +316,7 @@ export const makeConnectionExecutionPortCatalog = (input: {
       ({ connectionId, error }) =>
         Effect.logWarning(
           `execution binding for a connection was not built (${error}); the connection stays unavailable until its record changes`,
-        ).pipe(Effect.annotateLogs({ connectionId, error })),
+        ).pipe(annotateLog({ connectionId, error })),
       { discard: true },
     ),
   );
@@ -341,7 +346,7 @@ export const makeConnectionExecutionPortCatalog = (input: {
       (connectionId) =>
         Effect.logWarning(
           'a connection record could not be read; its execution binding is unavailable until the record can be read',
-        ).pipe(Effect.annotateLogs({ connectionId })),
+        ).pipe(annotateLog({ connectionId })),
       { discard: true },
     );
     loggedUnreadable = new Set(listed.unreadable);

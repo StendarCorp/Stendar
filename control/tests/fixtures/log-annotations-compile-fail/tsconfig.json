@@ -1,0 +1,8 @@
+{
+  "extends": "@stendar/typescript-config/base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": ["new-error-tag.ts", "inferred-sweep.ts", "unlisted-sweep.ts"]
+}

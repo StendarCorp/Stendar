@@ -5,11 +5,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Effect } from 'effect';
 import { LegacyStateLayout, SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
-import {
-  logErrorTag,
-  UNCLASSIFIED_LOG_ERROR,
-  type LogErrorTag,
-} from '@stendar/control/resources';
+import { logErrorTag, UNCLASSIFIED_LOG_ERROR, type LogErrorTag } from '@stendar/control/resources';
 import { runUntilTermination } from '@stendar/control/resources/termination';
 import type { Logger as RuntimeLogger } from '@stendar/core/logger';
 import type { ClockReadings } from '../adapters/trusted-clock.js';

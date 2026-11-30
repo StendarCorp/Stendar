@@ -22,7 +22,8 @@
     { "name": "shell-command-policy", "specifier": "./scripts/lint/shell-command-policy.ts" },
     { "name": "temp-directory-policy", "specifier": "./scripts/lint/temp-directory-policy.ts" },
     { "name": "launch-policy", "specifier": "./scripts/lint/launch-policy.ts" },
-    { "name": "secret-form-policy", "specifier": "./scripts/lint/secret-form-policy.ts" }
+    { "name": "secret-form-policy", "specifier": "./scripts/lint/secret-form-policy.ts" },
+    { "name": "log-annotation-policy", "specifier": "./scripts/lint/log-annotation-policy.ts" }
   ],
   "env": {
     "builtin": true,
@@ -678,6 +679,18 @@
       "files": ["sdk/core/src/secret-forms.ts", "sdk/core/src/errors.ts"],
       "rules": {
         "secret-form-policy/one-owner": "off"
+      }
+    },
+    {
+      "files": ["**/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "log-annotation-policy/one-owner": "error"
+      }
+    },
+    {
+      "files": ["control/src/resources/log-annotations.ts"],
+      "rules": {
+        "log-annotation-policy/one-owner": "off"
       }
     },
     {

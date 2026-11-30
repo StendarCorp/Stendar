@@ -1,5 +1,6 @@
 import { Cause, Effect } from 'effect';
 import {
+  annotateLog,
   logErrorTag,
   StorageTransactionError,
   type LogErrorTag,
@@ -45,9 +46,11 @@ export const CONNECTIONS_FIBER_SWEEPS = [
   'secret_effects',
 ] as const;
 
+type ConnectionsFiberSweep = (typeof CONNECTIONS_FIBER_SWEEPS)[number];
+
 interface FailureAnnotations {
   readonly connectionId?: ConnectionId;
-  readonly sweep?: (typeof CONNECTIONS_FIBER_SWEEPS)[number];
+  readonly sweep?: ConnectionsFiberSweep;
 }
 
 const loggingFailures = <A, E extends { readonly _tag: LogErrorTag }>(
@@ -61,14 +64,14 @@ const loggingFailures = <A, E extends { readonly _tag: LogErrorTag }>(
     Effect.catchCause((cause) => {
       if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
       const failure = Cause.squash(cause);
-      const logged = { ...annotations, error: logErrorTag(failure) };
+      const logged = annotateLog<ConnectionsFiberSweep>({
+        ...annotations,
+        error: logErrorTag(failure),
+      });
       if (failure instanceof StorageTransactionError) {
-        return Effect.logWarning(message).pipe(Effect.annotateLogs(logged));
+        return Effect.logWarning(message).pipe(logged);
       }
-      return Effect.sync(holdBack).pipe(
-        Effect.andThen(Effect.logError(message)),
-        Effect.annotateLogs(logged),
-      );
+      return Effect.sync(holdBack).pipe(Effect.andThen(Effect.logError(message)), logged);
     }),
   );
 
