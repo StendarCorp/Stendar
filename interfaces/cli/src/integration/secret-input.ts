@@ -990,10 +990,13 @@ const typedKeys = (typed: TypedLine, output: Writable, prompt: string): TypedKey
 
 const lineEndBytes = new Set([0x0a, 0x0d]);
 
-interface LineSignals {
+interface LineWatch {
   readonly waiting: AbortSignal;
   readonly interrupted: AbortSignal;
+  readonly lineEnded: () => void;
 }
+
+const noLineEnd = (): void => undefined;
 
 type PastLimitEnding =
   | { readonly kind: 'declined' }
@@ -1054,7 +1057,7 @@ const discardedPastLimit = async (input: {
   readonly stream: SecretInputStream;
   readonly bytes: Buffer;
   readonly from: number;
-  readonly signals: LineSignals;
+  readonly watch: LineWatch;
   readonly declines: (byte: number) => boolean;
 }): Promise<PastLimitRead> => {
   let { bytes, from } = input;
@@ -1065,17 +1068,18 @@ const discardedPastLimit = async (input: {
       case 'declined':
         return 'cancelled';
       case 'line-end':
+        input.watch.lineEnded();
         return pastLimitAfterLineEnd(
           await discardedUntilQuiet({
             stream: input.stream,
-            interrupted: input.signals.interrupted,
+            interrupted: input.watch.interrupted,
             seenInterrupt: ending.interrupted,
           }),
         );
       case 'unended':
         break;
     }
-    const next = await readOwnedChunk({ stream: input.stream, signal: input.signals.waiting });
+    const next = await readOwnedChunk({ stream: input.stream, signal: input.watch.waiting });
     if (next.kind === 'abandoned') return 'cancelled';
     if (next.kind === 'ended') return 'limit';
     bytes = next.bytes;
@@ -1086,7 +1090,7 @@ const discardedPastLimit = async (input: {
 const scanProtectedLine = async (
   stream: SecretInputStream,
   limit: number,
-  signals: LineSignals,
+  watch: LineWatch,
   echo: TypedKeys,
 ): Promise<ProtectedLineResult> => {
   const collected: number[] = [];
@@ -1102,6 +1106,7 @@ const scanProtectedLine = async (
           return { kind: 'cancelled' };
         }
         if (lineEndBytes.has(value)) {
+          watch.lineEnded();
           keepUnread(stream, bytes, index + 1);
           const line = Buffer.from(collected);
           collected.fill(0);
@@ -1120,14 +1125,14 @@ const scanProtectedLine = async (
             stream,
             bytes,
             from: index + 1,
-            signals,
+            watch,
             declines: echo.declines,
           });
           return { kind: past };
         }
       }
       bytes.fill(0);
-      const next = await readOwnedChunk({ stream, signal: signals.waiting });
+      const next = await readOwnedChunk({ stream, signal: watch.waiting });
       if (next.kind !== 'chunk') {
         collected.fill(0);
         return next.kind === 'abandoned' ? { kind: 'cancelled' } : { kind: 'ended' };
@@ -1150,7 +1155,7 @@ export const readProtectedLine = async (
   const scanned = await scanProtectedLine(
     stream,
     limit,
-    { waiting: interrupted, interrupted },
+    { waiting: interrupted, interrupted, lineEnded: noLineEnd },
     echo,
   );
   return scanned.kind === 'cancelled' ? echo.cancelled : scanned;
@@ -1164,7 +1169,7 @@ export const readOwnedProtectedLine = (input: {
   scanProtectedLine(
     input.stream,
     input.limit,
-    { waiting: input.signal, interrupted: input.signal },
+    { waiting: input.signal, interrupted: input.signal, lineEnded: noLineEnd },
     hiddenKeys,
   );
 
@@ -1209,18 +1214,22 @@ const readWaitedLine = async (
   interrupted: AbortSignal,
 ): Promise<TerminalLine> => {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), wait.milliseconds);
+  let waitRanOut = false;
+  const timer = setTimeout(() => {
+    waitRanOut = true;
+    controller.abort();
+  }, wait.milliseconds);
   const abort = (): void => controller.abort();
   interrupted.addEventListener('abort', abort, { once: true });
   try {
     const scanned = await scanProtectedLine(
       stream,
       limit,
-      { waiting: controller.signal, interrupted },
+      { waiting: controller.signal, interrupted, lineEnded: () => clearTimeout(timer) },
       echo,
     );
     if (scanned.kind !== 'cancelled') return scanned;
-    if (!controller.signal.aborted) return echo.cancelled;
+    if (!waitRanOut) return echo.cancelled;
     return { kind: 'rejected', message: wait.message };
   } finally {
     clearTimeout(timer);
@@ -1553,7 +1562,11 @@ const echoedLine = (input: {
 }): Effect.Effect<EchoedAnswer> =>
   Effect.callback<EchoedAnswer>((resume) => {
     const controller = new AbortController();
-    const signals = { waiting: controller.signal, interrupted: controller.signal };
+    const watch: LineWatch = {
+      waiting: controller.signal,
+      interrupted: controller.signal,
+      lineEnded: noLineEnd,
+    };
     const collected: number[] = [];
     const echo = shownKeys(input.output, { ...input.echo, prompt: input.prompt });
     const finished = (): EchoedAnswer => {
@@ -1593,7 +1606,7 @@ const echoedLine = (input: {
                 stream: input.stream,
                 bytes,
                 from: index,
-                signals,
+                watch,
                 declines: echo.declines,
               }),
             );
