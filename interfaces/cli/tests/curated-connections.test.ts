@@ -872,6 +872,7 @@ describe('stendar connections add coinbase', () => {
 interface TerminalScript {
   readonly typed: readonly Buffer[];
   readonly typedAtPrompt?: ReadonlyMap<string, readonly Buffer[]>;
+  readonly arrivingAtTheNextRead?: Buffer;
   readonly arrivingAfterLogin?: readonly Buffer[];
   readonly endsAtPrompt?: string;
 }
@@ -883,6 +884,7 @@ class Terminal extends Readable implements SecretInputStream {
   private readonly queue: Buffer[];
 
   private readonly typedAtPrompt: ReadonlyMap<string, readonly Buffer[]>;
+  private arrivingAtTheNextRead: Buffer | undefined;
   private arrivingAfterLogin: readonly Buffer[];
   private endsAtPrompt: string | undefined;
 
@@ -890,6 +892,7 @@ class Terminal extends Readable implements SecretInputStream {
     super({ highWaterMark: 1 });
     this.queue = [...script.typed];
     this.typedAtPrompt = script.typedAtPrompt ?? new Map();
+    this.arrivingAtTheNextRead = script.arrivingAtTheNextRead;
     this.arrivingAfterLogin = script.arrivingAfterLogin ?? [];
     this.endsAtPrompt = script.endsAtPrompt;
   }
@@ -930,7 +933,15 @@ class Terminal extends Readable implements SecretInputStream {
       }
       this.queue.push(...copies);
       if (this.readableLength === 0) this._read();
+      this.arriveAtTheNextRead();
     });
+  }
+
+  private arriveAtTheNextRead(): void {
+    const arriving = this.arrivingAtTheNextRead;
+    if (arriving === undefined) return;
+    this.arrivingAtTheNextRead = undefined;
+    onceTheCommandReads(this, () => this.arrive(arriving.toString('utf8')));
   }
 
   failsNextRestore = false;
@@ -2435,6 +2446,54 @@ describe('stendar connections terminal input cleanup', () => {
     expect(await laterRead(result.terminal)).toBe(nothingBuffered);
     for (const chunk of result.terminal.released)
       expect(chunk.every((byte) => byte === 0)).toBe(true);
+  });
+
+  const keyLimitBytes = 8_192;
+
+  const refusedKeyStillArriving = async (pem: string, firstLines: string) => {
+    const script = {
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName, '--settlement-asset', 'USD'],
+      typed: [Buffer.from('passphrase\r')],
+      typedAtPrompt: new Map([[keyPrompt, [Buffer.from(firstLines)]]]),
+      arrivingAtTheNextRead: Buffer.from(pem),
+    };
+    const tracking = trackSecretBuffers(pem.slice(40, 100));
+    const result = await runOnTerminal(script).finally(tracking.stop);
+    return { ...result, holding: tracking.holding() };
+  };
+
+  it('takes and zeroes the key lines still arriving before it refuses a key whose line ends exactly at the byte limit, so a later read finds none of them', async () => {
+    const pem = syntheticPem();
+    const begin = pem.split('\n')[0]!;
+    const atLimit = `${begin}\n${'A'.repeat(keyLimitBytes - 1 - begin.length)}\n`;
+
+    const result = await refusedKeyStillArriving(pem, atLimit);
+
+    expect(result.exitCode).toBe(2);
+    expect(operationsOf(result.scene.calls)).not.toContain(
+      'connections.enrollment-request.fulfill',
+    );
+    expect(result.stderr).toContain('The private key is longer than 8,192 bytes.\n');
+    expect(result.holding).toBe(0);
+    expect(result.terminal.released.at(-1)?.every((byte) => byte === 0)).toBe(true);
+    expect(await laterRead(result.terminal)).toBe(nothingBuffered);
+    expectNoKeyIn(result, pem);
+  });
+
+  it('takes and zeroes the key lines still arriving before it refuses a first line that is not the PEM BEGIN line, so a later read finds none of them', async () => {
+    const pem = syntheticPem();
+
+    const result = await refusedKeyStillArriving(pem, 'not a key\n');
+
+    expect(result.exitCode).toBe(2);
+    expect(operationsOf(result.scene.calls)).not.toContain(
+      'connections.enrollment-request.fulfill',
+    );
+    expect(result.stderr).toContain('The private key must start with its BEGIN line.\n');
+    expect(result.holding).toBe(0);
+    expect(result.terminal.released.at(-1)?.every((byte) => byte === 0)).toBe(true);
+    expect(await laterRead(result.terminal)).toBe(nothingBuffered);
+    expectNoKeyIn(result, pem);
   });
 });
 

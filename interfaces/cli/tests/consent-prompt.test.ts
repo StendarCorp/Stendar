@@ -35,6 +35,7 @@ import {
   fakeStreamingTimers,
   StreamingTerminal,
   streamedInto,
+  typedAfter,
 } from './streaming-terminal.js';
 
 interface Size {
@@ -949,6 +950,40 @@ describe('askProtectedLine while typed-ahead input keeps arriving', () => {
       );
 
       expect(typedText(typed)).toBe(unshownAnswerText);
+    } finally {
+      stream.stop();
+    }
+  });
+
+  it('says a choice typed past its byte limit was cancelled, not timed out, when Ctrl-C arrives after its wait ran out while it discards the typing after Enter', async () => {
+    fakeStreamingTimers();
+    const stdin = new TypingTerminal([]);
+    const stream = streamedInto(stdin, 'y');
+    const waitMilliseconds = drainLimitMilliseconds / 5;
+    const stderr = new TerminalOutput(
+      standard,
+      typedPastLimitThen(stdin, () => {
+        stream.start();
+        stream.stopAfter(waitMilliseconds * 1.5);
+        typedAfter(stdin, '\u0003', waitMilliseconds * 1.6);
+      }),
+    );
+    try {
+      const typed = await advancedPastDrainLimit(
+        Effect.runPromise(
+          askProtectedLine({
+            stream: stdin,
+            output: stderr,
+            prompt: choicePrompt,
+            echo: 'decline',
+            limit: 65,
+            wait: { milliseconds: waitMilliseconds, message: 'timed out' },
+            refusals: choiceRefusals,
+          }),
+        ),
+      );
+
+      expect(typedText(typed)).toBe(cancelledAnswerText);
     } finally {
       stream.stop();
     }

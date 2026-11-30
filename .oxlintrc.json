@@ -921,7 +921,7 @@
               },
               {
                 "path": "interfaces/cli/tests/streaming-terminal.ts",
-                "reason": "streams input on an interval, and stops it after a set time, under the fake timers fakeStreamingTimers installs"
+                "reason": "streams input on an interval, stops it after a set time, and types one burst after a set time, under the fake timers fakeStreamingTimers installs"
               },
               {
                 "path": "interfaces/cli/tests/type-ahead-pty-harness.ts",
