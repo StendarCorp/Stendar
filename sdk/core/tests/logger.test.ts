@@ -580,6 +580,24 @@ describe('ConsoleLogger path placeholders', () => {
       }).context,
     ).toEqual({ holders: { '[REDACTED]': 'first', '[REDACTED] (2)': 'second' } });
   });
+
+  it('numbers twenty thousand context keys that redact alike in time that stays near their count', () => {
+    const holders = Object.fromEntries(
+      Array.from({ length: 20_000 }, (_, index) => [
+        `0x${index.toString(16).padStart(64, '0')}`,
+        index,
+      ]),
+    );
+    const startedAt = performance.now();
+
+    const { context } = logged('opened', holders);
+    const elapsedMilliseconds = performance.now() - startedAt;
+
+    expect({ context, elapsedUnderFiveSeconds: elapsedMilliseconds < 5_000 }).toMatchObject({
+      context: { '[REDACTED]': 0, '[REDACTED] (20000)': 19_999 },
+      elapsedUnderFiveSeconds: true,
+    });
+  }, 120_000);
 });
 
 describe('logRedactor on Windows and file URL spellings of a directory', () => {
