@@ -53,7 +53,7 @@ const secretPieces = (value: string): readonly string[] =>
 
 describe('a Stendar secret in text', () => {
   it.each(cases.map((secret) => [`${secret.name} ${secret.context}`, secret] as const))(
-    'leaves the log line and is flagged in operation output for %s',
+    'is removed from the log line and flagged by the disclosure scan for %s',
     (_title, { value, of }) => {
       const text = of(value);
       const redacted = logRedactor().text(text);
