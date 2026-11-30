@@ -16,7 +16,6 @@ import { holdTermination } from '@stendar/control/resources/termination';
 import { parseCredentialName } from '../credential.js';
 import { remoteTokenChecker } from '../remote-token.js';
 import { cloudflareAccessLock, tailscaleLoginLock, type SecondLock } from '../second-lock.js';
-import { createMCPServer } from '../server.js';
 import {
   createHttpEndpoint,
   MCP_HTTP_PATH,
@@ -184,8 +183,7 @@ function main(): void {
     logger.error(line);
   });
   const endpoint = createHttpEndpoint({
-    factory: () =>
-      createMCPServer({ credentialName, platform: process.platform, env: process.env }),
+    serverConfig: { credentialName, platform: process.platform, env: process.env },
     checkBearer: remoteTokenChecker({
       credentialName,
       platform: process.platform,

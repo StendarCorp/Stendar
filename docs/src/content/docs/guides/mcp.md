@@ -23,8 +23,6 @@ The server starts without a running daemon, a trust record, or a credential. The
 
 The server serves MCP revision 2026-07-28 and the 2025-11-25, 2025-06-18, and 2025-03-26 revisions. Every tool behaves the same on each revision.
 
-On stdio and HTTP, each tool call can have up to 16,384 object members and array items combined across its arguments, including nested values. A call over the limit returns a tool error before Stendar runs the tool.
-
 ## Keep the credential in an owner-only file
 
 On every tool call the server reads `<config directory>/agent-credentials/<name>.credential`. The config directory comes from the installation layout and follows `STENDAR_LOCAL_RUNTIME_CONFIG_DIR` when you set it. The server checks these conditions on every call:
@@ -177,6 +175,8 @@ An expired or revoked credential returns `AUTHENTICATION_REJECTED` with `stendar
 ## Reach Stendar from an agent that runs elsewhere
 
 An agent that runs on a hosted platform cannot start a stdio server on your machine. For it, `stendar install` also links `stendar-mcp-http`, which serves the same tools over MCP Streamable HTTP. It listens on `127.0.0.1:7341` by default. Stendar runs no tunnel and hosts nothing. You put your own tunnel in front of it, such as Cloudflare Tunnel or Tailscale Serve, and that tunnel decides who on the network can reach the port. The [remote agents guide](/guides/remote-agents/) walks through both tunnels, what a stolen token can do, and every way to turn the endpoint off.
+
+For Streamable HTTP only, a tool call can have up to 16,384 object members and array items combined across its arguments, including nested values. A call over the limit returns a tool error before Stendar runs the tool.
 
 Give each remote agent its own name:
 

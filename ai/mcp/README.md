@@ -14,8 +14,6 @@ stendar-mcp-stdio --credential <name>
 
 The server serves MCP revision 2026-07-28, with a private one-hour cache hint on `tools/list` and `server/discover`, and the 2025-11-25, 2025-06-18, and 2025-03-26 revisions. It exits when stdin closes and on `SIGINT`, `SIGTERM` or `SIGHUP`, and at most five seconds after the signal.
 
-Both transports apply the [tool argument limit](https://docs.stendar.com/guides/mcp/#start-the-server-with-a-credential-name) before validating the tool's input schema.
-
 ## HTTP mode
 
 ```sh
@@ -29,6 +27,7 @@ stendar-mcp-http --credential <name> [--listen <host:port>] [--allowed-host <nam
 - After 10 refused tokens within a minute, every request gets `429` for a minute. The throttle is global, because behind a tunnel every caller has the same address. Token checks that are still running, including a second lock that waits for the Cloudflare keys, count toward the 10, so a request that would pass that count gets `503` until one finishes.
 - A `Host` header must name `localhost`, `127.0.0.1`, `[::1]`, or a name given with `--allowed-host`, such as the tunnel's hostname. A loopback name must also carry the port the server listens on. A request with an `Origin` header must name a hostname given with `--allow-origin`. Clients that are not browsers send no `Origin`. Either refusal is `403`.
 - A body over 1 MiB gets `413`. A body that ends before it is complete is logged as an `incomplete` refusal, and a request still unfinished after five minutes is closed with `408`. More than 16 requests in flight get `503`.
+- The tool argument limit applies only to Streamable HTTP. The server checks the limit before validating the tool's input schema. See [MCP server setup](https://docs.stendar.com/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere).
 - The server never logs the token, the credential, or a request body.
 
 ### Second lock

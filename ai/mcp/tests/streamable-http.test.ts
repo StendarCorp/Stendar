@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import {
   createServer,
@@ -10,7 +11,6 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { createMcpHandler } from '@modelcontextprotocol/server';
 import { agentRemoteTokenDigest, formatAgentRemoteTokenRecord } from '@stendar/control/lifecycle';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -18,7 +18,6 @@ import { matching } from '../../../tests/matchers.js';
 import { parseCredentialName, readAgentRemoteToken } from '../src/credential.js';
 import { remoteTokenChecker } from '../src/remote-token.js';
 import type { SecondLock, SecondLockCheck } from '../src/second-lock.js';
-import { createMCPServer } from '../src/server.js';
 import {
   createHttpEndpoint,
   FAILURE_LIMIT,
@@ -80,7 +79,7 @@ const serve = async (
     endpoint.handle(request, response);
   });
   const endpoint = createHttpEndpoint({
-    factory: () => createMCPServer({ credentialName, platform: 'linux', env }),
+    serverConfig: { credentialName, platform: 'linux', env },
     checkBearer: remoteTokenChecker({
       credentialName,
       platform: 'linux',
@@ -98,9 +97,6 @@ const serve = async (
     },
     ...overrides,
   });
-  await new Promise<void>((resolve) => {
-    listening.listen(0, '127.0.0.1', resolve);
-  });
   cleanups.push(async () => {
     listening.closeAllConnections();
     await new Promise<void>((resolve) => {
@@ -108,6 +104,9 @@ const serve = async (
     });
     await endpoint.close();
   });
+  const listeningReady = once(listening, 'listening');
+  listening.listen(0, '127.0.0.1');
+  await listeningReady;
   const { port } = listening.address() as AddressInfo;
   return {
     url: new URL(`http://127.0.0.1:${String(port)}${MCP_HTTP_PATH}`),
@@ -117,15 +116,18 @@ const serve = async (
   };
 };
 
-const callCapabilities = async (url: URL, token: string | undefined) => {
+const connectClient = async (url: URL, token: string | undefined) => {
   const client = new Client({ name: 'http-test-client', version: '0.0.0' });
   const transport = new StreamableHTTPClientTransport(url, {
     requestInit: token === undefined ? {} : { headers: { authorization: `Bearer ${token}` } },
   });
   cleanups.push(() => client.close());
   await client.connect(transport);
-  return client.callTool({ name: 'stendar_capabilities', arguments: {} });
+  return client;
 };
+
+const callCapabilities = async (url: URL, token: string | undefined) =>
+  (await connectClient(url, token)).callTool({ name: 'stendar_capabilities', arguments: {} });
 
 const post = (
   url: URL,
@@ -444,35 +446,29 @@ describe('stendar-mcp-http endpoint', () => {
     ).toBe(413);
   });
 
-  it('rejects tool arguments over the element limit before dispatch and serves the next call', async () => {
-    const { env } = installation();
-    const systemInstallation = vi.fn(() => false);
-    const handler = createMcpHandler(() =>
-      createMCPServer({ credentialName, platform: 'linux', env, systemInstallation }),
-    );
-    cleanups.push(() => handler.close());
-    const client = new Client({ name: 'http-test-client', version: '0.0.0' });
-    cleanups.push(() => client.close());
-    await client.connect(
-      new StreamableHTTPClientTransport(new URL(`http://localhost${MCP_HTTP_PATH}`), {
-        fetch: (input, init) => handler.fetch(new Request(input, init)),
-      }),
-    );
+  it('dispatches at the tool input limit, rejects one more element, and serves the next call', async () => {
+    const { env, writeToken } = installation();
+    const token = newToken();
+    writeToken(token);
+    const { url } = await serve(env);
+    const client = await connectClient(url, token);
 
     const limit = 16_384;
-    const rejected = await client.callTool({
-      name: 'stendar_query',
-      arguments: {
-        kind: 'action.list',
-        arguments: { samples: Array.from({ length: limit - 2 }, () => null) },
-      },
-    });
+    const queryWithSamples = (sampleCount: number) =>
+      client.callTool({
+        name: 'stendar_query',
+        arguments: {
+          kind: 'action.list',
+          arguments: { samples: Array.from({ length: sampleCount }, () => null) },
+        },
+      });
 
-    expect(rejected).toMatchObject({
+    await expect(queryWithSamples(limit - 3)).resolves.toMatchObject(reachedTools);
+
+    await expect(queryWithSamples(limit - 2)).resolves.toMatchObject({
       isError: true,
       content: [{ type: 'text', text: matching.stringContaining(`maximum of ${limit} elements`) }],
     });
-    expect(systemInstallation).not.toHaveBeenCalled();
 
     const ordinary = await client.callTool({
       name: 'stendar_approval_card_answer',

@@ -2424,6 +2424,22 @@ describe('stendar_capabilities runtime_unreachable run record parsing', () => {
 });
 
 describe('stendar_query adapter blockers', () => {
+  it('dispatches stdio tool input with 16,385 elements', async () => {
+    const ready = queryServer();
+    const { client } = await connect({ ...ready.config, credentialName: undefined });
+
+    const result = await callQuery(client, {
+      kind: 'action.list',
+      arguments: { samples: Array.from({ length: 16_382 }, () => null) },
+    });
+
+    expect(result.structuredContent).toMatchObject({
+      tool: 'stendar_query',
+      operation: 'action.list',
+      error: { code: 'credential_not_configured' },
+    });
+  });
+
   it('reports credential_not_configured for the requested kind without reaching the runtime', async () => {
     const ready = queryServer();
     const { client } = await connect({ ...ready.config, credentialName: undefined });
