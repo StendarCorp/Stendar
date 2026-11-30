@@ -18,7 +18,11 @@ import { Readable, Writable } from 'node:stream';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import cliPackage from '../package.json' with { type: 'json' };
-import { SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
+import {
+  setupReleaseRecordPath,
+  setupReleaseRecordText,
+  SYSTEM_INSTALLATION,
+} from '@stendar/control/lifecycle';
 import { acquireComposedDaemonStartLock } from '../src/integration/child-env.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
 import {
@@ -498,6 +502,126 @@ describe('stendar install --system and uninstall --system while the service or i
     } finally {
       await releaseHold();
     }
+  });
+});
+
+const setUpByBuild = async (system: FakeSystem, beta: number) => {
+  const base = path.dirname(system.paths.programDirectory);
+  const release = unpackedRelease(base, beta);
+  expect((await run(['install', '--system'], { system, release })).code).toBe(0);
+  writeFileSync(path.join(system.paths.stateDirectory, 'product.sqlite'), 'state\n');
+  writeFileSync(
+    setupReleaseRecordPath(system.paths.configDirectory),
+    setupReleaseRecordText({
+      release: release.version,
+      stateDirectory: system.paths.stateDirectory,
+    }),
+  );
+  return { base, release, record: setupReleaseRecordPath(system.paths.configDirectory) };
+};
+
+describe('stendar install --system over kept system state', () => {
+  it.each([
+    ['is missing', (record: string) => rmSync(record), 'kept-data-unknown', true],
+    [
+      'cannot be read',
+      (record: string) => writeFileSync(record, '{"release":3}\n'),
+      'kept-data-unknown',
+      true,
+    ],
+    [
+      'names an older build',
+      (record: string, state: string) =>
+        writeFileSync(
+          record,
+          setupReleaseRecordText({ release: '0.1.0-beta.2', stateDirectory: state }),
+        ),
+      'upgrade-unavailable',
+      false,
+    ],
+    [
+      'names a newer build',
+      (record: string, state: string) =>
+        writeFileSync(
+          record,
+          setupReleaseRecordText({ release: '0.1.0-beta.4', stateDirectory: state }),
+        ),
+      'older-version',
+      false,
+    ],
+    [
+      'describes another state directory',
+      (record: string) =>
+        writeFileSync(
+          record,
+          setupReleaseRecordText({ release: '0.1.0-beta.3', stateDirectory: '/elsewhere/state' }),
+        ),
+      'kept-data-unknown',
+      true,
+    ],
+  ] as const)(
+    'refuses when the setup release record %s, names the headless server guide, and changes nothing',
+    async (_problem, damage, reason, namesRecord) => {
+      const system = fakeSystem();
+      const { base, release, record } = await setUpByBuild(system, 3);
+      damage(record, system.paths.stateDirectory);
+      rmSync(path.join(system.paths.launcherDirectory, 'stendar'));
+      const before = treeOf(base);
+
+      const refused = await run(['install', '--system'], { system, release });
+
+      expect(refused.result).toEqual({
+        kind: 'system-install-refused',
+        reason,
+        ...(namesRecord ? { path: record } : {}),
+      });
+      expect(refused.stderr).toContain(system.paths.stateDirectory);
+      expect(refused.stderr).toContain('Move to a new build in the headless server guide');
+      expect(treeOf(base)).toEqual(before);
+    },
+  );
+
+  it('refuses config that another build set up when the state holds no database, and changes nothing', async () => {
+    const system = fakeSystem();
+    const { base, release, record } = await setUpByBuild(system, 3);
+    rmSync(path.join(system.paths.stateDirectory, 'product.sqlite'));
+    writeFileSync(
+      record,
+      setupReleaseRecordText({
+        release: '0.1.0-beta.2',
+        stateDirectory: system.paths.stateDirectory,
+      }),
+    );
+    const before = treeOf(base);
+
+    const refused = await run(['install', '--system'], { system, release });
+
+    expect(refused.result).toEqual({
+      kind: 'system-install-refused',
+      reason: 'upgrade-unavailable',
+    });
+    expect(treeOf(base)).toEqual(before);
+  });
+
+  it('repairs the program files over state and config that this build set up, and keeps every kept file', async () => {
+    const system = fakeSystem();
+    const { release } = await setUpByBuild(system, 3);
+    rmSync(path.join(system.paths.programDirectory, 'releases'), { recursive: true });
+    rmSync(path.join(system.paths.launcherDirectory, 'stendar'));
+    const stateBefore = treeOf(system.paths.stateDirectory);
+    const configBefore = treeOf(system.paths.configDirectory);
+
+    const repaired = await run(['install', '--system'], { system, release });
+
+    expect(repaired.result).toMatchObject({ kind: 'system-installed', version: release.version });
+    expect(readlinkSync(path.join(system.paths.launcherDirectory, 'stendar'))).toBe(
+      path.join(system.paths.programDirectory, 'current', 'bin', 'stendar'),
+    );
+    expect(
+      existsSync(path.join(system.paths.programDirectory, 'releases', release.version, 'bin')),
+    ).toBe(true);
+    expect(treeOf(system.paths.stateDirectory)).toEqual(stateBefore);
+    expect(treeOf(system.paths.configDirectory)).toEqual(configBefore);
   });
 });
 
