@@ -430,6 +430,7 @@ export const typeAfterResize = (input: {
 
 export const holdSignal = 'SIGUSR2';
 export const heldMarker = '<<HELD>>';
+export const resumedMarker = '<<RESUMED>>';
 
 export const typeAfterHeldShrinkAndRestore = (input: {
   readonly waitsAt: (transcript: string) => boolean;

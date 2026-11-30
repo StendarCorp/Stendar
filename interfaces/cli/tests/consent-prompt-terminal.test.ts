@@ -21,6 +21,7 @@ import {
   processWaitingOrGone,
   inCookedMode,
   realTerminalReason,
+  resumedMarker,
   runHarnessAtTerminal,
   scriptAvailable,
   streamedInputArgument,
@@ -90,6 +91,7 @@ const consentAtTerminal = (
     readonly exitsByItself?: boolean;
     readonly leftoverAfterExit?: boolean;
     readonly stallAfter?: string;
+    readonly marksResumed?: boolean;
     readonly stallBefore?: string;
     readonly streamed?: { readonly text: string; readonly startsWhen?: () => boolean };
     readonly onTranscript?: (transcript: string, type: TypeAtTerminal) => void;
@@ -109,6 +111,7 @@ const consentAtTerminal = (
       STENDAR_HARNESS_TERMINAL: `${String(input.size?.rows ?? 24)}x${String(input.size?.columns ?? 80)}`,
       ...(input.unassigned === true ? { STENDAR_HARNESS_UNASSIGNED: '1' } : {}),
       ...(input.stallAfter === undefined ? {} : { STENDAR_HARNESS_STALL_AFTER: input.stallAfter }),
+      ...(input.marksResumed === true ? { STENDAR_HARNESS_MARK_RESUMED: '1' } : {}),
       ...(input.stallBefore === undefined
         ? {}
         : { STENDAR_HARNESS_STALL_BEFORE: input.stallBefore }),
@@ -139,11 +142,15 @@ const reportOf = (run: PtyRun): { readonly exitCode: number; readonly changeCall
   return report as { readonly exitCode: number; readonly changeCalls: string[] };
 };
 
-const declinedWithoutConsent = (site: ConsentSiteCase, run: PtyRun): void => {
+const consentedNothing = (site: ConsentSiteCase, run: PtyRun): void => {
   const report = reportOf(run);
-  expect(report.exitCode, run.transcript).toBe(2);
   for (const call of site.consented) expect(report.changeCalls, run.transcript).not.toContain(call);
   expect(report.changeCalls, run.transcript).toEqual([]);
+};
+
+const declinedWithoutConsent = (site: ConsentSiteCase, run: PtyRun): void => {
+  expect(reportOf(run).exitCode, run.transcript).toBe(2);
+  consentedNothing(site, run);
 };
 
 const declinedThenExitedByItself = (site: ConsentSiteCase, run: PtyRun): void => {
@@ -382,6 +389,25 @@ const typedPastLimitThenEnded = (
 };
 
 const consentRules: readonly ConsentRule[] = [
+  {
+    rule: 'discards an answer typed while the command stalls right after writing its prompt, shows none of it, and takes only the answer typed after the stall',
+    timed: true,
+    holds: async (site) => {
+      const prompt = lastAnswerPrompt(site);
+      const run = await consentAtTerminal(site, {
+        stallAfter: prompt,
+        marksResumed: true,
+        onTranscript: answerInOrder([
+          ...site.answers.slice(0, -1),
+          { after: prompt, type: site.answers.at(-1)?.type ?? 'yes\r', immediately: true },
+          { after: resumedMarker, type: 'n\r' },
+        ]),
+      });
+
+      consentedNothing(site, run);
+      expect(run.transcript.split(resumedMarker).at(-1), run.transcript).toMatch(/^\r\nn\r\n/u);
+    },
+  },
   {
     rule: 'declines an answer typed past its byte limit only after the Enter that ends it, so none of that typing reaches the shell',
     timed: true,

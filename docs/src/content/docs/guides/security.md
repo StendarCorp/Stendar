@@ -62,8 +62,8 @@ A prompt that asks you to accept terms, confirm an account, make a setup choice,
 - These prompts show what you type up to the length of the longest answer, and the row stays on the screen and in scrollback. A passphrase typed at one of them by mistake shows that many of its first characters, though the command does not take it.
 - Typed-ahead input that the terminal showed on rows above the prompt, such as input ended with Enter, stays visible above the terms. The command clears only the row where the prompt starts, and it takes none of that input as the answer.
 - When backspace erases a character, the command redraws only the row the cursor is on and assumes the prompt line began at the left edge. Output from another process on that row can leave the redrawn row shifted. The command still takes only the answer it showed.
-- A key pressed at the very instant the prompt appears may be discarded, or may still count as the answer.
-- After a prompt declines, input that keeps arriving goes to your shell once the command exits.
+- The command discards the input that waits when it has written the prompt, since the terminal does not record when each key arrived. An answer typed while the command pauses right after writing the prompt never shows on the prompt line, and the prompt keeps waiting until you type the answer again. A key pressed at the very instant the prompt appears may be discarded, or may still count as the answer.
+- After a prompt declines, input that keeps arriving goes to your shell once the command exits. An answer that passes the prompt's byte limit is the exception. The command discards input until you press Enter and typing then stops for 50 milliseconds.
 
 ## Threat model
 

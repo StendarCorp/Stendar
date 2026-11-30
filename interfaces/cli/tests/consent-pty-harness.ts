@@ -44,6 +44,7 @@ import {
   heldMarker,
   holdSignal,
   holdUntilReleased,
+  resumedMarker,
   streamedInputArgument,
   streamingStartsMarker,
   streamingStopsMarker,
@@ -478,6 +479,7 @@ if (streamed) {
 
 const stallAfter = process.env.STENDAR_HARNESS_STALL_AFTER;
 const stallBefore = process.env.STENDAR_HARNESS_STALL_BEFORE;
+const marksResumed = process.env.STENDAR_HARNESS_MARK_RESUMED === '1';
 if (stallAfter !== undefined || stallBefore !== undefined) {
   const writeStderr = process.stderr.write.bind(process.stderr);
   let stalled = false;
@@ -491,6 +493,7 @@ if (stallAfter !== undefined || stallBefore !== undefined) {
     if (!stalled && stallAfter !== undefined && String(chunk).endsWith(stallAfter)) {
       stalled = true;
       holdUntilReleased();
+      if (marksResumed) process.stdout.write(`${resumedMarker}\n`);
     }
     return written;
   }) as typeof process.stderr.write;
