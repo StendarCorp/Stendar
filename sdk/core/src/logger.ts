@@ -81,10 +81,18 @@ export interface LogRedactor {
   readonly value: (value: unknown) => unknown;
 }
 
+const distinctKey = (key: string, taken: Set<string>): string => {
+  let candidate = key;
+  for (let copy = 2; taken.has(candidate); copy += 1) candidate = `${key} (${copy})`;
+  taken.add(candidate);
+  return candidate;
+};
+
 export const logRedactor = (pathPlaceholders: readonly PathPlaceholder[] = []): LogRedactor => {
   const withPlaceholders = pathPlaceholderReplacer(pathPlaceholders);
+  const redactText = (text: string): string => withPlaceholders(sanitizeErrorText(text));
   const redactValue = (value: unknown, visiting: WeakSet<object>): unknown => {
-    if (typeof value === 'string') return withPlaceholders(sanitizeErrorText(value));
+    if (typeof value === 'string') return redactText(value);
 
     if (Array.isArray(value)) {
       if (visiting.has(value)) {
@@ -106,6 +114,7 @@ export const logRedactor = (pathPlaceholders: readonly PathPlaceholder[] = []): 
       }
       visiting.add(value);
       const holder: ContextKeyHolder = 'kty' in value ? 'json-web-key' : 'plain';
+      const keys = new Set<string>();
       const sanitized = Object.fromEntries(
         Object.entries(
           value instanceof Error
@@ -117,12 +126,10 @@ export const logRedactor = (pathPlaceholders: readonly PathPlaceholder[] = []): 
                 cause: value.cause,
               }
             : value,
-        ).map(([key, entryValue]) => {
-          if (isSensitiveContextKey(key, holder)) {
-            return [key, REDACTED_VALUE];
-          }
-          return [key, redactValue(entryValue, visiting)];
-        }),
+        ).map(([key, entryValue]) => [
+          distinctKey(redactText(key), keys),
+          isSensitiveContextKey(key, holder) ? REDACTED_VALUE : redactValue(entryValue, visiting),
+        ]),
       );
       visiting.delete(value);
       return sanitized;
@@ -131,7 +138,7 @@ export const logRedactor = (pathPlaceholders: readonly PathPlaceholder[] = []): 
     return typeof value === 'function' ? undefined : value;
   };
   return {
-    text: (text) => withPlaceholders(sanitizeErrorText(text)),
+    text: redactText,
     value: (value) => redactValue(value, new WeakSet()),
   };
 };
