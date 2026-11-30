@@ -312,6 +312,35 @@ describe('the login passphrase terminal rule', () => {
     },
   );
 
+  it.each([
+    [
+      'stderr is piped or redirected',
+      () => written(),
+      'The confirmation prompt is shown only on a terminal. Keep stderr on the terminal, not piped or redirected, and run the command again.',
+    ],
+    [
+      'the terminal is too small for the prompt and its answer',
+      () => {
+        const output = terminalWritten();
+        Object.assign(output.stream, { rows: 1, columns: 10 });
+        return output;
+      },
+      'The terminal is too small to show the confirmation prompt with its answer. Make the terminal larger and run the command again.',
+    ],
+  ])(
+    'refuses the confirmation without showing it when %s, and says so without naming terms',
+    async (_case, outputFor, refusal) => {
+      const stdin = new PromptedTerminal([markerConfirmationPhrase]);
+      const output = outputFor();
+      const result = await read({
+        source: source({ stdin, stdinIsTTY: true, stderr: output.stream, env: marked }).value,
+        automation: false,
+      });
+      expect(result).toEqual({ kind: 'rejected', message: refusal });
+      expect(output.text()).toBe('');
+    },
+  );
+
   it('refuses a confirmation longer than the prompt shows, even when it starts with confirm, and leaves stdin unread', async () => {
     const confirming = separateTerminal(['confirmed']);
     const stdin = new UnreadInput();

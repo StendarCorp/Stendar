@@ -316,6 +316,13 @@ describe('askConsent on a terminal', () => {
 
 const choicePrompt = 'Route approvals here? [global/decline] ';
 
+const choiceRefusals = {
+  unavailable: 'unavailable',
+  unreadable: 'unreadable',
+  outputNotTerminal: 'the choice needs stderr on a terminal',
+  tooSmall: 'the choice does not fit',
+};
+
 const protectedChoice = (stdin: PromptedTerminal | StreamingTerminal, output: Writable) =>
   Effect.runPromise(
     askProtectedLine({
@@ -325,7 +332,7 @@ const protectedChoice = (stdin: PromptedTerminal | StreamingTerminal, output: Wr
       echo: 'decline',
       limit: 65,
       wait: undefined,
-      refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
+      refusals: choiceRefusals,
     }),
   );
 
@@ -630,7 +637,7 @@ describe('askConsent and askProtectedLine read the terminal size fresh when they
 
     const typed = await protectedChoice(stdin, stderr);
 
-    expect(typedText(typed)).toBe(consentRefusalText('terminal-too-small'));
+    expect(typedText(typed)).toBe(choiceRefusals.tooSmall);
   });
 });
 
@@ -738,7 +745,7 @@ describe('askProtectedLine on a terminal', () => {
     const typed = await protectedChoice(stdin, piped);
 
     expect({ typed: typedText(typed), shown }).toEqual({
-      typed: consentRefusalText('output-not-terminal'),
+      typed: choiceRefusals.outputNotTerminal,
       shown: '',
     });
   });
@@ -750,7 +757,7 @@ describe('askProtectedLine on a terminal', () => {
     const typed = await protectedChoice(stdin, stderr);
 
     expect({ typed: typedText(typed), shown: stderr.text }).toEqual({
-      typed: consentRefusalText('terminal-too-small'),
+      typed: choiceRefusals.tooSmall,
       shown: '',
     });
   });
@@ -794,7 +801,7 @@ describe('askProtectedLine on a terminal', () => {
 
     const typed = await protectedChoice(stdin, stderr);
 
-    expect(typedText(typed)).toBe(consentRefusalText('terminal-too-small'));
+    expect(typedText(typed)).toBe(choiceRefusals.tooSmall);
   });
 
   it('refuses an answer after a resize while it waited left the prompt unable to fit', async () => {
@@ -808,7 +815,7 @@ describe('askProtectedLine on a terminal', () => {
 
     const typed = await protectedChoice(stdin, stderr);
 
-    expect(typedText(typed)).toBe(consentRefusalText('terminal-too-small'));
+    expect(typedText(typed)).toBe(choiceRefusals.tooSmall);
   });
 });
 
@@ -936,7 +943,7 @@ describe('askProtectedLine while typed-ahead input keeps arriving', () => {
             echo: 'decline',
             limit: 65,
             wait: { milliseconds: waitMilliseconds, message: 'timed out' },
-            refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
+            refusals: choiceRefusals,
           }),
         ),
       );

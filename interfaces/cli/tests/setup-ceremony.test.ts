@@ -101,6 +101,11 @@ import {
   type RecordedProcess,
 } from '@stendar/control/resources/process-signal';
 
+const choiceNotOnTerminal =
+  'The prompt is shown only on a terminal. Keep stderr on the terminal, not piped or redirected, and run the command again.';
+const choiceTooSmall =
+  'The terminal is too small to show the prompt with its longest answer. Make the terminal larger and run the command again.';
+
 const harness = fileURLToPath(new URL('./integration-spawn-harness.ts', import.meta.url));
 const daemonDirectory = fileURLToPath(new URL('../../../apps/local-runtime/', import.meta.url));
 const strongPassphrase = 'stendar-setup-passphrase';
@@ -2408,7 +2413,8 @@ describe('setup and login ceremonies', () => {
       });
       expect(setup.code, setup.err).toBe(2);
       expect(setup.err).not.toContain('Route otherwise unmatched approvals');
-      expect(setup.err).toContain(consentRefusalText('output-not-terminal'));
+      expect(setup.err).toContain(choiceNotOnTerminal);
+      expect(setup.err).not.toContain('terms');
       expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
     } finally {
       await release(paths);
@@ -2426,7 +2432,8 @@ describe('setup and login ceremonies', () => {
       });
       expect(setup.code, setup.err).toBe(2);
       expect(setup.err).not.toContain('Route otherwise unmatched approvals');
-      expect(setup.err).toContain(consentRefusalText('terminal-too-small'));
+      expect(setup.err).toContain(choiceTooSmall);
+      expect(setup.err).not.toContain('terms');
       expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
     } finally {
       await release(paths);
@@ -2450,7 +2457,7 @@ describe('setup and login ceremonies', () => {
       });
       expect(setup.code, setup.err).toBe(2);
       expect(setup.err).not.toContain('Use this unlock passphrase anyway? [accept/decline] ');
-      expect(setup.err).toContain(consentRefusalText('terminal-too-small'));
+      expect(setup.err).toContain(choiceTooSmall);
       expect(existsSync(join(paths.config, 'custody.json'))).toBe(false);
       expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
     } finally {
@@ -2527,7 +2534,7 @@ describe('setup and login ceremonies', () => {
       });
       expect(setup.code, setup.err).toBe(2);
       expect(setup.err).not.toContain('Use this login passphrase anyway? [accept/decline] ');
-      expect(setup.err).toContain(consentRefusalText('terminal-too-small'));
+      expect(setup.err).toContain(choiceTooSmall);
       expect(setup.out).not.toContain('"strengthOverride":true');
     } finally {
       await release(paths);

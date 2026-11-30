@@ -100,9 +100,15 @@ const syntheticPem = (): string =>
 const pemBodyLines = (pem: string): readonly string[] =>
   pem.split('\n').filter((line) => line.length > 0 && !line.startsWith('-----'));
 
-const standardTerminal = { isTTY: true, rows: 24, columns: 80 } as const;
+interface StderrShape {
+  readonly isTTY: boolean;
+  readonly rows: number;
+  readonly columns: number;
+}
 
-const capture = (observe?: (text: string) => void) => {
+const standardTerminal: StderrShape = { isTTY: true, rows: 24, columns: 80 };
+
+const capture = (observe?: (text: string) => void, shape: StderrShape = standardTerminal) => {
   let value = '';
   const writes: string[] = [];
   return {
@@ -115,7 +121,7 @@ const capture = (observe?: (text: string) => void) => {
           done();
         },
       }),
-      standardTerminal,
+      shape,
     ),
     value: () => value,
     writes,
@@ -541,12 +547,14 @@ const run = async ({
   input,
   env = {},
   observe,
+  stderrShape = standardTerminal,
 }: {
   readonly argv: readonly string[];
   readonly scene: ReturnType<typeof world>;
   readonly input?: ConnectionsInput;
   readonly env?: NodeJS.ProcessEnv;
   readonly observe?: (text: string) => void;
+  readonly stderrShape?: StderrShape;
 }) => {
   const channels: string[] = [];
   const stdout = capture((text) => {
@@ -555,7 +563,7 @@ const run = async ({
   const stderr = capture((text) => {
     channels.push(`stderr:${text}`);
     observe?.(text);
-  });
+  }, stderrShape);
   const runtime: ConnectionsRuntime = {
     stdout: stdout.stream,
     stderr: stderr.stream,
@@ -975,8 +983,13 @@ const terminalInput = (terminal: Terminal): ConnectionsInput => ({
 const runOnTerminal = async ({
   argv,
   env,
+  stderrShape,
   ...script
-}: TerminalScript & { readonly argv: readonly string[]; readonly env?: NodeJS.ProcessEnv }) => {
+}: TerminalScript & {
+  readonly argv: readonly string[];
+  readonly env?: NodeJS.ProcessEnv;
+  readonly stderrShape?: StderrShape;
+}) => {
   const terminal = new Terminal(script);
   const passphrases: string[] = [];
   const scene = world(enrollmentResponses(), terminalLogin(terminal, passphrases));
@@ -984,6 +997,7 @@ const runOnTerminal = async ({
     argv,
     scene,
     ...(env === undefined ? {} : { env }),
+    ...(stderrShape === undefined ? {} : { stderrShape }),
     input: terminalInput(terminal),
     observe: (text) => terminal.observe(text),
   });
@@ -1259,6 +1273,35 @@ describe('stendar connections settlement prompts at the terminal', () => {
     expect(result.stderr).toContain(`${confirmationPrompt}USD\n${keyPrompt}`);
     expect(result.scene.calls[2]?.input).toMatchObject({ confirmedSettlementAsset: 'USD' });
   });
+
+  it.each([
+    [
+      'stderr is piped or redirected',
+      { isTTY: false, rows: 24, columns: 80 },
+      'The settlement asset prompt is shown only on a terminal. Keep stderr on the terminal, not piped or redirected, or pass --settlement-asset USD, USDC, or detect.',
+    ],
+    [
+      'the terminal is too small for the prompt and its longest answer',
+      { isTTY: true, rows: 1, columns: 30 },
+      'The terminal is too small to show the settlement asset prompt with its longest answer. Make the terminal larger, or pass --settlement-asset USD, USDC, or detect.',
+    ],
+  ])(
+    'refuses the settlement prompt without showing it when %s, names --settlement-asset and not the terms, before any call',
+    async (_case, stderrShape, refusal) => {
+      const result = await runOnTerminal({
+        argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+        typed: [Buffer.from('passphrase\r')],
+        typedAtPrompt: new Map([[settlementPrompt, [Buffer.from('USDC\r')]]]),
+        stderrShape,
+      });
+
+      expect(result.exitCode).toBe(2);
+      expect(result.scene.calls).toEqual([]);
+      expect(result.stderr).not.toContain(settlementPrompt);
+      expect(result.stderr).toContain(`${refusal}\n`);
+      expect(result.stderr).not.toContain('terms');
+    },
+  );
 
   it('refuses a settlement answer longer than the prompt shows, before any call', async () => {
     const result = await settleAt(new Map([[settlementPrompt, [Buffer.from('detectx\r')]]]));
