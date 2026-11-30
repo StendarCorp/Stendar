@@ -178,7 +178,7 @@ export const passphraseChannel = (input: {
 };
 
 export type TerminalRuleClearance =
-  | { readonly kind: 'allowed'; readonly typedAhead: TypedAheadTreatment }
+  | { readonly kind: 'cleared'; readonly typedAhead: TypedAheadTreatment }
   | RejectedRead;
 
 export const terminalRuleClearance = (input: {
@@ -196,13 +196,13 @@ export const terminalRuleClearance = (input: {
       return rejected(loginPassphraseRefusals.terminalRequired);
     }
     const marked = aiClientMarkerSet(input.source.env);
-    const allowed: TerminalRuleClearance = {
-      kind: 'allowed',
+    const clearance: TerminalRuleClearance = {
+      kind: 'cleared',
       typedAhead: marked && input.channel.kind === 'terminal' ? 'discard' : 'keep',
     };
-    if (!input.confirmMarker || !marked) return allowed;
-    const clearance = yield* input.markerGate.confirm(input.source, input.channel);
-    return clearance.kind === 'rejected' ? clearance : allowed;
+    if (!input.confirmMarker || !marked) return clearance;
+    const confirmation = yield* input.markerGate.confirm(input.source, input.channel);
+    return confirmation.kind === 'rejected' ? confirmation : clearance;
   });
 
 export const readLoginPassphrase = (input: {
