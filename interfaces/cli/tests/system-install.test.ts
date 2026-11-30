@@ -61,6 +61,7 @@ import {
   type UnlockSourceChoice,
 } from '../src/integration/system-install.js';
 import { adviceWords } from './advised-commands.js';
+import { compileDiagnostics } from './type-probe.js';
 import { promptedTerminal } from './passphrase-terminal-harness.js';
 import { matching } from '../../../tests/matchers.js';
 
@@ -1402,6 +1403,26 @@ describe('sudo stendar setup --system once the setup ceremony finishes', () => {
     expect(daemon.child.exitCode).toBeNull();
     expect(setup.stderr()).toContain(`could not read the daemon run record ${record}`);
     expect(setup.stderr()).toContain('pgrep -u stendar -a');
+  });
+});
+
+const privateConstructor = 2673;
+
+const sealedKeyErrors = compileDiagnostics(
+  `import { SealedUnlockKey, storeUnlockKey, type SystemHost } from './system-install.js';
+declare const host: SystemHost;
+declare const key: Buffer;`,
+  {
+    published: `const stored = await storeUnlockKey(host, key);
+if (stored instanceof SealedUnlockKey) stored.discard();`,
+    minted: `new SealedUnlockKey('/etc/credstore.encrypted/stendar.unlock-key', Buffer.alloc(32)).discard();`,
+  },
+);
+
+describe('the removal of a sealed unlock key', () => {
+  it('compiles only on a key that storeUnlockKey published without replacing another', () => {
+    expect(sealedKeyErrors.published).toStrictEqual([]);
+    expect(sealedKeyErrors.minted.map(({ code }) => code)).toStrictEqual([privateConstructor]);
   });
 });
 

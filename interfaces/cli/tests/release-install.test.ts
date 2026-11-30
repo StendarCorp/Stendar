@@ -38,6 +38,7 @@ import {
   composedDaemonStartLockPath,
 } from '../src/integration/child-env.js';
 import { HeldProcessLock } from '../src/integration/process-lock.js';
+import { placeRelease, ReleaseChange } from '../src/integration/release-install.js';
 import { systemPaths, type SystemHost } from '../src/integration/system-install.js';
 import {
   runIntegrationArgv,
@@ -45,9 +46,9 @@ import {
   type SecretInputStream,
 } from '../src/integration/index.js';
 import { matching } from '../../../tests/matchers.js';
-import { compileErrors } from './type-probe.js';
+import { compileDiagnostics } from './type-probe.js';
 
-const changeErrors = compileErrors(
+const changeErrors = compileDiagnostics(
   `import { placeRelease, ReleaseChange, type DaemonScope, type ReleaseLayout } from './release-install.js';
 import type { HeldProcessLock } from './process-lock.js';
 declare const lock: HeldProcessLock;
@@ -59,7 +60,7 @@ declare const warn: (line: string) => void;`,
   placeRelease(change, '/unpacked', '/releases/0.1.0-beta.3');
 });`,
     minted: `placeRelease(new ReleaseChange(lock, layout), '/unpacked', '/releases/0.1.0-beta.3');`,
-    forged: `placeRelease({ layout: () => layout }, '/unpacked', '/releases/0.1.0-beta.3');`,
+    forged: `placeRelease({ requireOpen: () => undefined }, '/unpacked', '/releases/0.1.0-beta.3');`,
   },
 );
 
@@ -1448,11 +1449,54 @@ const daemonHolds = {
   },
 } as const;
 
+const privateConstructor = 2673;
+const notAssignable = 2345;
+
 describe('a change to the installed release', () => {
   it('compiles only with the evidence that the daemon guard hands its work', () => {
     expect(changeErrors.guarded).toStrictEqual([]);
-    expect(changeErrors.minted.join('\n')).toContain('private');
-    expect(changeErrors.forged.join('\n')).toContain('#lock');
+    expect(changeErrors.minted.map(({ code }) => code)).toStrictEqual([privateConstructor]);
+    expect(changeErrors.forged.map(({ code }) => code)).toStrictEqual([notAssignable]);
+  });
+
+  it('refuses to place a release through a change that the guarded work kept after the guard ended, and places nothing', async () => {
+    const { root, home } = workspace();
+    const paths = { ...layout(home), lock: path.join(home, '.stendar-install.lock') };
+    const source = unpackedRelease(root, 3);
+    const target = path.join(paths.releases, '0.1.0-beta.3');
+    const lock = await HeldProcessLock.acquire(paths.lock, {
+      label: 'test install lock',
+      holder: 'test',
+      held: () => new Error('held'),
+    });
+    try {
+      let kept: ReleaseChange | undefined;
+      const outcome = await ReleaseChange.whileDaemonQuiet(
+        {
+          lock,
+          layout: paths,
+          daemon: {
+            stateDirectory: path.join(home, 'state'),
+            socketPath: path.join(home, 'runtime.sock'),
+            host: host(),
+          },
+          warn: () => undefined,
+        },
+        (change) => {
+          kept = change;
+        },
+      );
+      if (kept === undefined) throw new Error('the guard ran no work');
+      const leaked = kept;
+
+      expect(outcome.kind).toBe('changed');
+      expect(() => {
+        placeRelease(leaked, source.root, target);
+      }).toThrow(`the release change in ${paths.data} ended`);
+      expect(existsSync(target)).toBe(false);
+    } finally {
+      await lock.release();
+    }
   });
 });
 

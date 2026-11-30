@@ -282,15 +282,14 @@ export class ReleaseChange {
     }
   }
 
-  layout(): ReleaseLayout {
+  requireOpen(): void {
     if (!this.#open) throw new TypeError(`the release change in ${this.#layout.data} ended`);
     this.#lock.requireFor(this.#layout.lock);
-    return this.#layout;
   }
 }
 
 export const replaceWithLink = (change: ReleaseChange, linkPath: string, target: string): void => {
-  change.layout();
+  change.requireOpen();
   const staged = uniqueSibling(linkPath, 'link');
   symlinkSync(target, staged);
   try {
@@ -302,7 +301,7 @@ export const replaceWithLink = (change: ReleaseChange, linkPath: string, target:
 };
 
 export const placeRelease = (change: ReleaseChange, source: string, target: string): void => {
-  change.layout();
+  change.requireOpen();
   const staged = uniqueSibling(target, 'install');
   try {
     cpSync(source, staged, { recursive: true, verbatimSymlinks: true, errorOnExist: true });
@@ -782,7 +781,7 @@ const moveAside = (
   change: ReleaseChange,
   present: readonly { readonly directory: SetAsideMove['directory']; readonly from: string }[],
 ): SetAsideOutcome => {
-  change.layout();
+  change.requireOpen();
   const moves = present.map((entry) => ({ ...entry, to: freeSibling(entry.from) }));
   const stateLast = [
     ...moves.filter(({ directory }) => directory !== 'state'),
@@ -1046,7 +1045,7 @@ const removeEmptyDirectory = (directory: string): void => {
 };
 
 export const removeInstalled = (change: ReleaseChange, entry: string): void => {
-  change.layout();
+  change.requireOpen();
   rmSync(entry, { recursive: true, force: true });
 };
 

@@ -1,10 +1,9 @@
-import { dirname, join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, relative } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { packageRoot, probeDirectory, probeProgram } from './type-probe.js';
 
-const packageRoot = fileURLToPath(new URL('../', import.meta.url));
-const probePath = join(packageRoot, 'src', 'integration', 'discarded-outcome-probe.ts');
+const probePath = join(probeDirectory, 'discarded-outcome-probe.ts');
 const probeSource = [
   "import { Effect } from 'effect';",
   "import { stopRecordedDaemon } from './daemon-launch.js';",
@@ -18,26 +17,22 @@ const probeSource = [
   "  const stopped = yield* stopRecordedDaemon({ stateDirectory: '/state' });",
   '  return stopped.kind;',
   '});',
+  'export const voided = async () => {',
+  "  void (await Effect.runPromise(stopRecordedDaemon({ stateDirectory: '/state' })));",
+  '};',
+  'export const asVoid = Effect.gen(function* () {',
+  "  yield* stopRecordedDaemon({ stateDirectory: '/state' }).pipe(Effect.asVoid);",
+  '});',
+  'export const ignored = Effect.gen(function* () {',
+  "  yield* Effect.ignore(stopRecordedDaemon({ stateDirectory: '/state' }));",
+  '});',
   '',
 ].join('\n');
 
-const program = (() => {
-  const configPath = join(packageRoot, 'tsconfig.json');
-  const config = ts.readConfigFile(configPath, ts.sys.readFile);
-  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, dirname(configPath));
-  const options = { ...parsed.options, noEmit: true };
-  const host = ts.createCompilerHost(options);
-  const getSourceFile = host.getSourceFile.bind(host);
-  const fileExists = host.fileExists.bind(host);
-  const readFile = host.readFile.bind(host);
-  host.getSourceFile = (fileName, languageVersion, onError, shouldCreate) =>
-    fileName === probePath
-      ? ts.createSourceFile(fileName, probeSource, languageVersion, true)
-      : getSourceFile(fileName, languageVersion, onError, shouldCreate);
-  host.fileExists = (fileName) => fileName === probePath || fileExists(fileName);
-  host.readFile = (fileName) => (fileName === probePath ? probeSource : readFile(fileName));
-  return ts.createProgram([...parsed.fileNames, probePath], options, host);
-})();
+const program = probeProgram({
+  probes: new Map([[probePath, probeSource]]),
+  withPackageSources: true,
+});
 const checker = program.getTypeChecker();
 
 const namesItsKind = (type: ts.Type): boolean =>
@@ -74,7 +69,7 @@ const droppedOutcomes = (sourceFile: ts.SourceFile): string[] => {
   return found;
 };
 
-const sourceFiles = program
+const cliSourceFiles = program
   .getSourceFiles()
   .filter(
     (sourceFile) =>
@@ -82,18 +77,18 @@ const sourceFiles = program
   );
 const probe = program.getSourceFile(probePath);
 const probeFindings = probe === undefined ? [] : droppedOutcomes(probe);
-const sourceFindings = sourceFiles.flatMap(droppedOutcomes);
+const cliFindings = cliSourceFiles.flatMap(droppedOutcomes);
 
-describe('a result that names its kind, such as a daemon stop outcome', () => {
-  it('is reported when a statement yields or awaits it and drops it, and not when the code reads it', () => {
+describe('a result that names its kind, such as a daemon stop outcome, in the CLI package source', () => {
+  it('is reported when a bare statement yields or awaits it and drops it, and not when the code reads it or drops it explicitly with void, Effect.asVoid or Effect.ignore', () => {
     expect(probeFindings).toEqual([
       "src/integration/discarded-outcome-probe.ts:4: yield* stopRecordedDaemon({ stateDirectory: '/state' })",
       "src/integration/discarded-outcome-probe.ts:7: await Effect.runPromise(stopRecordedDaemon({ stateDirectory: '/state' }))",
     ]);
   });
 
-  it('is never dropped by a statement in the CLI source, so every caller decides what each kind means', () => {
-    expect(sourceFiles.length).toBeGreaterThan(0);
-    expect(sourceFindings).toEqual([]);
+  it('is never dropped by a bare statement in interfaces/cli/src, so every CLI caller decides what each kind means', () => {
+    expect(cliSourceFiles.length).toBeGreaterThan(0);
+    expect(cliFindings).toEqual([]);
   });
 });
