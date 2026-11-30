@@ -90,6 +90,7 @@ const consentAtTerminal = (
     readonly unassigned?: boolean;
     readonly exitsByItself?: boolean;
     readonly leftoverAfterExit?: boolean;
+    readonly widensQuietWindow?: boolean;
     readonly stallAfter?: string;
     readonly marksResumed?: boolean;
     readonly stallBefore?: string;
@@ -119,6 +120,7 @@ const consentAtTerminal = (
     ...(input.stderrToFile === true ? { stderrToFile: true } : {}),
     ...(input.exitsByItself === true ? { terminalModeAfterExit: true } : {}),
     ...(input.leftoverAfterExit === true ? { leftoverAfterExit: true } : {}),
+    ...(input.widensQuietWindow === true ? { widensQuietWindow: true } : {}),
     ...(input.stallAfter === undefined && input.stallBefore === undefined
       ? {}
       : { holdsUntilReleased: true }),
@@ -365,6 +367,7 @@ const withLastAnswer = (
 });
 
 const pastEveryByteLimit = 'x'.repeat(100);
+const burstAfterEnterMilliseconds = 50;
 
 const typedPastLimitThenEnter = (
   site: ConsentSiteCase,
@@ -383,7 +386,11 @@ const typedPastLimitThenEnter = (
     }
     if (transcript.slice(shownAt + prompt.length).startsWith('x')) {
       typed = 'line-end';
-      type('TAIL\r');
+      type('TAIL\r', {
+        written: () => {
+          setTimeout(() => type('again\r'), burstAfterEnterMilliseconds);
+        },
+      });
     }
   };
 };
@@ -409,11 +416,12 @@ const consentRules: readonly ConsentRule[] = [
     },
   },
   {
-    rule: 'declines an answer typed past its byte limit only after the Enter that ends it, so none of that typing reaches the shell',
+    rule: 'declines an answer typed past its byte limit only after the Enter that ends it and the burst typed after that Enter, so none of that typing reaches the shell',
     timed: true,
     holds: async (site) => {
       const run = await consentAtTerminal(site, {
         leftoverAfterExit: true,
+        widensQuietWindow: true,
         onTranscript: typedPastLimitThenEnter(site),
       });
 

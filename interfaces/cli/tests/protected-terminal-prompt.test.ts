@@ -209,6 +209,39 @@ describe('a protected terminal secret read typed past its byte limit', () => {
       left: nothingUnread,
     });
   });
+
+  it('zeroes the chunk that took the passphrase past its byte limit before it waits for the Enter', async () => {
+    const terminal = new TypedTerminal([]);
+    const pastLimit = Buffer.from('p'.repeat(40));
+    let zeroedWhileWaiting: boolean | undefined;
+    onceTheCommandReads(terminal, () => {
+      onceTheCommandReads(terminal, () => {
+        zeroedWhileWaiting = pastLimit.every((byte) => byte === 0);
+        terminal.push(Buffer.from('tail\r'));
+      });
+      terminal.push(pastLimit);
+    });
+
+    const read = await Effect.runPromise(
+      readCommandSecret({
+        stdin: terminal,
+        stderr: written().stream,
+        stdinIsTTY: true,
+        secretFd: undefined,
+        login: true,
+        prompt: 'Login passphrase: ',
+        readFileDescriptor: () => {
+          throw new Error('this read uses the terminal');
+        },
+        readLimit: 16,
+      }),
+    );
+
+    expect({ read, zeroedWhileWaiting }).toEqual({
+      read: { kind: 'rejected', message: 'invalid-secret: too-long' },
+      zeroedWhileWaiting: true,
+    });
+  });
 });
 
 const typeAtEachPrompt = (input: {

@@ -48,7 +48,7 @@ import {
   streamedInputArgument,
   streamingStartsMarker,
   streamingStopsMarker,
-  widenQuietWindowWhenStreamed,
+  widenQuietWindowWhenAsked,
 } from './pty-driver.ts';
 
 harnessLoaded();
@@ -80,7 +80,7 @@ const consentSites = [
 type ConsentSite = (typeof consentSites)[number];
 
 const [siteArgument, reportPath, inputArgument] = process.argv.slice(2);
-widenQuietWindowWhenStreamed();
+widenQuietWindowWhenAsked();
 const site = consentSites.find((candidate) => candidate === siteArgument);
 if (site === undefined || reportPath === undefined) {
   throw new Error(`usage: consent-pty-harness.ts ${consentSites.join('|')} <report path>`);

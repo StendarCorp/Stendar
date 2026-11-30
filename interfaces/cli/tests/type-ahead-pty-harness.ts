@@ -11,7 +11,7 @@ import {
   streamedInputArgument,
   streamingStartsMarker,
   streamingStopsMarker,
-  widenQuietWindowWhenStreamed,
+  widenQuietWindowWhenAsked,
 } from './pty-driver.ts';
 
 harnessLoaded();
@@ -26,7 +26,7 @@ const prompts = [
   'policy-paged',
 ] as const;
 const [promptArgument, reportPath, inputArgument] = process.argv.slice(2);
-widenQuietWindowWhenStreamed();
+widenQuietWindowWhenAsked();
 
 const prompt = prompts.find((candidate) => candidate === promptArgument);
 if (prompt === undefined || reportPath === undefined) {

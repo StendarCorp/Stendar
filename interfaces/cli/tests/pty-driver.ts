@@ -93,10 +93,10 @@ export const harnessTerminalQuietMilliseconds = 500;
 
 export const releasedByVariable = 'STENDAR_HARNESS_RELEASED_BY';
 
-const streamedVariable = 'STENDAR_HARNESS_STREAMED';
+const wideQuietVariable = 'STENDAR_HARNESS_WIDE_QUIET';
 
-export const widenQuietWindowWhenStreamed = (): void => {
-  if (process.env[streamedVariable] !== undefined) {
+export const widenQuietWindowWhenAsked = (): void => {
+  if (process.env[wideQuietVariable] !== undefined) {
     widenTerminalQuietWindow(harnessTerminalQuietMilliseconds);
   }
 };
@@ -547,6 +547,7 @@ export const runHarnessAtTerminal = async (input: {
   readonly boundMilliseconds: number;
   readonly typedAhead?: string;
   readonly streamed?: StreamedInput;
+  readonly widensQuietWindow?: boolean;
   readonly stdinFrom?: StdinSource;
   readonly env?: Readonly<Record<string, string>>;
   readonly startSize?: TerminalSize;
@@ -599,7 +600,9 @@ export const runHarnessAtTerminal = async (input: {
           ...input.env,
           [loadedAtVariable]: loadedPath,
           ...(input.holdsUntilReleased === true ? { [releasedByVariable]: releasePath } : {}),
-          ...(input.streamed === undefined ? {} : { [streamedVariable]: '1' }),
+          ...(input.streamed === undefined && input.widensQuietWindow !== true
+            ? {}
+            : { [wideQuietVariable]: '1' }),
           PATH: process.env.PATH,
           SHELL: '/bin/sh',
           TERM: 'dumb',
