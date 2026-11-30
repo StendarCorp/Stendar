@@ -183,7 +183,9 @@ describe('a protected terminal secret read typed past its byte limit', () => {
   it('refuses the passphrase as too long only after the Enter that ends it, so none of that typing is left for the shell', async () => {
     const terminal = new TypedTerminal([]);
     onceTheCommandReads(terminal, () => {
-      onceTheCommandReads(terminal, () => terminal.push(Buffer.from('tail\r')));
+      onceTheCommandReads(terminal, () => {
+        terminal.push(Buffer.from('tail\r'));
+      });
       terminal.push(Buffer.from('p'.repeat(40)));
     });
 
