@@ -143,6 +143,7 @@ if (loginAtTerminal) {
       prompt: 'Login passphrase: ',
       readFileDescriptor: () => Buffer.alloc(0),
       readLimit: 8192,
+      typedAhead: 'keep',
     }),
   );
   if (login.kind !== 'secret') {

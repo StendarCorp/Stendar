@@ -77,6 +77,7 @@ const readAtTerminal = (stdin: SecretInputStream, stderr: Writable): Promise<Sec
         throw new Error('this read uses the terminal');
       },
       readLimit: 8192,
+      typedAhead: 'keep',
     }),
   );
 
@@ -352,6 +353,7 @@ describe('the protected terminal secret prompt when the terminal mode cannot be 
           throw new Error('this read uses the terminal');
         },
         readLimit: 8192,
+        typedAhead: 'keep',
       }),
     ).finally(tracking.stop);
 
@@ -375,6 +377,7 @@ describe('the protected terminal secret prompt when the terminal mode cannot be 
           throw new Error('this read uses the terminal');
         },
         readLimit: 8192,
+        typedAhead: 'keep',
       }),
     ).finally(tracking.stop);
 
@@ -424,6 +427,7 @@ describe('a protected terminal secret read that is interrupted', () => {
             throw new Error('this read uses the terminal');
           },
           readLimit: 8192,
+          typedAhead: 'keep',
         }),
       );
       await new Promise((resolve) => {
@@ -460,6 +464,7 @@ describe('a protected terminal secret read that is interrupted', () => {
             },
             readLimit: 8192,
             ...(terminalWait === undefined ? {} : { terminalWait }),
+            typedAhead: 'keep',
           }),
         );
         await new Promise((resolve) => {
@@ -508,6 +513,7 @@ describe('a protected terminal secret read that is interrupted', () => {
             },
             readLimit: 8192,
             ...(terminalWait === undefined ? {} : { terminalWait }),
+            typedAhead: 'keep',
           }),
         );
         await new Promise((resolve) => {
@@ -591,6 +597,7 @@ const readPiped = (
         throw new Error('this read uses stdin');
       },
       readLimit: options.readLimit ?? 8192,
+      typedAhead: 'keep',
     }),
   );
 

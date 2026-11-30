@@ -1662,7 +1662,7 @@ export const readCommandSecret = (input: {
   readonly terminalWait?: TerminalWait;
   readonly terminalRefusals?: TerminalRefusals;
   readonly inputRefusals?: InputRefusals;
-  readonly typedAhead?: TypedAheadTreatment;
+  readonly typedAhead: TypedAheadTreatment;
 }): Effect.Effect<SecretRead> =>
   Effect.gen(function* () {
     const newPassphrase = input.newPassphrase === true;
@@ -1699,7 +1699,7 @@ export const readCommandSecret = (input: {
         shownAs: { kind: 'hidden' },
         limit: input.readLimit + 1,
         wait: input.terminalWait,
-        typedAhead: input.typedAhead ?? 'keep',
+        typedAhead: input.typedAhead,
         refusals: input.terminalRefusals ?? secretOptionRefusals,
       });
       if (!Buffer.isBuffer(owned)) return owned;
