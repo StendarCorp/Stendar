@@ -33,7 +33,10 @@ import {
 } from '../../../control/tests/support/property-runs.js';
 import cliPackage from '../package.json' with { type: 'json' };
 import type { HostFacts } from '../src/integration/host-platform.js';
-import { acquireComposedDaemonStartLock } from '../src/integration/child-env.js';
+import {
+  acquireComposedDaemonStartLock,
+  composedDaemonStartLockPath,
+} from '../src/integration/child-env.js';
 import { HeldProcessLock } from '../src/integration/process-lock.js';
 import { systemPaths, type SystemHost } from '../src/integration/system-install.js';
 import {
@@ -41,6 +44,7 @@ import {
   type ReleaseStamp,
   type SecretInputStream,
 } from '../src/integration/index.js';
+import { matching } from '../../../tests/matchers.js';
 import { compileErrors } from './type-probe.js';
 
 const changeErrors = compileErrors(
@@ -1475,6 +1479,30 @@ describe('stendar install and uninstall while a daemon holds the kept state', ()
       } finally {
         await releaseHold();
       }
+    },
+  );
+
+  it.each(['install', 'uninstall'] as const)(
+    'refuses stendar %s, names the daemon start lock and says to repair it, and changes nothing, when that lock cannot be read',
+    async (command) => {
+      const { home, release, state, paths } = await installedHome();
+      removeLaunchers(paths);
+      const lock = composedDaemonStartLockPath(state);
+      writeFileSync(lock, 'not a lock\n');
+      const before = treeSnapshot(home);
+
+      const refused = await run([command], { env: baseEnv(home), release });
+
+      expect(refused.code).toBe(2);
+      expect(refused.result).toEqual({
+        kind: `${command}-refused`,
+        reason: 'start-lock-unavailable',
+        path: lock,
+        detail: matching.stringContaining('is not valid JSON'),
+      });
+      expect(refused.stderr).toContain(`could not take the daemon start lock ${lock}`);
+      expect(refused.stderr).toContain(`run stendar ${command} again`);
+      expect(treeSnapshot(home)).toEqual(before);
     },
   );
 });

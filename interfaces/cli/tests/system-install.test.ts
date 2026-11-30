@@ -430,10 +430,20 @@ describe('stendar install --system', () => {
     ).toBe(0);
     expect(
       (await run(['install', '--system'], { system, release: unpackedRelease(base, 3) })).result,
-    ).toEqual({ kind: 'system-install-refused', reason: 'upgrade-unavailable' });
+    ).toEqual({
+      kind: 'system-install-refused',
+      reason: 'upgrade-unavailable',
+      installed: '0.1.0-beta.2',
+      release: '0.1.0-beta.3',
+    });
     expect(
       (await run(['install', '--system'], { system, release: unpackedRelease(base, 1) })).result,
-    ).toEqual({ kind: 'system-install-refused', reason: 'older-version' });
+    ).toEqual({
+      kind: 'system-install-refused',
+      reason: 'older-version',
+      installed: '0.1.0-beta.2',
+      release: '0.1.0-beta.1',
+    });
   });
 });
 
@@ -466,11 +476,11 @@ const setupDaemonHolds = {
       );
       return async () => undefined;
     },
-    reason: 'daemon-running',
+    refusal: { reason: 'daemon-running', pid: setupDaemonPid },
   },
   'a setup holds the daemon start lock': {
     hold: (state: string) => acquireComposedDaemonStartLock(state),
-    reason: 'daemon-starting',
+    refusal: { reason: 'daemon-starting' },
   },
 } as const;
 
@@ -515,13 +525,75 @@ describe('stendar install --system and uninstall --system while the service or i
 
       expect(refused.result).toEqual({
         kind: `system-${command}-refused`,
-        reason: held.reason,
+        ...held.refusal,
       });
       expect(refused.stderr).toContain(`run sudo stendar ${command} --system again`);
       expect(treeOf(base)).toEqual(before);
     } finally {
       await releaseHold();
     }
+  });
+
+  it.each(['install', 'uninstall'] as const)(
+    'refuses %s --system, names the daemon start lock and changes nothing, when that lock cannot be read',
+    async (command) => {
+      const system = fakeSystem();
+      const base = path.dirname(system.paths.programDirectory);
+      await run(['install', '--system'], { system, release: unpackedRelease(base, 1) });
+      system.installed = true;
+      rmSync(path.join(system.paths.launcherDirectory, 'stendar'));
+      const lock = composedDaemonStartLockPath(system.paths.stateDirectory);
+      writeFileSync(lock, 'not a lock\n');
+      const before = treeOf(base);
+
+      const refused = await run([command, '--system'], {
+        system,
+        release: unpackedRelease(base, 1),
+      });
+
+      expect(refused.result).toEqual({
+        kind: `system-${command}-refused`,
+        reason: 'start-lock-unavailable',
+        path: lock,
+        detail: matching.stringContaining('is not valid JSON'),
+      });
+      expect(refused.stderr).toContain(`could not take the daemon start lock ${lock}`);
+      expect(refused.stderr).toContain(`run sudo stendar ${command} --system again`);
+      expect(treeOf(base)).toEqual(before);
+    },
+  );
+
+  it('installs, and warns that the daemon start lock stayed, when that lock cannot be released after the program files changed', async () => {
+    const system = fakeSystem();
+    const base = path.dirname(system.paths.programDirectory);
+    await run(['install', '--system'], { system, release: unpackedRelease(base, 1) });
+    rmSync(path.join(system.paths.launcherDirectory, 'stendar'));
+    const lock = composedDaemonStartLockPath(system.paths.stateDirectory);
+    const reloading: FakeSystem = {
+      ...system,
+      host: {
+        ...system.host,
+        run: async (command, args, input) => {
+          if ([command, ...args].join(' ') === 'systemctl daemon-reload' && existsSync(lock)) {
+            rmSync(lock);
+            mkdirSync(lock);
+          }
+          return system.host.run(command, args, input);
+        },
+      },
+    };
+
+    const installed = await run(['install', '--system'], {
+      system: reloading,
+      release: unpackedRelease(base, 1),
+    });
+
+    expect(installed.code).toBe(0);
+    expect(installed.result).toMatchObject({ kind: 'system-installed' });
+    expect(readlinkSync(path.join(system.paths.launcherDirectory, 'stendar'))).toBe(
+      path.join(system.paths.programDirectory, 'current', 'bin', 'stendar'),
+    );
+    expect(installed.stderr).toContain(`could not release the daemon start lock ${lock} (EISDIR)`);
   });
 });
 
@@ -542,12 +614,12 @@ const setUpByBuild = async (system: FakeSystem, beta: number) => {
 
 describe('stendar install --system over kept system state', () => {
   it.each([
-    ['is missing', (record: string) => rmSync(record), 'kept-data-unknown', true],
+    ['is missing', (record: string) => rmSync(record), 'kept-data-unknown', 'record'],
     [
       'cannot be read',
       (record: string) => writeFileSync(record, '{"release":3}\n'),
       'kept-data-unknown',
-      true,
+      'record',
     ],
     [
       'names an older build',
@@ -557,7 +629,7 @@ describe('stendar install --system over kept system state', () => {
           setupReleaseRecordText({ release: '0.1.0-beta.2', stateDirectory: state }),
         ),
       'upgrade-unavailable',
-      false,
+      { installed: '0.1.0-beta.2', release: '0.1.0-beta.3' },
     ],
     [
       'names a newer build',
@@ -567,7 +639,7 @@ describe('stendar install --system over kept system state', () => {
           setupReleaseRecordText({ release: '0.1.0-beta.4', stateDirectory: state }),
         ),
       'older-version',
-      false,
+      { installed: '0.1.0-beta.4', release: '0.1.0-beta.3' },
     ],
     [
       'describes another state directory',
@@ -577,11 +649,11 @@ describe('stendar install --system over kept system state', () => {
           setupReleaseRecordText({ release: '0.1.0-beta.3', stateDirectory: '/elsewhere/state' }),
         ),
       'kept-data-unknown',
-      true,
+      'record',
     ],
   ] as const)(
     'refuses when the setup release record %s, names the headless server guide, and changes nothing',
-    async (_problem, damage, reason, namesRecord) => {
+    async (_problem, damage, reason, fields) => {
       const system = fakeSystem();
       const { base, release, record } = await setUpByBuild(system, 3);
       damage(record, system.paths.stateDirectory);
@@ -593,7 +665,7 @@ describe('stendar install --system over kept system state', () => {
       expect(refused.result).toEqual({
         kind: 'system-install-refused',
         reason,
-        ...(namesRecord ? { path: record } : {}),
+        ...(fields === 'record' ? { path: record } : fields),
       });
       expect(refused.stderr).toContain(system.paths.stateDirectory);
       expect(refused.stderr).toContain('Move to a new build in the headless server guide');
@@ -619,6 +691,8 @@ describe('stendar install --system over kept system state', () => {
     expect(refused.result).toEqual({
       kind: 'system-install-refused',
       reason: 'upgrade-unavailable',
+      installed: '0.1.0-beta.2',
+      release: release.version,
     });
     expect(treeOf(base)).toEqual(before);
   });
