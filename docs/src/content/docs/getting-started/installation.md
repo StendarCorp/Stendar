@@ -171,9 +171,11 @@ The setting has a cost. Every WSL distribution, not only the one that runs Stend
 
 An alpha install is wiped, not upgraded. Each new alpha build is a fresh install with fresh data, because the alpha's stored formats can still change between builds. `stendar install` refuses to install a newer build over an older one, and it refuses an older build too. Install and uninstall each hold `~/.stendar-install.lock` while they work, so a second one started at the same time refuses with `in-progress` and changes nothing.
 
+When `stendar daemon start` fails with `migration_blocked` on the version you already installed, follow [Start over on the same version](#start-over-on-the-same-version) instead.
+
 To move to a new alpha build:
 
-1. Settle or cancel any open Coinbase orders, and wait for any action you started to finish. When the daemon cannot start, check the orders at Coinbase, because the new install starts with empty books and an empty audit log.
+1. Settle or cancel any open Coinbase orders, and wait for any action you started to finish.
 2. Stop the daemon and uninstall:
 
    ```sh
@@ -191,11 +193,28 @@ To move to a new alpha build:
 
    It refuses, and moves nothing, with `daemon-running` while the old daemon still runs, with `socket-in-use` while a process answers on the old state's socket, with `daemon-starting` while a `stendar daemon start` holds the old state, and with `daemon-record-unreadable` when it cannot read the old daemon's run record. It refuses with `set-aside-unsafe` when a directory to move is or holds your home directory, the program files, the unpacked release, or the other data directory, such as a config directory set inside the state directory. It follows links when it checks this. Move those directories by hand. It cannot be combined with `--system`.
 
-   When `stendar daemon start` fails with `migration_blocked` and the new build has the same release number as the old one, `--set-aside-old-data` moves nothing, because it treats that state as this build's own. Move the state and config directories aside yourself instead, for example by renaming each to a name that ends in `-old`, and keep them. The new build stays installed, so continue with step 4.
-
 4. Run setup again from [Quick start](/getting-started/). On the agent's own computer profile, whose state directory is `~/stendar/state`, run `stendar setup --profile agent-computer`, because the profile record moved with the config directory, and `stendar install` says so. Run `stendar mcp setup` again for each AI client, because the new install issues new credentials.
 
-The old directories hold the encrypted secret file and the agent credential files. When you set `STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE` to a path outside both directories, the secret file does not move, and `stendar install` says to move it aside too before setup. Move it aside yourself when you moved the directories by hand. When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them. A command that removes all local data after a typed confirmation, and in-place upgrades, come after the alpha.
+The old directories hold the encrypted secret file and the agent credential files. When you set `STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE` to a path outside both directories, the secret file does not move, and `stendar install` says to move it aside too before setup. When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them. A command that removes all local data after a typed confirmation, and in-place upgrades, come after the alpha.
+
+### Start over on the same version
+
+`stendar daemon start` fails with `migration_blocked` when the stored state does not match the tables this build expects. `stendar install --set-aside-old-data` moves nothing in this case, because the same version set up that state. Move the data aside yourself:
+
+1. Check your open orders at Coinbase, and settle or cancel them there. The daemon cannot start, and the new state starts with empty books and an empty audit log.
+2. Move the state and config directories aside. Each run gives both the same suffix with the current time, so a later run never lands on an earlier one:
+
+   ```sh
+   old=old-$(date -u +%Y%m%dT%H%M%SZ)
+   mv ~/.local/state/stendar ~/.local/state/stendar-"${old:?}" &&
+     mv ~/.config/stendar ~/.config/stendar-"${old:?}"
+   ```
+
+   Run the block as one paste. A move that fails stops the one after it. On the agent's own computer profile, the state directory is `~/stendar/state`, so move that one in place of `~/.local/state/stendar`. When you set the state or config directory variable, move the directories it names. When you set `STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE` to a path outside both directories, move that file aside too. Keep the old directories, because they hold the audit log and the encrypted secret file.
+
+3. Run setup again from [Quick start](/getting-started/). On the agent's own computer profile, run `stendar setup --profile agent-computer`, because the profile record moved with the config directory. Run `stendar mcp setup` again for each AI client, because the new install issues new credentials.
+
+When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them.
 
 ## Uninstall
 

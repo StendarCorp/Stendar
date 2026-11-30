@@ -382,7 +382,7 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     cause: 'migration_blocked',
     needsAction: true,
     step: secretStep(
-      'This build cannot open the state that a different build set up. Start over as "Move to a new alpha build" in the install guide says.',
+      'This build cannot open the stored state, because it does not match the tables this build expects. Start over with the steps under "Start over on the same version" on the Installation page.',
     ),
   }),
   hostRow({
