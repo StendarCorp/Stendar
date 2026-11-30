@@ -65,8 +65,7 @@ const dataEntryReads: readonly DataEntryRead[] = [
   {
     file: 'integration/curated-connections.ts',
     scope: 'protectedLine',
-    reads:
-      'the Coinbase API key name and the settlement asset, a choice read from one shared reader so a pasted block works (inventory row A15, out of class)',
+    reads: 'the Coinbase API key name and each line of the Coinbase EC private key',
     calledFrom: ['terminalAnswer', 'terminalPemLines'],
   },
   {
@@ -81,8 +80,8 @@ const dataEntryWrappers: readonly DataEntryRead[] = [
   {
     file: 'integration/curated-connections.ts',
     scope: 'terminalAnswer',
-    reads: 'the Coinbase API key name and the settlement asset through protectedLine',
-    calledFrom: ['promptedKeyName', 'promptedSettlement'],
+    reads: 'the Coinbase API key name through protectedLine',
+    calledFrom: ['promptedKeyName'],
   },
 ];
 

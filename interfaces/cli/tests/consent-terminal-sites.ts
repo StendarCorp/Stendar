@@ -14,6 +14,7 @@ const recoveryChoice = 'Create recovery codes? [create/decline] ';
 const unlockStrengthChoice = 'Use this unlock passphrase anyway? [accept/decline] ';
 const weakUnlockPassphrase = 'unlock-'.padEnd(14, 'x');
 const attendanceChoice = '[watched/unattended] (Enter for unattended) ';
+const settlementChoice = 'Settlement asset for USD markets (USD, USDC, or detect) [detect]: ';
 
 export type Size = TerminalSize;
 
@@ -169,6 +170,14 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
     consented: ['authority.control-change.create'],
     shortTerminal: { rows: 1, columns: 40 },
     echoTerminal: { rows: 2, columns: 80 },
+  },
+  {
+    site: 'coinbase-settlement',
+    row: 'A15',
+    answers: [{ after: settlementChoice, type: 'USDC\r' }],
+    consented: ['connections.enrollment-request.create'],
+    shortTerminal: { rows: 1, columns: 40 },
+    echoTerminal: { rows: 1, columns: 72 },
   },
   {
     site: 'proposal-approve',

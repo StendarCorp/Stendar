@@ -73,6 +73,7 @@ const consentSites = [
   'proposal-approve',
   'mcp-setup-attendance',
   'proposal-review',
+  'coinbase-settlement',
 ] as const;
 
 type ConsentSite = (typeof consentSites)[number];
@@ -92,6 +93,9 @@ const botTokenFd = 7;
 const actionId = `act_${'c'.repeat(32)}`;
 const planDigest = 'b'.repeat(64);
 const issuedCredentialId = `ncr_${'1'.repeat(32)}`;
+const enrollmentRequestId = `cer_${'e'.repeat(32)}`;
+const enrollmentClaimId = `ccl_${'f'.repeat(32)}`;
+const coinbaseKeyFd = 9;
 
 const decisionMaterial: DecisionMaterial = {
   revision: 'decision-material.v1',
@@ -381,6 +385,15 @@ const answers = (operationId: string): unknown => {
       return { kind: 'cancelled', channelId, version: 3 };
     case 'messaging.channel.decision-settings.change':
       return { kind: 'changed', channelId, version: 4 };
+    case 'connections.enrollment-request.create':
+      return { kind: 'accepted', request: { requestId: enrollmentRequestId } };
+    case 'connections.enrollment-request.claim':
+      return {
+        kind: 'accepted',
+        claim: { claimId: enrollmentClaimId, requestId: enrollmentRequestId },
+      };
+    case 'connections.enrollment-request.fulfill':
+      return { kind: 'accepted', connection: { warnings: [] }, riskNotice: false };
     default:
       throw new Error(`unexpected operation ${operationId}`);
   }
@@ -492,6 +505,16 @@ const curatedRuntime = {
     stdin: process.stdin,
     stdinIsTTY: process.stdin.isTTY === true,
     readFileDescriptor: () => Buffer.alloc(0),
+  },
+};
+
+const coinbaseRuntime = {
+  ...curatedRuntime,
+  env: {},
+  input: {
+    ...curatedRuntime.input,
+    readFileDescriptor: ({ fd }: { readonly fd: number }) =>
+      fd === coinbaseKeyFd ? Buffer.from('synthetic coinbase key\n') : Buffer.alloc(0),
   },
 };
 
@@ -725,6 +748,23 @@ const exitCodeOf = (current: ConsentSite): Promise<number> => {
       );
     case 'proposal-review':
       return executeCuratedCommand({ kind: 'proposals-review' }, curatedRuntime);
+    case 'coinbase-settlement':
+      return executeCuratedCommand(
+        {
+          kind: 'connections-add',
+          label: undefined,
+          rail: 'live_rail',
+          key: {
+            keyName: 'organizations/org-1/apiKeys/key-1',
+            settlement: undefined,
+            acceptWithdrawalRisk: false,
+            keyFd: coinbaseKeyFd,
+            loginFromDescriptor: false,
+            inputArguments: [],
+          },
+        },
+        coinbaseRuntime,
+      );
     case 'capability-controls-accept':
     case 'credential-issue':
     case 'credential-scopes':

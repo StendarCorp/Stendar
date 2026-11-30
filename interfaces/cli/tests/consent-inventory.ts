@@ -294,6 +294,16 @@ export const consentSites: readonly ConsentSite[] = [
     ],
   },
   {
+    site: 'coinbase-settlement',
+    row: 'A15',
+    asks: 'the settlement asset for USD markets, and its confirmation, that connections add coinbase and connections fulfill ask at the terminal',
+    route: [
+      { file: 'integration/curated-connections.ts', scope: 'answersFor' },
+      { file: 'integration/curated-connections.ts', scope: 'promptedSettlement' },
+      { file: 'integration/curated-connections.ts', scope: 'settlementAnswer' },
+    ],
+  },
+  {
     site: 'proposal-review',
     row: 'A16',
     asks: 'proposals review, once for each waiting proposal',
