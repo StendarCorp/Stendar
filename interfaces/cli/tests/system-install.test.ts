@@ -1181,7 +1181,7 @@ it('stores nothing when systemd-creds cannot seal the unlock key', async () => {
   const system = installedSystem();
   const host: SystemHost = { ...system.host, run: async () => ({ code: 1, stdout: '' }) };
 
-  expect(await storeUnlockKey(host, Buffer.from('fixture-key'))).toBe(false);
+  expect(await storeUnlockKey(host, Buffer.from('fixture-key'))).toBe('unsealed');
   expect(
     existsSync(path.join(system.paths.encryptedCredentialDirectory, 'stendar.unlock-key')),
   ).toBe(false);
@@ -1442,6 +1442,29 @@ describe('the unlock key that a system setup seals', () => {
     } finally {
       await lock.release();
     }
+  });
+
+  it('is removed again, and the setup warns that the system lock stayed, when that lock cannot be released after a setup that made no custody', async () => {
+    const system = installedSystem();
+    const { runtime, stderr } = systemSetupRuntime(system);
+    const lock = path.join(system.paths.programDirectory, '.install.lock');
+
+    const code = await Effect.runPromise(
+      executeSystemSetup(
+        runtime,
+        () =>
+          Effect.sync(() => {
+            rmSync(lock);
+            mkdirSync(lock);
+            return integrationExitCodes.rejection;
+          }),
+        unattended,
+      ),
+    );
+
+    expect(code).toBe(integrationExitCodes.rejection);
+    expect(existsSync(sealedKey(system))).toBe(false);
+    expect(stderr()).toContain(`could not release the system service lock ${lock} (EISDIR)`);
   });
 
   it('is kept, with the refusal naming it, and no staged key is left, when another key reached the sealed key path while this setup sealed its own', async () => {

@@ -674,6 +674,9 @@ export interface StopStartLockReleaseFailed extends StartLockReleaseFailed {
 
 export type StopDaemonResult = HeldStopResult | StopStartLockReleaseFailed;
 
+export const stopOutcomeOf = (result: StopDaemonResult): HeldStopResult =>
+  result.kind === 'start-lock-release-failed' ? result.stop : result;
+
 export interface StopDaemonDependencies {
   readonly bootIdentity: () => HostBootIdentity;
   readonly readStartTimeTicks: (pid: number) => string | undefined;

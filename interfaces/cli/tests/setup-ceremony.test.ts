@@ -2536,6 +2536,7 @@ describe('setup and login ceremonies', () => {
 
   it('asks for the unlock source on a system install, and takes Enter as unattended start with a sealed key', async () => {
     const root = mkdtempSync(join(tmpdir(), 'stendar-setup-unlock-source-'));
+    mkdirSync(join(root, 'opt', 'stendar'), { recursive: true });
     const sealed: { readonly args: readonly string[]; readonly key: string }[] = [];
     const systemHost: NonNullable<IntegrationRuntime['systemHost']> = {
       installed: () => true,
@@ -2545,6 +2546,7 @@ describe('setup and login ceremonies', () => {
       glibc: true,
       paths: {
         ...systemPaths,
+        programDirectory: join(root, 'opt', 'stendar'),
         configDirectory: join(root, 'config'),
         encryptedCredentialDirectory: join(root, 'credstore.encrypted'),
       },

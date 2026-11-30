@@ -1,13 +1,14 @@
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
   lchownSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   readdirSync,
-  renameSync,
+  readFileSync,
   rmSync,
 } from 'node:fs';
 import path from 'node:path';
@@ -32,8 +33,10 @@ import { composedDaemonStartLockPath } from './child-env.js';
 import { localWork, LocalWorkFailed, type LocalWorkError } from './local-work.js';
 import {
   daemonExitWaitMs,
+  errnoSuffix,
   resolveBuiltDaemonEntry,
   spawnEnrollmentDaemonAs,
+  stopOutcomeOf,
   stopRecordedDaemon,
   waitForServiceStart,
   type DaemonAccount,
@@ -789,7 +792,51 @@ const newUnlockKey = (): Buffer => {
 
 const unlockKeyName = `--name=${SYSTEM_INSTALLATION.unlockKeyCredential}`;
 
-export const storeUnlockKey = async (host: SystemHost, key: Buffer): Promise<boolean> => {
+const sealedDigest = (sealed: string): Buffer =>
+  createHash('sha256').update(readFileSync(sealed)).digest();
+
+export class SealedUnlockKey {
+  readonly #path: string;
+  readonly #digest: Buffer;
+
+  private constructor(sealedPath: string, digest: Buffer) {
+    this.#path = sealedPath;
+    this.#digest = digest;
+  }
+
+  static publish(staged: string, target: string): SealedUnlockKey | 'occupied' {
+    try {
+      const digest = sealedDigest(staged);
+      try {
+        linkSync(staged, target);
+      } catch (cause) {
+        if (cause instanceof Error && 'code' in cause && cause.code === 'EEXIST') {
+          return 'occupied';
+        }
+        throw cause;
+      }
+      return new SealedUnlockKey(target, digest);
+    } finally {
+      rmSync(staged, { force: true });
+    }
+  }
+
+  discard(): void {
+    let current: Buffer;
+    try {
+      current = sealedDigest(this.#path);
+    } catch (cause) {
+      if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') return;
+      throw cause;
+    }
+    if (current.equals(this.#digest)) rmSync(this.#path, { force: true });
+  }
+}
+
+export const storeUnlockKey = async (
+  host: SystemHost,
+  key: Buffer,
+): Promise<SealedUnlockKey | 'occupied' | 'unsealed'> => {
   const directory = host.paths.encryptedCredentialDirectory;
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   chmodSync(directory, 0o700);
@@ -803,11 +850,10 @@ export const storeUnlockKey = async (host: SystemHost, key: Buffer): Promise<boo
   );
   if (outcome.code !== 0 || !existsSync(staged)) {
     rmSync(staged, { force: true });
-    return false;
+    return 'unsealed';
   }
   chmodSync(staged, 0o600);
-  renameSync(staged, target);
-  return true;
+  return SealedUnlockKey.publish(staged, target);
 };
 
 const readUnlockKey = async (host: SystemHost): Promise<Buffer | undefined> => {
@@ -1055,7 +1101,11 @@ export const runSystemDaemonStop = async (runtime: IntegrationRuntime): Promise<
 };
 
 type UnlockPlan =
-  | { readonly source: 'unattended'; readonly key: Buffer; readonly sealed: 'earlier' | 'now' }
+  | {
+      readonly source: 'unattended';
+      readonly key: Buffer;
+      readonly sealed: 'earlier' | SealedUnlockKey;
+    }
   | { readonly source: 'passphrase' };
 
 export interface UnlockSourceChoice {
@@ -1093,9 +1143,9 @@ const sealedUnlockKey = (
     const sealed = yield* localWork('Sealing the unlock key', () => storeUnlockKey(host, key)).pipe(
       Effect.onError(() => Effect.sync(() => key.fill(0))),
     );
-    if (sealed) return { source: 'unattended', key, sealed: 'now' };
+    if (sealed instanceof SealedUnlockKey) return { source: 'unattended', key, sealed };
     key.fill(0);
-    return keyUnavailable;
+    return sealed === 'occupied' ? unclaimedUnlockKey(host.paths, 'unattended') : keyUnavailable;
   });
 
 const unclaimedUnlockKey = (
@@ -1153,38 +1203,44 @@ const setupAgain = 'run sudo stendar setup --system again';
 
 const serviceNotTurnedOn = 'so setup did not enable or start the service';
 
-const unstoppedSetupDaemon = (stateDirectory: string, stop: HeldStopResult): string | undefined => {
-  switch (stop.kind) {
+const unstoppedSetupDaemon = (
+  stop: { readonly stateDirectory: string; readonly waitMilliseconds: number },
+  found: HeldStopResult,
+): string | undefined => {
+  const { stateDirectory } = stop;
+  switch (found.kind) {
     case 'stopped':
     case 'not-running':
       return undefined;
     case 'exit-timeout': {
-      const pid = String(stop.pid);
-      return `Setup finished, but the daemon it started, process ${pid}, still ran ${String(daemonExitWaitMs / 1000)} seconds after SIGTERM, ${serviceNotTurnedOn}. Wait for process ${pid} to exit, or stop it with sudo kill ${pid}, then ${setupAgain}.`;
+      const pid = String(found.pid);
+      return `Setup finished, but the daemon it started, process ${pid}, still ran ${String(stop.waitMilliseconds / 1000)} seconds after SIGTERM, ${serviceNotTurnedOn}. Wait for process ${pid} to exit, or stop it with sudo kill ${pid}, then ${setupAgain}.`;
     }
     case 'record-unreadable':
-      return `Setup finished, but it could not read the daemon run record ${daemonRunRecordPath(stateDirectory)} and cannot tell whether the daemon it started still runs, ${serviceNotTurnedOn}. Stop the stendar daemon that runs on ${stateDirectory}, move the run record aside, then ${setupAgain}.`;
+      return `Setup finished, but it could not read the daemon run record ${daemonRunRecordPath(stateDirectory)} and cannot tell whether the daemon it started still runs, ${serviceNotTurnedOn}. ${stopServiceAccountDaemon}, move the run record aside, then ${setupAgain}.`;
     case 'start-lock-unavailable':
-      return `Setup finished, but it could not take the daemon start lock ${composedDaemonStartLockPath(stateDirectory)} to stop the daemon it started (${stop.detail}), ${serviceNotTurnedOn}. Repair the lock file, then ${setupAgain}.`;
+      return `Setup finished, but it could not take the daemon start lock ${composedDaemonStartLockPath(stateDirectory)} to stop the daemon it started (${found.detail}), ${serviceNotTurnedOn}. ${stopServiceAccountDaemon}, repair or remove the lock file, then ${setupAgain}.`;
     case 'unavailable':
-      return `Setup finished, but it could not stop the daemon it started (${stop.detail}), ${serviceNotTurnedOn}. Resolve that, then ${setupAgain}.`;
+      return `Setup finished, but it could not stop the daemon it started (${found.detail}), ${serviceNotTurnedOn}. Resolve that, then ${setupAgain}.`;
     default:
-      return stop satisfies never;
+      return found satisfies never;
   }
 };
 
 const setupDaemonStopRefusal = (
-  stateDirectory: string,
+  stop: { readonly stateDirectory: string; readonly waitMilliseconds: number },
   result: StopDaemonResult,
 ): string | undefined =>
-  result.kind === 'start-lock-release-failed'
-    ? (unstoppedSetupDaemon(stateDirectory, result.stop) ??
-      `The daemon that setup started no longer runs, but setup could not release the daemon start lock ${composedDaemonStartLockPath(stateDirectory)} (${result.error}), ${serviceNotTurnedOn}. Once this command has exited, ${setupAgain}.`)
-    : unstoppedSetupDaemon(stateDirectory, result);
+  unstoppedSetupDaemon(stop, stopOutcomeOf(result)) ??
+  (result.kind === 'start-lock-release-failed'
+    ? `The daemon that setup started no longer runs, but setup could not release the daemon start lock ${composedDaemonStartLockPath(stop.stateDirectory)} (${result.error}), ${serviceNotTurnedOn}. Once this command has exited, ${setupAgain}.`
+    : undefined);
+
+type RunSetup = (runtime: IntegrationRuntime) => Effect.Effect<number, unknown>;
 
 export const executeSystemSetup = (
   runtime: IntegrationRuntime,
-  runSetup: (runtime: IntegrationRuntime) => Effect.Effect<number, unknown>,
+  runSetup: RunSetup,
   choice: UnlockSourceChoice,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
@@ -1199,13 +1255,49 @@ export const executeSystemSetup = (
     const accounts = yield* localWork('Looking up the service accounts', () =>
       lookupAccounts(host),
     );
-    if (accounts === undefined || accounts.serviceUid === 0) {
+    if (
+      accounts === undefined ||
+      accounts.serviceUid === 0 ||
+      !existsSync(host.paths.programDirectory)
+    ) {
       refuseSystem(runtime, 'setup', {
         reason: 'account-unusable',
         message: 'Run sudo stendar install --system before sudo stendar setup --system.',
       });
       return integrationExitCodes.rejection;
     }
+    return yield* Effect.acquireUseRelease(
+      localWork('Taking the system service lock', () =>
+        holdSystemLock(runtime, 'setup', systemReleaseLayout(host.paths)),
+      ),
+      (lock) =>
+        lock === undefined
+          ? Effect.succeed(integrationExitCodes.rejection)
+          : setupUnderSystemLock({ runtime, host, accounts, runSetup, choice }),
+      (lock) => (lock === undefined ? Effect.void : releasingSystemLock(runtime, lock)),
+    );
+  });
+
+const releasingSystemLock = (runtime: IntegrationRuntime, lock: HeldProcessLock) =>
+  Effect.tryPromise({ try: () => lock.release(), catch: (cause) => cause }).pipe(
+    Effect.catch((cause) =>
+      Effect.sync(() => {
+        runtime.stderr.write(
+          `Stendar could not release the system service lock ${lock.path}${errnoSuffix(cause)}. The next sudo stendar command takes it over once this command has exited.\n`,
+        );
+      }),
+    ),
+  );
+
+const setupUnderSystemLock = (input: {
+  readonly runtime: IntegrationRuntime;
+  readonly host: SystemHost;
+  readonly accounts: ServiceAccounts;
+  readonly runSetup: RunSetup;
+  readonly choice: UnlockSourceChoice;
+}): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const { runtime, host, accounts, runSetup, choice } = input;
     const plan = yield* prepareSetupUnlock(host, choice);
     if (!('source' in plan)) {
       if ('reason' in plan) refuseSystem(runtime, 'setup', plan);
@@ -1237,10 +1329,11 @@ export const executeSystemSetup = (
       });
       const passphrase = captured;
       if (code !== integrationExitCodes.success || passphrase === undefined) return code;
-      const stopRefusal = setupDaemonStopRefusal(
-        host.paths.stateDirectory,
-        yield* stopRecordedDaemon({ stateDirectory: host.paths.stateDirectory }),
-      );
+      const stop = {
+        stateDirectory: host.paths.stateDirectory,
+        waitMilliseconds: runtime.setupDaemonExitWaitMs ?? daemonExitWaitMs,
+      };
+      const stopRefusal = setupDaemonStopRefusal(stop, yield* stopRecordedDaemon(stop));
       if (stopRefusal !== undefined) {
         runtime.stderr.write(`${stopRefusal}\n`);
         runtime.setExitCode(integrationExitCodes.protocolError);
@@ -1274,10 +1367,10 @@ export const executeSystemSetup = (
           unattendedKey?.fill(0);
           if (
             plan.source === 'unattended' &&
-            plan.sealed === 'now' &&
+            plan.sealed !== 'earlier' &&
             !existsSync(custodyRecordPath(host.paths.configDirectory))
           ) {
-            rmSync(unlockKeyPath(host.paths), { force: true });
+            plan.sealed.discard();
           }
         }),
       ),
