@@ -313,6 +313,24 @@ export const readMaximumStandingAuthorizationSequence = (
   return maximum;
 };
 
+export const activeStandingAuthorizationsWithDocument = (
+  context: TransactionContext,
+  input: {
+    readonly access: StandingAuthorizationPersistenceAccess;
+    readonly document: StandingAuthorizationDocument;
+    readonly now: number;
+  },
+): readonly StandingAuthorizationId[] =>
+  input.access
+    .queryRows(
+      context,
+      `SELECT ${grantColumns} FROM ${grantsTable} WHERE status = 'active' AND document_digest = ? ORDER BY sequence`,
+      [canonicalJsonSha256(input.document)],
+    )
+    .map(grantFromRow)
+    .filter((grant) => !expiredAt(grant.document, input.now))
+    .map((grant) => grant.id);
+
 export const applyAcceptedStandingAuthorization = (
   context: TransactionContext,
   input: {
@@ -330,7 +348,14 @@ export const applyAcceptedStandingAuthorization = (
 ): void => {
   const { access, request } = input;
   const document = request.proposal.document;
-  if (document.workspaceId !== request.workspaceId) {
+  if (
+    document.workspaceId !== request.workspaceId ||
+    activeStandingAuthorizationsWithDocument(context, {
+      access,
+      document,
+      now: Date.parse(input.recordedAt),
+    }).length > 0
+  ) {
     throw new ControlChangeAcceptanceRejected();
   }
   const id = standingAuthorizationId(`sta_${randomBytes(16).toString('hex')}`);

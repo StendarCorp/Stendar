@@ -965,6 +965,23 @@ export const activeRestrictionsForAction = (
   );
 };
 
+export const activeEmergencyGrantsWithTerms = (
+  context: TransactionContext,
+  input: {
+    readonly access: EmergencyPersistenceAccess;
+    readonly holderHumanId: string;
+    readonly capability: EmergencyCapability;
+    readonly scope: EmergencyScope;
+  },
+): readonly EmergencyGrantId[] =>
+  input.access
+    .queryRows(
+      context,
+      `SELECT ${grantColumns} FROM ${grantsTable} WHERE holder_human_id = ? AND capability = ? AND scope_key = ? AND status = 'active' ORDER BY rowid`,
+      [input.holderHumanId, input.capability, emergencyScopeKey(input.scope)],
+    )
+    .map((row) => grantFromRow(row).id);
+
 export const applyAcceptedEmergencyAuthority = (
   context: TransactionContext,
   input: {
@@ -980,6 +997,16 @@ export const applyAcceptedEmergencyAuthority = (
   const { request } = input;
   if (request.requester.kind !== 'human') throw new EmergencyAuthorityGrantRejected();
   const { capability, scope } = request.proposal;
+  if (
+    activeEmergencyGrantsWithTerms(context, {
+      access: input.access,
+      holderHumanId: request.requester.id,
+      capability,
+      scope,
+    }).length > 0
+  ) {
+    throw new EmergencyAuthorityGrantRejected();
+  }
   const id = emergencyGrantId(`emg_${randomBytes(16).toString('hex')}`);
   const scopeKey = emergencyScopeKey(scope);
   input.access.execute(

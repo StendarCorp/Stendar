@@ -739,9 +739,22 @@ describe('standing authorization creation through control-change acceptance', ()
         kind: 'action_stale',
         request: matching.objectContaining({ id: second.id, state: 'pending' }),
       });
-      expect((await grantRows(harness)).map((row) => row.accepted_request_id)).toEqual([
-        first.id,
-      ]);
+      expect((await grantRows(harness)).map((row) => row.accepted_request_id)).toEqual([first.id]);
+    });
+  });
+
+  it('accepts a request whose document matches only a revoked or an expired standing authorization', async () => {
+    await withDatabase(async (harness) => {
+      const standing = document();
+      const expiring = document({ expiry: { kind: 'at', expiresAt: iso(start) } });
+      const revoked = await createGrant(harness, standing);
+      await revoke(harness, revoked, 1);
+      const expired = await createGrant(harness, expiring);
+
+      const renewed = await createGrant(harness, standing);
+      const repeated = await createGrant(harness, expiring);
+
+      expect(new Set([revoked, expired, renewed, repeated]).size).toBe(4);
     });
   });
 
@@ -1218,7 +1231,8 @@ describe('standing authorization listing', () => {
       const active = await createGrant(harness, standing);
       const expiring = document({ expiry: { kind: 'at', expiresAt: iso(start) } });
       const expired = await createGrant(harness, expiring);
-      const revoked = await createGrant(harness, standing);
+      const revokedStanding = document({ perActionNotional: { kind: 'bounded', amount: '50' } });
+      const revoked = await createGrant(harness, revokedStanding);
       await revoke(harness, revoked, 1);
       await reserveForGrant(harness, actionA, active, standing, '6');
 
@@ -1240,7 +1254,7 @@ describe('standing authorization listing', () => {
           sequence: 3,
           version: 2,
           status: 'revoked',
-          document: standing,
+          document: revokedStanding,
           remaining: {
             notional: { kind: 'bounded', amount: '10' },
             count: { kind: 'bounded', count: 5 },
