@@ -118,6 +118,10 @@ const typedConfirmation = (terminal: ControllingTerminal): Effect.Effect<MarkerC
       refusals: {
         unavailable: loginPassphraseRefusals.confirmationUnavailable,
         unreadable: loginPassphraseRefusals.confirmationUnavailable,
+        outputNotTerminal:
+          'The confirmation prompt is shown only on a terminal. Keep stderr on the terminal, not piped or redirected, and run the command again.',
+        tooSmall:
+          'The terminal is too small to show the confirmation prompt with its answer. Make the terminal larger and run the command again.',
       },
     }),
     (typed): MarkerConfirmation => {

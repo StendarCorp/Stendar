@@ -108,11 +108,12 @@ import {
 import { releaseSourceOf, shippedLicenseLine } from './release-install.js';
 import {
   askConsent,
-  askProtectedLine,
+  askProtectedChoice,
   consentRefusalText,
   oneScreen,
   phraseStep,
   type ConsentOutcome,
+  type PromptRefusals,
 } from './consent-prompt.js';
 import {
   agentComputerApprovalNotice,
@@ -235,6 +236,14 @@ const readPassphrase = (input: {
 
 const choiceByteLimit = 64;
 
+const choiceRefusals: PromptRefusals = {
+  ...terminalRuleRefusals,
+  outputNotTerminal:
+    'The prompt is shown only on a terminal. Keep stderr on the terminal, not piped or redirected, and run the command again.',
+  tooSmall:
+    'The terminal is too small to show the prompt with its longest answer. Make the terminal larger and run the command again.',
+};
+
 export const readChoice = <T extends string>(
   runtime: Pick<IntegrationRuntime, 'stdin' | 'stderr'>,
   prompt: string,
@@ -242,21 +251,16 @@ export const readChoice = <T extends string>(
   preselected?: T,
 ): Effect.Effect<T | { readonly message: string }> =>
   Effect.gen(function* () {
-    const typed = yield* askProtectedLine({
+    const answer = yield* askProtectedChoice({
       stream: runtime.stdin,
       output: runtime.stderr,
       prompt,
-      echo: allowed.reduce(
-        (longest, option) => (option.length > longest.length ? option : longest),
-        '',
-      ),
+      choices: allowed,
       limit: choiceByteLimit,
       wait: terminalWait,
-      refusals: terminalRuleRefusals,
+      refusals: choiceRefusals,
     });
-    if (!Buffer.isBuffer(typed)) return { message: typed.message };
-    const answer = typed.toString('utf8').trim();
-    typed.fill(0);
+    if (typeof answer !== 'string') return { message: answer.message };
     if (answer.length === 0 && preselected !== undefined) return preselected;
     return choice(answer, allowed) ?? { message: `Choose one of ${allowed.join(' or ')}.` };
   });

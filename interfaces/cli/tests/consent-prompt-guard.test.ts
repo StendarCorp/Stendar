@@ -22,7 +22,7 @@ const answerReads = new Set([
   'question',
 ]);
 
-const helperEntryPoints = new Set(['askConsent', 'askProtectedLine']);
+const helperEntryPoints = new Set(['askConsent', 'askProtectedLine', 'askProtectedChoice']);
 
 interface DataEntryRead {
   readonly file: string;

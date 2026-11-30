@@ -19,9 +19,8 @@ import {
   type ProtectedLineResult,
   withProtectedTerminalPrompt,
   type SecretInputStream,
-  type TerminalRefusals,
 } from './secret-input.js';
-import { askProtectedLine } from './consent-prompt.js';
+import { askProtectedChoice, type PromptRefusals } from './consent-prompt.js';
 import {
   changeState,
   containsSecretField,
@@ -671,37 +670,29 @@ const promptedKeyName = (
     return { message: 'A key name is required.' };
   });
 
-const settlementRefusals: TerminalRefusals = {
+const settlementRefusals: PromptRefusals = {
   unavailable: 'A protected terminal is required. Pass --settlement-asset USD, USDC, or detect.',
   unreadable: 'The terminal input could not be read. Pass --settlement-asset USD, USDC, or detect.',
+  outputNotTerminal:
+    'The settlement asset prompt is shown only on a terminal. Keep stderr on the terminal, not piped or redirected, or pass --settlement-asset USD, USDC, or detect.',
+  tooSmall:
+    'The terminal is too small to show the settlement asset prompt with its longest answer. Make the terminal larger, or pass --settlement-asset USD, USDC, or detect.',
 };
-
-const longestSettlementChoice = settlementChoices.reduce((longest, choice) =>
-  choice.length > longest.length ? choice : longest,
-);
 
 const settlementAnswer = (
   runtime: CuratedRuntime,
   stdin: SecretInputStream,
   prompt: string,
 ): Effect.Effect<string | { readonly message: string }> =>
-  Effect.map(
-    askProtectedLine({
-      stream: stdin,
-      output: runtime.stderr,
-      prompt,
-      echo: longestSettlementChoice,
-      limit: settlementByteLimit,
-      wait: undefined,
-      refusals: settlementRefusals,
-    }),
-    (typed) => {
-      if (!Buffer.isBuffer(typed)) return { message: typed.message };
-      const answer = typed.toString('utf8').trim();
-      typed.fill(0);
-      return answer;
-    },
-  );
+  askProtectedChoice({
+    stream: stdin,
+    output: runtime.stderr,
+    prompt,
+    choices: settlementChoices,
+    limit: settlementByteLimit,
+    wait: undefined,
+    refusals: settlementRefusals,
+  });
 
 const promptedSettlement = (
   runtime: CuratedRuntime,

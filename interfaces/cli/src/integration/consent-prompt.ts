@@ -269,6 +269,13 @@ const refusedLine = (refusal: ConsentRefusal): ProtectedLineRefusal => ({
   message: consentRefusalText(refusal),
 });
 
+const rejectedLine = (message: string): ProtectedLineRefusal => ({ kind: 'rejected', message });
+
+export interface PromptRefusals extends TerminalRefusals {
+  readonly outputNotTerminal: string;
+  readonly tooSmall: string;
+}
+
 export const askProtectedLine = (input: {
   readonly stream: SecretInputStream;
   readonly output: Writable;
@@ -276,15 +283,15 @@ export const askProtectedLine = (input: {
   readonly echo: string;
   readonly limit: number;
   readonly wait: TerminalWait | undefined;
-  readonly refusals: TerminalRefusals;
+  readonly refusals: PromptRefusals;
 }): Effect.Effect<Buffer | ProtectedLineRefusal> =>
   Effect.gen(function* () {
-    if (!isTerminalOutput(input.output)) return refusedLine('output-not-terminal');
+    if (!isTerminalOutput(input.output)) return rejectedLine(input.refusals.outputNotTerminal);
     const shown = {
       visible: `${input.prompt}${input.echo}`,
       view: viewOf(freshOutput(input.output)),
     };
-    if (!fitsNow(input.output, shown)) return refusedLine('terminal-too-small');
+    if (!fitsNow(input.output, shown)) return rejectedLine(input.refusals.tooSmall);
     const { value: typed, readable } = yield* whileReadable(
       input.output,
       shown,
@@ -298,17 +305,34 @@ export const askProtectedLine = (input: {
       case 'line':
         if (readable) return typed.bytes;
         typed.bytes.fill(0);
-        return refusedLine('terminal-too-small');
+        return rejectedLine(input.refusals.tooSmall);
       case 'limit':
         return refusedLine('answer-not-shown');
       case 'still-arriving':
         return refusedLine('input-still-arriving');
       case 'ended':
-        return { kind: 'rejected', message: inputEndedMessage };
+        return rejectedLine(inputEndedMessage);
       case 'rejected':
         return typed;
     }
   });
+
+const longestOf = (choices: readonly string[]): string =>
+  choices.reduce((longest, choice) => (choice.length > longest.length ? choice : longest), '');
+
+export const askProtectedChoice = (
+  input: Omit<Parameters<typeof askProtectedLine>[0], 'echo'> & {
+    readonly choices: readonly string[];
+  },
+): Effect.Effect<string | ProtectedLineRefusal> => {
+  const { choices, ...line } = input;
+  return Effect.map(askProtectedLine({ ...line, echo: longestOf(choices) }), (typed) => {
+    if (!Buffer.isBuffer(typed)) return typed;
+    const answer = typed.toString('utf8').trim();
+    typed.fill(0);
+    return answer;
+  });
+};
 
 export const consentRefusalText = (refusal: ConsentRefusal | 'unreadable'): string => {
   switch (refusal) {
