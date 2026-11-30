@@ -4,19 +4,25 @@ import { fileURLToPath } from 'node:url';
 import { Cause, Effect, Exit, Fiber } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
+import { Secret } from '@stendar/control/resources';
 import {
+  echoedAnswerAfterPrompt,
   readCommandSecret,
+  readProtectedLine,
   readRawTerminalLine,
   stillArrivingMessage,
+  wipedOnFailure,
   withProtectedTerminalPrompt,
   type SecretInputStream,
   type SecretRead,
   widenTerminalQuietWindow,
 } from '../src/integration/secret-input.js';
 import {
+  cancelledSecretText,
   PipedInput,
   trackSecretAllocations,
   trackSecretBuffers,
+  trackTypedByteArrays,
   TypedTerminal,
   UnreadInput,
   UnrestorableTerminal,
@@ -714,4 +720,274 @@ describe('a secret read from piped stdin', () => {
       expect(stdin.zeroed()).toBe(true);
     },
   );
+});
+
+describe('a secret held while a later read runs', () => {
+  it.each([
+    ['dies', Effect.die(new Error('the terminal mode could not be restored'))],
+    ['is interrupted', Effect.interrupt],
+  ])('is wiped when the later read %s', async (_ending, later) => {
+    const bytes = Buffer.from(typedSecret);
+    const held = Secret.adopt(bytes);
+
+    const exit = await Effect.runPromiseExit(later.pipe(wipedOnFailure(held)));
+
+    expect(Exit.isFailure(exit)).toBe(true);
+    expect({ wiped: held.wiped, zeroed: bytes.every((byte) => byte === 0) }).toEqual({
+      wiped: true,
+      zeroed: true,
+    });
+  });
+
+  it('stays readable when the later read succeeds', async () => {
+    const held = Secret.adopt(Buffer.from(typedSecret));
+
+    const later = await Effect.runPromise(Effect.succeed('confirmed').pipe(wipedOnFailure(held)));
+
+    expect({ later, held: held.reveal((text) => text) }).toEqual({
+      later: 'confirmed',
+      held: typedSecret,
+    });
+  });
+});
+
+const zeroed = (bytes: Buffer): boolean => bytes.every((byte) => byte === 0);
+
+const typedOnceReading = (terminal: TypedTerminal, then: () => void) =>
+  written((chunk) => {
+    if (chunk === 'Login passphrase: ') onceTheCommandReads(terminal, then);
+  });
+
+describe('the protected terminal secret prompt wipes the typed bytes it collected', () => {
+  it.each([
+    ['ends the line', `${typedSecret}\r`, 'secret'],
+    ['cancels it with Ctrl-C', `${typedSecret}\u0003`, 'rejected'],
+    ['types past the read limit', typedSecret.repeat(600), 'rejected'],
+  ] as const)(
+    'when the person %s, wiping the chunk it read and every array it typed into',
+    async (_typing, typed, kind) => {
+      const terminal = new TypedTerminal([]);
+      const chunk = Buffer.from(typed);
+      const arrays = trackTypedByteArrays(typedSecret);
+      let read: SecretRead;
+      try {
+        read = await readAtTerminal(
+          terminal,
+          typedOnceReading(terminal, () => {
+            terminal.push(chunk);
+          }).stream,
+        );
+      } finally {
+        arrays.stop();
+      }
+      if (read.kind === 'secret') read.wipe();
+
+      expect({ kind: read.kind, chunk: zeroed(chunk), ...arrays.counts() }).toEqual({
+        kind,
+        chunk: true,
+        tracked: 1,
+        unwiped: 0,
+      });
+    },
+  );
+
+  it.each([
+    [
+      'ends',
+      (terminal: TypedTerminal) => {
+        terminal.push(null);
+      },
+      'secret',
+    ],
+    [
+      'fails',
+      (terminal: TypedTerminal) => {
+        terminal.destroy(new Error('EIO'));
+      },
+      'rejected',
+    ],
+  ] as const)(
+    'when the terminal %s after part of a line, wiping every array it typed into',
+    async (_ending, ending, kind) => {
+      const terminal = new TypedTerminal([]);
+      const chunk = Buffer.from(typedSecret);
+      const arrays = trackTypedByteArrays(typedSecret);
+      let read: SecretRead;
+      try {
+        read = await readAtTerminal(
+          terminal,
+          typedOnceReading(terminal, () => {
+            terminal.push(chunk);
+            setImmediate(() => ending(terminal));
+          }).stream,
+        );
+      } finally {
+        arrays.stop();
+      }
+      if (read.kind === 'secret') read.wipe();
+
+      expect({ kind: read.kind, chunk: zeroed(chunk), ...arrays.counts() }).toEqual({
+        kind,
+        chunk: true,
+        tracked: 1,
+        unwiped: 0,
+      });
+    },
+  );
+
+  it('when the read is interrupted after part of a line, wiping every array it typed into', async () => {
+    const terminal = new TypedTerminal([]);
+    const chunk = Buffer.from(typedSecret);
+    const arrays = trackTypedByteArrays(typedSecret);
+    try {
+      const fiber = Effect.runFork(
+        readCommandSecret({
+          stdin: terminal,
+          stderr: typedOnceReading(terminal, () => {
+            terminal.push(chunk);
+          }).stream,
+          stdinIsTTY: true,
+          secretFd: undefined,
+          login: true,
+          prompt: 'Login passphrase: ',
+          readFileDescriptor: () => {
+            throw new Error('this read uses the terminal');
+          },
+          readLimit: 8192,
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(zeroed(chunk)).toBe(true);
+      });
+      const exit = await Effect.runPromise(
+        Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber))),
+      );
+      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+    } finally {
+      arrays.stop();
+      terminal.destroy();
+    }
+
+    expect(arrays.counts()).toEqual({ tracked: 1, unwiped: 0 });
+  });
+});
+
+describe('a protected terminal line read that discards typed-ahead input wipes what it discards', () => {
+  it('wipes the input typed before its prompt and reads only the line typed after it', async () => {
+    const terminal = new TypedTerminal([]);
+    const typedAhead = Buffer.from(`${typedSecret}\r`);
+    terminal.push(typedAhead);
+    const prompted = written((chunk) => {
+      if (chunk === 'Type it: ') {
+        onceTheCommandReads(terminal, () => {
+          terminal.push(Buffer.from('typed-after\r'));
+        });
+      }
+    });
+
+    const line = await rawLine(terminal, prompted.stream, 'discard');
+
+    expect({ line, typedAhead: zeroed(typedAhead) }).toEqual({
+      line: 'typed-after',
+      typedAhead: true,
+    });
+  });
+
+  it('wipes the input that reached the terminal as its prompt appeared and reads only the line typed after it', async () => {
+    const terminal = new TypedTerminal([]);
+    const withPrompt = Buffer.from(`${typedSecret}\r`);
+    const prompted = written((chunk) => {
+      if (chunk !== 'Type it: ') return;
+      terminal.push(withPrompt);
+      onceTheCommandReads(terminal, () => {
+        terminal.push(Buffer.from('typed-after\r'));
+      });
+    });
+
+    const line = await rawLine(terminal, prompted.stream, 'discard');
+
+    expect({ line, withPrompt: zeroed(withPrompt) }).toEqual({
+      line: 'typed-after',
+      withPrompt: true,
+    });
+  });
+
+  it('cancels without its prompt, wipes the input, and closes the terminal when Ctrl-C was typed ahead of it', async () => {
+    const terminal = new TypedTerminal([]);
+    const typedAhead = Buffer.from(`${typedSecret}\u0003`);
+    terminal.push(typedAhead);
+    const prompted = written();
+
+    const line = await rawLine(terminal, prompted.stream, 'discard');
+
+    expect({
+      line,
+      prompt: prompted.text(),
+      typedAhead: zeroed(typedAhead),
+      closed: terminal.destroyed,
+    }).toEqual({
+      line: `rejected: ${cancelledSecretText}`,
+      prompt: '',
+      typedAhead: true,
+      closed: true,
+    });
+  });
+
+  it('cancels, wipes the input, and closes the terminal when Ctrl-C reached the terminal as its prompt appeared', async () => {
+    const terminal = new TypedTerminal([]);
+    const withPrompt = Buffer.from(`${typedSecret}\u0003`);
+    const prompted = written((chunk) => {
+      if (chunk === 'Type it: ') terminal.push(withPrompt);
+    });
+
+    const line = await rawLine(terminal, prompted.stream, 'discard');
+
+    expect({
+      line,
+      prompt: prompted.text(),
+      withPrompt: zeroed(withPrompt),
+      closed: terminal.destroyed,
+    }).toEqual({
+      line: `rejected: ${cancelledSecretText}`,
+      prompt: 'Type it: \n',
+      withPrompt: true,
+      closed: true,
+    });
+  });
+});
+
+describe('an echoed answer read after its prompt', () => {
+  it('wipes the bytes an earlier read kept back and takes none of them as the answer', async () => {
+    const terminal = new TypedTerminal([`first\r${typedSecret}`]);
+    const tracking = trackSecretBuffers(typedSecret);
+    let answer: unknown;
+    try {
+      const first = await readProtectedLine(terminal, 64);
+      expect(Buffer.isBuffer(first) && first.toString('utf8')).toBe('first');
+      const prompted = written((chunk) => {
+        if (chunk === 'Type yes: ') {
+          onceTheCommandReads(terminal, () => {
+            terminal.push(Buffer.from('yes\r'));
+          });
+        }
+      });
+      answer = await Effect.runPromise(
+        echoedAnswerAfterPrompt({
+          stream: terminal,
+          output: prompted.stream,
+          prompt: 'Type yes: ',
+          typedAheadShown: false,
+          echo: { limit: 3, laidOutWidth: 80, currentWidth: () => 80 },
+          byteLimit: 64,
+        }),
+      );
+    } finally {
+      tracking.stop();
+    }
+
+    expect({ answer, holding: tracking.holding() }).toEqual({
+      answer: { kind: 'answered', answer: 'yes' },
+      holding: 0,
+    });
+  });
 });
