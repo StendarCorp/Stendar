@@ -1114,7 +1114,8 @@ describe('emergency stop and resume replays', () => {
                 case 'idempotency_conflict':
                   expect(await restrictionRows(harness)).toStrictEqual(before);
                   break;
-                default:
+                case 'forbidden':
+                case 'unknown':
                   throw new Error(`unexpected ${change} answer ${answer}`);
               }
             }
