@@ -163,7 +163,7 @@ const readSnapshotExports = ['ReadSnapshot', 'Unchanged'];
 
 const secretHolderExports = ['SECRET_REDACTION_MARKER', 'Secret', 'SecretWiped'];
 
-const logErrorTagExports = ['LOG_ERROR_TAGS', 'logErrorTag'];
+const logErrorTagExports = ['LOG_ERROR_TAGS', 'logErrorTag', 'UNCLASSIFIED_LOG_ERROR'];
 
 const processTimerAndNetworkResourceTypes = [
   'Immediate',

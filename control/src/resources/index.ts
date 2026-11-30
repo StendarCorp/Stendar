@@ -5,7 +5,12 @@ import type { ExecutionPosture } from '../contracts/index.js';
 import type { LogErrorTag } from './log-error-tags.js';
 
 export { defectOnRejection } from './rejection.js';
-export { LOG_ERROR_TAGS, logErrorTag, type LogErrorTag } from './log-error-tags.js';
+export {
+  LOG_ERROR_TAGS,
+  logErrorTag,
+  UNCLASSIFIED_LOG_ERROR,
+  type LogErrorTag,
+} from './log-error-tags.js';
 export { SECRET_REDACTION_MARKER, Secret, SecretWiped } from './secret.js';
 
 declare const TransactionContextTypeId: unique symbol;

@@ -1,9 +1,15 @@
 #!/usr/bin/env node
 import { existsSync, realpathSync } from 'node:fs';
+import { constants } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Effect } from 'effect';
 import { LegacyStateLayout, SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
+import {
+  logErrorTag,
+  UNCLASSIFIED_LOG_ERROR,
+  type LogErrorTag,
+} from '@stendar/control/resources';
 import { runUntilTermination } from '@stendar/control/resources/termination';
 import type { Logger as RuntimeLogger } from '@stendar/core/logger';
 import type { ClockReadings } from '../adapters/trusted-clock.js';
@@ -16,7 +22,6 @@ import {
   productionDaemonProgram,
   type ProductionDaemonInput,
   reportDaemonStartupFailure,
-  safeErrorClassName,
   UndeclaredRegistration,
 } from './daemon.js';
 
@@ -46,32 +51,38 @@ const failureDetail = (cause: unknown): string | undefined => {
   return undefined;
 };
 
+const failureTag = (cause: unknown): LogErrorTag => {
+  const tag =
+    cause instanceof Error && '_tag' in cause ? logErrorTag(cause) : UNCLASSIFIED_LOG_ERROR;
+  return tag === UNCLASSIFIED_LOG_ERROR ? 'DaemonStartupFailed' : tag;
+};
+
 const failureText = (cause: unknown): string => {
   if (cause instanceof LegacyStateLayout) return `${cause._tag} ${cause.freshStateProcedure}`;
-  const tag = cause instanceof Error && '_tag' in cause ? safeErrorClassName(cause) : undefined;
   const detail = failureDetail(cause);
-  return [tag ?? 'DaemonStartupFailed', ...(detail === undefined ? [] : [detail])].join(' ');
+  return [failureTag(cause), ...(detail === undefined ? [] : [detail])].join(' ');
 };
 
 const maximumReportedCauses = 8;
-const reportedErrorCode = /^[A-Z][A-Z_]{0,63}$/u;
+const systemErrorCodes: ReadonlySet<string> = new Set(Object.keys(constants.errno));
+const nodeResolverOrSqliteErrorCode = /^(?:ERR|EAI|SQLITE)_[A-Z_]{1,60}$/u;
 const stackHeaderName = /^[A-Za-z_$][\w$]*/u;
 const stackFrame = /^ {4}at \S/u;
 
+const reportedErrorCode = (error: Error): string | undefined => {
+  const code = 'code' in error ? error.code : undefined;
+  if (typeof code !== 'string') return undefined;
+  return systemErrorCodes.has(code) || nodeResolverOrSqliteErrorCode.test(code) ? code : undefined;
+};
+
 const classifiedErrors = (
   cause: unknown,
-): readonly { readonly error: string; readonly code?: string }[] => {
-  const errors: { readonly error: string; readonly code?: string }[] = [];
+): readonly { readonly error: LogErrorTag; readonly code?: string }[] => {
+  const errors: { readonly error: LogErrorTag; readonly code?: string }[] = [];
   let current: unknown = cause;
   while (errors.length < maximumReportedCauses && current instanceof Error) {
-    const code =
-      'code' in current && typeof current.code === 'string' && reportedErrorCode.test(current.code)
-        ? current.code
-        : undefined;
-    errors.push({
-      error: safeErrorClassName(current) ?? 'Unclassified',
-      ...(code === undefined ? {} : { code }),
-    });
+    const code = reportedErrorCode(current);
+    errors.push({ error: logErrorTag(current), ...(code === undefined ? {} : { code }) });
     current = current.cause;
   }
   return errors;

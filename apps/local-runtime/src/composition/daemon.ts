@@ -145,7 +145,9 @@ import {
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 import {
   LOG_ERROR_TAGS,
+  logErrorTag,
   ResourceUnavailable,
+  type LogErrorTag,
   isObservedTrustedClockCheckpoint,
   monotonicEpoch,
   type ObservedTrustedClockCheckpoint,
@@ -1192,8 +1194,6 @@ export const createDaemonLogger = (input: {
   );
 };
 
-const LOG_ERROR_CLASSIFICATION = /^[A-Za-z][A-Za-z0-9]{0,63}$/u;
-
 const FORWARDED_LOG_ANNOTATIONS = {
   actionId: ActionIdSchema,
   cancellationRequestId: CancellationRequestIdSchema,
@@ -1219,29 +1219,23 @@ const forwardedLogAnnotations = (
   return { forwarded, withheld };
 };
 
-export const safeErrorClassName = (error: unknown): string | undefined => {
-  if (!(error instanceof Error)) return undefined;
-  const tag = '_tag' in error ? error._tag : undefined;
-  const name = typeof tag === 'string' ? tag : error.name;
-  return LOG_ERROR_CLASSIFICATION.test(name) ? name : undefined;
-};
-
 const nestedCause = (error: unknown): unknown =>
   typeof error === 'object' && error !== null && 'cause' in error ? error.cause : undefined;
 
-const errorClassNames = (
-  error: unknown,
-): { readonly error: string; readonly errorCause?: string } => {
-  const errorCause = safeErrorClassName(nestedCause(error));
+interface ErrorClassNames {
+  readonly error?: LogErrorTag;
+  readonly errorCause?: LogErrorTag;
+}
+
+const errorClassNames = (error: unknown): ErrorClassNames => {
+  const cause = nestedCause(error);
   return {
-    error: safeErrorClassName(error) ?? 'Unclassified',
-    ...(errorCause === undefined ? {} : { errorCause }),
+    error: logErrorTag(error),
+    ...(cause instanceof Error ? { errorCause: logErrorTag(cause) } : {}),
   };
 };
 
-const redactedCauseClassification = (
-  cause: Cause.Cause<unknown>,
-): { readonly error?: string; readonly errorCause?: string } => {
+const redactedCauseClassification = (cause: Cause.Cause<unknown>): ErrorClassNames => {
   for (const reason of cause.reasons) {
     if (Cause.isFailReason(reason)) return errorClassNames(reason.error);
     if (Cause.isDieReason(reason)) return errorClassNames(reason.defect);
