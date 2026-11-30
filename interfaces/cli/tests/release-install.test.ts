@@ -1411,44 +1411,51 @@ describe('stendar install over state that another build set up', () => {
   );
 });
 
-describe('stendar install over kept state while the daemon runs', () => {
-  it('relinks and says to restart the daemon rather than start it', async () => {
-    const { home, release, state, config, paths } = await installedHome();
-    runRecord(state, { kind: 'started' });
+const daemonHolds = {
+  'the recorded daemon runs': {
+    hold: async (state: string) => {
+      runRecord(state, { kind: 'started' });
+      return async () => undefined;
+    },
+    host: runningDaemonHost,
+    refusal: { reason: 'daemon-running', pid: recordedPid },
+  },
+  'a daemon start holds the state': {
+    hold: (state: string) => acquireComposedDaemonStartLock(state),
+    host: host(),
+    refusal: { reason: 'daemon-starting' },
+  },
+} as const;
 
-    const repaired = await run(['install'], {
-      env: baseEnv(home, { PATH: `/usr/bin:${paths.bin}` }),
-      release,
-      host: runningDaemonHost,
-    });
+describe('stendar install and uninstall while a daemon holds the kept state', () => {
+  it.each(
+    (['install', 'uninstall'] as const).flatMap((command) =>
+      Object.entries(daemonHolds).map(([holds, held]) => [command, holds, held] as const),
+    ),
+  )(
+    'refuses stendar %s while %s, says to stop the daemon first, and changes nothing',
+    async (command, _holds, held) => {
+      const { home, release, state, paths } = await installedHome();
+      removeLaunchers(paths);
+      const releaseHold = await held.hold(state);
+      try {
+        const before = treeSnapshot(home);
 
-    expect(repaired.code).toBe(0);
-    expect(repaired.result).toMatchObject({ kind: 'repaired', retained: { state, config } });
-    expect(repaired.stderr).toBe(
-      `Kept Stendar state in ${state} and config in ${config}. The daemon is running. Restart it with stendar daemon stop and then stendar daemon start, so that it runs the files just installed.\n`,
-    );
-  });
+        const refused = await run([command], { env: baseEnv(home), release, host: held.host });
+
+        expect(refused.code).toBe(2);
+        expect(refused.result).toEqual({ kind: `${command}-refused`, ...held.refusal });
+        expect(refused.stderr).toContain('stendar daemon stop');
+        expect(refused.stderr).toContain(`run stendar ${command} again`);
+        expect(treeSnapshot(home)).toEqual(before);
+      } finally {
+        await releaseHold();
+      }
+    },
+  );
 });
 
 describe('stendar uninstall', () => {
-  it('refuses while the recorded daemon runs and removes nothing', async () => {
-    const { home, state, paths } = await installedHome();
-    runRecord(state, { kind: 'started' });
-    const before = treeEntries(home);
-
-    const refused = await run(['uninstall'], { env: baseEnv(home), host: runningDaemonHost });
-
-    expect(refused.code).toBe(2);
-    expect(refused.result).toMatchObject({
-      kind: 'uninstall-refused',
-      reason: 'daemon-running',
-      pid: recordedPid,
-    });
-    expect(refused.stderr).toContain('Stop the daemon with stendar daemon stop');
-    expect(treeEntries(home)).toEqual(before);
-    expect(existsSync(paths.current)).toBe(true);
-  });
-
   it('removes the release directories, current, and both links, keeps state and config, prints the retained paths, and tells the user to remove the stendar entry from each AI client', async () => {
     const { home, state, config, paths } = await installedHome();
     runRecord(state, { kind: 'stopped' });
