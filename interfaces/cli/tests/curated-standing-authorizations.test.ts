@@ -750,6 +750,26 @@ const decideWorld = (document: unknown, sameTerms: unknown = null) =>
     throw new Error(`unexpected operation ${operationId}`);
   });
 
+const routedAfterFirstRead = (sameTerms: unknown) => {
+  const assigned = decideWorld(grantDocument, sameTerms);
+  let reads = 0;
+  return world((operationId, input) => {
+    if (operationId === 'authority.routing.retry') return { kind: 'assigned' };
+    const answer = assigned.client.invoke(operationId, input);
+    if (operationId !== 'authority.control-change.read') return answer;
+    reads += 1;
+    if (reads > 1) return answer;
+    return Promise.resolve(answer).then((read) => {
+      const visible = record(read);
+      return {
+        ...visible,
+        request: { ...record(visible?.request), assignment: null },
+        sameTerms: null,
+      };
+    });
+  });
+};
+
 const decideRun = async (
   client: CuratedConnection,
   options: {
@@ -1332,6 +1352,54 @@ describe('stendar requests decide permission interrupt for a standing authorizat
       }),
     );
     expect(decided.calls.map((call) => call.operationId)).toEqual([
+      'authority.control-change.read',
+    ]);
+  });
+
+  it('names a pending request with the same terms just above the prompt when the request is routed only after the first read', async () => {
+    const pendingRequest = `ccr_${'d'.repeat(32)}`;
+    const decided = routedAfterFirstRead({
+      active: [],
+      pending: [pendingRequest],
+      refusesWhileActive: true,
+    });
+    const result = await decideRun(decided.client, { input: terminalAnswering('yes') });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain(
+      `${agentShellLine}Also pending with the same terms: request "${pendingRequest}"\nStendar accepts only one of these requests while its grant stays active.\nAccept this standing authorization? Type yes to continue: `,
+    );
+    expect(decided.calls.map((call) => call.operationId)).toEqual([
+      'authority.control-change.read',
+      'authority.routing.retry',
+      'authority.control-change.read',
+      'authority.decision.begin',
+      'authority.decision.accept',
+    ]);
+  });
+
+  it('refuses before the interrupt and decides nothing when the read after routing first finds an active standing authorization with its terms', async () => {
+    const decided = routedAfterFirstRead({
+      active: [grantId],
+      pending: [],
+      refusesWhileActive: true,
+    });
+    const result = await decideRun(decided.client, { input: terminalAnswering('yes') });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toBe(
+      `The request was not accepted. An active standing authorization already has these terms: "${grantId}". Stendar accepts no second one while it stays active. Reject this request with --reject.\n`,
+    );
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({
+        kind: 'requests-decide-declined',
+        requestId,
+        sameTermsActive: [grantId],
+      }),
+    );
+    expect(decided.calls.map((call) => call.operationId)).toEqual([
+      'authority.control-change.read',
+      'authority.routing.retry',
       'authority.control-change.read',
     ]);
   });

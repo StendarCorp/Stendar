@@ -583,6 +583,43 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
     );
   });
 
+  it.each([
+    [
+      'a credential',
+      issueCredential,
+      { secret: `stendar_secret_${randomBytes(12).toString('hex')}`, refusesWhileActive: false },
+      'Accepting issues another credential with these terms.',
+    ],
+    [
+      'an emergency grant',
+      emergencyGrant({ kind: 'global' }),
+      { readPrompt: emergencyReadPrompt(), refusesWhileActive: true },
+      'Stendar accepts only one of these requests while its grant stays active.',
+    ],
+  ] as const)(
+    'names a pending request for %s with the same terms that only the read after routing finds just above the prompt',
+    async (_, proposal, { refusesWhileActive, ...options }, consequence) => {
+      const pendingRequest = `ccr_${'d'.repeat(32)}`;
+      const deciding = requestWorld(proposal, {
+        ...options,
+        sameTerms: { active: [], pending: [pendingRequest], refusesWhileActive },
+        routedAfterFirstRead: true,
+      });
+
+      const result = await decide('accepted', deciding);
+
+      expect(result.exitCode).toBe(0);
+      expect(result.callsAtPrompt).toEqual([
+        'authority.control-change.read',
+        'authority.routing.retry',
+        'authority.control-change.read',
+      ]);
+      expect(result.stderr).toContain(
+        `\n\nAlso pending with the same terms: request "${pendingRequest}"\n${consequence}\n\n${prompt}yes\n`,
+      );
+    },
+  );
+
   it('refuses a credential request with no terms, prompt or decision call when the daemon says it refuses such a request while an active credential has its terms', async () => {
     const activeCredential = `ncr_${'c'.repeat(32)}`;
     const deciding = requestWorld(issueCredential, {
@@ -2212,6 +2249,56 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
           `${prompt}yes`,
           '',
         ].join('\n'),
+      );
+    });
+
+    it('names each other pending emergency request with the same terms above the prompt and says only one of them can be accepted', async () => {
+      const pendingRequest = `ccr_${'d'.repeat(32)}`;
+      const deciding = requestWorld(emergencyGrant({ kind: 'global' }), {
+        readPrompt: emergencyReadPrompt(),
+        sameTerms: { active: [], pending: [pendingRequest], refusesWhileActive: true },
+      });
+
+      const result = await decide('accepted', deciding);
+
+      expect(result.exitCode).toBe(0);
+      expect(decisionCalls(deciding.calls)).toEqual([
+        'authority.decision.begin',
+        'authority.decision.accept',
+      ]);
+      expect(result.stderr).toBe(
+        [
+          'Proposed emergency authority',
+          'Capability: resume',
+          'Scope: global',
+          'Granted to: human "human-2"',
+          'Accepting lets this human use emergency resume at this scope.',
+          '',
+          `Also pending with the same terms: request "${pendingRequest}"`,
+          'Stendar accepts only one of these requests while its grant stays active.',
+          '',
+          `${prompt}yes`,
+          '',
+        ].join('\n'),
+      );
+    });
+
+    it('counts the rows that name other pending requests when it checks that the emergency terms fit on one screen with the prompt', async () => {
+      const screen = { rows: 8, columns: 80 };
+      const alone = emergencyWorld();
+      const withPending = requestWorld(emergencyGrant({ kind: 'global' }), {
+        readPrompt: emergencyReadPrompt(),
+        sameTerms: { active: [], pending: [`ccr_${'d'.repeat(32)}`], refusesWhileActive: true },
+      });
+
+      const fits = await decide('accepted', alone, { afterPrompt: 'yes\n', screen });
+      const tooSmall = await decide('accepted', withPending, { afterPrompt: 'yes\n', screen });
+
+      expect(fits.exitCode).toBe(0);
+      expect(tooSmall.exitCode).toBe(2);
+      expect(decisionCalls(withPending.calls)).toEqual([]);
+      expect(tooSmall.stderr).toBe(
+        'The request was not accepted. The terminal is too small to show the complete emergency authority terms, with every ID in full, on one screen with the prompt. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.\n',
       );
     });
 
