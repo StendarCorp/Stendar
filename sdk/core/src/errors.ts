@@ -246,48 +246,60 @@ const holdsNoValue = (value: AssignedValue, start: number): boolean =>
 const keyHolderOf = (text: string): ContextKeyHolder =>
   JSON_WEB_KEY_IN_TEXT_PATTERN.test(text) ? 'json-web-key' : 'plain';
 
-const sensitiveAssignmentSpans = (text: string): readonly Span[] => {
-  const pattern = new RegExp(ASSIGNMENT_KEY_IN_TEXT_PATTERN.source, 'g');
-  const holder = keyHolderOf(text);
+interface KeyedValueMatch {
+  readonly key: string;
+  readonly holder: ContextKeyHolder;
+  readonly valueStarts: readonly number[];
+  readonly resumeAt: number;
+}
+
+const keyedValueSpans = (
+  text: string,
+  pattern: RegExp,
+  matchOf: (found: RegExpExecArray) => KeyedValueMatch,
+): readonly Span[] => {
+  const search = new RegExp(pattern.source, 'g');
   const spans: Span[] = [];
-  for (let found = pattern.exec(text); found !== null; found = pattern.exec(text)) {
-    const separator = found[4] ?? '=';
-    const afterSeparator = found.index + found[0].lastIndexOf(separator) + separator.length;
-    if (!isSensitiveContextKey(found[3] ?? '', holder)) {
-      pattern.lastIndex = afterSeparator;
-      continue;
+  for (let found = search.exec(text); found !== null; found = search.exec(text)) {
+    const { key, holder, valueStarts, resumeAt } = matchOf(found);
+    search.lastIndex = resumeAt;
+    if (!isSensitiveContextKey(key, holder)) continue;
+    for (const start of valueStarts) {
+      const value = assignedValue(text, start, key);
+      if (holdsNoValue(value, start)) continue;
+      spans.push({ start: start + value.opening.length, end: value.end - value.closing.length });
+      search.lastIndex = value.end;
+      break;
     }
-    const key = found[3] ?? '';
-    let valueStart = found.index + found[0].length;
-    let value = assignedValue(text, valueStart, key);
-    if (separator === '=>' && holdsNoValue(value, valueStart)) {
-      valueStart = afterSeparator - 1;
-      value = assignedValue(text, valueStart, key);
-    }
-    if (holdsNoValue(value, valueStart)) {
-      pattern.lastIndex = afterSeparator;
-      continue;
-    }
-    spans.push({ start: valueStart + value.opening.length, end: value.end - value.closing.length });
-    pattern.lastIndex = value.end;
   }
   return spans;
 };
 
-const sensitiveFlagSpans = (text: string): readonly Span[] => {
-  const pattern = new RegExp(COMMAND_LINE_FLAG_IN_TEXT_PATTERN.source, 'g');
-  const spans: Span[] = [];
-  for (let found = pattern.exec(text); found !== null; found = pattern.exec(text)) {
-    const name = found[1] ?? '';
+const sensitiveAssignmentSpans = (text: string): readonly Span[] => {
+  const holder = keyHolderOf(text);
+  return keyedValueSpans(text, ASSIGNMENT_KEY_IN_TEXT_PATTERN, (found) => {
+    const separator = found[4] ?? '=';
+    const afterSeparator = found.index + found[0].lastIndexOf(separator) + separator.length;
     const valueStart = found.index + found[0].length;
-    if (!isSensitiveContextKey(name)) continue;
-    const value = assignedValue(text, valueStart, name);
-    if (holdsNoValue(value, valueStart)) continue;
-    spans.push({ start: valueStart + value.opening.length, end: value.end - value.closing.length });
-    pattern.lastIndex = value.end;
-  }
-  return spans;
+    return {
+      key: found[3] ?? '',
+      holder,
+      valueStarts: separator === '=>' ? [valueStart, afterSeparator - 1] : [valueStart],
+      resumeAt: afterSeparator,
+    };
+  });
 };
+
+const sensitiveFlagSpans = (text: string): readonly Span[] =>
+  keyedValueSpans(text, COMMAND_LINE_FLAG_IN_TEXT_PATTERN, (found) => {
+    const valueStart = found.index + found[0].length;
+    return {
+      key: found[1] ?? '',
+      holder: 'plain',
+      valueStarts: [valueStart],
+      resumeAt: valueStart,
+    };
+  });
 
 const patternSpans =
   (pattern: RegExp) =>
