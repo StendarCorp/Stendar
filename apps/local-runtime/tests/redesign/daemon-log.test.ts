@@ -665,8 +665,9 @@ describe('daemon failure line', () => {
     );
 
     const [line] = lines(installed.currentLog);
+    const written: unknown = JSON.parse(line ?? '');
     expect({
-      written: JSON.parse(line ?? ''),
+      written,
       named: [tag, causeName].filter((name) => line?.includes(name)),
     }).toMatchObject({
       written: {
