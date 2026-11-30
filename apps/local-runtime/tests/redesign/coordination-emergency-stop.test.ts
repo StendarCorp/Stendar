@@ -1066,14 +1066,73 @@ describe('emergency stop transition', () => {
   });
 });
 
+type ReplayChange = 'stop' | 'resume';
+type ReplayAnswer = 'stopped' | 'resumed' | 'not_stopped' | 'rejected' | 'idempotency_conflict';
+
+interface ReplayModel {
+  readonly events: Map<string, ReplayChange[]>;
+  readonly lastResume: Map<string, number>;
+  readonly stopKeys: Map<string, string>;
+  readonly resumeKeys: Map<string, { readonly scope: string; readonly position: number }>;
+}
+
+const emptyReplayModel = (): ReplayModel => ({
+  events: new Map(),
+  lastResume: new Map(),
+  stopKeys: new Map(),
+  resumeKeys: new Map(),
+});
+
+const modelStopped = (model: ReplayModel, scope: string): boolean =>
+  model.events.get(scope)?.at(-1) === 'stop';
+
+const modelRecord = (model: ReplayModel, scope: string, change: ReplayChange): number => {
+  const events = model.events.get(scope) ?? [];
+  events.push(change);
+  model.events.set(scope, events);
+  return events.length - 1;
+};
+
+const modelCall = (
+  model: ReplayModel,
+  call: { readonly change: ReplayChange; readonly scope: string; readonly key: string },
+): { readonly answer: ReplayAnswer; readonly writes: boolean } => {
+  const { change, scope, key } = call;
+  if (change === 'stop') {
+    const resumed = model.lastResume.get(scope);
+    const bound = resumed === undefined ? key : `${key} after resume ${String(resumed)}`;
+    const boundScope = model.stopKeys.get(bound);
+    if (boundScope !== undefined) {
+      return { answer: boundScope === scope ? 'stopped' : 'rejected', writes: false };
+    }
+    model.stopKeys.set(bound, scope);
+    modelRecord(model, scope, 'stop');
+    return { answer: 'stopped', writes: true };
+  }
+  const binding = model.resumeKeys.get(key);
+  if (binding !== undefined) {
+    const later = model.events.get(binding.scope)?.slice(binding.position + 1) ?? [];
+    return {
+      answer:
+        binding.scope === scope && !later.includes('stop') ? 'resumed' : 'idempotency_conflict',
+      writes: false,
+    };
+  }
+  if (!modelStopped(model, scope)) return { answer: 'not_stopped', writes: false };
+  const position = modelRecord(model, scope, 'resume');
+  model.resumeKeys.set(key, { scope, position });
+  model.lastResume.set(scope, model.resumeKeys.size);
+  return { answer: 'resumed', writes: true };
+};
+
 describe('emergency stop and resume replays', () => {
-  it('answers every stop and resume with the state its scope holds after the call, and writes nothing for a refusal, over any order of stops and resumes with fresh and reused keys', async () => {
+  it('answers every stop and resume as a reference model of scope stops and key bindings does, holds the stops the model holds, and writes only when the model records an event, over any order of stops and resumes with fresh and reused keys', async () => {
     await withFinancialDatabase(async (harness) => {
       await grantHumanStop(harness, globalScope);
       await grantHumanResume(harness, globalScope);
       let run = 0;
       const call = fc.record({
-        change: fc.constantFrom('stop', 'resume'),
+        change: fc.constantFrom<ReplayChange>('stop', 'resume'),
         binding: fc.constantFrom('a', 'b'),
         key: fc.constantFrom('k0', 'k1'),
       });
@@ -1082,42 +1141,33 @@ describe('emergency stop and resume replays', () => {
           fc.array(call, { minLength: 1, maxLength: 10, size: 'max' }),
           async (calls) => {
             run += 1;
+            const model = emptyReplayModel();
+            const bindingIds = ['a', 'b'].map((binding) => `run-${run}-binding-${binding}`);
             for (const { change, binding, key } of calls) {
-              const scope: EmergencyScope = {
-                kind: 'connector',
-                bindingId: `run-${run}-binding-${binding}`,
-              };
+              const bindingId = `run-${run}-binding-${binding}`;
+              const scope: EmergencyScope = { kind: 'connector', bindingId };
               const idempotencyKey = `run-${run}-${key}`;
               const before = await restrictionRows(harness);
               const answer =
                 change === 'stop'
                   ? (await stop(harness, stopInput(human, scope, idempotencyKey))).kind
                   : (await resumeAnswer(harness, scope, idempotencyKey)).kind;
+              const expected = modelCall(model, { change, scope: bindingId, key: idempotencyKey });
               const stopped = (
                 await harness.write((context) =>
                   listActiveRestrictions(context, { access: harness.access }),
                 )
-              ).some(
-                (restriction) =>
-                  restriction.scope.kind === 'connector' &&
-                  restriction.scope.bindingId === scope.bindingId,
+              ).flatMap((restriction) =>
+                restriction.scope.kind === 'connector' ? [restriction.scope.bindingId] : [],
               );
-              switch (answer) {
-                case 'stopped':
-                  expect(stopped).toBe(true);
-                  break;
-                case 'resumed':
-                case 'not_stopped':
-                  expect(stopped).toBe(false);
-                  break;
-                case 'rejected':
-                case 'idempotency_conflict':
-                  expect(await restrictionRows(harness)).toStrictEqual(before);
-                  break;
-                case 'forbidden':
-                case 'unknown':
-                  throw new Error(`unexpected ${change} answer ${answer}`);
-              }
+
+              expect(answer).toBe(expected.answer);
+              expect((await restrictionRows(harness)).length - before.length).toBe(
+                expected.writes ? 1 : 0,
+              );
+              expect(bindingIds.filter((id) => stopped.includes(id))).toStrictEqual(
+                bindingIds.filter((id) => modelStopped(model, id)),
+              );
             }
           },
         ),
