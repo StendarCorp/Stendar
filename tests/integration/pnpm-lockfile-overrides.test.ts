@@ -68,7 +68,10 @@ function isSubrange(range: unknown, floor: string): boolean {
 
   const comparators = `${declaration}||${allowed}`.split(/[\s|]+/);
   const versions = new Set(['0.0.0', ...comparators.flatMap(comparatorBoundaryVersions)]);
-  return [...versions].every((version) => !satisfies(version, range) || satisfies(version, floor));
+  return [...versions].every(
+    (version) =>
+      valid(version) !== null && (!satisfies(version, range) || satisfies(version, floor)),
+  );
 }
 
 function entries(value: unknown): [string, unknown][] {
@@ -352,6 +355,16 @@ describe('integration: pnpm lockfile overrides', () => {
 
       expect(securityFloorViolations({ declarations, workspace })).toEqual([
         `${location} must declare a range contained in ${floor}`,
+      ]);
+    });
+
+    it('rejects a sharp range that admits an unpatched prerelease above a 256-character bound', () => {
+      const location = 'package.json dependencies.sharp';
+      const range = `>0.35.4-${'a'.repeat(249)} <0.35.4`;
+      const declarations = [{ location, name: 'sharp', range }];
+
+      expect(securityFloorViolations({ declarations, workspace })).toEqual([
+        `${location} must declare a range contained in >=0.35.5`,
       ]);
     });
   });
