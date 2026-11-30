@@ -153,6 +153,7 @@ describe('the protected terminal secret prompt', () => {
           throw new Error('this read uses the terminal');
         },
         readLimit: 16,
+        typedAhead: 'keep',
       }),
     );
 
@@ -773,6 +774,7 @@ const fromDescriptor = (readFileDescriptor: ReadFileDescriptor) =>
       login: true,
       readFileDescriptor,
       readLimit: 16,
+      typedAhead: 'keep',
     }),
   );
 
@@ -844,6 +846,7 @@ describe('the bounds of a command secret', () => {
           throw new Error('this read uses the terminal');
         },
         readLimit: 16,
+        typedAhead: 'keep',
       }),
     );
 
@@ -988,6 +991,7 @@ describe('the protected terminal secret prompt leaves no copy of the typed secre
             throw new Error('this read uses the terminal');
           },
           readLimit: 8192,
+          typedAhead: 'keep',
         }),
       );
       await vi.waitFor(() => {
@@ -1222,6 +1226,7 @@ describe('the protected terminal secret prompt with a prompt timeout', () => {
           throw new Error('this read uses the terminal');
         },
         readLimit: 8192,
+        typedAhead: 'keep',
         terminalWait: { milliseconds, message: 'timed out' },
       }),
     );
