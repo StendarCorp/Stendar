@@ -3,6 +3,7 @@ import {
   ISSUANCE_SECRET_SINGLE_REVEAL_PROFILE,
   secretMaterialPaths,
 } from '@stendar/control/contracts';
+import { newAgentRemoteToken } from '@stendar/control/lifecycle';
 
 const groupedRecoveryCode = '0123-4567-89AB-CDEF-GHJK';
 const credentialId = `ncr_${'a'.repeat(32)}`;
@@ -17,6 +18,13 @@ describe('secret material paths', () => {
         note: 'ordinary text',
       }),
     ).toEqual([['name'], ['nested', 'list', 1]]);
+  });
+
+  it('reports a remote agent token in plain text, after a percent escape and after an escaped line break', () => {
+    const token = newAgentRemoteToken();
+    expect(
+      secretMaterialPaths({ plain: token, query: `?q=%3D${token}`, escaped: `a\\n${token}` }),
+    ).toEqual([['plain'], ['query'], ['escaped']]);
   });
 
   it('reports no path for a value without secret-shaped text', () => {
@@ -50,8 +58,9 @@ describe('secret material paths', () => {
         leading: `${longest} is the bot`,
         trailing: `bot=${shortest}`,
         nested: ['ordinary', `(${longest})`],
+        url: `https://api.telegram.org/bot${longest}/getMe`,
       }),
-    ).toEqual([['alone'], ['leading'], ['trailing'], ['nested', 1]]);
+    ).toEqual([['alone'], ['leading'], ['trailing'], ['nested', 1], ['url']]);
   });
 
   it('reports no Telegram bot token for a bot ID under 5 or over 16 digits, a token part under 30 characters, or a clock time', () => {

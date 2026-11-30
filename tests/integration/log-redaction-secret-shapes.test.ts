@@ -4,29 +4,35 @@ import { CREDENTIAL_SECRET_PREFIX, containsSecretMaterial } from '@stendar/contr
 import { generateRecoveryCodeMaterial } from '@stendar/control/identity/recovery/assembly';
 import { newAgentRemoteToken } from '@stendar/control/lifecycle';
 import { logRedactor } from '@stendar/core/logger';
+import type { SecretFormName } from '@stendar/core/secret-forms';
 
 const [compactRecoveryCode = ''] = generateRecoveryCodeMaterial().codes;
 const groupedRecoveryCode = (compactRecoveryCode.match(/.{4}/gu) ?? []).join('-');
 const telegramBotToken = `123456789:AA${randomBytes(25).toString('base64url')}`;
-const stendarSecrets = [
-  {
-    name: 'an agent credential secret',
-    value: `${CREDENTIAL_SECRET_PREFIX}ncr_${randomBytes(16).toString('hex')}_${randomBytes(32).toString('base64url')}`,
-  },
-  { name: 'a remote agent token', value: newAgentRemoteToken() },
-  { name: 'a grouped recovery code', value: groupedRecoveryCode },
-  { name: 'a compact recovery code', value: compactRecoveryCode },
-  { name: 'a Telegram bot token', value: telegramBotToken },
-  {
-    name: 'a Coinbase EC private key',
-    value: String(
-      generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({
-        format: 'pem',
-        type: 'sec1',
-      }),
-    ),
-  },
-];
+const secretsByForm = {
+  stendarSecret: [
+    {
+      name: 'an agent credential secret',
+      value: `${CREDENTIAL_SECRET_PREFIX}ncr_${randomBytes(16).toString('hex')}_${randomBytes(32).toString('base64url')}`,
+    },
+    { name: 'a remote agent token', value: newAgentRemoteToken() },
+  ],
+  recoveryCode: [{ name: 'a grouped recovery code', value: groupedRecoveryCode }],
+  compactRecoveryCode: [{ name: 'a compact recovery code', value: compactRecoveryCode }],
+  telegramBotToken: [{ name: 'a Telegram bot token', value: telegramBotToken }],
+  privateKey: [
+    {
+      name: 'a Coinbase EC private key',
+      value: String(
+        generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({
+          format: 'pem',
+          type: 'sec1',
+        }),
+      ),
+    },
+  ],
+} satisfies Record<SecretFormName, readonly { readonly name: string; readonly value: string }[]>;
+const stendarSecrets = Object.values(secretsByForm).flat();
 const contexts = [
   { context: 'in free text', of: (value: string) => `request failed near ${value} for coinbase` },
   { context: 'in a JSON string', of: (value: string) => JSON.stringify({ note: `near ${value}` }) },

@@ -1,3 +1,5 @@
+import { SECRET_FORMS } from './secret-forms.js';
+
 const REDACTED_VALUE = '[REDACTED]';
 const SENSITIVE_CONTEXT_KEY_EXACT = new Set([
   'privatekey',
@@ -55,10 +57,20 @@ const ENVIRONMENT_SECRET_NAME_PATTERN =
   /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:TOKEN|KEY|SECRET|PASSWORD|PASSPHRASE|CREDENTIALS?)$/u;
 const JSON_WEB_KEY_PRIVATE_MEMBERS = new Set(['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k']);
 const JSON_WEB_KEY_IN_TEXT_PATTERN = /(?<![A-Za-z0-9_])kty\\*["'`]?\s*[:=]/u;
-const PRIVATE_KEY_BLOCK_IN_TEXT_PATTERN =
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|[\s\S]*$)/gi;
-const SENSITIVE_VALUE_IN_TEXT_PATTERN =
-  /[1-9A-HJ-NP-Za-km-z]{86}[1-9A-HJ-NP-Za-km-z]*|0x[0-9a-fA-F]{64}[0-9a-fA-F]*|(?:(?<![A-Za-z0-9_-])|(?<=%[0-9A-Fa-f]{2})|(?<=\\[a-z]))(?:stendar_(?:credential|agent|automation|mcp)_[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*|[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){4}\b)|(?:(?<![A-Za-z0-9_-])|(?<=%[0-9A-Fa-f]{2})|(?<=\\[a-z])|(?<=\/bot))[0-9]{5,16}:[A-Za-z0-9_-]{30}[A-Za-z0-9_-]*|(?<=:\/\/)[^\s/?#@:]*:[^\s/?#@]+(?=@)/gi;
+const { privateKey: PRIVATE_KEY_BLOCK_IN_TEXT_PATTERN, ...TOKEN_SECRET_FORMS } = SECRET_FORMS;
+const SHAPES_SHARED_WITH_PUBLIC_VALUES = [
+  '[1-9A-HJ-NP-Za-km-z]{86}[1-9A-HJ-NP-Za-km-z]*',
+  '0x[0-9a-fA-F]{64}[0-9a-fA-F]*',
+];
+const URL_PASSWORD_IN_TEXT = String.raw`(?<=:\/\/)[^\s/?#@:]*:[^\s/?#@]+(?=@)`;
+const SENSITIVE_VALUE_IN_TEXT_PATTERN = new RegExp(
+  [
+    ...SHAPES_SHARED_WITH_PUBLIC_VALUES,
+    ...Object.values(TOKEN_SECRET_FORMS).map((form) => form.source),
+    URL_PASSWORD_IN_TEXT,
+  ].join('|'),
+  'giu',
+);
 const BASELINE_PLAIN_SHAPE_PATTERN =
   /[1-9A-HJ-NP-Za-km-z]{86,88}|0x[0-9a-fA-F]{64}|bearer\s+[A-Za-z0-9._~+/=-]{16}[A-Za-z0-9._~+/=-]*/gi;
 const BASELINE_KEY_BEGIN_PATTERN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/gi;
@@ -282,10 +294,13 @@ const sensitiveFlagSpans = (text: string): readonly Span[] => {
 const patternSpans =
   (pattern: RegExp) =>
   (text: string): readonly Span[] =>
-    Array.from(text.matchAll(new RegExp(pattern.source, pattern.flags)), (found) => ({
-      start: found.index,
-      end: found.index + found[0].length,
-    }));
+    Array.from(
+      text.matchAll(new RegExp(pattern.source, `${pattern.flags.replace('g', '')}g`)),
+      (found) => ({
+        start: found.index,
+        end: found.index + found[0].length,
+      }),
+    );
 
 const firstMatch = (pattern: RegExp, text: string, from: number): RegExpExecArray | null => {
   const search = new RegExp(pattern.source, pattern.flags);

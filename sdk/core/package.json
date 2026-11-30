@@ -23,6 +23,10 @@
     "./logger-node": {
       "types": "./dist/logger-node.d.ts",
       "import": "./dist/logger-node.js"
+    },
+    "./secret-forms": {
+      "types": "./dist/secret-forms.d.ts",
+      "import": "./dist/secret-forms.js"
     }
   },
   "scripts": {
