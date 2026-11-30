@@ -2585,6 +2585,25 @@ describe('setup and login ceremonies', () => {
     }
   });
 
+  it('refuses to start a daemon on a state directory that holds a database when no record in the fresh config ties it to this install, and names the directory', async () => {
+    const paths = await layout();
+    try {
+      await writeFile(join(paths.state, 'product.sqlite'), '');
+
+      const setup = await run(setupArgs(), {
+        env: paths.env,
+        stdin: secretStdin(`${strongPassphrase}\n`),
+      });
+
+      expect(setup.code, setup.err).toBe(2);
+      expect(setup.err).toContain(`Move ${paths.state} aside, or restore the config directory`);
+      expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
+      expect(existsSync(join(paths.config, 'setup-release.json'))).toBe(false);
+    } finally {
+      await release(paths);
+    }
+  });
+
   it('rejects an unknown route choice before admission', async () => {
     const paths = await layout();
     try {
@@ -4085,6 +4104,30 @@ describe("the agent's own computer profile", () => {
         `Setup could not check whether ${state} holds Stendar's database (ELOOP). Make that directory readable, or move it away. The install profile did not change.`,
       );
       expect(existsSync(paths.record)).toBe(false);
+    } finally {
+      await rm(paths.root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses the agent's own computer profile and records nothing when ~/stendar/state holds a database that no record in the fresh config ties to this install", async () => {
+    const paths = await agentHome();
+    try {
+      const state = join(paths.home, 'stendar', 'state');
+      await mkdir(state, { recursive: true, mode: 0o700 });
+      await writeFile(join(state, 'product.sqlite'), '');
+
+      const setup = await run(['setup', '--profile', 'agent-computer'], {
+        env: paths.env,
+        stdin: new AnsweringTerminal(['yes', 'neither']),
+        stdinIsTTY: true,
+        stderrSize: bigTerminal,
+      });
+
+      expect(setup.code).toBe(2);
+      expect(setup.err).toContain(`Move ${state} aside, or restore the config directory`);
+      expect(setup.err).toContain('The install profile did not change.');
+      expect(existsSync(paths.record)).toBe(false);
+      expect(existsSync(join(state, 'daemon-process.json'))).toBe(false);
     } finally {
       await rm(paths.root, { recursive: true, force: true });
     }
