@@ -23,7 +23,6 @@ import {
   SecretEffectIdSchema,
 } from '@stendar/connections';
 import {
-  CONNECTIONS_FIBER_SWEEP_LOG,
   isConnectionsRecordType,
   makeConnectionBindingSource,
   type ConnectionsOperationComposition,
@@ -144,10 +143,11 @@ import {
 } from '@stendar/control/lifecycle/assembly';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 import {
+  forwardedLogAnnotationSchemas,
   LOG_ERROR_TAGS,
   logErrorTag,
+  REGISTERED_SWEEPS,
   ResourceUnavailable,
-  type LogAnnotations,
   type LogErrorTag,
   isObservedTrustedClockCheckpoint,
   monotonicEpoch,
@@ -235,7 +235,6 @@ import { proposalNoticeShowsEveryTermsLine } from '@stendar/messaging';
 import {
   makeTelegramBotCheck,
   makeTelegramButtonClear,
-  MESSAGING_DELIVERY_SWEEP_LOG,
   runMessagingDelivery,
 } from './messaging-delivery.js';
 import {
@@ -1196,24 +1195,7 @@ export const createDaemonLogger = (input: {
   );
 };
 
-type ForwardedLogAnnotation = Exclude<
-  keyof LogAnnotations,
-  typeof DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION
->;
-
-type ClosedValueSchema<Schema> = Schema extends z.ZodType
-  ? string extends z.output<Schema>
-    ? never
-    : Schema
-  : never;
-
-const closedLogAnnotationSchemas = <
-  Schemas extends Readonly<Record<ForwardedLogAnnotation, z.ZodType<string>>>,
->(
-  schemas: Schemas & { readonly [Key in keyof Schemas]: ClosedValueSchema<Schemas[Key]> },
-): Schemas => schemas;
-
-const FORWARDED_LOG_ANNOTATIONS = closedLogAnnotationSchemas({
+const FORWARDED_LOG_ANNOTATIONS = forwardedLogAnnotationSchemas({
   actionId: ActionIdSchema,
   cancellationRequestId: CancellationRequestIdSchema,
   connectionId: ConnectionIdSchema,
@@ -1221,7 +1203,7 @@ const FORWARDED_LOG_ANNOTATIONS = closedLogAnnotationSchemas({
   channelId: MessagingChannelIdSchema,
   requestId: EnrollmentRequestIdSchema,
   error: z.enum(LOG_ERROR_TAGS),
-  sweep: z.enum([...CONNECTIONS_FIBER_SWEEP_LOG.sweeps, ...MESSAGING_DELIVERY_SWEEP_LOG.sweeps]),
+  sweep: z.enum(REGISTERED_SWEEPS),
 });
 
 const forwardedLogAnnotations = (

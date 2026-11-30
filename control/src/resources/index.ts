@@ -5,7 +5,14 @@ import type { ExecutionPosture } from '../contracts/index.js';
 import { annotateLog, type LogAnnotations } from './log-annotations.js';
 
 export { defectOnRejection } from './rejection.js';
-export { annotateLog, sweepLog, type LogAnnotations, type SweepLog } from './log-annotations.js';
+export {
+  annotateLog,
+  forwardedLogAnnotationSchemas,
+  REGISTERED_SWEEPS,
+  SWEEP_LOGS,
+  type LogAnnotations,
+  type SweepLog,
+} from './log-annotations.js';
 export {
   LOG_ERROR_TAGS,
   logErrorTag,
@@ -648,7 +655,7 @@ export const leaveSecretEffectForRecovery = (
   removal: Effect.Effect<void, ResourceUnavailable | StorageTransactionError>,
   failure: {
     readonly message: string;
-    readonly annotations: Omit<LogAnnotations, 'error'>;
+    readonly annotations?: Omit<LogAnnotations, 'error'>;
   },
 ): Effect.Effect<void> => {
   const logFailure =

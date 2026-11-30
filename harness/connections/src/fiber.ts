@@ -2,7 +2,7 @@ import { Cause, Effect } from 'effect';
 import {
   logErrorTag,
   StorageTransactionError,
-  sweepLog,
+  SWEEP_LOGS,
   type LogErrorTag,
   type ProductDatabaseResource,
 } from '@stendar/control/resources';
@@ -40,11 +40,7 @@ const holdFrom = (readings: {
   };
 };
 
-export const CONNECTIONS_FIBER_SWEEP_LOG = sweepLog([
-  'enrollment_requests',
-  'enrollment_claims',
-  'secret_effects',
-]);
+const CONNECTIONS_FIBER_SWEEP_LOG = SWEEP_LOGS.connectionsFiber;
 
 type ConnectionsFiberSweep = (typeof CONNECTIONS_FIBER_SWEEP_LOG.sweeps)[number];
 

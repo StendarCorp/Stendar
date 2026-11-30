@@ -98,7 +98,7 @@ export {
   type RefreshInput,
   type RefreshResult,
 } from './observation-programs.js';
-export { CONNECTIONS_FIBER_SWEEP_LOG, makeConnectionsFiber } from './fiber.js';
+export { makeConnectionsFiber } from './fiber.js';
 export {
   makeFulfillment,
   type FulfillInput,

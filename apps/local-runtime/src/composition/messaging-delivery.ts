@@ -18,7 +18,7 @@ import {
 import {
   annotateLog,
   leaveSecretEffectForRecovery,
-  sweepLog,
+  SWEEP_LOGS,
   type ProviderHttpRequest,
   type ProviderHttpTransport,
   type ProviderTransportNotSent,
@@ -623,7 +623,7 @@ const runPollLoop = (input: {
     ),
   );
 
-export const MESSAGING_DELIVERY_SWEEP_LOG = sweepLog(['secret_effects']);
+const MESSAGING_DELIVERY_SWEEP_LOG = SWEEP_LOGS.messagingDelivery;
 
 const runSecretEffectSweepLoop = (input: {
   readonly programs: Pick<MessagingChannelPrograms, 'retryRemovals'>;
@@ -634,7 +634,6 @@ const runSecretEffectSweepLoop = (input: {
       Effect.andThen(
         leaveSecretEffectForRecovery(input.programs.retryRemovals(), {
           message: 'messaging delivery secret effect sweep failed',
-          annotations: {},
         }).pipe(MESSAGING_DELIVERY_SWEEP_LOG.annotate({ sweep: 'secret_effects' })),
       ),
     ),

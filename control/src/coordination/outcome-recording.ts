@@ -172,7 +172,7 @@ export const holdingFailures = <A, E, R>(
   hold: {
     readonly whenHeld: A;
     readonly message: string;
-    readonly annotations: Omit<LogAnnotations, 'error'>;
+    readonly annotations?: Omit<LogAnnotations, 'error'>;
   },
 ): Effect.Effect<A, E, R> =>
   program.pipe(
@@ -180,7 +180,7 @@ export const holdingFailures = <A, E, R>(
       Cause.hasInterrupts(cause)
         ? Effect.failCause(cause)
         : Effect.logWarning(hold.message, cause).pipe(
-            annotateLog(hold.annotations),
+            annotateLog({ ...hold.annotations }),
             Effect.as(hold.whenHeld),
           ),
     ),
