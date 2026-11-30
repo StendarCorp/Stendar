@@ -184,6 +184,7 @@ type SystemRefusalReason =
   | 'unattended'
   | 'unlock-source-fixed'
   | 'unlock-key-unavailable'
+  | 'unlock-key-unclaimed'
   | 'unlock-descriptor';
 
 interface SystemRefusal {
@@ -1061,7 +1062,7 @@ export const runSystemDaemonStop = async (runtime: IntegrationRuntime): Promise<
 };
 
 type UnlockPlan =
-  | { readonly source: 'unattended'; readonly key: Buffer }
+  | { readonly source: 'unattended'; readonly key: Buffer; readonly sealed: 'earlier' | 'now' }
   | { readonly source: 'passphrase' };
 
 export interface UnlockSourceChoice {
@@ -1088,24 +1089,36 @@ const custodyUnlockKey = (
   host: SystemHost,
 ): Effect.Effect<UnlockPlan | SystemRefusal, LocalWorkError> =>
   Effect.map(openedUnlockKey(host), (key) =>
-    key === undefined ? custodyKeyUnopened : { source: 'unattended', key },
+    key === undefined ? custodyKeyUnopened : { source: 'unattended', key, sealed: 'earlier' },
   );
 
 const sealedUnlockKey = (
   host: SystemHost,
 ): Effect.Effect<UnlockPlan | SystemRefusal, LocalWorkError> =>
   Effect.gen(function* () {
-    const reused =
-      recordedUnlockSource(host.paths) === 'unattended' ? yield* openedUnlockKey(host) : undefined;
-    if (reused !== undefined) return { source: 'unattended', key: reused };
     const key = newUnlockKey();
     const sealed = yield* localWork('Sealing the unlock key', () => storeUnlockKey(host, key)).pipe(
       Effect.onError(() => Effect.sync(() => key.fill(0))),
     );
-    if (sealed) return { source: 'unattended', key };
+    if (sealed) return { source: 'unattended', key, sealed: 'now' };
     key.fill(0);
     return keyUnavailable;
   });
+
+const unclaimedUnlockKey = (
+  paths: SystemPaths,
+  recorded: Exclude<ReturnType<typeof recordedUnlockSource>, 'passphrase'>,
+): SystemRefusal => {
+  const custody = custodyRecordPath(paths.configDirectory);
+  return {
+    reason: 'unlock-key-unclaimed',
+    path: recorded === 'unattended' ? unlockKeyPath(paths) : paths.encryptedCredentialDirectory,
+    message:
+      recorded === 'unattended'
+        ? `Setup found the sealed unlock key ${unlockKeyPath(paths)}, and no custody record ${custody} claims it. That key may be the only one that opens custody an earlier setup made, so setup neither replaces nor deletes it. Restore ${custody} if that custody still exists, or move the key out of ${paths.encryptedCredentialDirectory} to keep it, then run sudo stendar setup --system again.`
+        : `Setup cannot read whether a sealed unlock key is in ${paths.encryptedCredentialDirectory}, and no custody record ${custody} claims one, so setup neither seals nor deletes a key there. Let root read that directory, then run sudo stendar setup --system again.`,
+  };
+};
 
 export const prepareSetupUnlock = (
   host: SystemHost,
@@ -1122,10 +1135,11 @@ export const prepareSetupUnlock = (
       }
       return recorded === 'unattended' ? yield* custodyUnlockKey(host) : { source: 'passphrase' };
     }
+    const recorded = recordedUnlockSource(host.paths);
+    if (recorded !== 'passphrase') return unclaimedUnlockKey(host.paths, recorded);
     const source = yield* choice.choose;
     if (typeof source !== 'string') return source;
     if (source === 'unattended') return yield* sealedUnlockKey(host);
-    rmSync(unlockKeyPath(host.paths), { force: true });
     return { source };
   });
 
@@ -1265,6 +1279,13 @@ export const executeSystemSetup = (
         Effect.sync(() => {
           captured?.fill(0);
           unattendedKey?.fill(0);
+          if (
+            plan.source === 'unattended' &&
+            plan.sealed === 'now' &&
+            !existsSync(custodyRecordPath(host.paths.configDirectory))
+          ) {
+            rmSync(unlockKeyPath(host.paths), { force: true });
+          }
         }),
       ),
     );
