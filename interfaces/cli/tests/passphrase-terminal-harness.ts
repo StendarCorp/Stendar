@@ -176,7 +176,7 @@ export const terminalWritten = (onWrite: (chunk: string) => void = () => undefin
 export const promptedTerminal = (lines: readonly string[]) => {
   const input = new PromptedTerminal(lines);
   const output = terminalWritten((chunk) => {
-    if (!isAnswerEcho(chunk)) input.answerPrompt();
+    if (!isAnswerEcho(chunk) && !chunk.endsWith('\n')) input.answerPrompt();
   });
   return { input, output };
 };

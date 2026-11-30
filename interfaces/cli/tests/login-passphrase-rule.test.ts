@@ -75,6 +75,9 @@ const valueOf = (result: SecretRead): string =>
 
 const marked = { CLAUDECODE: '1' } as const;
 
+const notice =
+  'An AI agent may have started this command. Type your passphrase only if you started it yourself.';
+
 describe('the login passphrase terminal rule', () => {
   it('refuses a piped login passphrase without the automation flag and leaves stdin unread', async () => {
     const stdin = new UnreadInput();
@@ -340,8 +343,8 @@ describe('the login passphrase terminal rule', () => {
     expect(confirming.released()).toBe(1);
   });
 
-  it('asks for the confirmation before the passphrase on the same terminal when stdin is the terminal', async () => {
-    const terminal = promptedTerminal([markerConfirmationPhrase, passphrase]);
+  it('reads a passphrase typed at the terminal on stdin with a marker set after a notice line, without asking for the typed confirmation', async () => {
+    const terminal = promptedTerminal([passphrase]);
     const input = source({
       stdin: terminal.input,
       stderr: terminal.output.stream,
@@ -350,13 +353,11 @@ describe('the login passphrase terminal rule', () => {
     });
     const result = await read({ source: input.value, automation: false });
     expect(valueOf(result)).toBe(passphrase);
-    expect(terminal.output.text()).toBe(
-      `${markerConfirmationPrompt}${markerConfirmationPhrase}\nLogin passphrase: \n`,
-    );
+    expect(terminal.output.text()).toBe(`${notice}\nLogin passphrase: \n`);
   });
 
-  it('asks for the confirmation once in a command, not again for the repeated new passphrase', async () => {
-    const terminal = promptedTerminal([markerConfirmationPhrase, passphrase, passphrase]);
+  it('shows the marker notice once in a command, not again for the repeated new passphrase', async () => {
+    const terminal = promptedTerminal([passphrase, passphrase]);
     const input = source({
       stdin: terminal.input,
       stderr: terminal.output.stream,
@@ -370,7 +371,7 @@ describe('the login passphrase terminal rule', () => {
       valueOf(await read({ source: input.value, automation: false, purpose: 'confirm-new' })),
     ).toBe(passphrase);
     expect(terminal.output.text()).toBe(
-      `${markerConfirmationPrompt}${markerConfirmationPhrase}\nLogin passphrase: \nConfirm login passphrase: \n`,
+      `${notice}\nLogin passphrase: \nConfirm login passphrase: \n`,
     );
   });
 
@@ -477,8 +478,8 @@ describe('the login passphrase terminal rule on native Windows', () => {
     expect(accepted.descriptorReads).toEqual([0]);
   });
 
-  it('confirms a marker and reads the passphrase at the console when stdin is the console', async () => {
-    const terminal = promptedTerminal([markerConfirmationPhrase, passphrase]);
+  it('reads the passphrase at the console with a marker set after the notice, without the typed confirmation, when stdin is the console', async () => {
+    const terminal = promptedTerminal([passphrase]);
     const result = await read({
       source: windows({
         stdin: terminal.input,
@@ -489,5 +490,6 @@ describe('the login passphrase terminal rule on native Windows', () => {
       automation: false,
     });
     expect(valueOf(result)).toBe(passphrase);
+    expect(terminal.output.text()).toBe(`${notice}\nLogin passphrase: \n`);
   });
 });

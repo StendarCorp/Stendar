@@ -237,11 +237,15 @@ const source: PassphraseSource = {
   },
   env: { CLAUDECODE: '1' },
   platform: process.platform,
-  controllingTerminal: () => undefined,
+  controllingTerminal: () => ({
+    input: process.stdin,
+    output: process.stderr,
+    release: () => undefined,
+  }),
 };
 
 const confirmed = (): Promise<unknown> =>
-  Effect.runPromise(markerGate().confirm(source, { kind: 'terminal' }));
+  Effect.runPromise(markerGate().confirm(source, { kind: 'descriptor', fd: 3 }));
 
 const report = prompt === 'marker' ? await confirmed() : await decided();
 if (streamed) process.stdout.write(`${streamingStopsMarker}\n`);

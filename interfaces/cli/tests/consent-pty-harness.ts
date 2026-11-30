@@ -560,12 +560,16 @@ const markerSource: PassphraseSource = {
   },
   env: { CLAUDECODE: '1' },
   platform: process.platform,
-  controllingTerminal: () => undefined,
+  controllingTerminal: () => ({
+    input: process.stdin,
+    output: process.stderr,
+    release: () => undefined,
+  }),
 };
 
 const markerConfirmed = async (): Promise<number> => {
   const confirmation = await Effect.runPromise(
-    markerGate().confirm(markerSource, { kind: 'terminal' }),
+    markerGate().confirm(markerSource, { kind: 'descriptor', fd: 3 }),
   );
   if (confirmation.kind === 'confirmed') {
     operations.push('login.marker.confirmed');

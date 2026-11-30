@@ -25,6 +25,8 @@ export const loginPassphraseReadLimit = 8192;
 export const terminalPromptWaitMilliseconds = 120_000;
 export const markerConfirmationPhrase = 'confirm';
 export const markerConfirmationPrompt = `An AI agent may have started this command. If you are running it yourself, type "${markerConfirmationPhrase}" to continue: `;
+const markerNotice =
+  'An AI agent may have started this command. Type your passphrase only if you started it yourself.';
 
 export const loginPassphraseRefusals = {
   terminalRequired:
@@ -92,16 +94,6 @@ export type RejectedRead = Extract<SecretRead, { kind: 'rejected' }>;
 
 const rejected = (message: string): RejectedRead => ({ kind: 'rejected', message });
 
-const confirmationTerminal = (
-  source: PassphraseSource,
-  channel: PassphraseChannel,
-): ControllingTerminal | undefined => {
-  if (channel.kind === 'terminal') {
-    return { input: source.stdin, output: source.stderr, release: () => undefined };
-  }
-  return (source.controllingTerminal ?? controllingTerminalFor(source.platform))();
-};
-
 export type MarkerConfirmation = { readonly kind: 'confirmed' } | RejectedRead;
 
 const confirmed: MarkerConfirmation = { kind: 'confirmed' };
@@ -128,19 +120,16 @@ const typedConfirmation = (terminal: ControllingTerminal): Effect.Effect<MarkerC
     },
   );
 
-const confirmMarker = (
-  source: PassphraseSource,
-  channel: PassphraseChannel,
-): Effect.Effect<MarkerConfirmation> =>
+const confirmMarker = (source: PassphraseSource): Effect.Effect<MarkerConfirmation> =>
   Effect.acquireUseRelease(
-    Effect.sync(() => confirmationTerminal(source, channel)),
+    Effect.sync(() => (source.controllingTerminal ?? controllingTerminalFor(source.platform))()),
     (terminal) =>
       terminal === undefined
         ? Effect.succeed(rejected(loginPassphraseRefusals.confirmationUnavailable))
         : typedConfirmation(terminal),
     (terminal) =>
       Effect.sync(() => {
-        if (terminal === undefined || channel.kind === 'terminal') return;
+        if (terminal === undefined) return;
         discardUnreadTerminalBytes(terminal.input);
         terminal.release();
       }),
@@ -153,17 +142,26 @@ export interface MarkerGate {
   ) => Effect.Effect<MarkerConfirmation>;
 }
 
+type MarkerGateState = 'unwarned' | 'noticed' | 'confirmed';
+
 export const markerGate = (): MarkerGate => {
-  let passed = false;
+  let state: MarkerGateState = 'unwarned';
   return {
-    confirm: (source, channel) =>
-      passed
-        ? Effect.succeed(confirmed)
-        : Effect.tap(confirmMarker(source, channel), (confirmation) =>
-            Effect.sync(() => {
-              passed = confirmation.kind === 'confirmed';
-            }),
-          ),
+    confirm: (source, channel) => {
+      if (state === 'confirmed') return Effect.succeed(confirmed);
+      if (channel.kind === 'terminal') {
+        return Effect.sync(() => {
+          if (state === 'unwarned') source.stderr.write(`${markerNotice}\n`);
+          state = 'noticed';
+          return confirmed;
+        });
+      }
+      return Effect.tap(confirmMarker(source), (confirmation) =>
+        Effect.sync(() => {
+          if (confirmation.kind === 'confirmed') state = 'confirmed';
+        }),
+      );
+    },
   };
 };
 
