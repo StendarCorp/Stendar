@@ -140,9 +140,11 @@ export const consentSites: readonly ConsentSite[] = [
     proposalKind: 'create_standing_authorization',
     route: [
       requestsDecide,
+      acceptanceTerms,
       {
         file: 'integration/terms-confirmation.ts',
         scope: 'confirmStandingAuthorizationAcceptance',
+        when: 'create_standing_authorization',
       },
       standingAuthorizationInterrupt,
     ],

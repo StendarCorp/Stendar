@@ -947,6 +947,7 @@ describe('stendar requests decide permission interrupt for a standing authorizat
     expect(result.stderr).toContain('Accept this standing authorization? Type yes to continue: ');
     expect(decided.calls.map((call) => call.operationId)).toEqual([
       'authority.control-change.read',
+      'authority.control-change.read',
     ]);
   });
 
@@ -966,6 +967,7 @@ describe('stendar requests decide permission interrupt for a standing authorizat
       expect(input.stdin.destroyed).toBe(!promptShown);
       expect(decided.calls.map((call) => call.operationId)).toEqual([
         'authority.control-change.read',
+        'authority.control-change.read',
       ]);
     },
   );
@@ -980,6 +982,7 @@ describe('stendar requests decide permission interrupt for a standing authorizat
     expect(result.stderr).toContain('Type no per-action limit to allow it: ');
     expect(result.stderr).not.toContain('Type yes to continue: ');
     expect(decided.calls.map((call) => call.operationId)).toEqual([
+      'authority.control-change.read',
       'authority.control-change.read',
     ]);
   });
@@ -1108,7 +1111,7 @@ describe('stendar requests decide permission interrupt for a standing authorizat
     );
   });
 
-  it('decides nothing when any part of the proposal changes between the read shown and the read again', async () => {
+  it('decides nothing when any part of the proposal changes between the first read and the read whose terms it shows', async () => {
     let reads = 0;
     const shown = decideWorld(grantDocument);
     const decided = world((operationId, input) => {
@@ -1293,7 +1296,7 @@ describe('stendar requests decide permission interrupt for a standing authorizat
     },
   );
 
-  it('decides nothing when the document changes between the one shown and the one read again', async () => {
+  it('decides nothing when the document changes between the first read and the read whose terms it shows', async () => {
     let reads = 0;
     const shown = decideWorld(grantDocument);
     const changed = decideWorld({ ...grantDocument, perActionNotional: { kind: 'unbounded' } });

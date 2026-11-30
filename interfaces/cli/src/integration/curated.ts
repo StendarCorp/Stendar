@@ -240,7 +240,7 @@ import {
 import {
   confirmStandingAuthorizationAcceptance,
   refuseRequestAcceptance,
-  type AcceptanceProof,
+  unavailableTerminal,
 } from './terms-confirmation.js';
 import { isTerminalOutput, literal, screenOf } from './terminal-terms.js';
 import {
@@ -1618,7 +1618,7 @@ const confirmAcceptanceTerms = (
     readonly requestId: string;
     readonly proposal: RecordValue | undefined;
     readonly readPrompt: unknown;
-    readonly standingAuthorizationProof: AcceptanceProof | undefined;
+    readonly confirmedNoLimit: ReadonlySet<NoLimitField>;
     readonly sameTerms: SameTerms | null;
   },
 ): Effect.Effect<AcceptanceConfirmation> => {
@@ -1639,10 +1639,31 @@ const confirmAcceptanceTerms = (
   const proposal = parsed.data;
   switch (proposal.kind) {
     case 'create_standing_authorization':
-      return Effect.succeed(
-        input.standingAuthorizationProof === undefined
-          ? { kind: 'refused', exitCode: malformed(runtime) }
-          : { kind: 'proceed', proof: input.standingAuthorizationProof },
+      return Effect.map(
+        confirmStandingAuthorizationAcceptance({
+          requestId: input.requestId,
+          proposal: input.proposal,
+          document: proposal.document,
+          stderr: runtime.stderr,
+          terminal: runtime.input,
+          confirmedNoLimit: input.confirmedNoLimit,
+          question: literal('Accept this standing authorization?'),
+          notices: sameTermsDisclosures(input.sameTerms),
+        }),
+        (interrupted): AcceptanceConfirmation => {
+          if (interrupted.kind === 'proceed') return interrupted;
+          return {
+            kind: 'refused',
+            exitCode:
+              interrupted.kind === 'unavailable'
+                ? refuseRequestAcceptance(runtime, {
+                    requestId: input.requestId,
+                    confirmation: interrupted.confirmation,
+                    phrase: 'yes',
+                  })
+                : refusedByInterrupt(runtime, interrupted.refusal),
+          };
+        },
       );
     case 'change_capability_controls':
       return confirmCapabilityControlsAcceptance(runtime, { requestId: input.requestId, proposal });
@@ -1701,32 +1722,18 @@ const requestsDecide = (
     ) {
       return secretOutputUnavailable(runtime);
     }
-    const acceptsStandingAuthorization =
-      command.outcome === 'accepted' && proposed?.kind === 'create_standing_authorization';
-    let standingAuthorizationProof: AcceptanceProof | undefined;
-    if (acceptsStandingAuthorization) {
-      const read = standingAuthorizationDocument(proposed.document);
-      if (read.kind === 'invalid') return malformed(runtime);
-      const interrupted = yield* confirmStandingAuthorizationAcceptance({
-        requestId: command.requestId,
-        proposal: request.proposal,
-        document: read.document,
-        stderr: runtime.stderr,
-        terminal: runtime.input,
-        confirmedNoLimit: command.confirmedNoLimit,
-        question: literal('Accept this standing authorization?'),
-        notices: sameTermsDisclosures(sameTerms),
-      });
-      if (interrupted.kind === 'unavailable') {
+    if (command.outcome === 'accepted' && proposed?.kind === 'create_standing_authorization') {
+      if (standingAuthorizationDocument(proposed.document).kind === 'invalid') {
+        return malformed(runtime);
+      }
+      const unavailable = unavailableTerminal(runtime.input, runtime.stderr);
+      if (unavailable !== undefined) {
         return refuseRequestAcceptance(runtime, {
           requestId: command.requestId,
-          confirmation: interrupted.confirmation,
+          confirmation: unavailable,
           phrase: 'yes',
         });
       }
-      if (interrupted.kind === 'interrupted')
-        return refusedByInterrupt(runtime, interrupted.refusal);
-      standingAuthorizationProof = interrupted.proof;
     }
     const assigned = assignment(request);
     if (assigned === undefined) return malformed(runtime);
@@ -1785,7 +1792,7 @@ const requestsDecide = (
         requestId: command.requestId,
         proposal,
         readPrompt: record(refreshed)?.prompt,
-        standingAuthorizationProof,
+        confirmedNoLimit: command.confirmedNoLimit,
         sameTerms: reread.sameTerms,
       });
       if (confirmation.kind === 'refused') return confirmation.exitCode;
