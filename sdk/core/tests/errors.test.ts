@@ -320,6 +320,19 @@ describe('sanitizeErrorText on secrets named by a header, a flag, an environment
     ],
     ['a cookie after another cookie', `Cookie: theme=dark; session=${plantedSecret}`],
     ['a set-cookie value', `set-cookie: session=${plantedSecret}; Path=/; HttpOnly`],
+    ['a quoted cookie value', `Cookie: theme=dark; session="${plantedSecret}"`],
+    [
+      'a quoted set-cookie value before its attributes',
+      `set-cookie: session="${plantedSecret}"; Path=/`,
+    ],
+    [
+      'a cookie after a cookie name with an apostrophe',
+      `Cookie: o'brien=1; session=${plantedSecret}`,
+    ],
+    [
+      'a cookie after a cookie value with a backtick',
+      `Cookie: theme=\`dark; session=${plantedSecret}`,
+    ],
     ['a Coinbase legacy key header', `CB-ACCESS-KEY: ${plantedSecret}`],
     ['a Coinbase legacy signature header', `CB-ACCESS-SIGN: ${plantedSecret}`],
     ['the plural tokens key', JSON.stringify({ tokens: [plantedSecret] })],
@@ -372,6 +385,12 @@ describe('sanitizeErrorText on keys that name no secret', () => {
     });
 
     expect(sanitizeErrorText(text)).toBe(text);
+  });
+
+  it('ends a cookie header value at the end of the quoted string that holds the header line', () => {
+    const text = inspect({ header: 'Cookie: session=short', requestId: 'req_1' });
+
+    expect(sanitizeErrorText(text)).toBe("{ header: 'Cookie: [REDACTED]', requestId: 'req_1' }");
   });
 });
 
