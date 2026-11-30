@@ -29,6 +29,8 @@ import {
   OperationReferenceSchema,
 } from '@stendar/control/contracts/domain-envelopes';
 import { lifecyclePlaceholderOperations } from '@stendar/control/lifecycle/assembly';
+import { ExecutionUncertain } from '@stendar/control/actions';
+import { holdingFailures } from '@stendar/control/coordination/outcome-recording';
 import { createInstallationTrustRecordReader } from '@stendar/client-protocol/installation';
 import { locateInstallationEndpoint } from '../../../../interfaces/cli/src/integration/index.ts';
 import {
@@ -505,6 +507,21 @@ describe('production composition root', () => {
       contexts: [{ error: 'Unclassified', errorCause: 'Unclassified' }],
       named: [],
     });
+  });
+
+  it('writes the tag of the uncertain execution that held an action to the runtime log', async () => {
+    const logs = daemonLogs();
+
+    await Effect.runPromise(
+      holdingFailures(Effect.fail(new ExecutionUncertain({ reason: 'provider said nothing' })), {
+        whenHeld: undefined,
+        message: 'action held',
+      }).pipe(Effect.provide(logs.layer)),
+    );
+
+    expect(logs.entries.map(({ context }) => context)).toStrictEqual([
+      { error: 'ExecutionUncertain' },
+    ]);
   });
 
   it('listens on no socket but the runtime socket while it waits for admission on its descriptor', async () => {

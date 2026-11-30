@@ -4,5 +4,11 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["new-error-tag.ts", "inferred-sweep.ts", "recovery-sweep.ts", "unlisted-sweep.ts"]
+  "include": [
+    "new-error-tag.ts",
+    "inferred-sweep.ts",
+    "recovery-sweep.ts",
+    "unlisted-sweep.ts",
+    "open-annotation-schema.ts"
+  ]
 }

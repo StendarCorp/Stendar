@@ -44,9 +44,15 @@ describe('annotateLog', () => {
     );
   });
 
-  it('refuses to compile a sweep annotation that is not in the sweep list its producer names', () => {
+  it('refuses to compile a sweep annotation that is not in the sweep list its producer registered', () => {
     expect(compilerErrorIn('unlisted-sweep.ts')).toContain(
       `Type '"enrollment_secrets"' is not assignable to type '"secret_effects"'`,
+    );
+  });
+
+  it('refuses to compile a forwarded annotation schema that accepts any string', () => {
+    expect(compilerErrorIn('open-annotation-schema.ts')).toContain(
+      "Type 'ZodString' is not assignable to type 'never'",
     );
   });
 

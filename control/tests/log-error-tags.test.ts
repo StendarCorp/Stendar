@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { logErrorTag } from '@stendar/control/resources';
+import { logErrorTag, StorageOpenError } from '@stendar/control/resources';
+import { ExecutionUncertain } from '@stendar/control/actions';
 
 const keyShaped = (): string => `K${randomBytes(32).toString('hex').slice(1)}`;
 
@@ -12,6 +13,16 @@ describe('logErrorTag', () => {
       'ResourceUnavailable',
     ],
     ['the name of a built-in error', new RangeError('out of range'), 'RangeError'],
+    [
+      'the tag of the storage failure a daemon start can meet',
+      new StorageOpenError({ path: '<state>/runtime.db', cause: undefined }),
+      'StorageOpenError',
+    ],
+    [
+      'the tag of an uncertain execution, which a held action logs',
+      new ExecutionUncertain({ reason: 'provider said nothing' }),
+      'ExecutionUncertain',
+    ],
     [
       'Unclassified for an error named with an API-key-shaped string',
       Object.assign(new Error('refused'), { name: keyShaped() }),
