@@ -154,7 +154,7 @@
     },
     {
       "id": "log-annotation-owner",
-      "reason": "The one-owner rule sends every log annotation in package source through annotateLog from @stendar/control/resources, whose LogAnnotations type takes an error only as a LogErrorTag and a sweep only from the producer's own sweep list. It is off only in control/src/resources/log-annotations.ts, the module that owns annotateLog.",
+      "reason": "The one-owner rule sends every log annotation in package source through annotateLog, or a producer's sweepLog, from @stendar/control/resources. Their LogAnnotations type takes an error only as a LogErrorTag and a sweep only from the list the producer gave its sweepLog. It is off only in control/src/resources/log-annotations.ts, the module that owns both.",
       "rules": ["log-annotation-policy/one-owner"]
     },
     {

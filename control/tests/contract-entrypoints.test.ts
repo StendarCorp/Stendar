@@ -167,6 +167,7 @@ const logAnnotationExports = [
   'annotateLog',
   'LOG_ERROR_TAGS',
   'logErrorTag',
+  'sweepLog',
   'UNCLASSIFIED_LOG_ERROR',
 ];
 

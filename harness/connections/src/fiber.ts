@@ -1,8 +1,8 @@
 import { Cause, Effect } from 'effect';
 import {
-  annotateLog,
   logErrorTag,
   StorageTransactionError,
+  sweepLog,
   type LogErrorTag,
   type ProductDatabaseResource,
 } from '@stendar/control/resources';
@@ -40,13 +40,13 @@ const holdFrom = (readings: {
   };
 };
 
-export const CONNECTIONS_FIBER_SWEEPS = [
+export const CONNECTIONS_FIBER_SWEEP_LOG = sweepLog([
   'enrollment_requests',
   'enrollment_claims',
   'secret_effects',
-] as const;
+]);
 
-type ConnectionsFiberSweep = (typeof CONNECTIONS_FIBER_SWEEPS)[number];
+type ConnectionsFiberSweep = (typeof CONNECTIONS_FIBER_SWEEP_LOG.sweeps)[number];
 
 interface FailureAnnotations {
   readonly connectionId?: ConnectionId;
@@ -64,7 +64,7 @@ const loggingFailures = <A, E extends { readonly _tag: LogErrorTag }>(
     Effect.catchCause((cause) => {
       if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
       const failure = Cause.squash(cause);
-      const logged = annotateLog<ConnectionsFiberSweep>({
+      const logged = CONNECTIONS_FIBER_SWEEP_LOG.annotate({
         ...annotations,
         error: logErrorTag(failure),
       });

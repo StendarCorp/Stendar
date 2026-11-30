@@ -23,7 +23,7 @@ import {
   SecretEffectIdSchema,
 } from '@stendar/connections';
 import {
-  CONNECTIONS_FIBER_SWEEPS,
+  CONNECTIONS_FIBER_SWEEP_LOG,
   isConnectionsRecordType,
   makeConnectionBindingSource,
   type ConnectionsOperationComposition,
@@ -235,7 +235,7 @@ import { proposalNoticeShowsEveryTermsLine } from '@stendar/messaging';
 import {
   makeTelegramBotCheck,
   makeTelegramButtonClear,
-  MESSAGING_DELIVERY_SWEEPS,
+  MESSAGING_DELIVERY_SWEEP_LOG,
   runMessagingDelivery,
 } from './messaging-delivery.js';
 import {
@@ -1221,7 +1221,7 @@ const FORWARDED_LOG_ANNOTATIONS = closedLogAnnotationSchemas({
   channelId: MessagingChannelIdSchema,
   requestId: EnrollmentRequestIdSchema,
   error: z.enum(LOG_ERROR_TAGS),
-  sweep: z.enum([...CONNECTIONS_FIBER_SWEEPS, ...MESSAGING_DELIVERY_SWEEPS]),
+  sweep: z.enum([...CONNECTIONS_FIBER_SWEEP_LOG.sweeps, ...MESSAGING_DELIVERY_SWEEP_LOG.sweeps]),
 });
 
 const forwardedLogAnnotations = (

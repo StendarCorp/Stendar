@@ -12,7 +12,7 @@ const plugin: Plugin = {
         schema: [],
         messages: {
           owner:
-            'Annotate a log with annotateLog from @stendar/control/resources. Its LogAnnotations type takes an error only as a LogErrorTag and a sweep only from the producer that names its own sweep list, so the daemon log forwards every annotation a producer writes. Effect annotateLogs here skips that type; a suppression comment is not the fix.',
+            'Annotate a log with annotateLog from @stendar/control/resources, or a sweep with the sweepLog that the producer builds from its own sweep list. Their LogAnnotations type takes an error only as a LogErrorTag and a sweep only from that list, so the daemon log forwards every annotation a producer writes. Effect annotateLogs here skips that type; a suppression comment is not the fix.',
         },
       },
       create(context) {

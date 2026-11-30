@@ -38,15 +38,21 @@ describe('annotateLog', () => {
     );
   });
 
-  it('refuses to compile a sweep annotation from a producer that names no sweep list', () => {
+  it('refuses to compile a sweep annotation written through annotateLog, which names no sweep list', () => {
     expect(compilerErrorIn('inferred-sweep.ts')).toContain(
       "Type 'string' is not assignable to type 'never'",
     );
   });
 
-  it('refuses to compile a sweep left for recovery that is not in the sweep list its producer names', () => {
+  it('refuses to compile a sweep annotation that is not in the sweep list its producer names', () => {
     expect(compilerErrorIn('unlisted-sweep.ts')).toContain(
       `Type '"enrollment_secrets"' is not assignable to type '"secret_effects"'`,
+    );
+  });
+
+  it('refuses to compile a sweep annotation in the failure annotations of a secret effect left for recovery', () => {
+    expect(compilerErrorIn('recovery-sweep.ts')).toContain(
+      "Type 'string' is not assignable to type 'never'",
     );
   });
 });

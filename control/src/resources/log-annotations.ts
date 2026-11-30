@@ -16,6 +16,18 @@ export interface LogAnnotations<Sweep extends string = never> {
   readonly [DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION]?: DisclosureDiagnostic;
 }
 
-export const annotateLog = <Sweep extends string = never>(
-  annotations: LogAnnotations<NoInfer<Sweep>>,
-) => Effect.annotateLogs({ ...annotations });
+type Annotated = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+
+const annotatedWith = (annotations: LogAnnotations<string>): Annotated =>
+  Effect.annotateLogs({ ...annotations });
+
+export const annotateLog = (annotations: LogAnnotations): Annotated => annotatedWith(annotations);
+
+export interface SweepLog<Sweep extends string> {
+  readonly sweeps: readonly [Sweep, ...Sweep[]];
+  readonly annotate: (annotations: LogAnnotations<Sweep>) => Annotated;
+}
+
+export const sweepLog = <const Sweep extends string>(
+  sweeps: readonly [Sweep, ...Sweep[]],
+): SweepLog<Sweep> => ({ sweeps, annotate: annotatedWith });

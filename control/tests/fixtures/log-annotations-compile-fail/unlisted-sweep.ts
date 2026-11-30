@@ -1,9 +1,5 @@
-import { Effect } from 'effect';
-import { leaveSecretEffectForRecovery } from '@stendar/control/resources';
+import { sweepLog } from '@stendar/control/resources';
 
-const OWN_SWEEPS = ['secret_effects'] as const;
+const OWN_SWEEP_LOG = sweepLog(['secret_effects']);
 
-export const left = leaveSecretEffectForRecovery<(typeof OWN_SWEEPS)[number]>(Effect.void, {
-  message: 'sweep failed',
-  annotations: { sweep: 'enrollment_secrets' },
-});
+export const annotated = OWN_SWEEP_LOG.annotate({ sweep: 'enrollment_secrets' });
