@@ -74,6 +74,7 @@ async function serve(
   command: 'dev' | 'preview',
   project: readonly string[],
   env: NodeJS.ProcessEnv,
+  onReady?: (running: { readonly origin: string; readonly env: NodeJS.ProcessEnv }) => void,
 ): Promise<void> {
   const serverEnv = { ...env, ASTRO_DEV_BACKGROUND: '0', ASTRO_PREVIEW_BACKGROUND: '0' };
   const child = spawn(
@@ -108,11 +109,30 @@ async function serve(
     const response = await fetch(url, { signal: AbortSignal.timeout(commandTimeout) });
     expect(response.status).toBe(200);
     expect(await response.text()).toContain(pageTitle);
-    expect(runPnpm([...docs, command, 'status', ...project], serverEnv)).toContain(
-      new URL(url).origin,
-    );
+    onReady?.({ origin: new URL(url).origin, env: serverEnv });
   } finally {
     if (child.pid !== undefined) await stopChild(child, { group: true });
+  }
+}
+
+interface DocsFixture {
+  readonly scratch: string;
+  readonly root: string;
+  readonly flags: readonly string[];
+  readonly site: readonly string[];
+}
+
+async function withDocsFixture(use: (fixture: DocsFixture) => Promise<void>): Promise<void> {
+  const scratch = mkdtempSync(join(tmpdir(), 'stendar-docs-telemetry-'));
+  try {
+    const root = join(scratch, 'docs');
+    mkdirSync(join(root, 'src/pages'), { recursive: true });
+    writeFileSync(join(root, 'src/pages/index.astro'), `<html><head>${pageTitle}</head></html>`);
+    symlinkSync(join(docsProject, 'node_modules'), join(root, 'node_modules'));
+    const flags = ['--root', root];
+    await use({ scratch, root, flags, site: [...flags, '--outDir', join(root, 'site')] });
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
 }
 
@@ -122,20 +142,12 @@ it('serves and builds the documentation without starting an outbound telemetry r
     condition: process.platform === 'linux',
     reason: 'docs server cleanup uses Linux process-group ownership',
   });
-  const scratch = mkdtempSync(join(tmpdir(), 'stendar-docs-telemetry-'));
-  try {
-    const root = join(scratch, 'docs');
-    mkdirSync(join(root, 'src/pages'), { recursive: true });
-    writeFileSync(join(root, 'src/pages/index.astro'), `<html><head>${pageTitle}</head></html>`);
-    symlinkSync(join(docsProject, 'node_modules'), join(root, 'node_modules'));
-    const output = join(root, 'site');
-    const project = ['--root', root];
-    const site = [...project, '--outDir', output];
+  await withDocsFixture(async ({ scratch, root, flags, site }) => {
     const direct = observe(join(scratch, 'build'));
     runPnpm([...docs, 'build', ...site], direct.env);
 
     const dev = observe(join(scratch, 'dev'));
-    await serve('dev', project, dev.env);
+    await serve('dev', flags, dev.env);
 
     const preview = observe(join(scratch, 'preview'));
     await serve('preview', site, preview.env);
@@ -154,7 +166,7 @@ it('serves and builds the documentation without starting an outbound telemetry r
         '--cache-dir',
         join(scratch, 'turbo-cache'),
         '--',
-        ...project,
+        ...flags,
         '--outDir',
         turboOutput,
       ],
@@ -178,7 +190,27 @@ it('serves and builds the documentation without starting an outbound telemetry r
       preview: disabled,
       turbo: disabled,
     });
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
+  });
+}, 120_000);
+
+it('reports the running foreground dev and preview servers through status', async (context) => {
+  requireLane(context, {
+    lane: 'ubuntu-latest',
+    condition: process.platform === 'linux',
+    reason: 'docs server cleanup uses Linux process-group ownership',
+  });
+  await withDocsFixture(async ({ scratch, flags, site }) => {
+    const { env } = observe(join(scratch, 'status'));
+    runPnpm([...docs, 'build', ...site], env);
+
+    const checkStatus = (command: 'dev' | 'preview', args: readonly string[]) =>
+      serve(command, args, env, (running) => {
+        expect(runPnpm([...docs, command, 'status', ...args], running.env)).toContain(
+          running.origin,
+        );
+      });
+
+    await checkStatus('dev', flags);
+    await checkStatus('preview', site);
+  });
 }, 120_000);
