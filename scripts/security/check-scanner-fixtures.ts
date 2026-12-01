@@ -5,13 +5,7 @@ import { dirname, join, relative } from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 
-import {
-  allowMarker,
-  inScratch,
-  randomCharacters,
-  scanDirectory,
-  writeTree,
-} from './check-gitleaks-coverage.ts';
+import { allowMarker, inScratch, scanDirectory, writeTree } from './check-gitleaks-coverage.ts';
 import { listedScannerFixtures, renderSecretPathConfigs } from './check-secret-path-policy.ts';
 import { detectDropperPatterns } from './ioc-rules.ts';
 
@@ -32,9 +26,12 @@ export const findScannerCaseProblems = (cases: readonly ScannerCase[]): string[]
           ]
         : [];
     }
-    return found.includes(finds)
+    if (!found.includes(finds)) {
+      return [`${name} is a known true positive, but the scanner did not report ${finds}. ${fix}`];
+    }
+    return found.length === 1
       ? []
-      : [`${name} is a known true positive, but the scanner did not report ${finds}. ${fix}`];
+      : [`${name} expects only ${finds}, but the scanner reported ${found.join(', ')}. ${fix}`];
   });
 
 const invocationOf = (name: string): string => `${name}(`;
@@ -59,7 +56,7 @@ const iocCase = ({
   scan: () => detectDropperPatterns(text).map((match) => match.ruleId),
 });
 
-export const iocCases: readonly ScannerCase[] = [
+const iocCases: readonly ScannerCase[] = [
   iocCase({
     name: 'test titles that name fetch beside an environment read',
     finds: null,
@@ -87,7 +84,7 @@ export const iocCases: readonly ScannerCase[] = [
   }),
 ];
 
-const plantedValue = randomCharacters(32);
+const plantedValue = ['A0b1C2d3E4f5G6h7', 'I8j9K0l1M2n3O4p5'].join('');
 const secretLine = `const typedSecret = '${plantedValue}';\n`;
 const listedPath = 'tests/listed-synthetic-secret.test.ts';
 const gitleaksFix =
@@ -125,7 +122,7 @@ const scanGitleaksTree = (gitleaks: string): ReadonlyMap<string, readonly string
     return found;
   });
 
-export const gitleaksCases = (gitleaks: string): readonly ScannerCase[] => {
+const gitleaksCases = (gitleaks: string): readonly ScannerCase[] => {
   let found: ReadonlyMap<string, readonly string[]> | undefined;
   const ruleIdsIn = (file: string) => (): readonly string[] => {
     found ??= scanGitleaksTree(gitleaks);
