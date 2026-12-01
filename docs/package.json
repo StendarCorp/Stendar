@@ -6,7 +6,7 @@
   "scripts": {
     "astro": "node --import ./scripts/disable-astro-telemetry.mts ./node_modules/astro/bin/astro.mjs",
     "dev": "pnpm run astro dev",
-    "build": "pnpm run astro build",
+    "build": "node --run astro -- build",
     "preview": "pnpm run astro preview"
   },
   "dependencies": {
