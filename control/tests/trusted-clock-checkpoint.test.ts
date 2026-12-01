@@ -155,6 +155,69 @@ describe('trusted clock checkpoint persistence', () => {
     });
   });
 
+  it('keeps a stored high-water mark when a later checkpoint write is lower', () => {
+    withCheckpointDatabase((database) => {
+      seedCheckpoint(
+        database,
+        {
+          wallClockMilliseconds: 5_000,
+          monotonicMilliseconds: 10,
+          monotonicEpoch: originalEpoch,
+          status: 'trusted',
+          lastTrustedWallClockMilliseconds: 5_000,
+        },
+        0,
+      );
+      const { checkpoint: incoming } = observeTrustedTime({
+        previous: null,
+        wallClockMilliseconds: 1_000,
+        monotonicMilliseconds: 20,
+        monotonicEpoch: restartedEpoch,
+      });
+
+      inCheckpointWrite(database, (write) => write(incoming));
+
+      expect(persistedCheckpoint(database)).toMatchObject({
+        wallClockMilliseconds: 1_000,
+        lastTrustedWallClockMilliseconds: 5_000,
+      });
+    });
+  });
+
+  it('counts a transient wall clock jump observed only by an older overlapping refresh', () => {
+    withCheckpointDatabase((database) => {
+      seedCheckpoint(
+        database,
+        {
+          wallClockMilliseconds: startWall + 20_000,
+          monotonicMilliseconds: 25_000,
+          monotonicEpoch: originalEpoch,
+          status: 'trusted',
+          lastTrustedWallClockMilliseconds: startWall + 20_000,
+        },
+        0,
+      );
+      const { checkpoint: incoming } = observeTrustedTime({
+        previous: initialCheckpoint,
+        wallClockMilliseconds: startWall + 15_000,
+        monotonicMilliseconds: 15_000,
+        monotonicEpoch: originalEpoch,
+      });
+      expect(persistedCheckpoint(database)).toMatchObject({ discontinuityCount: 0 });
+
+      inCheckpointWrite(database, (write) => write(incoming));
+
+      expect(persistedCheckpoint(database)).toEqual({
+        wallClockMilliseconds: startWall + 15_000,
+        monotonicMilliseconds: 15_000,
+        monotonicEpoch: originalEpoch,
+        status: 'clock_uncertain',
+        lastTrustedWallClockMilliseconds: startWall + 20_000,
+        discontinuityCount: 1,
+      });
+    });
+  });
+
   it.each([
     {
       race: 'an older trusted sample follows a lasting or reverted wall jump',
