@@ -1,20 +1,30 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
-import { childRunning, stopChild } from '../../control/src/resources/process-signal.ts';
+import { stopChild } from '../../control/src/resources/process-signal.ts';
 import { requireLane } from '../applicability.ts';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
-const fixture = fileURLToPath(new URL('fixtures/docs-network-guard.mjs', import.meta.url));
+const docsProject = join(repository, 'docs');
+const fixture = fileURLToPath(new URL('fixtures/docs-network-guard.mts', import.meta.url));
 const docs = ['--filter', '@stendar/docs'];
 const commandTimeout = 45_000;
+const pageTitle = '<title>Docs telemetry fixture</title>';
 
 function observe(directory: string) {
   mkdirSync(directory);
-  const preload = join(directory, 'network-guard.mjs');
+  const preload = join(directory, 'network-guard.mts');
   const commands = join(directory, 'commands');
   const attempts = join(directory, 'attempts');
   copyFileSync(fixture, preload);
@@ -57,23 +67,12 @@ function build(args: readonly string[], env: NodeJS.ProcessEnv): void {
 
 async function serve(
   command: 'dev' | 'preview',
-  output: string,
+  project: readonly string[],
   env: NodeJS.ProcessEnv,
 ): Promise<void> {
   const child = spawn(
     'corepack',
-    [
-      'pnpm',
-      ...docs,
-      command,
-      '--ignore-lock',
-      '--host',
-      '127.0.0.1',
-      '--port',
-      '0',
-      '--outDir',
-      output,
-    ],
+    ['pnpm', ...docs, command, '--ignore-lock', '--host', '127.0.0.1', '--port', '0', ...project],
     {
       cwd: repository,
       env,
@@ -83,25 +82,26 @@ async function serve(
   );
   let stdout = '';
   let stderr = '';
-  child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
-  child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
-  let spawnError: Error | undefined;
-  child.on('error', (error) => (spawnError = error));
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr += chunk;
+  });
 
   try {
-    const deadline = Date.now() + commandTimeout;
-    while (Date.now() < deadline && childRunning(child) && spawnError === undefined) {
-      const url = /http:\/\/127\.0\.0\.1:[1-9]\d*\//u.exec(stdout)?.[0];
-      if (url !== undefined) {
-        const response = await fetch(url, { signal: AbortSignal.timeout(commandTimeout) });
-        expect(response.status).toBe(200);
-        expect(await response.text()).toContain('<title>Stendar | Stendar</title>');
-        return;
-      }
-      await delay(25);
-    }
-    if (spawnError !== undefined) throw spawnError;
-    throw new Error(`Docs ${command} did not start\n${stdout}\n${stderr}`);
+    const url = await new Promise<string>((resolve, reject) => {
+      const failed = (): void =>
+        reject(new Error(`Docs ${command} did not start\n${stdout}\n${stderr}`));
+      AbortSignal.timeout(commandTimeout).addEventListener('abort', failed, { once: true });
+      child.once('error', reject);
+      child.once('close', failed);
+      child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+        stdout += chunk;
+        const local = /\bLocal\s+(http:\/\/127\.0\.0\.1:[1-9]\d*\/)/u.exec(stdout)?.[1];
+        if (local !== undefined) resolve(local);
+      });
+    });
+    const response = await fetch(url, { signal: AbortSignal.timeout(commandTimeout) });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain(pageTitle);
   } finally {
     if (child.pid !== undefined) await stopChild(child, { group: true });
   }
@@ -113,22 +113,26 @@ it('serves and builds the documentation without starting an outbound telemetry r
     condition: process.platform === 'linux',
     reason: 'docs server cleanup uses Linux process-group ownership',
   });
-  const turboDirectory = join(repository, '.turbo');
-  mkdirSync(turboDirectory, { recursive: true });
-  const scratch = mkdtempSync(join(turboDirectory, 'docs-telemetry-'));
+  const scratch = mkdtempSync(join(tmpdir(), 'stendar-docs-telemetry-'));
   try {
-    const output = join(scratch, 'site');
+    const root = join(scratch, 'docs');
+    mkdirSync(join(root, 'src/pages'), { recursive: true });
+    writeFileSync(join(root, 'src/pages/index.astro'), `<html><head>${pageTitle}</head></html>`);
+    symlinkSync(join(docsProject, 'node_modules'), join(root, 'node_modules'));
+    const output = join(root, 'site');
+    const project = ['--root', root];
+    const site = [...project, '--outDir', output];
     const direct = observe(join(scratch, 'build'));
-    build([...docs, 'build', '--outDir', output], direct.env);
+    build([...docs, 'build', ...site], direct.env);
 
     const dev = observe(join(scratch, 'dev'));
-    await serve('dev', join(scratch, 'dev-output'), dev.env);
+    await serve('dev', project, dev.env);
 
     const preview = observe(join(scratch, 'preview'));
-    await serve('preview', output, preview.env);
+    await serve('preview', site, preview.env);
 
     const turbo = observe(join(scratch, 'turbo'));
-    const turboOutput = join(scratch, 'turbo-site');
+    const turboOutput = join(root, 'turbo-site');
     build(
       [
         'exec',
@@ -141,14 +145,13 @@ it('serves and builds the documentation without starting an outbound telemetry r
         '--cache-dir',
         join(scratch, 'turbo-cache'),
         '--',
+        ...project,
         '--outDir',
         turboOutput,
       ],
       turbo.env,
     );
-    expect(readFileSync(join(turboOutput, 'index.html'), 'utf8')).toContain(
-      '<title>Stendar | Stendar</title>',
-    );
+    expect(readFileSync(join(turboOutput, 'index.html'), 'utf8')).toContain(pageTitle);
 
     expect(direct.commands()).toContain('build');
     expect(dev.commands()).toContain('dev');

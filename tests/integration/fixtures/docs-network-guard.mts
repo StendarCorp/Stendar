@@ -5,7 +5,7 @@ process.env.XDG_CONFIG_HOME = fileURLToPath(new URL('config/', import.meta.url))
 process.env.CLAUDECODE = '1';
 
 const [, , command] = process.argv;
-if (['build', 'dev', 'preview'].includes(command)) {
+if (command !== undefined && ['build', 'dev', 'preview'].includes(command)) {
   appendFileSync(new URL('commands', import.meta.url), `${command}\n`);
 }
 
