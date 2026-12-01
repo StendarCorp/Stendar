@@ -1,6 +1,6 @@
+import { observeTrustedTime, readTrustedTime } from '@stendar/control/lifecycle';
+import type { TrustedClockResource } from '@stendar/control/resources';
 import { Effect } from 'effect';
-import { observeTrustedTime, readTrustedTime } from '../../../src/lifecycle/index.js';
-import type { TrustedClockResource } from '../../../src/resources/index.js';
 
 export {
   rejectUnsealedTrustedClockCheckpointForTest,
