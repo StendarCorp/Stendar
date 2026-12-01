@@ -130,6 +130,9 @@ const clockFor = (state: {
   monotonicEpoch: () => Effect.succeed(monotonicEpoch(state.epoch)),
   monotonicNow: () => Effect.succeed(state.mono),
   wallClockNow: () => Effect.succeed(state.wall),
+  withCheckpoint(observe) {
+    return observe(() => this.readCheckpoint());
+  },
   readCheckpoint: () => Effect.sync(() => persistedCheckpoint(state.databasePath)),
 });
 

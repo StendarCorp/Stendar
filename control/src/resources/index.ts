@@ -188,7 +188,7 @@ type ReadTrustedClockCheckpoint = () => Effect.Effect<
 
 export interface TrustedClockResource extends TrustedClockSource {
   readonly readCheckpoint: ReadTrustedClockCheckpoint;
-  readonly withCheckpoint?: <A>(
+  readonly withCheckpoint: <A>(
     observe: (readCheckpoint: ReadTrustedClockCheckpoint) => Effect.Effect<A>,
   ) => Effect.Effect<A, ResourceUnavailable>;
 }

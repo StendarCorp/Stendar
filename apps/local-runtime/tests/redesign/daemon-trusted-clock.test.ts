@@ -335,6 +335,7 @@ describe('daemon trusted clock', () => {
 
 const withCheckpointDatabase = async <A>(
   use: (database: {
+    readonly databasePath: string;
     readonly clocksAt: (
       readings: ClockReadings,
       options?: {
@@ -347,7 +348,7 @@ const withCheckpointDatabase = async <A>(
       readonly refresh: () => ReturnType<typeof observeLifecycleTime>;
     };
     readonly discontinuityCount: () => Promise<number | null>;
-    readonly checkpointWallClock: () => Promise<unknown>;
+    readonly checkpointRow: () => Promise<Readonly<Record<string, unknown>> | undefined>;
     readonly execute: (sql: string) => Promise<void>;
   }) => Promise<A>,
 ): Promise<A> => {
@@ -384,6 +385,7 @@ const withCheckpointDatabase = async <A>(
           }
           return yield* Effect.promise(() =>
             use({
+              databasePath,
               clocksAt: (
                 readings,
                 {
@@ -430,15 +432,15 @@ const withCheckpointDatabase = async <A>(
                     Effect.sync(() => readTrustedClockDiscontinuityCount(context, { access })),
                   ),
                 ),
-              checkpointWallClock: () =>
+              checkpointRow: () =>
                 Effect.runPromise(
                   opened.read((context) =>
                     Effect.sync(
                       () =>
                         access.queryRows(
                           context,
-                          'SELECT wall_clock_milliseconds FROM stendar_lifecycle_trusted_time_checkpoints WHERE singleton = 1',
-                        )[0]?.wall_clock_milliseconds,
+                          'SELECT * FROM stendar_lifecycle_trusted_time_checkpoints WHERE singleton = 1',
+                        )[0],
                     ),
                   ),
                 ),
@@ -560,6 +562,63 @@ describe('daemon trusted-time sampling', () => {
     },
   );
 
+  it('keeps the standalone read trusted when another connection refreshes after sampling', async () => {
+    await withCheckpointDatabase(async (database) => {
+      const time = controlledReadings();
+      const readings = { ...time.readings, monotonicEpoch: 'shared-epoch' };
+      const reader = database.clocksAt(readings);
+      await Effect.runPromise(reader.refresh());
+
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const writer = yield* openSqliteProductDatabase({
+              databasePath: database.databasePath,
+              busyTimeoutMs: 2_000,
+            });
+            if (writer.kind !== 'healthy') throw new Error('product database is damaged');
+            const sampled = Deferred.makeUnsafe<void>();
+            const release = Deferred.makeUnsafe<void>();
+            time.advance(100);
+            const pending = yield* Effect.forkScoped(
+              readTrustedTime({
+                ...reader.stored,
+                monotonicNow: () =>
+                  Effect.tap(reader.stored.monotonicNow(), () =>
+                    Effect.andThen(Deferred.succeed(sampled, undefined), Deferred.await(release)),
+                  ),
+              }),
+            );
+            yield* Deferred.await(sampled);
+            time.advance(100);
+            const refreshed = yield* observeLifecycleTime({
+              resource: writer,
+              access: {
+                queryRows: (context, sql, parameters) =>
+                  writer.readTransaction(context).queryRows(sql, parameters),
+                execute: (context, sql, parameters) =>
+                  writer.writeTransaction(context).execute(sql, parameters),
+              },
+              clock: reader.stored,
+            });
+            yield* Deferred.succeed(release, undefined);
+            const observation = yield* Fiber.join(pending);
+
+            expect(refreshed).toMatchObject({
+              status: 'trusted',
+              checkpoint: { wallClockMilliseconds: controlledStartWall + 200 },
+            });
+            expect(observation).toMatchObject({
+              status: 'trusted',
+              checkpoint: { wallClockMilliseconds: controlledStartWall + 100 },
+            });
+            expect(yield* reader.stored.readCheckpoint()).toEqual(refreshed.checkpoint);
+          }),
+        ),
+      );
+    });
+  });
+
   it('records uncertainty when monotonic time regresses within the skew tolerance', async () => {
     await withCheckpointDatabase(async (database) => {
       const time = controlledReadings();
@@ -629,7 +688,7 @@ describe('trusted-time discontinuity count in the daemon checkpoint writes', () 
       await recordObservation(clock);
       const before = {
         count: await database.discontinuityCount(),
-        wall: await database.checkpointWallClock(),
+        checkpoint: await database.checkpointRow(),
       };
       await database.execute(
         "CREATE TRIGGER fail_checkpoint_write BEFORE UPDATE ON stendar_lifecycle_trusted_time_checkpoints BEGIN SELECT RAISE(ABORT, 'injected storage fault'); END",
@@ -641,7 +700,7 @@ describe('trusted-time discontinuity count in the daemon checkpoint writes', () 
         failed: Exit.isFailure(failed),
         after: {
           count: await database.discontinuityCount(),
-          wall: await database.checkpointWallClock(),
+          checkpoint: await database.checkpointRow(),
         },
       };
     });

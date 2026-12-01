@@ -418,6 +418,9 @@ const commitTapBeforeNextTick = (
       monotonicEpoch: () => Effect.succeed(monotonicEpoch(epoch)),
       monotonicNow: () => Effect.sync(() => readings().monotonicMilliseconds),
       wallClockNow: () => Effect.sync(() => readings().wallClockMilliseconds),
+      withCheckpoint(observe) {
+        return observe(() => this.readCheckpoint());
+      },
       readCheckpoint: () =>
         Effect.die(new Error('the poll commit reads the checkpoint in its write')),
     };

@@ -202,6 +202,9 @@ const clock = (
   monotonicEpoch: () => Effect.succeed(monotonicEpoch(epoch)),
   wallClockNow: () => Effect.succeed(wallClockMilliseconds),
   monotonicNow: () => Effect.succeed(monotonicMilliseconds),
+  withCheckpoint(observe) {
+    return observe(() => this.readCheckpoint());
+  },
   readCheckpoint: () => Effect.succeed(previous),
 });
 

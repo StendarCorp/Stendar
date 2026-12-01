@@ -102,6 +102,9 @@ export const withFinancialDatabase = async <A>(
     monotonicEpoch: () => Effect.succeed(monotonicEpoch(financialEpoch)),
     monotonicNow: () => Effect.sync(() => readings.monotonicMilliseconds),
     wallClockNow: () => Effect.sync(() => readings.wallClockMilliseconds),
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () => Effect.succeed(null),
   };
   await Effect.runPromise(

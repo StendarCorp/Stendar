@@ -181,6 +181,9 @@ const withEnrollment = async <A>(
     monotonicEpoch: () => Effect.succeed(epoch),
     monotonicNow: () => Effect.succeed(monotonicMilliseconds),
     wallClockNow: () => Effect.succeed(wallClockMilliseconds),
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () =>
       clockStatus === 'missing'
         ? Effect.succeed(null)

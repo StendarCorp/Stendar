@@ -183,6 +183,9 @@ const withControlChanges = async <A>(
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('control-change-epoch')),
     monotonicNow: () => Effect.succeed(wall),
     wallClockNow: () => Effect.succeed(wall),
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () =>
       Effect.succeed({
         wallClockMilliseconds: wall,

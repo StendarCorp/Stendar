@@ -53,6 +53,9 @@ const trustedClock: TrustedClockResource = {
   monotonicEpoch: () => Effect.succeed(monotonicEpoch(clockEpoch)),
   monotonicNow: () => Effect.succeed(wallClock),
   wallClockNow: () => Effect.succeed(wallClock),
+  withCheckpoint(observe) {
+    return observe(() => this.readCheckpoint());
+  },
   readCheckpoint: () => Effect.succeed(null),
 };
 

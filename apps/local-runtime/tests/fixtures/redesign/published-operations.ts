@@ -54,6 +54,7 @@ const doctorContract = makeDoctorReadOperation({
       monotonicEpoch: unread('clock'),
       monotonicNow: unread('clock'),
       wallClockNow: unread('clock'),
+      withCheckpoint: unread('clock'),
       readCheckpoint: unread('clock'),
     },
     readEnrollmentState: unread('enrollment'),

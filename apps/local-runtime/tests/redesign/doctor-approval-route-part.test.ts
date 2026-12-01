@@ -28,6 +28,9 @@ const clock: TrustedClockResource = {
   monotonicEpoch: () => Effect.succeed(monotonicEpoch('approval-route-epoch')),
   monotonicNow: () => Effect.succeed(now),
   wallClockNow: () => Effect.succeed(now),
+  withCheckpoint(observe) {
+    return observe(() => this.readCheckpoint());
+  },
   readCheckpoint: () => Effect.succeed(null),
 };
 

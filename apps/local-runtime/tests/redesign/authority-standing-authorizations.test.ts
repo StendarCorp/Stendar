@@ -195,6 +195,9 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('standing-authorizations-epoch')),
     monotonicNow: () => Effect.succeed(start),
     wallClockNow: () => Effect.succeed(start),
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () =>
       Effect.succeed({
         wallClockMilliseconds: start,

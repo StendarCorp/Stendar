@@ -1,5 +1,5 @@
 import { Effect } from 'effect';
-import { observeTrustedTime } from '../../../src/lifecycle/index.js';
+import { observeTrustedTime, readTrustedTime } from '../../../src/lifecycle/index.js';
 import type { TrustedClockResource } from '../../../src/resources/index.js';
 
 export {
@@ -21,3 +21,6 @@ export const refreshClock = (clock: TrustedClockResource) =>
     });
     yield* clock.writeCheckpoint(observation.checkpoint);
   });
+
+export const readWithoutScope = (clock: Omit<TrustedClockResource, 'withCheckpoint'>) =>
+  readTrustedTime(clock);

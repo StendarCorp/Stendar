@@ -355,6 +355,9 @@ const clockAt = (readings: { wallClockMilliseconds: number }): TrustedClockResou
   monotonicEpoch: () => Effect.succeed(monotonicEpoch('messaging-channel-epoch')),
   monotonicNow: () => Effect.sync(() => readings.wallClockMilliseconds),
   wallClockNow: () => Effect.sync(() => readings.wallClockMilliseconds),
+  withCheckpoint(observe) {
+    return observe(() => this.readCheckpoint());
+  },
   readCheckpoint: () => Effect.succeed(null),
 });
 

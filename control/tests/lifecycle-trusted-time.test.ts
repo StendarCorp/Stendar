@@ -408,6 +408,7 @@ describe('lifecycle trusted time', () => {
     monotonicNow: () => Effect.succeed(5_000),
     wallClockNow: () => Effect.succeed(10_000_000),
     readCheckpoint,
+    withCheckpoint: (observe) => observe(readCheckpoint),
   });
 
   it('reads clock uncertainty when the checkpoint cannot be read, and lets a defect in the read propagate', async () => {

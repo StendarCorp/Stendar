@@ -278,6 +278,9 @@ const withEnrollmentOwner = async (
     monotonicEpoch: () => Effect.succeed(epoch),
     monotonicNow: () => Effect.succeed(wall),
     wallClockNow: () => Effect.succeed(wall),
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () =>
       Effect.succeed({
         wallClockMilliseconds: wall,

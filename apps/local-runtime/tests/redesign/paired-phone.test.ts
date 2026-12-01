@@ -115,6 +115,9 @@ const clock: TrustedClockResource = {
   monotonicEpoch: () => Effect.succeed(monotonicEpoch('paired-phone-epoch')),
   monotonicNow: () => Effect.succeed(start),
   wallClockNow: () => Effect.succeed(start),
+  withCheckpoint(observe) {
+    return observe(() => this.readCheckpoint());
+  },
   readCheckpoint: () => Effect.succeed(null),
 };
 

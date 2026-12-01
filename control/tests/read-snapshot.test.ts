@@ -88,6 +88,12 @@ describe('a write that depends on an earlier read', () => {
     ).toContain("Property 'writeCheckpoint' does not exist on type 'TrustedClockResource'");
   });
 
+  it('refuses to compile a standalone trusted-time read with only a separate checkpoint read', () => {
+    expect(compilerErrorIn('write-clock-after-observation.ts', 'Argument of type')).toContain(
+      "Property 'withCheckpoint' is missing",
+    );
+  });
+
   it('keeps the raw trusted clock checkpoint writer private', () => {
     expect(
       compilerErrorIn('write-clock-after-observation.ts', "'writeTrustedClockCheckpoint'"),

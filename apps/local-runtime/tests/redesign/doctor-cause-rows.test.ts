@@ -30,6 +30,7 @@ const daemonRows: readonly DoctorCauseRow[] = makeDoctorPartSources({
     monotonicEpoch: unread('clock'),
     monotonicNow: unread('clock'),
     wallClockNow: unread('clock'),
+    withCheckpoint: unread('clock'),
     readCheckpoint: unread('clock'),
   },
   readEnrollmentState: unread('enrollment'),

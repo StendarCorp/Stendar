@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, type ChildProcess } from 'node:child_process';
 import Database from 'better-sqlite3';
-import { Effect, Exit, Scope } from 'effect';
+import { Deferred, Effect, Exit, Fiber, Scope } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   LIFECYCLE_CAPABILITY_ACTIVATION,
@@ -159,6 +159,9 @@ const clock = (
   monotonicEpoch: () => Effect.succeed(monotonicEpoch(epoch)),
   wallClockNow: () => Effect.succeed(wallClockMilliseconds),
   monotonicNow: () => Effect.succeed(monotonicMilliseconds),
+  withCheckpoint(observe) {
+    return observe(() => this.readCheckpoint());
+  },
   readCheckpoint: () => Effect.succeed(previous),
 });
 
@@ -374,6 +377,89 @@ describe('lifecycle activation', () => {
       { epoch: 1, instance_id: 'instance-one' },
       { epoch: 2, instance_id: 'instance-two' },
     ]);
+  });
+
+  it('samples activation time after a newer checkpoint commits while activation waits to write', async () => {
+    const state = temporaryState();
+    const startWall = Date.UTC(2026, 8, 21);
+    const activationInput = {
+      ...state,
+      busyTimeoutMs: 100,
+      migrationDefinitions,
+      authorizeMigrations: authorizationFor,
+    };
+    await runScoped(activateLifecycle({ ...activationInput, clock: clock(startWall, 1_000) }));
+
+    let elapsed = 100;
+    const activationClock = {
+      ...clock(startWall, 1_000),
+      wallClockNow: () => Effect.sync(() => startWall + elapsed),
+      monotonicNow: () => Effect.sync(() => 1_000 + elapsed),
+    };
+    const queued = Deferred.makeUnsafe<void>();
+    const release = Deferred.makeUnsafe<void>();
+    const storage = {
+      acquireOccupancy: acquireSqliteStateDirectoryOccupancy,
+      productDatabaseExists: fs.existsSync,
+      inspectLegacyLayout: () => Effect.succeed(false),
+      inspectLineagePosture: () => Effect.succeed('ordinary' as const),
+      initializeProductDatabase: initializeFreshSqliteProductDatabase,
+      openProductDatabase: ((input) =>
+        Effect.map(openSqliteProductDatabase(input), (resource) =>
+          resource.kind === 'healthy'
+            ? {
+                ...resource,
+                write: (operation) =>
+                  Effect.andThen(
+                    Deferred.succeed(queued, undefined),
+                    Effect.andThen(Deferred.await(release), resource.write(operation)),
+                  ),
+              }
+            : resource,
+        )) satisfies typeof openSqliteProductDatabase,
+    };
+
+    const result = await runScoped(
+      Effect.gen(function* () {
+        const pending = yield* Effect.forkScoped(
+          activateLifecycle({ ...activationInput, clock: activationClock, storage }),
+        );
+        yield* Deferred.await(queued);
+        const refresh = yield* Effect.promise(() =>
+          withClockDatabase(state.productDatabasePath, (resource, access) =>
+            observeLifecycleTime({ resource, access, clock: clock(startWall + 200, 1_200) }),
+          ),
+        );
+        expect(refresh.status).toBe('trusted');
+        elapsed = 300;
+        yield* Deferred.succeed(release, undefined);
+        const activation = yield* Fiber.join(pending);
+        const checkpoint = yield* activation.resource.read((context) =>
+          Effect.sync(() =>
+            readTrustedClockCheckpoint(context, {
+              access: {
+                queryRows: (transactionContext, sql, parameters) =>
+                  activation.resource
+                    .readTransaction(transactionContext)
+                    .queryRows(sql, parameters),
+              },
+            }),
+          ),
+        );
+        return { activatedAt: activation.activatedAt, checkpoint };
+      }),
+    );
+
+    expect(result).toEqual({
+      activatedAt: new Date(startWall + 300).toISOString(),
+      checkpoint: {
+        wallClockMilliseconds: startWall + 300,
+        monotonicMilliseconds: 1_300,
+        monotonicEpoch: 'fixture-monotonic-epoch',
+        status: 'trusted',
+        lastTrustedWallClockMilliseconds: startWall + 300,
+      },
+    });
   });
 
   it('records the M2 capability families as active and every unavailable family with its restoring unit', async () => {

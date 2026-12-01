@@ -641,28 +641,19 @@ export const readTrustedTime = (
 ): Effect.Effect<TrustedTimeObservation> => {
   const observe = (readCheckpoint: TrustedClockResource['readCheckpoint']) =>
     Effect.gen(function* () {
+      const previous = yield* Effect.result(readCheckpoint());
       const wallClockMilliseconds = yield* clock.wallClockNow();
       const monotonicMilliseconds = yield* clock.monotonicNow();
       const monotonicEpoch = yield* clock.monotonicEpoch();
-      return yield* readCheckpoint().pipe(
-        Effect.map((previous) =>
-          observeTrustedTime({
-            previous,
-            wallClockMilliseconds,
-            monotonicMilliseconds,
-            monotonicEpoch,
-          }),
-        ),
-        Effect.catchTag('ResourceUnavailable', () =>
-          Effect.succeed(trustedTimeAfterFailedCheckpointRead(monotonicEpoch)),
-        ),
-      );
+      if (previous._tag === 'Failure') return trustedTimeAfterFailedCheckpointRead(monotonicEpoch);
+      return observeTrustedTime({
+        previous: previous.success,
+        wallClockMilliseconds,
+        monotonicMilliseconds,
+        monotonicEpoch,
+      });
     });
-  return Effect.suspend(() =>
-    clock.withCheckpoint === undefined
-      ? observe(() => clock.readCheckpoint())
-      : clock.withCheckpoint(observe),
-  ).pipe(
+  return Effect.suspend(() => clock.withCheckpoint(observe)).pipe(
     Effect.catchTag('ResourceUnavailable', () =>
       Effect.map(clock.monotonicEpoch(), trustedTimeAfterFailedCheckpointRead),
     ),

@@ -23,6 +23,9 @@ const clockWithLastTrustedWall = (lastTrustedWall: number | null): TrustedClockR
   monotonicEpoch: () => Effect.succeed(epoch),
   monotonicNow: () => Effect.succeed(now),
   wallClockNow: () => Effect.succeed(now),
+  withCheckpoint(observe) {
+    return observe(() => this.readCheckpoint());
+  },
   readCheckpoint: () =>
     Effect.succeed(
       lastTrustedWall === null

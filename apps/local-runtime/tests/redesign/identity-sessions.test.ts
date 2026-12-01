@@ -121,6 +121,9 @@ const withSessions = async <A>(
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('session-test-epoch')),
     monotonicNow: () => Effect.succeed(wallClockMilliseconds),
     wallClockNow: () => Effect.succeed(wallClockMilliseconds),
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () =>
       Effect.succeed({
         wallClockMilliseconds,

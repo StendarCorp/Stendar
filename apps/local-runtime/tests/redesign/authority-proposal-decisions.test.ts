@@ -102,6 +102,9 @@ const withHarness = async <A>(run: (harness: Harness) => Promise<A>): Promise<A>
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('proposal-decision-epoch')),
     monotonicNow: () => Effect.succeed(start),
     wallClockNow: () => Effect.succeed(start),
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () =>
       Effect.succeed({
         wallClockMilliseconds: start,
