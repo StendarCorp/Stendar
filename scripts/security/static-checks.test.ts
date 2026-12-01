@@ -106,6 +106,17 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
     );
   });
 
+  it('gives the formal model checks the compared base and head when replaying CI locally', () => {
+    const modelChecks = readStaticChecks(repositoryRoot).filter(
+      (check) => check.job === 'pull-request-model',
+    );
+
+    expect(modelChecks.length).toBeGreaterThan(0);
+    for (const check of modelChecks) {
+      expect(check.commits, check.name).toEqual({ TURBO_SCM_BASE: 'base', TURBO_SCM_HEAD: 'head' });
+    }
+  });
+
   it('leaves out only steps that each pull request job has', () => {
     const workflow = load(readFileSync(join(repositoryRoot, WORKFLOW_PATH), 'utf8')) as {
       jobs: Record<string, { steps: { name?: string }[] }>;

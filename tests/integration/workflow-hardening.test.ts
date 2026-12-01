@@ -312,7 +312,7 @@ describe('workflow security and required CI contracts', () => {
     }
   });
 
-  it('runs the secret scan and the fast lane on pull requests, and the slow lane on push to main, nightly, and dispatch', () => {
+  it('runs the secret scan and fast lane on pull requests and merge groups, and the slow lane on push to main, nightly, and dispatch', () => {
     for (const [file, content] of workflows()) {
       expect(content, file).not.toContain('CI_PROFILE');
       expect(content, file).not.toContain('pull_request.draft');
@@ -327,22 +327,26 @@ describe('workflow security and required CI contracts', () => {
       expect(content, file).toMatch(/^  workflow_dispatch:/m);
       expect(content, file).toMatch(/^  schedule:/m);
       if (file !== 'ci.yml') {
-        expect(content, file).not.toMatch(/^  (?:pull_request|push):/m);
+        expect(content, file).not.toMatch(/^  (?:pull_request|merge_group|push):/m);
       }
     }
     const ci = workflow('ci.yml');
+    const triggers = (load(ci) as { on: Record<string, unknown> }).on;
+    expect(triggers.merge_group).toEqual({ types: ['checks_requested'], branches: ['main'] });
+    expect(triggers).not.toHaveProperty('pull_request_target');
+    expect(triggers).not.toHaveProperty('workflow_run');
     expect(ci).toMatch(/^  pull_request:/m);
     expect(ci).toMatch(/^  push:\n    branches:\n      - main/m);
     expect(job(ci, 'scope')).toContain(
-      "if: github.event_name != 'pull_request' && (github.event_name != 'schedule' || github.repository == 'StendarCorp/Stendar')",
+      "if: github.event_name != 'pull_request' && github.event_name != 'merge_group' && (github.event_name != 'schedule' || github.repository == 'StendarCorp/Stendar')\n",
     );
+    const fastLaneEvent =
+      "github.event_name == 'pull_request' || github.event_name == 'merge_group'";
     for (const name of ['pull-request-static', 'pull-request-unit-tests', 'pull-request-model']) {
-      expect(job(ci, name), name).toContain("if: github.event_name == 'pull_request'");
+      expect(job(ci, name), name).toContain(`    if: ${fastLaneEvent}\n`);
       expect(job(ci, name), name).not.toMatch(/^    needs:/m);
     }
-    expect(job(ci, 'pull-request-checks')).toContain(
-      "if: always() && github.event_name == 'pull_request'",
-    );
+    expect(job(ci, 'pull-request-checks')).toContain(`    if: always() && (${fastLaneEvent})\n`);
     for (const name of [
       'static-analysis',
       'build-test',
@@ -352,13 +356,21 @@ describe('workflow security and required CI contracts', () => {
       'supply-chain-firewall',
       'dependency-audit',
     ]) {
-      expect(job(ci, name), name).toContain('needs: scope');
+      const definition = job(ci, name);
+      expect(definition, name).toMatch(/^    needs: scope$/m);
+      expect(definition, name).not.toMatch(/^    if:.*\b(?:always|cancelled|failure)\(/m);
     }
-    expect(job(ci, 'secret-scan')).toContain('gitleaks git');
-    expect(job(ci, 'secret-scan')).toContain('node scripts/security/check-gitleaks-coverage.ts');
-    expect(job(ci, 'secret-scan')).toContain('node scripts/security/check-scanner-fixtures.ts');
-    expect(job(ci, 'secret-scan')).not.toMatch(/^    needs:\s*scope\s*$/m);
-    expect(job(ci, 'secret-scan')).not.toMatch(/^    if:/m);
+    const coverage = job(ci, 'coverage-baseline');
+    expect(coverage).toMatch(/^    needs: build-test$/m);
+    expect(coverage).toContain(
+      "    if: ${{ !cancelled() && needs.build-test.result != 'skipped' && (github.event_name == 'schedule' || inputs.coverage) }}\n",
+    );
+    const secretScan = job(ci, 'secret-scan');
+    expect(secretScan).toContain('name: Secret scan (gitleaks)');
+    expect(secretScan).toContain('gitleaks git');
+    expect(secretScan).toContain('node scripts/security/check-gitleaks-coverage.ts');
+    expect(secretScan).toContain('node scripts/security/check-scanner-fixtures.ts');
+    expect(secretScan).not.toMatch(/^    (?:needs|if):/m);
     expect(job(ci, 'scope')).toContain('fetch-depth: 0');
     expect(job(ci, 'scope')).toContain('node scripts/ci/select-scope.ts');
     expect(job(ci, 'static-analysis')).toContain(
@@ -369,6 +381,17 @@ describe('workflow security and required CI contracts', () => {
     );
     expect(job(ci, 'build-test')).toContain("needs.scope.outputs.affected == 'true'");
     expect(job(ci, 'build-test')).toContain("needs.scope.outputs.runtime == 'true'");
+  });
+
+  it('uses the merge group base and head for affected checks and keeps the pull request range otherwise', () => {
+    const { env } = load(workflow('ci.yml')) as { env: Record<string, string> };
+
+    expect(env.TURBO_SCM_BASE).toBe(
+      "${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.pull_request.base.sha }}",
+    );
+    expect(env.TURBO_SCM_HEAD).toBe(
+      "${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || github.event.pull_request.head.sha }}",
+    );
   });
 
   it('runs the open-source readiness check in the PR secret scan within two minutes before anything is installed', () => {
@@ -659,33 +682,45 @@ describe('workflow security and required CI contracts', () => {
     expect(workflow('ci.yml')).not.toContain('--performance');
   });
 
-  it('checks each formal model on pull requests only when the change touches that model or the code it describes, without a dependency install', () => {
+  it('checks formal models against the fast-lane commit range when the model or modelled code changes, without a dependency install', () => {
     const steps = jobSteps('pull-request-model');
     const runs = steps.map((step) => step.run);
 
-    expect(runs).toContain('node formal/drift.ts "$BASE_SHA" "$HEAD_SHA"');
-    expect(runs).toContain('node formal/check.ts --if-changed "$BASE_SHA" "$HEAD_SHA"');
+    expect(runs).toContain('node formal/drift.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"');
+    expect(runs).toContain('node formal/check.ts --if-changed "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"');
     expect(runs).toContain(
-      'node formal/conformance/generate.ts --check --if-changed "$BASE_SHA" "$HEAD_SHA"',
+      'node formal/conformance/generate.ts --check --if-changed "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"',
     );
     expect(job(workflow('ci.yml'), 'pull-request-model')).not.toMatch(/pnpm install|cache:/);
   });
 
-  it('checks out the fast lane without persisted credentials', () => {
-    for (const name of ['pull-request-static', 'pull-request-unit-tests', 'pull-request-model']) {
+  it('checks out the triggering commit and full history without persisted credentials', () => {
+    for (const name of [
+      'secret-scan',
+      'pull-request-static',
+      'pull-request-unit-tests',
+      'pull-request-model',
+    ]) {
       const checkout = jobSteps(name).find((step) => step.name === 'Checkout') as
         | (WorkflowStep & { with?: Record<string, unknown> })
         | undefined;
 
       expect(checkout?.with?.['persist-credentials'], name).toBe(false);
+      expect(checkout?.with?.['fetch-depth'], name).toBe(0);
+      expect(checkout?.with, name).not.toHaveProperty('ref');
     }
     expect(job(workflow('ci.yml'), 'pull-request-checks')).not.toContain('actions/checkout');
   });
 
-  it('lets a slow-lane run on a push to main finish instead of being cancelled by the next merge', () => {
-    const parsed = load(workflow('ci.yml')) as { concurrency: { 'cancel-in-progress': string } };
+  it('isolates runs by ref and event and lets main pushes and merge groups finish', () => {
+    const { concurrency } = load(workflow('ci.yml')) as { concurrency: Record<string, string> };
 
-    expect(parsed.concurrency['cancel-in-progress']).toBe("${{ github.event_name != 'push' }}");
+    expect(concurrency.group).toBe(
+      'ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}',
+    );
+    expect(concurrency['cancel-in-progress']).toBe(
+      "${{ github.event_name != 'push' && github.event_name != 'merge_group' }}",
+    );
   });
 
   it('keeps scheduled builds Ubuntu-only and extended checks opt-in', () => {
