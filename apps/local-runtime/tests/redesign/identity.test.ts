@@ -69,7 +69,6 @@ const withIdentity = async <A>(
             status: clockStatus,
             lastTrustedWallClockMilliseconds: wallClockMilliseconds,
           }),
-    writeCheckpoint: () => Effect.void,
   };
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) => {

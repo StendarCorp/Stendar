@@ -191,7 +191,6 @@ const withControlChanges = async <A>(
         status,
         lastTrustedWallClockMilliseconds: wall,
       }),
-    writeCheckpoint: () => Effect.void,
   } satisfies TrustedClockResource;
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) =>

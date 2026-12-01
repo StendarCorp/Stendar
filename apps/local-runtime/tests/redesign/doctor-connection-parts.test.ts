@@ -279,7 +279,6 @@ const withConnectionOwner = (run: (owner: ConnectionOwner) => Promise<void>) =>
                 status: 'trusted' as const,
                 lastTrustedWallClockMilliseconds: harness.readings.wallClockMilliseconds,
               })),
-        writeCheckpoint: () => Effect.void,
       };
     };
     const recordedAt = () => new Date(harness.readings.wallClockMilliseconds).toISOString();

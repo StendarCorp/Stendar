@@ -74,7 +74,6 @@ const clock: TrustedClockResource = {
       status: 'trusted',
       lastTrustedWallClockMilliseconds: wallClockMilliseconds,
     }),
-  writeCheckpoint: () => Effect.void,
 };
 
 const derivation = {

@@ -91,7 +91,6 @@ const registeredMessagingRows: readonly DoctorCauseRow[] = makeDoctorPartSources
     monotonicNow: unread('clock'),
     wallClockNow: unread('clock'),
     readCheckpoint: unread('clock'),
-    writeCheckpoint: unread('clock'),
   },
   readEnrollmentState: unread('enrollment'),
   activations: [],

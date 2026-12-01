@@ -35,7 +35,6 @@ const clockWithLastTrustedWall = (lastTrustedWall: number | null): TrustedClockR
             lastTrustedWallClockMilliseconds: lastTrustedWall,
           },
     ),
-  writeCheckpoint: () => Effect.void,
 });
 
 const trustedClock = clockWithLastTrustedWall(null);

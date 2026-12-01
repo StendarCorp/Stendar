@@ -131,7 +131,6 @@ const clockFor = (state: {
   monotonicNow: () => Effect.succeed(state.mono),
   wallClockNow: () => Effect.succeed(state.wall),
   readCheckpoint: () => Effect.sync(() => persistedCheckpoint(state.databasePath)),
-  writeCheckpoint: () => Effect.void,
 });
 
 const accessFor = (resource: SqliteProductDatabaseResource) => ({

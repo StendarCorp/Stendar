@@ -121,7 +121,6 @@ const withV2Tables = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
         status: 'trusted',
         lastTrustedWallClockMilliseconds: start,
       }),
-    writeCheckpoint: () => Effect.void,
   } satisfies TrustedClockResource;
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) =>

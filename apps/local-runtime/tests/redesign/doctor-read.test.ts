@@ -286,7 +286,6 @@ const withEnrollmentOwner = async (
         status: 'trusted',
         lastTrustedWallClockMilliseconds: wall,
       }),
-    writeCheckpoint: () => Effect.void,
   };
   return Effect.runPromise(
     Effect.scoped(

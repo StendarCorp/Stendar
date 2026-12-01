@@ -183,7 +183,6 @@ const withRecovery = async <A>(
         status: clockStatus,
         lastTrustedWallClockMilliseconds: wallClockMilliseconds,
       }),
-    writeCheckpoint: () => Effect.void,
   };
   const derivation = derivationOverride ?? {
     derive: ({

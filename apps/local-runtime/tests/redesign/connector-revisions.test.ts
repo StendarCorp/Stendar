@@ -54,7 +54,6 @@ const trustedClock: TrustedClockResource = {
   monotonicNow: () => Effect.succeed(wallClock),
   wallClockNow: () => Effect.succeed(wallClock),
   readCheckpoint: () => Effect.succeed(null),
-  writeCheckpoint: () => Effect.void,
 };
 
 const oneMinuteLaterRecordedAt = '2026-10-30T12:01:00.000Z';

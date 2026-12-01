@@ -293,7 +293,6 @@ const withOperations = async <A>(
         status,
         lastTrustedWallClockMilliseconds: wall,
       }),
-    writeCheckpoint: () => Effect.void,
   };
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) =>

@@ -178,7 +178,6 @@ const withSurface = async <A>(
         status: 'trusted' as const,
         lastTrustedWallClockMilliseconds: wallClockMilliseconds,
       }),
-    writeCheckpoint: () => Effect.void,
   };
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) =>

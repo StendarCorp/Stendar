@@ -203,7 +203,6 @@ const clock = (
   wallClockNow: () => Effect.succeed(wallClockMilliseconds),
   monotonicNow: () => Effect.succeed(monotonicMilliseconds),
   readCheckpoint: () => Effect.succeed(previous),
-  writeCheckpoint: () => Effect.void,
 });
 
 const RETIRED_M2_TABLES_POSITION = 27;

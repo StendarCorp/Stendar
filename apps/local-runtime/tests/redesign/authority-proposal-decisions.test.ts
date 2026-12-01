@@ -110,7 +110,6 @@ const withHarness = async <A>(run: (harness: Harness) => Promise<A>): Promise<A>
         status: 'trusted',
         lastTrustedWallClockMilliseconds: start,
       }),
-    writeCheckpoint: () => Effect.void,
   };
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) =>

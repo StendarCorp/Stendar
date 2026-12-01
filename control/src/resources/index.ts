@@ -175,21 +175,22 @@ export function isObservedTrustedClockCheckpoint(
   return observedTrustedClockCheckpoints.has(checkpoint);
 }
 
-export interface TrustedClockCheckpointPersistence {
-  readonly read: () => Effect.Effect<TrustedClockCheckpoint | null, ResourceUnavailable>;
-  readonly write: (
-    checkpoint: ObservedTrustedClockCheckpoint,
-  ) => Effect.Effect<void, ResourceUnavailable>;
-}
-
-export interface TrustedClockResource {
+export interface TrustedClockSource {
   readonly monotonicEpoch: () => Effect.Effect<MonotonicEpoch>;
   readonly monotonicNow: () => Effect.Effect<number>;
   readonly wallClockNow: () => Effect.Effect<number>;
-  readonly readCheckpoint: () => Effect.Effect<TrustedClockCheckpoint | null, ResourceUnavailable>;
-  readonly writeCheckpoint: (
-    checkpoint: ObservedTrustedClockCheckpoint,
-  ) => Effect.Effect<void, ResourceUnavailable>;
+}
+
+type ReadTrustedClockCheckpoint = () => Effect.Effect<
+  TrustedClockCheckpoint | null,
+  ResourceUnavailable
+>;
+
+export interface TrustedClockResource extends TrustedClockSource {
+  readonly readCheckpoint: ReadTrustedClockCheckpoint;
+  readonly withCheckpoint?: <A>(
+    observe: (readCheckpoint: ReadTrustedClockCheckpoint) => Effect.Effect<A>,
+  ) => Effect.Effect<A, ResourceUnavailable>;
 }
 
 export type ProtectedSecretPurpose = 'installation-identity' | 'evidence-signing';

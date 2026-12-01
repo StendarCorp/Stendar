@@ -420,11 +420,18 @@ const commitTapBeforeNextTick = (
       wallClockNow: () => Effect.sync(() => readings().wallClockMilliseconds),
       readCheckpoint: () =>
         Effect.die(new Error('the poll commit reads the checkpoint in its write')),
-      writeCheckpoint: () => Effect.die(new Error('the poll commit never records trusted time')),
     };
     return makeMessagingChannelPrograms({
       resource,
-      access,
+      access: {
+        ...access,
+        execute: (context, sql, parameters) => {
+          expect(sql, 'the poll commit never records trusted time').not.toContain(
+            'stendar_lifecycle_trusted_time_checkpoints',
+          );
+          access.execute(context, sql, parameters);
+        },
+      },
       clock,
       custody: {
         importBearer: () => Effect.die(new Error('a poll commit never imports a bot token')),
@@ -522,7 +529,11 @@ describe('trusted-time discontinuity and messaging decision references in the co
     const checkpointAfterFailedRetirement = storedCheckpointWallClock(daemon.stateDirectory);
     await confirmAndRecordPoll(daemon.stateDirectory, controlled.readings());
 
+    const checkpointSql =
+      'SELECT * FROM stendar_lifecycle_trusted_time_checkpoints WHERE singleton = 1';
+    const checkpointBeforePoll = readDaemonRow(daemon.stateDirectory, checkpointSql);
     const committed = await commitTapBeforeNextTick(daemon.stateDirectory, controlled.readings);
+    expect(readDaemonRow(daemon.stateDirectory, checkpointSql)).toEqual(checkpointBeforePoll);
     await controlled.runTick();
 
     expect(checkpointAfterFailedRetirement).toBe(resumeTick);

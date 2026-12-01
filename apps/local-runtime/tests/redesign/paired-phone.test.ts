@@ -116,7 +116,6 @@ const clock: TrustedClockResource = {
   monotonicNow: () => Effect.succeed(start),
   wallClockNow: () => Effect.succeed(start),
   readCheckpoint: () => Effect.succeed(null),
-  writeCheckpoint: () => Effect.void,
 };
 
 const withOwner = async <A>(operation: (owner: Owner) => Promise<A>): Promise<A> => {

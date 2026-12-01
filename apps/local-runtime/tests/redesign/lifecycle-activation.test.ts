@@ -15,7 +15,6 @@ import {
   OccupancyUnavailable,
   defineMigrationSequence,
   exchangeLifecycleCapabilityActivation,
-  observeTrustedTime,
   readTrustedTime,
   type MigrationDefinition,
   type MigrationHistoryAuthorization,
@@ -26,7 +25,8 @@ import {
   commitAdmissionEpoch,
   readTrustedClockCheckpoint,
   recordLineagePosture,
-  writeTrustedClockCheckpoint,
+  refreshTrustedTimeOnContext,
+  type LifecyclePersistenceAccess,
 } from '@stendar/control/lifecycle/assembly';
 import {
   isObservedTrustedClockCheckpoint,
@@ -160,8 +160,27 @@ const clock = (
   wallClockNow: () => Effect.succeed(wallClockMilliseconds),
   monotonicNow: () => Effect.succeed(monotonicMilliseconds),
   readCheckpoint: () => Effect.succeed(previous),
-  writeCheckpoint: () => Effect.void,
 });
+
+const withClockDatabase = <A, E>(
+  databasePath: string,
+  use: (
+    resource: SqliteProductDatabaseResource,
+    access: Pick<LifecyclePersistenceAccess, 'execute' | 'queryRows'>,
+  ) => Effect.Effect<A, E>,
+): Promise<A> =>
+  runScoped(
+    Effect.gen(function* () {
+      const opened = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 100 });
+      if (opened.kind !== 'healthy') throw new Error('product database is damaged');
+      return yield* use(opened, {
+        queryRows: (context, sql, parameters) =>
+          opened.readTransaction(context).queryRows(sql, parameters),
+        execute: (context, sql, parameters) =>
+          opened.writeTransaction(context).execute(sql, parameters),
+      });
+    }),
+  );
 
 const digestDirectory = (directory: string): readonly { path: string; bytes: string }[] =>
   fs
@@ -491,7 +510,7 @@ describe('lifecycle activation', () => {
     });
   });
 
-  it('keeps a stored high-water mark when a later checkpoint write is lower', async () => {
+  it('keeps a stored high-water mark when a lower reading in another epoch makes time uncertain', async () => {
     const state = temporaryState();
     await runScoped(
       activateLifecycle({
@@ -503,48 +522,101 @@ describe('lifecycle activation', () => {
         mintInstanceId: () => 'high-water-instance',
       }),
     );
-    await Effect.runPromise(
-      Effect.scoped(
+    await withClockDatabase(state.productDatabasePath, (resource, access) =>
+      Effect.gen(function* () {
+        const { observation } = yield* resource.write((context) =>
+          refreshTrustedTimeOnContext(context, {
+            access,
+            clock: clock(1_000, 20, null, 'later-epoch'),
+          }),
+        );
+        const row = yield* resource.read((context) =>
+          Effect.sync(() => readTrustedClockCheckpoint(context, { access })),
+        );
+        expect(row).toEqual({
+          wallClockMilliseconds: 1_000,
+          monotonicMilliseconds: 20,
+          monotonicEpoch: 'later-epoch',
+          lastTrustedWallClockMilliseconds: 5_000,
+          status: 'clock_uncertain',
+        });
+        expect(observation.uncertainty).toBe('behind-last-trusted');
+      }),
+    );
+  });
+
+  it('keeps a stored high-water mark when trusted time advances from an existing lower anchor', async () => {
+    const state = temporaryState();
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(5_000, 10),
+        mintInstanceId: () => 'trusted-high-water-instance',
+      }),
+    );
+    await withClockDatabase(state.productDatabasePath, (resource, access) =>
+      Effect.gen(function* () {
+        yield* resource.write((context) =>
+          Effect.sync(() => {
+            access.execute(
+              context,
+              'UPDATE stendar_lifecycle_trusted_time_checkpoints SET wall_clock_milliseconds = 990 WHERE singleton = 1',
+            );
+          }),
+        );
+        const observation = yield* observeLifecycleTime({
+          resource,
+          access,
+          clock: clock(1_000, 20),
+        });
+        const row = yield* resource.read((context) =>
+          Effect.sync(() => readTrustedClockCheckpoint(context, { access })),
+        );
+        expect(observation.status).toBe('trusted');
+        expect(row).toEqual({
+          wallClockMilliseconds: 1_000,
+          monotonicMilliseconds: 20,
+          monotonicEpoch: 'fixture-monotonic-epoch',
+          lastTrustedWallClockMilliseconds: 5_000,
+          status: 'trusted',
+        });
+      }),
+    );
+  });
+
+  it('applies trusted-time observation on periodic ticks and persists the resulting checkpoint', async () => {
+    const state = temporaryState();
+    await runScoped(
+      activateLifecycle({
+        ...state,
+        busyTimeoutMs: 100,
+        migrationDefinitions,
+        authorizeMigrations: authorizationFor,
+        clock: clock(10_000, 2_000),
+        mintInstanceId: () => 'periodic-clock-instance',
+      }),
+    );
+    const { observation, persisted } = await withClockDatabase(
+      state.productDatabasePath,
+      (resource, access) =>
         Effect.gen(function* () {
-          const opened = yield* openSqliteProductDatabase({
-            databasePath: state.productDatabasePath,
-            busyTimeoutMs: 100,
+          const observation = yield* observeLifecycleTime({
+            resource,
+            access,
+            clock: clock(71_000, 63_000),
           });
-          if (opened.kind !== 'healthy') throw new Error('product database is damaged');
-          const access = {
-            queryRows: (
-              context: Parameters<typeof opened.readTransaction>[0],
-              sql: string,
-              parameters?: readonly unknown[],
-            ) => opened.readTransaction(context).queryRows(sql, parameters),
-            execute: (
-              context: Parameters<typeof opened.writeTransaction>[0],
-              sql: string,
-              parameters?: readonly unknown[],
-            ) => opened.writeTransaction(context).execute(sql, parameters),
-          };
-          const lower = observeTrustedTime({
-            previous: null,
-            wallClockMilliseconds: 1_000,
-            monotonicMilliseconds: 20,
-            monotonicEpoch: monotonicEpoch('later-epoch'),
-          });
-          yield* opened.write((context) =>
-            Effect.sync(() => {
-              writeTrustedClockCheckpoint(context, { access, checkpoint: lower.checkpoint });
-            }),
-          );
-          const row = yield* opened.read((context) =>
+          const persisted = yield* resource.read((context) =>
             Effect.sync(() => readTrustedClockCheckpoint(context, { access })),
           );
-          if (row === null) throw new Error('trusted clock checkpoint is missing');
-          expect(row.wallClockMilliseconds).toBe(1_000);
-          expect(row.monotonicMilliseconds).toBe(20);
-          expect(row.lastTrustedWallClockMilliseconds).toBe(5_000);
-          expect(row.status).toBe('trusted');
+          return { observation, persisted };
         }),
-      ),
     );
+
+    expect(observation.hostResumed).toBe(true);
+    expect(persisted).toEqual(observation.checkpoint);
   });
 
   it('leaves the trusted-time row unchanged when the checkpoint read fails', async () => {
@@ -597,106 +669,6 @@ describe('lifecycle activation', () => {
     });
     expect(isObservedTrustedClockCheckpoint(observation.checkpoint)).toBe(false);
     expect(after).toEqual(before);
-  });
-
-  it('rejects an unsealed copy of an observed checkpoint', async () => {
-    const state = temporaryState();
-    await runScoped(
-      activateLifecycle({
-        ...state,
-        busyTimeoutMs: 100,
-        migrationDefinitions,
-        authorizeMigrations: authorizationFor,
-        clock: clock(4_000, 15),
-        mintInstanceId: () => 'unsealed-instance',
-      }),
-    );
-    const sealed = observeTrustedTime({
-      previous: null,
-      wallClockMilliseconds: 3_000,
-      monotonicMilliseconds: 12,
-      monotonicEpoch: monotonicEpoch('copy-epoch'),
-    }).checkpoint;
-    const copy = { ...sealed };
-    expect(isObservedTrustedClockCheckpoint(sealed)).toBe(true);
-    expect(isObservedTrustedClockCheckpoint(copy)).toBe(false);
-    await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const opened = yield* openSqliteProductDatabase({
-            databasePath: state.productDatabasePath,
-            busyTimeoutMs: 100,
-          });
-          if (opened.kind !== 'healthy') throw new Error('product database is damaged');
-          const access = {
-            queryRows: (
-              context: Parameters<typeof opened.readTransaction>[0],
-              sql: string,
-              parameters?: readonly unknown[],
-            ) => opened.readTransaction(context).queryRows(sql, parameters),
-            execute: (
-              context: Parameters<typeof opened.writeTransaction>[0],
-              sql: string,
-              parameters?: readonly unknown[],
-            ) => opened.writeTransaction(context).execute(sql, parameters),
-          };
-          const refused = yield* Effect.exit(
-            opened.write((context) =>
-              Effect.try({
-                try: () => {
-                  writeTrustedClockCheckpoint(context, { access, checkpoint: copy });
-                },
-                catch: (cause) => cause,
-              }),
-            ),
-          );
-          expect(refused._tag).toBe('Failure');
-        }),
-      ),
-    );
-    const database = new Database(state.productDatabasePath, { readonly: true });
-    const row = database
-      .prepare(
-        'SELECT wall_clock_milliseconds, last_trusted_wall_clock_milliseconds FROM stendar_lifecycle_trusted_time_checkpoints WHERE singleton = 1',
-      )
-      .get();
-    database.close();
-    expect(row).toEqual({
-      wall_clock_milliseconds: 4_000,
-      last_trusted_wall_clock_milliseconds: 4_000,
-    });
-  });
-
-  it('applies trusted-time observation on periodic ticks and persists the resulting checkpoint', async () => {
-    let written:
-      | {
-          readonly wallClockMilliseconds: number;
-          readonly monotonicMilliseconds: number;
-          readonly monotonicEpoch: string;
-          readonly status: 'trusted' | 'clock_uncertain';
-          readonly lastTrustedWallClockMilliseconds: number;
-        }
-      | undefined;
-    const observation = await Effect.runPromise(
-      observeLifecycleTime({
-        clock: {
-          ...clock(71_000, 63_000, {
-            wallClockMilliseconds: 10_000,
-            monotonicMilliseconds: 2_000,
-            monotonicEpoch: monotonicEpoch('fixture-monotonic-epoch'),
-            status: 'trusted',
-            lastTrustedWallClockMilliseconds: 10_000,
-          }),
-          writeCheckpoint: (checkpoint) =>
-            Effect.sync(() => {
-              written = checkpoint;
-            }),
-        },
-      }),
-    );
-
-    expect(observation.hostResumed).toBe(true);
-    expect(written).toEqual(observation.checkpoint);
   });
 
   it.each(['database', 'jsonl', 'runtime-state'] as const)(
@@ -1734,7 +1706,6 @@ describe('lifecycle activation', () => {
             wallClockNow: () => Effect.succeed(${JSON.stringify(Date.parse(recordedAt))}),
             monotonicNow: () => Effect.succeed(1_000),
             readCheckpoint: () => Effect.succeed(null),
-            writeCheckpoint: () => Effect.void,
           };
           const scope = await Effect.runPromise(Scope.make());
           await Effect.runPromise(activateLifecycle({

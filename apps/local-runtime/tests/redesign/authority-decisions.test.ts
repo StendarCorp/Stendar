@@ -199,7 +199,6 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
         status,
         lastTrustedWallClockMilliseconds: wall,
       }),
-    writeCheckpoint: () => Effect.void,
   } satisfies TrustedClockResource;
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) =>

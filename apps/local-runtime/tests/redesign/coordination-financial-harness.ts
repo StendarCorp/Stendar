@@ -103,7 +103,6 @@ export const withFinancialDatabase = async <A>(
     monotonicNow: () => Effect.sync(() => readings.monotonicMilliseconds),
     wallClockNow: () => Effect.sync(() => readings.wallClockMilliseconds),
     readCheckpoint: () => Effect.succeed(null),
-    writeCheckpoint: () => Effect.void,
   };
   await Effect.runPromise(
     initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 2_000 }),

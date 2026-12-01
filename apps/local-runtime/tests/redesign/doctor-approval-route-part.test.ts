@@ -29,7 +29,6 @@ const clock: TrustedClockResource = {
   monotonicNow: () => Effect.succeed(now),
   wallClockNow: () => Effect.succeed(now),
   readCheckpoint: () => Effect.succeed(null),
-  writeCheckpoint: () => Effect.void,
 };
 
 const human = VerifiedPrincipalContextSchema.parse({

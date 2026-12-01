@@ -100,7 +100,6 @@ await Effect.runPromise(
             status: 'trusted' as const,
             lastTrustedWallClockMilliseconds: wall,
           }),
-        writeCheckpoint: () => Effect.void,
       };
       const admission = yield* acquireAuthenticationAdmissionController();
       const identity = createIdentityOwner({ resource, access, derivation, clock, admission });

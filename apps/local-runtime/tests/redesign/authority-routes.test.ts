@@ -160,7 +160,6 @@ const withAuthority = async <A>(
         status: 'trusted',
         lastTrustedWallClockMilliseconds: wallClockMilliseconds,
       }),
-    writeCheckpoint: () => Effect.void,
   };
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) =>
