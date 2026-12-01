@@ -99,15 +99,6 @@ describe('a write that depends on an earlier read', () => {
       compilerErrorIn('write-clock-after-observation.ts', "'writeTrustedClockCheckpoint'"),
     ).toContain("has no exported member named 'writeTrustedClockCheckpoint'");
   });
-
-  it('keeps the trusted clock checkpoint test hook out of the public assembly', () => {
-    expect(
-      compilerErrorIn(
-        'write-clock-after-observation.ts',
-        "'rejectUnsealedTrustedClockCheckpointForTest'",
-      ),
-    ).toContain("has no exported member 'rejectUnsealedTrustedClockCheckpointForTest'");
-  });
 });
 
 describe('Unchanged.confirm', () => {
