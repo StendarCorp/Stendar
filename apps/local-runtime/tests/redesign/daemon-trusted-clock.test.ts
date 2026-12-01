@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Cause, Deferred, Effect, Exit, Fiber } from 'effect';
+import { Cause, Deferred, Effect, Exit, Fiber, type Scope } from 'effect';
 import { describe, expect, it } from 'vitest';
 import {
   makeOperationDispatcher,
@@ -46,6 +46,7 @@ import {
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
 import { systemClockReadings, type ClockReadings } from '../../src/adapters/trusted-clock.js';
+import { operationPause } from '../fixtures/redesign/operation-pause.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const statusPrincipal = VerifiedPrincipalContextSchema.parse({
@@ -333,6 +334,18 @@ describe('daemon trusted clock', () => {
   });
 });
 
+const holdOperationIn =
+  (scope: Scope.Scope) =>
+  <A, E>(operation: (pause: Effect.Effect<void>) => Effect.Effect<A, E>) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { pause, wait, resume } = operationPause();
+        const pending = yield* Effect.forkIn(operation(pause), scope);
+        yield* wait(pending);
+        return () => Effect.runPromise(Effect.andThen(resume, Fiber.join(pending)));
+      }),
+    );
+
 const withCheckpointDatabase = async <A>(
   use: (database: {
     readonly databasePath: string;
@@ -349,6 +362,7 @@ const withCheckpointDatabase = async <A>(
     };
     readonly discontinuityCount: () => Promise<number | null>;
     readonly checkpointRow: () => Promise<Readonly<Record<string, unknown>> | undefined>;
+    readonly holdOperation: ReturnType<typeof holdOperationIn>;
     readonly execute: (sql: string) => Promise<void>;
   }) => Promise<A>,
 ): Promise<A> => {
@@ -383,9 +397,11 @@ const withCheckpointDatabase = async <A>(
           for (const definition of LIFECYCLE_PERSISTENCE_DEFINITIONS) {
             yield* Effect.promise(() => execute(definition.createStatement));
           }
+          const scope = yield* Effect.scope;
           return yield* Effect.promise(() =>
             use({
               databasePath,
+              holdOperation: holdOperationIn(scope),
               clocksAt: (
                 readings,
                 {
@@ -478,24 +494,6 @@ const recordObservation = (clock: {
   readonly refresh: () => ReturnType<typeof observeLifecycleTime>;
 }) => Effect.runPromise(Effect.exit(clock.refresh()));
 
-const holdRefresh = async (
-  refresh: (pause: Effect.Effect<void>) => ReturnType<typeof observeLifecycleTime>,
-) => {
-  const reached = Deferred.makeUnsafe<void>();
-  const release = Deferred.makeUnsafe<void>();
-  const pending = recordObservation({
-    refresh: () =>
-      refresh(Effect.andThen(Deferred.succeed(reached, undefined), Deferred.await(release))),
-  });
-  await Effect.runPromise(Deferred.await(reached));
-  return async () => {
-    await Effect.runPromise(Deferred.succeed(release, undefined));
-    const result = await pending;
-    if (Exit.isFailure(result)) throw Cause.squash(result.cause);
-    return result.value;
-  };
-};
-
 const ordinaryTrusted = {
   status: 'trusted',
   hostResumed: false,
@@ -527,28 +525,16 @@ describe('daemon trusted-time sampling', () => {
         const clock = database.clocksAt(readings);
         await Effect.runPromise(clock.refresh());
 
-        const reachedDatabase = Deferred.makeUnsafe<void>();
-        const release = Deferred.makeUnsafe<void>();
-        const delayed = database.clocksAt(readings, {
-          beforeOperation: Effect.andThen(
-            Deferred.succeed(reachedDatabase, undefined),
-            Deferred.await(release),
-          ),
+        time.advance(100);
+        const finishFirst = await database.holdOperation((beforeOperation) => {
+          const delayed = database.clocksAt(readings, { beforeOperation });
+          return persists ? delayed.refresh() : readTrustedTime(delayed.stored);
         });
         time.advance(100);
-        const first = Effect.runPromise(
-          persists ? delayed.refresh() : readTrustedTime(delayed.stored),
-        );
-        await Effect.runPromise(Deferred.await(reachedDatabase));
+        await Effect.runPromise(clock.refresh());
         time.advance(100);
-        try {
-          await Effect.runPromise(clock.refresh());
-          time.advance(100);
-        } finally {
-          await Effect.runPromise(Deferred.succeed(release, undefined));
-        }
 
-        const observation = await first;
+        const observation = await finishFirst();
         expect(observation).toMatchObject({
           status: 'trusted',
           checkpoint: { wallClockMilliseconds: controlledStartWall + 300 },
@@ -577,19 +563,15 @@ describe('daemon trusted-time sampling', () => {
               busyTimeoutMs: 2_000,
             });
             if (writer.kind !== 'healthy') throw new Error('product database is damaged');
-            const sampled = Deferred.makeUnsafe<void>();
-            const release = Deferred.makeUnsafe<void>();
+            const { pause, wait, resume } = operationPause();
             time.advance(100);
             const pending = yield* Effect.forkScoped(
               readTrustedTime({
                 ...reader.stored,
-                monotonicNow: () =>
-                  Effect.tap(reader.stored.monotonicNow(), () =>
-                    Effect.andThen(Deferred.succeed(sampled, undefined), Deferred.await(release)),
-                  ),
+                monotonicNow: () => Effect.tap(reader.stored.monotonicNow(), () => pause),
               }),
             );
-            yield* Deferred.await(sampled);
+            yield* wait(pending);
             time.advance(100);
             const refreshed = yield* observeLifecycleTime({
               resource: writer,
@@ -601,7 +583,7 @@ describe('daemon trusted-time sampling', () => {
               },
               clock: reader.stored,
             });
-            yield* Deferred.succeed(release, undefined);
+            yield* resume;
             const observation = yield* Fiber.join(pending);
 
             expect(refreshed).toMatchObject({
@@ -743,7 +725,7 @@ describe('trusted-time discontinuity count in the daemon checkpoint writes', () 
         time.advance(10_000);
         time.shiftWall(earlierWallShift);
         let earlierCheckpointWrites = 0;
-        const finishEarlier = await holdRefresh((beforeOperation) =>
+        const finishEarlier = await database.holdOperation((beforeOperation) =>
           database
             .clocksAt(readings, {
               beforeOperation,
@@ -797,7 +779,7 @@ describe('serialized refreshes that record clock uncertainty', () => {
         const clock = database.clocksAt(readings);
         await Effect.runPromise(clock.refresh());
         time.advance(10_000);
-        const finishEarlier = await holdRefresh((beforeOperation) =>
+        const finishEarlier = await database.holdOperation((beforeOperation) =>
           database.clocksAt(readings, { beforeOperation }).refresh(),
         );
         time.shiftWall(5_000);
@@ -849,14 +831,14 @@ describe('serialized refreshes that record clock uncertainty', () => {
         await Effect.runPromise(clock.refresh());
         time.advance(10_000);
         time.shiftWall(earlierShift);
-        const finishEarlier = await holdRefresh((afterSampling) =>
+        const finishEarlier = await database.holdOperation((afterSampling) =>
           database
             .clocksAt({ ...readings, monotonicEpoch: earlierEpoch }, { afterSampling })
             .refresh(),
         );
         time.shiftWall(-earlierShift);
         time.advance(10_000);
-        const finishLater = await holdRefresh((beforeOperation) =>
+        const finishLater = await database.holdOperation((beforeOperation) =>
           database.clocksAt(readings, { beforeOperation }).refresh(),
         );
 

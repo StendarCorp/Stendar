@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, type ChildProcess } from 'node:child_process';
 import Database from 'better-sqlite3';
-import { Deferred, Effect, Exit, Fiber, Scope } from 'effect';
+import { Effect, Exit, Fiber, Scope } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   LIFECYCLE_CAPABILITY_ACTIVATION,
@@ -50,6 +50,7 @@ import {
   type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
 import { acquireSqliteStateDirectoryOccupancy } from '../../src/adapters/sqlite-state-occupancy.js';
+import { operationPause } from '../fixtures/redesign/operation-pause.js';
 import {
   RELEASED_MIGRATION_UNITS,
   type ReleasedMigrationUnit,
@@ -396,8 +397,7 @@ describe('lifecycle activation', () => {
       wallClockNow: () => Effect.sync(() => startWall + elapsed),
       monotonicNow: () => Effect.sync(() => 1_000 + elapsed),
     };
-    const queued = Deferred.makeUnsafe<void>();
-    const release = Deferred.makeUnsafe<void>();
+    const { pause, wait, resume } = operationPause();
     const storage = {
       acquireOccupancy: acquireSqliteStateDirectoryOccupancy,
       productDatabaseExists: fs.existsSync,
@@ -409,11 +409,7 @@ describe('lifecycle activation', () => {
           resource.kind === 'healthy'
             ? {
                 ...resource,
-                write: (operation) =>
-                  Effect.andThen(
-                    Deferred.succeed(queued, undefined),
-                    Effect.andThen(Deferred.await(release), resource.write(operation)),
-                  ),
+                write: (operation) => Effect.andThen(pause, resource.write(operation)),
               }
             : resource,
         )) satisfies typeof openSqliteProductDatabase,
@@ -424,7 +420,7 @@ describe('lifecycle activation', () => {
         const pending = yield* Effect.forkScoped(
           activateLifecycle({ ...activationInput, clock: activationClock, storage }),
         );
-        yield* Deferred.await(queued);
+        yield* wait(pending);
         const refresh = yield* Effect.promise(() =>
           withClockDatabase(state.productDatabasePath, (resource, access) =>
             observeLifecycleTime({ resource, access, clock: clock(startWall + 200, 1_200) }),
@@ -432,7 +428,7 @@ describe('lifecycle activation', () => {
         );
         expect(refresh.status).toBe('trusted');
         elapsed = 300;
-        yield* Deferred.succeed(release, undefined);
+        yield* resume;
         const activation = yield* Fiber.join(pending);
         const checkpoint = yield* activation.resource.read((context) =>
           Effect.sync(() =>

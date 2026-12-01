@@ -99,6 +99,15 @@ describe('a write that depends on an earlier read', () => {
       compilerErrorIn('write-clock-after-observation.ts', "'writeTrustedClockCheckpoint'"),
     ).toContain("has no exported member named 'writeTrustedClockCheckpoint'");
   });
+
+  it('keeps the split checkpoint persistence factory out of the public assembly', () => {
+    expect(
+      compilerErrorIn(
+        'write-clock-after-observation.ts',
+        "'makeTrustedClockCheckpointPersistence'",
+      ),
+    ).toContain("has no exported member 'makeTrustedClockCheckpointPersistence'");
+  });
 });
 
 describe('Unchanged.confirm', () => {

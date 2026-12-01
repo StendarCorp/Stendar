@@ -2,7 +2,10 @@ import { observeTrustedTime, readTrustedTime } from '@stendar/control/lifecycle'
 import type { TrustedClockResource } from '@stendar/control/resources';
 import { Effect } from 'effect';
 
-export { writeTrustedClockCheckpoint } from '@stendar/control/lifecycle/assembly';
+export {
+  makeTrustedClockCheckpointPersistence,
+  writeTrustedClockCheckpoint,
+} from '@stendar/control/lifecycle/assembly';
 
 export const refreshClock = (clock: TrustedClockResource) =>
   Effect.gen(function* () {

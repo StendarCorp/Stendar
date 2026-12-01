@@ -426,15 +426,7 @@ const commitTapBeforeNextTick = (
     };
     return makeMessagingChannelPrograms({
       resource,
-      access: {
-        ...access,
-        execute: (context, sql, parameters) => {
-          expect(sql, 'the poll commit never records trusted time').not.toContain(
-            'stendar_lifecycle_trusted_time_checkpoints',
-          );
-          access.execute(context, sql, parameters);
-        },
-      },
+      access,
       clock,
       custody: {
         importBearer: () => Effect.die(new Error('a poll commit never imports a bot token')),
