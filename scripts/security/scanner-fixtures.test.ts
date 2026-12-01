@@ -72,7 +72,7 @@ describe('scanner fixture check', () => {
     });
   });
 
-  it('keeps unrelated parent environment variables out of the scanner process', () => {
+  it('keeps unrelated Vitest environment variables out of the scanner process', () => {
     const gitleaks = resolveGitleaksBinary();
     inScratch('stendar-scanner-environment-', ({ report }) => {
       const scanner = join(dirname(report), 'environment-checking-scanner');
