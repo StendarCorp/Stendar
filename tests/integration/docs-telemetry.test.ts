@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import {
   copyFileSync,
+  existsSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -50,7 +51,10 @@ function observe(directory: string) {
   return {
     env,
     commands: () => readFileSync(commands, 'utf8').trim().split('\n'),
-    attempts: () => readFileSync(attempts, 'utf8').split('\n').filter(Boolean),
+    telemetry: () => ({
+      profileInitialized: existsSync(join(directory, 'config', 'astro')),
+      attempts: readFileSync(attempts, 'utf8').split('\n').filter(Boolean),
+    }),
   };
 }
 
@@ -157,16 +161,17 @@ it('serves and builds the documentation without starting an outbound telemetry r
     expect(dev.commands()).toContain('dev');
     expect(preview.commands()).toContain('preview');
     expect(turbo.commands()).toContain('build');
+    const disabled = { profileInitialized: false, attempts: [] };
     expect({
-      build: direct.attempts(),
-      dev: dev.attempts(),
-      preview: preview.attempts(),
-      turbo: turbo.attempts(),
+      build: direct.telemetry(),
+      dev: dev.telemetry(),
+      preview: preview.telemetry(),
+      turbo: turbo.telemetry(),
     }).toEqual({
-      build: [],
-      dev: [],
-      preview: [],
-      turbo: [],
+      build: disabled,
+      dev: disabled,
+      preview: disabled,
+      turbo: disabled,
     });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
