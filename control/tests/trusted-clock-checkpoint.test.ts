@@ -179,10 +179,52 @@ describe('trusted clock checkpoint persistence', () => {
 
       expect(persistedCheckpoint(database)).toMatchObject({
         wallClockMilliseconds: 1_000,
+        monotonicMilliseconds: 20,
+        status: 'trusted',
         lastTrustedWallClockMilliseconds: 5_000,
       });
     });
   });
+
+  it.each([
+    {
+      event: 'ordinary clock progress',
+      storedWallOffset: 20_000,
+      storedMonotonic: 25_000,
+      discontinuityCount: 0,
+    },
+    {
+      event: 'a host resume',
+      storedWallOffset: 71_000,
+      storedMonotonic: 76_000,
+      discontinuityCount: 1,
+    },
+  ])(
+    'keeps the newer trusted checkpoint and discontinuity count when an older trusted sample follows $event',
+    ({ storedWallOffset, storedMonotonic, discontinuityCount }) => {
+      withCheckpointDatabase((database) => {
+        const stored = {
+          wallClockMilliseconds: startWall + storedWallOffset,
+          monotonicMilliseconds: storedMonotonic,
+          monotonicEpoch: originalEpoch,
+          status: 'trusted',
+          lastTrustedWallClockMilliseconds: startWall + storedWallOffset,
+        } satisfies TrustedClockCheckpoint;
+        seedCheckpoint(database, stored, discontinuityCount);
+        const { checkpoint: incoming } = observeTrustedTime({
+          previous: initialCheckpoint,
+          wallClockMilliseconds: startWall + 10_000,
+          monotonicMilliseconds: 15_000,
+          monotonicEpoch: originalEpoch,
+        });
+        expect(incoming.status).toBe('trusted');
+
+        inCheckpointWrite(database, (write) => write(incoming));
+
+        expect(persistedCheckpoint(database)).toEqual({ ...stored, discontinuityCount });
+      });
+    },
+  );
 
   it('counts a transient wall clock jump observed only by an older overlapping refresh', () => {
     withCheckpointDatabase((database) => {
