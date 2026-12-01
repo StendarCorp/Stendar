@@ -23,7 +23,7 @@ export const skippedByGitleaks = ['.gitleaks.toml', 'pnpm-lock.yaml'];
 
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 
-export const randomCharacters = (count: number): string =>
+const randomCharacters = (count: number): string =>
   [...randomBytes(count)].map((byte) => alphabet[byte % alphabet.length]).join('');
 
 const plantedToken = () => `ghp_${randomCharacters(36)}`;
