@@ -1,11 +1,11 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
 import { fieldOf } from '../../scripts/ci/unknown-fields.ts';
-import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
 import {
   manifestDependencySections,
   parseDependencyConfiguration,
@@ -130,9 +130,10 @@ function unresolvedPackages(lockfile: Record<string, unknown>, names: Iterable<s
 }
 
 const root = process.cwd();
-const workspaceYaml = readFileSync(resolve(root, 'pnpm-workspace.yaml'), 'utf8');
 const lockfileYaml = readFileSync(resolve(root, 'pnpm-lock.yaml'), 'utf8');
-const workspace = parseDependencyConfiguration(workspaceYaml);
+const workspace = parseDependencyConfiguration(
+  readFileSync(resolve(root, 'pnpm-workspace.yaml'), 'utf8'),
+);
 const lockfile = parseDependencyConfiguration(lockfileYaml);
 const overrides = stringMap(workspace.overrides);
 const securityFloors = new Map([
@@ -178,6 +179,42 @@ function securityFloorViolations({
       ? []
       : [`${location} must declare a range contained in ${floor}`];
   });
+}
+
+function declaredSecurityFloorViolations({
+  root,
+  workspace,
+  lockfile,
+}: {
+  readonly root: string;
+  readonly workspace: ReturnType<typeof parseDependencyConfiguration>;
+  readonly lockfile: ReturnType<typeof parseDependencyConfiguration>;
+}): string[] {
+  const importers = entries(lockfile.importers);
+  if (!importers.some(([path]) => path !== '.')) {
+    throw new Error('Expected pnpm-lock.yaml to contain at least one non-root workspace importer');
+  }
+  const manifestPaths = importers.map(([path]) =>
+    path === '.' ? 'package.json' : `${path}/package.json`,
+  );
+  const declarations = [
+    ...manifestPaths.flatMap((path) => {
+      const manifest: unknown = JSON.parse(readFileSync(resolve(root, path), 'utf8'));
+      return dependencyDeclarations(manifest).map(({ section, name, value }) => ({
+        location: `${path} ${section}.${name}`,
+        name,
+        range: value,
+      }));
+    }),
+    ...importers.flatMap(([path, importer]) =>
+      dependencyDeclarations(importer).map(({ section, name, value }) => ({
+        location: `pnpm-lock.yaml importers[${path}].${section}.${name}.specifier`,
+        name,
+        range: fieldOf(value, 'specifier'),
+      })),
+    ),
+  ];
+  return securityFloorViolations({ declarations, workspace });
 }
 
 describe('integration: pnpm lockfile overrides', () => {
@@ -306,28 +343,35 @@ describe('integration: pnpm lockfile overrides', () => {
   );
 
   it('keeps manifest ranges and lockfile importer specifiers within the security floors', () => {
-    const manifestPaths = [
-      'package.json',
-      ...enumerateWorkspacePackages(root, workspaceYaml).map((path) => `${path}/package.json`),
-    ];
-    const declarations = [
-      ...manifestPaths.flatMap((path) => {
-        const manifest: unknown = JSON.parse(readFileSync(resolve(root, path), 'utf8'));
-        return dependencyDeclarations(manifest).map(({ section, name, value }) => ({
-          location: `${path} ${section}.${name}`,
-          name,
-          range: value,
-        }));
-      }),
-      ...entries(lockfile.importers).flatMap(([path, importer]) =>
-        dependencyDeclarations(importer).map(({ section, name, value }) => ({
-          location: `pnpm-lock.yaml importers[${path}].${section}.${name}.specifier`,
-          name,
-          range: fieldOf(value, 'specifier'),
-        })),
-      ),
-    ];
-    expect(securityFloorViolations({ declarations, workspace })).toEqual([]);
+    expect(declaredSecurityFloorViolations({ root, workspace, lockfile })).toEqual([]);
+  });
+
+  it('rejects the old sharp declaration with either a block or inline workspace packages list', () => {
+    const fixtureRoot = mkdtempSync(resolve(tmpdir(), 'stendar-lockfile-overrides-'));
+    try {
+      mkdirSync(resolve(fixtureRoot, 'docs'));
+      writeFileSync(resolve(fixtureRoot, 'package.json'), '{}');
+      writeFileSync(
+        resolve(fixtureRoot, 'docs/package.json'),
+        '{"dependencies":{"sharp":"^0.34.5"}}',
+      );
+      const fixtureLockfile = parseDependencyConfiguration('importers:\n  .: {}\n  docs: {}\n');
+
+      for (const packagesYaml of ['packages:\n  - docs\n', 'packages: [docs]\n']) {
+        expect(
+          declaredSecurityFloorViolations({
+            root: fixtureRoot,
+            workspace: parseDependencyConfiguration(packagesYaml),
+            lockfile: fixtureLockfile,
+          }),
+          packagesYaml,
+        ).toEqual([
+          'docs/package.json dependencies.sharp must declare a range contained in >=0.35.5',
+        ]);
+      }
+    } finally {
+      rmSync(fixtureRoot, { recursive: true, force: true });
+    }
   });
 
   describe('dependency declarations', () => {
