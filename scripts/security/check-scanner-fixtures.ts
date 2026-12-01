@@ -56,7 +56,7 @@ const iocCase = ({
   scan: () => detectDropperPatterns(text).map((match) => match.ruleId),
 });
 
-export const iocCases: readonly ScannerCase[] = [
+const iocCases: readonly ScannerCase[] = [
   iocCase({
     name: 'test titles that name fetch beside an environment read',
     finds: null,
@@ -122,7 +122,7 @@ const scanGitleaksTree = (gitleaks: string): ReadonlyMap<string, readonly string
     return found;
   });
 
-export const gitleaksCases = (gitleaks: string): readonly ScannerCase[] => {
+const gitleaksCases = (gitleaks: string): readonly ScannerCase[] => {
   let found: ReadonlyMap<string, readonly string[]> | undefined;
   const ruleIdsIn = (file: string) => (): readonly string[] => {
     found ??= scanGitleaksTree(gitleaks);

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 
 import { inScratch } from './check-gitleaks-coverage.ts';
-import { findScannerCaseProblems, gitleaksCases, iocCases } from './check-scanner-fixtures.ts';
+import { findScannerCaseProblems } from './check-scanner-fixtures.ts';
 import { resolveGitleaksBinary } from './pinned-gitleaks.ts';
 
 const scannerCase = (finds: string | null, reported: readonly string[]) => ({
@@ -91,11 +91,5 @@ exec "$SCANNER_BINARY" "$@"
         vi.unstubAllEnvs();
       }
     });
-  });
-
-  it('holds every indicator-of-compromise and gitleaks fixture with the current rules', () => {
-    expect(
-      findScannerCaseProblems([...iocCases, ...gitleaksCases(resolveGitleaksBinary())]),
-    ).toEqual([]);
   });
 });
