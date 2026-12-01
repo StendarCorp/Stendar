@@ -58,7 +58,7 @@ function observe(directory: string) {
   };
 }
 
-function build(args: readonly string[], env: NodeJS.ProcessEnv): void {
+function runPnpm(args: readonly string[], env: NodeJS.ProcessEnv): string {
   const result = spawnSync('corepack', ['pnpm', ...args], {
     cwd: repository,
     env,
@@ -67,6 +67,7 @@ function build(args: readonly string[], env: NodeJS.ProcessEnv): void {
   });
   if (result.error !== undefined) throw result.error;
   expect(result.status, result.stdout + result.stderr).toBe(0);
+  return result.stdout;
 }
 
 async function serve(
@@ -74,12 +75,13 @@ async function serve(
   project: readonly string[],
   env: NodeJS.ProcessEnv,
 ): Promise<void> {
+  const serverEnv = { ...env, ASTRO_DEV_BACKGROUND: '0', ASTRO_PREVIEW_BACKGROUND: '0' };
   const child = spawn(
     'corepack',
-    ['pnpm', ...docs, command, '--ignore-lock', '--host', '127.0.0.1', '--port', '0', ...project],
+    ['pnpm', ...docs, command, '--json', '--host', '127.0.0.1', '--port', '0', ...project],
     {
       cwd: repository,
-      env,
+      env: serverEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     },
@@ -106,6 +108,9 @@ async function serve(
     const response = await fetch(url, { signal: AbortSignal.timeout(commandTimeout) });
     expect(response.status).toBe(200);
     expect(await response.text()).toContain(pageTitle);
+    expect(runPnpm([...docs, command, 'status', ...project], serverEnv)).toContain(
+      new URL(url).origin,
+    );
   } finally {
     if (child.pid !== undefined) await stopChild(child, { group: true });
   }
@@ -127,7 +132,7 @@ it('serves and builds the documentation without starting an outbound telemetry r
     const project = ['--root', root];
     const site = [...project, '--outDir', output];
     const direct = observe(join(scratch, 'build'));
-    build([...docs, 'build', ...site], direct.env);
+    runPnpm([...docs, 'build', ...site], direct.env);
 
     const dev = observe(join(scratch, 'dev'));
     await serve('dev', project, dev.env);
@@ -137,7 +142,7 @@ it('serves and builds the documentation without starting an outbound telemetry r
 
     const turbo = observe(join(scratch, 'turbo'));
     const turboOutput = join(root, 'turbo-site');
-    build(
+    runPnpm(
       [
         'exec',
         'turbo',
