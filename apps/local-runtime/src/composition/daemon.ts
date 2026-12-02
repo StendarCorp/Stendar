@@ -139,14 +139,11 @@ import {
   lifecyclePlaceholderOperations,
   makeLifecycleStatusOperation,
   readTrustedClockCheckpoint,
-  writeTrustedClockCheckpoint,
 } from '@stendar/control/lifecycle/assembly';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 import {
   ResourceUnavailable,
-  isObservedTrustedClockCheckpoint,
   monotonicEpoch,
-  type ObservedTrustedClockCheckpoint,
   type ProtectedBearerReadPort,
   type ProviderHttpTransport,
   type TrustedClockCheckpoint,
@@ -557,46 +554,17 @@ export const createDaemonTrustedClocks = (
   readings: ClockReadings = systemClockReadings(),
 ) => {
   const epoch = monotonicEpoch(readings.monotonicEpoch ?? randomUUID());
-  const readStored = () => {
+  const withStoredCheckpoint = <A>(
+    observe: (
+      readCheckpoint: () => Effect.Effect<TrustedClockCheckpoint | null>,
+    ) => Effect.Effect<A>,
+  ) => {
     const resource = holder.current;
-    if (resource === undefined) return Effect.succeed(null);
+    if (resource === undefined) return observe(() => Effect.succeed(null));
     const access = databaseAccess(resource);
     return resource
-      .read((context) => Effect.sync(() => readTrustedClockCheckpoint(context, { access })))
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new ResourceUnavailable({
-              resource: 'trusted-clock-checkpoint',
-              cause,
-            }),
-        ),
-      );
-  };
-  const writeCheckpoint = (checkpoint: ObservedTrustedClockCheckpoint) => {
-    if (!isObservedTrustedClockCheckpoint(checkpoint)) {
-      return Effect.fail(
-        new ResourceUnavailable({
-          resource: 'trusted-clock-checkpoint',
-          cause: 'trusted clock checkpoint was not observed',
-        }),
-      );
-    }
-    const resource = holder.current;
-    if (resource === undefined) {
-      return Effect.fail(
-        new ResourceUnavailable({
-          resource: 'trusted-clock-checkpoint',
-          cause: 'product database is not open',
-        }),
-      );
-    }
-    const access = databaseAccess(resource);
-    return resource
-      .write((context) =>
-        Effect.sync(() => {
-          writeTrustedClockCheckpoint(context, { access, checkpoint });
-        }),
+      .read((context) =>
+        observe(() => Effect.sync(() => readTrustedClockCheckpoint(context, { access }))),
       )
       .pipe(
         Effect.mapError(
@@ -608,17 +576,23 @@ export const createDaemonTrustedClocks = (
         ),
       );
   };
+  const readStored = () => withStoredCheckpoint((readCheckpoint) => readCheckpoint());
+  const readUncertain = () => Effect.succeed(uncertainCheckpoint(epoch));
   const stored = {
     monotonicEpoch: () => Effect.succeed(epoch),
     monotonicNow: () => Effect.sync(() => Math.round(readings.monotonicNow())),
     wallClockNow: () => Effect.sync(() => readings.wallClockNow()),
     readCheckpoint: readStored,
-    writeCheckpoint,
+    withCheckpoint: withStoredCheckpoint,
   } satisfies TrustedClockResource;
   const disclosed = {
     ...stored,
     readCheckpoint: () => readStored().pipe(Effect.orElseSucceed(() => uncertainCheckpoint(epoch))),
-  };
+    withCheckpoint: (observe) =>
+      withStoredCheckpoint(observe).pipe(
+        Effect.catchTag('ResourceUnavailable', () => observe(readUncertain)),
+      ),
+  } satisfies TrustedClockResource;
   return { stored, disclosed };
 };
 
@@ -1342,18 +1316,6 @@ export const productionDaemon = (
     const publishObservation: {
       current: (observation: TrustedTimeObservation) => Effect.Effect<void>;
     } = { current: () => Effect.void };
-    const refreshTrustedTime = (): Effect.Effect<TrustedTimeObservation> =>
-      Effect.gen(function* () {
-        const observation = yield* observeLifecycleTime({ clock: clocks.stored }).pipe(
-          Effect.catchTag('ResourceUnavailable', () =>
-            Effect.map(clocks.stored.monotonicEpoch(), (epoch) =>
-              trustedTimeAfterFailedCheckpointRead(epoch),
-            ),
-          ),
-        );
-        yield* publishObservation.current(observation);
-        return observation;
-      });
     const activated = yield* activateLifecycle({
       stateDirectory: layout.stateDirectory,
       productDatabasePath: layout.productDatabasePath,
@@ -1379,6 +1341,22 @@ export const productionDaemon = (
     });
     const resource = activated.resource;
     const access = databaseAccess(resource);
+    const refreshTrustedTime = (): Effect.Effect<TrustedTimeObservation> =>
+      Effect.gen(function* () {
+        const observation = yield* observeLifecycleTime({
+          resource,
+          access,
+          clock: clocks.stored,
+        }).pipe(
+          Effect.catchTag('ResourceUnavailable', () =>
+            Effect.map(clocks.stored.monotonicEpoch(), (epoch) =>
+              trustedTimeAfterFailedCheckpointRead(epoch),
+            ),
+          ),
+        );
+        yield* publishObservation.current(observation);
+        return observation;
+      });
     const generations = makeInstallationIdentityGenerationStore(resource);
     const effectiveEnv = input.env ?? process.env;
     const custodyStartupFailure = (cause: unknown) =>

@@ -75,7 +75,11 @@ import {
   type SessionProof,
 } from '@stendar/control/identity/sessions/assembly';
 import { acquireAuthenticationAdmissionController } from '@stendar/control/identity/throttle/assembly';
-import { monotonicEpoch, type PassphraseDerivationResource } from '@stendar/control/resources';
+import {
+  monotonicEpoch,
+  type PassphraseDerivationResource,
+  type TrustedClockResource,
+} from '@stendar/control/resources';
 import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
@@ -285,6 +289,9 @@ const withOperations = async <A>(
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('authority-ops-epoch')),
     monotonicNow: () => Effect.succeed(monotonic),
     wallClockNow: () => Effect.succeed(wall),
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () =>
       Effect.succeed({
         wallClockMilliseconds: wall,
@@ -293,8 +300,7 @@ const withOperations = async <A>(
         status,
         lastTrustedWallClockMilliseconds: wall,
       }),
-    writeCheckpoint: () => Effect.void,
-  };
+  } satisfies TrustedClockResource;
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) =>
       Effect.succeed({

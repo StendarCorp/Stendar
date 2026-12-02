@@ -62,11 +62,7 @@ import {
   decisionReference,
 } from '@stendar/control/identity/credentials/assembly';
 import { AUTHENTICATION_SETTINGS_PERSISTENCE_DEFINITION } from '@stendar/control/identity/sessions/assembly';
-import { observeTrustedTime } from '@stendar/control/lifecycle';
-import {
-  readTrustedClockCheckpoint,
-  writeTrustedClockCheckpoint,
-} from '@stendar/control/lifecycle/assembly';
+import { refreshTrustedTimeOnContext } from '@stendar/control/lifecycle/assembly';
 import {
   ReadSnapshot,
   Unchanged,
@@ -2704,18 +2700,21 @@ describe('messaging decision reference retirement', () => {
 });
 
 const recordObservedCheckpoint = (harness: DeliveryHarness): Promise<void> =>
-  harness.financial.write((context) => {
-    const { access, readings } = harness.financial;
-    writeTrustedClockCheckpoint(context, {
-      access,
-      checkpoint: observeTrustedTime({
-        previous: readTrustedClockCheckpoint(context, { access }),
-        wallClockMilliseconds: readings.wallClockMilliseconds,
-        monotonicMilliseconds: readings.monotonicMilliseconds,
-        monotonicEpoch: monotonicEpoch(financialEpoch),
-      }).checkpoint,
-    });
-  });
+  run(
+    harness.financial.resource.write((context) => {
+      const { access, readings } = harness.financial;
+      return Effect.asVoid(
+        refreshTrustedTimeOnContext(context, {
+          access,
+          clock: {
+            wallClockNow: () => Effect.sync(() => readings.wallClockMilliseconds),
+            monotonicNow: () => Effect.sync(() => readings.monotonicMilliseconds),
+            monotonicEpoch: () => Effect.succeed(monotonicEpoch(financialEpoch)),
+          },
+        }),
+      );
+    }),
+  );
 
 const issueFor = (harness: DeliveryHarness, action: ActionRow) =>
   run(
