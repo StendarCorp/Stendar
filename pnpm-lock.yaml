@@ -47,6 +47,7 @@ overrides:
   postcss: 8.5.26
   qs@<6.15.3: 6.15.4
   sharp: 0.35.5
+  smol-toml@<1.9.1: 1.9.1
   source-map-js@>=1.0.0 <1.2.2: 1.2.2
   svgo@>=4.0.0 <4.0.2: 4.0.2
   tinypool@<2.1.2: 2.1.2
@@ -589,8 +590,8 @@ importers:
         specifier: 4.10.0
         version: 4.10.0
       smol-toml:
-        specifier: ^1.6.1
-        version: 1.6.1
+        specifier: ^1.9.1
+        version: 1.9.1
       tsx:
         specifier: ^4.22.4
         version: 4.22.4
@@ -4299,10 +4300,6 @@ packages:
     engines: {node: '>=22.22.1', npm: '>=10.8.2'}
     hasBin: true
 
-  smol-toml@1.6.1:
-    resolution: {integrity: sha512-dWUG8F5sIIARXih1DTaQAX4SsiTXhInKf1buxdY9DIg4ZYPZK5nGM1VRIYmEbDbsHt7USo99xSLFu5Q1IqTmsg==}
-    engines: {node: '>= 18'}
-
   smol-toml@1.9.1:
     resolution: {integrity: sha512-j7WyPdf0CJoutMzMoPLF/bVXHtKZIT9Rb4eGeEbWw8X2t5oirjPgpL+OpaENZrILYaXqYwnVH+qgUwVbl+pUJQ==}
     engines: {node: '>= 18'}
@@ -4931,7 +4928,7 @@ snapshots:
       picomatch: 4.0.4
       retext-smartypants: 6.2.0
       shiki: 4.0.2
-      smol-toml: 1.6.1
+      smol-toml: 1.9.1
       unified: 11.0.5
 
   '@astrojs/internal-helpers@0.13.2':
@@ -8838,8 +8835,6 @@ snapshots:
       '@types/node': 22.19.17
       '@types/sax': 1.2.7
       sax: 1.6.0
-
-  smol-toml@1.6.1: {}
 
   smol-toml@1.9.1: {}
 

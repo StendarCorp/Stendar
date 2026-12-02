@@ -1724,9 +1724,6 @@
   "sitemap@10.0.0": {
     "license": "MIT"
   },
-  "smol-toml@1.6.1": {
-    "license": "BSD-3-Clause"
-  },
   "smol-toml@1.9.1": {
     "license": "BSD-3-Clause"
   },
