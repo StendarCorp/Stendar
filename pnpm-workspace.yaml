@@ -24,18 +24,18 @@ catalog:
 overrides:
   '@types/node': 22.19.17
   '@ungap/structured-clone': 1.3.2
-  devalue: 5.8.1
-  'astro@<6.4.6': 6.4.6
   esbuild: 0.28.1
-  'js-yaml@>=3.0.0 <3.15.0': 3.15.1
-  'js-yaml@>=4.0.0 <4.3.0': 4.3.1
+  'js-yaml@>=3.0.0 <3.15.2': 3.15.2
+  'js-yaml@>=4.0.0 <4.3.2': 4.3.2
   'nanoid@>=3.0.0 <3.3.16': 3.3.18
   postcss: 8.5.26
   'qs@<6.15.3': 6.15.4
   sharp: 0.35.5
+  'source-map-js@>=1.0.0 <1.2.2': 1.2.2
   'svgo@>=4.0.0 <4.0.2': 4.0.2
-  'undici@>=7.0.0 <7.29.0': 7.29.0
-  'vite@>=7.0.0 <=7.3.4': 7.3.5
+  'tinypool@<2.1.2': 2.1.2
+  'undici@>=7.0.0 <7.30.1': 7.30.1
+  'vite@>=7.0.0 <7.3.7': 7.3.7
   'ws@>=7.0.0 <7.5.11': 7.5.11
   'ws@>=8.0.0 <8.21.0': 8.21.0
 
@@ -46,9 +46,6 @@ strictStorePkgContentCheck: true
 
 minimumReleaseAge: 4320
 minimumReleaseAgeExclude:
-  - '@astrojs/starlight@0.39.3'
-  - '@clack/core@1.4.1'
-  - '@clack/prompts@1.5.1'
   - '@vitest/expect@4.1.8'
   - '@vitest/mocker@4.1.8'
   - '@vitest/pretty-format@4.1.8'
@@ -63,6 +60,8 @@ strictDepBuilds: true
 blockExoticSubdeps: true
 
 ignoredOptionalDependencies:
+  - '@astrojs/compiler-binding-wasm32-wasi'
+  - '@bruits/satteri-wasm32-wasi'
   - '@rolldown/binding-wasm32-wasi'
 
 allowBuilds:
@@ -110,7 +109,6 @@ allowBuilds:
   tinyexec: false
   undici: false
   whatwg-url: false
-  yargs-parser: false
   zod: false
 
 patchedDependencies:
