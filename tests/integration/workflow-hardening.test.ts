@@ -40,6 +40,11 @@ function workflow(name: string): string {
   return readFileSync(join(workflowDirectory, name), 'utf8');
 }
 
+const readYaml = <S extends Schema.Top & { readonly DecodingServices: never }>(
+  content: string,
+  schema: S,
+): S['Type'] => Schema.decodeUnknownSync(schema)(load(content));
+
 function job(content: string, name: string): string {
   const lines = content.split('\n');
   const start = lines.findIndex((line) => line === `  ${name}:`);
@@ -49,15 +54,32 @@ function job(content: string, name: string): string {
   return remaining.slice(0, end < 0 ? undefined : end).join('\n');
 }
 
-interface WorkflowStep {
-  id?: string;
-  name?: string;
-  if?: string;
-  run?: string;
-  uses?: string;
-  env?: Record<string, string>;
-  'timeout-minutes'?: number;
-}
+const mapping = Schema.Record(Schema.String, Schema.Unknown);
+const stringMap = Schema.Record(Schema.String, Schema.String);
+const minutes = Schema.Union([Schema.Number, Schema.String]);
+const workflowStep = Schema.Struct({
+  id: Schema.optionalKey(Schema.String),
+  name: Schema.optionalKey(Schema.String),
+  if: Schema.optionalKey(Schema.Unknown),
+  run: Schema.optionalKey(Schema.String),
+  uses: Schema.optionalKey(Schema.String),
+  env: Schema.optionalKey(mapping),
+  with: Schema.optionalKey(mapping),
+  'timeout-minutes': Schema.optionalKey(minutes),
+});
+const optionalWorkflowSteps = Schema.optionalKey(Schema.Array(workflowStep));
+const workflowJobs = Schema.Record(
+  Schema.String,
+  Schema.Struct({ 'timeout-minutes': Schema.optionalKey(minutes), steps: optionalWorkflowSteps }),
+);
+
+type WorkflowStep = typeof workflowStep.Type;
+
+const parseWorkflowJobs = (content: string) =>
+  readYaml(content, Schema.Struct({ jobs: workflowJobs })).jobs;
+
+const parseWorkflowTriggers = (content: string) =>
+  readYaml(content, Schema.Struct({ on: mapping })).on;
 
 function securitySuiteFiles(): string[] {
   const { scripts } = readJson(
@@ -118,9 +140,11 @@ function workspacePackageImports(entries: readonly string[]): string[] {
   return found.sort();
 }
 
-function jobSteps(name: string): WorkflowStep[] {
-  const parsed = load(workflow('ci.yml')) as { jobs: Record<string, { steps: WorkflowStep[] }> };
-  return parsed.jobs[name]!.steps;
+function jobSteps(name: string): readonly WorkflowStep[] {
+  const jobs = parseWorkflowJobs(workflow('ci.yml'));
+  const steps = jobs[name]?.steps;
+  assert(steps, `ci.yml must define steps for ${name}`);
+  return steps;
 }
 
 const githubStandardRunners = new Set(['ubuntu-latest', 'ubuntu-slim', 'ubuntu-24.04']);
@@ -176,6 +200,26 @@ const securitySuite = securitySuiteFiles();
 const securitySuiteWorkspaceImports = workspacePackageImports(securitySuite);
 
 describe('workflow security and required CI contracts', () => {
+  it.each([
+    {
+      shape: 'a CI trigger list with no per-event settings',
+      content: 'on: [merge_group]',
+      parse: parseWorkflowTriggers,
+    },
+    {
+      shape: 'a scalar in the job definitions',
+      content: 'jobs:\n  scan: true',
+      parse: parseWorkflowJobs,
+    },
+    {
+      shape: 'a scalar in the job steps',
+      content: 'jobs:\n  scan:\n    steps: [true]',
+      parse: parseWorkflowJobs,
+    },
+  ])('rejects $shape in the workflow contract', ({ content, parse }) => {
+    expect(() => parse(content)).toThrow();
+  });
+
   it('turns OIDC off at the top of every workflow', () => {
     for (const [file, content] of workflows()) {
       expect(content, file).toMatch(/^permissions:\n(?:  [^\n]+\n)*  id-token: none$/m);
@@ -317,11 +361,11 @@ describe('workflow security and required CI contracts', () => {
       expect(content, file).not.toContain('CI_PROFILE');
       expect(content, file).not.toContain('pull_request.draft');
       if (file === releaseBuildWorkflow) {
-        expect(Object.keys((load(content) as ReleaseWorkflow).on)).toEqual(['workflow_call']);
+        expect(Object.keys(parseWorkflowTriggers(content))).toEqual(['workflow_call']);
         continue;
       }
       if (file === stableWorkflow) {
-        expect(Object.keys((load(content) as ReleaseWorkflow).on)).toEqual(['push']);
+        expect(Object.keys(parseWorkflowTriggers(content))).toEqual(['push']);
         continue;
       }
       expect(content, file).toMatch(/^  workflow_dispatch:/m);
@@ -331,7 +375,7 @@ describe('workflow security and required CI contracts', () => {
       }
     }
     const ci = workflow('ci.yml');
-    const triggers = (load(ci) as { on: Record<string, unknown> }).on;
+    const triggers = parseWorkflowTriggers(ci);
     expect(triggers.merge_group).toEqual({ types: ['checks_requested'], branches: ['main'] });
     expect(triggers).not.toHaveProperty('pull_request_target');
     expect(triggers).not.toHaveProperty('workflow_run');
@@ -384,7 +428,7 @@ describe('workflow security and required CI contracts', () => {
   });
 
   it('uses the merge group base and head for affected checks and keeps the pull request range otherwise', () => {
-    const { env } = load(workflow('ci.yml')) as { env: Record<string, string> };
+    const { env } = readYaml(workflow('ci.yml'), Schema.Struct({ env: stringMap }));
 
     expect(env.TURBO_SCM_BASE).toBe(
       "${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.pull_request.base.sha }}",
@@ -651,11 +695,12 @@ describe('workflow security and required CI contracts', () => {
   });
 
   it('measures the performance budgets daily and by dispatch in its own workflow, never in CI, keeps only the measurements, the redacted summary and the history, and saves the history only from main', () => {
-    const performance = load(workflow('performance.yml')) as {
-      on: Record<string, unknown>;
-      jobs: Record<string, { steps: WorkflowStep[] }>;
-    };
-    const steps = performance.jobs['performance-budgets']!.steps;
+    const performance = readYaml(
+      workflow('performance.yml'),
+      Schema.Struct({ on: mapping, jobs: workflowJobs }),
+    );
+    const steps = performance.jobs['performance-budgets']?.steps;
+    assert(steps, 'performance.yml must define steps for performance-budgets');
     const measured = steps.findIndex(
       (step) =>
         step.run === 'bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --performance',
@@ -701,9 +746,7 @@ describe('workflow security and required CI contracts', () => {
       'pull-request-unit-tests',
       'pull-request-model',
     ]) {
-      const checkout = jobSteps(name).find((step) => step.name === 'Checkout') as
-        | (WorkflowStep & { with?: Record<string, unknown> })
-        | undefined;
+      const checkout = jobSteps(name).find((step) => step.name === 'Checkout');
 
       expect(checkout?.with?.['persist-credentials'], name).toBe(false);
       expect(checkout?.with?.['fetch-depth'], name).toBe(0);
@@ -713,7 +756,15 @@ describe('workflow security and required CI contracts', () => {
   });
 
   it('isolates runs by ref and event and lets main pushes and merge groups finish', () => {
-    const { concurrency } = load(workflow('ci.yml')) as { concurrency: Record<string, string> };
+    const { concurrency } = readYaml(
+      workflow('ci.yml'),
+      Schema.Struct({
+        concurrency: Schema.Struct({
+          group: Schema.String,
+          'cancel-in-progress': Schema.String,
+        }),
+      }),
+    );
 
     expect(concurrency.group).toBe(
       'ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}',
@@ -776,29 +827,9 @@ describe('workflow security and required CI contracts', () => {
   });
 
   it("pins Node from .nvmrc before any step runs a TypeScript script with node, because a runner's default Node may not strip types", () => {
-    const workflowSchema = Schema.Struct({
-      jobs: Schema.Record(
-        Schema.String,
-        Schema.Struct({
-          steps: Schema.optionalKey(
-            Schema.Array(
-              Schema.Struct({
-                name: Schema.optionalKey(Schema.String),
-                uses: Schema.optionalKey(Schema.String),
-                run: Schema.optionalKey(Schema.String),
-                with: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
-              }),
-            ),
-          ),
-        }),
-      ),
-    });
     const runsTypeScript = /(?:^|[\s;&|(])node\s+(?:\S+\s+)*?\S+\.[mc]?ts(?=[\s"');)]|$)/m;
     const unpinned = [...workflows()].flatMap(([file, content]) =>
-      Object.entries(
-        Schema.decodeUnknownSync(workflowSchema, { onExcessProperty: 'preserve' })(load(content))
-          .jobs,
-      ).flatMap(([name, definition]) => {
+      Object.entries(parseWorkflowJobs(content)).flatMap(([name, definition]) => {
         const steps = definition.steps ?? [];
         const pinnedAt = steps.findIndex(
           (step) =>
@@ -822,10 +853,7 @@ describe('workflow security and required CI contracts', () => {
     const unbudgeted = [...workflows()]
       .filter(([file]) => !releaseWorkflows.has(file))
       .flatMap(([file, content]) => {
-        const parsed = load(content) as {
-          jobs: Record<string, { 'timeout-minutes'?: number; steps?: WorkflowStep[] }>;
-        };
-        return Object.entries(parsed.jobs).flatMap(([name, definition]) => {
+        return Object.entries(parseWorkflowJobs(content)).flatMap(([name, definition]) => {
           const steps = definition.steps ?? [];
           if (!steps.some((step) => step.uses?.startsWith('actions/checkout@'))) return [];
           const limit = definition['timeout-minutes'];
@@ -889,37 +917,36 @@ describe('workflow security and required CI contracts', () => {
   });
 });
 
-interface ReleaseJob {
-  needs?: string | string[];
-  if?: string;
-  uses?: string;
-  with?: Record<string, string>;
-  environment?: string;
-  permissions?: Record<string, string>;
-  outputs?: Record<string, string>;
-  env?: Record<string, string>;
-  steps?: (WorkflowStep & { with?: Record<string, unknown> })[];
-}
-
-interface ReleaseWorkflow {
-  on: Record<
-    string,
-    { inputs?: Record<string, { required?: boolean; type?: string }>; tags?: string[] } | null
-  >;
-  jobs: Record<string, ReleaseJob>;
-}
-
 const releaseContentsStep =
   /^STENDAR_RELEASE_TARBALL="\$RUNNER_TEMP\/release\/stendar-0\.1\.0-beta\.[^"]+-linux-x64\.tar\.gz" corepack pnpm test:release-contents$/m;
 
-const parsedWorkflow = (name: string) => load(workflow(name)) as ReleaseWorkflow;
+const parsedWorkflow = (name: string) =>
+  readYaml(
+    workflow(name),
+    Schema.Struct({
+      on: mapping,
+      jobs: Schema.Record(
+        Schema.String,
+        Schema.Struct({
+          needs: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+          if: Schema.optionalKey(Schema.Unknown),
+          uses: Schema.optionalKey(Schema.String),
+          with: Schema.optionalKey(mapping),
+          environment: Schema.optionalKey(Schema.Unknown),
+          outputs: Schema.optionalKey(mapping),
+          env: Schema.optionalKey(mapping),
+          steps: optionalWorkflowSteps,
+        }),
+      ),
+    }),
+  );
 
-const uploadPath = (step: WorkflowStep & { with?: Record<string, unknown> }): string => {
+const uploadPath = (step: WorkflowStep): string => {
   const path = step.with?.path;
   return typeof path === 'string' ? path : '';
 };
 
-function releaseSteps(): (WorkflowStep & { with?: Record<string, unknown> })[] {
+function releaseSteps(): WorkflowStep[] {
   return Object.values(parsedWorkflow(releaseBuildWorkflow).jobs).flatMap(
     (entry) => entry.steps ?? [],
   );
@@ -941,9 +968,12 @@ describe('linux-x64 release build contracts', () => {
 
   it('runs only when a release workflow calls it, with the release commit and number as required inputs', () => {
     const parsed = parsedWorkflow(releaseBuildWorkflow);
+    const { inputs } = Schema.decodeUnknownSync(Schema.Struct({ inputs: mapping }))(
+      parsed.on.workflow_call,
+    );
 
     expect(Object.keys(parsed.on)).toEqual(['workflow_call']);
-    expect(parsed.on.workflow_call?.inputs).toMatchObject({
+    expect(inputs).toMatchObject({
       commit: { required: true, type: 'string' },
       beta: { required: true, type: 'string' },
     });

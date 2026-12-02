@@ -266,13 +266,14 @@ Alpha builds are unsigned. The SHA-256 digest proves only that a file matches th
 - Keep GitHub Actions `id-token: none` by default. OIDC publish permissions must
   be scoped to isolated release jobs only.
 - GitHub Actions use least-privilege permissions and pin third-party actions by full commit SHA.
-- Never use `pull_request_target`. Contributor code must run only in unprivileged
-  `pull_request` workflows, and release/publish jobs must run only on trusted refs.
+- Never use `pull_request_target`. Run contributor code only in unprivileged
+  `pull_request` workflows or in unprivileged `merge_group` checks for the `main`
+  queue. Run release and publish jobs only on trusted refs.
 - Never use shared dependency caches in publish or release-signing pipelines. Publish
   jobs must install from the committed lockfile without restoring cross-run caches.
 - Only CI runs on `main` save a cache. Pull request jobs, including ones from forks,
-  only restore caches, so an outside pull request cannot plant content that a later
-  run on `main` restores.
+  and merge group jobs may only restore caches. Those jobs cannot plant content
+  that a later run on `main` restores.
 - Treat active npm compromise indicators in lockfiles, `.claude/`, `.vscode/`,
   generated tasks, or local package caches as incident-response blockers.
 - Run the repository IOC guard before merge when supply-chain files change:

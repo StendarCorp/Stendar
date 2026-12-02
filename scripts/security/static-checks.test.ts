@@ -13,11 +13,11 @@ import {
 import { hostname, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { load } from 'js-yaml';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, assert, describe, expect, it } from 'vitest';
 
 import { recordProcess, signalProcessGroup } from '../../control/src/resources/process-signal.ts';
 import { exitedProcess, neverAssignedPid } from '../../tests/processes.js';
+import { deriveCiWorkflows } from '../ci/repository-facts.ts';
 import {
   WORKFLOW_PATH,
   notChecks,
@@ -118,11 +118,12 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
   });
 
   it('leaves out only steps that each pull request job has', () => {
-    const workflow = load(readFileSync(join(repositoryRoot, WORKFLOW_PATH), 'utf8')) as {
-      jobs: Record<string, { steps: { name?: string }[] }>;
-    };
+    const workflow = deriveCiWorkflows(repositoryRoot).find(({ path }) => path === WORKFLOW_PATH);
+    assert(workflow, `expected workflow ${WORKFLOW_PATH}`);
     for (const [job, skipped] of Object.entries(notChecks)) {
-      const names = workflow.jobs[job]!.steps.map((step) => step.name);
+      const definition = workflow.jobs.find(({ id }) => id === job);
+      assert(definition, `${WORKFLOW_PATH} must define job ${job}`);
+      const names = definition.steps.map((step) => step.name);
       expect(
         Object.keys(skipped).filter((name) => !names.includes(name)),
         job,
