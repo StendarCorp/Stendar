@@ -108,6 +108,9 @@ const isRootMarkdown = (file: string): boolean => !file.includes('/') && file.en
 
 const fullScope: CiScope = { affected: false, runtime: true, packages: [] };
 
+const usesAffectedScope = (event: string): boolean =>
+  event === 'pull_request' || event === 'merge_group';
+
 const shaRequirement =
   'scripts/ci/select-scope.ts requires exact base and head commit SHAs. Set TURBO_SCM_BASE and TURBO_SCM_HEAD to full 40-character commit SHAs, not branch names.';
 
@@ -123,7 +126,7 @@ export function selectCiScope(options: {
   readonly affectedPackages?: readonly string[];
 }): CiScope {
   const { event, changed, packages, affectedPackages } = options;
-  if (event !== 'pull_request') return fullScope;
+  if (!usesAffectedScope(event)) return fullScope;
   const added = new Set<string>();
   for (const file of changed) {
     if (insidePackage(file, packages)) continue;
@@ -323,7 +326,7 @@ export function changedFiles(
     .filter(Boolean);
 }
 
-function pullRequestCommits(): { readonly base: string; readonly head: string } {
+function affectedCommits(): { readonly base: string; readonly head: string } {
   const base = process.env.TURBO_SCM_BASE;
   const head = process.env.TURBO_SCM_HEAD;
   if (
@@ -362,7 +365,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   if (process.argv[2] === '--root-tests') {
     const args = rootTestArguments({
-      changed: changedFiles(pullRequestCommits()),
+      changed: changedFiles(affectedCommits()),
       packages: packageGraph([]),
       selection: readIntegrationSelection(),
       shard: String(process.argv[3]),
@@ -383,10 +386,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       'scripts/ci/select-scope.ts requires GITHUB_EVENT_NAME. Set it to the GitHub event name, such as pull_request or push.',
     );
   let scope = fullScope;
-  if (event === 'pull_request') {
+  if (usesAffectedScope(event)) {
     scope = selectCiScope({
       event,
-      changed: changedFiles(pullRequestCommits()),
+      changed: changedFiles(affectedCommits()),
       packages: packageGraph([]),
       affectedPackages: packageGraph(['--affected']).map((pkg) => pkg.name),
     });
