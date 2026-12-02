@@ -21,7 +21,7 @@
     "clean": "rm -rf dist coverage"
   },
   "dependencies": {
-    "@modelcontextprotocol/client": "^2.3.0",
+    "@modelcontextprotocol/client": "^2.4.0",
     "@stendar/client-protocol": "workspace:*",
     "@stendar/control": "workspace:*",
     "@stendar/core": "workspace:*",
