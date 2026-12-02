@@ -30,7 +30,8 @@
         "$TURBO_ROOT$/scripts/ci/modules.ts",
         "$TURBO_ROOT$/scripts/ci/registration-inventory.ts",
         "$TURBO_ROOT$/scripts/ci/repository-facts.ts",
-        "$TURBO_ROOT$/scripts/open-source/check-readiness-classifications.ts"
+        "$TURBO_ROOT$/scripts/open-source/check-readiness-classifications.ts",
+        "$TURBO_ROOT$/scripts/security/ioc-rules.ts"
       ],
       "outputs": ["dist/**", ".generated/**"]
     },

@@ -114,14 +114,14 @@ export function parseDependencyConfiguration(text: string): JsonRecord {
 const TEXT_FILE_LIMIT_BYTES = 1024 * 1024;
 const LOCKFILE_LIMIT_BYTES = 25 * 1024 * 1024;
 
-const DEPENDENCY_FIELDS = [
+export const manifestDependencySections = [
   'dependencies',
   'devDependencies',
   'optionalDependencies',
   'peerDependencies',
-  'overrides',
-  'resolutions',
-];
+] as const;
+
+const DEPENDENCY_FIELDS = [...manifestDependencySections, 'overrides', 'resolutions'];
 
 const LIFECYCLE_SCRIPT_NAMES: readonly string[] = [
   'preinstall',
