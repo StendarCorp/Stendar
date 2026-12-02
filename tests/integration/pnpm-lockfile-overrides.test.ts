@@ -84,17 +84,7 @@ function nextPrereleaseVersion(boundary: string, release: string): string | unde
   if (valid(appended) !== null) return appended;
 
   const maxLength = boundary.length + Number(valid(`${boundary}-`) !== null);
-  const identifiers = boundary
-    .slice(release.length + 1)
-    .split('.')
-    .map((identifier) => {
-      const value = Number(identifier);
-      return /^\d+$/u.test(identifier) && !Number.isSafeInteger(value)
-        ? String(firstIntegerWhere(BigInt(identifier), (candidate) => candidate >= value))
-        : identifier;
-    });
-  const shortest = `${release}-${identifiers.join('.')}.0`;
-  if (valid(shortest) !== null) return shortest;
+  const identifiers = boundary.slice(release.length + 1).split('.');
 
   for (
     let identifier = identifiers.pop();
@@ -549,6 +539,7 @@ describe('integration: pnpm lockfile overrides', () => {
       ['astro', '>7.4.6 <7.4.7-beta.1', '>=7.4.7'],
       ['vite', '>=7.3.7 <8.1.7', '^7.3.7 || ~8.1.6 || ~8.2.4 || >=8.3.3'],
       ['sharp', `>0.35.5-${'1'.repeat(249)} <0.35.5--`, '>=0.35.5'],
+      ['sharp', `>0.35.5-9007199254740993.${'a'.repeat(232)} <0.35.5`, '>=0.35.5'],
     ])('rejects %s at %s when a matching version is outside the floor', (name, range, floor) => {
       const location = `package.json dependencies.${name}`;
       const declarations = [{ location, name, range }];
