@@ -10,7 +10,6 @@ import {
   LegacyStateLayout,
   LineagePostureMismatch,
   LineagePostureUnprepared,
-  observeTrustedTime,
   OccupancyUnavailable,
   type AdmissionEpoch,
   type LifecycleCapabilityActivation,
@@ -33,17 +32,16 @@ import {
   clearInstallationIdentityStaging,
   readInstallationIdentityGenerations,
   readInstallationIdentityStaging,
-  readTrustedClockCheckpoint,
   recordLineagePosture,
+  refreshTrustedTimeOnContext,
   stageInstallationIdentityGeneration,
-  writeTrustedClockCheckpoint,
   type LifecyclePersistenceAccess,
 } from '@stendar/control/lifecycle/assembly';
 import {
+  ResourceUnavailable,
   StorageTransactionError,
-  type MonotonicEpoch,
-  type ResourceUnavailable,
-  type TrustedClockResource,
+  type ProductDatabaseResource,
+  type TrustedClockSource,
 } from '@stendar/control/resources';
 import { applyMigrationSequence, defineMigrationSequence } from '@stendar/control/lifecycle';
 import {
@@ -245,107 +243,78 @@ const makePersistence = (resource: SqliteProductDatabaseResource) =>
 const commitActivation = (input: {
   readonly resource: SqliteProductDatabaseResource;
   readonly instanceId: string;
-  readonly recordedAt: string;
-  readonly wallClockMilliseconds: number;
-  readonly monotonicMilliseconds: number;
-  readonly monotonicEpoch: MonotonicEpoch;
+  readonly clock: TrustedClockSource;
   readonly exchangeLifecycle?: ExchangeLifecycleActivation | undefined;
 }) =>
   input.resource.write((context) =>
-    Effect.try({
-      try: () => {
-        const access = {
-          queryValue: (
-            transactionContext: typeof context,
-            sql: string,
-            parameters?: readonly unknown[],
-          ) => input.resource.writeTransaction(transactionContext).queryValue(sql, parameters),
-          queryRows: (
-            transactionContext: typeof context,
-            sql: string,
-            parameters?: readonly unknown[],
-          ) => input.resource.writeTransaction(transactionContext).queryRows(sql, parameters),
-          execute: (
-            transactionContext: typeof context,
-            sql: string,
-            parameters?: readonly unknown[],
-          ) => input.resource.writeTransaction(transactionContext).execute(sql, parameters),
-        };
-        const trustedTime = observeTrustedTime({
-          previous: readTrustedClockCheckpoint(context, { access }),
-          wallClockMilliseconds: input.wallClockMilliseconds,
-          monotonicMilliseconds: input.monotonicMilliseconds,
-          monotonicEpoch: input.monotonicEpoch,
-        });
-        const capabilityActivations = input.exchangeLifecycle?.capabilityActivations;
-        const admissionEpoch = commitAdmissionEpoch(context, {
-          access,
-          instanceId: input.instanceId,
-          recordedAt: input.recordedAt,
-          ...(capabilityActivations === undefined ? {} : { activations: capabilityActivations }),
-        });
-        const executionGeneration =
-          capabilityActivations === undefined
-            ? null
-            : advanceExecutionGeneration(context, {
-                access,
-                ownerId: admissionEpoch.instanceId,
-                recordedAt: input.recordedAt,
-              });
-        if (input.exchangeLifecycle !== undefined) {
-          recordLineagePosture(context, {
+    Effect.gen(function* () {
+      const access: LifecyclePersistenceAccess = {
+        queryValue: (transactionContext, sql, parameters) =>
+          input.resource.writeTransaction(transactionContext).queryValue(sql, parameters),
+        queryRows: (transactionContext, sql, parameters) =>
+          input.resource.writeTransaction(transactionContext).queryRows(sql, parameters),
+        execute: (transactionContext, sql, parameters) =>
+          input.resource.writeTransaction(transactionContext).execute(sql, parameters),
+      };
+      const { observation, wallClockMilliseconds } = yield* refreshTrustedTimeOnContext(context, {
+        access,
+        clock: input.clock,
+      }).pipe(
+        Effect.mapError(
+          (cause) => new StorageTransactionError({ kind: 'operation-failed', cause }),
+        ),
+      );
+      const activatedAt = new Date(wallClockMilliseconds).toISOString();
+      return yield* Effect.try({
+        try: () => {
+          const capabilityActivations = input.exchangeLifecycle?.capabilityActivations;
+          const admissionEpoch = commitAdmissionEpoch(context, {
             access,
-            posture: input.exchangeLifecycle.lineagePosture,
-            recordedAt: input.recordedAt,
+            instanceId: input.instanceId,
+            recordedAt: activatedAt,
+            ...(capabilityActivations === undefined ? {} : { activations: capabilityActivations }),
           });
-        }
-        writeTrustedClockCheckpoint(context, {
-          access,
-          checkpoint: trustedTime.checkpoint,
-        });
-        return { admissionEpoch, executionGeneration, trustedTime };
-      },
-      catch: (cause) =>
-        cause instanceof LineagePostureUnprepared
-          ? cause
-          : new StorageTransactionError({
-              kind: 'operation-failed',
-              cause,
-            }),
+          const executionGeneration =
+            capabilityActivations === undefined
+              ? null
+              : advanceExecutionGeneration(context, {
+                  access,
+                  ownerId: admissionEpoch.instanceId,
+                  recordedAt: activatedAt,
+                });
+          if (input.exchangeLifecycle !== undefined) {
+            recordLineagePosture(context, {
+              access,
+              posture: input.exchangeLifecycle.lineagePosture,
+              recordedAt: activatedAt,
+            });
+          }
+          return { admissionEpoch, executionGeneration, trustedTime: observation, activatedAt };
+        },
+        catch: (cause) =>
+          cause instanceof LineagePostureUnprepared
+            ? cause
+            : new StorageTransactionError({ kind: 'operation-failed', cause }),
+      });
     }),
   );
 
 const finishActivation = (input: {
   readonly resource: SqliteProductDatabaseResource;
   readonly migration: MigrationApplicationResult;
-  readonly clock: TrustedClockResource;
+  readonly clock: TrustedClockSource;
   readonly mintInstanceId: () => string;
   readonly exchangeLifecycle?: ExchangeLifecycleActivation | undefined;
 }) =>
-  Effect.flatMap(input.clock.wallClockNow(), (wallClockMilliseconds) =>
-    Effect.flatMap(input.clock.monotonicEpoch(), (monotonicEpoch) =>
-      Effect.flatMap(input.clock.monotonicNow(), (monotonicMilliseconds) => {
-        const recordedAt = new Date(wallClockMilliseconds).toISOString();
-        return Effect.map(
-          commitActivation({
-            resource: input.resource,
-            instanceId: input.mintInstanceId(),
-            recordedAt,
-            wallClockMilliseconds,
-            monotonicMilliseconds,
-            monotonicEpoch,
-            exchangeLifecycle: input.exchangeLifecycle,
-          }),
-          ({ admissionEpoch, executionGeneration, trustedTime }) => ({
-            admissionEpoch,
-            executionGeneration,
-            activatedAt: recordedAt,
-            migration: input.migration,
-            trustedTime,
-            resource: input.resource,
-          }),
-        );
+  Effect.suspend(() =>
+    Effect.map(
+      commitActivation({
+        resource: input.resource,
+        instanceId: input.mintInstanceId(),
+        clock: input.clock,
+        exchangeLifecycle: input.exchangeLifecycle,
       }),
+      (activation) => ({ ...activation, migration: input.migration, resource: input.resource }),
     ),
   );
 
@@ -359,7 +328,7 @@ export const activateLifecycle = (input: {
   readonly authorizeMigrations: (
     sequence: ReturnType<typeof defineMigrationSequence>,
   ) => MigrationHistoryAuthorization;
-  readonly clock: TrustedClockResource;
+  readonly clock: TrustedClockSource;
   readonly mintInstanceId?: () => string;
   readonly storage?: LifecycleActivationStorage;
   readonly exchangeLifecycle?: ExchangeLifecycleActivation | undefined;
@@ -455,23 +424,18 @@ export const activateLifecycle = (input: {
   });
 
 export const observeLifecycleTime = (input: {
-  readonly clock: TrustedClockResource;
+  readonly resource: Pick<ProductDatabaseResource, 'write'>;
+  readonly access: Pick<LifecyclePersistenceAccess, 'execute' | 'queryRows'>;
+  readonly clock: TrustedClockSource;
 }): Effect.Effect<TrustedTimeObservation, ResourceUnavailable> =>
-  Effect.flatMap(input.clock.wallClockNow(), (wallClockMilliseconds) =>
-    Effect.flatMap(input.clock.monotonicEpoch(), (monotonicEpoch) =>
-      Effect.flatMap(input.clock.monotonicNow(), (monotonicMilliseconds) =>
-        Effect.flatMap(input.clock.readCheckpoint(), (previous) => {
-          const observation = observeTrustedTime({
-            previous,
-            wallClockMilliseconds,
-            monotonicMilliseconds,
-            monotonicEpoch,
-          });
-          return Effect.as(input.clock.writeCheckpoint(observation.checkpoint), observation);
-        }),
+  input.resource
+    .write((context) => Effect.orDie(refreshTrustedTimeOnContext(context, input)))
+    .pipe(
+      Effect.map(({ observation }) => observation),
+      Effect.mapError(
+        (cause) => new ResourceUnavailable({ resource: 'trusted-clock-checkpoint', cause }),
       ),
-    ),
-  );
+    );
 
 export const makeInstallationIdentityGenerationStore = (resource: SqliteProductDatabaseResource) =>
   ({

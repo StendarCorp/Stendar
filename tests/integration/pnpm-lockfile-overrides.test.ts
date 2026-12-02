@@ -82,15 +82,18 @@ function unresolvedPackages(lockfile: Record<string, unknown>, names: Iterable<s
 const workspace = readConfiguration('pnpm-workspace.yaml');
 const lockfile = readConfiguration('pnpm-lock.yaml');
 const overrides = stringMap(workspace.overrides);
+const manifest: unknown = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8'));
 
 const securityFloors: [string, string][] = [
   ['axios', '>=1.18.1'],
-  ['astro', '>=6.4.6'],
+  ['astro', '>=7.4.7'],
+  ['devalue', '>=5.9.3'],
   ['dompurify', '>=3.4.11'],
   ['form-data', '>=4.0.6'],
   ['hono', '>=4.12.25'],
   ['lodash', '>=4.18.1'],
   ['qs', '>=6.15.3'],
+  ['tinypool', '>=2.1.2'],
   ['@ungap/structured-clone', '>=1.3.2'],
   ['happy-dom', '>=21.0.4'],
   ['js-yaml', '^3.15.2 || >=4.3.2'],
@@ -102,10 +105,6 @@ const securityFloors: [string, string][] = [
 
 describe('integration: pnpm lockfile overrides', () => {
   it('keeps pnpm policy out of package.json so workspace configuration remains its single writer', () => {
-    const manifest: unknown = JSON.parse(
-      readFileSync(resolve(process.cwd(), 'package.json'), 'utf8'),
-    );
-
     expect(manifest).not.toHaveProperty('pnpm');
   });
 
@@ -121,19 +120,58 @@ describe('integration: pnpm lockfile overrides', () => {
     expect(workspace.minimumReleaseAge).toBeGreaterThanOrEqual(4320);
   });
 
+  it('supports the minimum workspace Node version in every required locked package with a Node engine range', () => {
+    const { engines } = Object.fromEntries(entries(manifest));
+    const { node: workspaceRange } = stringMap(engines);
+    if (workspaceRange === undefined)
+      throw new Error('Expected package.json to declare engines.node');
+
+    const minimum = callSemver('minVersion', [workspaceRange]);
+    if (
+      typeof minimum !== 'object' ||
+      minimum === null ||
+      !('version' in minimum) ||
+      typeof minimum.version !== 'string'
+    ) {
+      throw new Error(
+        `Expected a minimum Node version for package.json engines.node ${workspaceRange}`,
+      );
+    }
+    const { version: minimumVersion } = minimum;
+
+    const requiredPackages = new Set(
+      entries(lockfile.snapshots).flatMap(([key, snapshot]) =>
+        Object.fromEntries(entries(snapshot)).optional === true ? [] : [key.replace(/\(.*$/s, '')],
+      ),
+    );
+    const incompatiblePackages = entries(lockfile.packages).flatMap(([name, metadata]) => {
+      const { engines: packageEngines } = Object.fromEntries(entries(metadata));
+      if (packageEngines === undefined || !requiredPackages.has(name)) return [];
+
+      const { node } = stringMap(packageEngines);
+      return node !== undefined && !satisfies(minimumVersion, node)
+        ? [`${name} requires Node ${node}`]
+        : [];
+    });
+
+    expect(incompatiblePackages, `Locked packages must support Node ${minimumVersion}`).toEqual([]);
+  });
+
   it('records every current workspace override in the regenerated lockfile without stale overrides', () => {
     expect(stringMap(lockfile.overrides)).toEqual(overrides);
   });
 
-  it('excludes the optional Rolldown WASI runtime subtree from locked installations', () => {
-    expect(workspace.ignoredOptionalDependencies).toEqual(['@rolldown/binding-wasm32-wasi']);
-    expect(lockfile.ignoredOptionalDependencies).toEqual(workspace.ignoredOptionalDependencies);
+  it('excludes workspace-ignored optional packages and the WASI runtimes from the lockfile', () => {
+    const ignoredPackages = workspace.ignoredOptionalDependencies;
+    if (
+      !Array.isArray(ignoredPackages) ||
+      !ignoredPackages.every((name: unknown) => typeof name === 'string')
+    ) {
+      throw new Error('Expected pnpm-workspace.yaml to list ignored optional package names');
+    }
+    expect(lockfile.ignoredOptionalDependencies).toEqual(ignoredPackages);
 
-    for (const packageName of [
-      '@rolldown/binding-wasm32-wasi',
-      '@napi-rs/wasm-runtime',
-      '@tybys/wasm-util',
-    ]) {
+    for (const packageName of [...ignoredPackages, '@napi-rs/wasm-runtime', '@tybys/wasm-util']) {
       expect(resolvedVersions(lockfile, packageName), packageName).toEqual([]);
     }
   });
@@ -226,8 +264,11 @@ describe('integration: pnpm lockfile overrides', () => {
   );
 
   it.each([
+    ['happy-dom', '21.0.3', '21.0.4'],
     ['js-yaml', '3.15.1', '3.15.2'],
     ['js-yaml', '4.3.1', '4.3.2'],
+    ['source-map-js', '1.2.1', '1.2.2'],
+    ['undici', '6.29.0', '6.29.1'],
     ['undici', '7.30.0', '7.30.1'],
     ['undici', '8.12.1', '8.12.2'],
     ['vite', '7.3.6', '7.3.7'],
