@@ -90,12 +90,15 @@ const securityFloors: [string, string][] = [
   ['@modelcontextprotocol/server', '>=2.3.0'],
   ['axios', '>=1.18.1'],
   ['astro', '>=7.4.7'],
+  ['cross-spawn', '>=7.1.0'],
   ['devalue', '>=5.9.3'],
   ['dompurify', '>=3.4.11'],
   ['form-data', '>=4.0.6'],
   ['hono', '>=4.12.25'],
   ['lodash', '>=4.18.1'],
+  ['minimatch', '>=11.0.8'],
   ['qs', '>=6.15.3'],
+  ['terser', '>=5.51.3'],
   ['tinypool', '>=2.1.2'],
   ['@ungap/structured-clone', '>=1.3.2'],
   ['happy-dom', '>=21.0.4'],
@@ -103,7 +106,7 @@ const securityFloors: [string, string][] = [
   ['source-map-js', '>=1.2.2'],
   ['undici', '^6.29.1 || ^7.30.1 || >=8.12.2'],
   ['vite', '^7.3.7 || ~8.1.6 || ~8.2.4 || >=8.3.3'],
-  ['ws', '^7.5.11 || >=8.21.0'],
+  ['ws', '^7.5.14 || >=8.23.0'],
 ];
 
 describe('integration: pnpm lockfile overrides', () => {
@@ -266,11 +269,36 @@ describe('integration: pnpm lockfile overrides', () => {
     },
   );
 
+  it('resolves patched Terser from every Vite snapshot', () => {
+    const { terser: floor } = Object.fromEntries(securityFloors);
+    if (floor === undefined) throw new Error('Expected a security floor for terser');
+
+    const snapshots = Object.fromEntries(entries(lockfile.snapshots));
+    const viteSnapshots = Object.entries(snapshots).filter(([name]) => name.startsWith('vite@'));
+    expect(viteSnapshots.length).toBeGreaterThan(0);
+
+    const invalid = viteSnapshots.flatMap(([name, snapshot]) => {
+      const { dependencies, optionalDependencies } = Object.fromEntries(entries(snapshot));
+      const terser =
+        stringMap(dependencies ?? {}).terser ?? stringMap(optionalDependencies ?? {}).terser;
+      return terser !== undefined &&
+        satisfies(terser.replace(/\(.*$/s, ''), floor) &&
+        Object.hasOwn(snapshots, `terser@${terser}`)
+        ? []
+        : [`${name}: ${terser ?? 'missing Terser'}`];
+    });
+
+    expect(invalid, `Every Vite snapshot must resolve Terser ${floor}`).toEqual([]);
+  });
+
   it.each([
+    ['cross-spawn', '7.0.6', '7.1.0'],
     ['happy-dom', '21.0.3', '21.0.4'],
     ['js-yaml', '3.15.1', '3.15.2'],
     ['js-yaml', '4.3.1', '4.3.2'],
+    ['minimatch', '10.2.6', '11.0.8'],
     ['source-map-js', '1.2.1', '1.2.2'],
+    ['terser', '5.51.2', '5.51.3'],
     ['undici', '6.29.0', '6.29.1'],
     ['undici', '7.30.0', '7.30.1'],
     ['undici', '8.12.1', '8.12.2'],
@@ -278,6 +306,8 @@ describe('integration: pnpm lockfile overrides', () => {
     ['vite', '8.1.5', '8.1.6'],
     ['vite', '8.2.3', '8.2.4'],
     ['vite', '8.3.2', '8.3.3'],
+    ['ws', '7.5.13', '7.5.14'],
+    ['ws', '8.21.0', '8.23.0'],
   ])(
     'rejects advisory-affected %s %s and accepts the patched %s in its security floor',
     (packageName, affected, patched) => {
