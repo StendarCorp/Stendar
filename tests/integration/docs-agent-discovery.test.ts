@@ -1,15 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const docs = new URL('../../docs/', import.meta.url);
-const docsRequire = createRequire(new URL('package.json', docs));
-const astroCli = resolve(dirname(docsRequire.resolve('astro/package.json')), 'bin/astro.mjs');
 const previewOrigin = 'http://127.0.0.1:4321';
 
 describe('built documentation for agents', () => {
@@ -18,7 +15,7 @@ describe('built documentation for agents', () => {
 
   beforeAll(() => {
     outDir = mkdtempSync(join(tmpdir(), 'stendar-docs-'));
-    execFileSync(process.execPath, [astroCli, 'build', '--outDir', outDir], {
+    execFileSync(process.execPath, ['--run', 'astro', '--', 'build', '--outDir', outDir], {
       cwd: fileURLToPath(docs),
       timeout: 80000,
     });
