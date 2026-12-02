@@ -17,7 +17,7 @@ The server serves MCP revision 2026-07-28, with a private one-hour cache hint on
 ## HTTP mode
 
 ```sh
-stendar-mcp-http --credential <name> [--listen <host:port>] [--allowed-host <name>]... [--allow-origin <hostname>]... [--allow-non-loopback] [--cloudflare-access <team>/<aud> | --tailscale-login <login>...]
+stendar-mcp-http --credential <name> [--listen <host:port>] [--allowed-host <name>]... [--allow-origin <hostname>]... [--allow-non-loopback] [--max-tool-input-elements <count>] [--cloudflare-access <team>/<aud> | --tailscale-login <login>...]
 ```
 
 `stendar-mcp-http` serves the same tools over MCP Streamable HTTP at `/mcp`, for the same MCP revisions. It is for an agent that cannot start a local process, such as a hosted agent. It opens one HTTP port on this machine, and the user puts their own tunnel in front of it, which decides who on the network can reach that port. Stendar runs no tunnel and hosts nothing. The [remote agents guide](https://docs.stendar.com/guides/remote-agents/) covers the setups and the limits of this mode.
@@ -27,6 +27,7 @@ stendar-mcp-http --credential <name> [--listen <host:port>] [--allowed-host <nam
 - After 10 refused tokens within a minute, every request gets `429` for a minute. The throttle is global, because behind a tunnel every caller has the same address. Token checks that are still running, including a second lock that waits for the Cloudflare keys, count toward the 10, so a request that would pass that count gets `503` until one finishes.
 - A `Host` header must name `localhost`, `127.0.0.1`, `[::1]`, or a name given with `--allowed-host`, such as the tunnel's hostname. A loopback name must also carry the port the server listens on. A request with an `Origin` header must name a hostname given with `--allow-origin`. Clients that are not browsers send no `Origin`. Either refusal is `403`.
 - A body over 1 MiB gets `413`. A body that ends before it is complete is logged as an `incomplete` refusal, and a request still unfinished after five minutes is closed with `408`. More than 16 requests in flight get `503`.
+- By default, Streamable HTTP limits tool arguments to 16,384 object members and array items combined, including nested values. The server checks the limit before validating the tool's input schema. A higher limit lets one request use more memory and can make the server stop responding. Set `--max-tool-input-elements <count>` to a positive decimal integer up to `9007199254740991` to change the limit. Above the default, the server warns on stderr at startup. See [MCP server setup](https://docs.stendar.com/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere).
 - The server never logs the token, the credential, or a request body.
 
 ### Second lock
@@ -45,8 +46,11 @@ The agent's credential decides what the remote agent can do, as with stdio. The 
 `src/index.ts` exports:
 
 - `createMCPServer(config)`, which returns the MCP server with its tools and instructions. `config` names the credential, the platform, and the environment that locates the installation.
+- `parseMaxToolInputElements(value)`, which accepts a positive safe integer from 1 through `Number.MAX_SAFE_INTEGER` or a string of decimal digits in that range. It returns a `MaxToolInputElements` value or `undefined` for invalid input.
 - `connectStdio(factory)`, which serves a server factory over stdin and stdout for every supported MCP revision.
 - `parseCredentialName(value)`, which returns a credential name when the value follows the naming rule.
+
+If you build your own HTTP adapter, pass the parsed value as `MCPServerConfig.maxToolInputElements`. When you omit the option from `createMCPServer`, the server sets no element limit. The `stendar-mcp-http` launcher applies the default shown above unless you pass `--max-tool-input-elements`.
 
 ## Credential file
 
