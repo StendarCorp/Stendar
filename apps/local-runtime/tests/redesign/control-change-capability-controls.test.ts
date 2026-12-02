@@ -100,9 +100,9 @@ const bindingId = `con_${'a1'.repeat(16)}`;
 const controlsTable = 'stendar_authority_capability_controls';
 
 const liveDisclosure = {
-  code: 'exchange.live.v1',
-  version: 1,
-  text: 'Live execution sends real orders to Coinbase with real money. Each order still needs your approval or a standing authorization, and every capability control must pass.',
+  code: 'exchange.live.v2',
+  version: 2,
+  text: 'Live trading can place Coinbase orders using real funds. By default, you approve each order unless a standing authorization covers it. You can set a policy to allow matching orders automatically. Your trading limits always apply.',
 };
 
 const weakRecoveryDisclosure = {
@@ -1068,6 +1068,37 @@ describe('change_capability_controls through the authority operations', () => {
       ).toStrictEqual([{ kind: 'change_capability_controls', category: 'execution_controls' }]);
     });
   });
+
+  it.each(['accepted', 'rejected'] as const)(
+    'reads a %s capability-control request with its recorded state and no new confirmation prompt',
+    async (outcome) => {
+      await withDatabase(async (harness) => {
+        const request = await requestChange(
+          harness,
+          'idem-read-closed',
+          changeControls(widened, 0),
+        );
+        expect(await decide(harness, request, outcome)).toMatchObject({ kind: 'decided', outcome });
+        const read = await dispatch(
+          composition(harness),
+          harness.principal,
+          'authority.control-change.read',
+          {
+            requestId: request.id,
+          },
+        );
+
+        expect(read).toMatchObject({
+          kind: 'normalized-result',
+          output: {
+            kind: 'visible',
+            request: { id: request.id, state: outcome, revisionDigest: request.revisionDigest },
+            prompt: null,
+          },
+        });
+      });
+    },
+  );
 
   it('publishes the decision prompt with the comparison and disclosures through authority.decision.begin', async () => {
     await withDatabase(async (harness) => {

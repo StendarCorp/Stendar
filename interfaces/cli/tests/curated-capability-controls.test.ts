@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Readable, Writable } from 'node:stream';
 import { Command } from 'commander';
+import type { ControlChangeRequestState } from '@stendar/control/authority/control-changes';
 import { describe, expect, it, vi } from 'vitest';
 import { onceTheCommandReads } from './passphrase-terminal-harness.js';
 import {
@@ -31,7 +32,7 @@ const requestId = `ccr_${'a'.repeat(32)}`;
 const revisionDigest = 'a'.repeat(64);
 
 const liveDisclosureText =
-  'Live execution sends real orders to Coinbase with real money. Each order still needs your approval or a standing authorization, and every capability control must pass.';
+  'Live trading can place Coinbase orders using real funds. By default, you approve each order unless a standing authorization covers it. You can set a policy to allow matching orders automatically. Your trading limits always apply.';
 const weakRecoveryDisclosureText =
   "If Coinbase's response to an order is lost, Stendar searches recent orders for the order's client order ID. If none is found, the order may or may not exist. Stendar never resubmits it and keeps its exposure reserved. Only provider evidence, such as the order a later search finds, or an uncertainty allowance restores capacity.";
 
@@ -1122,7 +1123,16 @@ const decideWorld = (
   {
     proposedBindingId = bindingId,
     documentOnLaterReads = document,
-  }: { readonly proposedBindingId?: unknown; readonly documentOnLaterReads?: unknown } = {},
+    initialState = 'pending',
+    stateOnLaterReads = initialState,
+    requestAssignment = assignedToSessionHuman,
+  }: {
+    readonly proposedBindingId?: unknown;
+    readonly documentOnLaterReads?: unknown;
+    readonly initialState?: ControlChangeRequestState;
+    readonly stateOnLaterReads?: ControlChangeRequestState;
+    readonly requestAssignment?: typeof assignedToSessionHuman;
+  } = {},
 ) => {
   let reads = 0;
   return world((operationId) => {
@@ -1132,7 +1142,8 @@ const decideWorld = (
         return {
           kind: 'visible',
           request: {
-            ...createdRequest(assignedToSessionHuman).request,
+            ...createdRequest(requestAssignment).request,
+            state: reads === 1 ? initialState : stateOnLaterReads,
             proposal: {
               kind: 'change_capability_controls',
               bindingId: proposedBindingId,
@@ -1347,6 +1358,46 @@ describe('stendar requests decide --accept of a capability controls change', () 
       failureEnvelope({ kind: 'command-failed', code: 'REQUEST_CHANGED' }),
     );
     expect(result.stderr).toBe('The request changed after it was shown. Run the command again.\n');
+  });
+
+  it.each([
+    ['accepted', 'already_decided'],
+    ['rejected', 'already_decided'],
+    ['requester_withdrawn', 'requester_withdrawn'],
+    ['approval_expired', 'approval_expired'],
+  ] as const)('reports %s without asking for confirmation on either read', async (state, kind) => {
+    for (const initialState of [state, 'pending'] as const) {
+      const deciding = decideWorld(enabledDocument, { initialState, stateOnLaterReads: state });
+
+      const result = await decide('accepted', deciding.client, 'enable\n');
+
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toBe('');
+      expect(JSON.parse(result.stdout)).toEqual(
+        failureEnvelope({ kind, request: matching.objectContaining({ id: requestId, state }) }),
+      );
+      expect(deciding.calls.map((call) => call.operationId)).toEqual(
+        initialState === 'pending'
+          ? ['authority.control-change.read', 'authority.control-change.read']
+          : ['authority.control-change.read'],
+      );
+    }
+  });
+
+  it('returns the existing unknown result for a closed request assigned to another human', async () => {
+    const deciding = decideWorld(enabledDocument, {
+      initialState: 'accepted',
+      requestAssignment: { ...assignedToSessionHuman, assignedHumanId: 'human-2' },
+    });
+
+    const result = await decide('accepted', deciding.client, 'enable\n');
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toBe('');
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'unknown' }));
+    expect(deciding.calls.map((call) => call.operationId)).toEqual([
+      'authority.control-change.read',
+    ]);
   });
 
   it('reports a malformed response and makes no decision call when the proposed binding breaks the contract', async () => {

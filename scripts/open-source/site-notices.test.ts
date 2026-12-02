@@ -45,7 +45,7 @@ const builtSite = (bundled: string, extra: Record<string, string> = {}) => {
       outputDirectory: output,
       siteName: 'a test site',
     });
-  return { output, notices };
+  return { root, output, notices };
 };
 
 describe('site third-party notices', () => {
@@ -93,6 +93,45 @@ describe('site third-party notices', () => {
     ).toEqual([
       'fonts/inter.woff2 is in the built site, but no bundler licence list or recorded package in scripts/open-source/site-notices.ts covers it; record the package that writes it',
     ]);
+  });
+
+  it('cover Markdown mirrors of built documentation and flag unrelated text assets', () => {
+    const failures = siteFileFailures([
+      'index.html',
+      'index.md',
+      'guides/mcp/index.html',
+      'guides/mcp.md',
+      'llms.txt',
+      'robots.txt',
+      'AGENTS.md',
+      'guides/notes.txt',
+    ]);
+
+    expect(failures).toHaveLength(2);
+    expect(failures[0]).toMatch(/^AGENTS\.md /u);
+    expect(failures[1]).toMatch(/^guides\/notes\.txt /u);
+  });
+
+  it('require the built logo to match the first-party asset in the licence record', () => {
+    const { root, output, notices } = builtSite('## framework - 1.0.0 (MIT)\n', {
+      'stendar-logo.png': 'other bytes',
+    });
+    const message = 'stendar-logo.png must match the licensed file at .github/stendar-logo.png';
+    write(join(root, '.github/stendar-logo.png'), 'first-party logo bytes');
+    expect(notices).toThrow(message);
+    write(
+      join(root, 'scripts/open-source/asset-licenses.json'),
+      JSON.stringify({
+        '.github/stendar-logo.png': {
+          source: 'Stendar Corp.',
+          license: 'LicenseRef-Stendar-Marks',
+          text: ['Stendar logo licence'],
+        },
+      }),
+    );
+    expect(notices).toThrow(message);
+    write(join(output, 'stendar-logo.png'), 'first-party logo bytes');
+    expect(notices).not.toThrow();
   });
 
   it('cover the same built files when Windows lists them with backslashes', () => {

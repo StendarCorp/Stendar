@@ -8,6 +8,7 @@ import { matching } from '../matchers.js';
 
 const REPO_ROOT = resolve(process.cwd());
 const PRIVATE_REPORT_URL = 'https://github.com/StendarCorp/Stendar/security/advisories/new';
+const SECURITY_EMAIL = 'security@stendar.com';
 const SUPPORT_EMAIL = 'support@stendar.com';
 const QUESTIONS_URL = 'https://github.com/StendarCorp/Stendar/discussions/categories/q-a';
 
@@ -26,28 +27,30 @@ function chooserLink(name: string): unknown {
 }
 
 describe('integration: contact alignment', () => {
-  it('routes vulnerability reports to GitHub private reporting with the support email as the fallback', () => {
+  it('routes vulnerability reports to GitHub private reporting with the security email as the fallback', () => {
     const securityPolicy = readRepoFile('SECURITY.md');
     const readme = readRepoFile('README.md');
 
     expect(securityPolicy).toContain(PRIVATE_REPORT_URL);
-    expect(securityPolicy).toContain(`email ${SUPPORT_EMAIL}`);
+    expect(securityPolicy).toContain(`email ${SECURITY_EMAIL}`);
     expect(securityPolicy).toContain('first reply within 3 business days');
     expect(readme).toContain('private vulnerability report');
-    expect(readme).toContain(SUPPORT_EMAIL);
+    expect(readme).toContain(`private vulnerability report on GitHub, or email ${SECURITY_EMAIL}`);
     expect(readRepoFile('.github/ISSUE_TEMPLATE/config.yml')).toContain(
       'blank_issues_enabled: false',
     );
     expect(chooserLink('Report a security vulnerability')).toEqual({
       name: 'Report a security vulnerability',
       url: PRIVATE_REPORT_URL,
-      about: matching.stringContaining(SUPPORT_EMAIL),
+      about: matching.stringContaining(SECURITY_EMAIL),
     });
   });
 
   it('routes questions to Discussions Q&A from the README, CONTRIBUTING and the issue chooser', () => {
     expect(readRepoFile('README.md')).toContain(QUESTIONS_URL);
+    expect(readRepoFile('README.md')).toContain(`or email ${SUPPORT_EMAIL}. To report a bug`);
     expect(readRepoFile('CONTRIBUTING.md')).toContain(QUESTIONS_URL);
+    expect(readRepoFile('CONTRIBUTING.md')).toContain(`by email to ${SUPPORT_EMAIL}`);
     expect(chooserLink('Ask a question')).toEqual({
       name: 'Ask a question',
       url: QUESTIONS_URL,

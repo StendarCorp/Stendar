@@ -481,13 +481,16 @@ describe('stendar MCP server tool list', () => {
     expect(description).toMatch(/propose only a planId .*received/i);
   });
 
-  it('says that a proposal may execute at once, to give each call a new idempotencyKey and to check a lost call with stendar_query instead of calling again, and to follow with stendar_query', async () => {
+  it('explains immediate execution, idempotency keys, and how to check and follow a proposal', async () => {
     const { client } = await connect(readyServer().config);
 
     const { tools } = await client.listTools();
 
     const description = tools.find((tool) => tool.name === 'stendar_plan_propose')?.description;
-    expect(description).toMatch(/may execute at once/i);
+    expect(description).toMatch(
+      /may execute at once if policy allows it or a standing authorization covers it/i,
+    );
+    expect(description).toContain('Live trading controls still apply.');
     expect(description).toMatch(/new idempotencyKey/i);
     expect(description).toMatch(/lost.*stendar_query check.*instead of calling this tool again/i);
     expect(description).toContain('stendar_query');

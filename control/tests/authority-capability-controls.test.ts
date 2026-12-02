@@ -353,6 +353,23 @@ describe('capability controls narrowness', () => {
 describe('capability controls decision notes', () => {
   const notesSchema = z.object(CapabilityControlsDecisionNotesShape).strict();
 
+  it('reads a saved version 1 notice verbatim and rejects new wording under its old code', () => {
+    const disclosure = {
+      code: 'exchange.live.v1',
+      version: 1,
+      text: 'Live execution sends real orders to Coinbase with real money. Each order still needs your approval or a standing authorization, and every capability control must pass.',
+    };
+    const notes = { changes: { kind: 'not_compared' }, disclosures: [disclosure] };
+
+    expect(notesSchema.parse(notes)).toStrictEqual(notes);
+    expect(
+      notesSchema.safeParse({
+        ...notes,
+        disclosures: [{ ...disclosure, text: LIVE_EXECUTION_DISCLOSURE.text }],
+      }).success,
+    ).toBe(false);
+  });
+
   it.each<[CapabilityControlField, Record<string, unknown>]>([
     ['limits.perOrderNotional', { perOrderNotional: { kind: 'value', notional: '50' } }],
     [

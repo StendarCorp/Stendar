@@ -1,16 +1,16 @@
 # Security
 
-This page says how to report a vulnerability, what Stendar protects and from whom, and which risks the alpha accepts.
+This page says how to report a vulnerability, what Stendar protects and from whom, and which risks the beta accepts.
 
 ## Report a vulnerability
 
-Report a vulnerability privately on GitHub. Open [a private vulnerability report](https://github.com/StendarCorp/Stendar/security/advisories/new) from the repository's Security tab. Only you and the maintainers can read it. If the form is unavailable or you cannot use GitHub, email support@stendar.com instead. Do not open a public issue, pull request, or discussion about it.
+Report a vulnerability privately on GitHub. Open [a private vulnerability report](https://github.com/StendarCorp/Stendar/security/advisories/new) from the repository's Security tab. Only you and the maintainers can read it. If the form is unavailable or you cannot use GitHub, email security@stendar.com instead. Do not open a public issue, pull request, or discussion about it.
 
 You get a first reply within 3 business days.
 
 Include the version that `stendar --version` prints, the steps that reproduce the problem, and what an attacker gains. Test only against your own installation and your own accounts. Do not send a real passphrase, recovery code, API key, bot token, or user data. Describe where such a secret appears instead.
 
-Stendar develops each security fix privately and publishes it with the release that carries it. Until that release, keep the details private. Each new alpha build is a fresh install, so a fix reaches you when you install the build that carries it.
+Stendar develops each security fix privately and publishes it with the release that carries it. Until that release, keep the details private. Each new beta build is a fresh install, so a fix reaches you when you install the build that carries it.
 
 If an exchange key or a bot token may be exposed, revoke it at Coinbase or with Telegram's `@BotFather` before you write the report.
 
@@ -25,7 +25,7 @@ Two kinds of agent shape the defenses:
 - An over-eager agent is not malicious. It routes around whatever blocks its task with whatever its shell reaches, such as a database row, another agent's credential file, or `stendar setup`.
 - A hostile agent follows injected instructions, knows Stendar, and persists.
 
-The alpha stops the over-eager agent in most cases. It limits what a hostile agent can take, mainly through the exchange key: a key that can trade but not transfer, restricted to a portfolio of its own that holds only what you are willing to lose. The limits you set bound it further. The sections below say what holds and what does not.
+Stendar applies policy and limits to agents that use its interfaces. A hostile agent that shares your OS account can bypass local controls. Restrict the exchange key to a dedicated portfolio, leave transfer permission off, and fund it with only what you are willing to lose.
 
 ### What Stendar protects
 
@@ -50,14 +50,14 @@ The alpha stops the over-eager agent in most cases. It limits what a hostile age
 
 ### What holds
 
-- An agent proposes and a human decides. The MCP server's eight agent tools read, plan, propose, request, cancel, and stop. A plan moves no money. A request grants nothing until a human accepts it. The one MCP input that counts as an approval is the answer to an approval card, which the agent's app returns when the agent's credential holds `actions:approve-on-card`. The accepted alpha risks below say what that trusts.
-- Policy decides each proposal. The default policy is `approval_required`. An action runs without your decision only when your policy allows it or a standing authorization that you accepted covers it.
+- The MCP server's eight agent tools read, plan, propose, request, cancel, and stop. Planning places no order. A control-change request grants nothing until a human accepts it. An agent's app can return an approval card answer if the agent's credential holds `actions:approve-on-card`. The accepted beta risks below describe what Stendar trusts when it accepts that answer.
+- Stendar applies policy and live controls to each proposal. The default policy is `approval_required`. An eligible proposal can proceed without a separate decision when a policy rule allows it, or when approval is required and a standing authorization you accepted covers it. A policy denial takes precedence over a standing authorization.
 - A human-only operation needs a human session. A session comes from the login passphrase, is bound to an in-memory client key, and expires after ten minutes by default. A daemon restart ends every session.
 - Live trading starts off. Every capability control starts off, and an unset limit denies every live proposal.
 - An agent can stop itself and can stop what its scopes allow. Only a human lifts a stop.
 - Owner-restricted IPC and owner-only files keep other OS accounts out.
 - A live connection's requests go only to the hosts that its connector definition declares.
-- Stendar listens on the network only when you run `stendar-mcp-http` for a remote agent, and then only on `127.0.0.1:7341` by default. Stendar runs no tunnel and hosts nothing. Each request needs the agent's remote token, and the agent's credential decides what it can do, as for a local agent. [Remote agents over a tunnel](#remote-agents-over-a-tunnel) says what that mode trusts.
+- For a remote agent, `stendar-mcp-http` listens on `127.0.0.1:7341` by default. You run the server and provide its tunnel. Each request needs the agent's remote token. The agent's credential scopes govern what it can do. See [Remote agents over a tunnel](#remote-agents-over-a-tunnel).
 - A phone pairs with the daemon only through a relay you turn on, and only with the link and the code that `stendar relay pair` shows at the terminal. The phone and the daemon prove the code to each other over the encrypted channel, so a forged pairing link cannot relay it. [Paired phone pairing](#paired-phone-pairing) says what that holds against. An approval card in the agent's app, a Telegram decision and a paired phone's decision are the only decisions made away from the terminal.
 
 ### The system service profile
@@ -72,11 +72,11 @@ On a headless Linux server, `sudo stendar install --system` installs Stendar as 
 
 Never start the MCP server with `sudo -u stendar`. That process could read custody and every agent credential, and the agent would hold everything the service holds.
 
-On this profile, the risks under [Accepted alpha risks](#accepted-alpha-risks) that come from sharing your OS account apply in full only to an agent that runs as root or as an account that can become root. An agent on your own account can still capture what you type into `stendar` and type confirmations, but it cannot read `/var/lib/stendar`. These risks remain, and Stendar accepts them:
+On this profile, the risks under [Accepted beta risks](#accepted-beta-risks) that come from sharing your OS account apply in full only to an agent that runs as root or as an account that can become root. An agent on your own account can still capture what you type into `stendar` and type confirmations, but it cannot read `/var/lib/stendar`. These risks remain, and Stendar accepts them:
 
 - Root, and any account that can use `sudo`, can read and change everything Stendar holds.
 - The hosting company can read everything Stendar holds while the server runs, including memory, disk, console and any virtual TPM it provides. Neither unlock source protects against it. On a VPS you trust the hosting company with the exchange key and the Telegram bot token. A key that can trade but not transfer, restricted to a portfolio of its own, bounds that trust.
-- A service that starts unattended opens custody with an unlock key sealed by `systemd-creds`. Root on the host can unseal it. A copy of the disk of a host without a TPM2 holds the host key that seals it, so the copy can open custody. With a TPM2, that depends on whether the provider's virtual TPM state travels with the copy. `sudo stendar doctor` reports which sealing the host uses. To keep the unlock secret off the host, choose the passphrase source at setup, so the service waits locked after each restart until you type it. A copy of that disk holds the secret file sealed by the unlock passphrase, and the database, which the alpha does not encrypt.
+- A service that starts unattended opens custody with an unlock key sealed by `systemd-creds`. Root on the host can unseal it. A copy of the disk of a host without a TPM2 holds the host key that seals it, so the copy can open custody. With a TPM2, that depends on whether the provider's virtual TPM state travels with the copy. `sudo stendar doctor` reports which sealing the host uses. To keep the unlock secret off the host, choose the passphrase source at setup, so the service waits locked after each restart until you type it. A copy of that disk holds the secret file sealed by the unlock passphrase, and the database, which the beta does not encrypt.
 - The daemon's `SO_PEERCRED` check proves the account, not the program. Any program that runs as an agent's account can use that agent's credential, and root can act as any account. An agent's account in `sudo`, `wheel`, `adm`, `docker` or `lxd` can become root and read custody, so `stendar mcp setup --for-user` refuses one unless you override it, and `stendar doctor` warns about it.
 
 ### The agent's own computer profile
@@ -97,8 +97,8 @@ An agent that runs elsewhere, such as a hosted bot, reaches Stendar's MCP tools 
 
 The agent's host holds the remote token, and with it any staff or code that can read that host's configuration. Whoever holds the token and reaches the tunnel acts as that agent:
 
-- It can read, plan, propose, request, cancel and stop, like a local agent with the same credential. A trade runs without you only within your policy and the standing authorizations you accepted.
-- It never approves. `stendar mcp remote add` leaves `actions:approve-on-card` off the credential unless you name it, and the remote token gives no route to a human session, the CLI, or a Telegram decision. With the card scope on, the token holder can answer its own approval card, as the accepted risks below say for any agent.
+- It can read, plan, propose, request, cancel, and stop like a local agent with the same credential. An eligible proposal can proceed automatically when policy allows it or when a standing authorization covers the approval it needs.
+- The remote token grants agent access only. `stendar mcp remote add` leaves `actions:approve-on-card` off the credential unless you name it. With that scope, the token holder can answer its own approval card. See [Accepted beta risks](#accepted-beta-risks).
 - The exchange key is the hard limit. A key that can trade but not transfer, restricted to a portfolio of its own that holds only what you are willing to lose, bounds what a stolen token can cost.
 
 The server stops a token in these ways:
@@ -118,7 +118,9 @@ Stendar accepts these limits:
 
 ## What reaches Stendar Corp
 
-Stendar has no built-in path that sends data to Stendar Corp, apart from the Stendar-operated relay for a paired phone. That relay stays off until the user turns it on with `stendar relay enable --hosted`, forwards end-to-end encrypted frames that it cannot read, and sees connection metadata such as IP addresses and connection times. The same host serves the phone page, which reads what the daemon sends the phone, so a hostile page from that host could read it. [Approve from your phone](./docs/src/content/docs/guides/paired-phones.md#what-the-relay-sees) describes this. Stendar has no telemetry, crash reporting, update check, analytics, or upload. The daemon log, the disclosure diagnostics, the audit log, and `stendar doctor` output stay on the user's machine, where the user and their agent can read them. Apart from that relay's traffic, what reaches Stendar Corp is only what the user chooses to email to support@stendar.com.
+The Stendar-operated phone relay is the app's only built-in Stendar Corp service. It stays off until you enable it with `stendar relay enable --hosted`. The relay forwards end-to-end encrypted frames and sees connection metadata such as IP addresses and connection times. The host also serves the phone page, which reads what the daemon sends the phone. A hostile page from that host could read it. See [Approve from your phone](./docs/src/content/docs/guides/paired-phones.md#what-the-relay-sees).
+
+If a relay is on, `stendar doctor` and `stendar relay check-page` fetch the phone page files from its host. The daemon log, disclosure diagnostics, audit log, and doctor report stay on your machine until you choose to share them. Stendar has no telemetry, crash reporting, update check, analytics, or upload.
 
 `stendar support-bundle <file>` collects what a bug report needs into one owner-only local file: the version, the platform, the doctor report, the newest daemon log lines after the shared log redaction, and the event types and times of the newest audit records among the oldest 5,000, without amounts, addresses, or account identifiers. It never replaces an existing file. It prints what the file holds, says that nothing was sent, and leaves sending to the user. When the daemon answers, it logs in the way `stendar doctor` does, so the login passphrase terminal rule applies: the passphrase comes from the terminal the user opened unless the command carries `--automation`. The terminal-rule inventory in `interfaces/cli/tests/login-passphrase-commands.test.ts` lists the command. Audit reads disclose no outcome field, so the bundle carries each record's event type and time, not a separate outcome.
 
@@ -132,7 +134,7 @@ These checks cover the CLI process and the shipped dependency trees. They do not
 
 ## Messaging activation limits
 
-A messaging channel connects local-runtime to a Telegram bot that the user creates and owns. It is off for decisions until the human chooses a decision mode with a fresh signed challenge. In `approve-and-reject` mode, each approval is limited to a per-action cap in USD worst-case notional. A messaging channel never decides a control-change request, a connection request, or an emergency stop. The [Telegram decisions guide](./docs/src/content/docs/guides/telegram-decisions.md) covers setup and use.
+A Telegram channel connects the daemon to a bot that you create and own. You enable decisions by choosing a mode with a fresh signed challenge. In `approve-and-reject` mode, choose a per-action cap in USD worst-case notional or explicitly choose `no-limit`. Telegram handles trade proposals only. See [Telegram decisions](./docs/src/content/docs/guides/telegram-decisions.md) for setup.
 
 A decision from a messaging channel is weaker than a CLI decision. A CLI decision needs a human session from the login passphrase and a challenge signed with the session key. A tap proves only that someone holding the enrolled Telegram account tapped. Audit records such a decision with the method class `messaging-activation`, the channel kind, and the messaging channel ID, so it never looks like a CLI decision. Audit never holds a decision reference, its hash, a Telegram user ID, a chat ID, or the bot token.
 
@@ -178,9 +180,9 @@ A stolen phone needs its screen lock to open the page. An approval also needs th
 
 ## Agents on your OS account
 
-Owner-restricted IPC and owner-only files keep other OS accounts out. They do not keep out code that runs as you. In the alpha, an agent with a shell or file-write tools on your account can still act as you. The accepted alpha risks below list what it can do.
+Owner-restricted IPC and owner-only files keep other OS accounts out. They do not keep out code that runs as you. In the beta, an agent with a shell or file-write tools on your account can still act as you. The accepted beta risks below list what it can do.
 
-The alpha ships these protections against such an agent:
+The beta ships these protections against such an agent:
 
 - Commands read either passphrase at a terminal. With `--automation`, a command also reads the login passphrase from standard input or `--secret-fd`, and the unlock passphrase from `--unlock-secret-fd`. Without it, both are refused.
 - When an environment variable that an AI client sets is present, Stendar writes a notice line or asks for a typed confirmation before it reads either passphrase. Before a passphrase typed at the terminal, it writes the notice line above the prompt. Before every passphrase prompt at a marked terminal, `Confirm login passphrase: ` and `Confirm unlock passphrase: ` included, it discards anything typed before the prompt appeared. Before a passphrase that `--automation` reads from standard input or a descriptor, it asks you to type `confirm` at the controlling terminal, and `--automation` does not skip that confirmation. The CLI knows the variables that Claude Code, Codex, Copilot, Gemini CLI, Cline, and several other clients set, and `CURSOR_AGENT` and `GROK_BOT_CLAIM_PRINCIPAL`, which Grok Bot reported in the shell of its own computer. The [CLI guide](./docs/src/content/docs/guides/cli.md) lists the prompts that refuse while typed input keeps arriving.
@@ -193,11 +195,13 @@ The Coinbase key you connect and the portfolio it is restricted to bound the los
 
 Never give the login passphrase, the unlock passphrase, or a key to an agent. Use different login and unlock passphrases. When an agent asks for one, run the command yourself in a terminal you opened.
 
-### Accepted alpha risks
+<a name="accepted-alpha-risks"></a>
 
-Stendar accepts these risks for the alpha:
+### Accepted beta risks
 
-- An agent can read and rewrite `product.sqlite`, which the alpha does not encrypt. That gives it the books, balances, audit records, and messaging settings. It also lets the agent change the rows that decide who you are and what is allowed, including standing-authorization limits.
+Stendar accepts these risks for the beta:
+
+- An agent can read and rewrite `product.sqlite`, which the beta does not encrypt. That gives it the books, balances, audit records, and messaging settings. It also lets the agent change the rows that decide who you are and what is allowed, including standing-authorization limits.
 - An agent can replace the `stendar` launcher and capture either passphrase when you type it.
 - An agent with a terminal tool or computer use can type the confirmation, including the `yes` that `stendar proposals decide --approve` and `stendar proposals review` ask for. An agent can also clear the environment variables that trigger the notice line and the confirmation, or run a command under a client whose variables the CLI does not know.
 - An agent can use any standing authorization within its limits. When it creates one with `stendar standing-authorizations request`, it can pass the `--confirm-no-*` flags that a no-limit grant needs without a terminal. Accepting a standing-authorization request with `stendar requests decide` needs a terminal.
@@ -205,13 +209,13 @@ Stendar accepts these risks for the alpha:
 - Agents on one OS account can borrow each other's credentials. Agent credentials label agents and let you revoke them. They do not separate agents that share an account, and audit can record the wrong agent. To separate an agent you trust less, run it where it cannot reach your OS account's files.
 - An agent whose credential holds `actions:approve-on-card` can answer its own approval card. The card's answer is trusted because it comes back through the agent's app, and the app's name is self-reported, so an agent with a shell can run its own MCP client, claim any app name, declare form elicitation or MCP Apps, and approve, and an app hook can answer a form card without showing it. Stendar records that answer as the human's. Standing-authorization limits, the optional card approval cap (off by default), and the exchange key and the portfolio it is restricted to bound the loss. Leaving the scope off the credential removes the card route.
 - Stendar does not detect a rolled-back `product.sqlite`. Restoring an older copy, alone or together with the config directory, goes undetected.
-- Recovery codes do not recover the unlock passphrase in the alpha. They recover only the login passphrase authenticator. A tester who forgets the unlock passphrase reinstalls and loses the audit log and the books.
-- A remote agent's token lives on the agent's host, which Stendar cannot see or protect. The token never approves, and the exchange key bounds what its holder can trade. [Remote agents over a tunnel](#remote-agents-over-a-tunnel) lists the limits.
-- The alpha has no upgrade path and no released baseline. A new alpha build is a fresh install, and nothing an alpha install creates carries into the beta.
+- Recovery codes restore the login passphrase authenticator only. If you forget the unlock passphrase, you lose access to stored secrets. A fresh setup starts with a new audit log and books.
+- A remote agent's token lives on the agent's host, which Stendar cannot see or protect. If you issue the credential with the card scope, the holder can answer its own card. The exchange key bounds what the holder can trade. See [Remote agents over a tunnel](#remote-agents-over-a-tunnel).
+- Each beta build requires a fresh installation. Data from an earlier build cannot be migrated into it.
 
 ### Terminal prompt limits
 
-Every prompt that asks you to accept terms, confirm an account, or make a setup choice checks that the terms, the prompt, and the row your answer is typed onto fit on the terminal before it shows them. When you answer, it reads the terminal size again. It declines when the terms no longer fit, or when a resize signal arrived while it waited, since a shrink and a restore can arrive as one signal. Stendar accepts these limits for the alpha:
+Every prompt that asks you to accept terms, confirm an account, or make a setup choice checks that the terms, the prompt, and the row your answer is typed onto fit on the terminal before it shows them. When you answer, it reads the terminal size again. It declines when the terms no longer fit, or when a resize signal arrived while it waited, since a shrink and a restore can arrive as one signal. Stendar accepts these limits for the beta:
 
 - A resize in about the last 0.2 milliseconds before the command checks your answer can go unseen.
 - A terminal that does not reflow its lines when it resizes can cut off the end of the prompt line. The check counts rows at the width they were written, but it cannot see what such a terminal clipped.
@@ -234,7 +238,7 @@ The installation lineage and trusted-time records detect the state transitions t
 
 ## Execution posture separation
 
-Every plan, attempt, books fact, and audit record produced through the deterministic venue carries the `verification_fixture` posture. A fixture result cannot satisfy a live or paper dependency.
+Every plan, attempt, books fact, and audit record produced through the deterministic venue carries the `verification_fixture` posture. A fixture result cannot satisfy a live or paper dependency. The shipped beta accepts `live_rail` connections and has no user-facing paper trading mode.
 
 A verification lineage cannot compose a live or paper binding. The verification entrypoint refuses an ordinary lineage without changing a file. The production daemon entry refuses a verification lineage with `LineagePostureMismatch` and changes no file.
 
@@ -252,9 +256,9 @@ The venue is a verification fixture. Its results are not evidence that any provi
 
 ## Releases
 
-The `Release` workflow builds each alpha tarball from a full commit SHA on `main`. It installs dependencies from the committed lockfile with `--frozen-lockfile`, checks the tarball's contents, and boots the tarball in a fresh home with no `node` on PATH. It uploads the tarball and its SHA-256 only after that boot passes.
+The nightly and stable release workflows build each beta tarball from a full commit SHA on `main`. The shared build job installs dependencies from the committed lockfile with `--frozen-lockfile`, checks the tarball's contents, and boots the tarball in a fresh home with no `node` on PATH. After the build checks pass, the publishing job checks the tarball against its SHA-256.
 
-Alpha builds are unsigned. The SHA-256 digest proves only that a file matches the digest you received, so Stendar sends the digest on a channel separate from the file.
+The publishing job attests to the tarball's build provenance on GitHub. Before unpacking the tarball, run the `gh attestation verify` command in its release notes. The command checks the signer against `nightly.yml` for a nightly prerelease or `release.yml` for a stable release. The `.sha256` file beside the tarball lets you check its digest.
 
 ## Supply-chain controls
 

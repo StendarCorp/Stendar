@@ -874,6 +874,7 @@ describe('the message a finished system setup prints', () => {
       );
       expect(message.endsWith(`\n${offHostRouteNotice}\n`)).toBe(true);
       expect(message.split('No off-host approval route')).toHaveLength(2);
+      expect(message).toContain('Decide waiting proposals at the terminal before they expire.');
     },
   );
 });

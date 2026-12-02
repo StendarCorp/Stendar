@@ -24,10 +24,16 @@ export type CapabilityControlField = (typeof CAPABILITY_CONTROL_FIELDS)[number];
 
 export const ConnectionBindingIdSchema = z.string().regex(/^con_[0-9a-f]{32}$/u);
 
-export const LIVE_EXECUTION_DISCLOSURE = {
+const LIVE_EXECUTION_DISCLOSURE_V1 = {
   code: 'exchange.live.v1',
   version: 1,
   text: 'Live execution sends real orders to Coinbase with real money. Each order still needs your approval or a standing authorization, and every capability control must pass.',
+} as const;
+
+export const LIVE_EXECUTION_DISCLOSURE = {
+  code: 'exchange.live.v2',
+  version: 2,
+  text: 'Live trading can place Coinbase orders using real funds. By default, you approve each order unless a standing authorization covers it. You can set a policy to allow matching orders automatically. Your trading limits always apply.',
 } as const;
 
 export const WEAK_RECOVERY_DISCLOSURE = {
@@ -281,7 +287,10 @@ export const capabilityControlsChangedFields = (
       JSON.stringify(fieldValue(next, field)) !== JSON.stringify(fieldValue(current, field)),
   );
 
-type ShownDisclosure = typeof LIVE_EXECUTION_DISCLOSURE | typeof WEAK_RECOVERY_DISCLOSURE;
+type ShownDisclosure =
+  | typeof LIVE_EXECUTION_DISCLOSURE_V1
+  | typeof LIVE_EXECUTION_DISCLOSURE
+  | typeof WEAK_RECOVERY_DISCLOSURE;
 
 type DisclosureSchema<Disclosure extends ShownDisclosure> = z.ZodObject<
   {
@@ -316,6 +325,7 @@ export const CapabilityControlsDecisionNotesShape = {
   disclosures: z
     .array(
       z.union([
+        disclosureSchema(LIVE_EXECUTION_DISCLOSURE_V1),
         disclosureSchema(LIVE_EXECUTION_DISCLOSURE),
         disclosureSchema(WEAK_RECOVERY_DISCLOSURE),
       ]),

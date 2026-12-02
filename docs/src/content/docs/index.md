@@ -1,26 +1,36 @@
 ---
-title: Stendar
-description: A local control plane for AI agents that trade. It holds your exchange key, checks each order against your policy and limits, asks you to decide, and keeps an audit log on your machine.
+title: Get started with Stendar
+description: Connect an agent to your trading account, set limits on its orders, and choose when to approve a trade. Stendar runs on your computer.
 ---
 
-Stendar is a local control plane for AI agents that trade. It runs on your machine and holds your exchange key. It checks each order an agent proposes against the policy and limits you set, asks you to decide what they do not allow, places the order, and records every step in an audit log on your machine. Agents connect through MCP. You decide through the `stendar` command.
+Stendar connects an agent to your trading account. The agent can propose market orders. You choose what it may trade, how much it may spend, and when it needs your approval. Stendar checks each proposal against those rules and keeps your exchange key and a record of each decision on your computer.
+
+The current beta supports market orders on Coinbase Advanced Trade. [Paper trading is unavailable](/guides/live-controls/#no-paper-mode-on-coinbase). You can install Stendar and connect an AI client before adding an exchange account.
+
+## Install and connect
+
+1. [Install Stendar and connect your agent](/getting-started/). The quick start covers the release download, verification, and setup. See [supported platforms](/getting-started/installation/#supported-platforms) for Linux and Windows 11 with WSL 2.
+2. [Connect Coinbase](/guides/coinbase/) with a key restricted to a dedicated portfolio. Give the key view permission to read balances. Add trade permission if you plan to trade. Live trading starts off.
+3. If you want to trade, [set live trading limits](/guides/live-controls/) and choose [how orders are approved](/guides/financial-controls/#how-approvals-work).
 
 :::caution
-Stendar places real orders with real money. An order that fills cannot be undone. Nothing in Stendar is financial, investment, legal, or tax advice. Read the risks in the repository's `README.md` before you connect an account.
+If you enable live trading, Stendar can place real orders using your funds. A filled order is final. Nothing in Stendar is financial, investment, legal, or tax advice. Read the [risks in the Stendar README](https://github.com/StendarCorp/Stendar#risks) before you connect an account.
 :::
 
-## What the alpha does
+For client-specific configuration, see [MCP server setup](/guides/mcp/).
 
-The current build is an alpha for linux-x64. It connects one Coinbase Advanced Trade account and trades Coinbase market orders. Limit orders are paused in the alpha. It has no paper mode on Coinbase and no other venue. The only Stendar Corp. service the app can use is the optional Stendar-operated relay for a [paired phone](/guides/paired-phones/). It stays off unless you turn it on, it forwards end-to-end encrypted traffic that it cannot read, and it sees connection metadata such as IP addresses. Your funds stay in your Coinbase account, and your keys stay on your machine.
+## Choose how to approve
 
-- Install it from the release tarball with [Quick start](/getting-started/). [Installation](/getting-started/installation/) says what the install leaves on your machine.
-- Connect Coinbase with [Coinbase](/guides/coinbase/) and [Connections](/guides/connections/).
-- Turn on and limit live trading with [Live trading controls](/guides/live-controls/).
-- Decide proposals, set policy and standing authorizations, and stop work with [Financial controls](/guides/financial-controls/).
-- Decide from a Telegram bot that you own with [Telegram decisions](/guides/telegram-decisions/), or from a phone with [Approve from your phone](/guides/paired-phones/).
-- Connect an AI client with [MCP server setup](/guides/mcp/), and an agent that runs elsewhere with [Remote agents](/guides/remote-agents/).
-- Run Stendar as a system service on a VPS with [Run Stendar on a headless Linux server](/guides/headless-server/).
-- Run Stendar on a computer that an AI agent controls with [Stendar on an agent's own computer](/guides/agent-computer/).
-- Look up a command in the [CLI](/guides/cli/) reference, and read a `stendar doctor` report with [Troubleshooting](/guides/troubleshooting/).
-- Read what Stendar protects and what an agent on your OS account can still do in the [Security model](/guides/security/).
-- Read the [Principles](/concepts/principles/) that shape every default and control.
+Use the `stendar` command at a terminal you control. To decide away from the terminal, you can connect [your own Telegram bot](/guides/telegram-decisions/) or [pair a phone](/guides/paired-phones/). The optional Stendar-operated phone relay forwards encrypted traffic and sees connection metadata such as IP addresses. It stays off until you enable it.
+
+## Run Stendar elsewhere
+
+- [Run Stendar as a system service on a headless Linux server](/guides/headless-server/).
+- [Connect an agent that runs on another computer](/guides/remote-agents/).
+- [Understand the limits of running Stendar on an agent-controlled computer](/guides/agent-computer/).
+
+## Look up a command or behavior
+
+- Use the [CLI reference](/guides/cli/) or [troubleshoot with `stendar doctor`](/guides/troubleshooting/).
+- [Manage account connections and read balances](/guides/connections/).
+- Read the [security model](/guides/security/).

@@ -5,11 +5,52 @@ sidebar:
   order: 2
 ---
 
-The `stendar-mcp-stdio` binary from `@stendar/mcp` is Stendar's MCP server. Your AI client starts it as a child process and talks to it over stdin and stdout. The server reaches the local daemon through the client protocol with the agent's own credential. Local-runtime stays the only authority that approves, executes, and writes audit. The stdio server holds no durable state and listens on no port. For an agent that runs elsewhere, `stendar-mcp-http` serves the same tools on a local HTTP port that you reach through your own tunnel, as [Reach Stendar from an agent that runs elsewhere](#reach-stendar-from-an-agent-that-runs-elsewhere) describes.
+Connect your AI trading agent to Stendar with the Model Context Protocol, or MCP. The agent connects with its own Stendar credential, and your Coinbase key stays with your local daemon. The daemon applies your policy, handles approvals, sends authorized orders, and keeps the audit log.
 
-`@stendar/mcp` is not published to npm. `stendar install` installs `stendar-mcp-stdio` with the CLI and daemon from the release tarball, and links it into `~/.local/bin`. [Quick start](/getting-started/) walks through the install and `stendar mcp setup`.
+## Agent quick start
+
+1. Once your AI client is connected, have the agent call the read-only `stendar_capabilities` tool with empty arguments. You can do this before connecting Coinbase. See the [installation quick start](/getting-started/) and [client setup instructions](#choose-an-ai-client).
+
+   ```json
+   {
+     "name": "stendar_capabilities",
+     "arguments": {}
+   }
+   ```
+
+   In `structuredContent.result.tools`, check that `stendar_exchange_plan` has `availability` set to `available`. If the call fails or the tool is unavailable, show the user the returned status and stop.
+
+2. Preview a Coinbase market buy with `stendar_exchange_plan`. Planning requires a connection whose key has trade permission and whose controls already accept weak recovery. Live trading starts off and can stay off for this example. See [Coinbase live controls](/guides/live-controls/#no-paper-mode-on-coinbase).
+
+   Replace `<connection-id>` with the ID from `stendar connections list`. Use the account shown by `stendar books balances --connection <connection-id>` for `accountId`.
+
+   ```json
+   {
+     "name": "stendar_exchange_plan",
+     "arguments": {
+       "bindingId": "<connection-id>",
+       "accountId": "coinbase:live:<portfolio-uuid>",
+       "baseAsset": "BTC",
+       "quoteAsset": "USD",
+       "side": "buy",
+       "orderType": "market",
+       "timeInForce": "immediate_or_cancel",
+       "executionPosture": "live_rail",
+       "quoteNotional": "50",
+       "worstPrice": "62000"
+     }
+   }
+   ```
+
+   This example sizes a BTC buy from 50 USD at a worst price of 62,000 USD per BTC. Supply exactly one size as a decimal string, `quoteNotional` in the quote asset or `quantity` in the base asset. The plan defaults to a 15-minute validity and exact completion for the planned quantity.
+
+3. If `structuredContent.result.kind` is `planned`, show the user the `preview`, `readiness`, and `validUntil` fields. If the tool returns an error, show it to the user. Stop there. A stored plan is inert and places no order. `stendar_plan_propose` can send a real order immediately when live trading is enabled and policy or a standing authorization allows it.
+
+To check an existing action, call `stendar_query` with `kind` set to `action.read` and pass the action ID as `arguments.actionId`. If a decision is pending or a proposal response was lost, see [where a decision waits](#find-where-a-decision-waits) and [lost-answer recovery](#lost-answers).
 
 ## Start the server with a credential name
+
+`stendar install` installs `stendar-mcp-stdio` with the CLI and daemon from the release tarball, and links it into `~/.local/bin`. `@stendar/mcp` is not published to npm. The stdio server communicates over stdin and stdout. It holds no durable state and listens on no port. For an agent on another computer, see [how to connect through your own tunnel](#reach-stendar-from-an-agent-that-runs-elsewhere).
 
 Your AI client runs this command:
 
@@ -59,11 +100,11 @@ It refuses root and the `stendar` account, and refuses an account in `sudo`, `wh
 
 When setup replaces a credential, it revokes the old one only when the daemon lists it as bound to that account, since the account can change the file. Otherwise it revokes nothing, exits `3`, and names the old credential to check with `stendar credential list`. Never start the server with `sudo -u stendar`. [Run Stendar on a headless Linux server](/guides/headless-server/) walks through the whole setup.
 
-Setup there asks whether a person watches the client and answers Stendar's approval cards in it. Enter answers unattended, and so does a run with no terminal. `--watched` or `--unattended` answers without the question. On [the agent's own computer profile](/getting-started/installation/#an-ai-agents-own-computer), setup does not ask, sets up every client as unattended, and refuses `--watched` and `--scope actions:approve-on-card`. On any other install setup does not ask and treats the client as watched, and `--unattended` still leaves out the card scope. A watched client gets the default scopes, including `actions:approve-on-card`, so a card answer from it counts as your approval. An unattended client never gets that scope, so a card answer from it decides nothing and the proposal waits for you through `stendar proposals` or a messaging channel. Setup refuses `--unattended` with `--scope actions:approve-on-card`. The JSON report gives the answer as `attendance`, `watched` or `unattended`.
+Setup there asks whether a person watches the client and answers Stendar's approval cards in it. Enter answers unattended, and so does a run with no terminal. `--watched` or `--unattended` answers without the question. On [the agent's own computer profile](/getting-started/installation/#an-ai-agents-own-computer), setup does not ask, sets up every client as unattended, and refuses `--watched` and `--scope actions:approve-on-card`. On any other install setup does not ask and treats the client as watched, and `--unattended` still leaves out the card scope. A watched client gets the default scopes, including `actions:approve-on-card`, so a card answer from it counts as your approval. An unattended client cannot approve a trade by card. If a proposal needs your decision, review it with `stendar proposals` or use a configured approval channel. Setup refuses `--unattended` with `--scope actions:approve-on-card`. The JSON report gives the answer as `attendance`, `watched` or `unattended`.
 
 When the client runs on another computer, `--ssh <agent-user>@<host>` prints entries for that computer instead. `<agent-user>` must be the `--for-user` account. Each entry starts `ssh -T <agent-user>@<host> /usr/local/bin/stendar-mcp-stdio --credential <name>`, so the server runs on this host as the agent's account. Setup also prints a line for `~/.ssh/authorized_keys` in the agent account's home, `restrict,command="/usr/local/bin/stendar-mcp-stdio --credential <name>" <public key>`. Put the public key of the client computer's SSH key in place of `<public key>`. `restrict` turns off forwarding and the terminal, and `command` runs the server whatever command the client sends, as sshd(8) describes under AUTHORIZED_KEYS FILE FORMAT. Stendar edits no AI client file and no SSH file. In the JSON report these entries have the form `ssh`, and `authorizedKeys` holds the `file` and the `line`.
 
-A system install needs an off-host approval route: a watched client, or a messaging channel in `approve-and-reject` mode, such as Telegram or a paired phone. When you have neither, `sudo stendar setup --system` and `sudo stendar mcp setup` say once that a proposal outside your standing authorizations waits until it expires, and `stendar doctor` shows `no_off_host_approval_route`. Neither blocks anything. A watched client here means an unrevoked, unexpired credential of yours that holds `actions:approve-on-card`, and a messaging channel counts when it is active in `approve-and-reject` mode and no conflict pauses it. A paired phone counts only once it holds a passkey, and only while the relay is on. The JSON report of `mcp setup` gives the result as `offHostRoute`: `present`, `none`, `unknown` when setup could not read your credentials, your channels, or the relay status that a paired phone needs, which it also says on stderr, or `not-checked` on an install other than a system service.
+To approve proposals away from a system installation's terminal, set up a watched client or an approval channel such as Telegram or a paired phone. Without either, setup warns once and `stendar doctor` shows `no_off_host_approval_route`. You can still decide a waiting proposal at the terminal before it expires. A watched client here means an unrevoked, unexpired credential of yours that holds `actions:approve-on-card`, and a messaging channel counts when it is active in `approve-and-reject` mode and no conflict pauses it. A paired phone counts only once it holds a passkey, and only while the relay is on. The JSON report of `mcp setup` gives the result as `offHostRoute`: `present`, `none`, `unknown` when setup could not read your credentials, your channels, or the relay status that a paired phone needs, which it also says on stderr, or `not-checked` on an install other than a system service.
 
 ## Use the eight tools
 
@@ -174,7 +215,7 @@ An expired or revoked credential returns `AUTHENTICATION_REJECTED` with `stendar
 
 ## Reach Stendar from an agent that runs elsewhere
 
-An agent that runs on a hosted platform cannot start a stdio server on your machine. For it, `stendar install` also links `stendar-mcp-http`, which serves the same tools over MCP Streamable HTTP. It listens on `127.0.0.1:7341` by default. Stendar runs no tunnel and hosts nothing. You put your own tunnel in front of it, such as Cloudflare Tunnel or Tailscale Serve, and that tunnel decides who on the network can reach the port. The [remote agents guide](/guides/remote-agents/) walks through both tunnels, what a stolen token can do, and every way to turn the endpoint off.
+An agent that runs on a hosted platform connects to `stendar-mcp-http`, which `stendar install` also links. It serves the same tools over MCP Streamable HTTP and listens on `127.0.0.1:7341` by default. You provide the tunnel that determines who on the network can reach the port. The [remote agents guide](/guides/remote-agents/) covers Cloudflare Tunnel and Tailscale Serve, what a stolen token can do, and how to turn off the endpoint.
 
 By default, a Streamable HTTP tool call can have up to 16,384 object members and array items combined across its arguments, including nested values. A call over the limit returns a tool error before Stendar runs the tool. A higher limit lets one request use more memory and can make the server stop responding. To change the limit, add `--max-tool-input-elements <count>` to `stendar-mcp-http`. Use a positive decimal integer up to `9007199254740991`. Above the default, the server warns on stderr at startup.
 
@@ -195,7 +236,7 @@ The command prints the server command to run, `stendar-mcp-http --credential <na
 
 - `--allowed-host <host>`, `--cloudflare-access <team>/<aud>` and `--tailscale-login <login>` add those flags to the printed command, after the same checks the server makes.
 - `--port <port>` makes the server listen on `127.0.0.1:<port>`, from 1024 to 65535, instead of `7341`, so each remote agent's server can have a port of its own.
-- `--service` writes a service file that starts that command and keeps it running: a systemd user unit at `~/.config/systemd/user/stendar-mcp-http-<name>.service` on Linux, or a launchd agent at `~/Library/LaunchAgents/com.stendar.mcp-http.<name>.plist` on macOS. Stendar starts nothing itself. The command prints the `systemctl` or `launchctl` commands that start and stop it. When another service file in that directory already starts `stendar-mcp-http` on the same port, counting an `ExecStart=` that a `systemctl edit` drop-in sets, `add` exits `2` with `MCP_REMOTE_PORT_IN_USE`, names that file, and issues nothing, since two servers cannot listen on one port. Name another port with `--port`. When a word the file would hold, such as the launcher path, the home directory or a `STENDAR_LOCAL_RUNTIME_*` directory, holds a control character, `add` exits `2` with `MCP_REMOTE_SERVICE_UNWRITABLE` and issues nothing.
+- `--service` writes a service file that starts that command and keeps it running: a systemd user unit at `~/.config/systemd/user/stendar-mcp-http-<name>.service` on Linux. Run the printed `systemctl` commands to start or stop the service. When another service file in that directory already starts `stendar-mcp-http` on the same port, counting an `ExecStart=` that a `systemctl edit` drop-in sets, `add` exits `2` with `MCP_REMOTE_PORT_IN_USE`, names that file, and issues nothing, since two servers cannot listen on one port. Name another port with `--port`. When a word the file would hold, such as the launcher path, the home directory or a `STENDAR_LOCAL_RUNTIME_*` directory, holds a control character, `add` exits `2` with `MCP_REMOTE_SERVICE_UNWRITABLE` and issues nothing.
 
 The credential gets the scopes `stendar mcp setup` gives, except `actions:approve-on-card`, because Stendar cannot tell whether the remote app shows the approval card. `--scope` picks scopes from that default set, and naming `actions:approve-on-card` there adds the card. The credential lasts 90 days. `--expires-in` sets the token's lifetime, 30 days by default and never past the credential's expiry. `stendar mcp remote rotate <name>` takes the same option.
 
@@ -209,7 +250,7 @@ The server reads the token file on every request. It refuses a missing, wrong or
 
 ## Choose an AI client
 
-The alpha names five AI clients: Claude Desktop, Claude Code, Cursor, Codex CLI, and the ChatGPT desktop app. Each one starts `stendar-mcp-stdio --credential <name>` with absolute paths. Run `stendar mcp setup <client>` and add the entry it prints in the place below. Use `codex` for both Codex CLI and the ChatGPT desktop app, which reads Codex's configuration, so one entry serves both.
+The beta names five AI clients: Claude Desktop, Claude Code, Cursor, Codex CLI, and the ChatGPT desktop app. Each one starts `stendar-mcp-stdio --credential <name>` with absolute paths. Run `stendar mcp setup <client>` and add the entry it prints in the place below. Use `codex` for both Codex CLI and the ChatGPT desktop app, which reads Codex's configuration, so one entry serves both.
 
 | Client              | Setup name       | Linux                                                          | Windows                                                   |
 | ------------------- | ---------------- | -------------------------------------------------------------- | --------------------------------------------------------- |

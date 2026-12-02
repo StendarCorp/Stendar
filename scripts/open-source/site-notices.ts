@@ -10,7 +10,7 @@ import { basename, dirname, join } from 'node:path';
 
 import { Schema } from 'effect';
 
-import { licenseTexts, packageFiles, slashRelative } from './check-licenses.ts';
+import { licenseTexts, packageFiles, readAssetRecord, slashRelative } from './check-licenses.ts';
 
 export const siteNoticesFile = 'third-party-notices.txt';
 export const viteLicenseFile = 'bundled-licenses.md';
@@ -97,6 +97,9 @@ export const copiedSiteFiles = [
 
 const bundledSiteFile = /^_astro\/[^/]+\.(?:css|js)$/u;
 const ownSiteFile = /^(?:[^/]+\/)*[^/]+\.(?:html|xml)$/u;
+const docsMetadataFile = /^(?:llms|robots)\.txt$/u;
+const stendarLogo = 'stendar-logo.png';
+const stendarLogoSource = `.github/${stendarLogo}`;
 
 export const licenseTextSources = new Map([['@pagefind/default-ui', 'pagefind']]);
 
@@ -144,6 +147,7 @@ export function resolvedPackage(siteRoot: string, chain: readonly string[]): Res
 }
 
 export function siteFileFailures(files: readonly string[]): string[] {
+  const outputs = new Set(files);
   return files
     .filter(
       (file) =>
@@ -151,6 +155,11 @@ export function siteFileFailures(files: readonly string[]): string[] {
         file !== viteLicenseFile &&
         !bundledSiteFile.test(file) &&
         !ownSiteFile.test(file) &&
+        !docsMetadataFile.test(file) &&
+        !(
+          file.endsWith('.md') &&
+          outputs.has(file === 'index.md' ? 'index.html' : file.replace(/\.md$/u, '/index.html'))
+        ) &&
         !copiedSiteFiles.some(({ pattern }) => pattern.test(file)),
     )
     .map(
@@ -214,6 +223,12 @@ export function writeSiteNotices({
   const viteFile = join(outputDirectory, viteLicenseFile);
   const bundled = existsSync(viteFile) ? bundledPackages(readFileSync(viteFile, 'utf8')) : [];
   const files = listedFiles(outputDirectory);
+  const logoMatchesRecordedSource =
+    !files.includes(stendarLogo) ||
+    (Object.hasOwn(readAssetRecord(repositoryRoot), stendarLogoSource) &&
+      readFileSync(join(outputDirectory, stendarLogo)).equals(
+        readFileSync(join(repositoryRoot, stendarLogoSource)),
+      ));
   const copied = copiedSiteFiles
     .filter(({ pattern }) => files.some((file) => pattern.test(file)))
     .flatMap(({ packages }) => packages.map((chain) => resolvedPackage(siteRoot, chain)));
@@ -223,7 +238,10 @@ export function writeSiteNotices({
           `the bundler wrote no licence list ${viteLicenseFile} for the bundled site code; set vite.build.license to { fileName: viteLicenseFile } in the site's Astro config`,
         ]
       : []),
-    ...siteFileFailures(files),
+    ...(logoMatchesRecordedSource
+      ? []
+      : [`${stendarLogo} must match the licensed file at ${stendarLogoSource}`]),
+    ...siteFileFailures(files.filter((file) => file !== stendarLogo)),
     ...copied.flatMap(({ failure }) => (failure === undefined ? [] : [failure])),
   ];
   const components = new Map<string, SiteComponent>();

@@ -1,27 +1,40 @@
 ---
 title: Financial controls
-description: Decide agent proposals, manage policy and standing authorizations, stop and resume work, and read the books from the CLI.
+description: Require approval before an AI agent trades, set standing authorizations for specific orders, and review decisions in Stendar.
 sidebar:
   order: 1
 ---
 
-Agents propose financial actions. You decide them on your machine, and every decision lands in the local audit chain.
+An order plan shows the proposed terms and places no order. A proposal submits a plan for evaluation. If your policy allows it and the live controls pass, Stendar can send the order to the exchange. Stendar records proposals and decisions in the local audit log.
 
 ## How approvals work
 
-A trade that your [policy](#policy) allows, or that a [standing authorization](#standing-authorizations) you accepted covers, runs without asking you. Stendar denies what your policy or live limits deny, and asks you about the rest. It asks on an [approval card](#approve-on-a-card-in-your-agents-app) in the agent's app when the app shows one, and your answer there counts as your approval. The [Stendar CLI](#decide-proposals) and [Telegram](/guides/telegram-decisions/) are the fallback. The CLI works for every proposal. Telegram and a [paired phone](/guides/paired-phones/) work once you set them up and turn decisions on, within the cap you chose for each.
+Stendar denies proposals that your [policy](#policy) or [live controls](/guides/live-controls/) deny. For eligible proposals, an `allow` policy can let the order run without asking you. The default policy requires approval. When approval is required, a matching [standing authorization](#standing-authorizations) supplies it automatically. Otherwise the proposal waits for your decision.
+
+Decide a waiting proposal in the [Stendar CLI](#decide-proposals) or on an [approval card](#approve-on-a-card-in-your-agents-app) when your agent's app shows one. You can also decide through [Telegram](/guides/telegram-decisions/) or a [paired phone](/guides/paired-phones/) after you turn decisions on, subject to the cap you choose.
 
 Each route protects against some agents and not others:
 
 | Route                   | How you decide                                                                                                   | What it protects against                                                                                                                                                                                                           | What it does not protect against                                                                                                                                                                                                                                                                                                                 |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Standing authorization  | You accept its limits once, at a terminal. Trades inside them run automatically.                                 | A trade outside the grant, or over its per-action or rolling limits, waits for you.                                                                                                                                                | Any agent with a shell on your OS account can use the grant up to its limits.                                                                                                                                                                                                                                                                    |
+| Standing authorization  | You accept its limits once, at a terminal. The grant can supply a required approval within those limits.         | This grant cannot authorize a trade outside its scope or above its limits.                                                                                                                                                         | Any agent with a shell on your OS account can use the grant up to its limits.                                                                                                                                                                                                                                                                    |
 | Card in the agent's app | Approve or Reject on the card. The answer counts as yours.                                                       | An agent that acts only through its tools in the app, because the answer comes back from the app's card, not from a tool the agent calls. The optional card cap, off by default, stops a card from approving a trade above it.     | An agent that can run code as you can answer the card itself, as the caution under [Approve on a card](#approve-on-a-card-in-your-agents-app) explains. Stendar records that answer as yours.                                                                                                                                                    |
 | Stendar CLI             | `stendar proposals decide` or `stendar proposals review` at a terminal, with your login passphrase.              | An agent that does not know your login passphrase or has no terminal. `--approve` refuses piped input.                                                                                                                             | An agent with a terminal tool or computer use can type the `yes`. An agent that runs as you can replace the `stendar` launcher and capture the passphrase when you type it.                                                                                                                                                                      |
 | Telegram                | A tap on a decision message, after you turn Telegram decisions on.                                               | An agent that cannot reach your Telegram account. Approve appears only for a trade inside the Telegram cap you chose.                                                                                                              | Anyone with your Telegram account can tap, and so can an agent on a computer where Telegram is signed in. Telegram and anyone who holds the bot token can read the messages.                                                                                                                                                                     |
 | Paired phone            | Approve or Reject on the phone page, after you pair the phone, register its passkey and turn phone decisions on. | An agent that cannot reach the phone. An approval needs a signature from the phone's passkey, which asks for Face ID, Touch ID, a fingerprint or the screen lock. Approve appears only for a trade inside the phone cap you chose. | A relay host that serves a hostile page can show terms that differ from Stendar's, and can register its own passkey on a phone that has none. `stendar relay check-page` compares the page with the one your release expects, and [running your own relay](/guides/paired-phones/#choose-the-hosted-relay-or-your-own) makes you the relay host. |
 
 No route stops an agent that runs code as you from rewriting Stendar's own records, as the [security model](/guides/security/#agents-on-your-os-account) explains. What bounds every route in the end is the exchange key and what it can reach. Connect a key that can trade but not transfer, on a [portfolio of its own](/guides/coinbase/#start-with-a-portfolio-for-stendar) that holds only what you are willing to lose.
+
+### Require approval for each trade
+
+To review each trade yourself, keep the default approval policy and leave standing authorizations unused. On an existing installation, check both settings at your terminal.
+
+```bash
+stendar policy show
+stendar standing-authorizations list
+```
+
+Look for an `allow` rule or an active grant that covers the agent's orders. Either can let a proposal proceed without a fresh decision. The [policy](#policy) and [standing authorization](#standing-authorizations) sections explain how to change those settings. Use `stendar proposals list` to find proposals waiting for you.
 
 ## Decide proposals
 
@@ -65,14 +78,14 @@ After each answer the command prints what it decided. A proposal that changed or
 
 ## Approve on a card in your agent's app
 
-A trade inside a standing authorization runs without asking you. A trade outside one waits for you, and Stendar can ask you on an approval card in the agent's app, such as Claude Code or Cursor. The card shows Stendar's terms for the trade: what it buys or sells, each order line, what it debits, the fee, and when the request expires. Choose Approve or Reject. Your answer decides that one action, as `stendar proposals decide` would, and the audit chain records it with the name and version the app reported.
+When a proposal needs your decision, Stendar can ask you on an approval card in the agent's app, such as Claude Code or Cursor. The card shows what the order buys or sells, each order line, what it debits, the fee, and when the request expires. Choose **Approve** or **Reject**. Your answer decides that one action. The audit log records it with the name and version the app reported.
 
 Stendar shows a card only when both of these hold:
 
 - The agent's credential holds the `actions:approve-on-card` scope. `stendar mcp setup` grants it by default, except to a client that you say no person watches on a [system service](/guides/mcp/#on-a-system-service).
 - The app declared, when it connected, that it shows MCP elicitation forms or MCP Apps. Claude Desktop shows Stendar's card as an MCP App. The [MCP guide](/guides/mcp/#approve-on-a-card) lists which card each app gets.
 
-Otherwise the agent's result names `stendar proposals decide <action-id>` or your messaging channel, as before. Declining or dismissing the card decides nothing, and the action keeps waiting for you. The CLI and Telegram keep working for every proposal.
+Otherwise the agent's result names `stendar proposals decide <action-id>` or your messaging channel, as before. Declining or dismissing the card decides nothing, and the action keeps waiting for you. You can decide a waiting proposal in the CLI. Telegram decisions follow the mode and cap you configured.
 
 ```bash
 stendar approval-settings card-cap show
@@ -153,7 +166,7 @@ stendar policy request --file policy.json
 stendar policy request --file policy.json --expected-revision 2
 ```
 
-After enrollment, policy requires approval for every financial proposal unless a standing authorization covers it.
+After enrollment, the default policy requires approval for every financial proposal. A matching standing authorization can supply that approval.
 
 A policy has three rule kinds: `effect_rule`, `rolling_budget`, and `velocity`. When rules disagree, `deny` wins over `approval_required`, and `approval_required` wins over `allow`. A standing authorization never overrides `deny`.
 

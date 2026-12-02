@@ -5,15 +5,15 @@ sidebar:
   order: 19
 ---
 
-A messaging channel connects your Stendar daemon to a Telegram bot that you create and own. Stendar sends that bot's private chat with you a message for each proposal that waits on your decision. When you turn decisions on, the message carries buttons, and your tap decides the proposal.
+Connect a Telegram bot you own to your Stendar daemon. The bot sends you a private message when a proposal waits for your decision. Telegram starts in `notify` mode. If you turn decisions on, proposal messages can include **Approve** or **Reject** buttons.
 
-A tap is weaker than a decision in the CLI. Read [the weakness](#the-weakness) before you turn decisions on.
+Anyone with access to your Telegram account can tap a decision button. Read [what a Telegram decision trusts](#the-weakness) before you enable buttons.
 
 On a [headless Linux server](/guides/headless-server/#approve-for-unattended-agents-with-telegram), Telegram is the route for agents that nobody watches.
 
 On [an agent's own computer](/guides/agent-computer/#approve-in-telegram), Telegram lets you decide when you are not at that computer.
 
-Stendar sends Telegram messages only for proposals. A messaging channel never decides a control-change request, a connection request, or an emergency stop. Decide those in the CLI.
+Telegram handles proposals. Use the [CLI](/guides/financial-controls/) to decide control-change and connection requests, or to issue an emergency stop.
 
 The daemon reaches Telegram only through outbound HTTPS to `api.telegram.org`. It opens no listener, and no Stendar-run service sees your bot token or your taps. The bot token stays in Stendar's protected secret custody.
 
@@ -31,7 +31,9 @@ Enter the token only at Stendar's prompt or on an inherited file descriptor. Nev
 
 ## Connect the bot
 
-Run:
+Start the [Stendar daemon](/getting-started/#5-check-the-daemon) if it is down. Have your Stendar login passphrase and your bot token ready. Keep Telegram open on your phone or another device you control, especially if you plan to enable decision buttons.
+
+In your Stendar terminal, run:
 
 ```bash
 stendar messaging telegram connect
@@ -41,9 +43,11 @@ stendar messaging telegram connect
 2. Enter the bot token. The command reads it without echo. To pass it on a descriptor instead, add `--bot-token-fd <fd>`. Stendar never reads the token from an argument or the environment.
 3. Stendar checks the token with Telegram. It refuses a token that Telegram rejects and a bot that has a webhook set.
 4. The command prints a link, `https://t.me/<bot username>?start=<code>`, and the manual form `/start <code>`. Open the link and tap Start, or send the manual form to your bot in a private chat. The code works once, for ten minutes. Stendar accepts it only in a private chat, and a wrong code gets no reply.
-5. The command shows the Telegram name and user ID that sent the code and asks you to confirm. Confirm only if that is your account. Without a terminal, pass `--confirm-account <Telegram user ID>`, and the ID must match. At a terminal, stderr must be on the terminal too, and the account and the prompt must fit on one screen. When stderr is piped or redirected, or the terminal is too small, or a resize before you answer leaves the prompt unable to fit, the command says why and does not confirm the account. When typed input keeps arriving for a full second, with no pause of 50 milliseconds, before the terms or the prompt appear, it shows neither, says that typed input kept arriving, and does not confirm the account. Only what you type after the prompt appears counts.
+5. Return to the terminal. The command shows the Telegram name and user ID that sent the code. Confirm only if they identify your account.
 
-The new messaging channel starts in notify mode, so a tap decides nothing until you choose another mode. You can have one Telegram messaging channel.
+Keep stderr on the terminal and make the window large enough to show the account and prompt on one screen. Type your answer after the prompt appears. If input keeps arriving for a full second without a 50-millisecond pause before the terms or prompt appear, the command refuses to confirm. Without a terminal, pass `--confirm-account <Telegram user ID>` with the exact matching ID.
+
+You can connect one Telegram messaging channel. Proposals arrive without decision buttons until you change its mode.
 
 Check the channel with:
 
@@ -56,6 +60,8 @@ It shows the channel's state, decision mode, approval cap, last successful poll,
 If the daemon answers `500 MALFORMED_RESPONSE` or `503 REQUEST_TIMEOUT` after it may have started the connect, the confirm or a decisions change, or the connection to the daemon is lost after Stendar sent it, the command prints `outcome-unknown` with that code or `CONNECTION_LOST`, exits `6`, and says the change may still complete. Check it with `stendar messaging status`. Do not run the command again while the change may still complete. When a token replace or a disconnect loses its answer and the stored channel does not show the change within 30 seconds, the command prints `replace-unconfirmed` or `disconnect-unconfirmed` instead, exits `6`, and names the same check.
 
 ## Choose a mode
+
+After `stendar messaging status` shows the channel as active, choose what its proposal messages can do. Keep `notify` if you want to read the messages and decide at the terminal.
 
 ```bash
 stendar messaging telegram decisions --mode <notify|reject|approve-and-reject> [--cap <usd|no-limit>] [--accept-weakness] [--confirm-no-per-action-limit]

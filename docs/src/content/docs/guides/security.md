@@ -1,27 +1,27 @@
 ---
 title: Security model
-description: What Stendar protects in the alpha, what an agent on your OS account can still do, and where the threat model lives.
+description: What Stendar protects in the beta, what an agent on your OS account can still do, and where the threat model lives.
 sidebar:
   order: 7
 ---
 
-Stendar places real orders through the local daemon on your machine. This page says what Stendar protects in the alpha and what an agent on your OS account can still do. Nothing in Stendar is financial, investment, legal, or tax advice.
+Stendar's daemon is the process that places real orders on your behalf. How much protection it gives you depends on who controls the computer and which account the agent runs under. Nothing in Stendar is financial, investment, legal, or tax advice.
 
-Start with the exchange key. Connect a Coinbase key that can trade but not transfer, restricted to a portfolio of its own that holds only what you are willing to lose. An agent that runs as you can get around much of what this page describes, and that key and portfolio still bound what any agent, or anyone who controls one, can reach. [Start with a portfolio for Stendar](/guides/coinbase/#start-with-a-portfolio-for-stendar) says how.
+Start with a [dedicated Coinbase portfolio and API key](/guides/coinbase/#start-with-a-portfolio-for-stendar). Give the key view and trade permissions, with transfer permission off. Fund the portfolio with only what you are willing to lose. Coinbase enforces the key's permissions and portfolio restriction even if someone compromises the computer running Stendar.
 
 ## Core guardrails
 
-- **One money authority.** Policy, approvals, execution, the books, and the audit log stay in the daemon on your machine.
-- **Encrypted secrets.** The daemon keeps your secrets, such as the Coinbase key, in an encrypted file that the unlock passphrase opens each time it starts.
+- **Local control.** The daemon on your machine applies policy, records approvals, places orders, and writes the books and audit log.
+- **Encrypted secrets.** The daemon stores secrets such as the Coinbase key in an encrypted file. The unlock passphrase opens it when the daemon starts. A [system service](/guides/headless-server/#install-and-set-up) can use a sealed unlock key instead.
 - **Hash-chained audit.** Every proposal, decision, and order lands in a hash-chained audit log on your machine. `stendar audit export` writes a copy with a signed evidence manifest.
 - **Nothing sent to Stendar Corp. unless you turn on the Stendar-operated relay.** Stendar has no telemetry, crash reporting, update check, or upload. The one exception is the Stendar-operated relay for a [paired phone](/guides/paired-phones/), which stays off until you turn it on, forwards end-to-end encrypted traffic that it cannot read, and sees connection metadata such as IP addresses. The same host serves the phone page, which reads what the daemon sends the phone, as [What the relay sees](/guides/paired-phones/#what-the-relay-sees) explains. The daemon log and `stendar support-bundle` files stay on your machine until you choose to email them.
 - **Scoped agent credentials.** An agent reaches the daemon through the MCP stdio server with its own credential. `stendar credential issue` and `stendar mcp setup` issue one, and `stendar credential revoke` revokes it. An agent can plan, propose, request, cancel its own actions, and stop itself. Through its tools, it cannot decide a proposal, accept its own request, or lift a stop. The approval card is the exception, as the next point and [Agents on your OS account](#agents-on-your-os-account) say.
-- **Human decisions.** A trade that your policy allows, or that a standing authorization you accepted covers, runs without asking you. Stendar denies what your policy or live limits deny, and asks you about the rest on an approval card in the agent's app when the app shows one. You can always decide in the CLI with `stendar proposals decide` and your login passphrase. A Telegram chat decides once you turn decisions on. A card answer and a Telegram tap are weaker than a terminal decision. [How approvals work](/guides/financial-controls/#how-approvals-work) says what each route protects against.
+- **Human decisions.** Stendar checks proposals against your policy and live limits. A proposal may run under your policy or a standing authorization you accepted. When a proposal requires your decision, use `stendar proposals decide` with your login passphrase. You can also configure approval cards in a supported app, Telegram, or a paired phone. [How approvals work](/guides/financial-controls/#how-approvals-work) explains what each route trusts.
 - **Live controls start off.** A Coinbase connection starts with live trading off, and no limit has a default amount. See [Live trading controls](/guides/live-controls/).
 
 ## Agents on your OS account
 
-Stendar expects you to run a coding agent, such as Claude Code or Cursor, as the same OS account as the daemon. You do not need a separate OS account for Stendar. On a headless Linux server, the [system service profile](/guides/headless-server/#who-can-read-what) runs each agent as its own OS account instead. On a computer the agent controls, such as Grok Bot's, the [agent's own computer profile](/guides/agent-computer/) warns that none of the protections below stop a hostile agent. Owner-only files and IPC keep other OS accounts out, but they do not keep out code that runs as you. In the alpha, an agent with a shell or file-write tools on your account can still act as you.
+In a [standard install](/getting-started/installation/#what-the-install-writes), your coding agent and the daemon use your operating system account. An agent with shell or file access on that account can act as you. File permissions and private local connections limit access by other accounts. On a [headless Linux server](/guides/headless-server/#who-can-read-what), give each agent its own unprivileged account. If the [agent controls the computer](/guides/agent-computer/), assume it can read and change the installation.
 
 Stendar protects you in these ways:
 
@@ -33,7 +33,7 @@ Stendar protects you in these ways:
 
 An agent on your account can still do these things:
 
-- Read and rewrite `product.sqlite`, which the alpha does not encrypt. That includes your books, balances, audit records, and messaging settings, and the rows that decide who you are and what is allowed, such as standing-authorization limits.
+- Read and rewrite `product.sqlite`, which the beta does not encrypt. That includes your books, balances, audit records, and messaging settings, and the rows that decide who you are and what is allowed, such as standing-authorization limits.
 - Read every agent credential file and act as another agent with broader scopes.
 - Replace the `stendar` launcher and capture either passphrase when you type it.
 - Clear the environment variables that trigger the notice line and the confirmation, or type the confirmation when it has a terminal tool or computer use.
@@ -44,7 +44,7 @@ The Coinbase key you connect and the portfolio it is restricted to bound what th
 
 Never give the login passphrase, the unlock passphrase, or a key to an agent. Use different login and unlock passphrases. When an agent asks for one, run the command yourself in a terminal you opened.
 
-On WSL, any Windows process can become root in the distribution, so WSL adds no separation from Windows programs. The alpha also has no rollback detection, and recovery codes do not recover the unlock passphrase. The repository's `SECURITY.md` lists every risk the alpha accepts.
+On WSL, any Windows process can become root in the distribution, so WSL adds no separation from Windows programs. The beta also has no rollback detection, and recovery codes do not recover the unlock passphrase. The repository's `SECURITY.md` lists every risk the beta accepts.
 
 ## Local installation limits
 
@@ -54,7 +54,7 @@ Login passphrase verification proves knowledge of the login passphrase. Stendar 
 
 ## Terminal prompt limits
 
-A prompt that asks you to accept terms, confirm an account, or make a setup choice checks that the terms, the prompt, and the row your answer is typed onto fit on the terminal, and reads the terminal size again when you answer. Stendar accepts these limits for the alpha:
+A prompt that asks you to accept terms, confirm an account, or make a setup choice checks that the terms, the prompt, and the row your answer is typed onto fit on the terminal, and reads the terminal size again when you answer. Stendar accepts these limits for the beta:
 
 - A resize in about the last 0.2 milliseconds before the command checks your answer can go unseen.
 - A terminal that does not reflow its lines when it resizes can cut off the end of the prompt line.
@@ -67,4 +67,8 @@ A prompt that asks you to accept terms, confirm an account, or make a setup choi
 
 ## Threat model
 
-The repository's `SECURITY.md` holds the threat model, how to report a vulnerability, and every risk the alpha accepts.
+The [repository security policy](https://github.com/StendarCorp/Stendar/blob/main/SECURITY.md) describes the threat model and the risks the beta accepts.
+
+## Report a vulnerability
+
+Report vulnerabilities privately. [Open a private vulnerability report on GitHub](https://github.com/StendarCorp/Stendar/security/advisories/new) or email [security@stendar.com](mailto:security@stendar.com).

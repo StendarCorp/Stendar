@@ -1656,6 +1656,29 @@ const confirmAcceptanceTerms = (
   }
 };
 
+const reportClosedCapabilityControlsRequest = (
+  runtime: CuratedRuntime,
+  request: RecordValue,
+  humanId: string,
+): number | undefined => {
+  const state = request.state;
+  if (
+    state !== 'accepted' &&
+    state !== 'rejected' &&
+    state !== 'requester_withdrawn' &&
+    state !== 'approval_expired'
+  ) {
+    return undefined;
+  }
+  const assigned = assignment(request);
+  if (assigned === undefined) return malformed(runtime);
+  if (assigned !== null && assigned.assignedHumanId !== humanId) {
+    return refused(runtime, { kind: 'unknown' });
+  }
+  const kind = state === 'accepted' || state === 'rejected' ? 'already_decided' : state;
+  return refused(runtime, { kind, request });
+};
+
 const requestsDecide = (
   command: Extract<CuratedCommand, { readonly kind: 'requests-decide' }>,
   runtime: StandingAuthorizationsRuntime & CapabilityControlsRuntime,
@@ -1685,6 +1708,16 @@ const requestsDecide = (
       return secretOutputUnavailable(runtime);
     }
     const proposed = record(request.proposal);
+    const acceptsCapabilityControls =
+      command.outcome === 'accepted' && proposed?.kind === 'change_capability_controls';
+    if (acceptsCapabilityControls) {
+      const closed = reportClosedCapabilityControlsRequest(
+        runtime,
+        request,
+        connection.session.humanId,
+      );
+      if (closed !== undefined) return closed;
+    }
     const acceptsStandingAuthorization =
       command.outcome === 'accepted' && proposed?.kind === 'create_standing_authorization';
     let standingAuthorizationProof: AcceptanceProof | undefined;
@@ -1746,6 +1779,14 @@ const requestsDecide = (
     );
     const refreshedRequest = record(record(refreshed)?.request);
     if (refreshedRequest === undefined) return malformed(runtime);
+    if (acceptsCapabilityControls) {
+      const closed = reportClosedCapabilityControlsRequest(
+        runtime,
+        refreshedRequest,
+        connection.session.humanId,
+      );
+      if (closed !== undefined) return closed;
+    }
     const proposal = record(refreshedRequest.proposal);
     if (
       command.outcome === 'accepted' &&

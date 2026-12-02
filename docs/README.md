@@ -1,6 +1,6 @@
 # Stendar docs
 
-This directory holds the Astro and Starlight source of Stendar's user documentation. The pages live in `src/content/docs` and describe the alpha as it ships.
+The Astro and Starlight source for [Stendar's user documentation](https://docs.stendar.com) lives in `src/content/docs` and describes the beta as it ships.
 
 The docs commands disable Astro telemetry.
 
@@ -16,17 +16,20 @@ pnpm --filter @stendar/docs dev
 pnpm --filter @stendar/docs build
 ```
 
-Build output is written to `docs/dist`. Run the build after content or sidebar changes.
+The build writes `docs/dist`. After a content or sidebar change, build the site and preview the result locally.
+
+```bash
+pnpm --filter @stendar/docs preview
+```
 
 ## Cloudflare Pages
 
-- Build command: `pnpm --filter @stendar/docs build`
-- Build output directory: `docs/dist`
-- Wrangler config: `docs/wrangler.toml`
-- Pre-launch access: `docs/functions/_middleware.ts` answers every request with `403` and `noindex` headers unless `DOCS_PUBLIC_LAUNCH=true` is set on the Pages project. A maintainer deploys with Cloudflare's `wrangler pages deploy`, which is not a dependency of this repository. This project is not Git-connected.
+The Pages project uses `docs/wrangler.toml` and serves the build from `docs/dist`. A maintainer deploys manually with Cloudflare's `wrangler pages deploy`, which is available separately from this repository.
+
+`docs/functions/_middleware.ts` returns `403` and `X-Robots-Tag: noindex, nofollow` unless `DOCS_PUBLIC_LAUNCH=true` is set on the Pages project. Astro's local dev and preview commands serve the docs without this Pages middleware.
 
 ## Writing rules
 
-- Describe what the alpha does today. A feature that has not shipped gets no page.
+- Describe what the beta does today. A feature that has not shipped gets no page.
 - Check every command, flag, tool name, environment variable, and path against the build.
 - Describe provenance as fact. Do not call a connector or control safe, trusted, verified, or guaranteed.

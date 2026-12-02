@@ -5,9 +5,9 @@ sidebar:
   order: 1
 ---
 
-The release tarball installs the `stendar` command into `~/.local/bin`. It manages first enrollment, human login, scoped credentials, approval requests, provider connections, proposal decisions and financial controls, recovery codes, audit evidence, and the composed daemon.
+Use the `stendar` command to set up the daemon, connect an account, review proposals, and view the audit log. A user install links it into `~/.local/bin`. A system install links it into `/usr/local/bin`.
 
-It is not a public npm package or a stable public command API. [Quick start](/getting-started/) installs it.
+Follow the [quick start](/getting-started/) to install it. Use `--help` with any command to see its options. Replace values in angle brackets with your own values before running example commands.
 
 ```bash
 stendar --help
@@ -254,13 +254,13 @@ These rules hold for every prompt that asks you to accept terms, confirm an acco
 - Once a command has sent a change to the daemon, such as a create, an accept, or setup's enrollment, a signal does not cut it off from the answer. The command says that it is waiting for the daemon's answer and that a second signal stops it now. It then waits for the answer, prints its result, and exits with `130`, `143` or `129`. It sends no further change after the signal. A prompt that is open or opens after the signal declines, and a wait for something outside the command, such as a Telegram start or a phone pairing, ends. When no answer arrives within five seconds of the signal, or a second signal arrives before the answer, the command prints that the change may still complete and how to check it, then exits with the same status. When the answer arrived but the command has not finished five seconds after the signal, it prints the results it already has, says that the change may have taken effect and how to check it, and exits with the same status. Either report names the last change the command sent, one time, with the check for the step it was at, such as the request the command created or the credential it was issued and how to revoke it.
 - After any decline, input that keeps arriving goes to your shell once the command exits.
 
-[Security](/guides/security/) and the repository's `SECURITY.md` list the terminal limits Stendar accepts for the alpha.
+[Security](/guides/security/) and the repository's `SECURITY.md` list the terminal limits Stendar accepts for the beta.
 
 ## Automation
 
 Every command that logs you in reads the login passphrase at the terminal you opened. A login passphrase piped on standard input or passed with `--secret-fd <fd>` is refused with `terminal-required` and exit `2`, unless the command also carries `--automation`. `stendar doctor` reports that refusal as its `login_refused` part instead. Use `--automation` only for a script you wrote and run yourself. The flag is hidden from `--help`, and no refusal names it.
 
-Every flag that reads a secret from a descriptor, such as `--secret-fd`, `--unlock-secret-fd`, or `--key-fd`, reads only a file, pipe, or socket. On Linux and macOS, that descriptor must also have been open when the command started. The flag refuses a terminal, a pipe the command can also write, and a descriptor other than standard input that names the command's own standard output or standard error. A mistaken descriptor fails at once instead of waiting for input that never comes.
+Every flag that reads a secret from a descriptor, such as `--secret-fd`, `--unlock-secret-fd`, or `--key-fd`, reads only a file, pipe, or socket. On Linux, that descriptor must also have been open when the command started. The flag refuses a terminal, a pipe the command can also write, and a descriptor other than standard input that names the command's own standard output or standard error. A mistaken descriptor fails at once instead of waiting for input that never comes.
 
 When an environment variable shows that an AI agent such as Claude Code, Codex, Copilot, Gemini CLI, or Cline started the command, Stendar writes a notice line or asks for a typed confirmation before it reads the login passphrase or the unlock passphrase. Before you type a passphrase at the terminal, Stendar writes the notice line `An AI agent may have started this command. Type your passphrase only if you started it yourself.` above the passphrase prompt. A command writes the notice line once, before the first passphrase that you type at the terminal. Stendar then discards anything typed before the passphrase prompt appeared. It does the same before every later passphrase prompt at a marked terminal, including `Confirm login passphrase: ` and `Confirm unlock passphrase: `.
 
@@ -281,7 +281,9 @@ stendar doctor
 stendar doctor --secret-fd <fd>
 ```
 
-`stendar doctor` reports each part of the installation that can stop work. It runs host checks that need no daemon, including the daemon's run state. When the daemon answers, it logs in as the enrolled human and adds the daemon's parts. The login passphrase comes from the terminal prompt. A login passphrase on `--secret-fd <fd>` or standard input needs `--automation`, as [Automation](#automation) describes. Doctor sends nothing anywhere, changes no product state apart from what every login writes, and never applies a fix.
+`stendar doctor` reports each part of the installation that can stop work. It runs host checks that need no daemon, including the daemon's run state. When the daemon answers, it logs in as the enrolled human and adds the daemon's parts. The login passphrase comes from the terminal prompt. A login passphrase on `--secret-fd <fd>` or standard input needs `--automation`, as [Automation](#automation) describes.
+
+When the relay is on, doctor also [fetches the phone page files from the relay](/guides/troubleshooting/#phone-page). Doctor keeps the report on your machine. The login records its usual state, such as the login throttle. Doctor applies no fixes.
 
 Stdout carries the report as one JSON line, `{"kind":"doctor","parts":[...]}`. Each part has its `kind`, `state`, typed `cause`, and `needsAction`, and a part with a next step carries one `step`. A part can also carry `subjectId`, `subjectLabel`, `count`, and `ageSeconds`. Stderr carries one `<kind> <cause>: <step>` line for each part that needs action, without the step when the part has none, then `Review this report before you send it to anyone.` A report longer than 4,000 characters adds a line that suggests email to support@stendar.com instead of the contact form.
 

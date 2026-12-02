@@ -1,0 +1,12 @@
+:root {
+  --sl-sidebar-width: 17rem;
+  --sl-color-accent-low: #10353e;
+  --sl-color-accent: #087b89;
+  --sl-color-accent-high: #a0f0f5;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #d3f4f6;
+  --sl-color-accent: #087480;
+  --sl-color-accent-high: #064a53;
+}

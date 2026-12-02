@@ -1,6 +1,6 @@
 # @stendar/mcp
 
-`@stendar/mcp` is Stendar's MCP server. An AI client on the same machine starts the `stendar-mcp-stdio` binary. An agent that runs elsewhere reaches the `stendar-mcp-http` binary through a tunnel the user runs. Either way, the server reaches the local daemon through the client protocol with the agent's own credential. Local-runtime stays the only authority that approves, executes, and writes audit. The server holds no durable state.
+`@stendar/mcp` is Stendar's MCP server. An AI client on the same machine starts the `stendar-mcp-stdio` binary. An agent that runs elsewhere reaches the `stendar-mcp-http` binary through a tunnel the user runs. Both servers call the local daemon with the agent's own credential. The daemon evaluates policy, records approval decisions, and executes orders that policy, a standing authorization, or a human decision authorizes. The daemon owns the audit log. The MCP server holds no durable state.
 
 The source lives at `ai/mcp`. The package is `private: true` at version `0.0.0`.
 
@@ -64,17 +64,17 @@ A replaced file takes effect on the next call. `stendar mcp setup <client>` issu
 
 ## Tools
 
-| Tool                                | What it does                                                                                                                                                                                                               |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `stendar_capabilities`              | Reports the protocol major, `catalogRevision`, `maximumWaitMs`, the agent's principal, each tool's availability, and the capability family statuses. Creates no state.                                                     |
-| `stendar_query`                     | Runs any read operation the agent can see, named by its operation ID as `kind`, with `arguments`. It can first wait for one durable record to change, or check a lost call by its `idempotencyKey`. Creates no state.      |
-| `stendar_exchange_plan`             | Calls `exchange.plan` with the agent's input and returns an inert plan with its `planId`, `planDigest`, preview, and policy expectation. Moves no money.                                                                   |
-| `stendar_plan_propose`              | Calls `action.propose` with a stored plan's `planId` and `planDigest` and the agent's `idempotencyKey`. The action may execute at once inside a standing authorization.                                                    |
-| `stendar_control_request_create`    | Calls `authority.control-change.create` with the agent's `proposal`, such as a standing authorization or a policy change, and its `idempotencyKey`. Creates an inert request that grants nothing until a human accepts it. |
-| `stendar_connection_request_create` | Calls `connections.enrollment-request.create` with a connector, a rail, and the agent's `idempotencyKey`. Creates an inert enrollment request that holds no secret and grants nothing. A human enters the key in the CLI.  |
-| `stendar_action_cancel`             | Calls `action.cancel` with an `actionId` and the agent's `idempotencyKey`. Requests cancellation of any visible action that has not ended, including one that waits for approval.                                          |
-| `stendar_emergency_stop`            | Calls `authority.emergency.stop` with a `scope` and the agent's `idempotencyKey`. Stops new and unstarted financial work at a scope the agent may stop, such as its own self scope.                                        |
-| `stendar_approval_card_answer`      | App-only. Relays Approve or Reject from the approval card app to `authority.proposal-card.answer`. An agent never calls it, and `stendar_capabilities` omits it.                                                           |
+| Tool                                | What it does                                                                                                                                                                                                                         |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `stendar_capabilities`              | Reports the protocol major, `catalogRevision`, `maximumWaitMs`, the agent's principal, each tool's availability, and the capability family statuses. Creates no state.                                                               |
+| `stendar_query`                     | Runs any read operation the agent can see, named by its operation ID as `kind`, with `arguments`. It can first wait for one durable record to change, or check a lost call by its `idempotencyKey`. Creates no state.                |
+| `stendar_exchange_plan`             | Calls `exchange.plan` with the agent's input and returns an inert plan with its `planId`, `planDigest`, preview, and policy expectation. Moves no money.                                                                             |
+| `stendar_plan_propose`              | Calls `action.propose` with a stored plan's `planId` and `planDigest` and the agent's `idempotencyKey`. The action may execute at once if policy allows it or a standing authorization covers it. Live trading controls still apply. |
+| `stendar_control_request_create`    | Calls `authority.control-change.create` with the agent's `proposal`, such as a standing authorization or a policy change, and its `idempotencyKey`. Creates an inert request that grants nothing until a human accepts it.           |
+| `stendar_connection_request_create` | Calls `connections.enrollment-request.create` with a connector, a rail, and the agent's `idempotencyKey`. Creates an inert enrollment request that holds no secret and grants nothing. A human enters the key in the CLI.            |
+| `stendar_action_cancel`             | Calls `action.cancel` with an `actionId` and the agent's `idempotencyKey`. Requests cancellation of any visible action that has not ended, including one that waits for approval.                                                    |
+| `stendar_emergency_stop`            | Calls `authority.emergency.stop` with a `scope` and the agent's `idempotencyKey`. Stops new and unstarted financial work at a scope the agent may stop, such as its own self scope.                                                  |
+| `stendar_approval_card_answer`      | App-only visibility. Relays the approval card's Approve or Reject answer to `authority.proposal-card.answer`. The daemon checks the credential and the decision binding. `stendar_capabilities` omits the tool.                      |
 
 Each result carries the envelope in `structuredContent` and compact JSON in its text.
 
@@ -186,6 +186,8 @@ The binary does not read a `.env` file. It reads `STENDAR_LOCAL_RUNTIME_CONFIG_D
 ## Safety
 
 stdout carries only MCP protocol traffic. Diagnostics go to stderr through the shared redacting logger. No result or diagnostic contains the credential secret, the file contents, or the credential name. The server registers no prompts, sampling, or Tasks. Its only resource is the approval card app and its only elicitation is the form card above, and no other MCP input counts as approval.
+
+The daemon records a valid card answer as the assigned human's decision. App-only visibility controls how the host exposes the tool. The daemon cannot verify who pressed a button in the client. Give `actions:approve-on-card` only to credentials for clients whose card answers you trust. [What an approval card trusts](https://docs.stendar.com/guides/financial-controls/#approve-on-a-card-in-your-agents-app) explains the boundary.
 
 ## Public boundary
 

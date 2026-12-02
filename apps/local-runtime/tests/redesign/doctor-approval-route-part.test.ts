@@ -119,7 +119,7 @@ describe('the off-host approval route doctor part', () => {
         state: 'none',
         needsAction: true,
         step: matching.stringContaining(
-          'No off-host approval route: a proposal outside your standing authorizations waits until it expires.',
+          'No off-host approval route. Decide waiting proposals at the terminal before they expire.',
         ),
       }),
     ]);

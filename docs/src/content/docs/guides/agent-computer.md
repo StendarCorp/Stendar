@@ -5,24 +5,24 @@ sidebar:
   order: 5
 ---
 
-Some agents work on a computer of their own, such as Grok Bot's cloud computer. You can install Stendar there with the agent's own computer profile. The agent then shares Stendar's OS account and may have sudo, so Stendar cannot keep its files away from that agent. This guide uses Grok Bot as the example. It says what the profile protects, how to approve and unlock, and what the computer's pauses, updates and resets do to Stendar. [An AI agent's own computer](/getting-started/installation/#an-ai-agents-own-computer) in Installation lists everything the profile changes.
+Use the agent-computer profile when you install Stendar on a computer an AI agent controls, such as Grok Bot's cloud computer. The agent shares Stendar's operating system account and can read or change its files. The computer's provider has access too. [Installation](/getting-started/installation/#an-ai-agents-own-computer) lists the defaults this profile changes.
 
-If you would rather keep the exchange key off the agent's computer, run Stendar on a computer you control and let the agent reach it, as [Remote agents](/guides/remote-agents/#worked-example-grok-bot) explains.
+To keep the Coinbase key on a computer you control and still connect Grok Bot, follow the [remote agent setup](/guides/remote-agents/#worked-example-grok-bot).
 
 ## What the profile protects
 
-`stendar setup --profile agent-computer` shows these four statements, and `stendar doctor` repeats them in short form:
+Setup and `stendar doctor` describe the risks of sharing the agent's computer. The protections depend on your policy and on who controls the machine.
 
-- An over-eager agent, one that makes mistakes or follows a steered prompt, is still held to your standing authorization limits. Proposals above them wait for your approval, and the audit log records what happened.
+- With the default policy, an eligible proposal waits for you unless a standing authorization covers it. If you change policy to allow an order directly, that order can run within your live trading limits. Stendar records the decision.
 - A hostile agent, one that follows injected instructions and knows Stendar, is not stopped. It shares this OS account and may have sudo. It can read and rewrite `product.sqlite`, including your standing authorizations, the audit log and this profile setting, read every agent credential, run any `stendar` command, and replace the launcher to catch a passphrase.
 - The provider that runs this computer can read everything on it.
-- The only hard limit is at the venue. A trade-only Coinbase key that cannot transfer, on a portfolio that holds only what you accept losing, caps the loss. Nothing on this computer can raise that cap.
+- Coinbase enforces the key's permissions and portfolio restriction. Use a key with view and trade permissions on a dedicated portfolio, with transfer permission off.
 
 On Grok Bot's computer, the agent runs as the OS account `box` with passwordless sudo, as Grok Bot reported from its own computer.
 
-## Start with the exchange key
+## Start with the Coinbase key
 
-Connect a Coinbase key that can view and trade but not transfer, restricted to a portfolio of its own that holds only what you accept losing. [Start with a portfolio for Stendar](/guides/coinbase/#start-with-a-portfolio-for-stendar) gives the steps. Create the key on a computer you control.
+On a computer you control, [create a dedicated Coinbase portfolio and API key](/guides/coinbase/#start-with-a-portfolio-for-stendar). Give the key view and trade permissions, with transfer permission off. Fund the portfolio with only what you are willing to lose. Keep the key for the connection step after setup.
 
 Never sign in to Coinbase in the agent computer's browser. The agent can use that browser, and a signed-in session lets it create a key of its own with any permission. `stendar connections add coinbase` repeats this advice on this profile.
 
@@ -34,18 +34,25 @@ A matching digest shows that the file arrived unchanged. It does not prove that 
 
 ## Install and set up
 
-Unpack the release in your home directory and keep the unpacked directory there:
+Put the checked tarball in your home directory on the agent's computer. Unpack it there, replacing `<version>` with the version in its filename. Keep the unpacked directory for repairs.
 
 ```sh
 cd ~
 tar -xzf stendar-<version>-linux-x64.tar.gz
 ./stendar-<version>/bin/stendar install
+```
+
+[Add `~/.local/bin` to PATH](/getting-started/#3-add-localbin-to-path) if the installer asks you to. While you control the computer, run setup and follow the prompts for the unlock and login passphrases.
+
+```sh
 stendar setup --profile agent-computer
 ```
 
+Setup starts the daemon. Run `stendar daemon status` and check for `"runState":"running"`. Then [connect the Coinbase key](/guides/coinbase/) from the terminal while you control the computer.
+
 Grok Bot reported that an update brings back `/workspace` without folders named `node_modules`, `dist` or `build`, among others, and the release keeps its code in `node_modules` folders. Your home directory comes back with them, so an unpacked release kept there stays whole, and you can run `stendar install` from it again later.
 
-Setup records the state directory `~/stendar/state`, because Grok Bot's updates drop `~/.local/state`. It offers no stored unlock, so you type the unlock passphrase at each start.
+On a fresh install, setup records `~/stendar/state` because Grok Bot's updates omit `~/.local/state`. Enter the unlock passphrase at each daemon start.
 
 ## Connect the agent
 
@@ -55,7 +62,7 @@ Grok Bot's MCP client names itself Cursor when it connects, so set it up as Curs
 stendar mcp setup cursor --name grok-bot
 ```
 
-It asks for the login passphrase, writes the credential `grok-bot`, and prints an `mcpServers` entry that starts `~/.local/bin/stendar-mcp-stdio --credential grok-bot` by its absolute path. Add that entry to Grok Bot's MCP servers. Ignore the `~/.cursor/mcp.json` path and the install link that setup also prints.
+The command asks for the login passphrase and prints an `mcpServers` entry. In the Grok Bot desktop app, open **Connect apps**, choose **Add a custom connector**, and select **Command**. Copy the absolute path to `stendar-mcp-stdio` from the printed entry into **Command**. Add `--credential` and `grok-bot` as separate arguments. Choose **Add plugin**. The `~/.cursor/mcp.json` path and install link in the output are for Cursor. [Grok Bot connector setup](https://docs.grok.com/grok-bot/computer-and-apps#connect-an-app) describes both connector types.
 
 On November 27, 2026, a script on Grok Bot's computer started the installed `stendar-mcp-stdio` and asked it for its tools. It listed the eight tools in [Use the eight tools](/guides/mcp/#use-the-eight-tools) and `stendar_approval_card_answer`, the tool that only an approval card app calls. Nobody has yet added Stendar as a connector in Grok Bot or called a tool through it.
 
@@ -65,9 +72,9 @@ On this profile Stendar asks for no approval card, because the credential lacks 
 
 Type the unlock passphrase and the login passphrase only while you control the computer, such as during Grok Bot's Take control. Ask the agent for a sensitive handoff first. Grok Bot reported that it receives no keystrokes during Take control, but that it can take a screenshot when it chooses. Nothing technical stops that screenshot. The agent's own rules do.
 
-`stendar daemon start` asks for the unlock passphrase. `stendar proposals decide --approve` and `stendar proposals review` ask for the login passphrase, after a warning that an agent sharing the account could have replaced the launcher. Without `--automation`, each one refuses a piped passphrase.
+Enter the unlock passphrase when `stendar daemon start` asks for it. To approve one proposal, use `stendar proposals decide <actionId> --approve`. Use `stendar proposals review` to review waiting proposals. Both commands ask for the login passphrase after warning that an agent on the account could have replaced the launcher. All three commands require `--automation` for a piped passphrase.
 
-A proposal outside your standing authorizations waits for your approval. Without one it expires.
+When your policy requires approval and no standing authorization covers a proposal, it waits for your decision until it expires.
 
 ## Approve in Telegram
 
@@ -114,7 +121,7 @@ Grok Bot found no separate Recover action. Its documentation names Update as the
 
 ### Reset
 
-Reset Bot's Computer restores the computer from its last saved snapshot, and Grok Bot's documentation says it can lose recent work. Which paths it keeps has not been checked yet. Treat a reset as one that can erase Stendar's data, and follow [Before an update or a reset](#before-an-update-or-a-reset) first. When the state is gone after a reset, run `stendar install --set-aside-old-data` as [Move to a new alpha build](/getting-started/installation/#move-to-a-new-alpha-build) does. With no database in the state, it moves the config directory aside, whichever build set it up. Then set Stendar up again with `stendar setup --profile agent-computer`, because the profile record moved with the config.
+Reset Bot's Computer restores the computer from its last saved snapshot, and Grok Bot's documentation says it can lose recent work. Which paths it keeps has not been checked yet. Treat a reset as one that can erase Stendar's data, and follow [Before an update or a reset](#before-an-update-or-a-reset) first. When the state is gone after a reset, run `stendar install --set-aside-old-data` as [Move to a new beta build](/getting-started/installation/#move-to-a-new-beta-build) does. With no database in the state, it moves the config directory aside, whichever build set it up. Then set Stendar up again with `stendar setup --profile agent-computer`, because the profile record moved with the config.
 
 ## Repair the install
 
@@ -127,7 +134,7 @@ stendar daemon start
 
 `stendar install` reports `repaired`. It copies the release back, links the launchers again, keeps every file in the state and config directories, and asks no question. It prints both directories and says to run `stendar daemon start`, or to restart the daemon when it is still running.
 
-When setup starts on a state directory that holds no database yet, it records its build in `setup-release.json` in the config directory. `stendar install` refuses to repair with any other build, because the alpha's stored formats can change between builds. It also refuses when that record is missing or unreadable, or names another state directory, since it cannot tell which build the state belongs to. When the state directory holds no database but the record names another build or cannot be read, `stendar install` refuses too. To change builds, follow [Move to a new alpha build](/getting-started/installation/#move-to-a-new-alpha-build). `stendar install --set-aside-old-data` moves `~/stendar/state` and the config directory aside together, and then says to run `stendar setup --profile agent-computer`.
+When setup starts on a state directory that holds no database yet, it records its build in `setup-release.json` in the config directory. `stendar install` refuses to repair with any other build, because the beta's stored formats can change between builds. It also refuses when that record is missing or unreadable, or names another state directory, since it cannot tell which build the state belongs to. When the state directory holds no database but the record names another build or cannot be read, `stendar install` refuses too. To change builds, follow [Move to a new beta build](/getting-started/installation/#move-to-a-new-beta-build). `stendar install --set-aside-old-data` moves `~/stendar/state` and the config directory aside together, and then says to run `stendar setup --profile agent-computer`.
 
 ## Export the audit log
 
