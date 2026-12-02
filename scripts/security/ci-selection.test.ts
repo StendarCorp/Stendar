@@ -96,7 +96,7 @@ describe('CI selection preserves checks for shared inputs', () => {
     ['scripts/ci/modules.json', ['@stendar/verification-venue', 'local-runtime']],
     ['scripts/ci/registration-inventory.ts', ['@stendar/verification-venue', 'local-runtime']],
     ['scripts/ci/select-scope.ts', ['local-runtime']],
-    ['scripts/security/ioc-rules.ts', ['local-runtime']],
+    ['scripts/security/ioc-rules.ts', ['@stendar/verification-venue', 'local-runtime']],
     ['scripts/security/fixtures/tests/helper.mjs', []],
   ])('adds the packages that read or scan %s', (file, readers) => {
     expect(pullRequest([file])).toEqual({

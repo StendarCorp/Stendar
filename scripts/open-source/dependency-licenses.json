@@ -452,14 +452,14 @@
   "@mdx-js/mdx@3.1.1": {
     "license": "MIT"
   },
-  "@modelcontextprotocol/client@2.0.0": {
-    "license": "MIT"
+  "@modelcontextprotocol/client@2.3.0": {
+    "license": "Apache-2.0"
   },
-  "@modelcontextprotocol/core@2.0.0": {
-    "license": "MIT"
+  "@modelcontextprotocol/core@2.3.0": {
+    "license": "Apache-2.0"
   },
-  "@modelcontextprotocol/server@2.0.0": {
-    "license": "MIT"
+  "@modelcontextprotocol/server@2.3.0": {
+    "license": "Apache-2.0"
   },
   "@msgpackr-extract/msgpackr-extract-darwin-arm64@3.0.4": {
     "license": "MIT",
@@ -1173,7 +1173,7 @@
   "jose@6.2.3": {
     "license": "MIT"
   },
-  "js-yaml@4.3.1": {
+  "js-yaml@4.3.2": {
     "license": "MIT"
   },
   "jsonc-parser@3.3.1": {
@@ -1724,13 +1724,10 @@
   "sitemap@10.0.0": {
     "license": "MIT"
   },
-  "smol-toml@1.6.1": {
-    "license": "BSD-3-Clause"
-  },
   "smol-toml@1.9.1": {
     "license": "BSD-3-Clause"
   },
-  "source-map-js@1.2.1": {
+  "source-map-js@1.2.2": {
     "license": "BSD-3-Clause"
   },
   "source-map-support@0.5.21": {
