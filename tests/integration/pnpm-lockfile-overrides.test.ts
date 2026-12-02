@@ -45,17 +45,71 @@ function validRange(range: string): string | null {
   return typeof result === 'string' ? result : null;
 }
 
-function admitsPrereleaseSuccessor(boundary: string, comparators: readonly string[]): boolean {
-  return comparators.every((comparator) => {
-    if (comparator === '*') return true;
-    const limit = comparator.replace(/^[<>=]+/, '');
-    const order = callSemver('compare', [boundary, limit]);
-    if (typeof order !== 'number') throw new Error('semver.compare did not return a number');
-    return (comparator.startsWith('>') && order >= 0) || (comparator.startsWith('<') && order < 0);
-  });
+function firstIntegerWhere(upper: bigint, matches: (value: number) => boolean): bigint {
+  let lower = 0n;
+  while (lower < upper) {
+    const middle = (lower + upper) / 2n;
+    if (matches(Number(middle))) upper = middle;
+    else lower = middle + 1n;
+  }
+  return lower;
 }
 
-function comparatorBoundaryVersions(comparator: string, comparators: readonly string[]): string[] {
+const prereleaseIdentifierCharacters =
+  '-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+
+function nextPrereleaseIdentifier(identifier: string, width: number): string | undefined {
+  if (/^\d+$/u.test(identifier)) {
+    const upper = 10n ** BigInt(width) - 1n;
+    const value = Number(identifier);
+    return Number(upper) > value ? String(firstIntegerWhere(upper, (next) => next > value)) : '-';
+  }
+  if (identifier.length < width) return `${identifier}-`;
+
+  for (let index = identifier.length - 1; index >= 0; index--) {
+    const charactersAfter = prereleaseIdentifierCharacters.slice(
+      prereleaseIdentifierCharacters.indexOf(identifier.charAt(index)) + 1,
+    );
+    for (const character of charactersAfter) {
+      const candidate = `${identifier.slice(0, index)}${character}`;
+      if (/\D/u.test(candidate)) return candidate;
+      if (candidate.length < width) return `${candidate}-`;
+    }
+  }
+  return undefined;
+}
+
+function nextPrereleaseVersion(boundary: string, release: string): string | undefined {
+  const appended = `${boundary}.0`;
+  if (valid(appended) !== null) return appended;
+
+  const maxLength = boundary.length + Number(valid(`${boundary}-`) !== null);
+  const identifiers = boundary
+    .slice(release.length + 1)
+    .split('.')
+    .map((identifier) => {
+      const value = Number(identifier);
+      return /^\d+$/u.test(identifier) && !Number.isSafeInteger(value)
+        ? String(firstIntegerWhere(BigInt(identifier), (candidate) => candidate >= value))
+        : identifier;
+    });
+  const shortest = `${release}-${identifiers.join('.')}.0`;
+  if (valid(shortest) !== null) return shortest;
+
+  for (
+    let identifier = identifiers.pop();
+    identifier !== undefined;
+    identifier = identifiers.pop()
+  ) {
+    const prefix =
+      identifiers.length === 0 ? `${release}-` : `${release}-${identifiers.join('.')}.`;
+    const next = nextPrereleaseIdentifier(identifier, maxLength - prefix.length);
+    if (next !== undefined) return `${prefix}${next}`;
+  }
+  return undefined;
+}
+
+function comparatorBoundaryVersions(comparator: string): string[] {
   const boundary = comparator.replace(/^[<>=]+/, '');
   const release = boundary.replace(/-.*$/s, '');
   if (release === '*') return [];
@@ -66,10 +120,8 @@ function comparatorBoundaryVersions(comparator: string, comparators: readonly st
   const versions = typeof nextRelease === 'string' ? [release, nextRelease] : [release];
   if (boundary !== release) {
     versions.push(`${release}-0`, boundary);
-    const successor = `${boundary}.0`;
-    if (valid(successor) !== null || admitsPrereleaseSuccessor(boundary, comparators)) {
-      versions.push(successor);
-    }
+    const successor = nextPrereleaseVersion(boundary, release);
+    if (successor !== undefined) versions.push(successor);
   }
   return versions;
 }
@@ -80,10 +132,9 @@ function isSubrange(range: unknown, floor: string): boolean {
   const allowed = validRange(floor);
   if (declaration === null || allowed === null) return false;
 
-  const boundaryVersions = `${declaration}||${allowed}`.split('||').flatMap((branch) => {
-    const comparators = branch.trim().split(/\s+/);
-    return comparators.flatMap((comparator) => comparatorBoundaryVersions(comparator, comparators));
-  });
+  const boundaryVersions = `${declaration}||${allowed}`
+    .split(/[\s|]+/u)
+    .flatMap(comparatorBoundaryVersions);
   const versions = new Set(['0.0.0', ...boundaryVersions]);
   return [...versions].every(
     (version) =>
@@ -480,6 +531,11 @@ describe('integration: pnpm lockfile overrides', () => {
       ['sharp', `>0.35.4-${'a'.repeat(249)} >=0.35.5`],
       ['sharp', `>0.35.4-${'a'.repeat(249)} 0.35.5`],
       ['sharp', `^0.35.5 <0.37.0-${'a'.repeat(249)}`],
+      ['sharp', `>0.35.4-${'z'.repeat(249)} <0.35.4 || ^0.35.5`],
+      ['sharp', `>0.35.5-${'z'.repeat(249)} <=0.35.5`],
+      ['sharp', `>0.35.5-${'a'.repeat(248)} <0.35.5-${'a'.repeat(248)}- || ^0.35.5`],
+      ['sharp', `>0.35.5-aa.${'z'.repeat(246)} <0.35.5-aa- || ^0.35.5`],
+      ['sharp', `>0.35.5-${'9'.repeat(249)} <0.35.5-- || ^0.35.5`],
     ])('accepts %s at %s when every matching version is patched', (name, range) => {
       const declarations = [{ location: `package.json dependencies.${name}`, name, range }];
 
@@ -492,6 +548,7 @@ describe('integration: pnpm lockfile overrides', () => {
       ['sharp', 'npm:^0.34.5', '>=0.35.5'],
       ['astro', '>7.4.6 <7.4.7-beta.1', '>=7.4.7'],
       ['vite', '>=7.3.7 <8.1.7', '^7.3.7 || ~8.1.6 || ~8.2.4 || >=8.3.3'],
+      ['sharp', `>0.35.5-${'1'.repeat(249)} <0.35.5--`, '>=0.35.5'],
     ])('rejects %s at %s when a matching version is outside the floor', (name, range, floor) => {
       const location = `package.json dependencies.${name}`;
       const declarations = [{ location, name, range }];
