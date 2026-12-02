@@ -85,6 +85,9 @@ const overrides = stringMap(workspace.overrides);
 const manifest: unknown = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8'));
 
 const securityFloors: [string, string][] = [
+  ['@modelcontextprotocol/client', '>=2.3.0'],
+  ['@modelcontextprotocol/core', '>=2.3.0'],
+  ['@modelcontextprotocol/server', '>=2.3.0'],
   ['axios', '>=1.18.1'],
   ['astro', '>=7.4.7'],
   ['devalue', '>=5.9.3'],
