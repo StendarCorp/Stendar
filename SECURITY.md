@@ -195,8 +195,6 @@ The Coinbase key you connect and the portfolio it is restricted to bound the los
 
 Never give the login passphrase, the unlock passphrase, or a key to an agent. Use different login and unlock passphrases. When an agent asks for one, run the command yourself in a terminal you opened.
 
-<a name="accepted-alpha-risks"></a>
-
 ### Accepted beta risks
 
 Stendar accepts these risks for the beta:
