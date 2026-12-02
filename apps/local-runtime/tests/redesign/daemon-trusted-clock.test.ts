@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Cause, Deferred, Effect, Exit, Fiber } from 'effect';
+import { Cause, Deferred, Effect, Exit, Fiber, type Scope } from 'effect';
 import { describe, expect, it } from 'vitest';
 import {
   makeOperationDispatcher,
@@ -20,14 +20,14 @@ import { acquireHumanSessions } from '@stendar/control/identity/sessions/assembl
 import { acquireAuthenticationAdmissionController } from '@stendar/control/identity/throttle/assembly';
 import {
   LIFECYCLE_CAPABILITY_ACTIVATION,
-  observeTrustedTime,
+  readTrustedTime,
   TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS,
 } from '@stendar/control/lifecycle';
 import {
   LIFECYCLE_PERSISTENCE_DEFINITIONS,
   makeLifecycleStatusOperation,
   readTrustedClockDiscontinuityCount,
-  writeTrustedClockCheckpoint,
+  refreshTrustedTimeOnContext,
 } from '@stendar/control/lifecycle/assembly';
 import {
   isObservedTrustedClockCheckpoint,
@@ -35,7 +35,6 @@ import {
   ResourceUnavailable,
   StorageTransactionError,
   type TransactionContext,
-  type TrustedClockCheckpoint,
 } from '@stendar/control/resources';
 import {
   createDaemonTrustedClocks,
@@ -47,6 +46,7 @@ import {
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
 import { systemClockReadings, type ClockReadings } from '../../src/adapters/trusted-clock.js';
+import { operationPause } from '../fixtures/redesign/operation-pause.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const statusPrincipal = VerifiedPrincipalContextSchema.parse({
@@ -60,43 +60,6 @@ const statusPrincipal = VerifiedPrincipalContextSchema.parse({
   workspaceId: 'workspace_01',
   scopes: [],
 });
-
-const failingCheckpointDatabase = () => {
-  let writes = 0;
-  const database = {
-    read: () =>
-      Effect.fail(
-        new StorageTransactionError({
-          kind: 'operation-failed',
-          cause: 'checkpoint read failed',
-        }),
-      ),
-    write: () => {
-      writes += 1;
-      return Effect.fail(
-        new StorageTransactionError({
-          kind: 'operation-failed',
-          cause: 'checkpoint write failed',
-        }),
-      );
-    },
-    readTransaction: () => ({
-      queryRows: () => [],
-      queryValue: () => undefined,
-    }),
-    writeTransaction: () => ({
-      queryRows: () => [],
-      queryValue: () => undefined,
-      execute: () => {
-        writes += 1;
-      },
-    }),
-  };
-  return {
-    database,
-    writes: () => writes,
-  };
-};
 
 describe('daemon trusted clock', () => {
   it('gives every daemon clock the monotonic epoch that its clock readings name', async () => {
@@ -140,30 +103,40 @@ describe('daemon trusted clock', () => {
   });
 
   it('does not persist the synthetic uncertain checkpoint from a failed checkpoint read', async () => {
-    const checkpoint = failingCheckpointDatabase();
-    const clocks = createDaemonTrustedClocks({ current: checkpoint.database });
-    const stored = await Effect.runPromise(Effect.exit(clocks.stored.readCheckpoint()));
-    const disclosed = await Effect.runPromise(Effect.exit(clocks.disclosed.readCheckpoint()));
-    if (Exit.isSuccess(stored) || Exit.isFailure(disclosed) || disclosed.value === null) {
-      throw new Error(
-        'a failed checkpoint read did not stay stored-failed and disclosed-uncertain',
+    await withCheckpointDatabase(async (database) => {
+      const { readings } = controlledReadings();
+      const clock = database.clocksAt(readings);
+      await Effect.runPromise(clock.refresh());
+      const before = await Effect.runPromise(clock.stored.readCheckpoint());
+      let checkpointWriteAttempts = 0;
+      const unavailable = database.clocksAt(readings, {
+        checkpointReadFailure: new StorageTransactionError({ kind: 'operation-failed' }),
+        onCheckpointWrite: () => {
+          checkpointWriteAttempts += 1;
+        },
+      });
+
+      const stored = await Effect.runPromise(Effect.exit(unavailable.stored.readCheckpoint()));
+      const disclosed = await Effect.runPromise(unavailable.disclosed.readCheckpoint());
+      expect(Exit.isFailure(stored) && Cause.squash(stored.cause)).toBeInstanceOf(
+        ResourceUnavailable,
       );
-    }
-    expect(Cause.squash(stored.cause)).toBeInstanceOf(ResourceUnavailable);
-    expect(disclosed.value).toMatchObject({
-      wallClockMilliseconds: 0,
-      monotonicMilliseconds: 0,
-      status: 'clock_uncertain',
-      lastTrustedWallClockMilliseconds: 0,
+      if (disclosed === null) throw new Error('missing synthetic checkpoint');
+      expect(disclosed).toMatchObject({
+        wallClockMilliseconds: 0,
+        monotonicMilliseconds: 0,
+        status: 'clock_uncertain',
+        lastTrustedWallClockMilliseconds: 0,
+      });
+      expect(isObservedTrustedClockCheckpoint(disclosed)).toBe(false);
+      const observed = await recordObservation(unavailable);
+      expect(Exit.isFailure(observed) && Cause.squash(observed.cause)).toBeInstanceOf(
+        ResourceUnavailable,
+      );
+      expect(checkpointWriteAttempts).toBe(0);
+      expect(await Effect.runPromise(clock.stored.readCheckpoint())).toEqual(before);
+      expect(await database.discontinuityCount()).toBe(0);
     });
-    expect(isObservedTrustedClockCheckpoint(disclosed.value)).toBe(false);
-    const observed = await Effect.runPromise(
-      Effect.exit(observeLifecycleTime({ clock: clocks.stored })),
-    );
-    if (Exit.isSuccess(observed)) {
-      throw new Error('the synthetic checkpoint was accepted for persistence');
-    }
-    expect(checkpoint.writes()).toBe(0);
   });
 
   it('finishes a session write that samples the disclosed clock on the open transaction', async () => {
@@ -199,15 +172,16 @@ describe('daemon trusted clock', () => {
                 for (const definition of LIFECYCLE_PERSISTENCE_DEFINITIONS) {
                   access.execute(context, definition.createStatement);
                 }
-                writeTrustedClockCheckpoint(context, {
-                  access,
-                  checkpoint: observeTrustedTime({
-                    previous: null,
-                    wallClockMilliseconds: Date.now(),
-                    monotonicMilliseconds: 1,
-                    monotonicEpoch: monotonicEpoch('epoch-reentry'),
-                  }).checkpoint,
-                });
+              }),
+            );
+            yield* opened.write((context) =>
+              refreshTrustedTimeOnContext(context, {
+                access,
+                clock: {
+                  wallClockNow: () => Effect.sync(Date.now),
+                  monotonicNow: () => Effect.succeed(1),
+                  monotonicEpoch: () => Effect.succeed(monotonicEpoch('epoch-reentry')),
+                },
               }),
             );
             const sessions = yield* acquireHumanSessions({
@@ -360,11 +334,35 @@ describe('daemon trusted clock', () => {
   });
 });
 
+const holdOperationIn =
+  (scope: Scope.Scope) =>
+  <A, E>(operation: (pause: Effect.Effect<void>) => Effect.Effect<A, E>) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { pause, wait, resume } = operationPause();
+        const pending = yield* Effect.forkIn(operation(pause), scope);
+        yield* wait(pending);
+        return () => Effect.runPromise(Effect.andThen(resume, Fiber.join(pending)));
+      }),
+    );
+
 const withCheckpointDatabase = async <A>(
   use: (database: {
-    readonly clocksAt: (readings: ClockReadings) => ReturnType<typeof createDaemonTrustedClocks>;
+    readonly databasePath: string;
+    readonly clocksAt: (
+      readings: ClockReadings,
+      options?: {
+        readonly beforeOperation?: Effect.Effect<void>;
+        readonly afterSampling?: Effect.Effect<void>;
+        readonly checkpointReadFailure?: StorageTransactionError;
+        readonly onCheckpointWrite?: () => void;
+      },
+    ) => ReturnType<typeof createDaemonTrustedClocks> & {
+      readonly refresh: () => ReturnType<typeof observeLifecycleTime>;
+    };
     readonly discontinuityCount: () => Promise<number | null>;
-    readonly checkpointWallClock: () => Promise<unknown>;
+    readonly checkpointRow: () => Promise<Readonly<Record<string, unknown>> | undefined>;
+    readonly holdOperation: ReturnType<typeof holdOperationIn>;
     readonly execute: (sql: string) => Promise<void>;
   }) => Promise<A>,
 ): Promise<A> => {
@@ -399,24 +397,66 @@ const withCheckpointDatabase = async <A>(
           for (const definition of LIFECYCLE_PERSISTENCE_DEFINITIONS) {
             yield* Effect.promise(() => execute(definition.createStatement));
           }
+          const scope = yield* Effect.scope;
           return yield* Effect.promise(() =>
             use({
-              clocksAt: (readings) => createDaemonTrustedClocks({ current: opened }, readings),
+              databasePath,
+              holdOperation: holdOperationIn(scope),
+              clocksAt: (
+                readings,
+                {
+                  beforeOperation = Effect.void,
+                  afterSampling = Effect.void,
+                  checkpointReadFailure,
+                  onCheckpointWrite,
+                } = {},
+              ) => {
+                const resource: typeof opened = {
+                  ...opened,
+                  read: (operation) => Effect.andThen(beforeOperation, opened.read(operation)),
+                  write: (operation) => Effect.andThen(beforeOperation, opened.write(operation)),
+                  readTransaction: (context) => {
+                    if (checkpointReadFailure !== undefined) throw checkpointReadFailure;
+                    return opened.readTransaction(context);
+                  },
+                };
+                const clocks = createDaemonTrustedClocks({ current: resource }, readings);
+                return {
+                  ...clocks,
+                  refresh: () =>
+                    observeLifecycleTime({
+                      resource,
+                      access: {
+                        queryRows: (context, sql, parameters) =>
+                          resource.readTransaction(context).queryRows(sql, parameters),
+                        execute: (context, sql, parameters) => {
+                          onCheckpointWrite?.();
+                          access.execute(context, sql, parameters);
+                        },
+                      },
+                      clock: {
+                        ...clocks.stored,
+                        monotonicNow: () =>
+                          Effect.tap(clocks.stored.monotonicNow(), () => afterSampling),
+                      },
+                    }),
+                };
+              },
               discontinuityCount: () =>
                 Effect.runPromise(
                   opened.read((context) =>
                     Effect.sync(() => readTrustedClockDiscontinuityCount(context, { access })),
                   ),
                 ),
-              checkpointWallClock: () =>
+              checkpointRow: () =>
                 Effect.runPromise(
                   opened.read((context) =>
                     Effect.sync(
                       () =>
                         access.queryRows(
                           context,
-                          'SELECT wall_clock_milliseconds FROM stendar_lifecycle_trusted_time_checkpoints WHERE singleton = 1',
-                        )[0]?.wall_clock_milliseconds,
+                          'SELECT * FROM stendar_lifecycle_trusted_time_checkpoints WHERE singleton = 1',
+                        )[0],
                     ),
                   ),
                 ),
@@ -450,44 +490,157 @@ const controlledReadings = () => {
   };
 };
 
-type StoredClock = ReturnType<typeof createDaemonTrustedClocks>['stored'];
+const recordObservation = (clock: {
+  readonly refresh: () => ReturnType<typeof observeLifecycleTime>;
+}) => Effect.runPromise(Effect.exit(clock.refresh()));
 
-const recordObservation = (clock: StoredClock) =>
-  Effect.runPromise(Effect.exit(observeLifecycleTime({ clock })));
+const ordinaryTrusted = {
+  status: 'trusted',
+  hostResumed: false,
+  timeDrivenAuthorityTransitionsAllowed: true,
+  sessionsAndChallengesValid: true,
+  uncertainty: null,
+  retryAfterMilliseconds: 0,
+} as const;
 
-const holdRefreshBeforeItsWrite = async (clock: StoredClock) => {
-  const reachedWrite = Deferred.makeUnsafe<void>();
-  const release = Deferred.makeUnsafe<void>();
-  const outcome = recordObservation({
-    ...clock,
-    writeCheckpoint: (checkpoint) =>
-      Deferred.succeed(reachedWrite, undefined).pipe(
-        Effect.andThen(Deferred.await(release)),
-        Effect.andThen(clock.writeCheckpoint(checkpoint)),
-      ),
-  });
-  await Effect.runPromise(Deferred.await(reachedWrite));
-  return {
-    commit: async () => {
-      await Effect.runPromise(Deferred.succeed(release, undefined));
-      return Exit.isSuccess(await outcome);
+const stabilizing = {
+  status: 'clock_uncertain',
+  hostResumed: false,
+  timeDrivenAuthorityTransitionsAllowed: false,
+  sessionsAndChallengesValid: false,
+  uncertainty: 'stabilizing',
+  retryAfterMilliseconds: TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS,
+} as const;
+
+describe('daemon trusted-time sampling', () => {
+  it.each([
+    { operation: 'refresh', persists: true },
+    { operation: 'standalone read', persists: false },
+  ])(
+    'keeps an overlapping $operation trusted when a newer checkpoint commits first',
+    async ({ persists }) => {
+      await withCheckpointDatabase(async (database) => {
+        const time = controlledReadings();
+        const readings = { ...time.readings, monotonicEpoch: 'shared-epoch' };
+        const clock = database.clocksAt(readings);
+        await Effect.runPromise(clock.refresh());
+
+        time.advance(100);
+        const finishFirst = await database.holdOperation((beforeOperation) => {
+          const delayed = database.clocksAt(readings, { beforeOperation });
+          return persists ? delayed.refresh() : readTrustedTime(delayed.stored);
+        });
+        time.advance(100);
+        await Effect.runPromise(clock.refresh());
+        time.advance(100);
+
+        const observation = await finishFirst();
+        expect(observation).toMatchObject({
+          status: 'trusted',
+          checkpoint: { wallClockMilliseconds: controlledStartWall + 300 },
+        });
+        expect(await Effect.runPromise(clock.stored.readCheckpoint())).toMatchObject({
+          status: 'trusted',
+          wallClockMilliseconds: controlledStartWall + (persists ? 300 : 200),
+        });
+        expect(await database.discontinuityCount()).toBe(0);
+      });
     },
-  };
-};
+  );
+
+  it('keeps the standalone read trusted when another connection refreshes after sampling', async () => {
+    await withCheckpointDatabase(async (database) => {
+      const time = controlledReadings();
+      const readings = { ...time.readings, monotonicEpoch: 'shared-epoch' };
+      const reader = database.clocksAt(readings);
+      await Effect.runPromise(reader.refresh());
+
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const writer = yield* openSqliteProductDatabase({
+              databasePath: database.databasePath,
+              busyTimeoutMs: 2_000,
+            });
+            if (writer.kind !== 'healthy') throw new Error('product database is damaged');
+            const { pause, wait, resume } = operationPause();
+            time.advance(100);
+            const pending = yield* Effect.forkScoped(
+              readTrustedTime({
+                ...reader.stored,
+                monotonicNow: () => Effect.tap(reader.stored.monotonicNow(), () => pause),
+              }),
+            );
+            yield* wait(pending);
+            time.advance(100);
+            const refreshed = yield* observeLifecycleTime({
+              resource: writer,
+              access: {
+                queryRows: (context, sql, parameters) =>
+                  writer.readTransaction(context).queryRows(sql, parameters),
+                execute: (context, sql, parameters) =>
+                  writer.writeTransaction(context).execute(sql, parameters),
+              },
+              clock: reader.stored,
+            });
+            yield* resume;
+            const observation = yield* Fiber.join(pending);
+
+            expect(refreshed).toMatchObject({
+              status: 'trusted',
+              checkpoint: { wallClockMilliseconds: controlledStartWall + 200 },
+            });
+            expect(observation).toMatchObject({
+              status: 'trusted',
+              checkpoint: { wallClockMilliseconds: controlledStartWall + 100 },
+            });
+            expect(yield* reader.stored.readCheckpoint()).toEqual(refreshed.checkpoint);
+          }),
+        ),
+      );
+    });
+  });
+
+  it('records uncertainty when monotonic time regresses within the skew tolerance', async () => {
+    await withCheckpointDatabase(async (database) => {
+      const time = controlledReadings();
+      const clock = database.clocksAt(time.readings);
+      await Effect.runPromise(clock.refresh());
+      time.advance(-100);
+      time.shiftWall(200);
+
+      const observation = await Effect.runPromise(clock.refresh());
+
+      expect(observation).toMatchObject({
+        status: 'clock_uncertain',
+        sessionsAndChallengesValid: false,
+        checkpoint: {
+          monotonicMilliseconds: 4_900,
+          wallClockMilliseconds: controlledStartWall + 100,
+          lastTrustedWallClockMilliseconds: controlledStartWall,
+        },
+      });
+      expect(await Effect.runPromise(clock.stored.readCheckpoint())).toEqual(
+        observation.checkpoint,
+      );
+      expect(await database.discontinuityCount()).toBe(1);
+    });
+  });
+});
 
 describe('trusted-time discontinuity count in the daemon checkpoint writes', () => {
   it('counts one trusted-time discontinuity in the checkpoint write that records a host resume, and none in an ordinary checkpoint write', async () => {
     const counts = await withCheckpointDatabase(async (database) => {
       const time = controlledReadings();
-      const { stored } = database.clocksAt(time.readings);
+      const clock = database.clocksAt(time.readings);
       const observed = [await database.discontinuityCount()];
-      await recordObservation(stored);
+      await recordObservation(clock);
       observed.push(await database.discontinuityCount());
       time.advance(10_000);
-      await recordObservation(stored);
+      await recordObservation(clock);
       observed.push(await database.discontinuityCount());
       time.advance(61_000);
-      await recordObservation(stored);
+      await recordObservation(clock);
       observed.push(await database.discontinuityCount());
       return observed;
     });
@@ -498,10 +651,10 @@ describe('trusted-time discontinuity count in the daemon checkpoint writes', () 
   it('counts one trusted-time discontinuity in the checkpoint write that records another monotonic epoch after a restart', async () => {
     const counts = await withCheckpointDatabase(async (database) => {
       const time = controlledReadings();
-      await recordObservation(database.clocksAt(time.readings).stored);
+      await recordObservation(database.clocksAt(time.readings));
       const beforeRestart = await database.discontinuityCount();
       time.advance(10_000);
-      await recordObservation(database.clocksAt(time.readings).stored);
+      await recordObservation(database.clocksAt(time.readings));
       return [beforeRestart, await database.discontinuityCount()];
     });
 
@@ -511,25 +664,25 @@ describe('trusted-time discontinuity count in the daemon checkpoint writes', () 
   it('leaves the discontinuity count and the checkpoint unchanged together when the checkpoint write that records a host resume fails', async () => {
     const result = await withCheckpointDatabase(async (database) => {
       const time = controlledReadings();
-      const { stored } = database.clocksAt(time.readings);
-      await recordObservation(stored);
+      const clock = database.clocksAt(time.readings);
+      await recordObservation(clock);
       time.advance(61_000);
-      await recordObservation(stored);
+      await recordObservation(clock);
       const before = {
         count: await database.discontinuityCount(),
-        wall: await database.checkpointWallClock(),
+        checkpoint: await database.checkpointRow(),
       };
       await database.execute(
         "CREATE TRIGGER fail_checkpoint_write BEFORE UPDATE ON stendar_lifecycle_trusted_time_checkpoints BEGIN SELECT RAISE(ABORT, 'injected storage fault'); END",
       );
       time.advance(61_000);
-      const failed = await recordObservation(stored);
+      const failed = await recordObservation(clock);
       return {
         before,
         failed: Exit.isFailure(failed),
         after: {
           count: await database.discontinuityCount(),
-          wall: await database.checkpointWallClock(),
+          checkpoint: await database.checkpointRow(),
         },
       };
     });
@@ -539,172 +692,182 @@ describe('trusted-time discontinuity count in the daemon checkpoint writes', () 
     expect(result.after).toEqual(result.before);
   });
 
-  it('adds no trusted-time discontinuity and keeps the newer checkpoint when an older overlapping refresh commits after a newer one', async () => {
-    const result = await withCheckpointDatabase(async (database) => {
-      const time = controlledReadings();
-      const { stored } = database.clocksAt(time.readings);
-      await recordObservation(stored);
-      time.advance(10_000);
-      const older = await holdRefreshBeforeItsWrite(stored);
-      time.advance(10_000);
-      await recordObservation(stored);
-      const committed = await older.commit();
-      return {
-        committed,
-        count: await database.discontinuityCount(),
-        wall: await database.checkpointWallClock(),
-      };
-    });
+  it.each([
+    {
+      scenario: 'ordinary progress',
+      elapsedWhileWaiting: 10_000,
+      earlierWallShift: 0,
+      hostResumed: false,
+      count: 0,
+    },
+    {
+      scenario: 'a host resume',
+      elapsedWhileWaiting: 61_000,
+      earlierWallShift: 0,
+      hostResumed: true,
+      count: 1,
+    },
+    {
+      scenario: 'a wall jump that reverted before either refresh sampled',
+      elapsedWhileWaiting: 10_000,
+      earlierWallShift: 5_000,
+      hostResumed: false,
+      count: 0,
+    },
+  ])(
+    'keeps the same trusted checkpoint and discontinuity count when a waiting refresh samples after $scenario',
+    async ({ elapsedWhileWaiting, earlierWallShift, hostResumed, count }) => {
+      await withCheckpointDatabase(async (database) => {
+        const time = controlledReadings();
+        const readings = { ...time.readings, monotonicEpoch: 'shared-epoch' };
+        const clock = database.clocksAt(readings);
+        await Effect.runPromise(clock.refresh());
+        time.advance(10_000);
+        time.shiftWall(earlierWallShift);
+        let earlierCheckpointWrites = 0;
+        const finishEarlier = await database.holdOperation((beforeOperation) =>
+          database
+            .clocksAt(readings, {
+              beforeOperation,
+              onCheckpointWrite: () => {
+                earlierCheckpointWrites += 1;
+              },
+            })
+            .refresh(),
+        );
+        time.shiftWall(-earlierWallShift);
+        time.advance(elapsedWhileWaiting);
 
-    expect(result).toEqual({ committed: true, count: 0, wall: controlledStartWall + 20_000 });
-  });
+        const newer = await Effect.runPromise(clock.refresh());
+        const countAfterNewer = await database.discontinuityCount();
+        const earlier = await finishEarlier();
 
-  it('counts a host resume once when an older overlapping refresh that read the clock before the resume commits after the refresh that recorded it', async () => {
-    const result = await withCheckpointDatabase(async (database) => {
-      const time = controlledReadings();
-      const { stored } = database.clocksAt(time.readings);
-      await recordObservation(stored);
-      time.advance(10_000);
-      const older = await holdRefreshBeforeItsWrite(stored);
-      time.advance(61_000);
-      await recordObservation(stored);
-      const afterResume = await database.discontinuityCount();
-      const committed = await older.commit();
-      return { afterResume, committed, count: await database.discontinuityCount() };
-    });
-
-    expect(result).toEqual({ afterResume: 1, committed: true, count: 1 });
-  });
-
-  it('counts a wall clock jump that only an older overlapping refresh observed when it commits after a newer refresh', async () => {
-    const result = await withCheckpointDatabase(async (database) => {
-      const time = controlledReadings();
-      const { stored } = database.clocksAt(time.readings);
-      await recordObservation(stored);
-      time.advance(10_000);
-      time.shiftWall(5_000);
-      const older = await holdRefreshBeforeItsWrite(stored);
-      time.shiftWall(-5_000);
-      time.advance(10_000);
-      await recordObservation(stored);
-      const beforeOlderCommit = await database.discontinuityCount();
-      const committed = await older.commit();
-      return { beforeOlderCommit, committed, count: await database.discontinuityCount() };
-    });
-
-    expect(result).toEqual({ beforeOlderCommit: 0, committed: true, count: 1 });
-  });
+        const wall = controlledStartWall + 10_000 + elapsedWhileWaiting;
+        const checkpoint = {
+          wallClockMilliseconds: wall,
+          monotonicMilliseconds: 15_000 + elapsedWhileWaiting,
+          monotonicEpoch: 'shared-epoch',
+          status: 'trusted',
+          lastTrustedWallClockMilliseconds: wall,
+        };
+        expect(newer).toEqual({
+          ...ordinaryTrusted,
+          hostResumed,
+          sessionsAndChallengesValid: !hostResumed,
+          checkpoint,
+        });
+        expect(countAfterNewer).toBe(count);
+        expect(earlier).toEqual({ ...ordinaryTrusted, checkpoint });
+        expect(earlierCheckpointWrites).toBe(0);
+        expect(await Effect.runPromise(clock.stored.readCheckpoint())).toEqual(checkpoint);
+        expect(await database.discontinuityCount()).toBe(count);
+      });
+    },
+  );
 });
 
-const staleTrustedRefreshRaces: ReadonlyArray<{
-  readonly race: string;
-  readonly expected: Pick<
-    TrustedClockCheckpoint,
-    'wallClockMilliseconds' | 'monotonicMilliseconds' | 'lastTrustedWallClockMilliseconds'
-  >;
-  readonly arrange: (
-    time: ReturnType<typeof controlledReadings>,
-    stored: StoredClock,
-    restart: () => StoredClock,
-  ) => Promise<Awaited<ReturnType<typeof holdRefreshBeforeItsWrite>>['commit']>;
-}> = [
-  {
-    race: 'an older trusted refresh commits after a newer refresh recorded a lasting wall clock jump',
-    expected: {
-      wallClockMilliseconds: controlledStartWall + 25_000,
-      monotonicMilliseconds: 25_000,
-      lastTrustedWallClockMilliseconds: controlledStartWall + 10_000,
-    },
-    arrange: async (time, stored) => {
-      time.advance(10_000);
-      const older = await holdRefreshBeforeItsWrite(stored);
-      time.shiftWall(5_000);
-      time.advance(10_000);
-      await recordObservation(stored);
-      return older.commit;
-    },
-  },
-  {
-    race: 'an older trusted refresh commits after a newer refresh recorded a wall clock jump that has since reverted',
-    expected: {
-      wallClockMilliseconds: controlledStartWall + 25_000,
-      monotonicMilliseconds: 25_000,
-      lastTrustedWallClockMilliseconds: controlledStartWall + 10_000,
-    },
-    arrange: async (time, stored) => {
-      time.advance(10_000);
-      const older = await holdRefreshBeforeItsWrite(stored);
-      time.shiftWall(5_000);
-      time.advance(10_000);
-      await recordObservation(stored);
-      time.shiftWall(-5_000);
-      return older.commit;
-    },
-  },
-  {
-    race: 'a newer trusted refresh observed against the earlier trusted checkpoint commits after an uncertain refresh it never saw',
-    expected: {
-      wallClockMilliseconds: controlledStartWall + 20_000,
-      monotonicMilliseconds: 25_000,
-      lastTrustedWallClockMilliseconds: controlledStartWall + 20_000,
-    },
-    arrange: async (time, stored) => {
-      time.advance(10_000);
-      time.shiftWall(5_000);
-      const uncertain = await holdRefreshBeforeItsWrite(stored);
-      time.shiftWall(-5_000);
-      time.advance(10_000);
-      const newer = await holdRefreshBeforeItsWrite(stored);
-      await uncertain.commit();
-      return newer.commit;
-    },
-  },
-  {
-    race: 'a later trusted refresh from the earlier monotonic epoch commits after a restarted runtime recorded its new epoch',
-    expected: {
-      wallClockMilliseconds: controlledStartWall + 10_000,
-      monotonicMilliseconds: 15_000,
-      lastTrustedWallClockMilliseconds: controlledStartWall + 20_000,
-    },
-    arrange: async (time, stored, restart) => {
-      time.advance(10_000);
-      const restarted = await holdRefreshBeforeItsWrite(restart());
-      time.advance(10_000);
-      const earlierEpoch = await holdRefreshBeforeItsWrite(stored);
-      await restarted.commit();
-      return earlierEpoch.commit;
-    },
-  },
-];
-
-describe('temporary race regression, removed once the messaging-state formal model covers uncertain-exits-only-by-stability', () => {
-  it.each(staleTrustedRefreshRaces)(
-    'keeps the checkpoint clock_uncertain, moves its anchor only to a later reading in the stored monotonic epoch, raises its high-water mark to the trusted reading and counts one discontinuity when $race',
-    async ({ arrange, expected }) => {
-      const result = await withCheckpointDatabase(async (database) => {
+describe('serialized refreshes that record clock uncertainty', () => {
+  it.each([
+    { scenario: 'a lasting wall jump', wallReversion: 0, expectedWallOffset: 25_000 },
+    { scenario: 'a wall jump that reverts', wallReversion: -5_000, expectedWallOffset: 20_000 },
+  ])(
+    'resamples a waiting refresh after another refresh records $scenario',
+    async ({ wallReversion, expectedWallOffset }) => {
+      await withCheckpointDatabase(async (database) => {
         const time = controlledReadings();
-        const { stored } = database.clocksAt(time.readings);
-        await recordObservation(stored);
-        const commitStale = await arrange(
-          time,
-          stored,
-          () => database.clocksAt(time.readings).stored,
+        const readings = { ...time.readings, monotonicEpoch: 'shared-epoch' };
+        const clock = database.clocksAt(readings);
+        await Effect.runPromise(clock.refresh());
+        time.advance(10_000);
+        const finishEarlier = await database.holdOperation((beforeOperation) =>
+          database.clocksAt(readings, { beforeOperation }).refresh(),
         );
-        const uncertain = await Effect.runPromise(stored.readCheckpoint());
-        const countBefore = await database.discontinuityCount();
-        const committed = await commitStale();
-        return {
-          uncertain,
-          countBefore,
-          committed,
-          after: await Effect.runPromise(stored.readCheckpoint()),
-          count: await database.discontinuityCount(),
-        };
-      });
+        time.shiftWall(5_000);
+        time.advance(10_000);
 
-      expect(result.uncertain).toMatchObject({ status: 'clock_uncertain' });
-      expect(result).toMatchObject({ countBefore: 1, committed: true, count: 2 });
-      expect(result.after).toEqual({ ...result.uncertain, ...expected });
+        const newer = await Effect.runPromise(clock.refresh());
+        const afterJump = {
+          wallClockMilliseconds: controlledStartWall + 25_000,
+          monotonicMilliseconds: 25_000,
+          monotonicEpoch: 'shared-epoch',
+          status: 'clock_uncertain',
+          lastTrustedWallClockMilliseconds: controlledStartWall,
+        };
+        expect(newer).toEqual({ ...stabilizing, checkpoint: afterJump });
+        expect(await Effect.runPromise(clock.stored.readCheckpoint())).toEqual(afterJump);
+        expect(await database.discontinuityCount()).toBe(1);
+
+        time.shiftWall(wallReversion);
+        const earlier = await finishEarlier();
+        const checkpoint = {
+          ...afterJump,
+          wallClockMilliseconds: controlledStartWall + expectedWallOffset,
+        };
+        expect(earlier).toEqual({ ...stabilizing, checkpoint });
+        expect(await Effect.runPromise(clock.stored.readCheckpoint())).toEqual(checkpoint);
+        expect(await database.discontinuityCount()).toBe(2);
+      });
+    },
+  );
+
+  it.each([
+    {
+      scenario: 'a wall jump that then reverts',
+      earlierEpoch: 'initial-epoch',
+      earlierShift: 5_000,
+    },
+    {
+      scenario: 'a restarted clock in a new epoch',
+      earlierEpoch: 'restarted-epoch',
+      earlierShift: 0,
+    },
+  ])(
+    'keeps a later refresh uncertain when its transaction follows $scenario',
+    async ({ earlierEpoch, earlierShift }) => {
+      await withCheckpointDatabase(async (database) => {
+        const time = controlledReadings();
+        const readings = { ...time.readings, monotonicEpoch: 'initial-epoch' };
+        const clock = database.clocksAt(readings);
+        await Effect.runPromise(clock.refresh());
+        time.advance(10_000);
+        time.shiftWall(earlierShift);
+        const finishEarlier = await database.holdOperation((afterSampling) =>
+          database
+            .clocksAt({ ...readings, monotonicEpoch: earlierEpoch }, { afterSampling })
+            .refresh(),
+        );
+        time.shiftWall(-earlierShift);
+        time.advance(10_000);
+        const finishLater = await database.holdOperation((beforeOperation) =>
+          database.clocksAt(readings, { beforeOperation }).refresh(),
+        );
+
+        const earlier = await finishEarlier();
+        const earlierCheckpoint = {
+          wallClockMilliseconds: controlledStartWall + 10_000 + earlierShift,
+          monotonicMilliseconds: 15_000,
+          monotonicEpoch: earlierEpoch,
+          status: 'clock_uncertain',
+          lastTrustedWallClockMilliseconds: controlledStartWall,
+        };
+        expect(earlier).toEqual({ ...stabilizing, checkpoint: earlierCheckpoint });
+        const storedEarlier = await Effect.runPromise(clock.stored.readCheckpoint());
+        const countAfterEarlier = await database.discontinuityCount();
+        const later = await finishLater();
+
+        expect(storedEarlier).toEqual(earlierCheckpoint);
+        expect(countAfterEarlier).toBe(1);
+        const checkpoint = {
+          wallClockMilliseconds: controlledStartWall + 20_000,
+          monotonicMilliseconds: 25_000,
+          monotonicEpoch: 'initial-epoch',
+          status: 'clock_uncertain',
+          lastTrustedWallClockMilliseconds: controlledStartWall,
+        };
+        expect(later).toEqual({ ...stabilizing, checkpoint });
+        expect(await Effect.runPromise(clock.stored.readCheckpoint())).toEqual(checkpoint);
+        expect(await database.discontinuityCount()).toBe(2);
+      });
     },
   );
 });
@@ -713,12 +876,8 @@ const anotherBootId = '00000000-0000-4000-8000-000000000000';
 
 const observeAcrossRestart = (restarted: ClockReadings) =>
   withCheckpointDatabase(async (database) => {
-    const before = await Effect.runPromise(
-      observeLifecycleTime({ clock: database.clocksAt(systemClockReadings()).stored }),
-    );
-    const after = await Effect.runPromise(
-      observeLifecycleTime({ clock: database.clocksAt(restarted).stored }),
-    );
+    const before = await Effect.runPromise(database.clocksAt(systemClockReadings()).refresh());
+    const after = await Effect.runPromise(database.clocksAt(restarted).refresh());
     return { before, after };
   });
 

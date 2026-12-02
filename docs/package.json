@@ -4,13 +4,14 @@
   "description": "Astro and Starlight source of Stendar's user documentation.",
   "license": "AGPL-3.0-only",
   "scripts": {
-    "dev": "astro dev",
-    "build": "astro build",
-    "preview": "astro preview"
+    "astro": "node --import ./scripts/disable-astro-telemetry.mts ./node_modules/astro/bin/astro.mjs",
+    "dev": "pnpm run astro dev",
+    "build": "node --run astro -- build",
+    "preview": "pnpm run astro preview"
   },
   "dependencies": {
-    "@astrojs/starlight": "^0.39.3",
-    "astro": "^6.4.3",
-    "sharp": "^0.34.5"
+    "@astrojs/starlight": "^0.41.11",
+    "astro": "^7.4.7",
+    "sharp": "^0.35.5"
   }
 }

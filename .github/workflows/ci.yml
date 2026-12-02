@@ -266,6 +266,9 @@ jobs:
       - name: Test the documentation style check
         run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/open-source/check-docs-style.test.ts
 
+      - name: Test that the docs commands disable Astro telemetry
+        run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/docs-telemetry.test.ts
+
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 15
 

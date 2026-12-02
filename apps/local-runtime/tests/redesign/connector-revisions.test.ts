@@ -53,8 +53,10 @@ const trustedClock: TrustedClockResource = {
   monotonicEpoch: () => Effect.succeed(monotonicEpoch(clockEpoch)),
   monotonicNow: () => Effect.succeed(wallClock),
   wallClockNow: () => Effect.succeed(wallClock),
+  withCheckpoint(observe) {
+    return observe(() => this.readCheckpoint());
+  },
   readCheckpoint: () => Effect.succeed(null),
-  writeCheckpoint: () => Effect.void,
 };
 
 const oneMinuteLaterRecordedAt = '2026-10-30T12:01:00.000Z';

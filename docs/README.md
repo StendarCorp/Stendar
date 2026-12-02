@@ -2,6 +2,8 @@
 
 This directory holds the Astro and Starlight source of Stendar's user documentation. The pages live in `src/content/docs` and describe the alpha as it ships.
 
+The docs commands disable Astro telemetry.
+
 ## Local development
 
 ```bash

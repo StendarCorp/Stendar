@@ -16,9 +16,10 @@ import { holdTermination } from '@stendar/control/resources/termination';
 import { parseCredentialName } from '../credential.js';
 import { remoteTokenChecker } from '../remote-token.js';
 import { cloudflareAccessLock, tailscaleLoginLock, type SecondLock } from '../second-lock.js';
-import { createMCPServer } from '../server.js';
+import { parseMaxToolInputElements } from '../tool-input-limit.js';
 import {
   createHttpEndpoint,
+  DEFAULT_MAX_TOOL_INPUT_ELEMENTS,
   MCP_HTTP_PATH,
   type HttpRefusal,
 } from '../transports/streamable-http.js';
@@ -27,7 +28,7 @@ import { describeError, logger } from './logger.js';
 const DEFAULT_HOST = AGENT_REMOTE_DEFAULT_HOST;
 const DEFAULT_PORT = AGENT_REMOTE_DEFAULT_PORT;
 const USAGE =
-  'Usage: stendar-mcp-http --credential <name> [--listen <host:port>] [--allowed-host <name>]... [--allow-origin <hostname>]... [--allow-non-loopback] [--cloudflare-access <team>/<aud> | --tailscale-login <login>...]';
+  'Usage: stendar-mcp-http --credential <name> [--listen <host:port>] [--allowed-host <name>]... [--allow-origin <hostname>]... [--allow-non-loopback] [--max-tool-input-elements <count>] [--cloudflare-access <team>/<aud> | --tailscale-login <login>...]';
 
 const isLoopback = (host: string): boolean =>
   host === 'localhost' || host === '::1' || (isIP(host) === 4 && host.split('.')[0] === '127');
@@ -142,6 +143,7 @@ function main(): void {
       'allowed-host': { type: 'string', multiple: true },
       'allow-origin': { type: 'string', multiple: true },
       'allow-non-loopback': { type: 'boolean' },
+      'max-tool-input-elements': { type: 'string' },
       'cloudflare-access': { type: 'string' },
       'tailscale-login': { type: 'string', multiple: true },
     },
@@ -154,6 +156,12 @@ function main(): void {
     );
     return;
   }
+  const limitArgument = values['max-tool-input-elements'];
+  const maxToolInputElements =
+    limitArgument === undefined
+      ? undefined
+      : (parseMaxToolInputElements(limitArgument) ??
+        fail('--max-tool-input-elements must be a positive safe integer written in decimal.'));
   const listen =
     values.listen === undefined
       ? { host: DEFAULT_HOST, port: DEFAULT_PORT }
@@ -177,6 +185,15 @@ function main(): void {
       fail(`--allowed-host ${value} is not a host name, such as agent.example.com.`),
   );
 
+  if (
+    maxToolInputElements !== undefined &&
+    maxToolInputElements > DEFAULT_MAX_TOOL_INPUT_ELEMENTS
+  ) {
+    logger.warn(
+      '--max-tool-input-elements is above the default. A higher limit lets one request use more memory and can make the server stop responding.',
+    );
+  }
+
   const logRefusal = oncePerMinute((line) => {
     logger.warn(line);
   });
@@ -184,8 +201,8 @@ function main(): void {
     logger.error(line);
   });
   const endpoint = createHttpEndpoint({
-    factory: () =>
-      createMCPServer({ credentialName, platform: process.platform, env: process.env }),
+    serverConfig: { credentialName, platform: process.platform, env: process.env },
+    ...(maxToolInputElements === undefined ? {} : { maxToolInputElements }),
     checkBearer: remoteTokenChecker({
       credentialName,
       platform: process.platform,

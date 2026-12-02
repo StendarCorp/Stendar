@@ -18,10 +18,7 @@ import {
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
 import { humanId } from '@stendar/control/identity';
-import {
-  LIFECYCLE_PERSISTENCE_DEFINITIONS,
-  writeTrustedClockCheckpoint,
-} from '@stendar/control/lifecycle/assembly';
+import { LIFECYCLE_PERSISTENCE_DEFINITIONS } from '@stendar/control/lifecycle/assembly';
 import {
   MESSAGING_AUDIT_EVENTS,
   MESSAGING_PERSISTENCE_DEFINITIONS,
@@ -358,8 +355,10 @@ const clockAt = (readings: { wallClockMilliseconds: number }): TrustedClockResou
   monotonicEpoch: () => Effect.succeed(monotonicEpoch('messaging-channel-epoch')),
   monotonicNow: () => Effect.sync(() => readings.wallClockMilliseconds),
   wallClockNow: () => Effect.sync(() => readings.wallClockMilliseconds),
+  withCheckpoint(observe) {
+    return observe(() => this.readCheckpoint());
+  },
   readCheckpoint: () => Effect.succeed(null),
-  writeCheckpoint: () => Effect.void,
 });
 
 const withOwner = async <A>(
@@ -494,19 +493,12 @@ const failingUpdateTrigger = (table: string): string =>
 const makeTrustedTimeUncertain = (owner: Owner): Promise<unknown> =>
   run(
     observeLifecycleTime({
+      resource: owner.resource,
+      access: owner.access,
       clock: {
         monotonicEpoch: () => Effect.succeed(monotonicEpoch('an-earlier-process-epoch')),
         monotonicNow: () => Effect.succeed(start),
         wallClockNow: () => Effect.succeed(start),
-        readCheckpoint: () => Effect.succeed(null),
-        writeCheckpoint: (checkpoint) =>
-          Effect.orDie(
-            owner.resource.write((context) =>
-              Effect.sync(() => {
-                writeTrustedClockCheckpoint(context, { access: owner.access, checkpoint });
-              }),
-            ),
-          ),
       },
     }),
   );
