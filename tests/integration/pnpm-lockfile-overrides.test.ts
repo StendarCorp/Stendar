@@ -45,10 +45,17 @@ function validRange(range: string): string | null {
   return typeof result === 'string' ? result : null;
 }
 
-function comparatorBoundaryVersions(
-  comparator: string,
-  stableLowerBounds: readonly string[],
-): string[] {
+function admitsPrereleaseSuccessor(boundary: string, comparators: readonly string[]): boolean {
+  return comparators.every((comparator) => {
+    if (comparator === '*') return true;
+    const limit = comparator.replace(/^[<>=]+/, '');
+    const order = callSemver('compare', [boundary, limit]);
+    if (typeof order !== 'number') throw new Error('semver.compare did not return a number');
+    return (comparator.startsWith('>') && order >= 0) || (comparator.startsWith('<') && order < 0);
+  });
+}
+
+function comparatorBoundaryVersions(comparator: string, comparators: readonly string[]): string[] {
   const boundary = comparator.replace(/^[<>=]+/, '');
   const release = boundary.replace(/-.*$/s, '');
   if (release === '*') return [];
@@ -57,8 +64,12 @@ function comparatorBoundaryVersions(
     .map((part) => callSemver('inc', [release, part]))
     .find((version) => typeof version === 'string' && valid(version) !== null);
   const versions = typeof nextRelease === 'string' ? [release, nextRelease] : [release];
-  if (boundary !== release && stableLowerBounds.every((bound) => satisfies(release, bound))) {
-    versions.push(`${release}-0`, boundary, `${boundary}.0`);
+  if (boundary !== release) {
+    versions.push(`${release}-0`, boundary);
+    const successor = `${boundary}.0`;
+    if (valid(successor) !== null || admitsPrereleaseSuccessor(boundary, comparators)) {
+      versions.push(successor);
+    }
   }
   return versions;
 }
@@ -71,12 +82,7 @@ function isSubrange(range: unknown, floor: string): boolean {
 
   const boundaryVersions = `${declaration}||${allowed}`.split('||').flatMap((branch) => {
     const comparators = branch.trim().split(/\s+/);
-    const stableLowerBounds = comparators
-      .filter((comparator) => comparator.startsWith('>') && !comparator.includes('-'))
-      .map((comparator) => comparator.replace(/^>=?/, '>'));
-    return comparators.flatMap((comparator) =>
-      comparatorBoundaryVersions(comparator, stableLowerBounds),
-    );
+    return comparators.flatMap((comparator) => comparatorBoundaryVersions(comparator, comparators));
   });
   const versions = new Set(['0.0.0', ...boundaryVersions]);
   return [...versions].every(
@@ -472,6 +478,8 @@ describe('integration: pnpm lockfile overrides', () => {
       ['sharp', '^0.35.5 || >0.34.5 <0.34.6'],
       ['vite', '>7.3.6 <8.0.0 || >=8.3.3'],
       ['sharp', `>0.35.4-${'a'.repeat(249)} >=0.35.5`],
+      ['sharp', `>0.35.4-${'a'.repeat(249)} 0.35.5`],
+      ['sharp', `^0.35.5 <0.37.0-${'a'.repeat(249)}`],
     ])('accepts %s at %s when every matching version is patched', (name, range) => {
       const declarations = [{ location: `package.json dependencies.${name}`, name, range }];
 
