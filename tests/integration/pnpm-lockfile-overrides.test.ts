@@ -130,10 +130,12 @@ function selectorParts(selector: string): { name: string; version: string } {
 
 function dependencySpecifier(name: string, range: unknown) {
   if (typeof range !== 'string' || !range.startsWith('npm:')) {
-    return { name, version: range };
+    return { name, range };
   }
   const specifier = range.slice('npm:'.length);
-  return validRange(specifier) === null ? selectorParts(specifier) : { name, version: specifier };
+  if (validRange(specifier) !== null) return { name, range: specifier };
+  const alias = selectorParts(specifier);
+  return { name: alias.name, range: alias.version };
 }
 
 function unresolvedPackages(lockfile: Record<string, unknown>, names: Iterable<string>): string[] {
@@ -195,7 +197,7 @@ function securityFloorViolations({
     }
     const dependency = dependencySpecifier(name, range);
     const floor = securityFloors.get(dependency.name);
-    return floor === undefined || isSubrange(dependency.version, floor)
+    return floor === undefined || isSubrange(dependency.range, floor)
       ? []
       : [`${location} must declare a range contained in ${floor}`];
   });
@@ -423,33 +425,44 @@ describe('integration: pnpm lockfile overrides', () => {
     expect(declaredSecurityFloorViolations({ root, workspace, lockfile })).toEqual([]);
   });
 
-  it('rejects the old sharp declaration with either a block or inline workspace packages list', () => {
-    const fixtureRoot = mkdtempSync(resolve(tmpdir(), 'stendar-lockfile-overrides-'));
-    try {
-      mkdirSync(resolve(fixtureRoot, 'docs'));
-      writeFileSync(resolve(fixtureRoot, 'package.json'), '{}');
-      writeFileSync(
-        resolve(fixtureRoot, 'docs/package.json'),
-        '{"dependencies":{"sharp":"^0.34.5"}}',
-      );
-      const fixtureLockfile = parseDependencyConfiguration('importers:\n  .: {}\n  docs: {}\n');
+  it.each([
+    ['docs/package.json dependencies.sharp', '^0.34.5', '^0.35.5'],
+    ['pnpm-lock.yaml importers[docs].dependencies.sharp.specifier', '^0.35.5', '^0.34.5'],
+  ])(
+    'rejects the old sharp range in %s with either workspace packages list syntax',
+    (location, manifestRange, importerRange) => {
+      const fixtureRoot = mkdtempSync(resolve(tmpdir(), 'stendar-lockfile-overrides-'));
+      try {
+        mkdirSync(resolve(fixtureRoot, 'docs'));
+        writeFileSync(resolve(fixtureRoot, 'package.json'), '{}');
+        writeFileSync(
+          resolve(fixtureRoot, 'docs/package.json'),
+          JSON.stringify({ dependencies: { sharp: manifestRange } }),
+        );
+        const fixtureLockfile = parseDependencyConfiguration(`importers:
+  .: {}
+  docs:
+    dependencies:
+      sharp:
+        specifier: ${importerRange}
+        version: 0.35.5
+`);
 
-      for (const packagesYaml of ['packages:\n  - docs\n', 'packages: [docs]\n']) {
-        expect(
-          declaredSecurityFloorViolations({
-            root: fixtureRoot,
-            workspace: parseDependencyConfiguration(packagesYaml),
-            lockfile: fixtureLockfile,
-          }),
-          packagesYaml,
-        ).toEqual([
-          'docs/package.json dependencies.sharp must declare a range contained in >=0.35.5',
-        ]);
+        for (const packagesYaml of ['packages:\n  - docs\n', 'packages: [docs]\n']) {
+          expect(
+            declaredSecurityFloorViolations({
+              root: fixtureRoot,
+              workspace: parseDependencyConfiguration(packagesYaml),
+              lockfile: fixtureLockfile,
+            }),
+            packagesYaml,
+          ).toEqual([`${location} must declare a range contained in >=0.35.5`]);
+        }
+      } finally {
+        rmSync(fixtureRoot, { recursive: true, force: true });
       }
-    } finally {
-      rmSync(fixtureRoot, { recursive: true, force: true });
-    }
-  });
+    },
+  );
 
   describe('dependency declarations', () => {
     it.each([
