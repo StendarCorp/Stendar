@@ -7,7 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { agentRemoteTokenDigest, formatAgentRemoteTokenRecord } from '@stendar/control/lifecycle';
 import { afterEach, describe, expect, it } from 'vitest';
-import { queryWithInputElements } from '../fixtures/query-with-input-elements.js';
+import {
+  inputElementLimitMessage,
+  queryWithInputElements,
+} from '../fixtures/query-with-input-elements.js';
 
 const builtHttpEntry = fileURLToPath(new URL('../../dist/bin/streamable-http.js', import.meta.url));
 const roots: string[] = [];
@@ -165,7 +168,7 @@ describe('stendar-mcp-http binary', () => {
     },
   );
 
-  it.each(toolInputOverrides)(
+  it.each([{ setting: 'default', args: [], limit: 16_384 }, ...toolInputOverrides])(
     'dispatches tool calls at the $setting input element limit and rejects calls above it',
     async ({ args, limit }) => {
       const env = emptyInstallation();
@@ -184,7 +187,12 @@ describe('stendar-mcp-http binary', () => {
           structuredContent: { error: { code: 'credential_file_invalid', reason: 'missing' } },
         });
         const rejected = await client.callTool(queryWithInputElements(limit + 1));
-        expect(rejected.isError).toBe(true);
+        expect(rejected).toMatchObject({
+          isError: true,
+          content: [
+            { type: 'text', text: expect.stringContaining(inputElementLimitMessage(limit)) },
+          ],
+        });
         expect(rejected).not.toHaveProperty('structuredContent');
       } finally {
         server.kill();

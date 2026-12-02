@@ -25,7 +25,10 @@ import {
   MCP_HTTP_PATH,
   type HttpEndpointOptions,
 } from '../src/transports/streamable-http.js';
-import { queryWithInputElements } from './fixtures/query-with-input-elements.js';
+import {
+  inputElementLimitMessage,
+  queryWithInputElements,
+} from './fixtures/query-with-input-elements.js';
 
 const credentialName = parseCredentialName('grok-bot');
 if (credentialName === undefined) throw new Error('test credential name is invalid');
@@ -459,7 +462,12 @@ describe('stendar-mcp-http endpoint', () => {
     );
 
     const rejected = await client.callTool(queryWithInputElements(toolInputLimit + 1));
-    expect(rejected.isError).toBe(true);
+    expect(rejected).toMatchObject({
+      isError: true,
+      content: [
+        { type: 'text', text: expect.stringContaining(inputElementLimitMessage(toolInputLimit)) },
+      ],
+    });
     expect(rejected).not.toHaveProperty('structuredContent');
   });
 
@@ -471,7 +479,12 @@ describe('stendar-mcp-http endpoint', () => {
     const client = await connectClient(url, token);
 
     const rejected = await client.callTool(queryWithInputElements(toolInputLimit + 1));
-    expect(rejected.isError).toBe(true);
+    expect(rejected).toMatchObject({
+      isError: true,
+      content: [
+        { type: 'text', text: expect.stringContaining(inputElementLimitMessage(toolInputLimit)) },
+      ],
+    });
     expect(rejected).not.toHaveProperty('structuredContent');
 
     const ordinary = await client.callTool({
