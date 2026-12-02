@@ -1173,7 +1173,7 @@
   "jose@6.2.3": {
     "license": "MIT"
   },
-  "js-yaml@4.3.1": {
+  "js-yaml@4.3.2": {
     "license": "MIT"
   },
   "jsonc-parser@3.3.1": {
@@ -1730,7 +1730,7 @@
   "smol-toml@1.9.1": {
     "license": "BSD-3-Clause"
   },
-  "source-map-js@1.2.1": {
+  "source-map-js@1.2.2": {
     "license": "BSD-3-Clause"
   },
   "source-map-support@0.5.21": {
