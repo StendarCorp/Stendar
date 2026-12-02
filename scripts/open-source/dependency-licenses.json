@@ -854,7 +854,7 @@
   "cookie@2.0.2": {
     "license": "MIT"
   },
-  "cross-spawn@7.0.6": {
+  "cross-spawn@7.1.1": {
     "license": "MIT"
   },
   "crossws@0.3.5": {
@@ -1775,7 +1775,7 @@
   "tar-stream@2.2.0": {
     "license": "MIT"
   },
-  "terser@5.47.1": {
+  "terser@5.51.4": {
     "license": "BSD-2-Clause"
   },
   "tiny-inflate@1.0.3": {
@@ -1904,7 +1904,7 @@
   "wrappy@1.0.2": {
     "license": "ISC"
   },
-  "ws@8.21.0": {
+  "ws@8.23.1": {
     "license": "MIT"
   },
   "xxhash-wasm@1.1.0": {
