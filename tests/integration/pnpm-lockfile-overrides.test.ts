@@ -79,24 +79,22 @@ function nextPrereleaseIdentifier(identifier: string, width: number): string | u
   return undefined;
 }
 
-function nextPrereleaseVersion(boundary: string, release: string): string | undefined {
-  const appended = `${boundary}.0`;
-  if (valid(appended) !== null) return appended;
+function lastPrereleaseIdentifier(boundary: string): { stem: string; spelling: string } {
+  const start = Math.max(boundary.indexOf('-'), boundary.lastIndexOf('.')) + 1;
+  return { stem: boundary.slice(0, start), spelling: boundary.slice(start) };
+}
 
-  const maxLength = boundary.length + Number(valid(`${boundary}-`) !== null);
-  const identifiers = boundary.slice(release.length + 1).split('.');
+function prereleaseBoundaryVersions(boundary: string): string[] {
+  const release = boundary.slice(0, boundary.indexOf('-'));
+  const versions = [`${release}-0`, boundary];
+  const child = `${boundary}.0`;
+  if (valid(child) !== null) versions.push(child);
 
-  for (
-    let identifier = identifiers.pop();
-    identifier !== undefined;
-    identifier = identifiers.pop()
-  ) {
-    const prefix =
-      identifiers.length === 0 ? `${release}-` : `${release}-${identifiers.join('.')}.`;
-    const next = nextPrereleaseIdentifier(identifier, maxLength - prefix.length);
-    if (next !== undefined) return `${prefix}${next}`;
-  }
-  return undefined;
+  const { stem, spelling } = lastPrereleaseIdentifier(boundary);
+  const width = spelling.length + Number(valid(`${boundary}-`) !== null);
+  const sibling = nextPrereleaseIdentifier(spelling, width);
+  if (sibling !== undefined) versions.push(`${stem}${sibling}`);
+  return versions;
 }
 
 function stableBoundaryVersions(boundary: string): string[] {
@@ -130,9 +128,7 @@ function alternateRoundedPrereleases(prefixes: Iterable<string>): string[] {
     { stem: string; rounded: number; example: bigint; spellings: Set<string> }
   >();
   for (const prefix of prefixes) {
-    const identifierStart = Math.max(prefix.indexOf('-'), prefix.lastIndexOf('.')) + 1;
-    const stem = prefix.slice(0, identifierStart);
-    const spelling = prefix.slice(identifierStart);
+    const { stem, spelling } = lastPrereleaseIdentifier(prefix);
     if (!/^\d+$/u.test(spelling)) continue;
 
     const rounded = Number(spelling);
@@ -174,13 +170,7 @@ function isSubrange(range: unknown, floor: string): boolean {
   const versions = new Set([
     '0.0.0',
     ...boundaries.flatMap(stableBoundaryVersions),
-    ...[...prefixes].flatMap((prefix) => {
-      const release = prefix.slice(0, prefix.indexOf('-'));
-      const successor = nextPrereleaseVersion(prefix, release);
-      return successor === undefined
-        ? [`${release}-0`, prefix]
-        : [`${release}-0`, prefix, successor];
-    }),
+    ...[...prefixes].flatMap(prereleaseBoundaryVersions),
     ...alternateRoundedPrereleases(prefixes),
   ]);
   return [...versions].every(
@@ -572,6 +562,7 @@ describe('integration: pnpm lockfile overrides', () => {
     it.each([
       '>=1.2.3-9007199254740993.z <1.2.3-9007199254740992.a',
       '>=1.2.3-9007199254740993.z <=1.2.3-9007199254740993.a',
+      '>1.2.3-9007199254740992.a >1.2.3-9007199254740993.a <1.2.3',
     ])('preserves prerelease ordering for numeric spellings in %s', (range) => {
       expect(isSubrange(range, '>=1.2.3')).toBe(false);
     });
