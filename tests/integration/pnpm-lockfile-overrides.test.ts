@@ -45,7 +45,10 @@ function validRange(range: string): string | null {
   return typeof result === 'string' ? result : null;
 }
 
-function comparatorBoundaryVersions(comparator: string): string[] {
+function comparatorBoundaryVersions(
+  comparator: string,
+  stableLowerBounds: readonly string[],
+): string[] {
   const boundary = comparator.replace(/^[<>=]+/, '');
   const release = boundary.replace(/-.*$/s, '');
   if (release === '*') return [];
@@ -54,7 +57,7 @@ function comparatorBoundaryVersions(comparator: string): string[] {
     .map((part) => callSemver('inc', [release, part]))
     .find((version) => typeof version === 'string' && valid(version) !== null);
   const versions = typeof nextRelease === 'string' ? [release, nextRelease] : [release];
-  if (boundary !== release) {
+  if (boundary !== release && stableLowerBounds.every((bound) => satisfies(release, bound))) {
     versions.push(`${release}-0`, boundary, `${boundary}.0`);
   }
   return versions;
@@ -66,8 +69,16 @@ function isSubrange(range: unknown, floor: string): boolean {
   const allowed = validRange(floor);
   if (declaration === null || allowed === null) return false;
 
-  const comparators = `${declaration}||${allowed}`.split(/[\s|]+/);
-  const versions = new Set(['0.0.0', ...comparators.flatMap(comparatorBoundaryVersions)]);
+  const boundaryVersions = `${declaration}||${allowed}`.split('||').flatMap((branch) => {
+    const comparators = branch.trim().split(/\s+/);
+    const stableLowerBounds = comparators
+      .filter((comparator) => comparator.startsWith('>') && !comparator.includes('-'))
+      .map((comparator) => comparator.replace(/^>=?/, '>'));
+    return comparators.flatMap((comparator) =>
+      comparatorBoundaryVersions(comparator, stableLowerBounds),
+    );
+  });
+  const versions = new Set(['0.0.0', ...boundaryVersions]);
   return [...versions].every(
     (version) =>
       valid(version) !== null && (!satisfies(version, range) || satisfies(version, floor)),
@@ -136,9 +147,15 @@ const workspace = parseDependencyConfiguration(
 );
 const lockfile = parseDependencyConfiguration(lockfileYaml);
 const overrides = stringMap(workspace.overrides);
+const manifest: unknown = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8'));
+
 const securityFloors = new Map([
+  ['@modelcontextprotocol/client', '>=2.3.0'],
+  ['@modelcontextprotocol/core', '>=2.3.0'],
+  ['@modelcontextprotocol/server', '>=2.3.0'],
   ['axios', '>=1.18.1'],
-  ['astro', '>=6.4.6'],
+  ['astro', '>=7.4.7'],
+  ['devalue', '>=5.9.3'],
   ['dompurify', '>=3.4.11'],
   ['form-data', '>=4.0.6'],
   ['hono', '>=4.12.25'],
@@ -146,10 +163,13 @@ const securityFloors = new Map([
   ['qs', '>=6.15.3'],
   ['sharp', '>=0.35.5'],
   ['smol-toml', '>=1.9.0'],
+  ['tinypool', '>=2.1.2'],
   ['@ungap/structured-clone', '>=1.3.2'],
-  ['js-yaml', '^3.15.1 || >=4.3.1'],
-  ['undici', '>=7.29.0'],
-  ['vite', '^7.3.5 || >=8.0.16'],
+  ['happy-dom', '>=21.0.4'],
+  ['js-yaml', '^3.15.2 || >=4.3.2'],
+  ['source-map-js', '>=1.2.2'],
+  ['undici', '^6.29.1 || ^7.30.1 || >=8.12.2'],
+  ['vite', '^7.3.7 || ~8.1.6 || ~8.2.4 || >=8.3.3'],
   ['ws', '^7.5.11 || >=8.21.0'],
 ]);
 
@@ -219,10 +239,6 @@ function declaredSecurityFloorViolations({
 
 describe('integration: pnpm lockfile overrides', () => {
   it('keeps pnpm policy out of package.json so workspace configuration remains its single writer', () => {
-    const manifest: unknown = JSON.parse(
-      readFileSync(resolve(process.cwd(), 'package.json'), 'utf8'),
-    );
-
     expect(manifest).not.toHaveProperty('pnpm');
   });
 
@@ -238,19 +254,58 @@ describe('integration: pnpm lockfile overrides', () => {
     expect(workspace.minimumReleaseAge).toBeGreaterThanOrEqual(4320);
   });
 
+  it('supports the minimum workspace Node version in every required locked package with a Node engine range', () => {
+    const { engines } = Object.fromEntries(entries(manifest));
+    const { node: workspaceRange } = stringMap(engines);
+    if (workspaceRange === undefined)
+      throw new Error('Expected package.json to declare engines.node');
+
+    const minimum = callSemver('minVersion', [workspaceRange]);
+    if (
+      typeof minimum !== 'object' ||
+      minimum === null ||
+      !('version' in minimum) ||
+      typeof minimum.version !== 'string'
+    ) {
+      throw new Error(
+        `Expected a minimum Node version for package.json engines.node ${workspaceRange}`,
+      );
+    }
+    const { version: minimumVersion } = minimum;
+
+    const requiredPackages = new Set(
+      entries(lockfile.snapshots).flatMap(([key, snapshot]) =>
+        Object.fromEntries(entries(snapshot)).optional === true ? [] : [key.replace(/\(.*$/s, '')],
+      ),
+    );
+    const incompatiblePackages = entries(lockfile.packages).flatMap(([name, metadata]) => {
+      const { engines: packageEngines } = Object.fromEntries(entries(metadata));
+      if (packageEngines === undefined || !requiredPackages.has(name)) return [];
+
+      const { node } = stringMap(packageEngines);
+      return node !== undefined && !satisfies(minimumVersion, node)
+        ? [`${name} requires Node ${node}`]
+        : [];
+    });
+
+    expect(incompatiblePackages, `Locked packages must support Node ${minimumVersion}`).toEqual([]);
+  });
+
   it('records every current workspace override in the regenerated lockfile without stale overrides', () => {
     expect(stringMap(lockfile.overrides)).toEqual(overrides);
   });
 
-  it('excludes the optional Rolldown WASI runtime subtree from locked installations', () => {
-    expect(workspace.ignoredOptionalDependencies).toEqual(['@rolldown/binding-wasm32-wasi']);
-    expect(lockfile.ignoredOptionalDependencies).toEqual(workspace.ignoredOptionalDependencies);
+  it('excludes workspace-ignored optional packages and the WASI runtimes from the lockfile', () => {
+    const ignoredPackages = workspace.ignoredOptionalDependencies;
+    if (
+      !Array.isArray(ignoredPackages) ||
+      !ignoredPackages.every((name: unknown) => typeof name === 'string')
+    ) {
+      throw new Error('Expected pnpm-workspace.yaml to list ignored optional package names');
+    }
+    expect(lockfile.ignoredOptionalDependencies).toEqual(ignoredPackages);
 
-    for (const packageName of [
-      '@rolldown/binding-wasm32-wasi',
-      '@napi-rs/wasm-runtime',
-      '@tybys/wasm-util',
-    ]) {
+    for (const packageName of [...ignoredPackages, '@napi-rs/wasm-runtime', '@tybys/wasm-util']) {
       expect(resolvedVersions(lockfile, packageName), packageName).toEqual([]);
     }
   });
@@ -342,6 +397,28 @@ describe('integration: pnpm lockfile overrides', () => {
     },
   );
 
+  it.each([
+    ['happy-dom', '21.0.3', '21.0.4'],
+    ['js-yaml', '3.15.1', '3.15.2'],
+    ['js-yaml', '4.3.1', '4.3.2'],
+    ['source-map-js', '1.2.1', '1.2.2'],
+    ['undici', '6.29.0', '6.29.1'],
+    ['undici', '7.30.0', '7.30.1'],
+    ['undici', '8.12.1', '8.12.2'],
+    ['vite', '7.3.6', '7.3.7'],
+    ['vite', '8.1.5', '8.1.6'],
+    ['vite', '8.2.3', '8.2.4'],
+    ['vite', '8.3.2', '8.3.3'],
+  ])(
+    'rejects advisory-affected %s %s and accepts the patched %s in its security floor',
+    (packageName, affected, patched) => {
+      const floor = securityFloors.get(packageName);
+      if (floor === undefined) throw new Error(`Expected a security floor for ${packageName}`);
+      expect(satisfies(affected, floor)).toBe(false);
+      expect(satisfies(patched, floor)).toBe(true);
+    },
+  );
+
   it('keeps manifest ranges and lockfile importer specifiers within the security floors', () => {
     expect(declaredSecurityFloorViolations({ root, workspace, lockfile })).toEqual([]);
   });
@@ -378,9 +455,10 @@ describe('integration: pnpm lockfile overrides', () => {
     it.each([
       ['sharp', '>0.35.4'],
       ['sharp', '>0.35.4 <0.36.0'],
-      ['astro', '>6.4.5 <7.0.0'],
+      ['astro', '>7.4.6 <8.0.0'],
       ['sharp', '^0.35.5 || >0.34.5 <0.34.6'],
-      ['vite', '>7.3.4 <8.0.0 || >=8.0.16'],
+      ['vite', '>7.3.6 <8.0.0 || >=8.3.3'],
+      ['sharp', `>0.35.4-${'a'.repeat(249)} >=0.35.5`],
     ])('accepts %s at %s when every matching version is patched', (name, range) => {
       const declarations = [{ location: `package.json dependencies.${name}`, name, range }];
 
@@ -388,11 +466,11 @@ describe('integration: pnpm lockfile overrides', () => {
     });
 
     it.each([
-      ['astro', '^6.4.3', '>=6.4.6'],
+      ['astro', '^7.4.6', '>=7.4.7'],
       ['sharp', '^0.34.5', '>=0.35.5'],
       ['sharp', 'npm:^0.34.5', '>=0.35.5'],
-      ['astro', '>6.4.5 <6.4.6-beta.1', '>=6.4.6'],
-      ['vite', '>=7.3.5 <8.0.17', '^7.3.5 || >=8.0.16'],
+      ['astro', '>7.4.6 <7.4.7-beta.1', '>=7.4.7'],
+      ['vite', '>=7.3.7 <8.1.7', '^7.3.7 || ~8.1.6 || ~8.2.4 || >=8.3.3'],
     ])('rejects %s at %s when a matching version is outside the floor', (name, range, floor) => {
       const location = `package.json dependencies.${name}`;
       const declarations = [{ location, name, range }];
@@ -415,14 +493,14 @@ describe('integration: pnpm lockfile overrides', () => {
 
   describe('catalog declarations', () => {
     const catalogWorkspace = parseDependencyConfiguration(`catalog:
-  astro: ^6.4.7
-  vite: ^7.3.4
+  astro: ^7.4.8
+  vite: ^7.3.6
 catalogs:
   tools:
-    astro: ^6.4.5
-    astro-alias: npm:astro@^6.4.5
+    astro: ^7.4.6
+    astro-alias: npm:astro@^7.4.6
     sharp: npm:^0.34.5
-    vite: ^7.3.6
+    vite: ^7.3.7
 `);
 
     it.each([
@@ -436,9 +514,9 @@ catalogs:
     });
 
     it.each([
-      ['vite', 'catalog:', '^7.3.5 || >=8.0.16'],
-      ['astro', 'catalog:tools', '>=6.4.6'],
-      ['astro-alias', 'catalog:tools', '>=6.4.6'],
+      ['vite', 'catalog:', '^7.3.7 || ~8.1.6 || ~8.2.4 || >=8.3.3'],
+      ['astro', 'catalog:tools', '>=7.4.7'],
+      ['astro-alias', 'catalog:tools', '>=7.4.7'],
       ['sharp', 'catalog:tools', '>=0.35.5'],
     ])(
       'rejects %s using %s when the catalog range admits a version below the floor',

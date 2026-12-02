@@ -202,8 +202,10 @@ const clock = (
   monotonicEpoch: () => Effect.succeed(monotonicEpoch(epoch)),
   wallClockNow: () => Effect.succeed(wallClockMilliseconds),
   monotonicNow: () => Effect.succeed(monotonicMilliseconds),
+  withCheckpoint(observe) {
+    return observe(() => this.readCheckpoint());
+  },
   readCheckpoint: () => Effect.succeed(previous),
-  writeCheckpoint: () => Effect.void,
 });
 
 const RETIRED_M2_TABLES_POSITION = 27;

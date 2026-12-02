@@ -1,56 +1,204 @@
 {
-  "@astrojs/compiler@4.0.0": {
+  "@astrojs/compiler-binding-android-arm64@0.5.3": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@astrojs/compiler-binding-darwin-arm64@0.5.3": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@astrojs/compiler-binding-darwin-x64@0.5.3": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@astrojs/compiler-binding-linux-arm64-gnu@0.5.3": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@astrojs/compiler-binding-linux-arm64-musl@0.5.3": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@astrojs/compiler-binding-linux-x64-gnu@0.5.3": {
     "license": "MIT"
   },
-  "@astrojs/internal-helpers@0.10.0": {
+  "@astrojs/compiler-binding-linux-x64-musl@0.5.3": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@astrojs/compiler-binding-win32-arm64-msvc@0.5.3": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@astrojs/compiler-binding-win32-x64-msvc@0.5.3": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@astrojs/compiler-binding@0.5.3": {
     "license": "MIT"
   },
-  "@astrojs/internal-helpers@0.9.0": {
+  "@astrojs/compiler-rs@0.5.3": {
     "license": "MIT"
   },
-  "@astrojs/markdown-remark@7.1.1": {
+  "@astrojs/internal-helpers@0.10.4": {
     "license": "MIT"
   },
-  "@astrojs/markdown-remark@7.2.0": {
+  "@astrojs/internal-helpers@0.13.2": {
     "license": "MIT"
   },
-  "@astrojs/mdx@5.0.4": {
+  "@astrojs/markdown-remark@7.2.4": {
     "license": "MIT"
   },
-  "@astrojs/prism@4.0.1": {
+  "@astrojs/markdown-satteri@0.3.8": {
+    "license": "MIT"
+  },
+  "@astrojs/markdown-satteri@0.4.10": {
+    "license": "MIT"
+  },
+  "@astrojs/mdx@7.0.8": {
     "license": "MIT"
   },
   "@astrojs/prism@4.0.2": {
     "license": "MIT"
   },
-  "@astrojs/sitemap@3.7.2": {
+  "@astrojs/prism@4.1.2": {
     "license": "MIT"
   },
-  "@astrojs/starlight@0.39.3": {
+  "@astrojs/runtime@0.1.2": {
     "license": "MIT"
   },
-  "@astrojs/telemetry@3.3.2": {
+  "@astrojs/sitemap@3.7.6": {
     "license": "MIT"
   },
-  "@babel/helper-string-parser@7.27.1": {
+  "@astrojs/starlight@0.41.11": {
     "license": "MIT"
   },
-  "@babel/helper-validator-identifier@7.28.5": {
+  "@astrojs/telemetry@3.4.2": {
     "license": "MIT"
   },
-  "@babel/parser@7.29.3": {
+  "@astrojs/vite-plugin-astro@0.1.3": {
     "license": "MIT"
   },
-  "@babel/types@7.29.0": {
+  "@babel/helper-string-parser@7.29.15": {
     "license": "MIT"
   },
-  "@capsizecss/unpack@4.0.0": {
+  "@babel/helper-validator-identifier@7.29.7": {
     "license": "MIT"
   },
-  "@clack/core@1.4.1": {
+  "@babel/parser@7.29.15": {
     "license": "MIT"
   },
-  "@clack/prompts@1.5.1": {
+  "@babel/types@7.29.15": {
+    "license": "MIT"
+  },
+  "@bruits/satteri-android-arm64@0.11.7": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-darwin-arm64@0.10.5": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-darwin-arm64@0.11.7": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-darwin-arm64@0.9.5": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-darwin-x64@0.10.5": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-darwin-x64@0.11.7": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-darwin-x64@0.9.5": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-freebsd-x64@0.11.7": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-linux-arm64-gnu@0.10.5": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-linux-arm64-gnu@0.11.7": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-linux-arm64-gnu@0.9.5": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-linux-arm64-musl@0.10.5": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-linux-arm64-musl@0.11.7": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-linux-arm64-musl@0.9.5": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-linux-x64-gnu@0.10.5": {
+    "license": "MIT"
+  },
+  "@bruits/satteri-linux-x64-gnu@0.11.7": {
+    "license": "MIT"
+  },
+  "@bruits/satteri-linux-x64-gnu@0.9.5": {
+    "license": "MIT"
+  },
+  "@bruits/satteri-linux-x64-musl@0.10.5": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-linux-x64-musl@0.11.7": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-linux-x64-musl@0.9.5": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-win32-arm64-msvc@0.10.5": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-win32-arm64-msvc@0.11.7": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-win32-arm64-msvc@0.9.5": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-win32-x64-msvc@0.10.5": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-win32-x64-msvc@0.11.7": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@bruits/satteri-win32-x64-msvc@0.9.5": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@capsizecss/unpack@4.0.1": {
+    "license": "MIT"
+  },
+  "@clack/core@1.6.0": {
+    "license": "MIT"
+  },
+  "@clack/prompts@1.9.0": {
     "license": "MIT"
   },
   "@ctrl/tinycolor@4.2.0": {
@@ -163,16 +311,16 @@
     "license": "MIT",
     "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
   },
-  "@expressive-code/core@0.42.0": {
+  "@expressive-code/core@0.44.4": {
     "license": "MIT"
   },
-  "@expressive-code/plugin-frames@0.42.0": {
+  "@expressive-code/plugin-frames@0.44.4": {
     "license": "MIT"
   },
-  "@expressive-code/plugin-shiki@0.42.0": {
+  "@expressive-code/plugin-shiki@0.44.4": {
     "license": "MIT"
   },
-  "@expressive-code/plugin-text-markers@0.42.0": {
+  "@expressive-code/plugin-text-markers@0.44.4": {
     "license": "MIT"
   },
   "@img/colour@1.1.0": {
@@ -295,20 +443,23 @@
   "@jridgewell/sourcemap-codec@1.5.5": {
     "license": "MIT"
   },
+  "@jridgewell/sourcemap-codec@1.6.0": {
+    "license": "MIT"
+  },
   "@jridgewell/trace-mapping@0.3.31": {
     "license": "MIT"
   },
   "@mdx-js/mdx@3.1.1": {
     "license": "MIT"
   },
-  "@modelcontextprotocol/client@2.0.0": {
-    "license": "MIT"
+  "@modelcontextprotocol/client@2.3.0": {
+    "license": "Apache-2.0"
   },
-  "@modelcontextprotocol/core@2.0.0": {
-    "license": "MIT"
+  "@modelcontextprotocol/core@2.3.0": {
+    "license": "Apache-2.0"
   },
-  "@modelcontextprotocol/server@2.0.0": {
-    "license": "MIT"
+  "@modelcontextprotocol/server@2.3.0": {
+    "license": "Apache-2.0"
   },
   "@msgpackr-extract/msgpackr-extract-darwin-arm64@3.0.4": {
     "license": "MIT",
@@ -334,6 +485,12 @@
     "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
   },
   "@oslojs/encoding@1.1.0": {
+    "license": "MIT"
+  },
+  "@oxc-project/types@0.156.0": {
+    "license": "MIT"
+  },
+  "@oxc-project/types@0.160.0": {
     "license": "MIT"
   },
   "@pagefind/darwin-arm64@1.5.2": {
@@ -366,130 +523,173 @@
     "license": "MIT",
     "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
   },
-  "@rollup/pluginutils@5.3.0": {
+  "@rolldown/binding-android-arm-eabi@1.2.19": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-android-arm-eabi@1.3.4": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-android-arm64@1.2.19": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-android-arm64@1.3.4": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-darwin-arm64@1.2.19": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-darwin-arm64@1.3.4": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-darwin-x64@1.2.19": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-darwin-x64@1.3.4": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-freebsd-x64@1.2.19": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-freebsd-x64@1.3.4": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-linux-arm-gnueabihf@1.2.19": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-linux-arm-gnueabihf@1.3.4": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-linux-arm64-gnu@1.2.19": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-linux-arm64-gnu@1.3.4": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-linux-arm64-musl@1.2.19": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-linux-arm64-musl@1.3.4": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-linux-ppc64-gnu@1.2.19": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-linux-ppc64-gnu@1.3.4": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-linux-s390x-gnu@1.2.19": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-linux-s390x-gnu@1.3.4": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-linux-x64-gnu@1.2.19": {
     "license": "MIT"
   },
-  "@rollup/rollup-android-arm-eabi@4.60.2": {
-    "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
-  "@rollup/rollup-android-arm64@4.60.2": {
-    "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
-  "@rollup/rollup-darwin-arm64@4.60.2": {
-    "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
-  "@rollup/rollup-darwin-x64@4.60.2": {
-    "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
-  "@rollup/rollup-freebsd-arm64@4.60.2": {
-    "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
-  "@rollup/rollup-freebsd-x64@4.60.2": {
-    "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
-  "@rollup/rollup-linux-arm-gnueabihf@4.60.2": {
-    "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
-  "@rollup/rollup-linux-arm-musleabihf@4.60.2": {
-    "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
-  "@rollup/rollup-linux-arm64-gnu@4.60.2": {
-    "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
-  "@rollup/rollup-linux-arm64-musl@4.60.2": {
-    "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
-  "@rollup/rollup-linux-loong64-gnu@4.60.2": {
-    "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
-  "@rollup/rollup-linux-loong64-musl@4.60.2": {
-    "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
-  "@rollup/rollup-linux-ppc64-gnu@4.60.2": {
-    "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
-  "@rollup/rollup-linux-ppc64-musl@4.60.2": {
-    "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
-  "@rollup/rollup-linux-riscv64-gnu@4.60.2": {
-    "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
-  "@rollup/rollup-linux-riscv64-musl@4.60.2": {
-    "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
-  "@rollup/rollup-linux-s390x-gnu@4.60.2": {
-    "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
-  "@rollup/rollup-linux-x64-gnu@4.60.2": {
+  "@rolldown/binding-linux-x64-gnu@1.3.4": {
     "license": "MIT"
   },
-  "@rollup/rollup-linux-x64-musl@4.60.2": {
+  "@rolldown/binding-linux-x64-musl@1.2.19": {
     "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
   },
-  "@rollup/rollup-openbsd-x64@4.60.2": {
+  "@rolldown/binding-linux-x64-musl@1.3.4": {
     "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
   },
-  "@rollup/rollup-openharmony-arm64@4.60.2": {
+  "@rolldown/binding-openharmony-arm64@1.2.19": {
     "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
   },
-  "@rollup/rollup-win32-arm64-msvc@4.60.2": {
+  "@rolldown/binding-openharmony-arm64@1.3.4": {
     "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
   },
-  "@rollup/rollup-win32-ia32-msvc@4.60.2": {
+  "@rolldown/binding-win32-arm64-msvc@1.2.19": {
     "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
   },
-  "@rollup/rollup-win32-x64-gnu@4.60.2": {
+  "@rolldown/binding-win32-arm64-msvc@1.3.4": {
     "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
   },
-  "@rollup/rollup-win32-x64-msvc@4.60.2": {
+  "@rolldown/binding-win32-x64-msvc@1.2.19": {
     "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/binding-win32-x64-msvc@1.3.4": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "@rolldown/pluginutils@1.1.1": {
+    "license": "MIT"
   },
   "@shikijs/core@4.0.2": {
+    "license": "MIT"
+  },
+  "@shikijs/core@4.6.0": {
     "license": "MIT"
   },
   "@shikijs/engine-javascript@4.0.2": {
     "license": "MIT"
   },
+  "@shikijs/engine-javascript@4.6.0": {
+    "license": "MIT"
+  },
   "@shikijs/engine-oniguruma@4.0.2": {
+    "license": "MIT"
+  },
+  "@shikijs/engine-oniguruma@4.6.0": {
     "license": "MIT"
   },
   "@shikijs/langs@4.0.2": {
     "license": "MIT"
   },
+  "@shikijs/langs@4.6.0": {
+    "license": "MIT"
+  },
   "@shikijs/primitive@4.0.2": {
+    "license": "MIT"
+  },
+  "@shikijs/primitive@4.6.0": {
     "license": "MIT"
   },
   "@shikijs/themes@4.0.2": {
     "license": "MIT"
   },
+  "@shikijs/themes@4.6.0": {
+    "license": "MIT"
+  },
   "@shikijs/types@4.0.2": {
     "license": "MIT"
   },
+  "@shikijs/types@4.6.0": {
+    "license": "MIT"
+  },
   "@shikijs/vscode-textmate@10.0.2": {
+    "license": "MIT"
+  },
+  "@shikijs/vscode-textmate@10.1.0": {
     "license": "MIT"
   },
   "@types/debug@4.1.13": {
@@ -502,6 +702,9 @@
     "license": "MIT"
   },
   "@types/hast@3.0.4": {
+    "license": "MIT"
+  },
+  "@types/hast@3.0.5": {
     "license": "MIT"
   },
   "@types/js-yaml@4.0.9": {
@@ -540,11 +743,11 @@
   "acorn@8.16.0": {
     "license": "MIT"
   },
+  "am-i-vibing@0.5.0": {
+    "license": "MIT"
+  },
   "anymatch@3.1.3": {
     "license": "ISC"
-  },
-  "arg@5.0.2": {
-    "license": "MIT"
   },
   "argparse@2.0.1": {
     "license": "Python-2.0"
@@ -558,10 +761,10 @@
   "astring@1.9.0": {
     "license": "MIT"
   },
-  "astro-expressive-code@0.42.0": {
+  "astro-expressive-code@0.44.4": {
     "license": "MIT"
   },
-  "astro@6.4.6": {
+  "astro@7.4.13": {
     "license": "MIT"
   },
   "axobject-query@4.1.0": {
@@ -618,7 +821,7 @@
   "chownr@1.1.4": {
     "license": "ISC"
   },
-  "ci-info@4.4.0": {
+  "ci-info@4.5.0": {
     "license": "MIT"
   },
   "clsx@2.1.1": {
@@ -648,7 +851,7 @@
   "cookie-es@1.2.3": {
     "license": "MIT"
   },
-  "cookie@1.1.1": {
+  "cookie@2.0.2": {
     "license": "MIT"
   },
   "cross-spawn@7.0.6": {
@@ -657,7 +860,7 @@
   "crossws@0.3.5": {
     "license": "MIT"
   },
-  "css-select@5.2.2": {
+  "css-select@6.0.0": {
     "license": "BSD-2-Clause"
   },
   "css-selector-parser@3.3.0": {
@@ -669,11 +872,8 @@
   "css-tree@3.2.1": {
     "license": "MIT"
   },
-  "css-what@6.2.2": {
+  "css-what@7.0.0": {
     "license": "BSD-2-Clause"
-  },
-  "cssesc@3.0.0": {
-    "license": "MIT"
   },
   "csso@5.0.5": {
     "license": "MIT"
@@ -705,13 +905,13 @@
   "detect-libc@2.1.2": {
     "license": "Apache-2.0"
   },
-  "devalue@5.8.1": {
+  "devalue@6.0.4": {
     "license": "MIT"
   },
   "devlop@1.1.0": {
     "license": "MIT"
   },
-  "diff@8.0.4": {
+  "diff@9.0.0": {
     "license": "BSD-3-Clause"
   },
   "direction@2.0.1": {
@@ -747,6 +947,9 @@
   "es-module-lexer@2.1.0": {
     "license": "MIT"
   },
+  "es-module-lexer@3.0.5": {
+    "license": "MIT"
+  },
   "esast-util-from-estree@2.0.0": {
     "license": "MIT"
   },
@@ -777,13 +980,7 @@
   "estree-util-visit@2.0.0": {
     "license": "MIT"
   },
-  "estree-walker@2.0.2": {
-    "license": "MIT"
-  },
   "estree-walker@3.0.3": {
-    "license": "MIT"
-  },
-  "eventemitter3@5.0.4": {
     "license": "MIT"
   },
   "eventsource-parser@3.0.8": {
@@ -795,7 +992,7 @@
   "expand-template@2.0.3": {
     "license": "(MIT OR WTFPL)"
   },
-  "expressive-code@0.42.0": {
+  "expressive-code@0.44.4": {
     "license": "MIT"
   },
   "extend@3.0.2": {
@@ -819,6 +1016,9 @@
   "flattie@1.1.1": {
     "license": "MIT"
   },
+  "fnv1a-64@0.1.2": {
+    "license": "MIT"
+  },
   "fontace@0.4.1": {
     "license": "MIT"
   },
@@ -832,7 +1032,7 @@
     "license": "MIT",
     "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
   },
-  "get-tsconfig@5.0.0-beta.4": {
+  "get-tsconfig@5.0.0-beta.6": {
     "license": "MIT"
   },
   "github-from-package@0.0.0": {
@@ -889,6 +1089,9 @@
   "hast-util-to-html@9.0.5": {
     "license": "MIT"
   },
+  "hast-util-to-html@9.0.7": {
+    "license": "MIT"
+  },
   "hast-util-to-jsx-runtime@2.3.6": {
     "license": "MIT"
   },
@@ -916,7 +1119,7 @@
   "html-whitespace-sensitive-tag-names@3.0.1": {
     "license": "MIT"
   },
-  "http-cache-semantics@4.2.0": {
+  "http-cache-semantics@4.3.0": {
     "license": "BSD-2-Clause"
   },
   "i18next@26.3.1": {
@@ -952,22 +1155,13 @@
   "is-decimal@2.0.1": {
     "license": "MIT"
   },
-  "is-docker@3.0.0": {
-    "license": "MIT"
-  },
   "is-docker@4.0.0": {
     "license": "MIT"
   },
   "is-hexadecimal@2.0.1": {
     "license": "MIT"
   },
-  "is-inside-container@1.0.0": {
-    "license": "MIT"
-  },
   "is-plain-obj@4.1.0": {
-    "license": "MIT"
-  },
-  "is-wsl@3.1.1": {
     "license": "MIT"
   },
   "isexe@2.0.0": {
@@ -979,7 +1173,7 @@
   "jose@6.2.3": {
     "license": "MIT"
   },
-  "js-yaml@4.3.1": {
+  "js-yaml@4.3.2": {
     "license": "MIT"
   },
   "jsonc-parser@3.3.1": {
@@ -991,62 +1185,65 @@
   "klona@2.0.6": {
     "license": "MIT"
   },
-  "lightningcss-android-arm64@1.32.0": {
+  "lightningcss-android-arm64@1.33.0": {
     "license": "MPL-2.0",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
   },
-  "lightningcss-darwin-arm64@1.32.0": {
+  "lightningcss-darwin-arm64@1.33.0": {
     "license": "MPL-2.0",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
   },
-  "lightningcss-darwin-x64@1.32.0": {
+  "lightningcss-darwin-x64@1.33.0": {
     "license": "MPL-2.0",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
   },
-  "lightningcss-freebsd-x64@1.32.0": {
+  "lightningcss-freebsd-x64@1.33.0": {
     "license": "MPL-2.0",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
   },
-  "lightningcss-linux-arm-gnueabihf@1.32.0": {
+  "lightningcss-linux-arm-gnueabihf@1.33.0": {
     "license": "MPL-2.0",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
   },
-  "lightningcss-linux-arm64-gnu@1.32.0": {
+  "lightningcss-linux-arm64-gnu@1.33.0": {
     "license": "MPL-2.0",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
   },
-  "lightningcss-linux-arm64-musl@1.32.0": {
+  "lightningcss-linux-arm64-musl@1.33.0": {
     "license": "MPL-2.0",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
   },
-  "lightningcss-linux-x64-gnu@1.32.0": {
+  "lightningcss-linux-x64-gnu@1.33.0": {
     "license": "MPL-2.0"
   },
-  "lightningcss-linux-x64-musl@1.32.0": {
+  "lightningcss-linux-x64-musl@1.33.0": {
     "license": "MPL-2.0",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
   },
-  "lightningcss-win32-arm64-msvc@1.32.0": {
+  "lightningcss-win32-arm64-msvc@1.33.0": {
     "license": "MPL-2.0",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
   },
-  "lightningcss-win32-x64-msvc@1.32.0": {
+  "lightningcss-win32-x64-msvc@1.33.0": {
     "license": "MPL-2.0",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
   },
-  "lightningcss@1.32.0": {
+  "lightningcss@1.33.0": {
     "license": "MPL-2.0"
   },
   "longest-streak@3.1.0": {
     "license": "MIT"
   },
-  "lru-cache@11.3.5": {
+  "lru-cache@11.5.3": {
     "license": "BlueOak-1.0.0"
   },
   "magic-string@0.30.21": {
     "license": "MIT"
   },
-  "magicast@0.5.2": {
+  "magic-string@1.4.5": {
+    "license": "MIT"
+  },
+  "magicast@0.5.5": {
     "license": "MIT"
   },
   "markdown-extensions@2.0.0": {
@@ -1232,6 +1429,9 @@
   "mkdirp-classic@0.5.3": {
     "license": "MIT"
   },
+  "mri@1.2.0": {
+    "license": "MIT"
+  },
   "mrmime@2.0.1": {
     "license": "MIT"
   },
@@ -1250,7 +1450,11 @@
   "napi-build-utils@2.0.0": {
     "license": "MIT"
   },
-  "neotraverse@0.6.18": {
+  "napi-windows-process-start-time@0.1.0": {
+    "license": "MIT",
+    "note": "Not installed on linux-x64. Licence read from the cached npm registry manifest for this version."
+  },
+  "neotraverse@1.0.2": {
     "license": "MIT"
   },
   "nlcst-to-string@4.0.0": {
@@ -1283,13 +1487,10 @@
   "nth-check@2.1.1": {
     "license": "BSD-2-Clause"
   },
-  "obug@2.1.1": {
+  "obug@3.0.0": {
     "license": "MIT"
   },
   "ofetch@1.5.1": {
-    "license": "MIT"
-  },
-  "ohash@2.0.11": {
     "license": "MIT"
   },
   "once@1.4.0": {
@@ -1301,16 +1502,13 @@
   "oniguruma-to-es@4.3.6": {
     "license": "MIT"
   },
-  "p-limit@7.3.0": {
+  "p-limit@7.3.3": {
     "license": "MIT"
   },
-  "p-queue@9.2.0": {
+  "p-queue@10.0.0": {
     "license": "MIT"
   },
-  "p-timeout@7.0.1": {
-    "license": "MIT"
-  },
-  "package-manager-detector@1.6.0": {
+  "package-manager-detector@1.9.0": {
     "license": "MIT"
   },
   "pagefind@1.5.2": {
@@ -1340,13 +1538,16 @@
   "picomatch@4.0.4": {
     "license": "MIT"
   },
+  "picomatch@4.0.7": {
+    "license": "MIT"
+  },
   "pkce-challenge@5.0.1": {
     "license": "MIT"
   },
-  "postcss-nested@6.2.0": {
+  "postcss-nested@7.0.2": {
     "license": "MIT"
   },
-  "postcss-selector-parser@6.1.2": {
+  "postcss-selector-parser@7.2.1": {
     "license": "MIT"
   },
   "postcss@8.5.26": {
@@ -1356,6 +1557,9 @@
     "license": "MIT"
   },
   "prismjs@1.30.0": {
+    "license": "MIT"
+  },
+  "process-ancestry@0.1.0": {
     "license": "MIT"
   },
   "property-information@7.1.0": {
@@ -1409,7 +1613,7 @@
   "regex@6.1.0": {
     "license": "MIT"
   },
-  "rehype-expressive-code@0.42.0": {
+  "rehype-expressive-code@0.44.4": {
     "license": "MIT"
   },
   "rehype-format@5.0.1": {
@@ -1466,17 +1670,29 @@
   "retext@9.0.0": {
     "license": "MIT"
   },
-  "rollup@4.60.2": {
+  "rolldown@1.2.19": {
+    "license": "MIT"
+  },
+  "rolldown@1.3.4": {
     "license": "MIT"
   },
   "safe-buffer@5.2.1": {
     "license": "MIT"
   },
+  "satteri@0.10.5": {
+    "license": "MIT"
+  },
+  "satteri@0.11.7": {
+    "license": "MIT"
+  },
+  "satteri@0.9.5": {
+    "license": "MIT"
+  },
   "sax@1.6.0": {
     "license": "BlueOak-1.0.0"
   },
-  "semver@7.8.0": {
-    "license": "ISC"
+  "sax@1.6.1": {
+    "license": "BlueOak-1.0.0"
   },
   "semver@7.8.5": {
     "license": "ISC"
@@ -1493,22 +1709,25 @@
   "shiki@4.0.2": {
     "license": "MIT"
   },
+  "shiki@4.6.0": {
+    "license": "MIT"
+  },
   "simple-concat@1.0.1": {
     "license": "MIT"
   },
   "simple-get@4.0.1": {
     "license": "MIT"
   },
-  "sisteransi@1.0.5": {
+  "sisteransi@2.0.0": {
     "license": "MIT"
   },
-  "sitemap@9.0.1": {
+  "sitemap@10.0.0": {
     "license": "MIT"
   },
   "smol-toml@1.9.1": {
     "license": "BSD-3-Clause"
   },
-  "source-map-js@1.2.1": {
+  "source-map-js@1.2.2": {
     "license": "BSD-3-Clause"
   },
   "source-map-support@0.5.21": {
@@ -1526,7 +1745,7 @@
   "standard-as-callback@2.1.0": {
     "license": "MIT"
   },
-  "stream-replace-string@2.0.0": {
+  "std-env@4.3.0": {
     "license": "MIT"
   },
   "string_decoder@1.3.0": {
@@ -1547,7 +1766,7 @@
   "supports-color@7.2.0": {
     "license": "MIT"
   },
-  "svgo@4.0.2": {
+  "svgo@4.1.0": {
     "license": "MIT"
   },
   "tar-fs@2.1.4": {
@@ -1562,13 +1781,16 @@
   "tiny-inflate@1.0.3": {
     "license": "MIT"
   },
-  "tinyclip@0.1.12": {
+  "tinyclip@1.0.3": {
     "license": "MIT"
   },
-  "tinyexec@1.1.2": {
+  "tinyexec@1.4.0": {
     "license": "MIT"
   },
   "tinyglobby@0.2.17": {
+    "license": "MIT"
+  },
+  "tinyps@0.5.2": {
     "license": "MIT"
   },
   "trim-lines@3.0.1": {
@@ -1595,16 +1817,22 @@
   "ultrahtml@1.6.0": {
     "license": "MIT"
   },
+  "ultrahtml@1.7.0": {
+    "license": "MIT"
+  },
   "uncrypto@0.1.3": {
     "license": "MIT"
   },
   "undici-types@6.21.0": {
     "license": "MIT"
   },
+  "undici@8.13.1": {
+    "license": "MIT"
+  },
   "unified@11.0.5": {
     "license": "MIT"
   },
-  "unifont@0.7.4": {
+  "unifont@1.0.3": {
     "license": "MIT"
   },
   "unist-util-find-after@5.0.0": {
@@ -1637,13 +1865,19 @@
   "unist-util-visit@5.1.0": {
     "license": "MIT"
   },
-  "unstorage@1.17.5": {
+  "unstorage@1.17.6": {
+    "license": "MIT"
+  },
+  "url-extras@0.1.0": {
     "license": "MIT"
   },
   "utf-8-validate@6.0.6": {
     "license": "MIT"
   },
   "util-deprecate@1.0.2": {
+    "license": "MIT"
+  },
+  "verkit@0.5.0": {
     "license": "MIT"
   },
   "vfile-location@5.0.3": {
@@ -1655,16 +1889,13 @@
   "vfile@6.0.3": {
     "license": "MIT"
   },
-  "vite@7.3.5": {
+  "vite@8.4.0": {
     "license": "MIT"
   },
   "vitefu@1.1.3": {
     "license": "MIT"
   },
   "web-namespaces@2.0.1": {
-    "license": "MIT"
-  },
-  "which-pm-runs@1.1.0": {
     "license": "MIT"
   },
   "which@2.0.2": {
@@ -1682,13 +1913,16 @@
   "yaml@2.8.4": {
     "license": "ISC"
   },
-  "yargs-parser@22.0.0": {
+  "yaml@2.9.1": {
     "license": "ISC"
   },
   "yocto-queue@1.2.2": {
     "license": "MIT"
   },
   "zod@4.4.1": {
+    "license": "MIT"
+  },
+  "zod@4.6.7": {
     "license": "MIT"
   },
   "zwitch@2.0.4": {
