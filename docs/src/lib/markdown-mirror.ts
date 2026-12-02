@@ -7,7 +7,7 @@ import { SKIP, visit } from 'unist-util-visit';
 
 import { docsPath, markdownPath, type PublishedDoc } from './published-docs';
 
-const markdown = unified()
+export const markdown = unified()
   .use(remarkParse)
   .use(remarkGfm, { tablePipeAlign: false })
   .use(remarkDirective)

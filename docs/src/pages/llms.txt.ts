@@ -1,5 +1,6 @@
 import type { APIRoute } from 'astro';
 
+import { markdown } from '../lib/markdown-mirror';
 import { getPublishedDocs, markdownPath, type PublishedDoc } from '../lib/published-docs';
 
 const topics = [
@@ -28,10 +29,25 @@ const topics = [
 ];
 
 function indexEntry(doc: PublishedDoc): string {
-  const title = doc.data.title.replace(/\s+/gu, ' ').replace(/[\\[\]]/gu, '\\$&');
-  const link = `- [${title}](${markdownPath(doc.id)})`;
+  const link = markdown
+    .stringify({
+      type: 'root',
+      children: [
+        {
+          type: 'paragraph',
+          children: [
+            {
+              type: 'link',
+              url: markdownPath(doc.id),
+              children: [{ type: 'text', value: doc.data.title.replace(/\s+/gu, ' ').trim() }],
+            },
+          ],
+        },
+      ],
+    })
+    .trimEnd();
   const description = doc.data.description?.replace(/\s+/gu, ' ').trim();
-  return description ? `${link}: ${description}` : link;
+  return description ? `- ${link}: ${description}` : `- ${link}`;
 }
 
 export const GET: APIRoute = async () => {
