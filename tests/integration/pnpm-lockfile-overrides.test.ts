@@ -545,6 +545,18 @@ describe('integration: pnpm lockfile overrides', () => {
     },
   );
 
+  it.each([
+    ['cross-spawn', `7.0.${Number.MAX_SAFE_INTEGER}`],
+    ['minimatch', '11.0.7'],
+    ['ws', `8.22.${Number.MAX_SAFE_INTEGER}`],
+  ])('excludes %s %s at the last stable version below the cutoff', (packageName, version) => {
+    const floor = securityFloors.get(packageName);
+    if (floor === undefined) throw new Error(`Expected a security floor for ${packageName}`);
+
+    expect(valid(version)).toBe(version);
+    expect(satisfies(version, floor)).toBe(false);
+  });
+
   it('keeps manifest ranges and lockfile importer specifiers within the security floors', () => {
     expect(declaredSecurityFloorViolations({ root, workspace, lockfile })).toEqual([]);
   });
