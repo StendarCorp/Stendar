@@ -1,5 +1,4 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { once } from 'node:events';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -78,19 +77,13 @@ const devtoolsEndpoint = (browser: ChildProcess, output: () => string): Promise<
     });
   });
 
-const pageDebuggerUrl = async (endpoint: string, output: () => string): Promise<string> =>
-  vi.waitFor(
-    async () => {
-      const targets: unknown = await (await fetch(`http://${endpoint}/json/list`)).json();
-      const candidates: readonly unknown[] = Array.isArray(targets) ? targets : [];
-      const target = candidates.find((candidate) => field(candidate, 'type') === 'page');
-      if (target === undefined) {
-        throw new Error(`the browser has opened no page target yet:\n${output()}`);
-      }
-      return textField(target, 'webSocketDebuggerUrl');
-    },
-    { timeout: 20_000, interval: 50 },
-  );
+const pageDebuggerUrl = async (endpoint: string, signal: AbortSignal): Promise<string> => {
+  const targets: unknown = await (await fetch(`http://${endpoint}/json/list`, { signal })).json();
+  const candidates: readonly unknown[] = Array.isArray(targets) ? targets : [];
+  const target = candidates.find((candidate) => field(candidate, 'type') === 'page');
+  if (target === undefined) throw new Error('the browser has opened no page target yet');
+  return textField(target, 'webSocketDebuggerUrl');
+};
 
 const recordViolations = `
 globalThis.__stendarViolations = [];
@@ -144,20 +137,72 @@ const browserWaits = (): BrowserWaits => {
   };
 };
 
-interface OpenedPage {
-  readonly page: ChromePage;
-  readonly close: () => void;
-}
+const openPageSocket = async (url: string, signal: AbortSignal): Promise<WebSocket> => {
+  signal.throwIfAborted();
+  const socket = new WebSocket(url);
+  const listeners = new AbortController();
+  const options = { signal: listeners.signal };
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.addEventListener('open', () => resolve(), options);
+      socket.addEventListener(
+        'error',
+        (event) => {
+          reject(
+            new Error('the page DevTools connection did not open', {
+              cause: field(event, 'error'),
+            }),
+          );
+        },
+        options,
+      );
+      signal.addEventListener(
+        'abort',
+        () =>
+          reject(new Error('the page DevTools connection was cancelled', { cause: signal.reason })),
+        options,
+      );
+    });
+    return socket;
+  } finally {
+    listeners.abort();
+    if (socket.readyState !== WebSocket.OPEN) socket.close();
+  }
+};
 
-const connectToPage = async (
+const waitForPageSocket = async (
   endpoint: string,
   output: () => string,
   waits: BrowserWaits,
-): Promise<OpenedPage> => {
-  const socket = new WebSocket(
-    await waits.during('a page target', pageDebuggerUrl(endpoint, output)),
-  );
-  await waits.during('the page DevTools connection to open', once(socket, 'open'));
+  signal: AbortSignal,
+): Promise<WebSocket> => {
+  const ready = await vi
+    .waitFor(
+      async () => {
+        if (signal.aborted) return undefined;
+        const url = await waits.during('a page target', pageDebuggerUrl(endpoint, signal));
+        return waits.during('the page DevTools connection to open', openPageSocket(url, signal));
+      },
+      { timeout: 20_000, interval: 50 },
+    )
+    .catch((cause: unknown) => {
+      const [step] = waits.outstanding();
+      const waiting = step === undefined ? '' : ` while waiting for ${step}`;
+      throw new Error(
+        `the browser did not open a page DevTools connection${waiting}. The browser printed:\n${output()}`,
+        { cause },
+      );
+    });
+  if (ready === undefined)
+    throw new Error('the test finished before the page DevTools connection opened');
+  return ready;
+};
+
+const pageFromSocket = async (
+  socket: WebSocket,
+  output: () => string,
+  waits: BrowserWaits,
+): Promise<ChromePage> => {
   let lastId = 0;
   const pending = new Map<
     number,
@@ -245,7 +290,7 @@ const connectToPage = async (
     await waits.during(`the load event of ${url}`, loaded);
   };
   let authenticatorId: unknown;
-  const page: ChromePage = {
+  return {
     navigate,
     load: async (url) => {
       await navigate('about:blank');
@@ -306,12 +351,6 @@ const connectToPage = async (
     },
     waitingFor: waits.outstanding,
   };
-  return {
-    page,
-    close: () => {
-      socket.close();
-    },
-  };
 };
 
 export const openChromePage = async (options: {
@@ -328,10 +367,12 @@ export const openChromePage = async (options: {
     stderr += chunk;
   });
   const waits = browserWaits();
-  let closePage = (): void => {};
+  const readiness = new AbortController();
+  let pageSocket: WebSocket | undefined;
   onTestFinished(async ({ task }) => {
     const outstanding = waits.outstanding();
-    closePage();
+    readiness.abort();
+    pageSocket?.close();
     await stopChild(browser, { group: true, signal: 'SIGKILL' });
     rmSync(profile, { recursive: true, force: true, maxRetries: 10 });
     if (task.result?.state === 'fail' && outstanding.length > 0) {
@@ -345,7 +386,10 @@ export const openChromePage = async (options: {
     'the browser to listen for DevTools',
     devtoolsEndpoint(browser, output),
   );
-  const opened = await connectToPage(endpoint, output, waits);
-  closePage = opened.close;
-  return opened.page;
+  try {
+    pageSocket = await waitForPageSocket(endpoint, output, waits, readiness.signal);
+  } finally {
+    readiness.abort();
+  }
+  return pageFromSocket(pageSocket, output, waits);
 };
