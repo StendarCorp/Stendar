@@ -1,3 +1,6 @@
+import { expect } from 'vitest';
+import { matching } from '../../../../tests/matchers.js';
+
 export const queryWithInputElements = (elements: number) => ({
   name: 'stendar_query',
   arguments: {
@@ -6,5 +9,17 @@ export const queryWithInputElements = (elements: number) => ({
   },
 });
 
-export const inputElementLimitMessage = (maximum: number) =>
-  `arguments contain more than the maximum of ${maximum} elements`;
+export function expectToolInputLimitError(result: unknown, maximum: number): void {
+  expect(result).toMatchObject({
+    isError: true,
+    content: [
+      {
+        type: 'text',
+        text: matching.stringContaining(
+          `arguments contain more than the maximum of ${maximum} elements`,
+        ),
+      },
+    ],
+  });
+  expect(result).not.toHaveProperty('structuredContent');
+}

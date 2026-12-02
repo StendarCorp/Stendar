@@ -8,7 +8,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { agentRemoteTokenDigest, formatAgentRemoteTokenRecord } from '@stendar/control/lifecycle';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  inputElementLimitMessage,
+  expectToolInputLimitError,
   queryWithInputElements,
 } from '../fixtures/query-with-input-elements.js';
 
@@ -187,13 +187,7 @@ describe('stendar-mcp-http binary', () => {
           structuredContent: { error: { code: 'credential_file_invalid', reason: 'missing' } },
         });
         const rejected = await client.callTool(queryWithInputElements(limit + 1));
-        expect(rejected).toMatchObject({
-          isError: true,
-          content: [
-            { type: 'text', text: expect.stringContaining(inputElementLimitMessage(limit)) },
-          ],
-        });
-        expect(rejected).not.toHaveProperty('structuredContent');
+        expectToolInputLimitError(rejected, limit);
       } finally {
         server.kill();
         await client.close();

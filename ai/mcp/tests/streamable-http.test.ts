@@ -26,7 +26,7 @@ import {
   type HttpEndpointOptions,
 } from '../src/transports/streamable-http.js';
 import {
-  inputElementLimitMessage,
+  expectToolInputLimitError,
   queryWithInputElements,
 } from './fixtures/query-with-input-elements.js';
 
@@ -462,13 +462,7 @@ describe('stendar-mcp-http endpoint', () => {
     );
 
     const rejected = await client.callTool(queryWithInputElements(toolInputLimit + 1));
-    expect(rejected).toMatchObject({
-      isError: true,
-      content: [
-        { type: 'text', text: expect.stringContaining(inputElementLimitMessage(toolInputLimit)) },
-      ],
-    });
-    expect(rejected).not.toHaveProperty('structuredContent');
+    expectToolInputLimitError(rejected, toolInputLimit);
   });
 
   it('serves the next tool call on the same client after rejecting an oversized tool input', async () => {
@@ -479,13 +473,7 @@ describe('stendar-mcp-http endpoint', () => {
     const client = await connectClient(url, token);
 
     const rejected = await client.callTool(queryWithInputElements(toolInputLimit + 1));
-    expect(rejected).toMatchObject({
-      isError: true,
-      content: [
-        { type: 'text', text: expect.stringContaining(inputElementLimitMessage(toolInputLimit)) },
-      ],
-    });
-    expect(rejected).not.toHaveProperty('structuredContent');
+    expectToolInputLimitError(rejected, toolInputLimit);
 
     const ordinary = await client.callTool({
       name: 'stendar_approval_card_answer',
