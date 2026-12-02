@@ -99,21 +99,62 @@ function nextPrereleaseVersion(boundary: string, release: string): string | unde
   return undefined;
 }
 
-function comparatorBoundaryVersions(comparator: string): string[] {
-  const boundary = comparator.replace(/^[<>=]+/, '');
+function stableBoundaryVersions(boundary: string): string[] {
   const release = boundary.replace(/-.*$/s, '');
   if (release === '*') return [];
 
   const nextRelease = ['patch', 'minor', 'major']
     .map((part) => callSemver('inc', [release, part]))
     .find((version) => typeof version === 'string' && valid(version) !== null);
-  const versions = typeof nextRelease === 'string' ? [release, nextRelease] : [release];
-  if (boundary !== release) {
-    versions.push(`${release}-0`, boundary);
-    const successor = nextPrereleaseVersion(boundary, release);
-    if (successor !== undefined) versions.push(successor);
+  return typeof nextRelease === 'string' ? [release, nextRelease] : [release];
+}
+
+function prereleasePrefixes(boundary: string): string[] {
+  const releaseEnd = boundary.indexOf('-');
+  if (releaseEnd === -1) return [];
+
+  const prefixes = [boundary];
+  for (
+    let end = boundary.lastIndexOf('.');
+    end > releaseEnd;
+    end = boundary.lastIndexOf('.', end - 1)
+  ) {
+    prefixes.push(boundary.slice(0, end));
   }
-  return versions;
+  return prefixes;
+}
+
+function alternateRoundedPrereleases(prefixes: Iterable<string>): string[] {
+  const groups = new Map<
+    string,
+    { stem: string; rounded: number; example: bigint; spellings: Set<string> }
+  >();
+  for (const prefix of prefixes) {
+    const identifierStart = Math.max(prefix.indexOf('-'), prefix.lastIndexOf('.')) + 1;
+    const stem = prefix.slice(0, identifierStart);
+    const spelling = prefix.slice(identifierStart);
+    if (!/^\d+$/u.test(spelling)) continue;
+
+    const rounded = Number(spelling);
+    if (Number.isSafeInteger(rounded)) continue;
+
+    const key = `${stem}:${rounded}`;
+    const group = groups.get(key) ?? {
+      stem,
+      rounded,
+      example: BigInt(spelling),
+      spellings: new Set<string>(),
+    };
+    group.spellings.add(spelling);
+    groups.set(key, group);
+  }
+
+  return [...groups.values()].flatMap(({ stem, rounded, example, spellings }) => {
+    let alternate = firstIntegerWhere(example, (candidate) => candidate >= rounded);
+    while (spellings.has(String(alternate))) alternate += 1n;
+    const version = `${stem}${alternate}`;
+    return Number(alternate) === rounded && valid(version) !== null ? [version] : [];
+  });
 }
 
 function isSubrange(range: unknown, floor: string): boolean {
@@ -122,10 +163,26 @@ function isSubrange(range: unknown, floor: string): boolean {
   const allowed = validRange(floor);
   if (declaration === null || allowed === null) return false;
 
-  const boundaryVersions = `${declaration}||${allowed}`
-    .split(/[\s|]+/u)
-    .flatMap(comparatorBoundaryVersions);
-  const versions = new Set(['0.0.0', ...boundaryVersions]);
+  const boundaries = [
+    ...new Set(
+      `${declaration}||${allowed}`
+        .split(/[\s|]+/u)
+        .map((comparator) => comparator.replace(/^[<>=]+/, '')),
+    ),
+  ];
+  const prefixes = new Set(boundaries.flatMap(prereleasePrefixes));
+  const versions = new Set([
+    '0.0.0',
+    ...boundaries.flatMap(stableBoundaryVersions),
+    ...[...prefixes].flatMap((prefix) => {
+      const release = prefix.slice(0, prefix.indexOf('-'));
+      const successor = nextPrereleaseVersion(prefix, release);
+      return successor === undefined
+        ? [`${release}-0`, prefix]
+        : [`${release}-0`, prefix, successor];
+    }),
+    ...alternateRoundedPrereleases(prefixes),
+  ]);
   return [...versions].every(
     (version) =>
       valid(version) !== null && (!satisfies(version, range) || satisfies(version, floor)),
@@ -512,6 +569,13 @@ describe('integration: pnpm lockfile overrides', () => {
   );
 
   describe('dependency declarations', () => {
+    it.each([
+      '>=1.2.3-9007199254740993.z <1.2.3-9007199254740992.a',
+      '>=1.2.3-9007199254740993.z <=1.2.3-9007199254740993.a',
+    ])('preserves prerelease ordering for numeric spellings in %s', (range) => {
+      expect(isSubrange(range, '>=1.2.3')).toBe(false);
+    });
+
     it.each([
       ['sharp', '>0.35.4'],
       ['sharp', '>0.35.4 <0.36.0'],
