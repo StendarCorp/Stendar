@@ -50,9 +50,8 @@ function runHookBash(
     'bash',
     [
       '-c',
-      ['set -euo pipefail', 'source "$1"', 'shift', script].join('\n'),
+      ['set -euo pipefail', 'source ./.githooks/pre-commit', script].join('\n'),
       'gitleaks-hook-test',
-      PRE_COMMIT_HOOK,
       ...args,
     ],
     {
@@ -162,7 +161,7 @@ describe('gitleaks pre-commit platform install', () => {
 
 describe('gitleaks pre-commit fingerprint list', () => {
   it('refuses to scan while a .gitleaksignore exists in the checkout, staged or not', () => {
-    const root = mkdtempSync(join(tmpdir(), 'stendar-pre-commit-ignore-'));
+    const root = mkdtempSync(join(tmpdir(), 'stendar pre-commit ignore '));
     try {
       const refuse = () => runHookBash('REPO_ROOT="$1"; refuse_gitleaks_ignore', root);
       expect(refuse().status).toBe(0);
@@ -230,6 +229,8 @@ describe('gitleaks pre-commit first run', () => {
     try {
       mkdirSync(repository);
       mkdirSync(hookTmp);
+      mkdirSync(join(repository, '.githooks'));
+      copyFileSync(PRE_COMMIT_HOOK, join(repository, '.githooks/pre-commit'));
       cpSync(join(REPO_ROOT, 'scripts', 'security'), join(repository, 'scripts', 'security'), {
         recursive: true,
       });
@@ -250,9 +251,7 @@ describe('gitleaks pre-commit first run', () => {
         'bash',
         [
           '-c',
-          'source "$1"; resolve_gitleaks_install_target; printf "%s" "$GITLEAKS_BIN"',
-          'gitleaks-install-target',
-          PRE_COMMIT_HOOK,
+          'source ./.githooks/pre-commit; resolve_gitleaks_install_target; printf "%s" "$GITLEAKS_BIN"',
         ],
         { cwd: repository, encoding: 'utf8', env: hookEnv },
       );
@@ -261,7 +260,7 @@ describe('gitleaks pre-commit first run', () => {
       expect(gitleaksBin.startsWith(repository)).toBe(true);
       expect(existsSync(gitleaksBin)).toBe(false);
 
-      const hook = spawnSync('bash', [PRE_COMMIT_HOOK], {
+      const hook = spawnSync('bash', ['./.githooks/pre-commit'], {
         cwd: repository,
         encoding: 'utf8',
         timeout: 110_000,
