@@ -428,7 +428,10 @@ describe('forbidden path checks', () => {
       'bash',
       [
         '-c',
-        `git ls-files -z | ${JSON.stringify(process.execPath)} ${JSON.stringify(RELATIVE_CHECKER_PATH)} --stdin0 --context tracked`,
+        'git ls-files -z | "$1" "$2" --stdin0 --context tracked',
+        'tracked-path-check',
+        process.execPath,
+        RELATIVE_CHECKER_PATH,
       ],
       {
         cwd: REPO_ROOT,

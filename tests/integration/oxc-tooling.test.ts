@@ -1266,12 +1266,99 @@ describe('integration: Oxc tooling', () => {
     expect(preCommit).toContain('CHERRY_PICK_HEAD');
     expect(preCommit).toContain('REVERT_HEAD');
   });
+
+  it('requires fixed Bash source in the hook and filename test harnesses', () => {
+    const harnesses = [
+      'scripts/security/forbidden-paths.test.ts',
+      'scripts/security/gitleaks-pre-commit.test.ts',
+      'tests/integration/oxc-tooling.test.ts',
+    ];
+    const fixedHookSource = (expression: ts.Expression): boolean => {
+      if (ts.isStringLiteralLike(expression)) return true;
+      if (!ts.isIdentifier(expression)) return false;
+      const owner = ts.findAncestor(expression, ts.isBlock)?.parent;
+      const parameter =
+        owner && ts.isFunctionDeclaration(owner) && owner.name?.text === 'runHookBash'
+          ? owner.parameters[0]?.name
+          : undefined;
+      return (
+        parameter !== undefined && ts.isIdentifier(parameter) && parameter.text === expression.text
+      );
+    };
+
+    const fixedBashSource = (expression: ts.Expression): boolean => {
+      if (ts.isStringLiteralLike(expression)) return true;
+      if (!ts.isCallExpression(expression) || !ts.isPropertyAccessExpression(expression.expression))
+        return false;
+      const { name, expression: pieces } = expression.expression;
+      const [separator] = expression.arguments;
+      return (
+        name.text === 'join' &&
+        ts.isArrayLiteralExpression(pieces) &&
+        separator !== undefined &&
+        ts.isStringLiteral(separator) &&
+        pieces.elements.every(fixedHookSource)
+      );
+    };
+
+    const findings = harnesses.flatMap((path) => {
+      const source = ts.createSourceFile(path, readRepoFile(path), ts.ScriptTarget.Latest, true);
+      const unsafeSources: ts.Node[] = [];
+      const visit = (node: ts.Node): void => {
+        if (ts.isCallExpression(node)) {
+          const [command, args] = node.arguments;
+          if (
+            ts.isIdentifier(node.expression) &&
+            node.expression.text === 'runHookBash' &&
+            (!command || !fixedBashSource(command))
+          ) {
+            unsafeSources.push(command ?? node);
+          }
+          if (command && ts.isStringLiteral(command) && command.text === 'bash') {
+            if (!args || !ts.isArrayLiteralExpression(args)) {
+              unsafeSources.push(args ?? node);
+            } else {
+              const [mode, script] = args.elements;
+              const isHookFile =
+                path === 'scripts/security/gitleaks-pre-commit.test.ts' &&
+                args.elements.length === 1 &&
+                mode !== undefined &&
+                ts.isIdentifier(mode) &&
+                mode.text === 'PRE_COMMIT_HOOK';
+              const isFixedCommand =
+                mode !== undefined &&
+                ts.isStringLiteral(mode) &&
+                mode.text === '-c' &&
+                script !== undefined &&
+                fixedBashSource(script);
+              if (!isHookFile && !isFixedCommand) unsafeSources.push(script ?? args);
+            }
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(source);
+
+      return unsafeSources.map((node) => {
+        const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+        return `${path}:${line + 1}`;
+      });
+    });
+
+    expect(findings, 'Keep Bash source fixed and pass data as quoted positional arguments').toEqual(
+      [],
+    );
+  });
 });
 
 describe('integration: pre-commit hook merge safety', () => {
   it('skips the stash during a merge, cherry-pick or revert so the commit keeps every parent, and still stashes a normal commit', () => {
     const hookPath = resolve(REPO_ROOT, '.githooks/pre-commit');
-    const script = `
+    const output = execFileSync(
+      'bash',
+      [
+        '-c',
+        `
 set -eu
 T=""; T2=""
 cleanup() { [ -n "$T" ] && rm -rf "$T"; [ -n "$T2" ] && rm -rf "$T2"; }
@@ -1293,7 +1380,7 @@ git -c commit.gpgsign=false commit -qm main
 git merge --no-ff --no-commit feature >/dev/null 2>&1 || true
 echo junk > untracked.txt
 
-source "${hookPath}"
+source "$1"
 
 test -e .git/MERGE_HEAD
 stash_unstaged_changes_for_staged_checks
@@ -1321,12 +1408,15 @@ test "\${OXC_UNSTAGED_STASHED}" = "1"
 restore_stashed_unstaged_changes
 echo CONTROL_OK
 echo ALL_OK
-`;
-
-    const output = execFileSync('bash', ['-c', script], {
-      encoding: 'utf8',
-      timeout: 30_000,
-    });
+`,
+        'merge-safety-test',
+        hookPath,
+      ],
+      {
+        encoding: 'utf8',
+        timeout: 30_000,
+      },
+    );
 
     expect(output).toContain('MERGE_OK');
     expect(output).toContain('CONTROL_OK');
@@ -1337,9 +1427,13 @@ echo ALL_OK
 describe('integration: pre-commit hook oxfmt ignore handling', () => {
   it('does not abort when every staged file is excluded by oxfmt ignore rules', () => {
     const hookPath = resolve(REPO_ROOT, '.githooks/pre-commit');
-    const script = `
+    const output = execFileSync(
+      'bash',
+      [
+        '-c',
+        `
 set -eu
-REAL_NODE_MODULES="${REPO_ROOT}/node_modules"
+REAL_NODE_MODULES="$2"
 test -x "$REAL_NODE_MODULES/.bin/oxfmt" || { echo "NO_OXFMT"; exit 9; }
 T="$(mktemp -d)"
 # Remove the node_modules symlink explicitly before deleting the temp tree so the
@@ -1360,7 +1454,7 @@ git add seed.txt
 git -c commit.gpgsign=false commit -qm seed
 printf "import   './x'\n" > internal/apps/web/next-env.d.ts
 
-source "${hookPath}"
+source "$1"
 
 git reset -q
 git add internal/apps/web/next-env.d.ts
@@ -1377,12 +1471,16 @@ git add bad.ts
 rc=0; check_staged_oxfmt || rc=$?
 echo "BAD_RC=$rc"
 echo DONE
-`;
-
-    const output = execFileSync('bash', ['-c', script], {
-      encoding: 'utf8',
-      timeout: 30_000,
-    });
+`,
+        'staged-format-test',
+        hookPath,
+        resolve(REPO_ROOT, 'node_modules'),
+      ],
+      {
+        encoding: 'utf8',
+        timeout: 30_000,
+      },
+    );
 
     expect(output).toContain('EXCLUDED_ONLY_RC=0');
     expect(output).toContain('GOOD_RC=0');
