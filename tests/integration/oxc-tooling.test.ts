@@ -1,5 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, posix, relative, resolve } from 'node:path';
 
 import { Schema } from 'effect';
@@ -22,6 +31,16 @@ const PACKAGE_JSON_SKIP_DIRS = new Set([
 
 function readRepoFile(path: string): string {
   return readFileSync(resolve(REPO_ROOT, path), 'utf8');
+}
+
+function withOxcHookFixture(run: (cwd: string) => string): string {
+  const cwd = mkdtempSync(join(tmpdir(), 'oxc hook fixture '));
+  try {
+    copyFileSync(resolve(REPO_ROOT, '.githooks/pre-commit'), join(cwd, 'pre-commit'));
+    return run(cwd);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
 }
 
 const readJsonFile = <S extends Schema.Top & { readonly DecodingServices: never }>(
@@ -1267,19 +1286,18 @@ describe('integration: Oxc tooling', () => {
     expect(preCommit).toContain('REVERT_HEAD');
   });
 
-  it('requires fixed Bash source in the hook and filename test harnesses', () => {
+  it('pipes Git directly and uses fixed Bash programs for hook tests', () => {
     const harnesses = [
       'scripts/security/forbidden-paths.test.ts',
       'scripts/security/gitleaks-pre-commit.test.ts',
       'tests/integration/oxc-tooling.test.ts',
     ];
-    const fixedHookSource = (expression: ts.Expression): boolean => {
-      if (ts.isStringLiteralLike(expression)) return true;
+    const isHookParameter = (expression: ts.Expression, index: number): boolean => {
       if (!ts.isIdentifier(expression)) return false;
       const owner = ts.findAncestor(expression, ts.isBlock)?.parent;
       const parameter =
         owner && ts.isFunctionDeclaration(owner) && owner.name?.text === 'runHookBash'
-          ? owner.parameters[0]?.name
+          ? owner.parameters[index]?.name
           : undefined;
       return (
         parameter !== undefined && ts.isIdentifier(parameter) && parameter.text === expression.text
@@ -1297,7 +1315,7 @@ describe('integration: Oxc tooling', () => {
         ts.isArrayLiteralExpression(pieces) &&
         separator !== undefined &&
         ts.isStringLiteral(separator) &&
-        pieces.elements.every(fixedHookSource)
+        pieces.elements.every((piece) => ts.isStringLiteralLike(piece) || isHookParameter(piece, 0))
       );
     };
 
@@ -1315,22 +1333,33 @@ describe('integration: Oxc tooling', () => {
             unsafeSources.push(command ?? node);
           }
           if (command && ts.isStringLiteral(command) && command.text === 'bash') {
-            if (!args || !ts.isArrayLiteralExpression(args)) {
+            if (
+              path === 'scripts/security/forbidden-paths.test.ts' ||
+              !args ||
+              !ts.isArrayLiteralExpression(args)
+            ) {
               unsafeSources.push(args ?? node);
             } else {
-              const [mode, script] = args.elements;
+              const [mode, script, ...scriptArgs] = args.elements;
               const isHookFile =
                 path === 'scripts/security/gitleaks-pre-commit.test.ts' &&
                 args.elements.length === 1 &&
                 mode !== undefined &&
-                ts.isIdentifier(mode) &&
-                mode.text === 'PRE_COMMIT_HOOK';
+                ts.isStringLiteral(mode) &&
+                mode.text === './.githooks/pre-commit';
               const isFixedCommand =
                 mode !== undefined &&
                 ts.isStringLiteral(mode) &&
                 mode.text === '-c' &&
                 script !== undefined &&
-                fixedBashSource(script);
+                fixedBashSource(script) &&
+                scriptArgs.every(
+                  (arg) =>
+                    ts.isStringLiteralLike(arg) ||
+                    (path === 'scripts/security/gitleaks-pre-commit.test.ts' &&
+                      ts.isSpreadElement(arg) &&
+                      isHookParameter(arg.expression, 1)),
+                );
               if (!isHookFile && !isFixedCommand) unsafeSources.push(script ?? args);
             }
           }
@@ -1345,7 +1374,7 @@ describe('integration: Oxc tooling', () => {
       });
     });
 
-    expect(findings, 'Keep Bash source fixed and pass data as quoted positional arguments').toEqual(
+    expect(findings, 'Use direct process piping and fixed Bash programs for hook fixtures').toEqual(
       [],
     );
   });
@@ -1353,13 +1382,14 @@ describe('integration: Oxc tooling', () => {
 
 describe('integration: pre-commit hook merge safety', () => {
   it('skips the stash during a merge, cherry-pick or revert so the commit keeps every parent, and still stashes a normal commit', () => {
-    const hookPath = resolve(REPO_ROOT, '.githooks/pre-commit');
-    const output = execFileSync(
-      'bash',
-      [
-        '-c',
-        `
+    const output = withOxcHookFixture((cwd) =>
+      execFileSync(
+        'bash',
+        [
+          '-c',
+          `
 set -eu
+hook="$PWD/pre-commit"
 T=""; T2=""
 cleanup() { [ -n "$T" ] && rm -rf "$T"; [ -n "$T2" ] && rm -rf "$T2"; }
 trap cleanup EXIT
@@ -1380,7 +1410,7 @@ git -c commit.gpgsign=false commit -qm main
 git merge --no-ff --no-commit feature >/dev/null 2>&1 || true
 echo junk > untracked.txt
 
-source "$1"
+source "$hook"
 
 test -e .git/MERGE_HEAD
 stash_unstaged_changes_for_staged_checks
@@ -1409,13 +1439,9 @@ restore_stashed_unstaged_changes
 echo CONTROL_OK
 echo ALL_OK
 `,
-        'merge-safety-test',
-        hookPath,
-      ],
-      {
-        encoding: 'utf8',
-        timeout: 30_000,
-      },
+        ],
+        { cwd, encoding: 'utf8', timeout: 30_000 },
+      ),
     );
 
     expect(output).toContain('MERGE_OK');
@@ -1426,14 +1452,16 @@ echo ALL_OK
 
 describe('integration: pre-commit hook oxfmt ignore handling', () => {
   it('does not abort when every staged file is excluded by oxfmt ignore rules', () => {
-    const hookPath = resolve(REPO_ROOT, '.githooks/pre-commit');
-    const output = execFileSync(
-      'bash',
-      [
-        '-c',
-        `
+    const output = withOxcHookFixture((cwd) => {
+      symlinkSync(resolve(REPO_ROOT, 'node_modules'), join(cwd, 'node_modules'), 'junction');
+      return execFileSync(
+        'bash',
+        [
+          '-c',
+          `
 set -eu
-REAL_NODE_MODULES="$2"
+hook="$PWD/pre-commit"
+REAL_NODE_MODULES="$PWD/node_modules"
 test -x "$REAL_NODE_MODULES/.bin/oxfmt" || { echo "NO_OXFMT"; exit 9; }
 T="$(mktemp -d)"
 # Remove the node_modules symlink explicitly before deleting the temp tree so the
@@ -1454,7 +1482,7 @@ git add seed.txt
 git -c commit.gpgsign=false commit -qm seed
 printf "import   './x'\n" > internal/apps/web/next-env.d.ts
 
-source "$1"
+source "$hook"
 
 git reset -q
 git add internal/apps/web/next-env.d.ts
@@ -1472,15 +1500,10 @@ rc=0; check_staged_oxfmt || rc=$?
 echo "BAD_RC=$rc"
 echo DONE
 `,
-        'staged-format-test',
-        hookPath,
-        resolve(REPO_ROOT, 'node_modules'),
-      ],
-      {
-        encoding: 'utf8',
-        timeout: 30_000,
-      },
-    );
+        ],
+        { cwd, encoding: 'utf8', timeout: 30_000 },
+      );
+    });
 
     expect(output).toContain('EXCLUDED_ONLY_RC=0');
     expect(output).toContain('GOOD_RC=0');
