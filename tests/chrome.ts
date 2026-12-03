@@ -353,9 +353,18 @@ const pageFromSocket = async (
   };
 };
 
+export const chromeStartupPhases = {
+  spawnRequested: 'browser spawn requested',
+  devtoolsListening: 'DevTools listening',
+  devtoolsConnected: 'DevTools connected',
+} as const;
+
+type ChromeStartupPhase = (typeof chromeStartupPhases)[keyof typeof chromeStartupPhases];
+
 export const openChromePage = async (options: {
   readonly profilePrefix: string;
   readonly resolvedHosts?: readonly string[];
+  readonly onStartupPhase?: (phase: ChromeStartupPhase) => void;
 }): Promise<ChromePage> => {
   const profile = mkdtempSync(join(tmpdir(), options.profilePrefix));
   const browser = spawn(browserPath ?? '', chromeArguments(profile, options.resolvedHosts ?? []), {
@@ -381,15 +390,18 @@ export const openChromePage = async (options: {
       );
     }
   });
+  options.onStartupPhase?.(chromeStartupPhases.spawnRequested);
   const output = (): string => stderr;
   const endpoint = await waits.during(
     'the browser to listen for DevTools',
     devtoolsEndpoint(browser, output),
   );
+  options.onStartupPhase?.(chromeStartupPhases.devtoolsListening);
   try {
     pageSocket = await waitForPageSocket(endpoint, output, waits, readiness.signal);
   } finally {
     readiness.abort();
   }
+  options.onStartupPhase?.(chromeStartupPhases.devtoolsConnected);
   return pageFromSocket(pageSocket, output, waits);
 };
