@@ -5,8 +5,22 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createVitest } from 'vitest/node';
 
 import { requireLane } from '../applicability.js';
-import { browserPath, noBrowser, openChromePage } from '../chrome.js';
+import { browserPath, chromeStartupPhases, noBrowser, openChromePage } from '../chrome.js';
 import { matching } from '../matchers.js';
+import { trackTestPhases } from '../test-phases.js';
+
+const rejectedUpgradePhases = {
+  serverListening: 'rejection server listening',
+  spawnRequested: chromeStartupPhases.spawnRequested,
+  devtoolsListening: chromeStartupPhases.devtoolsListening,
+  firstConnection: 'first connection attempted',
+  rejectionCallback: 'rejection callback',
+  responseEnded: 'rejection response ended',
+  retry: 'retry attempted',
+  devtoolsConnected: chromeStartupPhases.devtoolsConnected,
+  pageReady: 'page ready',
+  evaluationChecked: 'page evaluation checked',
+} as const;
 
 const serveOnLoopback = async (handler: RequestListener): Promise<string> => {
   const server = createServer(handler);
@@ -40,27 +54,37 @@ describe('the shared headless Chrome page', () => {
       condition: browserPath !== undefined,
       reason: noBrowser,
     });
+    const mark = trackTestPhases(context, Object.values(rejectedUpgradePhases));
     let rejectedUpgrade = false;
     const rejectingOrigin = await serveOnLoopback((request, response) => {
+      mark(rejectedUpgradePhases.rejectionCallback);
       rejectedUpgrade = request.headers.upgrade === 'websocket';
       response.writeHead(503, { connection: 'close' }).end();
+      mark(rejectedUpgradePhases.responseEnded);
     });
+    mark(rejectedUpgradePhases.serverListening);
     const rejectingUrl = rejectingOrigin.replace(/^http:/u, 'ws:');
     let rejectedSocketState: (() => number) | undefined;
     stubWebSocket(
       class extends WebSocket {
         public constructor(url: string | URL) {
           const first = rejectedSocketState === undefined;
+          mark(first ? rejectedUpgradePhases.firstConnection : rejectedUpgradePhases.retry);
           super(first ? rejectingUrl : url);
           if (first) rejectedSocketState = () => this.readyState;
         }
       },
     );
-    const page = await openChromePage({ profilePrefix: 'stendar-chrome-page-' });
+    const page = await openChromePage({
+      profilePrefix: 'stendar-chrome-page-',
+      onStartupPhase: mark,
+    });
+    mark(rejectedUpgradePhases.pageReady);
 
     expect(rejectedUpgrade).toBe(true);
     expect([WebSocket.CLOSING, WebSocket.CLOSED]).toContain(rejectedSocketState?.());
     expect(await page.evaluate('21 * 2')).toBe(42);
+    mark(rejectedUpgradePhases.evaluationChecked);
   });
 
   it('closes a pending DevTools upgrade when the test finishes', async (context) => {
