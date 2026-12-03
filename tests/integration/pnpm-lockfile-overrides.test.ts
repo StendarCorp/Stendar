@@ -249,6 +249,7 @@ const securityFloors = new Map([
   ['@modelcontextprotocol/client', '>=2.3.0'],
   ['@modelcontextprotocol/core', '>=2.3.0'],
   ['@modelcontextprotocol/server', '>=2.3.0'],
+  ['@vitest/mocker', '^4.1.12 || >=5.0.3'],
   ['axios', '>=1.18.1'],
   ['astro', '>=7.4.7'],
   ['cross-spawn', '>=7.1.0'],
@@ -256,9 +257,10 @@ const securityFloors = new Map([
   ['dompurify', '>=3.4.11'],
   ['form-data', '>=4.0.6'],
   ['hono', '>=4.12.25'],
+  ['i18next', '>=26.3.4'],
   ['lodash', '>=4.18.1'],
   ['minimatch', '>=11.0.8'],
-  ['qs', '>=6.15.3'],
+  ['qs', '>=6.16.1'],
   ['sharp', '>=0.35.5'],
   ['smol-toml', '>=1.9.0'],
   ['terser', '>=5.51.3'],
@@ -269,6 +271,7 @@ const securityFloors = new Map([
   ['source-map-js', '>=1.2.2'],
   ['undici', '^6.29.1 || ^7.30.1 || >=8.12.2'],
   ['vite', '^7.3.7 || ~8.1.6 || ~8.2.4 || >=8.3.3'],
+  ['vitest', '>=4.1.11'],
   ['ws', '^7.5.14 || >=8.23.0'],
 ]);
 
@@ -438,7 +441,7 @@ describe('integration: pnpm lockfile overrides', () => {
   });
 
   it('exempts from the release delay only package versions the lockfile resolves', () => {
-    const exclusions = workspace.minimumReleaseAgeExclude;
+    const { minimumReleaseAgeExclude: exclusions = [] } = workspace;
     if (!Array.isArray(exclusions)) {
       throw new Error('Expected a release-age exclusion list');
     }
@@ -519,11 +522,15 @@ describe('integration: pnpm lockfile overrides', () => {
   });
 
   it.each([
+    ['@vitest/mocker', '4.1.11', '4.1.12'],
+    ['@vitest/mocker', '5.0.2', '5.0.3'],
     ['cross-spawn', '7.0.6', '7.1.0'],
     ['happy-dom', '21.0.3', '21.0.4'],
+    ['i18next', '26.3.3', '26.3.4'],
     ['js-yaml', '3.15.1', '3.15.2'],
     ['js-yaml', '4.3.1', '4.3.2'],
     ['minimatch', '10.2.6', '11.0.8'],
+    ['qs', '6.16.0', '6.16.1'],
     ['source-map-js', '1.2.1', '1.2.2'],
     ['terser', '5.51.2', '5.51.3'],
     ['undici', '6.29.0', '6.29.1'],
@@ -533,6 +540,7 @@ describe('integration: pnpm lockfile overrides', () => {
     ['vite', '8.1.5', '8.1.6'],
     ['vite', '8.2.3', '8.2.4'],
     ['vite', '8.3.2', '8.3.3'],
+    ['vitest', '4.1.10', '4.1.11'],
     ['ws', '7.5.13', '7.5.14'],
     ['ws', '8.21.0', '8.23.0'],
   ])(
