@@ -209,7 +209,7 @@ Stendar accepts these risks for the beta:
 - Stendar does not detect a rolled-back `product.sqlite`. Restoring an older copy, alone or together with the config directory, goes undetected.
 - Recovery codes restore the login passphrase authenticator only. If you forget the unlock passphrase, you lose access to stored secrets. A fresh setup starts with a new audit log and books.
 - A remote agent's token lives on the agent's host, which Stendar cannot see or protect. If you issue the credential with the card scope, the holder can answer its own card. The exchange key bounds what the holder can trade. See [Remote agents over a tunnel](#remote-agents-over-a-tunnel).
-- Each beta build requires a fresh installation. Data from an earlier build cannot be migrated into it.
+- Each beta build requires a fresh installation, because `stendar install` refuses to install one build over another.
 
 ### Terminal prompt limits
 
