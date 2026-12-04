@@ -20,6 +20,7 @@ import {
   promptedTerminal,
   PromptedTerminal,
   StuckTerminal,
+  terminalWritten,
   UnreadableTerminal,
   written,
 } from './passphrase-terminal-harness.js';
@@ -1893,6 +1894,26 @@ describe('stendar messaging bot token refusals name the bot token option', () =>
       expect(message).not.toContain('--secret-fd');
     },
   );
+
+  it('with an AI client marker set, refuses a terminal that has no raw mode with advice to pass --bot-token-fd, and writes no notice and no prompt', async () => {
+    const stderr = terminalWritten();
+    const runtime: IntegrationRuntime = {
+      ...integrationRuntime({
+        stdin: new PassThrough(),
+        stderr: stderr.stream,
+        stdinIsTTY: true,
+        descriptorReads: [],
+      }),
+      env: { CLAUDECODE: '1' },
+    };
+    const read = await Effect.runPromise(
+      messagingRuntime(runtime, messagingWorld({}).connection, markerGate()).readBotToken(
+        undefined,
+      ),
+    );
+    expect(read.kind === 'rejected' ? read.message : 'read').toContain('--bot-token-fd');
+    expect(stderr.text()).toBe('');
+  });
 
   it('refuses an unreadable --bot-token-fd descriptor by naming --bot-token-fd, never --secret-fd', async () => {
     const message = await refusedRead({
