@@ -258,7 +258,7 @@ const socketOccupant = async (socketPath: string): Promise<DaemonOccupant | unde
     ? { reason: 'socket-in-use', path: socketPath }
     : undefined;
 
-export type StateSetAside =
+type StateSetAside =
   | { readonly kind: 'moved' }
   | { readonly kind: 'occupied'; readonly occupant: DaemonOccupant };
 
@@ -281,6 +281,7 @@ export class ReleaseChange {
   readonly #made: ReadonlySet<string>;
   readonly #daemon: DaemonScope;
   readonly #retaken: HeldProcessLock[] = [];
+  #stateMoved = false;
   #open = true;
 
   private constructor(input: {
@@ -348,7 +349,7 @@ export class ReleaseChange {
         const released = await retaken.release();
         if (released.kind === 'failed') warnUnreleased(released.detail);
       }
-      if (change.#retaken.length > 0) removeEmptyDirectory(daemon.stateDirectory);
+      if (change.#stateMoved) removeEmptyDirectory(daemon.stateDirectory);
       if (startLock.kind === 'held') {
         const released = await startLock.lock.release();
         if (released.kind === 'failed') warnUnreleased(released.detail);
@@ -367,6 +368,7 @@ export class ReleaseChange {
       throw new TypeError(`${move.from} is not the state directory ${stateDirectory}`);
     }
     renameSync(move.from, move.to);
+    this.#stateMoved = true;
     onMoved();
     rmSync(composedDaemonStartLockPath(move.to), { force: true });
     const attempt = await attemptComposedDaemonStartLock(stateDirectory);
@@ -619,7 +621,10 @@ type UninstallRefusal =
   | { readonly reason: 'data-inside-program'; readonly path: string };
 
 type CommandRefusal =
-  | ({ readonly kind: 'install-refused' } & InstallRefusal)
+  | ({
+      readonly kind: 'install-refused';
+      readonly setAside?: readonly SetAsideMove[];
+    } & InstallRefusal)
   | ({ readonly kind: 'uninstall-refused' } & UninstallRefusal);
 
 const refuse = (runtime: IntegrationRuntime, refusal: CommandRefusal, message: string): void => {

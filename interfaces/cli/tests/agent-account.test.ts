@@ -144,7 +144,7 @@ const scriptedWriter = (lines: readonly unknown[]) => () =>
   );
 
 describe('the lock release that a credential writer reports', () => {
-  it('is read past an answer the writer sent, and taken only after the writer opened the store', async () => {
+  it('is read past an answer the writer sent', async () => {
     const store = accountCredentialStore(
       targetIn(tmpdir()),
       scriptedWriter([
@@ -158,6 +158,30 @@ describe('the lock release that a credential writer reports', () => {
     expect(await store.close()).toEqual({ kind: 'failed', detail: 'EIO' });
   });
 
+  it('is not taken as the answer to a write, so the failure it reports still reaches close', async () => {
+    const store = accountCredentialStore(
+      targetIn(tmpdir()),
+      scriptedWriter([
+        { kind: 'ready', previous: { kind: 'absent' } },
+        { lockRelease: { kind: 'failed', detail: 'EIO' } },
+      ]),
+    );
+
+    expect(await store.open()).toEqual({ kind: 'ready', previous: { kind: 'absent' } });
+    expect(await store.write(secret)).toMatchObject({ kind: 'unwritable' });
+    expect(await store.close()).toEqual({ kind: 'failed', detail: 'EIO' });
+  });
+
+  it('keeps a failure the writer reported in place of its open answer', async () => {
+    const store = accountCredentialStore(
+      targetIn(tmpdir()),
+      scriptedWriter([{ lockRelease: { kind: 'failed', detail: 'EIO' } }]),
+    );
+
+    expect(await store.open()).toMatchObject({ kind: 'unsafe' });
+    expect(await store.close()).toEqual({ kind: 'failed', detail: 'EIO' });
+  });
+
   it('counts as released when the writer refused to open the store, so no lock was taken', async () => {
     const store = accountCredentialStore(
       targetIn(tmpdir()),
@@ -168,7 +192,7 @@ describe('the lock release that a credential writer reports', () => {
     expect(await store.close()).toEqual({ kind: 'released' });
   });
 
-  it('drops a detail that holds terminal control characters, so the agent account cannot write escape sequences to the human terminal', async () => {
+  it('drops a lock release detail that holds terminal control characters', async () => {
     const store = accountCredentialStore(
       targetIn(tmpdir()),
       scriptedWriter([

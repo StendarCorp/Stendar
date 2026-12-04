@@ -1070,6 +1070,36 @@ describe('stendar install --set-aside-old-data', () => {
     });
   });
 
+  it('refuses, lists the moves it made, and changes no program file when the old state path holds a daemon record it cannot read once it takes the start lock there again', async () => {
+    const { home, release, state, config, paths } = await anotherBuildsHome();
+    removeProgramFiles(paths);
+
+    const installed = await run(['install', '--set-aside-old-data'], {
+      env: baseEnv(home),
+      release,
+      onStderr: (chunk) => {
+        if (!chunk.includes(`Moved the old state from ${state}`)) return;
+        mkdirSync(state, { mode: 0o700 });
+        writeFileSync(path.join(state, 'daemon-process.json'), 'not json\n');
+      },
+    });
+
+    expect(installed.code).toBe(2);
+    expect(installed.result).toMatchObject({
+      kind: 'install-refused',
+      reason: 'daemon-record-unreadable',
+      setAside: [
+        { directory: 'config', from: config, to: `${config}-old` },
+        { directory: 'state', from: state, to: `${state}-old` },
+      ],
+    });
+    expect({
+      releasePlaced: existsSync(path.join(paths.releases, release.version)),
+      launcherLinked: existsSync(path.join(paths.bin, 'stendar')),
+      startLockLeft: existsSync(composedDaemonStartLockPath(state)),
+    }).toEqual({ releasePlaced: false, launcherLinked: false, startLockLeft: false });
+  });
+
   it('leaves neither a start lock nor an empty state directory at the old state path, nor a start lock in the moved state', async () => {
     const { home, release, state, paths } = await anotherBuildsHome();
     removeProgramFiles(paths);

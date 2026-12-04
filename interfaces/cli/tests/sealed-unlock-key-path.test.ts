@@ -80,6 +80,12 @@ const probeSource = [
   '  const retainedUnlockKey = UnlockKeyPath.of(directory).reportedPath;',
   '  rmSync(retainedUnlockKey, { force: true });',
   '};',
+  'export const forEachKey = (directories: readonly string[]): void => {',
+  '  const unclaimedUnlockKey = (): void => {',
+  '    directories.forEach((directory) => rmSync(UnlockKeyPath.of(directory).reportedPath));',
+  '  };',
+  '  unclaimedUnlockKey();',
+  '};',
   '',
 ].join('\n');
 
@@ -114,10 +120,14 @@ const declaredName = (node: ts.Node): string | undefined => {
     : undefined;
 };
 
+const anonymousFunction = (node: ts.Node): boolean =>
+  (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) &&
+  !ts.isVariableDeclaration(node.parent);
+
 const declaringName = (ancestors: readonly ts.Node[]): string | undefined =>
   [...ancestors]
     .reverse()
-    .map(declaredName)
+    .map((node) => (anonymousFunction(node) ? '' : declaredName(node)))
     .find((name) => name !== undefined);
 
 const namesTheCredential = (node: ts.Node): boolean => {
@@ -211,6 +221,7 @@ describe('the sealed unlock key path', () => {
       'src/integration/unlock-key-probe.ts:30: UnlockKeyPath.of(directory).reportedPath',
       'src/integration/unlock-key-probe.ts:34: UnlockKeyPath.of(directory).reportedPath',
       'src/integration/unlock-key-probe.ts:39: UnlockKeyPath.of(directory).reportedPath',
+      'src/integration/unlock-key-probe.ts:44: UnlockKeyPath.of(directory).reportedPath',
     ]);
   });
 

@@ -463,7 +463,7 @@ const writerChannel = (stdout: Readable | null): WriterChannel => {
       return opened;
     },
     lockRelease: async () => {
-      if (!holdsLock) return { kind: 'released' };
+      if (!holdsLock) return reported ?? { kind: 'released' };
       let unread = await answer();
       while (unread !== undefined) unread = await answer();
       return reported ?? { kind: 'failed', detail: writerStopped };
