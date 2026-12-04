@@ -61,6 +61,21 @@ On November 27, 2026, a script on Grok Bot's computer started the installed `ste
 
 On this profile Stendar asks for no approval card, because the credential lacks `actions:approve-on-card`, as [An AI agent's own computer](/getting-started/installation/#an-ai-agents-own-computer) lists. Grok Bot's client could not show one anyway. On November 23, a test server on its computer found that the client declares form elicitation and MCP Apps, declined the server's form at once, and returned an MCP App page as plain text.
 
+## Let the agent read status
+
+On this profile, `stendar mcp setup` also gives the credential the `messaging:read` scope. With it, the agent can run these four commands without the login passphrase:
+
+```sh
+stendar relay status --credential grok-bot
+stendar relay check-page --credential grok-bot
+stendar relay devices list --credential grok-bot
+stendar messaging status --credential grok-bot
+```
+
+Each command reads as the agent credential that `stendar mcp setup` wrote under that name and prints what the same command prints for you. It shows your relay, your paired phones and your messaging channels, and it changes nothing. None of them prints the bot token, the relay secret or a phone's keys. Every command that changes the relay, a phone or a channel refuses `--credential` as an unknown option, and the daemon refuses those changes to every agent. `--credential` with `--secret-fd` or `--automation` is refused too.
+
+A credential without `messaging:read` gets `The agent credential grok-bot lacks the scope messaging:read. Run stendar mcp setup to write it again.` and exit `2`. Run `stendar mcp setup cursor --name grok-bot` again, as in [Connect the agent](#connect-the-agent).
+
 ## Unlock and approve through Take control
 
 Type the unlock passphrase and the login passphrase only while you control the computer, such as during Grok Bot's Take control. Ask the agent for a sensitive handoff first. Grok Bot reported that it receives no keystrokes during Take control, but that it can take a screenshot when it chooses. Nothing technical stops that screenshot. The agent's own rules do.

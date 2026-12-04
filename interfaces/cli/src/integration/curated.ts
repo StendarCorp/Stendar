@@ -74,7 +74,7 @@ import {
 } from './outcome-unknown.js';
 import { readValidatedStoredHumanId } from './enrolled-human.js';
 import { installationPathsDetail, locateInstallationEndpoint } from './endpoints.js';
-import { unreadableProfileRecordText } from '@stendar/control/lifecycle';
+import { unreadableProfileRecordText, type AgentCredentialName } from '@stendar/control/lifecycle';
 import {
   installationLayoutOf,
   installationProfileOf,
@@ -118,7 +118,9 @@ import { registerSupportBundleCommand } from './support-bundle.js';
 import {
   registerMessagingCommands,
   runMessagingCommand,
+  runMessagingReadCommand,
   type MessagingCommand,
+  type MessagingReadCommand,
   type MessagingConnection,
   type MessagingConsentStep,
   type MessagingRuntime,
@@ -126,9 +128,17 @@ import {
 import {
   registerRelayCommands,
   runRelayCommand,
+  runRelayReadCommand,
   type RelayCommand,
+  type RelayReadCommand,
   type RelayRuntime,
 } from './curated-relay.js';
+import {
+  AgentReadRefused,
+  agentCredentialOf,
+  agentCredentialOption,
+  connectAgentReader,
+} from './agent-read.js';
 import {
   readCommandSecret,
   unreadableSecretDescriptorMessage,
@@ -157,6 +167,7 @@ import {
   containsSecretField,
   createAndAcceptControlChange,
   type CuratedBinder,
+  type ReadConnection,
   type CuratedConnection,
   type CuratedRuntime,
   decide,
@@ -761,7 +772,7 @@ export const registerAuditCommands = (
 
 const reportCuratedFailure = (runtime: IntegrationRuntime, cause: Cause.Cause<unknown>): number => {
   const failure = Cause.squash(cause);
-  return failure instanceof CuratedLoginRejected
+  return failure instanceof CuratedLoginRejected || failure instanceof AgentReadRefused
     ? reportCommandFailure(runtime, integrationExitCodes.rejection, failure.message)
     : reportTransportError({
         runtime,
@@ -845,11 +856,66 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
             );
             return yield* execute(prepared.command, connection);
           }).pipe(Effect.scoped),
-        ).pipe(
-          Effect.catchCause((cause) => Effect.sync(() => reportCuratedFailure(runtime, cause))),
         );
-        runtime.setExitCode(await Effect.runPromise(exitingOnTermination(program)));
+        await runCurated(program);
       });
+    };
+  const runCurated = async (program: Effect.Effect<number, unknown>): Promise<void> => {
+    const reported = program.pipe(
+      Effect.catchCause((cause) => Effect.sync(() => reportCuratedFailure(runtime, cause))),
+    );
+    runtime.setExitCode(await Effect.runPromise(exitingOnTermination(reported)));
+  };
+  const readBinder =
+    <C>(
+      execute: (command: C, connection: ReadConnection) => Effect.Effect<number, unknown>,
+    ): CuratedBinder<C> =>
+    (command, prepare) => {
+      command
+        .addOption(automationOption())
+        .addOption(agentCredentialOption())
+        .action(async (...args: unknown[]) => {
+          let prepared: ReturnType<typeof prepare>;
+          let credential: AgentCredentialName | undefined;
+          try {
+            prepared = prepare(...args);
+            credential = agentCredentialOf(command.opts());
+          } catch (cause) {
+            reportCommandFailure(
+              runtime,
+              integrationExitCodes.rejection,
+              cause instanceof Error ? cause.message : 'Invalid command.',
+            );
+            return;
+          }
+          const agentName = credential;
+          await runCurated(
+            agentName === undefined
+              ? withProcessSessionKey((key) =>
+                  Effect.gen(function* () {
+                    const connection = yield* connectCuratedRuntime(
+                      runtime,
+                      key,
+                      prepared.secretFd,
+                      automationRequested(command.opts()),
+                    );
+                    return yield* execute(prepared.command, connection);
+                  }).pipe(Effect.scoped),
+                )
+              : Effect.flatMap(
+                  Effect.tryPromise({
+                    try: () =>
+                      connectAgentReader({
+                        platform: runtime.platform,
+                        env: runtime.env,
+                        name: agentName,
+                      }),
+                    catch: (cause) => cause,
+                  }),
+                  (connection) => execute(prepared.command, connection),
+                ),
+          );
+        });
     };
   const bind = binder<CuratedCommand>(
     (command, connection) =>
@@ -864,6 +930,21 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   );
   const bindRelay = binder<RelayCommand>((command, connection) =>
     runRelayCommand(command, relayRuntime(runtime, connection)),
+  );
+  const bindMessagingRead = readBinder<MessagingReadCommand>((command, connection) =>
+    runMessagingReadCommand(command, {
+      stdout: runtime.stdout,
+      stderr: runtime.stderr,
+      connection,
+    }),
+  );
+  const bindRelayRead = readBinder<RelayReadCommand>((command, connection) =>
+    runRelayReadCommand(command, {
+      stdout: runtime.stdout,
+      stderr: runtime.stderr,
+      connection,
+      ...phonePageSettings(runtime),
+    }),
   );
   const credential = program.command('credential').description('Manage credentials');
   bind(
@@ -1404,8 +1485,8 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   registerProposalsCommands(program, bind);
   registerEmergencyCommands(program, bind);
   registerApprovalSettingsCommands(program, bind);
-  registerMessagingCommands(program, bindMessaging);
-  registerRelayCommands(program, bindRelay);
+  registerMessagingCommands(program, bindMessaging, bindMessagingRead);
+  registerRelayCommands(program, bindRelay, bindRelayRead);
   registerStandingAuthorizationsCommands(program, bind);
   registerPolicyCommands(program, bind);
   registerBooksCommands(program, bind);

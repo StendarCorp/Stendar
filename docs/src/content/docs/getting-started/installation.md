@@ -101,6 +101,7 @@ On a fresh install at a terminal, when setup sees an environment variable that a
 Setup records the profile in `install-profile.json` in the config directory. On a fresh install, it records the state directory `~/stendar/state` there too, because some agent computers, such as Grok Bot's, drop `~/.local/state` when they update. An install that already has state keeps its directory. `STENDAR_LOCAL_RUNTIME_STATE_DIR` still wins over the recorded directory, and setup refuses to change the profile while it is set. On this profile:
 
 - `stendar mcp setup` sets up every new client as unattended, so no credential holds `actions:approve-on-card`. It refuses `--watched` and that scope.
+- `stendar mcp setup` also gives each new credential `messaging:read`, so the agent can run the status commands in [Let the agent read status](/guides/agent-computer/#let-the-agent-read-status) without the login passphrase.
 - `stendar proposals decide --approve` and `stendar proposals review` print a warning before they read the login passphrase: ask the agent for a sensitive handoff, such as during Grok Bot's Take control, and know that an agent sharing the account could have replaced the launcher. The usual terminal rule then applies, so a piped passphrase is refused.
 - `stendar connections add coinbase` adds advice not to sign in to Coinbase in the computer's browser, where the agent could use the session to create its own key.
 - Setup offers no stored unlock. You type the unlock passphrase at each start.

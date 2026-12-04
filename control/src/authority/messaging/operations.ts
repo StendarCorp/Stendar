@@ -14,6 +14,7 @@ import {
   OperationIdSchema,
   RecordVersionSchema,
   VerifiedPrincipalContextSchema,
+  type NonHumanCredentialPrincipalContext,
 } from '../../contracts/domain-envelopes.js';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
@@ -30,6 +31,7 @@ import {
   MESSAGING_CONFLICT_NEXT_STEP,
   MESSAGING_CONFLICT_REASONS,
   MESSAGING_CHANNELS_READ_OPERATION,
+  MESSAGING_READ_SCOPE,
   MESSAGING_DECISION_SETTINGS_CHANGE_OPERATION,
   MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION,
   MessagingChannelIdSchema,
@@ -96,6 +98,15 @@ const accessFor = (
   ...(options.secretInputFields === undefined
     ? {}
     : { secretInputFields: [...options.secretInputFields] }),
+});
+
+const statusReadAccess = (operationId: string) => ({
+  audience: 'any' as const,
+  principalClass: 'verified' as const,
+  requiredScopes: [MESSAGING_READ_SCOPE] as string[],
+  presence: 'none' as const,
+  disclosureProfile: `${operationId}.result`,
+  sizeBounds: { inputBytes: 4_096, outputBytes: 16_384 },
 });
 
 const immediateLifecycle = {
@@ -341,7 +352,7 @@ export const messagingChannelsReadContract = {
   ),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: accessFor(MESSAGING_CHANNELS_READ_OPERATION),
+  access: statusReadAccess(MESSAGING_CHANNELS_READ_OPERATION),
 };
 
 const encodedSignature = z.string().regex(/^[A-Za-z0-9_-]{1,512}$/u);
@@ -447,8 +458,13 @@ export const relayStatusReadContract = {
   ),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: accessFor(RELAY_STATUS_READ_OPERATION),
+  access: statusReadAccess(RELAY_STATUS_READ_OPERATION),
 };
+
+export const messagingStatusScopeSources = [
+  messagingChannelsReadContract,
+  relayStatusReadContract,
+] as const;
 
 export const relayPairingStartContract = {
   ...contractBase(
@@ -550,7 +566,21 @@ const humanCaller = (context: unknown): HumanId => {
   return humanId(caller.humanId);
 };
 
-const createMessagingOperations = (programs: MessagingOperationPrograms) => [
+export interface StatusReaders {
+  readonly decidingHumanOf: (principal: NonHumanCredentialPrincipalContext) => Promise<HumanId>;
+}
+
+const statusReader = async (context: unknown, readers: StatusReaders): Promise<HumanId> => {
+  const caller = VerifiedPrincipalContextSchema.parse(context);
+  return caller.kind === 'human-session'
+    ? humanId(caller.humanId)
+    : readers.decidingHumanOf(caller);
+};
+
+const createMessagingOperations = (
+  programs: MessagingOperationPrograms,
+  readers: StatusReaders,
+) => [
   defineOperation({
     contract: messagingChannelConnectContract,
     handler: async (input, context) =>
@@ -635,7 +665,7 @@ const createMessagingOperations = (programs: MessagingOperationPrograms) => [
       channels: [
         ...(await Effect.runPromise(
           programs.read({
-            humanId: humanCaller(context),
+            humanId: await statusReader(context, readers),
             ...(input.channelId === undefined ? {} : { channelId: input.channelId }),
           }),
         )),
@@ -646,8 +676,9 @@ const createMessagingOperations = (programs: MessagingOperationPrograms) => [
 
 export const makeMessagingOperationComposition = (
   programs: MessagingOperationPrograms,
+  readers: StatusReaders,
 ): MessagingOperationComposition => {
-  const operations = createMessagingOperations(programs);
+  const operations = createMessagingOperations(programs, readers);
   const registry = makeOperationRegistry(operations, {
     mintCatalogRevision: () => 'catalog_messaging-operations',
   });
@@ -711,7 +742,7 @@ export const makeMessagingOperationComposition = (
 
 const run = <A, E>(program: Effect.Effect<A, E>): Promise<A> => Effect.runPromise(program);
 
-const createRelayOperations = (programs: RelayOperationPrograms) => [
+const createRelayOperations = (programs: RelayOperationPrograms, readers: StatusReaders) => [
   defineOperation({
     contract: relayEnableContract,
     handler: async (input, context) => {
@@ -740,7 +771,7 @@ const createRelayOperations = (programs: RelayOperationPrograms) => [
   defineOperation({
     contract: relayStatusReadContract,
     handler: async (_input, context) => {
-      const status = await run(programs.status({ humanId: humanCaller(context) }));
+      const status = await run(programs.status({ humanId: await statusReader(context, readers) }));
       return { ...status, phones: [...status.phones] };
     },
   }),
@@ -777,7 +808,10 @@ const createRelayOperations = (programs: RelayOperationPrograms) => [
   }),
 ];
 
-export const makeRelayOperationRegistry = (programs: RelayOperationPrograms): OperationRegistry =>
-  makeOperationRegistry(createRelayOperations(programs), {
+export const makeRelayOperationRegistry = (
+  programs: RelayOperationPrograms,
+  readers: StatusReaders,
+): OperationRegistry =>
+  makeOperationRegistry(createRelayOperations(programs, readers), {
     mintCatalogRevision: () => 'catalog_relay-operations',
   });

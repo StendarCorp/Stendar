@@ -1,3 +1,4 @@
+import { MESSAGING_READ_SCOPE } from '@stendar/control/authority/messaging';
 import { FORMATTED_CREDENTIAL_SECRET_PATTERN } from '@stendar/control/contracts';
 import { posixWord } from '@stendar/control/contracts/shell-words';
 import { DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS } from '@stendar/control/identity';
@@ -63,25 +64,25 @@ export const agentClientDefaultScopes: readonly string[] = Object.freeze([
   'standing-authorizations:read',
 ]);
 
+export const agentClientScopes: readonly string[] = Object.freeze(
+  [...agentClientDefaultScopes, MESSAGING_READ_SCOPE].sort(),
+);
+
 const dayMilliseconds = 86_400_000;
 
 export const requestedScopes = (
   value: unknown,
   defaults: readonly string[] = agentClientDefaultScopes,
+  allowed: readonly string[] = agentClientDefaultScopes,
 ): readonly string[] => {
   if (value === undefined) return defaults;
   const requested = new Set(
     Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : [],
   );
-  if (
-    requested.size === 0 ||
-    [...requested].some((scope) => !agentClientDefaultScopes.includes(scope))
-  ) {
-    throw new Error(
-      `--scope must name scopes from the default set: ${agentClientDefaultScopes.join(', ')}.`,
-    );
+  if (requested.size === 0 || [...requested].some((scope) => !allowed.includes(scope))) {
+    throw new Error(`--scope must name scopes from this set: ${allowed.join(', ')}.`);
   }
-  return agentClientDefaultScopes.filter((scope) => requested.has(scope));
+  return allowed.filter((scope) => requested.has(scope));
 };
 
 export const requestedLifetime = (value: unknown): number => {
