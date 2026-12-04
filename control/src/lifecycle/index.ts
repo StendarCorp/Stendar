@@ -882,7 +882,7 @@ export const applyMigrationSequence = ({
   sequence,
   authorization,
 }: {
-  readonly resource: ProductDatabaseResource;
+  readonly resource: Pick<ProductDatabaseResource, 'write'>;
   readonly persistence: LifecyclePersistence;
   readonly sequence: DefinedMigrationSequence;
   readonly authorization: MigrationHistoryAuthorization;

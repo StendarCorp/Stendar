@@ -358,7 +358,7 @@ export const activateLifecycle = (input: {
             const sequence = defineMigrationSequence(definitions);
             const activate = Effect.flatMap(
               applyMigrationSequence({
-                resource,
+                resource: { write: resource.migrationWrite },
                 persistence,
                 sequence,
                 authorization: input.authorizeMigrations(sequence),

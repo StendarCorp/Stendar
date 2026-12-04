@@ -2,7 +2,7 @@
   "name": "stendar-workspace",
   "version": "0.0.0",
   "private": true,
-  "description": "A local control plane for AI agents that trade.",
+  "description": "A local control plane for agents that trade.",
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
@@ -45,6 +45,7 @@
     "lint:fix": "oxlint --fix"
   },
   "devDependencies": {
+    "@csstools/css-tokenizer": "4.0.0",
     "@modelcontextprotocol/client": "^2.3.0",
     "@stendar/cli": "workspace:*",
     "@stendar/client-protocol": "workspace:*",

@@ -1,6 +1,6 @@
 # Contributing
 
-Stendar moves real money, so it opens to outside contributions in small steps. This page says what is open now, where to send it, and what you agree to when you send it.
+When live trading is enabled, Stendar can submit orders using real funds. Outside contributions are open in the areas listed below.
 
 ## What is open
 

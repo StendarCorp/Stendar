@@ -20,7 +20,7 @@ export const onAgentComputer = (runtime: {
 
 export const agentComputerStatements: readonly TermsText[] = [
   literal(
-    'An over-eager agent, one that makes mistakes or follows a steered prompt, is still held to your standing authorization limits. Proposals above them wait for your approval, and the audit log records what happened.',
+    'An over-eager agent is subject to your policy and live limits when it uses Stendar. An eligible proposal can run if policy allows it or a standing authorization covers it. The audit log records what happened.',
   ),
   literal(
     'A hostile agent, one that follows injected instructions and knows Stendar, is not stopped. It shares this OS account and may have sudo. It can read and rewrite product.sqlite, including your standing authorizations, the audit log and this profile setting, read every agent credential, run any stendar command, and replace the launcher to catch a passphrase.',
@@ -32,7 +32,7 @@ export const agentComputerStatements: readonly TermsText[] = [
 ];
 
 export const agentComputerShortStatements: readonly string[] = [
-  'An over-eager agent is held to your standing authorizations, and audit records what happened.',
+  'Policy and live limits apply when an agent uses Stendar. The audit log records what happened.',
   'A hostile agent is not stopped: it can rewrite the database, read credentials and replace the launcher.',
   'The provider that runs this computer can read everything on it.',
   'The only hard limit is the venue key and the portfolio it trades.',
@@ -54,7 +54,7 @@ export const agentComputerMarkerQuestion =
   'An AI client set an environment variable in this shell. Does an AI agent control this computer, such as Grok Bot on its own cloud computer? [yes/no] (Enter for no) ';
 
 export const agentComputerApprovalNotice = [
-  'On this profile, a proposal outside your standing authorizations waits for your approval. Approve it with stendar proposals decide at a terminal you control, such as during Grok Bot\u2019s Take control, or on Telegram. If no approval comes, it expires.',
+  'With the default policy, an eligible proposal waits for your approval unless a standing authorization covers it. Decide with stendar proposals decide at a terminal you control, such as during Grok Bot\u2019s Take control, or on Telegram. If you do not decide in time, it expires.',
   'To approve on Telegram, run stendar messaging telegram connect next, then stendar messaging telegram decisions --mode approve-and-reject --cap <usd>.',
 ].join('\n');
 

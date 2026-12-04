@@ -6,11 +6,17 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, posix } from 'node:path';
 
 import { Schema } from 'effect';
 
-import { licenseTexts, packageFiles, slashRelative } from './check-licenses.ts';
+import {
+  type JsonRecord,
+  licenseTexts,
+  packageFiles,
+  readAssetRecord,
+  slashRelative,
+} from './check-licenses.ts';
 
 export const siteNoticesFile = 'third-party-notices.txt';
 export const viteLicenseFile = 'bundled-licenses.md';
@@ -97,6 +103,16 @@ export const copiedSiteFiles = [
 
 const bundledSiteFile = /^_astro\/[^/]+\.(?:css|js)$/u;
 const ownSiteFile = /^(?:[^/]+\/)*[^/]+\.(?:html|xml)$/u;
+const docsMetadataFile = /^(?:llms|robots)\.txt$/u;
+
+function recordedAssetsByName(assets: JsonRecord): Map<string, string[]> {
+  const byName = new Map<string, string[]>();
+  for (const source of Object.keys(assets)) {
+    const name = posix.basename(source);
+    byName.set(name, [...(byName.get(name) ?? []), source]);
+  }
+  return byName;
+}
 
 export const licenseTextSources = new Map([['@pagefind/default-ui', 'pagefind']]);
 
@@ -144,6 +160,7 @@ export function resolvedPackage(siteRoot: string, chain: readonly string[]): Res
 }
 
 export function siteFileFailures(files: readonly string[]): string[] {
+  const outputs = new Set(files);
   return files
     .filter(
       (file) =>
@@ -151,6 +168,11 @@ export function siteFileFailures(files: readonly string[]): string[] {
         file !== viteLicenseFile &&
         !bundledSiteFile.test(file) &&
         !ownSiteFile.test(file) &&
+        !docsMetadataFile.test(file) &&
+        !(
+          file.endsWith('.md') &&
+          outputs.has(file === 'index.md' ? 'index.html' : file.replace(/\.md$/u, '/index.html'))
+        ) &&
         !copiedSiteFiles.some(({ pattern }) => pattern.test(file)),
     )
     .map(
@@ -214,6 +236,21 @@ export function writeSiteNotices({
   const viteFile = join(outputDirectory, viteLicenseFile);
   const bundled = existsSync(viteFile) ? bundledPackages(readFileSync(viteFile, 'utf8')) : [];
   const files = listedFiles(outputDirectory);
+  const firstPartySiteFiles = recordedAssetsByName(readAssetRecord(repositoryRoot));
+  const firstPartyFailures = files.flatMap((file) => {
+    const sources = firstPartySiteFiles.get(file) ?? [];
+    const [source, ...others] = sources;
+    if (source === undefined) return [];
+    if (others.length > 0)
+      return [
+        `${file} has the name of more than one recorded asset, ${sources.join(' and ')}; rename one of them`,
+      ];
+    return readFileSync(join(outputDirectory, file)).equals(
+      readFileSync(join(repositoryRoot, source)),
+    )
+      ? []
+      : [`${file} must match the licensed file at ${source}`];
+  });
   const copied = copiedSiteFiles
     .filter(({ pattern }) => files.some((file) => pattern.test(file)))
     .flatMap(({ packages }) => packages.map((chain) => resolvedPackage(siteRoot, chain)));
@@ -223,7 +260,8 @@ export function writeSiteNotices({
           `the bundler wrote no licence list ${viteLicenseFile} for the bundled site code; set vite.build.license to { fileName: viteLicenseFile } in the site's Astro config`,
         ]
       : []),
-    ...siteFileFailures(files),
+    ...firstPartyFailures,
+    ...siteFileFailures(files.filter((file) => !firstPartySiteFiles.has(file))),
     ...copied.flatMap(({ failure }) => (failure === undefined ? [] : [failure])),
   ];
   const components = new Map<string, SiteComponent>();
