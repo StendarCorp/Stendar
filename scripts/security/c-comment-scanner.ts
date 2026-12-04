@@ -6,7 +6,7 @@ import {
   locate,
 } from './hash-comment-scanners.ts';
 
-const lineSplice = /\\[ \t]*\r?\n/gu;
+const lineSplice = /\\[ \t\f\v]*(?:\r\n|\r|\n)/gu;
 
 function spliceLines(source: string): {
   readonly text: string;

@@ -792,6 +792,16 @@ describe('Parser-grounded comment and suppression checks', () => {
       expect(findingLines(file, 'int a;\n/\\\r\n* hidden *\\\n/\n')).toEqual([[2, removeComment]]);
     });
 
+    it.each([
+      ['a form feed before the line end', 'int a;\n/\\\f\n* hidden */\n'],
+      ['a vertical tab before the line end', 'int a;\n/\\\v\n/ hidden\nint b;\n'],
+      ['a lone carriage return as the line end', 'int a;\n/\\\r* hidden */\n'],
+    ])('rejects a C comment whose opener a line splice with %s divides', (_splice, source) => {
+      expect(findingLines('apps/local-runtime/src/adapters/peer-uid.c', source)).toEqual([
+        [2, removeComment],
+      ]);
+    });
+
     it('rejects a C comment after a number with C23 digit separators', () => {
       expect(
         findingLines(
