@@ -101,6 +101,15 @@ export const CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS = [
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITION,
 ] as const;
 
+export const NON_HUMAN_PRINCIPAL_NAME_INDEX_PERSISTENCE_DEFINITIONS = [
+  {
+    factId: NON_HUMAN_PRINCIPAL_FACT_ID,
+    tableName: 'stendar_identity_non_human_principals_name',
+    createStatement:
+      'CREATE INDEX IF NOT EXISTS stendar_identity_non_human_principals_name ON stendar_identity_non_human_principals (display_name, kind, workspace_id)',
+  },
+] as const;
+
 export const CREDENTIAL_PERSISTENCE_DEFINITIONS = [
   NON_HUMAN_PRINCIPAL_PERSISTENCE_DEFINITION,
   CREDENTIAL_PERSISTENCE_DEFINITION,
