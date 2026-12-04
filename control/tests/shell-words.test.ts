@@ -299,10 +299,16 @@ const { seed } = propertyRunParameters(process.env[SEED_SETTING], {
   random: powerShellRunCount,
 });
 const powerShellRuns = { numRuns: powerShellRunCount, ...(seed === undefined ? {} : { seed }) };
+const powerShellProcessPhases = {
+  readManifest: 'manifest read and parse',
+  checkedFirst: 'first argument check',
+  checkedRemaining: 'remaining argument checks',
+} as const;
 const powerShellPhases = {
   sampledCases: 'sampled cases',
   builtCommandLines: 'built command lines',
   wroteCommandList: 'wrote command list',
+  ...powerShellProcessPhases,
   processReturned: 'PowerShell returned',
   readResults: 'read results',
   checkedResults: 'checked results',
@@ -319,8 +325,25 @@ const writingCommand = (written: string): CommandWords => [
 ];
 const writerWords = writingCommand('').length;
 
+const powerShellBatch = `
+$timer = [System.Diagnostics.Stopwatch]::StartNew()
+$lines = Get-Content -Raw -LiteralPath $env:STENDAR_LINES | ConvertFrom-Json
+[Console]::Out.WriteLine("test-phase: ${powerShellProcessPhases.readManifest}=$($timer.ElapsedMilliseconds)")
+$first = $true
+$timer.Restart()
+foreach ($line in $lines) {
+  try { Invoke-Expression $line } catch { [Console]::Error.WriteLine("$line => $_") }
+  if ($first) {
+    [Console]::Out.WriteLine("test-phase: ${powerShellProcessPhases.checkedFirst}=$($timer.ElapsedMilliseconds)")
+    $first = $false
+    $timer.Restart()
+  }
+}
+[Console]::Out.WriteLine("test-phase: ${powerShellProcessPhases.checkedRemaining}=$($timer.ElapsedMilliseconds)")
+`;
+
 const powerShellRun = (
-  mark: (phase: PowerShellPhase) => void,
+  { mark, readDurations }: ReturnType<typeof trackTestPhases<PowerShellPhase>>,
   count: number,
   lineFor: (index: number, written: string) => string,
 ): readonly {
@@ -337,16 +360,14 @@ const powerShellRun = (
   mark(powerShellPhases.wroteCommandList);
   const ran = spawnSync(
     'pwsh',
-    [
-      '-NoLogo',
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      'foreach ($line in (Get-Content -Raw -LiteralPath $env:STENDAR_LINES | ConvertFrom-Json)) { try { Invoke-Expression $line } catch { [Console]::Error.WriteLine("$line => $_") } }',
-    ],
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', powerShellBatch],
     { env: { ...shellEnvironment, STENDAR_LINES: listed } },
   );
   mark(powerShellPhases.processReturned);
+  readDurations({
+    phases: Object.values(powerShellProcessPhases),
+    output: ran.stdout?.toString('utf8') ?? '',
+  });
   const errors = ran.stderr.toString('utf8');
   expect(ran.status, errors).toBe(0);
   const results = lines.map((line, index) => ({
@@ -401,10 +422,10 @@ describe('PowerShell words', () => {
       condition: powerShellAvailable,
       reason: powerShellReason,
     });
-    const mark = trackTestPhases(context, Object.values(powerShellPhases));
+    const phases = trackTestPhases(context, Object.values(powerShellPhases));
     const cases = fc.sample(anyWords, powerShellRuns);
-    mark(powerShellPhases.sampledCases);
-    const printed = powerShellRun(mark, cases.length, (index, written) =>
+    phases.mark(powerShellPhases.sampledCases);
+    const printed = powerShellRun(phases, cases.length, (index, written) =>
       powerShellCommand([...writingCommand(written), ...(cases[index] ?? [])]),
     );
     printed.forEach(({ line, errors, words }, index) => {
@@ -418,7 +439,7 @@ describe('PowerShell words', () => {
         words: cases[index],
       });
     });
-    mark(powerShellPhases.checkedResults);
+    phases.mark(powerShellPhases.checkedResults);
   });
 
   it('split a simple command line into the same words PowerShell passes to the program', (context) => {
@@ -427,11 +448,11 @@ describe('PowerShell words', () => {
       condition: powerShellAvailable,
       reason: powerShellReason,
     });
-    const mark = trackTestPhases(context, Object.values(powerShellPhases));
+    const phases = trackTestPhases(context, Object.values(powerShellPhases));
     const cases = fc.sample(powerShellArguments, powerShellRuns);
-    mark(powerShellPhases.sampledCases);
+    phases.mark(powerShellPhases.sampledCases);
     const printed = powerShellRun(
-      mark,
+      phases,
       cases.length,
       (index, written) =>
         `${powerShellCommand(writingCommand(written))}${(cases[index] ?? []).map(([blank, word]) => `${blank}${word}`).join('')}`,
@@ -446,7 +467,7 @@ describe('PowerShell words', () => {
         words,
       });
     });
-    mark(powerShellPhases.checkedResults);
+    phases.mark(powerShellPhases.checkedResults);
   });
 
   it.each([

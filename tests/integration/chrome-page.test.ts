@@ -18,7 +18,7 @@ const rejectedUpgradePhases = {
   responseEnded: 'rejection response ended',
   retry: 'retry attempted',
   devtoolsConnected: chromeStartupPhases.devtoolsConnected,
-  pageReady: 'page ready',
+  pageReady: chromeStartupPhases.pageReady,
   evaluationChecked: 'page evaluation checked',
 } as const;
 
@@ -54,7 +54,7 @@ describe('the shared headless Chrome page', () => {
       condition: browserPath !== undefined,
       reason: noBrowser,
     });
-    const mark = trackTestPhases(context, Object.values(rejectedUpgradePhases));
+    const { mark } = trackTestPhases(context, Object.values(rejectedUpgradePhases));
     let rejectedUpgrade = false;
     const rejectingOrigin = await serveOnLoopback((request, response) => {
       mark(rejectedUpgradePhases.rejectionCallback);
@@ -79,8 +79,6 @@ describe('the shared headless Chrome page', () => {
       profilePrefix: 'stendar-chrome-page-',
       onStartupPhase: mark,
     });
-    mark(rejectedUpgradePhases.pageReady);
-
     expect(rejectedUpgrade).toBe(true);
     expect([WebSocket.CLOSING, WebSocket.CLOSED]).toContain(rejectedSocketState?.());
     expect(await page.evaluate('21 * 2')).toBe(42);

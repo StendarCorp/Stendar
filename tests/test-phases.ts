@@ -7,7 +7,7 @@ export const trackTestPhases = <const Phase extends string>(
   write: (message: string) => void = (message) => {
     process.stderr.write(`${message}\n`);
   },
-): ((phase: Phase) => void) => {
+) => {
   let previousMark = now();
   const durations = new Map<Phase, number>();
 
@@ -19,10 +19,21 @@ export const trackTestPhases = <const Phase extends string>(
     write(`Test phase durations [${summary.join(', ')}]`);
   });
 
-  return (phase) => {
-    if (context.signal.aborted || durations.has(phase)) return;
-    const reached = now();
-    durations.set(phase, reached - previousMark);
-    previousMark = reached;
+  return {
+    mark: (phase: Phase) => {
+      if (context.signal.aborted || durations.has(phase)) return;
+      const reached = now();
+      durations.set(phase, reached - previousMark);
+      previousMark = reached;
+    },
+    readDurations: ({ phases, output }: { phases: readonly Phase[]; output: string }) => {
+      for (const match of output.matchAll(/^test-phase: ([^=\r\n]+)=([0-9]+)\r?$/gmu)) {
+        const phase = phases.find((phase) => phase === match[1]);
+        const duration = Number(match[2]);
+        if (phase !== undefined && !durations.has(phase) && Number.isSafeInteger(duration)) {
+          durations.set(phase, duration);
+        }
+      }
+    },
   };
 };

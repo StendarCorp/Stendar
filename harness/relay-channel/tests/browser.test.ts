@@ -3,10 +3,11 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, type TestContext } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import {
   browserPath,
+  chromeStartupPhases,
   noBrowser,
   openChromePage as openSharedChromePage,
   textField,
@@ -14,6 +15,7 @@ import {
 } from '../../../tests/chrome.js';
 import { createPairingResponder, StaticKey } from '../src/index.js';
 import { matching } from '../../../tests/matchers.js';
+import { trackTestPhases } from '../../../tests/test-phases.js';
 
 const distDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 const insecureHost = 'relay-channel.test';
@@ -47,11 +49,14 @@ const serveBuiltPackage = async (server: Server): Promise<number> => {
   return address.port;
 };
 
-const openChromePage = async (): Promise<{
+const openChromePage = async (
+  context: TestContext,
+): Promise<{
   readonly page: ChromePage;
   readonly origin: string;
   readonly insecureOrigin: string;
 }> => {
+  const { mark } = trackTestPhases(context, Object.values(chromeStartupPhases));
   const server = createServer();
   onTestFinished(() => {
     server.close();
@@ -61,6 +66,7 @@ const openChromePage = async (): Promise<{
     page: await openSharedChromePage({
       profilePrefix: 'stendar-relay-channel-browser-',
       resolvedHosts: [insecureHost],
+      onStartupPhase: mark,
     }),
     origin: `http://127.0.0.1:${String(port)}`,
     insecureOrigin: `http://${insecureHost}:${String(port)}`,
@@ -122,7 +128,7 @@ describe('the relay channel in headless Chrome', () => {
       condition: browserPath !== undefined,
       reason: noBrowser,
     });
-    const { page, origin } = await openChromePage();
+    const { page, origin } = await openChromePage(context);
     await page.navigate(`${origin}/`);
 
     const key = await page.evaluate(`
@@ -142,7 +148,7 @@ describe('the relay channel in headless Chrome', () => {
       condition: browserPath !== undefined,
       reason: noBrowser,
     });
-    const { page, origin } = await openChromePage();
+    const { page, origin } = await openChromePage(context);
     await page.navigate(`${origin}/`);
 
     const { started, candidate } = await pairPageWithDaemon(page);
@@ -156,7 +162,7 @@ describe('the relay channel in headless Chrome', () => {
       condition: browserPath !== undefined,
       reason: noBrowser,
     });
-    const { page, origin } = await openChromePage();
+    const { page, origin } = await openChromePage(context);
     await page.navigate(`${origin}/`);
     const { phoneSide, candidate } = await pairPageWithDaemon(page);
     const session = candidate.session();
@@ -180,7 +186,7 @@ describe('the relay channel in headless Chrome', () => {
       condition: browserPath !== undefined,
       reason: noBrowser,
     });
-    const { page, insecureOrigin } = await openChromePage();
+    const { page, insecureOrigin } = await openChromePage(context);
     await page.navigate(`${insecureOrigin}/`);
 
     const refusal = await page.evaluate(`
