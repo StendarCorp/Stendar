@@ -786,11 +786,22 @@ const removeUnlockCredential = (host: SystemHost): void => {
 
 export type UnlockKeyPath = string & { readonly __brand: 'UnlockKeyPath' };
 
-export const unlockKeyPath = (paths: SystemPaths): UnlockKeyPath =>
-  path.join(
+const namesTheUnlockKey = (paths: SystemPaths, candidate: string): candidate is UnlockKeyPath =>
+  path.dirname(candidate) === paths.encryptedCredentialDirectory &&
+  path.basename(candidate) === SYSTEM_INSTALLATION.unlockKeyCredential;
+
+export const unlockKeyPath = (paths: SystemPaths): UnlockKeyPath => {
+  const candidate = path.join(
     paths.encryptedCredentialDirectory,
     SYSTEM_INSTALLATION.unlockKeyCredential,
-  ) as UnlockKeyPath;
+  );
+  if (!namesTheUnlockKey(paths, candidate)) {
+    throw new TypeError(
+      `the unlock key must be a file named ${SYSTEM_INSTALLATION.unlockKeyCredential} directly in ${paths.encryptedCredentialDirectory}`,
+    );
+  }
+  return candidate;
+};
 
 export const recordedUnlockSource = (paths: SystemPaths): UnlockSource | 'unknown' => {
   try {

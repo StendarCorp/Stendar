@@ -131,26 +131,27 @@ const unkeptKeyPaths = (sourceFile: ts.SourceFile): string[] => {
   return found;
 };
 
-const enclosingName = (node: ts.Node): string => {
+const declaringName = (node: ts.Node): string => {
+  let outermost: string | undefined;
   for (let current: ts.Node | undefined = node; current !== undefined; current = current.parent) {
     if (ts.isVariableDeclaration(current) && ts.isIdentifier(current.name)) {
-      return current.name.text;
+      outermost = current.name.text;
     }
     if (
       (ts.isFunctionDeclaration(current) || ts.isMethodDeclaration(current)) &&
       current.name !== undefined
     ) {
-      return current.name.getText(current.getSourceFile());
+      outermost = current.name.getText(current.getSourceFile());
     }
   }
-  return relative(packageRoot, node.getSourceFile().fileName);
+  return outermost ?? relative(packageRoot, node.getSourceFile().fileName);
 };
 
 const credentialReaders = (sourceFile: ts.SourceFile): string[] => {
   const found: string[] = [];
   const visit = (node: ts.Node): void => {
     if (ts.isPropertyAccessExpression(node) && node.name.text === credentialName) {
-      found.push(enclosingName(node));
+      found.push(declaringName(node));
     }
     ts.forEachChild(node, visit);
   };
@@ -183,7 +184,12 @@ describe('the sealed unlock key path in the CLI package source', () => {
     expect(cliFindings).toEqual([]);
   });
 
-  it('is the only place that names the sealed credential, apart from the credential flag and the unit text', () => {
-    expect(cliCredentialReaders).toEqual(['systemUnit', 'unlockKeyName', 'unlockKeyPath']);
+  it('is the only name built from the sealed credential, apart from its guard, the credential flag and the unit text', () => {
+    expect(cliCredentialReaders).toEqual([
+      'namesTheUnlockKey',
+      'systemUnit',
+      'unlockKeyName',
+      'unlockKeyPath',
+    ]);
   });
 });
