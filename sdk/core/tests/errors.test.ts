@@ -1323,14 +1323,6 @@ describe('sanitizeErrorText on a value a quote or a word count bounds', () => {
       '{"Cookie":"a=1; s=short","path":"/x"}',
       '{"Cookie":"[REDACTED]","path":"/x"}',
     ],
-    ...['-', '*', '\u2022', '\u2014', '#'].map(
-      (bullet) =>
-        [
-          `nothing of a mnemonic whose words a ${bullet} bullet leads`,
-          `mnemonic=${bullet} abandon ability able about; retrying`,
-          'mnemonic=[REDACTED]; retrying',
-        ] as const,
-    ),
     [
       'the word count that follows a mnemonic',
       'mnemonic: abandon ability able (12 words)',
@@ -1389,6 +1381,17 @@ describe('sanitizeErrorText on a value a quote or a word count bounds', () => {
   ])('keeps %s', (_name, line, expected) => {
     expect(sanitizeErrorText(line)).toBe(expected);
   });
+});
+
+describe('sanitizeErrorText on a word list that a bullet leads', () => {
+  it.each(['-', '*', '\u2022', '\u2014', '#'])(
+    'keeps nothing of the mnemonic after a %s bullet',
+    (bullet) => {
+      expect(sanitizeErrorText(`mnemonic=${bullet} abandon ability able about; retrying`)).toBe(
+        'mnemonic=[REDACTED]; retrying',
+      );
+    },
+  );
 });
 
 describe('isSensitiveContextKey', () => {
