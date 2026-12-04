@@ -17,6 +17,7 @@ import { Readable, Writable } from 'node:stream';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import cliPackage from '../package.json' with { type: 'json' };
+import { NO_OFF_HOST_APPROVAL_ROUTE_NOTICE } from '@stendar/control/authority/proposals';
 import { SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
 import type { HostFacts } from '../src/integration/host-platform.js';
 import {
@@ -27,7 +28,6 @@ import {
 import { LocalWorkFailed } from '../src/integration/local-work.js';
 import { HeldProcessLock } from '../src/integration/process-lock.js';
 import {
-  offHostRouteNotice,
   prepareSetupUnlock,
   storeUnlockKey,
   systemSetupFinishedMessage,
@@ -872,7 +872,7 @@ describe('the message a finished system setup prints', () => {
       expect(message.startsWith('Stendar now runs as the stendar.service system service.')).toBe(
         true,
       );
-      expect(message.endsWith(`\n${offHostRouteNotice}\n`)).toBe(true);
+      expect(message.endsWith(`\n${NO_OFF_HOST_APPROVAL_ROUTE_NOTICE}\n`)).toBe(true);
       expect(message.split('No off-host approval route')).toHaveLength(2);
     },
   );

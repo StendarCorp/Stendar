@@ -5,6 +5,8 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
 import { viteLicenseFile, writeSiteNotices } from '../scripts/open-source/site-notices.ts';
+import { docsTopics } from './src/lib/navigation.ts';
+import { siteDescription } from './src/lib/site.ts';
 
 const siteNotices: AstroIntegration = {
   name: 'stendar-site-notices',
@@ -19,20 +21,58 @@ const siteNotices: AstroIntegration = {
   },
 };
 
-export default defineConfig({
+const repository = 'https://github.com/StendarCorp/Stendar';
+const website = 'https://stendar.com';
+const address = {
   site: 'https://docs.stendar.com',
+};
+const socialCard = new URL('/social-card.png', address.site).href;
+
+export default defineConfig({
+  ...address,
+  redirects: { '/concepts/principles': '/guides/security/' },
   vite: { build: { license: { fileName: viteLicenseFile } } },
   integrations: [
     starlight({
-      title: 'Stendar',
-      description:
-        'A local control plane for AI agents that trade: your exchange key, your policy and limits, your decisions, and your audit log stay on your machine.',
-      social: [],
+      title: 'Stendar Docs',
+      routeMiddleware: './src/starlight-discovery.ts',
+      customCss: ['./src/styles/docs.css'],
+      favicon: '/stendar-logo.png',
+      description: siteDescription,
+      head: [
+        { tag: 'meta', attrs: { property: 'og:image', content: socialCard } },
+        { tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
+        { tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
+        { tag: 'meta', attrs: { property: 'og:image:alt', content: 'Stendar Docs' } },
+        { tag: 'meta', attrs: { name: 'twitter:image', content: socialCard } },
+      ],
+      social: [
+        { icon: 'github', label: 'GitHub', href: repository },
+        { icon: 'external', label: 'Stendar website', href: website },
+      ],
+      editLink: { baseUrl: `${repository}/edit/main/docs/` },
+      lastUpdated: true,
       sidebar: [
         { label: 'Overview', link: '/' },
-        { label: 'Getting started', items: [{ autogenerate: { directory: 'getting-started' } }] },
-        { label: 'Concepts', items: [{ autogenerate: { directory: 'concepts' } }] },
-        { label: 'Guides', items: [{ autogenerate: { directory: 'guides' } }] },
+        ...docsTopics.map(({ sidebarLabel, collapsed, pages }) => ({
+          label: sidebarLabel,
+          collapsed,
+          items: [...pages],
+        })),
+        {
+          label: 'Project',
+          collapsed: true,
+          items: [
+            { label: 'Website', link: website },
+            { label: 'GitHub', link: repository },
+            { label: 'Releases', link: `${repository}/releases` },
+            { label: 'Discussions', link: `${repository}/discussions` },
+            { label: 'Changelog', link: `${website}/changelog` },
+            { label: 'Terms', link: `${website}/legal/terms` },
+            { label: 'Privacy policy', link: `${website}/legal/privacy` },
+            { label: 'Risk disclosure', link: `${website}/legal/risk` },
+          ],
+        },
       ],
     }),
     siteNotices,
