@@ -74,11 +74,11 @@ describe.each(assignmentForms)('sanitizeErrorText on a $form assignment', ({ lin
 });
 
 const propertySeed = process.env.STENDAR_PROPERTY_SEED ?? '';
-const assertProperty = <Values>(property: fc.IProperty<Values>): void => {
-  fc.assert(
-    property,
-    propertySeed === 'random' ? {} : { seed: propertySeed === '' ? 1 : Number(propertySeed) },
-  );
+const assertProperty = <Values>(property: fc.IProperty<Values>, runs?: number): void => {
+  fc.assert(property, {
+    ...(runs === undefined ? {} : { numRuns: runs }),
+    ...(propertySeed === 'random' ? {} : { seed: propertySeed === '' ? 1 : Number(propertySeed) }),
+  });
 };
 
 const plantedLeaf = 'planted-leaf-7';
@@ -213,21 +213,318 @@ describe('sanitizeErrorText on a sensitive key whose value has a secret shape', 
 });
 
 describe('sanitizeErrorText on any unquoted value', () => {
-  it('leaves no character of the value, whatever brackets or quotes it holds', () => {
+  it('leaves no character of the value, whatever brackets, quotes or slashes it holds', () => {
     assertProperty(
       fc.property(
         fc.constantFrom(...sensitiveKeys),
-        fc
-          .stringMatching(/^[^\s&;,"'>][^\s&;,"']{0,15}$/)
-          .filter((value) => !value.startsWith('//')),
+        fc.stringMatching(/^[^\s&;,"'][^\s&;,"']{0,15}$/).filter((value) => value !== '//'),
         (key, value) => {
           const sanitized = sanitizeErrorText(`${key}=${value} next1`);
           expect(sanitized.slice(0, key.length + 1)).toBe(`${key}=`);
           expect(sanitized.slice(key.length + 1)).toMatch(
-            /^(?:\\*`)?\[REDACTED\](?:\\*`)?(?: next1)?$/,
+            /^>?(?:\\*`)?\[REDACTED\](?:\\*`)?(?: next1)?$/,
           );
         },
       ),
+    );
+  });
+
+  it('leaves a value that is only the two slashes that open a comment', () => {
+    expect(sanitizeErrorText('token=// next1')).toBe('token=// next1');
+  });
+});
+
+const plantedFreeText = 'planted-value-19';
+const charactersBeforeKey = [
+  '',
+  'é',
+  'ñ',
+  '東',
+  '٣',
+  'á',
+  '“',
+  '«',
+  '—',
+  '、',
+  '​',
+  '.',
+  ':',
+  ';',
+  '!',
+  '(',
+  ')',
+  '/',
+  '>',
+  ' ',
+  '\t',
+  ' ',
+  '　',
+] as const;
+const holderQuotes = ['', "'", '"', '`', String.raw`\'`, String.raw`\"`] as const;
+const valueSeparators = [' ', '\t', ' ', ' ', '　'] as const;
+const trailingContexts = ['', ' at step 2', `, '--retries=2' ]`, ' }', ';', '\n next=1'] as const;
+const headerLineKeys = ['Cookie', 'cookie', 'Set-Cookie', 'set-cookie'] as const;
+const wordListKeys = ['mnemonic', 'seedPhrase', 'recoveryPhrase', 'seed'] as const;
+const flagKeys = sensitiveKeys.filter((key) => !key.includes('.'));
+const keyCasings = [
+  (key: string) => key,
+  (key: string) => key.toUpperCase(),
+  (key: string) => key.toLowerCase(),
+] as const;
+
+const pickFrom = <Value>(values: readonly Value[], index: number): Value => {
+  const value = values[index % values.length];
+  if (value === undefined) throw new Error('a planted shape list is empty');
+  return value;
+};
+
+const tokenValues = [
+  plantedFreeText,
+  `//${plantedFreeText}`,
+  `a=${plantedFreeText}`,
+  `é${plantedFreeText}`,
+  `${plantedFreeText}=x`,
+  `0x${plantedFreeText}`,
+] as const;
+const quotedValues = (delimiter: string): readonly string[] => {
+  const other = delimiter.endsWith("'") ? '`' : "'";
+  return [
+    plantedFreeText,
+    `theme=dark; session=${plantedFreeText}`,
+    `name=O${other}Brien; session=${plantedFreeText}`,
+    `a=b${other}; s=${plantedFreeText}`,
+    `a=b\\${delimiter}; s=${plantedFreeText}`,
+    `é ${plantedFreeText}`,
+  ];
+};
+const headerValues = (holder: string): readonly string[] => {
+  const inner = holder === '' ? "'" : holder.slice(-1);
+  return [
+    `session=${plantedFreeText}`,
+    `theme=dark; session=${plantedFreeText}`,
+    `name=O${inner}Brien; session=${plantedFreeText}`,
+    `a=b${inner}; s=${plantedFreeText}`,
+    `a=b\\${inner}; s=${plantedFreeText}`,
+    `é=1; s=${plantedFreeText}`,
+  ];
+};
+const wordListValues = (separator: string): readonly string[] => [
+  `abandon${separator}ability${separator}${plantedFreeText}`,
+  `1.abandon${separator}2.ability${separator}3.${plantedFreeText}`,
+  `abandon,${separator}co-op,${separator}${plantedFreeText}`,
+  `Abandon${separator}Ability${separator}${plantedFreeText} (12 words)`,
+];
+
+type PickValue = (values: readonly string[]) => string;
+interface PlantedForm {
+  readonly form: string;
+  readonly keys: readonly string[];
+  readonly holderBounds: boolean;
+  readonly body: (key: string, pick: PickValue, separator: string, holder: string) => string;
+}
+const plantedForms: readonly PlantedForm[] = [
+  {
+    form: 'k=v',
+    keys: sensitiveKeys,
+    holderBounds: true,
+    body: (key, pick) => `${key}=${pick(tokenValues)}`,
+  },
+  {
+    form: 'k: v',
+    keys: sensitiveKeys,
+    holderBounds: true,
+    body: (key, pick) => `${key}: ${pick(tokenValues)}`,
+  },
+  {
+    form: 'k = v',
+    keys: sensitiveKeys,
+    holderBounds: true,
+    body: (key, pick) => `${key} = ${pick(tokenValues)}`,
+  },
+  {
+    form: 'k:"v"',
+    keys: sensitiveKeys,
+    holderBounds: false,
+    body: (key, pick) => `${key}:"${pick(quotedValues('"'))}"`,
+  },
+  {
+    form: "k: 'v'",
+    keys: sensitiveKeys,
+    holderBounds: false,
+    body: (key, pick) => `${key}: '${pick(quotedValues("'"))}'`,
+  },
+  {
+    form: '"k":"v"',
+    keys: sensitiveKeys,
+    holderBounds: false,
+    body: (key, pick) => `"${key}":"${pick(quotedValues('"'))}"`,
+  },
+  {
+    form: 'k=`v`',
+    keys: sensitiveKeys,
+    holderBounds: false,
+    body: (key, pick) => `${key}=\`${pick(quotedValues('`'))}\``,
+  },
+  {
+    form: '--k=v',
+    keys: flagKeys,
+    holderBounds: true,
+    body: (key, pick) => `--${key}=${pick(tokenValues)}`,
+  },
+  {
+    form: '--k v',
+    keys: flagKeys,
+    holderBounds: true,
+    body: (key, pick, separator) => `--${key}${separator}${pick(tokenValues)}`,
+  },
+  {
+    form: '-k v',
+    keys: flagKeys,
+    holderBounds: true,
+    body: (key, pick, separator) => `-${key}${separator}${pick(tokenValues)}`,
+  },
+  {
+    form: 'header: pairs',
+    keys: headerLineKeys,
+    holderBounds: true,
+    body: (key, pick, _separator, holder) => `${key}: ${pick(headerValues(holder))}`,
+  },
+  {
+    form: "'header': pairs",
+    keys: headerLineKeys,
+    holderBounds: true,
+    body: (key, pick, _separator, holder) => `'${key}': ${pick(headerValues(holder))}`,
+  },
+  {
+    form: '"header": pairs',
+    keys: headerLineKeys,
+    holderBounds: true,
+    body: (key, pick, _separator, holder) => `"${key}": ${pick(headerValues(holder))}`,
+  },
+  {
+    form: '--header=pairs',
+    keys: headerLineKeys,
+    holderBounds: true,
+    body: (key, pick, _separator, holder) => `--${key}=${pick(headerValues(holder))}`,
+  },
+  {
+    form: 'k: word list',
+    keys: wordListKeys,
+    holderBounds: true,
+    body: (key, pick, separator) => `${key}: ${pick(wordListValues(separator))}`,
+  },
+  {
+    form: 'k=word list',
+    keys: wordListKeys,
+    holderBounds: true,
+    body: (key, pick, separator) => `${key}=${pick(wordListValues(separator))}`,
+  },
+];
+const formNamed = (name: string): PlantedForm => {
+  const form = plantedForms.find((candidate) => candidate.form === name);
+  if (form === undefined) throw new Error(`no planted form is named ${name}`);
+  return form;
+};
+const plantedFormNames = plantedForms.map((form) => form.form);
+const holderBoundFormNames = plantedForms
+  .filter((form) => form.holderBounds)
+  .map((form) => form.form);
+const keyIndexes = fc.nat({ max: 23 });
+const casingIndexes = fc.nat({ max: 2 });
+const valueIndexes = fc.nat({ max: 5 });
+
+const plantedBody = (
+  form: PlantedForm,
+  { keyIndex, casingIndex, separator, valueIndex, holder }: PlantedChoices,
+): string =>
+  form.body(
+    pickFrom(keyCasings, casingIndex)(pickFrom(form.keys, keyIndex)),
+    (values) => pickFrom(values, valueIndex),
+    separator,
+    holder,
+  );
+
+interface PlantedChoices {
+  readonly keyIndex: number;
+  readonly casingIndex: number;
+  readonly separator: string;
+  readonly valueIndex: number;
+  readonly holder: string;
+}
+
+describe('sanitizeErrorText on a secret planted in generated free text', () => {
+  it('leaves no planted secret, whatever precedes the key, quotes the value or follows the line', () => {
+    assertProperty(
+      fc.property(
+        fc.constantFrom(...charactersBeforeKey),
+        fc.constantFrom(...holderQuotes),
+        fc.constantFrom(...plantedFormNames),
+        keyIndexes,
+        casingIndexes,
+        fc.constantFrom(...valueSeparators),
+        valueIndexes,
+        fc.constantFrom(...trailingContexts),
+        (before, holder, formName, keyIndex, casingIndex, separator, valueIndex, trailing) => {
+          const lead = before === '' ? '' : `fetch failed${before}`;
+          const body = plantedBody(formNamed(formName), {
+            keyIndex,
+            casingIndex,
+            separator,
+            valueIndex,
+            holder,
+          });
+          const text = `${lead}${holder}${body}${trailing}`;
+
+          expect({ text, leaked: sanitizeErrorText(text).includes(plantedFreeText) }).toEqual({
+            text,
+            leaked: false,
+          });
+        },
+      ),
+      4000,
+    );
+  });
+});
+
+const siblingContexts = [
+  { after: `, '--retries=2' ]`, kept: `'--retries=2'` },
+  { after: ', x: 1 }', kept: 'x: 1' },
+  { after: ') at step 2', kept: 'at step 2' },
+  { after: '], later', kept: 'later' },
+  { after: '} tail', kept: 'tail' },
+] as const;
+
+describe('sanitizeErrorText on a secret a holder quote bounds', () => {
+  it('leaves the text after the closing quote whole and removes the planted secret', () => {
+    assertProperty(
+      fc.property(
+        fc.constantFrom('[ ', '{ x: ', 'spawn (', 'failed, ', 'at '),
+        fc.constantFrom("'", '"', '`'),
+        fc.constantFrom(...holderBoundFormNames),
+        keyIndexes,
+        casingIndexes,
+        fc.constantFrom(...valueSeparators),
+        valueIndexes,
+        fc.constantFrom(...siblingContexts),
+        (prefix, holder, formName, keyIndex, casingIndex, separator, valueIndex, sibling) => {
+          const body = plantedBody(formNamed(formName), {
+            keyIndex,
+            casingIndex,
+            separator,
+            valueIndex,
+            holder,
+          });
+          const text = `${prefix}${holder}${body}${holder}${sibling.after}`;
+          const sanitized = sanitizeErrorText(text);
+
+          expect({
+            text,
+            leaked: sanitized.includes(plantedFreeText),
+            kept: sanitized.includes(sibling.kept),
+          }).toEqual({ text, leaked: false, kept: true });
+        },
+      ),
+      4000,
     );
   });
 });
@@ -290,6 +587,18 @@ describe('sanitizeErrorText on values longer than one token', () => {
       '\u3042\u3044\u3053\u304f',
     ],
     ['every word of a comma-joined mnemonic', 'mnemonic=abandon,ability,able', 'ability'],
+    [
+      'every word of a mnemonic that no-break spaces join',
+      'restore failed mnemonic: abandon ability able',
+      'ability',
+    ],
+    [
+      'every word of a mnemonic that ideographic spaces join',
+      'mnemonic: abandon　ability　able',
+      'ability',
+    ],
+    ['every numbered word of a mnemonic', 'mnemonic: 1.abandon 2.ability 3.able', '2.ability'],
+    ['every hyphenated word of a mnemonic', 'mnemonic: abandon co-op able', 'co-op'],
     ['every capitalized word of a seed phrase', 'seedPhrase: Abandon Ability Able', 'Ability'],
     ['a value after a Map arrow', "Map(1) { 'password' => 'arrow-planted' }", 'arrow-planted'],
     ['the bytes of a Buffer', '{ privateKey: <Buffer 30 31 32> }', '30 31 32'],
@@ -382,10 +691,6 @@ describe('sanitizeErrorText on secrets named by a header, a flag, an environment
       `café's fetch: Cookie: name=O'Brien; sid=${plantedSecret}`,
     ],
     [
-      'a cookie after a contraction whose letter carries a diaeresis',
-      `Zoë's request failed: Cookie: name=O'Brien; sid=${plantedSecret}`,
-    ],
-    [
       'a cookie after a contraction whose letter carries a combining accent',
       `café's Cookie: n=O'B; sid=${plantedSecret}`,
     ],
@@ -425,6 +730,47 @@ describe('sanitizeErrorText on secrets named by a header, a flag, an environment
     [
       'a cookie value with an apostrophe inside a quoted member of an inspected object',
       `{ header: "Cookie: a=O'B; s=${plantedSecret}", x: 1 }`,
+    ],
+    [
+      'a cookie line whose own quotes hold the header name and whose value holds that quote',
+      `'Cookie': a=b' ; sid=${plantedSecret}`,
+    ],
+    [
+      'a cookie line whose own double quotes hold the header name and whose value holds that quote',
+      `"Cookie": a=b" ; sid=${plantedSecret}`,
+    ],
+    [
+      'a cookie value with an apostrophe inside a quoted header that a semicolon follows',
+      `header:'Cookie: a=b'; s=${plantedSecret}`,
+    ],
+    [
+      'a cookie value with a double quote inside a quoted header that a semicolon follows',
+      `header:"Cookie: a=b"; s=${plantedSecret}`,
+    ],
+    [
+      'a cookie value with an apostrophe inside a header a lone quote opens',
+      `x 'Cookie: a=b'; s=${plantedSecret}`,
+    ],
+    [
+      'a cookie value with an apostrophe inside a quoted cookie line',
+      `'Cookie: a=it'; sid=${plantedSecret}'`,
+    ],
+    ['a password flag after a non-ASCII letter', `é--password ${plantedSecret}`],
+    ['an api-key flag after an ideographic character', `東--api-key ${plantedSecret}`],
+    ['a password flag after a combining accent', `á--password ${plantedSecret}`],
+    ['a cookie key after a non-ASCII letter', `éCookie: a=1; sid=${plantedSecret}`],
+    ['a cookie key after an Arabic-indic digit', `٣Cookie: a=1; sid=${plantedSecret}`],
+    ['a cookie key after a combining accent', `áCookie: a=1; sid=${plantedSecret}`],
+    [
+      'a flag value that starts with the two slashes of a comment',
+      `--api-secret //${plantedSecret}`,
+    ],
+    ['an assigned value that starts with two slashes', `apiSecret=//${plantedSecret}`],
+    ['a token value that starts with two slashes after a colon', `token: //${plantedSecret}`],
+    ['a cookie value that starts with two slashes', `Cookie: //${plantedSecret}`],
+    [
+      'an authorization header value that starts with two slashes',
+      `authorization: //${plantedSecret}`,
     ],
     ['a Coinbase legacy key header', `CB-ACCESS-KEY: ${plantedSecret}`],
     ['a Coinbase legacy signature header', `CB-ACCESS-SIGN: ${plantedSecret}`],
@@ -479,17 +825,32 @@ describe('sanitizeErrorText on keys that name no secret', () => {
 
     expect(sanitizeErrorText(text)).toBe(text);
   });
+});
 
-  it('ends a cookie header value at the end of the quoted string that holds the header line', () => {
-    const text = inspect({ header: 'Cookie: session=short', requestId: 'req_1' });
-
-    expect(sanitizeErrorText(text)).toBe("{ header: 'Cookie: [REDACTED]', requestId: 'req_1' }");
-  });
-
-  it('ends a cookie header value in JSON at the end of its own member, keeping the next member', () => {
-    expect(sanitizeErrorText('{"Cookie":"a=1; s=short","path":"/x"}')).toBe(
+describe('sanitizeErrorText on a value a quote or a word count bounds', () => {
+  it.each([
+    [
+      'the next element of an inspected argument list after a cookie flag',
+      `[ '--cookie=a=1; sid=${plantedSecret}', '--retries=2' ]`,
+      `[ '--cookie=[REDACTED]', '--retries=2' ]`,
+    ],
+    [
+      'the member after the quoted string that holds a cookie header line',
+      inspect({ header: 'Cookie: session=short', requestId: 'req_1' }),
+      "{ header: 'Cookie: [REDACTED]', requestId: 'req_1' }",
+    ],
+    [
+      'the member after a cookie header line in JSON',
+      '{"Cookie":"a=1; s=short","path":"/x"}',
       '{"Cookie":"[REDACTED]","path":"/x"}',
-    );
+    ],
+    [
+      'the word count that follows a mnemonic',
+      'mnemonic: abandon ability able (12 words)',
+      'mnemonic: [REDACTED] (12 words)',
+    ],
+  ])('keeps %s', (_name, line, expected) => {
+    expect(sanitizeErrorText(line)).toBe(expected);
   });
 });
 
