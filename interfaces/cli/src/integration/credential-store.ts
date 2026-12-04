@@ -21,7 +21,7 @@ import {
   StateFileShortWrite,
   type StateFileSystem,
 } from '@stendar/control/resources/state-file';
-import { attemptProcessLock, HeldProcessLock } from './process-lock.js';
+import { HeldProcessLock } from './process-lock.js';
 
 export const errorCode = (cause: unknown): string =>
   cause instanceof Error && 'code' in cause && typeof cause.code === 'string'
@@ -177,13 +177,11 @@ export const setupLockPath = (file: AgentCredentialFile): string =>
   path.join(file.directory, `.${path.basename(file.path)}.lock`);
 
 const attemptSetupLock = (file: AgentCredentialFile) =>
-  attemptProcessLock((held) =>
-    HeldProcessLock.acquire(setupLockPath(file), {
-      label: 'stendar mcp lock',
-      holder: 'stendar mcp command',
-      held,
-    }),
-  );
+  HeldProcessLock.attempt({
+    path: setupLockPath(file),
+    label: 'stendar mcp lock',
+    holder: 'stendar mcp command',
+  });
 
 export type CredentialStoreOpen =
   | { readonly kind: 'ready'; readonly previous: PreviousFile }

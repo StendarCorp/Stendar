@@ -44,9 +44,10 @@ import {
 import { exitingOnTermination } from '@stendar/control/resources/termination';
 import { Effect, Option, type Scope } from 'effect';
 import {
-  acquireComposedDaemonStartLock,
+  attemptComposedDaemonStartLock,
   buildComposedDaemonChildEnv,
   composedDaemonStartLockNamesThisProcess,
+  composedDaemonStartLockPath,
 } from './child-env.js';
 import {
   hostFactsOf,
@@ -56,7 +57,7 @@ import {
 } from './host-platform.js';
 import { installationPathsDetail } from './endpoints.js';
 import { isValidHumanId } from './enrolled-human.js';
-import { attemptProcessLock, errnoCodeOf, lockFailureDetail } from './process-lock.js';
+import { errnoCodeOf, lockFailureDetail } from './process-lock.js';
 import type { UnlockPassphraseRead } from './unlock-passphrase.js';
 
 const readyTimeoutMs = 90_000;
@@ -474,9 +475,9 @@ export interface StartLockReleaseFailed {
   readonly detail: string;
 }
 
-const untakenStartLock = (detail: string): StartLockUnavailable => ({
+const untakenStartLock = (stateDirectory: string, detail: string): StartLockUnavailable => ({
   kind: 'start-lock-unavailable',
-  detail: `daemon start lock could not be taken (${detail})`,
+  detail: `daemon start lock ${composedDaemonStartLockPath(stateDirectory)} could not be taken (${detail})`,
 });
 
 export type StartLockAttempt =
@@ -485,28 +486,28 @@ export type StartLockAttempt =
   | StartLockUnavailable;
 
 export const attemptStartLock = async (stateDirectory: string): Promise<StartLockAttempt> => {
-  const attempt = await attemptProcessLock((held) =>
-    acquireComposedDaemonStartLock(stateDirectory, undefined, held),
-  );
+  const attempt = await attemptComposedDaemonStartLock(stateDirectory);
   switch (attempt.kind) {
-    case 'held':
-      return { kind: 'held', release: attempt.lock };
+    case 'held': {
+      const { lock } = attempt;
+      return { kind: 'held', release: () => lock.release() };
+    }
     case 'busy':
       return { kind: 'busy' };
     case 'unreadable':
       return { kind: 'start-lock-unavailable', detail: attempt.detail };
     case 'unavailable':
-      return untakenStartLock(attempt.detail);
+      return untakenStartLock(stateDirectory, attempt.detail);
   }
 };
 
-type StartLock = StartLockAttempt;
-
-type HoldStartLock = (stateDirectory: string) => Effect.Effect<StartLock, never, Scope.Scope>;
+type HoldStartLock = (
+  stateDirectory: string,
+) => Effect.Effect<StartLockAttempt, never, Scope.Scope>;
 
 export interface RetainedStartLock {
   readonly stateDirectory: string;
-  readonly release: Extract<StartLock, { readonly kind: 'held' }>['release'];
+  readonly release: Extract<StartLockAttempt, { readonly kind: 'held' }>['release'];
 }
 
 export interface StartLockRetained extends StartLockReleaseFailed {
@@ -521,7 +522,7 @@ interface StartLockReleaseFailure {
 
 const releaseStartLock = (
   stateDirectory: string,
-  lock: StartLock,
+  lock: StartLockAttempt,
   onReleaseFailed: (failure: StartLockReleaseFailure) => void,
 ): Effect.Effect<void> =>
   lock.kind === 'held'
@@ -542,7 +543,7 @@ const releaseStartLock = (
 const reportingStartLockRelease = <A, B>(
   run: (holdStartLock: HoldStartLock) => Effect.Effect<A>,
   onReleaseFailed: (result: A, failure: StartLockReleaseFailure) => B,
-  takeStartLock: (stateDirectory: string) => Promise<StartLock> = attemptStartLock,
+  takeStartLock: (stateDirectory: string) => Promise<StartLockAttempt> = attemptStartLock,
 ): Effect.Effect<A | B> =>
   Effect.suspend(() => {
     let releaseFailure: StartLockReleaseFailure | undefined;
@@ -552,7 +553,9 @@ const reportingStartLockRelease = <A, B>(
           try: () => takeStartLock(stateDirectory),
           catch: (cause) => cause,
         }).pipe(
-          Effect.catch((cause) => Effect.succeed(untakenStartLock(lockFailureDetail(cause)))),
+          Effect.catch((cause) =>
+            Effect.succeed(untakenStartLock(stateDirectory, lockFailureDetail(cause))),
+          ),
         ),
         (lock) =>
           releaseStartLock(stateDirectory, lock, (failure) => {
@@ -566,7 +569,7 @@ const reportingStartLockRelease = <A, B>(
 
 const retakingStartLock =
   (retained: RetainedStartLock) =>
-  async (stateDirectory: string): Promise<StartLock> => {
+  async (stateDirectory: string): Promise<StartLockAttempt> => {
     const namesThisProcess =
       stateDirectory === retained.stateDirectory &&
       (await composedDaemonStartLockNamesThisProcess(stateDirectory).catch((cause: unknown) => {

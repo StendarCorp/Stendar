@@ -2,8 +2,9 @@ import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { installationLayoutEnvironmentKeys } from '@stendar/control/lifecycle';
 import {
-  acquireProcessLock,
+  HeldProcessLock,
   processLockNamesThisProcess,
+  type ProcessLockAttempt,
   type ProcessLockDependencies,
 } from './process-lock.js';
 
@@ -68,31 +69,22 @@ export const buildComposedDaemonChildEnv = (
 
 const startLockFileName = 'composed-daemon-start.lock';
 
-export class StartInProgress extends Error {
-  constructor() {
-    super('Another daemon start is in progress.');
-  }
-}
-
 export const composedDaemonStartLockPath = (stateDirectory: string): string =>
   resolve(stateDirectory, startLockFileName);
 
 export const composedDaemonStartLockNamesThisProcess = (stateDirectory: string): Promise<boolean> =>
   processLockNamesThisProcess(composedDaemonStartLockPath(stateDirectory));
 
-export const acquireComposedDaemonStartLock = async (
+export const attemptComposedDaemonStartLock = (
   stateDirectory: string,
   dependencies?: ProcessLockDependencies,
-  held: () => Error = () => new StartInProgress(),
-): Promise<() => Promise<void>> => {
-  await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
-  return acquireProcessLock(
-    composedDaemonStartLockPath(stateDirectory),
-    {
-      label: 'Composed daemon start lock',
-      holder: 'daemon start',
-      held,
+): Promise<ProcessLockAttempt> =>
+  HeldProcessLock.attempt({
+    path: composedDaemonStartLockPath(stateDirectory),
+    label: 'Composed daemon start lock',
+    holder: 'daemon start',
+    prepare: async () => {
+      await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
     },
-    dependencies,
-  );
-};
+    ...(dependencies === undefined ? {} : { dependencies }),
+  });

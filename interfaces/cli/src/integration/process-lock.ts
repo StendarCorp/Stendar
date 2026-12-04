@@ -1,16 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, rmdir } from 'node:fs/promises';
+import { constants, type Stats } from 'node:fs';
+import { mkdir, open, rename, rm, rmdir, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { processRunning, recordProcess } from '@stendar/control/resources/process-signal';
 import { createStateFile } from '@stendar/control/resources/state-file';
 
 const reclaimHolderFileName = 'holder.json';
 const reclaimRetryDelayMs = 10;
+const lockAttemptLimit = 200;
+const readOnlyNeverFollowing = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
 export interface ProcessLockSubject {
   readonly label: string;
   readonly holder: string;
-  readonly held: () => Error;
 }
 
 const isErrno = (cause: unknown, code: string): boolean =>
@@ -25,13 +27,64 @@ const delay = async (milliseconds: number): Promise<void> => {
   });
 };
 
-const readLockContents = async (path: string): Promise<string | undefined> => {
+export class ProcessLockUnreadable extends Error {}
+
+const irregularLockEntry = (path: string, entry: string): ProcessLockUnreadable =>
+  new ProcessLockUnreadable(
+    `${path} is a ${entry}, not a regular file; remove it only after confirming no process holds this lock`,
+  );
+
+const openedEntryWord = (cause: unknown): string | undefined =>
+  isErrno(cause, 'ELOOP') ? 'symbolic link' : isErrno(cause, 'ENXIO') ? 'named pipe' : undefined;
+
+const irregularEntryWord = (facts: Stats): string | undefined => {
+  if (facts.isFile() || facts.isDirectory()) return undefined;
+  if (facts.isFIFO()) return 'named pipe';
+  if (facts.isSocket()) return 'socket';
+  return 'device';
+};
+
+type LockEntry =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'read'; readonly contents: string }
+  | { readonly kind: 'irregular'; readonly entry: string };
+
+const openedLock = async (
+  path: string,
+): Promise<{ readonly kind: 'opened'; readonly handle: FileHandle } | LockEntry> => {
   try {
-    return await readFile(path, 'utf8');
+    return { kind: 'opened', handle: await open(path, readOnlyNeverFollowing) };
   } catch (cause) {
-    if (isErrno(cause, 'ENOENT')) return undefined;
+    if (isErrno(cause, 'ENOENT')) return { kind: 'absent' };
+    const entry = openedEntryWord(cause);
+    if (entry !== undefined) return { kind: 'irregular', entry };
     throw cause;
   }
+};
+
+const readLockEntry = async (path: string): Promise<LockEntry> => {
+  const opened = await openedLock(path);
+  if (opened.kind !== 'opened') return opened;
+  const { handle } = opened;
+  try {
+    const entry = irregularEntryWord(await handle.stat());
+    return entry === undefined
+      ? { kind: 'read', contents: await handle.readFile('utf8') }
+      : { kind: 'irregular', entry };
+  } finally {
+    await handle.close();
+  }
+};
+
+const readLockContents = async (path: string): Promise<string | undefined> => {
+  const entry = await readLockEntry(path);
+  if (entry.kind === 'irregular') throw irregularLockEntry(path, entry.entry);
+  return entry.kind === 'read' ? entry.contents : undefined;
+};
+
+const lockEntryHolds = async (path: string, contents: string): Promise<boolean> => {
+  const entry = await readLockEntry(path);
+  return entry.kind === 'read' && entry.contents === contents;
 };
 
 interface LockHolder {
@@ -49,10 +102,8 @@ const holderRunning = (holder: LockHolder): boolean =>
     ? processRunning(holder.pid)
     : processRunning({ pid: holder.pid, startTime: holder.startTime });
 
-export const processLockNamesThisProcess = async (path: string): Promise<boolean> =>
-  (await readLockContents(path)) === lockContentsOf(process.pid);
-
-export class ProcessLockUnreadable extends Error {}
+export const processLockNamesThisProcess = (path: string): Promise<boolean> =>
+  lockEntryHolds(path, lockContentsOf(process.pid));
 
 const parseLockHolder = (
   subject: ProcessLockSubject,
@@ -81,8 +132,7 @@ const parseLockHolder = (
 };
 
 const releaseMatchingLock = async (path: string, contents: string): Promise<void> => {
-  const current = await readLockContents(path);
-  if (current !== contents) return;
+  if (!(await lockEntryHolds(path, contents))) return;
   await rm(path, { force: true });
 };
 
@@ -128,8 +178,7 @@ const tryAcquireReclaim = async (
   }
   return {
     release: async () => {
-      const current = await readLockContents(holderPath);
-      if (current !== contents) return;
+      if (!(await lockEntryHolds(holderPath, contents))) return;
       await rm(holderPath, { force: true });
       await rmdir(reclaimDirectory).catch((cause: unknown) => {
         if (!isErrno(cause, 'ENOENT') && !isErrno(cause, 'ENOTEMPTY')) throw cause;
@@ -173,7 +222,14 @@ export type ProcessLockDependencies = {
   readonly onBeforeStaleLockUnlink?: () => Promise<void>;
 };
 
-export const acquireProcessLock = async (
+const unsettledLock = (subject: ProcessLockSubject, path: string): ProcessLockUnreadable =>
+  new ProcessLockUnreadable(
+    `${subject.label} at ${path} changed under ${String(lockAttemptLimit)} attempts to take it; remove it only after confirming no ${subject.holder} holds this lock`,
+  );
+
+class LockHeldByAnother extends Error {}
+
+const acquireProcessLock = async (
   path: string,
   subject: ProcessLockSubject,
   dependencies?: ProcessLockDependencies,
@@ -184,13 +240,13 @@ export const acquireProcessLock = async (
     injected === undefined ? holderRunning(holder) : injected(holder.pid);
   const contents = lockContentsOf(pid);
   const reclaimDirectory = `${path}.reclaim`;
-  while (true) {
+  for (let attempt = 0; attempt < lockAttemptLimit; attempt += 1) {
     const release = await writeExclusiveLock(path, contents);
     if (release !== undefined) return release;
     const existing = await readLockContents(path);
     if (existing === undefined) continue;
     const owner = parseLockHolder(subject, path, existing);
-    if (isAlive(owner)) throw subject.held();
+    if (isAlive(owner)) throw new LockHeldByAnother();
     const reclaim = await tryAcquireReclaim(reclaimDirectory, contents);
     if (reclaim === undefined) {
       if (!(await tryClearStaleReclaim(subject, reclaimDirectory, isAlive))) {
@@ -202,7 +258,7 @@ export const acquireProcessLock = async (
       const current = await readLockContents(path);
       if (current === undefined) continue;
       const currentOwner = parseLockHolder(subject, path, current);
-      if (isAlive(currentOwner)) throw subject.held();
+      if (isAlive(currentOwner)) throw new LockHeldByAnother();
       if (current !== existing) continue;
       await dependencies?.onBeforeStaleLockUnlink?.();
       await rm(path, { force: true });
@@ -210,7 +266,20 @@ export const acquireProcessLock = async (
       await reclaim.release();
     }
   }
+  throw unsettledLock(subject, path);
 };
+
+export type ProcessLockAttempt =
+  | { readonly kind: 'held'; readonly lock: HeldProcessLock }
+  | { readonly kind: 'busy' }
+  | { readonly kind: 'unreadable'; readonly detail: string }
+  | { readonly kind: 'unavailable'; readonly detail: string };
+
+export interface ProcessLockRequest extends ProcessLockSubject {
+  readonly path: string;
+  readonly prepare?: () => Promise<void>;
+  readonly dependencies?: ProcessLockDependencies;
+}
 
 export class HeldProcessLock {
   readonly #release: () => Promise<void>;
@@ -222,12 +291,19 @@ export class HeldProcessLock {
     this.#release = release;
   }
 
-  static async acquire(
-    path: string,
-    subject: ProcessLockSubject,
-    dependencies?: ProcessLockDependencies,
-  ): Promise<HeldProcessLock> {
-    return new HeldProcessLock(path, await acquireProcessLock(path, subject, dependencies));
+  static async attempt(request: ProcessLockRequest): Promise<ProcessLockAttempt> {
+    const { path, label, holder } = request;
+    try {
+      await request.prepare?.();
+      const release = await acquireProcessLock(path, { label, holder }, request.dependencies);
+      return { kind: 'held', lock: new HeldProcessLock(path, release) };
+    } catch (cause) {
+      if (cause instanceof LockHeldByAnother) return { kind: 'busy' };
+      if (cause instanceof ProcessLockUnreadable) {
+        return { kind: 'unreadable', detail: cause.message };
+      }
+      return { kind: 'unavailable', detail: lockFailureDetail(cause) };
+    }
   }
 
   release(): Promise<void> {
@@ -253,25 +329,3 @@ export const lockFailureDetail = (cause: unknown): string =>
     : typeof cause === 'string'
       ? cause
       : 'a value that is not an error');
-
-class LockHeldByAnother extends Error {}
-
-export type ProcessLockAttempt<Held> =
-  | { readonly kind: 'held'; readonly lock: Held }
-  | { readonly kind: 'busy' }
-  | { readonly kind: 'unreadable'; readonly detail: string }
-  | { readonly kind: 'unavailable'; readonly detail: string };
-
-export const attemptProcessLock = <Held>(
-  take: (held: () => Error) => Promise<Held>,
-): Promise<ProcessLockAttempt<Held>> =>
-  take(() => new LockHeldByAnother()).then(
-    (lock): ProcessLockAttempt<Held> => ({ kind: 'held', lock }),
-    (cause: unknown): ProcessLockAttempt<Held> => {
-      if (cause instanceof LockHeldByAnother) return { kind: 'busy' };
-      if (cause instanceof ProcessLockUnreadable) {
-        return { kind: 'unreadable', detail: cause.message };
-      }
-      return { kind: 'unavailable', detail: lockFailureDetail(cause) };
-    },
-  );

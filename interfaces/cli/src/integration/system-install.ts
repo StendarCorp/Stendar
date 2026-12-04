@@ -1,14 +1,12 @@
 import { execFile } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
   lchownSync,
-  linkSync,
   lstatSync,
   mkdirSync,
   readdirSync,
-  readFileSync,
   rmSync,
 } from 'node:fs';
 import path from 'node:path';
@@ -51,7 +49,8 @@ import {
   type UnlockSource,
 } from './execute.js';
 import { hostFactsOf, isWsl } from './host-platform.js';
-import { attemptProcessLock, HeldProcessLock } from './process-lock.js';
+import { HeldProcessLock, type ProcessLockAttempt } from './process-lock.js';
+import { SealedUnlockKey, UnlockKeyPath, type SealingHost } from './unlock-key.js';
 import {
   entryKind,
   installedVersion,
@@ -414,25 +413,30 @@ export const systemUnit = (input: {
 
 const systemLockHolder = 'sudo stendar command for the system service';
 
+const systemLockCommands =
+  'sudo stendar setup --system, sudo stendar install --system, sudo stendar uninstall --system, sudo stendar daemon start and sudo stendar daemon unlock refuse';
+
+const systemStartLockCommands =
+  'sudo stendar setup --system, sudo stendar install --system and sudo stendar uninstall --system refuse';
+
 const holdSystemLock = async (
   runtime: IntegrationRuntime,
   command: SystemCommand,
   layout: ReleaseLayout,
 ): Promise<HeldProcessLock | undefined> => {
-  const attempt = await attemptProcessLock((held) =>
-    HeldProcessLock.acquire(layout.lock, {
-      label: 'stendar system service lock',
-      holder: systemLockHolder,
-      held,
-    }),
-  );
+  const attempt: ProcessLockAttempt = await HeldProcessLock.attempt({
+    path: layout.lock,
+    label: 'stendar system service lock',
+    holder: systemLockHolder,
+  });
   switch (attempt.kind) {
     case 'held':
       return attempt.lock;
     case 'busy':
       refuseSystem(runtime, command, {
         reason: 'in-progress',
-        message: `Another sudo stendar command for the system service is running. Run sudo ${systemInvocation(command)} again when it finishes.`,
+        path: layout.lock,
+        message: `Another sudo stendar command for the system service holds the system service lock ${layout.lock}. Run sudo ${systemInvocation(command)} again when it finishes.`,
       });
       return undefined;
     case 'unreadable':
@@ -445,12 +449,22 @@ const holdSystemLock = async (
           label: 'system service lock',
           lock: layout.lock,
           detail: attempt.detail,
+          kind: attempt.kind,
           holder: sudoStendarCommand,
           again: `sudo ${systemInvocation(command)}`,
         }),
       });
       return undefined;
   }
+};
+
+const releasingHeldSystemLock = async (
+  runtime: IntegrationRuntime,
+  lock: HeldProcessLock,
+): Promise<void> => {
+  await lock.release().catch((cause: unknown) => {
+    runtime.stderr.write(`${unreleasedSystemLockWarning(lock, cause)}\n`);
+  });
 };
 
 const releaseRefusal = (
@@ -509,6 +523,7 @@ const serviceAccountAdvice: OccupantAdvice = {
   afterStart: 'Wait for that command to exit',
   stopAny: stopServiceAccountDaemon,
   stopSocket: `Stop the service with sudo stendar daemon stop, list ${findServiceAccountDaemon}`,
+  startLockRefuses: systemStartLockCommands,
 };
 
 const occupiedRefusal = (
@@ -589,7 +604,13 @@ export const installSystem = async (runtime: IntegrationRuntime): Promise<void> 
     }
     const target = path.join(layout.releases, version);
     const changed = await ReleaseChange.whileDaemonQuiet(
-      { lock, layout, daemon: systemDaemonScope(runtime, host), warn: warnOn(runtime) },
+      {
+        lock,
+        layout,
+        daemon: systemDaemonScope(runtime, host),
+        advice: serviceAccountAdvice,
+        warn: warnOn(runtime),
+      },
       async (change): Promise<SystemRefusal | undefined> => {
         const accounts = await ensureAccounts(host);
         if ('reason' in accounts) return accounts;
@@ -635,7 +656,7 @@ export const installSystem = async (runtime: IntegrationRuntime): Promise<void> 
       'Stendar is installed as a system service, and nothing is enabled yet. Run sudo stendar setup --system next.\n',
     );
   } finally {
-    await lock.release();
+    await releasingHeldSystemLock(runtime, lock);
   }
 };
 
@@ -690,7 +711,13 @@ export const uninstallSystem = async (runtime: IntegrationRuntime): Promise<void
       return;
     }
     const changed = await ReleaseChange.whileDaemonQuiet(
-      { lock, layout, daemon: systemDaemonScope(runtime, host), warn: warnOn(runtime) },
+      {
+        lock,
+        layout,
+        daemon: systemDaemonScope(runtime, host),
+        advice: serviceAccountAdvice,
+        warn: warnOn(runtime),
+      },
       async (change) => {
         const removed: string[] = [];
         if (existsSync(host.paths.unitPath)) {
@@ -722,11 +749,11 @@ export const uninstallSystem = async (runtime: IntegrationRuntime): Promise<void
       return;
     }
     const removed = changed.value;
-    const unlockKey = unlockKeyPath(host.paths);
+    const unlockKey = unlockKeyOf(host.paths);
     const retained = {
       state: host.paths.stateDirectory,
       config: host.paths.configDirectory,
-      ...(existsSync(unlockKey) ? { unlockKey } : {}),
+      ...(unlockKey.presence() === 'absent' ? {} : { unlockKey: unlockKey.reportedPath }),
     };
     reportResult(runtime, integrationExitCodes.success, {
       kind: 'system-uninstalled',
@@ -746,7 +773,7 @@ export const uninstallSystem = async (runtime: IntegrationRuntime): Promise<void
       ].join('\n'),
     );
   } finally {
-    await lock.release();
+    await releasingHeldSystemLock(runtime, lock);
   }
 };
 
@@ -784,35 +811,22 @@ const removeUnlockCredential = (host: SystemHost): void => {
   rmSync(credentialPath(host), { force: true });
 };
 
-export type UnlockKeyPath = string & { readonly __brand: 'UnlockKeyPath' };
+const sealingHostOf = (host: SystemHost): SealingHost => ({
+  encryptedCredentialDirectory: host.paths.encryptedCredentialDirectory,
+  run: host.run,
+});
 
-const namesTheUnlockKey = (paths: SystemPaths, candidate: string): candidate is UnlockKeyPath =>
-  path.dirname(candidate) === paths.encryptedCredentialDirectory &&
-  path.basename(candidate) === SYSTEM_INSTALLATION.unlockKeyCredential;
-
-export const unlockKeyPath = (paths: SystemPaths): UnlockKeyPath => {
-  const candidate = path.join(
-    paths.encryptedCredentialDirectory,
-    SYSTEM_INSTALLATION.unlockKeyCredential,
-  );
-  if (!namesTheUnlockKey(paths, candidate)) {
-    throw new TypeError(
-      `the unlock key must be a file named ${SYSTEM_INSTALLATION.unlockKeyCredential} directly in ${paths.encryptedCredentialDirectory}`,
-    );
-  }
-  return candidate;
-};
+export const unlockKeyOf = (paths: SystemPaths): UnlockKeyPath =>
+  UnlockKeyPath.of(paths.encryptedCredentialDirectory);
 
 export const recordedUnlockSource = (paths: SystemPaths): UnlockSource | 'unknown' => {
-  try {
-    lstatSync(unlockKeyPath(paths));
-    return 'unattended';
-  } catch (cause) {
-    if (cause instanceof Error && 'code' in cause) {
-      if (cause.code === 'ENOENT') return 'passphrase';
-      if (cause.code === 'EACCES') return 'unknown';
-    }
-    throw cause;
+  switch (unlockKeyOf(paths).presence()) {
+    case 'present':
+      return 'unattended';
+    case 'absent':
+      return 'passphrase';
+    case 'unreadable':
+      return 'unknown';
   }
 };
 
@@ -829,84 +843,6 @@ const newUnlockKey = (): Buffer => {
   }
   raw.fill(0);
   return key;
-};
-
-const unlockKeyName = `--name=${SYSTEM_INSTALLATION.unlockKeyCredential}`;
-
-const sealedDigest = (sealed: string): Buffer =>
-  createHash('sha256').update(readFileSync(sealed)).digest();
-
-export class SealedUnlockKey {
-  readonly #path: UnlockKeyPath;
-  readonly #digest: Buffer;
-
-  private constructor(sealedPath: UnlockKeyPath, digest: Buffer) {
-    this.#path = sealedPath;
-    this.#digest = digest;
-  }
-
-  static publish(staged: string, target: UnlockKeyPath): SealedUnlockKey | 'occupied' {
-    try {
-      const digest = sealedDigest(staged);
-      try {
-        linkSync(staged, target);
-      } catch (cause) {
-        if (cause instanceof Error && 'code' in cause && cause.code === 'EEXIST') {
-          return 'occupied';
-        }
-        throw cause;
-      }
-      return new SealedUnlockKey(target, digest);
-    } finally {
-      rmSync(staged, { force: true });
-    }
-  }
-
-  discard(): void {
-    let current: Buffer;
-    try {
-      current = sealedDigest(this.#path);
-    } catch (cause) {
-      if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') return;
-      throw cause;
-    }
-    if (current.equals(this.#digest)) rmSync(this.#path, { force: true });
-  }
-}
-
-export const storeUnlockKey = async (
-  host: SystemHost,
-  key: Buffer,
-): Promise<SealedUnlockKey | 'occupied' | 'unsealed'> => {
-  const directory = host.paths.encryptedCredentialDirectory;
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  chmodSync(directory, 0o700);
-  const target = unlockKeyPath(host.paths);
-  const staged = `${target}.staged`;
-  rmSync(staged, { force: true });
-  const outcome = await host.run(
-    'systemd-creds',
-    ['encrypt', unlockKeyName, '--with-key=auto', '-', staged],
-    key,
-  );
-  if (outcome.code !== 0 || !existsSync(staged)) {
-    rmSync(staged, { force: true });
-    return 'unsealed';
-  }
-  chmodSync(staged, 0o600);
-  return SealedUnlockKey.publish(staged, target);
-};
-
-const readUnlockKey = async (host: SystemHost): Promise<Buffer | undefined> => {
-  const outcome = await host.run('systemd-creds', [
-    'decrypt',
-    unlockKeyName,
-    unlockKeyPath(host.paths),
-    '-',
-  ]);
-  return outcome.code === 0 && outcome.stdout.length > 0
-    ? Buffer.from(outcome.stdout, 'utf8')
-    : undefined;
 };
 
 export const unlockKeySealing = async (host: SystemHost): Promise<'tpm2' | 'host-key'> =>
@@ -993,7 +929,7 @@ const startUnderLock = async <T>(
     ensureServiceLog(host, accounts);
     return await start();
   } finally {
-    await lock.release();
+    await releasingHeldSystemLock(runtime, lock);
   }
 };
 
@@ -1167,7 +1103,9 @@ const custodyKeyUnopened: SystemRefusal = {
 };
 
 const openedUnlockKey = (host: SystemHost): Effect.Effect<Buffer | undefined, LocalWorkError> =>
-  localWork('Opening the sealed unlock key', () => readUnlockKey(host));
+  localWork('Opening the sealed unlock key', () =>
+    unlockKeyOf(host.paths).open(sealingHostOf(host)),
+  );
 
 const custodyUnlockKey = (
   host: SystemHost,
@@ -1181,9 +1119,9 @@ const sealedUnlockKey = (
 ): Effect.Effect<UnlockPlan | SystemRefusal, LocalWorkError> =>
   Effect.gen(function* () {
     const key = newUnlockKey();
-    const sealed = yield* localWork('Sealing the unlock key', () => storeUnlockKey(host, key)).pipe(
-      Effect.onError(() => Effect.sync(() => key.fill(0))),
-    );
+    const sealed = yield* localWork('Sealing the unlock key', () =>
+      unlockKeyOf(host.paths).seal(sealingHostOf(host), key),
+    ).pipe(Effect.onError(() => Effect.sync(() => key.fill(0))));
     if (sealed instanceof SealedUnlockKey) return { source: 'unattended', key, sealed };
     key.fill(0);
     return sealed === 'occupied' ? unclaimedUnlockKey(host.paths, 'unattended') : keyUnavailable;
@@ -1194,13 +1132,18 @@ const unclaimedUnlockKey = (
   recorded: Exclude<ReturnType<typeof recordedUnlockSource>, 'passphrase'>,
 ): SystemRefusal => {
   const custody = custodyRecordPath(paths.configDirectory);
+  if (recorded !== 'unattended') {
+    return {
+      reason: 'unlock-key-unclaimed',
+      path: paths.encryptedCredentialDirectory,
+      message: `Setup cannot read whether a sealed unlock key is in ${paths.encryptedCredentialDirectory}, and no custody record ${custody} claims one, so setup neither seals nor deletes a key there. Let root read that directory, then run sudo stendar setup --system again.`,
+    };
+  }
+  const key = unlockKeyOf(paths);
   return {
     reason: 'unlock-key-unclaimed',
-    path: recorded === 'unattended' ? unlockKeyPath(paths) : paths.encryptedCredentialDirectory,
-    message:
-      recorded === 'unattended'
-        ? `Setup found the sealed unlock key ${unlockKeyPath(paths)}, and no custody record ${custody} claims it. That key may be the only one that opens custody an earlier setup made, so setup neither replaces nor deletes it. Restore ${custody} if that custody still exists, or move the key out of ${paths.encryptedCredentialDirectory} to keep it, then run sudo stendar setup --system again.`
-        : `Setup cannot read whether a sealed unlock key is in ${paths.encryptedCredentialDirectory}, and no custody record ${custody} claims one, so setup neither seals nor deletes a key there. Let root read that directory, then run sudo stendar setup --system again.`,
+    path: key.reportedPath,
+    message: `Setup found the sealed unlock key ${key.reportedPath}, and no custody record ${custody} claims it. That key may be the only one that opens custody an earlier setup made, so setup neither replaces nor deletes it. Restore ${custody} if that custody still exists, or move the key out of ${paths.encryptedCredentialDirectory} to keep it, then run sudo stendar setup --system again.`,
   };
 };
 
@@ -1275,7 +1218,7 @@ const setupDaemonStopRefusal = (
   unstoppedSetupDaemon(stop, stopOutcomeOf(result)) ??
   (result.kind === 'start-lock-release-failed'
     ? `The daemon that setup started no longer runs, but setup could not release the daemon start lock ${composedDaemonStartLockPath(stop.stateDirectory)} (${result.error}), ${serviceNotTurnedOn}. ${unreleasedLockAdvice(
-        { refuses: 'A daemon start', holder: sudoStendarCommand },
+        { refuses: systemStartLockCommands, holder: sudoStendarCommand },
       )} Then ${setupAgain}.`
     : undefined);
 
@@ -1319,18 +1262,16 @@ export const executeSystemSetup = (
     );
   });
 
+const unreleasedSystemLockWarning = (lock: HeldProcessLock, cause: unknown): string =>
+  `Stendar could not release the system service lock ${lock.path}${errnoSuffix(cause)}. ${unreleasedLockAdvice(
+    { refuses: systemLockCommands, holder: sudoStendarCommand },
+  )}`;
+
 const releasingSystemLock = (runtime: IntegrationRuntime, lock: HeldProcessLock) =>
   Effect.tryPromise({ try: () => lock.release(), catch: (cause) => cause }).pipe(
     Effect.catch((cause) =>
       Effect.sync(() => {
-        runtime.stderr.write(
-          `Stendar could not release the system service lock ${lock.path}${errnoSuffix(cause)}. ${unreleasedLockAdvice(
-            {
-              refuses: 'A sudo stendar command for the system service',
-              holder: sudoStendarCommand,
-            },
-          )}\n`,
-        );
+        runtime.stderr.write(`${unreleasedSystemLockWarning(lock, cause)}\n`);
       }),
     ),
   );
