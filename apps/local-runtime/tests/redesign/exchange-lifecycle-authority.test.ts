@@ -575,6 +575,77 @@ describe('exchange lifecycle authority composition', () => {
     });
   }, 120_000);
 
+  it('names the active grant with proposed standing-authorization terms to the human session in a same-terms preview that creates no request, and names none to an agent', async () => {
+    const layout = temporaryLayout();
+    const daemon = await startInProcessDaemon({ layout, ...ordinary });
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human);
+    const document = standingDocument(agent.principalId);
+    await acceptAsHuman(daemon, human, 'standing-active', {
+      kind: 'create_standing_authorization',
+      document,
+    });
+    const listRequests = async (label: string) => {
+      const listed = await invokeOperation(
+        daemon,
+        human.privateKey,
+        human.session,
+        'authority.control-change.list',
+        {},
+        `list-${label}`,
+      );
+      const requests = recordOf(recordOf(listed)?.output)?.requests;
+      if (!Array.isArray(requests)) throw new Error('expected a listed page of requests');
+      return requests.map((request) => textField(recordOf(request), 'id'));
+    };
+    const before = await listRequests('before-preview');
+    const grants = recordOf(
+      recordOf(
+        await invokeOperation(
+          daemon,
+          human.privateKey,
+          human.session,
+          'authority.standing-authorization.list',
+          {},
+          'list-grants-for-preview',
+        ),
+      )?.output,
+    )?.grants;
+    if (!Array.isArray(grants)) throw new Error('expected a listed page of grants');
+
+    const previewed = await invokeOperation(
+      daemon,
+      human.privateKey,
+      human.session,
+      'authority.control-change.same-terms',
+      { proposal: { kind: 'create_standing_authorization', document } },
+      'preview-standing-same-terms',
+    );
+    const asAgent = await invokeSecret(
+      daemon,
+      agent.credentialSecret,
+      'authority.control-change.same-terms',
+      { proposal: { kind: 'create_standing_authorization', document } },
+    );
+
+    expect(previewed).toMatchObject({
+      kind: 'normalized-result',
+      output: {
+        kind: 'previewed',
+        sameTerms: {
+          active: grants.map((grant) => textField(recordOf(grant), 'id')),
+          pending: [],
+          refusesWhileActive: true,
+        },
+      },
+    });
+    expect(asAgent).toMatchObject({
+      kind: 'normalized-result',
+      output: { kind: 'previewed', sameTerms: null },
+    });
+    expect(await listRequests('after-preview')).toStrictEqual(before);
+  }, 120_000);
+
   it('rejects an agent emergency authority request and an agent standing authorization for another principal as invalid requests', async () => {
     const layout = temporaryLayout();
     const daemon = await startInProcessDaemon({ layout, ...ordinary });

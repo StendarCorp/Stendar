@@ -612,6 +612,29 @@ const createStandingRequest = async (
   return created.request;
 };
 
+const requestIds = (harness: Harness) =>
+  query(harness, `SELECT id FROM ${CONTROL_CHANGE_V2_TABLES.requests} ORDER BY rowid`).then(
+    (rows) => rows.map((row) => String(row.id)),
+  );
+
+const previewSameTerms = (harness: Harness, standing: StandingAuthorizationDocument) =>
+  Effect.runPromise(
+    createControlChangeOwner({
+      activeGrants: controlChangeActiveGrantReaders,
+      resource: harness.resource,
+      access: harness.access,
+      clock: {
+        wallClockNow: () => Effect.succeed(start),
+        readCheckpoint: () => Effect.succeed({ status: 'trusted' as const }),
+      },
+      runtimeInstanceId: runtime,
+      appendAudit: harness.append,
+    }).sameTermsForProposal(harness.principal, {
+      kind: 'create_standing_authorization',
+      document: standing,
+    }),
+  );
+
 afterEach(() => {
   for (const directory of directories.splice(0)) {
     rmSync(directory, { recursive: true, force: true });
@@ -776,6 +799,52 @@ describe('standing authorization creation through control-change acceptance', ()
       });
     },
   );
+
+  it('names the active standing authorization that already has the proposed document in a same-terms preview and creates no request', async () => {
+    await withDatabase(async (harness) => {
+      const standing = document();
+      const active = await createGrant(harness, standing);
+
+      const preview = await previewSameTerms(harness, standing);
+
+      expect(preview).toEqual({
+        kind: 'previewed',
+        sameTerms: { active: [active], pending: [], refusesWhileActive: true },
+      });
+      expect(await requestIds(harness)).toEqual([]);
+    });
+  });
+
+  it('names a pending request that already has the proposed document in a same-terms preview and creates no request', async () => {
+    await withDatabase(async (harness) => {
+      const standing = document();
+      const pending = await createStandingRequest(harness, standing, 'idem-standing-1');
+
+      const preview = await previewSameTerms(harness, standing);
+
+      expect(preview).toEqual({
+        kind: 'previewed',
+        sameTerms: { active: [], pending: [pending.id], refusesWhileActive: true },
+      });
+      expect(await requestIds(harness)).toEqual([pending.id]);
+    });
+  });
+
+  it('reports no same terms in a preview of a document that no active grant and no pending request has', async () => {
+    await withDatabase(async (harness) => {
+      await createGrant(
+        harness,
+        document({ perActionNotional: { kind: 'bounded', amount: '50' } }),
+      );
+
+      const preview = await previewSameTerms(harness, document());
+
+      expect(preview).toEqual({
+        kind: 'previewed',
+        sameTerms: { active: [], pending: [], refusesWhileActive: true },
+      });
+    });
+  });
 
   it('accepts a request whose document matches only a revoked or an expired standing authorization', async () => {
     await withDatabase(async (harness) => {
