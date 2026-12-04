@@ -470,7 +470,7 @@ describe('exchange lifecycle authority composition', () => {
     ]);
   }, 120_000);
 
-  it('reports to the assignee and not the requester each active grant and each other pending request with the terms of the request read, and whether Stendar refuses the request while such a grant is active, as acceptance then does', async () => {
+  it('reports to the assignee and not the requester, on the answer that creates a request and on the read of it, each active grant and each other pending request with its terms, and whether Stendar refuses the request while such a grant is active, as acceptance then does', async () => {
     const layout = temporaryLayout();
     const daemon = await startInProcessDaemon({ layout, ...ordinary });
     const human = await authenticateHuman(daemon, 'global');
@@ -518,6 +518,11 @@ describe('exchange lifecycle authority composition', () => {
       standing: sameTermsOf(read.standing),
       emergency: sameTermsOf(read.emergency),
     };
+    const onCreate = {
+      credential: sameTermsOf(again.credential),
+      standing: sameTermsOf(again.standing),
+      emergency: sameTermsOf(again.emergency),
+    };
     const requesterRead = await invokeSecret(
       daemon,
       agent.credentialSecret,
@@ -548,6 +553,15 @@ describe('exchange lifecycle authority composition', () => {
         refusesWhileActive: false,
       },
       standing: { active: standingGrants, pending: [], refusesWhileActive: true },
+      emergency: { active: emergencyGrants, pending: [], refusesWhileActive: true },
+    });
+    expect(onCreate).toStrictEqual({
+      credential: {
+        active: [agent.credentialId],
+        pending: [],
+        refusesWhileActive: false,
+      },
+      standing: null,
       emergency: { active: emergencyGrants, pending: [], refusesWhileActive: true },
     });
     expect(requesterRead).toMatchObject({

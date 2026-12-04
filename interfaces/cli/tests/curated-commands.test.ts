@@ -351,6 +351,7 @@ describe('curated command presentation', () => {
       if (operationId === 'authority.control-change.create') {
         return {
           kind: 'accepted',
+          sameTerms: null,
           request: {
             id: requestIds.first,
             recordVersion: 1,
@@ -410,6 +411,71 @@ describe('curated command presentation', () => {
       kind: 'credential-issued',
       credentialId: 'cred_1',
     });
+  });
+
+  it('credential issue names each active credential with the same terms and says it issues another before it accepts', async () => {
+    const activeCredential = `ncr_${'3'.repeat(32)}`;
+    const client = connection(async (operationId) => {
+      if (operationId === 'authority.control-change.create') {
+        return {
+          kind: 'accepted',
+          sameTerms: {
+            active: [activeCredential],
+            pending: [requestIds.pending],
+            refusesWhileActive: false,
+          },
+          request: {
+            id: requestIds.first,
+            recordVersion: 1,
+            revisionDigest: 'a'.repeat(64),
+            decisionEpoch: 1,
+            assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
+          },
+        };
+      }
+      if (operationId === 'authority.decision.begin') {
+        return {
+          kind: 'begun',
+          challengeId: 'challenge-1',
+          challenge: 'Y2hhbGxlbmdl',
+          materialVersions: { recordVersion: 1, assignmentVersion: 1 },
+          prompt: {
+            kind: 'decision-prompt',
+            requestVersion: 1,
+            revisionDigest: 'a'.repeat(64),
+            route: { assignmentVersion: 1 },
+          },
+        };
+      }
+      if (operationId === 'authority.decision.accept') {
+        return { kind: 'decided', outcome: 'accepted', credentialId: 'cred_1' };
+      }
+      return { kind: 'revealed', credentialId: 'cred_1', secret: 'stendar_secret_fixture' };
+    });
+    const result = runtime(client);
+
+    const code = await executeCuratedCommand(
+      {
+        kind: 'credential-issue',
+        principalKind: 'agent',
+        name: 'worker',
+        scopes: ['account:read'],
+        expiresIn: undefined,
+        secretOutput: { kind: 'terminal' },
+      },
+      result.value,
+    );
+
+    expect(code).toBe(0);
+    expect(result.stderr.value()).toContain(
+      `Already active with the same terms: credential "${activeCredential}"`,
+    );
+    expect(result.stderr.value()).toContain(
+      `Also pending with the same terms: request "${requestIds.pending}"`,
+    );
+    expect(result.stderr.value()).toContain(
+      'Accepting issues another credential with these terms.',
+    );
   });
 
   it('credential issue prints a flagged-field rejection with its stable code and field path, names the field on stderr, and exits 2', async () => {
@@ -490,6 +556,7 @@ describe('curated command presentation', () => {
       if (operationId === 'authority.control-change.create') {
         return {
           kind: 'accepted',
+          sameTerms: null,
           request: {
             id: requestIds.second,
             recordVersion: 1,
@@ -544,6 +611,7 @@ describe('curated command presentation', () => {
     const result = runtime(
       connection(async () => ({
         kind: 'accepted',
+        sameTerms: null,
         request: { id: 'ccr_pending', state: 'pending', assignment: null },
       })),
     );
@@ -653,6 +721,7 @@ describe('curated command presentation', () => {
       if (operationId === 'authority.control-change.create') {
         return {
           kind: 'accepted',
+          sameTerms: null,
           request: {
             id: requestIds.pending,
             recordVersion,
@@ -1064,6 +1133,7 @@ describe('curated command presentation', () => {
       if (operationId === 'authority.control-change.create') {
         return {
           kind: 'accepted',
+          sameTerms: null,
           request: {
             id: requestIds.first,
             recordVersion: 1,
@@ -1826,6 +1896,7 @@ const unassignedIssuanceRequest = {
 
 const acceptedIssuance = {
   kind: 'accepted',
+  sameTerms: null,
   request: {
     id: requestIds.first,
     recordVersion: 1,
