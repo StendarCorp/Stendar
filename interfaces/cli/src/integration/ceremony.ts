@@ -129,7 +129,6 @@ import {
   cancelledAnswerMessage,
   nothingReadAtTheTerminal,
   nothingReadBeforeThePrompt,
-  nothingReadOffTheTerminal,
   refusalAfterProtectedRead,
   refusedWithNothingUnread,
   secretReadLimit,
@@ -922,21 +921,14 @@ const wipedWhenEqualToUnlock = (unlockDigest: Buffer, secret: SetupSecret): bool
 
 const unlockPassphraseMustDiffer = 'The unlock passphrase must differ from the login passphrase.';
 
-type LoginReadSource = ReturnType<typeof nothingReadOffTheTerminal>;
-
 const refusedAfterTheLoginRead = (input: {
   readonly runtime: IntegrationRuntime;
-  readonly source: LoginReadSource;
   readonly message: string;
 }): Effect.Effect<SettledRefusal> =>
-  input.source === 'at-the-terminal'
-    ? refusalAfterProtectedRead({
-        stream: input.runtime.stdin,
-        text: { refused: input.message, cancelled: cancelledAnswerMessage },
-      })
-    : Effect.succeed(
-        refusedWithNothingUnread({ nothingUnread: input.source, message: input.message }),
-      );
+  refusalAfterProtectedRead({
+    stream: input.runtime.stdin,
+    text: { refused: input.message, cancelled: cancelledAnswerMessage },
+  });
 
 type SetupSecret = Extract<
   Effect.Success<ReturnType<typeof readPassphrase>>,
@@ -949,7 +941,6 @@ const readSetupPassphrase = (input: {
   readonly automation: boolean;
   readonly markerGate: MarkerGate;
   readonly again: SetupAgain;
-  readonly source: LoginReadSource;
 }) => {
   input.runtime.stderr.write(`${authorityExplanation}\n`);
   return Effect.flatMap(
@@ -963,17 +954,12 @@ const readSetupPassphrase = (input: {
     encodableSetupPassphrase({
       again: input.again,
       runtime: input.runtime,
-      source: input.source,
     }),
   );
 };
 
 const encodableSetupPassphrase =
-  (input: {
-    readonly again: SetupAgain;
-    readonly runtime: IntegrationRuntime;
-    readonly source: LoginReadSource;
-  }) =>
+  (input: { readonly again: SetupAgain; readonly runtime: IntegrationRuntime }) =>
   (secret: SettledSecretRead): Effect.Effect<SettledSecretRead> => {
     if (secret.kind === 'rejected') return Effect.succeed(secret);
     const encoded = secret.reveal(encodePassphrase);
@@ -984,7 +970,6 @@ const encodableSetupPassphrase =
     secret.wipe();
     return refusedAfterTheLoginRead({
       runtime: input.runtime,
-      source: input.source,
       message: `invalid-secret: ${encoded.reason}. Run \`${input.again.setup}\` again with a different login passphrase.`,
     });
   };
@@ -1053,7 +1038,6 @@ const unlockStrengthRefusal = (input: {
 interface SetupPassphraseReads {
   readonly unlock: (unlockSecretFd: number | undefined) => Effect.Effect<UnlockPassphraseRead>;
   readonly login: () => Effect.Effect<SettledSecretRead>;
-  readonly typedSource: (unlockSecretFd: number | undefined) => LoginReadSource;
 }
 
 const setupPassphraseReads = (
@@ -1061,23 +1045,9 @@ const setupPassphraseReads = (
   prepared: PreparedCommand,
 ): SetupPassphraseReads => {
   const gate = markerGate();
-  const loginSource = nothingReadOffTheTerminal({
-    stdinIsTTY: runtime.stdinIsTTY,
-    descriptor: prepared.secretFd,
-  });
   const preset = runtime.setupUnlockPassphrase;
   const again = setupAgainOf(runtime, prepared);
   return {
-    typedSource: (unlockSecretFd) => {
-      const unlockSource =
-        preset === undefined
-          ? nothingReadOffTheTerminal({
-              stdinIsTTY: runtime.stdinIsTTY,
-              descriptor: unlockSecretFd,
-            })
-          : loginSource;
-      return unlockSource === 'at-the-terminal' ? unlockSource : loginSource;
-    },
     unlock: (unlockSecretFd) =>
       preset !== undefined
         ? Effect.succeed({ kind: 'unlock', bytes: preset() })
@@ -1095,7 +1065,6 @@ const setupPassphraseReads = (
         automation: prepared.automation,
         markerGate: gate,
         again,
-        source: loginSource,
       }),
   };
 };
@@ -1113,11 +1082,10 @@ interface SecretsBeforeDaemonStart {
 const readSecretsBeforeDaemonStart = (
   input: SecretsBeforeDaemonStart,
 ): Effect.Effect<UnlockPassphraseRead> => {
-  const typedSource = input.reads.typedSource(input.unlockSecretFd);
   return Effect.flatMap(input.reads.unlock(input.unlockSecretFd), (unlock) =>
     unlock.kind === 'rejected'
       ? Effect.succeed(unlock)
-      : checkUnlockThenReadLogin({ ...input, typedSource }, unlock).pipe(
+      : checkUnlockThenReadLogin(input, unlock).pipe(
           Effect.onExit((exit) =>
             Effect.sync(() => {
               if (exit._tag === 'Failure' || exit.value.kind === 'rejected') unlock.bytes.fill(0);
@@ -1128,7 +1096,7 @@ const readSecretsBeforeDaemonStart = (
 };
 
 const checkUnlockThenReadLogin = (
-  input: SecretsBeforeDaemonStart & { readonly typedSource: LoginReadSource },
+  input: SecretsBeforeDaemonStart,
   unlock: Extract<UnlockPassphraseRead, { readonly kind: 'unlock' }>,
 ): Effect.Effect<UnlockPassphraseRead> =>
   Effect.gen(function* () {
@@ -1148,7 +1116,6 @@ const checkUnlockThenReadLogin = (
     if (wipedWhenEqualToUnlock(unlockDigest, secret)) {
       return yield* refusedAfterTheLoginRead({
         runtime,
-        source: input.typedSource,
         message: unlockPassphraseMustDiffer,
       });
     }

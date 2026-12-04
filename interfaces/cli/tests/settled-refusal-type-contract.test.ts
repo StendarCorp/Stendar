@@ -56,7 +56,7 @@ const declarationLines = (): readonly DeclarationLines[] => {
 };
 
 describe('settled refusal type contract', () => {
-  it('refuses a bare message, a copy of every public field, and a string outcome wherever a prompt read the terminal, each with its own error and no other, so a refusal comes only from the constructors that settle the terminal', () => {
+  it('refuses a bare message, a copy of every public field, and a string outcome wherever a prompt read the terminal, each with its own error and no other, so a refusal cannot be built from its shape and must come from an exported constructor', () => {
     const result = spawnSync(
       process.execPath,
       [

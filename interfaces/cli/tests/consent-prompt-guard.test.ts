@@ -356,18 +356,8 @@ const claimsNothingWasRead: readonly WitnessClaim[] = [
   },
   {
     file: 'integration/consent-prompt.ts',
-    scope: 'answeredStep',
-    says: 'the terminal is too small for this step, so its prompt was never written',
-  },
-  {
-    file: 'integration/consent-prompt.ts',
     scope: 'askConsent',
     says: 'stderr is not a terminal and no step was shown',
-  },
-  {
-    file: 'integration/consent-prompt.ts',
-    scope: 'refusedBeforeTheLine',
-    says: 'the prompt line does not fit, or its output is not a terminal, so it was never written',
   },
   {
     file: 'integration/curated-connections.ts',
@@ -442,7 +432,9 @@ describe('the witness that no prompt read the terminal is claimed only where thi
   });
 });
 
-const drainedWitness = 'nothingUnreadByTheRead';
+const moduleWitnesses = new Set(['nothingUnreadByTheRead', 'nothingUnreadWithoutRawMode']);
+
+const witnessClasses = new Set(['NothingRead', 'SettledRefusal']);
 
 interface DrainedMark {
   readonly scope: string;
@@ -470,8 +462,44 @@ const marksNothingLeftUnread: readonly DrainedMark[] = [
     says: 'the drain read the terminal until it was quiet, or gave up while input kept arriving',
   },
   {
-    scope: 'drainedAfterInterrupt',
-    says: 'the drain read the terminal after Ctrl-C until it was quiet',
+    scope: 'quietAfterTheRead',
+    says: 'the drain read the terminal until it was quiet, after a Ctrl-C or after the terminal mode was not put back',
+  },
+  {
+    scope: 'instead',
+    says: 'a refusal takes a new message and keeps how its terminal was settled',
+  },
+  {
+    scope: 'nothingUnreadByTheRead',
+    says: 'it is the module-private witness that a read ended or drained the terminal',
+  },
+  {
+    scope: 'nothingUnreadWithoutRawMode',
+    says: 'it is the module-private witness that the terminal gave no raw mode, so no protected read ran',
+  },
+  {
+    scope: 'refusedWithoutRawMode',
+    says: 'the protected prompt could not enter raw mode, so it read nothing',
+  },
+  {
+    scope: 'inRawTerminalMode',
+    says: 'the terminal gave no raw mode before the read, so no protected read ran',
+  },
+  {
+    scope: 'nothingReadAtTheTerminal',
+    says: 'stdin or stderr is not a terminal, or raw mode is unavailable, so no protected read can run',
+  },
+  {
+    scope: 'nothingReadOffTheTerminal',
+    says: 'the secret comes from a descriptor or from stdin that is not a terminal, so this read leaves the terminal alone',
+  },
+  {
+    scope: 'nothingReadBeforeThePrompt',
+    says: 'its claims are governed by the claim list and the after-a-read check',
+  },
+  {
+    scope: 'refusedWithNothingUnread',
+    says: 'it builds a refusal from a witness the caller already holds',
   },
   {
     scope: 'refusedAfterTheRead',
@@ -508,15 +536,10 @@ const drainedMarks = (): readonly string[] => {
   const visit = (node: ts.Node): void => {
     const namesTheWitness =
       ts.isIdentifier(node) &&
-      node.text === drainedWitness &&
+      moduleWitnesses.has(node.text) &&
       !(ts.isVariableDeclaration(node.parent) && node.parent.name === node);
-    const marksDrained =
-      ts.isNewExpression(node) &&
-      node.expression.getText() === 'SettledRefusal' &&
-      node.arguments?.[0] !== undefined &&
-      ts.isStringLiteral(node.arguments[0]) &&
-      node.arguments[0].text === 'drained';
-    if (namesTheWitness || marksDrained) found.push(markScope(node));
+    const mintsAWitness = ts.isNewExpression(node) && witnessClasses.has(node.expression.getText());
+    if (namesTheWitness || mintsAWitness) found.push(markScope(node));
     ts.forEachChild(node, visit);
   };
   visit(source);
@@ -525,15 +548,15 @@ const drainedMarks = (): readonly string[] => {
 
 const secretInputSites = sites.filter((site) => site.file === 'integration/secret-input.ts');
 
-describe('a refusal says the read left nothing unread only where a read ended or drained the terminal', () => {
-  it('marks nothing left unread in no scope the list leaves out, so a refusal that drained nothing cannot claim it', () => {
+describe('a witness or a settled refusal is made only where the list says how the terminal was settled', () => {
+  it('makes a witness or a settled refusal, or names a module-private witness, in no scope the list leaves out, so a refusal that drained nothing cannot claim it', () => {
     const listed = new Set(marksNothingLeftUnread.map((mark) => mark.scope));
 
     expect([...new Set(drainedMarks())].filter((scope) => !listed.has(scope))).toEqual([]);
   });
 
   it.each(marksNothingLeftUnread)(
-    'still marks nothing left unread in $scope because $says, so the list has no stale entry',
+    'still makes a witness or a settled refusal in $scope because $says, so the list has no stale entry',
     (mark) => {
       expect(drainedMarks()).toContain(mark.scope);
     },
@@ -558,7 +581,6 @@ const witnessConstructors = [
 ];
 
 const knownWitnessWrappers = [
-  'refusedBeforeTheLine',
   'refusedBeforeThePrompt',
   'refusedWithoutAProfilePrompt',
   'missingKeySource',
@@ -620,6 +642,73 @@ const placedCalls = (): readonly PlacedCall[] =>
     return found;
   });
 
+interface WitnessBinding {
+  readonly file: string;
+  readonly outermost: string;
+  readonly name: string;
+  readonly calls: readonly string[];
+  readonly uses: readonly Omit<PlacedCall, 'called'>[];
+}
+
+const calledWithin = (node: ts.Node): readonly string[] => {
+  const called: string[] = [];
+  const visit = (inner: ts.Node): void => {
+    if (ts.isCallExpression(inner)) {
+      const name = calledName(inner);
+      if (name !== undefined) called.push(name);
+    }
+    ts.forEachChild(inner, visit);
+  };
+  visit(node);
+  return called;
+};
+
+const witnessBindings = (): readonly WitnessBinding[] =>
+  sourceFiles(sourceRoot).flatMap((path) => {
+    const file = relative(sourceRoot, path).split('\\').join('/');
+    const source = ts.createSourceFile(
+      path,
+      readFileSync(path, 'utf8'),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const declared: { readonly node: ts.VariableDeclaration; readonly name: string }[] = [];
+    const findDeclarations = (node: ts.Node): void => {
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.initializer !== undefined
+      ) {
+        declared.push({ node, name: node.name.text });
+      }
+      ts.forEachChild(node, findDeclarations);
+    };
+    findDeclarations(source);
+    const names = new Set(declared.map(({ name }) => name));
+    const identifiers: ts.Identifier[] = [];
+    const findIdentifiers = (node: ts.Node): void => {
+      if (ts.isIdentifier(node) && names.has(node.text)) identifiers.push(node);
+      ts.forEachChild(node, findIdentifiers);
+    };
+    findIdentifiers(source);
+    const byName = Map.groupBy(identifiers, (identifier) => identifier.text);
+    return declared.map(({ node, name }) => {
+      const outermost = markScope(node);
+      const uses = (byName.get(name) ?? [])
+        .filter((identifier) => identifier !== node.name && markScope(identifier) === outermost)
+        .map((identifier) => ({
+          file,
+          scope: enclosingScope(identifier),
+          outermost,
+          start: identifier.getStart(),
+          end: identifier.getEnd(),
+          loop: enclosingLoop(identifier),
+          line: source.getLineAndCharacterOfPosition(identifier.getStart()).line + 1,
+        }));
+      return { file, outermost, name, calls: calledWithin(node.initializer ?? node), uses };
+    });
+  });
+
 const closedOver = (
   calls: readonly PlacedCall[],
   seeds: Iterable<string>,
@@ -631,11 +720,11 @@ const closedOver = (
     for (const call of calls) {
       if (
         names.has(call.called) &&
-        call.scope !== '<module>' &&
-        !names.has(call.scope) &&
-        !excluded.has(call.scope)
+        call.outermost !== '<module>' &&
+        !names.has(call.outermost) &&
+        !excluded.has(call.outermost)
       ) {
-        names.add(call.scope);
+        names.add(call.outermost);
         grew = true;
       }
     }
@@ -650,13 +739,21 @@ const witnessAfterARead = (): {
   const calls = placedCalls();
   const readers = closedOver(calls, [...answerReads, ...helperEntryPoints], new Set());
   const producers = closedOver(calls, witnessConstructors, readers);
-  const scopes = Map.groupBy(calls, (call) => `${call.file} ${call.outermost}`);
+  const witnessUses = witnessBindings()
+    .filter((binding) => binding.calls.includes(nothingReadWitness))
+    .flatMap((binding) =>
+      binding.uses.map((use) => ({ ...use, called: `${binding.name} from a witness` })),
+    );
+  const scopes = Map.groupBy(
+    [...calls, ...witnessUses],
+    (call) => `${call.file} ${call.outermost}`,
+  );
   const claims = [...scopes.values()].flatMap((inScope) => {
     const reads = inScope.filter((call) => readers.has(call.called));
     if (reads.length === 0) return [];
     const firstReadEnds = Math.min(...reads.map((read) => read.end));
     return inScope
-      .filter((call) => producers.has(call.called))
+      .filter((call) => producers.has(call.called) || call.called.endsWith(' from a witness'))
       .filter(
         (claim) =>
           claim.start >= firstReadEnds ||
@@ -679,7 +776,7 @@ describe('a witness that nothing was read is never claimed after a terminal read
     expect(knownWitnessWrappers.filter((name) => !producers.has(name))).toEqual([]);
   });
 
-  it('claims no witness after a terminal read in the same function, or in a loop that reads, so a refusal after a read drains the terminal', () => {
+  it('claims no witness after a terminal read in the same function, or in a loop that reads, whether it calls the witness there or uses a before-the-prompt witness it made before the read, so a refusal after a read drains the terminal', () => {
     expect(witnessAfterARead().claims).toEqual([]);
   });
 });

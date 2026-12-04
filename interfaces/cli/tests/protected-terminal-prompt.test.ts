@@ -857,6 +857,8 @@ describe('two passphrase entries that do not match on a real terminal', () => {
 const waitedPrompt = 'Waited passphrase: ';
 const waitedMilliseconds = 400;
 const typedAfterTheWait = 'se-battery\r';
+const typedAcrossTheExpiry = 'correct-horse-battery\r';
+const keyGapMilliseconds = 120;
 
 describe('a protected terminal secret prompt whose wait runs out on a real terminal', () => {
   it(
@@ -881,6 +883,41 @@ describe('a protected terminal secret prompt whose wait runs out on a real termi
           typedFirstHalf = true;
           type('correct-hor');
           setTimeout(() => type(typedAfterTheWait), waitedMilliseconds + 100);
+        },
+      });
+
+      expect(run.report, run.transcript).toEqual({
+        kind: 'rejected',
+        message: 'The waited prompt received no input in time.',
+      });
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+      expect(run.transcript).not.toContain('battery');
+      expect(run.code, run.transcript).toBe(0);
+    },
+  );
+
+  it(
+    'leaves nothing for the shell when the keys keep arriving one every 120 ms across the expiry at the production quiet window',
+    { timeout: testBoundMilliseconds },
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+      let startedTyping = false;
+
+      const run = await runHarnessAtTerminal({
+        harness,
+        args: (reportPath) => ['waited', reportPath, '0'],
+        boundMilliseconds: promptBoundMilliseconds,
+        leftoverAfterExit: true,
+        onTranscript: (transcript, type) => {
+          if (startedTyping || !transcript.includes(waitedPrompt)) return;
+          startedTyping = true;
+          [...typedAcrossTheExpiry].forEach((key, index) => {
+            setTimeout(() => type(key), index * keyGapMilliseconds);
+          });
         },
       });
 

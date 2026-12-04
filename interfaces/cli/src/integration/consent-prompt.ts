@@ -223,7 +223,7 @@ const answeredStep = (
   stdin: SecretInputStream,
   held: ProtectedTerminalMode,
   shown: ShownSteps,
-  typedAheadShown: boolean,
+  drained: { readonly typedAheadShown: boolean; readonly nothingUnread: NothingRead },
 ): Effect.Effect<StepOutcome> =>
   Effect.gen(function* () {
     const step = stepAt(shown);
@@ -236,7 +236,7 @@ const answeredStep = (
     const counted = `${shown.visible}${step.shown}${step.echo}`;
     const watched = { visible: counted, view: shown.view };
     if (!fitsNow(stderr, watched)) {
-      return unreadAtNoPrompt('terminal-too-small', nothingReadBeforeThePrompt());
+      return unreadAtNoPrompt('terminal-too-small', drained.nothingUnread);
     }
     const above = index === 0 ? shown.screens[screen]!.above : '';
     const { value: typed, readable } = yield* whileReadable(
@@ -246,7 +246,7 @@ const answeredStep = (
         stream: stdin,
         output: stderr,
         prompt: `${above}${step.shown}`,
-        typedAheadShown,
+        typedAheadShown: drained.typedAheadShown,
         echo: echoFor(stderr, viewOf(stderr), step.echo),
         byteLimit: typedAnswerByteLimit,
       }),
@@ -309,7 +309,7 @@ const consentSteps = (
                 view: viewOf(stderr),
               };
             }
-            return yield* answeredStep(stderr, stdin, held, shown, drained.typedAheadShown);
+            return yield* answeredStep(stderr, stdin, held, shown, drained);
           }),
       );
       if (outcome !== 'answered') return outcome;
@@ -344,9 +344,6 @@ export const askConsent = (
 
 export type ProtectedLineRefusal = SettledRefusal;
 
-const refusedBeforeTheLine = (message: string): ProtectedLineRefusal =>
-  refusedWithNothingUnread({ nothingUnread: nothingReadBeforeThePrompt(), message });
-
 export interface PromptRefusals extends TerminalRefusals {
   readonly outputNotTerminal: string;
   readonly tooSmall: string;
@@ -363,13 +360,21 @@ export const askProtectedLine = (input: {
 }): Effect.Effect<Buffer | ProtectedLineRefusal> =>
   Effect.gen(function* () {
     if (!isTerminalOutput(input.output)) {
-      return refusedBeforeTheLine(input.refusals.outputNotTerminal);
+      return yield* refusalAfterProtectedRead({
+        stream: input.stream,
+        text: { refused: input.refusals.outputNotTerminal, cancelled: cancelledAnswerMessage },
+      });
     }
     const shown = {
       visible: `${input.prompt}${input.echo}`,
       view: viewOf(freshOutput(input.output)),
     };
-    if (!fitsNow(input.output, shown)) return refusedBeforeTheLine(input.refusals.tooSmall);
+    if (!fitsNow(input.output, shown)) {
+      return yield* refusalAfterProtectedRead({
+        stream: input.stream,
+        text: { refused: input.refusals.tooSmall, cancelled: cancelledAnswerMessage },
+      });
+    }
     const { value: typed, readable } = yield* whileReadable(
       input.output,
       shown,

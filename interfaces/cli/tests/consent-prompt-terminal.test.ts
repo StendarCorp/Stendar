@@ -370,8 +370,9 @@ const withLastAnswer = (
 const pastEveryByteLimit = 'x'.repeat(100);
 const burstAfterEnterMilliseconds = 50;
 
-const typedPastLimitThenEnter = (
+const typedPastLimitThen = (
   site: ConsentSiteCase,
+  ending: string,
 ): ((transcript: string, type: TypeAtTerminal) => void) => {
   const typeEarlier = answerInOrder(site.answers.slice(0, -1));
   const prompt = lastAnswerPrompt(site);
@@ -388,7 +389,7 @@ const typedPastLimitThenEnter = (
     if (transcript.slice(shownAt + prompt.length).startsWith('x')) {
       typed = 'line-end';
       typedInTwoBursts(type, {
-        first: 'TAIL\r',
+        first: ending,
         second: 'again\r',
         pauseMilliseconds: burstAfterEnterMilliseconds,
       });
@@ -565,11 +566,25 @@ const consentRules: readonly ConsentRule[] = [
       const run = await consentAtTerminal(site, {
         leftoverAfterExit: true,
         widensQuietWindow: true,
-        onTranscript: typedPastLimitThenEnter(site),
+        onTranscript: typedPastLimitThen(site, 'TAIL\r'),
       });
 
       declinedWithoutConsent(site, run);
       expect(run.transcript).toContain(unshownAnswerText);
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+    },
+  },
+  {
+    rule: 'takes the burst typed after a Ctrl-C ends an answer typed past its byte limit, so none of that typing reaches the shell',
+    timed: true,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        leftoverAfterExit: true,
+        widensQuietWindow: true,
+        onTranscript: typedPastLimitThen(site, 'TAIL\u0003'),
+      });
+
+      declinedWithoutConsent(site, run);
       expect(run.leftoverAfterExit, run.transcript).toBe('');
     },
   },

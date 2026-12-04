@@ -1148,7 +1148,13 @@ const discardedPastLimit = async (input: {
     bytes.fill(0);
     switch (ending.kind) {
       case 'declined':
-        return 'cancelled';
+        return pastLimitAfterLineEnd(
+          await discardedUntilQuiet({
+            stream: input.stream,
+            interrupted: input.watch.interrupted,
+            seenInterrupt: true,
+          }),
+        );
       case 'line-end':
         input.watch.lineEnded();
         return pastLimitAfterLineEnd(
@@ -1286,6 +1292,9 @@ export interface TerminalWait {
   readonly message: string;
 }
 
+const typingPauseAfterTheWaitMilliseconds = 1000;
+const typingAfterTheWaitLimitMilliseconds = 30_000;
+
 const readWaitedLine = async (
   stream: Readable,
   limit: number,
@@ -1295,22 +1304,62 @@ const readWaitedLine = async (
 ): Promise<ScannedLine> => {
   const controller = new AbortController();
   let waitRanOut = false;
+  let typed = false;
+  let pause: NodeJS.Timeout | undefined;
+  let typingLimit: NodeJS.Timeout | undefined;
+  const abort = (): void => controller.abort();
+  const pauseAgain = (): void => {
+    clearTimeout(pause);
+    pause = setTimeout(abort, typingPauseAfterTheWaitMilliseconds);
+  };
+  const keyArrived = (): void => {
+    typed = true;
+    if (waitRanOut) pauseAgain();
+  };
   const timer = setTimeout(() => {
     waitRanOut = true;
-    controller.abort();
+    if (!typed) {
+      abort();
+      return;
+    }
+    pauseAgain();
+    typingLimit = setTimeout(abort, typingAfterTheWaitLimitMilliseconds);
   }, wait.milliseconds);
-  const abort = (): void => controller.abort();
+  stream.on('readable', keyArrived);
   interrupted.addEventListener('abort', abort, { once: true });
   try {
     const scanned = await scanProtectedLine(
       stream,
       limit,
-      { waiting: controller.signal, interrupted, lineEnded: () => clearTimeout(timer) },
+      {
+        waiting: controller.signal,
+        interrupted,
+        lineEnded: () => {
+          if (!waitRanOut) clearTimeout(timer);
+        },
+      },
       echo,
     );
-    return scanned.kind === 'cancelled' && waitRanOut ? { kind: 'timed-out' } : scanned;
+    if (!waitRanOut) return scanned;
+    switch (scanned.kind) {
+      case 'line':
+        scanned.bytes.fill(0);
+        return { kind: 'timed-out', message: wait.message };
+      case 'cancelled':
+        return controller.signal.aborted && !interrupted.aborted
+          ? { kind: 'timed-out', message: wait.message }
+          : scanned;
+      case 'ended':
+      case 'limit':
+      case 'still-arriving':
+        return scanned;
+    }
   } finally {
     clearTimeout(timer);
+    clearTimeout(pause);
+    clearTimeout(typingLimit);
+    stream.off('readable', keyArrived);
+    pauseOnceNoReaderRemains(stream);
     interrupted.removeEventListener('abort', abort);
   }
 };
@@ -1320,7 +1369,7 @@ export const unshownAnswerMessage =
 
 type ScannedLine =
   | ProtectedLineResult
-  | { readonly kind: 'timed-out' }
+  | { readonly kind: 'timed-out'; readonly message: string }
   | { readonly kind: 'unreadable' };
 
 const wipeLine = (line: ScannedLine): void => {
@@ -1355,7 +1404,6 @@ const settledTerminalLine = (
   input: {
     readonly echo: TypedKeys;
     readonly held: ProtectedTerminalMode;
-    readonly wait: TerminalWait | undefined;
     readonly unreadableMessage: string;
   },
 ): Effect.Effect<TerminalLine> => {
@@ -1365,7 +1413,7 @@ const settledTerminalLine = (
     case 'cancelled':
       return input.held.cancelled(input.echo.cancelledMessage);
     case 'timed-out':
-      return refused(input.wait?.message ?? input.unreadableMessage);
+      return refused(line.message);
     case 'unreadable':
       return refused(input.unreadableMessage);
     case 'line':
@@ -1395,7 +1443,6 @@ const readTerminalLine = (input: {
       settledTerminalLine(line, {
         echo,
         held: input.held,
-        wait: input.wait,
         unreadableMessage: input.unreadableMessage,
       }),
     );
@@ -1846,7 +1893,9 @@ export const inRawTerminalMode = <A>(
       }),
     ).pipe(
       Effect.flatMap((result) =>
-        (stream.isRaw === true) === prior ? Effect.succeed(result) : withoutRawMode,
+        (stream.isRaw === true) === prior
+          ? Effect.succeed(result)
+          : Effect.flatMap(quietAfterTheRead(stream), unavailable),
       ),
     );
   });
@@ -2024,13 +2073,15 @@ const zeroedUntilQuiet = (stream: Readable): Effect.Effect<DrainedTerminal> =>
     Effect.sync(untilQuiet(stream, false, (drained) => resume(Effect.succeed(drained)))),
   );
 
+const quietAfterTheRead = (stream: Readable): Effect.Effect<NothingRead> =>
+  Effect.callback<NothingRead>((resume) =>
+    Effect.sync(untilQuiet(stream, true, () => resume(Effect.succeed(nothingUnreadByTheRead)))),
+  );
+
 const drainedAfterInterrupt = (stream: Readable): Effect.Effect<UnsettledDrained> =>
-  Effect.callback<UnsettledDrained>((resume) =>
-    Effect.sync(
-      untilQuiet(stream, true, () =>
-        resume(Effect.succeed({ kind: 'interrupted', nothingUnread: nothingUnreadByTheRead })),
-      ),
-    ),
+  Effect.map(
+    quietAfterTheRead(stream),
+    (nothingUnread): UnsettledDrained => ({ kind: 'interrupted', nothingUnread }),
   );
 
 export const readCommandSecret = (input: {
