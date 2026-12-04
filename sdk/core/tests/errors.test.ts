@@ -353,6 +353,67 @@ describe('sanitizeErrorText on secrets named by a header, a flag, an environment
       'a cookie after a contraction that a colon follows',
       `It's: Cookie: a=it's; sid=${plantedSecret}`,
     ],
+    [
+      'a cookie after a leading apostrophe and a cookie name with an apostrophe',
+      `'twas: Cookie: name=O'Brien; sid=${plantedSecret}`,
+    ],
+    [
+      'a cookie after a lone quote and a cookie value with an apostrophe',
+      `x ' y Cookie: a=b'; sid=${plantedSecret}`,
+    ],
+    ['a cookie key a left double quotation mark precedes', `“Cookie: a=1; sid=${plantedSecret}`],
+    ['a cookie key a guillemet precedes', `«Cookie: a=1; sid=${plantedSecret}`],
+    ['a cookie key an em dash precedes', `—Cookie: a=1; sid=${plantedSecret}`],
+    ['a cookie key an ideographic comma precedes', `、Cookie: a=1; sid=${plantedSecret}`],
+    [
+      'a cookie after an accented contraction',
+      `café's fetch: Cookie: name=O'Brien; sid=${plantedSecret}`,
+    ],
+    [
+      'a cookie after a contraction whose letter carries a diaeresis',
+      `Zoë's request failed: Cookie: name=O'Brien; sid=${plantedSecret}`,
+    ],
+    [
+      'a cookie after a contraction whose letter carries a combining accent',
+      `café's Cookie: n=O'B; sid=${plantedSecret}`,
+    ],
+    [
+      'a cookie after a quote that follows a Cyrillic word',
+      `Привет' Cookie: n=O'B; sid=${plantedSecret}`,
+    ],
+    [
+      'a cookie key a quote after an ideographic word precedes',
+      `東京'Cookie: n=O'B; sid=${plantedSecret}`,
+    ],
+    [
+      'a cookie key a quote after an Arabic-indic digit precedes',
+      `٣'Cookie: n=O'B; sid=${plantedSecret}`,
+    ],
+    [
+      'a cookie after a quote that a zero-width joiner follows',
+      `don​'t Cookie: n=O'B; sid=${plantedSecret}`,
+    ],
+    [
+      'a cookie key a quote after a no-break space precedes',
+      `x 'Cookie: n=O'B; sid=${plantedSecret}`,
+    ],
+    ['a cookie key a quote after a hyphen precedes', `x-'Cookie: n=O'B; sid=${plantedSecret}`],
+    [
+      'a cookie after a decade written with a leading apostrophe',
+      `the '90s Cookie: a=it's; sid=${plantedSecret}`,
+    ],
+    [
+      'a cookie after a contraction that a closing parenthesis precedes',
+      `(it)'s Cookie: a=O'B; sid=${plantedSecret}`,
+    ],
+    [
+      'a cookie value with an apostrophe inside a quoted header',
+      `header:'Cookie: a=O'B; s=${plantedSecret}'`,
+    ],
+    [
+      'a cookie value with an apostrophe inside a quoted member of an inspected object',
+      `{ header: "Cookie: a=O'B; s=${plantedSecret}", x: 1 }`,
+    ],
     ['a Coinbase legacy key header', `CB-ACCESS-KEY: ${plantedSecret}`],
     ['a Coinbase legacy signature header', `CB-ACCESS-SIGN: ${plantedSecret}`],
     ['the plural tokens key', JSON.stringify({ tokens: [plantedSecret] })],
@@ -411,6 +472,12 @@ describe('sanitizeErrorText on keys that name no secret', () => {
     const text = inspect({ header: 'Cookie: session=short', requestId: 'req_1' });
 
     expect(sanitizeErrorText(text)).toBe("{ header: 'Cookie: [REDACTED]', requestId: 'req_1' }");
+  });
+
+  it('ends a cookie header value in JSON at the end of its own member, keeping the next member', () => {
+    expect(sanitizeErrorText('{"Cookie":"a=1; s=short","path":"/x"}')).toBe(
+      '{"Cookie":"[REDACTED]","path":"/x"}',
+    );
   });
 });
 
