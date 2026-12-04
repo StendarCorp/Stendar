@@ -381,7 +381,9 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     partKind: 'start_failure',
     cause: 'migration_blocked',
     needsAction: true,
-    step: plainStep('Keep the pre-upgrade copy and send this report to support.'),
+    step: secretStep(
+      'This build cannot open the stored state, because it does not match the tables this build expects. Start over with the steps under "Start over on the same version" on the Installation page.',
+    ),
   }),
   hostRow({
     partKind: 'start_failure',
