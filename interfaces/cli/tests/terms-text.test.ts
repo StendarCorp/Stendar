@@ -2,6 +2,7 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { assertProperty } from '../../../control/tests/support/property-runs.js';
 import {
+  brokenRows,
   fullRow,
   lines,
   listedRows,
@@ -9,6 +10,8 @@ import {
   shownListLimit,
   shownRow,
   token,
+  viewOf,
+  windowText,
 } from '../src/integration/terminal-terms.js';
 
 const controlCharacter = fc.constantFrom(
@@ -113,6 +116,62 @@ describe('consent terms text', () => {
         expect(rows).toHaveLength(Math.min(values.length, shownListLimit) + (hidden > 0 ? 1 : 0));
         if (hidden > 0) expect(rows.at(-1)).toBe(`Account: ${String(hidden)} more, not shown`);
       }),
+    );
+  });
+});
+
+describe('consent terms wording', () => {
+  it('names a window in the largest whole unit it fills', () => {
+    expect([
+      windowText(2 * 86_400_000),
+      windowText(3 * 3_600_000),
+      windowText(90 * 60_000),
+      windowText(1 * 60_000),
+      windowText(90_000),
+      windowText(1),
+    ]).toEqual([
+      '2 days',
+      '3 hours',
+      '90 minutes',
+      '1 minute',
+      '90000 milliseconds',
+      '1 millisecond',
+    ]);
+  });
+
+  it('refuses terms text that is not printable ASCII or a line break', () => {
+    expect(() => literal('caf\u00e9')).toThrow(
+      new TypeError('terms text must hold only printable ASCII and line breaks'),
+    );
+  });
+
+  it('shows a value in full when its quoted form fills the row exactly', () => {
+    const value = 'a'.repeat(80 - label.length - 2);
+
+    expect(shownRow(label, value)).toBe(`${label}"${value}"`);
+  });
+
+  it('keeps an empty row as one blank row when it breaks rows to the screen width', () => {
+    expect(brokenRows([literal(''), literal('abcdef')], { rows: 24, columns: 4 })).toEqual([
+      '',
+      'abc',
+      'def',
+    ]);
+  });
+});
+
+describe('consent terms screen size', () => {
+  it('lays out for 80 columns by 24 rows when the terminal reports no usable size', () => {
+    const reported = [
+      [0, 0],
+      [-80, -24],
+      [79.5, 23.5],
+      [Number.NaN, Number.NaN],
+      ['80', '24'],
+    ];
+
+    expect(reported.map((size) => viewOf({ getWindowSize: () => size }))).toEqual(
+      reported.map(() => ({ screen: { rows: 24, columns: 80 }, width: 80 })),
     );
   });
 });
