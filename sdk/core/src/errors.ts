@@ -93,7 +93,7 @@ const BASELINE_ASSIGNMENT_IN_TEXT_PATTERN = new RegExp(
 );
 const KEY_RUN = '[A-Za-z][A-Za-z0-9_.-]*';
 const KEY_LEAD = '[_$0-9.-]*';
-const KEY_RUN_START = String.raw`(?:(?<![A-Za-z0-9_.$-])|(?=[\\${QUOTE_CHARACTERS.join('')}]))(?!(?<=\\)\\)`;
+const KEY_RUN_START = String.raw`(?:(?<![A-Za-z0-9_.-])|(?=[\\${QUOTE_CHARACTERS.join('')}]))(?!(?<=\\)\\)`;
 const ASSIGNMENT_KEY_IN_TEXT_PATTERN = new RegExp(
   String.raw`${KEY_RUN_START}(\\*${QUOTE_CHARACTER_CLASS}?)${KEY_LEAD}(${KEY_RUN})\1[\s\p{Cf}]*(=>|[:=\uff1a])\s*`,
   'gu',
@@ -103,7 +103,7 @@ const HEADER_PAIR_IN_TEXT_PATTERN = new RegExp(
   'giu',
 );
 const COMMAND_LINE_FLAG_IN_TEXT_PATTERN = new RegExp(
-  String.raw`(?<![A-Za-z-])--?([A-Za-z][A-Za-z0-9_-]*)(?:=|${SEPARATOR_CHARACTER_CLASS}+|\\*${QUOTE_CHARACTER_CLASS}${SEPARATOR_CHARACTER_CLASS}*,${SEPARATOR_CHARACTER_CLASS}*(?:\r?\n${SEPARATOR_CHARACTER_CLASS}*)?)`,
+  String.raw`(?<![A-Za-z0-9-])--?([A-Za-z][A-Za-z0-9_-]*)(?:=|${SEPARATOR_CHARACTER_CLASS}+|\\*${QUOTE_CHARACTER_CLASS}${SEPARATOR_CHARACTER_CLASS}*,${SEPARATOR_CHARACTER_CLASS}*(?:\r?\n${SEPARATOR_CHARACTER_CLASS}*)?)`,
   'gu',
 );
 const UNQUOTED_TOKEN_PATTERN = /^[^\s&;,"']+/;
@@ -113,9 +113,10 @@ const FOLLOWING_TOKEN_PATTERN = new RegExp(
   'u',
 );
 const FOLLOWING_WORD_PATTERN = new RegExp(
-  String.raw`^(?:${SEPARATOR_CHARACTER_CLASS}+|${SEPARATOR_CHARACTER_CLASS}*,${SEPARATOR_CHARACTER_CLASS}*)(?:\p{N}+[.)]?${SEPARATOR_CHARACTER_CLASS}+)?[\p{L}\p{M}\p{N}.-]+(?![^\s&;,"'${'`'}}\]])(?![\s\p{Cf}]*(?:=>|[:=\uff1a]))`,
+  String.raw`^(?:${SEPARATOR_CHARACTER_CLASS}+|${SEPARATOR_CHARACTER_CLASS}*,${SEPARATOR_CHARACTER_CLASS}*)(?:\p{N}+[.)]?${SEPARATOR_CHARACTER_CLASS}+)?([\p{L}\p{M}\p{N}.-]+)(?![^\s&;,"'${'`'}}\]])`,
   'u',
 );
+const ASSIGNMENT_AHEAD_PATTERN = /^[\s\p{Cf}]*(?:=>|[:=\uff1a])/u;
 const LIST_MARKER_PATTERN = /^\p{N}+[.)]$/u;
 const BARE_NUMBER_PATTERN = /^\p{N}+$/u;
 const FIRST_LISTED_WORD_PATTERN = /^(?:\p{N}+[.)])?[\p{L}\p{M}]+(?:-[\p{L}\p{M}]+)*$/u;
@@ -123,6 +124,7 @@ const NUMBERED_LIST_KEY_PATTERN = /mnemonic|phrase/i;
 const LONGEST_WORD_LIST = 25;
 const WORD_LIST_KEY_PATTERN = /mnemonic|seed|phrase/i;
 const HEADER_LINE_KEY_PATTERN = /(?:^|[.-])(?:set-)?cookie$/i;
+const COOKIE_KEY_PATTERN = /cookies?$/i;
 const OPENING_QUOTE_PATTERN = new RegExp(String.raw`^\\*${QUOTE_CHARACTER_CLASS}`, 'u');
 const COMMENT_START_PATTERN = /^\/\/(?:\s|$)/u;
 const OPENING_QUOTE_CONTEXT_PATTERN = new RegExp(String.raw`(?<=(?:^|[\s([{,:=<>])\p{Cf}*)`, 'uy');
@@ -264,8 +266,10 @@ const insideHolder = (text: string, start: number, end: number, quote: string): 
 
 const unquotedValueEnd = (text: string, { keyStart, start, key }: KeyedValue): number => {
   const quote = holderQuoteBefore(text, keyStart);
-  if (HEADER_LINE_KEY_PATTERN.test(key)) return headerValueEnd(text, start, quote);
   const token = UNQUOTED_TOKEN_PATTERN.exec(text.slice(start))?.[0] ?? '';
+  if (HEADER_LINE_KEY_PATTERN.test(key) || (COOKIE_KEY_PATTERN.test(key) && token.includes('='))) {
+    return headerValueEnd(text, start, quote);
+  }
   let end = start + token.length;
   if (AUTHORIZATION_SCHEME_PATTERN.test(token)) {
     end += FOLLOWING_TOKEN_PATTERN.exec(text.slice(end))?.[0].length ?? 0;
@@ -277,7 +281,10 @@ const unquotedValueEnd = (text: string, { keyStart, start, key }: KeyedValue): n
     for (let listed = marker ? 0 : 1; listed < LONGEST_WORD_LIST; listed += 1) {
       const word = FOLLOWING_WORD_PATTERN.exec(text.slice(end));
       if (word === null) break;
-      end += word[0].length;
+      const after = end + word[0].length;
+      const assigns = ASSIGNMENT_AHEAD_PATTERN.test(text.slice(after));
+      if (assigns && isSensitiveContextKey(word[1] ?? '')) break;
+      end = after;
     }
   }
   return insideHolder(text, start, end, quote);

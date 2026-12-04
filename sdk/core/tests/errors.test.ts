@@ -282,6 +282,8 @@ const charactersBeforeKey = [
   ' -x.',
   ' $',
   ' _',
+  ' a$',
+  ' a.$',
 ] as const;
 const holderQuotes = ['', "'", '"', '`', String.raw`\'`, String.raw`\"`] as const;
 const valueSeparators = [' ', '\t', ' ', ' ', '　'] as const;
@@ -969,6 +971,10 @@ describe('sanitizeErrorText on secrets named by a header, a flag, an environment
       `{ \u6771kty: 'oct', k: '${plantedSecret}' }`,
     ],
     ['a key that a digit leads', `3token=${plantedSecret}`],
+    ['every pair of a cookie environment name', `HTTP_COOKIE=sid=a1; csrf=${plantedSecret}`],
+    ['every pair under a cookies key', `cookies: a=1; b=${plantedSecret}`],
+    ['every pair under a session cookie key', `sessionCookie: sid=a1; csrf=${plantedSecret}`],
+    ['every pair under a snake case cookie key', `session_cookie=sid=a1; csrf=${plantedSecret}`],
     [
       'a header name and value pair that util.inspect writes in backticks',
       `[ 'Proxy-Authorization', \`Basic ${plantedSecret}'\` ]`,
@@ -1062,6 +1068,16 @@ describe('sanitizeErrorText on a value a quote or a word count bounds', () => {
       'the words after flags that name where a secret is read from',
       '--bot-token-fd and --secret-fd must name different descriptors.',
       '--bot-token-fd and --secret-fd must name different descriptors.',
+    ],
+    [
+      'nothing of a mnemonic whose last word a spaced separator follows',
+      'mnemonic: alpha bravo charlie delta : bad checksum',
+      'mnemonic: [REDACTED] : bad checksum',
+    ],
+    [
+      'the words after a key name that a digit and a hyphen lead',
+      'bip39-seed derivation failed for wallet main',
+      'bip39-seed derivation failed for wallet main',
     ],
     [
       'the sentence after a numeric seed',

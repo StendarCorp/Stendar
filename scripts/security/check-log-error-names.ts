@@ -334,7 +334,10 @@ export function errorShapesOf(file: string, source: string): SourceShapes {
       const written = literal(assigned.value);
       if (written !== undefined && assigned.member === 'name') names.push(written);
       else if (written !== undefined) codes.push(written);
-      else if (assigned.member === 'name' && !holdsPlainLocal(assigned.target)) {
+      else if (
+        assigned.member === 'name' &&
+        (holdsError(assigned.target) || !holdsPlainLocal(assigned.target))
+      ) {
         problems.push(unreadable(node, 'the name of an error'));
       }
     }
