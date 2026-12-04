@@ -64,7 +64,7 @@ The command asks for your login passphrase, then prints the live-execution discl
 Live execution sends real orders to Coinbase with real money. Each order still needs your approval or a standing authorization, and every capability control must pass.
 ```
 
-With `--accept-weak-recovery`, it also prints the weak-recovery disclosure:
+With `--accept-weak-recovery`, it also prints the weak-recovery disclosure, unless the current controls already accept weak recovery:
 
 ```text
 If Coinbase's response to an order is lost, Stendar searches recent orders for the order's client order ID. If none is found, the order may or may not exist. Stendar never resubmits it and keeps its exposure reserved. Only provider evidence, such as the order a later search finds, or an uncertainty allowance restores capacity.
@@ -135,7 +135,7 @@ stendar capability-controls request <connection-id> --document controls.json
 stendar requests decide <request-id> --accept
 ```
 
-`request` prints `capability-controls-requested` with the request ID. An agent can also create this request. When you accept, `requests decide` first prints the proposed controls. Every field appears in the format `capability-controls show` uses, followed by the proposed binding ID. A list of more than eight instruments is printed in full above the other fields and counted on the `instruments` line. Then the command shows the same disclosures as `enable-live` and asks you to type `enable`. Check the binding ID and the controls before you type `enable`. The command needs a terminal for the same reason as `enable-live`. The rows after the instrument list, the disclosures, and the prompt must fit on one screen. When they do not, the command says that the terminal is too small, exits `2` with `requests-decide-declined`, and leaves the request undecided. When typed input keeps arriving for a full second, with no pause of 50 milliseconds, before the terms or the prompt appear, it shows neither, says that typed input kept arriving, exits `2` with `requests-decide-declined`, and leaves the request undecided.
+`request` prints `capability-controls-requested` with the request ID. An agent can also create this request. When you accept, `requests decide` first prints the proposed controls. Every field appears in the format `capability-controls show` uses, followed by the proposed binding ID. A list of more than eight instruments is printed in full above the other fields and counted on the `instruments` line. Then the command shows the disclosures that the daemon lists for the request and asks you to type `enable`. The daemon lists the live-execution disclosure, and the weak-recovery disclosure when the request changes `weakRecovery` to `accepted`. Check the binding ID and the controls before you type `enable`. The command needs a terminal for the same reason as `enable-live`. The rows after the instrument list, the disclosures, and the prompt must fit on one screen. When they do not, the command says that the terminal is too small, exits `2` with `requests-decide-declined`, and leaves the request undecided. When typed input keeps arriving for a full second, with no pause of 50 milliseconds, before the terms or the prompt appear, it shows neither, says that typed input kept arriving, exits `2` with `requests-decide-declined`, and leaves the request undecided.
 
 ## What every live order must pass
 

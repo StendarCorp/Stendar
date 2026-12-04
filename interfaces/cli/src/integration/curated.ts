@@ -1640,7 +1640,11 @@ const confirmAcceptanceTerms = (
           : { kind: 'proceed', proof: input.standingAuthorizationProof },
       );
     case 'change_capability_controls':
-      return confirmCapabilityControlsAcceptance(runtime, { requestId: input.requestId, proposal });
+      return confirmCapabilityControlsAcceptance(runtime, {
+        requestId: input.requestId,
+        proposal,
+        readPrompt: input.readPrompt,
+      });
     case 'change_valuation_settings':
       return confirmValuationAcceptance(runtime, { requestId: input.requestId, proposal });
     case 'issue_credential':

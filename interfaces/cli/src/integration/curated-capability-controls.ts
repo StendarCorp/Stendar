@@ -1,16 +1,17 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { Command } from 'commander';
 import {
   CAPABILITY_CONTROL_FIELDS,
   CapabilityControlsDocumentSchema,
   CapabilityControlsDocumentWireSchema,
   ConnectionBindingIdSchema,
-  LIVE_EXECUTION_DISCLOSURE,
-  WEAK_RECOVERY_DISCLOSURE,
+  capabilityControlsDecisionNotes,
   type CapabilityControlField,
   type CapabilityControlsDocument,
 } from '@stendar/control/authority/capability-controls';
 import {
   CONTROL_CHANGE_CREATE_OPERATION,
+  ControlChangeDecisionMaterialWireSchema,
   type ControlChangeProposalV2WireSchema,
 } from '@stendar/control/authority/control-changes';
 import {
@@ -44,6 +45,7 @@ import {
 import {
   confirmRequestAcceptance,
   confirmTerms,
+  refuseRequestAcceptance,
   reportDeclined,
   type DeclinedConfirmation,
   type TermsConfirmation,
@@ -55,7 +57,7 @@ type WireDocument = ReturnType<typeof CapabilityControlsDocumentWireSchema.parse
 
 type Limits = CapabilityControlsDocument['limits'];
 
-type Disclosure = typeof LIVE_EXECUTION_DISCLOSURE | typeof WEAK_RECOVERY_DISCLOSURE;
+type Disclosure = ReturnType<typeof capabilityControlsDecisionNotes>['disclosures'][number];
 
 export type CapabilityControlsCommand =
   | { readonly kind: 'capability-controls-show'; readonly bindingId: string }
@@ -458,10 +460,21 @@ const confirm = (
     phrase: confirmationWord,
   });
 
-const disclosuresFor = (weakRecovery: WireDocument['weakRecovery']): readonly Disclosure[] =>
-  weakRecovery === 'accepted'
-    ? [LIVE_EXECUTION_DISCLOSURE, WEAK_RECOVERY_DISCLOSURE]
-    : [LIVE_EXECUTION_DISCLOSURE];
+const promptedDisclosures = (
+  proposal: CapabilityControlsProposal,
+  readPrompt: unknown,
+):
+  | { readonly kind: 'prompted'; readonly disclosures: readonly Disclosure[] }
+  | { readonly kind: 'invalid' } => {
+  const material = ControlChangeDecisionMaterialWireSchema.safeParse(record(readPrompt)?.material);
+  if (!material.success || material.data.kind !== 'change_capability_controls') {
+    return { kind: 'invalid' };
+  }
+  const { changes: _changes, disclosures, ...prompted } = material.data;
+  return isDeepStrictEqual(prompted, proposal)
+    ? { kind: 'prompted', disclosures }
+    : { kind: 'invalid' };
+};
 
 const declinedAcceptance = (
   runtime: CapabilityControlsRuntime,
@@ -479,17 +492,33 @@ export type CapabilityControlsProposal = Extract<
 
 export const confirmCapabilityControlsAcceptance = (
   runtime: CapabilityControlsRuntime,
-  input: { readonly requestId: string; readonly proposal: CapabilityControlsProposal },
+  input: {
+    readonly requestId: string;
+    readonly proposal: CapabilityControlsProposal;
+    readonly readPrompt: unknown;
+  },
 ): Effect.Effect<AcceptanceConfirmation> => {
+  if (input.readPrompt === null) {
+    return Effect.succeed({
+      kind: 'refused',
+      exitCode: refuseRequestAcceptance(runtime, {
+        requestId: input.requestId,
+        confirmation: 'not-assignee',
+        phrase: confirmationWord,
+      }),
+    });
+  }
+  const prompted = promptedDisclosures(input.proposal, input.readPrompt);
+  if (prompted.kind === 'invalid') {
+    return Effect.succeed({ kind: 'refused', exitCode: malformed(runtime) });
+  }
   const { bindingId, document } = input.proposal;
   return confirmRequestAcceptance(runtime, {
     requestId: input.requestId,
     proposal: input.proposal,
     kind: 'one-screen',
     ...proposedControlLines(bindingId, document),
-    disclosures: disclosuresFor(document.weakRecovery).map((disclosure) =>
-      literal(disclosure.text),
-    ),
+    disclosures: prompted.disclosures.map((disclosure) => literal(disclosure.text)),
     prompt: confirmationPrompt,
     phrase: confirmationWord,
   });
@@ -521,7 +550,10 @@ const enableLive = (
     if (current.kind !== 'controls') return answeredWith(runtime, current);
     const confirmation = yield* confirm(runtime, {
       terms: [],
-      disclosures: disclosuresFor(command.document.weakRecovery),
+      disclosures: capabilityControlsDecisionNotes({
+        document: command.document,
+        baseline: current.document,
+      }).disclosures,
     });
     if (confirmation !== 'confirmed') {
       return declinedAcceptance(runtime, {

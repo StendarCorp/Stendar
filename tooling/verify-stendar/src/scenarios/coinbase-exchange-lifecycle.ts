@@ -1,9 +1,5 @@
 import { createHash, createPublicKey, generateKeyPairSync, randomUUID } from 'node:crypto';
 
-import {
-  LIVE_EXECUTION_DISCLOSURE,
-  WEAK_RECOVERY_DISCLOSURE,
-} from '@stendar/control/authority/capability-controls';
 import type {
   CoinbaseFixtureConfigurationInput,
   CoinbaseFixtureOrdersRecord,
@@ -859,6 +855,11 @@ const issueAndEnroll = async (context: ScenarioContext) => {
   return { session, connectionId };
 };
 
+const enableLiveNotices = [
+  'Live execution sends real orders to Coinbase with real money. Each order still needs your approval or a standing authorization, and every capability control must pass.',
+  "If Coinbase's response to an order is lost, Stendar searches recent orders for the order's client order ID. If none is found, the order may or may not exist. Stendar never resubmits it and keeps its exposure reserved. Only provider evidence, such as the order a later search finds, or an uncertainty allowance restores capacity.",
+];
+
 const confirmAtTerminal = async (context: ScenarioContext, args: readonly string[]) => {
   const run = await runCliAtTerminal(context, {
     args,
@@ -869,7 +870,7 @@ const confirmAtTerminal = async (context: ScenarioContext, args: readonly string
     stdout: run.stdout,
     output: parsedLine(run.stdout.trim().split('\n').at(-1) ?? ''),
     confirmed: run.transcript.includes(confirmationPrompt),
-    disclosed: [LIVE_EXECUTION_DISCLOSURE, WEAK_RECOVERY_DISCLOSURE].every(({ text }) =>
+    disclosed: enableLiveNotices.every((text) =>
       run.transcript.replaceAll(/\s+/gu, ' ').includes(text),
     ),
   };

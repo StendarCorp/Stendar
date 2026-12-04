@@ -836,7 +836,7 @@ describe('control-change decisions', () => {
       ];
       expect(
         created.map((request) => {
-          const prompt = controlChangeDecisionPrompt(request, '2026-10-08T00:05:00.000Z');
+          const prompt = controlChangeDecisionPrompt(request, '2026-10-08T00:05:00.000Z', null);
           return [prompt.requestKind, prompt.authorityRequested, prompt.consequences];
         }),
       ).toStrictEqual([

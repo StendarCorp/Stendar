@@ -140,7 +140,7 @@ const decisionPromptFacts = (
 export const controlChangeDecisionPrompt = (
   request: ControlChangeRequestV2,
   challengeExpiresAt: string,
-  capabilityControlsBaseline: CapabilityControlsDocument | null = null,
+  capabilityControlsBaseline: CapabilityControlsDocument | null,
 ): DecisionPrompt =>
   DecisionPromptSchema.parse({
     ...decisionPromptFacts(request, capabilityControlsBaseline),
@@ -148,9 +148,12 @@ export const controlChangeDecisionPrompt = (
     challengeExpiresAt,
   });
 
-export const controlChangeReadPrompt = (request: ControlChangeRequestV2): DecisionPromptV2 =>
+export const controlChangeReadPrompt = (
+  request: ControlChangeRequestV2,
+  capabilityControlsBaseline: CapabilityControlsDocument | null,
+): DecisionPromptV2 =>
   DecisionPromptV2Schema.parse({
-    ...decisionPromptFacts(request, null),
+    ...decisionPromptFacts(request, capabilityControlsBaseline),
     revision: DECISION_PROMPT_V2_ENVELOPE_REVISION,
     challengeExpiresAt: null,
   });

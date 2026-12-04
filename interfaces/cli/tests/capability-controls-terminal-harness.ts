@@ -45,19 +45,24 @@ const pendingRequest = {
   decisionEpoch: 1,
   assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
 };
+const proposal = {
+  kind: 'change_capability_controls',
+  bindingId,
+  document: proposedDocument,
+  expectedVersion: 0,
+};
+const liveDisclosure = {
+  code: 'exchange.live.v1',
+  version: 1,
+  text: 'Live execution sends real orders to Coinbase with real money. Each order still needs your approval or a standing authorization, and every capability control must pass.',
+};
 const daemonAnswers: Readonly<Record<string, unknown>> = {
   'authority.control-change.read': {
     kind: 'visible',
-    prompt: null,
-    request: {
-      ...pendingRequest,
-      proposal: {
-        kind: 'change_capability_controls',
-        bindingId,
-        document: proposedDocument,
-        expectedVersion: 0,
-      },
+    prompt: {
+      material: { ...proposal, changes: { kind: 'not_compared' }, disclosures: [liveDisclosure] },
     },
+    request: { ...pendingRequest, proposal },
   },
   'authority.capability-controls.read': {
     kind: 'controls',

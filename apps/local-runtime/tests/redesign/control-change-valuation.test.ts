@@ -664,7 +664,7 @@ describe('change_valuation_settings control-change requests', () => {
     await withDatabase(async (harness) => {
       await disableParity(harness, 0);
       const request = await requestTurnOn(harness, 'idem-prompt', 1);
-      const prompt = controlChangeDecisionPrompt(request, '2026-11-13T00:05:00.000Z');
+      const prompt = controlChangeDecisionPrompt(request, '2026-11-13T00:05:00.000Z', null);
       expect([prompt.requestKind, prompt.authorityRequested, prompt.consequences]).toStrictEqual([
         'change_valuation_settings',
         'financial_authority',

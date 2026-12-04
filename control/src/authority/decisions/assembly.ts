@@ -50,6 +50,7 @@ import type {
 import {
   CONTROL_CHANGE_DECIDE_OPERATION,
   controlChangeDecisionPrompt,
+  controlChangeReadPrompt,
   decisionChallengeMaterial,
 } from './index.js';
 
@@ -656,6 +657,10 @@ export const createDecisionOwner = (input: {
     return terminalResult(request);
   };
   return {
+    readPrompt: (request: ControlChangeRequestV2) =>
+      Effect.map(capabilityControlsBaseline(request), (baseline) =>
+        controlChangeReadPrompt(request, baseline),
+      ),
     beginDecision: (request: {
       readonly principal: unknown;
       readonly requestId: string;
