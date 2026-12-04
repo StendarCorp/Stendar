@@ -9,7 +9,9 @@ import {
   loginPassphraseRefusals,
   markerConfirmationPhrase,
   markerConfirmationPrompt,
+  mismatchedLoginPassphraseMessage,
   readLoginPassphrase,
+  readNewLoginPassphrase,
   terminalPromptWaitMilliseconds,
   type LoginPassphrasePurpose,
   type PassphraseSource,
@@ -575,6 +577,49 @@ describe('the login marker confirmation that refuses the answer it read', () => 
     expect({ reads: stdin.reads, released: confirming.released() }).toEqual({
       reads: 0,
       released: 1,
+    });
+  });
+});
+
+const typingThenMoreArriving = (answers: readonly string[], arriving: string) => {
+  const input = new PromptedTerminal(answers);
+  let prompts = 0;
+  const output = terminalWritten((chunk) => {
+    if (isAnswerEcho(chunk)) return;
+    prompts += 1;
+    input.answerPrompt();
+    if (prompts === answers.length) typedAfter(input, arriving, streamIntervalMilliseconds);
+  });
+  return { input, output };
+};
+
+describe('the new login passphrase prompt that refuses the entries it read', () => {
+  it('takes the line arriving after two entries that do not match, so the shell is left none of it', async () => {
+    fakeStreamingTimers();
+    const terminal = typingThenMoreArriving([passphrase, `${passphrase}-other`], 'left over\r');
+
+    const result = await advancedPastDrainLimit(
+      Effect.runPromise(
+        readNewLoginPassphrase({
+          source: source({
+            stdin: terminal.input,
+            stderr: terminal.output.stream,
+            stdinIsTTY: true,
+          }).value,
+          secretFd: undefined,
+          readLimit: loginPassphraseReadLimit,
+          automation: false,
+          confirm: true,
+        }),
+      ),
+    );
+
+    expect({
+      result: valueOf(result),
+      unread: await unreadAfterTheCommand(terminal.input),
+    }).toEqual({
+      result: `rejected: ${mismatchedLoginPassphraseMessage}`,
+      unread: nothingUnread,
     });
   });
 });

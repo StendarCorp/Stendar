@@ -342,7 +342,11 @@ const notAnswerReads = new Set([
 ]);
 
 const answerPrompts = new Set(
-  [...answerReads, ...helperEntryPoints].filter((name) => !notAnswerReads.has(name)),
+  [
+    ...answerReads,
+    ...helperEntryPoints,
+    ...[...dataEntryReads, ...dataEntryWrappers].map((entry) => entry.scope),
+  ].filter((name) => !notAnswerReads.has(name)),
 );
 
 const refusalConstructors = new Set(['rejected']);
@@ -367,6 +371,25 @@ interface MintedRefusal {
   readonly refusal: string;
 }
 
+const readBindings = (reads: readonly ts.CallExpression[]): Map<string, Set<string>> => {
+  const bound = new Map<string, Set<string>>();
+  for (const read of reads) {
+    for (let parent: ts.Node | undefined = read; parent !== undefined; parent = parent.parent) {
+      if (ts.isFunctionLike(parent)) break;
+      if (!ts.isVariableDeclaration(parent) || !ts.isIdentifier(parent.name)) continue;
+      const scope = enclosingScope(read);
+      bound.set(scope, (bound.get(scope) ?? new Set<string>()).add(parent.name.text));
+      break;
+    }
+  }
+  return bound;
+};
+
+const mentionsAny = (node: ts.Node, names: ReadonlySet<string>): boolean => {
+  if (ts.isIdentifier(node)) return names.has(node.text);
+  return ts.forEachChild(node, (child) => (mentionsAny(child, names) ? true : undefined)) ?? false;
+};
+
 const mintedWhereAnswersAreRead = (): readonly MintedRefusal[] =>
   sourceFiles(sourceRoot).flatMap((path) => {
     const file = relative(sourceRoot, path).split('\\').join('/');
@@ -390,9 +413,11 @@ const mintedWhereAnswersAreRead = (): readonly MintedRefusal[] =>
     };
     visit(source);
     const readingScopes = new Set(reading.map(enclosingScope));
+    const bound = readBindings(reading);
     return minted
       .filter((node) => readingScopes.has(enclosingScope(node)))
       .filter((node) => !reading.some((read) => inside(node, read)))
+      .filter((node) => !mentionsAny(node, bound.get(enclosingScope(node)) ?? new Set()))
       .map((node) => ({
         file,
         scope: enclosingScope(node),
