@@ -264,6 +264,12 @@
               },
               {
                 "from": "interfaces/cli/src/integration/secret-input.ts",
+                "names": ["typedAheadRuling"],
+                "importers": ["interfaces/cli/src/integration/login-passphrase.ts"],
+                "instead": "Take the type-ahead ruling for a terminal secret prompt from the marker rule in interfaces/cli/src/integration/login-passphrase.ts, through readRuledCommandSecret or a markerGate's terminalSecret, which writes the AI agent notice and discards typed-ahead input when an AI client marker is set"
+              },
+              {
+                "from": "interfaces/cli/src/integration/secret-input.ts",
                 "names": ["processSecretInput", "processStdinIsTerminal"],
                 "importers": ["interfaces/cli/src/integration/register.ts"]
               }
@@ -921,7 +927,7 @@
               },
               {
                 "path": "interfaces/cli/tests/streaming-terminal.ts",
-                "reason": "streams input on an interval, and stops it after a set time, under the fake timers fakeStreamingTimers installs"
+                "reason": "streams input on an interval, stops it after a set time, and types one burst after a set time, under the fake timers fakeStreamingTimers installs"
               },
               {
                 "path": "interfaces/cli/tests/type-ahead-pty-harness.ts",

@@ -20,12 +20,12 @@ const unaborted = (): AbortSignal => new AbortController().signal;
 const zeroed = (bytes: Buffer): boolean => bytes.every((byte) => byte === 0);
 
 const textOf = (line: Awaited<ReturnType<typeof readProtectedLine>>): unknown =>
-  Buffer.isBuffer(line) ? line.toString('utf8') : line;
+  line.kind === 'line' ? line.bytes.toString('utf8') : line.kind;
 
 const lineOf = async (typed: Buffer | string): Promise<unknown> => {
   const stream = new PassThrough();
   stream.end(Buffer.isBuffer(typed) ? typed : Buffer.from(typed));
-  return textOf(await readProtectedLine(stream, 64));
+  return textOf(await readProtectedLine(stream, 64, unaborted()));
 };
 
 const nextTurn = (): Promise<void> =>
@@ -52,28 +52,28 @@ describe('a protected line read edits the typed line', () => {
 });
 
 describe('a protected line read with no interrupt signal', () => {
-  it('returns the unterminated line when the input ends', async () => {
-    expect(await lineOf('tail')).toBe('tail');
+  it('refuses the unterminated line when the input ends', async () => {
+    expect(await lineOf('tail')).toBe('ended');
   });
 
-  it('keeps what follows a line, and what follows its limit, for the next read', async () => {
+  it('keeps what follows a line for the next read, and discards everything typed after its limit', async () => {
     const stream = new PassThrough();
     stream.end(Buffer.from('one\rtwothree\n'));
 
     const lines = [
-      textOf(await readProtectedLine(stream, 64)),
-      textOf(await readProtectedLine(stream, 3)),
-      textOf(await readProtectedLine(stream, 64)),
+      textOf(await readProtectedLine(stream, 64, unaborted())),
+      textOf(await readProtectedLine(stream, 3, unaborted())),
+      textOf(await readProtectedLine(stream, 64, unaborted())),
     ];
 
-    expect(lines).toEqual(['one', 'two', 'three']);
+    expect(lines).toEqual(['one', 'limit', 'ended']);
   });
 
   it('stops listening to the input and pauses it once it has read the line', async () => {
     const stream = new PassThrough();
     stream.write(Buffer.from('one\n'));
 
-    const line = textOf(await readProtectedLine(stream, 64));
+    const line = textOf(await readProtectedLine(stream, 64, unaborted()));
     await nextTurn();
 
     expect({
@@ -92,7 +92,7 @@ const ownedLines = async (typed: string, limit: number, reads: number) => {
   for (let read = 0; read < reads; read += 1) {
     const result = await readOwnedProtectedLine({ stream, limit, signal: unaborted() });
     results.push(
-      result.kind === 'cancelled' ? result : { ...result, bytes: result.bytes.toString('utf8') },
+      result.kind === 'line' ? { ...result, bytes: result.bytes.toString('utf8') } : result.kind,
     );
   }
   return results;
@@ -117,37 +117,39 @@ describe('an owned protected line read', () => {
     lines.push(await readOwnedProtectedLine({ stream, limit: 64, signal: unaborted() }));
 
     expect(
-      lines.map((line) => (line.kind === 'cancelled' ? line : line.bytes.toString('utf8'))),
+      lines.map((line) => (line.kind === 'line' ? line.bytes.toString('utf8') : line.kind)),
     ).toEqual(['one', 'two', 'three']);
   });
 
-  it('stops at its limit and keeps none of the rest of that chunk', async () => {
+  it('stops at its limit, discards the typing up to the Enter after it, and keeps none of that chunk', async () => {
     const stream = new PassThrough();
     const chunk = Buffer.from('abcdef');
     stream.write(chunk);
 
-    const first = await readOwnedProtectedLine({ stream, limit: 3, signal: unaborted() });
+    const reading = readOwnedProtectedLine({ stream, limit: 3, signal: unaborted() });
+    stream.write(Buffer.from('xy\r'));
+    const first = await reading;
     stream.end(Buffer.from('gh\n'));
     const second = await readOwnedProtectedLine({ stream, limit: 64, signal: unaborted() });
 
     expect({
-      first: first.kind === 'cancelled' ? first : { ...first, bytes: first.bytes.toString() },
-      second: second.kind === 'cancelled' ? second : { ...second, bytes: second.bytes.toString() },
+      first: first.kind,
+      second: second.kind === 'line' ? second.bytes.toString() : second.kind,
       chunk: zeroed(chunk),
     }).toEqual({
-      first: { kind: 'limit', bytes: 'abc' },
-      second: { kind: 'line', bytes: 'gh' },
+      first: 'limit',
+      second: 'gh',
       chunk: true,
     });
   });
 
-  it('returns the unterminated line when the input ends', async () => {
+  it('refuses the unterminated line when the input ends', async () => {
     const stream = new PassThrough();
     stream.end(Buffer.from('tail'));
 
     const result = await readOwnedProtectedLine({ stream, limit: 64, signal: unaborted() });
 
-    expect(result.kind === 'ended' && result.bytes.toString('utf8')).toBe('tail');
+    expect(result.kind).toBe('ended');
   });
 
   it('cancels on Ctrl-C and keeps none of the rest of that chunk', async () => {
@@ -160,7 +162,7 @@ describe('an owned protected line read', () => {
 
     expect({
       first,
-      second: second.kind === 'cancelled' ? second : second.bytes.toString('utf8'),
+      second: second.kind === 'line' ? second.bytes.toString('utf8') : second.kind,
     }).toEqual({ first: { kind: 'cancelled' }, second: 'ef' });
   });
 
@@ -203,7 +205,7 @@ const echoedAnswer = async (input: {
       if (input.after !== undefined) setImmediate(() => input.after?.(terminal));
     });
   });
-  const answer: EchoedAnswer = await Effect.runPromise(
+  const read: EchoedAnswer = await Effect.runPromise(
     echoedAnswerAfterPrompt({
       stream: terminal,
       output: shown.stream,
@@ -213,6 +215,7 @@ const echoedAnswer = async (input: {
       byteLimit: input.byteLimit ?? 64,
     }),
   );
+  const answer = read.kind === 'answered' ? read : { kind: read.kind };
   return { answer, shown: shown.text() };
 };
 

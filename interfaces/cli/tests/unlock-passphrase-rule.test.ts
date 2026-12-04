@@ -10,20 +10,32 @@ import {
   markerGate,
   markerNotice,
   readLoginPassphrase,
+  readRuledCommandSecret,
   terminalPromptWaitMilliseconds,
   type MarkerGate,
   type PassphraseSource,
 } from '../src/integration/login-passphrase.js';
 import {
+  isAnswerEcho,
+  nothingUnread,
+  PromptedTerminal,
   promptedTerminal,
   promptedTerminalTypingAhead,
   separateTerminal,
   StuckTerminal,
+  terminalWritten,
   TypedTerminal,
+  unreadAfterTheCommand,
   UnreadableTerminal,
   UnreadInput,
   written,
 } from './passphrase-terminal-harness.js';
+import {
+  advancedPastDrainLimit,
+  fakeStreamingTimers,
+  streamIntervalMilliseconds,
+  typedAfter,
+} from './streaming-terminal.js';
 import {
   readUnlockPassphrase,
   type UnlockPassphraseRead,
@@ -100,6 +112,8 @@ const readLogin = async (input: {
   );
   return result.kind === 'secret' ? result.reveal((text) => text) : `rejected: ${result.message}`;
 };
+
+const drainAfterTheWaitMilliseconds = 100;
 
 describe('the unlock passphrase terminal rule', () => {
   it('refuses an unlock passphrase descriptor without the automation flag and leaves it unread', async () => {
@@ -296,6 +310,33 @@ describe('the unlock passphrase terminal rule', () => {
     );
   });
 
+  it('shows the marker notice once in a command that reads the login passphrase and then a key at the terminal through the same marker gate', async () => {
+    const key = 'unlock-rule-terminal-key-5521';
+    const terminal = promptedTerminal([login, key]);
+    const input = source({
+      stdin: terminal.input,
+      stderr: terminal.output.stream,
+      stdinIsTTY: true,
+      env: marked,
+    });
+    const gate = markerGate();
+    expect(await readLogin({ source: input.value, automation: false, markerGate: gate })).toBe(
+      login,
+    );
+    const secret = await Effect.runPromise(
+      readRuledCommandSecret({
+        ...input.value,
+        markerGate: gate,
+        secretFd: undefined,
+        login: false,
+        prompt: 'Key: ',
+        readLimit: 64,
+      }),
+    );
+    expect(secret.kind === 'secret' && secret.reveal((text) => text)).toBe(key);
+    expect(terminal.output.text()).toBe(`${markerNotice}\nLogin passphrase: \nKey: \n`);
+  });
+
   it('with a marker set, discards typing from before a login prompt that follows the notice line and takes the login passphrase typed after it', async () => {
     const terminal = promptedTerminalTypingAhead({
       answers: [unlock, login],
@@ -463,6 +504,7 @@ describe('the unlock passphrase terminal rule', () => {
     await vi.advanceTimersByTimeAsync(terminalPromptWaitMilliseconds - 1);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(drainAfterTheWaitMilliseconds);
     expect(await pending).toEqual({
       kind: 'rejected',
       message: loginPassphraseRefusals.terminalTimeout,
@@ -520,5 +562,44 @@ describe('the unlock passphrase terminal rule on native Windows', () => {
       message: loginPassphraseRefusals.confirmationUnavailable,
     });
     expect(input.descriptorReads).toEqual([]);
+  });
+});
+
+const answeringThenMoreArriving = (answers: readonly string[], arriving: string) => {
+  const input = new PromptedTerminal(answers);
+  let prompts = 0;
+  const output = terminalWritten((chunk) => {
+    if (isAnswerEcho(chunk)) return;
+    prompts += 1;
+    input.answerPrompt();
+    if (prompts === answers.length) typedAfter(input, arriving, streamIntervalMilliseconds);
+  });
+  return { input, output };
+};
+
+describe('the unlock passphrase prompt that refuses the entries it read', () => {
+  it('takes the line arriving after two entries that do not match, so the shell is left none of it', async () => {
+    fakeStreamingTimers();
+    const terminal = answeringThenMoreArriving([unlock, login], 'left over\r');
+
+    const result = await advancedPastDrainLimit(
+      read({
+        source: source({
+          stdin: terminal.input,
+          stderr: terminal.output.stream,
+          stdinIsTTY: true,
+        }).value,
+        automation: false,
+        confirm: true,
+      }),
+    );
+
+    expect({
+      result: valueOf(result),
+      unread: await unreadAfterTheCommand(terminal.input),
+    }).toEqual({
+      result: 'rejected: The unlock passphrase entries did not match.',
+      unread: nothingUnread,
+    });
   });
 });
