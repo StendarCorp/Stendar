@@ -1145,6 +1145,27 @@ const respellStoredRequest = async (
   return { revisionDigest: proposal.digest };
 };
 
+const createReleasedSpellingGrant = async (harness: Harness) => {
+  const id = await createGrant(
+    harness,
+    document({ expiry: { kind: 'at', expiresAt: releasedExpiryInstant } }),
+  );
+  const stored = await query(
+    harness,
+    'SELECT document_json FROM stendar_authority_standing_authorizations WHERE id = ?',
+    [id],
+  );
+  const released = respellStoredExpiry(String(stored[0]?.document_json));
+  await write(harness, (context) =>
+    harness.access.execute(
+      context,
+      'UPDATE stendar_authority_standing_authorizations SET document_json = ?, document_digest = ? WHERE id = ?',
+      [released.json, released.digest, id],
+    ),
+  );
+  return id;
+};
+
 const readAsAgent = (harness: Harness, requestId: string) =>
   Effect.runPromise(
     createControlChangeOwner({
@@ -1200,23 +1221,7 @@ describe('standing authorization records written by the released build', () => {
 
   it('selects a grant whose stored document spells its expiry with an offset and no milliseconds, keeping that spelling', async () => {
     await withDatabase(async (harness) => {
-      const id = await createGrant(
-        harness,
-        document({ expiry: { kind: 'at', expiresAt: releasedExpiryInstant } }),
-      );
-      const stored = await query(
-        harness,
-        'SELECT document_json FROM stendar_authority_standing_authorizations WHERE id = ?',
-        [id],
-      );
-      const released = respellStoredExpiry(String(stored[0]?.document_json));
-      await write(harness, (context) =>
-        harness.access.execute(
-          context,
-          'UPDATE stendar_authority_standing_authorizations SET document_json = ?, document_digest = ? WHERE id = ?',
-          [released.json, released.digest, id],
-        ),
-      );
+      const id = await createReleasedSpellingGrant(harness);
 
       const selected = await select(harness, { coverageCutoff: 1 });
 
@@ -1224,6 +1229,40 @@ describe('standing authorization records written by the released build', () => {
         id,
         expiry: { kind: 'at', expiresAt: releasedExpiry },
       });
+    });
+  });
+
+  it('names a grant whose stored document spells its expiry with an offset as an active twin in a same-terms preview', async () => {
+    await withDatabase(async (harness) => {
+      const id = await createReleasedSpellingGrant(harness);
+
+      expect(
+        await previewSameTerms(
+          harness,
+          document({ expiry: { kind: 'at', expiresAt: releasedExpiryInstant } }),
+        ),
+      ).toEqual({
+        kind: 'previewed',
+        sameTerms: { active: [id], pending: [], refusesWhileActive: true },
+      });
+    });
+  });
+
+  it('refuses to accept a request for the document of an active grant whose stored document spells its expiry with an offset', async () => {
+    await withDatabase(async (harness) => {
+      const id = await createReleasedSpellingGrant(harness);
+      const request = await createStandingRequest(
+        harness,
+        document({ expiry: { kind: 'at', expiresAt: releasedExpiryInstant } }),
+      );
+
+      const decided = await decideRequest(harness, request, 'accepted');
+
+      expect(decided).toEqual({
+        kind: 'action_stale',
+        request: matching.objectContaining({ id: request.id, state: 'pending' }),
+      });
+      expect((await grantRows(harness)).map((row) => row.id)).toEqual([id]);
     });
   });
 
