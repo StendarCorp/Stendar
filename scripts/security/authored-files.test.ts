@@ -796,10 +796,21 @@ describe('Parser-grounded comment and suppression checks', () => {
         'int a;\n/\\\v\n/ hidden\nint b;\n',
         [2],
       ],
+      ['a quote in an angle header name', `#include <a'b.h> /* '\n${hidden}*/\nint a;\n`, [1]],
       [
-        'a comment opener in an angle header name, which this scanner reads as the start of a comment',
-        '#include <a/*b.h>\nint a; /* hidden */\n',
+        'a double quote in an angle header name',
+        `#include <a"b.h> /* "\n${hidden}*/\nint a;\n`,
         [1],
+      ],
+      [
+        'a quote in a header name after the digraph for the number sign',
+        `%:include <a'b.h> /* '\n${hidden}*/\nint a;\n`,
+        [1],
+      ],
+      [
+        'a comment after an angle header name that holds a comment opener',
+        '#include <a/*b.h>\nint a; /* hidden */\n',
+        [2],
       ],
     ];
 
@@ -815,6 +826,7 @@ describe('Parser-grounded comment and suppression checks', () => {
       ['a null character in a line splice', `int a;\n/\\\0\n/\n${hidden}int b;\n`, 2],
       ['a null character before a directive', `\0#include <a'b.h> /* '\n${hidden}*/\nint b;\n`, 1],
       ['a trigraph', 'int a;\n/??/\n* hidden */\n', 2],
+      ['a comment opener in an angle header name', '#include <a/*b.h>\nint a;\n', 1],
       ['a comment marker in a string', 'const char *s = "a // b";\nint a;\n', 1],
       ['a comment marker in a character', "int a = '/*';\nint b;\n", 1],
       ['a quote directly after a number', `#define M 1'2' /* '\n${hidden}*/\nint a;\n`, 1],
@@ -828,19 +840,12 @@ describe('Parser-grounded comment and suppression checks', () => {
         `int a = 1\\u00e9'a /* ' */;\n`,
         1,
       ],
-      ['a quote in an angle header name', `#include <a'b.h> /* '\n${hidden}*/\nint a;\n`, 1],
       [
         'a quote in an angle header name after a byte order mark',
         `\ufeff#include <a'b.h> /* '\n${hidden}*/\nint a;\n`,
         1,
       ],
-      ['a double quote in an angle header name', `#include <a"b.h> /* "\n${hidden}*/\nint a;\n`, 1],
       ['a backslash in a quoted header name', `#include "a\\" /* "\n${hidden}*/\nint a;\n`, 1],
-      [
-        'a quote in a header name after the digraph for the number sign',
-        `%:include <a'b.h> /* '\n${hidden}*/\nint a;\n`,
-        1,
-      ],
       [
         'a quote in a header name that a has-include test names',
         `#if __has_include(<a'b.h>) /* '\n${hidden}*/\n#endif\nint a;\n`,
@@ -906,6 +911,10 @@ describe('Parser-grounded comment and suppression checks', () => {
         'int fooR = 1;\nconst char *s = "a" "/" "/" "b";\nchar q = \'"\';\nint b = fooR / 2;\n',
       ],
       ['digit separators in numbers', "int a = 1'000; int b = 0x1'F;\n"],
+      [
+        'a slash beside a macro name, which only the traditional preprocessor joins into a comment marker',
+        '#define E\nint a = 4 /E 2;\n',
+      ],
     ];
 
     it.each(cComments)('rejects C with %s', (_name, source, lines) => {
@@ -927,7 +936,7 @@ describe('Parser-grounded comment and suppression checks', () => {
     const cCompilers = (): readonly string[] =>
       cCompilerNames.filter((compiler) => spawnSync(compiler, ['--version']).status === 0);
 
-    it('reports a comment or refuses the file for every C input above from which a compiler removes text', (context) => {
+    it('reports a comment or refuses the file for every C input above from which a compiler removes text in a standard mode or with Microsoft extensions', (context) => {
       requireLane(context, {
         lane: 'ubuntu-latest',
         condition: cCompilers().length === cCompilerNames.length,
