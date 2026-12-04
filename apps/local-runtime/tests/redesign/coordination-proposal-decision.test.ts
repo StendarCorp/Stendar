@@ -68,7 +68,6 @@ import {
 } from '@stendar/control/resources';
 import {
   enrolledHuman,
-  financialEpoch,
   financialStart,
   markTrustedTimeBehind,
   removeFinancialDatabases,

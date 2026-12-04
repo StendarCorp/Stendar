@@ -16,11 +16,7 @@ import {
   makeCoinbaseReadClient,
   type CoinbaseSigner,
 } from '@stendar/provider-coinbase/assembly';
-import {
-  COINBASE_PAGERS,
-  interpretCoinbaseStatus,
-  type CoinbaseRail,
-} from '@stendar/provider-coinbase';
+import { interpretCoinbaseStatus, type CoinbaseRail } from '@stendar/provider-coinbase';
 import { matching } from '../../../tests/matchers.js';
 
 const KEY_NAME = 'organizations/test-org/apiKeys/test-key';
@@ -846,28 +842,36 @@ describe('Coinbase read client account listing', () => {
     expect(new Set(listing.accounts.map((entry) => entry.accountUuid)).size).toBe(1_000);
   });
 
+  it('returns all 1,000 accounts when Coinbase lists one account on each page, so the account cap and not a page count ends the listing', async () => {
+    const { client, requests } = clientFor({
+      replies: numberedPages(Array.from({ length: 1_000 }, () => 1)).map(ok),
+    });
+    const listing = await Effect.runPromise(client.listAccounts({ portfolioUuid: PORTFOLIO_UUID }));
+    expect(listing.accounts).toHaveLength(1_000);
+    expect(requests).toHaveLength(1_000);
+  });
+
+  it('fails with CoinbaseSnapshotTooLarge once one account on each page passes 1,000 accounts, and requests no further page', async () => {
+    const { client, requests } = clientFor({
+      replies: numberedPages(
+        Array.from({ length: 1_002 }, () => 1),
+        true,
+      ).map(ok),
+    });
+    expect(await failureOf(client.listAccounts({ portfolioUuid: PORTFOLIO_UUID }))).toEqual(
+      new CoinbaseSnapshotTooLarge({ accountCount: 1_001 }),
+    );
+    expect(requests).toHaveLength(1_001);
+  });
+
   it('fails with CoinbaseSnapshotTooLarge for 1,001 accounts across pages and requests no page after the count passes 1,000', async () => {
     const { client, requests } = clientFor({
       replies: numberedPages([250, 250, 250, 250, 1, 5], true).map(ok),
     });
     expect(await failureOf(client.listAccounts({ portfolioUuid: PORTFOLIO_UUID }))).toEqual(
-      new CoinbaseSnapshotTooLarge({ accountCount: 1_001, reason: 'record_limit' }),
+      new CoinbaseSnapshotTooLarge({ accountCount: 1_001 }),
     );
     expect(requests).toHaveLength(5);
-  });
-
-  it('fails with CoinbaseSnapshotTooLarge for the page limit when the last accounts page it reads still names another cursor, and requests no further page', async () => {
-    const pages = COINBASE_PAGERS.accounts.maximumPages;
-    const { client, requests } = clientFor({
-      replies: numberedPages(
-        Array.from({ length: pages + 1 }, () => 1),
-        true,
-      ).map(ok),
-    });
-    expect(await failureOf(client.listAccounts({ portfolioUuid: PORTFOLIO_UUID }))).toEqual(
-      new CoinbaseSnapshotTooLarge({ accountCount: pages, reason: 'page_limit' }),
-    );
-    expect(requests).toHaveLength(pages);
   });
 
   it('fails with response_invalid when a later page names another portfolio', async () => {

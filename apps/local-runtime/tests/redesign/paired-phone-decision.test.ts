@@ -91,7 +91,6 @@ import {
 } from '../../src/composition/phone-push.js';
 import {
   enrolledHuman,
-  financialEpoch,
   financialStart,
   recordTrustedCheckpoint,
   removeFinancialDatabases,

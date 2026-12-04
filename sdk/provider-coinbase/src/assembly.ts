@@ -13,14 +13,16 @@ import {
 import { Data, Effect } from 'effect';
 import type { z } from 'zod';
 import {
-  COINBASE_PAGERS,
+  COINBASE_ACCOUNTS_PAGE_SIZE,
+  COINBASE_SNAPSHOT_MAXIMUM_ACCOUNTS,
   CoinbaseAccountsPageSchema,
   CoinbaseBatchCancelResponseSchema,
   CoinbaseCreateOrderResponseSchema,
   CoinbaseFillsPageSchema,
   CoinbaseHistoricalOrderSchema,
+  COINBASE_MAXIMUM_FILLS_PER_ORDER,
   CoinbaseOrderSearchPageSchema,
-  coinbaseAccountsRequest,
+  COINBASE_ORDER_SEARCH_MAXIMUM_PAGES,
   coinbaseBatchCancelRequest,
   coinbaseFillsRequest,
   coinbaseHistoricalOrderRequest,
@@ -38,6 +40,7 @@ import {
   coinbaseJwtSigningInput,
   inferCoinbaseSettlementAsset,
   interpretCoinbaseStatus,
+  isCanonicalUuid,
   isCoinbaseProductId,
   type CoinbaseAccount,
   type CoinbaseBatchCancelBody,
@@ -97,11 +100,8 @@ export class CoinbaseRequestFailed extends Data.TaggedError('CoinbaseRequestFail
   readonly status: number | null;
 }> {}
 
-export type CoinbasePagerStop = 'record_limit' | 'page_limit';
-
 export class CoinbaseSnapshotTooLarge extends Data.TaggedError('CoinbaseSnapshotTooLarge')<{
   readonly accountCount: number;
-  readonly reason: CoinbasePagerStop;
 }> {}
 
 export type CoinbaseClientError =
@@ -133,6 +133,11 @@ const transportFailureReason = (
 };
 
 const listedAccountUuid = (account: CoinbaseAccount): string => account.accountUuid.toLowerCase();
+
+const requireCanonicalPortfolioUuid = (portfolioUuid: string): Effect.Effect<void> =>
+  isCanonicalUuid(portfolioUuid)
+    ? Effect.void
+    : Effect.die(new TypeError('a Coinbase portfolio UUID must be a canonical UUID'));
 
 const sendCoinbaseRequest = <A>(
   transport: ProviderHttpTransport,
@@ -216,6 +221,7 @@ const makeBrokerageRequest = (input: {
 };
 
 const KEY_PERMISSIONS_PATH = '/key_permissions';
+const ACCOUNTS_PATH = '/accounts';
 
 export const makeCoinbaseReadClient = (input: {
   readonly rail: CoinbaseRail;
@@ -232,40 +238,42 @@ export const makeCoinbaseReadClient = (input: {
   }): Effect.Effect<A, CoinbaseReadFailure> =>
     brokerage({ method: 'GET', pathTemplate: request.path, body: null, ...request });
 
-  const accountsPageSchema = (portfolioUuid: string, listedAccountUuids: ReadonlySet<string>) =>
-    CoinbaseAccountsPageSchema.refine((page) =>
-      page.accounts.every(
-        (account) => account.portfolioUuid.toLowerCase() === portfolioUuid.toLowerCase(),
-      ),
-    ).refine((page) => {
-      const pageAccountUuids = page.accounts.map(listedAccountUuid);
-      return (
-        new Set(pageAccountUuids).size === pageAccountUuids.length &&
-        pageAccountUuids.every((accountUuid) => !listedAccountUuids.has(accountUuid))
-      );
-    });
-
   const accountsPage = (
     portfolioUuid: string,
     cursor: string | null,
     listedAccountUuids: ReadonlySet<string>,
   ) =>
-    Effect.suspend(() =>
-      get({
-        ...coinbaseAccountsRequest({ portfolioUuid, cursor }),
-        schema: accountsPageSchema(portfolioUuid, listedAccountUuids),
+    get({
+      path: ACCOUNTS_PATH,
+      query: [
+        ['limit', String(COINBASE_ACCOUNTS_PAGE_SIZE)],
+        ['retail_portfolio_id', portfolioUuid],
+        ...(cursor === null ? [] : [['cursor', cursor] as const]),
+      ],
+      schema: CoinbaseAccountsPageSchema.refine((page) =>
+        page.accounts.every(
+          (account) => account.portfolioUuid.toLowerCase() === portfolioUuid.toLowerCase(),
+        ),
+      ).refine((page) => {
+        const pageAccountUuids = page.accounts.map(listedAccountUuid);
+        return (
+          new Set(pageAccountUuids).size === pageAccountUuids.length &&
+          pageAccountUuids.every((accountUuid) => !listedAccountUuids.has(accountUuid))
+        );
       }),
-    );
+    });
 
   return {
     keyPermissions: () =>
       get({ path: KEY_PERMISSIONS_PATH, query: [], schema: CoinbaseKeyPermissionsSchema }),
     listAccounts: ({ portfolioUuid }) =>
       Effect.gen(function* () {
+        yield* requireCanonicalPortfolioUuid(portfolioUuid);
         const accounts: CoinbaseAccount[] = [];
         const listedAccountUuids = new Set<string>();
         let cursor: string | null = null;
-        for (let pageCount = 0; pageCount < COINBASE_PAGERS.accounts.maximumPages; pageCount += 1) {
+        let accountCount = 0;
+        do {
           const page: CoinbaseAccountsPage = yield* accountsPage(
             portfolioUuid,
             cursor,
@@ -275,22 +283,18 @@ export const makeCoinbaseReadClient = (input: {
           for (const account of page.accounts) {
             listedAccountUuids.add(listedAccountUuid(account));
           }
-          if (accounts.length > COINBASE_PAGERS.accounts.maximumRecords) {
-            return yield* Effect.fail(
-              new CoinbaseSnapshotTooLarge({
-                accountCount: accounts.length,
-                reason: 'record_limit',
-              }),
-            );
-          }
+          accountCount += page.accounts.length;
           cursor = page.hasNext ? page.cursor : null;
-          if (cursor === null) return recordReadClientListing({ rail, portfolioUuid, accounts });
+        } while (cursor !== null && accountCount <= COINBASE_SNAPSHOT_MAXIMUM_ACCOUNTS);
+        if (accountCount > COINBASE_SNAPSHOT_MAXIMUM_ACCOUNTS) {
+          return yield* Effect.fail(new CoinbaseSnapshotTooLarge({ accountCount }));
         }
-        return yield* Effect.fail(
-          new CoinbaseSnapshotTooLarge({ accountCount: accounts.length, reason: 'page_limit' }),
-        );
+        return recordReadClientListing({ rail, portfolioUuid, accounts });
       }),
-    firstAccountsPage: ({ portfolioUuid }) => accountsPage(portfolioUuid, null, new Set()),
+    firstAccountsPage: ({ portfolioUuid }) =>
+      requireCanonicalPortfolioUuid(portfolioUuid).pipe(
+        Effect.andThen(accountsPage(portfolioUuid, null, new Set())),
+      ),
   };
 };
 
@@ -392,7 +396,6 @@ export interface CoinbaseTradeClient {
 
 export class CoinbaseFillsLimitExceeded extends Data.TaggedError('CoinbaseFillsLimitExceeded')<{
   readonly fillCount: number;
-  readonly reason: CoinbasePagerStop;
 }> {}
 
 const ORDERS_PATH = '/orders';
@@ -510,11 +513,7 @@ export const makeCoinbaseTradeClient = (input: {
         const isActionOrder = (searched: CoinbaseSearchedOrder) =>
           searchedOrderClientOrderId(searched) === input.clientOrderId;
         let cursor: string | null = null;
-        for (
-          let pageCount = 0;
-          pageCount < COINBASE_PAGERS.orderSearch.maximumPages;
-          pageCount += 1
-        ) {
+        for (let pageCount = 0; pageCount < COINBASE_ORDER_SEARCH_MAXIMUM_PAGES; pageCount += 1) {
           const pageCursor = cursor;
           const request = yield* Effect.sync(() =>
             coinbaseOrderSearchRequest({ ...input, cursor: pageCursor }),
@@ -548,7 +547,8 @@ export const makeCoinbaseTradeClient = (input: {
         const fills: CoinbaseFill[] = [];
         const listedEntryIds = new Set<string>();
         let cursor: string | null = null;
-        for (let pageCount = 0; pageCount < COINBASE_PAGERS.fills.maximumPages; pageCount += 1) {
+        let fillCount = 0;
+        do {
           const pageCursor = cursor;
           const request = yield* Effect.sync(() =>
             coinbaseFillsRequest({ orderId, cursor: pageCursor }),
@@ -570,20 +570,14 @@ export const makeCoinbaseTradeClient = (input: {
           for (const pageFill of page.fills) {
             listedEntryIds.add(pageFill.entryId);
           }
-          if (fills.length > COINBASE_PAGERS.fills.maximumRecords) {
-            return yield* Effect.fail(
-              new CoinbaseFillsLimitExceeded({ fillCount: fills.length, reason: 'record_limit' }),
-            );
-          }
+          fillCount += page.fills.length;
           cursor = page.cursor;
-          if (cursor === null) {
-            const listed: ReadonlyArray<CoinbaseFill> = fills;
-            return listed;
-          }
+        } while (cursor !== null && fillCount <= COINBASE_MAXIMUM_FILLS_PER_ORDER);
+        if (fillCount > COINBASE_MAXIMUM_FILLS_PER_ORDER) {
+          return yield* Effect.fail(new CoinbaseFillsLimitExceeded({ fillCount }));
         }
-        return yield* Effect.fail(
-          new CoinbaseFillsLimitExceeded({ fillCount: fills.length, reason: 'page_limit' }),
-        );
+        const listed: ReadonlyArray<CoinbaseFill> = fills;
+        return listed;
       }),
     batchCancel: (orderIds) =>
       Effect.sync(() => coinbaseBatchCancelRequest(orderIds)).pipe(
