@@ -2,7 +2,7 @@ blank_issues_enabled: false
 contact_links:
   - name: Report a security vulnerability
     url: https://github.com/StendarCorp/Stendar/security/advisories/new
-    about: Report a vulnerability privately on GitHub, or email support@stendar.com if the form is unavailable. Do not open a public issue with exploit details or secrets.
+    about: Report a vulnerability privately on GitHub, or email security@stendar.com if the form is unavailable. Do not open a public issue with exploit details or secrets.
   - name: Ask a question
     url: https://github.com/StendarCorp/Stendar/discussions/categories/q-a
     about: Ask how to install or use Stendar in Discussions Q&A, or email support@stendar.com. Never post a passphrase, key or token there.

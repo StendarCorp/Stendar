@@ -39,7 +39,19 @@ import {
   type IntegrationRuntime,
   type NotPromise,
 } from './execute.js';
-import { isTerminalOutput } from './terminal-terms.js';
+import {
+  activeSameTerms,
+  isGrantKind,
+  sameTermsDeclined,
+  sameTermsDisclosures,
+  sameTermsRead,
+  withdrawalOutcome,
+  type ActiveSameTerms,
+  type SameTerms,
+  type SameTermsOutcome,
+  type WithdrawalOutcome,
+} from './curated-same-terms.js';
+import { isTerminalOutput, type TermsText } from './terminal-terms.js';
 import {
   InvocationOutcomeUnknown,
   knowing,
@@ -89,6 +101,8 @@ export interface CuratedConnection {
     requestId: string,
   ) => Readonly<Record<string, unknown>>;
 }
+
+export type ReadConnection = Pick<CuratedConnection, 'invoke' | 'lastRequestId'>;
 
 export interface CuratedRuntime {
   readonly stdout: { readonly write: (text: string) => unknown };
@@ -532,13 +546,121 @@ export type ControlChangeAcceptance =
       readonly requestId: string;
       readonly reason: 'unassigned' | 'assigned-elsewhere';
     }
+  | {
+      readonly kind: 'refused-same-terms';
+      readonly refused: ActiveSameTerms;
+      readonly outcome: SameTermsOutcome;
+    }
+  | { readonly kind: 'refused-by-human'; readonly exitCode: number }
   | { readonly kind: 'decided'; readonly requestId: string; readonly decision: unknown };
+
+const withdrawCreatedRequest = (
+  connection: CuratedConnection,
+  requestId: string,
+): Effect.Effect<WithdrawalOutcome> =>
+  changeState(
+    connection,
+    {
+      succeeded: (withdrawn: unknown) =>
+        Effect.succeed(withdrawalOutcome({ requestId, answer: text(record(withdrawn)?.kind) })),
+      refused: () =>
+        Effect.succeed(withdrawalOutcome({ requestId, answer: undefined, failure: 'refused' })),
+      outcomeUnknown: () =>
+        Effect.succeed(withdrawalOutcome({ requestId, answer: undefined, failure: 'answer-lost' })),
+    },
+    'authority.control-change.withdraw',
+    { requestId },
+  ).pipe(
+    Effect.catch(() =>
+      Effect.succeed(
+        withdrawalOutcome({ requestId, answer: undefined, failure: 'connection-failed' }),
+      ),
+    ),
+  );
+
+export const SAME_TERMS_OPERATION = 'authority.control-change.same-terms';
+
+export type SameTermsPreview =
+  | { readonly kind: 'previewed'; readonly sameTerms: SameTerms | null }
+  | { readonly kind: 'malformed' };
+
+export const previewSameTerms = (
+  connection: CuratedConnection,
+  proposal: RecordValue,
+): Effect.Effect<SameTermsPreview, unknown> =>
+  Effect.gen(function* () {
+    const kind = text(proposal.kind);
+    if (!isGrantKind(kind)) return { kind: 'previewed', sameTerms: null };
+    const answer = yield* changeState(connection, succeededOrReported, SAME_TERMS_OPERATION, {
+      proposal,
+    });
+    const previewed = record(answer);
+    if (previewed === undefined || containsSecretField(answer)) return { kind: 'malformed' };
+    if (previewed.kind === 'invalid-request') return { kind: 'previewed', sameTerms: null };
+    if (previewed.kind !== 'previewed') return { kind: 'malformed' };
+    const read = sameTermsRead(previewed.sameTerms, kind);
+    return read.kind === 'malformed'
+      ? { kind: 'malformed' }
+      : { kind: 'previewed', sameTerms: read.sameTerms };
+  });
+
+export type ControlChangeConfirmation =
+  | { readonly kind: 'confirmed' }
+  | { readonly kind: 'refused'; readonly exitCode: number };
+
+const readActiveSameTerms = (
+  connection: CuratedConnection,
+  input: { readonly requestId: string; readonly kind: string | undefined },
+): Effect.Effect<ActiveSameTerms | undefined, unknown> =>
+  !isGrantKind(input.kind)
+    ? Effect.succeed(undefined)
+    : Effect.map(
+        changeState(
+          connection,
+          {
+            succeeded: (opened: unknown) => Effect.succeed(opened),
+            refused: () => Effect.succeed(undefined),
+            outcomeUnknown: () => Effect.succeed(undefined),
+          },
+          'authority.control-change.read',
+          { requestId: input.requestId },
+        ),
+        (opened) => {
+          const visible = record(opened);
+          if (visible?.kind !== 'visible') return undefined;
+          const read = sameTermsRead(visible.sameTerms, input.kind);
+          return read.kind === 'malformed' ? undefined : activeSameTerms(read.sameTerms);
+        },
+      );
 
 export const createAndAcceptControlChange = (
   connection: CuratedConnection,
-  input: { readonly proposal: RecordValue; readonly keyPrefix: string },
+  input: {
+    readonly proposal: RecordValue;
+    readonly keyPrefix: string;
+    readonly disclose?: { readonly write: (notice: string) => unknown };
+    readonly confirmBeforeCreate?: (
+      notices: readonly TermsText[],
+    ) => Effect.Effect<ControlChangeConfirmation, unknown>;
+  },
 ): Effect.Effect<ControlChangeAcceptance, unknown> =>
   Effect.gen(function* () {
+    const proposedKind = text(input.proposal.kind);
+    const preview = yield* previewSameTerms(connection, input.proposal);
+    if (preview.kind === 'malformed') return { kind: 'malformed' };
+    const twin = activeSameTerms(preview.sameTerms);
+    if (twin !== undefined) {
+      return { kind: 'refused-same-terms', refused: twin, outcome: { kind: 'not-created' } };
+    }
+    const notices = sameTermsDisclosures(preview.sameTerms);
+    if (input.confirmBeforeCreate === undefined) {
+      for (const notice of notices) input.disclose?.write(`${notice}\n`);
+    } else {
+      const confirmation = yield* input.confirmBeforeCreate(notices);
+      if (confirmation.kind === 'refused') {
+        return { kind: 'refused-by-human', exitCode: confirmation.exitCode };
+      }
+    }
     const identity = durableIdentity(input.keyPrefix);
     const lostCreate =
       input.proposal.kind === 'issue_credential' ? 'credential-request' : 'control-change';
@@ -554,18 +676,48 @@ export const createAndAcceptControlChange = (
     const request = record(result?.request);
     const requestId = text(request?.id);
     if (request === undefined || requestId === undefined) return { kind: 'malformed' };
+    const read = sameTermsRead(result?.sameTerms, proposedKind);
+    if (read.kind === 'malformed') return { kind: 'malformed' };
     const assigned = assignment(request);
     if (assigned === null) return { kind: 'pending', requestId, reason: 'unassigned' };
     if (assigned === undefined) return { kind: 'malformed' };
     if (assigned.assignedHumanId !== connection.session.humanId) {
       return { kind: 'pending', requestId, reason: 'assigned-elsewhere' };
     }
+    const appeared = activeSameTerms(read.sameTerms);
+    if (appeared !== undefined) {
+      return {
+        kind: 'refused-same-terms',
+        refused: appeared,
+        outcome: yield* withdrawCreatedRequest(connection, requestId),
+      };
+    }
     const decision = yield* decideRequest(connection, request, {
       outcome: 'accepted',
       basis: new CreatedByThisCommand(requestId),
     }).pipe(knowing({ known: { kind: 'created-request', requestId } }));
+    if (record(decision)?.kind === 'action_stale') {
+      const accepted = yield* readActiveSameTerms(connection, { requestId, kind: proposedKind });
+      if (accepted !== undefined) {
+        return {
+          kind: 'refused-same-terms',
+          refused: accepted,
+          outcome: yield* withdrawCreatedRequest(connection, requestId),
+        };
+      }
+    }
     return { kind: 'decided', requestId, decision };
   });
+
+export const declinedForActiveSameTerms = (
+  runtime: CuratedPresentation,
+  input: { readonly refused: ActiveSameTerms; readonly outcome: SameTermsOutcome },
+): number => {
+  const declined = sameTermsDeclined(input.refused, input.outcome);
+  output(runtime, declined.result);
+  runtime.afterOutput(`${declined.message}\n`);
+  return 2;
+};
 
 export const revealIssuanceSecret = (
   connection: CuratedConnection,
@@ -676,7 +828,7 @@ export const contractResponse = <Output>(
 };
 
 export const reportControlChangeAcceptance = (
-  runtime: CuratedRuntime,
+  runtime: CuratedRuntime & CuratedPresentation,
   acceptance: ControlChangeAcceptance,
   report: {
     readonly subject: string;
@@ -695,6 +847,10 @@ export const reportControlChangeAcceptance = (
   }
   if (acceptance.kind === 'malformed') return malformed(runtime);
   if (acceptance.kind === 'rejected') return refused(runtime, acceptance.result);
+  if (acceptance.kind === 'refused-by-human') return acceptance.exitCode;
+  if (acceptance.kind === 'refused-same-terms') {
+    return declinedForActiveSameTerms(runtime, acceptance);
+  }
   const decision = record(acceptance.decision);
   if (decision === undefined || decision.kind === 'malformed') return malformed(runtime);
   if (decision.kind !== 'decided') return refused(runtime, decision);

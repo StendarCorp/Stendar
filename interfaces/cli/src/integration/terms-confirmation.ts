@@ -1,6 +1,7 @@
 import { Effect } from 'effect';
 import {
   askConsent,
+  consentOutcomeOf,
   consentRefusalText,
   oneScreen,
   phraseStep,
@@ -198,9 +199,10 @@ const askTerms = (
   answer: (shown: TermsText) => ConsentStep,
 ): Effect.Effect<TermsConfirmation> => {
   const view = consentView(shown, answer);
-  return Effect.map(askConsent(runtime, view.screensFor), (outcome) =>
-    outcome === 'terminal-too-small' ? view.tooSmall : outcome,
-  );
+  return Effect.map(askConsent(runtime, view.screensFor), (answer) => {
+    const outcome = consentOutcomeOf(answer);
+    return outcome === 'terminal-too-small' ? view.tooSmall : outcome;
+  });
 };
 
 export const confirmTerms = (

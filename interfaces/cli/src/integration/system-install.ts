@@ -24,6 +24,7 @@ import {
   systemInstallationPresent,
   readInstallationProfileRecord,
 } from '@stendar/client-protocol/installation';
+import { NO_OFF_HOST_APPROVAL_ROUTE_NOTICE } from '@stendar/control/authority/proposals';
 import { replaceStateFileSync, requireReplaced } from '@stendar/control/resources/state-file';
 import { defectOnRejection } from '@stendar/control/resources';
 import { Effect } from 'effect';
@@ -1175,15 +1176,12 @@ export const prepareSetupUnlock = (
 const hostKeyOnlyWarning =
   'This host has no TPM2, so systemd-creds sealed the unlock key with the host key alone. Anyone with root, or with a copy of the disk, can open custody. Choose --unlock-source passphrase on a fresh install to avoid that.\n';
 
-export const offHostRouteNotice =
-  'No off-host approval route: no watched client, no Telegram channel and no paired phone that can approve are set up, so a proposal outside your standing authorizations waits until it expires. Set up a client a person watches, such as one that connects over SSH with sudo stendar mcp setup <client> --for-user <agent-user> --watched --ssh <agent-user>@<host>. Or connect Telegram with stendar messaging telegram connect, then allow approvals there with stendar messaging telegram decisions --mode approve-and-reject --cap <usd>. Or pair a phone with stendar relay pair, register a passkey on it, and allow approvals with stendar relay devices decisions <channelId> --mode approve-and-reject --cap <usd>.';
-
 export const systemSetupFinishedMessage = (source: UnlockSource): string =>
   `${
     source === 'unattended'
       ? `Stendar now runs as the ${SYSTEM_INSTALLATION.unitName} system service. After a restart it starts unattended, opening custody with the unlock key that systemd-creds sealed in ${SYSTEM_INSTALLATION.encryptedCredentialDirectory}.`
       : `Stendar now runs as the ${SYSTEM_INSTALLATION.unitName} system service. After a restart it waits locked and runs nothing. ${unlockStep}`
-  }\n${offHostRouteNotice}\n`;
+  }\n${NO_OFF_HOST_APPROVAL_ROUTE_NOTICE}\n`;
 
 const setupAgain = 'run sudo stendar setup --system again';
 

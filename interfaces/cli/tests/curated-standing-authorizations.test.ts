@@ -15,7 +15,7 @@ import type {
 } from '../src/integration/curated-connections.js';
 import { registerStandingAuthorizationsCommands } from '../src/integration/curated-standing-authorizations.js';
 import type { NoLimitField } from '../src/integration/no-limit-confirmation.js';
-import { record } from '../src/integration/curated-support.js';
+import { record, SAME_TERMS_OPERATION } from '../src/integration/curated-support.js';
 import { failureEnvelope } from './failure-envelope.js';
 import {
   checkWith,
@@ -28,6 +28,7 @@ import {
   outcomeUnknownCases,
 } from './outcome-unknown.js';
 import { PromptedTerminal } from './passphrase-terminal-harness.js';
+import { markerGate } from '../src/integration/login-passphrase.js';
 import { matching } from '../../../tests/matchers.js';
 
 const requestId = `ccr_${'a'.repeat(32)}`;
@@ -111,6 +112,8 @@ const terminalAnswering = (...answers: readonly string[]): ConnectionsInput => (
   stdin: new PromptedTerminal(answers, 'end'),
   stdinIsTTY: true,
   readFileDescriptor: () => Buffer.alloc(0),
+  env: {},
+  markerGate: markerGate(),
 });
 
 const run = async (
@@ -158,6 +161,7 @@ const world = (respond: (operationId: string, input: unknown) => unknown) => {
 
 const createdRequest = (assignment: unknown) => ({
   kind: 'accepted',
+  sameTerms: null,
   request: {
     id: requestId,
     state: 'pending',
@@ -186,8 +190,18 @@ const decisionBegun = {
   },
 };
 
-const requestWorld = (assignment: unknown, decision: unknown = { kind: 'decided' }) =>
+const previewed = (sameTerms: unknown = null) => ({ kind: 'previewed', sameTerms });
+
+const createAnswering = (created: unknown) =>
+  world((operationId) => (operationId === SAME_TERMS_OPERATION ? previewed() : created));
+
+const requestWorld = (
+  assignment: unknown,
+  decision: unknown = { kind: 'decided' },
+  sameTerms: unknown = null,
+) =>
   world((operationId) => {
+    if (operationId === SAME_TERMS_OPERATION) return previewed(sameTerms);
     if (operationId === 'authority.control-change.create') return createdRequest(assignment);
     if (operationId === 'authority.decision.begin') return decisionBegun;
     if (operationId === 'authority.decision.accept') return decision;
@@ -210,11 +224,12 @@ describe('stendar standing-authorizations request', () => {
 
     expect(result.exitCode).toBe(0);
     expect(requested.calls.map((call) => call.operationId)).toEqual([
+      SAME_TERMS_OPERATION,
       'authority.control-change.create',
       'authority.decision.begin',
       'authority.decision.accept',
     ]);
-    const [create, , decide] = requested.calls;
+    const [, create, , decide] = requested.calls;
     expect(create?.input).toEqual({
       idempotencyKey: matching.stringMatching(/^standing-authorization-[0-9a-f]{32}$/u),
       callerRequestId: matching.stringMatching(/^cli-[0-9a-f]{32}$/u),
@@ -247,6 +262,7 @@ describe('stendar standing-authorizations request', () => {
 
     expect(result.exitCode).toBe(0);
     expect(pending.calls.map((call) => call.operationId)).toEqual([
+      SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
     expect(JSON.parse(result.stdout)).toEqual({
@@ -269,6 +285,7 @@ describe('stendar standing-authorizations request', () => {
 
     expect(result.exitCode).toBe(0);
     expect(pending.calls.map((call) => call.operationId)).toEqual([
+      SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
     expect(JSON.parse(result.stdout)).toEqual({
@@ -281,7 +298,7 @@ describe('stendar standing-authorizations request', () => {
   });
 
   it('prints a refused create result and exits 2 without beginning a decision', async () => {
-    const refused = world(() => ({ kind: 'rejected', reason: 'invalid-request' }));
+    const refused = createAnswering({ kind: 'rejected', reason: 'invalid-request' });
     const path = documentFile(JSON.stringify(grantDocument));
 
     const result = await run(
@@ -291,6 +308,7 @@ describe('stendar standing-authorizations request', () => {
 
     expect(result.exitCode).toBe(2);
     expect(refused.calls.map((call) => call.operationId)).toEqual([
+      SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
     expect(JSON.parse(result.stdout)).toEqual(
@@ -319,13 +337,14 @@ describe('stendar standing-authorizations request', () => {
       { kind: 'rejected', reason: 'invalid-request', clientSecret: 'leaked' },
     ],
   ])('exits 3 as a malformed runtime response for %s', async (_case, created) => {
-    const broken = world(() => created);
+    const broken = createAnswering(created);
     const path = documentFile(JSON.stringify(grantDocument));
 
     const result = await run(['standing-authorizations', 'request', '--file', path], broken.client);
 
     expect(result.exitCode).toBe(3);
     expect(broken.calls.map((call) => call.operationId)).toEqual([
+      SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
     expect(JSON.parse(result.stdout)).toEqual(
@@ -476,14 +495,17 @@ describe('stendar standing-authorizations request document file', () => {
     expect(Buffer.byteLength(contents)).toBe(16_384);
     expect(result.exitCode).toBe(0);
     const document: unknown = JSON.parse(contents);
-    expect(requested.calls[0]?.input).toMatchObject({
+    expect(createCall(requested.calls)?.input).toMatchObject({
       proposal: { kind: 'create_standing_authorization', document },
     });
   });
 });
 
+const createCall = (calls: readonly InvokeCall[]): InvokeCall | undefined =>
+  calls.find((call) => call.operationId === 'authority.control-change.create');
+
 const createdDocument = (calls: readonly InvokeCall[]): Record<string, unknown> | undefined =>
-  record(record(record(calls[0]?.input)?.proposal)?.document);
+  record(record(record(createCall(calls)?.input)?.proposal)?.document);
 
 describe('stendar standing-authorizations request permission interrupt', () => {
   it('lists every limit, the expiry with its zone, and who can use the grant before it creates the request', async () => {
@@ -616,7 +638,7 @@ describe('stendar standing-authorizations request permission interrupt', () => {
       );
 
       expect(refusal.exitCode).toBe(2);
-      expect(refused.calls).toEqual([]);
+      expect(refused.calls.map((call) => call.operationId)).toEqual([SAME_TERMS_OPERATION]);
       expect(refusal.stderr).toContain(
         `No terminal can confirm ${phrase}. Pass ${flag} to confirm it.`,
       );
@@ -659,8 +681,54 @@ describe('stendar standing-authorizations request permission interrupt', () => {
     expect(result.stderr).not.toContain('to allow it: ');
     expect(result.stderr).toContain('Create this standing authorization? Type yes to continue: ');
     expect(requested.calls.map((call) => call.operationId)).toEqual([
+      SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
+  });
+
+  it('names the pending request with the same terms just above the prompt and creates the request after a terminal types yes', async () => {
+    const pendingRequest = `ccr_${'d'.repeat(32)}`;
+    const requested = requestWorld(
+      null,
+      { kind: 'decided' },
+      { active: [], pending: [pendingRequest], refusesWhileActive: true },
+    );
+    const result = await run(
+      ['standing-authorizations', 'request', '--file', documentFile(JSON.stringify(grantDocument))],
+      requested.client,
+      terminalAnswering('yes'),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain(
+      `${agentShellLine}Also pending with the same terms: request "${pendingRequest}"\nStendar accepts only one of these requests while its grant stays active.\nCreate this standing authorization? Type yes to continue: `,
+    );
+    expect(requested.calls.map((call) => call.operationId)).toEqual([
+      SAME_TERMS_OPERATION,
+      'authority.control-change.create',
+    ]);
+  });
+
+  it('declines before the prompt and creates nothing when an active standing authorization already has the proposed document', async () => {
+    const requested = requestWorld(
+      null,
+      { kind: 'decided' },
+      { active: [grantId], pending: [], refusesWhileActive: true },
+    );
+    const result = await run(
+      ['standing-authorizations', 'request', '--file', documentFile(JSON.stringify(grantDocument))],
+      requested.client,
+      terminalAnswering('yes'),
+    );
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toBe(
+      `Stendar created no request. An active standing authorization already has these terms: "${grantId}". Stendar accepts no second one while it stays active.\n`,
+    );
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'same-terms-grant-active', sameTermsActive: [grantId] }),
+    );
+    expect(requested.calls.map((call) => call.operationId)).toEqual([SAME_TERMS_OPERATION]);
   });
 
   it('refuses with exit 2 and creates no request when stdin is a terminal but stderr is piped', async () => {
@@ -677,7 +745,7 @@ describe('stendar standing-authorizations request permission interrupt', () => {
     expect(result.stderr).not.toContain(
       'Create this standing authorization? Type yes to continue: ',
     );
-    expect(requested.calls).toEqual([]);
+    expect(requested.calls.map((call) => call.operationId)).toEqual([SAME_TERMS_OPERATION]);
   });
 
   it('asks a terminal to type each no-limit phrase and then yes before it creates the request', async () => {
@@ -698,6 +766,7 @@ describe('stendar standing-authorizations request permission interrupt', () => {
     expect(result.stderr).toContain('Type no rolling count limit to allow it: ');
     expect(result.stderr).toContain('Create this standing authorization? Type yes to continue: ');
     expect(requested.calls.map((call) => call.operationId)).toEqual([
+      SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
   });
@@ -716,14 +785,14 @@ describe('stendar standing-authorizations request permission interrupt', () => {
     );
 
     expect(result.exitCode).toBe(2);
-    expect(requested.calls).toEqual([]);
+    expect(requested.calls.map((call) => call.operationId)).toEqual([SAME_TERMS_OPERATION]);
     expect(JSON.parse(result.stdout)).toMatchObject(
       failureEnvelope({ kind: 'command-failed', code: 'STANDING_AUTHORIZATION_DECLINED' }),
     );
   });
 });
 
-const decideWorld = (document: unknown) =>
+const decideWorld = (document: unknown, sameTerms: unknown = null) =>
   world((operationId) => {
     if (operationId === 'authority.control-change.read') {
       return {
@@ -737,6 +806,7 @@ const decideWorld = (document: unknown) =>
           assignment: assignedTo('human-1'),
         },
         prompt: null,
+        sameTerms,
       };
     }
     if (operationId === 'authority.decision.begin') return decisionBegun;
@@ -748,6 +818,26 @@ const decideWorld = (document: unknown) =>
     }
     throw new Error(`unexpected operation ${operationId}`);
   });
+
+const routedAfterFirstRead = (sameTerms: unknown) => {
+  const assigned = decideWorld(grantDocument, sameTerms);
+  let reads = 0;
+  return world((operationId, input) => {
+    if (operationId === 'authority.routing.retry') return { kind: 'assigned' };
+    const answer = assigned.client.invoke(operationId, input);
+    if (operationId !== 'authority.control-change.read') return answer;
+    reads += 1;
+    if (reads > 1) return answer;
+    return Promise.resolve(answer).then((read) => {
+      const visible = record(read);
+      return {
+        ...visible,
+        request: { ...record(visible?.request), assignment: null },
+        sameTerms: null,
+      };
+    });
+  });
+};
 
 const decideRun = async (
   client: CuratedConnection,
@@ -811,6 +901,8 @@ describe('stendar requests decide refuses a standing authorization when no termi
         stdin: Readable.from([Buffer.from('yes\n')]),
         stdinIsTTY: false,
         readFileDescriptor: () => Buffer.alloc(0),
+        env: {},
+        markerGate: markerGate(),
       },
     ],
   ])(
@@ -926,6 +1018,7 @@ describe('stendar requests decide permission interrupt for a standing authorizat
     expect(result.stderr).toContain('Accept this standing authorization? Type yes to continue: ');
     expect(decided.calls.map((call) => call.operationId)).toEqual([
       'authority.control-change.read',
+      'authority.control-change.read',
     ]);
   });
 
@@ -945,6 +1038,7 @@ describe('stendar requests decide permission interrupt for a standing authorizat
       expect(input.stdin.destroyed).toBe(!promptShown);
       expect(decided.calls.map((call) => call.operationId)).toEqual([
         'authority.control-change.read',
+        'authority.control-change.read',
       ]);
     },
   );
@@ -959,6 +1053,7 @@ describe('stendar requests decide permission interrupt for a standing authorizat
     expect(result.stderr).toContain('Type no per-action limit to allow it: ');
     expect(result.stderr).not.toContain('Type yes to continue: ');
     expect(decided.calls.map((call) => call.operationId)).toEqual([
+      'authority.control-change.read',
       'authority.control-change.read',
     ]);
   });
@@ -1087,7 +1182,7 @@ describe('stendar requests decide permission interrupt for a standing authorizat
     );
   });
 
-  it('decides nothing when any part of the proposal changes between the read shown and the read again', async () => {
+  it('decides nothing when any part of the proposal changes between the first read and the read whose terms it shows', async () => {
     let reads = 0;
     const shown = decideWorld(grantDocument);
     const decided = world((operationId, input) => {
@@ -1272,7 +1367,7 @@ describe('stendar requests decide permission interrupt for a standing authorizat
     },
   );
 
-  it('decides nothing when the document changes between the one shown and the one read again', async () => {
+  it('decides nothing when the document changes between the first read and the read whose terms it shows', async () => {
     let reads = 0;
     const shown = decideWorld(grantDocument);
     const changed = decideWorld({ ...grantDocument, perActionNotional: { kind: 'unbounded' } });
@@ -1291,6 +1386,94 @@ describe('stendar requests decide permission interrupt for a standing authorizat
     );
     expect(decided.calls.map((call) => call.operationId)).toEqual([
       'authority.control-change.read',
+      'authority.control-change.read',
+    ]);
+  });
+
+  it('names each other pending request with the same terms just above the prompt and says only one of them can be accepted', async () => {
+    const pendingRequest = `ccr_${'d'.repeat(32)}`;
+    const decided = decideWorld(grantDocument, {
+      active: [],
+      pending: [pendingRequest],
+      refusesWhileActive: true,
+    });
+    const result = await decideRun(decided.client, { input: terminalAnswering('yes') });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain(
+      `${agentShellLine}Also pending with the same terms: request "${pendingRequest}"\nStendar accepts only one of these requests while its grant stays active.\nAccept this standing authorization? Type yes to continue: `,
+    );
+    expect(decided.calls.at(-1)?.operationId).toBe('authority.decision.accept');
+  });
+
+  it('refuses before the interrupt and decides nothing when an active standing authorization already has its terms', async () => {
+    const decided = decideWorld(grantDocument, {
+      active: [grantId],
+      pending: [],
+      refusesWhileActive: true,
+    });
+    const result = await decideRun(decided.client, { input: terminalAnswering('yes') });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toBe(
+      `The request was not accepted. An active standing authorization already has these terms: "${grantId}". Stendar accepts no second one while it stays active. Reject this request with --reject.\n`,
+    );
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({
+        kind: 'requests-decide-declined',
+        requestId,
+        sameTermsActive: [grantId],
+      }),
+    );
+    expect(decided.calls.map((call) => call.operationId)).toEqual([
+      'authority.control-change.read',
+    ]);
+  });
+
+  it('names a pending request with the same terms just above the prompt when the request is routed only after the first read', async () => {
+    const pendingRequest = `ccr_${'d'.repeat(32)}`;
+    const decided = routedAfterFirstRead({
+      active: [],
+      pending: [pendingRequest],
+      refusesWhileActive: true,
+    });
+    const result = await decideRun(decided.client, { input: terminalAnswering('yes') });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain(
+      `${agentShellLine}Also pending with the same terms: request "${pendingRequest}"\nStendar accepts only one of these requests while its grant stays active.\nAccept this standing authorization? Type yes to continue: `,
+    );
+    expect(decided.calls.map((call) => call.operationId)).toEqual([
+      'authority.control-change.read',
+      'authority.routing.retry',
+      'authority.control-change.read',
+      'authority.decision.begin',
+      'authority.decision.accept',
+    ]);
+  });
+
+  it('refuses before the interrupt and decides nothing when the read after routing first finds an active standing authorization with its terms', async () => {
+    const decided = routedAfterFirstRead({
+      active: [grantId],
+      pending: [],
+      refusesWhileActive: true,
+    });
+    const result = await decideRun(decided.client, { input: terminalAnswering('yes') });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toBe(
+      `The request was not accepted. An active standing authorization already has these terms: "${grantId}". Stendar accepts no second one while it stays active. Reject this request with --reject.\n`,
+    );
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({
+        kind: 'requests-decide-declined',
+        requestId,
+        sameTermsActive: [grantId],
+      }),
+    );
+    expect(decided.calls.map((call) => call.operationId)).toEqual([
+      'authority.control-change.read',
+      'authority.routing.retry',
       'authority.control-change.read',
     ]);
   });

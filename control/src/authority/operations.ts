@@ -70,6 +70,7 @@ import {
   ControlChangeDecisionMaterialSchema,
   ControlChangeDecisionMaterialWireSchema,
   ControlChangeProposalV2WireSchema,
+  ControlChangeSameTermsWireSchema,
   controlChangeRequestId,
   type ControlChangeRequestV2,
 } from './control-changes/index.js';
@@ -366,11 +367,12 @@ const m3RequestContract = {
   },
 };
 
-const assignedHuman = (
+const canReadDecisionPrompt = (
   principal: VerifiedPrincipalContext,
   request: ControlChangeRequestV2,
 ): boolean =>
   principal.kind === 'human-session' &&
+  (request.proposal.kind !== 'change_capability_controls' || request.state === 'pending') &&
   request.assignment !== null &&
   String(request.assignment.assignedHumanId) === String(principal.humanId);
 
@@ -453,7 +455,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
     read: {
       ...contractBase(
         'authority.control-change.read',
-        'Read a control-change request visible to the requester or assignee. The assignee prompt carries no decision challenge, so its challenge expiry is null.',
+        'Read a control-change request visible to the requester or assignee. The assignee prompt carries no decision challenge, so its challenge expiry is null. For a pending standing authorization, emergency grant or credential, the assignee also gets sameTerms: the active grants and the other pending requests with the same terms, and whether Stendar refuses to accept the request while one of those grants is active.',
         requestIdSchema,
         z.union([
           z.object({ kind: z.literal('unknown') }).strict(),
@@ -462,6 +464,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
               kind: z.literal('visible'),
               request: contract.view,
               prompt: contract.readPrompt.nullable(),
+              sameTerms: ControlChangeSameTermsWireSchema.nullable(),
             })
             .strict(),
         ]),
@@ -586,7 +589,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
     },
     accept: decisionContract(
       CONTROL_CHANGE_ACCEPT_OPERATION,
-      'Accept a control-change request as its assigned human',
+      'Accept a control-change request as its assigned human. The answer is action_stale when the request has moved on since the prompt, which includes an active grant that already has the terms of a standing authorization or emergency grant request, because Stendar accepts no second one while that grant stays active.',
       acceptInput,
       'grants',
     ),
@@ -888,7 +891,7 @@ export const routesReplaceContract = {
 export const controlChangeCreateContract = {
   ...contractBase(
     CONTROL_CHANGE_CREATE_OPERATION,
-    'Create an inert control-change request for the verified principal',
+    'Create an inert control-change request for the verified principal. When the request is assigned to the calling human, the answer also carries sameTerms: the active grants and the other pending requests with the terms of a standing authorization, emergency grant or credential request, and whether Stendar refuses to accept the request while such a grant is active. Every other caller gets sameTerms: null.',
     z
       .object({
         idempotencyKey: token,
@@ -903,6 +906,7 @@ export const controlChangeCreateContract = {
           record: DurableRecordReferenceWireSchema,
           version: RecordVersionSchema,
           request: requestViewV2Schema,
+          sameTerms: ControlChangeSameTermsWireSchema.nullable(),
         })
         .strict(),
       z
@@ -957,6 +961,29 @@ export const controlChangeCreateContract = {
     cancellationRequest: { kind: 'not-applicable' as const },
     stableInvocationRejectionCodes: invocationRejectionCodes,
   },
+};
+
+export const controlChangeSameTermsContract = {
+  ...contractBase(
+    'authority.control-change.same-terms',
+    'Report the active grants and the pending requests that already have the terms of a proposed standing authorization, emergency grant or credential, for the human session that would create the request. The answer creates nothing and writes nothing. A proposal with no grant terms, and every caller that is not a human session, get sameTerms: null.',
+    z.object({ proposal: ControlChangeCreateProposalWireSchema }).strict(),
+    z.union([
+      z.object({ kind: z.literal('invalid-request') }).strict(),
+      z
+        .object({
+          kind: z.literal('previewed'),
+          sameTerms: ControlChangeSameTermsWireSchema.nullable(),
+        })
+        .strict(),
+    ]),
+    ['operation-reference.v1'],
+  ),
+  execution: { kind: 'immediate' as const },
+  stateEffect: { kind: 'read' as const },
+  authorityEffect: { kind: 'neither' as const },
+  access: accessFor('any', 'verified', 'authority.control-change.same-terms.result', 'none'),
+  lifecycle: immediateLifecycle('observed-at'),
 };
 
 export interface AuthorityOperationDependencies {
@@ -1112,12 +1139,30 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
         }),
       );
       if (result.kind !== 'accepted') return result;
+      const caller = principal(context);
       return {
         kind: 'accepted' as const,
         record: durableReference(result.request.id),
         version: versionEnvelope(result.request.recordVersion),
         request: requestViewV2(result.request),
+        sameTerms:
+          caller.kind !== 'unverified' && canReadDecisionPrompt(caller, result.request)
+            ? await Effect.runPromise(
+                dependencies.controlChanges.sameTerms(context, result.request.id),
+              )
+            : null,
       };
+    },
+  });
+
+  const sameTermsPreview = defineOperation({
+    contract: controlChangeSameTermsContract,
+    handler: async (input, context) => {
+      const caller = principal(context);
+      if (caller.kind !== 'human-session') return { kind: 'previewed' as const, sameTerms: null };
+      return Effect.runPromise(
+        dependencies.controlChanges.sameTermsForProposal(context, input.proposal),
+      );
     },
   });
 
@@ -1145,14 +1190,19 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
         const view = contract.render(result.request);
         if (view === undefined) return { kind: 'unknown' as const };
         const caller = principal(context);
-        const prompt =
-          caller.kind !== 'unverified' && assignedHuman(caller, result.request)
-            ? contract.renderReadPrompt(controlChangeReadPrompt(result.request))
-            : null;
+        const assignee =
+          caller.kind !== 'unverified' && canReadDecisionPrompt(caller, result.request);
         return {
           kind: 'visible' as const,
           request: view,
-          prompt,
+          prompt: assignee
+            ? contract.renderReadPrompt(controlChangeReadPrompt(result.request))
+            : null,
+          sameTerms: assignee
+            ? await Effect.runPromise(
+                dependencies.controlChanges.sameTerms(context, input.requestId),
+              )
+            : null,
         };
       },
     });
@@ -1600,6 +1650,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
   return {
     operations: [
       create,
+      sameTermsPreview,
       read,
       list,
       withdraw,

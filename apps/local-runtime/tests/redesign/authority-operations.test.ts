@@ -24,6 +24,7 @@ import {
   type AuthorityPersistenceAccess,
 } from '@stendar/control/authority/assembly';
 import {
+  CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
@@ -75,13 +76,18 @@ import {
   type SessionProof,
 } from '@stendar/control/identity/sessions/assembly';
 import { acquireAuthenticationAdmissionController } from '@stendar/control/identity/throttle/assembly';
-import { monotonicEpoch, type PassphraseDerivationResource } from '@stendar/control/resources';
+import {
+  monotonicEpoch,
+  type PassphraseDerivationResource,
+  type TrustedClockResource,
+} from '@stendar/control/resources';
 import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
 import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
+import { noActiveGrants } from './control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -285,6 +291,9 @@ const withOperations = async <A>(
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('authority-ops-epoch')),
     monotonicNow: () => Effect.succeed(monotonic),
     wallClockNow: () => Effect.succeed(wall),
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () =>
       Effect.succeed({
         wallClockMilliseconds: wall,
@@ -293,8 +302,7 @@ const withOperations = async <A>(
         status,
         lastTrustedWallClockMilliseconds: wall,
       }),
-    writeCheckpoint: () => Effect.void,
-  };
+  } satisfies TrustedClockResource;
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) =>
       Effect.succeed({
@@ -332,6 +340,7 @@ const withOperations = async <A>(
                 ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
                 ...AUDIT_PERSISTENCE_DEFINITIONS,
                 ...CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
+                ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
               ]) {
                 resource.writeTransaction(context).execute(definition.createStatement);
               }
@@ -430,6 +439,7 @@ const withOperations = async <A>(
           appendAuditRecord(context, { persistence, record });
         };
         const controlChanges = createControlChangeOwner({
+          activeGrants: noActiveGrants,
           resource,
           access,
           clock,
@@ -441,6 +451,7 @@ const withOperations = async <A>(
           scopes: ['books.read', 'books.write'],
         });
         const decisions = createDecisionOwner({
+          activeGrants: noActiveGrants,
           resource,
           sessions,
           access,
@@ -1078,6 +1089,34 @@ describe('authority operations', () => {
       expect(requester.requests).toEqual([matching.objectContaining({ id: request.id })]);
       expect(assignee.requests).toEqual([matching.objectContaining({ id: request.id })]);
       expect(stranger.requests).toEqual([]);
+    });
+  });
+
+  it('answers the same-terms preview to any human session, naming a pending request with those terms only to a human who can open it', async () => {
+    await withOperations(async (harness) => {
+      const { request } = await createdRequest(harness, 'idem-preview');
+
+      const assignee = normalized(
+        await invoke(harness, harness.human, 'authority.control-change.same-terms', {
+          proposal: issueProposal,
+        }),
+      );
+      const stranger = normalized(
+        await invoke(harness, otherHuman, 'authority.control-change.same-terms', {
+          proposal: issueProposal,
+        }),
+      );
+
+      expect({ assignee, stranger }).toStrictEqual({
+        assignee: {
+          kind: 'previewed',
+          sameTerms: { active: [], pending: [request.id], refusesWhileActive: false },
+        },
+        stranger: {
+          kind: 'previewed',
+          sameTerms: { active: [], pending: [], refusesWhileActive: false },
+        },
+      });
     });
   });
 

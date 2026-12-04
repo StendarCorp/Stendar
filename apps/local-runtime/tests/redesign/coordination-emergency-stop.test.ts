@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Effect } from 'effect';
+import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ActionClaim, ActionCoverage, PlanDraft } from '@stendar/control/actions';
 import {
@@ -11,6 +12,7 @@ import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly
 import { controlChangeRequestId } from '@stendar/control/authority/control-changes';
 import {
   applyAcceptedEmergencyAuthority,
+  listActiveRestrictions,
   resumeScope,
 } from '@stendar/control/authority/emergency/assembly';
 import type { EmergencyScope } from '@stendar/control/authority/emergency';
@@ -56,6 +58,7 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from './coordination-financial-harness.js';
+import { propertyRunParameters } from '../../../../control/tests/support/property-runs.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
@@ -366,13 +369,8 @@ const grantHumanResume = (harness: FinancialHarness, scope: EmergencyScope) =>
     }),
   );
 
-const resume = async (
-  harness: FinancialHarness,
-  scope: EmergencyScope,
-  idempotencyKey: string,
-): Promise<void> => {
-  await grantHumanResume(harness, scope);
-  const result = await harness.write((context) =>
+const resumeAnswer = (harness: FinancialHarness, scope: EmergencyScope, idempotencyKey: string) =>
+  harness.write((context) =>
     resumeScope(context, {
       access: harness.access,
       principal: { principalKind: 'human', principalId: enrolledHuman },
@@ -387,6 +385,14 @@ const resume = async (
       appendAudit: () => undefined,
     }),
   );
+
+const resume = async (
+  harness: FinancialHarness,
+  scope: EmergencyScope,
+  idempotencyKey: string,
+): Promise<void> => {
+  await grantHumanResume(harness, scope);
+  const result = await resumeAnswer(harness, scope, idempotencyKey);
   if (result.kind !== 'resumed') throw new Error(`expected a resume ${result.kind}`);
 };
 
@@ -1058,4 +1064,125 @@ describe('emergency stop transition', () => {
       expect(await durableState(harness)).toStrictEqual(before);
     });
   });
+});
+
+type ReplayChange = 'stop' | 'resume';
+type ReplayAnswer = 'stopped' | 'resumed' | 'not_stopped' | 'rejected' | 'idempotency_conflict';
+
+interface ReplayModel {
+  readonly events: Map<string, ReplayChange[]>;
+  readonly lastResume: Map<string, number>;
+  readonly stopKeys: Map<string, string>;
+  readonly resumeKeys: Map<string, string>;
+}
+
+const emptyReplayModel = (): ReplayModel => ({
+  events: new Map(),
+  lastResume: new Map(),
+  stopKeys: new Map(),
+  resumeKeys: new Map(),
+});
+
+const modelStopped = (model: ReplayModel, scope: string): boolean =>
+  model.events.get(scope)?.at(-1) === 'stop';
+
+const modelRecord = (model: ReplayModel, scope: string, change: ReplayChange): void => {
+  const events = model.events.get(scope) ?? [];
+  events.push(change);
+  model.events.set(scope, events);
+};
+
+const modelCall = (
+  model: ReplayModel,
+  call: { readonly change: ReplayChange; readonly scope: string; readonly key: string },
+): { readonly answer: ReplayAnswer; readonly writes: boolean } => {
+  const { change, scope, key } = call;
+  if (change === 'stop') {
+    const resumed = model.lastResume.get(scope);
+    const bound = resumed === undefined ? key : `${key} after resume ${String(resumed)}`;
+    const boundScope = model.stopKeys.get(bound);
+    if (boundScope !== undefined) {
+      return { answer: boundScope === scope ? 'stopped' : 'rejected', writes: false };
+    }
+    model.stopKeys.set(bound, scope);
+    modelRecord(model, scope, 'stop');
+    return { answer: 'stopped', writes: true };
+  }
+  const boundScope = model.resumeKeys.get(key);
+  if (boundScope !== undefined) {
+    return {
+      answer:
+        boundScope === scope && !modelStopped(model, scope) ? 'resumed' : 'idempotency_conflict',
+      writes: false,
+    };
+  }
+  if (!modelStopped(model, scope)) return { answer: 'not_stopped', writes: false };
+  modelRecord(model, scope, 'resume');
+  model.resumeKeys.set(key, scope);
+  model.lastResume.set(scope, model.resumeKeys.size);
+  return { answer: 'resumed', writes: true };
+};
+
+describe('emergency stop and resume replays', () => {
+  it('answers every stop and resume as a reference model that replays a reused resume key while its scope is not stopped now does, holds the stops the model holds, and writes only when the model records an event, over any order of stops and resumes with fresh and reused keys', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await grantHumanStop(harness, globalScope);
+      await grantHumanResume(harness, globalScope);
+      let run = 0;
+      const call = fc.record({
+        change: fc.constantFrom<ReplayChange>('stop', 'resume'),
+        binding: fc.constantFrom('a', 'b'),
+        key: fc.constantFrom('k0', 'k1'),
+      });
+      await fc.assert(
+        fc.asyncProperty(
+          fc.array(call, { minLength: 1, maxLength: 10, size: 'max' }),
+          async (calls) => {
+            run += 1;
+            const model = emptyReplayModel();
+            const bindingIds = ['a', 'b'].map((binding) => `run-${run}-binding-${binding}`);
+            for (const { change, binding, key } of calls) {
+              const bindingId = `run-${run}-binding-${binding}`;
+              const scope: EmergencyScope = { kind: 'connector', bindingId };
+              const idempotencyKey = `run-${run}-${key}`;
+              const before = await restrictionRows(harness);
+              const answer =
+                change === 'stop'
+                  ? (await stop(harness, stopInput(human, scope, idempotencyKey))).kind
+                  : (await resumeAnswer(harness, scope, idempotencyKey)).kind;
+              const expected = modelCall(model, { change, scope: bindingId, key: idempotencyKey });
+              const stopped = (
+                await harness.write((context) =>
+                  listActiveRestrictions(context, { access: harness.access }),
+                )
+              ).flatMap((restriction) =>
+                restriction.scope.kind === 'connector' ? [restriction.scope.bindingId] : [],
+              );
+
+              expect(answer).toBe(expected.answer);
+              expect((await restrictionRows(harness)).length - before.length).toBe(
+                expected.writes ? 1 : 0,
+              );
+              expect(bindingIds.filter((id) => stopped.includes(id))).toStrictEqual(
+                bindingIds.filter((id) => modelStopped(model, id)),
+              );
+            }
+          },
+        ),
+        {
+          ...propertyRunParameters(process.env.STENDAR_PROPERTY_SEED, { seeded: 60, random: 300 }),
+          examples: [
+            [
+              [
+                { change: 'stop', binding: 'a', key: 'k0' },
+                { change: 'resume', binding: 'a', key: 'k1' },
+                { change: 'stop', binding: 'a', key: 'k0' },
+                { change: 'resume', binding: 'a', key: 'k1' },
+              ],
+            ],
+          ],
+        },
+      );
+    });
+  }, 120_000);
 });

@@ -26,6 +26,7 @@ import {
   writeDaemonRunRecord,
 } from '@stendar/client-protocol/installation';
 import cliPackage from '../package.json' with { type: 'json' };
+import { NO_OFF_HOST_APPROVAL_ROUTE_NOTICE } from '@stendar/control/authority/proposals';
 import {
   setupReleaseRecordPath,
   setupReleaseRecordText,
@@ -48,7 +49,6 @@ import { LocalWorkFailed } from '../src/integration/local-work.js';
 import { HeldProcessLock } from '../src/integration/process-lock.js';
 import {
   executeSystemSetup,
-  offHostRouteNotice,
   prepareSetupUnlock,
   systemSetupFinishedMessage,
   unlockKeyOf,
@@ -1322,7 +1322,7 @@ describe('the message a finished system setup prints', () => {
       expect(message.startsWith('Stendar now runs as the stendar.service system service.')).toBe(
         true,
       );
-      expect(message.endsWith(`\n${offHostRouteNotice}\n`)).toBe(true);
+      expect(message.endsWith(`\n${NO_OFF_HOST_APPROVAL_ROUTE_NOTICE}\n`)).toBe(true);
       expect(message.split('No off-host approval route')).toHaveLength(2);
     },
   );

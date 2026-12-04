@@ -5,52 +5,52 @@ sidebar:
   order: 6
 ---
 
-On a headless Linux server where you have root, such as a VPS, Stendar runs as a systemd service under its own `stendar` account. Each agent runs as its own OS account, and that account cannot read Stendar's files. You approve trades away from the server: on a card in an app you watch on your own computer, which reaches the server over SSH, or in Telegram. This guide walks through that setup and says what it protects. [Installation](/getting-started/installation/#a-headless-linux-server) lists every path the system service writes, with its owner and mode.
+Use this setup on a Linux server you manage over SSH, such as a virtual private server. Stendar runs as a systemd service under its own `stendar` account. Give each agent a separate, unprivileged account to keep Stendar's files out of its reach.
 
-The system service needs linux-x64 with glibc and systemd 251 or later, as on Ubuntu 24.04 and Debian 13. It refuses WSL.
+You need root or `sudo` access on a Linux x64 server with glibc and systemd 251 or later, such as Ubuntu 24.04 or Debian 13. The system service requires native Linux. [Installation](/getting-started/installation/#a-headless-linux-server) lists the files the service creates.
 
-## Start with the exchange key
+You can decide from the server's terminal over SSH. For approvals away from the terminal, set up [an approval card](#approve-from-a-computer-you-watch-over-ssh), [Telegram](#approve-for-unattended-agents-with-telegram), or [a paired phone](/guides/paired-phones/).
 
-The hosting company can read everything on the server, as [Who can read what](#who-can-read-what) explains, so the exchange key is what bounds your loss. Connect a Coinbase key that can view and trade but not transfer, restricted to a portfolio of its own that holds only what you are willing to lose. [Start with a portfolio for Stendar](/guides/coinbase/#start-with-a-portfolio-for-stendar) says how, and [How approvals work](/guides/financial-controls/#how-approvals-work) says what each approval route protects against.
+## Start with the Coinbase key
 
-A server keeps a fixed address, so also restrict the key to it. Coinbase's [Best Practices: API Security](https://docs.cdp.coinbase.com/get-started/authentication/security-best-practices) page says a secret API key can be limited to IPv4 or IPv6 addresses and CIDR ranges, under the key's API restrictions, so that Coinbase honors its requests only from those addresses. Stendar sends the key's requests from the daemon on the server, so add the server's public outbound address. A thief who copies the key off the server then cannot use it from another address.
+[Create a dedicated Coinbase portfolio and API key](/guides/coinbase/#start-with-a-portfolio-for-stendar) before setup. Give the key view and trade permissions, with transfer permission off. Fund the portfolio with only what you are willing to lose. The hosting company can read the server's files and memory, so the permissions and portfolio that Coinbase enforces matter even with separate accounts for your agents.
+
+If your server has fixed public outbound IP addresses, add them to the key's [Coinbase IP allowlist](https://docs.cdp.coinbase.com/get-started/authentication/security-best-practices#ip-allowlist-configuration). Use the addresses Coinbase sees for requests from the server running Stendar. Coinbase accepts IPv4, IPv6, and CIDR ranges.
 
 ## Who can read what
 
-| Who                                            | What it can read                                                                                                                                                                                                                                                                                                                                                                                        |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| An agent's account                             | Its own credential file, and what Stendar's tools return to it. Nothing under `/etc/stendar` or `/var/lib/stendar`.                                                                                                                                                                                                                                                                                     |
-| You, root, and any account that can use `sudo` | Everything Stendar holds.                                                                                                                                                                                                                                                                                                                                                                               |
-| The hosting company                            | Everything Stendar holds, while the server runs: its memory, its disk, its console, and any virtual TPM it provides. Neither unlock source protects against it.                                                                                                                                                                                                                                         |
-| A copy of the disk, such as a backup           | With unattended start and no TPM2, everything, because the copy holds the host key that seals the unlock key. With unattended start and a TPM2, it depends on whether the provider's virtual TPM state travels with the copy. With a passphrase at each start, the copy holds the secret file, which it cannot open without your unlock passphrase, and the database, which the alpha does not encrypt. |
+| Who                                            | What it can read                                                                                                                                                                                                                                                                                                                                                                                       |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| An agent's account                             | Its own credential file, and what Stendar's tools return to it. Nothing under `/etc/stendar` or `/var/lib/stendar`.                                                                                                                                                                                                                                                                                    |
+| You, root, and any account that can use `sudo` | Everything Stendar holds.                                                                                                                                                                                                                                                                                                                                                                              |
+| The hosting company                            | Everything Stendar holds, while the server runs: its memory, its disk, its console, and any virtual TPM it provides. Neither unlock source protects against it.                                                                                                                                                                                                                                        |
+| A copy of the disk, such as a backup           | With unattended start and no TPM2, everything, because the copy holds the host key that seals the unlock key. With unattended start and a TPM2, it depends on whether the provider's virtual TPM state travels with the copy. With a passphrase at each start, the copy holds the secret file, which it cannot open without your unlock passphrase, and the database, which the beta does not encrypt. |
 
 So on a VPS, you trust the hosting company with the exchange key and the Telegram bot token. A trade-only key on a portfolio of its own is what limits that trust.
 
 ## Install and set up
 
-Unpack the release, then run:
+[Download and verify the Linux x64 tarball](/getting-started/#1-check-the-tarball), then unpack it on the server. From the directory that contains the unpacked release, run these commands with the version in your filename.
 
 ```sh
 sudo ./stendar-<version>/bin/stendar install --system
 sudo stendar setup --system
 ```
 
-Install creates the `stendar` account and the `stendar-clients` group, and enables nothing. Setup runs the setup ceremony at your terminal, then enables and starts `stendar.service`, so it starts at every boot.
+Install creates the `stendar` account and the `stendar-clients` group. Setup enrolls you at the terminal, then enables and starts `stendar.service`. The service starts at every boot.
 
 Setup holds the system service lock from before it checks the unlock key until the service starts. While setup runs, `sudo stendar install --system`, `sudo stendar uninstall --system`, `sudo stendar daemon start` and `sudo stendar daemon unlock` refuse with `in-progress`, and setup refuses the same way while one of them runs. Each of them refuses with `lock-unavailable` when it cannot read the lock file `/opt/stendar/.install.lock`, for example because the file is damaged, and names that file. When a command cannot release that lock when it ends, it still finishes and warns, naming the file and the commands that refuse while it is there.
 
 Before it enables the service, setup stops the daemon that ran the ceremony. When that daemon still runs 10 seconds after setup asks it to stop, or setup cannot tell whether it stopped, setup leaves the service off, names the process or file in the way, and says what to do before you run `sudo stendar setup --system` again.
 
-Setup asks how the service unlocks custody after a restart. It preselects unattended start, and `--unlock-source unattended` or `--unlock-source passphrase` answers without the question. Choose once: setup cannot change the unlock source of existing custody.
+Setup asks how the service opens its encrypted secrets after a restart. It preselects unattended start. Use `--unlock-source unattended` or `--unlock-source passphrase` to select a mode in the command. This choice stays fixed for the existing encrypted secret store. Each source has a cost:
 
-Setup refuses, before it asks, when `/etc/credstore.encrypted/stendar.unlock-key` exists and no `/etc/stendar/custody.json` claims it, because that key may be the only one that opens custody whose record moved or was lost. It names the key and leaves it in place. Restore the custody record, or move the key aside as [Move to a new build](#move-to-a-new-build) does, then run setup again. Setup writes a new key only where no key is. When a key appears there while setup seals its own, setup refuses the same way. When setup sealed a new key and ends before any custody uses it, setup removes that key again, unless the file there is no longer the one it sealed.
-
-| Unlock source            | What you get                                                                                                      | What it costs                                                                                                                                                                                                      |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Unattended start         | Stendar comes back by itself after a reboot by the provider, a crash or `systemctl restart`, with nobody present. | `systemd-creds` seals the unlock key on the server. Root can unseal it. Without a TPM2, anyone with a copy of the disk can too. `sudo stendar doctor` shows `unattended_tpm2` or `unattended_host_key`.            |
-| Passphrase at each start | The unlock secret never stays on the server.                                                                      | After every restart, including a crash or a reboot by the provider, the service waits locked. Nothing runs and nothing is sent until you run `sudo stendar daemon unlock` over SSH and type the unlock passphrase. |
+- **Unattended start.** Stendar comes back by itself after a reboot by the provider, a crash or `systemctl restart`, with nobody present. In exchange, `systemd-creds` seals the unlock key on the server. Root can unseal it. Without a TPM2, anyone with a copy of the disk can too. `sudo stendar doctor` shows `unattended_tpm2` or `unattended_host_key`.
+- **Passphrase at each start.** The unlock secret never stays on the server. In exchange, after every restart, including a crash or a reboot by the provider, the service waits locked. Nothing runs and nothing is sent until you run `sudo stendar daemon unlock` over SSH and type the unlock passphrase.
 
 Against an agent, the two sources are equal, because an agent's account can read neither the sealed key nor the secret file. The passphrase source keeps the unlock secret off the disk, so it protects against a copy of the disk. It does not protect against root, which can read the running service's memory or replace the `stendar` launcher before your next `sudo stendar daemon unlock`.
+
+Setup refuses, before it asks, when `/etc/credstore.encrypted/stendar.unlock-key` exists and no `/etc/stendar/custody.json` claims it, because that key may be the only one that opens an encrypted secret store whose record moved or was lost. It names the key and leaves it in place. Restore the custody record, or move the key aside as [Move to a new build](#move-to-a-new-build) does, then run setup again. Setup writes a new key only where no key is. When a key appears there while setup seals its own, setup refuses the same way. When setup sealed a new key and ends before the secret store uses it, setup removes that key again, unless the file there is no longer the one it sealed.
 
 Run human commands, such as `stendar proposals decide` and `stendar messaging telegram connect`, from your own account. Add it to the group once, then log in again. Doctor treats every member of the group as an agent account, so when your account is in `sudo`, `sudo stendar doctor` reports it as `agent_account_privileged`. That warning is about an agent that would run as your account.
 
@@ -58,7 +58,7 @@ Run human commands, such as `stendar proposals decide` and `stendar messaging te
 sudo usermod -aG stendar-clients <your-account>
 ```
 
-Then connect Coinbase as the [Coinbase guide](/guides/coinbase/) describes, and check the install with `sudo stendar doctor`. It reports the `system` profile, the service state, the unlock source and the agent accounts, as [Troubleshooting](/guides/troubleshooting/#install-profile) explains.
+If you chose a passphrase at each start and the service is locked, run `sudo stendar daemon unlock` first. Then [connect Coinbase](/guides/coinbase/) from your own account and check the install with `sudo stendar doctor`. Check for the `system` profile and an active service. [Troubleshooting](/guides/troubleshooting/#install-profile) explains the rest of the report.
 
 ## Give each agent its own account
 
@@ -76,9 +76,9 @@ Setup then asks whether a person watches the client and answers its approval car
 - **Watched.** An app you watch, such as Claude Code or Claude Desktop on your own computer. It gets the approval card, and your answer on the card counts as your approval. `--watched` answers without the question.
 - **Unattended.** An agent nobody watches, such as a bot or a scheduled job on the server. It never gets the card scope, so a card answer from it decides nothing. Enter, `--unattended`, and a run with no terminal all choose this.
 
-Start the MCP server as the agent's account. Never start it with `sudo -u stendar`, which would give the agent every file the service holds. The [MCP guide](/guides/mcp/#on-a-system-service) describes setup on a system service in full.
+Start the MCP server as the agent's account. Never start it with `sudo -u stendar`, which would give the agent every file the service holds. [Connect an AI client](/guides/mcp/#on-a-system-service) describes setup on a system service in full.
 
-An agent that runs on someone else's computer, such as a hosted bot, cannot start the MCP server over SSH. [Remote agents](/guides/remote-agents/) shows how to serve it the MCP tools through your own tunnel, as the agent's account.
+For a hosted agent that connects to MCP by URL, follow [Remote agents](/guides/remote-agents/). It connects through your tunnel to an MCP server that runs as the agent's Linux account.
 
 ## Approve from a computer you watch, over SSH
 
@@ -106,16 +106,16 @@ If you run the app on the server itself, in an SSH session as the agent's accoun
 
 ## Approve for unattended agents with Telegram
 
-An unattended agent gets no card. A proposal outside your standing authorizations waits for you to decide it in Telegram or in the CLI. Connect Telegram from your own account, and turn approvals on with a cap:
+An unattended agent gets no approval card. When a proposal needs your decision, decide it in the CLI or in another place to decide, such as Telegram. Connect Telegram from your own account, and turn approvals on with a cap:
 
 ```sh
 stendar messaging telegram connect
 stendar messaging telegram decisions --mode approve-and-reject --cap <usd>
 ```
 
-[Telegram decisions](/guides/telegram-decisions/) explains each step and the weakness of a tap. Telegram adds protection only while it is not signed in on the server, so keep it on your phone. `stendar proposals decide <action-id>` over SSH, at a real terminal, works for every proposal.
+[Telegram decisions](/guides/telegram-decisions/) explains each step and the weakness of a tap. Telegram adds protection only while it is not signed in on the server, so keep it on your phone. To decide a proposal that is waiting for you, run `stendar proposals decide <action-id>` in an interactive SSH session.
 
-When the server has no watched client, no Telegram channel and no paired phone that can approve, `sudo stendar mcp setup` says that a proposal outside your standing authorizations waits until it expires, and `sudo stendar setup --system` says so when it finishes. `stendar doctor` shows `no_off_host_approval_route`. Neither blocks anything. [Approval route](/guides/troubleshooting/#approval-route) says what counts as a route.
+Setup and `stendar doctor` warn when you have no place to decide away from the terminal. You can still decide from the server's terminal over SSH. A proposal that still needs your decision waits until it expires. [The doctor's approval route part](/guides/troubleshooting/#approval-route) lists what counts as a place to decide away from the terminal.
 
 ## Reboots, outages and a locked service
 
@@ -123,13 +123,13 @@ When the server has no watched client, no Telegram channel and no paired phone t
 - **Locked.** The service opens no secret, starts no channel and sends nothing. Standing authorizations do not run. Agents get `runtime_locked`, whose next step is `sudo stendar daemon unlock`.
 - **Stopped or failed.** Nothing runs, and agents get `runtime_unreachable`. `sudo stendar doctor` shows `service_failed` or `service_inactive`, and `sudo stendar daemon start` starts it again. The daemon log is `/var/lib/stendar/daemon-stderr.log`.
 - **Telegram unreachable.** Proposals keep waiting, and a plan whose expiry passes fails closed. `stendar messaging status` and doctor show the time since the last successful poll. [Sleep and restart](/guides/telegram-decisions/#sleep-and-restart) says when earlier buttons stop working.
-- **The SSH connection drops before you answer a card.** The card decides nothing, and the proposal keeps waiting for another route.
+- **The SSH connection drops before you answer a card.** The card decides nothing, and the proposal keeps waiting for you to decide in another place.
 
 Stopping never waits for an approval. Obtain the authority to stop once, right after setup, with `stendar emergency authority --capability stop --scope global`, so that `stendar emergency stop --scope global` works from the CLI over SSH when you need it. [Emergency stop and resume](/guides/financial-controls/#emergency-stop-and-resume) lists the commands. `stendar credential revoke <credential-id>` cuts off one agent.
 
 ## Move to a new build
 
-`sudo stendar install --system` refuses to install a newer or an older build over the installed one. It also refuses to install over the kept data in `/var/lib/stendar` and `/etc/stendar` that another build set up, with the refusals that [A headless Linux server](/getting-started/installation/#a-headless-linux-server) lists. A new build is a fresh install with fresh data, as [Move to a new alpha build](/getting-started/installation/#move-to-a-new-alpha-build) explains.
+`sudo stendar install --system` refuses to install a newer or an older build over the installed one. It also refuses to install over the kept data in `/var/lib/stendar` and `/etc/stendar` that another build set up, with the refusals that [A headless Linux server](/getting-started/installation/#a-headless-linux-server) lists. A new build is a fresh install with fresh data, as [Move to a new beta build](/getting-started/installation/#move-to-a-new-beta-build) explains.
 
 1. Settle or cancel any open Coinbase orders, and wait for any action you started to finish. If setup refused because systemd-creds cannot open the sealed unlock key, Stendar cannot reach that custody, so cancel open orders and check balances on Coinbase itself.
 2. Uninstall the old build. This stops and disables the service:

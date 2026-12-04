@@ -828,6 +828,7 @@ export const resumeScope = (
   if (grant === undefined) return { kind: 'forbidden' };
   const scopeKey = emergencyScopeKey(scope);
   const intentDigest = canonicalJsonSha256({ scopeKey, event: 'resume' });
+  const stoppedNow = latestEventForScope(context, access, scopeKey)?.event === 'stop';
   const existing = lookupResumeEvent(context, {
     access,
     principal,
@@ -836,11 +837,12 @@ export const resumeScope = (
   });
   if (existing !== null) {
     return existing.idempotency.intentDigest === intentDigest &&
-      existing.idempotency.operationContractDigest === idempotency.operationContractDigest
+      existing.idempotency.operationContractDigest === idempotency.operationContractDigest &&
+      !stoppedNow
       ? { kind: 'resumed', restriction: existing }
       : { kind: 'idempotency_conflict' };
   }
-  if (latestEventForScope(context, access, scopeKey)?.event !== 'stop') {
+  if (!stoppedNow) {
     return { kind: 'not_stopped' };
   }
   const restriction: EmergencyResumeEvent = {
@@ -952,6 +954,24 @@ export const activeRestrictionsForAction = (
     restrictionAppliesTo(restriction.scope, subject),
   );
 };
+
+export const activeEmergencyGrantsWithTerms = (
+  context: TransactionContext,
+  input: {
+    readonly access: EmergencyPersistenceAccess;
+    readonly holderHumanId: string;
+    readonly capability: EmergencyCapability;
+    readonly scope: EmergencyScope;
+    readonly limit: number;
+  },
+): readonly EmergencyGrantId[] =>
+  input.access
+    .queryRows(
+      context,
+      `SELECT ${grantColumns} FROM ${grantsTable} WHERE holder_human_id = ? AND capability = ? AND scope_key = ? AND status = 'active' ORDER BY rowid LIMIT ?`,
+      [input.holderHumanId, input.capability, emergencyScopeKey(input.scope), input.limit],
+    )
+    .map((row) => grantFromRow(row).id);
 
 export const applyAcceptedEmergencyAuthority = (
   context: TransactionContext,

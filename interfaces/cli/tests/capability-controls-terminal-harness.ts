@@ -2,7 +2,8 @@ import { Command } from 'commander';
 import { Effect } from 'effect';
 import { executeCuratedCommand, type CuratedConnection } from '../src/integration/curated.js';
 import { registerCapabilityControlsCommands } from '../src/integration/curated-capability-controls.js';
-import { readCommandSecret } from '../src/integration/secret-input.js';
+import { readCommandSecret, typedAheadRuling } from '../src/integration/secret-input.js';
+import { markerGate } from '../src/integration/login-passphrase.js';
 import { holdUntilReleased } from './pty-driver.js';
 
 const kind = process.argv[2];
@@ -49,6 +50,7 @@ const daemonAnswers: Readonly<Record<string, unknown>> = {
   'authority.control-change.read': {
     kind: 'visible',
     prompt: null,
+    sameTerms: null,
     request: {
       ...pendingRequest,
       proposal: {
@@ -63,7 +65,11 @@ const daemonAnswers: Readonly<Record<string, unknown>> = {
     kind: 'controls',
     controls: [{ kind: 'controls', bindingId, document: defaultDocument, version: 0 }],
   },
-  'authority.control-change.create': { kind: 'accepted', request: pendingRequest },
+  'authority.control-change.create': {
+    kind: 'accepted',
+    sameTerms: null,
+    request: pendingRequest,
+  },
   'authority.decision.begin': {
     kind: 'begun',
     challengeId: 'challenge-1',
@@ -129,7 +135,13 @@ const runtime = {
   stderr: process.stderr,
   connect: () => connection,
   writeDescriptor: () => undefined,
-  input: { stdin, stdinIsTTY: stdin.isTTY, readFileDescriptor: () => Buffer.alloc(0) },
+  input: {
+    stdin,
+    stdinIsTTY: stdin.isTTY,
+    readFileDescriptor: () => Buffer.alloc(0),
+    env: {},
+    markerGate: markerGate(),
+  },
 };
 
 if (loginAtTerminal) {
@@ -143,6 +155,7 @@ if (loginAtTerminal) {
       prompt: 'Login passphrase: ',
       readFileDescriptor: () => Buffer.alloc(0),
       readLimit: 8192,
+      typedAhead: typedAheadRuling('keep'),
     }),
   );
   if (login.kind !== 'secret') {

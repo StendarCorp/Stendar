@@ -20,11 +20,14 @@ import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.
 const client = 'claude-code';
 const credentialName = 'claude-code';
 const cardScope = 'actions:approve-on-card';
+const statusReader = 'status-reader';
+const statusScope = 'messaging:read';
 
 const artifacts = {
   setup: 'mcp-setup-01-claude-code.json',
   session: 'mcp-setup-02-session.json',
   stderr: 'mcp-setup-03-stderr.log',
+  statusReads: 'mcp-setup-04-agent-status-reads.json',
 } as const;
 
 export const mcpSetupInvariants = [
@@ -32,6 +35,7 @@ export const mcpSetupInvariants = [
   'mcp-setup-printed-command-reaches-daemon',
   'mcp-setup-no-credential-secret',
   'mcp-setup-watched-card-scope',
+  'mcp-setup-agent-reads-status-only',
 ] as const;
 
 const setupResultSchema = z.object({
@@ -87,6 +91,16 @@ export const printedLinuxLaunch = (stdout: string): PrintedLaunch | undefined =>
     : undefined;
 };
 
+type CommandOutcome = Pick<ProductCommandResult, 'status' | 'stdout' | 'stderr'>;
+
+export interface AgentStatusReads {
+  readonly unscopedStatus: CommandOutcome;
+  readonly scopedSetup: CommandOutcome;
+  readonly relayStatus: CommandOutcome;
+  readonly messagingStatus: CommandOutcome;
+  readonly relayDisable: CommandOutcome;
+}
+
 export interface McpSetupObservation {
   readonly setup: Pick<ProductCommandResult, 'status' | 'stdout' | 'stderr'>;
   readonly expectedCredentialFile: string;
@@ -101,6 +115,7 @@ export interface McpSetupObservation {
         readonly secret: string;
       };
   readonly firstCall: McpToolCallEvidence | undefined;
+  readonly statusReads: AgentStatusReads;
   readonly printed: readonly string[];
 }
 
@@ -171,11 +186,60 @@ const attendanceFailures = (observed: McpSetupObservation): string[] => {
       ];
 };
 
+const kindSchema = z.object({ kind: z.string() });
+
+const printedKind = (stdout: string): string | typeof unparsed => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return unparsed;
+  }
+  const result = kindSchema.safeParse(parsed);
+  return result.success ? result.data.kind : unparsed;
+};
+
+const statusReadFailures = (reads: AgentStatusReads): string[] => {
+  const failures: string[] = [];
+  if (
+    reads.unscopedStatus.status !== 2 ||
+    !reads.unscopedStatus.stdout.includes(`lacks the scope ${statusScope}`)
+  ) {
+    failures.push(
+      `relay status --credential ${credentialName} did not refuse a credential without ${statusScope}`,
+    );
+  }
+  if (reads.scopedSetup.status !== 0) {
+    failures.push(
+      `stendar mcp setup --scope ${statusScope} exited ${reads.scopedSetup.status ?? 'null'}`,
+    );
+  }
+  if (reads.relayStatus.status !== 0 || printedKind(reads.relayStatus.stdout) !== 'status') {
+    failures.push(`relay status --credential ${statusReader} did not print the relay status`);
+  }
+  if (
+    reads.messagingStatus.status !== 0 ||
+    printedKind(reads.messagingStatus.stdout) !== 'channels'
+  ) {
+    failures.push(`messaging status --credential ${statusReader} did not print the channels`);
+  }
+  if (
+    reads.relayDisable.status === 0 ||
+    !`${reads.relayDisable.stdout}${reads.relayDisable.stderr}`.includes('unknown option')
+  ) {
+    failures.push(
+      `relay disable --credential ${statusReader} was not refused as an unknown option`,
+    );
+  }
+  return failures;
+};
+
 export const mcpSetupResults = (observed: McpSetupObservation): readonly InvariantResult[] => [
   verdict('mcp-setup-owner-only-credential-file', fileFailures(observed)),
   verdict('mcp-setup-printed-command-reaches-daemon', launchFailures(observed)),
   verdict('mcp-setup-no-credential-secret', secretFailures(observed)),
   verdict('mcp-setup-watched-card-scope', attendanceFailures(observed)),
+  verdict('mcp-setup-agent-reads-status-only', statusReadFailures(observed.statusReads)),
 ];
 
 const notReached = (detail: string): readonly InvariantResult[] =>
@@ -242,6 +306,51 @@ const mutation = async (context: ScenarioContext): Promise<readonly InvariantRes
           stderrPath: join(context.evidenceRoot, artifacts.stderr),
           signal: context.signal,
         });
+  const run = (args: readonly string[], input?: string) =>
+    context.runProductWithInput({
+      command: context.cli.command,
+      args: [...context.cli.args, ...args],
+      environment: { ...bindings, HOME: home },
+      ...(input === undefined ? {} : { input }),
+    });
+  const unscopedStatus = await run(['relay', 'status', '--credential', credentialName]);
+  const scopedSetup = await run(
+    ['mcp', 'setup', client, '--name', statusReader, '--scope', statusScope, '--automation'],
+    `${context.passphrase}\n`,
+  );
+  const readerFile = observedCredentialFile(
+    join(context.scratchRoot, 'config', 'agent-credentials', `${statusReader}.credential`),
+  );
+  if (readerFile.kind === 'present') context.rememberSecret(readerFile.secret);
+  const statusReads: AgentStatusReads = {
+    unscopedStatus,
+    scopedSetup,
+    relayStatus: await run(['relay', 'status', '--credential', statusReader]),
+    messagingStatus: await run(['messaging', 'status', '--credential', statusReader]),
+    relayDisable: await run(['relay', 'disable', '--credential', statusReader]),
+  };
+  const statusOutputs = [
+    statusReads.unscopedStatus,
+    statusReads.scopedSetup,
+    statusReads.relayStatus,
+    statusReads.messagingStatus,
+    statusReads.relayDisable,
+  ].flatMap((result) => [result.stdout, result.stderr]);
+  const outcome = (result: CommandOutcome): CommandOutcome => ({
+    status: result.status,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  });
+  context.writeEvidence(
+    artifacts.statusReads,
+    JSON.stringify({
+      unscopedStatus: outcome(statusReads.unscopedStatus),
+      scopedSetup: outcome(statusReads.scopedSetup),
+      relayStatus: outcome(statusReads.relayStatus),
+      messagingStatus: outcome(statusReads.messagingStatus),
+      relayDisable: outcome(statusReads.relayDisable),
+    }),
+  );
   const evidence = [artifacts.session, artifacts.stderr]
     .map((name) => join(context.evidenceRoot, name))
     .filter((path) => existsSync(path))
@@ -252,7 +361,8 @@ const mutation = async (context: ScenarioContext): Promise<readonly InvariantRes
     expectedLauncher: join(release.bin, 'stendar-mcp-stdio'),
     credentialFile,
     firstCall: session?.calls[0],
-    printed: [setup.stdout, setup.stderr, ...evidence],
+    statusReads,
+    printed: [setup.stdout, setup.stderr, ...statusOutputs, ...evidence],
   });
 };
 

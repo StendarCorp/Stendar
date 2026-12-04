@@ -72,9 +72,10 @@
     { "name": "yaml", "extensions": [".yaml", ".yml"], "names": [], "scanner": "yaml" },
     { "name": "rust", "extensions": [".rs"], "names": [], "scanner": "unsupported" },
     { "name": "toml", "extensions": [".toml"], "names": [], "scanner": "toml" },
+    { "name": "css", "extensions": [".css"], "names": [], "scanner": "css" },
     {
-      "name": "css",
-      "extensions": [".css", ".scss", ".sass", ".less"],
+      "name": "css-preprocessor",
+      "extensions": [".scss", ".sass", ".less"],
       "names": [],
       "scanner": "unsupported"
     },

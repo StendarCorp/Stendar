@@ -6,6 +6,7 @@ import {
   createAndAcceptControlChange,
   type CuratedBinder,
   type CuratedConnection,
+  type CuratedPresentation,
   type CuratedRuntime,
   descriptor,
   durableIdentity,
@@ -202,7 +203,7 @@ const report = (runtime: CuratedRuntime, value: unknown, principal?: SelfPrincip
 
 const grantAuthority = (
   command: Extract<EmergencyCommand, { readonly kind: 'emergency-authority' }>,
-  runtime: CuratedRuntime,
+  runtime: CuratedRuntime & CuratedPresentation,
   connection: CuratedConnection,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
@@ -210,6 +211,7 @@ const grantAuthority = (
     const acceptance = yield* createAndAcceptControlChange(connection, {
       proposal: { kind: 'grant_emergency_authority', capability, scope },
       keyPrefix: 'emergency-authority',
+      disclose: runtime.stderr,
     });
     return reportControlChangeAcceptance(runtime, acceptance, {
       subject: 'Emergency authority',
@@ -267,7 +269,7 @@ const configureSelfStop = (
 
 export const runEmergencyCommand = (
   command: EmergencyCommand,
-  runtime: CuratedRuntime,
+  runtime: CuratedRuntime & CuratedPresentation,
   connection: CuratedConnection,
 ): Effect.Effect<number, unknown> => {
   switch (command.kind) {

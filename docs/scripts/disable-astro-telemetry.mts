@@ -1,0 +1,1 @@
+process.env.ASTRO_TELEMETRY_DISABLED = '1';

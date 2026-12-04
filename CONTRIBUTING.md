@@ -1,6 +1,6 @@
 # Contributing
 
-Stendar moves real money, so it opens to outside contributions in small steps. This page says what is open now, where to send it, and what you agree to when you send it.
+When live trading is enabled, Stendar can submit orders using real funds. Outside contributions are open in the areas listed below.
 
 ## What is open
 
@@ -21,6 +21,11 @@ Never report a security vulnerability in an issue or a pull request. Follow [SEC
 3. Follow the product principles and repository rules in [AGENTS.md](https://github.com/StendarCorp/Stendar/blob/main/AGENTS.md), whether you write the change yourself or with a coding agent. Its "Setup and delivery" section is the maintainers' own process and does not apply to you. Commit under your own name.
 4. Fill in the pull request template, including the checks you ran and what they printed.
 5. Sign the contributor licence agreement when the bot asks.
+
+## Follow checks and the merge queue
+
+Open the **Checks** tab on your pull request to see its automated results.
+When your pull request is in the merge queue, use the merge queue link at the bottom of the **Conversation** tab to see its queue status. The queue checks the proposed merge with the latest `main`. [GitHub's guide to viewing merge queues](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/merging-a-pull-request-with-a-merge-queue#viewing-merge-queues)
 
 ## Sign the contributor licence agreement
 

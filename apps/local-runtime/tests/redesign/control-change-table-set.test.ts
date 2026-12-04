@@ -17,6 +17,7 @@ import {
   type AuthorityPersistenceAccess,
 } from '@stendar/control/authority/assembly';
 import {
+  CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_V2_TABLES,
   createControlChangeOwner,
@@ -65,6 +66,7 @@ import {
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
 import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
+import { noActiveGrants } from './control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -113,6 +115,9 @@ const withV2Tables = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('table-set-epoch')),
     monotonicNow: () => Effect.succeed(start),
     wallClockNow: () => Effect.succeed(start),
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () =>
       Effect.succeed({
         wallClockMilliseconds: start,
@@ -121,7 +126,6 @@ const withV2Tables = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
         status: 'trusted',
         lastTrustedWallClockMilliseconds: start,
       }),
-    writeCheckpoint: () => Effect.void,
   } satisfies TrustedClockResource;
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) =>
@@ -161,7 +165,10 @@ const withV2Tables = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
             ]) {
               resource.writeTransaction(context).execute(statement);
             }
-            for (const definition of CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS) {
+            for (const definition of [
+              ...CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
+              ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
+            ]) {
               resource.writeTransaction(context).execute(definition.createStatement);
             }
             resource
@@ -241,6 +248,7 @@ const withV2Tables = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
           appendAuditRecord(context, { persistence, record });
         };
         const owner = createControlChangeOwner({
+          activeGrants: noActiveGrants,
           resource,
           access,
           clock,
@@ -248,6 +256,7 @@ const withV2Tables = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
           appendAudit: append,
         });
         const decisions = createDecisionOwner({
+          activeGrants: noActiveGrants,
           resource,
           sessions,
           access,

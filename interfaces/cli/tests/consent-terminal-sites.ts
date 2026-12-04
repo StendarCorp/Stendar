@@ -14,6 +14,7 @@ const recoveryChoice = 'Create recovery codes? [create/decline] ';
 const unlockStrengthChoice = 'Use this unlock passphrase anyway? [accept/decline] ';
 const weakUnlockPassphrase = 'unlock-'.padEnd(14, 'x');
 const attendanceChoice = '[watched/unattended] (Enter for unattended) ';
+const settlementChoice = 'Settlement asset for USD markets (USD, USDC, or detect) [detect]: ';
 
 export type Size = TerminalSize;
 
@@ -28,6 +29,8 @@ export interface ConsentSiteCase {
   readonly consented: readonly string[];
   readonly shortTerminal: Size;
   readonly echoTerminal: Size;
+  readonly takesEveryAnswer?: true;
+  readonly saysTheAnswerWasCancelled?: true;
 }
 
 const decided = ['authority.decision.begin', 'authority.decision.accept'];
@@ -63,7 +66,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
     answers: [{ after: typeEnable, type: 'enable\r' }],
     consented: decided,
     shortTerminal: { rows: 6, columns: 80 },
-    echoTerminal: { rows: 20, columns: 31 },
+    echoTerminal: { rows: 22, columns: 31 },
   },
   {
     site: 'capability-controls-enable-live',
@@ -71,7 +74,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
     answers: [{ after: typeEnable, type: 'enable\r' }],
     consented: ['authority.control-change.create', ...decided],
     shortTerminal: { rows: 3, columns: 80 },
-    echoTerminal: { rows: 8, columns: 31 },
+    echoTerminal: { rows: 10, columns: 31 },
   },
   requestAccept('valuation', 'A8', { shortRows: 6, echoTerminal: { rows: 9, columns: 46 } }),
   {
@@ -128,6 +131,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
   },
   {
     site: 'login-marker',
+    saysTheAnswerWasCancelled: true,
     row: 'A13',
     answers: [{ after: markerConfirmationPrompt, type: `${markerConfirmationPhrase}\r` }],
     consented: ['login.marker.confirmed'],
@@ -136,6 +140,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
   },
   {
     site: 'setup-route',
+    saysTheAnswerWasCancelled: true,
     row: 'A14',
     answers: [{ after: routeChoice, type: 'global\r' }],
     consented: ['setup.choice.taken'],
@@ -144,6 +149,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
   },
   {
     site: 'setup-recovery-codes',
+    saysTheAnswerWasCancelled: true,
     row: 'A14',
     answers: [{ after: recoveryChoice, type: 'decline\r' }],
     consented: ['setup.choice.taken'],
@@ -152,6 +158,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
   },
   {
     site: 'setup-unlock-strength',
+    saysTheAnswerWasCancelled: true,
     row: 'A14',
     answers: [
       { after: 'Unlock passphrase: ', type: `${weakUnlockPassphrase}\r`, hidden: true },
@@ -164,11 +171,21 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
   },
   {
     site: 'mcp-setup-attendance',
+    saysTheAnswerWasCancelled: true,
     row: 'A17',
     answers: [{ after: attendanceChoice, type: 'watched\r' }],
     consented: ['authority.control-change.create'],
     shortTerminal: { rows: 1, columns: 40 },
     echoTerminal: { rows: 2, columns: 80 },
+  },
+  {
+    site: 'coinbase-settlement',
+    saysTheAnswerWasCancelled: true,
+    row: 'A15',
+    answers: [{ after: settlementChoice, type: 'USDC\r' }],
+    consented: ['connections.enrollment-request.create'],
+    shortTerminal: { rows: 1, columns: 40 },
+    echoTerminal: { rows: 1, columns: 72 },
   },
   {
     site: 'proposal-approve',
@@ -183,6 +200,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
     row: 'A16',
     answers: [{ after: reviewPrompt, type: 'yes\r' }],
     consented: ['authority.proposal-decision.approve'],
+    takesEveryAnswer: true,
     shortTerminal: { rows: 4, columns: 80 },
     echoTerminal: { rows: 8, columns: 46 },
   },

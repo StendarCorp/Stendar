@@ -1070,7 +1070,7 @@ const installUnderLock = async (
     version,
     beta,
     advice:
-      'Run stendar install --set-aside-old-data to move the state and config directories aside and install fresh, as a new alpha build needs, or install the build that set them up.',
+      'Run stendar install --set-aside-old-data to move the state and config directories aside and install the new build with fresh data, or install the build that set them up.',
   });
   const freshStart = input.setAsideOldData && (keptRefusal !== undefined || found === undefined);
   if (keptRefusal !== undefined && !freshStart) {

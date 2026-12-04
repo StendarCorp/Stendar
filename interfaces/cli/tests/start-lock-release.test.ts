@@ -32,6 +32,7 @@ import type { HostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
 import { matching } from '../../../tests/matchers.js';
 import { processRunning, signalProcess } from '@stendar/control/resources/process-signal';
+import { refusedWithoutAPrompt } from './settled-refusals.ts';
 
 const lockRemoval = vi.hoisted(() => ({
   lockFileName: 'composed-daemon-start.lock',
@@ -427,7 +428,7 @@ describe('daemon lifecycle when releasing the start lock fails', () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        readUnlockPassphrase: Effect.succeed({ kind: 'rejected', message: 'refused' }),
+        readUnlockPassphrase: Effect.succeed(refusedWithoutAPrompt('refused')),
         platform: 'linux',
         env: installed.env,
         publicKey: new Uint8Array(32),

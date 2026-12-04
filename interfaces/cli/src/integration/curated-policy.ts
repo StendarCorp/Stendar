@@ -6,6 +6,7 @@ import {
   createAndAcceptControlChange,
   type CuratedBinder,
   type CuratedConnection,
+  type CuratedPresentation,
   type CuratedRuntime,
   descriptor,
   documentFromFile,
@@ -81,7 +82,7 @@ export const registerPolicyCommands = (
 
 const requestPolicyChange = (
   command: Extract<PolicyCommand, { readonly kind: 'policy-request' }>,
-  runtime: CuratedRuntime,
+  runtime: CuratedRuntime & CuratedPresentation,
   connection: CuratedConnection,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
@@ -110,7 +111,7 @@ const requestPolicyChange = (
 
 export const runPolicyCommand = (
   command: PolicyCommand,
-  runtime: CuratedRuntime,
+  runtime: CuratedRuntime & CuratedPresentation,
   connection: CuratedConnection,
 ): Effect.Effect<number, unknown> => {
   switch (command.kind) {

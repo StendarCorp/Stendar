@@ -21,6 +21,7 @@ import { failureEnvelope } from './failure-envelope.js';
 import { onceTheCommandReads, unshownAnswerText } from './passphrase-terminal-harness.js';
 import { checkWith, failingAt, outcomeUnknownCases } from './outcome-unknown.js';
 import { LookupFailed } from '../src/integration/outcome-unknown.js';
+import { markerGate, type MarkerGate } from '../src/integration/login-passphrase.js';
 import { matching } from '../../../tests/matchers.js';
 
 const actionId = `act_${'a'.repeat(32)}`;
@@ -123,7 +124,7 @@ const capture = (observe?: (written: string) => void) => {
 
 const approvalPrompt = 'Approve this proposal? Type yes to continue: ';
 const approveAtTerminalOnly =
-  '--approve reads the login passphrase and the approval at a terminal, so it cannot run with --automation or --secret-fd.\n';
+  '--approve reads the login passphrase and the approval at a terminal, so it refuses a passphrase from --secret-fd or a pipe.\n';
 const nextPagePrompt = 'Press Enter to see more of the proposal, or type no to stop: ';
 
 class RawCapableTerminal extends PassThrough {
@@ -224,6 +225,8 @@ const run = async (
       stdin: RawCapableTerminal;
       stdinIsTTY: boolean;
       readFileDescriptor: () => Buffer;
+      env: NodeJS.ProcessEnv;
+      markerGate: MarkerGate;
     };
   } = {
     stdout: stdout.stream,
@@ -239,6 +242,8 @@ const run = async (
       readFileDescriptor: () => {
         throw new Error('this test reads no descriptor');
       },
+      env: {},
+      markerGate: markerGate(),
     },
   };
   const program = new Command();
