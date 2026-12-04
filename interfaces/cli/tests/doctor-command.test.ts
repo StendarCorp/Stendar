@@ -1925,7 +1925,7 @@ describe('stendar doctor after a real daemon fails to start', () => {
 });
 
 describe('stendar daemon start after a real daemon fails to start', () => {
-  it('tells the person to start over on the same version when it finds a changed migration history', async () => {
+  it('tells the person which build to run, when to start over, and when to keep the state for support when it finds a changed migration history', async () => {
     const blocked = failingStarts.find(({ reason }) => reason === 'migration_blocked');
     if (blocked === undefined) {
       throw new Error('no migration_blocked start');
@@ -1937,7 +1937,7 @@ describe('stendar daemon start after a real daemon fails to start', () => {
 
     expect(started.code, started.err).not.toBe(0);
     expect(started.err).toContain(
-      'Start over with the steps under "Start over on the same version" on the Installation page.',
+      'This build cannot open the stored state. If a newer build last ran this state, install that build again. If a build from before the alpha wrote it, start over with the steps under "Start over on the same version" on the Installation page. Otherwise keep the state directory as it is and send this report to support.',
     );
   }, 180_000);
 });

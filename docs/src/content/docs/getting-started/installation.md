@@ -169,7 +169,7 @@ The setting has a cost. Every WSL distribution, not only the one that runs Stend
 
 ## Move to a new alpha build
 
-An alpha install is wiped, not upgraded. Each new alpha build is a fresh install with fresh data, because the alpha's stored formats can still change between builds. `stendar install` refuses to install a newer build over an older one, and it refuses an older build too. Install and uninstall each hold `~/.stendar-install.lock` while they work, so a second one started at the same time refuses with `in-progress` and changes nothing.
+An alpha install is wiped, not upgraded. Each new alpha build is a fresh install with fresh data, because in-place upgrades come after the alpha. `stendar install` refuses to install a newer build over an older one, and it refuses an older build too. Install and uninstall each hold `~/.stendar-install.lock` while they work, so a second one started at the same time refuses with `in-progress` and changes nothing.
 
 When `stendar daemon start` fails with `migration_blocked` on the version you already installed, follow [Start over on the same version](#start-over-on-the-same-version) instead.
 
@@ -199,7 +199,7 @@ The old directories hold the encrypted secret file and the agent credential file
 
 ### Start over on the same version
 
-`stendar daemon start` fails with `migration_blocked` when the stored state does not match the tables this build expects. `stendar install --set-aside-old-data` moves nothing in this case, because the same version set up that state. Move the data aside yourself:
+`stendar daemon start` fails with `migration_blocked` when the stored state does not match the tables this build expects. A build opens the state of every earlier build from the alpha on, so this happens only when a newer build ran the state or a build from before the alpha wrote it. When a newer build ran it, install that build again and keep the state. Start over only when a build from before the alpha wrote the state. `stendar install --set-aside-old-data` moves nothing in this case, because the same version set up that state. Move the data aside yourself:
 
 1. Check your open orders at Coinbase, and settle or cancel them there. The daemon cannot start, and the new state starts with empty books and an empty audit log.
 2. Find the state and config directories. This block prints the two that a same-user install uses, with your `STENDAR_LOCAL_RUNTIME_STATE_DIR`, `STENDAR_LOCAL_RUNTIME_CONFIG_DIR`, `XDG_STATE_HOME` and `XDG_CONFIG_HOME` applied:
