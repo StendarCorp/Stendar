@@ -61,7 +61,7 @@ import {
 } from '../src/integration/system-install.js';
 import { adviceWords } from './advised-commands.js';
 import { treeSnapshot } from './file-tree.js';
-import { compileDiagnostics } from './type-probe.js';
+import { compileDiagnostics, diagnosticCodes } from './type-probe.js';
 import { promptedTerminal } from './passphrase-terminal-harness.js';
 import { matching } from '../../../tests/matchers.js';
 
@@ -1504,8 +1504,6 @@ describe('sudo stendar setup --system before it prepares an unlock source', () =
   });
 });
 
-const privateConstructor = 2673;
-
 const sealedKeyErrors = compileDiagnostics(
   `import { SealedUnlockKey, storeUnlockKey, type SystemHost } from './system-install.js';
 declare const host: SystemHost;
@@ -1518,9 +1516,11 @@ if (stored instanceof SealedUnlockKey) stored.discard();`,
 );
 
 describe('the removal of a sealed unlock key', () => {
-  it('compiles only on a key that storeUnlockKey published without replacing another', () => {
+  it('compiles only where a publish returned the key, never on one built from its path', () => {
     expect(sealedKeyErrors.published).toStrictEqual([]);
-    expect(sealedKeyErrors.minted.map(({ code }) => code)).toStrictEqual([privateConstructor]);
+    expect(sealedKeyErrors.minted.map(({ code }) => code)).toStrictEqual([
+      diagnosticCodes.privateConstructor,
+    ]);
   });
 });
 

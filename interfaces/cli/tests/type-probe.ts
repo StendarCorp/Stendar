@@ -64,14 +64,9 @@ export const compileDiagnostics = <const Name extends string>(
   return diagnostics;
 };
 
-export const compileErrors = <const Name extends string>(
-  header: string,
-  probes: Readonly<Record<Name, string>>,
-): Readonly<Record<Name, readonly string[]>> => {
-  const diagnostics = compileDiagnostics(header, probes);
-  const errors = {} as Record<Name, readonly string[]>;
-  for (const name of Object.keys(probes) as Name[]) {
-    errors[name] = diagnostics[name].map(({ message }) => message);
-  }
-  return errors;
-};
+export const diagnosticCodes = {
+  typeNotAssignable: 2322,
+  argumentNotAssignable: 2345,
+  privateConstructor: 2673,
+  missingPrivateProperty: 2739,
+} as const;

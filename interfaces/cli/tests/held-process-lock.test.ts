@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { HeldProcessLock } from '../src/integration/process-lock.js';
-import { compileErrors } from './type-probe.js';
+import { compileDiagnostics, diagnosticCodes } from './type-probe.js';
 
-const errors = compileErrors(
+const errors = compileDiagnostics(
   `import { HeldProcessLock } from './process-lock.js';
 declare const take: (lock: HeldProcessLock) => void;`,
   {
@@ -24,8 +24,12 @@ describe('a file slot change under its process lock', () => {
   });
 
   it('refuses to compile a lock that was not acquired', () => {
-    expect(errors.minted.join('\n')).toContain('private');
-    expect(errors.forged.join('\n')).toContain('#release');
+    expect(errors.minted.map(({ code }) => code)).toStrictEqual([
+      diagnosticCodes.privateConstructor,
+    ]);
+    expect(errors.forged.map(({ code }) => code)).toStrictEqual([
+      diagnosticCodes.argumentNotAssignable,
+    ]);
   });
 });
 
