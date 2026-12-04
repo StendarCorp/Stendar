@@ -1,0 +1,428 @@
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import ts from 'typescript';
+import { parseScript } from '../ci/typescript-source.ts';
+import { fieldOf } from '../ci/unknown-fields.ts';
+import {
+  enumerateWorkspacePackages,
+  gitTrackedFiles,
+} from '../open-source/check-readiness-classifications.ts';
+
+export const generatedModulePath = 'control/src/resources/log-error-tags.generated.ts';
+
+const sqliteDriver = 'better-sqlite3-multiple-ciphers';
+const sqliteDriverHome = 'apps/local-runtime/package.json';
+const sqliteCodeSource = 'src/util/constants.cpp';
+const sqliteCodeDeclaration = /SetCode\(env, [A-Z_0-9]+, "([A-Z_0-9]+)"\)/gu;
+const literalName = /^[A-Za-z][A-Za-z0-9_]*$/u;
+
+export interface LoggedErrorNames {
+  readonly names: readonly string[];
+  readonly codes: readonly string[];
+  readonly sqliteCodes: readonly string[];
+}
+
+interface ClassShape {
+  readonly file: string;
+  readonly line: number;
+  readonly className: string;
+  readonly base: string | undefined;
+  readonly tagged: boolean;
+  readonly reads: string | undefined;
+  readonly unreadable: readonly string[];
+}
+
+export interface SourceShapes {
+  readonly classes: readonly ClassShape[];
+  readonly names: readonly string[];
+  readonly codes: readonly string[];
+  readonly problems: readonly string[];
+}
+
+const staticText = (node: ts.Node | undefined): string | undefined =>
+  node !== undefined && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node))
+    ? node.text
+    : undefined;
+
+const calledName = (expression: ts.Expression): string | undefined => {
+  if (ts.isIdentifier(expression)) return expression.text;
+  if (ts.isPropertyAccessExpression(expression)) return expression.name.text;
+  return undefined;
+};
+
+const taggedErrorArgument = (expression: ts.Expression): ts.Expression | undefined => {
+  if (!ts.isCallExpression(expression)) return undefined;
+  const callee = expression.expression;
+  const factory =
+    calledName(callee)?.endsWith('TaggedError') === true ||
+    (ts.isCallExpression(callee) &&
+      calledName(callee.expression)?.endsWith('TaggedError') === true);
+  return factory ? (expression.arguments[0] ?? expression) : undefined;
+};
+
+const extendedExpression = (node: ts.ClassLikeDeclaration): ts.Expression | undefined =>
+  node.heritageClauses?.find((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]
+    ?.expression;
+
+const assignedMember = (
+  node: ts.Node,
+  members: readonly string[],
+):
+  | { readonly member: string; readonly value: ts.Expression; readonly onThis: boolean }
+  | undefined => {
+  if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.EqualsToken) {
+    return undefined;
+  }
+  const target = node.left;
+  if (!ts.isPropertyAccessExpression(target) || !members.includes(target.name.text)) {
+    return undefined;
+  }
+  return {
+    member: target.name.text,
+    value: node.right,
+    onThis: target.expression.kind === ts.SyntaxKind.ThisKeyword,
+  };
+};
+
+const comparedName = (node: ts.Node): string | undefined => {
+  if (!ts.isBinaryExpression(node)) return undefined;
+  const equality =
+    node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+    node.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken;
+  if (!equality) return undefined;
+  const named = (side: ts.Expression): boolean =>
+    ts.isPropertyAccessExpression(side) && side.name.text === 'name';
+  if (named(node.left)) return staticText(node.right);
+  if (named(node.right)) return staticText(node.left);
+  return undefined;
+};
+
+const assignedLiterals = (
+  argument: ts.Expression,
+  member: string,
+): readonly (ts.Expression | undefined)[] =>
+  ts.isObjectLiteralExpression(argument)
+    ? argument.properties
+        .filter(
+          (property): property is ts.PropertyAssignment =>
+            ts.isPropertyAssignment(property) &&
+            (ts.isIdentifier(property.name) || ts.isStringLiteralLike(property.name)) &&
+            property.name.text === member,
+        )
+        .map((property) => property.initializer)
+    : [];
+
+export function errorShapesOf(file: string, source: string): SourceShapes {
+  const parsed = parseScript(file, source);
+  if (parsed === undefined) return { classes: [], names: [], codes: [], problems: [] };
+  const classes: ClassShape[] = [];
+  const names: string[] = [];
+  const codes: string[] = [];
+  const problems: string[] = [];
+  const place = (node: ts.Node): string =>
+    `${file}:${String(parsed.getLineAndCharacterOfPosition(node.getStart(parsed)).line + 1)}`;
+  const unreadable = (node: ts.Node, shape: string): string =>
+    `${place(node)} builds ${shape} from an expression this check cannot read. The daemon log classifies a logged failure by that name, so write it as a plain string literal.`;
+  const literal = (value: ts.Expression | undefined): string | undefined => {
+    const text = staticText(value);
+    return text !== undefined && literalName.test(text) ? text : undefined;
+  };
+  const readClass = (node: ts.ClassLikeDeclaration): void => {
+    const extended = extendedExpression(node);
+    const taggedArgument = extended === undefined ? undefined : taggedErrorArgument(extended);
+    const unread: string[] = [];
+    let tagValue: string | undefined;
+    let nameValue: string | undefined;
+    const classify = (holder: ts.Node, member: string, value: ts.Expression | undefined): void => {
+      const text = literal(value);
+      if (text === undefined) {
+        unread.push(unreadable(holder, `the ${member} of an error`));
+        return;
+      }
+      if (member === 'name') nameValue = text;
+      else tagValue = text;
+    };
+    if (taggedArgument !== undefined) classify(node, '_tag', taggedArgument);
+    for (const member of node.members) {
+      if (!ts.isPropertyDeclaration(member) || member.initializer === undefined) continue;
+      const key = member.name.getText(parsed);
+      if (key === 'name' || key === '_tag') classify(member, key, member.initializer);
+      if (key === 'code') {
+        const code = literal(member.initializer);
+        if (code !== undefined) codes.push(code);
+      }
+    }
+    const readBody = (child: ts.Node): void => {
+      if (child !== node && ts.isClassLike(child)) return;
+      const assigned = assignedMember(child, ['name', '_tag', 'code']);
+      if (assigned?.onThis === true) {
+        if (assigned.member === 'code') {
+          const code = literal(assigned.value);
+          if (code !== undefined) codes.push(code);
+        } else classify(child, assigned.member, assigned.value);
+      }
+      ts.forEachChild(child, readBody);
+    };
+    ts.forEachChild(node, readBody);
+    const reads = tagValue ?? nameValue;
+    classes.push({
+      file,
+      line: parsed.getLineAndCharacterOfPosition(node.getStart(parsed)).line + 1,
+      className: node.name?.text ?? '',
+      ...(extended !== undefined && ts.isIdentifier(extended) ? { base: extended.text } : {}),
+      tagged: taggedArgument !== undefined,
+      ...(reads === undefined ? {} : { reads }),
+      unreadable: unread,
+    });
+  };
+  const read = (node: ts.Node): void => {
+    if (ts.isClassLike(node)) readClass(node);
+    const assigned = assignedMember(node, ['name']);
+    const written = assigned === undefined || assigned.onThis ? undefined : literal(assigned.value);
+    if (written !== undefined) names.push(written);
+    const compared = comparedName(node);
+    if (compared !== undefined) names.push(compared);
+    if (ts.isNewExpression(node) && calledName(node.expression) === 'DOMException') {
+      const given = node.arguments?.[1];
+      const exception = given === undefined ? undefined : literal(given);
+      if (exception !== undefined) names.push(exception);
+      else if (given !== undefined) problems.push(unreadable(node, 'the name of a DOMException'));
+    }
+    if (
+      ts.isCallExpression(node) &&
+      calledName(node.expression) === 'assign' &&
+      node.arguments[0] !== undefined &&
+      ts.isNewExpression(node.arguments[0])
+    ) {
+      for (const argument of node.arguments.slice(1)) {
+        for (const value of assignedLiterals(argument, 'name')) {
+          const given = literal(value);
+          if (given !== undefined) names.push(given);
+          else problems.push(unreadable(argument, 'the name of an error'));
+        }
+        for (const value of assignedLiterals(argument, 'code')) {
+          const given = literal(value);
+          if (given !== undefined) codes.push(given);
+        }
+      }
+    }
+    if (ts.isCallExpression(node) && !ts.isExpressionWithTypeArguments(node.parent)) {
+      const tag = taggedErrorArgument(node);
+      if (tag !== undefined && literal(tag) === undefined)
+        problems.push(unreadable(node, 'an error tag'));
+    }
+    ts.forEachChild(node, read);
+  };
+  read(parsed);
+  return { classes, names, codes, problems };
+}
+
+const chainLimit = 16;
+
+export const resolvedClassNames = ({
+  classes,
+  roots,
+}: {
+  readonly classes: readonly ClassShape[];
+  readonly roots: readonly string[];
+}): { readonly names: readonly string[]; readonly problems: readonly string[] } => {
+  const byName = new Map(classes.map((shape) => [shape.className, shape]));
+  const names: string[] = [];
+  const problems: string[] = [];
+  for (const shape of classes) {
+    const chain: ClassShape[] = [shape];
+    for (let current = shape; chain.length < chainLimit; ) {
+      const next = current.base === undefined ? undefined : byName.get(current.base);
+      if (next === undefined || chain.includes(next)) break;
+      chain.push(next);
+      current = next;
+    }
+    const root = chain.find(
+      (link) => link.tagged || (link.base !== undefined && roots.includes(link.base)),
+    );
+    if (root === undefined) continue;
+    problems.push(...shape.unreadable);
+    const reads = chain.find((link) => link.reads !== undefined)?.reads;
+    if (reads === undefined) {
+      problems.push(
+        `${shape.file}:${String(shape.line)} class ${shape.className} extends ${root.base ?? 'Error'} and sets no name, so a failure it carries reaches the daemon log under the name of ${root.base ?? 'Error'}. Give it an override readonly name property or a this.name assignment holding ${shape.className}.`,
+      );
+      continue;
+    }
+    names.push(reads);
+  }
+  return { names, problems };
+};
+
+const prototypeErrorName = (constructor: unknown): string | undefined => {
+  if (typeof constructor !== 'function') return undefined;
+  const prototype: unknown = Reflect.get(constructor, 'prototype');
+  if (typeof prototype !== 'object' || prototype === null) return undefined;
+  if (!(prototype instanceof Error) && prototype !== Error.prototype) return undefined;
+  try {
+    const name: unknown = Reflect.get(prototype, 'name');
+    return typeof name === 'string' && literalName.test(name) ? name : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+export const globalErrorNames = (): readonly string[] =>
+  Object.getOwnPropertyNames(globalThis)
+    .map((global) => prototypeErrorName(Reflect.get(globalThis, global)))
+    .filter((name): name is string => name !== undefined);
+
+export const runtimeErrorNames = (
+  modules: readonly Readonly<Record<string, unknown>>[],
+): readonly string[] =>
+  modules.flatMap((module) =>
+    Object.values(module)
+      .flatMap((exported) =>
+        typeof exported === 'object' && exported !== null
+          ? Object.values(exported as Readonly<Record<string, unknown>>)
+          : [exported],
+      )
+      .map(prototypeErrorName)
+      .filter((name): name is string => name !== undefined),
+  );
+
+export const sqliteResultCodes = (driverSource: string): readonly string[] => {
+  const codes = Array.from(driverSource.matchAll(sqliteCodeDeclaration), (found) => found[1] ?? '');
+  if (codes.length === 0) {
+    throw new Error(
+      `${sqliteCodeSource} declares no SetCode result code, so a daemon log line would carry no SQLite code. Read the installed ${sqliteDriver} source and update the result-code pattern in scripts/security/check-log-error-names.ts.`,
+    );
+  }
+  return codes;
+};
+
+const sorted = (values: Iterable<string>): readonly string[] => [...new Set(values)].sort();
+
+const literalList = (name: string, values: readonly string[], printWidth: number): string => {
+  const quoted = values.map((value) => `'${value}'`);
+  const inline = `export const ${name} = [${quoted.join(', ')}] as const;`;
+  return inline.length <= printWidth
+    ? inline
+    : [`export const ${name} = [`, ...quoted.map((value) => `  ${value},`), '] as const;'].join(
+        '\n',
+      );
+};
+
+export const renderGeneratedModule = ({
+  listed,
+  printWidth,
+}: {
+  readonly listed: LoggedErrorNames;
+  readonly printWidth: number;
+}): string =>
+  `${[
+    literalList('PRODUCED_ERROR_NAMES', listed.names, printWidth),
+    literalList('PRODUCED_ERROR_CODES', listed.codes, printWidth),
+    literalList('SQLITE_RESULT_CODES', listed.sqliteCodes, printWidth),
+  ].join('\n\n')}\n`;
+
+export function loggedErrorNames({
+  repoRoot,
+  trackedFiles,
+  runtimeModules,
+  driverSource,
+}: {
+  readonly repoRoot: string;
+  readonly trackedFiles: readonly string[];
+  readonly runtimeModules: readonly Readonly<Record<string, unknown>>[];
+  readonly driverSource: string;
+}): { readonly listed: LoggedErrorNames; readonly problems: readonly string[] } {
+  const packages = enumerateWorkspacePackages(
+    repoRoot,
+    readFileSync(join(repoRoot, 'pnpm-workspace.yaml'), 'utf8'),
+  );
+  const sources = trackedFiles.filter(
+    (file) =>
+      /\.[cm]?tsx?$/u.test(file) &&
+      packages.some((packagePath) => file.startsWith(`${packagePath}/src/`)),
+  );
+  const shapes = sources.map((file) =>
+    errorShapesOf(file, readFileSync(join(repoRoot, file), 'utf8')),
+  );
+  const builtIn = globalErrorNames();
+  const resolved = resolvedClassNames({
+    classes: shapes.flatMap((shape) => shape.classes),
+    roots: builtIn,
+  });
+  return {
+    listed: {
+      names: sorted([
+        ...resolved.names,
+        ...shapes.flatMap((shape) => shape.names),
+        ...builtIn,
+        ...runtimeErrorNames(runtimeModules),
+      ]),
+      codes: sorted(shapes.flatMap((shape) => shape.codes)),
+      sqliteCodes: sorted(sqliteResultCodes(driverSource)),
+    },
+    problems: [...resolved.problems, ...shapes.flatMap((shape) => shape.problems)].sort(),
+  };
+}
+
+const formatPrintWidth = (repoRoot: string): number => {
+  const configured: unknown = JSON.parse(readFileSync(join(repoRoot, '.oxfmtrc.json'), 'utf8'));
+  const printWidth = fieldOf(configured, 'printWidth');
+  if (typeof printWidth !== 'number') {
+    throw new Error(
+      '.oxfmtrc.json sets no numeric printWidth, so the generated module would not match the format the repository checks. Set printWidth there.',
+    );
+  }
+  return printWidth;
+};
+
+const installedDriver = (
+  repoRoot: string,
+): { readonly source: string; readonly module: Readonly<Record<string, unknown>> } => {
+  const required = createRequire(pathToFileURL(join(repoRoot, sqliteDriverHome)));
+  const entry = required.resolve(sqliteDriver);
+  const driverRoot = entry.slice(0, entry.indexOf(`${sqliteDriver}/`) + sqliteDriver.length + 1);
+  const loaded: unknown = required(sqliteDriver);
+  return {
+    source: readFileSync(join(driverRoot, sqliteCodeSource), 'utf8'),
+    module: { SqliteError: Reflect.get(loaded as object, 'SqliteError') },
+  };
+};
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  const argument = process.argv[2];
+  if (process.argv.length > 3 || (argument !== undefined && argument !== '--write')) {
+    throw new Error('Usage: node scripts/security/check-log-error-names.ts [--write]');
+  }
+  const repoRoot = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), '../..'));
+  const trackedFiles = gitTrackedFiles(repoRoot);
+  if (trackedFiles === null) {
+    throw new Error(`git ls-files could not list the tracked files of ${repoRoot}`);
+  }
+  const driver = installedDriver(repoRoot);
+  const { listed, problems } = loggedErrorNames({
+    repoRoot,
+    trackedFiles,
+    runtimeModules: [await import('effect'), driver.module],
+    driverSource: driver.source,
+  });
+  for (const problem of problems) {
+    process.stderr.write(`Logged error names: ${problem}\n`);
+    process.exitCode = 1;
+  }
+  const generated = renderGeneratedModule({ listed, printWidth: formatPrintWidth(repoRoot) });
+  const committed = readFileSync(join(repoRoot, generatedModulePath), 'utf8');
+  if (committed !== generated && argument === '--write') {
+    writeFileSync(join(repoRoot, generatedModulePath), generated);
+  } else if (committed !== generated) {
+    process.stderr.write(
+      `Logged error names: ${generatedModulePath} drifted from the error names, codes and SQLite result codes its producers declare. The producers own that list, so change a producer and run node scripts/security/check-log-error-names.ts --write; never edit the generated module by hand.\n`,
+    );
+    process.exitCode = 1;
+  } else if (problems.length === 0) {
+    process.stdout.write(
+      `Logged error names passed: ${generatedModulePath} holds the ${String(listed.names.length)} error names, ${String(listed.codes.length)} error codes and ${String(listed.sqliteCodes.length)} SQLite result codes that producer source declares.\n`,
+    );
+  }
+}

@@ -1,0 +1,172 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+
+import { Cause } from 'effect';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { loggedErrorNames, renderGeneratedModule } from './check-log-error-names.ts';
+
+const roots: string[] = [];
+const driverSource = 'SetCode(env, SQLITE_IOERR_WRITE, "SQLITE_IOERR_WRITE");';
+
+function listedIn(files: Readonly<Record<string, string>>) {
+  const repoRoot = mkdtempSync(join(tmpdir(), 'stendar-log-error-names-'));
+  roots.push(repoRoot);
+  const entries = {
+    'package.json': '{"name":"root"}',
+    'pnpm-workspace.yaml': "packages:\n  - 'control'\n",
+    'control/package.json': '{"name":"@stendar/control"}',
+    ...files,
+  };
+  for (const [path, content] of Object.entries(entries)) {
+    mkdirSync(dirname(join(repoRoot, path)), { recursive: true });
+    writeFileSync(join(repoRoot, path), content);
+  }
+  return loggedErrorNames({
+    repoRoot,
+    trackedFiles: Object.keys(entries),
+    runtimeModules: [{ Cause }],
+    driverSource,
+  });
+}
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+describe('the error names a daemon log line can carry follow the producers that declare them', () => {
+  it('lists the tag of a tagged error, the name a subclass sets and the name a member write sets', () => {
+    const { listed, problems } = listedIn({
+      'control/src/errors.ts': [
+        "import { Data } from 'effect';",
+        "export class StorageOpenError extends Data.TaggedError('StorageOpenError')<{",
+        '  readonly path: string;',
+        '}> {}',
+        'export class CustodyUnavailable extends Error {',
+        "  override readonly name = 'CustodyUnavailable';",
+        '}',
+        'export const aborted = (): Error => {',
+        "  const error = new Error('aborted');",
+        "  error.name = 'AbortError';",
+        '  return error;',
+        '};',
+      ].join('\n'),
+    });
+
+    expect({ problems, listed: listed.names }).toEqual({
+      problems: [],
+      listed: expect.arrayContaining(['AbortError', 'CustodyUnavailable', 'StorageOpenError']),
+    });
+  });
+
+  it('lists the name a DOMException carries and the name a failure guard compares', () => {
+    const { listed } = listedIn({
+      'control/src/crypto.ts': [
+        'export const refused = (cause: unknown): boolean =>',
+        "  cause instanceof DOMException && cause.name === 'OperationError';",
+        "export const refusal = (): DOMException => new DOMException('refused', 'DataError');",
+      ].join('\n'),
+    });
+
+    expect(listed.names).toEqual(expect.arrayContaining(['DataError', 'OperationError']));
+  });
+
+  it('lists the runtime error names the Effect package declares, which Effect.try can produce', () => {
+    const { listed } = listedIn({});
+
+    expect(listed.names).toEqual(
+      expect.arrayContaining(['NoSuchElementError', 'TimeoutError', 'UnknownError']),
+    );
+  });
+
+  it('lists the code a producer declares and the result codes the SQLite driver declares', () => {
+    const { listed } = listedIn({
+      'control/src/state-file.ts': [
+        'export class StateFileShortWrite extends Error {',
+        "  override readonly name = 'StateFileShortWrite';",
+        "  readonly code = 'ESHORTWRITE';",
+        '}',
+        'export const held = (): Error =>',
+        "  Object.assign(new Error('held'), { code: 'DIAGNOSTICS_LOCK_HELD' });",
+      ].join('\n'),
+    });
+
+    expect({ codes: listed.codes, sqliteCodes: listed.sqliteCodes }).toEqual({
+      codes: ['DIAGNOSTICS_LOCK_HELD', 'ESHORTWRITE'],
+      sqliteCodes: ['SQLITE_IOERR_WRITE'],
+    });
+  });
+
+  it('leaves out an error class that only a file outside package source declares', () => {
+    const { listed } = listedIn({
+      'control/tests/venue.ts': [
+        "import { Data } from 'effect';",
+        "export class VenueStorageUnavailable extends Data.TaggedError('VenueStorageUnavailable')<{",
+        '  readonly bindingId: string;',
+        '}> {}',
+      ].join('\n'),
+    });
+
+    expect(listed.names).not.toContain('VenueStorageUnavailable');
+  });
+
+  it('refuses an error subclass that sets no name, which would log under the name of its base', () => {
+    const { listed, problems } = listedIn({
+      'control/src/locks.ts': 'export class SetupInProgress extends Error {}',
+    });
+
+    expect({ problems, listed: listed.names }).toEqual({
+      problems: [
+        expect.stringContaining(
+          'control/src/locks.ts:1 class SetupInProgress extends Error and sets no name',
+        ),
+      ],
+      listed: expect.not.arrayContaining(['SetupInProgress']),
+    });
+  });
+
+  it('refuses an error tag and an error name that an expression builds', () => {
+    const { problems } = listedIn({
+      'control/src/built.ts': [
+        "import { Data } from 'effect';",
+        "declare const suffix: 'Rejected';",
+        'export class Built extends Data.TaggedError(`Plan${suffix}`)<{',
+        '  readonly reason: string;',
+        '}> {}',
+        'export class Named extends Error {',
+        '  constructor(name: string) {',
+        "    super('refused');",
+        '    this.name = name;',
+        '  }',
+        '}',
+      ].join('\n'),
+    });
+
+    expect(problems).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('control/src/built.ts:3 builds the _tag of an error'),
+        expect.stringContaining('control/src/built.ts:9 builds the name of an error'),
+      ]),
+    );
+  });
+
+  it('writes each list on one line while it fits the width the repository formatter keeps', () => {
+    const listed = { names: ['Error'], codes: ['ESHORTWRITE'], sqliteCodes: ['SQLITE_IOERR'] };
+
+    expect(renderGeneratedModule({ listed, printWidth: 60 })).toBe(
+      [
+        "export const PRODUCED_ERROR_NAMES = ['Error'] as const;",
+        '',
+        'export const PRODUCED_ERROR_CODES = [',
+        "  'ESHORTWRITE',",
+        '] as const;',
+        '',
+        'export const SQLITE_RESULT_CODES = [',
+        "  'SQLITE_IOERR',",
+        '] as const;',
+        '',
+      ].join('\n'),
+    );
+  });
+});

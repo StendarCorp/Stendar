@@ -239,6 +239,12 @@ jobs:
           CI_AFFECTED: ${{ steps.scope.outputs.affected }}
         run: node scripts/ci/select-scope.ts --check lint:types
 
+      - name: Check the generated daemon log error names
+        run: corepack pnpm check:log-error-names
+
+      - name: Test the daemon log error name check
+        run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/security/log-error-names.test.ts
+
       - name: Check test discovery
         run: corepack pnpm check:test-discovery
 
