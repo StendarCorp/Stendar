@@ -1993,7 +1993,8 @@ describe("setup's daemon start", () => {
 
     expect(prepared.admission).toEqual({
       kind: 'unavailable',
-      detail: 'The daemon exited before it became reachable: migration_blocked.',
+      detail:
+        'The daemon exited before it became reachable: migration_blocked. This build cannot open the stored state, because it does not match the tables this build expects. Start over with the steps under "Start over on the same version" on the Installation page.',
     });
     expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
       kind: 'present',

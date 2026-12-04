@@ -34,7 +34,7 @@ import {
   type WslConfigReport,
 } from './host-platform.js';
 import { changeState, commandResultLine, descriptor, record, text } from './curated-support.js';
-import { answersLiveness } from './daemon-launch.js';
+import { answersLiveness, startOverOnTheSameVersion } from './daemon-launch.js';
 import { locateInstallationEndpoint } from './endpoints.js';
 import { automationOption, automationRequested } from './login-passphrase.js';
 import { agentComputerShortStatements } from './agent-computer.js';
@@ -381,9 +381,7 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     partKind: 'start_failure',
     cause: 'migration_blocked',
     needsAction: true,
-    step: secretStep(
-      'This build cannot open the stored state, because it does not match the tables this build expects. Start over with the steps under "Start over on the same version" on the Installation page.',
-    ),
+    step: secretStep(startOverOnTheSameVersion),
   }),
   hostRow({
     partKind: 'start_failure',
