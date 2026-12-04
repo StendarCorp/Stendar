@@ -5,6 +5,7 @@ export const PRODUCED_ERROR_NAMES = [
   'ActionVersionConflict',
   'ActionsReadInputError',
   'ActionsStoredFactError',
+  'AgentReadRefused',
   'AggregateError',
   'ApprovalSettingsStoredFactError',
   'AsyncFiberError',
