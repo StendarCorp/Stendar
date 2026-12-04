@@ -38,12 +38,24 @@ import {
 } from '@stendar/control/lifecycle';
 import { Option, type Command } from 'commander';
 import { Effect } from 'effect';
-import { attemptComposedDaemonStartLock, composedDaemonStartLockPath } from './child-env.js';
+import {
+  attemptComposedDaemonStartLock,
+  composedDaemonStartLockPath,
+  daemonStartLockHolder,
+  daemonStartLockRefuses,
+} from './child-env.js';
 import { reportResult } from './curated-support.js';
-import { errnoSuffix, probeSocket } from './daemon-launch.js';
+import { probeSocket } from './daemon-launch.js';
 import { integrationExitCodes, type IntegrationRuntime } from './execute.js';
 import { hostFactsOf, isMissingFile, resolvedLocation } from './host-platform.js';
-import { HeldProcessLock, type ProcessLockAttempt } from './process-lock.js';
+import {
+  damagedLockRepair,
+  HeldProcessLock,
+  unreleasedLockAdvice,
+  unusableLockMessage,
+  type LockEntryPresence,
+  type ProcessLockAttempt,
+} from './process-lock.js';
 import { readReleaseStamp, releaseBetaNumber, type ReleaseSource } from './release-stamp.js';
 
 export const launcherNames = ['stendar', 'stendar-mcp-http', 'stendar-mcp-stdio'] as const;
@@ -192,11 +204,26 @@ const uniqueSibling = (target: string, purpose: string): string =>
     `.${path.basename(target)}.${purpose}-${randomBytes(6).toString('hex')}`,
   );
 
-export type DaemonOccupant =
+interface UnavailableStartLock {
+  readonly reason: 'start-lock-unavailable';
+  readonly path: string;
+  readonly detail: string;
+}
+
+export type ReportedOccupant =
   | { readonly reason: 'daemon-running'; readonly pid: number }
   | { readonly reason: 'daemon-starting' }
   | { readonly reason: 'daemon-record-unreadable' | 'socket-in-use'; readonly path: string }
-  | { readonly reason: 'start-lock-unavailable'; readonly path: string; readonly detail: string };
+  | UnavailableStartLock;
+
+export type DaemonOccupant =
+  | Exclude<ReportedOccupant, UnavailableStartLock>
+  | (UnavailableStartLock & { readonly entry: LockEntryPresence });
+
+export const reportedOccupant = (occupant: DaemonOccupant): ReportedOccupant =>
+  occupant.reason === 'start-lock-unavailable'
+    ? { reason: occupant.reason, path: occupant.path, detail: occupant.detail }
+    : occupant;
 
 export interface DaemonScope {
   readonly stateDirectory: string;
@@ -207,30 +234,6 @@ export interface DaemonScope {
 export type ReleaseChangeOutcome<T> =
   | { readonly kind: 'changed'; readonly value: T }
   | { readonly kind: 'occupied'; readonly occupant: DaemonOccupant };
-
-export const damagedLockRepair = (input: {
-  readonly lock: string;
-  readonly kind: 'unreadable' | 'unavailable';
-  readonly holder: string;
-}): string =>
-  input.kind === 'unreadable' || entryKind(input.lock) !== 'absent'
-    ? `Remove that path once no ${input.holder} runs`
-    : `Nothing is at that path, so make ${path.dirname(input.lock)} writable for this account`;
-
-export const unusableLockMessage = (input: {
-  readonly label: string;
-  readonly lock: string;
-  readonly detail: string;
-  readonly kind: 'unreadable' | 'unavailable';
-  readonly holder: string;
-  readonly again: string;
-}): string =>
-  `Stendar could not take the ${input.label} ${input.lock} (${input.detail}), so Stendar did nothing. ${damagedLockRepair(input)}, then run ${input.again} again.`;
-
-export const unreleasedLockAdvice = (input: {
-  readonly refuses: string;
-  readonly holder: string;
-}): string => `${input.refuses} while that path is there. Remove it once no ${input.holder} runs.`;
 
 export type UnusableLock = {
   readonly reason: 'lock-unavailable';
@@ -259,11 +262,13 @@ const socketOccupant = async (socketPath: string): Promise<DaemonOccupant | unde
 export class ReleaseChange {
   readonly #lock: HeldProcessLock;
   readonly #layout: ReleaseLayout;
+  readonly #made: ReadonlySet<string>;
   #open = true;
 
-  private constructor(lock: HeldProcessLock, layout: ReleaseLayout) {
+  private constructor(lock: HeldProcessLock, layout: ReleaseLayout, made: ReadonlySet<string>) {
     this.#lock = lock;
     this.#layout = layout;
+    this.#made = made;
   }
 
   static async whileDaemonQuiet<T>(
@@ -278,48 +283,65 @@ export class ReleaseChange {
   ): Promise<ReleaseChangeOutcome<T>> {
     input.lock.requireFor(input.layout.lock);
     const { daemon } = input;
+    const madeDirectories = absentDirectoryChain(daemon.stateDirectory);
+    const made = new Set(madeDirectories);
     const changed = async (): Promise<ReleaseChangeOutcome<T>> => {
-      const change = new ReleaseChange(input.lock, input.layout);
+      const change = new ReleaseChange(input.lock, input.layout, made);
       try {
         return { kind: 'changed', value: await work(change) };
       } finally {
         change.#open = false;
       }
     };
-    if (!existsSync(daemon.stateDirectory)) {
-      const occupant = await socketOccupant(daemon.socketPath);
-      return occupant === undefined ? changed() : { kind: 'occupied', occupant };
-    }
+    const removeMadeDirectories = (): void => {
+      for (const directory of madeDirectories) removeEmptyDirectory(directory);
+    };
     const startLock = await attemptComposedDaemonStartLock(daemon.stateDirectory);
     const startLockPath = composedDaemonStartLockPath(daemon.stateDirectory);
-    if (startLock.kind === 'busy') {
-      return { kind: 'occupied', occupant: { reason: 'daemon-starting' } };
-    }
-    if (startLock.kind !== 'held') {
-      return {
-        kind: 'occupied',
-        occupant: {
-          reason: 'start-lock-unavailable',
-          path: startLockPath,
-          detail: startLock.detail,
-        },
-      };
+    if (startLock.kind === 'held') {
+      try {
+        const occupant = recordedOccupant(daemon) ?? (await socketOccupant(daemon.socketPath));
+        return occupant === undefined ? await changed() : { kind: 'occupied', occupant };
+      } finally {
+        const released = await startLock.lock.release();
+        if (released.kind === 'failed') {
+          input.warn(
+            `Stendar could not release the daemon start lock ${startLockPath} (${released.detail}). ${unreleasedLockAdvice(
+              {
+                refuses: input.advice.startLockRefuses,
+                holder: `stendar command on the state in ${daemon.stateDirectory}`,
+              },
+            )}`,
+          );
+        }
+        removeMadeDirectories();
+      }
     }
     try {
-      const occupant = recordedOccupant(daemon) ?? (await socketOccupant(daemon.socketPath));
+      if (startLock.kind === 'busy') {
+        return { kind: 'occupied', occupant: { reason: 'daemon-starting' } };
+      }
+      if (existsSync(daemon.stateDirectory)) {
+        return {
+          kind: 'occupied',
+          occupant: {
+            reason: 'start-lock-unavailable',
+            path: startLockPath,
+            detail: startLock.detail,
+            entry: startLock.entry,
+          },
+        };
+      }
+      const occupant = await socketOccupant(daemon.socketPath);
       return occupant === undefined ? await changed() : { kind: 'occupied', occupant };
     } finally {
-      await startLock.lock.release().catch((cause: unknown) => {
-        input.warn(
-          `Stendar could not release the daemon start lock ${startLockPath}${errnoSuffix(cause)}. ${unreleasedLockAdvice(
-            {
-              refuses: input.advice.startLockRefuses,
-              holder: `stendar command on the state in ${daemon.stateDirectory}`,
-            },
-          )}`,
-        );
-      });
+      removeMadeDirectories();
     }
+  }
+
+  madeHere(directory: string): boolean {
+    this.requireOpen();
+    return this.#made.has(path.resolve(directory));
   }
 
   requireOpen(): void {
@@ -533,7 +555,7 @@ type InstallRefusal =
     }
   | { readonly reason: 'in-progress'; readonly path: string }
   | UnusableLock
-  | DaemonOccupant
+  | ReportedOccupant
   | {
       readonly reason:
         | 'unexpected-entry'
@@ -551,7 +573,7 @@ type InstallRefusal =
 type UninstallRefusal =
   | { readonly reason: 'in-progress'; readonly path: string }
   | UnusableLock
-  | DaemonOccupant
+  | ReportedOccupant
   | { readonly reason: 'data-inside-program'; readonly path: string };
 
 type CommandRefusal =
@@ -570,11 +592,7 @@ const holdInstallLock = async (
   command: ReleaseCommand,
   layout: ReleaseLayout,
 ): Promise<HeldProcessLock | undefined> => {
-  const attempt: ProcessLockAttempt = await HeldProcessLock.attempt({
-    path: layout.lock,
-    label: 'stendar install lock',
-    holder: installLockHolder,
-  });
+  const attempt: ProcessLockAttempt = await HeldProcessLock.attempt({ path: layout.lock });
   switch (attempt.kind) {
     case 'held':
       return attempt.lock;
@@ -599,7 +617,7 @@ const holdInstallLock = async (
           label: 'install lock',
           lock: layout.lock,
           detail: attempt.detail,
-          kind: attempt.kind,
+          entry: attempt.entry,
           holder: installLockHolder,
           again: `stendar ${posixWord(command)}`,
         }),
@@ -614,13 +632,13 @@ const releasingHeldInstallLock = async (
   runtime: IntegrationRuntime,
   lock: HeldProcessLock,
 ): Promise<void> => {
-  await lock.release().catch((cause: unknown) => {
-    runtime.stderr.write(
-      `Stendar could not release the install lock ${lock.path}${errnoSuffix(cause)}. ${unreleasedLockAdvice(
-        { refuses: installLockRefuses, holder: installLockHolder },
-      )}\n`,
-    );
-  });
+  const released = await lock.release();
+  if (released.kind === 'released') return;
+  warnOn(runtime)(
+    `Stendar could not release the install lock ${lock.path} (${released.detail}). ${unreleasedLockAdvice(
+      { refuses: installLockRefuses, holder: installLockHolder },
+    )}`,
+  );
 };
 
 const underInstallLock = async (
@@ -873,20 +891,30 @@ const moveAside = (
   return { kind: 'moved', moves };
 };
 
-const setOldDataAside = (input: {
+type PlannedSetAside =
+  | {
+      readonly kind: 'present';
+      readonly present: readonly {
+        readonly directory: SetAsideMove['directory'];
+        readonly from: string;
+      }[];
+    }
+  | SetAsideRefusal;
+
+const plannedSetAside = (input: {
   readonly runtime: IntegrationRuntime;
   readonly change: ReleaseChange;
   readonly layout: ReleaseLayout;
   readonly source: ReleaseSource;
   readonly installation: LocatedInstallation;
-}): SetAsideOutcome => {
-  const { runtime, change, installation } = input;
+}): PlannedSetAside => {
+  const { change, installation } = input;
   const present = [
     { directory: 'state' as const, from: path.resolve(installation.stateDirectory) },
     { directory: 'config' as const, from: path.resolve(installation.configDirectory) },
-  ].filter(({ from }) => entryKind(from) !== 'absent');
-  if (present.length === 0) return { kind: 'moved', moves: [] };
-  return setAsideHazard({ ...input, present }) ?? moveAside(runtime, change, present);
+  ].filter(({ from }) => entryKind(from) !== 'absent' && !change.madeHere(from));
+  if (present.length === 0) return { kind: 'present', present: [] };
+  return setAsideHazard({ ...input, present }) ?? { kind: 'present', present };
 };
 
 const secretFileNote = (
@@ -953,7 +981,9 @@ export const occupiedMessage = (
     case 'socket-in-use':
       return `A process answers on the Stendar socket ${occupant.path}, so a daemon may still use the state in ${state}, and Stendar ${nothing}. ${advice.stopSocket}, then ${again}.`;
     case 'start-lock-unavailable':
-      return `Stendar could not take the daemon start lock ${occupant.path} (${occupant.detail}), so it cannot tell whether a daemon starts on the state in ${state}, and it ${nothing}. ${advice.stopAny}, ${entryKind(occupant.path) === 'absent' ? `make ${path.dirname(occupant.path)} writable for this account` : 'repair or remove that file'}, then ${again}.`;
+      return `Stendar could not take the daemon start lock ${occupant.path} (${occupant.detail}), so it cannot tell whether a daemon starts on the state in ${state}, and it ${nothing}. ${advice.stopAny}, ${damagedLockRepair(
+        { lock: occupant.path, entry: occupant.entry, holder: daemonStartLockHolder },
+      )}, then ${again}.`;
   }
 };
 
@@ -964,7 +994,7 @@ const ownAccountAdvice: OccupantAdvice = {
   afterStart: 'When it finishes, stop the daemon with stendar daemon stop',
   stopAny: 'Stop any running daemon with stendar daemon stop',
   stopSocket: 'Stop it with stendar daemon stop',
-  startLockRefuses: 'A stendar daemon start, install and uninstall refuse',
+  startLockRefuses: daemonStartLockRefuses,
 };
 
 const setupAgainStep = (installation: LocatedInstallation): string =>
@@ -1057,10 +1087,10 @@ const installUnderLock = async (
       warn: warnOn(runtime),
     },
     (change): SetAsideOutcome => {
-      const setAside: SetAsideOutcome = freshStart
-        ? setOldDataAside({ runtime, change, layout, source, installation })
-        : { kind: 'moved', moves: [] };
-      if (setAside.kind === 'refused') return setAside;
+      const moving = freshStart
+        ? plannedSetAside({ runtime, change, layout, source, installation })
+        : { kind: 'present' as const, present: [] };
+      if (moving.kind === 'refused') return moving;
       mkdirSync(layout.releases, { recursive: true, mode: 0o755 });
       placeRelease(change, source.root, target);
       replaceWithLink(change, layout.current, path.join('releases', version));
@@ -1068,13 +1098,13 @@ const installUnderLock = async (
       for (const name of launcherNames) {
         replaceWithLink(change, launcherLink(layout, name), launcherTarget(layout, name));
       }
-      return setAside;
+      return moveAside(runtime, change, moving.present);
     },
   );
   if (changed.kind === 'occupied') {
     refuse(
       runtime,
-      { kind: 'install-refused', ...changed.occupant },
+      { kind: 'install-refused', ...reportedOccupant(changed.occupant) },
       occupiedMessage(changed.occupant, {
         state: installation.stateDirectory,
         again: freshStart ? 'stendar install --set-aside-old-data' : 'stendar install',
@@ -1119,6 +1149,17 @@ const installUnderLock = async (
       `${setupAgainStep(installation)}\n${secretFileNote(runtime, installation, moves)}\n`,
     );
   }
+};
+
+const absentDirectoryChain = (directory: string): readonly string[] => {
+  const chain: string[] = [];
+  for (let current = path.resolve(directory); entryKind(current) === 'absent'; ) {
+    chain.push(current);
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return chain;
 };
 
 const removeEmptyDirectory = (directory: string): void => {
@@ -1204,7 +1245,7 @@ const uninstallUnderLock = async (
   if (changed.kind === 'occupied') {
     refuse(
       runtime,
-      { kind: 'uninstall-refused', ...changed.occupant },
+      { kind: 'uninstall-refused', ...reportedOccupant(changed.occupant) },
       occupiedMessage(changed.occupant, {
         state: installation.stateDirectory,
         again: 'stendar uninstall',

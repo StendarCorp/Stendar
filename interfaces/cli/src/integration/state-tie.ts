@@ -34,6 +34,18 @@ export type StateProbe =
 
 const setupStopped = 'Setup stopped before it started the daemon.';
 
+class ProbedDirectory {
+  readonly #directory: string;
+
+  constructor(directory: string) {
+    this.#directory = directory;
+  }
+
+  get directory(): string {
+    return this.#directory;
+  }
+}
+
 export class TiedState {
   readonly #directory: string;
 
@@ -45,15 +57,8 @@ export class TiedState {
     return this.#directory;
   }
 
-  static probe(input: StateDirectories): StateProbe {
-    const { stateDirectory, configDirectory } = input;
-    return readSetupReleaseRecord(configDirectory).kind === 'absent' &&
-      readEnrollmentClient(configDirectory).kind === 'absent'
-      ? {
-          kind: 'untied',
-          message: `Setup found Stendar's database in ${stateDirectory}, and neither ${setupReleaseRecordPath(configDirectory)} nor ${enrollmentClientPath(configDirectory)} ties it to this install, so another build may have set it up. Move ${stateDirectory} aside, or restore the config directory that set it up, then run setup again.`,
-        }
-      : { kind: 'tied', tied: new TiedState(stateDirectory) };
+  static of(probed: ProbedDirectory): TiedState {
+    return new TiedState(probed.directory);
   }
 }
 
@@ -68,23 +73,50 @@ export class EmptyState {
     return this.#directory;
   }
 
-  static probe(input: StateDirectories): StateProbe {
-    let holds: boolean;
-    try {
-      holds = installationHoldsState(input.stateDirectory);
-    } catch (cause) {
-      return {
-        kind: 'unreadable',
-        message: `Setup could not check whether ${input.stateDirectory} holds Stendar's database${errnoSuffix(cause)}. Make that directory readable, or move it away.`,
-      };
-    }
-    return holds
-      ? TiedState.probe(input)
-      : { kind: 'empty', empty: new EmptyState(input.stateDirectory) };
+  static of(probed: ProbedDirectory): EmptyState {
+    return new EmptyState(probed.directory);
   }
 }
 
-export const probeState = (input: StateDirectories): StateProbe => EmptyState.probe(input);
+const unreadableTieRecord = (record: string, stateDirectory: string): StateProbe => ({
+  kind: 'unreadable',
+  message: `${record} could not be read, so Setup cannot tell whether it ties Stendar's database in ${stateDirectory} to this install. Repair or remove that file, or move ${stateDirectory} aside, then run setup again.`,
+});
+
+const probeTie = (probed: ProbedDirectory, configDirectory: string): StateProbe => {
+  const stateDirectory = probed.directory;
+  const releaseRecord = readSetupReleaseRecord(configDirectory);
+  if (releaseRecord.kind === 'unreadable') {
+    return unreadableTieRecord(setupReleaseRecordPath(configDirectory), stateDirectory);
+  }
+  if (releaseRecord.kind === 'recorded') return { kind: 'tied', tied: TiedState.of(probed) };
+  const enrollmentRecord = readEnrollmentClient(configDirectory);
+  if (enrollmentRecord.kind === 'unreadable') {
+    return unreadableTieRecord(enrollmentClientPath(configDirectory), stateDirectory);
+  }
+  return enrollmentRecord.kind === 'absent'
+    ? {
+        kind: 'untied',
+        message: `Setup found Stendar's database in ${stateDirectory}, and neither ${setupReleaseRecordPath(configDirectory)} nor ${enrollmentClientPath(configDirectory)} ties it to this install, so another build may have set it up. Move ${stateDirectory} aside, or restore the config directory that set it up, then run setup again.`,
+      }
+    : { kind: 'tied', tied: TiedState.of(probed) };
+};
+
+export const probeState = (input: StateDirectories): StateProbe => {
+  const probed = new ProbedDirectory(input.stateDirectory);
+  let holds: boolean;
+  try {
+    holds = installationHoldsState(input.stateDirectory);
+  } catch (cause) {
+    return {
+      kind: 'unreadable',
+      message: `Setup could not check whether ${input.stateDirectory} holds Stendar's database${errnoSuffix(cause)}. Make that directory readable, or move it away.`,
+    };
+  }
+  return holds
+    ? probeTie(probed, input.configDirectory)
+    : { kind: 'empty', empty: EmptyState.of(probed) };
+};
 
 export type ProbedState = EmptyState | TiedState;
 

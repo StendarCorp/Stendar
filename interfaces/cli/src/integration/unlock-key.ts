@@ -10,6 +10,7 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
+import { errnoCodeOf } from './process-lock.js';
 
 export interface SealingHost {
   readonly encryptedCredentialDirectory: string;
@@ -94,11 +95,9 @@ export class UnlockKeyPath {
       lstatSync(this.#path);
       return 'present';
     } catch (cause) {
-      if (cause instanceof Error && 'code' in cause) {
-        if (cause.code === 'ENOENT') return 'absent';
-        if (cause.code === 'EACCES') return 'unreadable';
-      }
-      throw cause;
+      const code = errnoCodeOf(cause);
+      if (code === undefined) throw cause;
+      return code === 'ENOENT' ? 'absent' : 'unreadable';
     }
   }
 

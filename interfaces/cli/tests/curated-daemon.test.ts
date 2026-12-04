@@ -2512,7 +2512,7 @@ describe("setup's daemon start", () => {
     expect(spawnDaemon).not.toHaveBeenCalled();
   });
 
-  it('reports the start lock error code without spawning when the start lock path is a directory', async () => {
+  it('names the entry at the start lock path without spawning when that path is a directory', async () => {
     const root = await mkdtemp(join(tmpdir(), 'stendar-setup-lock-directory-'));
     roots.push(root);
     await mkdir(join(root, 'state', 'composed-daemon-start.lock'), { recursive: true });
@@ -2531,7 +2531,7 @@ describe("setup's daemon start", () => {
 
     expect(prepared.admission).toEqual({
       kind: 'unavailable',
-      detail: `daemon start lock ${join(root, 'state', 'composed-daemon-start.lock')} could not be taken (EISDIR)`,
+      detail: `daemon start lock ${join(root, 'state', 'composed-daemon-start.lock')} could not be taken (is a directory, not a regular file)`,
     });
     expect(spawnDaemon).not.toHaveBeenCalled();
   });

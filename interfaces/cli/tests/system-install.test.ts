@@ -65,11 +65,7 @@ import { promptedTerminal } from './passphrase-terminal-harness.js';
 import { matching } from '../../../tests/matchers.js';
 
 const heldTestLock = async (lockPath: string): Promise<HeldProcessLock> => {
-  const attempt = await HeldProcessLock.attempt({
-    path: lockPath,
-    label: 'test system lock',
-    holder: 'test',
-  });
+  const attempt = await HeldProcessLock.attempt({ path: lockPath });
   if (attempt.kind !== 'held') throw new Error(`the lock at ${lockPath} was ${attempt.kind}`);
   return attempt.lock;
 };
@@ -145,6 +141,9 @@ interface FakeSystem {
   installed: boolean;
   starts: (credential: string | undefined) => StartResult;
 }
+
+const systemLockCommandsRefuse =
+  'sudo stendar setup --system, sudo stendar install --system, sudo stendar uninstall --system, sudo stendar daemon start and sudo stendar daemon unlock refuse';
 
 const testRunner = process.getuid?.() ?? 0;
 
@@ -550,18 +549,18 @@ describe('stendar install --system and uninstall --system while the service or a
 
   it.each(
     (['install', 'uninstall'] as const).flatMap((command) =>
-      damagedLockRows.map(([damage, lock]) => [command, damage, lock] as const),
+      damagedLockRows.map(([description, lock]) => [command, description, lock] as const),
     ),
   )(
     'refuses %s --system, names the daemon start lock and changes nothing, when that lock %s',
-    async (command, _damage, damage) => {
+    async (command, _description, lock) => {
       const system = fakeSystem();
       const base = path.dirname(system.paths.programDirectory);
       await run(['install', '--system'], { system, release: unpackedRelease(base, 1) });
       system.installed = true;
       rmSync(path.join(system.paths.launcherDirectory, 'stendar'));
-      const lock = composedDaemonStartLockPath(system.paths.stateDirectory);
-      damage.place(lock);
+      const lockPath = composedDaemonStartLockPath(system.paths.stateDirectory);
+      lock.place(lockPath);
       const before = treeSnapshot(base);
 
       const refused = await run([command, '--system'], {
@@ -572,14 +571,15 @@ describe('stendar install --system and uninstall --system while the service or a
       expect(refused.result).toEqual({
         kind: `system-${command}-refused`,
         reason: 'start-lock-unavailable',
-        path: lock,
-        detail: matching.stringContaining(damage.detail),
+        path: lockPath,
+        detail: matching.stringContaining(lock.detail),
       });
-      expect(refused.stderr).toContain(`could not take the daemon start lock ${lock}`);
-      expect(refused.stderr).toContain(`run sudo stendar ${command} --system again`);
+      expect(refused.stderr).toContain(`could not take the daemon start lock ${lockPath}`);
+      expect(refused.stderr).toContain(
+        `remove that path once no daemon start runs, then run sudo stendar ${command} --system again`,
+      );
       expect(treeSnapshot(base)).toEqual(before);
     },
-    20_000,
   );
 
   it('installs, and warns that the daemon start lock stayed, when that lock cannot be released after the program files changed', async () => {
@@ -612,9 +612,44 @@ describe('stendar install --system and uninstall --system while the service or a
     expect(readlinkSync(path.join(system.paths.launcherDirectory, 'stendar'))).toBe(
       path.join(system.paths.programDirectory, 'current', 'bin', 'stendar'),
     );
-    expect(installed.stderr).toContain(`could not release the daemon start lock ${lock} (EISDIR)`);
+    expect(installed.stderr).toContain(
+      `could not release the daemon start lock ${lock} (is a directory, not a regular file)`,
+    );
     expect(installed.stderr).toContain(
       `sudo stendar setup --system, sudo stendar install --system and sudo stendar uninstall --system refuse while that path is there. Remove it once no stendar command on the state in ${system.paths.stateDirectory} runs.`,
+    );
+  });
+
+  it('installs, and warns that the system service lock stayed, when that lock cannot be released after the program files changed', async () => {
+    const system = fakeSystem();
+    const base = path.dirname(system.paths.programDirectory);
+    const lock = path.join(system.paths.programDirectory, '.install.lock');
+    const replacing: FakeSystem = {
+      ...system,
+      host: {
+        ...system.host,
+        run: async (command, args, input) => {
+          if ([command, ...args].join(' ') === 'systemctl daemon-reload' && existsSync(lock)) {
+            rmSync(lock);
+            mkdirSync(lock);
+          }
+          return system.host.run(command, args, input);
+        },
+      },
+    };
+
+    const installed = await run(['install', '--system'], {
+      system: replacing,
+      release: unpackedRelease(base, 1),
+    });
+
+    expect(installed.code).toBe(0);
+    expect(installed.result).toMatchObject({ kind: 'system-installed' });
+    expect(readlinkSync(path.join(system.paths.launcherDirectory, 'stendar'))).toBe(
+      path.join(system.paths.programDirectory, 'current', 'bin', 'stendar'),
+    );
+    expect(installed.stderr).toContain(
+      `Stendar could not release the system service lock ${lock} (is a directory, not a regular file). ${systemLockCommandsRefuse} while that path is there. Remove it once no sudo stendar command runs.`,
     );
   });
 });
@@ -918,6 +953,30 @@ describe('sudo stendar daemon start on the system service', () => {
     expect(outcome.stderr).not.toMatch(/^\s+at /mu);
   });
 
+  it('starts the service, and warns that the system service lock stayed, when that lock cannot be released after the start', async () => {
+    const system = installedSystem();
+    sealUnlockKey(system);
+    const lock = path.join(system.paths.programDirectory, '.install.lock');
+    const host: SystemHost = {
+      ...system.host,
+      run: async (command, args, input) => {
+        if ([command, ...args].join(' ') === 'systemctl reset-failed stendar.service') {
+          rmSync(lock);
+          mkdirSync(lock);
+        }
+        return system.host.run(command, args, input);
+      },
+    };
+
+    const outcome = await run(['daemon', 'start'], { system: { ...system, host } });
+
+    expect(outcome.code).toBe(0);
+    expect(outcome.result).toEqual({ kind: 'system-started' });
+    expect(outcome.stderr).toContain(
+      `Stendar could not release the system service lock ${lock} (is a directory, not a regular file). ${systemLockCommandsRefuse} while that path is there. Remove it once no sudo stendar command runs.`,
+    );
+  });
+
   it('refuses an unlock passphrase descriptor and starts nothing', async () => {
     const system = installedSystem();
 
@@ -1001,16 +1060,18 @@ describe('a system service command while the system service lock cannot be read'
         [['daemon', 'unlock'], 'system-daemon-unlock-refused', lockedSystem, [fixturePassphrase]],
       ] as const
     ).flatMap(([argv, kind, prepared, typed]) =>
-      damagedLockRows.map(([damage, lock]) => [argv, kind, prepared, typed, damage, lock] as const),
+      damagedLockRows.map(
+        ([description, lock]) => [argv, kind, prepared, typed, description, lock] as const,
+      ),
     ),
   )(
     'refuses %j, names the lock file and changes nothing, when that lock %s',
-    async (argv, kind, prepared, typed, _damage, damage) => {
+    async (argv, kind, prepared, typed, _description, lock) => {
       const system = prepared();
       const release = unpackedRelease(path.dirname(system.paths.programDirectory), 1);
       mkdirSync(system.paths.programDirectory, { recursive: true });
-      const lock = path.join(system.paths.programDirectory, '.install.lock');
-      damage.place(lock);
+      const lockPath = path.join(system.paths.programDirectory, '.install.lock');
+      lock.place(lockPath);
       const before = treeSnapshot(system.paths.programDirectory);
 
       const refused = await run(argv, {
@@ -1023,15 +1084,14 @@ describe('a system service command while the system service lock cannot be read'
       expect(refused.result).toEqual({
         kind,
         reason: 'lock-unavailable',
-        path: lock,
-        detail: matching.stringContaining(damage.detail),
+        path: lockPath,
+        detail: matching.stringContaining(lock.detail),
       });
-      expect(refused.stderr).toContain(`could not take the system service lock ${lock}`);
+      expect(refused.stderr).toContain(`could not take the system service lock ${lockPath}`);
       const advised = /then run sudo stendar (.+) again\./u.exec(refused.stderr);
       expect(adviceWords(advised?.[1])).toEqual(argv);
       expect(treeSnapshot(system.paths.programDirectory)).toEqual(before);
     },
-    20_000,
   );
 });
 
@@ -1457,7 +1517,7 @@ describe('sudo stendar setup --system once the setup ceremony finishes', () => {
       record: { pid: daemon.pid, end: { kind: 'stopped' } },
     });
     expect(setup.stderr()).toContain(
-      `The daemon that setup started no longer runs, but setup could not release the daemon start lock ${lock} (EISDIR)`,
+      `The daemon that setup started no longer runs, but setup could not release the daemon start lock ${lock} (is a directory, not a regular file)`,
     );
     expect(setup.stderr()).toContain(
       'sudo stendar setup --system, sudo stendar install --system and sudo stendar uninstall --system refuse while that path is there. Remove it once no sudo stendar command runs. Then run sudo stendar setup --system again.',
@@ -1514,11 +1574,11 @@ describe('sudo stendar setup --system before it prepares an unlock source', () =
 
   it.each(damagedLockRows)(
     'refuses, names the lock file and seals nothing, when the system service lock %s',
-    async (_damage, damage) => {
+    async (_description, lock) => {
       const system = installedSystem();
       const { runtime, stderr, result } = systemSetupRuntime(system);
-      const lock = path.join(system.paths.programDirectory, '.install.lock');
-      damage.place(lock);
+      const lockPath = path.join(system.paths.programDirectory, '.install.lock');
+      lock.place(lockPath);
       const ran = { current: false };
 
       const code = await Effect.runPromise(
@@ -1530,13 +1590,12 @@ describe('sudo stendar setup --system before it prepares an unlock source', () =
       expect(result()).toEqual({
         kind: 'system-setup-refused',
         reason: 'lock-unavailable',
-        path: lock,
-        detail: matching.stringContaining(damage.detail),
+        path: lockPath,
+        detail: matching.stringContaining(lock.detail),
       });
-      expect(stderr()).toContain(`could not take the system service lock ${lock}`);
+      expect(stderr()).toContain(`could not take the system service lock ${lockPath}`);
       expect(existsSync(system.paths.encryptedCredentialDirectory)).toBe(false);
     },
-    20_000,
   );
 });
 
@@ -1596,9 +1655,11 @@ describe('the unlock key that a system setup seals', () => {
 
     expect(code).toBe(integrationExitCodes.rejection);
     expect(existsSync(sealedKey(system))).toBe(false);
-    expect(stderr()).toContain(`could not release the system service lock ${lock} (EISDIR)`);
     expect(stderr()).toContain(
-      'sudo stendar setup --system, sudo stendar install --system, sudo stendar uninstall --system, sudo stendar daemon start and sudo stendar daemon unlock refuse while that path is there. Remove it once no sudo stendar command runs.',
+      `could not release the system service lock ${lock} (is a directory, not a regular file)`,
+    );
+    expect(stderr()).toContain(
+      `${systemLockCommandsRefuse} while that path is there. Remove it once no sudo stendar command runs.`,
     );
   });
 

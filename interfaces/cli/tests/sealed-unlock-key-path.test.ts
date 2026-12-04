@@ -42,9 +42,19 @@ const probeSource = [
   "import { rmSync } from 'node:fs';",
   "import { SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';",
   "import { UnlockKeyPath } from './unlock-key.js';",
+  'export const unclaimedUnlockKey = (directory: string): { readonly path: string } => ({',
+  '  path: UnlockKeyPath.of(directory).reportedPath,',
+  '});',
   'export const removeKey = (directory: string): void => {',
   '  const target = UnlockKeyPath.of(directory).reportedPath;',
   '  rmSync(target, { force: true });',
+  '};',
+  'export const removeTemplatedKey = (directory: string): void => {',
+  '  rmSync(`${UnlockKeyPath.of(directory).reportedPath}`, { force: true });',
+  '};',
+  'export const removeReportedKey = (directory: string): void => {',
+  '  const refusal = { path: UnlockKeyPath.of(directory).reportedPath };',
+  '  rmSync(refusal.path, { force: true });',
   '};',
   'export const namedKey = (directory: string): string =>',
   '  `${directory}/${SYSTEM_INSTALLATION.unlockKeyCredential}`;',
@@ -72,6 +82,7 @@ const credentialName = 'unlockKeyCredential';
 const credentialLiteral = 'stendar.unlock-key';
 const pathAccessor = 'reportedPath';
 const credentialReaders = new Set(['systemUnit']);
+const pathReaders = new Set(['unclaimedUnlockKey', 'uninstallSystem']);
 
 const describedAt = (sourceFile: ts.SourceFile, node: ts.Node): string => {
   const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
@@ -89,10 +100,6 @@ const declaredName = (node: ts.Node): string | undefined => {
 
 const declaringName = (ancestors: readonly ts.Node[]): string | undefined =>
   ancestors.map(declaredName).find((name) => name !== undefined);
-
-const readsOnlyText = (node: ts.Node, parent: ts.Node | undefined): boolean =>
-  parent !== undefined &&
-  (ts.isTemplateSpan(parent) || (ts.isPropertyAssignment(parent) && parent.initializer === node));
 
 const namesTheCredential = (node: ts.Node): boolean => {
   if (ts.isPropertyAccessExpression(node)) return node.name.text === credentialName;
@@ -119,12 +126,11 @@ const writesTheCredential = (node: ts.Node): boolean =>
 const unkeptKeyPaths = (sourceFile: ts.SourceFile): string[] => {
   const found: string[] = [];
   const visit = (node: ts.Node, ancestors: readonly ts.Node[]): void => {
-    if (
-      ts.isPropertyAccessExpression(node) &&
-      node.name.text === pathAccessor &&
-      !readsOnlyText(node, ancestors.at(-1))
-    ) {
-      found.push(describedAt(sourceFile, node));
+    if (ts.isPropertyAccessExpression(node) && node.name.text === pathAccessor) {
+      const declaration = declaringName(ancestors);
+      if (declaration === undefined || !pathReaders.has(declaration)) {
+        found.push(describedAt(sourceFile, node));
+      }
     }
     if (namesTheCredential(node)) {
       const declaration = declaringName(ancestors);
@@ -172,25 +178,29 @@ describe('the sealed unlock key path', () => {
     expect(codesOf(keyErrors[probed])).toStrictEqual([code]);
   });
 
-  it('is reported when source outside its keeper holds the path, names the sealed credential or writes its file name, and not when a template or a refusal field shows it', () => {
+  it('is reported when source outside its keeper reads the path, names the sealed credential or writes its file name, wherever the read hides, and not inside a named refusal builder', () => {
     expect(probeFindings).toEqual([
-      'src/integration/unlock-key-probe.ts:5: UnlockKeyPath.of(directory).reportedPath',
-      'src/integration/unlock-key-probe.ts:9: SYSTEM_INSTALLATION.unlockKeyCredential',
-      "src/integration/unlock-key-probe.ts:10: 'stendar.unlock-key'",
-      'src/integration/unlock-key-probe.ts:11: }/stendar.unlock-key`',
-      "src/integration/unlock-key-probe.ts:12: SYSTEM_INSTALLATION['unlockKeyCredential']",
-      'src/integration/unlock-key-probe.ts:14: unlockKeyCredential',
+      'src/integration/unlock-key-probe.ts:8: UnlockKeyPath.of(directory).reportedPath',
+      'src/integration/unlock-key-probe.ts:12: UnlockKeyPath.of(directory).reportedPath',
+      'src/integration/unlock-key-probe.ts:15: UnlockKeyPath.of(directory).reportedPath',
+      'src/integration/unlock-key-probe.ts:19: SYSTEM_INSTALLATION.unlockKeyCredential',
+      "src/integration/unlock-key-probe.ts:20: 'stendar.unlock-key'",
+      'src/integration/unlock-key-probe.ts:21: }/stendar.unlock-key`',
+      "src/integration/unlock-key-probe.ts:22: SYSTEM_INSTALLATION['unlockKeyCredential']",
+      'src/integration/unlock-key-probe.ts:24: unlockKeyCredential',
+      'src/integration/unlock-key-probe.ts:28: UnlockKeyPath.of(directory).reportedPath',
+      'src/integration/unlock-key-probe.ts:30: UnlockKeyPath.of(directory).reportedPath',
     ]);
   });
 
-  it('is built, deleted and replaced only inside unlock-key.ts in interfaces/cli/src, which links a key without replacing one and discards only the key it linked', () => {
+  it('is read outside unlock-key.ts in interfaces/cli/src only by the refusal builders that show it', () => {
     expect(cliSourceFiles.length).toBeGreaterThan(0);
     expect(cliFindings).toEqual([]);
   });
 });
 
 describe('the removal of a sealed unlock key', () => {
-  it('compiles only where a seal returned the key, never on one built from its path', () => {
+  it('compiles only on a key a publish linked without replacing one, never on one built from its path', () => {
     expect(discardErrors.published).toStrictEqual([]);
     expect(codesOf(discardErrors.minted)).toStrictEqual([diagnosticCodes.privateConstructor]);
   });

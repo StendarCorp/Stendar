@@ -498,6 +498,7 @@ export const accountCredentialStore = (
     close: async () => {
       if (secretInput !== undefined && secretInput.writable) secretInput.end();
       await exited;
+      return { kind: 'released' };
     },
   };
 };
@@ -583,6 +584,7 @@ export const accountRemoteStore = (
       if (secretInput !== undefined && secretInput.writable) secretInput.end();
       if (requests !== undefined && requests.writable) requests.end();
       await exited;
+      return { kind: 'released' };
     },
   };
 };

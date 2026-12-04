@@ -1,26 +1,30 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { readSetupReleaseRecord } from '@stendar/client-protocol/installation';
+import {
+  enrollmentClientPath,
+  readSetupReleaseRecord,
+} from '@stendar/client-protocol/installation';
 import { productDatabaseFile, setupReleaseRecordPath } from '@stendar/control/lifecycle';
 import { afterEach, describe, expect, it } from 'vitest';
 import { recordSetupRelease } from '../src/integration/state-tie.js';
 import { matching } from '../../../tests/matchers.js';
 import { codesOf, diagnosticCodes } from './diagnostic-codes.js';
+import { treeSnapshot } from './file-tree.js';
 import { compileDiagnostics } from './type-probe.js';
 
 const adoptionErrors = compileDiagnostics(
-  `import { EmptyState, TiedState, recordProfile } from './state-tie.js';
+  `import { probeState, recordProfile, TiedState } from './state-tie.js';
 import type { RecordedInstallationProfile } from '@stendar/control/lifecycle';
 declare const directories: { readonly stateDirectory: string; readonly configDirectory: string };
 declare const profile: RecordedInstallationProfile;
 declare const adopt: (tied: TiedState) => void;`,
   {
-    probed: `const probed = TiedState.probe(directories);
+    probed: `const probed = probeState(directories);
 if (probed.kind === 'tied') adopt(probed.tied);`,
     minted: `adopt(new TiedState(directories.stateDirectory));`,
     forged: `adopt({ directory: directories.stateDirectory });`,
-    recorded: `const probed = EmptyState.probe(directories);
+    recorded: `const probed = probeState(directories);
 if (probed.kind === 'empty') {
   void recordProfile({
     configDirectory: directories.configDirectory,
@@ -55,6 +59,11 @@ const layoutHoldingADatabase = (): {
   return { stateDirectory, configDirectory };
 };
 
+const damagedTieRecords = {
+  'the setup release record': setupReleaseRecordPath,
+  'the enrollment record': enrollmentClientPath,
+};
+
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -86,6 +95,25 @@ describe('the setup release record', () => {
     });
     expect(existsSync(setupReleaseRecordPath(layout.configDirectory))).toBe(false);
   });
+
+  it.each(Object.entries(damagedTieRecords))(
+    'writes nothing and refuses the setup, naming the file, when the state directory holds a database and %s cannot be read',
+    (_description, recordPath) => {
+      const layout = layoutHoldingADatabase();
+      writeFileSync(recordPath(layout.configDirectory), '{ "version": "truncated');
+      const before = treeSnapshot(layout.configDirectory);
+
+      const refusal = recordSetupRelease(developmentRelease, layout);
+
+      expect(refusal).toEqual({
+        code: 3,
+        message: matching.stringContaining(
+          `${recordPath(layout.configDirectory)} could not be read`,
+        ),
+      });
+      expect(treeSnapshot(layout.configDirectory)).toEqual(before);
+    },
+  );
 
   it('records the state directory it probed when that directory holds no database', () => {
     const layout = layoutHoldingADatabase();

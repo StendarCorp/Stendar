@@ -25,13 +25,13 @@ import {
   readInstallationProfileRecord,
 } from '@stendar/client-protocol/installation';
 import { replaceStateFileSync, requireReplaced } from '@stendar/control/resources/state-file';
+import { defectOnRejection } from '@stendar/control/resources';
 import { Effect } from 'effect';
 import { reportResult } from './curated-support.js';
 import { composedDaemonStartLockPath } from './child-env.js';
 import { localWork, LocalWorkFailed, type LocalWorkError } from './local-work.js';
 import {
   daemonExitWaitMs,
-  errnoSuffix,
   resolveBuiltDaemonEntry,
   spawnEnrollmentDaemonAs,
   stopOutcomeOf,
@@ -49,7 +49,12 @@ import {
   type UnlockSource,
 } from './execute.js';
 import { hostFactsOf, isWsl } from './host-platform.js';
-import { HeldProcessLock, type ProcessLockAttempt } from './process-lock.js';
+import {
+  HeldProcessLock,
+  unreleasedLockAdvice,
+  unusableLockMessage,
+  type ProcessLockAttempt,
+} from './process-lock.js';
 import { SealedUnlockKey, UnlockKeyPath, type SealingHost } from './unlock-key.js';
 import {
   entryKind,
@@ -66,10 +71,10 @@ import {
   removeInstalled,
   replaceWithLink,
   occupiedMessage,
-  unreleasedLockAdvice,
-  unusableLockMessage,
+  reportedOccupant,
   warnOn,
   type DaemonOccupant,
+  type ReportedOccupant,
   type DaemonScope,
   type KeptRefusal,
   type OccupantAdvice,
@@ -198,7 +203,7 @@ type SystemRefusal = { readonly message: string } & (
         | 'unlock-descriptor';
       readonly path?: string;
     }
-  | DaemonOccupant
+  | ReportedOccupant
   | KeptRefusal['refusal']
 );
 
@@ -424,11 +429,7 @@ const holdSystemLock = async (
   command: SystemCommand,
   layout: ReleaseLayout,
 ): Promise<HeldProcessLock | undefined> => {
-  const attempt: ProcessLockAttempt = await HeldProcessLock.attempt({
-    path: layout.lock,
-    label: 'stendar system service lock',
-    holder: systemLockHolder,
-  });
+  const attempt: ProcessLockAttempt = await HeldProcessLock.attempt({ path: layout.lock });
   switch (attempt.kind) {
     case 'held':
       return attempt.lock;
@@ -436,7 +437,7 @@ const holdSystemLock = async (
       refuseSystem(runtime, command, {
         reason: 'in-progress',
         path: layout.lock,
-        message: `Another sudo stendar command for the system service holds the system service lock ${layout.lock}. Run sudo ${systemInvocation(command)} again when it finishes.`,
+        message: `Another ${systemLockHolder} holds the system service lock ${layout.lock}. Run sudo ${systemInvocation(command)} again when it finishes.`,
       });
       return undefined;
     case 'unreadable':
@@ -449,7 +450,7 @@ const holdSystemLock = async (
           label: 'system service lock',
           lock: layout.lock,
           detail: attempt.detail,
-          kind: attempt.kind,
+          entry: attempt.entry,
           holder: sudoStendarCommand,
           again: `sudo ${systemInvocation(command)}`,
         }),
@@ -462,9 +463,10 @@ const releasingHeldSystemLock = async (
   runtime: IntegrationRuntime,
   lock: HeldProcessLock,
 ): Promise<void> => {
-  await lock.release().catch((cause: unknown) => {
-    runtime.stderr.write(`${unreleasedSystemLockWarning(lock, cause)}\n`);
-  });
+  const released = await lock.release();
+  if (released.kind === 'failed') {
+    warnOn(runtime)(unreleasedSystemLockWarning(lock, released.detail));
+  }
 };
 
 const releaseRefusal = (
@@ -531,7 +533,7 @@ const occupiedRefusal = (
   command: 'install' | 'uninstall',
   occupant: DaemonOccupant,
 ): SystemRefusal => ({
-  ...occupant,
+  ...reportedOccupant(occupant),
   message: occupiedMessage(occupant, {
     state: host.paths.stateDirectory,
     again: `sudo ${systemInvocation(command)}`,
@@ -1262,16 +1264,18 @@ export const executeSystemSetup = (
     );
   });
 
-const unreleasedSystemLockWarning = (lock: HeldProcessLock, cause: unknown): string =>
-  `Stendar could not release the system service lock ${lock.path}${errnoSuffix(cause)}. ${unreleasedLockAdvice(
+const unreleasedSystemLockWarning = (lock: HeldProcessLock, detail: string): string =>
+  `Stendar could not release the system service lock ${lock.path} (${detail}). ${unreleasedLockAdvice(
     { refuses: systemLockCommands, holder: sudoStendarCommand },
   )}`;
 
 const releasingSystemLock = (runtime: IntegrationRuntime, lock: HeldProcessLock) =>
-  Effect.tryPromise({ try: () => lock.release(), catch: (cause) => cause }).pipe(
-    Effect.catch((cause) =>
+  defectOnRejection(() => lock.release()).pipe(
+    Effect.flatMap((released) =>
       Effect.sync(() => {
-        runtime.stderr.write(`${unreleasedSystemLockWarning(lock, cause)}\n`);
+        if (released.kind === 'failed') {
+          warnOn(runtime)(unreleasedSystemLockWarning(lock, released.detail));
+        }
       }),
     ),
   );

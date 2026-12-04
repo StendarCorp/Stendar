@@ -1,10 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 
 export interface DamagedLock {
   readonly place: (lockPath: string) => void;
   readonly detail: string;
 }
+
+const boundSocket = 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])';
 
 export const damagedLocks: Readonly<Record<string, DamagedLock>> = {
   'holds text that is not a lock record': {
@@ -24,6 +27,20 @@ export const damagedLocks: Readonly<Record<string, DamagedLock>> = {
       execFileSync('mkfifo', [lockPath]);
     },
     detail: 'is a named pipe, not a regular file',
+  },
+  'is a directory': {
+    place: (lockPath) => {
+      mkdirSync(lockPath);
+    },
+    detail: 'is a directory, not a regular file',
+  },
+  'is a socket': {
+    place: (lockPath) => {
+      execFileSync('python3', ['-I', '-c', boundSocket, path.basename(lockPath)], {
+        cwd: path.dirname(lockPath),
+      });
+    },
+    detail: 'is a socket, not a regular file',
   },
 };
 

@@ -21,7 +21,7 @@ import {
   StateFileShortWrite,
   type StateFileSystem,
 } from '@stendar/control/resources/state-file';
-import { HeldProcessLock } from './process-lock.js';
+import { HeldProcessLock, type LockRelease } from './process-lock.js';
 
 export const errorCode = (cause: unknown): string =>
   cause instanceof Error && 'code' in cause && typeof cause.code === 'string'
@@ -177,11 +177,7 @@ export const setupLockPath = (file: AgentCredentialFile): string =>
   path.join(file.directory, `.${path.basename(file.path)}.lock`);
 
 const attemptSetupLock = (file: AgentCredentialFile) =>
-  HeldProcessLock.attempt({
-    path: setupLockPath(file),
-    label: 'stendar mcp lock',
-    holder: 'stendar mcp command',
-  });
+  HeldProcessLock.attempt({ path: setupLockPath(file) });
 
 export type CredentialStoreOpen =
   | { readonly kind: 'ready'; readonly previous: PreviousFile }
@@ -197,7 +193,7 @@ export type CredentialStoreWrite =
 export interface CredentialStore {
   readonly open: () => Promise<CredentialStoreOpen>;
   readonly write: (secret: string) => Promise<CredentialStoreWrite>;
-  readonly close: () => Promise<void>;
+  readonly close: () => Promise<LockRelease>;
 }
 
 export type TokenReplacement =
@@ -246,7 +242,10 @@ const ownerOnlyStore = (
       const attempt = await attemptSetupLock(file);
       if (attempt.kind === 'busy') return { kind: 'busy' };
       if (attempt.kind === 'unreadable') {
-        return { kind: 'lock-unreadable', message: attempt.detail };
+        return {
+          kind: 'lock-unreadable',
+          message: `The stendar mcp lock ${setupLockPath(file)} ${attempt.detail}`,
+        };
       }
       if (attempt.kind === 'unavailable') return { kind: 'lock-failed', code: attempt.detail };
       lock = attempt.lock;
@@ -271,9 +270,11 @@ const ownerOnlyStore = (
     close: async () => {
       const releasing = lock;
       lock = undefined;
-      if (releasing !== undefined) await releasing.release();
+      const released: LockRelease =
+        releasing === undefined ? { kind: 'released' } : await releasing.release();
       if (directoryFd !== undefined) closeSync(directoryFd);
       directoryFd = undefined;
+      return released;
     },
   };
   return { store, opened };

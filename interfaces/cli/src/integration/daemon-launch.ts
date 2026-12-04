@@ -42,12 +42,14 @@ import {
   type RecordedProcess,
 } from '@stendar/control/resources/process-signal';
 import { exitingOnTermination } from '@stendar/control/resources/termination';
+import { defectOnRejection } from '@stendar/control/resources';
 import { Effect, Option, type Scope } from 'effect';
 import {
   attemptComposedDaemonStartLock,
   buildComposedDaemonChildEnv,
   composedDaemonStartLockNamesThisProcess,
   composedDaemonStartLockPath,
+  daemonStartLockRefuses,
 } from './child-env.js';
 import {
   hostFactsOf,
@@ -57,7 +59,12 @@ import {
 } from './host-platform.js';
 import { installationPathsDetail } from './endpoints.js';
 import { isValidHumanId } from './enrolled-human.js';
-import { errnoCodeOf, lockFailureDetail } from './process-lock.js';
+import {
+  errnoCodeOf,
+  lockFailureDetail,
+  unreleasedLockAdvice,
+  type LockRelease,
+} from './process-lock.js';
 import type { UnlockPassphraseRead } from './unlock-passphrase.js';
 
 const readyTimeoutMs = 90_000;
@@ -481,7 +488,7 @@ const untakenStartLock = (stateDirectory: string, detail: string): StartLockUnav
 });
 
 export type StartLockAttempt =
-  | { readonly kind: 'held'; readonly release: () => Promise<void> }
+  | { readonly kind: 'held'; readonly release: () => Promise<LockRelease> }
   | { readonly kind: 'busy' }
   | StartLockUnavailable;
 
@@ -495,7 +502,6 @@ export const attemptStartLock = async (stateDirectory: string): Promise<StartLoc
     case 'busy':
       return { kind: 'busy' };
     case 'unreadable':
-      return { kind: 'start-lock-unavailable', detail: attempt.detail };
     case 'unavailable':
       return untakenStartLock(stateDirectory, attempt.detail);
   }
@@ -520,25 +526,34 @@ interface StartLockReleaseFailure {
   readonly retained: RetainedStartLock;
 }
 
+const startLockReleaseDetail = (stateDirectory: string, error: string): string =>
+  `daemon start lock ${composedDaemonStartLockPath(stateDirectory)} could not be released (${error}); run \`stendar daemon status\` to see whether the daemon runs. ${unreleasedLockAdvice(
+    {
+      refuses: daemonStartLockRefuses,
+      holder: `stendar command on the state in ${stateDirectory}`,
+    },
+  )}`;
+
 const releaseStartLock = (
   stateDirectory: string,
   lock: StartLockAttempt,
   onReleaseFailed: (failure: StartLockReleaseFailure) => void,
-): Effect.Effect<void> =>
-  lock.kind === 'held'
-    ? Effect.tryPromise({ try: lock.release, catch: (cause) => cause }).pipe(
-        Effect.catch((cause) =>
-          Effect.sync(() => {
-            const error = lockFailureDetail(cause);
-            onReleaseFailed({
-              detail: `daemon start lock could not be released (${error}); run \`stendar daemon status\` to see whether the daemon runs`,
-              error,
-              retained: { stateDirectory, release: lock.release },
-            });
-          }),
-        ),
-      )
-    : Effect.void;
+): Effect.Effect<void> => {
+  if (lock.kind !== 'held') return Effect.void;
+  const { release } = lock;
+  return defectOnRejection(release).pipe(
+    Effect.flatMap((released) =>
+      Effect.sync(() => {
+        if (released.kind === 'released') return;
+        onReleaseFailed({
+          detail: startLockReleaseDetail(stateDirectory, released.detail),
+          error: released.detail,
+          retained: { stateDirectory, release },
+        });
+      }),
+    ),
+  );
+};
 
 const reportingStartLockRelease = <A, B>(
   run: (holdStartLock: HoldStartLock) => Effect.Effect<A>,

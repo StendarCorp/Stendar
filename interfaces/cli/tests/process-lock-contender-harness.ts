@@ -15,11 +15,7 @@ await once(process.stdin, 'data');
 process.stdin.destroy();
 
 for (let attempt = 0; attempt < attempts; attempt += 1) {
-  const taken = await HeldProcessLock.attempt({
-    path: lockPath,
-    label: 'contender lock',
-    holder: 'contender',
-  });
+  const taken = await HeldProcessLock.attempt({ path: lockPath });
   switch (taken.kind) {
     case 'held':
       tally.held += 1;

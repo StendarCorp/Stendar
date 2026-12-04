@@ -69,6 +69,11 @@ export const buildComposedDaemonChildEnv = (
 
 const startLockFileName = 'composed-daemon-start.lock';
 
+export const daemonStartLockHolder = 'daemon start';
+
+export const daemonStartLockRefuses =
+  'A stendar daemon start, daemon stop, setup, install and uninstall refuse';
+
 export const composedDaemonStartLockPath = (stateDirectory: string): string =>
   resolve(stateDirectory, startLockFileName);
 
@@ -81,8 +86,6 @@ export const attemptComposedDaemonStartLock = (
 ): Promise<ProcessLockAttempt> =>
   HeldProcessLock.attempt({
     path: composedDaemonStartLockPath(stateDirectory),
-    label: 'Composed daemon start lock',
-    holder: 'daemon start',
     prepare: async () => {
       await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
     },

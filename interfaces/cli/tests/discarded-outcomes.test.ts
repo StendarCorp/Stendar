@@ -7,6 +7,18 @@ const probePath = join(probeDirectory, 'discarded-outcome-probe.ts');
 const probeSource = [
   "import { Effect } from 'effect';",
   "import { stopRecordedDaemon } from './daemon-launch.js';",
+  "import type { HeldProcessLock } from './process-lock.js';",
+  'declare const lock: HeldProcessLock;',
+  'export const released = async (): Promise<void> => {',
+  '  await lock.release();',
+  '};',
+  'export const releasedWithOtherWork = async (other: Promise<void>): Promise<void> => {',
+  '  await Promise.all([lock.release(), other]);',
+  '};',
+  'export const readRelease = async (): Promise<string> => {',
+  '  const given = await lock.release();',
+  '  return given.kind;',
+  '};',
   'export const yielded = Effect.gen(function* () {',
   "  yield* stopRecordedDaemon({ stateDirectory: '/state' });",
   '});',
@@ -37,6 +49,10 @@ const checker = program.getTypeChecker();
 
 const namesItsKind = (type: ts.Type): boolean =>
   (type.isUnion() ? type.types : [type]).some((member) => {
+    if (checker.isArrayLikeType(member)) {
+      const elements = checker.getIndexTypeOfType(member, ts.IndexKind.Number);
+      return elements !== undefined && namesItsKind(elements);
+    }
     const kind = member.getProperty('kind');
     if (kind === undefined) return false;
     const kindType = checker.getTypeOfSymbol(kind);
@@ -79,11 +95,13 @@ const probe = program.getSourceFile(probePath);
 const probeFindings = probe === undefined ? [] : droppedOutcomes(probe);
 const cliFindings = cliSourceFiles.flatMap(droppedOutcomes);
 
-describe('a result that names its kind, such as a daemon stop outcome, in the CLI package source', () => {
-  it('is reported when a bare statement yields or awaits it and drops it, and not when the code reads it or drops it explicitly with void, Effect.asVoid or Effect.ignore', () => {
+describe('a result that names its kind, such as a daemon stop outcome or a lock release, in the CLI package source', () => {
+  it('is reported when a bare statement yields or awaits it and drops it, alone or beside other work, and not when the code reads it or drops it explicitly with void, Effect.asVoid or Effect.ignore', () => {
     expect(probeFindings).toEqual([
-      "src/integration/discarded-outcome-probe.ts:4: yield* stopRecordedDaemon({ stateDirectory: '/state' })",
-      "src/integration/discarded-outcome-probe.ts:7: await Effect.runPromise(stopRecordedDaemon({ stateDirectory: '/state' }))",
+      'src/integration/discarded-outcome-probe.ts:6: await lock.release()',
+      'src/integration/discarded-outcome-probe.ts:9: await Promise.all([lock.release(), other])',
+      "src/integration/discarded-outcome-probe.ts:16: yield* stopRecordedDaemon({ stateDirectory: '/state' })",
+      "src/integration/discarded-outcome-probe.ts:19: await Effect.runPromise(stopRecordedDaemon({ stateDirectory: '/state' }))",
     ]);
   });
 
