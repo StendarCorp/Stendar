@@ -299,6 +299,68 @@ describe('sanitizeErrorText on values longer than one token', () => {
   });
 });
 
+const finalSecretWords = [
+  'token',
+  'seed',
+  'auth',
+  'authorization',
+  'secret',
+  'password',
+  'passphrase',
+  'credential',
+  'credentials',
+  'mnemonic',
+] as const;
+const compoundKeyWithFinalSecretWord = fc
+  .tuple(
+    fc.array(fc.tuple(fc.stringMatching(/^[a-z][a-z0-9]{0,7}$/), fc.constantFrom('_', '-', '.')), {
+      minLength: 1,
+      maxLength: 3,
+    }),
+    fc.constantFrom(...finalSecretWords),
+    fc.constantFrom(
+      (word: string) => word,
+      (word: string) => word.toUpperCase(),
+      (word: string) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`,
+    ),
+  )
+  .map(([parts, word, casing]) =>
+    casing(`${parts.map(([part, separator]) => `${part}${separator}`).join('')}${word}`),
+  );
+const compoundKeyForms = [
+  ...assignmentForms,
+  { form: 'k: "v"', line: (key: string) => `refused ${key}: "planted-value-1"` },
+  { form: 'k: v', line: (key: string) => `refused ${key}: planted-value-1 at step` },
+] as const;
+
+describe('isSensitiveContextKey on a key whose last part after a separator is a secret word', () => {
+  it('reports the key as sensitive', () => {
+    assertProperty(
+      fc.property(compoundKeyWithFinalSecretWord, (key) => {
+        expect(isSensitiveContextKey(key)).toBe(true);
+      }),
+    );
+  });
+});
+
+describe('sanitizeErrorText on a key whose last part after a separator is a secret word', () => {
+  it('removes the assigned value and keeps the key in each quoted and unquoted form', () => {
+    assertProperty(
+      fc.property(
+        compoundKeyWithFinalSecretWord,
+        fc.constantFrom(...compoundKeyForms),
+        (key, { line }) => {
+          const sanitized = sanitizeErrorText(line(key));
+          expect({
+            leaked: sanitized.includes('planted-value-1'),
+            keptKey: sanitized.includes(key),
+          }).toEqual({ leaked: false, keptKey: true });
+        },
+      ),
+    );
+  });
+});
+
 describe('sanitizeErrorText on keys that name no secret', () => {
   it('leaves token metadata, URLs, and times unchanged', () => {
     const text = "inputToken: 'USDC' tokenMint=So111 at https://api.example/ 12:30 Error: x";

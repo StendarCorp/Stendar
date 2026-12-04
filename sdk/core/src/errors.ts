@@ -64,10 +64,19 @@ const FOLLOWING_GROUP_PATTERN = /^[ \t]*(?:\{|<|\[(?!REDACTED\]))/;
 
 const normalizeContextKey = (key: string): string => key.replace(/[^a-z0-9]/gi, '').toLowerCase();
 
+const afterLastDot = (key: string): string => key.slice(key.lastIndexOf('.') + 1);
+const afterLastSeparator = (key: string): string =>
+  key.slice(Math.max(key.lastIndexOf('.'), key.lastIndexOf('_'), key.lastIndexOf('-')) + 1);
+
 export const isSensitiveContextKey = (key: string): boolean => {
   const compactKey = normalizeContextKey(key);
-  const lastSegment = normalizeContextKey(key.slice(key.lastIndexOf('.') + 1));
-  if (SENSITIVE_CONTEXT_KEY_EXACT.has(compactKey) || SENSITIVE_CONTEXT_KEY_EXACT.has(lastSegment)) {
+  const lastSegment = normalizeContextKey(afterLastDot(key));
+  const lastPart = normalizeContextKey(afterLastSeparator(key));
+  if (
+    SENSITIVE_CONTEXT_KEY_EXACT.has(compactKey) ||
+    SENSITIVE_CONTEXT_KEY_EXACT.has(lastSegment) ||
+    SENSITIVE_CONTEXT_KEY_EXACT.has(lastPart)
+  ) {
     return true;
   }
   return (
