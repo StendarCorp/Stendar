@@ -890,7 +890,7 @@ export const routesReplaceContract = {
 export const controlChangeCreateContract = {
   ...contractBase(
     CONTROL_CHANGE_CREATE_OPERATION,
-    'Create an inert control-change request for the verified principal',
+    'Create an inert control-change request for the verified principal. When the request is assigned to the calling human, the answer also carries sameTerms: the active grants and the other pending requests with the terms of a standing authorization, emergency grant or credential request, and whether Stendar refuses to accept the request while such a grant is active. Every other caller gets sameTerms: null.',
     z
       .object({
         idempotencyKey: token,
@@ -905,6 +905,7 @@ export const controlChangeCreateContract = {
           record: DurableRecordReferenceWireSchema,
           version: RecordVersionSchema,
           request: requestViewV2Schema,
+          sameTerms: ControlChangeSameTermsWireSchema.nullable(),
         })
         .strict(),
       z
@@ -1114,11 +1115,18 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
         }),
       );
       if (result.kind !== 'accepted') return result;
+      const caller = principal(context);
       return {
         kind: 'accepted' as const,
         record: durableReference(result.request.id),
         version: versionEnvelope(result.request.recordVersion),
         request: requestViewV2(result.request),
+        sameTerms:
+          caller.kind !== 'unverified' && assignedHuman(caller, result.request)
+            ? await Effect.runPromise(
+                dependencies.controlChanges.sameTerms(context, result.request.id),
+              )
+            : null,
       };
     },
   });

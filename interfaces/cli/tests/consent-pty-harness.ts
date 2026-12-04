@@ -292,7 +292,7 @@ const answers = (operationId: string): unknown => {
         controls: [{ kind: 'controls', bindingId, document: defaultControlsDocument, version: 0 }],
       };
     case 'authority.control-change.create':
-      return { kind: 'accepted', request: pendingRequest };
+      return { kind: 'accepted', sameTerms: null, request: pendingRequest };
     case 'authority.decision.begin':
       return {
         kind: 'begun',

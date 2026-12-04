@@ -6,6 +6,7 @@ import {
   createAndAcceptControlChange,
   type CuratedBinder,
   type CuratedConnection,
+  type CuratedPresentation,
   type CuratedRuntime,
   documentFromFile,
   integer,
@@ -67,9 +68,10 @@ const standingAuthorizationsSuccessKinds: ReadonlySet<string> = new Set([
   'already_revoked',
 ]);
 
-export type StandingAuthorizationsRuntime = CuratedRuntime & {
-  readonly input?: PermissionInterruptTerminal;
-};
+export type StandingAuthorizationsRuntime = CuratedRuntime &
+  CuratedPresentation & {
+    readonly input?: PermissionInterruptTerminal;
+  };
 
 export const refusedByInterrupt = (
   runtime: CuratedRuntime,
@@ -177,6 +179,7 @@ const requestStandingAuthorization = (
     const acceptance = yield* createAndAcceptControlChange(connection, {
       proposal: { kind: 'create_standing_authorization', document: command.document },
       keyPrefix: 'standing-authorization',
+      disclose: runtime.stderr,
     });
     return reportControlChangeAcceptance(runtime, acceptance, {
       subject: 'Standing authorization',

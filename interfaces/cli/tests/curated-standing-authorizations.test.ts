@@ -158,6 +158,7 @@ const world = (respond: (operationId: string, input: unknown) => unknown) => {
 
 const createdRequest = (assignment: unknown) => ({
   kind: 'accepted',
+  sameTerms: null,
   request: {
     id: requestId,
     state: 'pending',

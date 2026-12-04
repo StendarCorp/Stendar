@@ -53,6 +53,7 @@ export const fakeDaemon = (
       await options.beforeCreate?.();
       return {
         kind: 'accepted',
+        sameTerms: null,
         request: {
           id: `ccr_${'7'.repeat(32)}`,
           recordVersion: 1,

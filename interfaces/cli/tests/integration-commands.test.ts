@@ -3479,6 +3479,7 @@ describe('a create-and-accept command whose accept answer is lost while the acce
                 proposals.set(id, (request.input as { readonly proposal: unknown }).proposal);
                 return normalized(request.requestId, {
                   kind: 'accepted',
+                  sameTerms: null,
                   request: requestRecord(id),
                 });
               }
@@ -3643,6 +3644,7 @@ describe('mcp setup and messaging telegram commands whose answer fails after the
       case 'authority.control-change.create':
         return {
           kind: 'accepted',
+          sameTerms: null,
           request: {
             id: createdRequest,
             recordVersion: 1,
@@ -5377,7 +5379,11 @@ describe('every CLI command in the command registry, classified by what a lost a
     60_000,
   );
 
-  const controlChangeCreated = { kind: 'accepted', request: visibleRequest.request };
+  const controlChangeCreated = {
+    kind: 'accepted',
+    sameTerms: null,
+    request: visibleRequest.request,
+  };
   const afterFirstChange: Readonly<
     Record<string, { readonly answers: Readonly<Record<string, unknown>>; readonly made: string }>
   > = {

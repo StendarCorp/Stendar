@@ -3,8 +3,7 @@ import {
   type ControlChangeGrantTerms,
   type ControlChangeSameTerms,
 } from '@stendar/control/authority/control-changes';
-import { output } from './curated-support.js';
-import type { TermsConfirmationRuntime } from './terms-confirmation.js';
+import { posixWord } from '@stendar/control/contracts/shell-words';
 import { fullRow, inFull, joined, lines, literal, type TermsText } from './terminal-terms.js';
 
 type GrantKind = ControlChangeGrantTerms['kind'];
@@ -31,24 +30,61 @@ export const sameTermsRead = (value: unknown, kind: string | undefined): SameTer
   return { kind: 'read', sameTerms: { ...parsed.data, grant: kind } };
 };
 
-export const refusedForActiveSameTerms = (
-  runtime: TermsConfirmationRuntime,
-  input: { readonly requestId: string; readonly sameTerms: SameTerms | null },
-): number | undefined => {
+export interface ActiveSameTerms {
+  readonly requestId: string;
+  readonly grant: GrantKind;
+  readonly active: readonly [string, ...string[]];
+}
+
+export const activeSameTerms = (input: {
+  readonly requestId: string;
+  readonly sameTerms: SameTerms | null;
+}): ActiveSameTerms | undefined => {
   const { sameTerms } = input;
-  if (sameTerms === null || !sameTerms.refusesWhileActive || sameTerms.active.length === 0) {
-    return undefined;
-  }
-  output(runtime, {
-    kind: 'requests-decide-declined',
-    requestId: input.requestId,
-    sameTermsActive: sameTerms.active,
-  });
-  runtime.afterOutput(
-    `The request was not accepted. An active ${grantNouns[sameTerms.grant]} already has these terms: ${sameTerms.active.map(inFull).join(', ')}. Stendar accepts no second one while it stays active. Reject this request with --reject.\n`,
-  );
-  return 2;
+  if (sameTerms === null || !sameTerms.refusesWhileActive) return undefined;
+  const [first, ...rest] = sameTerms.active;
+  return first === undefined
+    ? undefined
+    : { requestId: input.requestId, grant: sameTerms.grant, active: [first, ...rest] };
 };
+
+export type SameTermsOutcome = 'pending-for-rejection' | 'withdrawn' | 'still-pending';
+
+export interface SameTermsDeclined {
+  readonly result: {
+    readonly kind: 'requests-decide-declined';
+    readonly requestId: string;
+    readonly sameTermsActive: readonly string[];
+  };
+  readonly message: string;
+}
+
+const outcomeSentence = (refused: ActiveSameTerms, outcome: SameTermsOutcome): string => {
+  switch (outcome) {
+    case 'pending-for-rejection':
+      return 'Reject this request with --reject.';
+    case 'withdrawn':
+      return 'Stendar withdrew the request it created.';
+    case 'still-pending':
+      return `Reject the request Stendar created with: stendar requests decide ${posixWord(refused.requestId)} --reject`;
+  }
+};
+
+export const sameTermsDeclined = (
+  refused: ActiveSameTerms,
+  outcome: SameTermsOutcome,
+): SameTermsDeclined => ({
+  result: {
+    kind: 'requests-decide-declined',
+    requestId: refused.requestId,
+    sameTermsActive: [...refused.active],
+  },
+  message: `The request was not accepted. An active ${grantNouns[refused.grant]} already has these terms: ${refused.active
+    .map(inFull)
+    .join(
+      ', ',
+    )}. Stendar accepts no second one while it stays active. ${outcomeSentence(refused, outcome)}`,
+});
 
 export const sameTermsDisclosures = (sameTerms: SameTerms | null): readonly TermsText[] => {
   if (sameTerms === null) return [];

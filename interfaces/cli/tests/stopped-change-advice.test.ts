@@ -105,6 +105,7 @@ const credentialId = `ncr_${'7'.repeat(32)}`;
 const answers: Readonly<Record<string, unknown>> = {
   'authority.control-change.create': {
     kind: 'accepted',
+    sameTerms: null,
     request: {
       id: requestId,
       state: 'pending',

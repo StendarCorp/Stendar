@@ -158,8 +158,10 @@ import {
   createAndAcceptControlChange,
   type CuratedBinder,
   type CuratedConnection,
+  type CuratedPresentation,
   type CuratedRuntime,
   decide,
+  declinedForActiveSameTerms,
   descriptor,
   durableIdentity,
   durationMilliseconds,
@@ -232,7 +234,7 @@ import {
 } from './consent-prompt.js';
 import { confirmRequestTermsAcceptance } from './curated-request-terms.js';
 import {
-  refusedForActiveSameTerms,
+  activeSameTerms,
   sameTermsDisclosures,
   sameTermsRead,
   type SameTerms,
@@ -1555,7 +1557,7 @@ const issuanceSecretLost = (runtime: CuratedRuntime, credentialId: string): numb
 
 const issueCredential = (
   command: Extract<CuratedCommand, { readonly kind: 'credential-issue' }>,
-  runtime: CuratedRuntime,
+  runtime: CuratedRuntime & CuratedPresentation,
   connection: CuratedConnection,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
@@ -1575,9 +1577,13 @@ const issueCredential = (
         ...(expiration === undefined ? {} : { expiresAt: expiration }),
       },
       keyPrefix: 'credential',
+      disclose: runtime.stderr,
     });
     if (acceptance.kind === 'rejected') return refused(runtime, acceptance.result);
     if (acceptance.kind === 'malformed') return malformed(runtime);
+    if (acceptance.kind === 'refused-same-terms') {
+      return declinedForActiveSameTerms(runtime, acceptance);
+    }
     const { requestId } = acceptance;
     if (acceptance.kind === 'pending') {
       output(runtime, { kind: 'credential-issue-pending', requestId });
@@ -1709,11 +1715,10 @@ const requestsDecide = (
     if (read.kind === 'malformed') return malformed(runtime);
     const { sameTerms } = read;
     if (command.outcome === 'accepted') {
-      const refused = refusedForActiveSameTerms(runtime, {
-        requestId: command.requestId,
-        sameTerms,
-      });
-      if (refused !== undefined) return refused;
+      const refused = activeSameTerms({ requestId: command.requestId, sameTerms });
+      if (refused !== undefined) {
+        return declinedForActiveSameTerms(runtime, { refused, outcome: 'pending-for-rejection' });
+      }
     }
     if (
       command.outcome === 'accepted' &&
@@ -1783,11 +1788,13 @@ const requestsDecide = (
     if (command.outcome === 'accepted') {
       const reread = sameTermsRead(record(refreshed)?.sameTerms, text(proposal?.kind));
       if (reread.kind === 'malformed') return malformed(runtime);
-      const refused = refusedForActiveSameTerms(runtime, {
+      const refused = activeSameTerms({
         requestId: command.requestId,
         sameTerms: reread.sameTerms,
       });
-      if (refused !== undefined) return refused;
+      if (refused !== undefined) {
+        return declinedForActiveSameTerms(runtime, { refused, outcome: 'pending-for-rejection' });
+      }
       const confirmation = yield* confirmAcceptanceTerms(runtime, {
         requestId: command.requestId,
         proposal,

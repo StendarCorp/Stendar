@@ -104,6 +104,7 @@ export const createdRequestId = `ccr_${'d'.repeat(32)}`;
 export const createdRequestAnswers: Readonly<Record<string, unknown>> = {
   'authority.control-change.create': {
     kind: 'accepted',
+    sameTerms: null,
     request: {
       id: createdRequestId,
       recordVersion: 1,
