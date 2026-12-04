@@ -55,6 +55,7 @@ const SENSITIVE_CONTEXT_KEY_SUFFIX_TERMS = [
 ] as const;
 const ENVIRONMENT_SECRET_NAME_PATTERN =
   /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:TOKEN|KEY|SECRET|PASSWORD|PASSPHRASE|CREDENTIALS?)$/u;
+const SECRET_LOCATION_NAME_PATTERN = /(?:[-_](?:fd|file|path)|Fd|File|Path)$/u;
 const ENVIRONMENT_PUBLIC_VALUE_NAME_PATTERN = /(?:^|_)(?:PUBLIC|IDEMPOTENCY)_KEY$/u;
 const JSON_WEB_KEY_PRIVATE_MEMBERS = new Set(['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k']);
 const KEY_CHARACTER_CLASS = '[A-Za-z0-9_]';
@@ -91,17 +92,18 @@ const BASELINE_ASSIGNMENT_IN_TEXT_PATTERN = new RegExp(
   'giu',
 );
 const KEY_RUN = '[A-Za-z][A-Za-z0-9_.-]*';
-const KEY_START_OUTSIDE_KEY_RUN = String.raw`(?:(?=[A-Za-z])(?<![A-Za-z][A-Za-z0-9_.-]*?\.)|(?!(?<=\\)\\)(?=[\\${QUOTE_CHARACTERS.join('')}]))`;
+const KEY_LEAD = '[_$0-9.-]*';
+const KEY_RUN_START = String.raw`(?:(?<![A-Za-z0-9_.$-])|(?=[\\${QUOTE_CHARACTERS.join('')}]))(?!(?<=\\)\\)`;
 const ASSIGNMENT_KEY_IN_TEXT_PATTERN = new RegExp(
-  String.raw`(?<!${KEY_CHARACTER_CLASS}|-)${KEY_START_OUTSIDE_KEY_RUN}(\\*${QUOTE_CHARACTER_CLASS}?)(${KEY_RUN})\1[\s\p{Cf}]*(=>|[:=\uff1a])\s*`,
+  String.raw`${KEY_RUN_START}(\\*${QUOTE_CHARACTER_CLASS}?)${KEY_LEAD}(${KEY_RUN})\1[\s\p{Cf}]*(=>|[:=\uff1a])\s*`,
   'gu',
 );
 const HEADER_PAIR_IN_TEXT_PATTERN = new RegExp(
-  String.raw`(?<!${KEY_CHARACTER_CLASS}|-|\\)(["'])([A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+|cookie|authorization)\1${SEPARATOR_CHARACTER_CLASS}*,\s*(?=["'])`,
+  String.raw`(?!(?<=\\)\\)(\\*${QUOTE_CHARACTER_CLASS})([A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+|cookie|authorization)\1${SEPARATOR_CHARACTER_CLASS}*,\s*(?=\\*${QUOTE_CHARACTER_CLASS})`,
   'giu',
 );
 const COMMAND_LINE_FLAG_IN_TEXT_PATTERN = new RegExp(
-  String.raw`(?<!${KEY_CHARACTER_CLASS}|-)--?([A-Za-z][A-Za-z0-9_-]*)(?:=|${SEPARATOR_CHARACTER_CLASS}+|\\*${QUOTE_CHARACTER_CLASS}${SEPARATOR_CHARACTER_CLASS}*,${SEPARATOR_CHARACTER_CLASS}*(?:\r?\n${SEPARATOR_CHARACTER_CLASS}*)?)`,
+  String.raw`(?<![A-Za-z-])--?([A-Za-z][A-Za-z0-9_-]*)(?:=|${SEPARATOR_CHARACTER_CLASS}+|\\*${QUOTE_CHARACTER_CLASS}${SEPARATOR_CHARACTER_CLASS}*,${SEPARATOR_CHARACTER_CLASS}*(?:\r?\n${SEPARATOR_CHARACTER_CLASS}*)?)`,
   'gu',
 );
 const UNQUOTED_TOKEN_PATTERN = /^[^\s&;,"']+/;
@@ -111,13 +113,16 @@ const FOLLOWING_TOKEN_PATTERN = new RegExp(
   'u',
 );
 const FOLLOWING_WORD_PATTERN = new RegExp(
-  String.raw`^(?:${SEPARATOR_CHARACTER_CLASS}+|${SEPARATOR_CHARACTER_CLASS}*,${SEPARATOR_CHARACTER_CLASS}*)[\p{L}\p{M}\p{N}.-]+(?![^\s&;,"'${'`'}}\]])`,
+  String.raw`^(?:${SEPARATOR_CHARACTER_CLASS}+|${SEPARATOR_CHARACTER_CLASS}*,${SEPARATOR_CHARACTER_CLASS}*)(?:\p{N}+[.)]?${SEPARATOR_CHARACTER_CLASS}+)?[\p{L}\p{M}\p{N}.-]+(?![^\s&;,"'${'`'}}\]])(?![\s\p{Cf}]*(?:=>|[:=\uff1a]))`,
   'u',
 );
-const FIRST_LISTED_WORD_PATTERN = /^(?:\p{N}+\.)?[\p{L}\p{M}]+$/u;
-const LONGEST_WORD_LIST = 24;
+const LIST_MARKER_PATTERN = /^\p{N}+[.)]$/u;
+const BARE_NUMBER_PATTERN = /^\p{N}+$/u;
+const FIRST_LISTED_WORD_PATTERN = /^(?:\p{N}+[.)])?[\p{L}\p{M}]+(?:-[\p{L}\p{M}]+)*$/u;
+const NUMBERED_LIST_KEY_PATTERN = /mnemonic|phrase/i;
+const LONGEST_WORD_LIST = 25;
 const WORD_LIST_KEY_PATTERN = /mnemonic|seed|phrase/i;
-const HEADER_LINE_KEY_PATTERN = /cookie/i;
+const HEADER_LINE_KEY_PATTERN = /(?:^|[.-])(?:set-)?cookie$/i;
 const OPENING_QUOTE_PATTERN = new RegExp(String.raw`^\\*${QUOTE_CHARACTER_CLASS}`, 'u');
 const COMMENT_START_PATTERN = /^\/\/(?:\s|$)/u;
 const OPENING_QUOTE_CONTEXT_PATTERN = new RegExp(String.raw`(?<=(?:^|[\s([{,:=<>])\p{Cf}*)`, 'uy');
@@ -142,6 +147,7 @@ export type ContextKeyHolder = 'plain' | 'json-web-key';
 export const isSensitiveContextKey = (key: string, holder: ContextKeyHolder = 'plain'): boolean => {
   if (holder === 'json-web-key' && JSON_WEB_KEY_PRIVATE_MEMBERS.has(key)) return true;
   const rawLastSegment = key.slice(key.lastIndexOf('.') + 1);
+  if (SECRET_LOCATION_NAME_PATTERN.test(rawLastSegment)) return false;
   const compactKey = normalizeContextKey(key);
   const lastSegment = normalizeContextKey(rawLastSegment);
   if (
@@ -264,8 +270,11 @@ const unquotedValueEnd = (text: string, { keyStart, start, key }: KeyedValue): n
   if (AUTHORIZATION_SCHEME_PATTERN.test(token)) {
     end += FOLLOWING_TOKEN_PATTERN.exec(text.slice(end))?.[0].length ?? 0;
   }
-  if (WORD_LIST_KEY_PATTERN.test(key) && FIRST_LISTED_WORD_PATTERN.test(token)) {
-    for (let listed = 1; listed < LONGEST_WORD_LIST; listed += 1) {
+  const marker =
+    LIST_MARKER_PATTERN.test(token) ||
+    (BARE_NUMBER_PATTERN.test(token) && NUMBERED_LIST_KEY_PATTERN.test(key));
+  if (WORD_LIST_KEY_PATTERN.test(key) && (marker || FIRST_LISTED_WORD_PATTERN.test(token))) {
+    for (let listed = marker ? 0 : 1; listed < LONGEST_WORD_LIST; listed += 1) {
       const word = FOLLOWING_WORD_PATTERN.exec(text.slice(end));
       if (word === null) break;
       end += word[0].length;

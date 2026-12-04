@@ -279,6 +279,12 @@ const charactersBeforeKey = [
   '　',
   ' expected "" ',
   " msg: '-' ",
+  ' _x.',
+  ' --x.',
+  ' 1x.',
+  ' -x.',
+  ' $',
+  ' _',
 ] as const;
 const holderQuotes = ['', "'", '"', '`', String.raw`\'`, String.raw`\"`] as const;
 const valueSeparators = [' ', '\t', ' ', ' ', '　'] as const;
@@ -346,6 +352,9 @@ const wordListValues = (separator: string): readonly string[] => [
   `1.abandon${separator}2.ability${separator}3.${plantedFreeText}`,
   `abandon,${separator}co-op,${separator}${plantedFreeText}`,
   `Abandon${separator}Ability${separator}${plantedFreeText} (12 words)`,
+  `1.${separator}abandon${separator}2.${separator}${plantedFreeText}`,
+  `1)${separator}abandon${separator}2)${separator}${plantedFreeText}`,
+  `co-op${separator}abandon${separator}${plantedFreeText}`,
 ];
 
 type PickValue = (values: readonly string[]) => string;
@@ -457,6 +466,25 @@ const plantedForms: readonly PlantedForm[] = [
     keys: headerPairKeys,
     holderBounds: false,
     body: (key, pick) => `'${key}', '${pick(quotedValues("'"))}'`,
+  },
+  {
+    form: String.raw`\'header\', \'value\' pair`,
+    keys: headerPairKeys,
+    holderBounds: false,
+    body: (key, pick) => `\\'${key}\\', \\'${pick(quotedValues(String.raw`\'`))}\\'`,
+  },
+  {
+    form: String.raw`\"header\", \"value\" pair`,
+    keys: headerPairKeys,
+    holderBounds: false,
+    body: (key, pick) => `\\"${key}\\", \\"${pick(quotedValues(String.raw`\"`))}\\"`,
+  },
+  {
+    form: 'word list, then another key',
+    keys: wordListKeys,
+    holderBounds: true,
+    body: (key, pick, separator) =>
+      `${key}: abandon${separator}ability${separator}${pick(['wallet.passphrase', 'x.apiSecret', 'passphrase', '2fa-token'])} = ${plantedFreeText}`,
   },
   {
     form: 'k: word list',
@@ -943,6 +971,16 @@ describe('sanitizeErrorText on secrets named by a header, a flag, an environment
       'the private member of a JSON web key whose type member follows an ideograph',
       `{ \u6771kty: 'oct', k: '${plantedSecret}' }`,
     ],
+    ['a key that a digit leads', `3token=${plantedSecret}`],
+    [
+      'a header name and value pair that util.inspect writes in backticks',
+      `[ 'Proxy-Authorization', \`Basic ${plantedSecret}'\` ]`,
+    ],
+    ['a key that an underscore leads', `{"_password":"${plantedSecret}"}`],
+    ['a key that a dollar sign leads', `{"$apiToken":"${plantedSecret}"}`],
+    ['a dotted flag key', `--providers.coinbase.apiSecret=${plantedSecret}`],
+    ['a dotted key that an underscore leads', `_env.GITHUB_TOKEN=${plantedSecret}`],
+    ['a dotted key that a digit leads', `1x.botToken: ${plantedSecret}`],
     ['a GitHub token environment name', `GITHUB_TOKEN=${plantedSecret}`],
     ['an npm token environment name', `NPM_TOKEN=${plantedSecret}`],
     ['an AWS secret key environment name', `AWS_SECRET_ACCESS_KEY=${plantedSecret}`],
@@ -972,14 +1010,8 @@ describe('sanitizeErrorText on keys that name no secret', () => {
     expect(sanitizeErrorText(text)).toBe(text);
   });
 
-  it.each([
-    ['a letter', 'xtoken'],
-    ['a digit', '3token'],
-    ['an underscore', '_token'],
-  ])('leaves the value of a name that %s runs into before the key', (_name, name) => {
-    const text = `${name}=short`;
-
-    expect(sanitizeErrorText(text)).toBe(text);
+  it('leaves the value of a name that a letter runs into before the key', () => {
+    expect(sanitizeErrorText('xtoken=short')).toBe('xtoken=short');
   });
 
   it('leaves members of an object beside a JSON web key that share names with its private members', () => {
@@ -1015,6 +1047,26 @@ describe('sanitizeErrorText on a value a quote or a word count bounds', () => {
       'mnemonic: [REDACTED] (12 words)',
     ],
     [
+      'nothing of a mnemonic whose twenty-four words each follow a bare number',
+      `mnemonic: ${Array.from({ length: 24 }, (_, index) => `${String(index + 1)} abandon`).join(' ')}; retrying`,
+      'mnemonic: [REDACTED]; retrying',
+    ],
+    [
+      'the members after an inspected cookies member that holds no value',
+      'HeadersList { cookies: null, [Symbol(headers map)]: Map(1) {} } status=502 orderId=ord_1',
+      'HeadersList { cookies: [REDACTED], [Symbol(headers map)]: Map(1) {} } status=502 orderId=ord_1',
+    ],
+    [
+      'the members after a JSON member whose name ends in cookies',
+      '{"acceptCookies":true,"orderId":"ord_123","status":"FILLED"}',
+      '{"acceptCookies":[REDACTED],"orderId":"ord_123","status":"FILLED"}',
+    ],
+    [
+      'the words after flags that name where a secret is read from',
+      '--bot-token-fd and --secret-fd must name different descriptors.',
+      '--bot-token-fd and --secret-fd must name different descriptors.',
+    ],
+    [
       'the sentence after a numeric seed',
       'seed: 7 retrying order ord_abc123 in 5 s',
       'seed: [REDACTED] retrying order ord_abc123 in 5 s',
@@ -1025,8 +1077,8 @@ describe('sanitizeErrorText on a value a quote or a word count bounds', () => {
       'mnemonic: [REDACTED] ord_abc123',
     ],
     [
-      'the words after the twenty-fourth word of a mnemonic',
-      `seed: ${Array.from({ length: 24 }, () => 'abandon').join(' ')} then retried order 7`,
+      'the words after the twenty-fifth word of a mnemonic',
+      `seed: ${Array.from({ length: 25 }, () => 'abandon').join(' ')} then retried order 7`,
       'seed: [REDACTED] then retried order 7',
     ],
   ])('keeps %s', (_name, line, expected) => {
