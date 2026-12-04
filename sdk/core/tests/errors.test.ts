@@ -271,11 +271,22 @@ const charactersBeforeKey = [
   '\t',
   ' ',
   '　',
+  ' expected "" ',
+  " msg: '-' ",
 ] as const;
 const holderQuotes = ['', "'", '"', '`', String.raw`\'`, String.raw`\"`] as const;
 const valueSeparators = [' ', '\t', ' ', ' ', '　'] as const;
 const trailingContexts = ['', ' at step 2', `, '--retries=2' ]`, ' }', ';', '\n next=1'] as const;
 const headerLineKeys = ['Cookie', 'cookie', 'Set-Cookie', 'set-cookie'] as const;
+const headerPairKeys = [
+  'Cookie',
+  'set-cookie',
+  'Authorization',
+  'proxy-authorization',
+  'X-Api-Key',
+  'CB-ACCESS-SIGN',
+  'x-amz-security-token',
+] as const;
 const wordListKeys = ['mnemonic', 'seedPhrase', 'recoveryPhrase', 'seed'] as const;
 const flagKeys = sensitiveKeys.filter((key) => !key.includes('.'));
 const keyCasings = [
@@ -307,10 +318,12 @@ const quotedValues = (delimiter: string): readonly string[] => {
     `a=b${other}; s=${plantedFreeText}`,
     `a=b\\${delimiter}; s=${plantedFreeText}`,
     `é ${plantedFreeText}`,
+    `C:\\\\${delimiter}, ${delimiter}token${delimiter}: ${delimiter}${plantedFreeText}`,
   ];
 };
 const headerValues = (holder: string): readonly string[] => {
   const inner = holder === '' ? "'" : holder.slice(-1);
+  const otherQuote = inner === '"' ? "'" : '"';
   return [
     `session=${plantedFreeText}`,
     `theme=dark; session=${plantedFreeText}`,
@@ -318,6 +331,8 @@ const headerValues = (holder: string): readonly string[] => {
     `a=b${inner}; s=${plantedFreeText}`,
     `a=b\\${inner}; s=${plantedFreeText}`,
     `é=1; s=${plantedFreeText}`,
+    `theme=${otherQuote}dark${otherQuote}, s=${plantedFreeText}`,
+    `a=1; Path=/, s=${plantedFreeText}`,
   ];
 };
 const wordListValues = (separator: string): readonly string[] => [
@@ -352,6 +367,18 @@ const plantedForms: readonly PlantedForm[] = [
     keys: sensitiveKeys,
     holderBounds: true,
     body: (key, pick) => `${key} = ${pick(tokenValues)}`,
+  },
+  {
+    form: 'k\uff1av',
+    keys: sensitiveKeys,
+    holderBounds: true,
+    body: (key, pick) => `${key}\uff1a${pick(tokenValues)}`,
+  },
+  {
+    form: 'k\u200b: v',
+    keys: sensitiveKeys,
+    holderBounds: true,
+    body: (key, pick) => `${key}\u200b: ${pick(tokenValues)}`,
   },
   {
     form: 'k:"v"',
@@ -420,6 +447,12 @@ const plantedForms: readonly PlantedForm[] = [
     body: (key, pick, _separator, holder) => `--${key}=${pick(headerValues(holder))}`,
   },
   {
+    form: "'header', 'value' pair",
+    keys: headerPairKeys,
+    holderBounds: false,
+    body: (key, pick) => `'${key}', '${pick(quotedValues("'"))}'`,
+  },
+  {
     form: 'k: word list',
     keys: wordListKeys,
     holderBounds: true,
@@ -443,7 +476,7 @@ const holderBoundFormNames = plantedForms
   .map((form) => form.form);
 const keyIndexes = fc.nat({ max: 23 });
 const casingIndexes = fc.nat({ max: 2 });
-const valueIndexes = fc.nat({ max: 5 });
+const valueIndexes = fc.nat({ max: 7 });
 
 const plantedBody = (
   form: PlantedForm,
@@ -541,32 +574,107 @@ describe('sanitizeErrorText on a secret a holder quote bounds', () => {
   });
 });
 
-describe('sanitizeErrorText on large hostile text', () => {
-  it.each([
-    ['a:[', ''],
-    ['a=b {', ''],
-    ['password:[', ''],
-    [' token: "', ''],
-    ['x\\\\', ''],
-    ["'a", ''],
-    ['--a ', ''],
-    ['--password ', ''],
-    ["'--a', '", ''],
-    ['cookie: ', ''],
-    ['"cookie: ', ''],
-    ["'cookie: a'b", ''],
-    ["'cookie: a=b'", ''],
-    ["x 'Cookie: a=b'; s=S ", ''],
-    ['`mnemonic=a ', ''],
-    ['eyJ_', ''],
-    ['eyj', '.aaaaaaaaaaa.aaaaaaaaaaa'],
-    [`${'a'.repeat(87)}eyJ`, '.aaaaaaaaaaa.aaaaaaaaaaa'],
-  ])('redacts 2 MiB of %j in linear time', (unit, tail) => {
-    const text = `${unit.repeat(Math.ceil((2 * 1024 * 1024) / unit.length))}${tail}`;
-    const started = performance.now();
-    sanitizeErrorText(text);
-    expect(performance.now() - started).toBeLessThan(2_000);
+const scanCharacters = [
+  'a',
+  'Z',
+  '1',
+  '_',
+  '.',
+  '-',
+  '\\',
+  '"',
+  "'",
+  '`',
+  ' ',
+  '\t',
+  '\u00a0',
+  ':',
+  '=',
+  '>',
+  ';',
+  ',',
+  '[',
+  ']',
+  '{',
+  '}',
+  '(',
+  ')',
+  '<',
+  '/',
+  '+',
+  '&',
+  '\r',
+  '\n',
+  '\u00e9',
+  '\u200b',
+] as const;
+const characterUnits = [
+  ...scanCharacters,
+  ...scanCharacters.flatMap((first) => scanCharacters.map((second) => `${first}${second}`)),
+].flatMap((unit) => [
+  { unit, tail: '' },
+  { unit, tail: 'a' },
+]);
+const keyedUnitKeys = ['token', 'Cookie', 'mnemonic', 'password', 'authorization', 'kty'] as const;
+const keyedUnitShapes = [
+  (key: string) => `${key}=a `,
+  (key: string) => `${key}: a', `,
+  (key: string) => `'${key}': a', `,
+  (key: string) => `'${key}: a', `,
+  (key: string) => `"${key}":"a",`,
+  (key: string) => `"${key}": a", `,
+  (key: string) => `--${key} a `,
+  (key: string) => `'--${key}', '`,
+  (key: string) => `${key}:[`,
+  (key: string) => `\`${key}=a `,
+  (key: string) => `x '${key}: a=b'; s=S `,
+] as const;
+const keyedUnits = [
+  ...keyedUnitKeys.flatMap((key) =>
+    keyedUnitShapes.map((shape) => ({ unit: shape(key), tail: 'a' })),
+  ),
+  { unit: 'a=b {', tail: '' },
+  { unit: 'eyJ_', tail: '' },
+  { unit: 'eyj', tail: '.aaaaaaaaaaa.aaaaaaaaaaa' },
+  { unit: `${'a'.repeat(87)}eyJ`, tail: '.aaaaaaaaaaa.aaaaaaaaaaa' },
+];
+const LINEAR_GROWTH_LIMIT = 8;
+const TIMER_NOISE_MILLISECONDS = 2;
+
+const millisecondsToRedact = (text: string, runs: number): number =>
+  Math.min(
+    ...Array.from({ length: runs }, () => {
+      const started = performance.now();
+      sanitizeErrorText(text);
+      return performance.now() - started;
+    }),
+  );
+
+const superLinearUnits = (
+  units: readonly { readonly unit: string; readonly tail: string }[],
+  length: number,
+): readonly string[] =>
+  units.flatMap(({ unit, tail }) => {
+    const text = (size: number) => `${unit.repeat(Math.ceil(size / unit.length))}${tail}`;
+    const short = text(length);
+    const long = text(4 * length);
+    for (let runs = 1; runs <= 3; runs += 1) {
+      const shortTime = millisecondsToRedact(short, runs);
+      const longTime = millisecondsToRedact(long, runs);
+      if (longTime <= LINEAR_GROWTH_LIMIT * shortTime + TIMER_NOISE_MILLISECONDS) return [];
+    }
+    return [JSON.stringify(`${unit}...${tail}`)];
   });
+
+describe('sanitizeErrorText on large hostile text', () => {
+  it('takes no more than linear time on a repeated one- or two-character unit', () => {
+    sanitizeErrorText('warm up token=a Cookie: a');
+    expect(superLinearUnits(characterUnits, 4 * 1024)).toEqual([]);
+  }, 120_000);
+
+  it('takes no more than linear time on a repeated key, header or token start', () => {
+    expect(superLinearUnits(keyedUnits, 128 * 1024)).toEqual([]);
+  }, 120_000);
 });
 
 describe('sanitizeErrorText on one very long run', () => {
@@ -630,11 +738,21 @@ describe('sanitizeErrorText on values longer than one token', () => {
     ],
     [
       'the body of a PEM private key that never ends',
-      '-----BEGIN PRIVATE KEY-----\nMIIEpemplanted',
+      `${['-----BEGIN', 'PRIVATE KEY-----'].join(' ')}\nMIIEpemplanted`,
       'MIIEpemplanted',
     ],
     ['a quoted value that never closes', 'refused token: "abc-planted', 'abc-planted'],
     ['a value in escaped JSON', String.raw`body {\"apiKey\":\"esc-planted\"}`, 'esc-planted'],
+    [
+      'the body of a PGP private key block',
+      [
+        ['-----BEGIN PGP', 'PRIVATE KEY BLOCK-----'].join(' '),
+        '',
+        'lQOYBpgpplanted',
+        ['-----END PGP', 'PRIVATE KEY BLOCK-----'].join(' '),
+      ].join('\n'),
+      'lQOYBpgpplanted',
+    ],
   ])('removes %s', (_name, line, planted) => {
     expect(sanitizeErrorText(line)).not.toContain(planted);
   });
@@ -820,6 +938,11 @@ describe('sanitizeErrorText on secrets named by a header, a flag, an environment
 });
 
 describe('sanitizeErrorText on keys that name no secret', () => {
+  it('leaves a quoted list of field names unchanged', () => {
+    const text = "missing fields: [ 'password', 'email', 'token', 'name' ]";
+    expect(sanitizeErrorText(text)).toBe(text);
+  });
+
   it('leaves token metadata, URLs, and times unchanged', () => {
     const text = "inputToken: 'USDC' tokenMint=So111 at https://api.example/ 12:30 Error: x";
 
@@ -873,6 +996,21 @@ describe('sanitizeErrorText on a value a quote or a word count bounds', () => {
       'the word count that follows a mnemonic',
       'mnemonic: abandon ability able (12 words)',
       'mnemonic: [REDACTED] (12 words)',
+    ],
+    [
+      'the sentence after a numeric seed',
+      'seed: 7 retrying order ord_abc123 in 5 s',
+      'seed: [REDACTED] retrying order ord_abc123 in 5 s',
+    ],
+    [
+      'an identifier that follows the words of a mnemonic',
+      'mnemonic: abandon ability able for order ord_abc123',
+      'mnemonic: [REDACTED] ord_abc123',
+    ],
+    [
+      'the words after the twenty-fourth word of a mnemonic',
+      `seed: ${Array.from({ length: 24 }, () => 'abandon').join(' ')} then retried order 7`,
+      'seed: [REDACTED] then retried order 7',
     ],
   ])('keeps %s', (_name, line, expected) => {
     expect(sanitizeErrorText(line)).toBe(expected);

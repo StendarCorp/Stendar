@@ -16,7 +16,7 @@ const groupedRecoveryCode = `${recoveryCodeCharacter}{4}(?:-${recoveryCodeCharac
 
 export const SECRET_FORMS = {
   privateKey:
-    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|[\s\S]*$)/i,
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|[\s\S]*$)/i,
   stendarSecret: new RegExp(
     `${wordStart}${stendarSecretPrefix}[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*`,
     'i',

@@ -57,7 +57,6 @@ const ENVIRONMENT_SECRET_NAME_PATTERN =
   /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:TOKEN|KEY|SECRET|PASSWORD|PASSPHRASE|CREDENTIALS?)$/u;
 const ENVIRONMENT_PUBLIC_VALUE_NAME_PATTERN = /(?:^|_)(?:PUBLIC|IDEMPOTENCY)_KEY$/u;
 const JSON_WEB_KEY_PRIVATE_MEMBERS = new Set(['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k']);
-const WORD_CHARACTER_CLASS = String.raw`[\p{L}\p{N}\p{M}_]`;
 const KEY_CHARACTER_CLASS = '[A-Za-z0-9_]';
 const SEPARATOR_CHARACTER_CLASS = String.raw`[\p{Zs}\t]`;
 const STRUCTURE_CLOSE_CHARACTERS = String.raw`)\]}`;
@@ -66,7 +65,7 @@ const QUOTE_CHARACTERS = ['"', "'", '`'] as const;
 const QUOTE_CHARACTER_SET: ReadonlySet<string> = new Set(QUOTE_CHARACTERS);
 const QUOTE_CHARACTER_CLASS = `[${QUOTE_CHARACTERS.join('')}]`;
 const JSON_WEB_KEY_IN_TEXT_PATTERN = new RegExp(
-  String.raw`(?<!${WORD_CHARACTER_CLASS})kty\\*${QUOTE_CHARACTER_CLASS}?\s*[:=]`,
+  String.raw`(?<!${KEY_CHARACTER_CLASS}|-)kty\\*${QUOTE_CHARACTER_CLASS}?\s*[:=]`,
   'gu',
 );
 const { privateKey: PRIVATE_KEY_BLOCK_IN_TEXT_PATTERN, ...TOKEN_SECRET_FORMS } = SECRET_FORMS;
@@ -91,9 +90,15 @@ const BASELINE_ASSIGNMENT_IN_TEXT_PATTERN = new RegExp(
   String.raw`(?<!${KEY_CHARACTER_CLASS})(api[_-]?private[_-]?key|private[_-]?key|secret[_-]?key|api[_-]?key|authorization|credentials?|mnemonic|password|token|secret|seed|auth)\s*([:=](?!>))\s*(?!\/\/(?:\s|$))(?![${STRUCTURE_CLOSE_CHARACTERS}]+(?:[\s&;,"']|$))([^\s&;,"']+)`,
   'giu',
 );
+const KEY_RUN = '[A-Za-z][A-Za-z0-9_.-]*';
+const KEY_START_OUTSIDE_KEY_RUN = String.raw`(?:(?=[A-Za-z])(?<![A-Za-z][A-Za-z0-9_.-]*?\.)|(?!(?<=\\)\\)(?=[\\${QUOTE_CHARACTERS.join('')}]))`;
 const ASSIGNMENT_KEY_IN_TEXT_PATTERN = new RegExp(
-  String.raw`(?<!${KEY_CHARACTER_CLASS}|-)(\\*${QUOTE_CHARACTER_CLASS}?)([A-Za-z][A-Za-z0-9_.-]*)\1\s*(=>|[:=])\s*`,
+  String.raw`(?<!${KEY_CHARACTER_CLASS}|-)${KEY_START_OUTSIDE_KEY_RUN}(\\*${QUOTE_CHARACTER_CLASS}?)(${KEY_RUN})\1[\s\p{Cf}]*(=>|[:=\uff1a])\s*`,
   'gu',
+);
+const HEADER_PAIR_IN_TEXT_PATTERN = new RegExp(
+  String.raw`(?<!${KEY_CHARACTER_CLASS}|-|\\)(["'])([A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+|cookie|authorization)\1${SEPARATOR_CHARACTER_CLASS}*,\s*(?=["'])`,
+  'giu',
 );
 const COMMAND_LINE_FLAG_IN_TEXT_PATTERN = new RegExp(
   String.raw`(?<!${KEY_CHARACTER_CLASS}|-)--?([A-Za-z][A-Za-z0-9_-]*)(?:=|${SEPARATOR_CHARACTER_CLASS}+|\\*${QUOTE_CHARACTER_CLASS}${SEPARATOR_CHARACTER_CLASS}*,${SEPARATOR_CHARACTER_CLASS}*(?:\r?\n${SEPARATOR_CHARACTER_CLASS}*)?)`,
@@ -106,17 +111,16 @@ const FOLLOWING_TOKEN_PATTERN = new RegExp(
   'u',
 );
 const FOLLOWING_WORD_PATTERN = new RegExp(
-  String.raw`^(?:${SEPARATOR_CHARACTER_CLASS}+|${SEPARATOR_CHARACTER_CLASS}*,${SEPARATOR_CHARACTER_CLASS}*)[\p{L}\p{M}\p{N}._-]+(?![^\s&;,"'${'`'}}\]])`,
+  String.raw`^(?:${SEPARATOR_CHARACTER_CLASS}+|${SEPARATOR_CHARACTER_CLASS}*,${SEPARATOR_CHARACTER_CLASS}*)[\p{L}\p{M}\p{N}.-]+(?![^\s&;,"'${'`'}}\]])`,
   'u',
 );
+const FIRST_LISTED_WORD_PATTERN = /^(?:\p{N}+\.)?[\p{L}\p{M}]+$/u;
+const LONGEST_WORD_LIST = 24;
 const WORD_LIST_KEY_PATTERN = /mnemonic|seed|phrase/i;
 const HEADER_LINE_KEY_PATTERN = /cookie/i;
 const OPENING_QUOTE_PATTERN = new RegExp(String.raw`^\\*${QUOTE_CHARACTER_CLASS}`, 'u');
 const COMMENT_START_PATTERN = /^\/\/(?:\s|$)/u;
-const WORD_CHARACTER_BEFORE_PATTERN = new RegExp(
-  String.raw`(?<=${WORD_CHARACTER_CLASS}\p{Cf}*)`,
-  'uy',
-);
+const OPENING_QUOTE_CONTEXT_PATTERN = new RegExp(String.raw`(?<=(?:^|[\s([{,:=<>])\p{Cf}*)`, 'uy');
 const HOLDER_LOOK_BACK_PATTERN = new RegExp(String.raw`${SEPARATOR_CHARACTER_CLASS}|-`, 'u');
 const HEADER_VALUE_CLOSE_PATTERN = new RegExp(
   String.raw`${SEPARATOR_CHARACTER_CLASS}*(?:[,${STRUCTURE_CLOSE_CHARACTERS}]|\r|\n|$)`,
@@ -159,17 +163,17 @@ export const isSensitiveContextKey = (key: string, holder: ContextKeyHolder = 'p
 const quotedValueEnd = (text: string, start: number, quote: string): number => {
   const escapes = quote.length - 1;
   const closing = quote.charAt(escapes);
+  const escapePeriod = 2 * (escapes + 1);
   for (let index = start + quote.length; index < text.length; index += 1) {
     const character = text.charAt(index);
     if (character === '\n') return index;
-    if (character === '\\') {
+    if (character === '\\' || character === closing) {
       let run = 0;
       while (text.charAt(index + run) === '\\') run += 1;
       const after = index + run;
-      if (run === escapes && text.charAt(after) === closing) return after + 1;
-      index = after;
-    } else if (escapes === 0 && character === closing) {
-      return index + 1;
+      const closes = text.charAt(after) === closing;
+      if (closes && run % escapePeriod === escapes) return after + 1;
+      index = closes ? after : after - 1;
     }
   }
   return text.length;
@@ -213,32 +217,27 @@ const matchesAt = (sticky: RegExp, text: string, index: number): boolean => {
   return sticky.test(text);
 };
 
-const lineEndFrom = (text: string, from: number): number => {
-  const feed = text.indexOf('\n', from);
-  const carriage = text.indexOf('\r', from);
-  if (feed === -1) return carriage === -1 ? text.length : carriage;
-  return carriage === -1 ? feed : Math.min(feed, carriage);
-};
-
 const holderQuoteBefore = (text: string, keyStart: number): string => {
   let index = keyStart;
   while (index > 0 && HOLDER_LOOK_BACK_PATTERN.test(text.charAt(index - 1))) index -= 1;
   const quote = text.charAt(index - 1);
   if (!QUOTE_CHARACTER_SET.has(quote) || text.charAt(index - 2) === '\\') return '';
-  return matchesAt(WORD_CHARACTER_BEFORE_PATTERN, text, index - 1) ? '' : quote;
+  return matchesAt(OPENING_QUOTE_CONTEXT_PATTERN, text, index - 1) ? quote : '';
 };
 
+const LINE_BREAKS: ReadonlySet<string> = new Set(['\n', '\r']);
+
 const headerValueEnd = (text: string, start: number, quote: string): number => {
-  const lineEnd = lineEndFrom(text, start);
-  if (quote === '') return lineEnd;
-  for (let index = start; index < lineEnd; index += 1) {
+  for (let index = start; index < text.length; index += 1) {
     const character = text.charAt(index);
-    if (character === '\\') index += 1;
+    if (LINE_BREAKS.has(character)) return index;
+    if (quote === '') continue;
+    if (character === '\\' && !LINE_BREAKS.has(text.charAt(index + 1))) index += 1;
     else if (character === quote && matchesAt(HEADER_VALUE_CLOSE_PATTERN, text, index + 1)) {
       return index;
     }
   }
-  return lineEnd;
+  return text.length;
 };
 
 interface KeyedValue {
@@ -265,10 +264,11 @@ const unquotedValueEnd = (text: string, { keyStart, start, key }: KeyedValue): n
   if (AUTHORIZATION_SCHEME_PATTERN.test(token)) {
     end += FOLLOWING_TOKEN_PATTERN.exec(text.slice(end))?.[0].length ?? 0;
   }
-  if (WORD_LIST_KEY_PATTERN.test(key)) {
-    for (let word = FOLLOWING_WORD_PATTERN.exec(text.slice(end)); word !== null; ) {
+  if (WORD_LIST_KEY_PATTERN.test(key) && FIRST_LISTED_WORD_PATTERN.test(token)) {
+    for (let listed = 1; listed < LONGEST_WORD_LIST; listed += 1) {
+      const word = FOLLOWING_WORD_PATTERN.exec(text.slice(end));
+      if (word === null) break;
       end += word[0].length;
-      word = FOLLOWING_WORD_PATTERN.exec(text.slice(end));
     }
   }
   return insideHolder(text, start, end, quote);
@@ -431,6 +431,18 @@ const sensitiveAssignmentSpans = (text: string): readonly Span[] => {
     };
   });
 };
+
+const sensitiveHeaderPairSpans = (text: string): readonly Span[] =>
+  keyedValueSpans(text, HEADER_PAIR_IN_TEXT_PATTERN, (found) => {
+    const valueStart = found.index + found[0].length;
+    return {
+      key: found[2] ?? '',
+      keyStart: found.index,
+      holder: 'plain',
+      valueStart,
+      resumeAt: valueStart,
+    };
+  });
 
 const sensitiveFlagSpans = (text: string): readonly Span[] =>
   keyedValueSpans(text, COMMAND_LINE_FLAG_IN_TEXT_PATTERN, (found) => {
@@ -599,6 +611,7 @@ const baselinePasses = [baselineShapeSpans, baselineAssignmentSpans];
 const passes = [
   patternSpans(PRIVATE_KEY_BLOCK_IN_TEXT_PATTERN),
   sensitiveAssignmentSpans,
+  sensitiveHeaderPairSpans,
   sensitiveFlagSpans,
   patternSpans(SENSITIVE_VALUE_IN_TEXT_PATTERN),
 ];
