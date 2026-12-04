@@ -4293,6 +4293,7 @@ const acceptedRequest = (request: ReturnType<typeof requestDto>) => ({
   },
   version: { revision: 'record-version.v1', kind: 'record-version', value: request.recordVersion },
   request,
+  sameTerms: null,
 });
 
 const callControlRequest = (client: Client, input: Record<string, unknown> = CONTROL_INPUT) =>
@@ -4441,6 +4442,7 @@ describe('stendar_control_request_create decision guidance', () => {
           expiresAt: '2026-10-26T07:00:00.000Z',
           assignment: null,
         },
+        sameTerms: null,
       },
       next: decideRequestStep(id),
     });
