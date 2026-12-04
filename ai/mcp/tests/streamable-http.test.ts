@@ -16,7 +16,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseCredentialName, readAgentRemoteToken } from '../src/credential.js';
 import { remoteTokenChecker } from '../src/remote-token.js';
 import type { SecondLock, SecondLockCheck } from '../src/second-lock.js';
-import { createMCPServer } from '../src/server.js';
 import {
   createHttpEndpoint,
   FAILURE_LIMIT,
@@ -26,6 +25,10 @@ import {
   MCP_HTTP_PATH,
   type HttpEndpointOptions,
 } from '../src/transports/streamable-http.js';
+import {
+  expectToolInputLimitError,
+  queryWithInputElements,
+} from './fixtures/query-with-input-elements.js';
 
 const credentialName = parseCredentialName('grok-bot');
 if (credentialName === undefined) throw new Error('test credential name is invalid');
@@ -78,7 +81,7 @@ const serve = async (
     endpoint.handle(request, response);
   });
   const endpoint = createHttpEndpoint({
-    factory: () => createMCPServer({ credentialName, platform: 'linux', env }),
+    serverConfig: { credentialName, platform: 'linux', env },
     checkBearer: remoteTokenChecker({
       credentialName,
       platform: 'linux',
@@ -115,15 +118,20 @@ const serve = async (
   };
 };
 
-const callCapabilities = async (url: URL, token: string | undefined) => {
+const connectClient = async (url: URL, token: string | undefined) => {
   const client = new Client({ name: 'http-test-client', version: '0.0.0' });
   const transport = new StreamableHTTPClientTransport(url, {
     requestInit: token === undefined ? {} : { headers: { authorization: `Bearer ${token}` } },
   });
   cleanups.push(() => client.close());
   await client.connect(transport);
-  return client.callTool({ name: 'stendar_capabilities', arguments: {} });
+  return client;
 };
+
+const callCapabilities = async (url: URL, token: string | undefined) =>
+  (await connectClient(url, token)).callTool({ name: 'stendar_capabilities', arguments: {} });
+
+const toolInputLimit = 16_384;
 
 const post = (
   url: URL,
@@ -440,6 +448,51 @@ describe('stendar-mcp-http endpoint', () => {
     expect(
       (await post(url, { authorization, 'transfer-encoding': 'chunked' }, oversized)).status,
     ).toBe(413);
+  });
+
+  it('dispatches at the tool input limit and rejects one more element before dispatch', async () => {
+    const { env, writeToken } = installation();
+    const token = newToken();
+    writeToken(token);
+    const { url } = await serve(env);
+    const client = await connectClient(url, token);
+
+    await expect(client.callTool(queryWithInputElements(toolInputLimit))).resolves.toMatchObject(
+      reachedTools,
+    );
+
+    const rejected = await client.callTool(queryWithInputElements(toolInputLimit + 1));
+    expectToolInputLimitError(rejected, toolInputLimit);
+  });
+
+  it('serves the next tool call on the same client after rejecting an oversized tool input', async () => {
+    const { env, writeToken } = installation();
+    const token = newToken();
+    writeToken(token);
+    const { url } = await serve(env);
+    const client = await connectClient(url, token);
+
+    const rejected = await client.callTool(queryWithInputElements(toolInputLimit + 1));
+    expectToolInputLimitError(rejected, toolInputLimit);
+
+    const ordinary = await client.callTool({
+      name: 'stendar_approval_card_answer',
+      arguments: {
+        card: 'example-card',
+        actionId: 'example-action',
+        planDigest: 'a'.repeat(64),
+        materialDigest: 'b'.repeat(64),
+        decision: 'reject',
+      },
+    });
+
+    expect(ordinary).toMatchObject({
+      structuredContent: {
+        outcome: 'succeeded',
+        card: { kind: 'not_decided', reason: 'not_shown' },
+      },
+    });
+    expect(ordinary).not.toHaveProperty('isError', true);
   });
 
   it('answers 500 and reports the cause when the token check fails', async () => {

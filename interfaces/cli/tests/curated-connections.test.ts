@@ -986,6 +986,7 @@ const terminalLogin = (terminal: Terminal, passphrases: string[]) => async () =>
       login: true,
       readFileDescriptor: () => Buffer.alloc(0),
       readLimit: 8192,
+      typedAhead: 'keep',
     }),
   );
   passphrases.push(

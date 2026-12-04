@@ -38,14 +38,22 @@ function expectedArtifact(osArch: string) {
   };
 }
 
-function runHookBash(script: string): {
+function runHookBash(
+  script: string,
+  ...args: readonly string[]
+): {
   status: number | null;
   stdout: string;
   stderr: string;
 } {
   const result = spawnSync(
     'bash',
-    ['-c', ['set -euo pipefail', `source "${PRE_COMMIT_HOOK}"`, script].join('\n')],
+    [
+      '-c',
+      ['set -euo pipefail', 'source ./.githooks/pre-commit', script].join('\n'),
+      'gitleaks-hook-test',
+      ...args,
+    ],
     {
       cwd: REPO_ROOT,
       encoding: 'utf8',
@@ -87,10 +95,12 @@ describe('gitleaks pre-commit platform install', () => {
 
       const result = runHookBash(
         [
-          `os_arch="$(normalize_gitleaks_os_arch '${unameS}' '${unameM}')"`,
+          'os_arch="$(normalize_gitleaks_os_arch "$1" "$2")"',
           'printf "%s\\n" "${os_arch}"',
           'gitleaks_artifact_for "${os_arch}"',
         ].join('\n'),
+        unameS,
+        unameM,
       );
 
       expect(result.status, result.stderr).toBe(0);
@@ -151,9 +161,9 @@ describe('gitleaks pre-commit platform install', () => {
 
 describe('gitleaks pre-commit fingerprint list', () => {
   it('refuses to scan while a .gitleaksignore exists in the checkout, staged or not', () => {
-    const root = mkdtempSync(join(tmpdir(), 'stendar-pre-commit-ignore-'));
+    const root = mkdtempSync(join(tmpdir(), 'stendar pre-commit ignore '));
     try {
-      const refuse = () => runHookBash(`REPO_ROOT="${root}"; refuse_gitleaks_ignore`);
+      const refuse = () => runHookBash('REPO_ROOT="$1"; refuse_gitleaks_ignore', root);
       expect(refuse().status).toBe(0);
       writeFileSync(join(root, '.gitleaksignore'), 'abc:clean.ts:generic-api-key:1\n');
       const refused = refuse();
@@ -180,12 +190,10 @@ describe('gitleaks pre-commit staged scan', () => {
       );
       expect(git(['add', 'leak.ts'])).toBe(0);
       const scan = runHookBash(
-        [
-          `REPO_ROOT="${repository}"`,
-          `CONFIG_PATH="${join(REPO_ROOT, '.gitleaks.toml')}"`,
-          `GITLEAKS_BIN="${resolveGitleaksBinary()}"`,
-          'scan_staged',
-        ].join('\n'),
+        ['REPO_ROOT="$1"', 'CONFIG_PATH="$2"', 'GITLEAKS_BIN="$3"', 'scan_staged'].join('\n'),
+        repository,
+        join(REPO_ROOT, '.gitleaks.toml'),
+        resolveGitleaksBinary(),
       );
       expect(scan.status, `${scan.stdout}\n${scan.stderr}`).toBe(1);
     } finally {
@@ -221,6 +229,8 @@ describe('gitleaks pre-commit first run', () => {
     try {
       mkdirSync(repository);
       mkdirSync(hookTmp);
+      mkdirSync(join(repository, '.githooks'));
+      copyFileSync(PRE_COMMIT_HOOK, join(repository, '.githooks/pre-commit'));
       cpSync(join(REPO_ROOT, 'scripts', 'security'), join(repository, 'scripts', 'security'), {
         recursive: true,
       });
@@ -241,7 +251,7 @@ describe('gitleaks pre-commit first run', () => {
         'bash',
         [
           '-c',
-          `source "${PRE_COMMIT_HOOK}"; resolve_gitleaks_install_target; printf '%s' "\${GITLEAKS_BIN}"`,
+          'source ./.githooks/pre-commit; resolve_gitleaks_install_target; printf "%s" "$GITLEAKS_BIN"',
         ],
         { cwd: repository, encoding: 'utf8', env: hookEnv },
       );
@@ -250,7 +260,7 @@ describe('gitleaks pre-commit first run', () => {
       expect(gitleaksBin.startsWith(repository)).toBe(true);
       expect(existsSync(gitleaksBin)).toBe(false);
 
-      const hook = spawnSync('bash', [PRE_COMMIT_HOOK], {
+      const hook = spawnSync('bash', ['./.githooks/pre-commit'], {
         cwd: repository,
         encoding: 'utf8',
         timeout: 110_000,

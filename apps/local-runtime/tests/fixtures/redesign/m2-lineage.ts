@@ -202,8 +202,10 @@ const clock = (
   monotonicEpoch: () => Effect.succeed(monotonicEpoch(epoch)),
   wallClockNow: () => Effect.succeed(wallClockMilliseconds),
   monotonicNow: () => Effect.succeed(monotonicMilliseconds),
+  withCheckpoint(observe) {
+    return observe(() => this.readCheckpoint());
+  },
   readCheckpoint: () => Effect.succeed(previous),
-  writeCheckpoint: () => Effect.void,
 });
 
 const RETIRED_M2_TABLES_POSITION = 27;
@@ -237,10 +239,11 @@ export const EARLIER_BUILD_PERSISTENCE_DEFINITIONS = [
   ),
 ];
 
-const activateBuild = async (input: {
+export const activateBuild = async (input: {
   readonly stateDirectory: string;
   readonly productDatabasePath: string;
-  readonly definitions: readonly { readonly factId: string; readonly createStatement: string }[];
+  readonly definitions: Parameters<typeof productionMigrationDefinitions>[0];
+  readonly instanceId?: string;
 }): Promise<void> => {
   await Effect.runPromise(
     Effect.scoped(
@@ -252,7 +255,7 @@ const activateBuild = async (input: {
           productionMigrationDefinitions(input.definitions, resource),
         authorizeMigrations,
         clock: clock(Date.UTC(2026, 8, 21), 1_000),
-        mintInstanceId: () => 'earlier-build-fixture',
+        mintInstanceId: () => input.instanceId ?? 'earlier-build-fixture',
       }),
     ),
   );

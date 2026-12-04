@@ -12,6 +12,8 @@ import {
 
 const confirmationPrompt =
   'An AI agent may have started this command. If you are running it yourself, type "confirm" to continue: ';
+const notice =
+  'An AI agent may have started this command. Type your passphrase only if you started it yourself.';
 
 const refusal = (code: string) => ({
   status: 2,
@@ -28,9 +30,9 @@ const passing: TerminalRuleObservation = {
     status: 2,
     transcript: `${confirmationPrompt}\r\nconfirmation-mismatch: The confirmation did not match.\r\n`,
   },
-  confirmed: {
+  noticed: {
     status: 0,
-    transcript: `${confirmationPrompt}\r\nLogin passphrase: \r\n`,
+    transcript: `${notice}\r\nLogin passphrase: \r\n`,
   },
   flaggedConfirmed: {
     status: 0,
@@ -70,7 +72,7 @@ describe('verify-stendar terminal rule scenario', () => {
     expect(required[0]?.platforms).toEqual(platforms);
   });
 
-  it('passes every invariant when the refusals, the flag, and the typed confirmation behave as the rule says', () => {
+  it('passes every invariant when the refusals, the flag, the notice, and the typed confirmation behave as the rule says', () => {
     expect(failedIds(passing)).toEqual([]);
   });
 
@@ -119,27 +121,39 @@ describe('verify-stendar terminal rule scenario', () => {
     ]);
   });
 
-  it('fails the mistyped invariant when a wrong confirmation reaches the passphrase prompt', () => {
+  it('fails the mistyped invariant when a wrong confirmation still lets the command log in', () => {
     expect(
       failedIds({
         ...passing,
-        mistyped: { status: 2, transcript: `${confirmationPrompt}\r\nLogin passphrase: ` },
+        mistyped: { status: 0, transcript: `${confirmationPrompt}\r\n` },
       }),
     ).toEqual(['terminal-rule-mistyped-confirmation-refused']);
   });
 
-  it('fails the confirmed invariant when the passphrase prompt comes before the confirmation', () => {
+  it('fails the notice invariant when the passphrase prompt comes before the notice', () => {
     expect(
       failedIds({
         ...passing,
-        confirmed: { status: 0, transcript: `Login passphrase: \r\n${confirmationPrompt}` },
+        noticed: { status: 0, transcript: `Login passphrase: \r\n${notice}\r\n` },
       }),
-    ).toEqual(['terminal-rule-confirmed-at-terminal']);
+    ).toEqual(['terminal-rule-notice-at-terminal']);
   });
 
-  it('fails the confirmed invariant when the confirmed command fails', () => {
-    expect(failedIds({ ...passing, confirmed: { ...passing.confirmed, status: 4 } })).toEqual([
-      'terminal-rule-confirmed-at-terminal',
+  it('fails the notice invariant when the terminal still asks for the typed confirmation', () => {
+    expect(
+      failedIds({
+        ...passing,
+        noticed: {
+          status: 0,
+          transcript: `${notice}\r\n${confirmationPrompt}confirm\r\nLogin passphrase: \r\n`,
+        },
+      }),
+    ).toEqual(['terminal-rule-notice-at-terminal']);
+  });
+
+  it('fails the notice invariant when the command at the terminal fails', () => {
+    expect(failedIds({ ...passing, noticed: { ...passing.noticed, status: 4 } })).toEqual([
+      'terminal-rule-notice-at-terminal',
     ]);
   });
 
@@ -147,9 +161,9 @@ describe('verify-stendar terminal rule scenario', () => {
     expect(
       failedIds({
         ...passing,
-        confirmed: {
+        noticed: {
           status: 0,
-          transcript: `${confirmationPrompt}\r\nLogin passphrase: [redacted]\r\n`,
+          transcript: `${notice}\r\nLogin passphrase: [redacted]\r\n`,
         },
       }),
     ).toEqual(['terminal-rule-passphrase-not-echoed']);

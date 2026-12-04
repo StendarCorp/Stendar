@@ -665,6 +665,7 @@ export const messagingRuntime = (
       readLimit: botTokenReadLimit,
       terminalRefusals: botTokenTerminalRefusals,
       inputRefusals: botTokenInputRefusals,
+      typedAhead: 'keep',
     }),
   confirmSteps: (steps) => confirmedAtTerminal(runtime, consentSteps(steps)),
 });
@@ -706,6 +707,7 @@ export const relayRuntime = (
         descriptorUnreadable: `The ${flag} descriptor could not be read.`,
         stdinUnreadable: `It could not be read. Pass it with ${flag}.`,
       },
+      typedAhead: 'keep',
     });
   },
   confirmSteps: (steps) => confirmedAtTerminal(runtime, consentSteps(steps)),

@@ -102,8 +102,10 @@ export const withFinancialDatabase = async <A>(
     monotonicEpoch: () => Effect.succeed(monotonicEpoch(financialEpoch)),
     monotonicNow: () => Effect.sync(() => readings.monotonicMilliseconds),
     wallClockNow: () => Effect.sync(() => readings.wallClockMilliseconds),
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () => Effect.succeed(null),
-    writeCheckpoint: () => Effect.void,
   };
   await Effect.runPromise(
     initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 2_000 }),

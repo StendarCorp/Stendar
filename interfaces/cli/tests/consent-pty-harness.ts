@@ -36,6 +36,7 @@ import { agentCredentialFile, parseAgentCredentialName } from '@stendar/control/
 import {
   loginPassphrasePrompt,
   markerGate,
+  passphraseChannel,
   type PassphraseSource,
 } from '../src/integration/login-passphrase.ts';
 import { preparatoryCalls } from './consent-inventory.ts';
@@ -586,14 +587,18 @@ const markerSource: PassphraseSource = {
   },
   env: { CLAUDECODE: '1' },
   platform: process.platform,
-  controllingTerminal: () => undefined,
+  controllingTerminal: () => ({
+    input: process.stdin,
+    output: process.stderr,
+    release: () => undefined,
+  }),
 };
 
 const markerConfirmed = async (): Promise<number> => {
   const confirmation = await Effect.runPromise(
-    markerGate().confirm(markerSource, { kind: 'terminal' }),
+    markerGate().confirm(markerSource, passphraseChannel({ stdinIsTTY: false, descriptor: 3 })),
   );
-  if (confirmation.kind === 'confirmed') {
+  if (confirmation.kind === 'cleared') {
     operations.push('login.marker.confirmed');
     return 0;
   }

@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import {
   copyFileSync,
   mkdirSync,
@@ -10,6 +10,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { text } from 'node:stream/consumers';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
 import { Schema } from 'effect';
@@ -27,6 +29,13 @@ const PRE_MERGE_COMMIT_HOOK = fileURLToPath(
 );
 const CI_WORKFLOW = fileURLToPath(new URL('../../.github/workflows/ci.yml', import.meta.url));
 const ROOT_PACKAGE_JSON = fileURLToPath(new URL('../../package.json', import.meta.url));
+
+function exitStatus(child: ChildProcess): Promise<number | null> {
+  return new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', resolve);
+  });
+}
 
 describe('generated secret filename policy', () => {
   it('agrees across the CLI, Git ignore rules, and Gitleaks on edge filenames without broadening template exceptions', () => {
@@ -423,22 +432,45 @@ describe('forbidden path checks', () => {
     expect(result.stderr).not.toContain('package.json');
   });
 
-  it('reads a live git ls-files pipe the way CI does', () => {
-    const result = spawnSync(
-      'bash',
-      [
-        '-c',
-        `git ls-files -z | ${JSON.stringify(process.execPath)} ${JSON.stringify(RELATIVE_CHECKER_PATH)} --stdin0 --context tracked`,
-      ],
-      {
-        cwd: REPO_ROOT,
-        encoding: 'utf8',
-      },
-    );
+  it('reports a space-bearing fixture path from live git ls-files output', async () => {
+    const repository = mkdtempSync(join(tmpdir(), 'tracked path pipe '));
+    const directory = 'dir with spaces';
+    const trackedPath = `${directory}/wallet.json`;
+    try {
+      mkdirSync(join(repository, directory));
+      writeFileSync(join(repository, trackedPath), '{}\n');
+      expect(spawnSync('git', ['init', '--quiet'], { cwd: repository }).status).toBe(0);
+      expect(spawnSync('git', ['add', '--', trackedPath], { cwd: repository }).status).toBe(0);
 
-    expect(result.error).toBeUndefined();
-    expect(result.stderr).not.toContain('EAGAIN');
-    expect(result.status).toBe(0);
+      const tracked = spawn('git', ['ls-files', '-z'], {
+        cwd: repository,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const checker = spawn(
+        process.execPath,
+        [RELATIVE_CHECKER_PATH, '--stdin0', '--context', 'tracked'],
+        { cwd: REPO_ROOT, stdio: ['pipe', 'ignore', 'pipe'] },
+      );
+
+      try {
+        const [trackedStatus, checkerStatus, trackedErrors, checkerErrors] = await Promise.all([
+          exitStatus(tracked),
+          exitStatus(checker),
+          text(tracked.stderr),
+          text(checker.stderr),
+          pipeline(tracked.stdout, checker.stdin),
+        ]);
+        expect(trackedStatus, trackedErrors).toBe(0);
+        expect(checkerErrors).not.toContain('EAGAIN');
+        expect(checkerErrors.split('\n')[0]).toBe(`Forbidden tracked file path: ${trackedPath}`);
+        expect(checkerStatus, checkerErrors).toBe(1);
+      } finally {
+        tracked.kill();
+        checker.kill();
+      }
+    } finally {
+      rmSync(repository, { recursive: true, force: true });
+    }
   });
 
   it('wires hooks and CI to the shared forbidden path checker', () => {

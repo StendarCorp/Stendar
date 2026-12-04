@@ -1,18 +1,29 @@
 import { once } from 'node:events';
-import { createServer } from 'node:http';
+import { createServer, type IncomingMessage, type RequestListener } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createVitest } from 'vitest/node';
 
 import { requireLane } from '../applicability.js';
-import { browserPath, noBrowser, openChromePage } from '../chrome.js';
+import { browserPath, chromeStartupPhases, noBrowser, openChromePage } from '../chrome.js';
 import { matching } from '../matchers.js';
+import { trackTestPhases } from '../test-phases.js';
 
-const serveOnePage = async (): Promise<string> => {
-  const server = createServer((_request, response) => {
-    response.writeHead(200, { 'content-type': 'text/html' });
-    response.end('<!doctype html><title>chrome page</title><p>one document</p>');
-  });
+const rejectedUpgradePhases = {
+  serverListening: 'rejection server listening',
+  spawnRequested: chromeStartupPhases.spawnRequested,
+  devtoolsListening: chromeStartupPhases.devtoolsListening,
+  firstConnection: 'first connection attempted',
+  rejectionCallback: 'rejection callback',
+  responseEnded: 'rejection response ended',
+  retry: 'retry attempted',
+  devtoolsConnected: chromeStartupPhases.devtoolsConnected,
+  pageReady: 'page ready',
+  evaluationChecked: 'page evaluation checked',
+} as const;
+
+const serveOnLoopback = async (handler: RequestListener): Promise<string> => {
+  const server = createServer(handler);
   onTestFinished(() => {
     server.close();
   });
@@ -23,7 +34,103 @@ const serveOnePage = async (): Promise<string> => {
   return `http://127.0.0.1:${String(address.port)}`;
 };
 
+const serveOnePage = (): Promise<string> =>
+  serveOnLoopback((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end('<!doctype html><title>chrome page</title><p>one document</p>');
+  });
+
+const stubWebSocket = (implementation: typeof WebSocket): void => {
+  vi.stubGlobal('WebSocket', implementation);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+};
+
 describe('the shared headless Chrome page', () => {
+  it('opens a usable page after the first DevTools upgrade is rejected', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const mark = trackTestPhases(context, Object.values(rejectedUpgradePhases));
+    let rejectedUpgrade = false;
+    const rejectingOrigin = await serveOnLoopback((request, response) => {
+      mark(rejectedUpgradePhases.rejectionCallback);
+      rejectedUpgrade = request.headers.upgrade === 'websocket';
+      response.writeHead(503, { connection: 'close' }).end();
+      mark(rejectedUpgradePhases.responseEnded);
+    });
+    mark(rejectedUpgradePhases.serverListening);
+    const rejectingUrl = rejectingOrigin.replace(/^http:/u, 'ws:');
+    let rejectedSocketState: (() => number) | undefined;
+    stubWebSocket(
+      class extends WebSocket {
+        public constructor(url: string | URL) {
+          const first = rejectedSocketState === undefined;
+          mark(first ? rejectedUpgradePhases.firstConnection : rejectedUpgradePhases.retry);
+          super(first ? rejectingUrl : url);
+          if (first) rejectedSocketState = () => this.readyState;
+        }
+      },
+    );
+    const page = await openChromePage({
+      profilePrefix: 'stendar-chrome-page-',
+      onStartupPhase: mark,
+    });
+    mark(rejectedUpgradePhases.pageReady);
+
+    expect(rejectedUpgrade).toBe(true);
+    expect([WebSocket.CLOSING, WebSocket.CLOSED]).toContain(rejectedSocketState?.());
+    expect(await page.evaluate('21 * 2')).toBe(42);
+    mark(rejectedUpgradePhases.evaluationChecked);
+  });
+
+  it('closes a pending DevTools upgrade when the test finishes', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const upgrade = Promise.withResolvers<IncomingMessage>();
+    let received: IncomingMessage | undefined;
+    const origin = await serveOnLoopback((request) => {
+      received = request;
+      upgrade.resolve(request);
+    });
+    const pendingUrl = origin.replace(/^http:/u, 'ws:');
+    stubWebSocket(
+      class extends WebSocket {
+        public constructor() {
+          super(pendingUrl);
+        }
+      },
+    );
+    onTestFinished(async () => {
+      const socket = received?.socket;
+      if (socket === undefined) return;
+      try {
+        await expect
+          .poll(() => socket.destroyed, { message: 'the pending DevTools upgrade socket' })
+          .toBe(true);
+        await expect(page).rejects.toThrow();
+      } finally {
+        socket.destroy();
+      }
+    });
+
+    const page = openChromePage({ profilePrefix: 'stendar-chrome-page-' });
+    const { headers, socket } = await Promise.race([
+      upgrade.promise,
+      page.then(() => {
+        throw new Error('the page opened before the pending upgrade completed');
+      }),
+    ]);
+    expect(headers.upgrade).toBe('websocket');
+    expect(socket.destroyed).toBe(false);
+  });
+
   it('returns from a navigation that changes only the fragment of the document it already loaded', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',

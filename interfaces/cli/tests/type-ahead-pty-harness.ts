@@ -2,8 +2,11 @@ import { readlinkSync, writeFileSync } from 'node:fs';
 import { Effect } from 'effect';
 import { executeCuratedCommand, type CuratedConnection } from '../src/integration/curated.ts';
 import {
+  loginPassphraseReadLimit,
   markerConfirmationPrompt,
   markerGate,
+  passphraseChannel,
+  readLoginPassphrase,
   type PassphraseSource,
 } from '../src/integration/login-passphrase.ts';
 import {
@@ -20,6 +23,7 @@ const prompts = [
   'standing-authorization',
   'standing-authorization-no-limit',
   'marker',
+  'marker-passphrase',
   'valuation',
   'emergency',
   'policy',
@@ -111,6 +115,7 @@ const proposals: Readonly<Record<(typeof prompts)[number], unknown>> = {
   'standing-authorization': standingAuthorization,
   'standing-authorization-no-limit': standingAuthorization,
   marker: standingAuthorization,
+  'marker-passphrase': standingAuthorization,
   valuation: valuationSetting,
   emergency: emergencyGrant,
   policy: policyChange(4),
@@ -121,6 +126,7 @@ const readPrompts: Readonly<Record<(typeof prompts)[number], unknown>> = {
   'standing-authorization': null,
   'standing-authorization-no-limit': null,
   marker: null,
+  'marker-passphrase': null,
   valuation: null,
   emergency: { requestId, actor: { kind: 'human', id: 'human-2' } },
   policy: null,
@@ -237,12 +243,39 @@ const source: PassphraseSource = {
   },
   env: { CLAUDECODE: '1' },
   platform: process.platform,
-  controllingTerminal: () => undefined,
+  controllingTerminal: () => ({
+    input: process.stdin,
+    output: process.stderr,
+    release: () => undefined,
+  }),
 };
 
 const confirmed = (): Promise<unknown> =>
-  Effect.runPromise(markerGate().confirm(source, { kind: 'terminal' }));
+  Effect.runPromise(
+    markerGate().confirm(source, passphraseChannel({ stdinIsTTY: false, descriptor: 3 })),
+  );
 
-const report = prompt === 'marker' ? await confirmed() : await decided();
+const passphraseAtTerminal = async (): Promise<unknown> => {
+  const taken = await Effect.runPromise(
+    readLoginPassphrase({
+      source,
+      purpose: 'login',
+      readLimit: loginPassphraseReadLimit,
+      automation: false,
+    }),
+  );
+  if (taken.kind === 'rejected') return { read: `rejected: ${taken.message}` };
+  const text = taken.reveal((passphrase) => passphrase);
+  taken.wipe();
+  return { read: text };
+};
+
+const reported = (): Promise<unknown> => {
+  if (prompt === 'marker') return confirmed();
+  if (prompt === 'marker-passphrase') return passphraseAtTerminal();
+  return decided();
+};
+
+const report = await reported();
 if (streamed) process.stdout.write(`${streamingStopsMarker}\n`);
 writeFileSync(reportPath, `${JSON.stringify(report)}\n`);

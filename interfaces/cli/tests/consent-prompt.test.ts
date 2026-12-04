@@ -30,6 +30,7 @@ import {
   onceTheCommandReads,
   PromptedTerminal,
   unreadAfterTheCommand,
+  trackSecretBuffers,
   unshownAnswerText,
 } from './passphrase-terminal-harness.js';
 import {
@@ -812,6 +813,28 @@ describe('askProtectedLine on a terminal', () => {
     const typed = await protectedChoice(stdin, stderr);
 
     expect(typedText(typed)).toBe(choiceRefusals.tooSmall);
+  });
+
+  it('wipes the answer it read when it refuses it because the terminal shrank silently before the answer was checked', async () => {
+    const answer = 'qzxwv';
+    const stdin = new PromptedTerminal([answer]);
+    const stderr = new TerminalOutput(standard, (output, chunk) => {
+      if (isAnswerEcho(chunk)) return;
+      output.resizeSilently({ rows: 1, columns: 30 });
+      stdin.answerPrompt();
+    });
+    const tracking = trackSecretBuffers(answer);
+    let typed: Buffer | { readonly message: string };
+    try {
+      typed = await protectedChoice(stdin, stderr);
+    } finally {
+      tracking.stop();
+    }
+
+    expect({ typed: typedText(typed), holding: tracking.holding() }).toEqual({
+      typed: choiceRefusals.tooSmall,
+      holding: 0,
+    });
   });
 
   it('refuses an answer after a resize while it waited left the prompt unable to fit', async () => {

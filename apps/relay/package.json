@@ -29,7 +29,7 @@
     "@stendar/control": "workspace:*",
     "@stendar/core": "workspace:*",
     "@stendar/relay-protocol": "workspace:*",
-    "ws": "8.21.0"
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "@stendar/typescript-config": "workspace:*",

@@ -1,6 +1,10 @@
 import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
+import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import rootConfig from '../../tests/integration/vitest.config.ts';
@@ -28,7 +32,76 @@ const base = 'a'.repeat(40);
 const head = 'b'.repeat(40);
 
 describe('CI selection preserves checks for shared inputs', () => {
-  it('uses the full workspace outside pull requests', () => {
+  it('selects affected scope on merge_group and full scope on push through the CLI', () => {
+    const cwd = mkdtempSync(path.join(tmpdir(), 'stendar-ci-scope-'));
+    try {
+      const git = (...args: string[]) =>
+        execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+      const commit = (...parents: string[]) =>
+        git(
+          '-c',
+          'user.name=Fixture',
+          '-c',
+          'user.email=fixture@example.invalid',
+          'commit-tree',
+          git('write-tree'),
+          ...parents,
+          '-m',
+          'fixture',
+        );
+      const { packageManager } = Schema.decodeUnknownSync(
+        Schema.Struct({ packageManager: Schema.String }),
+      )(JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')));
+      mkdirSync(path.join(cwd, 'sdk/core'), { recursive: true });
+      const files = {
+        'package.json': JSON.stringify({ packageManager, private: true }),
+        'pnpm-workspace.yaml': 'packages:\n  - sdk/*\nverifyDepsBeforeRun: false\n',
+        'pnpm-lock.yaml': "lockfileVersion: '9.0'\nimporters:\n  .: {}\n  sdk/core: {}\n",
+        'turbo.json': '{"tasks":{}}\n',
+        'sdk/core/package.json': '{"name":"@stendar/core"}\n',
+      };
+      for (const [file, content] of Object.entries(files)) {
+        writeFileSync(path.join(cwd, file), content);
+      }
+      git('init', '--quiet');
+      git('add', '.');
+      const baseCommit = commit();
+      writeFileSync(path.join(cwd, 'sdk/core/index.ts'), 'export const value = 1;\n');
+      git('add', 'sdk/core/index.ts');
+      const headCommit = commit('-p', baseCommit);
+      git('update-ref', 'HEAD', headCommit);
+      symlinkSync(
+        fileURLToPath(new URL('../../node_modules', import.meta.url)),
+        path.join(cwd, 'node_modules'),
+      );
+
+      const script = fileURLToPath(new URL('../ci/select-scope.ts', import.meta.url));
+      const scope = (event: string) =>
+        execFileSync(process.execPath, [script], {
+          cwd,
+          encoding: 'utf8',
+          env: {
+            PATH: process.env.PATH,
+            HOME: process.env.HOME,
+            COREPACK_HOME: process.env.COREPACK_HOME,
+            COREPACK_ENABLE_NETWORK: '0',
+            NODE_OPTIONS: process.env.NODE_OPTIONS,
+            TURBO_TELEMETRY_DISABLED: '1',
+            TURBO_NO_UPDATE_NOTIFIER: '1',
+            GITHUB_EVENT_NAME: event,
+            TURBO_SCM_BASE: baseCommit,
+            TURBO_SCM_HEAD: headCommit,
+          },
+        });
+
+      expect(scope('merge_group')).toBe('affected=true\nruntime=false\npackages=\n');
+      expect(scope('push')).toBe('affected=false\nruntime=true\npackages=\n');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('uses the full workspace on push', () => {
     expect(selectCiScope({ event: 'push', changed: [], packages })).toEqual({
       affected: false,
       runtime: true,
@@ -36,16 +109,19 @@ describe('CI selection preserves checks for shared inputs', () => {
     });
   });
 
-  it('uses affected packages for a package-owned change', () => {
-    expect(
-      selectCiScope({
-        event: 'pull_request',
-        changed: ['sdk/core/src/index.ts'],
-        packages,
-        affectedPackages: ['@stendar/core', 'local-runtime'],
-      }),
-    ).toEqual({ affected: true, runtime: true, packages: [] });
-  });
+  it.each(['pull_request', 'merge_group'])(
+    'uses affected packages for a package-owned change on %s',
+    (event) => {
+      expect(
+        selectCiScope({
+          event,
+          changed: ['sdk/core/src/index.ts'],
+          packages,
+          affectedPackages: ['@stendar/core', 'local-runtime'],
+        }),
+      ).toEqual({ affected: true, runtime: true, packages: [] });
+    },
+  );
 
   it.each([
     'package.json',
@@ -96,7 +172,7 @@ describe('CI selection preserves checks for shared inputs', () => {
     ['scripts/ci/modules.json', ['@stendar/verification-venue', 'local-runtime']],
     ['scripts/ci/registration-inventory.ts', ['@stendar/verification-venue', 'local-runtime']],
     ['scripts/ci/select-scope.ts', ['local-runtime']],
-    ['scripts/security/ioc-rules.ts', ['local-runtime']],
+    ['scripts/security/ioc-rules.ts', ['@stendar/verification-venue', 'local-runtime']],
     ['scripts/security/fixtures/tests/helper.mjs', []],
   ])('adds the packages that read or scan %s', (file, readers) => {
     expect(pullRequest([file])).toEqual({

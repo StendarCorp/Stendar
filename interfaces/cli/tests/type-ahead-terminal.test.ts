@@ -5,9 +5,11 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import {
+  loginPassphrasePrompt,
   loginPassphraseRefusals,
   markerConfirmationPhrase,
   markerConfirmationPrompt,
+  markerNotice,
 } from '../src/integration/login-passphrase.js';
 import { noLimitPhrasePrompt } from '../src/integration/no-limit-confirmation.js';
 import { stillArrivingMessage, unshownAnswerMessage } from '../src/integration/secret-input.js';
@@ -36,7 +38,11 @@ const runBoundMilliseconds = 15_000;
 const testBoundMilliseconds = Number(harnessTestBound(runBoundMilliseconds));
 
 const answerAtTerminal = (input: {
-  readonly prompt: 'standing-authorization' | 'standing-authorization-no-limit' | 'marker';
+  readonly prompt:
+    | 'standing-authorization'
+    | 'standing-authorization-no-limit'
+    | 'marker'
+    | 'marker-passphrase';
   readonly shownPrompt: string;
   readonly typedAhead: string;
   readonly afterPrompt: string;
@@ -184,7 +190,30 @@ describe('a typed confirmation on a real terminal counts only when typed after i
       });
 
       expect(run.code, run.transcript).toBe(0);
-      expect(run.report).toEqual({ kind: 'confirmed' });
+      expect(run.report).toEqual({ kind: 'cleared' });
+    },
+    testBoundMilliseconds,
+  );
+
+  it(
+    'does not take a passphrase typed before the AI-agent notice line and the passphrase prompt appeared',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await answerAtTerminal({
+        prompt: 'marker-passphrase',
+        shownPrompt: loginPassphrasePrompt,
+        typedAhead: 'typed-before-the-notice\r',
+        afterPrompt: 'typed-after-the-prompt\r',
+      });
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report, run.transcript).toEqual({ read: 'typed-after-the-prompt' });
+      expect(run.transcript).toContain(markerNotice);
     },
     testBoundMilliseconds,
   );
@@ -207,7 +236,7 @@ describe('a typed confirmation on a real terminal counts only when typed after i
       });
 
       expect(run.code, run.transcript).toBe(0);
-      expect(run.report).toEqual({ kind: 'confirmed' });
+      expect(run.report).toEqual({ kind: 'cleared' });
     },
     testBoundMilliseconds,
   );
@@ -244,7 +273,13 @@ const ptyStreamIntervalMilliseconds = 5;
 const testBlockedMilliseconds = 600;
 
 const streamedAtTerminal = (
-  prompt: 'standing-authorization' | 'valuation' | 'emergency' | 'policy' | 'marker',
+  prompt:
+    | 'standing-authorization'
+    | 'valuation'
+    | 'emergency'
+    | 'policy'
+    | 'marker'
+    | 'marker-passphrase',
   typed: string,
 ): Promise<PtyRun> =>
   runHarnessAtTerminal({
@@ -348,6 +383,24 @@ describe('a typed confirmation on a real terminal is refused while typed-ahead i
         message: stillArrivingMessage,
       });
       expect(run.transcript).not.toContain(markerConfirmationPrompt);
+    },
+    testBoundMilliseconds,
+  );
+
+  it(
+    'does not take a passphrase at a marked terminal or show its prompt while typing keeps arriving',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await streamedAtTerminal('marker-passphrase', 'typed-before-the-notice\r');
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report, run.transcript).toEqual({ read: `rejected: ${stillArrivingMessage}` });
+      expect(run.transcript).not.toContain(loginPassphrasePrompt);
     },
     testBoundMilliseconds,
   );

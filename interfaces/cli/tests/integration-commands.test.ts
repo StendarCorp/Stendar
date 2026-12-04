@@ -1098,6 +1098,7 @@ describe('client protocol integration commands', () => {
         login: false,
         readFileDescriptor: () => owned,
         readLimit: secretReadLimit,
+        typedAhead: 'keep',
       }),
     );
     expect(read.kind).toBe('rejected');
@@ -1143,6 +1144,7 @@ describe('client protocol integration commands', () => {
           newPassphrase: true,
           readFileDescriptor: () => Buffer.from(bytes),
           readLimit: secretReadLimit,
+          typedAhead: 'keep',
         }),
       );
       expect(read).toEqual({ kind: 'rejected', message: 'invalid-secret: invalid-unicode' });
@@ -1161,6 +1163,7 @@ describe('client protocol integration commands', () => {
         newPassphrase: true,
         readFileDescriptor: () => owned,
         readLimit: secretReadLimit,
+        typedAhead: 'keep',
       }),
     );
     expect(read.kind).toBe('rejected');
@@ -1178,6 +1181,7 @@ describe('client protocol integration commands', () => {
         newPassphrase: true,
         readFileDescriptor: () => Buffer.from([0xef, 0xbb, 0xbf, 0x70, 0xc3, 0xa9, 0x0a]),
         readLimit: secretReadLimit,
+        typedAhead: 'keep',
       }),
     );
     if (read.kind !== 'secret') throw new Error('the new passphrase was refused');
@@ -1258,6 +1262,7 @@ describe('client protocol integration commands', () => {
           throw new Error('descriptor was read');
         },
         readLimit: secretReadLimit,
+        typedAhead: 'keep',
       }),
     );
     expect(read.kind === 'secret' && read.reveal((text) => text)).toBe('a');
@@ -1401,6 +1406,7 @@ describe('client protocol integration commands', () => {
             throw new Error('descriptor was read');
           },
           readLimit: secretReadLimit,
+          typedAhead: 'keep',
         }),
       );
     const first = await prompt('Choice: ');
@@ -1426,6 +1432,7 @@ describe('client protocol integration commands', () => {
           throw new Error('descriptor was read');
         },
         readLimit: secretReadLimit,
+        typedAhead: 'keep',
       }),
     );
     expect(read.kind).toBe('rejected');

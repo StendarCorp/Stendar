@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import { z } from 'zod';
+import { queryWithInputElements } from '../fixtures/query-with-input-elements.js';
 
 const builtStdioEntry = fileURLToPath(new URL('../../dist/bin/stdio.js', import.meta.url));
 const roots: string[] = [];
@@ -35,25 +36,26 @@ const runWithoutStendarEnvironment = () =>
 const request = (id: number, method: string, params: unknown) =>
   `${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`;
 
-const opening = [
+const handshake = [
   request(1, 'initialize', {
     protocolVersion: '2025-06-18',
     capabilities: {},
     clientInfo: { name: 'stdio-test-client', version: '0.0.0' },
   }),
   `${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`,
-  request(2, 'tools/call', { name: 'stendar_capabilities', arguments: {} }),
 ].join('');
 
-const callCapabilitiesThenCloseStdin = (
+const callToolThenCloseStdin = (
   args: readonly string[],
-  launch: { readonly env: NodeJS.ProcessEnv; readonly cwd?: string } = {
-    env: emptyInstallation(),
-  },
+  launch: {
+    readonly env?: NodeJS.ProcessEnv;
+    readonly cwd?: string;
+    readonly tool?: { readonly name: string; readonly arguments: Record<string, unknown> };
+  } = {},
 ) =>
   new Promise<{ status: number | null; stdoutLines: string[]; stderr: string }>((resolve) => {
     const child = spawn(process.execPath, [builtStdioEntry, ...args], {
-      env: launch.env,
+      env: launch.env ?? emptyInstallation(),
       cwd: launch.cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -69,10 +71,11 @@ const callCapabilitiesThenCloseStdin = (
     child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
       stderr += chunk;
     });
-    child.on('exit', (status) => {
+    child.on('close', (status) => {
       resolve({ status, stdoutLines: stdout.split('\n').filter(Boolean), stderr });
     });
-    child.stdin.write(opening);
+    const tool = launch.tool ?? { name: 'stendar_capabilities', arguments: {} };
+    child.stdin.write(handshake + request(2, 'tools/call', tool));
   });
 
 const JsonRpcMessageSchema = z.object({ jsonrpc: z.string(), id: z.unknown() }).loose();
@@ -130,7 +133,7 @@ describe('built stendar-mcp-stdio binary', () => {
   }, 60_000);
 
   it('answers a tool call with the missing credential file blocker, writes only JSON-RPC lines to stdout, and exits when stdin closes', async () => {
-    const result = await callCapabilitiesThenCloseStdin(['--credential', 'claude-code']);
+    const result = await callToolThenCloseStdin(['--credential', 'claude-code']);
 
     const { messages, answer } = blockerOf(result.stdoutLines);
     expect(result.status).toBe(0);
@@ -144,8 +147,22 @@ describe('built stendar-mcp-stdio binary', () => {
     expect(result.stderr).not.toContain('claude-code');
   }, 60_000);
 
+  it('returns the structured stendar_query response on stdout for input with 16,385 elements', async () => {
+    const result = await callToolThenCloseStdin([], { tool: queryWithInputElements(16_385) });
+
+    expect(result.status).toBe(0);
+    expect(blockerOf(result.stdoutLines).answer?.result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        tool: 'stendar_query',
+        operation: 'action.list',
+        error: { code: 'credential_not_configured' },
+      },
+    });
+  }, 60_000);
+
   it('reads the credential named in the --credential=<name> form as it reads --credential <name>', async () => {
-    const result = await callCapabilitiesThenCloseStdin(['--credential=claude-code']);
+    const result = await callToolThenCloseStdin(['--credential=claude-code']);
 
     expect(blockerOf(result.stdoutLines).answer?.result.structuredContent.error).toEqual({
       code: 'credential_file_invalid',
@@ -173,7 +190,7 @@ describe('built stendar-mcp-stdio binary', () => {
       ].join('\n'),
     );
 
-    const result = await callCapabilitiesThenCloseStdin(['--credential', 'claude-code'], {
+    const result = await callToolThenCloseStdin(['--credential', 'claude-code'], {
       env: { PATH: process.env.PATH, HOME: join(root, 'home') },
       cwd: root,
     });
@@ -194,7 +211,7 @@ describe('built stendar-mcp-stdio binary', () => {
   ] as const)(
     'reports credential_not_configured when the arguments %j name no valid credential',
     async (args) => {
-      const result = await callCapabilitiesThenCloseStdin(args);
+      const result = await callToolThenCloseStdin(args);
 
       expect(blockerOf(result.stdoutLines).answer?.result.structuredContent.error).toEqual({
         code: 'credential_not_configured',

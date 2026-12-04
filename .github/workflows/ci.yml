@@ -3,6 +3,9 @@ name: CI
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+    branches: [main]
   push:
     branches:
       - main
@@ -25,15 +28,15 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'merge_group' }}
 
 env:
-  TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
-  TURBO_SCM_HEAD: ${{ github.event.pull_request.head.sha }}
+  TURBO_SCM_BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+  TURBO_SCM_HEAD: ${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || github.event.pull_request.head.sha }}
 
 jobs:
   scope:
-    if: github.event_name != 'pull_request' && (github.event_name != 'schedule' || github.repository == 'StendarCorp/Stendar')
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group' && (github.event_name != 'schedule' || github.repository == 'StendarCorp/Stendar')
     name: Select affected work
     runs-on: ubuntu-slim
     permissions:
@@ -148,7 +151,7 @@ jobs:
         run: node scripts/ci/job-time-budget.ts 15
 
   pull-request-static:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     name: Pull request static checks
     runs-on: ubuntu-latest
     permissions:
@@ -263,11 +266,14 @@ jobs:
       - name: Test the documentation style check
         run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/open-source/check-docs-style.test.ts
 
+      - name: Test that the docs commands disable Astro telemetry
+        run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/docs-telemetry.test.ts
+
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 15
 
   pull-request-unit-tests:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     name: Pull request unit tests (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     permissions:
@@ -337,7 +343,7 @@ jobs:
         run: node scripts/ci/job-time-budget.ts 30
 
   pull-request-model:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     name: Pull request model check
     runs-on: ubuntu-latest
     permissions:
@@ -359,28 +365,19 @@ jobs:
           node-version-file: .nvmrc
 
       - name: Check each formal model changed with the code it describes
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: node formal/drift.ts "$BASE_SHA" "$HEAD_SHA"
+        run: node formal/drift.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"
 
       - name: Model-check each formal model whose model or modelled code changed
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: node formal/check.ts --if-changed "$BASE_SHA" "$HEAD_SHA"
+        run: node formal/check.ts --if-changed "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"
 
       - name: Check the conformance traces match the model
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: node formal/conformance/generate.ts --check --if-changed "$BASE_SHA" "$HEAD_SHA"
+        run: node formal/conformance/generate.ts --check --if-changed "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"
 
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 35
 
   pull-request-checks:
-    if: always() && github.event_name == 'pull_request'
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
     name: Pull request checks
     needs: [pull-request-static, pull-request-unit-tests, pull-request-model]
     runs-on: ubuntu-slim
