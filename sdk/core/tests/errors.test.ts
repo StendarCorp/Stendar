@@ -244,6 +244,8 @@ describe('sanitizeErrorText on large hostile text', () => {
     ['--password ', ''],
     ["'--a', '", ''],
     ['cookie: ', ''],
+    ['"cookie: ', ''],
+    ["'cookie: a'b", ''],
     ['eyJ_', ''],
     ['eyj', '.aaaaaaaaaaa.aaaaaaaaaaa'],
     [`${'a'.repeat(87)}eyJ`, '.aaaaaaaaaaa.aaaaaaaaaaa'],

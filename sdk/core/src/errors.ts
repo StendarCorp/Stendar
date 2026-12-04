@@ -57,7 +57,13 @@ const ENVIRONMENT_SECRET_NAME_PATTERN =
   /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:TOKEN|KEY|SECRET|PASSWORD|PASSPHRASE|CREDENTIALS?)$/u;
 const ENVIRONMENT_PUBLIC_VALUE_NAME_PATTERN = /(?:^|_)(?:PUBLIC|IDEMPOTENCY)_KEY$/u;
 const JSON_WEB_KEY_PRIVATE_MEMBERS = new Set(['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k']);
-const JSON_WEB_KEY_IN_TEXT_PATTERN = /(?<![A-Za-z0-9_])kty\\*["'`]?\s*[:=]/u;
+const WORD_CHARACTER_CLASS = String.raw`[\p{L}\p{N}\p{M}_]`;
+const NON_WORD_CHARACTER_CLASS = String.raw`[^\p{L}\p{N}\p{M}_]`;
+const QUOTE_CHARACTER_CLASS = '["\'`]';
+const JSON_WEB_KEY_IN_TEXT_PATTERN = new RegExp(
+  String.raw`(?<!${WORD_CHARACTER_CLASS})kty\\*${QUOTE_CHARACTER_CLASS}?\s*[:=]`,
+  'u',
+);
 const { privateKey: PRIVATE_KEY_BLOCK_IN_TEXT_PATTERN, ...TOKEN_SECRET_FORMS } = SECRET_FORMS;
 const SHAPES_SHARED_WITH_PUBLIC_VALUES = [
   '[1-9A-HJ-NP-Za-km-z]{86}[1-9A-HJ-NP-Za-km-z]*',
@@ -76,12 +82,18 @@ const BASELINE_PLAIN_SHAPE_PATTERN =
   /[1-9A-HJ-NP-Za-km-z]{86,88}|0x[0-9a-fA-F]{64}|bearer\s+[A-Za-z0-9._~+/=-]{16}[A-Za-z0-9._~+/=-]*/gi;
 const BASELINE_WEB_TOKEN_START_PATTERN = /eyj/gi;
 const WEB_TOKEN_RUN_PATTERN = /[A-Za-z0-9_-]*/y;
-const BASELINE_ASSIGNMENT_IN_TEXT_PATTERN =
-  /(^|[?&;,\s])(api[_-]?private[_-]?key|private[_-]?key|secret[_-]?key|api[_-]?key|authorization|credentials?|mnemonic|password|token|secret|seed|auth)\s*([:=])\s*(?!\/\/)([^\s&;,"']+)/gi;
-const ASSIGNMENT_KEY_IN_TEXT_PATTERN =
-  /(^|[?&;,\s{(["'`])(\\*["'`]?)([A-Za-z][A-Za-z0-9_.-]*)\2\s*(=>|[:=])\s*/g;
-const COMMAND_LINE_FLAG_IN_TEXT_PATTERN =
-  /(?<![A-Za-z0-9_-])--?([A-Za-z][A-Za-z0-9_-]*)(?:=|[ \t]+|\\*["'`][ \t]*,[ \t]*(?:\r?\n[ \t]*)?)/g;
+const BASELINE_ASSIGNMENT_IN_TEXT_PATTERN = new RegExp(
+  String.raw`(^|${NON_WORD_CHARACTER_CLASS})(api[_-]?private[_-]?key|private[_-]?key|secret[_-]?key|api[_-]?key|authorization|credentials?|mnemonic|password|token|secret|seed|auth)\s*([:=])\s*(?!\/\/)([^\s&;,"']+)`,
+  'giu',
+);
+const ASSIGNMENT_KEY_IN_TEXT_PATTERN = new RegExp(
+  String.raw`(^|${NON_WORD_CHARACTER_CLASS})(\\*${QUOTE_CHARACTER_CLASS}?)([A-Za-z][A-Za-z0-9_.-]*)\2\s*(=>|[:=])\s*`,
+  'gu',
+);
+const COMMAND_LINE_FLAG_IN_TEXT_PATTERN = new RegExp(
+  String.raw`(?<!${WORD_CHARACTER_CLASS}|-)--?([A-Za-z][A-Za-z0-9_-]*)(?:=|[ \t]+|\\*${QUOTE_CHARACTER_CLASS}[ \t]*,[ \t]*(?:\r?\n[ \t]*)?)`,
+  'gu',
+);
 const UNQUOTED_TOKEN_PATTERN = /^[^\s&;,"']+/;
 const AUTHORIZATION_SCHEME_PATTERN = /^(?:basic|bearer|digest|negotiate|token)$/i;
 const FOLLOWING_TOKEN_PATTERN = /^[ \t]+[^\s&;,"']+/;
@@ -89,7 +101,12 @@ const FOLLOWING_WORD_PATTERN = /^(?:[ \t]+|[ \t]*,[ \t]*)[A-Za-z]+(?![^\s&;,"'`}
 const WORD_LIST_KEY_PATTERN = /mnemonic|seed|phrase/i;
 const HEADER_LINE_KEY_PATTERN = /cookie/i;
 const OPENING_QUOTE_PATTERN = /^\\*["'`]/;
-const WORD_CHARACTER_PATTERN = /[A-Za-z0-9_]/u;
+const WORD_CHARACTER_BEFORE_PATTERN = new RegExp(
+  String.raw`(?<=${WORD_CHARACTER_CLASS}\p{Cf}*)`,
+  'uy',
+);
+const WORD_CHARACTER_AFTER_PATTERN = new RegExp(String.raw`\p{Cf}*${WORD_CHARACTER_CLASS}`, 'uy');
+const HEADER_HOLDER_QUOTES = new Set(['"', "'", '`']);
 const CONTINUED_STRING_PATTERN = /^[ \t]*\+[ \t]*(?:\r?\n[ \t]*)?(?=\\*["'`])/;
 const FOLLOWING_GROUP_PATTERN = /^[ \t]*(?:\{|<|\[(?!REDACTED\]))/;
 
@@ -170,80 +187,53 @@ const withFollowingGroups = (text: string, end: number): number => {
   return extended;
 };
 
-interface TextBounds {
-  readonly quoteStarts: readonly number[];
-  readonly quoteEnds: readonly number[];
-  readonly lineBreaks: readonly number[];
-}
-
-const quoteOpensString = (text: string, index: number): boolean => {
-  const before = index === 0 ? '' : text.charAt(index - 1);
-  return before !== '\\' && !WORD_CHARACTER_PATTERN.test(before);
+const matchesAt = (pattern: RegExp, text: string, index: number): boolean => {
+  const probe = new RegExp(pattern.source, pattern.flags);
+  probe.lastIndex = index;
+  return probe.test(text);
 };
 
-const textBounds = (text: string): TextBounds => {
-  const quoteStarts: number[] = [];
-  const quoteEnds: number[] = [];
-  const lineBreaks: number[] = [];
-  let quote = '';
-  let opened = 0;
-  const close = (end: number): void => {
-    quoteStarts.push(opened);
-    quoteEnds.push(end);
-    quote = '';
-  };
-  for (let index = 0; index < text.length; index += 1) {
+const lineEndFrom = (text: string, from: number): number => {
+  const feed = text.indexOf('\n', from);
+  const carriage = text.indexOf('\r', from);
+  if (feed === -1) return carriage === -1 ? text.length : carriage;
+  return carriage === -1 ? feed : Math.min(feed, carriage);
+};
+
+const holderQuoteBefore = (text: string, keyStart: number): string => {
+  let index = keyStart;
+  while (index > 0 && (text.charAt(index - 1) === ' ' || text.charAt(index - 1) === '\t')) {
+    index -= 1;
+  }
+  const quote = text.charAt(index - 1);
+  if (!HEADER_HOLDER_QUOTES.has(quote) || text.charAt(index - 2) === '\\') return '';
+  return matchesAt(WORD_CHARACTER_BEFORE_PATTERN, text, index - 1) ? '' : quote;
+};
+
+const headerValueEnd = (text: string, keyStart: number, start: number): number => {
+  const lineEnd = lineEndFrom(text, start);
+  const quote = holderQuoteBefore(text, keyStart);
+  if (quote === '') return lineEnd;
+  for (let index = start; index < lineEnd; index += 1) {
     const character = text.charAt(index);
-    if (character === '\n' || character === '\r') {
-      lineBreaks.push(index);
-      if (quote !== '') close(index);
-    } else if (quote !== '') {
-      if (character === '\\') index += 1;
-      else if (character === quote) close(index);
-    } else if (
-      (character === '"' || character === "'" || character === '`') &&
-      quoteOpensString(text, index)
-    ) {
-      quote = character;
-      opened = index;
+    if (character === '\\') index += 1;
+    else if (character === quote && !matchesAt(WORD_CHARACTER_AFTER_PATTERN, text, index + 1)) {
+      return index;
     }
   }
-  if (quote !== '') close(text.length);
-  return { quoteStarts, quoteEnds, lineBreaks };
+  return lineEnd;
 };
 
-const firstAtOrAfter = (starts: readonly number[], index: number): number => {
-  let low = 0;
-  let high = starts.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if ((starts[middle] ?? 0) < index) low = middle + 1;
-    else high = middle;
-  }
-  return low;
-};
+interface KeyedValue {
+  readonly keyStart: number;
+  readonly start: number;
+  readonly key: string;
+}
 
-const headerLineValueEnd = (text: string): ((start: number) => number) => {
-  let bounds: TextBounds | undefined;
-  return (start) => {
-    const { quoteStarts, quoteEnds, lineBreaks } = (bounds ??= textBounds(text));
-    const lineEnd = lineBreaks[firstAtOrAfter(lineBreaks, start)] ?? text.length;
-    const holderEnd = quoteEnds[firstAtOrAfter(quoteStarts, start) - 1];
-    return holderEnd !== undefined && start <= holderEnd ? Math.min(lineEnd, holderEnd) : lineEnd;
-  };
-};
-
-type HeaderLineValueEnd = ReturnType<typeof headerLineValueEnd>;
-
-const unquotedValueEnd = (
-  text: string,
-  start: number,
-  key: string,
-  headerValueEnd: HeaderLineValueEnd,
-): number => {
+const unquotedValueEnd = (text: string, { keyStart, start, key }: KeyedValue): number => {
   const token = UNQUOTED_TOKEN_PATTERN.exec(text.slice(start))?.[0] ?? '';
   let end = start + token.length;
-  if (HEADER_LINE_KEY_PATTERN.test(key)) return headerValueEnd(start);
+  if (HEADER_LINE_KEY_PATTERN.test(key)) return headerValueEnd(text, keyStart, start);
   if (AUTHORIZATION_SCHEME_PATTERN.test(token)) {
     end += FOLLOWING_TOKEN_PATTERN.exec(text.slice(end))?.[0].length ?? 0;
   }
@@ -276,12 +266,8 @@ const quotedValue = (text: string, start: number, quote: string): AssignedValue 
   return { end, opening: quote, closing: closed ? quote : '' };
 };
 
-const valueShape = (
-  text: string,
-  start: number,
-  key: string,
-  headerValueEnd: HeaderLineValueEnd,
-): AssignedValue => {
+const valueShape = (text: string, found: KeyedValue): AssignedValue => {
+  const { start } = found;
   const first = text.charAt(start);
   if (first === '{' || first === '[' || first === '<') {
     return { end: withFollowingGroups(text, groupEnd(text, start)), opening: '', closing: '' };
@@ -290,7 +276,7 @@ const valueShape = (
   if (quote !== undefined) return quotedValue(text, start, quote);
   if (text.startsWith('//', start)) return { end: start, opening: '', closing: '' };
   return {
-    end: withFollowingGroups(text, unquotedValueEnd(text, start, key, headerValueEnd)),
+    end: withFollowingGroups(text, unquotedValueEnd(text, found)),
     opening: '',
     closing: '',
   };
@@ -301,13 +287,9 @@ const opensPlainQuote = (text: string, start: number): boolean => {
   return quote.endsWith('"') || quote.endsWith("'");
 };
 
-const assignedValue = (
-  text: string,
-  start: number,
-  key: string,
-  headerValueEnd: HeaderLineValueEnd,
-): AssignedValue => {
-  const shaped = valueShape(text, start, key, headerValueEnd);
+const assignedValue = (text: string, found: KeyedValue): AssignedValue => {
+  const { start } = found;
+  const shaped = valueShape(text, found);
   if (opensPlainQuote(text, start) || text.startsWith('//', start)) return shaped;
   const tokenEnd = start + (UNQUOTED_TOKEN_PATTERN.exec(text.slice(start))?.[0].length ?? 0);
   return tokenEnd >= shaped.end && tokenEnd > start
@@ -373,6 +355,7 @@ const keyHolderAt = (text: string): ((index: number) => ContextKeyHolder) => {
 
 interface KeyedValueMatch {
   readonly key: string;
+  readonly keyStart: number;
   readonly holder: ContextKeyHolder;
   readonly valueStarts: readonly number[];
   readonly resumeAt: number;
@@ -383,15 +366,14 @@ const keyedValueSpans = (
   pattern: RegExp,
   matchOf: (found: RegExpExecArray) => KeyedValueMatch,
 ): readonly Span[] => {
-  const search = new RegExp(pattern.source, 'g');
-  const headerValueEnd = headerLineValueEnd(text);
+  const search = new RegExp(pattern.source, pattern.flags);
   const spans: Span[] = [];
   for (let found = search.exec(text); found !== null; found = search.exec(text)) {
-    const { key, holder, valueStarts, resumeAt } = matchOf(found);
+    const { key, keyStart, holder, valueStarts, resumeAt } = matchOf(found);
     search.lastIndex = resumeAt;
     if (!isSensitiveContextKey(key, holder)) continue;
     for (const start of valueStarts) {
-      const value = assignedValue(text, start, key, headerValueEnd);
+      const value = assignedValue(text, { keyStart, start, key });
       if (holdsNoValue(value, start)) continue;
       spans.push({ start: start + value.opening.length, end: value.end - value.closing.length });
       search.lastIndex = value.end;
@@ -409,6 +391,7 @@ const sensitiveAssignmentSpans = (text: string): readonly Span[] => {
     const valueStart = found.index + found[0].length;
     return {
       key: found[3] ?? '',
+      keyStart: found.index + (found[1]?.length ?? 0) + (found[2]?.length ?? 0),
       holder: holderAt(found.index),
       valueStarts: separator === '=>' ? [valueStart, afterSeparator - 1] : [valueStart],
       resumeAt: afterSeparator,
@@ -421,6 +404,7 @@ const sensitiveFlagSpans = (text: string): readonly Span[] =>
     const valueStart = found.index + found[0].length;
     return {
       key: found[1] ?? '',
+      keyStart: found.index + (found[0].startsWith('--') ? 2 : 1),
       holder: 'plain',
       valueStarts: [valueStart],
       resumeAt: valueStart,
