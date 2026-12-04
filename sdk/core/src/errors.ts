@@ -286,28 +286,38 @@ const insideHolder = (text: string, start: number, end: number, quote: string): 
   return end;
 };
 
-const OPENING_BRACKETS: ReadonlySet<string> = new Set(['[', '{', '(']);
+const GROUP_OPENINGS: ReadonlySet<string> = new Set(['[', '{']);
 
 const TOKEN_END_CHARACTERS: ReadonlySet<string> = new Set(['&', ';', ',', '"', "'"]);
 const WHITESPACE_PATTERN = /\s/u;
 
-const unquotedToken = (text: string, start: number): string => {
+interface UnquotedToken {
+  readonly token: string;
+  readonly innerKeyStart: number;
+}
+
+const unquotedToken = (text: string, start: number): UnquotedToken => {
   for (let index = start; index < text.length; index += 1) {
     const character = text.charAt(index);
     if (TOKEN_END_CHARACTERS.has(character) || WHITESPACE_PATTERN.test(character)) {
-      return text.slice(start, index);
+      return { token: text.slice(start, index), innerKeyStart: -1 };
     }
-    if (OPENING_BRACKETS.has(character)) {
+    const groupOpening = GROUP_OPENINGS.has(character);
+    if (groupOpening || character === '(') {
       const innerKeyEnd = sensitiveKeyEnd(text, index + 1, 'plain');
-      if (innerKeyEnd > index + 1) return text.slice(start, innerKeyEnd);
+      if (innerKeyEnd > index + 1) {
+        return groupOpening
+          ? { token: text.slice(start, index), innerKeyStart: -1 }
+          : { token: text.slice(start, innerKeyEnd), innerKeyStart: index + 1 };
+      }
     }
   }
-  return text.slice(start);
+  return { token: text.slice(start), innerKeyStart: -1 };
 };
 
 const unquotedValueEnd = (text: string, { keyStart, start, key }: KeyedValue): number => {
   const quote = holderQuoteBefore(text, keyStart);
-  const token = unquotedToken(text, start);
+  const { token } = unquotedToken(text, start);
   if (HEADER_LINE_KEY_PATTERN.test(key) || (COOKIE_KEY_PATTERN.test(key) && token.includes('='))) {
     return headerValueEnd(text, start, quote);
   }
@@ -386,7 +396,7 @@ const opensPlainQuote = (text: string, start: number): boolean => {
 
 const assignedValue = (text: string, found: KeyedValue): AssignedValue => {
   const { start } = found;
-  const token = unquotedToken(text, start);
+  const { token } = unquotedToken(text, start);
   const placeholder =
     USAGE_PLACEHOLDER_PATTERN.test(token) &&
     !FOLLOWING_GROUP_PATTERN.test(text.slice(start + token.length));
@@ -486,6 +496,12 @@ const trailingKeyStart = (text: string, start: number, value: AssignedValue): nu
   return index;
 };
 
+const innerKeyResume = (text: string, start: number, value: AssignedValue): number => {
+  if (value.opening !== '') return text.length;
+  const { token, innerKeyStart } = unquotedToken(text, start);
+  return innerKeyStart >= 0 && value.end <= start + token.length ? innerKeyStart : text.length;
+};
+
 const credentialStart = (text: string, start: number, valueEnd: number): number => {
   const scheme = stickyMatch(AUTHORIZATION_SCHEME_AT_PATTERN, text, start)?.[0] ?? '';
   if (scheme === '') return text.length;
@@ -569,6 +585,7 @@ const keyedValue = (
     resumeAt: Math.min(
       trailingKeyStart(text, start, value),
       credentialStart(text, start, value.end),
+      innerKeyResume(text, start, value),
     ),
   };
 };
