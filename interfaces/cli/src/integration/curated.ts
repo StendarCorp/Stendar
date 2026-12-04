@@ -141,7 +141,6 @@ import {
   connectAgentReader,
 } from './agent-read.js';
 import {
-  readCommandSecret,
   unreadableSecretDescriptorMessage,
   type InputRefusals,
   type TerminalRefusals,
@@ -151,8 +150,11 @@ import {
   loginPassphraseReadLimit,
   automationOption,
   automationRequested,
+  markerGate,
   readLoginPassphrase,
   readNewLoginPassphrase,
+  readRuledCommandSecret,
+  type MarkerGate,
 } from './login-passphrase.js';
 import type { ProcessSessionKey } from './session-key.js';
 import {
@@ -395,6 +397,7 @@ export const connectCuratedRuntime = (
   key: ProcessSessionKey,
   secretFd: number | undefined,
   automation: boolean,
+  gate: MarkerGate,
 ): Effect.Effect<MessagingConnection, unknown, Scope.Scope> =>
   Effect.gen(function* () {
     const endpoint = locateInstallationEndpoint({ platform: runtime.platform, env: runtime.env });
@@ -417,6 +420,7 @@ export const connectCuratedRuntime = (
       secretFd,
       readLimit: loginPassphraseReadLimit,
       automation,
+      markerGate: gate,
     });
     if (secret.kind === 'rejected') {
       return yield* Effect.fail(new CuratedLoginRejected(secret.message));
@@ -661,6 +665,7 @@ const consentSteps = (steps: readonly MessagingConsentStep[]): readonly ConsentS
 export const messagingRuntime = (
   runtime: IntegrationRuntime,
   connection: MessagingConnection,
+  gate: MarkerGate,
 ): MessagingRuntime => ({
   stdout: runtime.stdout,
   stderr: runtime.stderr,
@@ -668,8 +673,10 @@ export const messagingRuntime = (
   interactive: runtime.stdinIsTTY,
   now: () => Date.now(),
   readBotToken: (fd) =>
-    readCommandSecret({
+    readRuledCommandSecret({
       stdin: runtime.stdin,
+      env: runtime.env,
+      markerGate: gate,
       stderr: runtime.stderr,
       stdinIsTTY: runtime.stdinIsTTY,
       secretFd: fd,
@@ -679,7 +686,6 @@ export const messagingRuntime = (
       readLimit: botTokenReadLimit,
       terminalRefusals: botTokenTerminalRefusals,
       inputRefusals: botTokenInputRefusals,
-      typedAhead: 'keep',
     }),
   confirmSteps: (steps) => confirmedAtTerminal(runtime, consentSteps(steps)),
 });
@@ -694,6 +700,7 @@ const relayAdmissionPrompts = {
 export const relayRuntime = (
   runtime: IntegrationRuntime,
   connection: CuratedConnection,
+  gate: MarkerGate,
 ): RelayRuntime => ({
   stdout: runtime.stdout,
   stderr: runtime.stderr,
@@ -704,8 +711,10 @@ export const relayRuntime = (
   ...phonePageSettings(runtime),
   readAdmission: ({ fd, kind }) => {
     const { prompt, flag } = relayAdmissionPrompts[kind];
-    return readCommandSecret({
+    return readRuledCommandSecret({
       stdin: runtime.stdin,
+      env: runtime.env,
+      markerGate: gate,
       stderr: runtime.stderr,
       stdinIsTTY: runtime.stdinIsTTY,
       secretFd: fd,
@@ -721,7 +730,6 @@ export const relayRuntime = (
         descriptorUnreadable: `The ${flag} descriptor could not be read.`,
         stdinUnreadable: `It could not be read. Pass it with ${flag}.`,
       },
-      typedAhead: 'keep',
     });
   },
   confirmSteps: (steps) => confirmedAtTerminal(runtime, consentSteps(steps)),
@@ -730,6 +738,7 @@ export const relayRuntime = (
 export const curatedRuntime = (
   runtime: IntegrationRuntime,
   connection: CuratedConnection | Promise<CuratedConnection>,
+  gate: MarkerGate,
 ): ConnectionsRuntime => ({
   stdout: runtime.stdout,
   stderr: runtime.stderr,
@@ -739,6 +748,8 @@ export const curatedRuntime = (
     stdin: runtime.stdin,
     stdinIsTTY: runtime.stdinIsTTY,
     readFileDescriptor: runtime.readFileDescriptor,
+    env: runtime.env,
+    markerGate: gate,
   },
   connect: () => connection,
   writeDescriptor: (fd, value) => {
@@ -832,22 +843,32 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   const asHuman = <C>(
     prepared: { readonly command: C; readonly secretFd?: number | undefined },
     options: unknown,
-    execute: (command: C, connection: MessagingConnection) => Effect.Effect<number, unknown>,
+    execute: (
+      command: C,
+      connection: MessagingConnection,
+      gate: MarkerGate,
+    ) => Effect.Effect<number, unknown>,
   ): Effect.Effect<number, unknown> =>
     withProcessSessionKey((key) =>
       Effect.gen(function* () {
+        const gate = markerGate();
         const connection = yield* connectCuratedRuntime(
           runtime,
           key,
           prepared.secretFd,
           automationRequested(options),
+          gate,
         );
-        return yield* execute(prepared.command, connection);
+        return yield* execute(prepared.command, connection, gate);
       }).pipe(Effect.scoped),
     );
   const binder =
     <C>(
-      execute: (command: C, connection: MessagingConnection) => Effect.Effect<number, unknown>,
+      execute: (
+        command: C,
+        connection: MessagingConnection,
+        gate: MarkerGate,
+      ) => Effect.Effect<number, unknown>,
       options: {
         readonly warning?: (command: C) => string | undefined;
       } = {},
@@ -920,18 +941,18 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         });
     };
   const bind = binder<CuratedCommand>(
-    (command, connection) =>
+    (command, connection, gate) =>
       Effect.tryPromise({
-        try: () => executeCuratedCommand(command, curatedRuntime(runtime, connection)),
+        try: () => executeCuratedCommand(command, curatedRuntime(runtime, connection, gate)),
         catch: (cause) => cause,
       }),
     { warning: agentComputerWarning },
   );
-  const bindMessaging = binder<MessagingCommand>((command, connection) =>
-    runMessagingCommand(command, messagingRuntime(runtime, connection)),
+  const bindMessaging = binder<MessagingCommand>((command, connection, gate) =>
+    runMessagingCommand(command, messagingRuntime(runtime, connection, gate)),
   );
-  const bindRelay = binder<RelayCommand>((command, connection) =>
-    runRelayCommand(command, relayRuntime(runtime, connection)),
+  const bindRelay = binder<RelayCommand>((command, connection, gate) =>
+    runRelayCommand(command, relayRuntime(runtime, connection, gate)),
   );
   const bindMessagingRead = readBinder<MessagingReadCommand>((command, connection) =>
     runMessagingReadCommand(command, {
@@ -1331,7 +1352,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     });
   registerAuditCommands(program, bind);
   const humanLogin: DoctorLogin = (key, secretFd, automation) =>
-    connectCuratedRuntime(runtime, key, secretFd, automation);
+    connectCuratedRuntime(runtime, key, secretFd, automation, markerGate());
   registerDoctorCommand(program, runtime, humanLogin);
   registerSupportBundleCommand(program, runtime, {
     login: humanLogin,
@@ -1497,9 +1518,9 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   registerValuationCommands(program, bind);
   registerConnectionsCommands(
     program,
-    binder<ConnectionsCommand>((command, connection) =>
+    binder<ConnectionsCommand>((command, connection, gate) =>
       Effect.tryPromise({
-        try: () => executeCuratedCommand(command, curatedRuntime(runtime, connection)),
+        try: () => executeCuratedCommand(command, curatedRuntime(runtime, connection, gate)),
         catch: (cause) => cause,
       }),
     ),

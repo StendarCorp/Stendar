@@ -2,6 +2,7 @@ import type {
   SettledRefusal,
   SettledSecretRead,
   TerminalLine,
+  TypedAheadRuling,
 } from '../../../src/integration/secret-input.js';
 import type { ConsentAnswer, ConsentRefused } from '../../../src/integration/consent-prompt.js';
 import type { KeyRead } from '../../../src/integration/curated-connections.js';
@@ -28,3 +29,9 @@ export const consentWithoutTheBrand: ConsentRefused = {
 export const stringOutcomeAfterTheRead: ConsentAnswer = 'declined';
 
 export const keyReadAfterTheLines: KeyRead = { kind: 'rejected', message: 'refused' };
+
+export const typedAheadPickedByTheCaller: TypedAheadRuling = 'keep';
+
+export const typedAheadOfTheOldKeyPrompt: TypedAheadRuling = { kind: 'keep' };
+
+export const typedAheadCopiedShape: TypedAheadRuling = { treatment: 'keep' };

@@ -10,6 +10,7 @@ import {
   markerGate,
   markerNotice,
   readLoginPassphrase,
+  readRuledCommandSecret,
   terminalPromptWaitMilliseconds,
   type MarkerGate,
   type PassphraseSource,
@@ -307,6 +308,33 @@ describe('the unlock passphrase terminal rule', () => {
     expect(terminal.output.text()).toBe(
       `${markerNotice}\nUnlock passphrase: \nLogin passphrase: \n`,
     );
+  });
+
+  it('shows the marker notice once in a command that reads the login passphrase and then a key at the terminal through the same marker gate', async () => {
+    const key = 'unlock-rule-terminal-key-5521';
+    const terminal = promptedTerminal([login, key]);
+    const input = source({
+      stdin: terminal.input,
+      stderr: terminal.output.stream,
+      stdinIsTTY: true,
+      env: marked,
+    });
+    const gate = markerGate();
+    expect(await readLogin({ source: input.value, automation: false, markerGate: gate })).toBe(
+      login,
+    );
+    const secret = await Effect.runPromise(
+      readRuledCommandSecret({
+        ...input.value,
+        markerGate: gate,
+        secretFd: undefined,
+        login: false,
+        prompt: 'Key: ',
+        readLimit: 64,
+      }),
+    );
+    expect(secret.kind === 'secret' && secret.reveal((text) => text)).toBe(key);
+    expect(terminal.output.text()).toBe(`${markerNotice}\nLogin passphrase: \nKey: \n`);
   });
 
   it('with a marker set, discards typing from before a login prompt that follows the notice line and takes the login passphrase typed after it', async () => {

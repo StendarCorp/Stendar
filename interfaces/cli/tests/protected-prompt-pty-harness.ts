@@ -6,7 +6,7 @@ import {
   readNewLoginPassphrase,
   type PassphraseSource,
 } from '../src/integration/login-passphrase.ts';
-import { readCommandSecret } from '../src/integration/secret-input.ts';
+import { readCommandSecret, typedAheadRuling } from '../src/integration/secret-input.ts';
 import { readUnlockPassphrase } from '../src/integration/unlock-passphrase.ts';
 import { harnessLoaded, widenQuietWindowWhenAsked } from './pty-driver.ts';
 
@@ -67,7 +67,7 @@ const report = async (): Promise<unknown> => {
         readFileDescriptor: source.readFileDescriptor,
         readLimit: 8192,
         terminalWait: { milliseconds: waitedMilliseconds, message: waitedMessage },
-        typedAhead: 'keep',
+        typedAhead: typedAheadRuling('keep'),
       }),
     );
     if (read.kind === 'rejected') return { kind: read.kind, message: read.message };

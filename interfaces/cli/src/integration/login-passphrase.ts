@@ -22,7 +22,8 @@ import {
   type SettledRefusal,
   type SettledSecretRead,
   type TerminalWait,
-  type TypedAheadTreatment,
+  type TypedAheadRuling,
+  typedAheadRuling,
   wipedOnFailure,
 } from './secret-input.js';
 import { isTerminalOutput } from './terminal-terms.js';
@@ -155,27 +156,63 @@ const confirmMarker = (source: PassphraseSource): Effect.Effect<MarkerClearance>
       }),
   );
 
+const keptTypedAhead = typedAheadRuling('keep');
+const discardedTypedAhead = typedAheadRuling('discard');
+
+export type TerminalRuleClearance =
+  | { readonly kind: 'cleared'; readonly typedAhead: TypedAheadRuling }
+  | RejectedRead;
+
+export type TerminalSecretSource = Pick<
+  PassphraseSource,
+  'stdin' | 'stderr' | 'stdinIsTTY' | 'env'
+>;
+
+const markerDiscardsTypedAhead = (input: {
+  readonly channel: PassphraseChannel;
+  readonly env: NodeJS.ProcessEnv;
+}): boolean => input.channel.kind === 'terminal' && aiClientMarkerSet(input.env);
+
 export interface MarkerGate {
   readonly confirm: (
     source: PassphraseSource,
     channel: PassphraseChannel,
   ) => Effect.Effect<MarkerClearance>;
+  readonly terminalSecret: (input: {
+    readonly source: TerminalSecretSource;
+    readonly descriptor: number | undefined;
+  }) => Effect.Effect<TerminalRuleClearance>;
 }
 
 export const markerGate = (): MarkerGate => {
   let noticeShown = false;
   let confirmationTyped = false;
+  const noticeAbovePrompt = (stderr: Writable): MarkerClearance => {
+    if (!isTerminalOutput(stderr)) {
+      return refusedBeforeThePrompt(consentRefusalText('output-not-terminal'));
+    }
+    if (!noticeShown) stderr.write(`${markerNotice}\n`);
+    noticeShown = true;
+    return cleared;
+  };
   return {
+    terminalSecret: ({ source, descriptor }) =>
+      Effect.sync((): TerminalRuleClearance => {
+        const channel = passphraseChannel({ stdinIsTTY: source.stdinIsTTY, descriptor });
+        if (
+          !markerDiscardsTypedAhead({ channel, env: source.env }) ||
+          !rawTerminalAvailable(source.stdin)
+        ) {
+          return { kind: 'cleared', typedAhead: keptTypedAhead };
+        }
+        const notice = noticeAbovePrompt(source.stderr);
+        return notice.kind === 'rejected'
+          ? notice
+          : { kind: 'cleared', typedAhead: discardedTypedAhead };
+      }),
     confirm: (source, channel) => {
       if (channel.kind === 'terminal') {
-        return Effect.sync(() => {
-          if (!isTerminalOutput(source.stderr)) {
-            return refusedBeforeThePrompt(consentRefusalText('output-not-terminal'));
-          }
-          if (!noticeShown) source.stderr.write(`${markerNotice}\n`);
-          noticeShown = true;
-          return cleared;
-        });
+        return Effect.sync(() => noticeAbovePrompt(source.stderr));
       }
       if (confirmationTyped) return Effect.succeed(cleared);
       return Effect.tap(confirmMarker(source), (clearance) =>
@@ -198,10 +235,6 @@ export const passphraseChannel = (input: {
   }
   return { kind: 'piped', nothingUnread };
 };
-
-export type TerminalRuleClearance =
-  | { readonly kind: 'cleared'; readonly typedAhead: TypedAheadTreatment }
-  | RejectedRead;
 
 export const terminalRuleClearance = (input: {
   readonly source: PassphraseSource;
@@ -234,7 +267,9 @@ export const terminalRuleClearance = (input: {
     const marked = aiClientMarkerSet(input.source.env);
     const clearance: TerminalRuleClearance = {
       kind: 'cleared',
-      typedAhead: marked && channel.kind === 'terminal' ? 'discard' : 'keep',
+      typedAhead: markerDiscardsTypedAhead({ channel, env: input.source.env })
+        ? discardedTypedAhead
+        : keptTypedAhead,
     };
     if (!input.confirmMarker || !marked) return clearance;
     const confirmation = yield* input.markerGate.confirm(input.source, channel);
@@ -276,6 +311,21 @@ export const readLoginPassphrase = (input: {
       terminalRefusals: terminalRuleRefusals,
       typedAhead: clearance.typedAhead,
     });
+  });
+
+export const readRuledCommandSecret = (
+  input: Omit<Parameters<typeof readCommandSecret>[0], 'typedAhead'> & {
+    readonly env: NodeJS.ProcessEnv;
+    readonly markerGate: MarkerGate;
+  },
+): Effect.Effect<SettledSecretRead> =>
+  Effect.gen(function* () {
+    const clearance = yield* input.markerGate.terminalSecret({
+      source: input,
+      descriptor: input.secretFd,
+    });
+    if (clearance.kind === 'rejected') return clearance;
+    return yield* readCommandSecret({ ...input, typedAhead: clearance.typedAhead });
   });
 
 export const mismatchedLoginPassphraseMessage = 'The login passphrase entries did not match.';

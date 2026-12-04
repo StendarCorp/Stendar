@@ -1632,7 +1632,24 @@ const inRawModeUntilTermination = <A>(input: {
 
 type UnsettledDrain = 'interrupted' | 'still-arriving';
 
-export type TypedAheadTreatment = 'keep' | 'discard';
+type TypedAheadTreatment = 'keep' | 'discard';
+
+class TypedAheadRuling {
+  readonly #treatment: TypedAheadTreatment;
+
+  constructor(treatment: TypedAheadTreatment) {
+    this.#treatment = treatment;
+  }
+
+  get treatment(): TypedAheadTreatment {
+    return this.#treatment;
+  }
+}
+
+export type { TypedAheadRuling };
+
+export const typedAheadRuling = (treatment: TypedAheadTreatment): TypedAheadRuling =>
+  new TypedAheadRuling(treatment);
 
 type TypedAhead<B> =
   | { readonly kind: 'keep' }
@@ -1708,7 +1725,7 @@ const promptedRead = <A, B>(input: {
   );
 };
 
-export const withProtectedTerminalPrompt = <A, B>(input: {
+const protectedTerminalPrompt = <A, B>(input: {
   readonly stream: SecretInputStream;
   readonly output: Writable;
   readonly prompt: string;
@@ -1963,7 +1980,36 @@ export const echoedAnswerAfterPrompt = (input: {
     ),
   );
 
-export const readRawTerminalLine = (input: {
+const typedAheadRefusedWith = (
+  treatment: TypedAheadTreatment,
+  cancelledMessage: string,
+): TypedAhead<SettledRefusal> =>
+  treatment === 'keep'
+    ? { kind: 'keep' }
+    : {
+        kind: 'discard',
+        refused: (drained) =>
+          refusedWithNothingUnread({
+            nothingUnread: drained.nothingUnread,
+            message: drained.kind === 'still-arriving' ? stillArrivingMessage : cancelledMessage,
+          }),
+      };
+
+export const withProtectedTerminalPrompt = <A>(input: {
+  readonly stream: SecretInputStream;
+  readonly output: Writable;
+  readonly prompt: string;
+  readonly refusal: SettledRefusal;
+  readonly typedAhead: TypedAheadRuling;
+  readonly read: (held: ProtectedTerminalMode) => Effect.Effect<A>;
+  readonly discard: (read: A) => void;
+}): Effect.Effect<A | SettledRefusal> =>
+  protectedTerminalPrompt({
+    ...input,
+    typedAhead: typedAheadRefusedWith(input.typedAhead.treatment, hiddenKeys.cancelledMessage),
+  });
+
+const rawTerminalLine = (input: {
   readonly stream: SecretInputStream;
   readonly output: Writable;
   readonly prompt: string;
@@ -1973,25 +2019,15 @@ export const readRawTerminalLine = (input: {
   readonly refusals: TerminalRefusals;
   readonly typedAhead: TypedAheadTreatment;
 }): Effect.Effect<TerminalLine> =>
-  withProtectedTerminalPrompt({
+  protectedTerminalPrompt({
     stream: input.stream,
     output: input.output,
     prompt: input.prompt,
     refusal: refusedWithoutRawMode(input.refusals.unavailable),
-    typedAhead:
-      input.typedAhead === 'keep'
-        ? { kind: 'keep' }
-        : {
-            kind: 'discard',
-            refused: (drained) =>
-              refusedWithNothingUnread({
-                nothingUnread: drained.nothingUnread,
-                message:
-                  drained.kind === 'still-arriving'
-                    ? stillArrivingMessage
-                    : typedKeys(input.shownAs, input.output, input.prompt).cancelledMessage,
-              }),
-          },
+    typedAhead: typedAheadRefusedWith(
+      input.typedAhead,
+      typedKeys(input.shownAs, input.output, input.prompt).cancelledMessage,
+    ),
     read: (held) =>
       readTerminalLine({
         stream: input.stream,
@@ -2094,6 +2130,10 @@ const drainedAfterInterrupt = (stream: Readable): Effect.Effect<UnsettledDrained
     (nothingUnread): UnsettledDrained => ({ kind: 'interrupted', nothingUnread }),
   );
 
+export const readRawTerminalLine = (
+  input: Omit<Parameters<typeof rawTerminalLine>[0], 'typedAhead'>,
+): Effect.Effect<TerminalLine> => rawTerminalLine({ ...input, typedAhead: 'discard' });
+
 export const readCommandSecret = (input: {
   readonly stdin: SecretInputStream;
   readonly stderr: Writable;
@@ -2107,7 +2147,7 @@ export const readCommandSecret = (input: {
   readonly terminalWait?: TerminalWait;
   readonly terminalRefusals?: TerminalRefusals;
   readonly inputRefusals?: InputRefusals;
-  readonly typedAhead: TypedAheadTreatment;
+  readonly typedAhead: TypedAheadRuling;
 }): Effect.Effect<SettledSecretRead> =>
   Effect.gen(function* () {
     const newPassphrase = input.newPassphrase === true;
@@ -2143,14 +2183,14 @@ export const readCommandSecret = (input: {
       const owned = yield* readBuffer(() => readBounded(input.stdin, input.readLimit + 1));
       return owned === 'unreadable' ? refused(inputRefusals.stdinUnreadable) : settled(owned);
     }
-    const typed = yield* readRawTerminalLine({
+    const typed = yield* rawTerminalLine({
       stream: input.stdin,
       output: input.stderr,
       prompt: input.prompt ?? 'Credential: ',
       shownAs: { kind: 'hidden' },
       limit: input.readLimit + 1,
       wait: input.terminalWait,
-      typedAhead: input.typedAhead,
+      typedAhead: input.typedAhead.treatment,
       refusals: input.terminalRefusals ?? secretOptionRefusals,
     });
     switch (typed.kind) {
