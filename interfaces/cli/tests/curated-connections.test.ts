@@ -25,7 +25,6 @@ import {
 import {
   forbiddenSecretMessage,
   readCommandSecret,
-  readProtectedLine,
   type SecretInputStream,
 } from '../src/integration/secret-input.js';
 import { adviceWords } from './advised-commands.js';
@@ -45,10 +44,12 @@ import {
 import {
   cancelledAnswerText,
   cancelledSecretText,
+  nothingUnread,
   onceTheCommandReads,
   PipedInput,
   trackSecretAllocations,
   trackSecretBuffers,
+  unreadAfterTheCommand,
   UnreadInput,
   unshownAnswerText,
 } from './passphrase-terminal-harness.js';
@@ -2318,21 +2319,6 @@ describe('stendar connections delayed line feed', () => {
   });
 });
 
-const nothingBuffered = Symbol('nothing buffered');
-
-const laterRead = async (stream: Readable) => {
-  const read = readProtectedLine(stream, 8_192, new AbortController().signal);
-  const settled = await Promise.race([
-    read,
-    new Promise<typeof nothingBuffered>((resolve) => {
-      setImmediate(() => resolve(nothingBuffered));
-    }),
-  ]);
-  return typeof settled === 'symbol' || settled.kind !== 'line'
-    ? settled
-    : settled.bytes.toString('utf8');
-};
-
 describe('stendar connections settlement answers at end of input', () => {
   const tokens = ['USD', 'USDC', 'detect'] as const;
 
@@ -2409,7 +2395,7 @@ describe('stendar connections terminal input cleanup', () => {
 
     expect(result.exitCode).toBe(2);
     expect(result.scene.calls).toEqual([]);
-    expect(await laterRead(result.terminal)).toBe(nothingBuffered);
+    expect(await unreadAfterTheCommand(result.terminal)).toBe(nothingUnread);
     for (const chunk of result.terminal.released)
       expect(chunk.every((byte) => byte === 0)).toBe(true);
   });
@@ -2427,7 +2413,7 @@ describe('stendar connections terminal input cleanup', () => {
 
     expect(result.exitCode).toBe(2);
     expect(result.scene.calls).toEqual([]);
-    expect(await laterRead(result.terminal)).toBe(nothingBuffered);
+    expect(await unreadAfterTheCommand(result.terminal)).toBe(nothingUnread);
     for (const chunk of result.terminal.released)
       expect(chunk.every((byte) => byte === 0)).toBe(true);
     expectNoKeyIn(result, pem);
@@ -2443,7 +2429,7 @@ describe('stendar connections terminal input cleanup', () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.scene.calls[2]?.input.privateKeyPem).toBe(pem);
-    expect(await laterRead(result.terminal)).toBe(nothingBuffered);
+    expect(await unreadAfterTheCommand(result.terminal)).toBe(nothingUnread);
     for (const chunk of result.terminal.released)
       expect(chunk.every((byte) => byte === 0)).toBe(true);
   });
@@ -2476,7 +2462,7 @@ describe('stendar connections terminal input cleanup', () => {
     expect(result.stderr).toContain('The private key is longer than 8,192 bytes.\n');
     expect(result.holding).toBe(0);
     expect(result.terminal.released.at(-1)?.every((byte) => byte === 0)).toBe(true);
-    expect(await laterRead(result.terminal)).toBe(nothingBuffered);
+    expect(await unreadAfterTheCommand(result.terminal)).toBe(nothingUnread);
     expectNoKeyIn(result, pem);
   });
 
@@ -2492,7 +2478,7 @@ describe('stendar connections terminal input cleanup', () => {
     expect(result.stderr).toContain('The private key must start with its BEGIN line.\n');
     expect(result.holding).toBe(0);
     expect(result.terminal.released.at(-1)?.every((byte) => byte === 0)).toBe(true);
-    expect(await laterRead(result.terminal)).toBe(nothingBuffered);
+    expect(await unreadAfterTheCommand(result.terminal)).toBe(nothingUnread);
     expectNoKeyIn(result, pem);
   });
 });
@@ -2594,8 +2580,8 @@ describe('stendar connections interrupted terminal reads', () => {
     terminal.arrive('LATER-INPUT\n');
     await settleTurns(3);
 
-    expect(await laterRead(terminal)).toBe('LATER-INPUT');
-    expect(await laterRead(terminal)).toBe(nothingBuffered);
+    expect(await unreadAfterTheCommand(terminal)).toBe('LATER-INPUT');
+    expect(await unreadAfterTheCommand(terminal)).toBe(nothingUnread);
     expect(run.scene.calls).toEqual([]);
     for (const chunk of terminal.released.slice(0, 1)) {
       expect(chunk.every((byte) => byte === 0)).toBe(true);
@@ -2618,8 +2604,8 @@ describe('stendar connections interrupted terminal reads', () => {
 
     expect(terminal.isRaw).toBe(false);
     expect(operationsOf(run.scene.calls)).not.toContain('connections.enrollment-request.fulfill');
-    expect(await laterRead(terminal)).toBe('LATER-INPUT');
-    expect(await laterRead(terminal)).toBe(nothingBuffered);
+    expect(await unreadAfterTheCommand(terminal)).toBe('LATER-INPUT');
+    expect(await unreadAfterTheCommand(terminal)).toBe(nothingUnread);
     expectNoKeyIn({ stdout: run.stdout.value(), stderr: run.stderr.value() }, pem);
   });
 });
@@ -2717,7 +2703,7 @@ describe('stendar connections terminal failures', () => {
 
     expect(result.exitCode).toBe(3);
     expect(scene.calls).toEqual([]);
-    expect(await laterRead(terminal)).toBe(nothingBuffered);
+    expect(await unreadAfterTheCommand(terminal)).toBe(nothingUnread);
   });
 
   it('fails closed before any call when the terminal stream errors during an answer', async () => {
@@ -2811,7 +2797,7 @@ describe('stendar connections interrupted piped key read', () => {
     expect(operationsOf(scene.calls)).not.toContain('connections.enrollment-request.fulfill');
     expect(tracking.holding()).toBe(0);
     for (const chunk of chunks) expect(chunk.every((byte) => byte === 0)).toBe(true);
-    expect(await laterRead(stdin)).toBe('LATER-INPUT');
+    expect(await unreadAfterTheCommand(stdin)).toBe('LATER-INPUT');
   });
 });
 
