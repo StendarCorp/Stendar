@@ -345,6 +345,23 @@ describe('the login passphrase terminal rule', () => {
     expect(confirming.released()).toBe(1);
   });
 
+  it('refuses and leaves stdin unread when the controlling terminal is too small to show the confirmation prompt', async () => {
+    const confirming = separateTerminal([markerConfirmationPhrase]);
+    Object.assign(confirming.output.stream, { rows: 1, columns: 30 });
+    const stdin = new UnreadInput();
+    const result = await read({
+      source: source({ stdin, env: marked, controllingTerminal: () => confirming.terminal }).value,
+      automation: true,
+    });
+    expect(result).toEqual({
+      kind: 'rejected',
+      message:
+        'The terminal is too small to show the complete terms on one screen with the prompt. Make the terminal taller or wider and run the command again.',
+    });
+    expect(confirming.output.text()).toBe('');
+    expect(stdin.reads).toBe(0);
+  });
+
   it('with a marker set, writes the notice line and reads a passphrase typed at the terminal without asking for the typed confirmation', async () => {
     const terminal = promptedTerminal([passphrase]);
     const input = source({

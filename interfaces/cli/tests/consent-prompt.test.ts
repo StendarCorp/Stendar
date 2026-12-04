@@ -163,6 +163,17 @@ describe('askConsent on a terminal', () => {
     expect({ outcome, shown: stderr.text }).toEqual({ outcome: 'declined', shown: '' });
   });
 
+  it('declines without showing anything when its only screen holds no prompt to answer', async () => {
+    const stdin = new PromptedTerminal(['yes']);
+    const stderr = new TerminalOutput(standard, answeringAfterPrompt(stdin));
+
+    const outcome = await Effect.runPromise(
+      askConsent({ stderr, input: terminalOf(stdin) }, () => oneScreen([])),
+    );
+
+    expect({ outcome, shown: stderr.text }).toEqual({ outcome: 'declined', shown: '' });
+  });
+
   it('declines without showing the terms when they and the typed phrase do not fit', async () => {
     const stdin = new PromptedTerminal(['yes']);
     const stderr = new TerminalOutput({ rows: 3, columns: 20 }, answeringAfterPrompt(stdin));
@@ -270,6 +281,35 @@ describe('askConsent on a terminal', () => {
     );
 
     expect(outcome).toBe('confirmed');
+  });
+
+  it('declines a yes after a second window-change signal that brought no size change, even when the first came with a resize', async () => {
+    const stdin = new PromptedTerminal(['yes']);
+    const stderr = new TerminalOutput(standard, (output, chunk) => {
+      if (isAnswerEcho(chunk)) return;
+      output.resize({ rows: 30, columns: 80 });
+      process.emit('SIGWINCH', 'SIGWINCH');
+      process.emit('SIGWINCH', 'SIGWINCH');
+      stdin.answerPrompt();
+    });
+
+    const outcome = await Effect.runPromise(
+      askConsent({ stderr, input: terminalOf(stdin) }, () => yesScreen(literal('Type yes: '))),
+    );
+
+    expect(outcome).toBe('terminal-too-small');
+  });
+
+  it('stops listening for window-change signals once it has the answer', async () => {
+    const listening = process.listenerCount('SIGWINCH');
+    const stdin = new PromptedTerminal(['yes']);
+    const stderr = new TerminalOutput(standard, answeringAfterPrompt(stdin));
+
+    await Effect.runPromise(
+      askConsent({ stderr, input: terminalOf(stdin) }, () => yesScreen(literal('Type yes: '))),
+    );
+
+    expect(process.listenerCount('SIGWINCH')).toBe(listening);
   });
 
   it('declines before a later prompt when the earlier terms, their answer and that prompt no longer fit together', async () => {
@@ -676,6 +716,19 @@ describe('askProtectedLine on a terminal', () => {
     });
   });
 
+  it('says the answer was cancelled when it was cancelled after the terminal shrank silently', async () => {
+    const stdin = new PromptedTerminal(['glo\u0003']);
+    const stderr = new TerminalOutput(standard, (output, chunk) => {
+      if (isAnswerEcho(chunk)) return;
+      output.resizeSilently({ rows: 1, columns: 30 });
+      stdin.answerPrompt();
+    });
+
+    const typed = await protectedChoice(stdin, stderr);
+
+    expect(typedText(typed)).toBe(cancelledAnswerText);
+  });
+
   it('refuses an answer after a resize while it waited left the prompt unable to fit', async () => {
     const stdin = new PromptedTerminal(['global']);
     const stderr = new TerminalOutput(standard, (output, chunk) => {
@@ -807,5 +860,23 @@ describe('readableAfterResize when the terminal grows wider', () => {
     });
 
     expect(readable).toBe(false);
+  });
+});
+
+describe('readableAfterResize when the terminal narrows', () => {
+  const narrowed = (text: string): boolean =>
+    readableAfterResize({
+      text,
+      written: { screen: { rows: 24, columns: 80 }, width: 80 },
+      now: { screen: { rows: 24, columns: 60 }, width: 60 },
+    });
+
+  it('keeps a row of terms readable that stops one column short of the narrowed edge, and not one that reaches it', () => {
+    expect(narrowed(`${'r'.repeat(59)}\nType yes: yes`)).toBe(true);
+    expect(narrowed(`${'r'.repeat(60)}\nType yes: yes`)).toBe(false);
+  });
+
+  it('keeps a prompt row readable that wraps at the narrowed width while the screen still holds it', () => {
+    expect(narrowed(`Terms\n${'p'.repeat(70)}`)).toBe(true);
   });
 });

@@ -531,6 +531,28 @@ describe('stendar messaging telegram connect', () => {
     },
   );
 
+  it('says the terminal input could not be read and cancels the pending connect when the terminal cannot switch to raw mode', async () => {
+    const terminal = messagingRuntime(
+      integrationRuntime({
+        stdin: new PassThrough(),
+        stderr: Object.assign(capture().stream, { isTTY: true }),
+        stdinIsTTY: true,
+        descriptorReads: [],
+      }),
+      messagingWorld({}).connection,
+    );
+    const harness = messagingWorld({
+      interactive: true,
+      confirm: (question) => terminal.confirmSteps([{ kind: 'yes-no', prompt: question }]),
+    });
+    expect(await harness.run(connectCommand())).toBe(2);
+    expect(harness.stderr()).toContain('\nThe terminal input could not be read.\n');
+    expect(harness.world.calls.at(-1)).toEqual({
+      operationId: 'messaging.channel.cancel',
+      input: { channelId },
+    });
+  });
+
   it('shows a Telegram display name quoted, with control characters escaped and its length bounded to one row, before it asks', async () => {
     const harness = messagingWorld({
       interactive: true,

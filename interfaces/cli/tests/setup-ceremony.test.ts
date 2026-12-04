@@ -3903,7 +3903,9 @@ describe("the agent's own computer profile", () => {
         "The install profile did not change. To use the agent's own computer profile, run stendar setup --profile agent-computer again and type yes.",
       );
       expect(piped.code).toBe(2);
-      expect(piped.err).toContain(consentRefusalText('no-terminal'));
+      expect(piped.err).toContain(
+        'A person must answer at a terminal. Run the command at a terminal.',
+      );
       expect(existsSync(paths.record)).toBe(false);
     } finally {
       await rm(paths.root, { recursive: true, force: true });
@@ -4018,7 +4020,9 @@ describe("the agent's own computer profile", () => {
       });
 
       expect(piped.code).toBe(2);
-      expect(piped.err).toContain(consentRefusalText('no-terminal'));
+      expect(piped.err).toContain(
+        'A person must answer at a terminal. Run the command at a terminal.',
+      );
       expect(declined.code).toBe(2);
       expect(declined.err).toContain('The install profile did not change.');
       expect(await readFile(paths.record, 'utf8')).toBe(record);
