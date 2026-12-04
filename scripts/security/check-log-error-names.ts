@@ -188,6 +188,16 @@ const holdsPlainValue = (
   );
 };
 
+const otherBinding = (node: ts.Node): ts.Identifier | undefined => {
+  if (ts.isBindingElement(node)) return ts.isIdentifier(node.name) ? node.name : undefined;
+  if (ts.isImportClause(node) || ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) {
+    return node.name;
+  }
+  if (ts.isImportSpecifier(node) || ts.isNamespaceImport(node)) return node.name;
+  if (ts.isImportEqualsDeclaration(node) || ts.isEnumDeclaration(node)) return node.name;
+  return undefined;
+};
+
 interface ErrorHoldingLocals {
   readonly errors: ReadonlySet<string>;
   readonly plainValues: ReadonlySet<string>;
@@ -208,6 +218,8 @@ const errorHoldingLocals = (
       else if (holdsPlainValue(node)) plain.add(node.name.text);
       else unclassified.add(node.name.text);
     }
+    const bound = otherBinding(node);
+    if (bound !== undefined) unclassified.add(bound.text);
     ts.forEachChild(node, visit);
   };
   visit(parsed);

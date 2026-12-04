@@ -284,6 +284,9 @@ const charactersBeforeKey = [
   ' _',
   ' a$',
   ' a.$',
+  ' a$_',
+  ' a$1',
+  ' a$.',
 ] as const;
 const holderQuotes = ['', "'", '"', '`', String.raw`\'`, String.raw`\"`] as const;
 const valueSeparators = [' ', '\t', ' ', ' ', '　'] as const;
@@ -995,6 +998,12 @@ describe('sanitizeErrorText on secrets named by a header, a flag, an environment
     ],
     ['a key that an underscore leads', `{"_password":"${plantedSecret}"}`],
     ['a key that a dollar sign leads', `{"$apiToken":"${plantedSecret}"}`],
+    ['a key that a dollar sign and an underscore lead inside a name', `x$_token=${plantedSecret}`],
+    ['a key that a dollar sign and a digit lead inside a name', `x$1token=${plantedSecret}`],
+    [
+      'a quoted value under a key that a dollar sign and a dot lead inside a name',
+      `x$.token="${plantedSecret}"`,
+    ],
     ['a dotted flag key', `--providers.coinbase.apiSecret=${plantedSecret}`],
     ['a dotted key that an underscore leads', `_env.GITHUB_TOKEN=${plantedSecret}`],
     ['a dotted key that a digit leads', `1x.botToken: ${plantedSecret}`],

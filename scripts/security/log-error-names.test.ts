@@ -283,6 +283,25 @@ describe('the error names a daemon log line can carry follow the producers that 
       '  error.name = tag;',
     ],
     [
+      'a member write on a destructured error whose name a plain parameter elsewhere shares',
+      [
+        'declare const result: { readonly error: Error };',
+        'export const length = (error: string): number => error.length;',
+        'export const named = (tag: string): Error => {',
+        '  const { error } = result;',
+      ],
+      '  error.name = tag;',
+    ],
+    [
+      'a member write on an imported error whose name a plain local elsewhere shares',
+      [
+        "import { error } from './made.js';",
+        "export const plain = (): string => { const error: string = 'a'; return error; };",
+        'export const named = (tag: string): Error => {',
+      ],
+      '  error.name = tag;',
+    ],
+    [
       'a member write on a parameter typed any',
       ['export const named = (error: any, tag: string): Error => {'],
       '  error.name = tag;',

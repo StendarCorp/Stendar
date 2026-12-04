@@ -93,7 +93,7 @@ const BASELINE_ASSIGNMENT_IN_TEXT_PATTERN = new RegExp(
 );
 const KEY_RUN = '[A-Za-z][A-Za-z0-9_.-]*';
 const KEY_LEAD = '[_$0-9.-]*';
-const KEY_RUN_START = String.raw`(?:(?<![A-Za-z0-9_.$-])|(?<=\$)(?=[A-Za-z])|(?=[\\${QUOTE_CHARACTERS.join('')}]))(?!(?<=\\)\\)`;
+const KEY_RUN_START = String.raw`(?:(?<![A-Za-z0-9_.$-])|(?<=\$)(?=[_0-9.-]*[A-Za-z])|(?=[\\${QUOTE_CHARACTERS.join('')}]))(?!(?<=\\)\\)`;
 const ASSIGNMENT_KEY_IN_TEXT_PATTERN = new RegExp(
   String.raw`${KEY_RUN_START}(\\*${QUOTE_CHARACTER_CLASS}?)${KEY_LEAD}(${KEY_RUN})\1[\s\p{Cf}]*(=>|[:=\uff1a])\s*`,
   'gu',
