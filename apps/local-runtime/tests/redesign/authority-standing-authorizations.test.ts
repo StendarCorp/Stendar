@@ -1117,7 +1117,9 @@ const releasedExpiry = '2026-11-07T09:00:00+02:00';
 const releasedExpiryInstant = '2026-11-07T07:00:00.000Z';
 
 const respellStoredExpiry = (json: string): { readonly json: string; readonly digest: string } => {
-  const value = JSON.parse(json.replace(`"${releasedExpiryInstant}"`, `"${releasedExpiry}"`));
+  const value: unknown = JSON.parse(
+    json.replace(`"${releasedExpiryInstant}"`, `"${releasedExpiry}"`),
+  );
   return { json: canonicalJsonStringify(value), digest: canonicalJsonSha256(value) };
 };
 
@@ -1221,7 +1223,7 @@ describe('standing authorization records written by the released build', () => {
         },
       });
       const released = await respellStoredRequest(harness, request.id, (json) => {
-        const value = JSON.parse(
+        const value: unknown = JSON.parse(
           json.replace('["audit.read","books.read"]', '["books.read","audit.read"]'),
         );
         return { json: canonicalJsonStringify(value), digest: canonicalJsonSha256(value) };

@@ -1403,7 +1403,6 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
         ) {
           return { kind: 'invalid-request' as const };
         }
-        const identity = principalIdentity(parsedPrincipal.data);
         const time = yield* sampleClock(input.clock);
         return yield* input.resource.write((context) =>
           Effect.sync(() => {
