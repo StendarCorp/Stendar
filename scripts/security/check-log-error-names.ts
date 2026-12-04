@@ -183,10 +183,17 @@ const plainKeywordTypes: ReadonlySet<ts.SyntaxKind> = new Set([
   ts.SyntaxKind.NeverKeyword,
 ]);
 
-const declaresName = (member: ts.TypeElement): boolean =>
-  member.name !== undefined &&
-  (ts.isIdentifier(member.name) || ts.isStringLiteralLike(member.name)) &&
-  member.name.text === 'name';
+const memberNameText = (name: ts.PropertyName): string | undefined => {
+  if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) return name.text;
+  if (ts.isComputedPropertyName(name)) return staticText(name.expression);
+  return undefined;
+};
+
+const declaresName = (member: ts.TypeElement): boolean => {
+  if (member.name === undefined) return ts.isIndexSignatureDeclaration(member);
+  const text = memberNameText(member.name);
+  return text === 'name' || (text === undefined && ts.isComputedPropertyName(member.name));
+};
 
 const namesPlainType = (type: ts.TypeNode): boolean => {
   if (plainKeywordTypes.has(type.kind)) return true;
@@ -210,7 +217,7 @@ const namesPlainType = (type: ts.TypeNode): boolean => {
 const holdsPlainValue = (
   declaration: ts.VariableDeclaration | ts.ParameterDeclaration,
 ): boolean => {
-  const written = declaration.initializer;
+  const written = ts.isVariableDeclaration(declaration) ? declaration.initializer : undefined;
   const literal =
     written !== undefined &&
     (ts.isObjectLiteralExpression(unwrapped(written)) ||
