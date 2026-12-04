@@ -736,6 +736,12 @@ const keyedUnits = [
   { unit: 'password: `token=`', tail: '' },
   { unit: 'password: "token: " + ', tail: '' },
   { unit: 'token := ', tail: 'a' },
+  { unit: '(secret=', tail: '' },
+  { head: ' ', key: 'password=', unit: 'x(token=', tail: '' },
+  { unit: 'token:x(token:', tail: '' },
+  { unit: 'secret=Bearer {', tail: '' },
+  { unit: 'secret=Bearer [', tail: '' },
+  { unit: 'secret=Bearer (', tail: '' },
   { unit: '{kty:a,d:', tail: '' },
   { unit: 'a=b {', tail: '' },
   { unit: 'eyJ_', tail: '' },
@@ -1218,6 +1224,19 @@ describe('sanitizeErrorText on a secret after a string or value that ends in a k
       expect(sanitizeErrorText(line)).not.toContain(plantedSecret);
     },
   );
+
+  it.each(
+    namedRows([
+      `client_secret=(${plantedSecret}apiKey: more`,
+      `client_secret=x(-password${plantedSecret} more`,
+      `client_secret=x[apiKey${plantedSecret}: more`,
+      String.raw`"auth=Bearer password=\"-token x ${plantedSecret}`,
+      String.raw`"auth=Token password=\"-token x ${plantedSecret}\"`,
+      `x-api-key:\\"a\\\n ${plantedSecret}`,
+    ]),
+  )('removes the secret that a key inside the value before it leaves open: %s', (_name, line) => {
+    expect(sanitizeErrorText(line)).not.toContain(plantedSecret);
+  });
 
   it.each(namedRows(credentialsThatReadAsKeys))(
     'removes a credential after a scheme that reads as a key and operator: %s',
