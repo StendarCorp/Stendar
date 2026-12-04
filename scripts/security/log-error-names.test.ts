@@ -173,6 +173,51 @@ describe('the error names a daemon log line can carry follow the producers that 
       ['export const named = (tag: string): Error => {', "  const error = new Error('x');"],
       "  Object.defineProperty(error, 'name', { value: tag });",
     ],
+    [
+      'an Object.defineProperties call on an error a local holds',
+      ['export const named = (tag: string): Error => {', "  const error = new Error('x');"],
+      '  Object.defineProperties(error, { name: { value: tag } });',
+    ],
+    [
+      'a shorthand name in an Object.assign call',
+      ['export const named = (name: string): Error => {', "  const error = new Error('x');"],
+      '  Object.assign(error, { name });',
+    ],
+    [
+      'a spread in an Object.assign call',
+      [
+        'declare const carried: { readonly name: string };',
+        'export const named = (): Error => {',
+        "  const error = new Error('x');",
+      ],
+      '  Object.assign(error, { ...carried });',
+    ],
+    [
+      'an element access on an error a local holds',
+      ['export const named = (tag: string): Error => {', "  const error = new Error('x');"],
+      "  error['name'] = tag;",
+    ],
+    [
+      'a cast of an error a local holds',
+      ['export const named = (tag: string): Error => {', '  const error: unknown = new Error();'],
+      '  (error as Error).name = tag;',
+    ],
+    [
+      'a member write on an error a parameter holds',
+      ['export const named = (error: Error, tag: string): Error => {'],
+      '  error.name = tag;',
+    ],
+    [
+      'a member write on an error subclass a local holds',
+      [
+        'export class StartInProgress extends Error {',
+        "  override readonly name = 'StartInProgress';",
+        '}',
+        'export const named = (tag: string): Error => {',
+        '  const error = new StartInProgress();',
+      ],
+      '  error.name = tag;',
+    ],
   ])('refuses an error name that an expression builds in %s', (_name, lead, write) => {
     const { problems } = listedIn({
       'control/src/named.ts': [...lead, write, '  return error;', '};'].join('\n'),
@@ -194,6 +239,7 @@ describe('the error names a daemon log line can carry follow the producers that 
       'an Object.defineProperty call on an error a local holds',
       "  Object.defineProperty(error, 'name', { value: 'AssignedName' });",
     ],
+    ['an element access on an error a local holds', "  error['name'] = 'AssignedName';"],
   ])('lists the name %s sets', (_name, write) => {
     const { listed, problems } = listedIn({
       'control/src/named.ts': [
@@ -208,6 +254,46 @@ describe('the error names a daemon log line can carry follow the producers that 
     expect({ problems, listed: listed.names }).toEqual({
       problems: [],
       listed: matching.arrayContaining(['AssignedName']),
+    });
+  });
+
+  it('refuses an error subclass whose name a getter returns', () => {
+    const { problems } = listedIn({
+      'control/src/getter.ts': [
+        'export class Named extends Error {',
+        '  override get name(): string {',
+        "    return 'Named';",
+        '  }',
+        '}',
+      ].join('\n'),
+    });
+
+    expect(problems).toEqual(
+      matching.arrayContaining([
+        matching.stringContaining('control/src/getter.ts:2 builds the name of an error'),
+      ]),
+    );
+  });
+
+  it('lists the name of an error whose code a classifier builds, and no code for it', () => {
+    const { listed, problems } = listedIn({
+      'control/src/codes.ts': [
+        'declare const codeOf: (cause: unknown) => string | undefined;',
+        'export class StateFileShortWrite extends Error {',
+        "  override readonly name = 'StateFileShortWrite';",
+        '  readonly code: string | undefined;',
+        '  constructor(cause: unknown) {',
+        "    super('short write');",
+        '    this.code = codeOf(cause);',
+        '  }',
+        '}',
+      ].join('\n'),
+    });
+
+    expect({ problems, names: listed.names, codes: listed.codes }).toEqual({
+      problems: [],
+      names: matching.arrayContaining(['StateFileShortWrite']),
+      codes: [],
     });
   });
 

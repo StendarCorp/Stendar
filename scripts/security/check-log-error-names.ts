@@ -73,37 +73,102 @@ interface MemberWrite {
   readonly onThis: boolean;
 }
 
+const writtenMemberName = (target: ts.Expression): string | undefined => {
+  if (ts.isPropertyAccessExpression(target)) return target.name.text;
+  if (ts.isElementAccessExpression(target)) return staticText(target.argumentExpression);
+  return undefined;
+};
+
 const assignedMember = (node: ts.Node, members: readonly string[]): MemberWrite | undefined => {
   if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.EqualsToken) {
     return undefined;
   }
   const target = node.left;
-  if (!ts.isPropertyAccessExpression(target) || !members.includes(target.name.text)) {
+  if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) {
     return undefined;
   }
+  const member = writtenMemberName(target);
+  if (member === undefined || !members.includes(member)) return undefined;
   return {
-    member: target.name.text,
+    member,
     value: node.right,
     target: target.expression,
     onThis: target.expression.kind === ts.SyntaxKind.ThisKeyword,
   };
 };
 
+const unreadableMemberWrite = (node: ts.Node): ts.Expression | undefined => {
+  if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.EqualsToken) {
+    return undefined;
+  }
+  const target = node.left;
+  return ts.isElementAccessExpression(target) && writtenMemberName(target) === undefined
+    ? target.expression
+    : undefined;
+};
+
 const errorConstructorName = /Error$|^DOMException$/u;
 
-const constructsError = (node: ts.Expression): boolean =>
-  ts.isNewExpression(node) && errorConstructorName.test(calledName(node.expression) ?? '');
+const unwrapped = (node: ts.Expression): ts.Expression =>
+  ts.isAsExpression(node) ||
+  ts.isParenthesizedExpression(node) ||
+  ts.isNonNullExpression(node) ||
+  ts.isSatisfiesExpression(node) ||
+  ts.isTypeAssertionExpression(node)
+    ? unwrapped(node.expression)
+    : node;
 
-const errorHoldingLocals = (parsed: ts.SourceFile): ReadonlySet<string> => {
+const namesError = (type: ts.TypeNode | undefined, source: ts.SourceFile): boolean => {
+  if (type === undefined) return false;
+  if (ts.isUnionTypeNode(type)) return type.types.some((member) => namesError(member, source));
+  return ts.isTypeReferenceNode(type) && errorConstructorName.test(type.typeName.getText(source));
+};
+
+const errorSubclassNames = (parsed: ts.SourceFile): ReadonlySet<string> => {
+  const bases = new Map<string, string>();
+  const errors = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    const extended = ts.isClassLike(node) ? extendedExpression(node) : undefined;
+    const className = ts.isClassLike(node) ? node.name?.text : undefined;
+    if (className !== undefined && extended !== undefined) {
+      if (taggedErrorArgument(extended) !== undefined) errors.add(className);
+      else if (ts.isIdentifier(extended)) bases.set(className, extended.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(parsed);
+  for (const [className, base] of bases) {
+    let current: string | undefined = base;
+    for (let link = 0; current !== undefined && link < chainLimit; link += 1) {
+      if (errorConstructorName.test(current) || errors.has(current)) {
+        errors.add(className);
+        break;
+      }
+      current = bases.get(current);
+    }
+  }
+  return errors;
+};
+
+const constructsError = (node: ts.Expression, subclasses: ReadonlySet<string>): boolean => {
+  if (!ts.isNewExpression(node)) return false;
+  const constructed = calledName(node.expression) ?? '';
+  return errorConstructorName.test(constructed) || subclasses.has(constructed);
+};
+
+const errorHoldingLocals = (
+  parsed: ts.SourceFile,
+  subclasses: ReadonlySet<string>,
+): ReadonlySet<string> => {
   const held = new Set<string>();
   const visit = (node: ts.Node): void => {
     const caught = ts.isCatchClause(node) ? node.variableDeclaration?.name : undefined;
     if (caught !== undefined && ts.isIdentifier(caught)) held.add(caught.text);
     if (
-      ts.isVariableDeclaration(node) &&
+      (ts.isVariableDeclaration(node) || ts.isParameter(node)) &&
       ts.isIdentifier(node.name) &&
-      node.initializer !== undefined &&
-      constructsError(node.initializer)
+      (namesError(node.type, parsed) ||
+        (node.initializer !== undefined && constructsError(node.initializer, subclasses)))
     ) {
       held.add(node.name.text);
     }
@@ -126,20 +191,28 @@ const comparedName = (node: ts.Node): string | undefined => {
   return undefined;
 };
 
+const writtenBagMember = (property: ts.ObjectLiteralElementLike): string | undefined =>
+  (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) &&
+  (ts.isIdentifier(property.name) || ts.isStringLiteralLike(property.name))
+    ? property.name.text
+    : undefined;
+
 const assignedLiterals = (
   argument: ts.Expression,
   member: string,
 ): readonly (ts.Expression | undefined)[] =>
   ts.isObjectLiteralExpression(argument)
     ? argument.properties
-        .filter(
-          (property): property is ts.PropertyAssignment =>
-            ts.isPropertyAssignment(property) &&
-            (ts.isIdentifier(property.name) || ts.isStringLiteralLike(property.name)) &&
-            property.name.text === member,
-        )
-        .map((property) => property.initializer)
+        .filter((property) => writtenBagMember(property) === member)
+        .map((property) => (ts.isPropertyAssignment(property) ? property.initializer : undefined))
     : [];
+
+const unreadableBag = (argument: ts.Expression): ts.Node | undefined =>
+  ts.isObjectLiteralExpression(argument)
+    ? argument.properties.find(
+        (property) => ts.isSpreadAssignment(property) || writtenBagMember(property) === undefined,
+      )
+    : argument;
 
 export function errorShapesOf(file: string, source: string): SourceShapes {
   const parsed = parseScript(file, source);
@@ -165,31 +238,30 @@ export function errorShapesOf(file: string, source: string): SourceShapes {
     const classify = (holder: ts.Node, member: string, value: ts.Expression | undefined): void => {
       const text = literal(value);
       if (text === undefined) {
-        unread.push(unreadable(holder, `the ${member} of an error`));
+        if (member !== 'code') unread.push(unreadable(holder, `the ${member} of an error`));
         return;
       }
       if (member === 'name') nameValue = text;
+      else if (member === 'code') codes.push(text);
       else tagValue = text;
     };
     if (taggedArgument !== undefined) classify(node, '_tag', taggedArgument);
     for (const member of node.members) {
-      if (!ts.isPropertyDeclaration(member) || member.initializer === undefined) continue;
+      const named =
+        ts.isPropertyDeclaration(member) ||
+        ts.isGetAccessorDeclaration(member) ||
+        ts.isSetAccessorDeclaration(member);
+      if (!named) continue;
       const key = member.name.getText(parsed);
-      if (key === 'name' || key === '_tag') classify(member, key, member.initializer);
-      if (key === 'code') {
-        const code = literal(member.initializer);
-        if (code !== undefined) codes.push(code);
-      }
+      if (key !== 'name' && key !== '_tag' && key !== 'code') continue;
+      const written = ts.isPropertyDeclaration(member) ? member.initializer : undefined;
+      if (written === undefined && ts.isPropertyDeclaration(member)) continue;
+      classify(member, key, written);
     }
     const readBody = (child: ts.Node): void => {
       if (child !== node && ts.isClassLike(child)) return;
       const assigned = assignedMember(child, ['name', '_tag', 'code']);
-      if (assigned?.onThis === true) {
-        if (assigned.member === 'code') {
-          const code = literal(assigned.value);
-          if (code !== undefined) codes.push(code);
-        } else classify(child, assigned.member, assigned.value);
-      }
+      if (assigned?.onThis === true) classify(child, assigned.member, assigned.value);
       ts.forEachChild(child, readBody);
     };
     ts.forEachChild(node, readBody);
@@ -204,17 +276,30 @@ export function errorShapesOf(file: string, source: string): SourceShapes {
       unreadable: unread,
     });
   };
-  const locals = errorHoldingLocals(parsed);
-  const holdsError = (node: ts.Expression): boolean =>
-    constructsError(node) || (ts.isIdentifier(node) && locals.has(node.text));
+  const subclasses = errorSubclassNames(parsed);
+  const locals = errorHoldingLocals(parsed, subclasses);
+  const holdsError = (node: ts.Expression): boolean => {
+    if (ts.isAsExpression(node) && namesError(node.type, parsed)) return true;
+    const target = unwrapped(node);
+    return (
+      constructsError(target, subclasses) || (ts.isIdentifier(target) && locals.has(target.text))
+    );
+  };
   const takesName = (node: ts.Expression): boolean => ts.isNewExpression(node) || holdsError(node);
   const read = (node: ts.Node): void => {
     if (ts.isClassLike(node)) readClass(node);
-    const assigned = assignedMember(node, ['name']);
+    const assigned = assignedMember(node, ['name', 'code']);
     if (assigned !== undefined && !assigned.onThis) {
       const written = literal(assigned.value);
-      if (written !== undefined) names.push(written);
-      else if (holdsError(assigned.target)) problems.push(unreadable(node, 'the name of an error'));
+      if (written !== undefined && assigned.member === 'name') names.push(written);
+      else if (written !== undefined) codes.push(written);
+      else if (assigned.member === 'name' && holdsError(assigned.target)) {
+        problems.push(unreadable(node, 'the name of an error'));
+      }
+    }
+    const opaqueMember = unreadableMemberWrite(node);
+    if (opaqueMember !== undefined && holdsError(opaqueMember)) {
+      problems.push(unreadable(node, 'the name of an error'));
     }
     const compared = comparedName(node);
     if (compared !== undefined) names.push(compared);
@@ -231,6 +316,11 @@ export function errorShapesOf(file: string, source: string): SourceShapes {
       takesName(node.arguments[0])
     ) {
       for (const argument of node.arguments.slice(1)) {
+        const opaque = unreadableBag(argument);
+        if (opaque !== undefined) {
+          problems.push(unreadable(opaque, 'the name of an error'));
+          continue;
+        }
         for (const value of assignedLiterals(argument, 'name')) {
           const given = literal(value);
           if (given !== undefined) names.push(given);
@@ -254,6 +344,19 @@ export function errorShapesOf(file: string, source: string): SourceShapes {
         const given = values.length === 1 ? literal(values[0]) : undefined;
         if (defined === 'name' && given !== undefined) names.push(given);
         else problems.push(unreadable(node, 'the name of an error'));
+      }
+    }
+    if (ts.isCallExpression(node) && calledName(node.expression) === 'defineProperties') {
+      const [target, bag] = node.arguments;
+      if (target !== undefined && takesName(target)) {
+        const described = bag === undefined ? [] : assignedLiterals(bag, 'name');
+        const descriptor = described.length === 1 ? described[0] : undefined;
+        const values = descriptor === undefined ? [] : assignedLiterals(descriptor, 'value');
+        const given = values.length === 1 ? literal(values[0]) : undefined;
+        if (given !== undefined) names.push(given);
+        else if (bag === undefined || unreadableBag(bag) !== undefined || described.length > 0) {
+          problems.push(unreadable(node, 'the name of an error'));
+        }
       }
     }
     if (ts.isCallExpression(node) && !ts.isExpressionWithTypeArguments(node.parent)) {
