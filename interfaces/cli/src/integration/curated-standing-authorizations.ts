@@ -8,6 +8,7 @@ import {
   type CuratedConnection,
   type CuratedPresentation,
   type CuratedRuntime,
+  type ControlChangeConfirmation,
   documentFromFile,
   integer,
   listLimit,
@@ -37,7 +38,7 @@ import {
   type PermissionInterruptTerminal,
   type StandingDocument,
 } from './standing-authorization-interrupt.js';
-import { literal } from './terminal-terms.js';
+import { literal, type TermsText } from './terminal-terms.js';
 
 export type StandingAuthorizationsCommand =
   | {
@@ -155,6 +156,31 @@ export const registerStandingAuthorizationsCommands = (
   }));
 };
 
+const confirmStandingAuthorizationCreation =
+  (
+    command: Extract<
+      StandingAuthorizationsCommand,
+      { readonly kind: 'standing-authorizations-request' }
+    >,
+    runtime: StandingAuthorizationsRuntime,
+  ) =>
+  (notices: readonly TermsText[]): Effect.Effect<ControlChangeConfirmation, unknown> =>
+    Effect.map(
+      standingAuthorizationPermissionInterrupt({
+        document: command.standing,
+        expiryFilled: command.expiryFilled,
+        stderr: runtime.stderr,
+        terminal: runtime.input,
+        confirmedNoLimit: command.confirmedNoLimit,
+        question: literal('Create this standing authorization?'),
+        notices,
+      }),
+      (interrupted): ControlChangeConfirmation =>
+        interrupted.kind === 'confirmed' || interrupted.kind === 'shown-without-terminal'
+          ? { kind: 'confirmed' }
+          : { kind: 'refused', exitCode: refusedByInterrupt(runtime, interrupted) },
+    );
+
 const requestStandingAuthorization = (
   command: Extract<
     StandingAuthorizationsCommand,
@@ -164,22 +190,10 @@ const requestStandingAuthorization = (
   connection: CuratedConnection,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
-    const interrupted = yield* standingAuthorizationPermissionInterrupt({
-      document: command.standing,
-      expiryFilled: command.expiryFilled,
-      stderr: runtime.stderr,
-      terminal: runtime.input,
-      confirmedNoLimit: command.confirmedNoLimit,
-      question: literal('Create this standing authorization?'),
-      notices: [],
-    });
-    if (interrupted.kind !== 'confirmed' && interrupted.kind !== 'shown-without-terminal') {
-      return refusedByInterrupt(runtime, interrupted);
-    }
     const acceptance = yield* createAndAcceptControlChange(connection, {
       proposal: { kind: 'create_standing_authorization', document: command.document },
       keyPrefix: 'standing-authorization',
-      disclose: runtime.stderr,
+      confirmBeforeCreate: confirmStandingAuthorizationCreation(command, runtime),
     });
     return reportControlChangeAcceptance(runtime, acceptance, {
       subject: 'Standing authorization',

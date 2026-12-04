@@ -158,6 +158,10 @@ export const consentSites: readonly ConsentSite[] = [
         file: 'integration/curated-standing-authorizations.ts',
         scope: 'requestStandingAuthorization',
       },
+      {
+        file: 'integration/curated-standing-authorizations.ts',
+        scope: 'confirmStandingAuthorizationCreation',
+      },
       standingAuthorizationInterrupt,
     ],
   },
@@ -322,6 +326,8 @@ export const consentSites: readonly ConsentSite[] = [
 
 export const preparatoryCalls: Readonly<Record<string, string>> = {
   'authority.control-change.read': 'reads the request whose terms the prompt shows',
+  'authority.control-change.same-terms':
+    'reads which grants and requests already have the proposed terms, before the prompt and before any request exists',
   'authority.capability-controls.read': 'reads the current controls the prompt compares against',
   'authority.routing.retry':
     'routes an unassigned request to a human before the prompt, which decides nothing about it',

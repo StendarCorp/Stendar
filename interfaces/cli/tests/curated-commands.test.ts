@@ -21,6 +21,7 @@ import {
   commandResultLine,
   output,
   record,
+  SAME_TERMS_OPERATION,
   unavailableDiscoveryResult,
 } from '../src/integration/curated-support.js';
 import type { NotPromise } from '../src/integration/execute.js';
@@ -116,12 +117,19 @@ const acceptingRuntime = (connection: CuratedConnection) => {
   return { value, stdout, stderr, descriptors };
 };
 
+const previewing =
+  (sameTerms: unknown, invoke: CuratedConnection['invoke']): CuratedConnection['invoke'] =>
+  (...call) =>
+    call[0] === SAME_TERMS_OPERATION
+      ? Promise.resolve({ kind: 'previewed', sameTerms })
+      : invoke(...call);
+
 const connection = (
   invoke: CuratedConnection['invoke'],
   overrides: Partial<CuratedConnection> = {},
 ): CuratedConnection => ({
   capabilities: async () => ({ kind: 'capabilities' }),
-  invoke,
+  invoke: previewing(null, invoke),
   beginFreshChallenge: async () => ({
     kind: 'challenge',
     challengeId: 'fresh-challenge',
@@ -413,17 +421,13 @@ describe('curated command presentation', () => {
     });
   });
 
-  it('credential issue names each active credential with the same terms and says it issues another before it accepts', async () => {
+  it('credential issue names each active credential with the same terms the preview reports and says it issues another', async () => {
     const activeCredential = `ncr_${'3'.repeat(32)}`;
-    const client = connection(async (operationId) => {
+    const issuing: CuratedConnection['invoke'] = async (operationId) => {
       if (operationId === 'authority.control-change.create') {
         return {
           kind: 'accepted',
-          sameTerms: {
-            active: [activeCredential],
-            pending: [requestIds.pending],
-            refusesWhileActive: false,
-          },
+          sameTerms: null,
           request: {
             id: requestIds.first,
             recordVersion: 1,
@@ -451,8 +455,13 @@ describe('curated command presentation', () => {
         return { kind: 'decided', outcome: 'accepted', credentialId: 'cred_1' };
       }
       return { kind: 'revealed', credentialId: 'cred_1', secret: 'stendar_secret_fixture' };
-    });
-    const result = runtime(client);
+    };
+    const sameTerms = {
+      active: [activeCredential],
+      pending: [requestIds.pending],
+      refusesWhileActive: false,
+    };
+    const result = runtime(connection(issuing, { invoke: previewing(sameTerms, issuing) }));
 
     const code = await executeCuratedCommand(
       {

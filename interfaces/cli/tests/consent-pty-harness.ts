@@ -291,6 +291,8 @@ const answers = (operationId: string): unknown => {
         kind: 'controls',
         controls: [{ kind: 'controls', bindingId, document: defaultControlsDocument, version: 0 }],
       };
+    case 'authority.control-change.same-terms':
+      return { kind: 'previewed', sameTerms: null };
     case 'authority.control-change.create':
       return { kind: 'accepted', sameTerms: null, request: pendingRequest };
     case 'authority.decision.begin':

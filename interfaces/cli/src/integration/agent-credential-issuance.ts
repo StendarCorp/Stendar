@@ -415,6 +415,7 @@ const issueUnderLock = (
         exitCode: integrationExitCodes.rejection,
       });
     }
+    if (acceptance.kind === 'refused-by-human') return acceptance.exitCode;
     const decided = record(acceptance.decision);
     const credentialId = text(decided?.credentialId);
     if (decided === undefined || decided.kind === 'malformed') return malformed(runtime);

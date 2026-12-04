@@ -1584,6 +1584,7 @@ const issueCredential = (
     if (acceptance.kind === 'refused-same-terms') {
       return declinedForActiveSameTerms(runtime, acceptance);
     }
+    if (acceptance.kind === 'refused-by-human') return acceptance.exitCode;
     const { requestId } = acceptance;
     if (acceptance.kind === 'pending') {
       output(runtime, { kind: 'credential-issue-pending', requestId });
@@ -1715,9 +1716,12 @@ const requestsDecide = (
     if (read.kind === 'malformed') return malformed(runtime);
     const { sameTerms } = read;
     if (command.outcome === 'accepted') {
-      const refused = activeSameTerms({ requestId: command.requestId, sameTerms });
+      const refused = activeSameTerms(sameTerms);
       if (refused !== undefined) {
-        return declinedForActiveSameTerms(runtime, { refused, outcome: 'pending-for-rejection' });
+        return declinedForActiveSameTerms(runtime, {
+          refused,
+          outcome: { kind: 'pending-for-rejection', requestId: command.requestId },
+        });
       }
     }
     if (
@@ -1788,12 +1792,12 @@ const requestsDecide = (
     if (command.outcome === 'accepted') {
       const reread = sameTermsRead(record(refreshed)?.sameTerms, text(proposal?.kind));
       if (reread.kind === 'malformed') return malformed(runtime);
-      const refused = activeSameTerms({
-        requestId: command.requestId,
-        sameTerms: reread.sameTerms,
-      });
+      const refused = activeSameTerms(reread.sameTerms);
       if (refused !== undefined) {
-        return declinedForActiveSameTerms(runtime, { refused, outcome: 'pending-for-rejection' });
+        return declinedForActiveSameTerms(runtime, {
+          refused,
+          outcome: { kind: 'pending-for-rejection', requestId: command.requestId },
+        });
       }
       const confirmation = yield* confirmAcceptanceTerms(runtime, {
         requestId: command.requestId,

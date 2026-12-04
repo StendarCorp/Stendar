@@ -14,7 +14,7 @@ const grantNouns = {
   issue_credential: 'credential',
 } as const satisfies Readonly<Record<GrantKind, string>>;
 
-const isGrantKind = (kind: string | undefined): kind is GrantKind =>
+export const isGrantKind = (kind: string | undefined): kind is GrantKind =>
   kind !== undefined && Object.hasOwn(grantNouns, kind);
 
 export type SameTerms = ControlChangeSameTerms & { readonly grant: GrantKind };
@@ -31,59 +31,118 @@ export const sameTermsRead = (value: unknown, kind: string | undefined): SameTer
 };
 
 export interface ActiveSameTerms {
-  readonly requestId: string;
   readonly grant: GrantKind;
   readonly active: readonly [string, ...string[]];
 }
 
-export const activeSameTerms = (input: {
-  readonly requestId: string;
-  readonly sameTerms: SameTerms | null;
-}): ActiveSameTerms | undefined => {
-  const { sameTerms } = input;
+export const activeSameTerms = (sameTerms: SameTerms | null): ActiveSameTerms | undefined => {
   if (sameTerms === null || !sameTerms.refusesWhileActive) return undefined;
   const [first, ...rest] = sameTerms.active;
-  return first === undefined
-    ? undefined
-    : { requestId: input.requestId, grant: sameTerms.grant, active: [first, ...rest] };
+  return first === undefined ? undefined : { grant: sameTerms.grant, active: [first, ...rest] };
 };
 
-export type SameTermsOutcome = 'pending-for-rejection' | 'withdrawn' | 'still-pending';
+export type WithdrawalFailure =
+  | 'refused'
+  | 'answer-lost'
+  | 'connection-failed'
+  | 'unexpected-answer';
+
+export type SameTermsOutcome =
+  | { readonly kind: 'not-created' }
+  | { readonly kind: 'pending-for-rejection'; readonly requestId: string }
+  | { readonly kind: 'withdrawn'; readonly requestId: string }
+  | { readonly kind: 'already-decided'; readonly requestId: string }
+  | { readonly kind: 'approval-expired'; readonly requestId: string }
+  | {
+      readonly kind: 'still-pending';
+      readonly requestId: string;
+      readonly failure: WithdrawalFailure;
+    };
+
+export type WithdrawalOutcome = Exclude<
+  SameTermsOutcome,
+  { readonly kind: 'not-created' | 'pending-for-rejection' }
+>;
+
+const withdrawalFailureClause: Readonly<Record<WithdrawalFailure, string>> = {
+  refused: 'the runtime refused the withdrawal',
+  'answer-lost': 'the answer to the withdrawal was lost',
+  'connection-failed': 'the connection to the runtime failed',
+  'unexpected-answer': 'the runtime did not report the request as withdrawn',
+};
+
+export const withdrawalOutcome = (input: {
+  readonly requestId: string;
+  readonly answer: string | undefined;
+  readonly failure?: WithdrawalFailure;
+}): WithdrawalOutcome => {
+  const { requestId } = input;
+  if (input.failure !== undefined) {
+    return { kind: 'still-pending', requestId, failure: input.failure };
+  }
+  switch (input.answer) {
+    case 'requester_withdrawn':
+      return { kind: 'withdrawn', requestId };
+    case 'already_decided':
+      return { kind: 'already-decided', requestId };
+    case 'approval_expired':
+      return { kind: 'approval-expired', requestId };
+    case undefined:
+    default:
+      return { kind: 'still-pending', requestId, failure: 'unexpected-answer' };
+  }
+};
+
+export type SameTermsDeclinedResult =
+  | { readonly kind: 'same-terms-grant-active'; readonly sameTermsActive: readonly string[] }
+  | {
+      readonly kind: 'requests-decide-declined';
+      readonly requestId: string;
+      readonly sameTermsActive: readonly string[];
+    };
 
 export interface SameTermsDeclined {
-  readonly result: {
-    readonly kind: 'requests-decide-declined';
-    readonly requestId: string;
-    readonly sameTermsActive: readonly string[];
-  };
+  readonly result: SameTermsDeclinedResult;
   readonly message: string;
 }
 
-const outcomeSentence = (refused: ActiveSameTerms, outcome: SameTermsOutcome): string => {
-  switch (outcome) {
+const outcomeSentence = (outcome: SameTermsOutcome): string => {
+  switch (outcome.kind) {
+    case 'not-created':
+      return 'Stendar created no request.';
     case 'pending-for-rejection':
       return 'Reject this request with --reject.';
     case 'withdrawn':
       return 'Stendar withdrew the request it created.';
+    case 'already-decided':
+      return 'The request Stendar created was decided already, so nothing is left pending.';
+    case 'approval-expired':
+      return 'The approval window of the request Stendar created has closed, so nothing is left pending.';
     case 'still-pending':
-      return `Reject the request Stendar created with: stendar requests decide ${posixWord(refused.requestId)} --reject`;
+      return `Stendar could not withdraw the request it created, because ${withdrawalFailureClause[outcome.failure]}. Reject the request Stendar created with: stendar requests decide ${posixWord(outcome.requestId)} --reject`;
   }
 };
+
+const declinedResult = (
+  refused: ActiveSameTerms,
+  outcome: SameTermsOutcome,
+): SameTermsDeclinedResult =>
+  outcome.kind === 'not-created'
+    ? { kind: 'same-terms-grant-active', sameTermsActive: [...refused.active] }
+    : {
+        kind: 'requests-decide-declined',
+        requestId: outcome.requestId,
+        sameTermsActive: [...refused.active],
+      };
 
 export const sameTermsDeclined = (
   refused: ActiveSameTerms,
   outcome: SameTermsOutcome,
 ): SameTermsDeclined => ({
-  result: {
-    kind: 'requests-decide-declined',
-    requestId: refused.requestId,
-    sameTermsActive: [...refused.active],
-  },
+  result: declinedResult(refused, outcome),
   message: `The request was not accepted. An active ${grantNouns[refused.grant]} already has these terms: ${refused.active
     .map(inFull)
-    .join(
-      ', ',
-    )}. Stendar accepts no second one while it stays active. ${outcomeSentence(refused, outcome)}`,
+    .join(', ')}. Stendar accepts no second one while it stays active. ${outcomeSentence(outcome)}`,
 });
 
 export const sameTermsDisclosures = (sameTerms: SameTerms | null): readonly TermsText[] => {
