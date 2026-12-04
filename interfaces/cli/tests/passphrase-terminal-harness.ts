@@ -88,6 +88,35 @@ export const trackSecretBuffers = (secret: string) => {
   };
 };
 
+const holdsSequence = (array: readonly unknown[], needle: readonly number[]): boolean =>
+  array.some((_, start) => needle.every((byte, offset) => array[start + offset] === byte));
+
+export const trackTypedByteArrays = (secret: string) => {
+  const needle = [...Buffer.from(secret, 'utf8')];
+  const held = new Set<unknown[]>();
+  const push = Array.prototype.push;
+  const tracking = function (this: unknown[], ...items: unknown[]): number {
+    const length: number = Reflect.apply(push, this, items);
+    if (
+      length >= needle.length &&
+      needle.every((byte, offset) => this[length - needle.length + offset] === byte)
+    ) {
+      held.add(this);
+    }
+    return length;
+  };
+  Reflect.set(Array.prototype, 'push', tracking);
+  return {
+    stop: (): void => {
+      Reflect.set(Array.prototype, 'push', push);
+    },
+    counts: () => ({
+      tracked: held.size,
+      unwiped: [...held].filter((array) => holdsSequence(array, needle)).length,
+    }),
+  };
+};
+
 export class PipedInput extends Readable implements SecretInputStream {
   private readonly pending: Buffer[];
   constructor(
