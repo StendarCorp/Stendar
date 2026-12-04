@@ -1923,3 +1923,21 @@ describe('stendar doctor after a real daemon fails to start', () => {
     180_000,
   );
 });
+
+describe('stendar daemon start after a real daemon fails to start', () => {
+  it('tells the person to start over on the same version when it finds a changed migration history', async () => {
+    const blocked = failingStarts.find(({ reason }) => reason === 'migration_blocked');
+    if (blocked === undefined) {
+      throw new Error('no migration_blocked start');
+    }
+    const { installed } = await blocked.prepare();
+    liveDaemons.push(installed.recordPath);
+
+    const started = await startDaemon(installed);
+
+    expect(started.code, started.err).not.toBe(0);
+    expect(started.err).toContain(
+      'Start over with the steps under "Start over on the same version" on the Installation page.',
+    );
+  }, 180_000);
+});
