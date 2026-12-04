@@ -1,6 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { Effect } from 'effect';
-import { canonicalJsonStringify, parseCanonicalJson } from '../../contracts/index.js';
+import {
+  canonicalJsonSha256,
+  canonicalJsonStringify,
+  parseCanonicalJson,
+} from '../../contracts/index.js';
 import {
   SESSION_METHOD_CLASSES,
   VerifiedPrincipalContextSchema,
@@ -33,6 +37,7 @@ import {
   CONTROL_CHANGE_CREDENTIAL_PENDING_LIMIT,
   CONTROL_CHANGE_PRINCIPAL_PENDING_LIMIT,
   CONTROL_CHANGE_REQUEST_LIFETIME_MILLISECONDS,
+  CONTROL_CHANGE_SAME_TERMS_LIMIT,
   ControlChangeCreateInputV2Schema,
   ControlChangeCreateProposalV2Schema,
   ControlChangeProposalV2Schema,
@@ -41,6 +46,7 @@ import {
   controlChangeDisclosure,
   controlChangeDisclosureDigest,
   controlChangeGrantTerms,
+  controlChangeGrantTermsDigest,
   controlChangeRequestId,
   controlChangeRevisionDigest,
   secretMaterialFieldIssues,
@@ -86,7 +92,13 @@ export const CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS = [
     factId: CONTROL_CHANGE_FACT_IDS.requests,
     tableName: CONTROL_CHANGE_V2_TABLES.requests,
     createStatement:
-      "CREATE TABLE IF NOT EXISTS stendar_authority_control_change_requests_v2 (id TEXT PRIMARY KEY, requester_kind TEXT NOT NULL CHECK (requester_kind IN ('human', 'agent', 'automation')), requester_id TEXT NOT NULL, requester_credential_id TEXT, workspace_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (length(kind) BETWEEN 1 AND 64), category TEXT NOT NULL CHECK (category IN ('financial_authority', 'policy', 'human_security', 'integration_access', 'execution_controls')), proposed_revision_json TEXT NOT NULL, revision_digest TEXT NOT NULL CHECK (length(revision_digest) = 64), disclosure_json TEXT NOT NULL, disclosure_digest TEXT NOT NULL CHECK (length(disclosure_digest) = 64), target_credential_id TEXT, expires_at TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('pending', 'requester_withdrawn', 'approval_expired', 'accepted', 'rejected')), pending_reason TEXT, decision_epoch INTEGER NOT NULL CHECK (decision_epoch > 0), record_version INTEGER NOT NULL CHECK (record_version > 0), caller_request_id TEXT NOT NULL, runtime_instance_id TEXT NOT NULL, created_at TEXT NOT NULL, CHECK ((requester_kind = 'human' AND requester_credential_id IS NULL) OR (requester_kind IN ('agent', 'automation') AND requester_credential_id IS NOT NULL)), CHECK ((kind = 'change_credential_scopes' AND target_credential_id IS NOT NULL) OR (kind <> 'change_credential_scopes' AND target_credential_id IS NULL)), CHECK ((state = 'pending' AND pending_reason = 'approval_destination_unavailable') OR (state = 'pending' AND pending_reason IS NULL) OR (state <> 'pending' AND pending_reason IS NULL)))",
+      "CREATE TABLE IF NOT EXISTS stendar_authority_control_change_requests_v2 (id TEXT PRIMARY KEY, requester_kind TEXT NOT NULL CHECK (requester_kind IN ('human', 'agent', 'automation')), requester_id TEXT NOT NULL, requester_credential_id TEXT, workspace_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (length(kind) BETWEEN 1 AND 64), category TEXT NOT NULL CHECK (category IN ('financial_authority', 'policy', 'human_security', 'integration_access', 'execution_controls')), proposed_revision_json TEXT NOT NULL, revision_digest TEXT NOT NULL CHECK (length(revision_digest) = 64), disclosure_json TEXT NOT NULL, disclosure_digest TEXT NOT NULL CHECK (length(disclosure_digest) = 64), terms_digest TEXT CHECK (terms_digest IS NULL OR (length(terms_digest) = 64 AND terms_digest NOT GLOB '*[^0-9a-f]*')), target_credential_id TEXT, expires_at TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('pending', 'requester_withdrawn', 'approval_expired', 'accepted', 'rejected')), pending_reason TEXT, decision_epoch INTEGER NOT NULL CHECK (decision_epoch > 0), record_version INTEGER NOT NULL CHECK (record_version > 0), caller_request_id TEXT NOT NULL, runtime_instance_id TEXT NOT NULL, created_at TEXT NOT NULL, CHECK ((requester_kind = 'human' AND requester_credential_id IS NULL) OR (requester_kind IN ('agent', 'automation') AND requester_credential_id IS NOT NULL)), CHECK ((kind = 'change_credential_scopes' AND target_credential_id IS NOT NULL) OR (kind <> 'change_credential_scopes' AND target_credential_id IS NULL)), CHECK ((state = 'pending' AND pending_reason = 'approval_destination_unavailable') OR (state = 'pending' AND pending_reason IS NULL) OR (state <> 'pending' AND pending_reason IS NULL)))",
+  },
+  {
+    factId: CONTROL_CHANGE_FACT_IDS.requests,
+    tableName: 'stendar_authority_control_change_requests_v2_terms',
+    createStatement:
+      'CREATE INDEX IF NOT EXISTS stendar_authority_control_change_requests_v2_terms ON stendar_authority_control_change_requests_v2 (kind, state, terms_digest)',
   },
   {
     factId: CONTROL_CHANGE_FACT_IDS.bindings,
@@ -750,7 +762,7 @@ const createRequest = <Proposal extends ControlChangeProposalV2>(
   ).toISOString();
   input.access.execute(
     context,
-    `INSERT INTO ${input.tables.requests} (id, requester_kind, requester_id, requester_credential_id, workspace_id, kind, category, proposed_revision_json, revision_digest, disclosure_json, disclosure_digest, target_credential_id, expires_at, state, pending_reason, decision_epoch, record_version, caller_request_id, runtime_instance_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?)`,
+    `INSERT INTO ${input.tables.requests} (id, requester_kind, requester_id, requester_credential_id, workspace_id, kind, category, proposed_revision_json, revision_digest, disclosure_json, disclosure_digest, terms_digest, target_credential_id, expires_at, state, pending_reason, decision_epoch, record_version, caller_request_id, runtime_instance_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?)`,
     [
       requestId,
       identity.kind,
@@ -763,6 +775,10 @@ const createRequest = <Proposal extends ControlChangeProposalV2>(
       revisionDigest,
       canonicalJsonStringify(controlChangeDisclosure(proposal)),
       controlChangeDisclosureDigest(proposal),
+      controlChangeGrantTermsDigest({
+        requester: { kind: identity.kind, id: identity.id },
+        proposal,
+      }),
       proposal.kind === 'change_credential_scopes' ? proposal.credentialId : null,
       expiresAt,
       'pending',
@@ -1044,6 +1060,7 @@ export type ControlChangeActiveGrantReaders = {
       readonly access: AuthorityPersistenceAccess;
       readonly terms: Extract<ControlChangeGrantTerms, { readonly kind: Kind }>;
       readonly now: number;
+      readonly limit: number;
     },
   ) => readonly string[];
 };
@@ -1058,13 +1075,14 @@ const activeGrantsWithTerms = (
   },
 ): readonly string[] => {
   const { access, readers, terms, now } = input;
+  const limit = CONTROL_CHANGE_SAME_TERMS_LIMIT;
   switch (terms.kind) {
     case 'create_standing_authorization':
-      return readers.create_standing_authorization(context, { access, terms, now });
+      return readers.create_standing_authorization(context, { access, terms, now, limit });
     case 'grant_emergency_authority':
-      return readers.grant_emergency_authority(context, { access, terms, now });
+      return readers.grant_emergency_authority(context, { access, terms, now, limit });
     case 'issue_credential':
-      return readers.issue_credential(context, { access, terms, now });
+      return readers.issue_credential(context, { access, terms, now, limit });
   }
 };
 
@@ -1084,25 +1102,24 @@ const pendingRequestsWithTerms = <Proposal extends ControlChangeProposalV2>(
     readonly terms: ControlChangeGrantTerms;
     readonly now: number;
   },
-): readonly ControlChangeRequestId[] => {
-  const termsKey = canonicalJsonStringify(input.terms);
-  return input.store.access
+): readonly ControlChangeRequestId[] =>
+  input.store.access
     .queryRows(
       context,
-      `SELECT id FROM ${input.store.tables.requests} WHERE kind = ? AND state = 'pending' AND expires_at > ? AND id IS NOT ? ORDER BY rowid`,
-      [input.terms.kind, new Date(input.now).toISOString(), input.exclude],
+      `SELECT id FROM ${input.store.tables.requests} WHERE kind = ? AND state = 'pending' AND terms_digest = ? AND expires_at > ? AND id IS NOT ? ORDER BY rowid LIMIT ?`,
+      [
+        input.terms.kind,
+        canonicalJsonSha256(input.terms),
+        new Date(input.now).toISOString(),
+        input.exclude,
+        CONTROL_CHANGE_SAME_TERMS_LIMIT,
+      ],
     )
-    .flatMap((row) => {
+    .map((row) => {
       if (typeof row.id !== 'string')
         throw new TypeError('stored control-change request has no ID');
-      const other = loadRequest(context, input.store, row.id);
-      if (other === null) {
-        throw new TypeError('stored pending control-change request could not be read');
-      }
-      const terms = requestGrantTerms(other);
-      return terms !== null && canonicalJsonStringify(terms) === termsKey ? [other.id] : [];
+      return controlChangeRequestId(row.id);
     });
-};
 
 export const activeGrantsRefusingAcceptance = (
   context: TransactionContext,
@@ -1259,6 +1276,9 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
       Effect.gen(function* () {
         const parsedPrincipal = VerifiedPrincipalContextSchema.safeParse(principal);
         if (!parsedPrincipal.success) return { kind: 'invalid-request' as const };
+        if (parsedPrincipal.data.kind !== 'human-session') {
+          return { kind: 'previewed' as const, sameTerms: null };
+        }
         const parsed = proposals.parseCreateProposal(proposal);
         if (parsed.kind !== 'parsed') return { kind: 'invalid-request' as const };
         const identity = principalIdentity(parsedPrincipal.data);

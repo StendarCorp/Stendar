@@ -319,13 +319,14 @@ export const activeStandingAuthorizationsWithDocument = (
     readonly access: StandingAuthorizationPersistenceAccess;
     readonly document: StandingAuthorizationDocument;
     readonly now: number;
+    readonly limit: number;
   },
 ): readonly StandingAuthorizationId[] =>
   input.access
     .queryRows(
       context,
-      `SELECT ${grantColumns} FROM ${grantsTable} WHERE status = 'active' AND document_digest = ? ORDER BY sequence`,
-      [canonicalJsonSha256(input.document)],
+      `SELECT ${grantColumns} FROM ${grantsTable} WHERE status = 'active' AND document_digest = ? ORDER BY sequence LIMIT ?`,
+      [canonicalJsonSha256(input.document), input.limit],
     )
     .map(grantFromRow)
     .filter((grant) => !expiredAt(grant.document, input.now))

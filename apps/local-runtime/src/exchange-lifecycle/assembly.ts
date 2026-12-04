@@ -133,16 +133,22 @@ export const m5AcceptanceAppliers = (
 });
 
 export const controlChangeActiveGrantReaders: ControlChangeActiveGrantReaders = {
-  create_standing_authorization: (context, { access, terms, now }) =>
-    activeStandingAuthorizationsWithDocument(context, { access, document: terms.document, now }),
-  grant_emergency_authority: (context, { access, terms }) =>
+  create_standing_authorization: (context, { access, terms, now, limit }) =>
+    activeStandingAuthorizationsWithDocument(context, {
+      access,
+      document: terms.document,
+      now,
+      limit,
+    }),
+  grant_emergency_authority: (context, { access, terms, limit }) =>
     activeEmergencyGrantsWithTerms(context, {
       access,
       holderHumanId: terms.holderHumanId,
       capability: terms.capability,
       scope: terms.scope,
+      limit,
     }),
-  issue_credential: (context, { access, terms, now }) =>
+  issue_credential: (context, { access, terms, now, limit }) =>
     activeCredentialsWithTerms(context, {
       access,
       principalKind: terms.principalKind,
@@ -150,6 +156,7 @@ export const controlChangeActiveGrantReaders: ControlChangeActiveGrantReaders = 
       scopes: terms.scopes,
       osAccount: terms.osAccount,
       now,
+      limit,
     }),
 };
 

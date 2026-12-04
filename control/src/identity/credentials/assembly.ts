@@ -781,6 +781,7 @@ export const activeCredentialsWithTerms = (
     readonly scopes: readonly string[];
     readonly osAccount: OsAccount | null;
     readonly now: number;
+    readonly limit: number;
   },
 ): readonly CredentialId[] => {
   const osAccount =
@@ -797,7 +798,7 @@ export const activeCredentialsWithTerms = (
        JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id
        LEFT JOIN stendar_identity_credential_os_accounts a ON a.credential_id = c.id
        WHERE p.kind = ? AND p.display_name = ? AND p.workspace_id = ? AND c.scopes_json = ? AND c.revoked_at IS NULL AND c.expires_at > ? AND ${osAccount.sql}
-       ORDER BY c.rowid`,
+       ORDER BY c.rowid LIMIT ?`,
       [
         input.principalKind,
         input.displayName,
@@ -805,6 +806,7 @@ export const activeCredentialsWithTerms = (
         scopesColumn(input.scopes),
         new Date(input.now).toISOString(),
         ...osAccount.parameters,
+        input.limit,
       ],
     )
     .map((row) => {

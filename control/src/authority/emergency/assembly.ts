@@ -962,13 +962,14 @@ export const activeEmergencyGrantsWithTerms = (
     readonly holderHumanId: string;
     readonly capability: EmergencyCapability;
     readonly scope: EmergencyScope;
+    readonly limit: number;
   },
 ): readonly EmergencyGrantId[] =>
   input.access
     .queryRows(
       context,
-      `SELECT ${grantColumns} FROM ${grantsTable} WHERE holder_human_id = ? AND capability = ? AND scope_key = ? AND status = 'active' ORDER BY rowid`,
-      [input.holderHumanId, input.capability, emergencyScopeKey(input.scope)],
+      `SELECT ${grantColumns} FROM ${grantsTable} WHERE holder_human_id = ? AND capability = ? AND scope_key = ? AND status = 'active' ORDER BY rowid LIMIT ?`,
+      [input.holderHumanId, input.capability, emergencyScopeKey(input.scope), input.limit],
     )
     .map((row) => grantFromRow(row).id);
 

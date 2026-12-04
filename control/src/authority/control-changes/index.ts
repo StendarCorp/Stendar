@@ -31,6 +31,7 @@ export const CONTROL_CHANGE_CREATE_OPERATION = 'authority.control-change.create'
 export const CONTROL_CHANGE_REQUEST_LIFETIME_MILLISECONDS = 86_400_000;
 export const CONTROL_CHANGE_PRINCIPAL_PENDING_LIMIT = 8;
 export const CONTROL_CHANGE_CREDENTIAL_PENDING_LIMIT = 4;
+export const CONTROL_CHANGE_SAME_TERMS_LIMIT = 64;
 
 export type ControlChangeRequestId = string & {
   readonly [ControlChangeRequestIdTypeId]: typeof ControlChangeRequestIdTypeId;
@@ -496,6 +497,13 @@ export const controlChangeGrantTerms = (
   }
 };
 
+export const controlChangeGrantTermsDigest = (
+  request: Parameters<typeof controlChangeGrantTerms>[0],
+): string | null => {
+  const terms = controlChangeGrantTerms(request);
+  return terms === null ? null : canonicalJsonSha256(terms);
+};
+
 export const CONTROL_CHANGE_GRANT_REFUSED_WHILE_ACTIVE = {
   create_standing_authorization: true,
   grant_emergency_authority: true,
@@ -504,8 +512,8 @@ export const CONTROL_CHANGE_GRANT_REFUSED_WHILE_ACTIVE = {
 
 export const ControlChangeSameTermsWireSchema = z
   .object({
-    active: z.array(z.string().min(1).max(256)),
-    pending: z.array(z.string().min(1).max(256)),
+    active: z.array(z.string().min(1).max(256)).max(CONTROL_CHANGE_SAME_TERMS_LIMIT),
+    pending: z.array(z.string().min(1).max(256)).max(CONTROL_CHANGE_SAME_TERMS_LIMIT),
     refusesWhileActive: z.boolean(),
   })
   .strict();
