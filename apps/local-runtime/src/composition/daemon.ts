@@ -80,7 +80,6 @@ import {
   CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
-import { STANDING_AUTHORIZATION_DOCUMENT_DIGEST_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/standing-authorizations/assembly';
 import { createDecisionOwner } from '@stendar/control/authority/decisions/assembly';
 import {
   MESSAGING_CHANNEL_RECORD_TYPE,
@@ -469,7 +468,6 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...RELAY_SETTINGS_PERSISTENCE_DEFINITIONS,
   ...PAIRED_PHONE_CHALLENGE_PERSISTENCE_DEFINITIONS,
   ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
-  ...STANDING_AUTHORIZATION_DOCUMENT_DIGEST_PERSISTENCE_DEFINITIONS,
   ...NON_HUMAN_PRINCIPAL_NAME_INDEX_PERSISTENCE_DEFINITIONS,
 ];
 

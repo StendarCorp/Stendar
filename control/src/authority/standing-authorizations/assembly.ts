@@ -95,15 +95,6 @@ export const STANDING_AUTHORIZATION_PERSISTENCE_DEFINITIONS: readonly StandingAu
     },
   ];
 
-export const STANDING_AUTHORIZATION_DOCUMENT_DIGEST_PERSISTENCE_DEFINITIONS: readonly StandingAuthorizationPersistenceDefinition[] =
-  [
-    {
-      factId: STANDING_AUTHORIZATION_FACT_ID,
-      tableName: `${grantsTable}_document`,
-      createStatement: `CREATE INDEX IF NOT EXISTS ${grantsTable}_document ON ${grantsTable} (document_digest, status)`,
-    },
-  ];
-
 export class StandingAuthorizationStoredFactError extends Data.TaggedError(
   'StandingAuthorizationStoredFactError',
 )<{ readonly id: string; readonly cause?: unknown }> {}
@@ -331,16 +322,27 @@ export const activeStandingAuthorizationsWithDocument = (
     readonly now: number;
     readonly limit: number;
   },
-): readonly StandingAuthorizationId[] =>
-  input.access
+): readonly StandingAuthorizationId[] => {
+  const digest = canonicalJsonSha256(canonicalStandingAuthorizationDocument(input.document));
+  return input.access
     .queryRows(
       context,
-      `SELECT ${grantColumns} FROM ${grantsTable} WHERE status = 'active' AND document_digest = ? ORDER BY sequence LIMIT ?`,
-      [canonicalJsonSha256(input.document), input.limit],
+      `SELECT ${grantColumns} FROM ${grantsTable} WHERE status = 'active' AND subject_kind = ? AND subject_id = ? AND workspace_id = ? ORDER BY sequence`,
+      [
+        input.document.subject.principalKind,
+        input.document.subject.principalId,
+        input.document.workspaceId,
+      ],
     )
     .map(grantFromRow)
-    .filter((grant) => !expiredAt(grant.document, input.now))
+    .filter(
+      (grant) =>
+        !expiredAt(grant.document, input.now) &&
+        canonicalJsonSha256(canonicalStandingAuthorizationDocument(grant.document)) === digest,
+    )
+    .slice(0, input.limit)
     .map((grant) => grant.id);
+};
 
 export const applyAcceptedStandingAuthorization = (
   context: TransactionContext,
