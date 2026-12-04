@@ -222,7 +222,7 @@ describe('sanitizeErrorText on any unquoted value', () => {
         fc.constantFrom(...sensitiveKeys),
         fc
           .stringMatching(/^[^\s&;,"'][^\s&;,"']{0,15}$/)
-          .filter((value) => value !== '//' && !/^[)\]}]+$/u.test(value)),
+          .filter((value) => value !== '//' && !/^[)\]}]+$/u.test(value) && !value.startsWith('>')),
         (key, value) => {
           const sanitized = sanitizeErrorText(`${key}=${value} next1`);
           expect(sanitized.slice(0, key.length + 1)).toBe(`${key}=`);
@@ -727,6 +727,12 @@ const keyedUnits = [
   { head: ' ', key: 'token: ', unit: 'a: ', tail: '' },
   { head: ' ', key: '--token ', unit: 'a: ', tail: '' },
   { head: ' ', key: 'token: ', unit: 'token: ', tail: '' },
+  { unit: 'password: "token: ', tail: '' },
+  { unit: '--token --token ', tail: 'a' },
+  { unit: 'password:', tail: 'a' },
+  { unit: 'password: `token=`', tail: '' },
+  { unit: 'password: "token: " + ', tail: '' },
+  { unit: 'token := ', tail: 'a' },
   { unit: '{kty:a,d:', tail: '' },
   { unit: 'a=b {', tail: '' },
   { unit: 'eyJ_', tail: '' },
@@ -1058,6 +1064,18 @@ describe('sanitizeErrorText on secrets named by a header, a flag, an environment
     ['a key that a dollar sign and an underscore lead inside a name', `x$_token=${plantedSecret}`],
     ['a key that a dollar sign and a digit lead inside a name', `x$1token=${plantedSecret}`],
     ['a group after a usage placeholder under a flag', `--token <name> {${plantedSecret}}`],
+    ['a quoted value that a dash and a key word open', `{"password":"-Secret#${plantedSecret}"}`],
+    [
+      'an unquoted value that a dash and a key word open',
+      `client_secret: -Secret#${plantedSecret}`,
+    ],
+    ['a quoted value that a flag runs into', `password: "--token{${plantedSecret}}"`],
+    ['a credential after a scheme that a flag runs into', `auth: Bearer --token.${plantedSecret}`],
+    [
+      'every word of a quoted value that opens with a key',
+      `{"password":"Secret: correct ${plantedSecret} battery"}`,
+    ],
+    ['every word of a quoted value that opens with a flag', `secret: "--token a ${plantedSecret}"`],
     [
       'a group after a usage placeholder under a key',
       `client_secret: <name> {"v":"${plantedSecret}"}`,
