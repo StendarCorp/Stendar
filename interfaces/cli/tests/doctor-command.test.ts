@@ -581,7 +581,7 @@ describe('stendar doctor install profile', () => {
     });
     expect(err.split('\n').slice(0, 5)).toEqual([
       "Install profile: agent's own computer, state in ~/stendar/state.",
-      'An over-eager agent is held to your standing authorizations, and audit records what happened.',
+      'Policy and live limits apply when an agent uses Stendar. The audit log records what happened.',
       'A hostile agent is not stopped: it can rewrite the database, read credentials and replace the launcher.',
       'The provider that runs this computer can read everything on it.',
       'The only hard limit is the venue key and the portfolio it trades.',

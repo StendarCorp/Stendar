@@ -1656,6 +1656,34 @@ const confirmAcceptanceTerms = (
   }
 };
 
+const CLOSED_REQUEST_REFUSALS = {
+  accepted: 'already_decided',
+  rejected: 'already_decided',
+  requester_withdrawn: 'requester_withdrawn',
+  approval_expired: 'approval_expired',
+} as const;
+
+const isClosedRequestState = (state: unknown): state is keyof typeof CLOSED_REQUEST_REFUSALS =>
+  typeof state === 'string' && Object.hasOwn(CLOSED_REQUEST_REFUSALS, state);
+
+const capabilityControlsRequestStanding = (
+  runtime: CuratedRuntime,
+  request: RecordValue,
+  humanId: string,
+): { readonly kind: 'open' } | { readonly kind: 'closed'; readonly exitCode: number } => {
+  const state = request.state;
+  if (!isClosedRequestState(state)) return { kind: 'open' };
+  const assigned = assignment(request);
+  if (assigned === undefined) return { kind: 'closed', exitCode: malformed(runtime) };
+  if (assigned !== null && assigned.assignedHumanId !== humanId) {
+    return { kind: 'closed', exitCode: refused(runtime, { kind: 'unknown' }) };
+  }
+  return {
+    kind: 'closed',
+    exitCode: refused(runtime, { kind: CLOSED_REQUEST_REFUSALS[state], request }),
+  };
+};
+
 const requestsDecide = (
   command: Extract<CuratedCommand, { readonly kind: 'requests-decide' }>,
   runtime: StandingAuthorizationsRuntime & CapabilityControlsRuntime,
@@ -1685,6 +1713,16 @@ const requestsDecide = (
       return secretOutputUnavailable(runtime);
     }
     const proposed = record(request.proposal);
+    const acceptsCapabilityControls =
+      command.outcome === 'accepted' && proposed?.kind === 'change_capability_controls';
+    if (acceptsCapabilityControls) {
+      const standing = capabilityControlsRequestStanding(
+        runtime,
+        request,
+        connection.session.humanId,
+      );
+      if (standing.kind === 'closed') return standing.exitCode;
+    }
     const acceptsStandingAuthorization =
       command.outcome === 'accepted' && proposed?.kind === 'create_standing_authorization';
     let standingAuthorizationProof: AcceptanceProof | undefined;
@@ -1746,6 +1784,14 @@ const requestsDecide = (
     );
     const refreshedRequest = record(record(refreshed)?.request);
     if (refreshedRequest === undefined) return malformed(runtime);
+    if (acceptsCapabilityControls) {
+      const standing = capabilityControlsRequestStanding(
+        runtime,
+        refreshedRequest,
+        connection.session.humanId,
+      );
+      if (standing.kind === 'closed') return standing.exitCode;
+    }
     const proposal = record(refreshedRequest.proposal);
     if (
       command.outcome === 'accepted' &&

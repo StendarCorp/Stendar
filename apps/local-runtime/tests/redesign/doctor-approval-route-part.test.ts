@@ -7,9 +7,10 @@ import {
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 import { RelayUrlSchema, type RelayStatusView } from '@stendar/control/authority/messaging';
 import { monotonicEpoch, type TrustedClockResource } from '@stendar/control/resources';
-import type {
-  ApprovalRouteChannel,
-  ApprovalRouteCredential,
+import {
+  NO_OFF_HOST_APPROVAL_ROUTE_NOTICE,
+  type ApprovalRouteChannel,
+  type ApprovalRouteCredential,
 } from '@stendar/control/authority/proposals';
 import { makeDoctorApprovalRoutePart } from '../../src/composition/doctor-approval-route-part.js';
 import { matching } from '../../../../tests/matchers.js';
@@ -118,9 +119,7 @@ describe('the off-host approval route doctor part', () => {
         cause: 'no_off_host_approval_route',
         state: 'none',
         needsAction: true,
-        step: matching.stringContaining(
-          'No off-host approval route: a proposal outside your standing authorizations waits until it expires.',
-        ),
+        step: matching.stringContaining(NO_OFF_HOST_APPROVAL_ROUTE_NOTICE),
       }),
     ]);
   });

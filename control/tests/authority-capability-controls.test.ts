@@ -353,6 +353,50 @@ describe('capability controls narrowness', () => {
 describe('capability controls decision notes', () => {
   const notesSchema = z.object(CapabilityControlsDecisionNotesShape).strict();
 
+  const withdrawnLiveText =
+    'Live execution sends real orders to Coinbase with real money. Each order still needs your approval or a standing authorization, and every capability control must pass.';
+
+  it.each([
+    ['its code', { code: 'exchange.live.v1', version: 1, text: withdrawnLiveText }],
+    ['the current code', { ...LIVE_EXECUTION_DISCLOSURE, text: withdrawnLiveText }],
+  ])('the notes shape rejects the withdrawn live disclosure under %s', (_case, disclosure) => {
+    expect(
+      notesSchema.safeParse({ changes: { kind: 'not_compared' }, disclosures: [disclosure] })
+        .success,
+    ).toBe(false);
+  });
+
+  it('the notes shape accepts exactly the disclosures the decision notes can show', () => {
+    const weakRecoveryStates = ['accepted', 'refused'] as const;
+    const baselines = [
+      null,
+      ...weakRecoveryStates.map((weakRecovery) => document({ weakRecovery })),
+    ];
+    const shown = new Map(
+      weakRecoveryStates
+        .flatMap((weakRecovery) =>
+          baselines.flatMap(
+            (baseline) =>
+              capabilityControlsDecisionNotes({ document: document({ weakRecovery }), baseline })
+                .disclosures,
+          ),
+        )
+        .map((disclosure) => [disclosure.code, disclosure]),
+    );
+    const accepted = new Map(
+      CapabilityControlsDecisionNotesShape.disclosures.element.options.map((option) => [
+        option.shape.code.value,
+        {
+          code: option.shape.code.value,
+          version: option.shape.version.value,
+          text: option.shape.text.value,
+        },
+      ]),
+    );
+
+    expect(accepted).toStrictEqual(shown);
+  });
+
   it.each<[CapabilityControlField, Record<string, unknown>]>([
     ['limits.perOrderNotional', { perOrderNotional: { kind: 'value', notional: '50' } }],
     [

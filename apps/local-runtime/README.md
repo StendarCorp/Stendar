@@ -4,7 +4,7 @@ This package builds the local-runtime daemon. The package executable, start comm
 
 ## Run from the monorepo
 
-The CLI starts and stops the daemon. Started on its own, the daemon exits at once, because it reads its custody record and unlock passphrase only from what `stendar setup` and `stendar daemon start` hand it. Build the CLI, which builds this package too, and run it from the repository root:
+For a user install or workspace run, start and stop the daemon through the CLI. A direct launch without the startup inputs from `stendar setup` or `stendar daemon start` exits. A [Linux system service](https://docs.stendar.com/getting-started/installation/#a-headless-linux-server) gets its unlock input through systemd. Build the CLI, which builds this package too, and run it from the repository root:
 
 ```bash
 pnpm turbo run build --filter=@stendar/cli
@@ -22,7 +22,7 @@ Without the input, the composition calls `configuredProtectedSecretCustody`, whi
 
 ## Safety boundaries
 
-Local-runtime owns secrets, policy, human decisions, execution, and audit on the user-operated host. Owner-restricted IPC and installation-authenticated TLS do not protect against malicious code running as the installation owner, input capture, or a compromised daemon process.
+Local-runtime holds secrets, applies policy, records human decisions, executes authorized actions, and writes the audit log on the user-operated host. The local transport uses installation-authenticated TLS and limits socket access to the installation owner or the system service's client group. Malicious code running as the installation owner, input capture, or a compromised daemon process can circumvent these protections.
 
 The daemon refuses a state directory in the legacy layout. It does not import, reset, copy, or delete existing state. Capabilities the daemon does not serve report as unavailable.
 
