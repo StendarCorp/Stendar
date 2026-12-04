@@ -647,4 +647,9 @@ export const FROZEN_MIGRATION_UNITS: readonly FrozenMigrationUnit[] = [
     factId: 'authority.control-change-requests',
     definitionChecksum: '011922ae24cf791694c0cbfb5ff3cf29e163d61a2bc7d741a3142940817d381c',
   },
+  {
+    unitId: 'production-composition-105',
+    factId: 'authority.standing-authorizations',
+    definitionChecksum: 'f8d8f19891a0d7a45e7b0a81c7f6c6691ceb7ead5ab2ea1a4b2730015b34b03e',
+  },
 ];

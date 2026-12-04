@@ -94,6 +94,15 @@ export const STANDING_AUTHORIZATION_PERSISTENCE_DEFINITIONS: readonly StandingAu
     },
   ];
 
+export const STANDING_AUTHORIZATION_DOCUMENT_DIGEST_PERSISTENCE_DEFINITIONS: readonly StandingAuthorizationPersistenceDefinition[] =
+  [
+    {
+      factId: STANDING_AUTHORIZATION_FACT_ID,
+      tableName: `${grantsTable}_document`,
+      createStatement: `CREATE INDEX IF NOT EXISTS ${grantsTable}_document ON ${grantsTable} (document_digest, status)`,
+    },
+  ];
+
 export class StandingAuthorizationStoredFactError extends Data.TaggedError(
   'StandingAuthorizationStoredFactError',
 )<{ readonly id: string; readonly cause?: unknown }> {}
