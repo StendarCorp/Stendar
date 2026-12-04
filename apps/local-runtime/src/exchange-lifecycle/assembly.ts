@@ -54,7 +54,12 @@ import { DEFAULT_WORKSPACE_ID } from '@stendar/control/identity';
 import { activeCredentialsWithTerms } from '@stendar/control/identity/credentials/assembly';
 import type { LifecycleCapabilityActivation, LineagePosture } from '@stendar/control/lifecycle';
 import { LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS } from '@stendar/control/lifecycle/assembly';
-import type { TransactionContext } from '@stendar/control/resources';
+import {
+  annotateLog,
+  logErrorTag,
+  type LogErrorTag,
+  type TransactionContext,
+} from '@stendar/control/resources';
 import { ConnectionIdSchema, type ConnectionRecord } from '@stendar/connections';
 import type { ConnectionBindingSource } from '@stendar/connections/assembly';
 import type { ExchangeExecutionBinding } from '@stendar/feature-exchange';
@@ -286,11 +291,6 @@ export interface ConnectionExecutionPortCatalog extends ExecutionPortCatalog {
   readonly owningWorkspaceOf: (bindingId: string) => string | null;
 }
 
-const errorName = (cause: unknown): string =>
-  cause instanceof Error && /^[A-Za-z][A-Za-z0-9]{0,63}$/u.test(cause.name)
-    ? cause.name
-    : 'UnknownError';
-
 const unavailableConnection: ExecutionPortResolution = {
   kind: 'unavailable',
   blocker: 'BINDING_UNAVAILABLE',
@@ -307,7 +307,7 @@ export const makeConnectionExecutionPortCatalog = (input: {
   let records: ReadonlyMap<string, ConnectionRecord> = new Map();
   let stale = false;
   const failedBuilds = new Map<string, { readonly version: number; readonly cause: unknown }>();
-  const unloggedFailures: { readonly connectionId: string; readonly error: string }[] = [];
+  const unloggedFailures: { readonly connectionId: string; readonly error: LogErrorTag }[] = [];
   let loggedUnreadable: ReadonlySet<string> = new Set();
 
   const buildBinding = (connection: ResolvableConnection): ExchangeExecutionBinding => {
@@ -332,7 +332,7 @@ export const makeConnectionExecutionPortCatalog = (input: {
       });
     } catch (cause) {
       failedBuilds.set(connection.connectionId, { version: connection.version, cause });
-      unloggedFailures.push({ connectionId: connection.connectionId, error: errorName(cause) });
+      unloggedFailures.push({ connectionId: connection.connectionId, error: logErrorTag(cause) });
       throw cause;
     }
   };
@@ -350,7 +350,7 @@ export const makeConnectionExecutionPortCatalog = (input: {
       ({ connectionId, error }) =>
         Effect.logWarning(
           `execution binding for a connection was not built (${error}); the connection stays unavailable until its record changes`,
-        ).pipe(Effect.annotateLogs({ connectionId, error })),
+        ).pipe(annotateLog({ connectionId, error })),
       { discard: true },
     ),
   );
@@ -380,7 +380,7 @@ export const makeConnectionExecutionPortCatalog = (input: {
       (connectionId) =>
         Effect.logWarning(
           'a connection record could not be read; its execution binding is unavailable until the record can be read',
-        ).pipe(Effect.annotateLogs({ connectionId })),
+        ).pipe(annotateLog({ connectionId })),
       { discard: true },
     );
     loggedUnreadable = new Set(listed.unreadable);

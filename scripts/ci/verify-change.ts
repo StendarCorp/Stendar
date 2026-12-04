@@ -90,6 +90,7 @@ export interface ChangeEvidence {
   typecheck: string | null;
   typeAwareLint: string | null;
   advisedCommands: string | null;
+  logErrorNames: string | null;
   integration: string | null;
   staticChecks: string | null;
 }
@@ -125,6 +126,7 @@ export interface VerifyChangeOptions {
   readonly typecheckRunner?: Step<TypecheckInput, LoggedStepResult> | undefined;
   readonly typeAwareLintRunner?: Step<StepInput, LoggedStepResult> | undefined;
   readonly advisedCommandsRunner?: Step<StepInput, LoggedStepResult> | undefined;
+  readonly logErrorNamesRunner?: Step<StepInput, LoggedStepResult> | undefined;
   readonly integrationRunner?: Step<IntegrationInput, LoggedStepResult> | undefined;
   readonly evidenceParent?: string | undefined;
 }
@@ -352,6 +354,18 @@ export function runTypeAwareLint({
   });
 }
 
+export function runLogErrorNamesCheck({
+  cwd,
+  evidenceDirectory,
+}: StepInput): StepResult & { readonly log: string } {
+  return runPackageScripts({
+    cwd,
+    evidenceDirectory,
+    name: 'log-error-names',
+    scripts: ['check:log-error-names'],
+  });
+}
+
 export function runAdvisedCommandsCheck({
   cwd,
   evidenceDirectory,
@@ -500,6 +514,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     typecheckRunner = runTypecheck,
     typeAwareLintRunner = runTypeAwareLint,
     advisedCommandsRunner = runAdvisedCommandsCheck,
+    logErrorNamesRunner = runLogErrorNamesCheck,
     integrationRunner = runIntegration,
     evidenceParent: requestedEvidenceParent = process.env.STENDAR_VERIFY_EVIDENCE_DIR ??
       join(process.env.XDG_STATE_HOME ?? join(homedir(), '.local/state'), 'stendar/verification'),
@@ -524,6 +539,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       typecheck: null,
       typeAwareLint: null,
       advisedCommands: null,
+      logErrorNames: null,
       integration: null,
       staticChecks: null,
     },
@@ -695,6 +711,11 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       if (typeAwareLint.status !== 0 || typeAwareLint.error)
         throw new Error('Type-aware lint failed');
       checkAdvisedCommands(tree, evidenceDirectory);
+      result.reason = 'log-error-names-failed';
+      const logErrorNames = logErrorNamesRunner({ cwd: tree, evidenceDirectory });
+      result.evidence.logErrorNames = logErrorNames.log ?? null;
+      if (logErrorNames.status !== 0 || logErrorNames.error)
+        throw new Error('Generated daemon log error names check failed');
       result.reason = 'static-checks-failed';
       const staticChecks = staticChecksRunner({
         cwd: tree,

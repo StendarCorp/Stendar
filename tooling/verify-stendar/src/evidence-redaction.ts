@@ -1,17 +1,17 @@
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { SECRET_FORMS, type SecretFormName } from '@stendar/core/secret-forms';
 
 const replacement = '[redacted]';
-const privateKeyPattern = /-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----/u;
-const credentialPattern =
-  /stendar_credential_[A-Za-z0-9][A-Za-z0-9._:@-]{0,255}_[A-Za-z0-9_-]{43}/u;
+const unregisteredEvidenceForms = [
+  'privateKey',
+  'stendarSecret',
+] as const satisfies readonly SecretFormName[];
 
 export function forbiddenEvidenceMaterial(
   text: string,
-): 'private-key' | 'credential-secret' | undefined {
-  if (privateKeyPattern.test(text)) return 'private-key';
-  if (credentialPattern.test(text)) return 'credential-secret';
-  return undefined;
+): (typeof unregisteredEvidenceForms)[number] | undefined {
+  return unregisteredEvidenceForms.find((form) => SECRET_FORMS[form].test(text));
 }
 
 export const secretFragmentBytes = 16;

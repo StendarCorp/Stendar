@@ -1,9 +1,17 @@
 #!/usr/bin/env node
+import * as dns from 'node:dns';
 import { existsSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { getSystemErrorMap } from 'node:util';
 import { Effect } from 'effect';
 import { LegacyStateLayout, SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
+import {
+  LOG_ERROR_CODES,
+  logErrorTag,
+  UNCLASSIFIED_LOG_ERROR,
+  type LogErrorTag,
+} from '@stendar/control/resources';
 import { runUntilTermination } from '@stendar/control/resources/termination';
 import type { Logger as RuntimeLogger } from '@stendar/core/logger';
 import type { ClockReadings } from '../adapters/trusted-clock.js';
@@ -16,7 +24,6 @@ import {
   productionDaemonProgram,
   type ProductionDaemonInput,
   reportDaemonStartupFailure,
-  safeErrorClassName,
   UndeclaredRegistration,
 } from './daemon.js';
 
@@ -46,32 +53,59 @@ const failureDetail = (cause: unknown): string | undefined => {
   return undefined;
 };
 
+const failureTag = (cause: unknown): LogErrorTag => {
+  const tag =
+    cause instanceof Error && '_tag' in cause ? logErrorTag(cause) : UNCLASSIFIED_LOG_ERROR;
+  return tag === UNCLASSIFIED_LOG_ERROR ? 'DaemonStartupFailed' : tag;
+};
+
 const failureText = (cause: unknown): string => {
   if (cause instanceof LegacyStateLayout) return `${cause._tag} ${cause.freshStateProcedure}`;
-  const tag = cause instanceof Error && '_tag' in cause ? safeErrorClassName(cause) : undefined;
   const detail = failureDetail(cause);
-  return [tag ?? 'DaemonStartupFailed', ...(detail === undefined ? [] : [detail])].join(' ');
+  return [failureTag(cause), ...(detail === undefined ? [] : [detail])].join(' ');
 };
 
 const maximumReportedCauses = 8;
-const reportedErrorCode = /^[A-Z][A-Z_]{0,63}$/u;
+const systemErrorCodes = (): readonly string[] =>
+  [...getSystemErrorMap().values()].map(([name]) => name);
+const resolverErrorCodes = (): readonly string[] =>
+  Object.values(dns).filter((value) => typeof value === 'string');
+const MODULE_LOAD_ERROR_CODES = [
+  'ERR_DLOPEN_FAILED',
+  'ERR_INTERNAL_ASSERTION',
+  'ERR_INVALID_MODULE_SPECIFIER',
+  'ERR_INVALID_PACKAGE_CONFIG',
+  'ERR_INVALID_PACKAGE_TARGET',
+  'ERR_MODULE_NOT_FOUND',
+  'ERR_PACKAGE_IMPORT_NOT_DEFINED',
+  'ERR_PACKAGE_PATH_NOT_EXPORTED',
+  'ERR_REQUIRE_ESM',
+  'ERR_UNKNOWN_FILE_EXTENSION',
+  'ERR_UNSUPPORTED_DIR_IMPORT',
+] as const;
+const reportedErrorCodes: ReadonlySet<string> = new Set([
+  ...systemErrorCodes(),
+  ...resolverErrorCodes(),
+  ...MODULE_LOAD_ERROR_CODES,
+  ...LOG_ERROR_CODES,
+]);
 const stackHeaderName = /^[A-Za-z_$][\w$]*/u;
 const stackFrame = /^ {4}at \S/u;
 
+const reportedErrorCode = (error: Error): string | undefined => {
+  const code = 'code' in error ? error.code : undefined;
+  if (typeof code !== 'string') return undefined;
+  return reportedErrorCodes.has(code) ? code : undefined;
+};
+
 const classifiedErrors = (
   cause: unknown,
-): readonly { readonly error: string; readonly code?: string }[] => {
-  const errors: { readonly error: string; readonly code?: string }[] = [];
+): readonly { readonly error: LogErrorTag; readonly code?: string }[] => {
+  const errors: { readonly error: LogErrorTag; readonly code?: string }[] = [];
   let current: unknown = cause;
   while (errors.length < maximumReportedCauses && current instanceof Error) {
-    const code =
-      'code' in current && typeof current.code === 'string' && reportedErrorCode.test(current.code)
-        ? current.code
-        : undefined;
-    errors.push({
-      error: safeErrorClassName(current) ?? 'Unclassified',
-      ...(code === undefined ? {} : { code }),
-    });
+    const code = reportedErrorCode(current);
+    errors.push({ error: logErrorTag(current), ...(code === undefined ? {} : { code }) });
     current = current.cause;
   }
   return errors;

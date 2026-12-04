@@ -23,6 +23,7 @@
     "check:authored-files": "node scripts/security/check-authored-files.ts",
     "check:internal-references": "node scripts/security/internal-references.ts",
     "check:secret-path-policy": "node scripts/security/check-secret-path-policy.ts",
+    "check:log-error-names": "node scripts/security/check-log-error-names.ts",
     "check:workflow-hardening": "node scripts/security/check-workflow-hardening.ts",
     "check:public-intake": "node scripts/security/check-public-intake.ts",
     "check:agent-reads": "node scripts/security/check-agent-reads.ts",

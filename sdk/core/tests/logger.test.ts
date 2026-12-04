@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { ConsoleLogger, logRedactor, type LogLevel } from '../src/logger.js';
 import { matching } from '../../../tests/matchers.js';
 
@@ -401,6 +402,20 @@ describe('ConsoleLogger', () => {
     });
   });
 
+  it('redacts the private members of a JSON web key in context and keeps its public members and a d field outside a key', () => {
+    const write = vi.fn<(level: LogLevel, payload: string) => void>();
+    const secret = randomBytes(32).toString('base64url');
+    new ConsoleLogger({}, { write }).warn('signing key refused', {
+      jwk: { kty: 'EC', crv: 'P-256', x: 'public-x', y: 'public-y', d: secret },
+      point: { d: 'distance' },
+    });
+
+    expect(parsePayload(write.mock.calls[0]![1]).context).toEqual({
+      jwk: { kty: 'EC', crv: 'P-256', x: 'public-x', y: 'public-y', d: '[REDACTED]' },
+      point: { d: 'distance' },
+    });
+  });
+
   it('redacts account and routing numbers in context fields and in key=value message text', () => {
     const write = vi.fn<(level: LogLevel, payload: string) => void>();
     new ConsoleLogger({}, { write }).info(
@@ -543,6 +558,87 @@ describe('ConsoleLogger path placeholders', () => {
     expect(logged("cwd /home/ada and '/home/ada/.local/state/stendar'").msg).toBe(
       "cwd <home> and '<state>'",
     );
+  });
+
+  it('replaces directory prefixes in context keys', () => {
+    expect(
+      logged('opened', {
+        sizes: { '/home/ada/.local/state/stendar/runtime.db': 4096, '/home/ada/notes.txt': 12 },
+      }).context,
+    ).toEqual({ sizes: { '<state>/runtime.db': 4096, '<home>/notes.txt': 12 } });
+  });
+
+  it('replaces secrets in context keys and keeps every entry whose keys redact alike, numbering the later ones', () => {
+    const secretKeys = [
+      `0x${randomBytes(32).toString('hex')}`,
+      `0x${randomBytes(32).toString('hex')}`,
+    ];
+
+    expect(
+      logged('opened', {
+        holders: { [secretKeys[0]!]: 'first', [secretKeys[1]!]: 'second' },
+      }).context,
+    ).toEqual({ holders: { '[REDACTED]': 'first', '[REDACTED] (2)': 'second' } });
+  });
+
+  it('numbers twenty thousand context keys that redact alike in time that stays near their count', () => {
+    const holders = Object.fromEntries(
+      Array.from({ length: 20_000 }, (_, index) => [
+        `0x${index.toString(16).padStart(64, '0')}`,
+        index,
+      ]),
+    );
+    const startedAt = performance.now();
+
+    const { context } = logged('opened', holders);
+    const elapsedMilliseconds = performance.now() - startedAt;
+
+    expect({ context, elapsedUnderFiveSeconds: elapsedMilliseconds < 5_000 }).toMatchObject({
+      context: { '[REDACTED]': 0, '[REDACTED] (20000)': 19_999 },
+      elapsedUnderFiveSeconds: true,
+    });
+  }, 120_000);
+});
+
+describe('logRedactor on Windows and file URL spellings of a directory', () => {
+  const redactor = logRedactor([
+    { prefix: 'C:\\Users\\Ada Lovelace', placeholder: '<home>' },
+    { prefix: 'C:\\Users\\Ada Lovelace\\AppData\\Local\\Stendar', placeholder: '<state>' },
+    { prefix: '/home/ada/Application Support', placeholder: '<config>' },
+  ]);
+
+  it.each([
+    ['its own spelling', 'open C:\\Users\\Ada Lovelace\\notes.txt', 'open <home>\\notes.txt'],
+    ['forward slashes', 'open C:/Users/Ada Lovelace/notes.txt', 'open <home>/notes.txt'],
+    [
+      'a file URL',
+      'at file:///C:/Users/Ada%20Lovelace/AppData/Local/Stendar/lib/main.js:9:1',
+      'at file://<state>/lib/main.js:9:1',
+    ],
+    [
+      'another case',
+      'open c:\\users\\ada lovelace\\appdata\\local\\stendar\\runtime.db',
+      'open <state>\\runtime.db',
+    ],
+    [
+      'escaped backslashes',
+      "{ path: 'C:\\\\Users\\\\Ada Lovelace\\\\x' }",
+      "{ path: '<home>\\\\x' }",
+    ],
+    [
+      'the file URL of a POSIX directory with a space',
+      'at file:///home/ada/Application%20Support/x.js',
+      'at file://<config>/x.js',
+    ],
+  ])('replaces the directory written in %s with its placeholder', (_form, text, expected) => {
+    expect(redactor.text(text)).toBe(expected);
+  });
+
+  it('leaves a sibling directory, another drive and a POSIX directory in another case unchanged', () => {
+    const text =
+      'kept C:\\Users\\Ada Lovelace2\\x D:\\Users\\Ada Lovelace\\x /HOME/ADA/Application Support';
+
+    expect(redactor.text(text)).toBe(text);
   });
 });
 

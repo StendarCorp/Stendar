@@ -23,7 +23,11 @@ import {
   powerShellWords,
   type CommandWords,
 } from '../src/contracts/shell-words.js';
-import { SEED_SETTING, assertProperty, propertyRunParameters } from './support/property-runs.js';
+import {
+  SEED_SETTING,
+  assertProperty,
+  propertyRunParameters,
+} from '../../sdk/core/tests/support/property-runs.js';
 
 const workspace = mkdtempSync(path.join(tmpdir(), 'stendar-shell-words-'));
 afterAll(() => {

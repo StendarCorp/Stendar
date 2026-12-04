@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   SEED_SETTING,
   propertyRunParameters,
-} from '../../../control/tests/support/property-runs.js';
+} from '../../../sdk/core/tests/support/property-runs.js';
 import { requireLane } from '../../../tests/applicability.js';
 import {
   consentTerminalSites,
