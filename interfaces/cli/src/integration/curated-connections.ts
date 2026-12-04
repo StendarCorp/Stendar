@@ -20,6 +20,7 @@ import {
   type ProtectedLineResult,
   withProtectedTerminalPrompt,
   type SecretInputStream,
+  type SecretRejection,
 } from './secret-input.js';
 import { askProtectedChoice, type PromptRefusals } from './consent-prompt.js';
 import {
@@ -418,6 +419,8 @@ const settlementByteLimit = 16;
 const missingKeySourceMessage =
   'Pass the private key with --key-fd <fd>, on stdin when the passphrase comes from --secret-fd, or at the terminal prompt.';
 
+const missingKeySource: SecretRejection = { kind: 'rejected', message: missingKeySourceMessage };
+
 type KeySource =
   | { readonly kind: 'descriptor'; readonly fd: number }
   | { readonly kind: 'stdin' }
@@ -598,11 +601,10 @@ const terminalPemLines = (stdin: SecretInputStream): Effect.Effect<KeyRead> => {
     Effect.catch((refused: string) =>
       Effect.gen(function* () {
         wipeAll(lines);
-        const message = yield* refusalAfterProtectedRead({
+        return yield* refusalAfterProtectedRead({
           stream: stdin,
           text: { refused, cancelled: cancelledSecretMessage },
         });
-        return { kind: 'rejected' as const, message };
       }),
     ),
     Effect.onExit((exit) =>
@@ -632,7 +634,7 @@ const terminalKey = (runtime: CuratedRuntime, stdin: SecretInputStream): Effect.
 const readKey = (runtime: ConnectionsRuntime, source: KeySource): Effect.Effect<KeyRead> => {
   const input = runtime.input;
   if (input === undefined) {
-    return Effect.succeed({ kind: 'rejected', message: missingKeySourceMessage });
+    return Effect.succeed(missingKeySource);
   }
   switch (source.kind) {
     case 'descriptor':
@@ -666,18 +668,6 @@ const terminalAnswer = (
     return answer;
   });
 
-const refusedTerminalAnswer = (
-  stdin: SecretInputStream,
-  refused: string,
-): Effect.Effect<{ readonly message: string }> =>
-  Effect.map(
-    refusalAfterProtectedRead({
-      stream: stdin,
-      text: { refused, cancelled: cancelledAnswerMessage },
-    }),
-    (message) => ({ message }),
-  );
-
 const promptedKeyName = (
   runtime: CuratedRuntime,
   stdin: SecretInputStream,
@@ -687,7 +677,10 @@ const promptedKeyName = (
       const answer = yield* terminalAnswer(runtime, stdin, keyNamePrompt, keyNameByteLimit);
       if (answer !== '') return answer;
     }
-    return yield* refusedTerminalAnswer(stdin, 'A key name is required.');
+    return yield* refusalAfterProtectedRead({
+      stream: stdin,
+      text: { refused: 'A key name is required.', cancelled: cancelledAnswerMessage },
+    });
   });
 
 const settlementRefusals: PromptRefusals = {
@@ -714,6 +707,12 @@ const settlementAnswer = (
     refusals: settlementRefusals,
   });
 
+const refusedSettlement = (stdin: SecretInputStream): Effect.Effect<SecretRejection> =>
+  refusalAfterProtectedRead({
+    stream: stdin,
+    text: { refused: invalidSettlementMessage, cancelled: cancelledAnswerMessage },
+  });
+
 const promptedSettlement = (
   runtime: CuratedRuntime,
   stdin: SecretInputStream,
@@ -723,25 +722,24 @@ const promptedSettlement = (
     const answer = yield* settlementAnswer(runtime, stdin, settlementPrompt);
     if (typeof answer !== 'string') return answer;
     if (answer !== '') {
-      return (
-        settlementChoice(answer) ?? (yield* refusedTerminalAnswer(stdin, invalidSettlementMessage))
-      );
+      return settlementChoice(answer) ?? (yield* refusedSettlement(stdin));
     }
     for (let blanks = 0; blanks < blankAnswerLimit; ) {
       const confirmation = yield* settlementAnswer(runtime, stdin, settlementConfirmationPrompt);
       if (typeof confirmation !== 'string') return confirmation;
       if (confirmation !== '') {
-        return (
-          settlementChoice(confirmation) ??
-          (yield* refusedTerminalAnswer(stdin, invalidSettlementMessage))
-        );
+        return settlementChoice(confirmation) ?? (yield* refusedSettlement(stdin));
       }
       blanks += 1;
     }
-    return yield* refusedTerminalAnswer(
-      stdin,
-      'The settlement asset was not confirmed. Run the command again and type USD, USDC, or detect.',
-    );
+    return yield* refusalAfterProtectedRead({
+      stream: stdin,
+      text: {
+        refused:
+          'The settlement asset was not confirmed. Run the command again and type USD, USDC, or detect.',
+        cancelled: cancelledAnswerMessage,
+      },
+    });
   });
 
 const answersFor = (

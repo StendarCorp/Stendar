@@ -125,7 +125,12 @@ import {
   leaveAgentComputerStatement,
 } from './agent-computer.js';
 import { joined, joinedWith, literal } from './terminal-terms.js';
-import { secretReadLimit, type SecretRead } from './secret-input.js';
+import {
+  cancelledAnswerMessage,
+  refusalAfterProtectedRead,
+  secretReadLimit,
+  type SecretRead,
+} from './secret-input.js';
 import type { ProcessSessionKey } from './session-key.js';
 import { executeSystemSetup, installationProfileOf } from './system-install.js';
 import { readUnlockPassphrase, type UnlockPassphraseRead } from './unlock-passphrase.js';
@@ -260,9 +265,17 @@ export const readChoice = <T extends string>(
       wait: terminalWait,
       refusals: choiceRefusals,
     });
-    if (typeof answer !== 'string') return { message: answer.message };
+    if (typeof answer !== 'string') return answer;
     if (answer.length === 0 && preselected !== undefined) return preselected;
-    return choice(answer, allowed) ?? { message: `Choose one of ${allowed.join(' or ')}.` };
+    const chosen = choice(answer, allowed);
+    if (chosen !== undefined) return chosen;
+    return yield* refusalAfterProtectedRead({
+      stream: runtime.stdin,
+      text: {
+        refused: `Choose one of ${allowed.join(' or ')}.`,
+        cancelled: cancelledAnswerMessage,
+      },
+    });
   });
 
 const signatureText = (key: ProcessSessionKey, bytes: Uint8Array): string =>

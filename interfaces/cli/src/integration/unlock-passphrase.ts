@@ -10,9 +10,11 @@ import {
   type RejectedRead,
 } from './login-passphrase.js';
 import {
+  cancelledAnswerMessage,
   decodeNewPassphrase,
   invalidUnicodeSecretMessage,
   readCommandSecret,
+  refusalAfterProtectedRead,
   secretReadLimit,
   stripOneNewline,
   type ReadFileDescriptor,
@@ -94,12 +96,14 @@ const fromTerminal = (input: {
       first.wipe();
       return rejected(second.message);
     }
-    const result = first.equals(second)
-      ? first.reveal(unlocked)
-      : rejected(mismatchedUnlockPassphraseMessage);
+    const result = first.equals(second) ? first.reveal(unlocked) : undefined;
     first.wipe();
     second.wipe();
-    return result;
+    if (result !== undefined) return result;
+    return yield* refusalAfterProtectedRead({
+      stream: input.source.stdin,
+      text: { refused: mismatchedUnlockPassphraseMessage, cancelled: cancelledAnswerMessage },
+    });
   });
 
 export const readUnlockPassphrase = (input: {

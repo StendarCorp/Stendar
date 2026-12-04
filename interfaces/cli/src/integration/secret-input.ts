@@ -1670,8 +1670,13 @@ const refusedAnswerText = (drained: DrainedTerminal, text: RefusedAnswerText): s
 export const refusalAfterProtectedRead = (input: {
   readonly stream: SecretInputStream;
   readonly text: RefusedAnswerText;
-}): Effect.Effect<string> =>
-  Effect.map(drainTypedAhead(input.stream), (drained) => refusedAnswerText(drained, input.text));
+}): Effect.Effect<SecretRejection> =>
+  rawTerminalAvailable(input.stream)
+    ? Effect.map(drainTypedAhead(input.stream), (drained) => ({
+        kind: 'rejected',
+        message: refusedAnswerText(drained, input.text),
+      }))
+    : Effect.succeed({ kind: 'rejected', message: input.text.refused });
 
 export const echoedAnswerAfterPrompt = (input: {
   readonly stream: SecretInputStream;

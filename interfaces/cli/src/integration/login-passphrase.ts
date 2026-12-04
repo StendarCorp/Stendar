@@ -4,11 +4,13 @@ import { Effect } from 'effect';
 import { aiClientMarkers } from './ai-client-markers.js';
 import { askProtectedLine } from './consent-prompt.js';
 import {
+  cancelledAnswerMessage,
   discardUnreadTerminalBytes,
   integrationOptions,
   openControllingTerminal,
   rawTerminalAvailable,
   readCommandSecret,
+  refusalAfterProtectedRead,
   type SecretInputStream,
   type ControllingTerminal,
   type OpenControllingTerminal,
@@ -107,8 +109,8 @@ export type MarkerConfirmation = { readonly kind: 'confirmed' } | RejectedRead;
 const confirmed: MarkerConfirmation = { kind: 'confirmed' };
 
 const typedConfirmation = (terminal: ControllingTerminal): Effect.Effect<MarkerConfirmation> =>
-  Effect.map(
-    askProtectedLine({
+  Effect.gen(function* () {
+    const typed = yield* askProtectedLine({
       stream: terminal.input,
       output: terminal.output,
       prompt: markerConfirmationPrompt,
@@ -123,14 +125,19 @@ const typedConfirmation = (terminal: ControllingTerminal): Effect.Effect<MarkerC
         tooSmall:
           'The terminal is too small to show the confirmation prompt with its answer. Make the terminal larger and run the command again.',
       },
-    }),
-    (typed): MarkerConfirmation => {
-      if (!Buffer.isBuffer(typed)) return typed;
-      const matched = typed.toString('utf8') === markerConfirmationPhrase;
-      typed.fill(0);
-      return matched ? confirmed : rejected(loginPassphraseRefusals.confirmationMismatch);
-    },
-  );
+    });
+    if (!Buffer.isBuffer(typed)) return typed;
+    const matched = typed.toString('utf8') === markerConfirmationPhrase;
+    typed.fill(0);
+    if (matched) return confirmed;
+    return yield* refusalAfterProtectedRead({
+      stream: terminal.input,
+      text: {
+        refused: loginPassphraseRefusals.confirmationMismatch,
+        cancelled: cancelledAnswerMessage,
+      },
+    });
+  });
 
 const confirmMarker = (
   source: PassphraseSource,
@@ -267,7 +274,10 @@ export const readNewLoginPassphrase = (input: {
     if (!first.equals(second)) {
       first.wipe();
       second.wipe();
-      return rejected(mismatchedLoginPassphraseMessage);
+      return yield* refusalAfterProtectedRead({
+        stream: input.source.stdin,
+        text: { refused: mismatchedLoginPassphraseMessage, cancelled: cancelledAnswerMessage },
+      });
     }
     second.wipe();
     return first;
