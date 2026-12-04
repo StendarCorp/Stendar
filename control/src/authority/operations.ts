@@ -38,6 +38,7 @@ import { signedCursors } from '../contracts/signed-cursor.js';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
+  kindsWithShape,
 } from '../contracts/operation-contract.js';
 import { humanId } from '../identity/index.js';
 import {
@@ -81,7 +82,11 @@ import {
   HexDecisionChallengeSchema,
   hexDecisionChallenge,
 } from './decisions/index.js';
-import { discardSecret, type createDecisionOwner } from './decisions/assembly.js';
+import {
+  DECISION_BEGIN_SHAPES,
+  discardSecret,
+  type createDecisionOwner,
+} from './decisions/assembly.js';
 
 export const AUTHORITY_CONTROL_CHANGE_RECORD_TYPE = 'authority.control-change-request';
 export const ISSUANCE_SECRET_REVEAL_OPERATION = 'authority.issuance-secret.reveal';
@@ -556,20 +561,10 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
               prompt: contract.prompt,
             })
             .strict(),
-          z.object({ kind: z.literal('unknown') }).strict(),
-          z.object({ kind: z.literal('authentication_required') }).strict(),
-          z.object({ kind: z.literal('challenge_limit') }).strict(),
-          z.object({ kind: z.literal('challenge_capacity') }).strict(),
-          z.object({ kind: z.literal('clock_uncertain') }).strict(),
+          z.object({ kind: z.enum(kindsWithShape(DECISION_BEGIN_SHAPES, 'bare')) }).strict(),
           z
             .object({
-              kind: z.enum([
-                'approval_expired',
-                'requester_withdrawn',
-                'already_decided',
-                'assignment_stale',
-                'material_changed',
-              ]),
+              kind: z.enum(kindsWithShape(DECISION_BEGIN_SHAPES, 'with-request')),
               request: contract.view,
             })
             .strict(),

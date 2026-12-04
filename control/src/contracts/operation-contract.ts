@@ -223,3 +223,18 @@ export const defineOperation = <Input, Output, Context = unknown>(
   }
   return definition;
 };
+
+export const kindsWithShape = <Kind extends string, Shape extends string>(
+  shapes: Readonly<Record<Kind, Shape>>,
+  shape: Shape,
+): readonly [Kind, ...Kind[]] => {
+  const named = (value: string): value is Kind => value in shapes;
+  const matching = Object.keys(shapes)
+    .filter(named)
+    .filter((kind) => shapes[kind] === shape);
+  const first = matching.at(0);
+  if (first === undefined) {
+    throw new TypeError(`no result kind answers with the shape ${shape}`);
+  }
+  return [first, ...matching.slice(1)];
+};
