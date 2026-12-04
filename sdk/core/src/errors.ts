@@ -97,7 +97,10 @@ const COMMAND_LINE_FLAG_IN_TEXT_PATTERN = new RegExp(
 const UNQUOTED_TOKEN_PATTERN = /^[^\s&;,"']+/;
 const AUTHORIZATION_SCHEME_PATTERN = /^(?:basic|bearer|digest|negotiate|token)$/i;
 const FOLLOWING_TOKEN_PATTERN = /^[ \t]+[^\s&;,"']+/;
-const FOLLOWING_WORD_PATTERN = /^(?:[ \t]+|[ \t]*,[ \t]*)[A-Za-z]+(?![^\s&;,"'`}\]])/;
+const FOLLOWING_WORD_PATTERN = new RegExp(
+  String.raw`^(?:[ \t]+|[ \t]*,[ \t]*)[\p{L}\p{M}]+(?![^\s&;,"'${'`'}}\]])`,
+  'u',
+);
 const WORD_LIST_KEY_PATTERN = /mnemonic|seed|phrase/i;
 const HEADER_LINE_KEY_PATTERN = /cookie/i;
 const OPENING_QUOTE_PATTERN = /^\\*["'`]/;

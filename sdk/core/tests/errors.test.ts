@@ -279,6 +279,16 @@ describe('sanitizeErrorText on values longer than one token', () => {
       'dXNlcjpwYXNz',
     ],
     ['every word of a mnemonic', 'restore failed mnemonic: abandon ability able', 'ability'],
+    [
+      'every accented word of a mnemonic',
+      'restore failed mnemonic: abandon \u00e1baco able',
+      '\u00e1baco',
+    ],
+    [
+      'every ideographic word of a mnemonic',
+      'restore failed mnemonic: abandon \u3042\u3044\u3053\u304f able',
+      '\u3042\u3044\u3053\u304f',
+    ],
     ['every word of a comma-joined mnemonic', 'mnemonic=abandon,ability,able', 'ability'],
     ['every capitalized word of a seed phrase', 'seedPhrase: Abandon Ability Able', 'Ability'],
     ['a value after a Map arrow', "Map(1) { 'password' => 'arrow-planted' }", 'arrow-planted'],
