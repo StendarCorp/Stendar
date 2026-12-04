@@ -5,7 +5,7 @@ import {
 import {
   checkAgentRemoteToken,
   resolveInstallationLayout,
-  systemAgentConfigDirectory,
+  agentConfigDirectory,
 } from '@stendar/control/lifecycle';
 
 import { ownAccountHome } from './account-home.js';
@@ -31,10 +31,11 @@ export const remoteTokenChecker =
     });
     if (layout.kind !== 'located') return 'denied';
     const read = await readAgentRemoteToken({
-      configDirectory:
-        layout.profile === 'system'
-          ? systemAgentConfigDirectory((config.accountHome ?? ownAccountHome)())
-          : layout.configDirectory,
+      configDirectory: agentConfigDirectory({
+        profile: layout.profile,
+        configDirectory: layout.configDirectory,
+        accountHome: config.accountHome ?? ownAccountHome,
+      }),
       name: config.credentialName,
     });
     if (read.kind === 'invalid') return 'denied';

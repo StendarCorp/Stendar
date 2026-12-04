@@ -73,6 +73,8 @@ The command prints `{"kind":"status","relay":{...},"phones":[...]}`. While the r
 
 Each entry of `phones` holds the phone's `channelId`, `name`, `lastContactAt`, and `connected`, which is true while the phone is on the relay. Stendar records `lastContactAt` at most once a minute for each phone.
 
+An agent credential that holds `messaging:read` can run `stendar relay status`, `stendar relay check-page` and `stendar relay devices list` with `--credential <name>`, without the login passphrase, as [Let the agent read status](/guides/agent-computer/#let-the-agent-read-status) describes.
+
 ## Check the page the relay serves
 
 ```bash

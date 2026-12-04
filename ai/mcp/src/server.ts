@@ -55,7 +55,7 @@ import {
 } from '@stendar/control/contracts/domain-envelopes';
 import { DOCTOR_SECRET_STEP_TEXT } from '@stendar/control/doctor';
 import { identitySelfReadContract } from '@stendar/control/identity/operations';
-import { resolveInstallationLayout, systemAgentConfigDirectory } from '@stendar/control/lifecycle';
+import { resolveInstallationLayout, agentConfigDirectory } from '@stendar/control/lifecycle';
 import { lifecycleStatusContract } from '@stendar/control/lifecycle/operations';
 import { ResourceUnavailable } from '@stendar/control/resources';
 import { exchangePlanContract } from '@stendar/feature-exchange/assembly';
@@ -1472,10 +1472,11 @@ const withRuntime = async <T>(
     return blocked({ code: 'runtime_locked', retryable: false }, DAEMON_UNLOCK_STEP);
   }
   const credential = await readAgentCredential({
-    configDirectory:
-      layout.profile === 'system'
-        ? systemAgentConfigDirectory((config.accountHome ?? ownAccountHome)())
-        : layout.configDirectory,
+    configDirectory: agentConfigDirectory({
+      profile: layout.profile,
+      configDirectory: layout.configDirectory,
+      accountHome: config.accountHome ?? ownAccountHome,
+    }),
     name: config.credentialName,
   });
   if (credential.kind === 'invalid') {

@@ -391,6 +391,8 @@ A command can fail at a later step after an earlier step changed state. Then a f
 
 Every command that logs you in reads the login passphrase at the terminal you opened. A login passphrase piped on standard input or passed with `--secret-fd <fd>` is refused with `terminal-required` and exit `2`, unless the command also carries `--automation`. `stendar doctor` reports that refusal as its `login_refused` part instead. Use `--automation` only for a script you wrote and run yourself. The flag is hidden from `--help`, and no refusal names it.
 
+`stendar relay status`, `stendar relay check-page`, `stendar relay devices list` and `stendar messaging status` also take `--credential <name>`. They then read as the agent credential that `stendar mcp setup` wrote under that name and ask for no passphrase. The credential needs `messaging:read`, as [Let the agent read status](/guides/agent-computer/#let-the-agent-read-status) describes.
+
 Every flag that reads a secret from a descriptor, such as `--secret-fd`, `--unlock-secret-fd`, or `--key-fd`, reads only a file, pipe, or socket. On Linux, that descriptor must also have been open when the command started. The flag refuses a terminal, a pipe the command can also write, and a descriptor other than standard input that names the command's own standard output or standard error. A mistaken descriptor fails at once instead of waiting for input that never comes.
 
 ### When an AI client started the command
