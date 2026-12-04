@@ -12,13 +12,17 @@ import {
   applyAcceptedCapabilityControls,
   readCapabilityControlsDecisionBaseline,
 } from '@stendar/control/authority/capability-controls/assembly';
-import { CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/control-changes/assembly';
+import {
+  CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
+  type ControlChangeActiveGrantReaders,
+} from '@stendar/control/authority/control-changes/assembly';
 import type {
   ControlChangeAcceptanceAppliers,
   ControlChangeDecisionBaselines,
 } from '@stendar/control/authority/decisions/assembly';
 import {
   EMERGENCY_PERSISTENCE_DEFINITIONS,
+  activeEmergencyGrantsWithTerms,
   applyAcceptedEmergencyAuthority,
 } from '@stendar/control/authority/emergency/assembly';
 import {
@@ -33,6 +37,7 @@ import {
 import { RESERVATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/reservations/assembly';
 import {
   STANDING_AUTHORIZATION_PERSISTENCE_DEFINITIONS,
+  activeStandingAuthorizationsWithDocument,
   applyAcceptedStandingAuthorization,
 } from '@stendar/control/authority/standing-authorizations/assembly';
 import {
@@ -46,6 +51,7 @@ import {
   financialAuditRecord,
 } from '@stendar/control/coordination/financial-support';
 import { DEFAULT_WORKSPACE_ID } from '@stendar/control/identity';
+import { activeCredentialsWithTerms } from '@stendar/control/identity/credentials/assembly';
 import type { LifecycleCapabilityActivation, LineagePosture } from '@stendar/control/lifecycle';
 import { LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS } from '@stendar/control/lifecycle/assembly';
 import {
@@ -130,6 +136,34 @@ export const m5AcceptanceAppliers = (
   change_valuation_settings: applyAcceptedValuationSettings,
   change_capability_controls: applyAcceptedCapabilityControls,
 });
+
+export const controlChangeActiveGrantReaders: ControlChangeActiveGrantReaders = {
+  create_standing_authorization: (context, { access, terms, now, limit }) =>
+    activeStandingAuthorizationsWithDocument(context, {
+      access,
+      document: terms.document,
+      now,
+      limit,
+    }),
+  grant_emergency_authority: (context, { access, terms, limit }) =>
+    activeEmergencyGrantsWithTerms(context, {
+      access,
+      holderHumanId: terms.holderHumanId,
+      capability: terms.capability,
+      scope: terms.scope,
+      limit,
+    }),
+  issue_credential: (context, { access, terms, now, limit }) =>
+    activeCredentialsWithTerms(context, {
+      access,
+      principalKind: terms.principalKind,
+      displayName: terms.displayName,
+      scopes: terms.scopes,
+      osAccount: terms.osAccount,
+      now,
+      limit,
+    }),
+};
 
 export const m5DecisionBaselines: ControlChangeDecisionBaselines = {
   change_capability_controls: readCapabilityControlsDecisionBaseline,

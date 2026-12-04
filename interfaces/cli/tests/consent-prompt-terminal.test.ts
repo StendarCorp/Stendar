@@ -875,12 +875,8 @@ const chainedRules: readonly ConsentRule[] = [
   },
 ];
 
-const asksBeforeRouting = 'standing-authorization-accept';
-
 const routedBeforeAskingSites = new Set(
-  consentSites
-    .filter((site) => site.proposalKind !== undefined && site.site !== asksBeforeRouting)
-    .map((site) => site.site),
+  consentSites.filter((site) => site.proposalKind !== undefined).map((site) => site.site),
 );
 
 const declinedAt = (site: ConsentSiteCase): readonly TypedAnswer[] => [
@@ -905,23 +901,6 @@ const requestDecideRules: readonly ConsentRule[] = [
   },
 ];
 
-const askedBeforeRoutingRules: readonly ConsentRule[] = [
-  {
-    rule: 'asks before it routes an unassigned request, so a declined answer routes and decides nothing',
-    timed: false,
-    holds: async (site) => {
-      const run = await consentAtTerminal(site, {
-        unassigned: true,
-        onTranscript: answerInOrder(declinedAt(site)),
-      });
-
-      declinedWithoutConsent(site, run);
-      expect(callsOf(run), run.transcript).not.toContain('authority.routing.retry');
-      expect(run.transcript).toContain(lastAnswerPrompt(site));
-    },
-  },
-];
-
 const callsOf = (run: PtyRun): readonly string[] => {
   const report = run.report;
   if (typeof report !== 'object' || report === null || !('calls' in report)) return [];
@@ -940,7 +919,6 @@ for (const site of sites) {
           : ownRefusalMessageRules),
       ...(site.answers.length > 1 ? chainedRules : []),
       ...(routedBeforeAskingSites.has(site.site) ? requestDecideRules : []),
-      ...(site.site === asksBeforeRouting ? askedBeforeRoutingRules : []),
     ];
     for (const { rule, holds } of rules.filter((entry) => !entry.timed)) {
       it.concurrent(

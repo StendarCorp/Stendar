@@ -295,6 +295,12 @@
           "registeredByModuleId": "local-runtime-composition"
         },
         {
+          "namespace": "authority.control-change.same-terms",
+          "sourcePath": "control/src/authority/operations.ts",
+          "targetInterface": "control/src/authority/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
           "namespace": "authority.control-change.read",
           "sourcePath": "control/src/authority/operations.ts",
           "targetInterface": "control/src/authority/operations.ts",
