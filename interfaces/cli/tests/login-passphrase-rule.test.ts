@@ -2,7 +2,6 @@ import { Readable, Writable } from 'node:stream';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { aiClientMarkers } from '../src/integration/ai-client-markers.js';
-import { consentRefusalText } from '../src/integration/consent-prompt.js';
 import {
   automationFlag,
   loginPassphraseReadLimit,
@@ -20,15 +19,17 @@ import {
 } from '../src/integration/login-passphrase.js';
 import {
   cancelledAnswerText,
-  PromptedTerminal,
+  outputNotTerminalText,
   promptedTerminal,
+  PromptedTerminal,
   promptedTerminalTypingAhead,
   separateTerminal,
   StuckTerminal,
+  terminalTooSmallText,
+  terminalWritten,
   TypedTerminal,
   UnreadableTerminal,
   UnreadInput,
-  terminalWritten,
   unshownAnswerText,
   written,
 } from './passphrase-terminal-harness.js';
@@ -355,8 +356,7 @@ describe('the login passphrase terminal rule', () => {
     });
     expect(result).toEqual({
       kind: 'rejected',
-      message:
-        'The terminal is too small to show the complete terms on one screen with the prompt. Make the terminal taller or wider and run the command again.',
+      message: terminalTooSmallText,
     });
     expect(confirming.output.text()).toBe('');
     expect(stdin.reads).toBe(0);
@@ -410,7 +410,7 @@ describe('the login passphrase terminal rule', () => {
     const result = await read({ source: input.value, automation: false });
     expect(result).toEqual({
       kind: 'rejected',
-      message: consentRefusalText('output-not-terminal'),
+      message: outputNotTerminalText,
     });
     expect(input.stderr()).toBe('');
     expect(terminal.rawModes).toEqual([]);

@@ -47,7 +47,7 @@ const screen = fc.record({
   columns: fc.integer({ min: narrowestColumns, max: 80 }),
 });
 
-const firstClosingRow = 'Consequences: '.slice(0, narrowestColumns - 1);
+const consequencesLabelOnNarrowestRow = 'Consequences: '.slice(0, narrowestColumns - 1);
 
 const view = fc.constantFrom(...shownViews);
 
@@ -168,7 +168,7 @@ describe('proposal terms on a terminal screen', () => {
         const whole = pagedScreens(terms(actionId, shown), tallScreen(size.columns));
         if (whole === 'terminal-too-small') throw new Error('a tall screen always fits');
         const closing = whole.last.slice(
-          whole.last.findLastIndex((row) => row.startsWith(firstClosingRow)),
+          whole.last.findLastIndex((row) => row.startsWith(consequencesLabelOnNarrowestRow)),
         );
         const oneRowTooTall = whole.last.some((row) => !fits([row], pageEcho, size));
         expect(oneRowTooTall || !fits(closing, lastEcho, size)).toBe(true);

@@ -65,7 +65,6 @@ import { setupReleaseRecordPath, setupReleaseRecordText } from '@stendar/control
 import { encodeInstallationCertificate } from '../../../apps/local-runtime/src/adapters/installation-certificate.ts';
 import { createCli } from '../src/cli.ts';
 import { setupAgainFor } from '../src/integration/ceremony.ts';
-import { consentRefusalText } from '../src/integration/consent-prompt.ts';
 import { openInstallationClient } from '../src/integration/execute.ts';
 import { defaultHostFacts } from '../src/integration/host-platform.ts';
 import {
@@ -88,8 +87,11 @@ import {
   stallsAfterItsPrompt,
 } from './pty-driver.ts';
 import {
+  noTerminalText,
   onceTheCommandReads,
+  outputNotTerminalText,
   StuckTerminal,
+  terminalTooSmallText,
   trackSecretAllocations,
   unshownAnswerText,
 } from './passphrase-terminal-harness.ts';
@@ -2410,7 +2412,7 @@ describe('setup and login ceremonies', () => {
       });
       expect(setup.code, setup.err).toBe(2);
       expect(setup.err).not.toContain('Route otherwise unmatched approvals');
-      expect(setup.err).toContain(consentRefusalText('output-not-terminal'));
+      expect(setup.err).toContain(outputNotTerminalText);
       expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
     } finally {
       await release(paths);
@@ -2428,7 +2430,7 @@ describe('setup and login ceremonies', () => {
       });
       expect(setup.code, setup.err).toBe(2);
       expect(setup.err).not.toContain('Route otherwise unmatched approvals');
-      expect(setup.err).toContain(consentRefusalText('terminal-too-small'));
+      expect(setup.err).toContain(terminalTooSmallText);
       expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
     } finally {
       await release(paths);
@@ -2452,7 +2454,7 @@ describe('setup and login ceremonies', () => {
       });
       expect(setup.code, setup.err).toBe(2);
       expect(setup.err).not.toContain('Use this unlock passphrase anyway? [accept/decline] ');
-      expect(setup.err).toContain(consentRefusalText('terminal-too-small'));
+      expect(setup.err).toContain(terminalTooSmallText);
       expect(existsSync(join(paths.config, 'custody.json'))).toBe(false);
       expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
     } finally {
@@ -2529,7 +2531,7 @@ describe('setup and login ceremonies', () => {
       });
       expect(setup.code, setup.err).toBe(2);
       expect(setup.err).not.toContain('Use this login passphrase anyway? [accept/decline] ');
-      expect(setup.err).toContain(consentRefusalText('terminal-too-small'));
+      expect(setup.err).toContain(terminalTooSmallText);
       expect(setup.out).not.toContain('"strengthOverride":true');
     } finally {
       await release(paths);
@@ -3906,9 +3908,7 @@ describe("the agent's own computer profile", () => {
         "The install profile did not change. To use the agent's own computer profile, run stendar setup --profile agent-computer again and type yes.",
       );
       expect(piped.code).toBe(2);
-      expect(piped.err).toContain(
-        'A person must answer at a terminal. Run the command at a terminal.',
-      );
+      expect(piped.err).toContain(noTerminalText);
       expect(existsSync(paths.record)).toBe(false);
     } finally {
       await rm(paths.root, { recursive: true, force: true });
@@ -4023,9 +4023,7 @@ describe("the agent's own computer profile", () => {
       });
 
       expect(piped.code).toBe(2);
-      expect(piped.err).toContain(
-        'A person must answer at a terminal. Run the command at a terminal.',
-      );
+      expect(piped.err).toContain(noTerminalText);
       expect(declined.code).toBe(2);
       expect(declined.err).toContain('The install profile did not change.');
       expect(await readFile(paths.record, 'utf8')).toBe(record);

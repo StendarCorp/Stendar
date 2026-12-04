@@ -6,7 +6,7 @@ import { Schema } from 'effect';
 const hitsSchema = Schema.Record(Schema.String, Schema.Number);
 const reportSchema = Schema.fromJsonString(hitsSchema);
 
-export type MutantHits = typeof hitsSchema.Type;
+type MutantHits = typeof hitsSchema.Type;
 
 export const mutantNamespace = (): StrykerNamespace => (globalThis.__stryker__ ??= {});
 

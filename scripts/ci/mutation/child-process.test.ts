@@ -1,6 +1,10 @@
 import { spawnSync } from 'node:child_process';
-import { afterEach, describe, expect, it } from 'vitest';
-import { harnessLoadedChannel } from '../../../interfaces/cli/tests/child-instrumentation.ts';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
+import {
+  childNodeOptions,
+  childNodeOptionsVariable,
+  harnessLoadedChannel,
+} from '../../../interfaces/cli/tests/child-instrumentation.ts';
 import { mutantNamespace, watchChildren } from './child-coverage.ts';
 
 const instrumentedChild = `
@@ -24,9 +28,23 @@ afterEach(() => {
   delete mutantNamespace().mutantCoverage;
 });
 
+const watched = (activeMutant: string | undefined) => {
+  const children = watchChildren(activeMutant);
+  onTestFinished(() => {
+    children.credit(undefined);
+  });
+  return children;
+};
+
 const runChild = (nodeOption: string): string => {
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', instrumentedChild], {
-    env: { PATH: process.env.PATH, NODE_OPTIONS: nodeOption },
+    env: {
+      PATH: process.env.PATH,
+      ...childNodeOptions({
+        [childNodeOptionsVariable]: nodeOption,
+        NODE_OPTIONS: '--no-warnings',
+      }),
+    },
     encoding: 'utf8',
   });
   expect(child.status).toBe(0);
@@ -35,7 +53,7 @@ const runChild = (nodeOption: string): string => {
 
 describe('a child process of a mutation test run', () => {
   it('runs with the mutant of the test that started it switched on, and credits that test with nothing', () => {
-    const children = watchChildren('7');
+    const children = watched('7');
 
     const activeMutant = runChild(children.nodeOption);
     children.credit('test-with-mutant');
@@ -45,7 +63,7 @@ describe('a child process of a mutation test run', () => {
   });
 
   it('credits the test that started it with the code it reached after its harness loaded', () => {
-    const children = watchChildren(undefined);
+    const children = watched(undefined);
 
     runChild(children.nodeOption);
     runChild(children.nodeOption);
@@ -55,11 +73,15 @@ describe('a child process of a mutation test run', () => {
   });
 
   it('credits no test when no test is being measured', () => {
-    const children = watchChildren(undefined);
+    const children = watched(undefined);
 
     runChild(children.nodeOption);
     children.credit(undefined);
 
     expect(mutantNamespace().mutantCoverage).toBeUndefined();
+  });
+
+  it('gives a child no node options when no mutation run set the preload, not even the ones its parent has', () => {
+    expect(childNodeOptions({ NODE_OPTIONS: '--no-warnings' })).toEqual({});
   });
 });

@@ -155,12 +155,12 @@ export const mutationSlices: ReadonlyMap<string, MutationSlice> = new Map([
   ],
 ]);
 
-const reloadsModules = /\bvi\.resetModules\(/u;
+export const reloadsModules = (source: string): boolean => /\bvi\.resetModules\(/u.test(source);
 
 export const testsReloadingModules = (slice: MutationSlice): readonly string[] =>
   slice.tests
     .flatMap((pattern) => globSync(pattern, { cwd: root }))
-    .filter((path) => reloadsModules.test(readFileSync(`${root}${path}`, 'utf8')));
+    .filter((path) => reloadsModules(readFileSync(`${root}${path}`, 'utf8')));
 
 export const sliceSetting = 'STENDAR_MUTATION_SLICE';
 

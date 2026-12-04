@@ -1058,6 +1058,11 @@
                 "group": ["**/client-protocol-listener.js", "**/client-protocol-listener"],
                 "importNames": ["createTlsLocalIpcClientProtocolListener"],
                 "message": "Start a CLI test listener with fixtureListener from tests/owned-human-harness.ts, which describes a published operation only with the answer its real registration gives."
+              },
+              {
+                "group": ["**/consent-prompt.js", "**/consent-prompt.ts", "**/consent-prompt"],
+                "importNames": ["consentRefusalText"],
+                "message": "Compare a consent refusal with its text written out, such as terminalTooSmallText from tests/passphrase-terminal-harness.ts. An expected value that consentRefusalText computes passes whatever that function returns."
               }
             ]
           }

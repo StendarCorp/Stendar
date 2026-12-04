@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   askConsent,
   askProtectedLine,
-  consentRefusalText,
   oneScreen,
   phraseStep,
   type ConsentScreens,
@@ -23,7 +22,10 @@ import {
   cancelledAnswerText,
   isAnswerEcho,
   onceTheCommandReads,
+  outputNotTerminalText,
   PromptedTerminal,
+  stillArrivingText,
+  terminalTooSmallText,
   trackSecretBuffers,
   unshownAnswerText,
 } from './passphrase-terminal-harness.js';
@@ -604,7 +606,7 @@ describe('askConsent and askProtectedLine read the terminal size fresh when they
 
     const typed = await protectedChoice(stdin, stderr);
 
-    expect(typedText(typed)).toBe(consentRefusalText('terminal-too-small'));
+    expect(typedText(typed)).toBe(terminalTooSmallText);
   });
 });
 
@@ -635,7 +637,7 @@ describe('askProtectedLine on a terminal', () => {
     const typed = await protectedChoice(stdin, piped);
 
     expect({ typed: typedText(typed), shown }).toEqual({
-      typed: consentRefusalText('output-not-terminal'),
+      typed: outputNotTerminalText,
       shown: '',
     });
   });
@@ -647,7 +649,7 @@ describe('askProtectedLine on a terminal', () => {
     const typed = await protectedChoice(stdin, stderr);
 
     expect({ typed: typedText(typed), shown: stderr.text }).toEqual({
-      typed: consentRefusalText('terminal-too-small'),
+      typed: terminalTooSmallText,
       shown: '',
     });
   });
@@ -691,7 +693,7 @@ describe('askProtectedLine on a terminal', () => {
 
     const typed = await protectedChoice(stdin, stderr);
 
-    expect(typedText(typed)).toBe(consentRefusalText('terminal-too-small'));
+    expect(typedText(typed)).toBe(terminalTooSmallText);
   });
 
   it('wipes the answer it read when it refuses it because the terminal shrank silently before the answer was checked', async () => {
@@ -711,7 +713,7 @@ describe('askProtectedLine on a terminal', () => {
     }
 
     expect({ typed: typedText(typed), holding: tracking.holding() }).toEqual({
-      typed: consentRefusalText('terminal-too-small'),
+      typed: terminalTooSmallText,
       holding: 0,
     });
   });
@@ -740,7 +742,7 @@ describe('askProtectedLine on a terminal', () => {
 
     const typed = await protectedChoice(stdin, stderr);
 
-    expect(typedText(typed)).toBe(consentRefusalText('terminal-too-small'));
+    expect(typedText(typed)).toBe(terminalTooSmallText);
   });
 });
 
@@ -840,7 +842,7 @@ describe('askProtectedLine while typed-ahead input keeps arriving', () => {
       const typed = await advancedPastDrainLimit(protectedChoice(stdin, stderr));
 
       expect({ typed: typedText(typed), shown: stderr.text }).toEqual({
-        typed: consentRefusalText('input-still-arriving'),
+        typed: stillArrivingText,
         shown: '',
       });
     } finally {

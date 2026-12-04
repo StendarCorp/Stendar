@@ -1,22 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { mutationSlices, testsReloadingModules } from './slices.ts';
+import { reloadsModules } from './slices.ts';
 
-const sliceNamed = (name: string) => {
-  const slice = mutationSlices.get(name);
-  if (slice === undefined) throw new Error(`no mutation slice is named ${name}`);
-  return slice;
-};
-
-describe('the tests a mutation slice leaves out because they reload modules', () => {
-  it('names the command tests that re-import the command after vi.resetModules, and no test that only imports it once', () => {
-    const reloading = testsReloadingModules(sliceNamed('cli-consent-views'));
-
-    expect(reloading).toContain('interfaces/cli/tests/curated-signal.test.ts');
-    expect(reloading).toContain('interfaces/cli/tests/stopped-change-advice.test.ts');
-    expect(reloading).not.toContain('interfaces/cli/tests/proposal-terms.test.ts');
+describe('the test files a mutation slice leaves out because they reload modules', () => {
+  it('counts a test file that calls vi.resetModules', () => {
+    expect(
+      reloadsModules(
+        "beforeEach(() => {\n  vi.resetModules();\n});\nconst { run } = await import('../src/run.js');",
+      ),
+    ).toBe(true);
   });
 
-  it('leaves out no listener test, because none of them reloads a module', () => {
-    expect(testsReloadingModules(sliceNamed('listener'))).toEqual([]);
+  it('does not count a test file that imports its subject once, or names vi.resetModules without calling it', () => {
+    expect(reloadsModules("import { run } from '../src/run.js';")).toBe(false);
+    expect(reloadsModules("const advice = 'avoid vi.resetModules in a slice';")).toBe(false);
   });
 });

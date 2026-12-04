@@ -254,3 +254,14 @@ export const cancelledAnswerText = 'The answer was cancelled, so nothing was tak
 
 export const unshownAnswerText =
   'Stendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.';
+
+export const noTerminalText = 'A person must answer at a terminal. Run the command at a terminal.';
+
+export const outputNotTerminalText =
+  'The terms are shown only on a terminal. Keep stderr on the terminal, not piped or redirected, and run the command again.';
+
+export const terminalTooSmallText =
+  'The terminal is too small to show the complete terms on one screen with the prompt. Make the terminal taller or wider and run the command again.';
+
+export const stillArrivingText =
+  'Typed input kept arriving at the prompt, so none of it was taken as the answer. Run the command again and type the answer after the prompt appears.';

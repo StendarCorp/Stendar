@@ -2,7 +2,7 @@ import { PassThrough, Writable } from 'node:stream';
 import { Command } from 'commander';
 import { Effect } from 'effect';
 import { assert, describe, expect, it } from 'vitest';
-import { consentRefusalText, type ConsentOutcome } from '../src/integration/consent-prompt.js';
+import { type ConsentOutcome } from '../src/integration/consent-prompt.js';
 import {
   MessagingChannelIdSchema,
   MessagingDecisionSettingsSchema,
@@ -18,6 +18,7 @@ import type { SecretInputStream } from '../src/integration/secret-input.js';
 import {
   PromptedTerminal,
   StuckTerminal,
+  terminalTooSmallText,
   UnreadableTerminal,
   written,
 } from './passphrase-terminal-harness.js';
@@ -547,6 +548,7 @@ describe('stendar messaging telegram connect', () => {
     });
     expect(await harness.run(connectCommand())).toBe(2);
     expect(harness.stderr()).toContain('\nThe terminal input could not be read.\n');
+    expect(operations(harness.world)).not.toContain('messaging.channel.confirm');
     expect(harness.world.calls.at(-1)).toEqual({
       operationId: 'messaging.channel.cancel',
       input: { channelId },
@@ -1550,7 +1552,7 @@ describe('stendar messaging telegram decisions checks its whole consent sequence
     });
 
     expect(decided.exitCode).toBe(2);
-    expect(decided.stderr).toContain(consentRefusalText('terminal-too-small'));
+    expect(decided.stderr).toContain(terminalTooSmallText);
     expect(decided.stderr).not.toContain('Type no per-action limit to allow it: ');
     expect(operations(decided.world)).toEqual(['messaging.channels.read']);
   });
