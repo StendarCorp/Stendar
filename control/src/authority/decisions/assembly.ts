@@ -505,7 +505,7 @@ const applyAcceptedChange = (
     case 'change_route_management_grant':
       applyAcceptedGrantChange(context, {
         access: input.access,
-        targetHumanId: proposal.targetHumanId,
+        targetHumanId: humanId(proposal.targetHumanId),
         change: proposal.change,
         expectedGrantVersion: proposal.expectedGrantVersion,
         recordedAt: input.recordedAt,
