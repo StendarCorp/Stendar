@@ -63,6 +63,7 @@ import {
 import {
   EffectFactsSchema,
   canonicalJsonBytes,
+  canonicalJsonSha256,
   canonicalJsonStringify,
   parseDecimal,
   type EffectFacts,
@@ -588,11 +589,26 @@ const decideRequest = async (
   );
 };
 
-const createStandingRequest = async (
+const createStandingRequest = (
   harness: Harness,
   standing: StandingAuthorizationDocument,
   idempotencyKey = 'idem-standing',
+) =>
+  createAgentRequest(harness, {
+    workspaceId: standing.workspaceId,
+    idempotencyKey,
+    proposal: { kind: 'create_standing_authorization', document: standing },
+  });
+
+const createAgentRequest = async (
+  harness: Harness,
+  input: {
+    readonly workspaceId: string;
+    readonly idempotencyKey: string;
+    readonly proposal: unknown;
+  },
 ) => {
+  const { workspaceId, idempotencyKey, proposal } = input;
   const owner = createControlChangeOwner({
     activeGrants: noActiveGrants,
     resource: harness.resource,
@@ -606,13 +622,13 @@ const createStandingRequest = async (
   });
   const created = await Effect.runPromise(
     owner.create({
-      principal: agentPrincipal('agent-1', standing.workspaceId),
+      principal: agentPrincipal('agent-1', workspaceId),
       body: {
         idempotencyKey,
         callerRequestId: `caller-${idempotencyKey}`,
         operationId: 'authority.control-change.create',
         operationContractDigest: 'ab'.repeat(32),
-        proposal: { kind: 'create_standing_authorization', document: standing },
+        proposal,
       },
     }),
   );
@@ -1045,6 +1061,132 @@ describe('standing authorization creation through control-change acceptance', ()
       expect(await query(harness, `SELECT * FROM ${CONTROL_CHANGE_V2_TABLES.decisions}`)).toEqual(
         [],
       );
+    });
+  });
+});
+
+const releasedExpiry = '2026-11-07T09:00:00+02:00';
+const releasedExpiryInstant = '2026-11-07T07:00:00.000Z';
+
+const respellStoredExpiry = (json: string): { readonly json: string; readonly digest: string } => {
+  const value = JSON.parse(json.replace(`"${releasedExpiryInstant}"`, `"${releasedExpiry}"`));
+  return { json: canonicalJsonStringify(value), digest: canonicalJsonSha256(value) };
+};
+
+const respellStoredRequest = async (
+  harness: Harness,
+  requestId: string,
+  respell: (json: string) => { readonly json: string; readonly digest: string },
+) => {
+  const stored = await query(
+    harness,
+    `SELECT proposed_revision_json, disclosure_json FROM ${CONTROL_CHANGE_V2_TABLES.requests} WHERE id = ?`,
+    [requestId],
+  );
+  const proposal = respell(String(stored[0]?.proposed_revision_json));
+  const disclosure = respell(String(stored[0]?.disclosure_json));
+  await write(harness, (context) =>
+    harness.access.execute(
+      context,
+      `UPDATE ${CONTROL_CHANGE_V2_TABLES.requests} SET proposed_revision_json = ?, revision_digest = ?, disclosure_json = ?, disclosure_digest = ?, terms_digest = NULL WHERE id = ?`,
+      [proposal.json, proposal.digest, disclosure.json, disclosure.digest, requestId],
+    ),
+  );
+  return { revisionDigest: proposal.digest };
+};
+
+const readAsAgent = (harness: Harness, requestId: string) =>
+  Effect.runPromise(
+    createControlChangeOwner({
+      activeGrants: controlChangeActiveGrantReaders,
+      resource: harness.resource,
+      access: harness.access,
+      clock: {
+        wallClockNow: () => Effect.succeed(start),
+        readCheckpoint: () => Effect.succeed({ status: 'trusted' as const }),
+      },
+      runtimeInstanceId: runtime,
+      appendAudit: harness.append,
+    }).read(agentPrincipal('agent-1'), requestId),
+  );
+
+describe('standing authorization records written by the released build', () => {
+  it('selects a grant whose stored document spells its expiry with an offset and no milliseconds, keeping that spelling', async () => {
+    await withDatabase(async (harness) => {
+      const id = await createGrant(
+        harness,
+        document({ expiry: { kind: 'at', expiresAt: releasedExpiryInstant } }),
+      );
+      const stored = await query(
+        harness,
+        'SELECT document_json FROM stendar_authority_standing_authorizations WHERE id = ?',
+        [id],
+      );
+      const released = respellStoredExpiry(String(stored[0]?.document_json));
+      await write(harness, (context) =>
+        harness.access.execute(
+          context,
+          'UPDATE stendar_authority_standing_authorizations SET document_json = ?, document_digest = ? WHERE id = ?',
+          [released.json, released.digest, id],
+        ),
+      );
+
+      const selected = await select(harness, { coverageCutoff: 1 });
+
+      expect({ id: selected?.id, expiry: selected?.document.expiry }).toEqual({
+        id,
+        expiry: { kind: 'at', expiresAt: releasedExpiry },
+      });
+    });
+  });
+
+  it('reads a pending request whose stored proposal spells its expiry with an offset and no milliseconds, keeping that spelling', async () => {
+    await withDatabase(async (harness) => {
+      const request = await createStandingRequest(
+        harness,
+        document({ expiry: { kind: 'at', expiresAt: releasedExpiryInstant } }),
+      );
+      const released = await respellStoredRequest(harness, request.id, respellStoredExpiry);
+
+      expect(await readAsAgent(harness, request.id)).toMatchObject({
+        kind: 'visible',
+        request: {
+          id: request.id,
+          revisionDigest: released.revisionDigest,
+          proposal: { document: { expiry: { kind: 'at', expiresAt: releasedExpiry } } },
+        },
+      });
+    });
+  });
+
+  it('reads a pending credential request whose stored proposal lists its scopes out of order, keeping that order', async () => {
+    await withDatabase(async (harness) => {
+      const request = await createAgentRequest(harness, {
+        workspaceId: 'default',
+        idempotencyKey: 'idem-credential',
+        proposal: {
+          kind: 'issue_credential',
+          principalKind: 'agent',
+          displayName: 'Agent',
+          scopes: ['audit.read', 'books.read'],
+          expiresAt: releasedExpiryInstant,
+        },
+      });
+      const released = await respellStoredRequest(harness, request.id, (json) => {
+        const value = JSON.parse(
+          json.replace('["audit.read","books.read"]', '["books.read","audit.read"]'),
+        );
+        return { json: canonicalJsonStringify(value), digest: canonicalJsonSha256(value) };
+      });
+
+      expect(await readAsAgent(harness, request.id)).toMatchObject({
+        kind: 'visible',
+        request: {
+          id: request.id,
+          revisionDigest: released.revisionDigest,
+          proposal: { scopes: ['books.read', 'audit.read'] },
+        },
+      });
     });
   });
 });
