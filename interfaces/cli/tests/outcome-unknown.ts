@@ -6,6 +6,7 @@ import {
 } from '@stendar/client-protocol';
 import { describe, expect, it } from 'vitest';
 import { repeatAdvice } from '../../../scripts/lint/rerun-advice.ts';
+import { SAME_TERMS_OPERATION } from '../src/integration/curated-support.js';
 import { InvocationOutcomeUnknown } from '../src/integration/outcome-unknown.js';
 import { failureEnvelope } from './failure-envelope.js';
 
@@ -101,9 +102,14 @@ export const credentialReceiptCheck = (requestId: string): string =>
 
 export const createdRequestId = `ccr_${'d'.repeat(32)}`;
 
+const noSameTermsAnswer: Readonly<Record<string, unknown>> = {
+  [SAME_TERMS_OPERATION]: { kind: 'previewed', sameTerms: null },
+};
+
 export const createdRequestAnswers: Readonly<Record<string, unknown>> = {
   'authority.control-change.create': {
     kind: 'accepted',
+    sameTerms: null,
     request: {
       id: createdRequestId,
       recordVersion: 1,
@@ -216,6 +222,7 @@ export const failingAt = (
   answers: Readonly<Record<string, unknown>>,
   failure: WriteFailure,
 ) => {
+  const world = { ...noSameTermsAnswer, ...answers };
   const writeKeys: (string | undefined)[] = [];
   const invoke = async (
     operationId: string,
@@ -226,8 +233,8 @@ export const failingAt = (
       writeKeys.push(identity?.idempotencyKey);
       throw failure(operationId, identity);
     }
-    if (!(operationId in answers)) throw new Error(`unexpected operation ${operationId}`);
-    return answers[operationId];
+    if (!(operationId in world)) throw new Error(`unexpected operation ${operationId}`);
+    return world[operationId];
   };
   return { invoke, writeKeys };
 };

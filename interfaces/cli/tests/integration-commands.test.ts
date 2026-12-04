@@ -47,7 +47,10 @@ import {
   reportTransportError,
 } from '../src/integration/execute.js';
 import { acquireOwnedHumanSession } from '../src/integration/human-session.js';
-import { type CuratedConnection } from '../src/integration/curated-support.js';
+import {
+  SAME_TERMS_OPERATION,
+  type CuratedConnection,
+} from '../src/integration/curated-support.js';
 import {
   InvocationOutcomeUnknown,
   LookupFailed,
@@ -3511,12 +3514,15 @@ describe('a create-and-accept command whose accept answer is lost while the acce
             const operationId = request.operation.operationId;
             const input = request.input as { readonly requestId?: unknown };
             switch (operationId) {
+              case SAME_TERMS_OPERATION:
+                return normalized(request.requestId, { kind: 'previewed', sameTerms: null });
               case 'authority.control-change.create': {
                 const id = `ccr_${String(requests.length + 1).repeat(32)}`;
                 requests.push(id);
                 proposals.set(id, (request.input as { readonly proposal: unknown }).proposal);
                 return normalized(request.requestId, {
                   kind: 'accepted',
+                  sameTerms: null,
                   request: requestRecord(id),
                 });
               }
@@ -3547,6 +3553,7 @@ describe('a create-and-accept command whose accept answer is lost while the acce
                   kind: 'visible',
                   request: requestRecord(String(input.requestId)),
                   prompt: null,
+                  sameTerms: null,
                 });
               case 'authority.control-change.credential-receipt': {
                 const id = String(input.requestId);
@@ -3677,9 +3684,12 @@ describe('mcp setup and messaging telegram commands whose answer fails after the
   });
   const answers = (operationId: string): unknown => {
     switch (operationId) {
+      case SAME_TERMS_OPERATION:
+        return { kind: 'previewed', sameTerms: null };
       case 'authority.control-change.create':
         return {
           kind: 'accepted',
+          sameTerms: null,
           request: {
             id: createdRequest,
             recordVersion: 1,
@@ -4487,6 +4497,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       assignment: { version: 1, assignedHumanId: 'human_test', humanAuthorityEpoch: 2 },
     },
     prompt: null,
+    sameTerms: null,
   };
   const assignedProposal = {
     kind: 'listed',
@@ -5009,6 +5020,10 @@ describe('every CLI command in the command registry, classified by what a lost a
     await writeTrust(paths.config, identity);
     await writeEnrollmentRecord(paths.config);
     const human = humanSessionFixture();
+    const reads: Readonly<Record<string, unknown>> = {
+      [SAME_TERMS_OPERATION]: { kind: 'previewed', sameTerms: null },
+      ...input.reads,
+    };
     const descriptors: number[] = [];
     const changed: string[] = [];
     const upstreamPath = join(paths.state, 'ipc', 'upstream.sock');
@@ -5063,16 +5078,16 @@ describe('every CLI command in the command registry, classified by what a lost a
         maximumWaitMs: 100,
         handlerDeadlineMs: 400,
         describe: (operationId) => {
-          if (!(operationId in input.reads)) input.onDescribe?.(operationId, proxied());
+          if (!(operationId in reads)) input.onDescribe?.(operationId, proxied());
           return publishedOperation(operationId);
         },
         invoke: async (request) => {
           const operationId = request.operation.operationId;
-          if (operationId in input.reads) {
+          if (operationId in reads) {
             return {
               revision: 'normalized-invocation-result.v1',
               kind: 'normalized-result',
-              output: input.readFor?.(operationId, changed, proxied()) ?? input.reads[operationId],
+              output: input.readFor?.(operationId, changed, proxied()) ?? reads[operationId],
               trace: TraceCorrelationSchema.parse({
                 revision: 'trace-correlation.v1',
                 kind: 'trace-correlation',
@@ -5413,7 +5428,11 @@ describe('every CLI command in the command registry, classified by what a lost a
     60_000,
   );
 
-  const controlChangeCreated = { kind: 'accepted', request: visibleRequest.request };
+  const controlChangeCreated = {
+    kind: 'accepted',
+    sameTerms: null,
+    request: visibleRequest.request,
+  };
   const afterFirstChange: Readonly<
     Record<string, { readonly answers: Readonly<Record<string, unknown>>; readonly made: string }>
   > = {

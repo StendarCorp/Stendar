@@ -172,8 +172,10 @@ import {
   type CuratedBinder,
   type ReadConnection,
   type CuratedConnection,
+  type CuratedPresentation,
   type CuratedRuntime,
   decide,
+  declinedForActiveSameTerms,
   descriptor,
   durableIdentity,
   durationMilliseconds,
@@ -247,9 +249,15 @@ import {
 } from './consent-prompt.js';
 import { confirmRequestTermsAcceptance } from './curated-request-terms.js';
 import {
+  activeSameTerms,
+  sameTermsDisclosures,
+  sameTermsRead,
+  type SameTerms,
+} from './curated-same-terms.js';
+import {
   confirmStandingAuthorizationAcceptance,
   refuseRequestAcceptance,
-  type AcceptanceProof,
+  unavailableTerminal,
 } from './terms-confirmation.js';
 import { isTerminalOutput, literal, screenOf } from './terminal-terms.js';
 import {
@@ -1653,7 +1661,7 @@ const issuanceSecretLost = (runtime: CuratedRuntime, credentialId: string): numb
 
 const issueCredential = (
   command: Extract<CuratedCommand, { readonly kind: 'credential-issue' }>,
-  runtime: CuratedRuntime,
+  runtime: CuratedRuntime & CuratedPresentation,
   connection: CuratedConnection,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
@@ -1673,9 +1681,14 @@ const issueCredential = (
         ...(expiration === undefined ? {} : { expiresAt: expiration }),
       },
       keyPrefix: 'credential',
+      disclose: runtime.stderr,
     });
     if (acceptance.kind === 'rejected') return refused(runtime, acceptance.result);
     if (acceptance.kind === 'malformed') return malformed(runtime);
+    if (acceptance.kind === 'refused-same-terms') {
+      return declinedForActiveSameTerms(runtime, acceptance);
+    }
+    if (acceptance.kind === 'refused-by-human') return acceptance.exitCode;
     const { requestId } = acceptance;
     if (acceptance.kind === 'pending') {
       output(runtime, { kind: 'credential-issue-pending', requestId });
@@ -1716,7 +1729,8 @@ const confirmAcceptanceTerms = (
     readonly requestId: string;
     readonly proposal: RecordValue | undefined;
     readonly readPrompt: unknown;
-    readonly standingAuthorizationProof: AcceptanceProof | undefined;
+    readonly confirmedNoLimit: ReadonlySet<NoLimitField>;
+    readonly sameTerms: SameTerms | null;
   },
 ): Effect.Effect<AcceptanceConfirmation> => {
   const kind = text(input.proposal?.kind);
@@ -1736,10 +1750,31 @@ const confirmAcceptanceTerms = (
   const proposal = parsed.data;
   switch (proposal.kind) {
     case 'create_standing_authorization':
-      return Effect.succeed(
-        input.standingAuthorizationProof === undefined
-          ? { kind: 'refused', exitCode: malformed(runtime) }
-          : { kind: 'proceed', proof: input.standingAuthorizationProof },
+      return Effect.map(
+        confirmStandingAuthorizationAcceptance({
+          requestId: input.requestId,
+          proposal: input.proposal,
+          document: proposal.document,
+          stderr: runtime.stderr,
+          terminal: runtime.input,
+          confirmedNoLimit: input.confirmedNoLimit,
+          question: literal('Accept this standing authorization?'),
+          notices: sameTermsDisclosures(input.sameTerms),
+        }),
+        (interrupted): AcceptanceConfirmation => {
+          if (interrupted.kind === 'proceed') return interrupted;
+          return {
+            kind: 'refused',
+            exitCode:
+              interrupted.kind === 'unavailable'
+                ? refuseRequestAcceptance(runtime, {
+                    requestId: input.requestId,
+                    confirmation: interrupted.confirmation,
+                    phrase: 'yes',
+                  })
+                : refusedByInterrupt(runtime, interrupted.refusal),
+          };
+        },
       );
     case 'change_capability_controls':
       return confirmCapabilityControlsAcceptance(runtime, { requestId: input.requestId, proposal });
@@ -1754,6 +1789,7 @@ const confirmAcceptanceTerms = (
         requestId: input.requestId,
         proposal,
         readPrompt: input.readPrompt,
+        disclosures: sameTermsDisclosures(input.sameTerms),
       });
   }
 };
@@ -1808,14 +1844,26 @@ const requestsDecide = (
       output(runtime, opened);
       return resultExitCode(opened, successfulResultKinds);
     }
+    const proposed = record(request.proposal);
+    const read = sameTermsRead(visible.sameTerms, text(proposed?.kind));
+    if (read.kind === 'malformed') return malformed(runtime);
+    const { sameTerms } = read;
+    if (command.outcome === 'accepted') {
+      const refused = activeSameTerms(sameTerms);
+      if (refused !== undefined) {
+        return declinedForActiveSameTerms(runtime, {
+          refused,
+          outcome: { kind: 'pending-for-rejection', requestId: command.requestId },
+        });
+      }
+    }
     if (
       command.outcome === 'accepted' &&
-      record(request.proposal)?.kind === 'issue_credential' &&
+      proposed?.kind === 'issue_credential' &&
       command.secretOutput.kind === 'unavailable'
     ) {
       return secretOutputUnavailable(runtime);
     }
-    const proposed = record(request.proposal);
     const acceptsCapabilityControls =
       command.outcome === 'accepted' && proposed?.kind === 'change_capability_controls';
     if (acceptsCapabilityControls) {
@@ -1826,31 +1874,18 @@ const requestsDecide = (
       );
       if (closure.kind === 'closed') return closure.exitCode;
     }
-    const acceptsStandingAuthorization =
-      command.outcome === 'accepted' && proposed?.kind === 'create_standing_authorization';
-    let standingAuthorizationProof: AcceptanceProof | undefined;
-    if (acceptsStandingAuthorization) {
-      const read = standingAuthorizationDocument(proposed.document);
-      if (read.kind === 'invalid') return malformed(runtime);
-      const interrupted = yield* confirmStandingAuthorizationAcceptance({
-        requestId: command.requestId,
-        proposal: request.proposal,
-        document: read.document,
-        stderr: runtime.stderr,
-        terminal: runtime.input,
-        confirmedNoLimit: command.confirmedNoLimit,
-        question: literal('Accept this standing authorization?'),
-      });
-      if (interrupted.kind === 'unavailable') {
+    if (command.outcome === 'accepted' && proposed?.kind === 'create_standing_authorization') {
+      if (standingAuthorizationDocument(proposed.document).kind === 'invalid') {
+        return malformed(runtime);
+      }
+      const unavailable = unavailableTerminal(runtime.input, runtime.stderr);
+      if (unavailable !== undefined) {
         return refuseRequestAcceptance(runtime, {
           requestId: command.requestId,
-          confirmation: interrupted.confirmation,
+          confirmation: unavailable,
           phrase: 'yes',
         });
       }
-      if (interrupted.kind === 'interrupted')
-        return refusedByInterrupt(runtime, interrupted.refusal);
-      standingAuthorizationProof = interrupted.proof;
     }
     const assigned = assignment(request);
     if (assigned === undefined) return malformed(runtime);
@@ -1906,11 +1941,21 @@ const requestsDecide = (
     }
     let decision: RequestDecision = { outcome: 'rejected' };
     if (command.outcome === 'accepted') {
+      const reread = sameTermsRead(record(refreshed)?.sameTerms, text(proposal?.kind));
+      if (reread.kind === 'malformed') return malformed(runtime);
+      const refused = activeSameTerms(reread.sameTerms);
+      if (refused !== undefined) {
+        return declinedForActiveSameTerms(runtime, {
+          refused,
+          outcome: { kind: 'pending-for-rejection', requestId: command.requestId },
+        });
+      }
       const confirmation = yield* confirmAcceptanceTerms(runtime, {
         requestId: command.requestId,
         proposal,
         readPrompt: record(refreshed)?.prompt,
-        standingAuthorizationProof,
+        confirmedNoLimit: command.confirmedNoLimit,
+        sameTerms: reread.sameTerms,
       });
       if (confirmation.kind === 'refused') return confirmation.exitCode;
       decision = { outcome: 'accepted', proof: confirmation.proof };

@@ -21,6 +21,7 @@ import {
   commandResultLine,
   output,
   record,
+  SAME_TERMS_OPERATION,
   unavailableDiscoveryResult,
 } from '../src/integration/curated-support.js';
 import type { NotPromise } from '../src/integration/execute.js';
@@ -125,12 +126,19 @@ const acceptingRuntime = (connection: CuratedConnection) => {
   return { value, stdout, stderr, descriptors };
 };
 
+const previewing =
+  (sameTerms: unknown, invoke: CuratedConnection['invoke']): CuratedConnection['invoke'] =>
+  (...call) =>
+    call[0] === SAME_TERMS_OPERATION
+      ? Promise.resolve({ kind: 'previewed', sameTerms })
+      : invoke(...call);
+
 const connection = (
   invoke: CuratedConnection['invoke'],
   overrides: Partial<CuratedConnection> = {},
 ): CuratedConnection => ({
   capabilities: async () => ({ kind: 'capabilities' }),
-  invoke,
+  invoke: previewing(null, invoke),
   beginFreshChallenge: async () => ({
     kind: 'challenge',
     challengeId: 'fresh-challenge',
@@ -181,6 +189,7 @@ const assignedIssuanceInvoke = (
           assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
         },
         prompt: null,
+        sameTerms: null,
       };
     }
     if (operationId === 'authority.decision.begin') {
@@ -359,6 +368,7 @@ describe('curated command presentation', () => {
       if (operationId === 'authority.control-change.create') {
         return {
           kind: 'accepted',
+          sameTerms: null,
           request: {
             id: requestIds.first,
             recordVersion: 1,
@@ -418,6 +428,72 @@ describe('curated command presentation', () => {
       kind: 'credential-issued',
       credentialId: 'cred_1',
     });
+  });
+
+  it('credential issue names each active credential with the same terms the preview reports and says it issues another', async () => {
+    const activeCredential = `ncr_${'3'.repeat(32)}`;
+    const issuing: CuratedConnection['invoke'] = async (operationId) => {
+      if (operationId === 'authority.control-change.create') {
+        return {
+          kind: 'accepted',
+          sameTerms: null,
+          request: {
+            id: requestIds.first,
+            recordVersion: 1,
+            revisionDigest: 'a'.repeat(64),
+            decisionEpoch: 1,
+            assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
+          },
+        };
+      }
+      if (operationId === 'authority.decision.begin') {
+        return {
+          kind: 'begun',
+          challengeId: 'challenge-1',
+          challenge: 'Y2hhbGxlbmdl',
+          materialVersions: { recordVersion: 1, assignmentVersion: 1 },
+          prompt: {
+            kind: 'decision-prompt',
+            requestVersion: 1,
+            revisionDigest: 'a'.repeat(64),
+            route: { assignmentVersion: 1 },
+          },
+        };
+      }
+      if (operationId === 'authority.decision.accept') {
+        return { kind: 'decided', outcome: 'accepted', credentialId: 'cred_1' };
+      }
+      return { kind: 'revealed', credentialId: 'cred_1', secret: 'stendar_secret_fixture' };
+    };
+    const sameTerms = {
+      active: [activeCredential],
+      pending: [requestIds.pending],
+      refusesWhileActive: false,
+    };
+    const result = runtime(connection(issuing, { invoke: previewing(sameTerms, issuing) }));
+
+    const code = await executeCuratedCommand(
+      {
+        kind: 'credential-issue',
+        principalKind: 'agent',
+        name: 'worker',
+        scopes: ['account:read'],
+        expiresIn: undefined,
+        secretOutput: { kind: 'terminal' },
+      },
+      result.value,
+    );
+
+    expect(code).toBe(0);
+    expect(result.stderr.value()).toContain(
+      `Already active with the same terms: credential "${activeCredential}"`,
+    );
+    expect(result.stderr.value()).toContain(
+      `Also pending with the same terms: request "${requestIds.pending}"`,
+    );
+    expect(result.stderr.value()).toContain(
+      'Accepting issues another credential with these terms.',
+    );
   });
 
   it('credential issue prints a flagged-field rejection with its stable code and field path, names the field on stderr, and exits 2', async () => {
@@ -498,6 +574,7 @@ describe('curated command presentation', () => {
       if (operationId === 'authority.control-change.create') {
         return {
           kind: 'accepted',
+          sameTerms: null,
           request: {
             id: requestIds.second,
             recordVersion: 1,
@@ -552,6 +629,7 @@ describe('curated command presentation', () => {
     const result = runtime(
       connection(async () => ({
         kind: 'accepted',
+        sameTerms: null,
         request: { id: 'ccr_pending', state: 'pending', assignment: null },
       })),
     );
@@ -599,6 +677,7 @@ describe('curated command presentation', () => {
             },
           },
           prompt: null,
+          sameTerms: null,
         };
       }
       if (operationId === 'authority.decision.begin') {
@@ -660,6 +739,7 @@ describe('curated command presentation', () => {
       if (operationId === 'authority.control-change.create') {
         return {
           kind: 'accepted',
+          sameTerms: null,
           request: {
             id: requestIds.pending,
             recordVersion,
@@ -702,6 +782,7 @@ describe('curated command presentation', () => {
             assignment,
           },
           prompt: null,
+          sameTerms: null,
         };
       }
       if (operationId === 'authority.routing.retry') {
@@ -854,6 +935,7 @@ describe('curated command presentation', () => {
             },
           },
           prompt: null,
+          sameTerms: null,
         };
       }
       if (operationId === 'authority.decision.begin') {
@@ -958,6 +1040,7 @@ describe('curated command presentation', () => {
           assignment: null,
         },
         prompt: null,
+        sameTerms: null,
       };
     });
     const result = runtime(connection(invoke));
@@ -1068,6 +1151,7 @@ describe('curated command presentation', () => {
       if (operationId === 'authority.control-change.create') {
         return {
           kind: 'accepted',
+          sameTerms: null,
           request: {
             id: requestIds.first,
             recordVersion: 1,
@@ -1199,6 +1283,7 @@ describe('curated command presentation', () => {
             },
           },
           prompt: null,
+          sameTerms: null,
         };
       }
       if (operationId === 'authority.decision.begin') {
@@ -1811,6 +1896,7 @@ const assignedIssuanceRequest = {
     assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
   },
   prompt: null,
+  sameTerms: null,
 };
 
 const assignedIssuanceBegun = {
@@ -1828,6 +1914,7 @@ const unassignedIssuanceRequest = {
 
 const acceptedIssuance = {
   kind: 'accepted',
+  sameTerms: null,
   request: {
     id: requestIds.first,
     recordVersion: 1,

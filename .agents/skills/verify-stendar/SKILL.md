@@ -113,7 +113,7 @@ The evidence must prove both the action and the resulting state:
 - The offline verifier accepts the signed export and manifest.
 - On a workspace build, `manifest.json` `coveredFeatures` lists every scenario that applies to it. Financial, messaging, MCP, and connection scenario evidence uses the filenames in those feature files.
 - Exchange lifecycle evidence records an approved ten-unit buy that ends `partially_succeeded` with six filled after cancellation, books that match it, idempotent proposal replay, and one outcome and one submission after a restart.
-- Standing authorization evidence records a covered proposal that runs without a human decision, exactly one of two concurrent proposals consuming the grant, and routing to the human after revocation.
+- Standing authorization evidence records a covered proposal that runs without a human decision, exactly one of two concurrent proposals consuming the grant, the refusal of a second request for the document of the active grant, and routing to the human after revocation.
 - Emergency stop evidence records the agent's self-stop cancelling its pending proposal and denying the next one, the agent's resume failing, and the human resuming after obtaining resume authority.
 - Proposal decision evidence records the agent's decision attempts returning `OPERATION_UNKNOWN`, the wait advancing on the human's approval, an approved proposal that succeeds, and a rejected proposal that is denied and never submitted.
 - Approval card evidence records a card approval that executes once, a card above the card approval cap that offers only Reject and decides nothing on Approve, and a card rejection that denies the action.
