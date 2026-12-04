@@ -19,6 +19,7 @@ import { capacityTotals, listActiveReservationsForCapacity } from '../reservatio
 import type { Capacity, ReservationRequest } from '../reservations/index.js';
 import {
   StandingAuthorizationStoredDocumentSchema,
+  canonicalStandingAuthorizationDocument,
   isSufficient,
   matchStandingAuthorization,
   remainingCapacity,
@@ -357,7 +358,7 @@ export const applyAcceptedStandingAuthorization = (
   },
 ): void => {
   const { access, request } = input;
-  const document = request.proposal.document;
+  const document = canonicalStandingAuthorizationDocument(request.proposal.document);
   if (document.workspaceId !== request.workspaceId) {
     throw new ControlChangeAcceptanceRejected();
   }
