@@ -783,8 +783,13 @@ const removeUnlockCredential = (host: SystemHost): void => {
   rmSync(credentialPath(host), { force: true });
 };
 
-export const unlockKeyPath = (paths: SystemPaths): string =>
-  path.join(paths.encryptedCredentialDirectory, SYSTEM_INSTALLATION.unlockKeyCredential);
+export type UnlockKeyPath = string & { readonly __brand: 'UnlockKeyPath' };
+
+export const unlockKeyPath = (paths: SystemPaths): UnlockKeyPath =>
+  path.join(
+    paths.encryptedCredentialDirectory,
+    SYSTEM_INSTALLATION.unlockKeyCredential,
+  ) as UnlockKeyPath;
 
 export const recordedUnlockSource = (paths: SystemPaths): UnlockSource | 'unknown' => {
   try {
@@ -820,15 +825,15 @@ const sealedDigest = (sealed: string): Buffer =>
   createHash('sha256').update(readFileSync(sealed)).digest();
 
 export class SealedUnlockKey {
-  readonly #path: string;
+  readonly #path: UnlockKeyPath;
   readonly #digest: Buffer;
 
-  private constructor(sealedPath: string, digest: Buffer) {
+  private constructor(sealedPath: UnlockKeyPath, digest: Buffer) {
     this.#path = sealedPath;
     this.#digest = digest;
   }
 
-  static publish(staged: string, target: string): SealedUnlockKey | 'occupied' {
+  static publish(staged: string, target: UnlockKeyPath): SealedUnlockKey | 'occupied' {
     try {
       const digest = sealedDigest(staged);
       try {
