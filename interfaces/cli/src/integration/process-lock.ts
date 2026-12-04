@@ -4,7 +4,7 @@ import { lstat, mkdir, open, rename, rm, rmdir, type FileHandle } from 'node:fs/
 import { dirname, join } from 'node:path';
 import { processRunning, recordProcess } from '@stendar/control/resources/process-signal';
 import { createStateFile } from '@stendar/control/resources/state-file';
-import { errnoCodeOf } from './host-platform.js';
+import { errnoCodeOf, errnoDestinationOf, errnoPathOf } from './errno.js';
 
 const reclaimHolderFileName = 'holder.json';
 const reclaimRetryDelayMs = 10;
@@ -12,11 +12,7 @@ const reclaimDirectoryOf = (path: string): string => `${path}.reclaim`;
 const lockAttemptLimit = 200;
 const readOnlyNeverFollowing = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
-const isErrno = (cause: unknown, code: string): boolean =>
-  typeof cause === 'object' &&
-  cause !== null &&
-  'code' in cause &&
-  (cause as { code?: unknown }).code === code;
+const isErrno = (cause: unknown, code: string): boolean => errnoCodeOf(cause) === code;
 
 const delay = async (milliseconds: number): Promise<void> => {
   await new Promise((resolve) => {
@@ -35,17 +31,16 @@ export class ProcessLockUnreadable extends Error {
   }
 }
 
-const errnoPathOf = (cause: unknown): string | undefined =>
-  cause instanceof Error && 'path' in cause && typeof cause.path === 'string'
-    ? cause.path
-    : undefined;
-
 const reclaimFaultPathOf = (path: string, cause: unknown): string | undefined => {
   const reclaimDirectory = reclaimDirectoryOf(path);
-  const faultPath = cause instanceof ProcessLockUnreadable ? cause.path : errnoPathOf(cause);
-  return faultPath === reclaimDirectory || faultPath?.startsWith(`${reclaimDirectory}/`) === true
-    ? faultPath
-    : undefined;
+  const faultPaths = [
+    cause instanceof ProcessLockUnreadable ? cause.path : errnoPathOf(cause),
+    errnoDestinationOf(cause),
+  ];
+  return faultPaths.find(
+    (faultPath) =>
+      faultPath === reclaimDirectory || faultPath?.startsWith(`${reclaimDirectory}/`) === true,
+  );
 };
 
 const attemptDetail = (path: string, cause: unknown): string => {
@@ -376,7 +371,7 @@ export const damagedLockRepair = (input: {
 }): string => {
   switch (input.entry) {
     case 'present':
-      return `remove that path once no ${input.holder} runs`;
+      return `remove that path, and ${reclaimDirectoryOf(input.lock)} if it is there, once no ${input.holder} runs`;
     case 'absent':
       return `nothing is at that path, so make ${dirname(input.lock)} writable for this account`;
     case 'unknown':

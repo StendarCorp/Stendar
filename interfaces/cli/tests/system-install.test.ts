@@ -569,7 +569,7 @@ describe('stendar install --system and uninstall --system while the service or a
       });
       expect(refused.stderr).toContain(`could not take the daemon start lock ${lockPath}`);
       expect(refused.stderr).toContain(
-        `remove that path once no daemon start runs, then run sudo stendar ${command} --system again`,
+        `remove that path, and ${lockPath}.reclaim if it is there, once no daemon start runs, then run sudo stendar ${command} --system again`,
       );
       expect(treeSnapshot(base)).toEqual(before);
     },

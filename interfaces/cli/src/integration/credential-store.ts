@@ -21,7 +21,7 @@ import {
   StateFileShortWrite,
   type StateFileSystem,
 } from '@stendar/control/resources/state-file';
-import { errnoCodeOf } from './host-platform.js';
+import { errnoCodeOf } from './errno.js';
 import { HeldProcessLock, type LockRelease } from './process-lock.js';
 
 export const errorCode = (cause: unknown): string => errnoCodeOf(cause) ?? 'unknown';

@@ -103,6 +103,19 @@ describe('taking a process lock', () => {
     });
   });
 
+  it('names the reclaim directory, not only the lock, when that path is a regular file', async () => {
+    const directory = slotDirectory();
+    const slot = path.join(directory, 'slot.lock');
+    writeFileSync(slot, `${JSON.stringify({ pid: 1 })}\n`);
+    writeFileSync(`${slot}.reclaim`, 'in the way\n');
+
+    expect(await attemptSlot(slot, { isProcessAlive: () => false })).toEqual({
+      kind: 'unavailable',
+      detail: `ENOTDIR at ${slot}.reclaim`,
+      entry: 'present',
+    });
+  });
+
   it('gives up after its bounded attempts and names the reclaim directory it may have left behind, so the advice covers both paths', async () => {
     const directory = slotDirectory();
     const slot = path.join(directory, 'slot.lock');
@@ -130,7 +143,7 @@ describe('taking a process lock', () => {
           })
         : '',
     ).toBe(
-      `Stendar could not take the test lock ${slot} (changed under 200 attempts to take it, and ${reclaim} may be left behind too), so Stendar did nothing. To fix it, remove that path once no test holder runs, then run stendar install again.`,
+      `Stendar could not take the test lock ${slot} (changed under 200 attempts to take it, and ${reclaim} may be left behind too), so Stendar did nothing. To fix it, remove that path, and ${reclaim} if it is there, once no test holder runs, then run stendar install again.`,
     );
   }, 30_000);
 });
@@ -162,7 +175,9 @@ describe('the advice for a lock Stendar could not take', () => {
     const repair = (entry: 'absent' | 'present' | 'unknown'): string =>
       damagedLockRepair({ lock, entry, holder: 'stendar install or uninstall' });
 
-    expect(repair('present')).toBe('remove that path once no stendar install or uninstall runs');
+    expect(repair('present')).toBe(
+      `remove that path, and ${lock}.reclaim if it is there, once no stendar install or uninstall runs`,
+    );
     expect(repair('absent')).toBe(
       'nothing is at that path, so make /home/ada writable for this account',
     );

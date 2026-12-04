@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
-import { errnoCodeOf } from './host-platform.js';
+import { errnoCodeOf } from './errno.js';
 
 export interface SealingHost {
   readonly encryptedCredentialDirectory: string;
@@ -43,7 +43,7 @@ export class SealedUnlockKey {
       try {
         linkSync(staged, target.reportedPath);
       } catch (cause) {
-        if (cause instanceof Error && 'code' in cause && cause.code === 'EEXIST') {
+        if (errnoCodeOf(cause) === 'EEXIST') {
           return 'occupied';
         }
         throw cause;
@@ -59,7 +59,7 @@ export class SealedUnlockKey {
     try {
       current = sealedDigest(this.#path);
     } catch (cause) {
-      if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') return;
+      if (errnoCodeOf(cause) === 'ENOENT') return;
       throw cause;
     }
     if (current.equals(this.#digest)) rmSync(this.#path, { force: true });

@@ -128,9 +128,61 @@ describe('the credential writer that runs as the agent account', () => {
         message: 'the credential path does not belong to this account',
       });
     } finally {
-      await store.close();
+      expect(await store.close()).toEqual({ kind: 'released' });
     }
   }, 60_000);
+});
+
+const scriptedWriter = (lines: readonly unknown[]) => () =>
+  spawn(
+    process.execPath,
+    [
+      '-e',
+      `for (const line of ${JSON.stringify(lines.map((line) => JSON.stringify(line)))}) process.stdout.write(line + "\\n");`,
+    ],
+    { env: { PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'ignore', 'pipe'] },
+  );
+
+describe('the lock release that a credential writer reports', () => {
+  it('is read past an answer the writer sent, and taken only after the writer opened the store', async () => {
+    const store = accountCredentialStore(
+      targetIn(tmpdir()),
+      scriptedWriter([
+        { kind: 'ready', previous: { kind: 'absent' } },
+        { kind: 'unwritable', message: 'no secret arrived' },
+        { lockRelease: { kind: 'failed', detail: 'EIO' } },
+      ]),
+    );
+
+    expect(await store.open()).toEqual({ kind: 'ready', previous: { kind: 'absent' } });
+    expect(await store.close()).toEqual({ kind: 'failed', detail: 'EIO' });
+  });
+
+  it('counts as released when the writer refused to open the store, so no lock was taken', async () => {
+    const store = accountCredentialStore(
+      targetIn(tmpdir()),
+      scriptedWriter([{ kind: 'unsafe', message: 'the credential path is a link' }]),
+    );
+
+    expect(await store.open()).toMatchObject({ kind: 'unsafe' });
+    expect(await store.close()).toEqual({ kind: 'released' });
+  });
+
+  it('drops a detail that holds terminal control characters, so the agent account cannot write escape sequences to the human terminal', async () => {
+    const store = accountCredentialStore(
+      targetIn(tmpdir()),
+      scriptedWriter([
+        { kind: 'ready', previous: { kind: 'absent' } },
+        { lockRelease: { kind: 'failed', detail: '\u001b[2Jcleared' } },
+      ]),
+    );
+
+    expect(await store.open()).toEqual({ kind: 'ready', previous: { kind: 'absent' } });
+    expect(await store.close()).toEqual({
+      kind: 'failed',
+      detail: 'the credential writer for that account stopped without a readable answer',
+    });
+  });
 });
 
 describe('the remote credential writer that runs as the agent account', () => {

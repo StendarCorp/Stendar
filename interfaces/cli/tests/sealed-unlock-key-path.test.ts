@@ -76,6 +76,10 @@ const probeSource = [
   '  };',
   '  removing();',
   '};',
+  'export const sneakyKey = (directory: string): void => {',
+  '  const retainedUnlockKey = UnlockKeyPath.of(directory).reportedPath;',
+  '  rmSync(retainedUnlockKey, { force: true });',
+  '};',
   '',
 ].join('\n');
 
@@ -95,8 +99,14 @@ const describedAt = (sourceFile: ts.SourceFile, node: ts.Node): string => {
   return `${relative(packageRoot, sourceFile.fileName)}:${String(line + 1)}: ${node.getText(sourceFile)}`;
 };
 
+const declaresFunction = (node: ts.VariableDeclaration): boolean =>
+  node.initializer !== undefined &&
+  (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer));
+
 const declaredName = (node: ts.Node): string | undefined => {
-  if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) return node.name.text;
+  if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+    return declaresFunction(node) ? node.name.text : undefined;
+  }
   return (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) &&
     node.name !== undefined &&
     ts.isIdentifier(node.name)
@@ -187,7 +197,7 @@ describe('the sealed unlock key path', () => {
     expect(codesOf(keyErrors[probed])).toStrictEqual([code]);
   });
 
-  it('is reported when source outside its keeper reads the path, names the sealed credential or writes its file name, wherever the read hides, unless the innermost declaration around it is a named message builder', () => {
+  it('is reported when source outside its keeper reads the path, names the sealed credential or writes its file name, wherever the read hides, unless the innermost function around it is a named message builder', () => {
     expect(probeFindings).toEqual([
       'src/integration/unlock-key-probe.ts:8: UnlockKeyPath.of(directory).reportedPath',
       'src/integration/unlock-key-probe.ts:12: UnlockKeyPath.of(directory).reportedPath',
@@ -200,6 +210,7 @@ describe('the sealed unlock key path', () => {
       'src/integration/unlock-key-probe.ts:28: UnlockKeyPath.of(directory).reportedPath',
       'src/integration/unlock-key-probe.ts:30: UnlockKeyPath.of(directory).reportedPath',
       'src/integration/unlock-key-probe.ts:34: UnlockKeyPath.of(directory).reportedPath',
+      'src/integration/unlock-key-probe.ts:39: UnlockKeyPath.of(directory).reportedPath',
     ]);
   });
 

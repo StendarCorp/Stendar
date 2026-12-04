@@ -16,6 +16,7 @@ import {
   type TokenReplacement,
 } from './credential-store.js';
 import { remoteTokenArgument } from './credential-writer.js';
+import { errnoCodeOf } from './errno.js';
 import type { NotPromise } from './execute.js';
 import type { LockRelease } from './process-lock.js';
 import type { RemoteTokenHolder } from './remote-token-report.js';
@@ -194,11 +195,6 @@ export type ProtectedTree =
 
 const protectedTreeEntryLimit = 10_000;
 
-const errorCodeOf = (cause: unknown): string | undefined =>
-  cause instanceof Error && 'code' in cause && typeof cause.code === 'string'
-    ? cause.code
-    : undefined;
-
 const asError = (cause: unknown): Error =>
   cause instanceof Error
     ? cause
@@ -236,7 +232,7 @@ export const readProtectedTree = (
     visit(root, []);
     return { kind: 'read', root, entries };
   } catch (cause) {
-    if (entries.length === 0 && errorCodeOf(cause) === 'ENOENT') {
+    if (entries.length === 0 && errnoCodeOf(cause) === 'ENOENT') {
       return { kind: 'read', root, entries: [] };
     }
     return { kind: 'unreadable', root, cause: asError(cause) };
@@ -366,8 +362,12 @@ const writerLine = (line: string | undefined): WriterLine => {
   }
 };
 
+const controlCharacter = /[\u0000-\u001f\u007f-\u009f]/u;
+
 const shortText = (value: unknown): string | undefined =>
-  typeof value === 'string' && value.length <= 512 ? value : undefined;
+  typeof value === 'string' && value.length <= 512 && !controlCharacter.test(value)
+    ? value
+    : undefined;
 
 const previousOf = (value: unknown): PreviousFile | undefined => {
   const kind = ownField(value, 'kind');
@@ -439,15 +439,44 @@ const lockReleaseOf = (line: string | undefined): LockRelease | undefined => {
   return kind === 'failed' && detail !== undefined ? { kind, detail } : undefined;
 };
 
-const writerLockRelease = async (
-  nextLine: () => Promise<string | undefined>,
-): Promise<LockRelease> => {
-  for (let line = await nextLine(); line !== undefined; line = await nextLine()) {
-    const release = lockReleaseOf(line);
-    if (release !== undefined) return release;
-  }
-  return { kind: 'failed', detail: writerStopped };
+interface WriterChannel {
+  readonly answer: () => Promise<string | undefined>;
+  readonly opened: () => Promise<CredentialStoreOpen>;
+  readonly lockRelease: () => Promise<LockRelease>;
+}
+
+const writerChannel = (stdout: Readable | null): WriterChannel => {
+  const nextLine = stdout === null ? () => Promise.resolve(undefined) : lineReader(stdout);
+  let holdsLock = false;
+  let reported: LockRelease | undefined;
+  const answer = async (): Promise<string | undefined> => {
+    if (reported !== undefined) return undefined;
+    const line = await nextLine();
+    reported = lockReleaseOf(line);
+    return reported === undefined ? line : undefined;
+  };
+  return {
+    answer,
+    opened: async () => {
+      const opened = openedOf(await answer()) ?? { kind: 'unsafe', message: writerStopped };
+      holdsLock = opened.kind === 'ready';
+      return opened;
+    },
+    lockRelease: async () => {
+      if (!holdsLock) return { kind: 'released' };
+      let unread = await answer();
+      while (unread !== undefined) unread = await answer();
+      return reported ?? { kind: 'failed', detail: writerStopped };
+    },
+  };
 };
+
+const unopenedChannel: WriterChannel = {
+  answer: () => Promise.resolve(undefined),
+  opened: () => Promise.resolve({ kind: 'unsafe', message: writerStopped }),
+  lockRelease: () => Promise.resolve({ kind: 'released' }),
+};
+
 const writerLineLimit = 4096;
 
 const lineReader = (stream: Readable): (() => Promise<string | undefined>) => {
@@ -495,7 +524,7 @@ export const accountCredentialStore = (
 ): CredentialStore => {
   let secretInput: Writable | undefined;
   let exited: Promise<void> | undefined;
-  let nextLine: () => Promise<string | undefined> = () => Promise.resolve(undefined);
+  let channel = unopenedChannel;
   return {
     open: async (): Promise<CredentialStoreOpen> => {
       const started = spawnWriter(target);
@@ -505,21 +534,19 @@ export const accountCredentialStore = (
         started.once('close', () => resolve());
         started.once('error', () => resolve());
       });
-      if (started.stdout === null) return { kind: 'unsafe', message: writerStopped };
-      nextLine = lineReader(started.stdout);
-      return openedOf(await nextLine()) ?? { kind: 'unsafe', message: writerStopped };
+      channel = writerChannel(started.stdout);
+      return channel.opened();
     },
     write: async (secret): Promise<CredentialStoreWrite> => {
       if (secretInput === undefined || !secretInput.writable) {
         return { kind: 'unwritable', message: writerStopped };
       }
       secretInput.end(secret);
-      return writtenOf(await nextLine()) ?? { kind: 'unwritable', message: writerStopped };
+      return writtenOf(await channel.answer()) ?? { kind: 'unwritable', message: writerStopped };
     },
     close: async () => {
       if (secretInput !== undefined && secretInput.writable) secretInput.end();
-      const released =
-        exited === undefined ? ({ kind: 'released' } as const) : await writerLockRelease(nextLine);
+      const released = await channel.lockRelease();
       await exited;
       return released;
     },
@@ -560,11 +587,11 @@ export const accountRemoteStore = (
   let requests: Writable | undefined;
   let secretInput: Writable | undefined;
   let exited: Promise<void> | undefined;
-  let nextLine: () => Promise<string | undefined> = () => Promise.resolve(undefined);
+  let channel = unopenedChannel;
   const ask = async <T>(request: NotPromise<T>): Promise<string | undefined> => {
     if (requests === undefined || !requests.writable) return undefined;
     requests.write(`${JSON.stringify(request)}\n`);
-    return nextLine();
+    return channel.answer();
   };
   return {
     open: async (): Promise<CredentialStoreOpen> => {
@@ -576,9 +603,8 @@ export const accountRemoteStore = (
         started.once('close', () => resolve());
         started.once('error', () => resolve());
       });
-      if (started.stdout === null) return { kind: 'unsafe', message: writerStopped };
-      nextLine = lineReader(started.stdout);
-      return openedOf(await nextLine()) ?? { kind: 'unsafe', message: writerStopped };
+      channel = writerChannel(started.stdout);
+      return channel.opened();
     },
     write: async (secret): Promise<CredentialStoreWrite> => {
       if (secretInput === undefined || !secretInput.writable) {
@@ -589,7 +615,7 @@ export const accountRemoteStore = (
       }
       requests.write(`${JSON.stringify({ op: 'write' })}\n`);
       secretInput.end(secret);
-      return writtenOf(await nextLine()) ?? { kind: 'unwritable', message: writerStopped };
+      return writtenOf(await channel.answer()) ?? { kind: 'unwritable', message: writerStopped };
     },
     currentCredential: async () =>
       currentOf(await ask({ op: 'current' })) ?? {
@@ -606,8 +632,7 @@ export const accountRemoteStore = (
     close: async () => {
       if (secretInput !== undefined && secretInput.writable) secretInput.end();
       if (requests !== undefined && requests.writable) requests.end();
-      const released =
-        exited === undefined ? ({ kind: 'released' } as const) : await writerLockRelease(nextLine);
+      const released = await channel.lockRelease();
       await exited;
       return released;
     },

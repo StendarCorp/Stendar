@@ -31,6 +31,7 @@ export type StateProbe =
   | { readonly kind: 'empty'; readonly empty: EmptyState }
   | { readonly kind: 'tied'; readonly tied: TiedState }
   | { readonly kind: 'untied'; readonly message: string }
+  | { readonly kind: 'tie-unreadable'; readonly message: string }
   | { readonly kind: 'unreadable'; readonly message: string };
 
 const setupStopped = 'Setup stopped before it started the daemon.';
@@ -85,7 +86,7 @@ export const setupReleaseRecordNames = (
 ): boolean => path.resolve(record.stateDirectory) === path.resolve(stateDirectory);
 
 const unreadableTieRecord = (record: string, stateDirectory: string): StateProbe => ({
-  kind: 'untied',
+  kind: 'tie-unreadable',
   message: `${record} could not be read, so Setup cannot tell whether it ties Stendar's database in ${stateDirectory} to this install. Repair or remove that file, or move ${stateDirectory} aside, then run setup again.`,
 });
 
@@ -142,6 +143,7 @@ export const unownedStateRefusal = (probed: StateProbe): StateRefusal | undefine
         message: `${probed.message} ${setupStopped}`,
       };
     case 'untied':
+    case 'tie-unreadable':
       return { code: integrationExitCodes.rejection, message: `${probed.message} ${setupStopped}` };
     case 'tied':
     case 'empty':

@@ -52,13 +52,13 @@ import {
   daemonStartLockRefuses,
 } from './child-env.js';
 import {
-  errnoCodeOf,
   hostFactsOf,
   windowsMountRefusal,
   type HostFacts,
   type MountRefusal,
 } from './host-platform.js';
 import { installationPathsDetail } from './endpoints.js';
+import { errnoCodeOf } from './errno.js';
 import { isValidHumanId } from './enrolled-human.js';
 import { lockFailureDetail, unreleasedLockAdvice, type LockRelease } from './process-lock.js';
 import type { UnlockPassphraseRead } from './unlock-passphrase.js';

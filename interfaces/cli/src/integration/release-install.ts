@@ -47,7 +47,8 @@ import {
 import { reportResult } from './curated-support.js';
 import { probeSocket } from './daemon-launch.js';
 import { integrationExitCodes, type IntegrationRuntime } from './execute.js';
-import { errnoCodeOf, hostFactsOf, isMissingFile, resolvedLocation } from './host-platform.js';
+import { errnoCodeOf } from './errno.js';
+import { hostFactsOf, isMissingFile, resolvedLocation } from './host-platform.js';
 import {
   damagedLockRepair,
   HeldProcessLock,
@@ -257,8 +258,8 @@ const socketOccupant = async (socketPath: string): Promise<DaemonOccupant | unde
     ? { reason: 'socket-in-use', path: socketPath }
     : undefined;
 
-export type RetakenStartLock =
-  | { readonly kind: 'held' }
+export type StateSetAside =
+  | { readonly kind: 'moved' }
   | { readonly kind: 'occupied'; readonly occupant: DaemonOccupant };
 
 const untakenStartLock = (
@@ -278,7 +279,7 @@ export class ReleaseChange {
   readonly #lock: HeldProcessLock;
   readonly #layout: ReleaseLayout;
   readonly #made: ReadonlySet<string>;
-  readonly #stateDirectory: string;
+  readonly #daemon: DaemonScope;
   readonly #retaken: HeldProcessLock[] = [];
   #open = true;
 
@@ -286,12 +287,12 @@ export class ReleaseChange {
     readonly lock: HeldProcessLock;
     readonly layout: ReleaseLayout;
     readonly made: ReadonlySet<string>;
-    readonly stateDirectory: string;
+    readonly daemon: DaemonScope;
   }) {
     this.#lock = input.lock;
     this.#layout = input.layout;
     this.#made = input.made;
-    this.#stateDirectory = input.stateDirectory;
+    this.#daemon = input.daemon;
   }
 
   static async whileDaemonQuiet<T>(
@@ -333,7 +334,7 @@ export class ReleaseChange {
       lock: input.lock,
       layout: input.layout,
       made: new Set(madeDirectories),
-      stateDirectory: daemon.stateDirectory,
+      daemon,
     });
     try {
       const occupant =
@@ -356,17 +357,28 @@ export class ReleaseChange {
     }
   }
 
-  async retakeStartLock(): Promise<RetakenStartLock> {
+  async moveStateAside(
+    move: { readonly from: string; readonly to: string },
+    onMoved: () => void,
+  ): Promise<StateSetAside> {
     this.requireOpen();
-    const attempt = await attemptComposedDaemonStartLock(this.#stateDirectory);
+    const { stateDirectory, socketPath } = this.#daemon;
+    if (path.resolve(move.from) !== path.resolve(stateDirectory)) {
+      throw new TypeError(`${move.from} is not the state directory ${stateDirectory}`);
+    }
+    renameSync(move.from, move.to);
+    onMoved();
+    rmSync(composedDaemonStartLockPath(move.to), { force: true });
+    const attempt = await attemptComposedDaemonStartLock(stateDirectory);
     if (attempt.kind !== 'held') {
       return {
         kind: 'occupied',
-        occupant: untakenStartLock(attempt, composedDaemonStartLockPath(this.#stateDirectory)),
+        occupant: untakenStartLock(attempt, composedDaemonStartLockPath(stateDirectory)),
       };
     }
     this.#retaken.push(attempt.lock);
-    return { kind: 'held' };
+    const occupant = recordedOccupant(this.#daemon) ?? (await socketOccupant(socketPath));
+    return occupant === undefined ? { kind: 'moved' } : { kind: 'occupied', occupant };
   }
 
   madeHere(directory: string): boolean {
@@ -871,6 +883,7 @@ type SetAsideRefusal = {
   readonly kind: 'refused';
   readonly refusal: InstallRefusal;
   readonly message: string;
+  readonly setAside?: readonly SetAsideMove[];
 };
 
 type SetAsideOutcome =
@@ -902,21 +915,62 @@ const setAsideHazard = (input: {
   };
 };
 
-const moveAside = (
+const movedBack = (runtime: IntegrationRuntime, done: readonly SetAsideMove[]): void => {
+  for (const { directory, from, to } of [...done].reverse()) {
+    try {
+      renameSync(to, from);
+      runtime.stderr.write(`Moved the old ${directory} back from ${to} to ${from}.\n`);
+    } catch (cause) {
+      runtime.stderr.write(
+        `Stendar could not move the old ${directory} back from ${to} to ${from} (${errnoCodeOf(cause) ?? 'an error with no code'}). Move it back yourself before you run stendar install again.\n`,
+      );
+    }
+  }
+};
+
+const moveAside = async (
   runtime: IntegrationRuntime,
   change: ReleaseChange,
   present: readonly { readonly directory: SetAsideMove['directory']; readonly from: string }[],
-): SetAsideOutcome => {
+): Promise<SetAsideOutcome> => {
   change.requireOpen();
   const moves = present.map((entry) => ({ ...entry, to: freeSibling(entry.from) }));
   const stateLast = [
     ...moves.filter(({ directory }) => directory !== 'state'),
     ...moves.filter(({ directory }) => directory === 'state'),
   ];
-  for (const { directory, from, to } of stateLast) {
-    renameSync(from, to);
-    if (directory === 'state') rmSync(composedDaemonStartLockPath(to), { force: true });
-    runtime.stderr.write(`Moved the old ${directory} from ${from} to ${to}.\n`);
+  const done: SetAsideMove[] = [];
+  const reportMove = (move: SetAsideMove): void => {
+    done.push(move);
+    runtime.stderr.write(`Moved the old ${move.directory} from ${move.from} to ${move.to}.\n`);
+  };
+  try {
+    for (const move of stateLast) {
+      if (move.directory !== 'state') {
+        renameSync(move.from, move.to);
+        reportMove(move);
+        continue;
+      }
+      const moved = await change.moveStateAside(move, () => {
+        reportMove(move);
+      });
+      if (moved.kind === 'occupied') {
+        return {
+          kind: 'refused',
+          refusal: reportedOccupant(moved.occupant),
+          message: occupiedMessage(moved.occupant, {
+            state: move.from,
+            again: 'stendar install --set-aside-old-data',
+            nothing: 'moved the old data aside but changed no program file',
+            advice: ownAccountAdvice,
+          }),
+          setAside: [...done],
+        };
+      }
+    }
+  } catch (cause) {
+    if (!done.some(({ directory }) => directory === 'state')) movedBack(runtime, done);
+    throw cause;
   }
   return { kind: 'moved', moves };
 };
@@ -1125,22 +1179,8 @@ const installUnderLock = async (
         ? plannedSetAside({ runtime, change, layout, source, installation })
         : { kind: 'present' as const, present: [] };
       if (moving.kind === 'refused') return moving;
-      const moved = moveAside(runtime, change, moving.present);
-      if (moving.present.some(({ directory }) => directory === 'state')) {
-        const retaken = await change.retakeStartLock();
-        if (retaken.kind === 'occupied') {
-          return {
-            kind: 'refused',
-            refusal: reportedOccupant(retaken.occupant),
-            message: occupiedMessage(retaken.occupant, {
-              state: installation.stateDirectory,
-              again: 'stendar install --set-aside-old-data',
-              nothing: 'moved the old data aside but changed no program file',
-              advice: ownAccountAdvice,
-            }),
-          };
-        }
-      }
+      const moved = await moveAside(runtime, change, moving.present);
+      if (moved.kind === 'refused') return moved;
       mkdirSync(layout.releases, { recursive: true, mode: 0o755 });
       placeRelease(change, source.root, target);
       replaceWithLink(change, layout.current, path.join('releases', version));
@@ -1166,7 +1206,15 @@ const installUnderLock = async (
   }
   const setAside = changed.value;
   if (setAside.kind === 'refused') {
-    refuse(runtime, { kind: 'install-refused', ...setAside.refusal }, setAside.message);
+    refuse(
+      runtime,
+      {
+        kind: 'install-refused',
+        ...setAside.refusal,
+        ...(setAside.setAside === undefined ? {} : { setAside: setAside.setAside }),
+      },
+      setAside.message,
+    );
     return;
   }
   const { moves } = setAside;

@@ -1726,7 +1726,7 @@ const profileStateDirectory = (input: {
     stateDirectory: input.current,
     configDirectory: input.configDirectory,
   });
-  if (current.kind === 'unreadable' || current.kind === 'untied') {
+  if (current.kind !== 'empty' && current.kind !== 'tied') {
     return { kind: 'refused', message: current.message };
   }
   if (current.kind === 'tied') return { kind: 'existing', tied: current.tied };
@@ -1738,7 +1738,7 @@ const profileStateDirectory = (input: {
     stateDirectory: agentDirectory,
     configDirectory: input.configDirectory,
   });
-  if (agent.kind === 'unreadable' || agent.kind === 'untied') {
+  if (agent.kind !== 'empty' && agent.kind !== 'tied') {
     return { kind: 'refused', message: agent.message };
   }
   if (agent.kind === 'tied') return { kind: 'existing', tied: agent.tied };

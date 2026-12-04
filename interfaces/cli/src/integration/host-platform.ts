@@ -8,6 +8,7 @@ import {
   readProcessStartTime,
   type DaemonRunHost,
 } from '@stendar/client-protocol/installation';
+import { errnoCodeOf } from './errno.js';
 
 export interface WindowsLookupInput {
   readonly env: NodeJS.ProcessEnv;
@@ -130,11 +131,6 @@ export const keepAliveSupport = async (input: {
   const mountTable = readMountTable(input.host);
   return mountTable === undefined ? { kind: 'unknown' } : supportFrom({ ...input, mountTable });
 };
-
-export const errnoCodeOf = (cause: unknown): string | undefined =>
-  cause instanceof Error && 'code' in cause && typeof cause.code === 'string'
-    ? cause.code
-    : undefined;
 
 export const isMissingFile = (cause: unknown): boolean => errnoCodeOf(cause) === 'ENOENT';
 
