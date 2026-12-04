@@ -24,7 +24,7 @@ import {
   type RelayCommand,
   type RelayRuntime,
 } from '../src/integration/curated-relay.js';
-import type { CuratedConnection } from '../src/integration/curated-support.js';
+import type { CuratedBinder, CuratedConnection } from '../src/integration/curated-support.js';
 import type { PageFileRead } from '../src/integration/phone-page-check.js';
 import type { ExpectedPhonePage } from '../src/integration/release-stamp.js';
 import { failureEnvelope } from './failure-envelope.js';
@@ -967,11 +967,12 @@ const parsed = (argv: readonly string[]) => {
   const commands: { readonly command: RelayCommand; readonly secretFd?: number | undefined }[] = [];
   const program = new Command();
   program.exitOverride();
-  registerRelayCommands(program, (command, prepare) => {
+  const bind: CuratedBinder<RelayCommand> = (command, prepare) => {
     command.action((...args: unknown[]) => {
       commands.push(prepare(...args));
     });
-  });
+  };
+  registerRelayCommands(program, bind, bind);
   return { program, commands, parse: () => program.parseAsync([...argv], { from: 'user' }) };
 };
 

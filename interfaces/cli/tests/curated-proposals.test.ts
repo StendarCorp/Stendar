@@ -123,7 +123,7 @@ const capture = (observe?: (written: string) => void) => {
 
 const approvalPrompt = 'Approve this proposal? Type yes to continue: ';
 const approveAtTerminalOnly =
-  '--approve reads the login passphrase and the approval at a terminal, so it cannot run with --automation or --secret-fd.\n';
+  '--approve reads the login passphrase and the approval at a terminal, so it refuses a passphrase from --secret-fd or a pipe.\n';
 const nextPagePrompt = 'Press Enter to see more of the proposal, or type no to stop: ';
 
 class RawCapableTerminal extends PassThrough {

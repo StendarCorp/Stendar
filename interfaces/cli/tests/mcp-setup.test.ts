@@ -47,7 +47,10 @@ import {
   secretFor,
   type FakeDaemon,
 } from './mcp-fake-daemon.js';
-import { agentClientDefaultScopes } from '../src/integration/agent-credential-issuance.js';
+import {
+  agentClientDefaultScopes,
+  agentClientScopes,
+} from '../src/integration/agent-credential-issuance.js';
 import {
   registerMcpCommands,
   runMcpSetupCommand,
@@ -945,13 +948,18 @@ describe('stendar mcp setup options', () => {
     expect(command?.scopes).toEqual(['actions:read', 'exchange:plan']);
   });
 
-  it('rejects a --scope outside the default set, so options only narrow the scopes', async () => {
+  it('rejects a --scope outside the agent client scopes, so options only narrow the scopes', async () => {
     const { command, error } = await parse(['codex', '--scope', 'exchange:plan', 'audit:export']);
 
     expect(command).toBeUndefined();
-    expect(error).toBe(
-      `--scope must name scopes from the default set: ${agentClientDefaultScopes.join(', ')}.`,
-    );
+    expect(error).toBe(`--scope must name scopes from this set: ${agentClientScopes.join(', ')}.`);
+  });
+
+  it('leaves messaging:read out by default outside the agent computer profile and grants it when --scope names it', async () => {
+    expect((await parse(['codex'])).command?.scopes).not.toContain('messaging:read');
+    expect(
+      (await parse(['codex', '--scope', 'messaging:read', 'actions:read'])).command?.scopes,
+    ).toEqual(['actions:read', 'messaging:read']);
   });
 
   it('shortens the lifetime with --expires-in and rejects a lifetime beyond 90 days or a malformed one', async () => {
@@ -1871,9 +1879,31 @@ describe("stendar mcp setup on the agent's own computer profile", () => {
 
     expect(setup.exitCode, setup.stderr).toBe(0);
     expect(issued).toEqual(
-      agentClientDefaultScopes.filter((scope) => scope !== 'actions:approve-on-card'),
+      agentClientScopes.filter((scope) => scope !== 'actions:approve-on-card'),
     );
     expect(setup.stderr).toContain('a card answer from it decides nothing');
+  });
+
+  it('grants messaging:read by default, so the agent can read relay and phone status with --credential', async () => {
+    const { command } = await parseOnAgentComputer(['codex']);
+    expect(command?.scopes).toContain('messaging:read');
+  });
+
+  it('keeps a narrowed --scope in the setup advice it prints, so following it never grants messaging:read', async () => {
+    const narrowed = agentClientDefaultScopes.filter(
+      (scope) => scope !== 'actions:approve-on-card',
+    );
+    const { command } = await parseOnAgentComputer(['codex', '--scope', ...narrowed]);
+    if (command === undefined) throw new Error('no command was prepared');
+    const setup = await setUp({ ...command, credentialFile: commandFor('codex').credentialFile });
+    const advised = [...setup.stderr.matchAll(/[Rr]un stendar mcp setup (.+?) again/gu)].map(
+      (match) => adviceWords(match[1]),
+    );
+
+    expect(advised).not.toEqual([]);
+    for (const words of advised) {
+      expect((await parseOnAgentComputer(words)).command?.scopes).toEqual(narrowed);
+    }
   });
 
   it.each([[['--watched']], [['--scope', 'actions:approve-on-card']]])(

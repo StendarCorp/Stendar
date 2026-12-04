@@ -29,6 +29,7 @@ import {
   type ProtocolErrorCode,
 } from '@stendar/client-protocol';
 import type { IntegrationRuntime } from '../src/integration/execute.js';
+import type { CuratedBinder } from '../src/integration/curated-support.js';
 import { failureEnvelope } from './failure-envelope.js';
 import {
   checkWith,
@@ -1627,13 +1628,14 @@ describe('stendar messaging command registration', () => {
     const program = new Command();
     program.exitOverride();
     const prepared: { command?: MessagingCommand; secretFd?: number | undefined } = {};
-    registerMessagingCommands(program, (command, prepare) => {
+    const bind: CuratedBinder<MessagingCommand> = (command, prepare) => {
       command.action((...args: unknown[]) => {
         const result = prepare(...args);
         prepared.command = result.command;
         prepared.secretFd = result.secretFd;
       });
-    });
+    };
+    registerMessagingCommands(program, bind, bind);
     await program.parseAsync([...argv], { from: 'user' });
     return prepared;
   };

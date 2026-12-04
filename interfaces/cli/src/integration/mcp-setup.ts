@@ -51,6 +51,7 @@ import {
 } from './curated-support.js';
 import {
   agentClientDefaultScopes,
+  agentClientScopes,
   failure,
   issuedExitCode,
   requestedLifetime,
@@ -276,8 +277,6 @@ export const registerMcpCommands = (
       if (name === undefined) {
         throw new Error('--name must be 1 to 64 lowercase letters, digits, and hyphens.');
       }
-      const scopes = requestedScopes(source.scope);
-      const scopesRequested = source.scope !== undefined;
       const lifetimeMilliseconds = requestedLifetime(source.expiresIn);
       const systemInstallation = facts.systemInstallation ?? systemInstallationPresent;
       const system = facts.platform === 'linux' && systemInstallation();
@@ -303,6 +302,12 @@ export const registerMcpCommands = (
             : unreadableProfileRecordText(layout.path),
         );
       }
+      const scopes = requestedScopes(
+        source.scope,
+        profileDefaultScopes(layout.profile),
+        agentClientScopes,
+      );
+      const scopesRequested = source.scope !== undefined;
       const attendance = requestedAttendance(layout.profile, source, scopes, scopesRequested);
       return {
         command: {
@@ -529,6 +534,9 @@ const attendanceFlag = (command: ResolvedMcpSetupCommand): string | undefined =>
   return command.target.kind === 'own-account' ? undefined : '--watched';
 };
 
+const profileDefaultScopes = (profile: InstallationProfile): readonly string[] =>
+  profile === 'agent-computer' ? agentClientScopes : agentClientDefaultScopes;
+
 export const mcpClientDefaultScopes = (attendance: McpClientAttendance): readonly string[] =>
   attendance === 'watched'
     ? agentClientDefaultScopes
@@ -557,7 +565,8 @@ const setupCommand = (command: ResolvedMcpSetupCommand): string => {
       : ['--expires-in', durationText(command.lifetimeMilliseconds)]),
     ...(attendance === undefined ? [] : [attendance]),
     ...(command.ssh === undefined ? [] : ['--ssh', `${command.ssh.user}@${command.ssh.host}`]),
-    ...(mcpClientDefaultScopes(command.attendance).every((scope) => command.scopes.includes(scope))
+    ...(!command.scopesRequested &&
+    mcpClientDefaultScopes(command.attendance).every((scope) => command.scopes.includes(scope))
       ? []
       : ['--scope', ...command.scopes]),
   ]);

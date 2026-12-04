@@ -2167,7 +2167,7 @@ describe('client protocol integration commands', () => {
         stdin: secretStdin('human-passphrase\n'),
       });
       expect(approving.code).toBe(2);
-      expect(approving.err).toContain('cannot run with --automation or --secret-fd');
+      expect(approving.err).toContain('refuses a passphrase from --secret-fd or a pipe');
       expect(invoked.slice(before).filter((id) => id.startsWith('authority.'))).toEqual([]);
     } finally {
       await listener.close();
