@@ -802,17 +802,6 @@ const latestEventForScope = (
   return row === undefined ? null : eventFromRow(row);
 };
 
-const stoppedSince = (
-  context: TransactionContext,
-  access: EmergencyPersistenceAccess,
-  resumed: EmergencyResumeEvent,
-): boolean =>
-  access.queryRows(
-    context,
-    `SELECT id FROM ${restrictionsTable} WHERE scope_key = ? AND event = 'stop' AND sequence > ? LIMIT 1`,
-    [resumed.scopeKey, resumed.sequence],
-  ).length > 0;
-
 export const resumeScope = (
   context: TransactionContext,
   input: {
@@ -839,6 +828,7 @@ export const resumeScope = (
   if (grant === undefined) return { kind: 'forbidden' };
   const scopeKey = emergencyScopeKey(scope);
   const intentDigest = canonicalJsonSha256({ scopeKey, event: 'resume' });
+  const stoppedNow = latestEventForScope(context, access, scopeKey)?.event === 'stop';
   const existing = lookupResumeEvent(context, {
     access,
     principal,
@@ -848,11 +838,11 @@ export const resumeScope = (
   if (existing !== null) {
     return existing.idempotency.intentDigest === intentDigest &&
       existing.idempotency.operationContractDigest === idempotency.operationContractDigest &&
-      !stoppedSince(context, access, existing)
+      !stoppedNow
       ? { kind: 'resumed', restriction: existing }
       : { kind: 'idempotency_conflict' };
   }
-  if (latestEventForScope(context, access, scopeKey)?.event !== 'stop') {
+  if (!stoppedNow) {
     return { kind: 'not_stopped' };
   }
   const restriction: EmergencyResumeEvent = {
