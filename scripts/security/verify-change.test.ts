@@ -104,6 +104,7 @@ function repository() {
     typecheckRunner: typecheckRunner(),
     typeAwareLintRunner: typeAwareLintRunner(),
     advisedCommandsRunner: advisedCommandsRunner(),
+    logErrorNamesRunner: logErrorNamesRunner(),
   };
 }
 
@@ -211,6 +212,10 @@ function advisedCommandsRunner(options: StepOptions = {}) {
   return stepRunner({ ...options, log: 'advised-commands.log' });
 }
 
+function logErrorNamesRunner(options: StepOptions = {}) {
+  return stepRunner({ ...options, log: 'log-error-names.log' });
+}
+
 function recordingStep(calls: string[], name: string) {
   return () => {
     calls.push(name);
@@ -260,6 +265,7 @@ const fixtureRootPackage = (fields: Record<string, unknown> = {}) =>
       lint: 'oxlint --quiet',
       'lint:types': 'oxlint --type-aware --quiet',
       'check:advised-commands': 'true',
+      'check:log-error-names': 'true',
       'typecheck:repository': 'tsc --noEmit -p tsconfig.json',
     },
     ...fields,
@@ -580,6 +586,19 @@ describe('change verification binds decisions to a clean committed comparison', 
     expect(runs).toBe(0);
     expect(advised.calls.map(({ cwd }) => cwd)).toEqual([repo.cwd]);
     expect(JSON.parse(readFileSync(evidencePath(result.evidence.summary), 'utf8'))).toEqual(result);
+  });
+
+  it('fails a change whose generated daemon log error names drifted from their producers', () => {
+    const repo = repository();
+    repo.write('control/src/resources/log-error-tags.generated.ts');
+    const result = verifyChange({
+      ...repo,
+      head: repo.commit(),
+      logErrorNamesRunner: logErrorNamesRunner({ status: 1 }),
+    });
+
+    expect(result).toMatchObject({ status: 'failed', reason: 'log-error-names-failed' });
+    expect(result.evidence.logErrorNames).toMatch(/log-error-names\.log$/u);
   });
 
   it('fails a plain documentation change whose advised commands do not parse', () => {
