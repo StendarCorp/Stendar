@@ -1,11 +1,17 @@
 #!/usr/bin/env node
+import * as dns from 'node:dns';
 import { existsSync, realpathSync } from 'node:fs';
-import { constants } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { getSystemErrorMap } from 'node:util';
 import { Effect } from 'effect';
 import { LegacyStateLayout, SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
-import { logErrorTag, UNCLASSIFIED_LOG_ERROR, type LogErrorTag } from '@stendar/control/resources';
+import {
+  LOG_ERROR_CODES,
+  logErrorTag,
+  UNCLASSIFIED_LOG_ERROR,
+  type LogErrorTag,
+} from '@stendar/control/resources';
 import { runUntilTermination } from '@stendar/control/resources/termination';
 import type { Logger as RuntimeLogger } from '@stendar/core/logger';
 import type { ClockReadings } from '../adapters/trusted-clock.js';
@@ -60,8 +66,10 @@ const failureText = (cause: unknown): string => {
 };
 
 const maximumReportedCauses = 8;
-const systemErrorCodes: ReadonlySet<string> = new Set(Object.keys(constants.errno));
-const NAME_RESOLUTION_ERROR_CODES = ['EAI_AGAIN', 'EAI_NODATA', 'EAI_NONAME'] as const;
+const systemErrorCodes = (): readonly string[] =>
+  [...getSystemErrorMap().values()].map(([name]) => name);
+const resolverErrorCodes = (): readonly string[] =>
+  Object.values(dns).filter((value): value is string => typeof value === 'string');
 const MODULE_LOAD_ERROR_CODES = [
   'ERR_DLOPEN_FAILED',
   'ERR_INTERNAL_ASSERTION',
@@ -75,26 +83,11 @@ const MODULE_LOAD_ERROR_CODES = [
   'ERR_UNKNOWN_FILE_EXTENSION',
   'ERR_UNSUPPORTED_DIR_IMPORT',
 ] as const;
-const SQLITE_RESULT_CODES = [
-  'SQLITE_AUTH',
-  'SQLITE_BUSY',
-  'SQLITE_CANTOPEN',
-  'SQLITE_CONSTRAINT',
-  'SQLITE_CORRUPT',
-  'SQLITE_ERROR',
-  'SQLITE_FULL',
-  'SQLITE_IOERR',
-  'SQLITE_LOCKED',
-  'SQLITE_MISUSE',
-  'SQLITE_NOMEM',
-  'SQLITE_NOTADB',
-  'SQLITE_PERM',
-  'SQLITE_READONLY',
-] as const;
-const startupErrorCodes: ReadonlySet<string> = new Set([
-  ...NAME_RESOLUTION_ERROR_CODES,
+const reportedErrorCodes: ReadonlySet<string> = new Set([
+  ...systemErrorCodes(),
+  ...resolverErrorCodes(),
   ...MODULE_LOAD_ERROR_CODES,
-  ...SQLITE_RESULT_CODES,
+  ...LOG_ERROR_CODES,
 ]);
 const stackHeaderName = /^[A-Za-z_$][\w$]*/u;
 const stackFrame = /^ {4}at \S/u;
@@ -102,7 +95,7 @@ const stackFrame = /^ {4}at \S/u;
 const reportedErrorCode = (error: Error): string | undefined => {
   const code = 'code' in error ? error.code : undefined;
   if (typeof code !== 'string') return undefined;
-  return systemErrorCodes.has(code) || startupErrorCodes.has(code) ? code : undefined;
+  return reportedErrorCodes.has(code) ? code : undefined;
 };
 
 const classifiedErrors = (
