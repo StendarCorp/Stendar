@@ -333,6 +333,7 @@ const freshChallengeFailures = new Set<RecoveryRejectionReason | SessionTransiti
   'released',
   'binding',
   'challenge-limit',
+  'challenge-capacity',
 ]);
 
 const signatureBytes = (value: string | undefined): Uint8Array | undefined => {

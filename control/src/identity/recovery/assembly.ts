@@ -154,6 +154,7 @@ export type RecoveryRejectionReason =
   | 'attempt-binding'
   | 'stale-version'
   | 'challenge-limit'
+  | 'challenge-capacity'
   | 'missing'
   | 'dependency-failure';
 
@@ -1351,6 +1352,7 @@ export const createRecoveryCodeOwner = (input: {
             case 'malformed':
             case 'clock-uncertain':
             case 'challenge-limit':
+            case 'challenge-capacity':
             case 'inactive-human':
             case 'released':
             case 'operation':

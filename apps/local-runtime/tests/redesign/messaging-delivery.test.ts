@@ -359,8 +359,8 @@ const withDelivery = <A>(
         }),
         sessions: {
           resource: financial.resource,
-          consumeDecisionChallenge: () => {
-            throw new Error('delivery never consumes a challenge');
+          spendDecisionChallenge: () => {
+            throw new Error('delivery never settles a challenge');
           },
         },
         runtimeInstanceId: runtime,

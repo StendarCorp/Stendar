@@ -558,6 +558,8 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
             .strict(),
           z.object({ kind: z.literal('unknown') }).strict(),
           z.object({ kind: z.literal('authentication_required') }).strict(),
+          z.object({ kind: z.literal('challenge_limit') }).strict(),
+          z.object({ kind: z.literal('challenge_capacity') }).strict(),
           z.object({ kind: z.literal('clock_uncertain') }).strict(),
           z
             .object({
@@ -566,6 +568,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
                 'requester_withdrawn',
                 'already_decided',
                 'assignment_stale',
+                'material_changed',
               ]),
               request: contract.view,
             })

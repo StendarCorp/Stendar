@@ -435,8 +435,8 @@ const commitTapBeforeNextTick = (
       clearButtons: () => Effect.die(new Error('a poll commit never clears buttons')),
       sessions: {
         resource,
-        consumeDecisionChallenge: () => {
-          throw new Error('a tap never consumes a decision challenge');
+        spendDecisionChallenge: () => {
+          throw new Error('a tap never settles a decision challenge');
         },
       },
       runtimeInstanceId,

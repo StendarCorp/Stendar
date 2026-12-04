@@ -13,8 +13,7 @@ import { generatedIdCheck, sqlList } from '../../contracts/persistence-checks.js
 import { readHumanAuthority } from '../../identity/assembly.js';
 import { humanId, type HumanId } from '../../identity/index.js';
 import {
-  SessionTransitionError,
-  type HumanSession,
+  decisionChallengeMaterialCanonical,
   type HumanSessionService,
   type SessionProof,
 } from '../../identity/sessions/assembly.js';
@@ -33,7 +32,6 @@ import {
 import {
   decisionBeginRejection,
   decisionChallengeRejection,
-  sessionSignedChallenge,
   type DecisionBeginRejection,
   type DecisionChallengeRejection,
 } from '../decisions/assembly.js';
@@ -843,50 +841,36 @@ export const beginProposalChallenge = (input: {
     } satisfies ProposalChallengeBeginResult;
   });
 
-export type ProposalChallengeVerification =
-  | { readonly kind: 'verified' }
+export type ProposalChallengeSettlement =
+  | { readonly kind: 'settled'; readonly materialCanonical: string }
   | { readonly kind: DecisionChallengeRejection };
 
-export const verifyProposalDecisionChallenge = (
+export const settleProposalDecisionChallenge = (
   context: TransactionContext,
   input: {
-    readonly sessions: HumanSessionService;
-    readonly session: HumanSession;
+    readonly sessions: Pick<HumanSessionService, 'spendDecisionChallenge'>;
     readonly challengeId: string;
     readonly challenge: Uint8Array;
     readonly signature: Uint8Array;
-    readonly material: Readonly<Record<string, number>>;
     readonly humanId: HumanId;
   },
-): ProposalChallengeVerification => {
-  if (
-    !sessionSignedChallenge({
-      session: input.session,
-      challengeId: input.challengeId,
-      challenge: input.challenge,
-      material: input.material,
-      signature: input.signature,
-      operation: PROPOSAL_DECISION_DECIDE_OPERATION,
-    })
-  ) {
-    return { kind: 'challenge_expired' };
-  }
-  try {
-    input.sessions.consumeDecisionChallenge(context, {
-      challengeId: input.challengeId,
-      signature: input.signature,
-      operation: PROPOSAL_DECISION_DECIDE_OPERATION,
-      materialVersions: input.material,
-      humanId: input.humanId,
-    });
-  } catch (error) {
-    if (error instanceof SessionTransitionError) {
-      return { kind: decisionChallengeRejection(error.reason) };
-    }
-    throw error;
-  }
-  return { kind: 'verified' };
+): ProposalChallengeSettlement => {
+  const spent = input.sessions.spendDecisionChallenge(context, {
+    challengeId: input.challengeId,
+    challenge: input.challenge,
+    signature: input.signature,
+    operation: PROPOSAL_DECISION_DECIDE_OPERATION,
+    humanId: input.humanId,
+  });
+  return spent.kind === 'spent'
+    ? { kind: 'settled', materialCanonical: spent.materialCanonical }
+    : { kind: decisionChallengeRejection(spent.reason) };
 };
+
+export const proposalChallengeHeldMaterial = (
+  settlement: Extract<ProposalChallengeSettlement, { readonly kind: 'settled' }>,
+  material: Readonly<Record<string, number>>,
+): boolean => settlement.materialCanonical === decisionChallengeMaterialCanonical(material);
 
 export const PROPOSAL_ASSIGNMENT_LIST_MAXIMUM_LIMIT = 100;
 

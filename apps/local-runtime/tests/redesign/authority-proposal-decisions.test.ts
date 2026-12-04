@@ -16,7 +16,7 @@ import {
   beginProposalChallenge,
   readProposalDecision,
   recordProposalDecision,
-  verifyProposalDecisionChallenge,
+  settleProposalDecisionChallenge,
   type ProposalPersistenceAccess,
 } from '@stendar/control/authority/proposals/assembly';
 import {
@@ -262,23 +262,22 @@ const signedUnder = (
     harness.privateKey,
   );
 
-const verify = (
+const settle = (
   harness: Harness,
   begun: { readonly challengeId: string; readonly challenge: Uint8Array },
   signature: Uint8Array,
-) =>
+): Promise<string> =>
   Effect.runPromise(
     harness.sessions.resource.write((context) =>
-      Effect.sync(() =>
-        verifyProposalDecisionChallenge(context, {
-          sessions: harness.sessions,
-          session: harness.session,
-          challengeId: begun.challengeId,
-          challenge: begun.challenge,
-          signature,
-          material: challengeMaterial,
-          humanId: harness.session.humanId,
-        }),
+      Effect.sync(
+        () =>
+          settleProposalDecisionChallenge(context, {
+            sessions: harness.sessions,
+            challengeId: begun.challengeId,
+            challenge: begun.challenge,
+            signature,
+            humanId: harness.session.humanId,
+          }).kind,
       ),
     ),
   );
@@ -692,7 +691,7 @@ describe('proposal decision challenges', () => {
     expect(begun.challenge.byteLength).toBe(32);
   });
 
-  it('report authentication required when the session proof does not cover the proposal challenge payload', async () => {
+  it('report material_changed when the session proof does not cover the proposal challenge payload', async () => {
     const result = await withHarness(async (harness) =>
       Effect.runPromise(
         beginProposalChallenge({
@@ -703,7 +702,7 @@ describe('proposal decision challenges', () => {
       ),
     );
 
-    expect(result).toEqual({ kind: 'authentication_required' });
+    expect(result).toEqual({ kind: 'material_changed' });
   });
 
   it('accept a proposal challenge signature only under the proposal decide operation', async () => {
@@ -725,8 +724,8 @@ describe('proposal decision challenges', () => {
         proposalUnderControlChange: check(proposalSignature, CONTROL_CHANGE_DECIDE_OPERATION),
         proposalUnderDefault: check(proposalSignature),
         controlChangeUnderDefault: check(controlChangeSignature),
-        controlChangeVerification: await verify(harness, begun, controlChangeSignature),
-        proposalVerification: await verify(harness, begun, proposalSignature),
+        controlChangeSettlement: await settle(harness, begun, controlChangeSignature),
+        proposalSettlement: await settle(harness, begun, proposalSignature),
       };
     });
 
@@ -735,25 +734,22 @@ describe('proposal decision challenges', () => {
       proposalUnderControlChange: false,
       proposalUnderDefault: false,
       controlChangeUnderDefault: true,
-      controlChangeVerification: { kind: 'challenge_expired' },
-      proposalVerification: { kind: 'verified' },
+      controlChangeSettlement: 'challenge_expired',
+      proposalSettlement: 'settled',
     });
   });
 
-  it('report a replayed proposal challenge as expired after its first verification commits', async () => {
+  it('report a replayed proposal challenge as expired after its first settlement commits', async () => {
     const result = await withHarness(async (harness) => {
       const begun = await begin(harness);
       const signature = signedUnder(harness, begun, PROPOSAL_DECISION_DECIDE_OPERATION);
       return {
-        first: await verify(harness, begun, signature),
-        replay: await verify(harness, begun, signature),
+        first: await settle(harness, begun, signature),
+        replay: await settle(harness, begun, signature),
       };
     });
 
-    expect(result).toEqual({
-      first: { kind: 'verified' },
-      replay: { kind: 'challenge_expired' },
-    });
+    expect(result).toEqual({ first: 'settled', replay: 'challenge_expired' });
   });
 
   it('report a stale assignment when the deciding human authority epoch moved after the challenge began', async () => {
@@ -766,9 +762,9 @@ describe('proposal decision challenges', () => {
           "UPDATE stendar_identity_humans SET authority_epoch = 2 WHERE id = 'human-1'",
         ),
       );
-      return verify(harness, begun, signature);
+      return settle(harness, begun, signature);
     });
 
-    expect(result).toEqual({ kind: 'assignment_stale' });
+    expect(result).toBe('assignment_stale');
   });
 });

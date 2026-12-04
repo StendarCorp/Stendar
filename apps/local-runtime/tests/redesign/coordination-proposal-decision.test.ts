@@ -39,8 +39,8 @@ import { makePlanStorage } from '@stendar/control/coordination/plan-storage';
 import { makeProposalAcceptance } from '@stendar/control/coordination/proposal-acceptance';
 import {
   makeProposalDecision,
-  type ProposalDecisionPrecondition,
   type ProposalDecisionPrograms,
+  type ProposalDecisionResult,
 } from '@stendar/control/coordination/proposal-decision';
 import { createIdentityOwner } from '@stendar/control/identity/assembly';
 import {
@@ -427,6 +427,8 @@ interface DecisionChoice {
   readonly expectedAssignmentVersion?: number;
   readonly pinPolicyRevision?: boolean;
   readonly approvalValidity?: ApprovalValidity | null;
+  readonly sessionId?: string;
+  readonly signature?: Uint8Array;
 }
 
 const decisionRequest = (
@@ -443,8 +445,9 @@ const decisionRequest = (
   outcome: choice.outcome ?? 'approved_once',
   pinPolicyRevision: choice.pinPolicyRevision ?? false,
   approvalValidity: choice.approvalValidity ?? null,
-  sessionId: harness.session.sessionId,
+  sessionId: choice.sessionId ?? harness.session.sessionId,
   ...signed,
+  ...(choice.signature === undefined ? {} : { signature: choice.signature }),
 });
 
 const decide = (
@@ -647,27 +650,82 @@ const openChallenges = async (harness: DecisionHarness): Promise<number> => {
   return ephemeral.challengeCount;
 };
 
-type RefusedPrecondition = Exclude<ProposalDecisionPrecondition['kind'], 'ready'>;
+type RefusedDecision = Exclude<ProposalDecisionResult['kind'], 'decided'>;
 
-interface PreconditionRefusal {
-  readonly refuse: (harness: DecisionHarness) => Promise<unknown>;
-  readonly choice: DecisionChoice;
+interface DecisionRefusal {
+  readonly refuse: (harness: DecisionHarness, action: ActionRow) => Promise<unknown>;
+  readonly choice: (harness: DecisionHarness) => DecisionChoice;
+  readonly spendsTheChallenge: boolean;
+  readonly holdsIt: string;
 }
 
-const preconditionRefusals: Readonly<Record<RefusedPrecondition, PreconditionRefusal>> = {
+const missingSession = `hse_${'ab'.repeat(16)}`;
+const nothing = () => Promise.resolve(undefined);
+
+const retireAssignment = (harness: DecisionHarness, action: ActionRow) =>
+  harness.financial.write((context) => {
+    invalidateProposalAssignments(context, {
+      access: harness.financial.access,
+      actionId: action.record.id,
+      recordedAt: iso(financialStart + 1_000),
+    });
+  });
+
+const decisionRefusals: Readonly<Record<RefusedDecision, DecisionRefusal>> = {
+  unknown: {
+    refuse: nothing,
+    choice: (harness) => ({ principal: harness.agent }),
+    spendsTheChallenge: false,
+    holdsIt: 'an agent credential never holds a human decision challenge',
+  },
+  forbidden: {
+    refuse: retireAssignment,
+    choice: () => ({}),
+    spendsTheChallenge: true,
+    holdsIt: '',
+  },
   action_stale: {
-    refuse: () => Promise.resolve(undefined),
-    choice: { expectedActionVersion: 2 },
+    refuse: withdrawAsCreator,
+    choice: () => ({}),
+    spendsTheChallenge: true,
+    holdsIt: '',
   },
   assignment_stale: {
-    refuse: () => Promise.resolve(undefined),
-    choice: { expectedAssignmentVersion: 2 },
+    refuse: nothing,
+    choice: () => ({ expectedAssignmentVersion: 2 }),
+    spendsTheChallenge: true,
+    holdsIt: '',
   },
-  emergency_stop: { refuse: stopAgentSelf, choice: {} },
+  authentication_required: {
+    refuse: nothing,
+    choice: () => ({ sessionId: missingSession }),
+    spendsTheChallenge: true,
+    holdsIt: '',
+  },
+  clock_uncertain: {
+    refuse: markTrustedTimeBehind,
+    choice: () => ({}),
+    spendsTheChallenge: true,
+    holdsIt: '',
+  },
+  emergency_stop: {
+    refuse: stopAgentSelf,
+    choice: () => ({}),
+    spendsTheChallenge: true,
+    holdsIt: '',
+  },
   policy_denied: {
     refuse: (harness) =>
       acceptPolicyDocument(harness, venueAccountRule('deny-venue-account', 'deny')),
-    choice: {},
+    choice: () => ({}),
+    spendsTheChallenge: true,
+    holdsIt: '',
+  },
+  challenge_expired: {
+    refuse: nothing,
+    choice: () => ({ signature: new Uint8Array(64) }),
+    spendsTheChallenge: false,
+    holdsIt: 'the caller did not prove it holds the challenge',
   },
 };
 
@@ -1302,19 +1360,40 @@ describe('proposal decision atomicity', () => {
 });
 
 describe('proposal decision challenge accounting', () => {
-  it.each(Object.entries(preconditionRefusals))(
+  it.each(Object.entries(decisionRefusals).filter(([, refusal]) => refusal.spendsTheChallenge))(
     'spends the decision challenge of a decision refused with %s, leaving no open challenge',
     async (kind, { refuse, choice }) => {
       await withDecisions(async (harness) => {
         const { action } = await routedProposal(harness);
         const signed = await challengeFor(harness, action);
-        await refuse(harness);
+        await refuse(harness, action);
 
-        const result = await decide(harness, action, signed, choice);
+        const result = await decide(harness, action, signed, choice(harness));
 
         expect(result.kind).toBe(kind);
         expect(await openChallenges(harness)).toBe(0);
-        await expectUndecided(harness, action);
+        expect(await decisionRows(harness)).toStrictEqual([]);
+      });
+    },
+  );
+
+  it.each(
+    Object.entries(decisionRefusals)
+      .filter(([, refusal]) => !refusal.spendsTheChallenge)
+      .map(([kind, refusal]) => ({ kind, ...refusal })),
+  )(
+    'leaves the decision challenge of a decision refused with $kind open, because $holdsIt',
+    async ({ kind, refuse, choice }) => {
+      await withDecisions(async (harness) => {
+        const { action } = await routedProposal(harness);
+        const signed = await challengeFor(harness, action);
+        await refuse(harness, action);
+
+        const result = await decide(harness, action, signed, choice(harness));
+
+        expect(result.kind).toBe(kind);
+        expect(await openChallenges(harness)).toBe(1);
+        expect(await decisionRows(harness)).toStrictEqual([]);
       });
     },
   );

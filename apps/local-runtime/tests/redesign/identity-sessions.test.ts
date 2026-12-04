@@ -1212,7 +1212,7 @@ describe('authentication challenges', () => {
     });
   });
 
-  it('caps outstanding authentication challenges per human and across humans', async () => {
+  it('separates the per-human challenge limit from the daemon-wide challenge capacity', async () => {
     await withSessions(async ({ sessions, setClock }) => {
       const { publicKey } = generateKeyPairSync('ed25519');
       const clientPublicKey = rawPublicKey(publicKey);
@@ -1255,7 +1255,7 @@ describe('authentication challenges', () => {
             clientPublicKey,
           }),
         ),
-      ).toEqual({ kind: 'rejected', reason: 'challenge-limit' });
+      ).toEqual({ kind: 'rejected', reason: 'challenge-capacity' });
     });
   });
 });
@@ -1893,7 +1893,7 @@ describe('decision challenges', () => {
     });
   });
 
-  it('rejects changed request material and still accepts the bound material', async () => {
+  it('rejects changed request material and spends the challenge it was signed for', async () => {
     await withSessions(async ({ sessions }) => {
       const { privateKey, session } = await authenticate(sessions);
       const challenge = await decisionChallenge({
@@ -1924,7 +1924,7 @@ describe('decision challenges', () => {
             signature: challenge.signature,
           }),
         ),
-      ).toEqual({ kind: 'changed', lifetimeMinutes: 12, version: 1 });
+      ).toEqual({ kind: 'rejected', reason: 'consumed' });
     });
   });
 

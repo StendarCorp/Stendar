@@ -126,6 +126,14 @@ export interface DecisionChallengeConsumption {
   readonly bindingDigest?: string;
 }
 
+export type DecisionChallengeSpendInput = Omit<DecisionChallengeConsumption, 'materialVersions'> & {
+  readonly challenge?: Uint8Array;
+};
+
+export type DecisionChallengeSpend =
+  | { readonly kind: 'spent'; readonly materialCanonical: string }
+  | { readonly kind: 'rejected'; readonly reason: SessionTransitionReason };
+
 export type SessionTransitionReason =
   | 'missing'
   | 'malformed'
@@ -169,6 +177,7 @@ export type SessionRejection =
         | 'invalid-client-key'
         | 'clock-uncertain'
         | 'challenge-limit'
+        | 'challenge-capacity'
         | 'session-limit'
         | 'released'
         | 'wrong-secret'
@@ -299,6 +308,10 @@ export interface HumanSessionService {
     context: TransactionContext,
     input: DecisionChallengeConsumption,
   ) => void;
+  readonly spendDecisionChallenge: (
+    context: TransactionContext,
+    input: DecisionChallengeSpendInput,
+  ) => DecisionChallengeSpend;
   readonly readTransactionClock: (
     context: TransactionContext,
   ) => { readonly kind: 'trusted'; readonly now: number } | { readonly kind: 'uncertain' };
@@ -527,7 +540,9 @@ const validTimestamp = (value: string): boolean => {
   return new Date(parsed).toISOString() === canonical;
 };
 
-const materialCanonical = (material: Readonly<Record<string, number>>): string | undefined => {
+const normalizedMaterial = (
+  material: Readonly<Record<string, number>>,
+): Readonly<Record<string, number>> | undefined => {
   const entries = Object.entries(material);
   if (entries.length < 1 || entries.length > 16) return undefined;
   const normalized: Record<string, number> = {};
@@ -536,8 +551,17 @@ const materialCanonical = (material: Readonly<Record<string, number>>): string |
       return undefined;
     normalized[key] = value;
   }
-  return canonicalJsonStringify(normalized);
+  return normalized;
 };
+
+const materialCanonical = (material: Readonly<Record<string, number>>): string | undefined => {
+  const normalized = normalizedMaterial(material);
+  return normalized === undefined ? undefined : canonicalJsonStringify(normalized);
+};
+
+export const decisionChallengeMaterialCanonical = (
+  material: Readonly<Record<string, number>>,
+): string | undefined => materialCanonical(material);
 
 const lifetimeMinutes = (value: number): boolean =>
   Number.isSafeInteger(value) &&
@@ -586,7 +610,7 @@ interface AuthenticationChallenge extends BaseChallenge {
 interface DecisionChallenge extends BaseChallenge {
   readonly kind: 'decision';
   readonly operation: string;
-  readonly materialCanonical: string;
+  readonly materialVersions: Readonly<Record<string, number>>;
   readonly authorityEpoch: number;
   readonly revocationVersion: number;
   readonly credentialVersion: number;
@@ -874,67 +898,87 @@ const createHumanSessions = (input: {
     }
     return undefined;
   };
-  const consumeDecisionChallenge = (
+  const spendDecisionChallenge = (
     context: TransactionContext,
-    consumption: DecisionChallengeConsumption,
-  ): void => {
-    if (state.released) throw new SessionTransitionError('released');
+    spend: DecisionChallengeSpendInput,
+  ): DecisionChallengeSpend => {
+    const rejected = (reason: SessionTransitionReason): DecisionChallengeSpend => ({
+      kind: 'rejected',
+      reason,
+    });
+    if (state.released) return rejected('released');
     const pending = state.reservations.get(context);
     if (pending === undefined)
-      throw new TypeError('decision challenge consumption requires the session transaction');
+      throw new TypeError('decision challenge settlement requires the session transaction');
     const transactionNow = state.transactionNow.get(context);
     if (transactionNow === undefined)
-      throw new TypeError('decision challenge consumption requires the session transaction clock');
-    if (transactionNow.kind !== 'trusted') throw new SessionTransitionError('clock-uncertain');
-    if (!challengeIdPattern.test(consumption.challengeId))
-      throw new SessionTransitionError('malformed');
-    if (state.consumedChallengeIds.has(consumption.challengeId))
-      throw new SessionTransitionError('consumed');
-    if (state.expiredChallengeIds.has(consumption.challengeId))
-      throw new SessionTransitionError('expired');
-    const challenge = state.challenges.get(consumption.challengeId);
-    if (challenge === undefined) throw new SessionTransitionError('missing');
-    if (challenge.kind !== 'decision') throw new SessionTransitionError('missing');
-    if (challenge.state !== 'open') throw new SessionTransitionError('consumed');
+      throw new TypeError('decision challenge settlement requires the session transaction clock');
+    if (transactionNow.kind !== 'trusted') return rejected('clock-uncertain');
+    if (!challengeIdPattern.test(spend.challengeId)) return rejected('malformed');
+    if (state.consumedChallengeIds.has(spend.challengeId)) return rejected('consumed');
+    if (state.expiredChallengeIds.has(spend.challengeId)) return rejected('expired');
+    const challenge = state.challenges.get(spend.challengeId);
+    if (challenge === undefined) return rejected('missing');
+    if (challenge.kind !== 'decision') return rejected('missing');
+    if (challenge.state !== 'open') return rejected('consumed');
     if (
       challenge.epoch !== state.admission.epoch ||
       challenge.instanceId !== state.admission.instanceId
     ) {
-      throw new SessionTransitionError('epoch');
+      return rejected('epoch');
     }
     if (transactionNow.now >= challenge.expiresAt) {
       expireChallenge(challenge.id);
-      throw new SessionTransitionError('expired');
+      return rejected('expired');
     }
-    if (challenge.humanId !== consumption.humanId) throw new SessionTransitionError('human');
-    if (challenge.operation !== consumption.operation)
-      throw new SessionTransitionError('operation');
-    if (challenge.bindingDigest !== consumption.bindingDigest)
-      throw new SessionTransitionError('binding');
-    const material = materialCanonical(consumption.materialVersions);
-    if (material === undefined || material !== challenge.materialCanonical) {
-      throw new SessionTransitionError('material');
+    if (challenge.humanId !== spend.humanId) return rejected('human');
+    if (challenge.operation !== spend.operation) return rejected('operation');
+    if (challenge.bindingDigest !== spend.bindingDigest) return rejected('binding');
+    if (spend.challenge !== undefined) {
+      const stated = bytes(spend.challenge, challenge.challenge.byteLength);
+      if (stated === undefined || !timingSafeEqual(Buffer.from(stated), challenge.challenge)) {
+        return rejected('malformed');
+      }
     }
-    const signature = bytes(consumption.signature, 64);
-    if (signature === undefined) throw new SessionTransitionError('invalid-signature');
+    const signature = bytes(spend.signature, 64);
+    if (signature === undefined) return rejected('invalid-signature');
     const signed = decisionChallengeSigningBytes({
       challengeId: challenge.id,
       challenge: challenge.challenge,
       operation: challenge.operation,
-      materialVersions: consumption.materialVersions,
+      materialVersions: challenge.materialVersions,
       humanId: challenge.humanId,
       admissionEpoch: challenge.epoch,
       runtimeInstanceId: challenge.instanceId,
       ...(challenge.bindingDigest === undefined ? {} : { bindingDigest: challenge.bindingDigest }),
     });
     if (!verifyEd25519(challenge.clientPublicKey, signed, signature)) {
-      throw new SessionTransitionError('client-key');
+      return rejected('client-key');
     }
     const authority = currentAuthority(readHuman(context, challenge.humanId), challenge);
-    if (authority !== undefined) throw new SessionTransitionError(authority);
+    if (authority !== undefined) return rejected(authority);
     challenge.state = 'reserved';
     pending.push(challenge);
-    rememberReservedDecisionChallenge(context, consumption);
+    rememberReservedDecisionChallenge(context, {
+      challengeId: spend.challengeId,
+      signature: spend.signature,
+      operation: spend.operation,
+      materialVersions: challenge.materialVersions,
+      humanId: spend.humanId,
+      ...(spend.bindingDigest === undefined ? {} : { bindingDigest: spend.bindingDigest }),
+    });
+    return { kind: 'spent', materialCanonical: canonicalJsonStringify(challenge.materialVersions) };
+  };
+  const consumeDecisionChallenge = (
+    context: TransactionContext,
+    consumption: DecisionChallengeConsumption,
+  ): void => {
+    const settled = spendDecisionChallenge(context, consumption);
+    if (settled.kind === 'rejected') throw new SessionTransitionError(settled.reason);
+    const stated = materialCanonical(consumption.materialVersions);
+    if (stated === undefined || stated !== settled.materialCanonical) {
+      throw new SessionTransitionError('material');
+    }
   };
   const readTransactionClock = (
     context: TransactionContext,
@@ -1077,10 +1121,12 @@ const createHumanSessions = (input: {
           purge(clock.now);
           if (
             countChallenges(request.humanId, 'authentication') >=
-              maximumOutstandingChallengesPerHuman ||
-            state.challenges.size >= maximumOutstandingChallenges
+            maximumOutstandingChallengesPerHuman
           ) {
             return { kind: 'rejected' as const, reason: 'challenge-limit' as const };
+          }
+          if (state.challenges.size >= maximumOutstandingChallenges) {
+            return { kind: 'rejected' as const, reason: 'challenge-capacity' as const };
           }
           const expiresAt = clock.now + challengeLifetimeMilliseconds;
           if (!Number.isSafeInteger(expiresAt)) {
@@ -1312,7 +1358,7 @@ const createHumanSessions = (input: {
           }
           if (!operationPattern.test(request.operation))
             return { kind: 'rejected' as const, reason: 'operation' };
-          const material = materialCanonical(request.materialVersions);
+          const material = normalizedMaterial(request.materialVersions);
           if (material === undefined) return { kind: 'rejected' as const, reason: 'material' };
           const expectedPayload = canonicalJsonBytes({
             materialVersions: request.materialVersions,
@@ -1334,10 +1380,12 @@ const createHumanSessions = (input: {
           const current = state.sessions.get(verified.session.sessionId);
           if (current === undefined) return { kind: 'rejected' as const, reason: 'session' };
           if (
-            countChallenges(current.humanId, 'decision') >= maximumOutstandingChallengesPerHuman ||
-            state.challenges.size >= maximumOutstandingChallenges
+            countChallenges(current.humanId, 'decision') >= maximumOutstandingChallengesPerHuman
           ) {
             return { kind: 'rejected' as const, reason: 'challenge-limit' };
+          }
+          if (state.challenges.size >= maximumOutstandingChallenges) {
+            return { kind: 'rejected' as const, reason: 'challenge-capacity' };
           }
           const expiresAt = clock.now + challengeLifetimeMilliseconds;
           if (!Number.isSafeInteger(expiresAt))
@@ -1354,7 +1402,7 @@ const createHumanSessions = (input: {
             instanceId: state.admission.instanceId,
             expiresAt,
             operation: request.operation,
-            materialCanonical: material,
+            materialVersions: material,
             authorityEpoch: current.authorityEpoch,
             revocationVersion: current.revocationVersion,
             credentialVersion: current.credentialVersion,
@@ -1390,10 +1438,12 @@ const createHumanSessions = (input: {
           }
           purge(clock.now);
           if (
-            countChallenges(request.humanId, 'decision') >= maximumOutstandingChallengesPerHuman ||
-            state.challenges.size >= maximumOutstandingChallenges
+            countChallenges(request.humanId, 'decision') >= maximumOutstandingChallengesPerHuman
           ) {
             return { kind: 'rejected' as const, reason: 'challenge-limit' };
+          }
+          if (state.challenges.size >= maximumOutstandingChallenges) {
+            return { kind: 'rejected' as const, reason: 'challenge-capacity' };
           }
           const human = yield* readHumanEffect(request.humanId);
           if (human === 'inactive-human') {
@@ -1406,8 +1456,8 @@ const createHumanSessions = (input: {
             credentialVersion: human.credentialVersion,
             revocationVersion: human.revocationVersion,
           };
-          const materialCanonicalValue = materialCanonical(materialVersions);
-          if (materialCanonicalValue === undefined) {
+          const normalizedVersions = normalizedMaterial(materialVersions);
+          if (normalizedVersions === undefined) {
             return { kind: 'rejected' as const, reason: 'material' };
           }
           const challenge: DecisionChallenge = {
@@ -1420,7 +1470,7 @@ const createHumanSessions = (input: {
             instanceId: state.admission.instanceId,
             expiresAt,
             operation: request.operation,
-            materialCanonical: materialCanonicalValue,
+            materialVersions: normalizedVersions,
             authorityEpoch: human.authorityEpoch,
             revocationVersion: human.revocationVersion,
             credentialVersion: human.credentialVersion,
@@ -1439,6 +1489,7 @@ const createHumanSessions = (input: {
         }),
       ),
     consumeDecisionChallenge,
+    spendDecisionChallenge,
     readTransactionClock,
     changeSessionLifetime: (request) =>
       open(() =>
