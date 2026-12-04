@@ -265,3 +265,6 @@ export const terminalTooSmallText =
 
 export const stillArrivingText =
   'Typed input kept arriving at the prompt, so none of it was taken as the answer. Run the command again and type the answer after the prompt appears.';
+
+export const forbiddenSecretText =
+  'Pass the secret on stdin or with --secret-fd. Flags and environment variables are not accepted.';

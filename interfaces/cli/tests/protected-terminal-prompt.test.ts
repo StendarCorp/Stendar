@@ -13,7 +13,6 @@ import {
   readCommandSecret,
   readProtectedLine,
   readRawTerminalLine,
-  stillArrivingMessage,
   wipedOnFailure,
   withProtectedTerminalPrompt,
   type ReadFileDescriptor,
@@ -23,14 +22,15 @@ import {
 } from '../src/integration/secret-input.js';
 import {
   cancelledSecretText,
+  onceTheCommandReads,
   PipedInput,
+  stillArrivingText,
   trackSecretAllocations,
   trackSecretBuffers,
   trackTypedByteArrays,
   TypedTerminal,
   UnreadInput,
   UnrestorableTerminal,
-  onceTheCommandReads,
   unshownAnswerText,
   written,
 } from './passphrase-terminal-harness.js';
@@ -361,7 +361,7 @@ describe('a protected terminal line read while typed-ahead input keeps arriving'
       const line = await advancedPastDrainLimit(rawLine(terminal, prompted.stream, 'discard'));
 
       expect({ line, prompt: prompted.text(), closed: terminal.destroyed }).toEqual({
-        line: `rejected: ${stillArrivingMessage}`,
+        line: `rejected: ${stillArrivingText}`,
         prompt: '',
         closed: true,
       });

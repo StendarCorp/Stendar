@@ -10,8 +10,7 @@ import {
   type Size,
   tooSmall,
 } from './consent-terminal-sites.js';
-import { stillArrivingMessage } from '../src/integration/secret-input.js';
-import { unshownAnswerText } from './passphrase-terminal-harness.js';
+import { stillArrivingText, unshownAnswerText } from './passphrase-terminal-harness.js';
 import {
   answerInOrder,
   bundleHarness,
@@ -562,7 +561,7 @@ const consentRules: readonly ConsentRule[] = [
 
         signalledThenExited(send, run, status);
         expect(run.transcript).not.toContain(lastAnswerPrompt(site));
-        expect(run.transcript).not.toContain(stillArrivingMessage);
+        expect(run.transcript).not.toContain(stillArrivingText);
       },
     }),
   ),
@@ -584,7 +583,7 @@ const consentRules: readonly ConsentRule[] = [
 
       declinedWithoutConsent(site, run);
       expect(run.transcript).not.toContain(lastAnswerPrompt(site));
-      expect(run.transcript).toContain(stillArrivingMessage);
+      expect(run.transcript).toContain(stillArrivingText);
     },
   },
 ];
@@ -787,7 +786,7 @@ describe('the A2 policy consent prompt on a real terminal, across its pages', ()
 
       declinedWithoutConsent(policy, run);
       expect(run.transcript.split(pageEnds)).toHaveLength(2);
-      expect(run.transcript).toContain(stillArrivingMessage);
+      expect(run.transcript).toContain(stillArrivingText);
     },
     testBoundMilliseconds,
   );

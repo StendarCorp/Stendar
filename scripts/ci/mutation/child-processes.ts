@@ -1,4 +1,4 @@
-import { beforeEach } from 'vitest';
+import { beforeEach, inject } from 'vitest';
 import { childNodeOptionsVariable } from '../../../interfaces/cli/tests/child-instrumentation.ts';
 import { mutantNamespace, watchChildren, type WatchedChildren } from './child-coverage.ts';
 
@@ -11,6 +11,11 @@ beforeEach(({ onTestFinished }) => {
     );
   }
   const testId = mutantNamespace().currentTestId;
+  if (inject('mode') === 'dry-run' && testId === undefined) {
+    throw new Error(
+      'the mutation run setup must load after the Stryker setup, which names each test before it starts',
+    );
+  }
   const watched = watchChildren(mutantNamespace().activeMutant);
   children = watched;
   process.env[childNodeOptionsVariable] = watched.nodeOption;

@@ -11,7 +11,7 @@ import {
   markerNotice,
 } from '../src/integration/login-passphrase.js';
 import { noLimitPhrasePrompt } from '../src/integration/no-limit-confirmation.js';
-import { stillArrivingMessage } from '../src/integration/secret-input.js';
+import { stillArrivingText } from './passphrase-terminal-harness.js';
 import {
   answerInOrder,
   harnessTestBound,
@@ -332,7 +332,7 @@ describe('a typed confirmation on a real terminal is refused while typed-ahead i
       expect(run.code, run.transcript).toBe(0);
       expect(run.report, run.transcript).toEqual({
         kind: 'rejected',
-        message: stillArrivingMessage,
+        message: stillArrivingText,
       });
       expect(run.transcript).not.toContain(markerConfirmationPrompt);
     },
@@ -351,7 +351,7 @@ describe('a typed confirmation on a real terminal is refused while typed-ahead i
       const run = await streamedAtTerminal('marker-passphrase', 'typed-before-the-notice\r');
 
       expect(run.code, run.transcript).toBe(0);
-      expect(run.report, run.transcript).toEqual({ read: `rejected: ${stillArrivingMessage}` });
+      expect(run.report, run.transcript).toEqual({ read: `rejected: ${stillArrivingText}` });
       expect(run.transcript).not.toContain(loginPassphrasePrompt);
     },
     testBoundMilliseconds,

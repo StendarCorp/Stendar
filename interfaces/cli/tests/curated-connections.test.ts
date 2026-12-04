@@ -23,7 +23,6 @@ import {
   type ConnectionsRuntime,
 } from '../src/integration/curated-connections.js';
 import {
-  forbiddenSecretMessage,
   readCommandSecret,
   readProtectedLine,
   type SecretInputStream,
@@ -44,6 +43,7 @@ import {
 } from './outcome-unknown.js';
 import {
   cancelledSecretText,
+  forbiddenSecretText,
   PipedInput,
   trackSecretAllocations,
   trackSecretBuffers,
@@ -1213,7 +1213,7 @@ describe('stendar connections key input refusals', () => {
       expect(JSON.parse(result.stdout)).toMatchObject(
         failureEnvelope({ kind: 'command-failed', code: 'REJECTED' }),
       );
-      expect(result.stderr).toBe(`${forbiddenSecretMessage}\n`);
+      expect(result.stderr).toBe(`${forbiddenSecretText}\n`);
       expectNoKeyIn(result, pem);
     },
   );
@@ -2835,7 +2835,7 @@ describe('stendar connections show', () => {
     const result = await parseWithoutConnecting(['connections', 'show', connectionId, 'extra']);
 
     expect(result.exitCode).toBe(2);
-    expect(result.stderr).toBe(`${forbiddenSecretMessage}\n`);
+    expect(result.stderr).toBe(`${forbiddenSecretText}\n`);
     expect(result.connected).not.toHaveBeenCalled();
   });
 });

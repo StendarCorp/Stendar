@@ -31,7 +31,6 @@ import {
 } from '@stendar/control/contracts/domain-envelopes';
 import { createCli } from '../src/cli.js';
 import {
-  forbiddenSecretMessage,
   integrationExitCodes,
   locateInstallationEndpoint,
   readCommandSecret,
@@ -86,7 +85,7 @@ import {
 } from './owned-human-harness.js';
 import { publishedOperation } from '../../../apps/local-runtime/tests/fixtures/redesign/published-operations.js';
 import { matching } from '../../../tests/matchers.js';
-import { cancelledSecretText } from './passphrase-terminal-harness.js';
+import { cancelledSecretText, forbiddenSecretText } from './passphrase-terminal-harness.js';
 
 const jsonRecord = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown));
 const printedField = (text: string, ...path: readonly string[]): unknown =>
@@ -514,7 +513,7 @@ describe('client protocol integration commands', () => {
     expect(flagged.code).toBe(2);
     expect(flagged.err).toContain('stdin');
     expect(flagged.err).toContain('--secret-fd');
-    expect(flagged.err).toContain(forbiddenSecretMessage);
+    expect(flagged.err).toContain(forbiddenSecretText);
 
     const environment = await run(['capabilities'], {
       env: { ...paths.env, STENDAR_PASSWORD: 'env-secret-should-not-appear' },
@@ -538,7 +537,7 @@ describe('client protocol integration commands', () => {
         stdin: new ExplodingInput(),
       });
       expect(result.code).toBe(2);
-      expect(result.err).toContain(forbiddenSecretMessage);
+      expect(result.err).toContain(forbiddenSecretText);
       expect(`${result.out}${result.err}`).not.toContain(
         'old-custody-passphrase-should-not-appear',
       );
@@ -1063,7 +1062,7 @@ describe('client protocol integration commands', () => {
         stdin: new ExplodingInput(),
       });
       expect(result.code).toBe(2);
-      expect(result.err).toContain(forbiddenSecretMessage);
+      expect(result.err).toContain(forbiddenSecretText);
       expect(result.err).not.toContain('present');
     } finally {
       await rm(paths.root, { recursive: true, force: true });
@@ -1080,7 +1079,7 @@ describe('client protocol integration commands', () => {
       expect(result.code).toBe(2);
       expect(result.out).not.toContain('supersecret-value');
       expect(result.err).not.toContain('supersecret-value');
-      expect(result.err).toContain(forbiddenSecretMessage);
+      expect(result.err).toContain(forbiddenSecretText);
     } finally {
       await rm(paths.root, { recursive: true, force: true });
     }
@@ -3056,7 +3055,7 @@ describe('client protocol integration commands', () => {
     });
     const text = `${captured.text().out}${captured.text().err}`;
     expect(text).toContain('Retired local runtime commands');
-    expect(text).not.toContain(forbiddenSecretMessage);
+    expect(text).not.toContain(forbiddenSecretText);
   });
 });
 

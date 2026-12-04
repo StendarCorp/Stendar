@@ -867,6 +867,45 @@ describe('integration: CLI test listeners through root lint', () => {
   });
 });
 
+describe('integration: CLI test refusal texts through root lint', () => {
+  it.each([
+    [
+      'a named import of the consent refusal text',
+      "import { consentRefusalText } from '../src/integration/consent-prompt.js';\nexport const text = consentRefusalText('no-terminal');",
+    ],
+    [
+      'a namespace import of the consent refusal text',
+      "import * as consent from '../src/integration/consent-prompt.js';\nexport const text = consent.consentRefusalText('no-terminal');",
+    ],
+    [
+      'the still-arriving message',
+      "import { stillArrivingMessage } from '../src/integration/secret-input.js';\nexport const text = stillArrivingMessage;",
+    ],
+    [
+      'the forbidden-secret message through the integration index',
+      "import { forbiddenSecretMessage } from '../src/integration/index.js';\nexport const text = forbiddenSecretMessage;",
+    ],
+  ])('rejects a CLI test that takes its expected refusal from %s', (_label, source) => {
+    const result = lintWorkspaceFixture({
+      parent: 'interfaces/cli/tests',
+      files: { 'refusal.test.ts': source },
+    });
+    expect(result.status, result.output).not.toBe(0);
+    expect(result.output).toContain('no-restricted-imports');
+  });
+
+  it('accepts a CLI test that takes only the consent outcome type from the consent prompt', () => {
+    const result = lintWorkspaceFixture({
+      parent: 'interfaces/cli/tests',
+      files: {
+        'refusal.test.ts':
+          "import type { ConsentOutcome } from '../src/integration/consent-prompt.js';\nexport type Outcome = ConsentOutcome;",
+      },
+    });
+    expect(result.output).not.toContain('no-restricted-imports');
+  });
+});
+
 describe('integration: Oxc tooling', () => {
   it('keeps Oxlint configured as the sole root linter', () => {
     const config = readJsonFile(

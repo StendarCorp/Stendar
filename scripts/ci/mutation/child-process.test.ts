@@ -80,8 +80,10 @@ describe('a child process of a mutation test run', () => {
 
     expect(mutantNamespace().mutantCoverage).toBeUndefined();
   });
+});
 
-  it('gives a child no node options when no mutation run set the preload, not even the ones its parent has', () => {
+describe('the node options a CLI test gives a child it starts', () => {
+  it('are none when no mutation run set the preload, not even the ones its parent has', () => {
     expect(childNodeOptions({ NODE_OPTIONS: '--no-warnings' })).toEqual({});
   });
 });
