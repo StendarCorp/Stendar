@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { globSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
@@ -154,6 +154,13 @@ export const mutationSlices: ReadonlyMap<string, MutationSlice> = new Map([
     },
   ],
 ]);
+
+const reloadsModules = /\bvi\.resetModules\(/u;
+
+export const testsReloadingModules = (slice: MutationSlice): readonly string[] =>
+  slice.tests
+    .flatMap((pattern) => globSync(pattern, { cwd: root }))
+    .filter((path) => reloadsModules.test(readFileSync(`${root}${path}`, 'utf8')));
 
 export const sliceSetting = 'STENDAR_MUTATION_SLICE';
 
