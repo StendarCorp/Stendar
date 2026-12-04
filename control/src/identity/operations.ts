@@ -406,7 +406,7 @@ export interface IdentityOperationDependencies {
       readonly recordedAt: string;
       readonly scope: string;
       readonly eventType: string;
-      readonly actorId?: string | null;
+      readonly actorId: string | null;
       readonly subjectCredentialIds?: readonly string[];
       readonly evidence: unknown;
     },
