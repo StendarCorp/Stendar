@@ -322,6 +322,11 @@ describe('the error names a daemon log line can carry follow the producers that 
       '  error.name = tag;',
     ],
     [
+      'a member write on a parameter whose object type declares a name',
+      ['export const named = (error: { name: string }, tag: string): Error => {'],
+      '  error.name = tag;',
+    ],
+    [
       'a member write on a parameter of a partial error type',
       ['export const named = (error: Partial<Error>, tag: string): Error => {'],
       '  error.name = tag;',

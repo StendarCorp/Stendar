@@ -183,9 +183,15 @@ const plainKeywordTypes: ReadonlySet<ts.SyntaxKind> = new Set([
   ts.SyntaxKind.NeverKeyword,
 ]);
 
+const declaresName = (member: ts.TypeElement): boolean =>
+  member.name !== undefined &&
+  (ts.isIdentifier(member.name) || ts.isStringLiteralLike(member.name)) &&
+  member.name.text === 'name';
+
 const namesPlainType = (type: ts.TypeNode): boolean => {
   if (plainKeywordTypes.has(type.kind)) return true;
-  if (ts.isLiteralTypeNode(type) || ts.isTypeLiteralNode(type)) return true;
+  if (ts.isLiteralTypeNode(type)) return true;
+  if (ts.isTypeLiteralNode(type)) return !type.members.some(declaresName);
   if (ts.isArrayTypeNode(type)) return namesPlainType(type.elementType);
   if (ts.isTupleTypeNode(type)) {
     return type.elements.every(
@@ -204,14 +210,14 @@ const namesPlainType = (type: ts.TypeNode): boolean => {
 const holdsPlainValue = (
   declaration: ts.VariableDeclaration | ts.ParameterDeclaration,
 ): boolean => {
-  const declared = declaration.type;
-  if (declared !== undefined) return namesPlainType(declared);
   const written = declaration.initializer;
-  return (
+  const literal =
     written !== undefined &&
     (ts.isObjectLiteralExpression(unwrapped(written)) ||
-      ts.isArrayLiteralExpression(unwrapped(written)))
-  );
+      ts.isArrayLiteralExpression(unwrapped(written)));
+  const declared = declaration.type;
+  if (declared === undefined) return literal;
+  return namesPlainType(declared) || (literal && ts.isTypeLiteralNode(declared));
 };
 
 const otherBinding = (node: ts.Node): ts.Identifier | undefined => {
