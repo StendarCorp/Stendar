@@ -34,8 +34,8 @@ jobs:
             run-minutes: 120
             job-minutes: 165
           - slice: cli-consent-views
-            run-minutes: 120
-            job-minutes: 165
+            run-minutes: 270
+            job-minutes: 350
           - slice: cli-secret-input-1
             run-minutes: 270
             job-minutes: 350
