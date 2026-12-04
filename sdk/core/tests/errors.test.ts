@@ -333,6 +333,26 @@ describe('sanitizeErrorText on secrets named by a header, a flag, an environment
       'a cookie after a cookie value with a backtick',
       `Cookie: theme=\`dark; session=${plantedSecret}`,
     ],
+    [
+      'a cookie after a contraction and a cookie name with an apostrophe',
+      `couldn't fetch: Cookie: name=O'Brien; _gh_sess=${plantedSecret}`,
+    ],
+    [
+      'a set-cookie after a contraction and a cookie value with an apostrophe',
+      `won't store set-cookie: pref=O'K; __Host-id=${plantedSecret}; Path=/`,
+    ],
+    [
+      'a cookie after an escaped quote and a cookie name with an apostrophe',
+      String.raw`path \' Cookie: n=O'B; _gh_sess=${plantedSecret}`,
+    ],
+    [
+      'a cookie after a contraction and quoted cookie values',
+      `user's request had Cookie: a="b"; c='d'; session=${plantedSecret}`,
+    ],
+    [
+      'a cookie after a contraction that a colon follows',
+      `It's: Cookie: a=it's; sid=${plantedSecret}`,
+    ],
     ['a Coinbase legacy key header', `CB-ACCESS-KEY: ${plantedSecret}`],
     ['a Coinbase legacy signature header', `CB-ACCESS-SIGN: ${plantedSecret}`],
     ['the plural tokens key', JSON.stringify({ tokens: [plantedSecret] })],
