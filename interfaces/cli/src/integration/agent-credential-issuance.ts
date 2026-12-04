@@ -313,6 +313,31 @@ const lockUnreadable = (
     exitCode: integrationExitCodes.protocolError,
   });
 
+const releasingCredentialLock = 'Releasing the credential file lock';
+
+const unreleasedCredentialLockWarning = (subject: CredentialLockSubject, failure: string): string =>
+  `${failure}. The lock file may remain at ${setupLockPath(subject.credentialFile)}. A later stendar mcp command takes it over once this process exits, if it can remove the file. If one reports that another is running, remove that file after confirming none is.\n`;
+
+const releasingCredentialStore = (
+  subject: CredentialLockSubject,
+  runtime: CuratedOutput,
+  held: CredentialStore,
+): Effect.Effect<void> =>
+  localWork(releasingCredentialLock, () => held.close()).pipe(
+    Effect.map((released): string | undefined =>
+      released.kind === 'released'
+        ? undefined
+        : `${releasingCredentialLock} failed: ${released.detail}`,
+    ),
+    Effect.catch((failed) => Effect.succeed<string | undefined>(failed.message)),
+    Effect.flatMap((failure) =>
+      Effect.sync(() => {
+        if (failure === undefined) return;
+        runtime.stderr.write(unreleasedCredentialLockWarning(subject, failure));
+      }),
+    ),
+  );
+
 export const withCredentialStore = <Store extends CredentialStore>(
   subject: CredentialLockSubject,
   runtime: CuratedOutput,
@@ -322,15 +347,7 @@ export const withCredentialStore = <Store extends CredentialStore>(
   Effect.scoped(
     Effect.gen(function* () {
       const store = yield* Effect.acquireRelease(Effect.sync(makeStore), (held) =>
-        localWork('Releasing the credential file lock', () => held.close()).pipe(
-          Effect.catch((failed) =>
-            Effect.sync(() => {
-              runtime.stderr.write(
-                `${failed.message}. The lock file may remain at ${setupLockPath(subject.credentialFile)}. A later stendar mcp command takes it over once this process exits, if it can remove the file. If one reports that another is running, remove that file after confirming none is.\n`,
-              );
-            }),
-          ),
-        ),
+        releasingCredentialStore(subject, runtime, held),
       );
       const opened = yield* localWork('Opening the credential file', () => store.open());
       switch (opened.kind) {

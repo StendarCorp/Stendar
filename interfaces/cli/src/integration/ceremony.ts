@@ -21,9 +21,7 @@ import {
 } from '@stendar/control/contracts/shell-words';
 import {
   agentComputerStateDirectory,
-  installationProfileRecordPath,
   resolveInstallationLayout,
-  setupReleaseRecordPath,
   unreadableProfileRecordText,
   type InstallationLayout,
   type InstallationProfileRecord,
@@ -38,6 +36,7 @@ import {
   errnoSuffix,
   prepareDaemonAdmission,
   setupWhileDaemonRunsMessage,
+  stopOutcomeOf,
   stopRecordedDaemon,
   stopRecordedDaemonUnderRetainedLock,
   waitForInstallationFiles,
@@ -47,15 +46,11 @@ import {
 import {
   enrollmentClientPath,
   hasEnrolledReceipt,
-  installationHoldsState,
   readEnrollmentClient,
-  writeSetupReleaseRecord,
   writeEnrollmentClient,
   type EnrollmentClientFields,
   type EnrollmentClientRecord,
-  removeInstallationProfileRecord,
   systemInstallationPresent,
-  writeInstallationProfileRecord,
   readInstallationProfileRecord,
 } from '@stendar/client-protocol/installation';
 import {
@@ -106,6 +101,14 @@ import {
   type MarkerGate,
 } from './login-passphrase.js';
 import { releaseSourceOf, shippedLicenseLine } from './release-install.js';
+import {
+  EmptyState,
+  probeState,
+  recordProfile,
+  recordSetupRelease,
+  unownedStateRefusal,
+  TiedState,
+} from './state-tie.js';
 import {
   askConsent,
   askProtectedChoice,
@@ -671,8 +674,12 @@ const stopUnenrolledDaemon = (
     const stopped = yield* retainedStartLock === undefined
       ? stopRecordedDaemon(stopInput)
       : stopRecordedDaemonUnderRetainedLock(stopInput, retainedStartLock);
-    if (stopped.kind !== 'stopped' && stopped.kind !== 'not-running') {
+    const found = stopOutcomeOf(stopped);
+    if (found.kind !== 'stopped' && found.kind !== 'not-running') {
       runtime.stderr.write('The daemon that setup started could not be stopped.\n');
+    }
+    if (stopped.kind === 'start-lock-release-failed') {
+      runtime.stderr.write(`The ${stopped.detail}\n`);
     }
   });
 
@@ -1213,13 +1220,17 @@ const executeSetup = (
     if ('message' in flagged) {
       return fail(runtime, integrationExitCodes.rejection, requestId, flagged.message);
     }
+    const unowned = unownedStateRefusal(probeState(layout));
+    if (unowned !== undefined) {
+      return fail(runtime, unowned.code, requestId, unowned.message);
+    }
     const choices = 'kind' in flagged ? yield* promptChoices(runtime, flagged) : flagged;
     if ('message' in choices) {
       return fail(runtime, integrationExitCodes.rejection, requestId, choices.message);
     }
-    const releaseRecorded = recordSetupRelease(runtime, layout);
+    const releaseRecorded = recordSetupRelease(releaseSourceOf(runtime), layout);
     if (releaseRecorded !== undefined) {
-      return fail(runtime, integrationExitCodes.protocolError, requestId, releaseRecorded);
+      return fail(runtime, releaseRecorded.code, requestId, releaseRecorded.message);
     }
     const admitted = yield* prepareDaemonAdmission({
       platform: runtime.platform,
@@ -1700,99 +1711,46 @@ const keptStateDirectoryNote = (input: {
     : `Stendar keeps its state in ${input.stateDirectory}, where it already is.`;
 
 type ProfileState =
-  | { readonly kind: 'existing'; readonly directory: string }
-  | { readonly kind: 'new'; readonly directory: string }
+  | { readonly kind: 'existing'; readonly tied: TiedState }
+  | { readonly kind: 'new'; readonly empty: EmptyState }
   | { readonly kind: 'default' };
-
-type StateProbe =
-  | { readonly kind: 'holds' | 'empty' }
-  | { readonly kind: 'unreadable'; readonly message: string };
-
-const probeState = (stateDirectory: string): StateProbe => {
-  try {
-    return { kind: installationHoldsState(stateDirectory) ? 'holds' : 'empty' };
-  } catch (cause) {
-    return {
-      kind: 'unreadable',
-      message: `Setup could not check whether ${stateDirectory} holds Stendar's database${errnoSuffix(cause)}. Make that directory readable, or move it away.`,
-    };
-  }
-};
 
 const profileStateDirectory = (input: {
   readonly current: string;
   readonly home: string;
+  readonly configDirectory: string;
   readonly wanted: RecordedInstallationProfile;
   readonly installed: boolean;
-}): ProfileState | Extract<StateProbe, { readonly kind: 'unreadable' }> => {
-  const current = probeState(input.current);
-  if (current.kind === 'unreadable') return current;
-  if (current.kind === 'holds') return { kind: 'existing', directory: input.current };
-  const agentDirectory = agentComputerStateDirectory(input.home);
-  if (input.wanted === 'agent-computer') {
-    const agent = probeState(agentDirectory);
-    if (agent.kind === 'unreadable') return agent;
-    if (agent.kind === 'holds') return { kind: 'existing', directory: agentDirectory };
+}): ProfileState | { readonly kind: 'refused'; readonly message: string } => {
+  const current = probeState({
+    stateDirectory: input.current,
+    configDirectory: input.configDirectory,
+  });
+  if (current.kind !== 'empty' && current.kind !== 'tied') {
+    return { kind: 'refused', message: current.message };
   }
-  if (input.installed) return { kind: 'new', directory: input.current };
-  return input.wanted === 'agent-computer'
-    ? { kind: 'new', directory: agentDirectory }
-    : { kind: 'default' };
+  if (current.kind === 'tied') return { kind: 'existing', tied: current.tied };
+  const agentDirectory = agentComputerStateDirectory(input.home);
+  if (input.wanted !== 'agent-computer') {
+    return input.installed ? { kind: 'new', empty: current.empty } : { kind: 'default' };
+  }
+  const agent = probeState({
+    stateDirectory: agentDirectory,
+    configDirectory: input.configDirectory,
+  });
+  if (agent.kind !== 'empty' && agent.kind !== 'tied') {
+    return { kind: 'refused', message: agent.message };
+  }
+  if (agent.kind === 'tied') return { kind: 'existing', tied: agent.tied };
+  return input.installed
+    ? { kind: 'new', empty: current.empty }
+    : { kind: 'new', empty: agent.empty };
 };
 
 const enrolledCredentialAdvice =
   'Credentials issued before this change keep their scopes, and some may approve on a card. Run stendar credential list, then stendar mcp setup <client> again for each client.';
 
 const stateOverrideVariable = 'STENDAR_LOCAL_RUNTIME_STATE_DIR';
-
-const recordSetupRelease = (
-  runtime: IntegrationRuntime,
-  layout: { readonly configDirectory: string; readonly stateDirectory: string },
-): string | undefined => {
-  const probed = probeState(layout.stateDirectory);
-  if (probed.kind === 'unreadable') {
-    return `${probed.message} Setup stopped before it started the daemon.`;
-  }
-  if (probed.kind === 'holds') return undefined;
-  const { stamp } = releaseSourceOf(runtime);
-  try {
-    writeSetupReleaseRecord(layout.configDirectory, {
-      release: stamp.kind === 'release' ? stamp.version : 'development',
-      stateDirectory: layout.stateDirectory,
-    });
-    return undefined;
-  } catch (cause) {
-    return `The setup release record ${setupReleaseRecordPath(layout.configDirectory)} could not be written${errnoSuffix(cause)}. Setup stopped before it started the daemon.`;
-  }
-};
-
-const recordProfile = (input: {
-  readonly configDirectory: string;
-  readonly change:
-    | { readonly kind: 'remove' }
-    | {
-        readonly kind: 'write';
-        readonly profile: RecordedInstallationProfile;
-        readonly stateDirectory: string;
-      };
-}): { readonly kind: 'recorded' } | { readonly kind: 'refused'; readonly message: string } => {
-  try {
-    if (input.change.kind === 'remove') {
-      removeInstallationProfileRecord(input.configDirectory);
-    } else {
-      writeInstallationProfileRecord(input.configDirectory, {
-        profile: input.change.profile,
-        stateDirectory: input.change.stateDirectory,
-      });
-    }
-    return { kind: 'recorded' };
-  } catch (cause) {
-    return {
-      kind: 'refused',
-      message: `The install profile record ${installationProfileRecordPath(input.configDirectory)} could not be ${input.change.kind === 'remove' ? 'removed' : 'written'}${errnoSuffix(cause)}. The install profile did not change.`,
-    };
-  }
-};
 
 const chooseInstallProfile = (
   runtime: IntegrationRuntime,
@@ -1843,32 +1801,35 @@ const chooseInstallProfile = (
     const state = profileStateDirectory({
       current: layout.stateDirectory,
       home: layout.homeDirectory,
+      configDirectory: layout.configDirectory,
       wanted,
       installed,
     });
-    if (state.kind === 'unreadable') {
+    if (state.kind === 'refused') {
       return yield* refusedAfterTheChoice({
         runtime,
         prompt,
         message: `${state.message} The install profile did not change.`,
       });
     }
+    const probed =
+      state.kind === 'existing' ? state.tied : state.kind === 'new' ? state.empty : undefined;
     const recorded = recordProfile({
       configDirectory: layout.configDirectory,
       change:
-        state.kind === 'default'
+        probed === undefined
           ? { kind: 'remove' }
-          : { kind: 'write', profile: wanted, stateDirectory: state.directory },
+          : { kind: 'write', profile: wanted, state: probed },
     });
     if (recorded.kind === 'refused') {
       return yield* refusedAfterTheChoice({ runtime, prompt, message: recorded.message });
     }
     if (state.kind === 'existing') {
       runtime.stderr.write(
-        `${keptStateDirectoryNote({ stateDirectory: state.directory, home: layout.homeDirectory })}\n`,
+        `${keptStateDirectoryNote({ stateDirectory: state.tied.directory, home: layout.homeDirectory })}\n`,
       );
     } else if (state.kind === 'new') {
-      runtime.stderr.write(`Stendar keeps its state in ${state.directory}.\n`);
+      runtime.stderr.write(`Stendar keeps its state in ${state.empty.directory}.\n`);
     }
     const client = readEnrollmentClient(layout.configDirectory);
     const enrolled = installed && client.kind === 'present' && hasEnrolledReceipt(client.record);
