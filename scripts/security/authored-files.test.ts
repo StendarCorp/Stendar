@@ -795,20 +795,75 @@ describe('Parser-grounded comment and suppression checks', () => {
     it.each([
       ['a form feed before the line end', 'int a;\n/\\\f\n* hidden */\n'],
       ['a vertical tab before the line end', 'int a;\n/\\\v\n/ hidden\nint b;\n'],
-      ['a lone carriage return as the line end', 'int a;\n/\\\r* hidden */\n'],
     ])('rejects a C comment whose opener a line splice with %s divides', (_splice, source) => {
       expect(findingLines('apps/local-runtime/src/adapters/peer-uid.c', source)).toEqual([
         [2, removeComment],
       ]);
     });
 
-    it('rejects a C comment after a number with C23 digit separators', () => {
+    it.each([
+      ['in a line splice', 'int a;\n/\\\r* hidden */\n', 2],
+      [
+        'between preprocessor lines',
+        "#if 0\r#include <a'b.h>\r/* \r#endif\r */\r#include <c'd.h>\r#endif\nint a;\n",
+        1,
+      ],
+    ])(
+      'refuses a C file with a carriage return that no line feed follows %s, because it ends a line for the compiler and not for the scanner',
+      (_place, source, line) => {
+        expect(findingLines('apps/local-runtime/src/adapters/peer-uid.c', source)).toEqual([
+          [line, fixSyntax],
+        ]);
+      },
+    );
+
+    it.each([
+      ['a comment follows', "#define M 1'2' /* hidden ' */\nint a;\n"],
+      ['digit separators group it', "int a = 1'000; int b = 0x1'F;\n"],
+    ])(
+      'refuses a C number that a quote follows directly when %s, because C23 reads a digit separator there and C17 a character',
+      (_case, source) => {
+        expect(findingLines('apps/local-runtime/src/adapters/peer-uid.c', source)).toEqual([
+          [1, fixSyntax],
+        ]);
+      },
+    );
+
+    it.each([
+      ['a quote in an angle name', "#include <a'b.h> /* hidden ' */\n"],
+      ['a double quote in an angle name', '#include <a"b.h> /* hidden " */\n'],
+      ['a comment opener in an angle name', '#include <a/*b.h>\nint a; /* hidden */\n'],
+      ['a backslash in a quoted name', '#include "a\\" /* hidden " */\n'],
+      [
+        'a quote in a name after the digraph for the number sign',
+        "%:include <a'b.h> /* hidden ' */\n",
+      ],
+      [
+        'a quote in a name that a has-include test names',
+        "#if __has_include(<a'b.h>) /* hidden ' */\n#endif\n",
+      ],
+    ])(
+      'refuses a C header name with %s, because the compiler reads the name as one token only where it expects a header',
+      (_case, source) => {
+        expect(findingLines('apps/local-runtime/src/adapters/peer-uid.c', source)).toEqual([
+          [1, fixSyntax],
+        ]);
+      },
+    );
+
+    it('reads C header names that hold no quote, backslash or comment marker', () => {
       expect(
         findingLines(
           'apps/local-runtime/src/adapters/peer-uid.c',
-          "int a = 1'000; /* hidden */ int b = 0x1'F;\n",
+          '#include <node_api.h>\n#include "sys/peer-uid.h"\n#if __has_include(<sys/ucred.h>)\n#endif\nint a = 1 < 2;\n',
         ),
-      ).toEqual([[1, removeComment]]);
+      ).toEqual([]);
+    });
+
+    it('refuses a C trigraph, because only some compiler modes replace it before they look for comments', () => {
+      expect(
+        findingLines('apps/local-runtime/src/adapters/peer-uid.c', 'int a;\n/??/\n* hidden */\n'),
+      ).toEqual([[2, fixSyntax]]);
     });
 
     it('rejects CSS block comments, but not comment markers in strings, escapes or unquoted url values', () => {

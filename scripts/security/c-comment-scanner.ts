@@ -6,7 +6,25 @@ import {
   locate,
 } from './hash-comment-scanners.ts';
 
-const lineSplice = /\\[ \t\f\v]*(?:\r\n|\r|\n)/gu;
+const lineSplice = /\\[ \t\f\v]*\r?\n/gu;
+const loneCarriageReturn = /\r(?!\n)/u;
+const trigraph = /\?\?[=/'()!<>-]/u;
+const headerNameContext =
+  /(?:^|\n)[ \t\f\v]*(?:#|%:)[ \t\f\v]*(?:include|include_next|import|embed)\b[ \t\f\v]*|\b__has_(?:include|include_next|embed)\b[ \t\f\v]*\([ \t\f\v]*/gu;
+
+function unreadableHeaderName(text: string): number | undefined {
+  for (const context of text.matchAll(headerNameContext)) {
+    const start = context.index + context[0].length;
+    const close = text[start] === '<' ? '>' : text[start] === '"' ? '"' : undefined;
+    if (close === undefined) continue;
+    const end = text.indexOf(close, start + 1);
+    const line = lineEnd(text, start);
+    if (end === -1 || end > line) continue;
+    const name = text.slice(start + 1, end);
+    if (close === '>' ? /['"]|\/\*|\/\//u.test(name) : name.includes('\\')) return start;
+  }
+  return undefined;
+}
 
 function spliceLines(source: string): {
   readonly text: string;
@@ -32,7 +50,6 @@ function ppNumberEnd(text: string, offset: number): number {
   while (cursor < text.length) {
     const character = text[cursor];
     if (/[eEpP]/u.test(character ?? '') && /[+-]/u.test(text[cursor + 1] ?? '')) cursor += 2;
-    else if (character === "'" && isIdentifierCharacter(text[cursor + 1])) cursor += 2;
     else if (character === '.' || isIdentifierCharacter(character)) cursor += 1;
     else return cursor;
   }
@@ -70,6 +87,27 @@ export function scanCComments(source: string): LexedScan {
   const syntaxError = (offset: number, reason: string): LexedScan => ({
     syntaxError: { ...locate(starts, sourceOffset(offset)), reason },
   });
+  const carriageReturn = source.search(loneCarriageReturn);
+  if (carriageReturn !== -1)
+    return {
+      syntaxError: {
+        ...locate(starts, carriageReturn),
+        reason:
+          'a carriage return with no line feed after it ends a line for the compiler and not for this scanner',
+      },
+    };
+  const replaced = text.search(trigraph);
+  if (replaced !== -1)
+    return syntaxError(
+      replaced,
+      'only some compiler modes replace a trigraph before they look for comments',
+    );
+  const headerName = unreadableHeaderName(text);
+  if (headerName !== undefined)
+    return syntaxError(
+      headerName,
+      'a header name holds a quote, a backslash or a comment marker, which the compiler reads as part of the name only where it expects a header',
+    );
   let index = 0;
   while (index < text.length) {
     const character = text[index];
@@ -79,6 +117,11 @@ export function scanCComments(source: string): LexedScan {
       (/\d/u.test(character ?? '') || (character === '.' && /\d/u.test(next ?? '')))
     ) {
       index = ppNumberEnd(text, index);
+      if (text[index] === "'")
+        return syntaxError(
+          index,
+          'a quote directly after a number is a digit separator in C23 and opens a character in C17',
+        );
       continue;
     }
     if (character === '"' || character === "'") {
