@@ -11,7 +11,7 @@ const loneCarriageReturn = /\r(?!\n)/u;
 const controlCharacter = /[\0-\x08\x0e-\x1f\x7f]/u;
 const trigraph = /\?\?[=/'()!<>-]/u;
 const commentMarker = /\/[/*]/u;
-const includedHeaderName = /(?<=(?:^|\n)[ \t\f\v]*(?:#|%:)[ \t\f\v]*include[ \t\f\v]*)<[^>\n]*>/gu;
+const includeLine = /(?:^|\n)[ \t\f\v]*(?:#|%:)[ \t\f\v]*include[ \t\f\v]*(<[^>\n]*>)/gu;
 const pasteOperator = /(?:#|%:)(?:#|%:)/u;
 const pragmaOperator = /(?<![\w$])_Pragma(?![\w$])/u;
 
@@ -111,7 +111,10 @@ export function scanCComments(source: string): LexedScan {
       'the _Pragma operator makes the compiler read the text of a string again, where a macro can place a comment. Use a #pragma line',
     );
   const headerNameEnds = new Map(
-    [...text.matchAll(includedHeaderName)].map((name) => [name.index, name.index + name[0].length]),
+    [...text.matchAll(includeLine)].map((line) => {
+      const end = line.index + line[0].length;
+      return [end - (line[1]?.length ?? 0), end];
+    }),
   );
   let index = 0;
   while (index < text.length) {

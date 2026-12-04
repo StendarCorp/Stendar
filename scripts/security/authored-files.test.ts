@@ -774,6 +774,8 @@ describe('Parser-grounded comment and suppression checks', () => {
     const cFile = 'apps/local-runtime/src/adapters/peer-uid.c';
     const hidden = 'int hidden;\n';
 
+    const traditionalOnly = '#define E\nint a = 4 /E/ 2\n;\n';
+
     const cComments: readonly (readonly [string, string, readonly number[]])[] = [
       [
         'line, continued line and block comments beside quotes in characters',
@@ -912,8 +914,8 @@ describe('Parser-grounded comment and suppression checks', () => {
       ],
       ['digit separators in numbers', "int a = 1'000; int b = 0x1'F;\n"],
       [
-        'a slash beside a macro name, which only the traditional preprocessor joins into a comment marker',
-        '#define E\nint a = 4 /E 2;\n',
+        'slashes on both sides of an empty macro, which only the traditional preprocessor joins into a comment marker',
+        traditionalOnly,
       ],
     ];
 
@@ -932,15 +934,47 @@ describe('Parser-grounded comment and suppression checks', () => {
       expect(findingLines(cFile, source)).toEqual([]);
     });
 
-    const cCompilerNames = ['cc', 'clang'];
+    const cCompilerNames = ['gcc', 'clang'];
     const cCompilers = (): readonly string[] =>
       cCompilerNames.filter((compiler) => spawnSync(compiler, ['--version']).status === 0);
+
+    it.each([
+      ['spaces', ' '.repeat(1024 * 1024)],
+      ['tabs after a number sign', `#${'\t'.repeat(1024 * 1024)}`],
+      ['spaces after an include directive', `#include${' '.repeat(1024 * 1024)}`],
+      ['lines of spaces', `${' '.repeat(1023)}\n`.repeat(1024)],
+      ['opening angle brackets after an include directive', `#include ${'<'.repeat(1024 * 1024)}`],
+      ['backslashes', '\\'.repeat(1024 * 1024)],
+      ['question marks', '?'.repeat(1024 * 1024)],
+      ['number signs with spaces between them', '# '.repeat(512 * 1024)],
+    ])('scans a megabyte of C that holds only %s within the test time limit', (_name, source) => {
+      expect(findingLines(cFile, source)).toEqual([]);
+    });
+
+    it('passes C whose only comment marker the traditional preprocessor builds, because the native build does not use that mode', (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: cCompilers().includes('gcc'),
+        reason: 'the probe needs the C compiler named gcc on the path',
+      });
+      const accepts = (flags: readonly string[]) =>
+        spawnSync('gcc', ['-x', 'c', '-fsyntax-only', ...flags, '-'], {
+          input: traditionalOnly,
+          encoding: 'utf8',
+        }).status === 0;
+
+      expect({
+        standard: accepts([]),
+        traditional: accepts(['-traditional-cpp']),
+        findings: findingLines(cFile, traditionalOnly),
+      }).toEqual({ standard: false, traditional: true, findings: [] });
+    });
 
     it('reports a comment or refuses the file for every C input above from which a compiler removes text in a standard mode or with Microsoft extensions', (context) => {
       requireLane(context, {
         lane: 'ubuntu-latest',
         condition: cCompilers().length === cCompilerNames.length,
-        reason: 'the comparison needs the C compilers named cc and clang on the path',
+        reason: 'the comparison needs the C compilers named gcc and clang on the path',
       });
       const headers = mkdtempSync(join(tmpdir(), 'stendar-c-headers-'));
       try {
