@@ -57,6 +57,26 @@ const passing: McpSetupObservation = {
     text: '{}',
     textBytes: 2,
   },
+  statusReads: {
+    unscopedStatus: {
+      status: 2,
+      stdout:
+        'The agent credential claude-code lacks the scope messaging:read. Run stendar mcp setup to write it again.\n',
+      stderr: '',
+    },
+    scopedSetup: { status: 0, stdout: '{}', stderr: '' },
+    relayStatus: {
+      status: 0,
+      stdout: JSON.stringify({ kind: 'status', relay: { state: 'disabled' }, phones: [] }),
+      stderr: '',
+    },
+    messagingStatus: {
+      status: 0,
+      stdout: JSON.stringify({ kind: 'channels', channels: [] }),
+      stderr: '',
+    },
+    relayDisable: { status: 2, stdout: 'error: unknown option.\n', stderr: '' },
+  },
   printed: ['{}', 'no secret here'],
 };
 
@@ -194,6 +214,37 @@ describe('mcp-setup verifier scenario', () => {
     ],
   ])('reads no launch from a printed command with %s', (_case, command) => {
     expect(printedLinuxLaunch(setupStdout(command))).toBeUndefined();
+  });
+
+  it.each([
+    [
+      'a credential without messaging:read reads the relay status',
+      {
+        unscopedStatus: {
+          status: 0,
+          stdout: JSON.stringify({ kind: 'status', relay: { state: 'disabled' }, phones: [] }),
+          stderr: '',
+        },
+      },
+    ],
+    [
+      'a credential with messaging:read cannot read the channels',
+      { messagingStatus: { status: 2, stdout: 'terminal-required\n', stderr: '' } },
+    ],
+    [
+      'an agent credential reaches relay disable',
+      {
+        relayDisable: {
+          status: 0,
+          stdout: JSON.stringify({ kind: 'disabled' }),
+          stderr: '',
+        },
+      },
+    ],
+  ])('fails the status read invariant when %s', (_case, reads) => {
+    expect(failedIds({ ...passing, statusReads: { ...passing.statusReads, ...reads } })).toEqual([
+      'mcp-setup-agent-reads-status-only',
+    ]);
   });
 
   it('fails the secret invariant when any output or evidence carries the credential secret', () => {

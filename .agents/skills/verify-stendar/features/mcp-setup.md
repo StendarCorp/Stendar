@@ -9,6 +9,7 @@ A user connects an AI client with `stendar mcp setup <client>`. The command issu
 - A first `stendar_capabilities` call through the printed command that reports the agent principal
 - No credential secret in the command's output or in the MCP session evidence
 - A same-user setup that treats the client as watched: its credential holds `actions:approve-on-card`, and the report says `attendance` `watched` and `offHostRoute` `not-checked`
+- An agent credential reading status with `--credential <name>` and no passphrase: a credential with `messaging:read` reads `stendar relay status` and `stendar messaging status`, one without it is told to run setup again, and a command that changes state refuses `--credential`
 
 ## How to get to it (user POV)
 
@@ -22,7 +23,7 @@ Then run the printed `claude mcp add` command, or start the printed server comma
 
 ## Driving it with the verification helper
 
-The scenario runs only on an installed build, named by `STENDAR_VERIFY_INSTALLED_BIN`, after the runner's `stendar setup` enrolls the human with a global route and `daemon-and-doctor` passes. It runs the installed `stendar` launcher with `HOME` set to the home that holds that bin directory, so the printed path is the installed link. It reads the login passphrase on stdin. It then starts the printed Linux command over MCP stdio with the run's config and state directories and calls `stendar_capabilities`.
+The scenario runs only on an installed build, named by `STENDAR_VERIFY_INSTALLED_BIN`, after the runner's `stendar setup` enrolls the human with a global route and `daemon-and-doctor` passes. It runs the installed `stendar` launcher with `HOME` set to the home that holds that bin directory, so the printed path is the installed link. It reads the login passphrase on stdin. It then starts the printed Linux command over MCP stdio with the run's config and state directories and calls `stendar_capabilities`. Last, it runs `stendar relay status --credential claude-code`, sets up a second credential with `stendar mcp setup claude-code --name status-reader --scope messaging:read`, and runs `stendar relay status`, `stendar messaging status` and `stendar relay disable` with `--credential status-reader` and no input.
 
 The feature passes when:
 
@@ -32,12 +33,15 @@ The feature passes when:
 - The first `stendar_capabilities` call through that command succeeds and reports an agent principal.
 - No setup output, stderr line, or session evidence contains the credential secret.
 - The report gives `attendance` `watched`, lists `actions:approve-on-card` in `scopes`, and gives `offHostRoute` `not-checked`, since this is not a system service install.
+- `stendar relay status --credential claude-code` exits 2 and says the credential lacks the scope `messaging:read`, because a same-user setup does not grant it by default.
+- With `--credential status-reader`, `stendar relay status` exits 0 with `kind: "status"`, `stendar messaging status` exits 0 with `kind: "channels"`, and `stendar relay disable` exits 2 as an unknown option.
 
 Evidence:
 
 - `mcp-setup-01-claude-code.json`
 - `mcp-setup-02-session.json`
 - `mcp-setup-03-stderr.log`
+- `mcp-setup-04-agent-status-reads.json`
 
 ## Gotchas
 
