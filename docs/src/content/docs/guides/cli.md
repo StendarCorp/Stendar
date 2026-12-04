@@ -186,7 +186,7 @@ stendar recovery-codes invalidate
 stendar recover
 ```
 
-Replacing the set invalidates every prior recovery code. Authenticator recovery consumes one valid code, replaces the named login passphrase authenticator, and invalidates outstanding sessions. `stendar recover` asks for the replacement login passphrase twice at the terminal, or, with `--automation`, reads it once from `--replacement-fd <fd>`.
+Replacing the set invalidates every prior recovery code. `replace` and `invalidate` each sign a fresh decision challenge, and only the login session that began it can present it. When the daemon refuses the change after it verifies that challenge, for example because the set changed in the meantime, the challenge is spent, and running the command again begins a new one. Authenticator recovery consumes one valid code, replaces the named login passphrase authenticator, and invalidates outstanding sessions. `stendar recover` asks for the replacement login passphrase twice at the terminal, or, with `--automation`, reads it once from `--replacement-fd <fd>`.
 
 ## Read and export audit evidence
 

@@ -1,5 +1,6 @@
-import { Cause, Effect, Exit } from 'effect';
+import { Effect } from 'effect';
 import { canonicalJsonBytes } from '../../contracts/index.js';
+import type { ResultShapes } from '../../contracts/operation-contract.js';
 import {
   VerifiedPrincipalContextSchema,
   type SessionMethodClass,
@@ -7,6 +8,7 @@ import {
 } from '../../contracts/domain-envelopes.js';
 import { readHumanAuthority } from '../../identity/assembly.js';
 import {
+  CredentialChangeRejected,
   applyAcceptedCredentialChange,
   type CredentialDisclosure,
   credentialId,
@@ -16,7 +18,6 @@ import {
 } from '../../identity/credentials/assembly.js';
 import { humanId, type HumanId } from '../../identity/index.js';
 import {
-  DecisionRefusalRollback,
   decisionChallengeMaterialCanonical,
   type HumanSessionService,
   type SessionProof,
@@ -111,11 +112,7 @@ export type DecisionBeginResult =
       readonly prompt: ReturnType<typeof controlChangeDecisionPrompt>;
     };
 
-export type DecisionBeginShape = 'bare' | 'with-request' | 'begun';
-
-export const DECISION_BEGIN_SHAPES: Readonly<
-  Record<DecisionBeginResult['kind'], DecisionBeginShape>
-> = {
+export const DECISION_BEGIN_SHAPES: ResultShapes<DecisionBeginResult, 'request', 'begun'> = {
   begun: 'begun',
   unknown: 'bare',
   authentication_required: 'bare',
@@ -148,16 +145,6 @@ export type DecisionResult =
   | { readonly kind: 'challenge_expired'; readonly request: ControlChangeRequestV2 }
   | { readonly kind: 'authentication_required' }
   | { readonly kind: 'clock_uncertain' };
-
-export class DecisionAttemptError extends DecisionRefusalRollback {
-  readonly result: DecisionResult;
-
-  constructor(result: DecisionResult) {
-    super(result.kind);
-    this.name = 'DecisionAttemptError';
-    this.result = result;
-  }
-}
 
 interface ClockSample {
   readonly now: number;
@@ -379,9 +366,6 @@ export const discardSecret = (secret: RevealedCredentialSecret | undefined): voi
     return;
   }
 };
-
-const credentialRejection = (error: unknown): boolean =>
-  error instanceof TypeError && error.message.startsWith('credential change rejected:');
 
 const positiveInteger = (value: number): boolean => Number.isSafeInteger(value) && value > 0;
 
@@ -716,10 +700,11 @@ export const createDecisionOwner = (input: {
         if (!principal.success) return { kind: 'unknown' as const };
         const parsed = principal.data;
         if (parsed.kind !== 'human-session') return { kind: 'unknown' as const };
-        const exit = yield* Effect.exit(
-          input.sessions.resource.write((context) =>
+        return yield* input.sessions.resource.write(
+          (context, refuse: (value: DecisionResult) => never) =>
             Effect.sync(() =>
               decideInTransaction(context, {
+                refuse,
                 access: input.access,
                 credentials: input.credentials,
                 sessions: input.sessions,
@@ -731,12 +716,7 @@ export const createDecisionOwner = (input: {
                 request,
               }),
             ),
-          ),
         );
-        if (Exit.isSuccess(exit)) return exit.value;
-        const failure = Cause.squash(exit.cause);
-        if (failure instanceof DecisionAttemptError) return failure.result;
-        return yield* Effect.failCause(exit.cause);
       }),
     reassign: (): Effect.Effect<{ readonly kind: 'unsupported' }> =>
       Effect.succeed({ kind: 'unsupported' as const }),
@@ -754,6 +734,7 @@ const decideInTransaction = (
     readonly appliers: ControlChangeAcceptanceAppliers;
     readonly activeGrants: ControlChangeActiveGrantReaders;
     readonly principal: Extract<VerifiedPrincipalContext, { readonly kind: 'human-session' }>;
+    readonly refuse: (value: DecisionResult) => never;
     readonly request: {
       readonly requestId: string;
       readonly expectedRecordVersion: number;
@@ -939,14 +920,14 @@ const decideInTransaction = (
   } catch (error) {
     discardSecret(disclosure.secret);
     if (error instanceof ControlChangeDecisionRejected) {
-      throw new DecisionAttemptError(racedResult(error.request));
+      return input.refuse(racedResult(error.request));
     }
     if (
       error instanceof GrantChangeRejected ||
       error instanceof ControlChangeAcceptanceRejected ||
-      credentialRejection(error)
+      error instanceof CredentialChangeRejected
     ) {
-      throw new DecisionAttemptError({ kind: 'action_stale', request: opened });
+      return input.refuse({ kind: 'action_stale', request: opened });
     }
     throw error;
   }

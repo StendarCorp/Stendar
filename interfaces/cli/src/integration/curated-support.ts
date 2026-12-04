@@ -426,10 +426,9 @@ export const findInCursorPages = (
         .find((entry) => entry !== undefined && input.matches(entry));
       if (found !== undefined) return { kind: 'found', entry: found };
       if (read.nextCursor === null) return { kind: 'missing' };
-      if (page + 1 === CURSOR_PAGE_LIMIT) return { kind: 'unfinished', cursor: read.nextCursor };
       cursor = read.nextCursor;
     }
-    throw new TypeError('a cursor search within its page limit must answer inside the loop');
+    return cursor === undefined ? { kind: 'missing' } : { kind: 'unfinished', cursor };
   });
 
 export const collectCursorPages = (

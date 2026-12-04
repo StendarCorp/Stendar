@@ -1,6 +1,6 @@
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify } from 'node:crypto';
 import { RECOVERY_CODE_ALPHABET } from '@stendar/core/secret-forms';
-import { Cause, Effect, Exit } from 'effect';
+import { Effect } from 'effect';
 import {
   canonicalJsonBytes,
   canonicalJsonStringify,
@@ -30,8 +30,6 @@ import {
 } from '../index.js';
 import {
   boundChallengeSigningBytes,
-  DecisionRefusalRollback,
-  SessionTransitionError,
   type HumanSessionService,
   type SessionTransitionReason,
 } from '../sessions/assembly.js';
@@ -212,7 +210,7 @@ export type RecoveryReceiptRead =
   | ({ readonly kind: 'receipt' } & AuthenticatorRecoveryReceipt)
   | { readonly kind: 'rejected'; readonly reason: 'malformed' | 'client-key' };
 
-export class RecoveryWriteRejected extends DecisionRefusalRollback {
+export class RecoveryWriteRejected extends Error {
   readonly rejection:
     | { readonly kind: 'rejected'; readonly reason: RecoveryRejectionReason }
     | { readonly kind: 'admission-limited' };
@@ -992,33 +990,16 @@ const revocationSet = (
   return ids;
 };
 
-type RecoveryWriteFailure =
+type RecoveryCommit =
   | { readonly kind: 'rejected'; readonly reason: RecoveryRejectionReason }
-  | { readonly kind: 'admission-limited' };
-
-const finishWrite = <A>(
-  exit: Exit.Exit<A, unknown>,
-): Effect.Effect<A | RecoveryWriteFailure, StorageTransactionError> => {
-  if (Exit.isSuccess(exit)) return Effect.succeed(exit.value);
-  const squashed = Cause.squash(exit.cause);
-  if (squashed instanceof RecoveryWriteRejected) {
-    if (squashed.rejection.kind === 'rejected' || squashed.rejection.kind === 'admission-limited') {
-      return Effect.succeed(squashed.rejection);
-    }
-    return Effect.die(squashed);
-  }
-  if (squashed instanceof SessionTransitionError) {
-    return Effect.succeed({ kind: 'rejected', reason: squashed.reason });
-  }
-  if (
-    squashed instanceof TypeError &&
-    squashed.message === 'authenticator recovery versions are stale'
-  ) {
-    return Effect.succeed({ kind: 'rejected', reason: 'credential-stale' });
-  }
-  if (squashed instanceof StorageTransactionError) return Effect.fail(squashed);
-  return Effect.die(squashed);
-};
+  | { readonly kind: 'admission-limited' }
+  | ({
+      readonly kind: 'replay';
+      readonly profileId: string;
+      readonly salt: Uint8Array;
+      readonly verifier: Uint8Array;
+    } & AuthenticatorRecoveryReceipt)
+  | ({ readonly kind: 'recovered'; readonly committed: true } & AuthenticatorRecoveryReceipt);
 
 export interface RecoveryAuditRecord {
   readonly id: string;
@@ -1098,6 +1079,7 @@ export const createRecoveryCodeOwner = (input: {
   });
   const challengeConsumption = (request: {
     readonly humanId: HumanId;
+    readonly sessionId: string;
     readonly challengeId: string;
     readonly signature: Uint8Array;
     readonly operation: string;
@@ -1108,7 +1090,17 @@ export const createRecoveryCodeOwner = (input: {
     operation: request.operation,
     materialVersions: request.materialVersions,
     humanId: request.humanId,
+    sessionId: request.sessionId,
   });
+  const transactionTime = (
+    context: TransactionContext,
+  ): { readonly now: number; readonly recordedAt: string } | undefined => {
+    const clock = input.sessions.readTransactionClock(context);
+    if (clock.kind !== 'trusted' || clock.now < 0 || clock.now > maximumClockMilliseconds) {
+      return undefined;
+    }
+    return { now: clock.now, recordedAt: new Date(clock.now).toISOString() };
+  };
   return {
     readRemainingRecoveryCodes: (
       human: HumanId,
@@ -1145,160 +1137,152 @@ export const createRecoveryCodeOwner = (input: {
       ),
     replaceRecoveryCodeSet: (request: {
       readonly humanId: HumanId;
+      readonly sessionId: string;
       readonly expectedVersion: number;
       readonly challengeId: string;
       readonly signature: Uint8Array;
     }): Effect.Effect<RecoveryCodeSetChange, StorageTransactionError> =>
-      Effect.gen(function* () {
-        if (!Number.isSafeInteger(request.expectedVersion) || request.expectedVersion < 0) {
-          return { kind: 'rejected' as const, reason: 'stale-version' as const };
-        }
-        const clock = yield* readTrustedNow;
-        if (clock.kind !== 'trusted')
-          return { kind: 'rejected' as const, reason: 'clock-uncertain' as const };
-        const exit = yield* Effect.exit(
-          input.sessions.resource.write((context) =>
-            Effect.sync(() => {
-              input.sessions.consumeDecisionChallenge(
-                context,
-                challengeConsumption({
-                  ...request,
-                  operation: RECOVERY_CODE_SET_REPLACE_OPERATION,
-                  materialVersions: { expectedVersion: request.expectedVersion },
-                }),
-              );
-              const active = readActiveSet(context, input.access, request.humanId);
-              if ((active?.version ?? 0) !== request.expectedVersion) {
-                return { kind: 'rejected' as const, reason: 'stale-version' as const };
-              }
-              const generated = generateRecoveryCodes();
-              const setId = recoveryCodeSetId(`rcs_${randomBytes(16).toString('hex')}`);
-              try {
-                replaceRecoveryCodeSet(context, {
-                  access: input.access,
+      input.sessions.resource.write((context, refuse) =>
+        Effect.sync((): RecoveryCodeSetChange => {
+          const consumed = input.sessions.consumeDecisionChallenge(
+            context,
+            challengeConsumption({
+              ...request,
+              operation: RECOVERY_CODE_SET_REPLACE_OPERATION,
+              materialVersions: { expectedVersion: request.expectedVersion },
+            }),
+          );
+          if (consumed.kind === 'rejected') return consumed;
+          const clock = transactionTime(context);
+          if (clock === undefined) {
+            return { kind: 'rejected' as const, reason: 'clock-uncertain' as const };
+          }
+          const active = readActiveSet(context, input.access, request.humanId);
+          if ((active?.version ?? 0) !== request.expectedVersion) {
+            return { kind: 'rejected' as const, reason: 'stale-version' as const };
+          }
+          const generated = generateRecoveryCodes();
+          const setId = recoveryCodeSetId(`rcs_${randomBytes(16).toString('hex')}`);
+          try {
+            replaceRecoveryCodeSet(context, {
+              access: input.access,
+              humanId: request.humanId,
+              expectedVersion: request.expectedVersion,
+              setId,
+              createdAt: clock.recordedAt,
+              codes: generated.stored,
+            });
+            const created = readActiveSet(context, input.access, request.humanId);
+            if (created === undefined || created.setId !== setId) {
+              throw new TypeError('recovery-code set was not created');
+            }
+            input.appendAudit(
+              context,
+              auditRecord({
+                humanId: request.humanId,
+                eventType: 'identity.recovery-code-set.replaced',
+                recordedAt: clock.recordedAt,
+                evidence: {
                   humanId: request.humanId,
-                  expectedVersion: request.expectedVersion,
-                  setId,
-                  createdAt: clock.recordedAt,
-                  codes: generated.stored,
-                });
-                const created = readActiveSet(context, input.access, request.humanId);
-                if (created === undefined || created.setId !== setId) {
-                  throw new TypeError('recovery-code set was not created');
-                }
-                input.appendAudit(
-                  context,
-                  auditRecord({
-                    humanId: request.humanId,
-                    eventType: 'identity.recovery-code-set.replaced',
-                    recordedAt: clock.recordedAt,
-                    evidence: {
-                      humanId: request.humanId,
-                      setId,
-                      version: created.version,
-                      previousVersion: request.expectedVersion,
-                    },
-                  }),
-                );
-              } catch (error) {
-                wipeCodes(generated.secrets);
-                throw error;
-              }
-              const created = readActiveSet(context, input.access, request.humanId);
-              if (created === undefined || created.setId !== setId) {
-                throw new TypeError('recovery-code set was not created');
-              }
-              return {
-                kind: 'replaced' as const,
-                set: {
                   setId,
                   version: created.version,
-                  createdAt: clock.recordedAt,
-                  remainingCodeCount: recoveryCodeCount,
+                  previousVersion: request.expectedVersion,
                 },
-                codes: generated.reveals,
-              };
-            }),
-          ),
-        );
-        const finished = yield* finishWrite(exit);
-        if (finished.kind === 'admission-limited') {
-          return yield* Effect.die(
-            new TypeError('recovery-code set replacement was admission limited'),
-          );
-        }
-        return finished;
-      }),
+              }),
+            );
+          } catch (error) {
+            wipeCodes(generated.secrets);
+            if (error instanceof RecoveryWriteRejected && error.rejection.kind === 'rejected') {
+              return refuse(error.rejection);
+            }
+            throw error;
+          }
+          const created = readActiveSet(context, input.access, request.humanId);
+          if (created === undefined || created.setId !== setId) {
+            throw new TypeError('recovery-code set was not created');
+          }
+          return {
+            kind: 'replaced' as const,
+            set: {
+              setId,
+              version: created.version,
+              createdAt: clock.recordedAt,
+              remainingCodeCount: recoveryCodeCount,
+            },
+            codes: generated.reveals,
+          };
+        }),
+      ),
     invalidateRecoveryCodeSet: (request: {
       readonly humanId: HumanId;
+      readonly sessionId: string;
       readonly setId: string;
       readonly version: number;
       readonly challengeId: string;
       readonly signature: Uint8Array;
     }): Effect.Effect<RecoveryCodeSetChange, StorageTransactionError> =>
-      Effect.gen(function* () {
-        if (
-          !setIdPattern.test(request.setId) ||
-          !Number.isSafeInteger(request.version) ||
-          request.version < 1
-        ) {
-          return { kind: 'rejected' as const, reason: 'stale-version' as const };
-        }
-        const setId = recoveryCodeSetId(request.setId);
-        const clock = yield* readTrustedNow;
-        if (clock.kind !== 'trusted')
-          return { kind: 'rejected' as const, reason: 'clock-uncertain' as const };
-        const exit = yield* Effect.exit(
-          input.sessions.resource.write((context) =>
-            Effect.sync(() => {
-              input.sessions.consumeDecisionChallenge(
-                context,
-                challengeConsumption({
-                  humanId: request.humanId,
-                  challengeId: request.challengeId,
-                  signature: request.signature,
-                  operation: RECOVERY_CODE_SET_INVALIDATE_OPERATION,
-                  materialVersions: recoveryCodeSetInvalidationMaterial({
-                    setId: request.setId,
-                    version: request.version,
-                  }),
-                }),
-              );
-              const active = readActiveSet(context, input.access, request.humanId);
-              if (
-                active === undefined ||
-                active.setId !== setId ||
-                active.version !== request.version
-              ) {
-                return { kind: 'rejected' as const, reason: 'stale-version' as const };
-              }
-              invalidateRecoveryCodeSet(context, {
-                access: input.access,
-                humanId: request.humanId,
-                setId,
+      input.sessions.resource.write((context, refuse) =>
+        Effect.sync((): RecoveryCodeSetChange => {
+          const consumed = input.sessions.consumeDecisionChallenge(
+            context,
+            challengeConsumption({
+              humanId: request.humanId,
+              sessionId: request.sessionId,
+              challengeId: request.challengeId,
+              signature: request.signature,
+              operation: RECOVERY_CODE_SET_INVALIDATE_OPERATION,
+              materialVersions: recoveryCodeSetInvalidationMaterial({
+                setId: request.setId,
                 version: request.version,
-              });
-              input.appendAudit(
-                context,
-                auditRecord({
-                  humanId: request.humanId,
-                  eventType: 'identity.recovery-code-set.invalidated',
-                  recordedAt: clock.recordedAt,
-                  evidence: { humanId: request.humanId, setId, version: request.version },
-                }),
-              );
-              return { kind: 'invalidated' as const, setId, version: request.version };
+              }),
             }),
-          ),
-        );
-        const finished = yield* finishWrite(exit);
-        if (finished.kind === 'admission-limited') {
-          return yield* Effect.die(
-            new TypeError('recovery-code set invalidation was admission limited'),
           );
-        }
-        return finished;
-      }),
+          if (consumed.kind === 'rejected') return consumed;
+          const clock = transactionTime(context);
+          if (clock === undefined) {
+            return { kind: 'rejected' as const, reason: 'clock-uncertain' as const };
+          }
+          if (
+            !setIdPattern.test(request.setId) ||
+            !Number.isSafeInteger(request.version) ||
+            request.version < 1
+          ) {
+            return { kind: 'rejected' as const, reason: 'stale-version' as const };
+          }
+          const setId = recoveryCodeSetId(request.setId);
+          const active = readActiveSet(context, input.access, request.humanId);
+          if (
+            active === undefined ||
+            active.setId !== setId ||
+            active.version !== request.version
+          ) {
+            return { kind: 'rejected' as const, reason: 'stale-version' as const };
+          }
+          try {
+            invalidateRecoveryCodeSet(context, {
+              access: input.access,
+              humanId: request.humanId,
+              setId,
+              version: request.version,
+            });
+          } catch (error) {
+            if (error instanceof RecoveryWriteRejected && error.rejection.kind === 'rejected') {
+              return refuse(error.rejection);
+            }
+            throw error;
+          }
+          input.appendAudit(
+            context,
+            auditRecord({
+              humanId: request.humanId,
+              eventType: 'identity.recovery-code-set.invalidated',
+              recordedAt: clock.recordedAt,
+              evidence: { humanId: request.humanId, setId, version: request.version },
+            }),
+          );
+          return { kind: 'invalidated' as const, setId, version: request.version };
+        }),
+      ),
     beginAuthenticatorRecovery: (
       request: AuthenticatorRecoveryProposal,
     ): Effect.Effect<
@@ -1510,20 +1494,19 @@ export const createRecoveryCodeOwner = (input: {
             revocationVersion: request.expectedRevocationVersion,
           },
           humanId: request.humanId,
+          sessionId: undefined,
           bindingDigest,
         };
-        const refuseSettled = <A>(context: TransactionContext, result: A): A => {
-          input.sessions.consumeDecisionChallenge(context, boundConsumption);
-          return result;
+        const refuseSettled = <A>(
+          context: TransactionContext,
+          result: A,
+        ): A | { readonly kind: 'rejected'; readonly reason: RecoveryRejectionReason } => {
+          const consumed = input.sessions.consumeDecisionChallenge(context, boundConsumption);
+          return consumed.kind === 'rejected' ? consumed : result;
         };
         const reportSettled = <A>(result: A) =>
-          Effect.flatMap(
-            Effect.exit(
-              input.sessions.resource.write((context) =>
-                Effect.sync(() => refuseSettled(context, result)),
-              ),
-            ),
-            finishWrite,
+          input.sessions.resource.write((context) =>
+            Effect.sync(() => refuseSettled(context, result)),
           );
         const clock = yield* readTrustedNow;
         if (clock.kind !== 'trusted')
@@ -1609,69 +1592,60 @@ export const createRecoveryCodeOwner = (input: {
         if (gate.kind !== 'open' && gate.kind !== 'admission-limited') {
           return yield* reportSettled(gate);
         }
-        const reserved = yield* finishWrite(
-          yield* Effect.exit(
-            input.sessions.resource.write((context) =>
-              Effect.sync(() => {
-                const existing = readReceipt(context, input.access, request.attemptId);
-                if (existing !== undefined) {
-                  if (
-                    !sameRecoveryRequest(
-                      existing,
-                      request,
-                      clientPublicKey,
-                      revokedAuthenticatorIds,
-                    ) ||
-                    !consumedCodeMatches(context, input.access, existing, compact)
-                  ) {
-                    return refuseSettled(context, {
-                      kind: 'rejected' as const,
-                      reason: 'attempt-binding' as const,
-                    });
-                  }
-                  return {
-                    kind: 'replay' as const,
-                    profileId: existing.replacementProfileId,
-                    salt: existing.replacementSalt,
-                    verifier: existing.replacementVerifier,
-                    ...publicReceipt(existing),
-                  };
-                }
-                const versions = readAuthenticatorVersions(context, input.access, request.humanId);
-                if (versions === 'inactive') {
-                  return refuseSettled(context, {
-                    kind: 'rejected' as const,
-                    reason: 'inactive-human' as const,
-                  });
-                }
-                if (versions === 'missing') {
-                  return refuseSettled(context, {
-                    kind: 'rejected' as const,
-                    reason: 'wrong-code' as const,
-                  });
-                }
-                if (
-                  versions.credentialVersion !== request.expectedCredentialVersion ||
-                  versions.revocationVersion !== request.expectedRevocationVersion
-                ) {
-                  return refuseSettled(context, {
-                    kind: 'rejected' as const,
-                    reason: 'credential-stale' as const,
-                  });
-                }
-                const attempt = recordRecoveryAttempt(
-                  context,
-                  input.access,
-                  request.humanId,
-                  clock.now,
-                );
-                if (attempt.kind === 'limited') {
-                  return refuseSettled(context, { kind: 'admission-limited' as const });
-                }
-                return { kind: 'reserved' as const, attemptRow: attempt.attemptRow };
-              }),
-            ),
-          ),
+        const reserved = yield* input.sessions.resource.write((context) =>
+          Effect.sync(() => {
+            const existing = readReceipt(context, input.access, request.attemptId);
+            if (existing !== undefined) {
+              if (
+                !sameRecoveryRequest(existing, request, clientPublicKey, revokedAuthenticatorIds) ||
+                !consumedCodeMatches(context, input.access, existing, compact)
+              ) {
+                return refuseSettled(context, {
+                  kind: 'rejected' as const,
+                  reason: 'attempt-binding' as const,
+                });
+              }
+              return {
+                kind: 'replay' as const,
+                profileId: existing.replacementProfileId,
+                salt: existing.replacementSalt,
+                verifier: existing.replacementVerifier,
+                ...publicReceipt(existing),
+              };
+            }
+            const versions = readAuthenticatorVersions(context, input.access, request.humanId);
+            if (versions === 'inactive') {
+              return refuseSettled(context, {
+                kind: 'rejected' as const,
+                reason: 'inactive-human' as const,
+              });
+            }
+            if (versions === 'missing') {
+              return refuseSettled(context, {
+                kind: 'rejected' as const,
+                reason: 'wrong-code' as const,
+              });
+            }
+            if (
+              versions.credentialVersion !== request.expectedCredentialVersion ||
+              versions.revocationVersion !== request.expectedRevocationVersion
+            ) {
+              return refuseSettled(context, {
+                kind: 'rejected' as const,
+                reason: 'credential-stale' as const,
+              });
+            }
+            const attempt = recordRecoveryAttempt(
+              context,
+              input.access,
+              request.humanId,
+              clock.now,
+            );
+            if (attempt.kind === 'limited') {
+              return refuseSettled(context, { kind: 'admission-limited' as const });
+            }
+            return { kind: 'reserved' as const, attemptRow: attempt.attemptRow };
+          }),
         );
         if (reserved.kind === 'replay') return yield* confirmReplay(reserved);
         if (reserved.kind !== 'reserved') return reserved;
@@ -1698,9 +1672,9 @@ export const createRecoveryCodeOwner = (input: {
         if (derived.kind !== 'derived' || derived.verifier.byteLength !== profile.verifierBytes) {
           return { kind: 'dependency-failure' as const };
         }
-        const exit = yield* Effect.exit(
-          input.sessions.resource.write((context) =>
-            Effect.sync(() => {
+        const finished = yield* input.sessions.resource.write(
+          (context, refuse: (value: RecoveryCommit) => never) =>
+            Effect.sync((): RecoveryCommit => {
               const existing = readReceipt(context, input.access, request.attemptId);
               if (existing !== undefined) {
                 if (
@@ -1764,34 +1738,40 @@ export const createRecoveryCodeOwner = (input: {
                   reason: 'wrong-code' as const,
                 });
               }
-              input.sessions.consumeDecisionChallenge(context, boundConsumption);
-              recoverAuthenticator(context, {
-                access: input.access,
-                humanId: request.humanId,
-                expectedCredentialVersion: request.expectedCredentialVersion,
-                expectedRevocationVersion: request.expectedRevocationVersion,
-                profileId: PASSPHRASE_SCRYPT_PROFILE_ID,
-                salt,
-                verifier: derived.verifier,
-              });
-              consumeRecoveryCode(context, {
-                access: input.access,
-                humanId: request.humanId,
-                setId: active.setId,
-                ordinal,
-                attemptId: request.attemptId,
-                clientPublicKey,
-                namedAuthenticatorId: request.namedAuthenticatorId,
-                revokedAuthenticatorIds,
-                recordedAt: clock.recordedAt,
-                now: clock.now,
-                admissionRecorded: true,
-                replacementProfileId: PASSPHRASE_SCRYPT_PROFILE_ID,
-                replacementSalt: salt,
-                replacementVerifier: derived.verifier,
-                boundCredentialVersion: request.expectedCredentialVersion,
-                boundRevocationVersion: request.expectedRevocationVersion,
-              });
+              const consumed = input.sessions.consumeDecisionChallenge(context, boundConsumption);
+              if (consumed.kind === 'rejected') return consumed;
+              try {
+                recoverAuthenticator(context, {
+                  access: input.access,
+                  humanId: request.humanId,
+                  expectedCredentialVersion: request.expectedCredentialVersion,
+                  expectedRevocationVersion: request.expectedRevocationVersion,
+                  profileId: PASSPHRASE_SCRYPT_PROFILE_ID,
+                  salt,
+                  verifier: derived.verifier,
+                });
+                consumeRecoveryCode(context, {
+                  access: input.access,
+                  humanId: request.humanId,
+                  setId: active.setId,
+                  ordinal,
+                  attemptId: request.attemptId,
+                  clientPublicKey,
+                  namedAuthenticatorId: request.namedAuthenticatorId,
+                  revokedAuthenticatorIds,
+                  recordedAt: clock.recordedAt,
+                  now: clock.now,
+                  admissionRecorded: true,
+                  replacementProfileId: PASSPHRASE_SCRYPT_PROFILE_ID,
+                  replacementSalt: salt,
+                  replacementVerifier: derived.verifier,
+                  boundCredentialVersion: request.expectedCredentialVersion,
+                  boundRevocationVersion: request.expectedRevocationVersion,
+                });
+              } catch (error) {
+                if (error instanceof RecoveryWriteRejected) return refuse(error.rejection);
+                throw error;
+              }
               const receipt = readReceipt(context, input.access, request.attemptId);
               if (receipt === undefined) throw new TypeError('recovery receipt missing');
               input.appendAudit(
@@ -1825,9 +1805,7 @@ export const createRecoveryCodeOwner = (input: {
               }
               return { kind: 'recovered' as const, committed: true, ...publicReceipt(receipt) };
             }),
-          ),
         );
-        const finished = yield* finishWrite(exit);
         if (finished.kind === 'replay') return yield* confirmReplay(finished);
         if (finished.kind !== 'recovered') return finished;
         if (finished.committed) yield* input.sessions.invalidateHuman(request.humanId);

@@ -14,7 +14,8 @@ function lintDecidePath(body: readonly string[]) {
         'interface Sessions {',
         '  readonly spendDecisionChallenge: (challengeId: string) => Spend;',
         '}',
-        'declare const stale: (challengeId: string) => boolean;',
+        'export declare const stale: (challengeId: string) => boolean;',
+        'export class ActionStale extends Error {}',
         'export const decide = (sessions: Sessions, challengeId: string): string => {',
         ...body.map((line) => `  ${line}`),
         '};',
@@ -39,7 +40,7 @@ describe('integration: a decide path settles its decision challenge before it re
 
   it('rejects a raised refusal thrown before the challenge is settled', () => {
     const result = lintDecidePath([
-      'if (stale(challengeId)) throw new TypeError("action_stale");',
+      'if (stale(challengeId)) throw new ActionStale();',
       'const settled = sessions.spendDecisionChallenge(challengeId);',
       'return settled.kind === "spent" ? "decided" : "challenge_expired";',
     ]);
@@ -187,6 +188,139 @@ describe('integration: a decide path settles its decision challenge before it re
       'const settled = sessions.spendDecisionChallenge(challengeId);',
       'return read() ?? (settled.kind === "spent" ? "decided" : "challenge_expired");',
     ]);
+
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('accepts a built-in error thrown before the challenge is settled, because it marks a defect that rolls the write back', () => {
+    const result = lintDecidePath([
+      'if (challengeId.length === 0) throw new TypeError("challenge id is empty");',
+      'const settled = sessions.spendDecisionChallenge(challengeId);',
+      'return settled.kind === "spent" ? "decided" : "challenge_expired";',
+    ]);
+
+    expect(result.status, result.output).toBe(0);
+  });
+});
+
+function lintSettlingWrite(body: readonly string[], outer: readonly string[] = []) {
+  return lintWorkspaceFixture({
+    parent: 'control/src/coordination',
+    files: {
+      'module.ts': [
+        'interface Spend {',
+        "  readonly kind: 'spent' | 'rejected';",
+        '}',
+        'interface Sessions {',
+        '  readonly spendDecisionChallenge: (context: string, challengeId: string) => Spend;',
+        '}',
+        'interface Resource {',
+        '  readonly write: <A>(operation: (context: string, refuse: (value: A) => never) => A) => A;',
+        '}',
+        'export declare const stale: (challengeId: string) => boolean;',
+        'export declare const Effect: { readonly fail: (reason: string) => string };',
+        'export class WriteRejected extends Error {}',
+        'export const writeRow = (context: string): void => {',
+        '  if (context.length === 0) throw new WriteRejected();',
+        '};',
+        'export const decide = function* (',
+        '  sessions: Sessions,',
+        '  resource: Resource,',
+        '  challengeId: string,',
+        ') {',
+        ...outer.map((line) => `  ${line}`),
+        '  return yield* [',
+        '    resource.write((context: string, refuse: (value: string) => never): string => {',
+        '      const settled = sessions.spendDecisionChallenge(context, challengeId);',
+        ...body.map((line) => `      ${line}`),
+        "      return settled.kind === 'spent' ? 'decided' : refuse('challenge_expired');",
+        '    }),',
+        '  ];',
+        '};',
+        '',
+      ].join('\n'),
+    },
+  });
+}
+
+describe('integration: a refusal after the settle goes through the write refuse callback', () => {
+  it('rejects a refusal thrown as an error class of the module after the challenge is settled', () => {
+    const result = lintSettlingWrite(['if (stale(challengeId)) throw new WriteRejected();']);
+
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain(rule);
+    expect(result.output).toContain('refuse argument');
+  });
+
+  it('rejects a call after the settle to a helper of the module that throws a refusal', () => {
+    const result = lintSettlingWrite(['writeRow(context);']);
+
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain('call to writeRow, which throws a refusal');
+  });
+
+  it('rejects a refusal failed as an effect after the challenge is settled', () => {
+    const result = lintSettlingWrite([
+      "if (stale(challengeId)) return Effect.fail('action_stale');",
+    ]);
+
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain('failed effect');
+  });
+
+  it('accepts a thrown refusal that a catch passes to refuse', () => {
+    const result = lintSettlingWrite([
+      'try {',
+      '  writeRow(context);',
+      '} catch (error) {',
+      "  if (error instanceof WriteRejected) return refuse('action_stale');",
+      '  throw error;',
+      '}',
+    ]);
+
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('accepts a bare rethrow and a built-in error after the challenge is settled', () => {
+    const result = lintSettlingWrite([
+      'if (context.length === 0) throw new TypeError("transaction context is empty");',
+      'try {',
+      '  writeRow(context);',
+      '} catch (error) {',
+      "  if (error instanceof WriteRejected) return refuse('action_stale');",
+      '  throw error;',
+      '}',
+    ]);
+
+    expect(result.status, result.output).toBe(0);
+  });
+});
+
+describe('integration: a refusal outside the write still settles first', () => {
+  it('rejects a refusal the outer function returns on state it read before the write that settles', () => {
+    const result = lintSettlingWrite(
+      [],
+      ['const fresh = yield* [stale(challengeId)];', "if (fresh) return 'action_stale';"],
+    );
+
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain('Settle the challenge before the first exit');
+  });
+
+  it('accepts a refusal of the request shape before the outer function reads any state', () => {
+    const result = lintSettlingWrite([], ["if (challengeId.length === 0) return 'malformed';"]);
+
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('accepts refusals between the writes of a function that settles in its last write', () => {
+    const result = lintSettlingWrite(
+      [],
+      [
+        'const reserved = yield* [resource.write((context: string) => context.length)];',
+        "if (reserved === 0) return 'admission_limited';",
+      ],
+    );
 
     expect(result.status, result.output).toBe(0);
   });

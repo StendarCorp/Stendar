@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify } from 'node:crypto';
-import { Cause, Effect, type Scope } from 'effect';
+import { Cause, Effect, Exit, type Scope } from 'effect';
 import { canonicalJsonBytes, canonicalJsonStringify } from '../../contracts/index.js';
 import type {
   AuthenticationStrength,
@@ -123,17 +123,28 @@ export interface DecisionChallengeConsumption {
   readonly operation: string;
   readonly materialVersions: Readonly<Record<string, number>>;
   readonly humanId: HumanId;
+  readonly sessionId: string | undefined;
   readonly bindingDigest?: string;
 }
 
 export type DecisionChallengeSpendInput = Omit<DecisionChallengeConsumption, 'materialVersions'> & {
   readonly challenge?: Uint8Array;
-  readonly sessionId: string | undefined;
+  readonly callerClock?: 'trusted' | 'uncertain';
 };
 
 export type DecisionChallengeSpend =
   | { readonly kind: 'spent'; readonly materialCanonical: string }
   | { readonly kind: 'rejected'; readonly reason: SessionTransitionReason };
+
+export type DecisionChallengeConsumed =
+  | { readonly kind: 'consumed' }
+  | { readonly kind: 'rejected'; readonly reason: SessionTransitionReason };
+
+export interface SettlingDatabaseResource extends ProductDatabaseResource {
+  readonly write: <A, E, R>(
+    operation: (context: TransactionContext, refuse: (value: A) => never) => Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | StorageTransactionError, R>;
+}
 
 export type SessionTransitionReason =
   | 'missing'
@@ -249,20 +260,39 @@ type LifetimeChange =
 const authentication = (value: AuthenticationCompletion): AuthenticationCompletion => value;
 const lifetimeChange = (value: LifetimeChange): LifetimeChange => value;
 
-export class DecisionRefusalRollback extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'DecisionRefusalRollback';
+const lifetimeRejection = (reason: SessionTransitionReason): LifetimeChange => {
+  switch (reason) {
+    case 'missing':
+    case 'malformed':
+    case 'expired':
+    case 'consumed':
+    case 'epoch':
+    case 'invalid-signature':
+    case 'material':
+    case 'operation':
+    case 'human':
+    case 'inactive-human':
+    case 'revoked':
+    case 'authority-epoch':
+    case 'credential-replaced':
+    case 'released':
+    case 'binding':
+    case 'clock-uncertain':
+      return { kind: 'rejected', reason };
+    case 'client-key':
+    case 'presented-session':
+      return { kind: 'rejected', reason: 'client-key' };
+    default: {
+      const unexpected: never = reason;
+      throw new TypeError(`unexpected session transition reason ${String(unexpected)}`);
+    }
   }
-}
+};
 
-export class SessionTransitionError extends Error {
-  readonly reason: SessionTransitionReason;
-
-  constructor(reason: SessionTransitionReason) {
-    super(reason);
-    this.name = 'SessionTransitionError';
-    this.reason = reason;
+class DecisionRefusalRollback extends Error {
+  constructor() {
+    super('a refused decision rolled its write back');
+    this.name = 'DecisionRefusalRollback';
   }
 }
 
@@ -273,7 +303,7 @@ export interface ReleasedHumanSession {
 }
 
 export interface HumanSessionService {
-  readonly resource: ProductDatabaseResource;
+  readonly resource: SettlingDatabaseResource;
   readonly beginAuthentication: (input: {
     readonly humanId: HumanId;
     readonly clientPublicKey: Uint8Array;
@@ -316,7 +346,7 @@ export interface HumanSessionService {
   readonly consumeDecisionChallenge: (
     context: TransactionContext,
     input: DecisionChallengeConsumption,
-  ) => void;
+  ) => DecisionChallengeConsumed;
   readonly spendDecisionChallenge: (
     context: TransactionContext,
     input: DecisionChallengeSpendInput,
@@ -326,6 +356,7 @@ export interface HumanSessionService {
   ) => { readonly kind: 'trusted'; readonly now: number } | { readonly kind: 'uncertain' };
   readonly changeSessionLifetime: (input: {
     readonly humanId: HumanId;
+    readonly sessionId: string;
     readonly lifetimeMinutes: number;
     readonly expectedVersion: number;
     readonly challengeId: string;
@@ -491,6 +522,7 @@ const rememberReservedDecisionChallenge = (
     operation: consumption.operation,
     materialVersions: { ...consumption.materialVersions },
     humanId: consumption.humanId,
+    sessionId: consumption.sessionId,
     ...(consumption.bindingDigest === undefined
       ? {}
       : { bindingDigest: consumption.bindingDigest }),
@@ -549,11 +581,15 @@ const validTimestamp = (value: string): boolean => {
   return new Date(parsed).toISOString() === canonical;
 };
 
+export const DECISION_CHALLENGE_MATERIAL_ENTRY_LIMIT = 16;
+
 const normalizedMaterial = (
   material: Readonly<Record<string, number>>,
 ): Readonly<Record<string, number>> | undefined => {
   const entries = Object.entries(material);
-  if (entries.length < 1 || entries.length > 16) return undefined;
+  if (entries.length < 1 || entries.length > DECISION_CHALLENGE_MATERIAL_ENTRY_LIMIT) {
+    return undefined;
+  }
   const normalized: Record<string, number> = {};
   for (const [key, value] of entries) {
     if (!materialKeyPattern.test(key) || !Number.isSafeInteger(value) || value < 0)
@@ -618,6 +654,7 @@ interface AuthenticationChallenge extends BaseChallenge {
 
 interface DecisionChallenge extends BaseChallenge {
   readonly kind: 'decision';
+  readonly sessionId: string | undefined;
   readonly operation: string;
   readonly materialVersions: Readonly<Record<string, number>>;
   readonly authorityEpoch: number;
@@ -823,49 +860,63 @@ const createHumanSessions = (input: {
     input.resource.read((context) => Effect.sync(() => readHuman(context, id)));
   const readLifetimeEffect = () =>
     input.resource.read((context) => Effect.sync(() => readLifetime(context)));
-  const write = <A, E, R>(operation: (context: TransactionContext) => Effect.Effect<A, E, R>) => {
+  const write = <A, E, R>(
+    operation: (context: TransactionContext, refuse: (value: A) => never) => Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E | StorageTransactionError, R> => {
     const pending: LiveChallenge[] = [];
     let transactionContext: TransactionContext | undefined;
+    const rollback = new DecisionRefusalRollback();
+    const refusal: { current: { readonly value: A } | undefined } = { current: undefined };
+    const refuse = (value: A): never => {
+      refusal.current = { value };
+      throw rollback;
+    };
+    const refusedBy = (cause: Cause.Cause<unknown>): boolean =>
+      refusal.current !== undefined && Cause.squash(cause) === rollback;
     return Effect.gen(function* () {
       const clock = yield* readClock();
-      return yield* Effect.onExit(
-        input.resource.write((context) =>
-          Effect.gen(function* () {
-            transactionContext = context;
-            yield* Effect.sync(() => {
-              state.reservations.set(context, pending);
-              if (clock.kind !== 'trusted') {
-                state.transactionNow.set(context, { kind: 'uncertain' });
-                discardEphemeral();
-                return;
+      const exit = yield* Effect.exit(
+        Effect.onExit(
+          input.resource.write((context) =>
+            Effect.gen(function* () {
+              transactionContext = context;
+              yield* Effect.sync(() => {
+                state.reservations.set(context, pending);
+                if (clock.kind !== 'trusted') {
+                  state.transactionNow.set(context, { kind: 'uncertain' });
+                  discardEphemeral();
+                  return;
+                }
+                state.transactionNow.set(context, { kind: 'trusted', now: clock.now });
+              });
+              return yield* operation(context, refuse);
+            }),
+          ),
+          (settled) =>
+            Effect.sync(() => {
+              if (transactionContext !== undefined)
+                clearReservedDecisionChallenge(transactionContext);
+              const spent = settled._tag === 'Success' || refusedBy(settled.cause);
+              for (const challenge of pending.splice(0)) {
+                if (challenge.state !== 'reserved') continue;
+                if (!spent) {
+                  challenge.state = 'open';
+                  continue;
+                }
+                challenge.state = 'consumed';
+                state.challenges.delete(challenge.id);
+                remember(state.consumedChallengeIds, challenge.id);
               }
-              state.transactionNow.set(context, { kind: 'trusted', now: clock.now });
-            });
-            return yield* operation(context);
-          }),
+            }),
         ),
-        (exit) =>
-          Effect.sync(() => {
-            if (transactionContext !== undefined)
-              clearReservedDecisionChallenge(transactionContext);
-            const refused =
-              exit._tag === 'Success' ||
-              Cause.squash(exit.cause) instanceof DecisionRefusalRollback;
-            for (const challenge of pending.splice(0)) {
-              if (challenge.state !== 'reserved') continue;
-              if (!refused) {
-                challenge.state = 'open';
-                continue;
-              }
-              challenge.state = 'consumed';
-              state.challenges.delete(challenge.id);
-              remember(state.consumedChallengeIds, challenge.id);
-            }
-          }),
       );
+      if (Exit.isSuccess(exit)) return exit.value;
+      const refused = refusal.current;
+      if (refused !== undefined && refusedBy(exit.cause)) return refused.value;
+      return yield* Effect.failCause(exit.cause);
     });
   };
-  const resource: ProductDatabaseResource = {
+  const resource: SettlingDatabaseResource = {
     settings: input.resource.settings,
     inspect: input.resource.inspect,
     checkpoint: input.resource.checkpoint,
@@ -914,7 +965,9 @@ const createHumanSessions = (input: {
     const transactionNow = state.transactionNow.get(context);
     if (transactionNow === undefined)
       throw new TypeError('decision challenge settlement requires the session transaction clock');
-    if (transactionNow.kind !== 'trusted') return rejected('clock-uncertain');
+    if (transactionNow.kind !== 'trusted' || spend.callerClock === 'uncertain') {
+      return rejected('clock-uncertain');
+    }
     if (!challengeIdPattern.test(spend.challengeId)) return rejected('malformed');
     if (state.consumedChallengeIds.has(spend.challengeId)) return rejected('consumed');
     if (state.expiredChallengeIds.has(spend.challengeId)) return rejected('expired');
@@ -956,6 +1009,7 @@ const createHumanSessions = (input: {
     if (!verifyEd25519(challenge.clientPublicKey, signed, signature)) {
       return rejected('client-key');
     }
+    if (challenge.sessionId !== spend.sessionId) return rejected('presented-session');
     if (spend.sessionId !== undefined) {
       const presented = state.sessions.get(spend.sessionId);
       if (
@@ -980,6 +1034,7 @@ const createHumanSessions = (input: {
       operation: spend.operation,
       materialVersions: challenge.materialVersions,
       humanId: spend.humanId,
+      sessionId: spend.sessionId,
       ...(spend.bindingDigest === undefined ? {} : { bindingDigest: spend.bindingDigest }),
     });
     return { kind: 'spent', materialCanonical: canonicalJsonStringify(challenge.materialVersions) };
@@ -987,18 +1042,18 @@ const createHumanSessions = (input: {
   const consumeDecisionChallenge = (
     context: TransactionContext,
     consumption: DecisionChallengeConsumption,
-  ): void => {
-    const settled = spendDecisionChallenge(context, { ...consumption, sessionId: undefined });
-    if (settled.kind === 'rejected') throw new SessionTransitionError(settled.reason);
+  ): DecisionChallengeConsumed => {
     const stated = materialCanonical(consumption.materialVersions);
-    if (stated === undefined || stated !== settled.materialCanonical) {
-      throw new SessionTransitionError('material');
-    }
+    const settled = spendDecisionChallenge(context, consumption);
+    if (settled.kind === 'rejected') return settled;
+    return stated !== undefined && stated === settled.materialCanonical
+      ? { kind: 'consumed' }
+      : { kind: 'rejected', reason: 'material' };
   };
   const readTransactionClock = (
     context: TransactionContext,
   ): { readonly kind: 'trusted'; readonly now: number } | { readonly kind: 'uncertain' } => {
-    if (state.released) throw new SessionTransitionError('released');
+    if (state.released) return { kind: 'uncertain' };
     const transactionNow = state.transactionNow.get(context);
     if (transactionNow === undefined) {
       throw new TypeError('session transaction clock is unavailable');
@@ -1412,6 +1467,7 @@ const createHumanSessions = (input: {
             id: randomId('hch'),
             challenge: drawn,
             humanId: current.humanId,
+            sessionId: current.id,
             clientPublicKey: new Uint8Array(current.clientPublicKey),
             epoch: state.admission.epoch,
             instanceId: state.admission.instanceId,
@@ -1480,6 +1536,7 @@ const createHumanSessions = (input: {
             id: randomId('hch'),
             challenge: randomBytes(32),
             humanId: request.humanId,
+            sessionId: undefined,
             clientPublicKey,
             epoch: state.admission.epoch,
             instanceId: state.admission.instanceId,
@@ -1515,78 +1572,23 @@ const createHumanSessions = (input: {
           if (!lifetimeMinutes(request.lifetimeMinutes)) {
             return { kind: 'rejected' as const, reason: 'lifetime-bounds' };
           }
-          if (!Number.isSafeInteger(request.expectedVersion) || request.expectedVersion < 0) {
-            return { kind: 'rejected' as const, reason: 'stale-version' };
-          }
-          const clock = yield* readClock();
-          if (clock.kind !== 'trusted') {
-            discardEphemeral();
-            return { kind: 'rejected' as const, reason: 'clock-uncertain' };
-          }
           return yield* resource.write((context) =>
             Effect.sync(() => {
-              try {
-                consumeDecisionChallenge(context, {
-                  challengeId: request.challengeId,
-                  signature: request.signature,
-                  operation: SESSION_LIFETIME_OPERATION,
-                  materialVersions: {
-                    lifetimeMinutes: request.lifetimeMinutes,
-                    version: request.expectedVersion,
-                  },
-                  humanId: request.humanId,
-                });
-              } catch (error) {
-                if (error instanceof SessionTransitionError) {
-                  const failure = ((): LifetimeChange => {
-                    switch (error.reason) {
-                      case 'missing':
-                        return lifetimeChange({ kind: 'rejected', reason: 'missing' });
-                      case 'malformed':
-                        return lifetimeChange({ kind: 'rejected', reason: 'malformed' });
-                      case 'expired':
-                        return lifetimeChange({ kind: 'rejected', reason: 'expired' });
-                      case 'consumed':
-                        return lifetimeChange({ kind: 'rejected', reason: 'consumed' });
-                      case 'epoch':
-                        return lifetimeChange({ kind: 'rejected', reason: 'epoch' });
-                      case 'client-key':
-                      case 'presented-session':
-                        return lifetimeChange({ kind: 'rejected', reason: 'client-key' });
-                      case 'invalid-signature':
-                        return lifetimeChange({ kind: 'rejected', reason: 'invalid-signature' });
-                      case 'material':
-                        return lifetimeChange({ kind: 'rejected', reason: 'material' });
-                      case 'operation':
-                        return lifetimeChange({ kind: 'rejected', reason: 'operation' });
-                      case 'human':
-                        return lifetimeChange({ kind: 'rejected', reason: 'human' });
-                      case 'inactive-human':
-                        return lifetimeChange({ kind: 'rejected', reason: 'inactive-human' });
-                      case 'revoked':
-                        return lifetimeChange({ kind: 'rejected', reason: 'revoked' });
-                      case 'authority-epoch':
-                        return lifetimeChange({ kind: 'rejected', reason: 'authority-epoch' });
-                      case 'credential-replaced':
-                        return lifetimeChange({
-                          kind: 'rejected',
-                          reason: 'credential-replaced',
-                        });
-                      case 'released':
-                        return lifetimeChange({ kind: 'rejected', reason: 'released' });
-                      case 'binding':
-                        return lifetimeChange({ kind: 'rejected', reason: 'binding' });
-                      case 'clock-uncertain':
-                        return lifetimeChange({ kind: 'rejected', reason: 'clock-uncertain' });
-                      default: {
-                        const unexpected: never = error.reason;
-                        throw new TypeError(String(unexpected), { cause: error });
-                      }
-                    }
-                  })();
-                  return failure;
-                }
-                throw error;
+              const consumed = consumeDecisionChallenge(context, {
+                challengeId: request.challengeId,
+                signature: request.signature,
+                operation: SESSION_LIFETIME_OPERATION,
+                materialVersions: {
+                  lifetimeMinutes: request.lifetimeMinutes,
+                  version: request.expectedVersion,
+                },
+                humanId: request.humanId,
+                sessionId: request.sessionId,
+              });
+              if (consumed.kind === 'rejected') return lifetimeRejection(consumed.reason);
+              const clock = readTransactionClock(context);
+              if (clock.kind !== 'trusted') {
+                return lifetimeChange({ kind: 'rejected', reason: 'clock-uncertain' });
               }
               const current = readLifetime(context);
               if (current.version !== request.expectedVersion) {

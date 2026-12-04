@@ -638,21 +638,24 @@ const expireProposerCredential = async (harness: DecisionHarness) => {
   harness.advance(60_000);
 };
 
-const openChallenges = async (harness: DecisionHarness): Promise<number> => {
+const ephemeralCounts = async (
+  harness: DecisionHarness,
+): Promise<{ readonly sessions: number; readonly challenges: number }> => {
   const ephemeral = await Effect.runPromise(harness.sessions.readEphemeralState());
   if (ephemeral.kind !== 'ephemeral') throw new Error(`expected ephemeral state ${ephemeral.kind}`);
-  return ephemeral.challengeCount;
+  return { sessions: ephemeral.sessionCount, challenges: ephemeral.challengeCount };
 };
+
+const openChallenges = async (harness: DecisionHarness): Promise<number> =>
+  (await ephemeralCounts(harness)).challenges;
 
 type RefusedDecision = Exclude<ProposalDecisionResult['kind'], 'decided'>;
 
-interface DecisionRefusal {
+type DecisionRefusal = {
   readonly cause: string;
   readonly refuse: (harness: DecisionHarness, action: ActionRow) => Promise<unknown>;
   readonly choice: (harness: DecisionHarness) => DecisionChoice;
-  readonly spendsTheChallenge: boolean;
-  readonly holdsIt: string;
-}
+} & ({ readonly spends: true } | { readonly spends: false; readonly holdsIt: string });
 
 type DecisionRefusalCauses = Readonly<
   Record<RefusedDecision, readonly [DecisionRefusal, ...DecisionRefusal[]]>
@@ -676,7 +679,7 @@ const decisionRefusals: DecisionRefusalCauses = {
       cause: 'an agent credential decides for a human',
       refuse: nothing,
       choice: (harness) => ({ principal: harness.agent }),
-      spendsTheChallenge: false,
+      spends: false,
       holdsIt: 'an agent credential never holds a human decision challenge',
     },
   ],
@@ -685,8 +688,7 @@ const decisionRefusals: DecisionRefusalCauses = {
       cause: 'the assignment was retired before the decision arrived',
       refuse: retireAssignment,
       choice: () => ({}),
-      spendsTheChallenge: true,
-      holdsIt: '',
+      spends: true,
     },
   ],
   action_stale: [
@@ -694,8 +696,7 @@ const decisionRefusals: DecisionRefusalCauses = {
       cause: 'the creator withdrew the proposal',
       refuse: withdrawAsCreator,
       choice: () => ({}),
-      spendsTheChallenge: true,
-      holdsIt: '',
+      spends: true,
     },
   ],
   assignment_stale: [
@@ -703,8 +704,7 @@ const decisionRefusals: DecisionRefusalCauses = {
       cause: 'the client named an assignment version the daemon does not hold',
       refuse: nothing,
       choice: () => ({ expectedAssignmentVersion: 2 }),
-      spendsTheChallenge: true,
-      holdsIt: '',
+      spends: true,
     },
   ],
   authentication_required: [
@@ -712,14 +712,14 @@ const decisionRefusals: DecisionRefusalCauses = {
       cause: 'the client named a session the daemon does not hold',
       refuse: nothing,
       choice: () => ({ sessionId: missingSession }),
-      spendsTheChallenge: false,
+      spends: false,
       holdsIt: 'a session the daemon does not hold cannot present the challenge',
     },
     {
       cause: 'the client named another login of the same human',
       refuse: nothing,
       choice: (harness) => ({ sessionId: harness.otherSession.sessionId }),
-      spendsTheChallenge: false,
+      spends: false,
       holdsIt: 'only the login that began the challenge presents it',
     },
   ],
@@ -728,8 +728,8 @@ const decisionRefusals: DecisionRefusalCauses = {
       cause: 'the trusted time checkpoint fell behind the readings',
       refuse: (harness) => markTrustedTimeBehind(harness.financial),
       choice: () => ({}),
-      spendsTheChallenge: true,
-      holdsIt: '',
+      spends: false,
+      holdsIt: 'the daemon refuses on its own clock before it reads the challenge',
     },
   ],
   emergency_stop: [
@@ -737,8 +737,7 @@ const decisionRefusals: DecisionRefusalCauses = {
       cause: 'the agent stopped itself before the decision arrived',
       refuse: stopAgentSelf,
       choice: () => ({}),
-      spendsTheChallenge: true,
-      holdsIt: '',
+      spends: true,
     },
   ],
   policy_denied: [
@@ -747,8 +746,7 @@ const decisionRefusals: DecisionRefusalCauses = {
       refuse: (harness) =>
         acceptPolicyDocument(harness, venueAccountRule('deny-venue-account', 'deny')),
       choice: () => ({}),
-      spendsTheChallenge: true,
-      holdsIt: '',
+      spends: true,
     },
   ],
   challenge_expired: [
@@ -756,7 +754,7 @@ const decisionRefusals: DecisionRefusalCauses = {
       cause: 'the client sent a signature the challenge does not carry',
       refuse: nothing,
       choice: () => ({ signature: new Uint8Array(64) }),
-      spendsTheChallenge: false,
+      spends: false,
       holdsIt: 'the caller did not prove it holds the challenge',
     },
   ],
@@ -1397,7 +1395,7 @@ describe('proposal decision atomicity', () => {
 });
 
 describe('proposal decision challenge accounting', () => {
-  it.each(refusalCauses.filter((refusal) => refusal.spendsTheChallenge))(
+  it.each(refusalCauses.filter((refusal) => refusal.spends))(
     'spends the decision challenge and leaves none open when $kind refuses a decision because $cause',
     async ({ kind, refuse, choice }) => {
       await withDecisions(async (harness) => {
@@ -1414,7 +1412,7 @@ describe('proposal decision challenge accounting', () => {
     },
   );
 
-  it.each(refusalCauses.filter((refusal) => !refusal.spendsTheChallenge))(
+  it.each(refusalCauses.filter((refusal) => !refusal.spends))(
     'leaves the decision challenge open when $kind refuses a decision because $cause, because $holdsIt',
     async ({ kind, refuse, choice }) => {
       await withDecisions(async (harness) => {
@@ -1425,7 +1423,7 @@ describe('proposal decision challenge accounting', () => {
         const result = await decide(harness, action, signed, choice(harness));
 
         expect(result.kind).toBe(kind);
-        expect(await openChallenges(harness)).toBe(1);
+        expect(await ephemeralCounts(harness)).toStrictEqual({ sessions: 2, challenges: 1 });
         expect(await decisionRows(harness)).toStrictEqual([]);
       });
     },

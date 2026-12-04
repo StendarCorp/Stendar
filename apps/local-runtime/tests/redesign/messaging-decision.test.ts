@@ -543,6 +543,7 @@ const changeSettings = async (
   return run(
     harness.channels.changeDecisionSettings({
       humanId: enrolledHuman,
+      sessionId: harness.session.sessionId,
       operation,
       channelId,
       expectedVersion,
@@ -2422,28 +2423,34 @@ const settingsChangeRefusals: Readonly<Record<RefusedSettingsChange, SettingsCha
       changeSettings(harness, approveUpTo('1000'), {
         afterSigning: (signing) => markTrustedTimeBehind(signing.financial),
       }),
-    openAfter: 0,
-    because: 'the daemon discards its sessions and challenges while its clock is uncertain',
+    openAfter: 1,
+    because: 'the daemon refuses on its own clock before it reads the challenge',
   },
 };
 
-const openChallenges = async (harness: Harness): Promise<number> => {
+const ephemeralCounts = async (
+  harness: Harness,
+): Promise<{ readonly sessions: number; readonly challenges: number }> => {
   const ephemeral = await run(harness.sessions.readEphemeralState());
   if (ephemeral.kind !== 'ephemeral') throw new Error(`expected ephemeral state ${ephemeral.kind}`);
-  return ephemeral.challengeCount;
+  return { sessions: ephemeral.sessionCount, challenges: ephemeral.challengeCount };
 };
 
 describe('messaging decision settings challenge accounting', () => {
   it.each(Object.entries(settingsChangeRefusals).map(([kind, refusal]) => ({ kind, ...refusal })))(
     'leaves $openAfter decision challenges open after a settings change refused with $kind, because $because',
     async ({ kind, change, openAfter }) => {
-      const result = await withHarness(async (harness) => ({
-        refused: await change(harness),
-        open: await openChallenges(harness),
-      }));
+      const result = await withHarness(async (harness) => {
+        const sessionsBefore = (await ephemeralCounts(harness)).sessions;
+        const refused = await change(harness);
+        return { refused, sessionsBefore, after: await ephemeralCounts(harness) };
+      });
 
       expect(result.refused.kind).toBe(kind);
-      expect(result.open).toBe(openAfter);
+      expect(result.after).toStrictEqual({
+        sessions: result.sessionsBefore,
+        challenges: openAfter,
+      });
     },
   );
 });

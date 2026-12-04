@@ -651,6 +651,7 @@ export const makeProposalDecision = (
       const principal = principalRead.principal;
       return sessions.resource.write((context) =>
         Effect.gen(function* () {
+          const now = yield* financialNow(context, { clock, access });
           const settlement = yield* attempt(() =>
             settleProposalDecisionChallenge(context, {
               sessions,
@@ -659,9 +660,9 @@ export const makeProposalDecision = (
               signature: request.signature,
               humanId: humanId(principal.humanId),
               sessionId: request.sessionId,
+              callerClock: now.kind === 'clock_uncertain' ? 'uncertain' : 'trusted',
             }),
           );
-          const now = yield* financialNow(context, { clock, access });
           if (now.kind === 'clock_uncertain') {
             return { kind: 'clock_uncertain' } satisfies ProposalDecisionResult;
           }

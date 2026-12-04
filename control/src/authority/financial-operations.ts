@@ -14,6 +14,7 @@ import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
   kindsWithShape,
+  type ResultShapes,
 } from '../contracts/operation-contract.js';
 import { humanId, type HumanId } from '../identity/index.js';
 import type { ClockUncertaintyReport } from '../lifecycle/index.js';
@@ -143,9 +144,7 @@ const nextCursorSchema = z.string().min(1).max(cursorCharacters).nullable();
 const bareKinds = <const Kinds extends readonly [string, ...string[]]>(kinds: Kinds) =>
   z.object({ kind: z.enum(kinds) }).strict();
 
-const PROPOSAL_BEGIN_SHAPES: Readonly<
-  Record<ProposalDecisionBeginResult['kind'], 'bare' | 'with-action' | 'begun'>
-> = {
+const PROPOSAL_BEGIN_SHAPES: ResultShapes<ProposalDecisionBeginResult, 'action', 'begun'> = {
   begun: 'begun',
   unknown: 'bare',
   forbidden: 'bare',

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { Cause, Effect, Exit } from 'effect';
+import { Effect } from 'effect';
 import { parseJsonAnySpelling } from '../contracts/index.js';
 import {
   countRegisteredHumans,
@@ -8,8 +8,10 @@ import {
 } from '../identity/assembly.js';
 import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../identity/index.js';
 import {
-  DecisionRefusalRollback,
   reservedDecisionChallenge,
+  type DecisionChallengeConsumed,
+  type SessionTransitionReason,
+  type SettlingDatabaseResource,
 } from '../identity/sessions/assembly.js';
 import type { ProductDatabaseResource, TransactionContext } from '../resources/index.js';
 import {
@@ -72,7 +74,7 @@ export interface AuthorityPersistenceAccess {
   ) => void;
 }
 
-export class RouteWriteRejected extends DecisionRefusalRollback {
+export class RouteWriteRejected extends Error {
   readonly rejection: Extract<RouteChangeResult, { readonly kind: 'rejected' }>;
 
   constructor(reason: RouteRejectionReason) {
@@ -738,29 +740,37 @@ export const routeAuditRecord = (input: {
   },
 });
 
+export type RouteChallengeRefusal = {
+  readonly kind: 'challenge-refused';
+  readonly reason: SessionTransitionReason;
+};
+
 export const runRouteChange = (input: {
-  readonly routeTransaction: ProductDatabaseResource;
+  readonly routeTransaction: SettlingDatabaseResource;
   readonly access: AuthorityPersistenceAccess;
   readonly mutation: RouteMutation;
   readonly challenge: RouteChallengeEvidence;
   readonly consumeChallenge: (
     context: TransactionContext,
     evidence: RouteChallengeEvidence,
-  ) => void;
+  ) => DecisionChallengeConsumed;
   readonly appendAudit: (
     context: TransactionContext,
     record: ReturnType<typeof routeAuditRecord>,
   ) => void;
   readonly recordedAt: string;
-}): Effect.Effect<RouteChangeResult, Error> => {
+}): Effect.Effect<RouteChangeResult | RouteChallengeRefusal, Error> => {
   const shape = routeMutationShape(input.mutation);
   if (shape.kind !== 'ready') return Effect.succeed(shape);
-  return Effect.gen(function* () {
-    const exit = yield* Effect.exit(
-      input.routeTransaction.write((context) =>
-        Effect.sync(() => {
+  return input.routeTransaction.write(
+    (context, refuse: (value: RouteChangeResult | RouteChallengeRefusal) => never) =>
+      Effect.sync((): RouteChangeResult | RouteChallengeRefusal => {
+        try {
           recordedAtValue(input.recordedAt);
-          input.consumeChallenge(context, input.challenge);
+          const consumed = input.consumeChallenge(context, input.challenge);
+          if (consumed.kind === 'rejected') {
+            return { kind: 'challenge-refused', reason: consumed.reason };
+          }
           const result = writeRoute(context, {
             access: input.access,
             mutation: input.mutation,
@@ -778,12 +788,10 @@ export const runRouteChange = (input: {
             workspaceId: DEFAULT_WORKSPACE_ID,
           });
           return result;
-        }),
-      ),
-    );
-    if (Exit.isSuccess(exit)) return exit.value;
-    const squashed = Cause.squash(exit.cause);
-    if (squashed instanceof RouteWriteRejected) return squashed.rejection;
-    return yield* Effect.failCause(exit.cause);
-  });
+        } catch (error) {
+          if (error instanceof RouteWriteRejected) return refuse(error.rejection);
+          throw error;
+        }
+      }),
+  );
 };

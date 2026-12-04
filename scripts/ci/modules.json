@@ -285,6 +285,7 @@
         "control/tests/authority-standing-model.test.ts",
         "control/tests/control-change-requests.test.ts",
         "control/tests/decision-challenge-encoding.test.ts",
+        "control/tests/decision-challenge-material.test.ts",
         "control/tests/fixtures/read-snapshot-compile-fail"
       ],
       "moneyPath": true,

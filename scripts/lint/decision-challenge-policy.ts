@@ -28,7 +28,77 @@ const messages = {
     'This {{what}} leaves the decision challenge open: the same function settles the challenge further down, so a caller refused here keeps its challenge until it expires. A human may hold only a few decision challenges at once, so refusals that keep them stall the next decision. Settle the challenge before the first exit of the function, then report the refusal from the settled result. A suppression comment is not the fix.',
   missing:
     'This function reads a decision challenge id and its signature and never settles the challenge: every caller it refuses keeps its challenge until it expires, and a human may hold only a few at once. Call spendDecisionChallenge or consumeDecisionChallenge before the first exit, or let a helper in this module do it, and report the refusal from the settled result. A suppression comment is not the fix.',
+  unrouted:
+    "This {{what}} comes after the decision challenge is settled, so it fails the write and the rollback re-opens the challenge the caller already proved it holds. Return the refusal through the write callback's refuse argument, or catch the error in a try whose catch passes the refusal to refuse. A bare rethrow and a built-in Error for a defect may stay. A suppression comment is not the fix.",
 };
+
+const builtinErrors: ReadonlySet<string> = new Set([
+  'Error',
+  'TypeError',
+  'RangeError',
+  'SyntaxError',
+  'ReferenceError',
+  'EvalError',
+  'URIError',
+  'AggregateError',
+]);
+
+const effectFailNames: ReadonlySet<string> = new Set(['fail', 'failSync']);
+
+const inPlaceKeys: ReadonlySet<string> = new Set(['try']);
+
+function passedTo(node: Node): boolean {
+  const owner = node.parent;
+  return (
+    (owner?.type === 'CallExpression' || owner?.type === 'NewExpression') &&
+    owner.arguments.some((argument) => argument === node)
+  );
+}
+
+function isCallback(fn: Node): boolean {
+  if (passedTo(fn)) return true;
+  const property = fn.parent;
+  if (property?.type !== 'Property' || property.value !== fn || property.computed) return false;
+  if (property.key.type !== 'Identifier' || !inPlaceKeys.has(property.key.name)) return false;
+  const object = property.parent;
+  return object?.type === 'ObjectExpression' && passedTo(object);
+}
+
+function reachingFunctions(node: Node): readonly Node[] {
+  const reached: Node[] = [];
+  let current: Node | null = node.parent;
+  while (current) {
+    if (functionTypes.has(current.type)) {
+      reached.push(current);
+      if (!isCallback(current)) break;
+    }
+    current = current.parent;
+  }
+  return reached;
+}
+
+function thrownClass(node: Node): string | undefined {
+  if (node.type !== 'ThrowStatement') return undefined;
+  const thrown = node.argument;
+  if (thrown.type === 'Identifier') return undefined;
+  if (thrown.type === 'NewExpression' && thrown.callee.type === 'Identifier') {
+    return builtinErrors.has(thrown.callee.name) ? undefined : thrown.callee.name;
+  }
+  return 'a computed error';
+}
+
+function effectFailure(node: Node): boolean {
+  if (node.type !== 'CallExpression') return false;
+  const callee = node.callee;
+  return (
+    callee.type === 'MemberExpression' &&
+    !callee.computed &&
+    callee.object.type === 'Identifier' &&
+    callee.object.name === 'Effect' &&
+    callee.property.type === 'Identifier' &&
+    effectFailNames.has(callee.property.name)
+  );
+}
 
 function enclosingFunction(node: Node): Node | undefined {
   let current = node.parent;
@@ -102,6 +172,15 @@ const plugin: Plugin = {
         const reads = new Map<Node, Set<string>>();
         const inside = new Map<Node, Set<string>>();
         const exits: { readonly node: Node; readonly owner: Node; readonly what: string }[] = [];
+        const raised: { readonly node: Node; readonly owner: Node; readonly what: string }[] = [];
+        const tries: Node[] = [];
+        const firstEffects = new Map<Node, number>();
+        const noteEffect = (node: Node) => {
+          const owner = enclosingFunction(node);
+          if (owner === undefined) return;
+          const first = firstEffects.get(owner);
+          if (first === undefined || node.start < first) firstEffects.set(owner, node.start);
+        };
         const noteExit = (node: Node, what: string) => {
           const owner = enclosingFunction(node);
           if (owner !== undefined) exits.push({ node, owner, what });
@@ -124,6 +203,11 @@ const plugin: Plugin = {
             current = current.parent;
           }
         };
+        const within = (outer: Node | null | undefined, node: Node): boolean =>
+          outer !== null &&
+          outer !== undefined &&
+          node.start >= outer.start &&
+          node.end <= outer.end;
         return {
           FunctionDeclaration: noteOwner,
           FunctionExpression: noteOwner,
@@ -150,6 +234,9 @@ const plugin: Plugin = {
           CallExpression(node) {
             const name = calleeName(node);
             const owner = enclosingFunction(node);
+            if (owner !== undefined && effectFailure(node)) {
+              raised.push({ node, owner, what: 'failed effect' });
+            }
             if (name === undefined || owner === undefined) return;
             calls.push({ node, owner, name, bare: node.callee.type === 'Identifier' });
             let current: Node | null = owner;
@@ -169,33 +256,72 @@ const plugin: Plugin = {
             noteExit(node, node.argument === null ? 'silent return' : 'refusal');
           },
           ThrowStatement(node) {
-            noteExit(node, 'raised refusal');
+            const thrown = thrownClass(node);
+            if (thrown !== undefined) noteExit(node, 'raised refusal');
+            const owner = enclosingFunction(node);
+            if (owner !== undefined && thrown !== undefined) {
+              raised.push({ node, owner, what: `throw of ${thrown}` });
+            }
+          },
+          TryStatement(node) {
+            if (node.handler !== null) tries.push(node);
           },
           YieldExpression(node) {
+            if (node.delegate) noteEffect(node);
             if (raisedFailure(node)) noteExit(node, 'failed effect');
           },
           AwaitExpression(node) {
+            noteEffect(node);
             if (raisedFailure(node)) noteExit(node, 'failed effect');
           },
           'Program:exit'() {
+            const settlePoints = new Map<Node, number>();
+            const ownSettles = new Set<Node>();
+            const findSettles = (): void => {
+              settlePoints.clear();
+              ownSettles.clear();
+              for (const call of calls) {
+                if (!settles.has(call.name)) continue;
+                ownSettles.add(call.owner);
+                for (const reached of reachingFunctions(call.node)) {
+                  const first = settlePoints.get(reached);
+                  if (first === undefined || call.node.start < first) {
+                    settlePoints.set(reached, call.node.start);
+                  }
+                }
+              }
+            };
             let grown = true;
             while (grown) {
               grown = false;
-              for (const call of calls) {
-                if (!settles.has(call.name)) continue;
-                const name = owners.get(call.owner);
+              findSettles();
+              for (const owner of settlePoints.keys()) {
+                const name = owners.get(owner);
                 if (name === undefined || settles.has(name)) continue;
                 settles.add(name);
                 grown = true;
               }
             }
-            const firstSettle = new Map<Node, number>();
-            for (const call of calls) {
-              if (!settles.has(call.name)) continue;
-              const first = firstSettle.get(call.owner);
-              if (first === undefined || call.node.start < first) {
-                firstSettle.set(call.owner, call.node.start);
+            const raisers = new Set<string>();
+            for (const entry of raised) {
+              if (entry.node.type !== 'ThrowStatement') continue;
+              const name = owners.get(entry.owner);
+              if (name !== undefined) raisers.add(name);
+            }
+            grown = true;
+            while (grown) {
+              grown = false;
+              for (const call of calls) {
+                if (!call.bare || !raisers.has(call.name)) continue;
+                const name = owners.get(call.owner);
+                if (name === undefined || raisers.has(name)) continue;
+                raisers.add(name);
+                grown = true;
               }
+            }
+            const writes = new Map<Node, number>();
+            for (const call of calls) {
+              if (call.name === 'write') writes.set(call.owner, (writes.get(call.owner) ?? 0) + 1);
             }
             for (const call of calls) {
               if (!call.bare || !never.has(call.name)) continue;
@@ -206,31 +332,69 @@ const plugin: Plugin = {
               });
             }
             const settling = (exit: Node): boolean =>
-              calls.some(
-                (call) =>
-                  settles.has(call.name) &&
-                  call.node.start >= exit.start &&
-                  call.node.end <= exit.end,
-              );
+              calls.some((call) => settles.has(call.name) && within(exit, call.node));
+            const checked = (exit: { readonly node: Node; readonly owner: Node }): boolean => {
+              if ((writes.get(exit.owner) ?? 0) > 1) return false;
+              if (ownSettles.has(exit.owner)) return true;
+              const first = firstEffects.get(exit.owner);
+              return first !== undefined && exit.node.start > first;
+            };
             for (const exit of exits) {
               if (exit.what === 'silent return') continue;
-              const first = firstSettle.get(exit.owner);
+              const first = settlePoints.get(exit.owner);
               if (first === undefined || exit.node.start >= first) continue;
-              if (settling(exit.node)) continue;
+              if (settling(exit.node) || !checked(exit)) continue;
               context.report({
                 node: exit.node,
                 messageId: 'unsettled',
                 data: { what: exit.what },
               });
             }
+            const refusedInCatch = (node: Node, settled: Node): boolean =>
+              tries.some(
+                (attempt) =>
+                  attempt.type === 'TryStatement' &&
+                  within(settled, attempt) &&
+                  within(attempt.block, node) &&
+                  calls.some(
+                    (call) => call.name === 'refuse' && within(attempt.handler, call.node),
+                  ),
+              );
+            const afterSettle = (node: Node): Node | undefined => {
+              for (const reached of reachingFunctions(node)) {
+                const first = settlePoints.get(reached);
+                if (first !== undefined && node.start > first) return reached;
+              }
+              return undefined;
+            };
+            const unrouted = [
+              ...raised,
+              ...calls
+                .filter((call) => call.bare && raisers.has(call.name))
+                .map((call) => ({
+                  node: call.node,
+                  owner: call.owner,
+                  what: `call to ${call.name}, which throws a refusal`,
+                })),
+            ];
+            for (const entry of unrouted) {
+              const settled = afterSettle(entry.node);
+              if (settled === undefined) continue;
+              if (refusedInCatch(entry.node, settled)) continue;
+              context.report({
+                node: entry.node,
+                messageId: 'unrouted',
+                data: { what: entry.what },
+              });
+            }
             for (const [owner, names] of reads) {
-              if (firstSettle.has(owner)) continue;
+              if (settlePoints.has(owner)) continue;
               const ownName = owners.get(owner);
               if (ownName !== undefined && settles.has(ownName)) continue;
               if (![...challengeReadNames].every((name) => names.has(name))) continue;
               if (!takesTransaction(owner) || !refuses(owner)) continue;
-              const within = inside.get(owner);
-              if (within !== undefined && [...within].some((name) => settles.has(name))) continue;
+              const inner = inside.get(owner);
+              if (inner !== undefined && [...inner].some((name) => settles.has(name))) continue;
               context.report({ node: owner, messageId: 'missing' });
             }
           },

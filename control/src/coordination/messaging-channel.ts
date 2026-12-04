@@ -136,7 +136,9 @@ export interface MessagingChannelDependencies {
   readonly custody: MessagingCredentialCustody;
   readonly checkBot: MessagingBotCheck;
   readonly clearButtons: MessagingButtonClear;
-  readonly sessions: Pick<HumanSessionService, 'resource' | 'spendDecisionChallenge'>;
+  readonly sessions: Pick<HumanSessionService, 'spendDecisionChallenge'> & {
+    readonly resource: ProductDatabaseResource;
+  };
   readonly runtimeInstanceId: string;
   readonly randomBytes?: (size: number) => Uint8Array;
 }
@@ -1170,7 +1172,8 @@ export const makeMessagingChannelPrograms = (
       signature: input.signature,
       operation: input.operation,
       humanId: input.humanId,
-      sessionId: undefined,
+      sessionId: input.sessionId,
+      callerClock: now.kind === 'trusted' ? 'trusted' : 'uncertain',
     });
     if (now.kind !== 'trusted') return { kind: 'clock_uncertain' };
     const recordedAt = now.recordedAt;

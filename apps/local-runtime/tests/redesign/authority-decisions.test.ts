@@ -410,15 +410,15 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
                 operation: mutation.operation,
                 materialVersions: material,
               },
-              consumeChallenge: (context, evidence) => {
+              consumeChallenge: (context, evidence) =>
                 sessions.consumeDecisionChallenge(context, {
                   challengeId: evidence.challengeId,
                   signature,
                   operation: evidence.operation,
                   materialVersions: evidence.materialVersions,
                   humanId: evidence.humanId,
-                });
-              },
+                  sessionId: authenticated.session.sessionId,
+                }),
               appendAudit: (context, record) => {
                 appendAuditRecord(context, { persistence, record });
               },
@@ -911,7 +911,8 @@ describe('authority decisions', () => {
             context: Parameters<HumanSessionService['consumeDecisionChallenge']>[0],
             consumption: Parameters<HumanSessionService['consumeDecisionChallenge']>[1],
           ) => {
-            harness.sessions.consumeDecisionChallenge(context, consumption);
+            const consumed = harness.sessions.consumeDecisionChallenge(context, consumption);
+            if (consumed.kind === 'rejected') throw new Error(`challenge ${consumed.reason}`);
           },
           () => undefined,
         ] as const,
@@ -924,6 +925,7 @@ describe('authority decisions', () => {
             operation: CONTROL_CHANGE_DECIDE_OPERATION,
             materialVersions: proof.material,
             humanId: humanId('human-1'),
+            sessionId: harness.session.sessionId,
           },
           undefined,
         ]),

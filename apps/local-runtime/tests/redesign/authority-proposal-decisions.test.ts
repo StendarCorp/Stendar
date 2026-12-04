@@ -279,6 +279,7 @@ const settle = (
             signature,
             humanId: harness.session.humanId,
             sessionId: harness.session.sessionId,
+            callerClock: 'trusted',
           }).kind,
       ),
     ),
