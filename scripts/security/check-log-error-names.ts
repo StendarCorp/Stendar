@@ -1,5 +1,5 @@
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { createRequire, findPackageJSON } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
@@ -66,12 +66,14 @@ const extendedExpression = (node: ts.ClassLikeDeclaration): ts.Expression | unde
   node.heritageClauses?.find((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]
     ?.expression;
 
-const assignedMember = (
-  node: ts.Node,
-  members: readonly string[],
-):
-  | { readonly member: string; readonly value: ts.Expression; readonly onThis: boolean }
-  | undefined => {
+interface MemberWrite {
+  readonly member: string;
+  readonly value: ts.Expression;
+  readonly target: ts.Expression;
+  readonly onThis: boolean;
+}
+
+const assignedMember = (node: ts.Node, members: readonly string[]): MemberWrite | undefined => {
   if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.EqualsToken) {
     return undefined;
   }
@@ -82,8 +84,33 @@ const assignedMember = (
   return {
     member: target.name.text,
     value: node.right,
+    target: target.expression,
     onThis: target.expression.kind === ts.SyntaxKind.ThisKeyword,
   };
+};
+
+const errorConstructorName = /Error$|^DOMException$/u;
+
+const constructsError = (node: ts.Expression): boolean =>
+  ts.isNewExpression(node) && errorConstructorName.test(calledName(node.expression) ?? '');
+
+const errorHoldingLocals = (parsed: ts.SourceFile): ReadonlySet<string> => {
+  const held = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    const caught = ts.isCatchClause(node) ? node.variableDeclaration?.name : undefined;
+    if (caught !== undefined && ts.isIdentifier(caught)) held.add(caught.text);
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer !== undefined &&
+      constructsError(node.initializer)
+    ) {
+      held.add(node.name.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(parsed);
+  return held;
 };
 
 const comparedName = (node: ts.Node): string | undefined => {
@@ -177,11 +204,18 @@ export function errorShapesOf(file: string, source: string): SourceShapes {
       unreadable: unread,
     });
   };
+  const locals = errorHoldingLocals(parsed);
+  const holdsError = (node: ts.Expression): boolean =>
+    constructsError(node) || (ts.isIdentifier(node) && locals.has(node.text));
+  const takesName = (node: ts.Expression): boolean => ts.isNewExpression(node) || holdsError(node);
   const read = (node: ts.Node): void => {
     if (ts.isClassLike(node)) readClass(node);
     const assigned = assignedMember(node, ['name']);
-    const written = assigned === undefined || assigned.onThis ? undefined : literal(assigned.value);
-    if (written !== undefined) names.push(written);
+    if (assigned !== undefined && !assigned.onThis) {
+      const written = literal(assigned.value);
+      if (written !== undefined) names.push(written);
+      else if (holdsError(assigned.target)) problems.push(unreadable(node, 'the name of an error'));
+    }
     const compared = comparedName(node);
     if (compared !== undefined) names.push(compared);
     if (ts.isNewExpression(node) && calledName(node.expression) === 'DOMException') {
@@ -194,7 +228,7 @@ export function errorShapesOf(file: string, source: string): SourceShapes {
       ts.isCallExpression(node) &&
       calledName(node.expression) === 'assign' &&
       node.arguments[0] !== undefined &&
-      ts.isNewExpression(node.arguments[0])
+      takesName(node.arguments[0])
     ) {
       for (const argument of node.arguments.slice(1)) {
         for (const value of assignedLiterals(argument, 'name')) {
@@ -206,6 +240,20 @@ export function errorShapesOf(file: string, source: string): SourceShapes {
           const given = literal(value);
           if (given !== undefined) codes.push(given);
         }
+      }
+    }
+    if (ts.isCallExpression(node) && calledName(node.expression) === 'defineProperty') {
+      const [target, member, descriptor] = node.arguments;
+      const defined = member === undefined ? undefined : staticText(member);
+      if (
+        target !== undefined &&
+        takesName(target) &&
+        (defined === undefined || defined === 'name')
+      ) {
+        const values = descriptor === undefined ? [] : assignedLiterals(descriptor, 'value');
+        const given = values.length === 1 ? literal(values[0]) : undefined;
+        if (defined === 'name' && given !== undefined) names.push(given);
+        else problems.push(unreadable(node, 'the name of an error'));
       }
     }
     if (ts.isCallExpression(node) && !ts.isExpressionWithTypeArguments(node.parent)) {
@@ -391,10 +439,15 @@ const formatPrintWidth = (repoRoot: string): number => {
 const installedDriver = (
   repoRoot: string,
 ): { readonly source: string; readonly module: Readonly<Record<string, unknown>> } => {
-  const required = createRequire(pathToFileURL(join(repoRoot, sqliteDriverHome)));
-  const entry = required.resolve(sqliteDriver);
-  const driverRoot = entry.slice(0, entry.indexOf(`${sqliteDriver}/`) + sqliteDriver.length + 1);
-  const loaded: unknown = required(sqliteDriver);
+  const home = pathToFileURL(join(repoRoot, sqliteDriverHome));
+  const manifest = findPackageJSON(sqliteDriver, home);
+  if (manifest === undefined) {
+    throw new Error(
+      `${sqliteDriver} has no package manifest under ${sqliteDriverHome}, so the SQLite result codes a daemon log line can carry are unknown. Install the workspace dependencies and run the check again.`,
+    );
+  }
+  const driverRoot = dirname(manifest);
+  const loaded: unknown = createRequire(home)(sqliteDriver);
   return {
     source: readFileSync(join(driverRoot, sqliteCodeSource), 'utf8'),
     module: { SqliteError: Reflect.get(loaded as object, 'SqliteError') },
