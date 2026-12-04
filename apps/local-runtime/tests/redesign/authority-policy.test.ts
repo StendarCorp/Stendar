@@ -17,6 +17,7 @@ import {
   type AuthorityPersistenceAccess,
 } from '@stendar/control/authority/assembly';
 import {
+  CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_V2_TABLES,
   createControlChangeOwner,
@@ -70,6 +71,7 @@ import {
 } from '../../src/adapters/sqlite-product-database.js';
 import { m3AcceptanceAppliers } from '../../src/exchange-lifecycle/assembly.js';
 import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
+import { noActiveGrants } from './control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -156,6 +158,9 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('authority-policy-epoch')),
     monotonicNow: () => Effect.succeed(start),
     wallClockNow: () => Effect.succeed(start),
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () =>
       Effect.succeed({
         wallClockMilliseconds: start,
@@ -164,7 +169,6 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
         status: 'trusted',
         lastTrustedWallClockMilliseconds: start,
       }),
-    writeCheckpoint: () => Effect.void,
   };
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) =>
@@ -200,6 +204,7 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
               ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
               ...AUDIT_PERSISTENCE_DEFINITIONS,
               ...CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
+              ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
               ...POLICY_PERSISTENCE_DEFINITIONS,
             ]) {
               resource.writeTransaction(context).execute(definition.createStatement);
@@ -335,6 +340,7 @@ const requestPolicyChange = async (
   principal = agent,
 ): Promise<ControlChangeRequestV2> => {
   const owner = createControlChangeOwner({
+    activeGrants: noActiveGrants,
     resource: harness.resource,
     access: harness.access,
     clock: ownerClock,
@@ -359,6 +365,7 @@ const requestPolicyChange = async (
 
 const acceptWithPolicyApplier = async (harness: Harness, request: ControlChangeRequestV2) => {
   const decisions = createDecisionOwner({
+    activeGrants: noActiveGrants,
     resource: harness.resource,
     sessions: harness.sessions,
     access: harness.access,

@@ -18,6 +18,7 @@ import {
   type AuthorityPersistenceAccess,
 } from '@stendar/control/authority/assembly';
 import {
+  CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
@@ -60,6 +61,7 @@ import {
   type HumanWorkspaceAuditView,
 } from '../fixtures/redesign/audit-chain.js';
 import { matching } from '../../../../tests/matchers.js';
+import { noActiveGrants } from './control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -183,6 +185,9 @@ const withControlChanges = async <A>(
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('control-change-epoch')),
     monotonicNow: () => Effect.succeed(wall),
     wallClockNow: () => Effect.succeed(wall),
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () =>
       Effect.succeed({
         wallClockMilliseconds: wall,
@@ -191,7 +196,6 @@ const withControlChanges = async <A>(
         status,
         lastTrustedWallClockMilliseconds: wall,
       }),
-    writeCheckpoint: () => Effect.void,
   } satisfies TrustedClockResource;
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) =>
@@ -225,6 +229,7 @@ const withControlChanges = async <A>(
               ...AUTHORITY_PERSISTENCE_DEFINITIONS,
               ...AUDIT_PERSISTENCE_DEFINITIONS,
               ...CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
+              ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
             ]) {
               resource.writeTransaction(context).execute(definition.createStatement);
             }
@@ -301,6 +306,7 @@ const withControlChanges = async <A>(
         const persistence = makeAuditPersistence({ resource, access });
         const failAudit = { current: false };
         const owner = createControlChangeOwner({
+          activeGrants: noActiveGrants,
           resource,
           access,
           clock,
@@ -450,6 +456,7 @@ const reopen = async (databasePath: string) =>
         const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 2_000 });
         if (resource.kind !== 'healthy') throw new Error('expected healthy database');
         const owner = createControlChangeOwner({
+          activeGrants: noActiveGrants,
           resource,
           access: {
             queryRows: (context, sql, parameters) =>
@@ -641,6 +648,24 @@ describe('control-change requests', () => {
       );
       expect(ninth).toEqual({ kind: 'rejected', reason: 'admission-limited', limit: 'principal' });
       expect(await ownRequests(owner, agent)).toHaveLength(8);
+    });
+  });
+
+  it('coalesces an agent request onto its pending request for the same credential when the expiry is spelled in another zone and the scopes come in another order', async () => {
+    await withControlChanges(async ({ owner }) => {
+      const first = await accept(
+        owner,
+        agent,
+        issueInput('idem-first', 'Agent', ['audit.read', 'books.read']),
+      );
+      const respelled = issueInput('idem-respelled', 'Agent', ['books.read', 'audit.read']);
+      const again = await accept(owner, agent, {
+        ...respelled,
+        proposal: { ...respelled.proposal, expiresAt: '2027-01-01T01:00:00+01:00' },
+      });
+
+      expect(again.id).toBe(first.id);
+      expect(await ownRequests(owner, agent)).toHaveLength(1);
     });
   });
 

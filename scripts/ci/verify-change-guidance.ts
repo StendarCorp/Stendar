@@ -30,6 +30,8 @@ export const failureGuidance: Readonly<Record<string, string>> = {
     'Run pnpm build, then pnpm lint:types, and fix each finding at its source as its message says, then commit and run again.',
   'advised-commands-failed':
     'A command that Stendar tells a person to run does not parse with the CLI. Read advised-commands.log in the evidence directory, fix each listed string in product source or documentation so that it names a command and flags the CLI has, and rerun pnpm check:advised-commands. A plain documentation change runs this check too.',
+  'log-error-names-failed':
+    'The error names, error codes or SQLite result codes in control/src/resources/log-error-tags.generated.ts no longer match the producers that declare them, or a producer builds an error name this check cannot read. Read log-error-names.log in the evidence directory, fix each producer the check names, run node scripts/security/check-log-error-names.ts --write to regenerate the module, commit both, and run again. Never edit the generated module by hand.',
   'static-checks-failed':
     'Read static-checks.log in the evidence directory and fix each check it names as that check says. node scripts/ci/run-static-checks.ts <base-sha> <head-sha> repeats them: it runs every check step of the secret-scan, pull-request-static and pull-request-model jobs in .github/workflows/ci.yml that notChecks in that script does not list. Then commit and run again.',
   'integration-failed':

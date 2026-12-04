@@ -1,4 +1,5 @@
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify } from 'node:crypto';
+import { RECOVERY_CODE_ALPHABET } from '@stendar/core/secret-forms';
 import { Cause, Effect, Exit } from 'effect';
 import {
   canonicalJsonBytes,
@@ -64,7 +65,6 @@ export const recoveryCodeSaltBytes = 16;
 export const recoveryAdmissionLimit = 10;
 export const recoveryAdmissionWindowMilliseconds = 3_600_000;
 
-const crockfordAlphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const setIdPattern = /^rcs_[0-9a-f]{32}$/u;
 const attemptIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/u;
 const ed25519Prefix = Buffer.from('302a300506032b6570032100', 'hex');
@@ -397,7 +397,8 @@ export const canonicalRecoveryCode = (value: unknown): string | undefined => {
     .replace(/[ \t-]/gu, '')
     .toUpperCase();
   if (compact.length !== recoveryCodeLength) return undefined;
-  if ([...compact].some((character) => !crockfordAlphabet.includes(character))) return undefined;
+  if ([...compact].some((character) => !RECOVERY_CODE_ALPHABET.includes(character)))
+    return undefined;
   return compact;
 };
 
@@ -430,7 +431,7 @@ const crockfordCode = (): string => {
   let code = '';
   for (let index = 0; index < recoveryCodeLength; index += 1) {
     const shift = BigInt((recoveryCodeLength - 1 - index) * 5);
-    const character = crockfordAlphabet[Number((bits >> shift) & 31n)];
+    const character = RECOVERY_CODE_ALPHABET[Number((bits >> shift) & 31n)];
     if (character === undefined) throw new TypeError('recovery code alphabet index is invalid');
     code += character;
   }

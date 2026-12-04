@@ -17,11 +17,15 @@ import {
   type AuthorityPersistenceAccess,
 } from '@stendar/control/authority/assembly';
 import {
+  CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_V2_TABLES,
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
-import type { ControlChangeRequestV2 } from '@stendar/control/authority/control-changes';
+import {
+  CONTROL_CHANGE_SAME_TERMS_LIMIT,
+  type ControlChangeRequestV2,
+} from '@stendar/control/authority/control-changes';
 import {
   CONTROL_CHANGE_DECIDE_OPERATION,
   decisionChallengeMaterial,
@@ -30,6 +34,7 @@ import { createDecisionOwner } from '@stendar/control/authority/decisions/assemb
 import type { EmergencyPrincipal, EmergencyScope } from '@stendar/control/authority/emergency';
 import {
   EMERGENCY_PERSISTENCE_DEFINITIONS,
+  activeEmergencyGrantsWithTerms,
   activeRestrictionsForAction,
   listActiveRestrictions,
   listEmergencyGrants,
@@ -76,9 +81,13 @@ import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
-import { m3AcceptanceAppliers } from '../../src/exchange-lifecycle/assembly.js';
+import {
+  controlChangeActiveGrantReaders,
+  m3AcceptanceAppliers,
+} from '../../src/exchange-lifecycle/assembly.js';
 import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
+import { noActiveGrants } from './control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -155,6 +164,9 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('authority-emergency-epoch')),
     monotonicNow: () => Effect.succeed(start),
     wallClockNow: () => Effect.succeed(start),
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () =>
       Effect.succeed({
         wallClockMilliseconds: start,
@@ -163,7 +175,6 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
         status: 'trusted',
         lastTrustedWallClockMilliseconds: start,
       }),
-    writeCheckpoint: () => Effect.void,
   };
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) =>
@@ -199,6 +210,7 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
               ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
               ...AUDIT_PERSISTENCE_DEFINITIONS,
               ...CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
+              ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
               ...EMERGENCY_PERSISTENCE_DEFINITIONS,
             ]) {
               resource.writeTransaction(context).execute(definition.createStatement);
@@ -336,6 +348,7 @@ const createRequest = async (
   },
 ): Promise<ControlChangeRequestV2> => {
   const ownerInput = {
+    activeGrants: noActiveGrants,
     resource: harness.resource,
     access: harness.access,
     clock: ownerClock,
@@ -359,6 +372,7 @@ const createRequest = async (
 
 const prepareAcceptance = async (harness: Harness, request: ControlChangeRequestV2) => {
   const decisions = createDecisionOwner({
+    activeGrants: controlChangeActiveGrantReaders,
     resource: harness.resource,
     sessions: harness.sessions,
     access: harness.access,
@@ -574,6 +588,53 @@ describe('authority emergency grants and stop authority', () => {
         kind: 'emergency_grant',
         grantId: held[0]?.id,
       });
+    });
+  });
+
+  it('refuses to accept a second request for an emergency grant identical to an active one, leaving one grant and the second request pending', async () => {
+    await withDatabase(async (harness) => {
+      const { request: first } = await acceptEmergencyAuthority(
+        harness,
+        'idem-stop-1',
+        'stop',
+        connectorA,
+      );
+      const second = await requestEmergencyAuthority(harness, 'idem-stop-2', 'stop', connectorA);
+      expect(second.id).not.toBe(first.id);
+
+      const decided = await (await prepareAcceptance(harness, second))();
+
+      expect(decided).toStrictEqual({
+        kind: 'action_stale',
+        request: matching.objectContaining({ id: second.id, state: 'pending' }),
+      });
+      expect((await grants(harness)).map((grant) => grant.acceptedRequestId)).toStrictEqual([
+        first.id,
+      ]);
+    });
+  });
+
+  it('holds the active grants it reports for one holder, capability and scope to the bound it is asked for', async () => {
+    await withDatabase(async (harness) => {
+      for (let index = 0; index <= CONTROL_CHANGE_SAME_TERMS_LIMIT; index += 1) {
+        const suffix = index.toString(16).padStart(32, '0');
+        await harness.execute(
+          `INSERT INTO ${grantsTable} (id, holder_human_id, capability, scope_kind, scope_key, scope_json, accepted_request_id, status, recorded_at) VALUES (?, 'human-1', 'stop', 'connector', 'connector:binding-a', ?, ?, 'active', ?)`,
+          [`emg_${suffix}`, JSON.stringify(connectorA), `ccr_${suffix}`, recordedAt],
+        );
+      }
+
+      const found = await read(harness, (context) =>
+        activeEmergencyGrantsWithTerms(context, {
+          access: harness.access,
+          holderHumanId: 'human-1',
+          capability: 'stop',
+          scope: connectorA,
+          limit: CONTROL_CHANGE_SAME_TERMS_LIMIT,
+        }),
+      );
+
+      expect(found.length).toBe(CONTROL_CHANGE_SAME_TERMS_LIMIT);
     });
   });
 

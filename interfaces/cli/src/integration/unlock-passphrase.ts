@@ -2,7 +2,7 @@ import { Effect } from 'effect';
 import {
   markerGate,
   passphraseChannel,
-  terminalRuleRefusal,
+  terminalRuleClearance,
   terminalRuleRefusals,
   terminalWait,
   type MarkerGate,
@@ -10,13 +10,18 @@ import {
   type RejectedRead,
 } from './login-passphrase.js';
 import {
+  cancelledAnswerMessage,
   decodeNewPassphrase,
   invalidUnicodeSecretMessage,
   readCommandSecret,
+  refusalAfterProtectedRead,
+  refusedWithNothingUnread,
   secretReadLimit,
   stripOneNewline,
+  type NothingRead,
   type ReadFileDescriptor,
-  type SecretRead,
+  type SettledSecretRead,
+  type TypedAheadRuling,
   wipedOnFailure,
 } from './secret-input.js';
 
@@ -37,69 +42,92 @@ export type UnlockPassphraseRead =
   | { readonly kind: 'unlock'; readonly bytes: Buffer }
   | RejectedRead;
 
-const rejected = (message: string): UnlockPassphraseRead => ({ kind: 'rejected', message });
+const unlockedBytes = (value: string): Buffer | undefined =>
+  value.length === 0 ? undefined : Buffer.from(value, 'utf8');
 
-const unlocked = (value: string): UnlockPassphraseRead =>
-  value.length === 0
-    ? rejected(emptyUnlockPassphraseMessage)
-    : { kind: 'unlock', bytes: Buffer.from(value, 'utf8') };
-
-const fromDescriptor = (fd: number, read: ReadFileDescriptor): UnlockPassphraseRead => {
+const fromDescriptor = (input: {
+  readonly fd: number;
+  readonly read: ReadFileDescriptor;
+  readonly nothingUnread: NothingRead;
+}): UnlockPassphraseRead => {
+  const refused = (message: string): UnlockPassphraseRead =>
+    refusedWithNothingUnread({ nothingUnread: input.nothingUnread, message });
   let owned: Buffer;
   try {
-    owned = read({ fd, limit: secretReadLimit + 1 });
+    owned = input.read({ fd: input.fd, limit: secretReadLimit + 1 });
   } catch {
-    return rejected(unreadableUnlockDescriptorMessage);
+    return refused(unreadableUnlockDescriptorMessage);
   }
   try {
-    if (owned.byteLength > secretReadLimit) return rejected(tooLongUnlockPassphraseMessage);
+    if (owned.byteLength > secretReadLimit) return refused(tooLongUnlockPassphraseMessage);
     const value = decodeNewPassphrase(stripOneNewline(owned));
-    return value === undefined ? rejected(invalidUnicodeSecretMessage) : unlocked(value);
+    if (value === undefined) return refused(invalidUnicodeSecretMessage);
+    const bytes = unlockedBytes(value);
+    return bytes === undefined ? refused(emptyUnlockPassphraseMessage) : { kind: 'unlock', bytes };
   } finally {
     owned.fill(0);
   }
 };
 
-const prompted = (source: PassphraseSource, prompt: string): Effect.Effect<SecretRead> =>
+const prompted = (input: {
+  readonly source: PassphraseSource;
+  readonly prompt: string;
+  readonly typedAhead: TypedAheadRuling;
+}): Effect.Effect<SettledSecretRead> =>
   readCommandSecret({
-    stdin: source.stdin,
-    stderr: source.stderr,
+    stdin: input.source.stdin,
+    stderr: input.source.stderr,
     stdinIsTTY: true,
     secretFd: undefined,
     login: true,
     newPassphrase: true,
-    prompt,
-    readFileDescriptor: source.readFileDescriptor,
+    prompt: input.prompt,
+    readFileDescriptor: input.source.readFileDescriptor,
     readLimit: secretReadLimit,
     terminalWait,
     terminalRefusals: terminalRuleRefusals,
+    typedAhead: input.typedAhead,
   });
 
 const fromTerminal = (input: {
   readonly source: PassphraseSource;
   readonly confirm: boolean;
+  readonly typedAhead: TypedAheadRuling;
 }): Effect.Effect<UnlockPassphraseRead> =>
   Effect.gen(function* () {
-    const first = yield* prompted(input.source, unlockPassphrasePrompt);
-    if (first.kind === 'rejected') return rejected(first.message);
+    const emptyAtTheTerminal = refusalAfterProtectedRead({
+      stream: input.source.stdin,
+      text: { refused: emptyUnlockPassphraseMessage, cancelled: cancelledAnswerMessage },
+    });
+    const first = yield* prompted({
+      source: input.source,
+      prompt: unlockPassphrasePrompt,
+      typedAhead: input.typedAhead,
+    });
+    if (first.kind === 'rejected') return first;
     if (!input.confirm) {
-      const result = first.reveal(unlocked);
+      const bytes = first.reveal(unlockedBytes);
       first.wipe();
-      return result;
+      return bytes === undefined ? yield* emptyAtTheTerminal : { kind: 'unlock', bytes };
     }
-    const second = yield* prompted(input.source, confirmUnlockPassphrasePrompt).pipe(
-      wipedOnFailure(first),
-    );
+    const second = yield* prompted({
+      source: input.source,
+      prompt: confirmUnlockPassphrasePrompt,
+      typedAhead: input.typedAhead,
+    }).pipe(wipedOnFailure(first));
     if (second.kind === 'rejected') {
       first.wipe();
-      return rejected(second.message);
+      return second;
     }
-    const result = first.equals(second)
-      ? first.reveal(unlocked)
-      : rejected(mismatchedUnlockPassphraseMessage);
+    const bytes = first.equals(second) ? first.reveal(unlockedBytes) : 'mismatched';
     first.wipe();
     second.wipe();
-    return result;
+    if (bytes !== 'mismatched' && bytes !== undefined) return { kind: 'unlock', bytes };
+    if (bytes === undefined) return yield* emptyAtTheTerminal;
+    return yield* refusalAfterProtectedRead({
+      stream: input.source.stdin,
+      text: { refused: mismatchedUnlockPassphraseMessage, cancelled: cancelledAnswerMessage },
+    });
   });
 
 export const readUnlockPassphrase = (input: {
@@ -114,20 +142,31 @@ export const readUnlockPassphrase = (input: {
       stdinIsTTY: input.source.stdinIsTTY,
       descriptor: input.unlockSecretFd,
     });
-    const refusal = yield* terminalRuleRefusal({
+    const clearance = yield* terminalRuleClearance({
       source: input.source,
       channel,
       automation: input.automation,
       confirmMarker: channel.kind !== 'piped',
       markerGate: input.markerGate ?? markerGate(),
     });
-    if (refusal !== undefined) return refusal;
+    if (clearance.kind === 'rejected') return clearance;
     switch (channel.kind) {
       case 'descriptor':
-        return fromDescriptor(channel.fd, input.source.readFileDescriptor);
+        return fromDescriptor({
+          fd: channel.fd,
+          read: input.source.readFileDescriptor,
+          nothingUnread: channel.nothingUnread,
+        });
       case 'piped':
-        return rejected(unlockPassphraseRequiredMessage);
+        return refusedWithNothingUnread({
+          nothingUnread: channel.nothingUnread,
+          message: unlockPassphraseRequiredMessage,
+        });
       case 'terminal':
-        return yield* fromTerminal({ source: input.source, confirm: input.confirm });
+        return yield* fromTerminal({
+          source: input.source,
+          confirm: input.confirm,
+          typedAhead: clearance.typedAhead,
+        });
     }
   });

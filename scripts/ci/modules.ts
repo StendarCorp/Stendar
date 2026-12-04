@@ -26,6 +26,7 @@ export const registrationInventoryInputs = [
   'scripts/ci/registration-inventory.ts',
   'scripts/ci/repository-facts.ts',
   'scripts/open-source/check-readiness-classifications.ts',
+  'scripts/security/ioc-rules.ts',
   'pnpm-workspace.yaml',
   'apps/local-runtime/package.json',
 ];

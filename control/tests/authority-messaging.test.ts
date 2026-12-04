@@ -27,8 +27,10 @@ import {
   type MessagingDecisionSettingsOperation,
 } from '@stendar/control/authority/messaging';
 import { DecimalSchema } from '@stendar/control/contracts';
+import { humanId } from '@stendar/control/identity';
 import { makeMessagingOperationComposition } from '@stendar/control/authority/messaging/operations';
 import {
+  NonHumanCredentialPrincipalContextSchema,
   OperationIdSchema,
   VerifiedPrincipalContextSchema,
 } from '@stendar/control/contracts/domain-envelopes';
@@ -45,7 +47,7 @@ const humanPrincipal = VerifiedPrincipalContextSchema.parse({
   scopes: [],
 });
 
-const agentPrincipal = VerifiedPrincipalContextSchema.parse({
+const agentPrincipal = NonHumanCredentialPrincipalContextSchema.parse({
   kind: 'non-human-credential',
   principalId: 'agent_01',
   principalKind: 'agent',
@@ -69,17 +71,27 @@ const messagingOperationIds: readonly string[] = [
 
 const unusedProgram = () => Effect.die(new Error('the program is not reached by discovery'));
 
-const composition = () =>
-  makeMessagingOperationComposition({
-    connect: unusedProgram,
-    confirm: unusedProgram,
-    cancel: unusedProgram,
-    replaceCredential: unusedProgram,
-    disconnect: unusedProgram,
-    read: unusedProgram,
-    observeChannelVersion: unusedProgram,
-    changeDecisionSettings: unusedProgram,
-  });
+const unusedReaders = {
+  decidingHumanOf: () => Promise.reject(new Error('no deciding human is read by discovery')),
+};
+
+const composition = (
+  read: Parameters<typeof makeMessagingOperationComposition>[0]['read'] = unusedProgram,
+  readers: Parameters<typeof makeMessagingOperationComposition>[1] = unusedReaders,
+) =>
+  makeMessagingOperationComposition(
+    {
+      connect: unusedProgram,
+      confirm: unusedProgram,
+      cancel: unusedProgram,
+      replaceCredential: unusedProgram,
+      disconnect: unusedProgram,
+      read,
+      observeChannelVersion: unusedProgram,
+      changeDecisionSettings: unusedProgram,
+    },
+    readers,
+  );
 
 const zeroBytes = (size: number) => new Uint8Array(size);
 
@@ -131,7 +143,7 @@ describe('messaging start codes', () => {
 });
 
 describe('messaging operation visibility', () => {
-  it('shows the eight messaging operations to the enrolled human and lists none of them to an agent principal, whatever its scopes', () => {
+  it('shows the eight messaging operations to the enrolled human and only the channels read to an agent principal', () => {
     const { registry } = composition();
     const humanIds = listScopedOperations(registry, humanPrincipal, []).map(
       (operation) => operation.operationId,
@@ -140,10 +152,9 @@ describe('messaging operation visibility', () => {
       (operation) => operation.operationId,
     );
     expect([...humanIds].sort()).toEqual([...messagingOperationIds].sort());
-    expect(agentIds.filter((operationId) => messagingOperationIds.includes(operationId))).toEqual(
-      [],
-    );
+    expect(agentIds).toEqual([MESSAGING_CHANNELS_READ_OPERATION]);
     for (const operationId of messagingOperationIds) {
+      if (operationId === MESSAGING_CHANNELS_READ_OPERATION) continue;
       expect(
         describeScopedOperation(registry, OperationIdSchema.parse(operationId), agentPrincipal, []),
       ).toBeUndefined();
@@ -151,6 +162,35 @@ describe('messaging operation visibility', () => {
         { audience: 'human', principalClass: 'human-session' },
       );
     }
+  });
+
+  it("reads the channels of the human who decided an agent's credential when that agent asks", async () => {
+    const readFor: string[] = [];
+    const { registry } = composition(
+      ({ humanId }) =>
+        Effect.sync(() => {
+          readFor.push(humanId);
+          return [];
+        }),
+      {
+        decidingHumanOf: (principal) =>
+          Promise.resolve(
+            principal.principalId === agentPrincipal.principalId
+              ? humanId('human_deciding')
+              : humanId('human_other'),
+          ),
+      },
+    );
+    const definition = registry.resolve(OperationIdSchema.parse(MESSAGING_CHANNELS_READ_OPERATION));
+    expect(await definition?.handler({}, agentPrincipal)).toEqual({
+      kind: 'channels',
+      channels: [],
+    });
+    expect(await definition?.handler({}, humanPrincipal)).toEqual({
+      kind: 'channels',
+      channels: [],
+    });
+    expect(readFor).toEqual(['human_deciding', 'human_01']);
   });
 
   it.each([MESSAGING_CHANNEL_CONNECT_OPERATION, MESSAGING_CHANNEL_CREDENTIAL_REPLACE_OPERATION])(

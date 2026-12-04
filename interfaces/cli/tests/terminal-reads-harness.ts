@@ -3,9 +3,10 @@ import type { Writable } from 'node:stream';
 import { Effect } from 'effect';
 import {
   discardUnreadTerminalBytes,
-  drainTypedAhead,
   echoedAnswerAfterPrompt,
+  echoedRefusalWithNothingUnread,
   inRawTerminalMode,
+  nothingReadBeforeThePrompt,
   openControllingTerminal,
   processSecretInput,
   rawTerminalAvailable,
@@ -15,20 +16,26 @@ import {
   readOwnedProtectedLine,
   readProtectedLine,
   readRawTerminalLine,
+  refusalAfterAnyProtectedRead,
+  refusalAfterProtectedRead,
   withProtectedTerminalPrompt,
   type SecretInputStream,
   type TerminalWait,
+  refusedWithNothingUnread,
+  typedAheadRuling,
 } from '../src/integration/secret-input.ts';
 import { defectOnRejection } from '@stendar/control/resources';
-import { harnessLoaded, holdUntilReleased } from './pty-driver.ts';
+import { harnessLoaded, holdUntilReleased, widenQuietWindowWhenAsked } from './pty-driver.ts';
 import {
   drainedMarker,
   isTerminalReader,
+  readEndedMarker,
   terminalReadPrompt,
   type TerminalReader,
 } from './terminal-reads.ts';
 
 harnessLoaded();
+widenQuietWindowWhenAsked();
 
 const [reader, reportPath] = process.argv.slice(2);
 if (reader === undefined || !isTerminalReader(reader) || reportPath === undefined) {
@@ -42,11 +49,7 @@ const lineLimit = 64;
 const abandonedSoon = (): AbortSignal => AbortSignal.timeout(abandonAfterMilliseconds);
 
 const kindOf = (read: unknown): string =>
-  Buffer.isBuffer(read)
-    ? 'bytes'
-    : typeof read === 'object' && read !== null && 'kind' in read
-      ? String(read.kind)
-      : String(read);
+  typeof read === 'object' && read !== null && 'kind' in read ? String(read.kind) : String(read);
 
 const rawLine = (
   wait: Pick<TerminalWait, 'milliseconds'> | undefined,
@@ -63,7 +66,6 @@ const rawLine = (
     limit: lineLimit,
     wait: wait === undefined ? undefined : { ...wait, message: 'timed out' },
     refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
-    typedAhead: 'keep',
   });
 
 const echoedAnswer = echoedAnswerAfterPrompt({
@@ -81,10 +83,31 @@ const echoedAnswer = echoedAnswerAfterPrompt({
 
 const readThenDiscard = async (): Promise<unknown> => {
   process.stderr.write(terminalReadPrompt);
-  const line = await readProtectedLine(stream, lineLimit);
-  if (Buffer.isBuffer(line)) line.fill(0);
+  const line = await readProtectedLine(stream, lineLimit, new AbortController().signal);
+  if (line.kind === 'line') line.bytes.fill(0);
   discardUnreadTerminalBytes(stream);
   return readOwnedProtectedLine({ stream, limit: lineLimit, signal: abandonedSoon() });
+};
+
+const refusedAfterRead = async (): Promise<unknown> => {
+  process.stderr.write(terminalReadPrompt);
+  const line = await readProtectedLine(stream, lineLimit, new AbortController().signal);
+  if (line.kind === 'line') line.bytes.fill(0);
+  process.stderr.write(readEndedMarker);
+  const refusal = await Effect.runPromise(
+    refusalAfterProtectedRead({ stream, text: { refused: 'refused', cancelled: 'cancelled' } }),
+  );
+  return refusal.message;
+};
+
+const refusedAfterAnyRead = async (): Promise<unknown> => {
+  const answered = await Effect.runPromise(protectedPromptAnswer);
+  if (answered.kind === 'line') answered.bytes.fill(0);
+  process.stderr.write(readEndedMarker);
+  const refusal = await Effect.runPromise(
+    refusalAfterAnyProtectedRead({ stream, text: { refused: 'refused', cancelled: 'cancelled' } }),
+  );
+  return refusal.message;
 };
 
 const controllingTerminalLine = async (): Promise<unknown> => {
@@ -103,13 +126,17 @@ const protectedPromptAnswer = withProtectedTerminalPrompt({
   stream,
   output: process.stderr,
   prompt: terminalReadPrompt,
-  refusal: 'refused',
-  typedAhead: { kind: 'keep' },
-  read: defectOnRejection(() =>
-    readOwnedProtectedLine({ stream, limit: lineLimit, signal: new AbortController().signal }),
-  ),
+  refusal: refusedWithNothingUnread({
+    nothingUnread: nothingReadBeforeThePrompt(),
+    message: 'refused',
+  }),
+  typedAhead: typedAheadRuling('keep'),
+  read: () =>
+    defectOnRejection(() =>
+      readOwnedProtectedLine({ stream, limit: lineLimit, signal: new AbortController().signal }),
+    ),
   discard: (read) => {
-    if ('bytes' in read) read.bytes.fill(0);
+    if (read.kind === 'line') read.bytes.fill(0);
   },
 });
 
@@ -122,6 +149,12 @@ const commandSecret = readCommandSecret({
   prompt: terminalReadPrompt,
   readFileDescriptor: readOpenedFile,
   readLimit: lineLimit,
+  typedAhead: typedAheadRuling('keep'),
+});
+
+const unreadableEchoedAnswer = echoedRefusalWithNothingUnread({
+  kind: 'unreadable',
+  nothingUnread: nothingReadBeforeThePrompt(),
 });
 
 const reads: Record<TerminalReader, () => Promise<unknown>> = {
@@ -129,13 +162,26 @@ const reads: Record<TerminalReader, () => Promise<unknown>> = {
     Promise.resolve(rawTerminalAvailable(stream) ? 'available' : 'unavailable'),
   'unread-bytes-discarded': () =>
     Effect.runPromise(
-      inRawTerminalMode<unknown>(stream, 'unavailable', defectOnRejection(readThenDiscard)),
+      inRawTerminalMode<unknown>(
+        stream,
+        () => Effect.succeed('unavailable'),
+        () => defectOnRejection(readThenDiscard),
+      ),
     ),
+  'refusal-after-read': refusedAfterRead,
+  'refusal-cancelled-while-draining': refusedAfterRead,
+  'refusal-after-any-protected-read': refusedAfterAnyRead,
   'controlling-terminal-line-answered': controllingTerminalLine,
   'protected-prompt-answered': () => Effect.runPromise(protectedPromptAnswer),
   'command-secret-answered': () => Effect.runPromise(commandSecret),
   'typed-ahead-drain': () =>
-    Effect.runPromise(inRawTerminalMode<unknown>(stream, 'unavailable', drainTypedAhead(stream))),
+    Effect.runPromise(
+      inRawTerminalMode<unknown>(
+        stream,
+        () => Effect.succeed('unavailable'),
+        (held) => held.drained(),
+      ),
+    ),
   'owned-chunk-abandoned': () => readOwnedChunk({ stream, signal: abandonedSoon() }),
   'owned-line-abandoned': () =>
     readOwnedProtectedLine({ stream, limit: lineLimit, signal: abandonedSoon() }),
@@ -143,31 +189,36 @@ const reads: Record<TerminalReader, () => Promise<unknown>> = {
   'waited-line-timed-out': () =>
     Effect.runPromise(rawLine({ milliseconds: abandonAfterMilliseconds })),
   'line-answered': () => Effect.runPromise(rawLine(undefined)),
-  'unsignalled-line-answered': () => {
-    process.stderr.write(terminalReadPrompt);
-    return readProtectedLine(stream, lineLimit);
-  },
   'echoed-answer': () =>
-    Effect.runPromise(inRawTerminalMode(stream, { kind: 'unreadable' }, echoedAnswer)),
+    Effect.runPromise(
+      inRawTerminalMode(
+        stream,
+        () => Effect.succeed(unreadableEchoedAnswer),
+        () => echoedAnswer,
+      ),
+    ),
   'typed-between-drain-and-prompt': () =>
     Effect.runPromise(
       inRawTerminalMode(
         stream,
-        { kind: 'unreadable' },
-        Effect.andThen(
+        () => Effect.succeed(unreadableEchoedAnswer),
+        (held) =>
           Effect.andThen(
-            drainTypedAhead(stream),
-            Effect.sync(() => {
-              process.stderr.write(drainedMarker);
-              holdUntilReleased();
-            }),
+            Effect.andThen(
+              held.drained(),
+              Effect.sync(() => {
+                process.stderr.write(drainedMarker);
+                holdUntilReleased();
+              }),
+            ),
+            echoedAnswer,
           ),
-          echoedAnswer,
-        ),
       ),
     ),
 };
 
 const read = await reads[reader]();
 writeFileSync(reportPath, `${JSON.stringify({ reader, read: kindOf(read) })}\n`);
-if (Buffer.isBuffer(read)) read.fill(0);
+if (typeof read === 'object' && read !== null && 'bytes' in read && Buffer.isBuffer(read.bytes)) {
+  read.bytes.fill(0);
+}

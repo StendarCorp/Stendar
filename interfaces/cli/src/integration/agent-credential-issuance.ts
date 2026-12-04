@@ -1,3 +1,4 @@
+import { MESSAGING_READ_SCOPE } from '@stendar/control/authority/messaging';
 import { FORMATTED_CREDENTIAL_SECRET_PATTERN } from '@stendar/control/contracts';
 import { posixWord } from '@stendar/control/contracts/shell-words';
 import { DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS } from '@stendar/control/identity';
@@ -19,6 +20,7 @@ import {
   succeededOrReported,
   text,
 } from './curated-support.js';
+import { sameTermsDeclined } from './curated-same-terms.js';
 import {
   bindingTo,
   listedCredentials,
@@ -63,25 +65,25 @@ export const agentClientDefaultScopes: readonly string[] = Object.freeze([
   'standing-authorizations:read',
 ]);
 
+export const agentClientScopes: readonly string[] = Object.freeze(
+  [...agentClientDefaultScopes, MESSAGING_READ_SCOPE].sort(),
+);
+
 const dayMilliseconds = 86_400_000;
 
 export const requestedScopes = (
   value: unknown,
   defaults: readonly string[] = agentClientDefaultScopes,
+  allowed: readonly string[] = agentClientDefaultScopes,
 ): readonly string[] => {
   if (value === undefined) return defaults;
   const requested = new Set(
     Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : [],
   );
-  if (
-    requested.size === 0 ||
-    [...requested].some((scope) => !agentClientDefaultScopes.includes(scope))
-  ) {
-    throw new Error(
-      `--scope must name scopes from the default set: ${agentClientDefaultScopes.join(', ')}.`,
-    );
+  if (requested.size === 0 || [...requested].some((scope) => !allowed.includes(scope))) {
+    throw new Error(`--scope must name scopes from this set: ${allowed.join(', ')}.`);
   }
-  return agentClientDefaultScopes.filter((scope) => requested.has(scope));
+  return allowed.filter((scope) => requested.has(scope));
 };
 
 export const requestedLifetime = (value: unknown): number => {
@@ -392,9 +394,18 @@ const issueUnderLock = (
         ...(issuance.osAccount === undefined ? {} : { osAccount: issuance.osAccount }),
       },
       keyPrefix: 'mcp-setup',
+      disclose: runtime.stderr,
     });
     if (acceptance.kind === 'malformed') return malformed(runtime);
     if (acceptance.kind === 'rejected') return refused(runtime, acceptance.result);
+    if (acceptance.kind === 'refused-same-terms') {
+      const declined = sameTermsDeclined(acceptance.refused, acceptance.outcome);
+      return failure(runtime, {
+        result: declined.result,
+        message: `${declined.message} No file was written.`,
+        exitCode: integrationExitCodes.rejection,
+      });
+    }
     if (acceptance.kind === 'pending') {
       return failure(runtime, {
         result: { kind: 'mcp-setup-pending', requestId: acceptance.requestId },
@@ -405,6 +416,7 @@ const issueUnderLock = (
         exitCode: integrationExitCodes.rejection,
       });
     }
+    if (acceptance.kind === 'refused-by-human') return acceptance.exitCode;
     const decided = record(acceptance.decision);
     const credentialId = text(decided?.credentialId);
     if (decided === undefined || decided.kind === 'malformed') return malformed(runtime);

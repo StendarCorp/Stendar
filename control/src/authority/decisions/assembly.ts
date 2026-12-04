@@ -34,9 +34,11 @@ import {
 import {
   CONTROL_CHANGE_V2_TABLES,
   ControlChangeDecisionRejected,
+  activeGrantsRefusingAcceptance,
   commitControlChangeDecision,
   openControlChangeForDecision,
   readControlChangeForDecision,
+  type ControlChangeActiveGrantReaders,
 } from '../control-changes/assembly.js';
 import type {
   ControlChangeKind,
@@ -500,7 +502,7 @@ const applyAcceptedChange = (
     case 'change_route_management_grant':
       applyAcceptedGrantChange(context, {
         access: input.access,
-        targetHumanId: humanId(proposal.targetHumanId),
+        targetHumanId: proposal.targetHumanId,
         change: proposal.change,
         expectedGrantVersion: proposal.expectedGrantVersion,
         recordedAt: input.recordedAt,
@@ -591,6 +593,7 @@ export const createDecisionOwner = (input: {
   readonly appendAudit: (context: TransactionContext, record: DecisionAuditRecord) => void;
   readonly acceptanceAppliers?: ControlChangeAcceptanceAppliers;
   readonly decisionBaselines?: ControlChangeDecisionBaselines;
+  readonly activeGrants: ControlChangeActiveGrantReaders;
 }) => {
   const instanceId = printableRuntimeInstanceId(input.runtimeInstanceId);
   const appliers = input.acceptanceAppliers ?? {};
@@ -723,6 +726,7 @@ export const createDecisionOwner = (input: {
                 appendAudit: input.appendAudit,
                 runtimeInstanceId: instanceId,
                 appliers,
+                activeGrants: input.activeGrants,
                 principal: parsed,
                 request,
               }),
@@ -748,6 +752,7 @@ const decideInTransaction = (
     readonly appendAudit: (context: TransactionContext, record: DecisionAuditRecord) => void;
     readonly runtimeInstanceId: string;
     readonly appliers: ControlChangeAcceptanceAppliers;
+    readonly activeGrants: ControlChangeActiveGrantReaders;
     readonly principal: Extract<VerifiedPrincipalContext, { readonly kind: 'human-session' }>;
     readonly request: {
       readonly requestId: string;
@@ -828,7 +833,13 @@ const decideInTransaction = (
   }
   if (
     input.request.outcome === 'accepted' &&
-    !actionVersionMatches(context, input.access, opened)
+    (!actionVersionMatches(context, input.access, opened) ||
+      activeGrantsRefusingAcceptance(context, {
+        access: input.access,
+        activeGrants: input.activeGrants,
+        request: opened,
+        now: time.now,
+      }).length > 0)
   ) {
     return { kind: 'action_stale', request: opened };
   }

@@ -390,13 +390,21 @@ describe('stendar MCP server tool list', () => {
     ['2026-07-28', MODERN],
     ['2025-06-18', LEGACY],
   ] as const)(
-    'lists exactly the eight agent tools and the app-only card answer tool, with no resume or withdraw tool, each with every specified annotation hint and an object output schema on %s',
+    'lists exactly eight tools the agent calls and one app-only tool, the card answer, with no resume or withdraw tool, each with every specified annotation hint and an object output schema on %s',
     async (_revision, clientOptions) => {
       const { client } = await connect(readyServer().config, clientOptions);
 
       const { tools } = await client.listTools();
 
-      expect(tools.map((tool) => [tool.name, tool.annotations])).toEqual([
+      const appOnly = (tool: (typeof tools)[number]) =>
+        z
+          .object({ ui: z.object({ visibility: z.tuple([z.literal('app')]) }).loose() })
+          .loose()
+          .safeParse(tool._meta).success;
+      const agentTools = tools.filter((tool) => !appOnly(tool));
+      const appOnlyTools = tools.filter(appOnly);
+
+      expect(agentTools.map((tool) => [tool.name, tool.annotations])).toEqual([
         ['stendar_capabilities', READ_ONLY_ANNOTATIONS],
         ['stendar_query', READ_ONLY_ANNOTATIONS],
         [
@@ -432,6 +440,8 @@ describe('stendar MCP server tool list', () => {
         ],
         ['stendar_action_cancel', DESTRUCTIVE_CLOSED_WORLD_ANNOTATIONS],
         ['stendar_emergency_stop', DESTRUCTIVE_CLOSED_WORLD_ANNOTATIONS],
+      ]);
+      expect(appOnlyTools.map((tool) => [tool.name, tool.annotations])).toEqual([
         [
           'stendar_approval_card_answer',
           { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -481,13 +491,16 @@ describe('stendar MCP server tool list', () => {
     expect(description).toMatch(/propose only a planId .*received/i);
   });
 
-  it('says that a proposal may execute at once, to give each call a new idempotencyKey and to check a lost call with stendar_query instead of calling again, and to follow with stendar_query', async () => {
+  it('warns that a proposed plan may execute at once when policy or a standing authorization allows it, under the live trading controls, and asks for a new idempotencyKey per call and a stendar_query check instead of a resend after a lost call', async () => {
     const { client } = await connect(readyServer().config);
 
     const { tools } = await client.listTools();
 
     const description = tools.find((tool) => tool.name === 'stendar_plan_propose')?.description;
-    expect(description).toMatch(/may execute at once/i);
+    expect(description).toMatch(
+      /may execute at once if policy allows it or a standing authorization covers it/i,
+    );
+    expect(description).toContain('Live trading controls still apply.');
     expect(description).toMatch(/new idempotencyKey/i);
     expect(description).toMatch(/lost.*stendar_query check.*instead of calling this tool again/i);
     expect(description).toContain('stendar_query');
@@ -4293,6 +4306,7 @@ const acceptedRequest = (request: ReturnType<typeof requestDto>) => ({
   },
   version: { revision: 'record-version.v1', kind: 'record-version', value: request.recordVersion },
   request,
+  sameTerms: null,
 });
 
 const callControlRequest = (client: Client, input: Record<string, unknown> = CONTROL_INPUT) =>
@@ -4441,6 +4455,7 @@ describe('stendar_control_request_create decision guidance', () => {
           expiresAt: '2026-10-26T07:00:00.000Z',
           assignment: null,
         },
+        sameTerms: null,
       },
       next: decideRequestStep(id),
     });

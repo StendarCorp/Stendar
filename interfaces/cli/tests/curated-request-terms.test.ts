@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { onceTheCommandReads, unshownAnswerText } from './passphrase-terminal-harness.js';
 import { executeCuratedCommand, type CuratedConnection } from '../src/integration/curated.js';
 import type { ConnectionsRuntime } from '../src/integration/curated-connections.js';
+import { markerGate } from '../src/integration/login-passphrase.js';
 import { failureEnvelope } from './failure-envelope.js';
 
 const requestId = `ccr_${'a'.repeat(32)}`;
@@ -71,6 +72,7 @@ const decisionBegun = {
 };
 
 const noReadPrompt = Symbol('no read prompt');
+const noSameTerms = Symbol('no same terms');
 
 const requestWorld = (
   proposal: unknown,
@@ -78,10 +80,14 @@ const requestWorld = (
     proposalOnLaterReads = proposal,
     secret,
     readPrompt = null,
+    sameTerms = null,
+    routedAfterFirstRead = false,
   }: {
     readonly proposalOnLaterReads?: unknown;
     readonly secret?: string;
     readonly readPrompt?: unknown;
+    readonly sameTerms?: unknown;
+    readonly routedAfterFirstRead?: boolean;
   } = {},
 ) => {
   const calls: InvokeCall[] = [];
@@ -89,8 +95,9 @@ const requestWorld = (
   const invoke = vi.fn(async (operationId: string, input?: unknown) => {
     calls.push({ operationId, input });
     switch (operationId) {
-      case 'authority.control-change.read':
+      case 'authority.control-change.read': {
         reads += 1;
+        const unrouted = routedAfterFirstRead && reads === 1;
         return {
           kind: 'visible',
           request: {
@@ -99,11 +106,17 @@ const requestWorld = (
             recordVersion: 1,
             revisionDigest,
             decisionEpoch: 1,
-            assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
+            assignment: unrouted
+              ? null
+              : { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
             proposal: reads === 1 ? proposal : proposalOnLaterReads,
           },
-          ...(readPrompt === noReadPrompt ? {} : { prompt: readPrompt }),
+          ...(readPrompt === noReadPrompt ? {} : { prompt: unrouted ? null : readPrompt }),
+          ...(sameTerms === noSameTerms ? {} : { sameTerms: unrouted ? null : sameTerms }),
         };
+      }
+      case 'authority.routing.retry':
+        return { kind: 'assigned' };
       case 'authority.decision.begin':
         return decisionBegun;
       case 'authority.decision.accept':
@@ -238,6 +251,8 @@ const terminal = (
       stdin,
       stdinIsTTY: true,
       readFileDescriptor: () => Buffer.alloc(0),
+      env: {},
+      markerGate: markerGate(),
     } satisfies NonNullable<ConnectionsRuntime['input']>,
     screens,
     transcripts,
@@ -278,6 +293,8 @@ const pipedInput = (): ConnectionsRuntime['input'] => ({
   stdin: Readable.from([Buffer.from('yes\n')]),
   stdinIsTTY: false,
   readFileDescriptor: () => Buffer.alloc(0),
+  env: {},
+  markerGate: markerGate(),
 });
 
 const failingTerminal = (): ConnectionsRuntime['input'] => ({
@@ -288,6 +305,8 @@ const failingTerminal = (): ConnectionsRuntime['input'] => ({
   }),
   stdinIsTTY: true,
   readFileDescriptor: () => Buffer.alloc(0),
+  env: {},
+  markerGate: markerGate(),
 });
 
 const stderrProperties = (
@@ -534,6 +553,129 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
       ].join('\n'),
     );
   });
+
+  it('names each active credential and other pending request with the same terms above the prompt and says that accepting issues another credential', async () => {
+    const secret = `stendar_secret_${randomBytes(12).toString('hex')}`;
+    const activeCredential = `ncr_${'c'.repeat(32)}`;
+    const pendingRequest = `ccr_${'d'.repeat(32)}`;
+    const deciding = requestWorld(issueCredential, {
+      secret,
+      sameTerms: {
+        active: [activeCredential],
+        pending: [pendingRequest],
+        refusesWhileActive: false,
+      },
+    });
+
+    const result = await decide('accepted', deciding);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toBe(
+      [
+        'Proposed credential',
+        'Principal: agent',
+        'Name: "research worker"',
+        'Scope: "account:read"',
+        'Scope: "audit:read"',
+        'Expiry: ends Wednesday, December 16, 2026 at 2:00:00 PM UTC (2026-12-16T14:00:00.000Z)',
+        '',
+        `Already active with the same terms: credential "${activeCredential}"`,
+        `Also pending with the same terms: request "${pendingRequest}"`,
+        'Accepting issues another credential with these terms.',
+        '',
+        `${prompt}yes`,
+        secret,
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it.each([
+    [
+      'a credential',
+      issueCredential,
+      { secret: `stendar_secret_${randomBytes(12).toString('hex')}`, refusesWhileActive: false },
+      'Accepting issues another credential with these terms.',
+    ],
+    [
+      'an emergency grant',
+      emergencyGrant({ kind: 'global' }),
+      { readPrompt: emergencyReadPrompt(), refusesWhileActive: true },
+      'Stendar accepts only one of these requests while its grant stays active.',
+    ],
+  ] as const)(
+    'names a pending request for %s with the same terms that only the read after routing finds just above the prompt',
+    async (_, proposal, { refusesWhileActive, ...options }, consequence) => {
+      const pendingRequest = `ccr_${'d'.repeat(32)}`;
+      const deciding = requestWorld(proposal, {
+        ...options,
+        sameTerms: { active: [], pending: [pendingRequest], refusesWhileActive },
+        routedAfterFirstRead: true,
+      });
+
+      const result = await decide('accepted', deciding);
+
+      expect(result.exitCode).toBe(0);
+      expect(result.callsAtPrompt).toEqual([
+        'authority.control-change.read',
+        'authority.routing.retry',
+        'authority.control-change.read',
+      ]);
+      expect(result.stderr).toContain(
+        `\n\nAlso pending with the same terms: request "${pendingRequest}"\n${consequence}\n\n${prompt}yes\n`,
+      );
+    },
+  );
+
+  it('refuses a credential request with no terms, prompt or decision call when the daemon says it refuses such a request while an active credential has its terms', async () => {
+    const activeCredential = `ncr_${'c'.repeat(32)}`;
+    const deciding = requestWorld(issueCredential, {
+      secret: `stendar_secret_${randomBytes(12).toString('hex')}`,
+      sameTerms: { active: [activeCredential], pending: [], refusesWhileActive: true },
+    });
+
+    const result = await decide('accepted', deciding);
+
+    expect(result.exitCode).toBe(2);
+    expect(result.callsAtPrompt).toBeUndefined();
+    expect(decisionCalls(deciding.calls)).toEqual([]);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({
+        kind: 'requests-decide-declined',
+        requestId,
+        sameTermsActive: [activeCredential],
+      }),
+    );
+    expect(result.stderr).toBe(
+      `The request was not accepted. An active credential already has these terms: "${activeCredential}". Stendar accepts no second one while it stays active. Reject this request with --reject.\n`,
+    );
+  });
+
+  it.each([
+    ['omits sameTerms', noSameTerms],
+    [
+      'sends sameTerms without saying whether Stendar refuses the request',
+      { active: [], pending: [] },
+    ],
+    ['sends sameTerms as a list', []],
+  ])(
+    'reports a read that %s as malformed before it shows terms or decides',
+    async (_, sameTerms) => {
+      const deciding = requestWorld(issueCredential, {
+        secret: `stendar_secret_${randomBytes(12).toString('hex')}`,
+        sameTerms,
+      });
+
+      const result = await decide('accepted', deciding);
+
+      expect(result.exitCode).toBe(3);
+      expect(result.callsAtPrompt).toBeUndefined();
+      expect(decisionCalls(deciding.calls)).toEqual([]);
+      expect(JSON.parse(result.stdout)).toEqual(
+        failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+      );
+    },
+  );
 
   it('shows a credential scope change', async () => {
     const deciding = requestWorld(changeScopes);
@@ -2059,6 +2201,139 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
         expect(result.screens[0]!.at(-1)).toBe(prompt);
       },
     );
+
+    it('refuses with no terms, prompt or decision call when an active emergency grant already has its terms', async () => {
+      const activeGrant = `emg_${'c'.repeat(32)}`;
+      const deciding = requestWorld(emergencyGrant({ kind: 'global' }), {
+        readPrompt: emergencyReadPrompt(),
+        sameTerms: { active: [activeGrant], pending: [], refusesWhileActive: true },
+      });
+
+      const result = await decide('accepted', deciding);
+
+      expect(result.exitCode).toBe(2);
+      expect(result.callsAtPrompt).toBeUndefined();
+      expect(deciding.calls.map((call) => call.operationId)).toEqual([
+        'authority.control-change.read',
+      ]);
+      expect(JSON.parse(result.stdout)).toEqual(
+        failureEnvelope({
+          kind: 'requests-decide-declined',
+          requestId,
+          sameTermsActive: [activeGrant],
+        }),
+      );
+      expect(result.stderr).toBe(
+        `The request was not accepted. An active emergency grant already has these terms: "${activeGrant}". Stendar accepts no second one while it stays active. Reject this request with --reject.\n`,
+      );
+    });
+
+    it('names an active emergency grant with its terms above the prompt and says that accepting issues another one when the daemon says it accepts such a request', async () => {
+      const activeGrant = `emg_${'c'.repeat(32)}`;
+      const deciding = requestWorld(emergencyGrant({ kind: 'global' }), {
+        readPrompt: emergencyReadPrompt(),
+        sameTerms: { active: [activeGrant], pending: [], refusesWhileActive: false },
+      });
+
+      const result = await decide('accepted', deciding);
+
+      expect(result.exitCode).toBe(0);
+      expect(decisionCalls(deciding.calls)).toEqual([
+        'authority.decision.begin',
+        'authority.decision.accept',
+      ]);
+      expect(result.stderr).toBe(
+        [
+          'Proposed emergency authority',
+          'Capability: resume',
+          'Scope: global',
+          'Granted to: human "human-2"',
+          'Accepting lets this human use emergency resume at this scope.',
+          '',
+          `Already active with the same terms: emergency grant "${activeGrant}"`,
+          'Accepting issues another emergency grant with these terms.',
+          '',
+          `${prompt}yes`,
+          '',
+        ].join('\n'),
+      );
+    });
+
+    it('names each other pending emergency request with the same terms above the prompt and says only one of them can be accepted', async () => {
+      const pendingRequest = `ccr_${'d'.repeat(32)}`;
+      const deciding = requestWorld(emergencyGrant({ kind: 'global' }), {
+        readPrompt: emergencyReadPrompt(),
+        sameTerms: { active: [], pending: [pendingRequest], refusesWhileActive: true },
+      });
+
+      const result = await decide('accepted', deciding);
+
+      expect(result.exitCode).toBe(0);
+      expect(decisionCalls(deciding.calls)).toEqual([
+        'authority.decision.begin',
+        'authority.decision.accept',
+      ]);
+      expect(result.stderr).toBe(
+        [
+          'Proposed emergency authority',
+          'Capability: resume',
+          'Scope: global',
+          'Granted to: human "human-2"',
+          'Accepting lets this human use emergency resume at this scope.',
+          '',
+          `Also pending with the same terms: request "${pendingRequest}"`,
+          'Stendar accepts only one of these requests while its grant stays active.',
+          '',
+          `${prompt}yes`,
+          '',
+        ].join('\n'),
+      );
+    });
+
+    it('counts the rows that name other pending requests when it checks that the emergency terms fit on one screen with the prompt', async () => {
+      const screen = { rows: 8, columns: 80 };
+      const alone = emergencyWorld();
+      const withPending = requestWorld(emergencyGrant({ kind: 'global' }), {
+        readPrompt: emergencyReadPrompt(),
+        sameTerms: { active: [], pending: [`ccr_${'d'.repeat(32)}`], refusesWhileActive: true },
+      });
+
+      const fits = await decide('accepted', alone, { afterPrompt: 'yes\n', screen });
+      const tooSmall = await decide('accepted', withPending, { afterPrompt: 'yes\n', screen });
+
+      expect(fits.exitCode).toBe(0);
+      expect(tooSmall.exitCode).toBe(2);
+      expect(decisionCalls(withPending.calls)).toEqual([]);
+      expect(tooSmall.stderr).toBe(
+        'The request was not accepted. The terminal is too small to show the complete emergency authority terms, with every ID in full, on one screen with the prompt. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.\n',
+      );
+    });
+
+    it('refuses before it shows the terms when the read after routing first finds an active emergency grant with its terms', async () => {
+      const activeGrant = `emg_${'c'.repeat(32)}`;
+      const deciding = requestWorld(emergencyGrant({ kind: 'global' }), {
+        readPrompt: emergencyReadPrompt(),
+        sameTerms: { active: [activeGrant], pending: [], refusesWhileActive: true },
+        routedAfterFirstRead: true,
+      });
+
+      const result = await decide('accepted', deciding);
+
+      expect(result.exitCode).toBe(2);
+      expect(result.callsAtPrompt).toBeUndefined();
+      expect(deciding.calls.map((call) => call.operationId)).toEqual([
+        'authority.control-change.read',
+        'authority.routing.retry',
+        'authority.control-change.read',
+      ]);
+      expect(JSON.parse(result.stdout)).toEqual(
+        failureEnvelope({
+          kind: 'requests-decide-declined',
+          requestId,
+          sameTermsActive: [activeGrant],
+        }),
+      );
+    });
 
     it.each([
       ['too narrow for a longest valid scope ID', { rows: 24, columns: 12 }, longestToken('ws-')],

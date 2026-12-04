@@ -1,5 +1,13 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, matchesGlob, relative, resolve } from 'node:path';
 
@@ -207,15 +215,22 @@ function relativeImports(path: string): readonly string[] {
     .filter((specifier) => specifier.startsWith('.'));
 }
 
+const LEAF_ASSET = /\.(?:avif|gif|ico|jpe?g|json|otf|png|svg|ttf|txt|wasm|webp|woff2?)$/;
+
 function importedFile(importer: string, specifier: string, options: ts.CompilerOptions): string {
-  const resolved = ts.resolveModuleName(
-    specifier,
-    resolve(REPO_ROOT, importer),
-    options,
-    ts.sys,
-  ).resolvedModule;
+  const file = specifier.replace(/\?.*$/s, '');
+  const onDisk = resolve(REPO_ROOT, dirname(importer), file);
+  if (LEAF_ASSET.test(file) && statSync(onDisk, { throwIfNoEntry: false })?.isFile()) {
+    return relative(REPO_ROOT, onDisk);
+  }
+  const resolved =
+    file === specifier
+      ? ts.resolveModuleName(file, resolve(REPO_ROOT, importer), options, ts.sys).resolvedModule
+      : undefined;
   if (resolved === undefined) {
-    throw new Error(`${importer} imports ${specifier}, which resolves to no file`);
+    throw new Error(
+      `${importer} imports ${specifier}, which resolves to no TypeScript module and to no image, font, JSON, text or WebAssembly file; this test cannot follow the imports of any other file type`,
+    );
   }
   return relative(REPO_ROOT, resolved.resolvedFileName);
 }

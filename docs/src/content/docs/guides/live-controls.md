@@ -1,13 +1,15 @@
 ---
 title: Live trading controls
-description: Turn on and limit live trading on a Coinbase connection, read the checks every live order must pass, understand the USDC rule and weak recovery, and see why Coinbase has no paper mode.
+description: Enable live market orders, set limits, and understand what happens when Coinbase does not confirm an order.
 sidebar:
   order: 20
 ---
 
-A Coinbase connection starts with live trading off. This page covers the capability controls that decide which live orders Stendar may send, the other checks every live order must pass, the USDC rule, weak recovery, and why Coinbase has no paper mode.
+This page covers the limits of one Coinbase connection: whether it may trade live, what it may trade, and how much. [Financial controls](/guides/financial-controls/) covers who approves each proposal within those limits, and a live order must pass both.
 
-The [Coinbase guide](/guides/coinbase/) covers connecting the account. Run every command on this page yourself, at a terminal, unless the page says an agent may use it. Never let an agent type the login passphrase or the word `enable` for you.
+Live trading is off until you turn it on, and you turn it on for each Coinbase connection separately. Turn it on only if you want Stendar to be able to place real market orders. Set the products and limits you want to allow, then review [how proposals are approved](/guides/financial-controls/#how-approvals-work). If you only want to read balances, leave live trading off. The beta has [no paper trading mode](#no-paper-mode-on-coinbase).
+
+Before you start, [connect a Coinbase account](/guides/coinbase/). Live orders need a key with the trade permission. Run every command on this page yourself, at a terminal, unless the page says an agent may use it. Never let an agent type the login passphrase or the word `enable` for you.
 
 ## Capability controls
 
@@ -51,7 +53,7 @@ stendar capability-controls enable-live <connection-id> \
 
 `enable-live` turns on `liveExecutionEnabled` and `allowLiveTrading` and sets the other fields from its flags in one session. Every flag except `--accept-weak-recovery` is required:
 
-- `--order-types` lists `limit`, `market`, or both, separated by commas. The alpha trades market orders only, so pass `--order-types market`. Listing `limit` does not unpause limit orders.
+- `--order-types` lists `limit`, `market`, or both, separated by commas. The beta trades market orders only, so pass `--order-types market`. Listing `limit` does not unpause limit orders.
 - `--instruments` lists product IDs separated by commas. Pass `--any-instrument` instead to allow every product. Pass exactly one of the two.
 - `--per-order` takes an amount such as `250`, or `unbounded`.
 - `--rolling-notional` takes an amount and a window such as `1000/1d`, or `unbounded`.
@@ -61,8 +63,10 @@ stendar capability-controls enable-live <connection-id> \
 The command asks for your login passphrase, then prints the live-execution disclosure:
 
 ```text
-Live execution sends real orders to Coinbase with real money. Each order still needs your approval or a standing authorization, and every capability control must pass.
+Live trading can place Coinbase orders using real funds. By default, you approve each order unless a standing authorization covers it. You can set a policy to allow matching orders automatically. Your trading limits always apply.
 ```
+
+See [how approvals work](/guides/financial-controls/#how-approvals-work) for details about policy rules and standing authorizations.
 
 With `--accept-weak-recovery`, it also prints the weak-recovery disclosure:
 
@@ -76,8 +80,8 @@ It then asks `Type enable to continue: `. The outcomes are:
 - You type anything else. The command prints `enable-live-declined`, changes nothing, and exits `2`.
 - No terminal can confirm it. The command prints `enable-live-declined`, says that a person must accept it at a terminal, and exits `2`.
 - Stdin is a terminal but stderr is piped or redirected, as with `2>&1 | tee` or `2>/dev/null`. The command shows no disclosure, prints `enable-live-declined`, says that the terms are shown only on a terminal, and exits `2`.
-- Typed input keeps arriving for a full second, with no pause of 50 milliseconds, before the disclosure or the prompt appears. The command shows neither, prints `enable-live-declined`, says that typed input kept arriving, changes nothing, and exits `2`.
-- The terminal is too small to show the disclosure with the prompt and the typed `enable`, or a resize before you answer leaves them unable to fit. The command prints `enable-live-declined`, says that the terminal is too small, and exits `2`.
+- Typed input keeps arriving before the disclosure or the prompt appears, as the [terminal prompt rules](/guides/cli/#answer-a-prompt-at-the-terminal) describe. The command prints `enable-live-declined`, changes nothing, and exits `2`.
+- The disclosure, the prompt, and the typed `enable` do not fit on the terminal, or no longer fit when you answer. The command prints `enable-live-declined`, says that the terminal is too small, and exits `2`.
 - Your approval settings route the request to another human, or no approval route is configured. The command prints `capability-controls-pending` and exits `0`. Without a route, it also prints `Configure a route with: stendar routes set global --primary self`.
 
 ### Read the controls
@@ -124,7 +128,7 @@ Every field in the new document must be narrower than or equal to the current on
 
 Otherwise the command prints `not_narrower`, changes nothing, and exits `2`. On success it prints `narrowed` and the new controls.
 
-A proposal that the narrowed controls no longer permit is denied with `CAPABILITY_CONTROL_DENIED`, naming the field. Approved work that has not started waits with `CAPABILITY_CONTROL_WITHDRAWN` until the controls permit it again or its plan expires.
+A proposal that the narrowed controls no longer permit is denied with `CAPABILITY_CONTROL_DENIED`, naming the field. A scheduled order that has not started waits with `CAPABILITY_CONTROL_WITHDRAWN` until the controls permit it again or its plan expires.
 
 ### Widen the controls later
 
@@ -135,29 +139,36 @@ stendar capability-controls request <connection-id> --document controls.json
 stendar requests decide <request-id> --accept
 ```
 
-`request` prints `capability-controls-requested` with the request ID. An agent can also create this request. When you accept, `requests decide` first prints the proposed controls. Every field appears in the format `capability-controls show` uses, followed by the proposed binding ID. A list of more than eight instruments is printed in full above the other fields and counted on the `instruments` line. Then the command shows the same disclosures as `enable-live` and asks you to type `enable`. Check the binding ID and the controls before you type `enable`. The command needs a terminal for the same reason as `enable-live`. The rows after the instrument list, the disclosures, and the prompt must fit on one screen. When they do not, the command says that the terminal is too small, exits `2` with `requests-decide-declined`, and leaves the request undecided. When typed input keeps arriving for a full second, with no pause of 50 milliseconds, before the terms or the prompt appear, it shows neither, says that typed input kept arriving, exits `2` with `requests-decide-declined`, and leaves the request undecided.
+`request` prints `capability-controls-requested` with the request ID. An agent can also create this request. When you accept, `requests decide` does this:
+
+1. It prints the proposed controls. Every field appears in the format `capability-controls show` uses, followed by the proposed binding ID. A list of more than eight instruments is printed in full above the other fields and counted on the `instruments` line.
+2. It shows the same disclosures as `enable-live` and asks you to type `enable`. Check the binding ID and the controls before you type `enable`.
+
+The command needs a terminal for the same reason as `enable-live`, and the [terminal prompt rules](/guides/cli/#answer-a-prompt-at-the-terminal) apply. The rows after the instrument list, the disclosures, and the prompt must fit on one screen. When they do not, the command says that the terminal is too small, exits `2` with `requests-decide-declined`, and leaves the request undecided. When typed input keeps arriving before the terms or the prompt appear, it exits `2` with `requests-decide-declined` and leaves the request undecided.
+
+Closed requests show their recorded outcome. Stendar does not store a transcript of the confirmation prompt with the decision.
 
 ## What every live order must pass
 
 A live order runs only when all of these checks pass. If any check fails, Stendar stops the order with the result shown.
 
-| Check                                                       | Result when it fails                                                                      | What changes it                                                       |
-| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| The order is a market order                                 | `ORDER_TYPE_PAUSED`                                                                       | nothing in the alpha                                                  |
-| The plan's posture is the connection's posture, `live_rail` | `PLAN_INPUT_INVALID` naming `requested_execution_posture`                                 | `--posture` on the plan                                               |
-| Live execution is on                                        | `CAPABILITY_CONTROL_DENIED` naming `liveExecutionEnabled`                                 | `enable-live`, `disable`                                              |
-| Live trading is allowed                                     | `CAPABILITY_CONTROL_DENIED` naming `allowLiveTrading`                                     | `enable-live`, `disable`                                              |
-| The order type is listed                                    | `CAPABILITY_CONTROL_DENIED` naming `liveOrderTypes`                                       | `enable-live --order-types`, `narrow`, `request`                      |
-| The product is permitted                                    | `CAPABILITY_CONTROL_DENIED` naming `instruments`                                          | `enable-live --instruments`, `narrow`, `request`                      |
-| The per-order limit is set and covers the order             | `CAPABILITY_CONTROL_DENIED` naming `limits.perOrderNotional`                              | `enable-live --per-order`, `narrow`, `request`                        |
-| The rolling limits are set                                  | `CAPABILITY_CONTROL_DENIED` naming `limits.rollingNotional` or `limits.rollingOrderCount` | `enable-live`, `narrow`, `request`                                    |
-| The rolling limits have room when the order starts          | the approved order waits with `CAPABILITY_CONTROL_WITHDRAWN`                              | an order's final outcome, usage leaving the window, `request`         |
-| Weak recovery is accepted                                   | `WEAK_RECOVERY_NOT_ACCEPTED` naming `weakRecovery`                                        | `enable-live --accept-weak-recovery`, `request`                       |
-| The key can trade                                           | `PROVIDER_PERMISSION_MISSING` naming `provider_permission`                                | a new Coinbase key with the trade permission                          |
-| You approved, or a standing authorization covers it         | approval required, naming `standing_authorization`                                        | `stendar proposals decide`, `stendar standing-authorizations request` |
-| Your policy does not deny it                                | denial naming `policy_rule` or `default_decision`                                         | `stendar policy request`                                              |
+| Check                                                                         | Result when it fails                                                                      | What changes it                                                                                 |
+| ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| The order is a market order                                                   | `ORDER_TYPE_PAUSED`                                                                       | nothing in the beta                                                                             |
+| The plan's posture is the connection's posture, `live_rail`                   | `PLAN_INPUT_INVALID` naming `requested_execution_posture`                                 | `--posture` on the plan                                                                         |
+| Live execution is on                                                          | `CAPABILITY_CONTROL_DENIED` naming `liveExecutionEnabled`                                 | `enable-live`, `disable`                                                                        |
+| Live trading is allowed                                                       | `CAPABILITY_CONTROL_DENIED` naming `allowLiveTrading`                                     | `enable-live`, `disable`                                                                        |
+| The order type is listed                                                      | `CAPABILITY_CONTROL_DENIED` naming `liveOrderTypes`                                       | `enable-live --order-types`, `narrow`, `request`                                                |
+| The product is permitted                                                      | `CAPABILITY_CONTROL_DENIED` naming `instruments`                                          | `enable-live --instruments`, `narrow`, `request`                                                |
+| The per-order limit is set and covers the order                               | `CAPABILITY_CONTROL_DENIED` naming `limits.perOrderNotional`                              | `enable-live --per-order`, `narrow`, `request`                                                  |
+| The rolling limits are set                                                    | `CAPABILITY_CONTROL_DENIED` naming `limits.rollingNotional` or `limits.rollingOrderCount` | `enable-live`, `narrow`, `request`                                                              |
+| The rolling limits have room when the order starts                            | the scheduled order waits with `CAPABILITY_CONTROL_WITHDRAWN`                             | an order's final outcome, usage leaving the window, `request`                                   |
+| Weak recovery is accepted                                                     | `WEAK_RECOVERY_NOT_ACCEPTED` naming `weakRecovery`                                        | `enable-live --accept-weak-recovery`, `request`                                                 |
+| The key can trade                                                             | `PROVIDER_PERMISSION_MISSING` naming `provider_permission`                                | a new Coinbase key with the trade permission                                                    |
+| Your policy allows it, you approved it, or a standing authorization covers it | approval required, naming `standing_authorization`                                        | `stendar proposals decide`, `stendar standing-authorizations request`, `stendar policy request` |
+| Your policy does not deny it                                                  | denial naming `policy_rule` or `default_decision`                                         | `stendar policy request`                                                                        |
 
-Stendar checks the capability controls when it plans, when it accepts the proposal, when execution starts, and again just before it sends the order. When you plan and propose, a rolling limit denies only when it is unset. Room in the window is checked when the approved order starts: an order with no room waits with `CAPABILITY_CONTROL_WITHDRAWN` and the message `<field> has no room for this order`. [Capability controls](#capability-controls) explains how the rolling limits count orders.
+Stendar checks the capability controls when it plans, when it accepts the proposal, when execution starts, and again just before it sends the order. When you plan and propose, a rolling limit denies only when it is unset. Room in the window is checked when the scheduled order starts: an order with no room waits with `CAPABILITY_CONTROL_WITHDRAWN` and the message `<field> has no room for this order`. [Capability controls](#capability-controls) explains how the rolling limits count orders.
 
 A plan shows each check under `Readiness:` as `pass`, `fail`, or `informative`. The standing authorization and policy checks stay `informative` until you propose. A failed capability control other than `weakRecovery` still produces a plan, and proposing it is denied with `CAPABILITY_CONTROL_DENIED`. A failed `weakRecovery` blocks the plan.
 
@@ -165,7 +176,7 @@ The key's permissions come from Coinbase. Credential replacement is unavailable,
 
 ## The USDC rule
 
-The settlement asset you recorded when you connected decides the fee asset. On a USD-quoted product, fees are in the settlement asset, which is USDC for Canadian accounts: they settle USD markets in USDC and pay fees in USDC. On a USDC-quoted product, fees are in USDC. A product quoted in any other asset returns `VALUATION_UNAVAILABLE`.
+For a USD-quoted product, Stendar uses the [settlement asset recorded on your connection](/guides/coinbase/#choose-the-settlement-asset) as the fee asset. For a USDC-quoted product, it uses USDC. A product quoted in any other asset returns `VALUATION_UNAVAILABLE`.
 
 Stendar's limits and budgets are in US dollars, so it must value USDC. The USDC rule values one USDC at one US dollar. It applies to Coinbase quote, fee, and settlement amounts only. It does not value holdings or any other stablecoin.
 
@@ -187,11 +198,11 @@ stendar valuation parity request-on
 
 - A new plan that needs a USDC valuation returns `VALUATION_UNAVAILABLE`.
 - Proposing a plan made while the rule was on is denied with `VALUATION_UNAVAILABLE`.
-- Approved work that has not started waits with `VALUATION_WITHDRAWN` until the rule is back on or its plan expires.
+- A scheduled order that has not started waits with `VALUATION_WITHDRAWN` until the rule is back on or its plan expires.
 
 `parity request-on` prints the warning, then creates a control-change request to turn the rule back on and accepts it in the same session. It prints `valuation-parity-pending` when another human must decide the request. When the rule is already on, it prints `USDC parity valuation is already on. Nothing changed.`
 
-An agent can also create this request. When you accept one with `stendar requests decide <request-id> --accept`, the command first prints the proposed setting: the asset, the connector, `Parity valuation: on`, and a line saying that every plan on this connector then values USDC at one US dollar until you turn it off. Then it asks you to type `yes`. Anything else, or input that ends before you answer, leaves the request undecided. Only what you type after the prompt appears counts. When typed input keeps arriving for a full second, with no pause of 50 milliseconds, before the terms appear, the command shows no terms or prompt, exits `2` with `requests-decide-declined`, and leaves the request undecided.
+An agent can also create this request. When you accept one with `stendar requests decide <request-id> --accept`, the command first prints the proposed setting: the asset, the connector, `Parity valuation: on`, and a line saying that every plan on this connector then values USDC at one US dollar until you turn it off. Then it asks you to type `yes`. Anything else, or input that ends before you answer, leaves the request undecided. The [terminal prompt rules](/guides/cli/#answer-a-prompt-at-the-terminal) apply. When typed input keeps arriving before the terms appear, the command exits `2` with `requests-decide-declined` and leaves the request undecided.
 
 Stderr must be a terminal. When it is piped or redirected, as with `2>&1 | tee accept.log` or `2>/dev/null`, the command shows no terms. It says that the terms are shown only on a terminal, exits `2` with `requests-decide-declined`, and leaves the request undecided. Stdin must be a terminal too. When it comes from a pipe or a file, as with `echo yes |` or `< /dev/null`, the command shows no terms. It says that a person must accept it at a terminal, exits `2` with `requests-decide-declined`, and leaves the request undecided.
 
@@ -204,7 +215,7 @@ Stendar never retries or resubmits a Coinbase order. When Coinbase's response to
 - If a search finds the order, Stendar records its outcome once, with its fills and fees. A found order with adjusted fills, with more than 1,000 fills, or whose fill list still names another page after twelve pages, is recorded as uncertain. Each fill page asks Coinbase for 100 fills, so twelve pages always reach the 1,000-fill bound first.
 - If no search finds it, the order may or may not exist. The request may never have reached Coinbase, or Coinbase may have the order but not yet return it. The action stays `reconciliation_required` and its exposure stays reserved.
 
-Two things restore that capacity: provider evidence, such as the order a later search finds, and the uncertainty allowance. The uncertainty allowance is the `uncertainty` term of the standing authorization the action used. When it is `bounded` or `unbounded`, Stendar stops holding that grant's notional for the uncertain order after the grace period, within the allowance's notional. The order still counts against the grant's order-count limit until its outcome is known, so orders that stay unknown can use up that limit. To keep trading, revoke the grant and create one with room for new orders. The connection's rolling limits and your policy budgets still count the order. An order you approved yourself has no uncertainty allowance.
+Two things restore that capacity: provider evidence, such as the order a later search finds, and the uncertainty allowance. The uncertainty allowance is the `uncertainty` term of the standing authorization the action used. When it is `bounded` or `unbounded`, Stendar stops holding that grant's notional for the uncertain order after the grace period, within the allowance's notional. The order still counts against the grant's order-count limit until its outcome is known, so orders that stay unknown can use up that limit. To keep trading, revoke the grant and create one with room for new orders. The connection's rolling limits and your policy budgets still count the order. Only an order covered by a standing authorization can use that grant's uncertainty allowance.
 
 Accepting weak recovery means accepting that an uncertain order may have executed. Stendar never records a made-up outcome for it, and no command lets you declare that an order was never submitted.
 
@@ -212,17 +223,19 @@ If the connection has open actions, `stendar connections disconnect` refuses, li
 
 ## No paper mode on Coinbase
 
-Coinbase's sandbox returns static, predefined responses and executes nothing. Its responses cannot echo an order's client order ID or reflect its quantity, so a paper order there could never reach a truthful outcome. A plan with `--posture paper_mode` on a Coinbase connection returns `PAPER_UNAVAILABLE`:
+The beta supports market orders on a live Coinbase connection. The [Coinbase Advanced Trade sandbox](https://docs.cdp.coinbase.com/coinbase-app/advanced-trade-apis/sandbox) returns predefined responses for API testing. It does not simulate fills for the order you send. Stendar rejects `--posture paper_mode` on a Coinbase connection before making a request to Coinbase.
 
 ```text
 Blocked: PAPER_UNAVAILABLE: paper mode is unavailable: sandbox_static_responses; the provider sandbox returns static responses and executes nothing
 ```
 
-Stendar never substitutes a local simulation for a paper plan, and the plan makes no request to Coinbase.
+Stendar's verification fixtures are separate test installations. To explore Stendar without trading, connect an AI client without adding a Coinbase account, or read balances with a view-only key.
+
+If you have already accepted weak recovery for a connection, you can turn live trading off and still plan an order if the other planning checks pass. The plan reports that live execution is disabled. A new connection with default controls blocks planning with `WEAK_RECOVERY_NOT_ACCEPTED`. A plan alone places no order.
 
 ## Trade on Coinbase
 
-Plan an order first. The plan checks the controls and prices the worst case without placing an order:
+Plan an order first. The plan checks the controls and shows a worst-case estimate. Planning places no order.
 
 ```bash
 stendar exchange plan \
@@ -240,13 +253,13 @@ stendar exchange plan \
 
 - `--account` is the books account that `stendar books balances` shows for the connection.
 - Size the order with exactly one of `--quantity`, in the base asset, or `--quote-notional`, in the quote asset.
-- A market order takes `--worst-price` and `immediate_or_cancel`. A limit order takes `--limit-price` and `good_til_cancelled`, but live limit orders are paused in the alpha, so planning one with `--posture live_rail` returns `ORDER_TYPE_PAUSED`.
+- A market order takes `--worst-price` and `immediate_or_cancel`. A limit order takes `--limit-price` and `good_til_cancelled`, but live limit orders are paused in the beta, so planning one with `--posture live_rail` returns `ORDER_TYPE_PAUSED`.
 - `--posture` must be `live_rail` for a live connection.
 - `--validity` takes a duration such as `15m`, `2h`, or `1d`.
 
 A planned result prints the plan ID, the digest, the quantity, the price bound, the fee asset, rate, and bound, the worst-case notional, the expiry, the posture, the readiness checks, and the USDC warning when it applies. A blocked result prints the code, the message, and the control that failed.
 
-Propose the plan with the ID and digest it printed:
+When you intend to submit the plan for possible execution, propose it with the ID and digest the CLI printed.
 
 ```bash
 stendar exchange propose <plan-id> --digest <plan-digest> --explanation "Buy BTC for the monthly allocation"
@@ -254,4 +267,4 @@ stendar exchange propose <plan-id> --digest <plan-digest> --explanation "Buy BTC
 
 The proposal goes through your policy and your standing authorizations. When it needs your approval, decide it at a terminal with `stendar proposals decide <action-id> --approve`, which shows the order's terms and asks you to type `yes`, or with `--reject`. Follow the order with `stendar actions show <action-id>`, and read its fills and fees with `stendar books orders`, `stendar books fills`, and `stendar books fees`.
 
-Agents plan and propose through the `exchange.plan` and `action.propose` operations, with the `exchange:plan` and `actions:propose` scopes. Only a human can turn on, narrow, or accept a change to the capability controls or the USDC rule, and only a human decides a proposal that needs approval.
+Agents plan and propose through the `exchange.plan` and `action.propose` operations, with the `exchange:plan` and `actions:propose` scopes. Only a human can turn on, narrow, or accept a change to the capability controls or the USDC rule, and you decide a proposal that still needs your decision in one of the [places to decide](/guides/financial-controls/#how-approvals-work).

@@ -1,6 +1,6 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { assertProperty } from '../../../control/tests/support/property-runs.js';
+import { assertProperty } from '../../../sdk/core/tests/support/property-runs.js';
 import {
   fullRow,
   lines,

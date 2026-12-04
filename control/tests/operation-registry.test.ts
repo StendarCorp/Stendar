@@ -528,6 +528,38 @@ describe('operation registry', () => {
     expect(error.rule).toBe('read-must-be-immediate');
   });
 
+  it('rejects a state-changing operation that requires a read scope, so a change cannot pass as a read', () => {
+    const operation = durableCreate();
+    const error = expectRule('fixture.action.create', 'read-scope-requires-read-effect', () =>
+      makeOperationRegistry([
+        defineOperation({
+          contract: {
+            ...operation.contract,
+            access: { ...operation.contract.access, requiredScopes: ['fixture:read'] },
+          },
+          handler: operation.handler,
+        }),
+      ]),
+    );
+    expect(error.rule).toBe('read-scope-requires-read-effect');
+  });
+
+  it('accepts a read operation that requires a read scope', () => {
+    const operation = immediateRead();
+    const registry = makeOperationRegistry([
+      defineOperation({
+        contract: {
+          ...operation.contract,
+          access: { ...operation.contract.access, requiredScopes: ['fixture:read'] },
+        },
+        handler: operation.handler,
+      }),
+    ]);
+    expect(registry.resolve('fixture.account.read')?.contract.access.requiredScopes).toEqual([
+      'fixture:read',
+    ]);
+  });
+
   it('rejects a durable operation with a bounded record wait without idempotency-binding recovery', () => {
     const operation = durableCreate();
     const error = expectRule(

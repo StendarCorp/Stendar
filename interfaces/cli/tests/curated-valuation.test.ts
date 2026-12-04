@@ -13,6 +13,7 @@ import { registerValuationCommands } from '../src/integration/curated-valuation.
 import { requireLane } from '../../../tests/applicability.js';
 import { failureEnvelope } from './failure-envelope.js';
 import { onceTheCommandReads, unshownAnswerText } from './passphrase-terminal-harness.js';
+import { markerGate } from '../src/integration/login-passphrase.js';
 import {
   checkWith,
   createdRequestAnswers,
@@ -169,6 +170,7 @@ const disclosureFailure = {
 
 const createdRequest = (assignment: unknown) => ({
   kind: 'accepted',
+  sameTerms: null,
   request: {
     id: requestId,
     state: 'pending',
@@ -758,6 +760,7 @@ const decideValuation = async (
             },
           },
           prompt: null,
+          sameTerms: null,
         };
       case 'authority.decision.begin':
         return decisionBegun;
@@ -781,7 +784,13 @@ const decideValuation = async (
       stderr: stderr.stream,
       connect: () => connection(invoke),
       writeDescriptor: () => undefined,
-      input: { stdin, stdinIsTTY, readFileDescriptor: () => Buffer.alloc(0) },
+      input: {
+        stdin,
+        stdinIsTTY,
+        readFileDescriptor: () => Buffer.alloc(0),
+        env: {},
+        markerGate: markerGate(),
+      },
     },
   );
   return {

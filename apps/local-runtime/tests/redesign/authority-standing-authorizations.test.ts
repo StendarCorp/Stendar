@@ -17,11 +17,15 @@ import {
   type AuthorityPersistenceAccess,
 } from '@stendar/control/authority/assembly';
 import {
+  CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_V2_TABLES,
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
 import {
+  CONTROL_CHANGE_SAME_TERMS_LIMIT,
+  ControlChangeSameTermsWireSchema,
+  controlChangeGrantTermsDigest,
   controlChangeRequestId,
   type ControlChangeProposalV2,
   type ControlChangeRequest,
@@ -59,6 +63,8 @@ import {
 import {
   EffectFactsSchema,
   canonicalJsonBytes,
+  canonicalJsonSha256,
+  canonicalJsonStringify,
   parseDecimal,
   type EffectFacts,
 } from '@stendar/control/contracts';
@@ -98,9 +104,13 @@ import {
   openSqliteProductDatabase,
   type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
-import { m3AcceptanceAppliers } from '../../src/exchange-lifecycle/assembly.js';
+import {
+  controlChangeActiveGrantReaders,
+  m3AcceptanceAppliers,
+} from '../../src/exchange-lifecycle/assembly.js';
 import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
+import { noActiveGrants } from './control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -195,6 +205,9 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('standing-authorizations-epoch')),
     monotonicNow: () => Effect.succeed(start),
     wallClockNow: () => Effect.succeed(start),
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () =>
       Effect.succeed({
         wallClockMilliseconds: start,
@@ -203,7 +216,6 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
         status: 'trusted',
         lastTrustedWallClockMilliseconds: start,
       }),
-    writeCheckpoint: () => Effect.void,
   };
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) =>
@@ -239,6 +251,7 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
               ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
               ...AUDIT_PERSISTENCE_DEFINITIONS,
               ...CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
+              ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
               ...RESERVATION_PERSISTENCE_DEFINITIONS,
               ...STANDING_AUTHORIZATION_PERSISTENCE_DEFINITIONS,
             ]) {
@@ -511,6 +524,7 @@ const decideRequest = async (
   outcome: 'accepted' | 'rejected',
 ) => {
   const decisions = createDecisionOwner({
+    activeGrants: controlChangeActiveGrantReaders,
     resource: harness.resource,
     sessions: harness.sessions,
     access: harness.access,
@@ -533,7 +547,7 @@ const decideRequest = async (
     sessionId: harness.session.sessionId,
     use: { kind: 'method' as const, methodId: CHALLENGE_BEGIN_METHOD },
     payloadDigest: createHash('sha256').update(payload).digest('hex'),
-    requestId: `decision-${outcome}`,
+    requestId: `decision-${request.id}-${outcome}`,
     clientTimestamp: '2026-10-08T00:00:00.000Z',
   };
   const begun = await Effect.runPromise(
@@ -575,8 +589,28 @@ const decideRequest = async (
   );
 };
 
-const createStandingRequest = async (harness: Harness, standing: StandingAuthorizationDocument) => {
+const createStandingRequest = (
+  harness: Harness,
+  standing: StandingAuthorizationDocument,
+  idempotencyKey = 'idem-standing',
+) =>
+  createAgentRequest(harness, {
+    workspaceId: standing.workspaceId,
+    idempotencyKey,
+    proposal: { kind: 'create_standing_authorization', document: standing },
+  });
+
+const createAgentRequest = async (
+  harness: Harness,
+  input: {
+    readonly workspaceId: string;
+    readonly idempotencyKey: string;
+    readonly proposal: unknown;
+  },
+) => {
+  const { workspaceId, idempotencyKey, proposal } = input;
   const owner = createControlChangeOwner({
+    activeGrants: noActiveGrants,
     resource: harness.resource,
     access: harness.access,
     clock: {
@@ -588,19 +622,90 @@ const createStandingRequest = async (harness: Harness, standing: StandingAuthori
   });
   const created = await Effect.runPromise(
     owner.create({
-      principal: agentPrincipal('agent-1', standing.workspaceId),
+      principal: agentPrincipal('agent-1', workspaceId),
       body: {
-        idempotencyKey: 'idem-standing',
-        callerRequestId: 'caller-standing',
+        idempotencyKey,
+        callerRequestId: `caller-${idempotencyKey}`,
         operationId: 'authority.control-change.create',
         operationContractDigest: 'ab'.repeat(32),
-        proposal: { kind: 'create_standing_authorization', document: standing },
+        proposal,
       },
     }),
   );
   if (created.kind !== 'accepted') throw new Error(`expected a pending request: ${created.kind}`);
   return created.request;
 };
+
+const requestIds = (harness: Harness) =>
+  query(harness, `SELECT id FROM ${CONTROL_CHANGE_V2_TABLES.requests} ORDER BY rowid`).then(
+    (rows) => rows.map((row) => String(row.id)),
+  );
+
+let pendingRowCounter = 0;
+
+const insertPendingRequestRow = (
+  harness: Harness,
+  input: {
+    readonly kind: string;
+    readonly proposalJson: string;
+    readonly termsDigest: string | null;
+    readonly assignedHumanId: string | null;
+  },
+) => {
+  pendingRowCounter += 1;
+  const id = `ccr_${(pendingRowCounter + 0xf000).toString(16).padStart(32, '0')}`;
+  return write(harness, (context) => {
+    harness.access.execute(
+      context,
+      `INSERT INTO ${CONTROL_CHANGE_V2_TABLES.requests} (id, requester_kind, requester_id, requester_credential_id, workspace_id, kind, category, proposed_revision_json, revision_digest, disclosure_json, disclosure_digest, terms_digest, target_credential_id, expires_at, state, pending_reason, decision_epoch, record_version, caller_request_id, runtime_instance_id, created_at) VALUES (?, 'agent', 'agent-1', 'credential-agent-1', 'default', ?, 'financial_authority', ?, ?, '{}', ?, ?, NULL, ?, 'pending', NULL, 1, 1, ?, ?, ?)`,
+      [
+        id,
+        input.kind,
+        input.proposalJson,
+        'ab'.repeat(32),
+        'cd'.repeat(32),
+        input.termsDigest,
+        iso(start + day),
+        `caller-${id}`,
+        runtime,
+        iso(start),
+      ],
+    );
+    if (input.assignedHumanId !== null) {
+      harness.access.execute(
+        context,
+        `INSERT INTO ${CONTROL_CHANGE_V2_TABLES.assignments} (request_id, assignment_version, request_version, revision_digest, decision_epoch, selector_key, route_revision, assigned_human_id, human_authority_epoch, fallback_human_id, fallback_delay_ms, runtime_instance_id, cause, assigned_at, status) VALUES (?, 1, 1, ?, 1, 'global', 1, ?, 1, NULL, NULL, ?, 'initial_resolution', ?, 'active')`,
+        [id, 'ab'.repeat(32), input.assignedHumanId, runtime, iso(start)],
+      );
+    }
+    return id;
+  });
+};
+
+const previewSameTermsAs = (
+  harness: Harness,
+  principal: unknown,
+  standing: StandingAuthorizationDocument,
+) =>
+  Effect.runPromise(
+    createControlChangeOwner({
+      activeGrants: controlChangeActiveGrantReaders,
+      resource: harness.resource,
+      access: harness.access,
+      clock: {
+        wallClockNow: () => Effect.succeed(start),
+        readCheckpoint: () => Effect.succeed({ status: 'trusted' as const }),
+      },
+      runtimeInstanceId: runtime,
+      appendAudit: harness.append,
+    }).sameTermsForProposal(principal, {
+      kind: 'create_standing_authorization',
+      document: standing,
+    }),
+  );
+
+const previewSameTerms = (harness: Harness, standing: StandingAuthorizationDocument) =>
+  previewSameTermsAs(harness, harness.principal, standing);
 
 afterEach(() => {
   for (const directory of directories.splice(0)) {
@@ -721,6 +826,233 @@ describe('standing authorization creation through control-change acceptance', ()
     });
   });
 
+  it('refuses to accept a second request for a standing authorization identical to an active one, leaving one grant and the second request pending', async () => {
+    await withDatabase(async (harness) => {
+      const standing = document();
+      const first = await createStandingRequest(harness, standing, 'idem-standing-1');
+      await decideRequest(harness, first, 'accepted');
+      const second = await createStandingRequest(harness, standing, 'idem-standing-2');
+      expect(second.id).not.toBe(first.id);
+
+      const decided = await decideRequest(harness, second, 'accepted');
+
+      expect(decided).toEqual({
+        kind: 'action_stale',
+        request: matching.objectContaining({ id: second.id, state: 'pending' }),
+      });
+      expect((await grantRows(harness)).map((row) => row.accepted_request_id)).toEqual([first.id]);
+    });
+  });
+
+  it.each(['2026-10-20T00:00:00Z', '2026-10-20T01:00:00+01:00', '2026-10-20T00:00:00.000000Z'])(
+    'refuses to accept a request for a standing authorization identical to an active one but for its expiry spelled %s, leaving one grant',
+    async (spelling) => {
+      await withDatabase(async (harness) => {
+        const expiring = document({
+          expiry: { kind: 'at', expiresAt: '2026-10-20T00:00:00.000Z' },
+        });
+        const first = await createStandingRequest(harness, expiring, 'idem-standing-1');
+        await decideRequest(harness, first, 'accepted');
+        const second = await createStandingRequest(
+          harness,
+          { ...expiring, expiry: { kind: 'at', expiresAt: spelling } },
+          'idem-standing-2',
+        );
+
+        const decided = await decideRequest(harness, second, 'accepted');
+
+        expect(decided).toEqual({
+          kind: 'action_stale',
+          request: matching.objectContaining({ id: second.id, state: 'pending' }),
+        });
+        expect((await grantRows(harness)).map((row) => row.accepted_request_id)).toEqual([
+          first.id,
+        ]);
+      });
+    },
+  );
+
+  it('names the active standing authorization that already has the proposed document in a same-terms preview and creates no request', async () => {
+    await withDatabase(async (harness) => {
+      const standing = document();
+      const active = await createGrant(harness, standing);
+
+      const preview = await previewSameTerms(harness, standing);
+
+      expect(preview).toEqual({
+        kind: 'previewed',
+        sameTerms: { active: [active], pending: [], refusesWhileActive: true },
+      });
+      expect(await requestIds(harness)).toEqual([]);
+    });
+  });
+
+  it('names a pending request that already has the proposed document in a same-terms preview and creates no request', async () => {
+    await withDatabase(async (harness) => {
+      const standing = document();
+      const pending = await createStandingRequest(harness, standing, 'idem-standing-1');
+
+      const preview = await previewSameTerms(harness, standing);
+
+      expect(preview).toEqual({
+        kind: 'previewed',
+        sameTerms: { active: [], pending: [pending.id], refusesWhileActive: true },
+      });
+      expect(await requestIds(harness)).toEqual([pending.id]);
+    });
+  });
+
+  it('names in a same-terms preview only the pending requests with the proposed document that the asking human can open', async () => {
+    await withDatabase(async (harness) => {
+      const standing = document();
+      const termsDigest = controlChangeGrantTermsDigest({
+        requester: { kind: 'agent', id: standing.subject.principalId },
+        proposal: { kind: 'create_standing_authorization', document: standing },
+      });
+      if (termsDigest === null) throw new Error('a standing document has grant terms');
+      const proposalJson = canonicalJsonStringify({
+        kind: 'create_standing_authorization',
+        document: standing,
+      });
+      const assigned = await insertPendingRequestRow(harness, {
+        kind: 'create_standing_authorization',
+        proposalJson,
+        termsDigest,
+        assignedHumanId: enrolledHuman,
+      });
+      await insertPendingRequestRow(harness, {
+        kind: 'create_standing_authorization',
+        proposalJson,
+        termsDigest,
+        assignedHumanId: 'human-2',
+      });
+      await insertPendingRequestRow(harness, {
+        kind: 'create_standing_authorization',
+        proposalJson,
+        termsDigest,
+        assignedHumanId: null,
+      });
+
+      expect(await previewSameTerms(harness, standing)).toEqual({
+        kind: 'previewed',
+        sameTerms: { active: [], pending: [assigned], refusesWhileActive: true },
+      });
+    });
+  });
+
+  it('holds the same-terms preview to the published bound when more active grants and pending requests than the bound have the proposed document', async () => {
+    await withDatabase(async (harness) => {
+      const standing = document();
+      const termsDigest = controlChangeGrantTermsDigest({
+        requester: { kind: 'agent', id: standing.subject.principalId },
+        proposal: { kind: 'create_standing_authorization', document: standing },
+      });
+      if (termsDigest === null) throw new Error('a standing document has grant terms');
+      for (let index = 0; index <= CONTROL_CHANGE_SAME_TERMS_LIMIT; index += 1) {
+        await createGrant(harness, standing);
+        await insertPendingRequestRow(harness, {
+          kind: 'create_standing_authorization',
+          proposalJson: canonicalJsonStringify({
+            kind: 'create_standing_authorization',
+            document: standing,
+          }),
+          termsDigest,
+          assignedHumanId: enrolledHuman,
+        });
+      }
+
+      const preview = await previewSameTerms(harness, standing);
+
+      expect(
+        preview.kind === 'previewed' && preview.sameTerms !== null
+          ? {
+              active: preview.sameTerms.active.length,
+              pending: preview.sameTerms.pending.length,
+              published: ControlChangeSameTermsWireSchema.safeParse(preview.sameTerms).success,
+            }
+          : preview,
+      ).toStrictEqual({
+        active: CONTROL_CHANGE_SAME_TERMS_LIMIT,
+        pending: CONTROL_CHANGE_SAME_TERMS_LIMIT,
+        published: true,
+      });
+    });
+  });
+
+  it('answers the same-terms preview of a proposed document while another pending request of the same kind holds a proposal that no longer parses', async () => {
+    await withDatabase(async (harness) => {
+      const standing = document();
+      const pending = await createStandingRequest(harness, standing, 'idem-standing-1');
+      const unreadable = await insertPendingRequestRow(harness, {
+        kind: 'create_standing_authorization',
+        proposalJson: '{"kind":"create_standing_authorization"}',
+        termsDigest: 'ef'.repeat(32),
+        assignedHumanId: enrolledHuman,
+      });
+
+      const preview = await previewSameTerms(harness, standing);
+
+      expect(preview).toEqual({
+        kind: 'previewed',
+        sameTerms: { active: [], pending: [pending.id], refusesWhileActive: true },
+      });
+      expect(await requestIds(harness)).toEqual([pending.id, unreadable]);
+    });
+  });
+
+  it('names no grant in a same-terms preview asked for by the agent the document names, even while an active grant has that document', async () => {
+    await withDatabase(async (harness) => {
+      const standing = document();
+      await createGrant(harness, standing);
+
+      const preview = await previewSameTermsAs(
+        harness,
+        agentPrincipal('agent-1', standing.workspaceId),
+        standing,
+      );
+
+      expect(preview).toEqual({ kind: 'previewed', sameTerms: null });
+    });
+  });
+
+  it('reports no same terms in a preview of a document that no active grant and no pending request has', async () => {
+    await withDatabase(async (harness) => {
+      await createGrant(
+        harness,
+        document({ perActionNotional: { kind: 'bounded', amount: '50' } }),
+      );
+
+      const preview = await previewSameTerms(harness, document());
+
+      expect(preview).toEqual({
+        kind: 'previewed',
+        sameTerms: { active: [], pending: [], refusesWhileActive: true },
+      });
+    });
+  });
+
+  it('accepts a request whose document matches only a revoked or an expired standing authorization', async () => {
+    await withDatabase(async (harness) => {
+      const standing = document();
+      const expiring = document({ expiry: { kind: 'at', expiresAt: iso(start) } });
+      const revoked = await createGrant(harness, standing);
+      await revoke(harness, revoked, 1);
+      const expired = await createGrant(harness, expiring);
+
+      const renewed = await createGrant(harness, standing);
+      const repeated = await createGrant(harness, expiring);
+
+      expect((await grantRows(harness)).map((row) => ({ id: row.id, status: row.status }))).toEqual(
+        [
+          { id: revoked, status: 'revoked' },
+          { id: expired, status: 'active' },
+          { id: renewed, status: 'active' },
+          { id: repeated, status: 'active' },
+        ],
+      );
+    });
+  });
+
   it('creates no grant when the request is rejected', async () => {
     await withDatabase(async (harness) => {
       const request = await createStandingRequest(harness, document());
@@ -777,6 +1109,210 @@ describe('standing authorization creation through control-change acceptance', ()
       expect(await query(harness, `SELECT * FROM ${CONTROL_CHANGE_V2_TABLES.decisions}`)).toEqual(
         [],
       );
+    });
+  });
+});
+
+const releasedExpiry = '2026-11-07T09:00:00+02:00';
+const releasedExpiryInstant = '2026-11-07T07:00:00.000Z';
+
+const respellStoredExpiry = (json: string): { readonly json: string; readonly digest: string } => {
+  const value: unknown = JSON.parse(
+    json.replace(`"${releasedExpiryInstant}"`, `"${releasedExpiry}"`),
+  );
+  return { json: canonicalJsonStringify(value), digest: canonicalJsonSha256(value) };
+};
+
+const respellStoredRequest = async (
+  harness: Harness,
+  requestId: string,
+  respell: (json: string) => { readonly json: string; readonly digest: string },
+) => {
+  const stored = await query(
+    harness,
+    `SELECT proposed_revision_json, disclosure_json FROM ${CONTROL_CHANGE_V2_TABLES.requests} WHERE id = ?`,
+    [requestId],
+  );
+  const proposal = respell(String(stored[0]?.proposed_revision_json));
+  const disclosure = respell(String(stored[0]?.disclosure_json));
+  await write(harness, (context) =>
+    harness.access.execute(
+      context,
+      `UPDATE ${CONTROL_CHANGE_V2_TABLES.requests} SET proposed_revision_json = ?, revision_digest = ?, disclosure_json = ?, disclosure_digest = ?, terms_digest = NULL WHERE id = ?`,
+      [proposal.json, proposal.digest, disclosure.json, disclosure.digest, requestId],
+    ),
+  );
+  return { revisionDigest: proposal.digest };
+};
+
+const createReleasedSpellingGrant = async (harness: Harness) => {
+  const id = await createGrant(
+    harness,
+    document({ expiry: { kind: 'at', expiresAt: releasedExpiryInstant } }),
+  );
+  const stored = await query(
+    harness,
+    'SELECT document_json FROM stendar_authority_standing_authorizations WHERE id = ?',
+    [id],
+  );
+  const released = respellStoredExpiry(String(stored[0]?.document_json));
+  await write(harness, (context) =>
+    harness.access.execute(
+      context,
+      'UPDATE stendar_authority_standing_authorizations SET document_json = ?, document_digest = ? WHERE id = ?',
+      [released.json, released.digest, id],
+    ),
+  );
+  return id;
+};
+
+const readAsAgent = (harness: Harness, requestId: string) =>
+  Effect.runPromise(
+    createControlChangeOwner({
+      activeGrants: controlChangeActiveGrantReaders,
+      resource: harness.resource,
+      access: harness.access,
+      clock: {
+        wallClockNow: () => Effect.succeed(start),
+        readCheckpoint: () => Effect.succeed({ status: 'trusted' as const }),
+      },
+      runtimeInstanceId: runtime,
+      appendAudit: harness.append,
+    }).read(agentPrincipal('agent-1'), requestId),
+  );
+
+describe('standing authorization records written by the released build', () => {
+  it('refuses to accept a pending request the released build stored with an offset expiry while a grant with the same document is active', async () => {
+    await withDatabase(async (harness) => {
+      const standing = document({ expiry: { kind: 'at', expiresAt: releasedExpiryInstant } });
+      const first = await createStandingRequest(harness, standing, 'idem-standing-1');
+      await decideRequest(harness, first, 'accepted');
+      const second = await createStandingRequest(harness, standing, 'idem-standing-2');
+      await respellStoredRequest(harness, second.id, respellStoredExpiry);
+      const released = await readAsAgent(harness, second.id);
+      if (released.kind !== 'visible') throw new Error('expected the released request');
+
+      const decided = await decideRequest(harness, released.request, 'accepted');
+
+      expect(decided).toEqual({
+        kind: 'action_stale',
+        request: matching.objectContaining({ id: second.id, state: 'pending' }),
+      });
+      expect((await grantRows(harness)).map((row) => row.accepted_request_id)).toEqual([first.id]);
+    });
+  });
+
+  it('counts a grant accepted from a pending request the released build stored with an offset expiry as a twin of the same document', async () => {
+    await withDatabase(async (harness) => {
+      const standing = document({ expiry: { kind: 'at', expiresAt: releasedExpiryInstant } });
+      const first = await createStandingRequest(harness, standing, 'idem-standing-1');
+      await respellStoredRequest(harness, first.id, respellStoredExpiry);
+      const released = await readAsAgent(harness, first.id);
+      if (released.kind !== 'visible') throw new Error('expected the released request');
+      await decideRequest(harness, released.request, 'accepted');
+      const [grant] = await grantRows(harness);
+
+      expect(await previewSameTerms(harness, standing)).toEqual({
+        kind: 'previewed',
+        sameTerms: { active: [grant?.id], pending: [], refusesWhileActive: true },
+      });
+    });
+  });
+
+  it('selects a grant whose stored document spells its expiry with an offset and no milliseconds, keeping that spelling', async () => {
+    await withDatabase(async (harness) => {
+      const id = await createReleasedSpellingGrant(harness);
+
+      const selected = await select(harness, { coverageCutoff: 1 });
+
+      expect({ id: selected?.id, expiry: selected?.document.expiry }).toEqual({
+        id,
+        expiry: { kind: 'at', expiresAt: releasedExpiry },
+      });
+    });
+  });
+
+  it('names a grant whose stored document spells its expiry with an offset as an active twin in a same-terms preview', async () => {
+    await withDatabase(async (harness) => {
+      const id = await createReleasedSpellingGrant(harness);
+
+      expect(
+        await previewSameTerms(
+          harness,
+          document({ expiry: { kind: 'at', expiresAt: releasedExpiryInstant } }),
+        ),
+      ).toEqual({
+        kind: 'previewed',
+        sameTerms: { active: [id], pending: [], refusesWhileActive: true },
+      });
+    });
+  });
+
+  it('refuses to accept a request for the document of an active grant whose stored document spells its expiry with an offset', async () => {
+    await withDatabase(async (harness) => {
+      const id = await createReleasedSpellingGrant(harness);
+      const request = await createStandingRequest(
+        harness,
+        document({ expiry: { kind: 'at', expiresAt: releasedExpiryInstant } }),
+      );
+
+      const decided = await decideRequest(harness, request, 'accepted');
+
+      expect(decided).toEqual({
+        kind: 'action_stale',
+        request: matching.objectContaining({ id: request.id, state: 'pending' }),
+      });
+      expect((await grantRows(harness)).map((row) => row.id)).toEqual([id]);
+    });
+  });
+
+  it('reads a pending request whose stored proposal spells its expiry with an offset and no milliseconds, keeping that spelling', async () => {
+    await withDatabase(async (harness) => {
+      const request = await createStandingRequest(
+        harness,
+        document({ expiry: { kind: 'at', expiresAt: releasedExpiryInstant } }),
+      );
+      const released = await respellStoredRequest(harness, request.id, respellStoredExpiry);
+
+      expect(await readAsAgent(harness, request.id)).toMatchObject({
+        kind: 'visible',
+        request: {
+          id: request.id,
+          revisionDigest: released.revisionDigest,
+          proposal: { document: { expiry: { kind: 'at', expiresAt: releasedExpiry } } },
+        },
+      });
+    });
+  });
+
+  it('reads a pending credential request whose stored proposal lists its scopes out of order, keeping that order', async () => {
+    await withDatabase(async (harness) => {
+      const request = await createAgentRequest(harness, {
+        workspaceId: 'default',
+        idempotencyKey: 'idem-credential',
+        proposal: {
+          kind: 'issue_credential',
+          principalKind: 'agent',
+          displayName: 'Agent',
+          scopes: ['audit.read', 'books.read'],
+          expiresAt: releasedExpiryInstant,
+        },
+      });
+      const released = await respellStoredRequest(harness, request.id, (json) => {
+        const value: unknown = JSON.parse(
+          json.replace('["audit.read","books.read"]', '["books.read","audit.read"]'),
+        );
+        return { json: canonicalJsonStringify(value), digest: canonicalJsonSha256(value) };
+      });
+
+      expect(await readAsAgent(harness, request.id)).toMatchObject({
+        kind: 'visible',
+        request: {
+          id: request.id,
+          revisionDigest: released.revisionDigest,
+          proposal: { scopes: ['books.read', 'audit.read'] },
+        },
+      });
     });
   });
 });
@@ -1194,7 +1730,8 @@ describe('standing authorization listing', () => {
       const active = await createGrant(harness, standing);
       const expiring = document({ expiry: { kind: 'at', expiresAt: iso(start) } });
       const expired = await createGrant(harness, expiring);
-      const revoked = await createGrant(harness, standing);
+      const revokedStanding = document({ perActionNotional: { kind: 'bounded', amount: '50' } });
+      const revoked = await createGrant(harness, revokedStanding);
       await revoke(harness, revoked, 1);
       await reserveForGrant(harness, actionA, active, standing, '6');
 
@@ -1216,7 +1753,7 @@ describe('standing authorization listing', () => {
           sequence: 3,
           version: 2,
           status: 'revoked',
-          document: standing,
+          document: revokedStanding,
           remaining: {
             notional: { kind: 'bounded', amount: '10' },
             count: { kind: 'bounded', count: 5 },

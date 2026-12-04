@@ -1,5 +1,11 @@
 import { Cause, Effect } from 'effect';
-import { StorageTransactionError, type ProductDatabaseResource } from '@stendar/control/resources';
+import {
+  logErrorTag,
+  StorageTransactionError,
+  SWEEP_LOGS,
+  type LogErrorTag,
+  type ProductDatabaseResource,
+} from '@stendar/control/resources';
 import type { makeEnrollmentClaims } from './claim-programs.js';
 import {
   CONNECTIONS_FIBER_IDLE_POLL_MILLISECONDS,
@@ -34,13 +40,19 @@ const holdFrom = (readings: {
   };
 };
 
-const errorName = (failure: unknown): string =>
-  failure instanceof Error ? failure.name : typeof failure;
+const CONNECTIONS_FIBER_SWEEP_LOG = SWEEP_LOGS.connectionsFiber;
 
-const loggingFailures = <A, E>(
+type ConnectionsFiberSweep = (typeof CONNECTIONS_FIBER_SWEEP_LOG.sweeps)[number];
+
+interface FailureAnnotations {
+  readonly connectionId?: ConnectionId;
+  readonly sweep?: ConnectionsFiberSweep;
+}
+
+const loggingFailures = <A, E extends { readonly _tag: LogErrorTag }>(
   effect: Effect.Effect<A, E>,
   message: string,
-  annotations: Readonly<Record<string, string>>,
+  annotations: FailureAnnotations,
   holdBack: () => void = () => undefined,
 ): Effect.Effect<void> =>
   effect.pipe(
@@ -48,14 +60,14 @@ const loggingFailures = <A, E>(
     Effect.catchCause((cause) => {
       if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
       const failure = Cause.squash(cause);
-      const logged = { ...annotations, error: errorName(failure) };
+      const logged = CONNECTIONS_FIBER_SWEEP_LOG.annotate({
+        ...annotations,
+        error: logErrorTag(failure),
+      });
       if (failure instanceof StorageTransactionError) {
-        return Effect.logWarning(message).pipe(Effect.annotateLogs(logged));
+        return Effect.logWarning(message).pipe(logged);
       }
-      return Effect.sync(holdBack).pipe(
-        Effect.andThen(Effect.logError(message)),
-        Effect.annotateLogs(logged),
-      );
+      return Effect.sync(holdBack).pipe(Effect.andThen(Effect.logError(message)), logged);
     }),
   );
 

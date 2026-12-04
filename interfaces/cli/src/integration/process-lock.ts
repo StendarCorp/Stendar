@@ -52,7 +52,9 @@ const holderRunning = (holder: LockHolder): boolean =>
 export const processLockNamesThisProcess = async (path: string): Promise<boolean> =>
   (await readLockContents(path)) === lockContentsOf(process.pid);
 
-export class ProcessLockUnreadable extends Error {}
+export class ProcessLockUnreadable extends Error {
+  override readonly name = 'ProcessLockUnreadable';
+}
 
 const parseLockHolder = (
   subject: ProcessLockSubject,

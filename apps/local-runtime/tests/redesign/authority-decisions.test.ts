@@ -22,6 +22,7 @@ import {
   type AuthorityPersistenceAccess,
 } from '@stendar/control/authority/assembly';
 import {
+  CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
@@ -87,6 +88,7 @@ import {
 } from '../fixtures/redesign/audit-chain.js';
 import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
+import { noActiveGrants } from './control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -189,6 +191,9 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('decision-epoch')),
     monotonicNow: () => Effect.succeed(reading()),
     wallClockNow: () => Effect.succeed(reading()),
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () =>
       Effect.succeed({
         wallClockMilliseconds: wall,
@@ -197,7 +202,6 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
         status,
         lastTrustedWallClockMilliseconds: wall,
       }),
-    writeCheckpoint: () => Effect.void,
   } satisfies TrustedClockResource;
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) =>
@@ -233,6 +237,7 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
               ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
               ...AUDIT_PERSISTENCE_DEFINITIONS,
               ...CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
+              ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
             ]) {
               resource.writeTransaction(context).execute(definition.createStatement);
             }
@@ -323,6 +328,7 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
           appendAuditRecord(context, { persistence, record });
         };
         const owner = createControlChangeOwner({
+          activeGrants: noActiveGrants,
           resource,
           access,
           clock,
@@ -334,6 +340,7 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
           scopes: ['books.read', 'books.write'],
         });
         const decisions = createDecisionOwner({
+          activeGrants: noActiveGrants,
           resource,
           sessions,
           access,

@@ -13,7 +13,7 @@ import {
   remainingCapacity,
   type StandingAuthorizationDocument,
 } from '@stendar/control/authority/standing-authorizations';
-import { assertProperty } from './support/property-runs.js';
+import { assertProperty } from '../../sdk/core/tests/support/property-runs.js';
 
 const day = 86_400_000;
 

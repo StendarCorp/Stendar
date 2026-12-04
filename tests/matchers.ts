@@ -8,6 +8,8 @@ export const matching = {
   stringContaining: (expected: string): unknown => expect.stringContaining(expected),
   stringMatching: (expected: string | RegExp): unknown => expect.stringMatching(expected),
   not: {
+    arrayContaining: (expected: readonly unknown[]): unknown =>
+      expect.not.arrayContaining([...expected]),
     objectContaining: (expected: object): unknown => expect.not.objectContaining(expected),
   },
 };

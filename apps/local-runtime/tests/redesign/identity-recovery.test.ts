@@ -175,6 +175,9 @@ const withRecovery = async <A>(
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('recovery-test-epoch')),
     monotonicNow: () => Effect.succeed(wallClockMilliseconds),
     wallClockNow: () => Effect.succeed(wallClockMilliseconds),
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () =>
       Effect.succeed({
         wallClockMilliseconds,
@@ -183,7 +186,6 @@ const withRecovery = async <A>(
         status: clockStatus,
         lastTrustedWallClockMilliseconds: wallClockMilliseconds,
       }),
-    writeCheckpoint: () => Effect.void,
   };
   const derivation = derivationOverride ?? {
     derive: ({

@@ -5,11 +5,11 @@ sidebar:
   order: 17
 ---
 
-A connection is Stendar's record of one provider account that the local daemon reads with a key you entered. Coinbase is the only connector in the alpha. The [Coinbase guide](/guides/coinbase/) covers the key itself.
+A connection links a provider account to your local Stendar daemon. Coinbase Advanced Trade is the beta's current connector. Use the [Coinbase guide](/guides/coinbase/) to create a key and connect your portfolio, then use this page to check its status, refresh balances, or disconnect it.
 
-Every connection has a rail. `live_rail` reaches your real provider account and is the only rail an ordinary installation accepts. `verification_fixture` serves the verification lineage, the installation that Stendar's own verification tooling runs against a test fixture. That lineage accepts no other rail. `stendar connections add coinbase` uses `live_rail` unless you pass `--rail verification_fixture`. On the wrong lineage, the request fails with `rail_not_allowed_in_lineage` and Stendar stores nothing.
+An ordinary installation connects to your actual account with `live_rail`. The connection can read balances while live trading stays off. Stendar's own test installations use `verification_fixture`. They run against a test fixture. An ordinary installation rejects that option with `rail_not_allowed_in_lineage`.
 
-Every `stendar connections` command and `stendar books balances` needs a human login. Each command reads the login passphrase at the terminal, or with `--automation` from `--secret-fd <fd>`, as the other curated commands do and the [CLI guide](/guides/cli/#automation) describes.
+Every `stendar connections` command and `stendar books balances` needs a human login. Each command reads the login passphrase at the terminal, or with `--automation` from `--secret-fd <fd>`, as the other curated commands do and [Automation](/guides/cli/#automation) describes.
 
 ## What Stendar stores
 
@@ -86,7 +86,7 @@ An observation reads the account's key permissions and balances and publishes th
 - after each daemon start, once the listener is up
 - when you run `stendar connections refresh <connectionId>`
 
-The alpha has no observation schedule. Stendar runs at most one observation per connection at a time.
+The beta has no observation schedule. Stendar runs at most one observation per connection at a time.
 
 A run publishes one complete balance snapshot, or nothing. If any page of the provider's account list fails, the run publishes nothing. A snapshot of more than 1,000 accounts fails with `snapshot_too_large`, and so does an account list that still names another page after six pages. Each page asks Coinbase for 250 accounts, so six pages always reach the 1,000-account bound first.
 
@@ -122,7 +122,7 @@ An agent with the `connections:read` scope can read and list connections. Its vi
 
 ## Replace a key
 
-Credential replacement is unavailable in the alpha. `stendar connections fulfill` refuses a `credential_replacement` request with `CREDENTIAL_REPLACEMENT_UNAVAILABLE` and exits `2`. Decline that request with `stendar connections decline <requestId>`.
+Credential replacement is unavailable in the beta. `stendar connections fulfill` refuses a `credential_replacement` request with `CREDENTIAL_REPLACEMENT_UNAVAILABLE` and exits `2`. Decline that request with `stendar connections decline <requestId>`.
 
 To change a connection's key, disconnect the connection and connect the account again with the new key.
 

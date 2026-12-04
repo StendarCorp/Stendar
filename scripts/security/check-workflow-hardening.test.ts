@@ -82,6 +82,12 @@ describe('workflow hardening check', () => {
     expect(violations(fixture())).toEqual([]);
   });
 
+  it('allows a read-only workflow to check merge groups targeting main', () => {
+    const on = { merge_group: { types: ['checks_requested'], branches: ['main'] } };
+
+    expect(violations(fixture({ on }))).toEqual([]);
+  });
+
   it.each([
     ['pull_request_target', { pull_request_target: null }],
     ['workflow_run', { workflow_run: { workflows: ['CI'] } }],

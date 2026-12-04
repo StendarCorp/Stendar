@@ -41,13 +41,17 @@ import {
 import { defaultHostFacts, type HostFacts } from '../src/integration/host-platform.js';
 import {
   capture,
+  createCalls,
   credentialId,
   fakeDaemon,
   newId,
   secretFor,
   type FakeDaemon,
 } from './mcp-fake-daemon.js';
-import { agentClientDefaultScopes } from '../src/integration/agent-credential-issuance.js';
+import {
+  agentClientDefaultScopes,
+  agentClientScopes,
+} from '../src/integration/agent-credential-issuance.js';
 import {
   registerMcpCommands,
   runMcpSetupCommand,
@@ -401,7 +405,7 @@ describe('stendar mcp setup credential file', () => {
   it('issues an agent credential with the default scopes and 90-day lifetime named after the client', async () => {
     const { daemon } = await setUp(commandFor('claude-code'));
 
-    expect(daemon.invoked[0]).toEqual({
+    expect(createCalls(daemon)[0]).toEqual({
       operationId: 'authority.control-change.create',
       input: matching.objectContaining({
         proposal: {
@@ -413,6 +417,28 @@ describe('stendar mcp setup credential file', () => {
         },
       }),
     });
+  });
+
+  it('writes no credential file and names the active credential when the runtime reports that one with the same terms refuses a second', async () => {
+    const activeCredential = credentialId('4');
+    const { exitCode, result, stderr } = await setUp(
+      commandFor('claude-code'),
+      fakeDaemon({
+        sameTerms: { active: [activeCredential], pending: [], refusesWhileActive: true },
+      }),
+    );
+
+    expect(exitCode).toBe(2);
+    expect(result).toEqual(
+      matching.objectContaining({
+        kind: 'same-terms-grant-active',
+        sameTermsActive: [activeCredential],
+      }),
+    );
+    expect(stderr).toContain(
+      `Stendar created no request. An active credential already has these terms: "${activeCredential}". Stendar accepts no second one while it stays active. No file was written.`,
+    );
+    expect(existsSync(credentialPath('claude-code'))).toBe(false);
   });
 
   it('writes the secret to an owner-only file in an owner-only directory and prints it nowhere', async () => {
@@ -845,14 +871,15 @@ describe('stendar mcp setup credential file', () => {
   });
 });
 
+const hostWith = (overrides: Partial<HostFacts> = {}): HostFacts => ({
+  ...defaultHostFacts,
+  kernelRelease: () => '6.8.0-45-generic',
+  linuxUser: () => 'ada',
+  ...overrides,
+});
+
 describe('stendar mcp setup options', () => {
   const home = '/home/ada';
-  const hostWith = (overrides: Partial<HostFacts>): HostFacts => ({
-    ...defaultHostFacts,
-    kernelRelease: () => '6.8.0-45-generic',
-    linuxUser: () => 'ada',
-    ...overrides,
-  });
   const parse = async (
     argv: readonly string[],
     options: {
@@ -881,7 +908,7 @@ describe('stendar mcp setup options', () => {
       {
         env: options.env ?? { HOME: home, STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg' },
         platform: 'linux',
-        host: options.host ?? hostWith({}),
+        host: options.host ?? hostWith(),
         systemInstallation: () => options.systemInstallation ?? false,
       },
     );
@@ -944,13 +971,18 @@ describe('stendar mcp setup options', () => {
     expect(command?.scopes).toEqual(['actions:read', 'exchange:plan']);
   });
 
-  it('rejects a --scope outside the default set, so options only narrow the scopes', async () => {
+  it('rejects a --scope outside the agent client scopes, so options only narrow the scopes', async () => {
     const { command, error } = await parse(['codex', '--scope', 'exchange:plan', 'audit:export']);
 
     expect(command).toBeUndefined();
-    expect(error).toBe(
-      `--scope must name scopes from the default set: ${agentClientDefaultScopes.join(', ')}.`,
-    );
+    expect(error).toBe(`--scope must name scopes from this set: ${agentClientScopes.join(', ')}.`);
+  });
+
+  it('leaves messaging:read out by default outside the agent computer profile and grants it when --scope names it', async () => {
+    expect((await parse(['codex'])).command?.scopes).not.toContain('messaging:read');
+    expect(
+      (await parse(['codex', '--scope', 'messaging:read', 'actions:read'])).command?.scopes,
+    ).toEqual(['actions:read', 'messaging:read']);
   });
 
   it('shortens the lifetime with --expires-in and rejects a lifetime beyond 90 days or a malformed one', async () => {
@@ -1060,7 +1092,7 @@ describe('stendar mcp setup options', () => {
     });
     const retried = await parse(retryAdvice ?? [], options);
     if (retried.command === undefined) throw new Error(`advice did not parse: ${retried.error}`);
-    const callsBeforeRetry = daemon.invoked.length;
+
     const retry = await setUp(retried.command, daemon);
 
     expect(retry.exitCode).toBe(0);
@@ -1070,7 +1102,7 @@ describe('stendar mcp setup options', () => {
         entry.endsWith('.credential'),
       ),
     ).toEqual(['codex-work.credential']);
-    expect(daemon.invoked[callsBeforeRetry]).toEqual({
+    expect(createCalls(daemon).at(-1)).toEqual({
       operationId: 'authority.control-change.create',
       input: matching.objectContaining({
         proposal: {
@@ -1205,7 +1237,7 @@ describe('stendar mcp setup for an agent account on a system install', () => {
     expect(added).toEqual(['grok']);
     expect(readFileSync(path, 'utf8')).toBe(`${newSecret}\n`);
     expect(setup.result).toMatchObject({ credentialFile: path });
-    expect(setup.daemon.invoked[0]).toMatchObject({
+    expect(createCalls(setup.daemon)[0]).toMatchObject({
       operationId: 'authority.control-change.create',
       input: { proposal: { osAccount: { uid: 1001, name: 'grok' } } },
     });
@@ -1474,6 +1506,9 @@ describe('stendar mcp setup for a watched or unattended client on a system insta
     expect(setup.result).toMatchObject({ attendance: 'unattended' });
     expect(setup.stderr).toContain('a card answer from it decides nothing');
     expect(setup.stderr).toContain(
+      'Use another approval route for any proposal that needs your decision.',
+    );
+    expect(setup.stderr).toContain(
       'Run sudo stendar mcp setup claude-code --for-user grok --unattended again before then.',
     );
   });
@@ -1583,7 +1618,7 @@ describe('stendar mcp setup for a watched or unattended client on a system insta
     }
   });
 
-  it('says once that proposals wait until they expire when no watched client exists and no Telegram channel can approve, because one is in notify mode and one is paused by a conflict', async () => {
+  it('points to the terminal once when no watched client exists and the Telegram channels cannot approve', async () => {
     const setup = await setUp(
       systemCommand('claude-code', { attendance: { kind: 'given', attendance: 'unattended' } }),
       fakeDaemon({
@@ -1609,9 +1644,7 @@ describe('stendar mcp setup for a watched or unattended client on a system insta
 
     expect(setup.result).toMatchObject({ offHostRoute: 'none' });
     expect(setup.stderr.split('No off-host approval route')).toHaveLength(2);
-    expect(setup.stderr).toContain(
-      'a proposal outside your standing authorizations waits until it expires',
-    );
+    expect(setup.stderr).toContain('Decide waiting proposals at the terminal before they expire.');
   });
 
   it.each([
@@ -1752,7 +1785,7 @@ describe('stendar mcp setup watched, unattended and ssh options', () => {
       {
         env: { HOME: '/home/ada', STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg' },
         platform: 'linux',
-        host: defaultHostFacts,
+        host: hostWith(),
         systemInstallation: () => systemInstallation,
       },
     );
@@ -1836,7 +1869,7 @@ describe("stendar mcp setup on the agent's own computer profile", () => {
         {
           env: { HOME: '/home/box', STENDAR_LOCAL_RUNTIME_CONFIG_DIR: config },
           platform: 'linux',
-          host: defaultHostFacts,
+          host: hostWith(),
           systemInstallation: () => false,
         },
       );
@@ -1869,9 +1902,31 @@ describe("stendar mcp setup on the agent's own computer profile", () => {
 
     expect(setup.exitCode, setup.stderr).toBe(0);
     expect(issued).toEqual(
-      agentClientDefaultScopes.filter((scope) => scope !== 'actions:approve-on-card'),
+      agentClientScopes.filter((scope) => scope !== 'actions:approve-on-card'),
     );
     expect(setup.stderr).toContain('a card answer from it decides nothing');
+  });
+
+  it('grants messaging:read by default, so the agent can read relay and phone status with --credential', async () => {
+    const { command } = await parseOnAgentComputer(['codex']);
+    expect(command?.scopes).toContain('messaging:read');
+  });
+
+  it('keeps a narrowed --scope in the setup advice it prints, so following it never grants messaging:read', async () => {
+    const narrowed = agentClientDefaultScopes.filter(
+      (scope) => scope !== 'actions:approve-on-card',
+    );
+    const { command } = await parseOnAgentComputer(['codex', '--scope', ...narrowed]);
+    if (command === undefined) throw new Error('no command was prepared');
+    const setup = await setUp({ ...command, credentialFile: commandFor('codex').credentialFile });
+    const advised = [...setup.stderr.matchAll(/[Rr]un stendar mcp setup (.+?) again/gu)].map(
+      (match) => adviceWords(match[1]),
+    );
+
+    expect(advised).not.toEqual([]);
+    for (const words of advised) {
+      expect((await parseOnAgentComputer(words)).command?.scopes).toEqual(narrowed);
+    }
   });
 
   it.each([[['--watched']], [['--scope', 'actions:approve-on-card']]])(

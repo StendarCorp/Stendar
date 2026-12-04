@@ -1327,3 +1327,113 @@ describe('SQLite product database resource', () => {
     }
   });
 });
+
+const referencedFixture = (resource: SqliteProductDatabaseResource) =>
+  resource.write((context) =>
+    Effect.sync(() => {
+      const access = resource.writeTransaction(context);
+      access.execute('CREATE TABLE fixture_parents (id TEXT PRIMARY KEY)');
+      access.execute(
+        'CREATE TABLE fixture_children (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES fixture_parents (id))',
+      );
+      access.execute('CREATE UNIQUE INDEX fixture_parents_one_named ON fixture_parents (id)');
+      access.execute("INSERT INTO fixture_parents (id) VALUES ('parent')");
+      access.execute("INSERT INTO fixture_children (id, parent_id) VALUES ('child', 'parent')");
+    }),
+  );
+
+const rebuildParents = (
+  resource: SqliteProductDatabaseResource,
+  input: { readonly keptRows: string; readonly recreateIndex: boolean },
+) =>
+  resource.migrationWrite((context) =>
+    Effect.sync(() => {
+      const access = resource.writeTransaction(context);
+      access.execute(
+        'CREATE TABLE fixture_parents_rebuilt (id TEXT PRIMARY KEY CHECK (length(id) > 0))',
+      );
+      access.execute(
+        `INSERT INTO fixture_parents_rebuilt (id) SELECT id FROM fixture_parents WHERE ${input.keptRows}`,
+      );
+      access.execute('DROP TABLE fixture_parents');
+      access.execute('ALTER TABLE fixture_parents_rebuilt RENAME TO fixture_parents');
+      if (input.recreateIndex) {
+        access.execute('CREATE UNIQUE INDEX fixture_parents_one_named ON fixture_parents (id)');
+      }
+    }),
+  );
+
+const orphanWrite = (resource: SqliteProductDatabaseResource) =>
+  Effect.result(
+    resource.write((context) =>
+      Effect.sync(() => {
+        resource
+          .writeTransaction(context)
+          .execute(
+            "INSERT INTO fixture_children (id, parent_id) VALUES ('orphan', 'missing-parent')",
+          );
+      }),
+    ),
+  );
+
+const parentIds = (resource: SqliteProductDatabaseResource) =>
+  resource.read((context) =>
+    Effect.sync(() =>
+      resource.readTransaction(context).queryRows('SELECT id FROM fixture_parents ORDER BY id'),
+    ),
+  );
+
+const migrationOutcome = (input: { readonly keptRows: string; readonly recreateIndex: boolean }) =>
+  withResource(createDatabasePath(), (resource) =>
+    Effect.flatMap(referencedFixture(resource), () =>
+      Effect.flatMap(Effect.result(rebuildParents(resource, input)), (migration) =>
+        Effect.flatMap(orphanWrite(resource), (orphan) =>
+          Effect.map(parentIds(resource), (parents) => ({ migration, orphan, parents })),
+        ),
+      ),
+    ),
+  );
+
+describe('SQLite product database migration write', () => {
+  it('rebuilds a table that another table references and keeps foreign keys enforced for later writes', async () => {
+    const outcome = await migrationOutcome({ keptRows: '1 = 1', recreateIndex: true });
+
+    expect(outcome.migration._tag).toBe('Success');
+    expect(outcome.parents).toStrictEqual([{ id: 'parent' }]);
+    expect(outcome.orphan._tag === 'Failure' ? outcome.orphan.failure : undefined).toMatchObject({
+      kind: 'operation-failed',
+      cause: { code: 'SQLITE_CONSTRAINT_FOREIGNKEY' },
+    });
+  });
+
+  it('rolls back a migration write that leaves a reference to a missing row and keeps foreign keys enforced afterwards', async () => {
+    const outcome = await migrationOutcome({ keptRows: "id <> 'parent'", recreateIndex: true });
+
+    expect(
+      outcome.migration._tag === 'Failure' ? outcome.migration.failure : undefined,
+    ).toMatchObject({
+      kind: 'operation-failed',
+      cause: { message: 'the migration leaves rows that reference a missing row: 1' },
+    });
+    expect(outcome.parents).toStrictEqual([{ id: 'parent' }]);
+    expect(outcome.orphan._tag === 'Failure' ? outcome.orphan.failure : undefined).toMatchObject({
+      kind: 'operation-failed',
+      cause: { code: 'SQLITE_CONSTRAINT_FOREIGNKEY' },
+    });
+  });
+
+  it('rolls back a migration write that drops an index without creating it again and names the index', async () => {
+    const outcome = await migrationOutcome({ keptRows: '1 = 1', recreateIndex: false });
+
+    expect(
+      outcome.migration._tag === 'Failure' ? outcome.migration.failure : undefined,
+    ).toMatchObject({
+      kind: 'operation-failed',
+      cause: {
+        message:
+          'the migration removes indexes or triggers without creating them again: fixture_parents_one_named',
+      },
+    });
+    expect(outcome.parents).toStrictEqual([{ id: 'parent' }]);
+  });
+});

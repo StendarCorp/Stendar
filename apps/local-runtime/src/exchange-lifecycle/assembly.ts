@@ -12,13 +12,17 @@ import {
   applyAcceptedCapabilityControls,
   readCapabilityControlsDecisionBaseline,
 } from '@stendar/control/authority/capability-controls/assembly';
-import { CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/control-changes/assembly';
+import {
+  CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
+  type ControlChangeActiveGrantReaders,
+} from '@stendar/control/authority/control-changes/assembly';
 import type {
   ControlChangeAcceptanceAppliers,
   ControlChangeDecisionBaselines,
 } from '@stendar/control/authority/decisions/assembly';
 import {
   EMERGENCY_PERSISTENCE_DEFINITIONS,
+  activeEmergencyGrantsWithTerms,
   applyAcceptedEmergencyAuthority,
 } from '@stendar/control/authority/emergency/assembly';
 import {
@@ -33,6 +37,7 @@ import {
 import { RESERVATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/reservations/assembly';
 import {
   STANDING_AUTHORIZATION_PERSISTENCE_DEFINITIONS,
+  activeStandingAuthorizationsWithDocument,
   applyAcceptedStandingAuthorization,
 } from '@stendar/control/authority/standing-authorizations/assembly';
 import {
@@ -46,9 +51,15 @@ import {
   financialAuditRecord,
 } from '@stendar/control/coordination/financial-support';
 import { DEFAULT_WORKSPACE_ID } from '@stendar/control/identity';
+import { activeCredentialsWithTerms } from '@stendar/control/identity/credentials/assembly';
 import type { LifecycleCapabilityActivation, LineagePosture } from '@stendar/control/lifecycle';
 import { LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS } from '@stendar/control/lifecycle/assembly';
-import type { TransactionContext } from '@stendar/control/resources';
+import {
+  annotateLog,
+  logErrorTag,
+  type LogErrorTag,
+  type TransactionContext,
+} from '@stendar/control/resources';
 import { ConnectionIdSchema, type ConnectionRecord } from '@stendar/connections';
 import type { ConnectionBindingSource } from '@stendar/connections/assembly';
 import type { ExchangeExecutionBinding } from '@stendar/feature-exchange';
@@ -125,6 +136,34 @@ export const m5AcceptanceAppliers = (
   change_valuation_settings: applyAcceptedValuationSettings,
   change_capability_controls: applyAcceptedCapabilityControls,
 });
+
+export const controlChangeActiveGrantReaders: ControlChangeActiveGrantReaders = {
+  create_standing_authorization: (context, { access, terms, now, limit }) =>
+    activeStandingAuthorizationsWithDocument(context, {
+      access,
+      document: terms.document,
+      now,
+      limit,
+    }),
+  grant_emergency_authority: (context, { access, terms, limit }) =>
+    activeEmergencyGrantsWithTerms(context, {
+      access,
+      holderHumanId: terms.holderHumanId,
+      capability: terms.capability,
+      scope: terms.scope,
+      limit,
+    }),
+  issue_credential: (context, { access, terms, now, limit }) =>
+    activeCredentialsWithTerms(context, {
+      access,
+      principalKind: terms.principalKind,
+      displayName: terms.displayName,
+      scopes: terms.scopes,
+      osAccount: terms.osAccount,
+      now,
+      limit,
+    }),
+};
 
 export const m5DecisionBaselines: ControlChangeDecisionBaselines = {
   change_capability_controls: readCapabilityControlsDecisionBaseline,
@@ -252,11 +291,6 @@ export interface ConnectionExecutionPortCatalog extends ExecutionPortCatalog {
   readonly owningWorkspaceOf: (bindingId: string) => string | null;
 }
 
-const errorName = (cause: unknown): string =>
-  cause instanceof Error && /^[A-Za-z][A-Za-z0-9]{0,63}$/u.test(cause.name)
-    ? cause.name
-    : 'UnknownError';
-
 const unavailableConnection: ExecutionPortResolution = {
   kind: 'unavailable',
   blocker: 'BINDING_UNAVAILABLE',
@@ -273,7 +307,7 @@ export const makeConnectionExecutionPortCatalog = (input: {
   let records: ReadonlyMap<string, ConnectionRecord> = new Map();
   let stale = false;
   const failedBuilds = new Map<string, { readonly version: number; readonly cause: unknown }>();
-  const unloggedFailures: { readonly connectionId: string; readonly error: string }[] = [];
+  const unloggedFailures: { readonly connectionId: string; readonly error: LogErrorTag }[] = [];
   let loggedUnreadable: ReadonlySet<string> = new Set();
 
   const buildBinding = (connection: ResolvableConnection): ExchangeExecutionBinding => {
@@ -298,7 +332,7 @@ export const makeConnectionExecutionPortCatalog = (input: {
       });
     } catch (cause) {
       failedBuilds.set(connection.connectionId, { version: connection.version, cause });
-      unloggedFailures.push({ connectionId: connection.connectionId, error: errorName(cause) });
+      unloggedFailures.push({ connectionId: connection.connectionId, error: logErrorTag(cause) });
       throw cause;
     }
   };
@@ -316,7 +350,7 @@ export const makeConnectionExecutionPortCatalog = (input: {
       ({ connectionId, error }) =>
         Effect.logWarning(
           `execution binding for a connection was not built (${error}); the connection stays unavailable until its record changes`,
-        ).pipe(Effect.annotateLogs({ connectionId, error })),
+        ).pipe(annotateLog({ connectionId, error })),
       { discard: true },
     ),
   );
@@ -346,7 +380,7 @@ export const makeConnectionExecutionPortCatalog = (input: {
       (connectionId) =>
         Effect.logWarning(
           'a connection record could not be read; its execution binding is unavailable until the record can be read',
-        ).pipe(Effect.annotateLogs({ connectionId })),
+        ).pipe(annotateLog({ connectionId })),
       { discard: true },
     );
     loggedUnreadable = new Set(listed.unreadable);

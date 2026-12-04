@@ -84,11 +84,7 @@ import {
   type ProposalDecisionPrograms,
 } from '@stendar/control/coordination/proposal-decision';
 import { humanId } from '@stendar/control/identity';
-import { observeTrustedTime } from '@stendar/control/lifecycle';
-import {
-  readTrustedClockCheckpoint,
-  writeTrustedClockCheckpoint,
-} from '@stendar/control/lifecycle/assembly';
+import { refreshTrustedTimeOnContext } from '@stendar/control/lifecycle/assembly';
 import { createIdentityOwner } from '@stendar/control/identity/assembly';
 import {
   createCredentialOwner,
@@ -2124,18 +2120,21 @@ const recordObservedCheckpoint = (
   harness: Harness,
   epoch: string = financialEpoch,
 ): Promise<void> =>
-  harness.financial.write((context) => {
-    const { access, readings } = harness.financial;
-    writeTrustedClockCheckpoint(context, {
-      access,
-      checkpoint: observeTrustedTime({
-        previous: readTrustedClockCheckpoint(context, { access }),
-        wallClockMilliseconds: readings.wallClockMilliseconds,
-        monotonicMilliseconds: readings.monotonicMilliseconds,
-        monotonicEpoch: monotonicEpoch(epoch),
-      }).checkpoint,
-    });
-  });
+  run(
+    harness.financial.resource.write((context) => {
+      const { access, readings } = harness.financial;
+      return Effect.asVoid(
+        refreshTrustedTimeOnContext(context, {
+          access,
+          clock: {
+            wallClockNow: () => Effect.sync(() => readings.wallClockMilliseconds),
+            monotonicNow: () => Effect.sync(() => readings.monotonicMilliseconds),
+            monotonicEpoch: () => Effect.succeed(monotonicEpoch(epoch)),
+          },
+        }),
+      );
+    }),
+  );
 
 const failReferenceRetirement = (
   harness: Harness,

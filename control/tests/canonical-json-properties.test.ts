@@ -14,7 +14,7 @@ import {
   referenceCanonicalJson,
   type Json,
 } from './support/json-values.js';
-import { assertProperty } from './support/property-runs.js';
+import { assertProperty } from '../../sdk/core/tests/support/property-runs.js';
 
 const shuffleRank = (key: string, seed: number): number => {
   let hash = (2166136261 ^ seed) >>> 0;

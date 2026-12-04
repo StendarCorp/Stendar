@@ -94,6 +94,10 @@ type Comparison = -1 | 0 | 1;
 
 interface EvidenceOrder {
   readonly rank: (left: ExchangeEvidence, right: ExchangeEvidence) => Comparison;
+  readonly statusRank: (
+    left: EvidenceOf<'order_status'>,
+    right: EvidenceOf<'order_status'>,
+  ) => Comparison;
   readonly position: (left: ExchangeEvidence, right: ExchangeEvidence) => Comparison;
   readonly recency: (left: ExchangeEvidence, right: ExchangeEvidence) => Comparison;
   readonly provenanceSequence: (item: ExchangeEvidence) => ExchangeEvidence['sourceSequence'];
@@ -136,23 +140,26 @@ const compareSequence = (left: ExchangeEvidence, right: ExchangeEvidence): Compa
 const finished = (item: ExchangeEvidence): boolean =>
   item.kind === 'order_status' && terminalVenueStatuses.has(interpretedStatus(item));
 
-const compareStatusFinality = (left: ExchangeEvidence, right: ExchangeEvidence): Comparison =>
-  left.kind === 'order_status' && right.kind === 'order_status'
-    ? compareValues(Number(finished(left)), Number(finished(right)))
-    : 0;
+const compareFactDigest = (left: ExchangeEvidence, right: ExchangeEvidence): Comparison =>
+  compareValues(providerEvidenceFactDigest(left), providerEvidenceFactDigest(right));
 
 const compareProviderTimestamp = (left: ExchangeEvidence, right: ExchangeEvidence): Comparison =>
+  compareObservationInstants(left.observedAt, right.observedAt) || compareFactDigest(left, right);
+
+const compareProviderTimestampStatus = (
+  left: EvidenceOf<'order_status'>,
+  right: EvidenceOf<'order_status'>,
+): Comparison =>
   compareObservationInstants(left.observedAt, right.observedAt) ||
-  compareStatusFinality(left, right) ||
-  (finished(left) && finished(right)
-    ? 0
-    : compareValues(providerEvidenceFactDigest(left), providerEvidenceFactDigest(right)));
+  compareValues(Number(finished(left)), Number(finished(right))) ||
+  (finished(left) && finished(right) ? 0 : compareFactDigest(left, right));
 
 const evidenceOrder = (ordering: ExchangeCapabilityFacts['ordering']): EvidenceOrder => {
   switch (ordering) {
     case 'source_sequence':
       return {
         rank: compareSequence,
+        statusRank: compareSequence,
         position: compareSequence,
         recency: compareEvidenceSource,
         provenanceSequence: (item) => item.sourceSequence,
@@ -160,6 +167,7 @@ const evidenceOrder = (ordering: ExchangeCapabilityFacts['ordering']): EvidenceO
     case 'provider_timestamp':
       return {
         rank: compareProviderTimestamp,
+        statusRank: compareProviderTimestampStatus,
         position: (left, right) => compareObservationInstants(left.observedAt, right.observedAt),
         recency: compareProviderTimestamp,
         provenanceSequence: () => null,
@@ -175,7 +183,7 @@ const distinct = <Value>(values: readonly Value[]): readonly Value[] => [...new 
 
 const topRanked = <Item extends ExchangeEvidence>(
   items: readonly Item[],
-  compare: EvidenceOrder['rank'],
+  compare: (left: Item, right: Item) => Comparison,
 ): readonly Item[] => {
   const [first, ...rest] = items;
   if (first === undefined) return [];
@@ -186,9 +194,9 @@ const topRanked = <Item extends ExchangeEvidence>(
 const latestValue = <Item extends ExchangeEvidence, Value>(
   items: readonly Item[],
   valueOf: (item: Item) => Value,
-  order: EvidenceOrder,
+  compare: (left: Item, right: Item) => Comparison,
 ): Latest<Value> => {
-  const values = distinct(topRanked(items, order.rank).map(valueOf));
+  const values = distinct(topRanked(items, compare).map(valueOf));
   const [only, ...others] = values;
   if (only === undefined) return { kind: 'none' };
   return others.length === 0 ? { kind: 'agreed', value: only } : { kind: 'contested' };
@@ -588,9 +596,17 @@ const interpretParsedEvidence = ({
     facts,
     order,
   });
-  const latestStatus = latestValue(statuses, interpretedStatus, order);
-  const latestFilledQuantity = latestValue(statuses, (item) => item.payload.filledQuantity, order);
-  const latestCancellation = latestValue(parsed.filter(isCancellation), (item) => item.kind, order);
+  const latestStatus = latestValue(statuses, interpretedStatus, order.statusRank);
+  const latestFilledQuantity = latestValue(
+    statuses,
+    (item) => item.payload.filledQuantity,
+    order.statusRank,
+  );
+  const latestCancellation = latestValue(
+    parsed.filter(isCancellation),
+    (item) => item.kind,
+    order.rank,
+  );
   const correlationIds = distinct(
     [...accepted, ...rejected].map((item) => item.payload.correlationId),
   );

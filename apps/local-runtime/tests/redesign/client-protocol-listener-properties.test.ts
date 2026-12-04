@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { propertyRunParameters } from '../../../../control/tests/support/property-runs.js';
+import { propertyRunParameters } from '../../../../sdk/core/tests/support/property-runs.js';
 import {
   answersIn,
   largeAnswerFill,

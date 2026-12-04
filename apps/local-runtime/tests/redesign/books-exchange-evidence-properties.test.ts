@@ -17,7 +17,7 @@ import {
   exchangeEvidence,
   interpretExchangeEvidence,
 } from '@stendar/feature-exchange';
-import { propertyRunParameters } from '../../../../control/tests/support/property-runs.js';
+import { propertyRunParameters } from '../../../../sdk/core/tests/support/property-runs.js';
 import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
@@ -137,6 +137,14 @@ const scenario = fc.record({
   steps: fc.array(step, { minLength: 1, maxLength: 7 }),
   sequences: fc.uniqueArray(fc.integer({ min: 1, max: 40 }), { minLength: 8, maxLength: 8 }),
 });
+
+const arrivalKeys = fc.array(fc.integer({ min: 0, max: 63 }), { minLength: 8, maxLength: 8 });
+
+const inArrivalOrder = <Item>(items: readonly Item[], keys: readonly number[]): readonly Item[] =>
+  items
+    .map((item, index) => ({ item, key: keys[index] ?? index }))
+    .toSorted((left, right) => left.key - right.key)
+    .map(({ item }) => item);
 
 const evidenceOf = (
   ordering: Ordering,
@@ -391,14 +399,16 @@ describe('books and interpretation agree on exchange evidence', () => {
 
   it('interprets the same evidence the same way in any arrival order', () => {
     fc.assert(
-      fc.property(scenario, ({ ordering, steps, sequences }) => {
+      fc.property(scenario, arrivalKeys, ({ ordering, steps, sequences }, keys) => {
         const evidence = [
           evidenceOf(ordering, 0, { kind: 'accepted' }),
           ...steps.map((item, index) => evidenceOf(ordering, sequences[index] ?? index + 50, item)),
         ];
-        expect(interpret(ordering, [...evidence].reverse())).toStrictEqual(
-          interpret(ordering, evidence),
-        );
+        const expected = interpret(ordering, evidence);
+
+        for (const arrival of [[...evidence].reverse(), inArrivalOrder(evidence, keys)]) {
+          expect(interpret(ordering, arrival)).toStrictEqual(expected);
+        }
       }),
       propertyRunParameters(process.env.STENDAR_PROPERTY_SEED),
     );

@@ -115,8 +115,10 @@ const clock: TrustedClockResource = {
   monotonicEpoch: () => Effect.succeed(monotonicEpoch('paired-phone-epoch')),
   monotonicNow: () => Effect.succeed(start),
   wallClockNow: () => Effect.succeed(start),
+  withCheckpoint(observe) {
+    return observe(() => this.readCheckpoint());
+  },
   readCheckpoint: () => Effect.succeed(null),
-  writeCheckpoint: () => Effect.void,
 };
 
 const withOwner = async <A>(operation: (owner: Owner) => Promise<A>): Promise<A> => {

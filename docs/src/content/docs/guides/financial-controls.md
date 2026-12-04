@@ -1,27 +1,44 @@
 ---
 title: Financial controls
-description: Decide agent proposals, manage policy and standing authorizations, stop and resume work, and read the books from the CLI.
+description: Require approval before an agent trades, set standing authorizations for specific orders, and review decisions in Stendar.
 sidebar:
   order: 1
 ---
 
-Agents propose financial actions. You decide them on your machine, and every decision lands in the local audit chain.
+This page covers who approves each proposal your agent makes: you, a standing authorization, or a policy rule. It also covers how to review and stop work. [Live trading controls](/guides/live-controls/) covers the limits of each Coinbase connection, and a live order must pass both.
+
+Before you start, [set up Stendar](/getting-started/). Live orders also need a [Coinbase connection](/guides/coinbase/) with live trading turned on.
+
+An order plan shows the proposed terms and places no order. A proposal submits a plan for evaluation. If your policy allows it and the live controls pass, Stendar can send the order to the exchange. Stendar records proposals and decisions in the local audit log.
 
 ## How approvals work
 
-A trade that your [policy](#policy) allows, or that a [standing authorization](#standing-authorizations) you accepted covers, runs without asking you. Stendar denies what your policy or live limits deny, and asks you about the rest. It asks on an [approval card](#approve-on-a-card-in-your-agents-app) in the agent's app when the app shows one, and your answer there counts as your approval. The [Stendar CLI](#decide-proposals) and [Telegram](/guides/telegram-decisions/) are the fallback. The CLI works for every proposal. Telegram and a [paired phone](/guides/paired-phones/) work once you set them up and turn decisions on, within the cap you chose for each.
+Stendar denies proposals that your [policy](#policy) or [live controls](/guides/live-controls/) deny. For eligible proposals, an `allow` policy can let the order run without asking you. The default policy requires approval. When approval is required, a matching [standing authorization](#standing-authorizations), which is a grant with limits that you accept once at a terminal, supplies it automatically. Otherwise the proposal waits for your decision.
 
-Each route protects against some agents and not others:
+Decide a waiting proposal in the [Stendar CLI](#decide-proposals) or on an [approval card](#approve-on-a-card-in-your-agents-app) when your agent's app shows one. You can also decide through [Telegram](/guides/telegram-decisions/) or a [paired phone](/guides/paired-phones/) after you turn decisions on, subject to the cap you choose.
 
-| Route                   | How you decide                                                                                                   | What it protects against                                                                                                                                                                                                           | What it does not protect against                                                                                                                                                                                                                                                                                                                 |
+Each of these ways to approve protects against some agents and not others:
+
+| Way to approve          | How you decide                                                                                                   | What it protects against                                                                                                                                                                                                           | What it does not protect against                                                                                                                                                                                                                                                                                                                 |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Standing authorization  | You accept its limits once, at a terminal. Trades inside them run automatically.                                 | A trade outside the grant, or over its per-action or rolling limits, waits for you.                                                                                                                                                | Any agent with a shell on your OS account can use the grant up to its limits.                                                                                                                                                                                                                                                                    |
+| Standing authorization  | You accept its limits once, at a terminal. The grant can supply a required approval within those limits.         | This grant cannot authorize a trade outside its scope or above its limits.                                                                                                                                                         | Any agent with a shell on your OS account can use the grant up to its limits.                                                                                                                                                                                                                                                                    |
 | Card in the agent's app | Approve or Reject on the card. The answer counts as yours.                                                       | An agent that acts only through its tools in the app, because the answer comes back from the app's card, not from a tool the agent calls. The optional card cap, off by default, stops a card from approving a trade above it.     | An agent that can run code as you can answer the card itself, as the caution under [Approve on a card](#approve-on-a-card-in-your-agents-app) explains. Stendar records that answer as yours.                                                                                                                                                    |
 | Stendar CLI             | `stendar proposals decide` or `stendar proposals review` at a terminal, with your login passphrase.              | An agent that does not know your login passphrase or has no terminal. `--approve` refuses piped input.                                                                                                                             | An agent with a terminal tool or computer use can type the `yes`. An agent that runs as you can replace the `stendar` launcher and capture the passphrase when you type it.                                                                                                                                                                      |
 | Telegram                | A tap on a decision message, after you turn Telegram decisions on.                                               | An agent that cannot reach your Telegram account. Approve appears only for a trade inside the Telegram cap you chose.                                                                                                              | Anyone with your Telegram account can tap, and so can an agent on a computer where Telegram is signed in. Telegram and anyone who holds the bot token can read the messages.                                                                                                                                                                     |
 | Paired phone            | Approve or Reject on the phone page, after you pair the phone, register its passkey and turn phone decisions on. | An agent that cannot reach the phone. An approval needs a signature from the phone's passkey, which asks for Face ID, Touch ID, a fingerprint or the screen lock. Approve appears only for a trade inside the phone cap you chose. | A relay host that serves a hostile page can show terms that differ from Stendar's, and can register its own passkey on a phone that has none. `stendar relay check-page` compares the page with the one your release expects, and [running your own relay](/guides/paired-phones/#choose-the-hosted-relay-or-your-own) makes you the relay host. |
 
-No route stops an agent that runs code as you from rewriting Stendar's own records, as the [security model](/guides/security/#agents-on-your-os-account) explains. What bounds every route in the end is the exchange key and what it can reach. Connect a key that can trade but not transfer, on a [portfolio of its own](/guides/coinbase/#start-with-a-portfolio-for-stendar) that holds only what you are willing to lose.
+None of them stops an agent that runs code as you from rewriting Stendar's own records, as the [security model](/guides/security/#agents-on-your-os-account) explains. What bounds all of them in the end is the exchange key and what it can reach. Connect a key that can trade but not transfer, on a [portfolio of its own](/guides/coinbase/#start-with-a-portfolio-for-stendar) that holds only what you are willing to lose.
+
+### Require approval for each trade
+
+To review each trade yourself, keep the default approval policy and leave standing authorizations unused. On an existing installation, check both settings at your terminal.
+
+```bash
+stendar policy show
+stendar standing-authorizations list
+```
+
+Look for an `allow` rule or an active grant that covers the agent's orders. Either can let a proposal proceed without a fresh decision. The [policy](#policy) and [standing authorization](#standing-authorizations) sections explain how to change those settings. Use `stendar proposals list` to find proposals waiting for you.
 
 ## Decide proposals
 
@@ -62,24 +79,32 @@ Ctrl-C, Ctrl-D, or `no` at a prompt that pages through a long proposal stops the
 
 After each answer the command prints what it decided. A proposal that changed or ended after its terms were shown is skipped with a line that says so, and so is one that policy or an emergency stop does not allow.
 
-The command stops, says how many it decided, decides nothing more, and exits `2` when the daemon no longer accepts your login session part way through, when the daemon refuses a decision challenge, which can mean that your session ended, when the daemon says the decision material changed although the proposal it read again had not changed, which means this command and the daemon disagree on that material, when you stop it, when the daemon has not confirmed its clock, when the terminal input cannot be read, or when the terms no longer fit the terminal.
+When the daemon no longer accepts your login session part way through, the command stops, says how many it decided, decides nothing more, and exits `2`. It stops the same way when the daemon refuses a decision challenge, which can mean that your session ended.
+
+It also stops in these cases:
+
+- The daemon says the decision material changed although the proposal it read again had not changed, which means this command and the daemon disagree on that material.
+- You stop it.
+- The daemon has not confirmed its clock.
+- The terminal input cannot be read.
+- The terms no longer fit the terminal.
 
 Two of those stops name a challenge limit. One line says that the daemon already holds eight decision challenges open for you. A different line says that the daemon holds every challenge it has room for across everyone who decides there, and began none for the next proposal. Open challenges expire within two minutes, and a decision the daemon refuses spends the challenge it verified instead of holding it open. A request that does not prove it holds its challenge spends nothing, and that challenge stays open until it expires. While the daemon has not confirmed its clock it keeps no sessions or challenges at all.
 
-When it finishes, or stops for one of these reasons, it prints a JSON summary of what it decided and skipped. A malformed daemon answer or a failed request also stops it with a line that says how many it decided, but without that summary. When the malformed answer is to a decision it sent, the line says that decision's outcome is unknown and names `stendar actions show` for it.
+When it finishes, or stops for one of the reasons above, it prints a JSON summary of what it decided and skipped. A malformed daemon answer or a failed request also stops it with a line that says how many it decided, but without that summary. When the malformed answer is to a decision it sent, the line says that decision's outcome is unknown and names `stendar actions show` for it.
 
 `proposals review` runs only at a terminal. Unless standard input and standard error are both a terminal, it prints `proposals-review-declined`, exits `2`, and decides nothing. It refuses `--automation` and `--secret-fd`. One run reads up to ten pages of waiting proposals, newest first, and walks those oldest first. When more wait, it says so, and you run it again for the rest. The oldest of them wait until a later run reaches them.
 
 ## Approve on a card in your agent's app
 
-A trade inside a standing authorization runs without asking you. A trade outside one waits for you, and Stendar can ask you on an approval card in the agent's app, such as Claude Code or Cursor. The card shows Stendar's terms for the trade: what it buys or sells, each order line, what it debits, the fee, and when the request expires. Choose Approve or Reject. Your answer decides that one action, as `stendar proposals decide` would, and the audit chain records it with the name and version the app reported.
+When a proposal needs your decision, Stendar can ask you on an approval card in the agent's app, such as Claude Code or Cursor. The card shows what the order buys or sells, each order line, what it debits, the fee, and when the request expires. Choose **Approve** or **Reject**. Your answer decides that one action. The audit log records it with the name and version the app reported.
 
 Stendar shows a card only when both of these hold:
 
 - The agent's credential holds the `actions:approve-on-card` scope. `stendar mcp setup` grants it by default, except to a client that you say no person watches on a [system service](/guides/mcp/#on-a-system-service).
-- The app declared, when it connected, that it shows MCP elicitation forms or MCP Apps. Claude Desktop shows Stendar's card as an MCP App. The [MCP guide](/guides/mcp/#approve-on-a-card) lists which card each app gets.
+- The app declared, when it connected, that it shows MCP elicitation forms or MCP Apps. Claude Desktop shows Stendar's card as an MCP App. [Connect an AI client](/guides/mcp/#approve-on-a-card) lists which card each app gets.
 
-Otherwise the agent's result names `stendar proposals decide <action-id>` or your messaging channel, as before. Declining or dismissing the card decides nothing, and the action keeps waiting for you. The CLI and Telegram keep working for every proposal.
+Otherwise the agent's result names `stendar proposals decide <action-id>` or your messaging channel, as before. Declining or dismissing the card decides nothing, and the action keeps waiting for you. You can decide a waiting proposal in the CLI. Telegram decisions follow the mode and cap you configured.
 
 ```bash
 stendar approval-settings card-cap show
@@ -136,17 +161,25 @@ You choose every limit. The request file must name the per-action notional, the 
 
 Before the request is created, and again when you accept one with `stendar requests decide <id> --accept`, the CLI lists every limit and the expiry with its exact end date, time, and zone. It reminds you that any agent with a shell on this OS account can use the grant.
 
+Stendar guards against an accidental duplicate of one document: while an active standing authorization has a byte-identical document, it refuses a second one. The request keeps its expiry as a UTC time to the millisecond, so an expiry written in another zone or without milliseconds is the same expiry, and digits past the millisecond are dropped.
+
+The guard is not a ceiling on how many standing authorizations you may hold. Documents that differ in any way, a different expiry millisecond included, are different grants, and each one you accept stays active alongside the others.
+
+When an active, unexpired grant already has the document of the request, `requests decide --accept` shows no terms, names that grant, exits `2` with `requests-decide-declined` and the grant's ID in `sameTermsActive`, and leaves the request pending for you to reject. The daemon refuses that acceptance as `action_stale` too. When other pending requests have the same document, the command names each of them above the prompt. Once you accept one of them, Stendar refuses the others while its grant stays active. A revoked or expired grant does not count. The commands name only the pending requests you can open, which are the ones you made and the ones assigned to you. A pending request that an earlier Stendar build created is not named, but accepting it is still refused while a grant with its document is active.
+
+`stendar standing-authorizations request` reads which grants and requests already have the document before it creates anything. That read writes nothing. When an active grant already has the document, the command creates no request, names that grant, and exits `2` with `same-terms-grant-active` and the grant's ID in `sameTermsActive`. When only other pending requests have it, the command names each of them above the prompt, then creates the request and accepts it. A grant that becomes active between that read and the acceptance still stops the acceptance: the command then withdraws the request it created, names that grant, and exits `2` with `requests-decide-declined`. When the withdrawal does not take, it prints the `stendar requests decide` command that rejects the request it created.
+
 Names and IDs from the request, such as account and instrument IDs, appear in quotes, one per labelled row, with every character outside printable ASCII escaped. Each of those rows fits in 80 columns, so a value too long for its row is shortened to its start, `...`, and its end. A long list shows eight values and a count of the rest. Next to the prompt come a summary row for each list, such as `Accounts: 3 listed above`. After them come the sides, postures, limits, expiry, effect, subject, and workspace. So names and IDs in a request an agent wrote cannot add lines or hide them, and cannot push those terms off the screen.
 
 With long lists, scroll up to read the accounts, instruments, and bindings. `stendar requests show <id>` prints the full request as JSON, with every value in full, including those after the eighth in a list and those shortened on screen.
 
-At a terminal, each unbounded limit needs its own typed phrase unless you pass its `--confirm-no-*` flag. The command then asks for `yes`. The rows after the lists, each typed phrase, and the `yes` prompt must fit on one screen together. When they do not, or a resize before you answer leaves them unable to fit, the command says that the terminal is too small, exits `2`, and creates or accepts nothing. Only what you type after each prompt appears counts.
+At a terminal, each unbounded limit needs its own typed phrase unless you pass its `--confirm-no-*` flag. The command then asks for `yes`. The rows after the lists, each typed phrase, and the `yes` prompt must fit on one screen together. When they do not, the command says that the terminal is too small, exits `2`, and creates or accepts nothing. The [terminal prompt rules](/guides/cli/#answer-a-prompt-at-the-terminal) apply to each prompt.
 
 These commands show no terms in the following cases:
 
 - `stendar requests decide <id> --accept` needs a terminal for a standing authorization, because the agent may have written the request itself. Without one, the command shows no terms, says that a person must accept it at a terminal, exits `2` with `requests-decide-declined`, and leaves the request undecided, even when you pass `--confirm-no-*` flags. Stderr must be on the terminal too. When it is piped or redirected, the command shows no terms, says that the terms are shown only on a terminal, exits `2`, and leaves the request undecided.
 - `stendar standing-authorizations request` at a terminal also needs stderr on the terminal. When it is piped or redirected, the command shows no terms, says that the terms are shown only on a terminal, exits `2`, and creates no request.
-- When typed input keeps arriving for a full second, with no pause of 50 milliseconds, before the terms or the prompt appear, both commands show neither, say that typed input kept arriving, print `command-failed` with `STANDING_AUTHORIZATION_DECLINED`, and exit `2`. `requests decide` leaves the request undecided, and `standing-authorizations request` creates no request.
+- When typed input keeps arriving before the terms or the prompt appear, both commands print `command-failed` with `STANDING_AUTHORIZATION_DECLINED` and exit `2`. `requests decide` leaves the request undecided, and `standing-authorizations request` creates no request.
 
 When you create the request without a terminal, the CLI refuses an unbounded limit unless you pass its `--confirm-no-*` flag. An agent with a shell can pass that flag too.
 
@@ -161,7 +194,7 @@ stendar policy request --file policy.json
 stendar policy request --file policy.json --expected-revision 2
 ```
 
-After enrollment, policy requires approval for every financial proposal unless a standing authorization covers it.
+After enrollment, the default policy requires approval for every financial proposal. A matching standing authorization can supply that approval.
 
 A policy has three rule kinds: `effect_rule`, `rolling_budget`, and `velocity`. When rules disagree, `deny` wins over `approval_required`, and `approval_required` wins over `allow`. A standing authorization never overrides `deny`.
 
@@ -179,11 +212,22 @@ stendar emergency self-stop --principal-kind agent --principal-id <principal-id>
 
 The first human holds no emergency authority after enrollment. Obtain it with `stendar emergency authority`.
 
-When another human asks for emergency authority and the request comes to you, `stendar requests decide <id> --accept` shows the capability, the scope, and the human the grant goes to, then asks you to type `yes`. It shows every ID in full, never shortened. When the terminal is too small to show these terms with the prompt on one screen, it says so, exits `2` with `requests-decide-declined`, and leaves the request undecided. It does the same, and does not accept your `yes`, when the terminal is resized before you answer so that these terms no longer fit. It needs stdin and stderr on a terminal. Without them it shows no terms, exits `2` with `requests-decide-declined`, and leaves the request undecided. When typed input keeps arriving for a full second, with no pause of 50 milliseconds, before the terms or the prompt appear, it shows neither, says that typed input kept arriving, exits `2` with `requests-decide-declined`, and leaves the request undecided.
+When another human asks for emergency authority and the request comes to you, `stendar requests decide <id> --accept` shows the capability, the scope, and the human the grant goes to, then asks you to type `yes`. It shows every ID in full, never shortened. The [terminal prompt rules](/guides/cli/#answer-a-prompt-at-the-terminal) apply. The command exits `2` with `requests-decide-declined` and leaves the request undecided in these cases:
+
+- The terminal is too small to show these terms with the prompt on one screen. The command says so.
+- The terminal is resized before you answer so that these terms no longer fit. The command says so and does not accept your `yes`.
+- Stdin or stderr is not on a terminal. The command shows no terms.
+- Typed input keeps arriving before the terms or the prompt appear.
+
+A human holds at most one active emergency grant for each capability and scope. When the human the request names already holds one with the same capability and scope, `requests decide --accept` shows no terms, names that grant, exits `2` with `requests-decide-declined` and the grant's ID in `sameTermsActive`, and leaves the request pending for you to reject. The daemon refuses that acceptance as `action_stale` too. Other pending requests from that human for the same capability and scope appear above the prompt.
+
+`stendar emergency authority` reads which grants the human already holds before it creates anything. That read writes nothing. When the human already holds an active grant with the capability and scope asked for, the command creates no request, names that grant, and exits `2` with `same-terms-grant-active` and the grant's ID in `sameTermsActive`. Other pending requests with the same capability and scope appear on stderr before it creates the request. A grant that becomes active between that read and the acceptance still stops the acceptance: the command then withdraws the request it created, names that grant, and exits `2` with `requests-decide-declined`. When the withdrawal does not take, it prints the `stendar requests decide` command that rejects the request it created.
 
 A stop applies to one scope: self, workspace, connector, or global. `--scope` takes `global`, `workspace:<id>`, `connector:<bindingId>`, or `self:<agent|automation>:<principalId>`.
 
 A stop cancels in-scope work that has no submission attempt. It also durably denies new proposals in its scope. Resume runs no work and revives nothing the stop cancelled.
+
+A resume repeated with the same idempotency key returns the same resume while its scope stays resumed. Once the scope is stopped again, that key is refused as reused and the scope stays stopped, so a late retry never lifts a stop it did not see. Resume again with a new key. A stop repeated with its key after a resume stops the scope again.
 
 Every agent can stop itself by default. An agent can never resume.
 

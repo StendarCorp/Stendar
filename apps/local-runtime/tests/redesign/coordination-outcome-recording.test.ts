@@ -191,7 +191,10 @@ const createGrant = async (harness: FinancialHarness, amount: string, requestDig
             subject: { principalKind: 'agent', principalId: 'agent-1' },
             workspaceId: 'default',
             effectType: 'exchange',
-            accounts: { kind: 'list', values: ['venue-account-1'] },
+            accounts: {
+              kind: 'list',
+              values: ['venue-account-1', `venue-account-grant-${requestDigit}`],
+            },
             instruments: { kind: 'list', values: ['VTK-USD'] },
             sides: { kind: 'any' },
             executionPostures: { kind: 'list', values: [posture] },

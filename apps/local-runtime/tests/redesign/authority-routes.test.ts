@@ -152,6 +152,9 @@ const withAuthority = async <A>(
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('authority-test-epoch')),
     monotonicNow: () => Effect.succeed(wallClockMilliseconds),
     wallClockNow: () => Effect.succeed(wallClockMilliseconds),
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () =>
       Effect.succeed({
         wallClockMilliseconds,
@@ -160,7 +163,6 @@ const withAuthority = async <A>(
         status: 'trusted',
         lastTrustedWallClockMilliseconds: wallClockMilliseconds,
       }),
-    writeCheckpoint: () => Effect.void,
   };
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) =>

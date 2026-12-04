@@ -421,6 +421,11 @@ const passingStanding: StandingAuthorizationObservation = {
     ],
     grantsAfter: [g1Exhausted],
   },
+  twin: {
+    requestKind: 'same-terms-grant-active',
+    sameTermsActive: [g1],
+    grantsAfter: [g1Exhausted],
+  },
   revocation: {
     g2Id: g2,
     grantsBefore: [g1Exhausted, grant({ id: g2, status: 'active', notional: '10', count: 2 })],
@@ -449,6 +454,7 @@ const standingInvariantIds = [
   'standing-grant-visible',
   'standing-covered-without-interrupt',
   'standing-exactly-one-under-grant',
+  'standing-twin-refused-while-active',
   'standing-revocation-routes-to-human',
   'standing-venue-record',
   'standing-audit-final-chain',
@@ -503,6 +509,26 @@ const failingStanding: readonly {
     detail: 'reservation',
   },
   {
+    id: 'standing-twin-refused-while-active',
+    observation: {
+      ...passingStanding,
+      twin: {
+        requestKind: 'standing-authorization-created',
+        sameTermsActive: undefined,
+        grantsAfter: [g1Exhausted, grant({ id: g2, status: 'active', notional: '10', count: 2 })],
+      },
+    },
+    detail: 'standing-authorization-created',
+  },
+  {
+    id: 'standing-twin-refused-while-active',
+    observation: {
+      ...passingStanding,
+      twin: { ...passingStanding.twin, sameTermsActive: [g2] },
+    },
+    detail: 'expected exactly G1',
+  },
+  {
     id: 'standing-revocation-routes-to-human',
     observation: {
       ...passingStanding,
@@ -541,7 +567,7 @@ const failingStanding: readonly {
 ];
 
 describe('standing authorization invariants', () => {
-  it('passes all seven invariants, in declaration order, for the worked covered, concurrent, and revoked flow with the waiting action listed first', () => {
+  it('passes all eight invariants, in declaration order, for the worked covered, concurrent, refused twin, and revoked flow with the waiting action listed first', () => {
     expect(standingAuthorizationInvariants(passingStanding)).toEqual(
       standingInvariantIds.map((id) => ({ id, status: 'passed' })),
     );

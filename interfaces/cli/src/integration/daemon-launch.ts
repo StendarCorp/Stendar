@@ -72,6 +72,8 @@ export const unlockPassphraseRejectedMessage = 'unlock passphrase rejected';
 
 const daemonExited = (reason: DaemonExitReason): string =>
   `The daemon exited before it became reachable: ${reason}.`;
+export const blockedMigrationStep =
+  'This build cannot open the stored state. If a newer build last ran this state, install that build again. If a build from before the beta wrote it, start over with the steps under "Start over on the same version" on the Installation page. Otherwise keep the state directory as it is and send this report to support.';
 
 const startFailureMessages = {
   unlock_passphrase_rejected: unlockPassphraseRejectedMessage,
@@ -79,7 +81,7 @@ const startFailureMessages = {
   custody_unavailable: daemonExited('custody_unavailable'),
   installation_occupied: daemonExited('installation_occupied'),
   legacy_state_layout: daemonExited('legacy_state_layout'),
-  migration_blocked: daemonExited('migration_blocked'),
+  migration_blocked: `${daemonExited('migration_blocked')} ${blockedMigrationStep}`,
   lineage_mismatch: daemonExited('lineage_mismatch'),
   untyped: daemonExited('untyped'),
   release_files_missing: 'The daemon release files are missing.',
@@ -139,6 +141,8 @@ type DaemonExitReason = DaemonStartupFailureReason | 'untyped';
 export type StartFailedReason = Exclude<StartFailureReason, 'directory_refused'>;
 
 export class ReleaseFilesMissing extends Error {
+  override readonly name = 'ReleaseFilesMissing';
+
   constructor(options: ErrorOptions) {
     super('the local-runtime package is not installed beside the CLI', options);
   }
@@ -434,12 +438,16 @@ const failedToStart = (reason: RecordedStartFailureReason): FailedToStart => ({
 });
 
 class DaemonRunRecordUnwritable extends Error {
+  override readonly name = 'DaemonRunRecordUnwritable';
+
   constructor(options: ErrorOptions) {
     super('daemon run record could not be written', options);
   }
 }
 
 class CustodyRecordUnwritable extends Error {
+  override readonly name = 'CustodyRecordUnwritable';
+
   constructor(options: ErrorOptions) {
     super('setup could not record the custody mode', options);
   }
@@ -456,6 +464,8 @@ export const errnoSuffix = (cause: unknown): string => {
 };
 
 class StateDirectoryUncreatable extends Error {
+  override readonly name = 'StateDirectoryUncreatable';
+
   constructor(options: { readonly cause: unknown }) {
     super(
       `setup could not create the daemon state directory${errnoSuffix(options.cause)}`,

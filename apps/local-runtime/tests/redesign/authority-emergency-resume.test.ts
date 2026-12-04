@@ -23,6 +23,7 @@ import {
   type AuthorityPersistenceAccess,
 } from '@stendar/control/authority/assembly';
 import {
+  CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
@@ -91,6 +92,7 @@ import {
 import { m3AcceptanceAppliers } from '../../src/exchange-lifecycle/assembly.js';
 import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
+import { noActiveGrants } from './control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -177,6 +179,9 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('authority-emergency-resume-epoch')),
     monotonicNow: () => Effect.succeed(start),
     wallClockNow: () => Effect.succeed(start),
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () =>
       Effect.succeed({
         wallClockMilliseconds: start,
@@ -185,7 +190,6 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
         status: 'trusted',
         lastTrustedWallClockMilliseconds: start,
       }),
-    writeCheckpoint: () => Effect.void,
   };
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) =>
@@ -221,6 +225,7 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
               ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
               ...AUDIT_PERSISTENCE_DEFINITIONS,
               ...CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
+              ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
               ...EMERGENCY_PERSISTENCE_DEFINITIONS,
               ...LIFECYCLE_PERSISTENCE_DEFINITIONS,
               ...ACTIONS_PERSISTENCE_DEFINITIONS,
@@ -365,6 +370,7 @@ const createRequest = async (
   },
 ): Promise<ControlChangeRequestV2> => {
   const ownerInput = {
+    activeGrants: noActiveGrants,
     resource: harness.resource,
     access: harness.access,
     clock: ownerClock,
@@ -388,6 +394,7 @@ const createRequest = async (
 
 const accept = async (harness: Harness, request: ControlChangeRequestV2) => {
   const decisions = createDecisionOwner({
+    activeGrants: noActiveGrants,
     resource: harness.resource,
     sessions: harness.sessions,
     access: harness.access,
@@ -990,6 +997,81 @@ describe('authority emergency resume', () => {
         }),
       ).toStrictEqual({ kind: 'idempotency_conflict' });
       expect(await tableContents(harness)).toStrictEqual(before);
+    });
+  });
+
+  it('returns idempotency_conflict for a resume key repeated after a later stop of its scope, keeping that stop in force and writing nothing', async () => {
+    await withDatabase(async (harness) => {
+      const stopGrant = await acceptEmergencyAuthority(harness, 'idem-stop', 'stop', globalScope);
+      await acceptEmergencyAuthority(harness, 'idem-resume', 'resume', globalScope);
+      const stopAgain = (idempotencyKey: string) =>
+        stop(harness, {
+          actor: human,
+          scope: connectorA,
+          authority: { kind: 'emergency_grant', grantId: stopGrant.id },
+          idempotencyKey,
+        });
+      await stopAgain('idem-stop-a1');
+      const first = await resume(harness, {
+        principal: human,
+        scope: connectorA,
+        idempotencyKey: 'idem-resume-a',
+      });
+      expect(first.kind).toBe('resumed');
+      const restriction = await stopAgain('idem-stop-a2');
+      const before = await tableContents(harness);
+
+      expect(
+        await resume(harness, {
+          principal: human,
+          scope: connectorA,
+          idempotencyKey: 'idem-resume-a',
+        }),
+      ).toStrictEqual({ kind: 'idempotency_conflict' });
+      expect(await tableContents(harness)).toStrictEqual(before);
+      expect(await activeRestrictions(harness)).toStrictEqual([restriction]);
+    });
+  });
+
+  it('returns resumed for a resume key repeated after a later stop that another key already lifted, leaving the scope resumed and writing nothing', async () => {
+    await withDatabase(async (harness) => {
+      const stopGrant = await acceptEmergencyAuthority(harness, 'idem-stop', 'stop', globalScope);
+      await acceptEmergencyAuthority(harness, 'idem-resume', 'resume', globalScope);
+      const stopAgain = (idempotencyKey: string) =>
+        stop(harness, {
+          actor: human,
+          scope: connectorA,
+          authority: { kind: 'emergency_grant', grantId: stopGrant.id },
+          idempotencyKey,
+        });
+      await stopAgain('idem-stop-a1');
+      const first = await resume(harness, {
+        principal: human,
+        scope: connectorA,
+        idempotencyKey: 'idem-resume-a',
+      });
+      expect(first.kind).toBe('resumed');
+      await stopAgain('idem-stop-a2');
+      expect(
+        (
+          await resume(harness, {
+            principal: human,
+            scope: connectorA,
+            idempotencyKey: 'idem-resume-b',
+          })
+        ).kind,
+      ).toBe('resumed');
+      const before = await tableContents(harness);
+
+      expect(
+        await resume(harness, {
+          principal: human,
+          scope: connectorA,
+          idempotencyKey: 'idem-resume-a',
+        }),
+      ).toStrictEqual(first);
+      expect(await tableContents(harness)).toStrictEqual(before);
+      expect(await activeRestrictions(harness)).toStrictEqual([]);
     });
   });
 

@@ -1,4 +1,5 @@
 import {
+  NO_OFF_HOST_APPROVAL_ROUTE_NOTICE,
   offHostApprovalRouteExists,
   type ApprovalRouteChannel,
   type ApprovalRouteCredential,
@@ -16,7 +17,7 @@ const rows: readonly DoctorCauseRow[] = [
     cause: 'no_off_host_approval_route',
     needsAction: true,
     step: {
-      text: 'No off-host approval route: a proposal outside your standing authorizations waits until it expires. Set up a client a person watches with `sudo stendar mcp setup <client> --for-user <agent-user> --watched --ssh <agent-user>@<host>`, connect Telegram with `stendar messaging telegram connect` and allow approvals there with `stendar messaging telegram decisions --mode approve-and-reject --cap <usd>`, or pair a phone with `stendar relay pair`, register a passkey on it, and allow approvals with `stendar relay devices decisions <channelId> --mode approve-and-reject --cap <usd>`.',
+      text: NO_OFF_HOST_APPROVAL_ROUTE_NOTICE,
       secret: true,
       reverses: false,
     },

@@ -195,7 +195,7 @@ export const registerProposalsCommands = (
         (automationRequested(options) || fd !== undefined)
       ) {
         throw new Error(
-          '--approve reads the login passphrase and the approval at a terminal, so it cannot run with --automation or --secret-fd.',
+          '--approve reads the login passphrase and the approval at a terminal, so it refuses a passphrase from --secret-fd or a pipe.',
         );
       }
       return {

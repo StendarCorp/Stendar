@@ -100,6 +100,8 @@ export const notChecks = {
     'Format workspace': 'verify:change checks the format of the whole merged tree in its own step',
     'Typecheck affected packages': 'verify:change typechecks the merged tree in its own step',
     'Lint type-aware affected packages': 'verify:change runs the type-aware lint in its own step',
+    'Check the generated daemon log error names':
+      'verify:change runs the generated daemon log error names check in its own step',
     'Check the job stayed inside its time budget': setup,
   },
   'pull-request-model': {
@@ -259,6 +261,14 @@ const cleanCheckout = (cwd: string): Checkout => {
 const comparedCommits = new Map<unknown, Commit>([
   ['${{ github.event.pull_request.base.sha }}', 'base'],
   ['${{ github.event.pull_request.head.sha }}', 'head'],
+  [
+    "${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.pull_request.base.sha }}",
+    'base',
+  ],
+  [
+    "${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || github.event.pull_request.head.sha }}",
+    'head',
+  ],
 ]);
 
 const unreproducible = ['if', 'working-directory', 'continue-on-error', 'uses'];

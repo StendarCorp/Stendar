@@ -1,0 +1,18 @@
+{
+  "extends": "@stendar/typescript-config/base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": [
+    "new-error-tag.ts",
+    "inferred-sweep.ts",
+    "recovery-sweep.ts",
+    "unlisted-sweep.ts",
+    "open-annotation-schema.ts",
+    "branded-annotation-schema.ts",
+    "hand-built-annotation.ts",
+    "held-error-annotation.ts",
+    "recovery-error-annotation.ts"
+  ]
+}

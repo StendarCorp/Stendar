@@ -677,7 +677,7 @@ describe('exchange.plan handler with version 2 input', () => {
       blocker: {
         code: 'ORDER_TYPE_PAUSED',
         message:
-          'live limit orders are paused in the alpha; plan a market order with --worst-price instead',
+          'live limit orders are paused in the beta. Plan a market order with --worst-price instead',
       },
     });
     expect(events).toEqual([]);

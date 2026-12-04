@@ -4,6 +4,8 @@ import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { CREDENTIAL_SECRET_PREFIX } from '@stendar/control/contracts';
+import { AGENT_REMOTE_TOKEN_PATTERN, AGENT_REMOTE_TOKEN_PREFIX } from '@stendar/control/lifecycle';
 import { z } from 'zod';
 
 import { delay } from '../bounded-io.js';
@@ -13,7 +15,6 @@ import { failed, localRuntimeBindings, verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 
 const remoteName = 'grok-bot';
-const tokenLine = /^stendar_mcp_[A-Za-z0-9_-]{43}$/u;
 const listening = /listening on http:\/\/127\.0\.0\.1:(\d{1,5})\/mcp/u;
 const startupBudgetMs = 15_000;
 const stopGraceMs = 2_000;
@@ -85,7 +86,7 @@ export interface McpRemoteObservation {
 }
 
 export const printedTokens = (stdout: string): readonly string[] =>
-  stdout.split('\n').filter((line) => tokenLine.test(line));
+  stdout.split('\n').filter((line) => AGENT_REMOTE_TOKEN_PATTERN.test(line));
 
 const digest = (token: string): string => createHash('sha256').update(token, 'utf8').digest('hex');
 
@@ -98,7 +99,8 @@ const tokenFileFailures = (observed: McpRemoteObservation): string[] => {
   }
   const tokens = printedTokens(observed.add.stdout);
   if (tokens.length !== 1) failures.push(`add showed ${String(tokens.length)} tokens, not 1`);
-  if (observed.add.stderr.includes('stendar_mcp_')) failures.push('add wrote a token to stderr');
+  if (observed.add.stderr.includes(AGENT_REMOTE_TOKEN_PREFIX))
+    failures.push('add wrote a token to stderr');
   const file = observed.tokenFile;
   if (file.kind === 'absent') return [...failures, 'add wrote no token file'];
   if (!file.regularFile) failures.push('the token path is not a regular file');
@@ -110,7 +112,8 @@ const tokenFileFailures = (observed: McpRemoteObservation): string[] => {
       `the agent-credentials directory mode is ${(file.directoryMode & 0o777).toString(8)}, not 700`,
     );
   }
-  if (file.contents.includes('stendar_mcp_')) failures.push('the token file holds the token');
+  if (file.contents.includes(AGENT_REMOTE_TOKEN_PREFIX))
+    failures.push('the token file holds the token');
   let parsed: unknown;
   try {
     parsed = JSON.parse(file.contents);
@@ -168,7 +171,8 @@ const revokeFailures = (observed: McpRemoteObservation): string[] => {
   }
   if (observed.afterRevoke.tokenFilePresent) failures.push('revoke left the token file');
   if (observed.afterRevoke.credentialFilePresent) failures.push('revoke left the credential file');
-  if (observed.serverLog.includes('stendar_mcp_')) failures.push('the server logged a token');
+  if (observed.serverLog.includes(AGENT_REMOTE_TOKEN_PREFIX))
+    failures.push('the server logged a token');
   return failures;
 };
 
@@ -190,7 +194,7 @@ const serviceFailures = (observed: McpRemoteObservation): string[] => {
   if (!unit.includes('Environment=STENDAR_LOCAL_RUNTIME_CONFIG_DIR=')) {
     failures.push("the unit does not pass the run's config directory");
   }
-  if (unit.includes('stendar_mcp_') || unit.includes('stendar_credential_')) {
+  if (unit.includes(AGENT_REMOTE_TOKEN_PREFIX) || unit.includes(CREDENTIAL_SECRET_PREFIX)) {
     failures.push('the unit holds a secret');
   }
   if (!observed.add.stderr.includes('Stendar starts nothing itself.')) {
@@ -265,7 +269,7 @@ const withoutTokens = (run: CommandRun): CommandRun => ({
   status: run.status,
   stdout: run.stdout
     .split('\n')
-    .filter((line) => !tokenLine.test(line))
+    .filter((line) => !AGENT_REMOTE_TOKEN_PATTERN.test(line))
     .join('\n'),
   stderr: run.stderr,
 });

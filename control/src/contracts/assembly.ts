@@ -53,9 +53,10 @@ import {
   type OperationContract,
   type OperationDefinition,
 } from './operation-contract.js';
+import { annotateLog, DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION } from '../resources/log-annotations.js';
 import { defectOnRejection } from '../resources/rejection.js';
 
-export const DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION = 'stendar.disclosureDiagnostic';
+export { DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION } from '../resources/log-annotations.js';
 
 export type ReportedDisclosureDiagnostic =
   | { readonly kind: 'absent' }
@@ -76,6 +77,8 @@ export const disclosureDiagnosticLogger = (record: (diagnostic: DisclosureDiagno
     const reported = reportedDisclosureDiagnostic(fiber.getRef(References.CurrentLogAnnotations));
     if (reported.kind === 'diagnostic') record(reported.diagnostic);
   });
+
+const READ_SCOPE_SUFFIX = ':read';
 
 const REDACTED_DIAGNOSTIC_TEXT = '[redacted]';
 
@@ -186,6 +189,7 @@ type OperationRegistryRule =
   | 'owner-conflict'
   | 'presence-requires-human-audience'
   | 'read-must-be-immediate'
+  | 'read-scope-requires-read-effect'
   | 'secret-input-field-not-string'
   | 'secret-input-field-unknown'
   | 'single-reveal-contract-invalid'
@@ -432,6 +436,16 @@ const validateCombination = (contract: OperationContract): void => {
       contract.operationId,
       'read-must-be-immediate',
       'read operations must use immediate execution',
+    );
+  }
+  const readScope = contract.access.requiredScopes.find((scope) =>
+    scope.endsWith(READ_SCOPE_SUFFIX),
+  );
+  if (readScope !== undefined && contract.stateEffect.kind !== 'read') {
+    registryError(
+      contract.operationId,
+      'read-scope-requires-read-effect',
+      `only a read operation may require the read scope ${readScope}`,
     );
   }
   if (
@@ -1078,7 +1092,7 @@ export const makeOperationDispatcher = (input: {
             recorded,
             (diagnostic) =>
               Effect.logWarning('disclosure failed').pipe(
-                Effect.annotateLogs(DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION, diagnostic),
+                annotateLog({ [DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION]: diagnostic }),
               ),
             { discard: true },
           ),
