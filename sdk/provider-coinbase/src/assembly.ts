@@ -14,12 +14,14 @@ import { Data, Effect } from 'effect';
 import type { z } from 'zod';
 import {
   COINBASE_ACCOUNTS_PAGE_SIZE,
+  COINBASE_ACCOUNTS_MAXIMUM_PAGES,
   COINBASE_SNAPSHOT_MAXIMUM_ACCOUNTS,
   CoinbaseAccountsPageSchema,
   CoinbaseBatchCancelResponseSchema,
   CoinbaseCreateOrderResponseSchema,
   CoinbaseFillsPageSchema,
   CoinbaseHistoricalOrderSchema,
+  COINBASE_FILLS_MAXIMUM_PAGES,
   COINBASE_MAXIMUM_FILLS_PER_ORDER,
   CoinbaseOrderSearchPageSchema,
   COINBASE_ORDER_SEARCH_MAXIMUM_PAGES,
@@ -272,7 +274,7 @@ export const makeCoinbaseReadClient = (input: {
         const accounts: CoinbaseAccount[] = [];
         const listedAccountUuids = new Set<string>();
         let cursor: string | null = null;
-        do {
+        for (let pageCount = 0; pageCount < COINBASE_ACCOUNTS_MAXIMUM_PAGES; pageCount += 1) {
           const page: CoinbaseAccountsPage = yield* accountsPage(
             portfolioUuid,
             cursor,
@@ -288,8 +290,9 @@ export const makeCoinbaseReadClient = (input: {
             );
           }
           cursor = page.hasNext ? page.cursor : null;
-        } while (cursor !== null);
-        return recordReadClientListing({ rail, portfolioUuid, accounts });
+          if (cursor === null) return recordReadClientListing({ rail, portfolioUuid, accounts });
+        }
+        return yield* Effect.fail(new CoinbaseSnapshotTooLarge({ accountCount: accounts.length }));
       }),
     firstAccountsPage: ({ portfolioUuid }) =>
       requireCanonicalPortfolioUuid(portfolioUuid).pipe(
@@ -547,7 +550,7 @@ export const makeCoinbaseTradeClient = (input: {
         const fills: CoinbaseFill[] = [];
         const listedEntryIds = new Set<string>();
         let cursor: string | null = null;
-        do {
+        for (let pageCount = 0; pageCount < COINBASE_FILLS_MAXIMUM_PAGES; pageCount += 1) {
           const pageCursor = cursor;
           const request = yield* Effect.sync(() =>
             coinbaseFillsRequest({ orderId, cursor: pageCursor }),
@@ -573,9 +576,12 @@ export const makeCoinbaseTradeClient = (input: {
             return yield* Effect.fail(new CoinbaseFillsLimitExceeded({ fillCount: fills.length }));
           }
           cursor = page.cursor;
-        } while (cursor !== null);
-        const listed: ReadonlyArray<CoinbaseFill> = fills;
-        return listed;
+          if (cursor === null) {
+            const listed: ReadonlyArray<CoinbaseFill> = fills;
+            return listed;
+          }
+        }
+        return yield* Effect.fail(new CoinbaseFillsLimitExceeded({ fillCount: fills.length }));
       }),
     batchCancel: (orderIds) =>
       Effect.sync(() => coinbaseBatchCancelRequest(orderIds)).pipe(

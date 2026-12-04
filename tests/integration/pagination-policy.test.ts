@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { lintWorkspaceFixture } from '../workspace-fixture.js';
 
 const rule = 'pagination-policy(counted-cursor-pages)';
+const recursionRule = 'pagination-policy(counted-cursor-recursion)';
 
 function lintCursorLoop(body: readonly string[]) {
   return lintWorkspaceFixture({
@@ -10,6 +11,9 @@ function lintCursorLoop(body: readonly string[]) {
       'module.ts': [
         'interface Page {',
         '  readonly nextCursor: string | null;',
+        '  readonly nextToken: string | null;',
+        '  readonly after: string | null;',
+        '  readonly next: string | null;',
         '}',
         'declare const page: (cursor: string | undefined) => Promise<Page>;',
         'export const find = async (): Promise<string> => {',
@@ -58,6 +62,77 @@ const uncounted = [
       '}',
     ],
   ],
+  [
+    'a for loop whose test reads the cursor it carries',
+    [
+      'let cursor: string | undefined = undefined;',
+      'for (; cursor !== "end"; ) {',
+      '  const read = await page(cursor);',
+      '  if (read.nextCursor === null) return "missing";',
+      '  cursor = read.nextCursor;',
+      '}',
+      'return "malformed";',
+    ],
+  ],
+  [
+    'a for loop whose test reads a flag the pages set',
+    [
+      'let cursor: string | undefined;',
+      'let done = false;',
+      'for (; !done; ) {',
+      '  const read = await page(cursor);',
+      '  if (read.nextCursor === null) done = true;',
+      '  else cursor = read.nextCursor;',
+      '}',
+      'return "missing";',
+    ],
+  ],
+  [
+    'an endless outer loop whose counted inner loop reads the cursor',
+    [
+      'let cursor: string | undefined;',
+      'while (true) {',
+      '  for (let attempt = 0; attempt < 3; attempt += 1) {',
+      '    const read = await page(cursor);',
+      '    if (read.nextCursor === null) return "missing";',
+      '    cursor = read.nextCursor;',
+      '  }',
+      '}',
+    ],
+  ],
+  [
+    'a loop that carries a page token',
+    [
+      'let pageToken: string | undefined;',
+      'while (true) {',
+      '  const read = await page(pageToken);',
+      '  if (read.nextToken === null) return "missing";',
+      '  pageToken = read.nextToken;',
+      '}',
+    ],
+  ],
+  [
+    'a loop that carries an after marker',
+    [
+      'let after: string | undefined;',
+      'while (true) {',
+      '  const read = await page(after);',
+      '  if (read.after === null) return "missing";',
+      '  after = read.after;',
+      '}',
+    ],
+  ],
+  [
+    'a loop that carries the next marker on a record it keeps',
+    [
+      'const asking = { next: undefined as string | undefined };',
+      'while (true) {',
+      '  const read = await page(asking.next);',
+      '  if (read.next === null) return "missing";',
+      '  asking.next = read.next;',
+      '}',
+    ],
+  ],
 ] as const;
 
 describe('integration: a cursor loop in the command line interface counts its pages', () => {
@@ -81,6 +156,33 @@ describe('integration: a cursor loop in the command line interface counts its pa
     expect(result.status, result.output).toBe(0);
   });
 
+  it('accepts a while loop whose test reads a page count its body raises', () => {
+    const result = lintCursorLoop([
+      'let cursor: string | undefined;',
+      'let visited = 0;',
+      'while (visited < 10) {',
+      '  visited += 1;',
+      '  const read = await page(cursor);',
+      '  if (read.nextCursor === null) return "missing";',
+      '  cursor = read.nextCursor;',
+      '}',
+      'return "malformed";',
+    ]);
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('accepts a loop that reads one page and carries no cursor out of it', () => {
+    const result = lintCursorLoop([
+      'while (true) {',
+      '  const cursor = undefined;',
+      '  const read = await page(cursor);',
+      '  if (read.nextCursor === null) return "missing";',
+      '  return read.nextCursor;',
+      '}',
+    ]);
+    expect(result.status, result.output).toBe(0);
+  });
+
   it('accepts a loop over a listing that names a cursor option', () => {
     const result = lintWorkspaceFixture({
       parent: 'interfaces/cli/src/integration',
@@ -96,6 +198,49 @@ describe('integration: a cursor loop in the command line interface counts its pa
         ].join('\n'),
       },
     });
+    expect(result.status, result.output).toBe(0);
+  });
+});
+
+function lintRecursivePager(body: readonly string[]) {
+  return lintWorkspaceFixture({
+    parent: 'interfaces/cli/src/integration',
+    files: {
+      'module.ts': [
+        'interface Page {',
+        '  readonly nextCursor: string | null;',
+        '}',
+        'declare const page: (cursor: string | undefined) => Promise<Page>;',
+        ...body,
+        '',
+      ].join('\n'),
+    },
+  });
+}
+
+describe('integration: a recursive pager in the command line interface counts its pages', () => {
+  it('rejects a pager that calls itself with the cursor of the page it read', () => {
+    const result = lintRecursivePager([
+      'export const find = async (cursor?: string): Promise<string> => {',
+      '  const read = await page(cursor);',
+      '  if (read.nextCursor === null) return "missing";',
+      '  return find(read.nextCursor);',
+      '};',
+    ]);
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain(recursionRule);
+    expect(result.output).toContain('Carry a page number into each call');
+  });
+
+  it('accepts a recursive pager that carries a page number into each call', () => {
+    const result = lintRecursivePager([
+      'export const find = async (visited: number, cursor?: string): Promise<string> => {',
+      '  if (visited >= 10) return "malformed";',
+      '  const read = await page(cursor);',
+      '  if (read.nextCursor === null) return "missing";',
+      '  return find(visited + 1, read.nextCursor);',
+      '};',
+    ]);
     expect(result.status, result.output).toBe(0);
   });
 });

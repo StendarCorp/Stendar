@@ -552,23 +552,29 @@ export const waitForTrustedClock = async (
   }
 };
 
+const auditReadPageLimit = 50;
+const auditReadMaximumPages = 40;
+
 export const auditEventTypes = async (context: ScenarioContext): Promise<string[]> => {
   const eventTypes: string[] = [];
   let cursor: string | null = null;
-  do {
+  for (let pageCount = 0; pageCount < auditReadMaximumPages; pageCount += 1) {
     const { result, output } = await runHuman(context, [
       'audit',
       'read',
       '--limit',
-      '50',
+      String(auditReadPageLimit),
       ...(cursor === null ? [] : ['--cursor', cursor]),
     ]);
     if (result.status !== 0) throw new Error('audit read failed');
     const page = auditPageSchema.parse(output);
     eventTypes.push(...page.records.map((record) => record.eventType));
     cursor = page.nextCursor;
-  } while (cursor !== null);
-  return eventTypes;
+    if (cursor === null) return eventTypes;
+  }
+  throw new Error(
+    `audit read named a cursor on every one of ${auditReadMaximumPages} pages of ${auditReadPageLimit} records`,
+  );
 };
 
 export const auditVerified = async (context: ScenarioContext): Promise<boolean> => {

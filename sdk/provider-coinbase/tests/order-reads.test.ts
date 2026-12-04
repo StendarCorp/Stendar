@@ -831,6 +831,15 @@ describe('Coinbase trade client listFills', () => {
     expect(requests).toHaveLength(2);
   });
 
+  it('fails with CoinbaseFillsLimitExceeded when the tenth fills page still names another cursor, and requests no eleventh page', async () => {
+    const { client, requests } = tradeClientFor({
+      replies: Array.from({ length: 11 }, (_, page) => fillsPage([fill(page + 1)], `c${page + 1}`)),
+    });
+    const failure = await failureOf(client.listFills(FILL_ORDER_ID));
+    expect(failure).toMatchObject({ _tag: 'CoinbaseFillsLimitExceeded', fillCount: 10 });
+    expect(requests).toHaveLength(10);
+  });
+
   it.each([
     ['a fill of another order', [fill(1, { order_id: MARKET_ORDER_ID })]],
     ['an entry ID listed twice', [fill(1), fill(1, { trade_id: 'other-trade' })]],

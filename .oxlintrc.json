@@ -22,7 +22,11 @@
     { "name": "shell-command-policy", "specifier": "./scripts/lint/shell-command-policy.ts" },
     { "name": "temp-directory-policy", "specifier": "./scripts/lint/temp-directory-policy.ts" },
     { "name": "launch-policy", "specifier": "./scripts/lint/launch-policy.ts" },
-    { "name": "pagination-policy", "specifier": "./scripts/lint/pagination-policy.ts" }
+    { "name": "pagination-policy", "specifier": "./scripts/lint/pagination-policy.ts" },
+    {
+      "name": "decision-challenge-policy",
+      "specifier": "./scripts/lint/decision-challenge-policy.ts"
+    }
   ],
   "env": {
     "builtin": true,
@@ -659,7 +663,8 @@
     {
       "files": ["control/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
-        "stored-json/one-owner": "error"
+        "stored-json/one-owner": "error",
+        "decision-challenge-policy/settle-before-refusing": "error"
       }
     },
     {
@@ -671,8 +676,19 @@
     {
       "files": ["interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
-        "exit-policy/shared-exit-codes": "error",
-        "pagination-policy/counted-cursor-pages": "error"
+        "exit-policy/shared-exit-codes": "error"
+      }
+    },
+    {
+      "files": [
+        "interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "ai/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "sdk/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "tooling/verify-stendar/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"
+      ],
+      "rules": {
+        "pagination-policy/counted-cursor-pages": "error",
+        "pagination-policy/counted-cursor-recursion": "error"
       }
     },
     {

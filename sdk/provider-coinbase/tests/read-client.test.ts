@@ -852,6 +852,19 @@ describe('Coinbase read client account listing', () => {
     expect(requests).toHaveLength(5);
   });
 
+  it('fails with CoinbaseSnapshotTooLarge when the tenth accounts page still names another cursor, and requests no eleventh page', async () => {
+    const { client, requests } = clientFor({
+      replies: numberedPages(
+        Array.from({ length: 11 }, () => 1),
+        true,
+      ).map(ok),
+    });
+    expect(await failureOf(client.listAccounts({ portfolioUuid: PORTFOLIO_UUID }))).toEqual(
+      new CoinbaseSnapshotTooLarge({ accountCount: 10 }),
+    );
+    expect(requests).toHaveLength(10);
+  });
+
   it('fails with response_invalid when a later page names another portfolio', async () => {
     const [first, second] = numberedPages([2, 1]);
     const { client } = clientFor({
