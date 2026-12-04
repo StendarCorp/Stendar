@@ -4,6 +4,7 @@ import {
   EffectFactsSchema,
   ExecutionPostureSchema,
   InstantSchema,
+  canonicalInstant,
   OffsetDateTimeSchema,
   compareDecimal,
   decimalToScaled,
@@ -38,7 +39,7 @@ const strictlyIncreasing =
   (values: readonly T[]): boolean =>
     values.every((value, index) => index === 0 || compare(values[index - 1]!, value) < 0);
 
-type DocumentForm = 'canonical' | 'wire';
+type DocumentForm = 'canonical' | 'stored' | 'wire';
 
 const filterSchema = <T>(
   item: z.ZodType<T>,
@@ -51,9 +52,9 @@ const filterSchema = <T>(
       .object({
         kind: z.literal('list'),
         values:
-          form === 'canonical'
-            ? z.array(item).min(1).refine(strictlyIncreasing(compare))
-            : z.array(item).min(1),
+          form === 'wire'
+            ? z.array(item).min(1)
+            : z.array(item).min(1).refine(strictlyIncreasing(compare)),
       })
       .strict(),
   ]);
@@ -144,10 +145,22 @@ const documentSchema = (form: DocumentForm) =>
 
 export const StandingAuthorizationDocumentSchema = documentSchema('canonical');
 
+export const StandingAuthorizationStoredDocumentSchema = documentSchema('stored');
+
 export const StandingAuthorizationDocumentWireSchema = documentSchema('wire');
 
 export type StandingAuthorizationSubject = z.infer<typeof StandingAuthorizationSubjectSchema>;
 export type StandingAuthorizationDocument = z.infer<typeof StandingAuthorizationDocumentSchema>;
+
+export const canonicalStandingAuthorizationDocument = (
+  document: StandingAuthorizationDocument,
+): StandingAuthorizationDocument =>
+  document.expiry.kind === 'at'
+    ? {
+        ...document,
+        expiry: { kind: 'at', expiresAt: canonicalInstant(document.expiry.expiresAt) },
+      }
+    : document;
 
 export type StandingAuthorizationMatchField =
   | 'subject'

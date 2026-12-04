@@ -22,7 +22,9 @@ import type { ControlChangeCategory, RouteFallback } from '../index.js';
 import { PolicyRevisionDocumentSchema, PolicyRevisionDocumentWireSchema } from '../policy/index.js';
 import {
   StandingAuthorizationDocumentSchema,
+  StandingAuthorizationStoredDocumentSchema,
   StandingAuthorizationDocumentWireSchema,
+  canonicalStandingAuthorizationDocument,
 } from '../standing-authorizations/index.js';
 
 declare const ControlChangeRequestIdTypeId: unique symbol;
@@ -52,14 +54,16 @@ const displayName = displayNameBound
   .trim()
   .min(1)
   .refine((value) => !/[\u0000-\u001f\u007f]/u.test(value));
-const registeredHuman = safeToken.refine((value): value is HumanId => {
-  try {
-    humanId(value);
-    return true;
-  } catch {
-    return false;
-  }
-});
+const registeredHuman = safeToken
+  .refine((value) => {
+    try {
+      humanId(value);
+      return true;
+    } catch {
+      return false;
+    }
+  })
+  .transform(humanId);
 
 const issueCredentialWire = z
   .object({
@@ -100,11 +104,7 @@ export const ControlChangeProposalWireSchema = z.discriminatedUnion('kind', [
   changeRouteManagementGrantWire,
 ]);
 
-const issueCredential = issueCredentialWire.extend({
-  displayName,
-  scopes,
-  expiresAt: InstantSchema,
-});
+const issueCredential = issueCredentialWire.extend({ displayName, scopes });
 const issueCredentialRequest = issueCredentialRequestWire.extend({
   displayName,
   scopes,
@@ -158,6 +158,9 @@ const changeCapabilityControls = changeCapabilityControlsWire.extend({
 });
 
 const createStandingAuthorization = createStandingAuthorizationWire.extend({
+  document: StandingAuthorizationStoredDocumentSchema,
+});
+const createStandingAuthorizationRequest = createStandingAuthorizationWire.extend({
   document: StandingAuthorizationDocumentSchema,
 });
 const changePolicy = changePolicyWire.extend({ document: PolicyRevisionDocumentSchema });
@@ -210,8 +213,7 @@ export const secretMaterialFieldIssues = (
 
 export const ControlChangeProposalSchema = z
   .discriminatedUnion('kind', [issueCredential, changeCredentialScopes, changeRouteManagementGrant])
-  .superRefine(flagSecretMaterial)
-  .transform((proposal) => inScopeOrder(proposal));
+  .superRefine(flagSecretMaterial);
 
 const plainNonIssueV2WireVariants = [
   changeCredentialScopesWire,
@@ -238,6 +240,16 @@ const nonIssueV2WireVariants = [
 
 const nonIssueV2Variants = [...plainNonIssueV2Variants, changeCapabilityControls] as const;
 
+const nonIssueV2RequestVariants = [
+  changeCredentialScopes,
+  changeRouteManagementGrant,
+  createStandingAuthorizationRequest,
+  changePolicy,
+  EmergencyAuthorityProposalSchema,
+  changeValuationSettings,
+  changeCapabilityControls,
+] as const;
+
 export const ControlChangeProposalV2WireSchema = z.discriminatedUnion('kind', [
   issueCredentialWire,
   ...nonIssueV2WireVariants,
@@ -245,8 +257,7 @@ export const ControlChangeProposalV2WireSchema = z.discriminatedUnion('kind', [
 
 export const ControlChangeProposalV2Schema = z
   .discriminatedUnion('kind', [issueCredential, ...nonIssueV2Variants])
-  .superRefine(flagSecretMaterial)
-  .transform((proposal) => inScopeOrder(proposal));
+  .superRefine(flagSecretMaterial);
 
 export const ControlChangeCreateProposalWireSchema = z.discriminatedUnion('kind', [
   issueCredentialRequestWire,
@@ -254,7 +265,7 @@ export const ControlChangeCreateProposalWireSchema = z.discriminatedUnion('kind'
 ]);
 
 export const ControlChangeCreateProposalV2Schema = z
-  .discriminatedUnion('kind', [issueCredentialRequest, ...nonIssueV2Variants])
+  .discriminatedUnion('kind', [issueCredentialRequest, ...nonIssueV2RequestVariants])
   .superRefine(flagSecretMaterial)
   .transform((proposal) => inScopeOrder(proposal));
 
@@ -270,8 +281,7 @@ export const ControlChangeDecisionMaterialSchema = z
     ...plainNonIssueV2Variants,
     changeCapabilityControls.extend(CapabilityControlsDecisionNotesShape),
   ])
-  .superRefine(flagSecretMaterial)
-  .transform((proposal) => inScopeOrder(proposal));
+  .superRefine(flagSecretMaterial);
 
 const createInputShape = {
   idempotencyKey: safeToken,
@@ -464,7 +474,10 @@ export const controlChangeGrantTerms = (
   const { proposal } = request;
   switch (proposal.kind) {
     case 'create_standing_authorization':
-      return { kind: proposal.kind, document: proposal.document };
+      return {
+        kind: proposal.kind,
+        document: canonicalStandingAuthorizationDocument(proposal.document),
+      };
     case 'grant_emergency_authority':
       return request.requester.kind === 'human'
         ? {
@@ -479,7 +492,7 @@ export const controlChangeGrantTerms = (
         kind: proposal.kind,
         principalKind: proposal.principalKind,
         displayName: proposal.displayName,
-        scopes: proposal.scopes,
+        scopes: proposal.scopes.toSorted(),
         osAccount: proposal.osAccount ?? null,
       };
     case 'change_credential_scopes':

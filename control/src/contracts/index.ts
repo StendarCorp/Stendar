@@ -20,7 +20,7 @@ export {
 } from './decimal.js';
 export type { Decimal } from './decimal.js';
 export { EffectFactsSchema } from './effect-facts.js';
-export { InstantSchema, OffsetDateTimeSchema } from './instant.js';
+export { InstantSchema, OffsetDateTimeSchema, canonicalInstant } from './instant.js';
 export {
   compareEvidenceSource,
   compareObservationInstants,

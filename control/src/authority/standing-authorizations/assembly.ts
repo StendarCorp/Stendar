@@ -18,7 +18,7 @@ import { ControlChangeAcceptanceRejected } from '../decisions/assembly.js';
 import { capacityTotals, listActiveReservationsForCapacity } from '../reservations/assembly.js';
 import type { Capacity, ReservationRequest } from '../reservations/index.js';
 import {
-  StandingAuthorizationDocumentSchema,
+  StandingAuthorizationStoredDocumentSchema,
   isSufficient,
   matchStandingAuthorization,
   remainingCapacity,
@@ -211,7 +211,7 @@ const storedDocument = (row: Row, json: string): StandingAuthorizationDocument =
   } catch (error) {
     throw storedFactError(row, error);
   }
-  const parsed = StandingAuthorizationDocumentSchema.safeParse(value);
+  const parsed = StandingAuthorizationStoredDocumentSchema.safeParse(value);
   if (!parsed.success) throw storedFactError(row, parsed.error);
   return parsed.data;
 };
