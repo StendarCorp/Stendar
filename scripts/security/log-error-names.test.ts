@@ -152,6 +152,65 @@ describe('the error names a daemon log line can carry follow the producers that 
     );
   });
 
+  it.each([
+    [
+      'a member write on an error a local holds',
+      ['export const aborted = (tag: string): Error => {', "  const error = new Error('x');"],
+      '  error.name = tag;',
+    ],
+    [
+      'a member write on a caught error',
+      ['export const rethrow = (tag: string): void => {', '  try {', "    throw new Error('x');"],
+      '  } catch (error) { error.name = tag;',
+    ],
+    [
+      'an Object.assign call on an error a local holds',
+      ['export const named = (tag: string): Error => {', "  const error = new Error('x');"],
+      '  Object.assign(error, { name: tag });',
+    ],
+    [
+      'an Object.defineProperty call on an error a local holds',
+      ['export const named = (tag: string): Error => {', "  const error = new Error('x');"],
+      "  Object.defineProperty(error, 'name', { value: tag });",
+    ],
+  ])('refuses an error name that an expression builds in %s', (_name, lead, write) => {
+    const { problems } = listedIn({
+      'control/src/named.ts': [...lead, write, '  return error;', '};'].join('\n'),
+    });
+
+    expect(problems).toEqual([
+      matching.stringContaining(
+        `control/src/named.ts:${String(lead.length + 1)} builds the name of an error`,
+      ),
+    ]);
+  });
+
+  it.each([
+    [
+      'an Object.assign call on an error a local holds',
+      "  Object.assign(error, { name: 'AssignedName' });",
+    ],
+    [
+      'an Object.defineProperty call on an error a local holds',
+      "  Object.defineProperty(error, 'name', { value: 'AssignedName' });",
+    ],
+  ])('lists the name %s sets', (_name, write) => {
+    const { listed, problems } = listedIn({
+      'control/src/named.ts': [
+        'export const named = (): Error => {',
+        "  const error = new Error('x');",
+        write,
+        '  return error;',
+        '};',
+      ].join('\n'),
+    });
+
+    expect({ problems, listed: listed.names }).toEqual({
+      problems: [],
+      listed: matching.arrayContaining(['AssignedName']),
+    });
+  });
+
   it('writes each list on one line while it fits the width the repository formatter keeps', () => {
     const listed = { names: ['Error'], codes: ['ESHORTWRITE'], sqliteCodes: ['SQLITE_IOERR'] };
 
