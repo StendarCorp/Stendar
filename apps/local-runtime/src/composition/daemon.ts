@@ -460,29 +460,45 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...PAIRED_PHONE_CHALLENGE_PERSISTENCE_DEFINITIONS,
 ];
 
+type PersistenceDefinition =
+  | { readonly factId: string; readonly createStatement: string }
+  | { readonly factId: string; readonly statements: readonly [string, ...string[]] };
+
+const migrationUnit = (definition: PersistenceDefinition) =>
+  'createStatement' in definition
+    ? {
+        payload: { createStatement: definition.createStatement, factId: definition.factId },
+        statements: [definition.createStatement],
+      }
+    : {
+        payload: { factId: definition.factId, statements: definition.statements },
+        statements: definition.statements,
+      };
+
 export const productionMigrationDefinitions = (
-  definitions: readonly { readonly factId: string; readonly createStatement: string }[],
+  definitions: readonly PersistenceDefinition[],
   resource: SqliteProductDatabaseResource,
 ): ReturnType<Parameters<typeof activateLifecycle>[0]['migrationDefinitions']> =>
-  definitions.map(
-    (definition, index): MigrationDefinition => ({
+  definitions.map((definition, index): MigrationDefinition => {
+    const unit = migrationUnit(definition);
+    return {
       kind: 'transactional',
       id: `production-composition-${String(index + 1)}`,
       compatibilityClass: 'backward_compatible',
       semantics: 'production-composition-v1',
-      definition: {
-        createStatement: definition.createStatement,
-        factId: definition.factId,
-      },
+      definition: unit.payload,
       apply: (context) =>
         Effect.try({
           try: () => {
-            resource.writeTransaction(context).execute(definition.createStatement);
+            const access = resource.writeTransaction(context);
+            for (const statement of unit.statements) {
+              access.execute(statement);
+            }
           },
           catch: (cause) => new StorageTransactionError({ kind: 'operation-failed', cause }),
         }),
-    }),
-  );
+    };
+  });
 
 export const authorizeMigrations = (
   sequence: Parameters<Parameters<typeof activateLifecycle>[0]['authorizeMigrations']>[0],
