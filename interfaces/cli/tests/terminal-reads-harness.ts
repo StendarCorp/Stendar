@@ -147,8 +147,10 @@ const reads: Record<TerminalReader, () => Promise<unknown>> = {
     Promise.resolve(rawTerminalAvailable(stream) ? 'available' : 'unavailable'),
   'unread-bytes-discarded': () =>
     Effect.runPromise(
-      inRawTerminalMode<unknown>(stream, Effect.succeed('unavailable'), () =>
-        defectOnRejection(readThenDiscard),
+      inRawTerminalMode<unknown>(
+        stream,
+        () => Effect.succeed('unavailable'),
+        () => defectOnRejection(readThenDiscard),
       ),
     ),
   'refusal-after-read': refusedAfterRead,
@@ -158,7 +160,11 @@ const reads: Record<TerminalReader, () => Promise<unknown>> = {
   'command-secret-answered': () => Effect.runPromise(commandSecret),
   'typed-ahead-drain': () =>
     Effect.runPromise(
-      inRawTerminalMode<unknown>(stream, Effect.succeed('unavailable'), (held) => held.drained()),
+      inRawTerminalMode<unknown>(
+        stream,
+        () => Effect.succeed('unavailable'),
+        (held) => held.drained(),
+      ),
     ),
   'owned-chunk-abandoned': () => readOwnedChunk({ stream, signal: abandonedSoon() }),
   'owned-line-abandoned': () =>
@@ -169,21 +175,28 @@ const reads: Record<TerminalReader, () => Promise<unknown>> = {
   'line-answered': () => Effect.runPromise(rawLine(undefined)),
   'echoed-answer': () =>
     Effect.runPromise(
-      inRawTerminalMode(stream, Effect.succeed(unreadableEchoedAnswer), () => echoedAnswer),
+      inRawTerminalMode(
+        stream,
+        () => Effect.succeed(unreadableEchoedAnswer),
+        () => echoedAnswer,
+      ),
     ),
   'typed-between-drain-and-prompt': () =>
     Effect.runPromise(
-      inRawTerminalMode(stream, Effect.succeed(unreadableEchoedAnswer), (held) =>
-        Effect.andThen(
+      inRawTerminalMode(
+        stream,
+        () => Effect.succeed(unreadableEchoedAnswer),
+        (held) =>
           Effect.andThen(
-            held.drained(),
-            Effect.sync(() => {
-              process.stderr.write(drainedMarker);
-              holdUntilReleased();
-            }),
+            Effect.andThen(
+              held.drained(),
+              Effect.sync(() => {
+                process.stderr.write(drainedMarker);
+                holdUntilReleased();
+              }),
+            ),
+            echoedAnswer,
           ),
-          echoedAnswer,
-        ),
       ),
     ),
 };

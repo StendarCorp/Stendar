@@ -278,10 +278,11 @@ const consentSteps = (
       if (shown !== undefined && stepAt(shown) === undefined) return 'confirmed';
       const outcome: StepOutcome = yield* inRawTerminalMode(
         stdin,
-        Effect.sync((): StepOutcome => {
-          stdin.destroy();
-          return unreadAtNoPrompt('unreadable', nothingReadBeforeThePrompt());
-        }),
+        (nothingUnread) =>
+          Effect.sync((): StepOutcome => {
+            stdin.destroy();
+            return unreadAtNoPrompt('unreadable', nothingUnread);
+          }),
         (held) =>
           Effect.gen(function* () {
             const drained = yield* held.drained();
@@ -290,16 +291,16 @@ const consentSteps = (
               const kind = afterDraining(drained.kind);
               return unreadAtNoPrompt(
                 kind === 'settled' ? 'declined' : kind,
-                nothingReadBeforeThePrompt(),
+                drained.nothingUnread,
               );
             }
             if (shown === undefined) {
               const screens = screensFor(screenOf(freshOutput(stderr)));
               if (screens === 'terminal-too-small') {
-                return unreadAtNoPrompt(screens, nothingReadBeforeThePrompt());
+                return unreadAtNoPrompt(screens, drained.nothingUnread);
               }
               if (!screens.some((screen) => screen.steps.length > 0)) {
-                return unreadAtNoPrompt('declined', nothingReadBeforeThePrompt());
+                return unreadAtNoPrompt('declined', drained.nothingUnread);
               }
               shown = {
                 screens,

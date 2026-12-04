@@ -225,6 +225,10 @@ class AnsweringTerminal extends Readable implements SecretInputStream {
     });
   }
 
+  answersCount(): number {
+    return this.answers.length;
+  }
+
   private answer(answer: string): void {
     const typed = Buffer.from(`${answer}\r`);
     if (this.typed === 'ahead-of-prompt') this.push(typed);
@@ -254,6 +258,29 @@ class StallingAnsweringTerminal extends AnsweringTerminal {
 }
 
 const stalledMilliseconds = 150;
+
+class TypingOnAfterTheAnswer extends AnsweringTerminal {
+  private answered = 0;
+
+  constructor(
+    answers: readonly string[],
+    private readonly afterTheAnswer: () => void = () => undefined,
+  ) {
+    super(answers);
+  }
+
+  override setRawMode(mode: boolean): this {
+    const leaving = this.isRaw && !mode;
+    super.setRawMode(mode);
+    if (!leaving) return this;
+    this.answered += 1;
+    if (this.answered === this.answersCount()) {
+      this.afterTheAnswer();
+      this.push(Buffer.from(typedAfterAnAnswer));
+    }
+    return this;
+  }
+}
 
 const layout = async () => {
   const root = await mkdtemp(join(tmpdir(), 'stendar-setup-'));
@@ -3858,6 +3885,29 @@ describe("the agent's own computer profile", () => {
     }
   });
 
+  it("takes the typing that follows a confirmed agent's own computer profile before it refuses a profile record it cannot write, so a later read finds none of it", async () => {
+    const paths = await agentHome();
+    try {
+      const stdin = new TypingOnAfterTheAnswer(['yes'], () => {
+        mkdirSync(join(paths.record, 'blocks-the-record'), { recursive: true });
+      });
+      const refused = await run(['setup', '--profile', 'agent-computer'], {
+        env: paths.env,
+        stdin,
+        stdinIsTTY: true,
+        stderrSize: bigTerminal,
+      });
+
+      expect(refused.code).not.toBe(0);
+      expect(refused.err).toContain(
+        `The install profile record ${paths.record} could not be written`,
+      );
+      expect(leftUnread(stdin)).toBe('');
+    } finally {
+      await rm(paths.root, { recursive: true, force: true });
+    }
+  });
+
   it('leaves the typing waiting at the terminal when no prompt read the profile and a state directory override refuses it, so a later read still finds it', async () => {
     const paths = await agentHome();
     try {
@@ -4704,6 +4754,35 @@ describe('setup custody and the unlock passphrase', () => {
       expect(refused.code, refused.err).toBe(2);
       expect(refused.err).toContain('The unlock passphrase must differ from the login passphrase.');
       expect(leftUnread(stdin)).toBe(`${typedAfterAnAnswer}\r`);
+      expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
+    } finally {
+      await release(paths);
+    }
+  }, 180_000);
+
+  it('takes the typing that follows an unlock passphrase typed at the terminal when the equal login passphrase came from a descriptor, so a later read finds none of it', async () => {
+    const paths = await layout();
+    const stdin = new TypingOnAfterTheAnswer([unlockPassphrase, unlockPassphrase]);
+    try {
+      const refused = await run(
+        [
+          'setup',
+          '--route',
+          'global',
+          '--recovery-codes',
+          'decline',
+          '--accept-login-passphrase',
+          '--accept-unlock-passphrase',
+          '--automation',
+          '--secret-fd',
+          await descriptorFor(paths.root, 'equal.passphrase', unlockPassphrase),
+        ],
+        { env: paths.env, stdin, stdinIsTTY: true },
+      );
+
+      expect(refused.code, refused.err).toBe(2);
+      expect(refused.err).toContain('The unlock passphrase must differ from the login passphrase.');
+      expect(leftUnread(stdin)).toBe('');
       expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
     } finally {
       await release(paths);

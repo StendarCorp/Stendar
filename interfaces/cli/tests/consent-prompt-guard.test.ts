@@ -346,6 +346,11 @@ interface WitnessClaim {
 const claimsNothingWasRead: readonly WitnessClaim[] = [
   {
     file: 'integration/ceremony.ts',
+    scope: 'chosenWithoutAPrompt',
+    says: 'setup took the install profile from a flag, a record, or a terminal without the agent marker, so no prompt read it',
+  },
+  {
+    file: 'integration/ceremony.ts',
     scope: 'refusedWithoutAProfilePrompt',
     says: 'setup took the install profile from a flag or a record, so no prompt read it',
   },
@@ -353,11 +358,6 @@ const claimsNothingWasRead: readonly WitnessClaim[] = [
     file: 'integration/consent-prompt.ts',
     scope: 'answeredStep',
     says: 'the terminal is too small for this step, so its prompt was never written',
-  },
-  {
-    file: 'integration/consent-prompt.ts',
-    scope: 'consentSteps',
-    says: 'the terms do not fit the screen, or there is no step to answer, so no prompt was written',
   },
   {
     file: 'integration/consent-prompt.ts',
@@ -549,4 +549,137 @@ describe('a refusal says the read left nothing unread only where a read ended or
       expect([...callers].toSorted()).toEqual([...(mark.calledFrom ?? [])].toSorted());
     },
   );
+});
+
+const witnessConstructors = [
+  'nothingReadBeforeThePrompt',
+  'nothingReadAtTheTerminal',
+  'nothingReadOffTheTerminal',
+];
+
+const knownWitnessWrappers = [
+  'refusedBeforeTheLine',
+  'refusedBeforeThePrompt',
+  'refusedWithoutAProfilePrompt',
+  'missingKeySource',
+  'chosenWithoutAPrompt',
+];
+
+interface PlacedCall {
+  readonly file: string;
+  readonly scope: string;
+  readonly outermost: string;
+  readonly called: string;
+  readonly start: number;
+  readonly end: number;
+  readonly loop: { readonly start: number; readonly end: number } | undefined;
+  readonly line: number;
+}
+
+const enclosingLoop = (
+  node: ts.Node,
+): { readonly start: number; readonly end: number } | undefined => {
+  for (let parent = node.parent; parent !== undefined; parent = parent.parent) {
+    if (ts.isFunctionLike(parent) && functionName(parent) !== undefined) return undefined;
+    if (ts.isIterationStatement(parent, false)) {
+      return { start: parent.getStart(), end: parent.getEnd() };
+    }
+  }
+  return undefined;
+};
+
+const placedCalls = (): readonly PlacedCall[] =>
+  sourceFiles(sourceRoot).flatMap((path) => {
+    const file = relative(sourceRoot, path).split('\\').join('/');
+    const source = ts.createSourceFile(
+      path,
+      readFileSync(path, 'utf8'),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const found: PlacedCall[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node)) {
+        const called = calledName(node);
+        if (called !== undefined) {
+          found.push({
+            file,
+            scope: enclosingScope(node),
+            outermost: markScope(node),
+            called,
+            start: node.getStart(),
+            end: node.getEnd(),
+            loop: enclosingLoop(node),
+            line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+          });
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    return found;
+  });
+
+const closedOver = (
+  calls: readonly PlacedCall[],
+  seeds: Iterable<string>,
+  excluded: ReadonlySet<string>,
+): ReadonlySet<string> => {
+  const names = new Set(seeds);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const call of calls) {
+      if (
+        names.has(call.called) &&
+        call.scope !== '<module>' &&
+        !names.has(call.scope) &&
+        !excluded.has(call.scope)
+      ) {
+        names.add(call.scope);
+        grew = true;
+      }
+    }
+  }
+  return names;
+};
+
+const witnessAfterARead = (): {
+  readonly producers: ReadonlySet<string>;
+  readonly claims: readonly string[];
+} => {
+  const calls = placedCalls();
+  const readers = closedOver(calls, [...answerReads, ...helperEntryPoints], new Set());
+  const producers = closedOver(calls, witnessConstructors, readers);
+  const scopes = Map.groupBy(calls, (call) => `${call.file} ${call.outermost}`);
+  const claims = [...scopes.values()].flatMap((inScope) => {
+    const reads = inScope.filter((call) => readers.has(call.called));
+    if (reads.length === 0) return [];
+    const firstReadEnds = Math.min(...reads.map((read) => read.end));
+    return inScope
+      .filter((call) => producers.has(call.called))
+      .filter(
+        (claim) =>
+          claim.start >= firstReadEnds ||
+          reads.some(
+            (read) =>
+              claim.loop !== undefined &&
+              read.start >= claim.loop.start &&
+              read.end <= claim.loop.end,
+          ),
+      )
+      .map((claim) => `${claim.file}:${String(claim.line)} ${claim.outermost} ${claim.called}`);
+  });
+  return { producers, claims };
+};
+
+describe('a witness that nothing was read is never claimed after a terminal read', () => {
+  it('finds every known witness wrapper, so a wrapper cannot hide a claim from the check', () => {
+    const { producers } = witnessAfterARead();
+
+    expect(knownWitnessWrappers.filter((name) => !producers.has(name))).toEqual([]);
+  });
+
+  it('claims no witness after a terminal read in the same function, or in a loop that reads, so a refusal after a read drains the terminal', () => {
+    expect(witnessAfterARead().claims).toEqual([]);
+  });
 });

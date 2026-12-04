@@ -134,6 +134,7 @@ const readPrompts: Readonly<Record<(typeof prompts)[number], unknown>> = {
 };
 
 const printsTerminalPath: readonly (typeof prompts)[number][] = [
+  'marker',
   'emergency',
   'policy',
   'policy-paged',

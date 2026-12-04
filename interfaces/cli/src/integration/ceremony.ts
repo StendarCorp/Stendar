@@ -133,6 +133,7 @@ import {
   refusalAfterProtectedRead,
   refusedWithNothingUnread,
   secretReadLimit,
+  type NothingRead,
   type SettledRefusal,
   type SettledSecretRead,
 } from './secret-input.js';
@@ -1052,7 +1053,7 @@ const unlockStrengthRefusal = (input: {
 interface SetupPassphraseReads {
   readonly unlock: (unlockSecretFd: number | undefined) => Effect.Effect<UnlockPassphraseRead>;
   readonly login: () => Effect.Effect<SettledSecretRead>;
-  readonly loginSource: LoginReadSource;
+  readonly typedSource: (unlockSecretFd: number | undefined) => LoginReadSource;
 }
 
 const setupPassphraseReads = (
@@ -1067,6 +1068,16 @@ const setupPassphraseReads = (
   const preset = runtime.setupUnlockPassphrase;
   const again = setupAgainOf(runtime, prepared);
   return {
+    typedSource: (unlockSecretFd) => {
+      const unlockSource =
+        preset === undefined
+          ? nothingReadOffTheTerminal({
+              stdinIsTTY: runtime.stdinIsTTY,
+              descriptor: unlockSecretFd,
+            })
+          : loginSource;
+      return unlockSource === 'at-the-terminal' ? unlockSource : loginSource;
+    },
     unlock: (unlockSecretFd) =>
       preset !== undefined
         ? Effect.succeed({ kind: 'unlock', bytes: preset() })
@@ -1086,7 +1097,6 @@ const setupPassphraseReads = (
         again,
         source: loginSource,
       }),
-    loginSource,
   };
 };
 
@@ -1102,11 +1112,12 @@ interface SecretsBeforeDaemonStart {
 
 const readSecretsBeforeDaemonStart = (
   input: SecretsBeforeDaemonStart,
-): Effect.Effect<UnlockPassphraseRead> =>
-  Effect.flatMap(input.reads.unlock(input.unlockSecretFd), (unlock) =>
+): Effect.Effect<UnlockPassphraseRead> => {
+  const typedSource = input.reads.typedSource(input.unlockSecretFd);
+  return Effect.flatMap(input.reads.unlock(input.unlockSecretFd), (unlock) =>
     unlock.kind === 'rejected'
       ? Effect.succeed(unlock)
-      : checkUnlockThenReadLogin(input, unlock).pipe(
+      : checkUnlockThenReadLogin({ ...input, typedSource }, unlock).pipe(
           Effect.onExit((exit) =>
             Effect.sync(() => {
               if (exit._tag === 'Failure' || exit.value.kind === 'rejected') unlock.bytes.fill(0);
@@ -1114,9 +1125,10 @@ const readSecretsBeforeDaemonStart = (
           ),
         ),
   );
+};
 
 const checkUnlockThenReadLogin = (
-  input: SecretsBeforeDaemonStart,
+  input: SecretsBeforeDaemonStart & { readonly typedSource: LoginReadSource },
   unlock: Extract<UnlockPassphraseRead, { readonly kind: 'unlock' }>,
 ): Effect.Effect<UnlockPassphraseRead> =>
   Effect.gen(function* () {
@@ -1136,7 +1148,7 @@ const checkUnlockThenReadLogin = (
     if (wipedWhenEqualToUnlock(unlockDigest, secret)) {
       return yield* refusedAfterTheLoginRead({
         runtime,
-        source: input.reads.loginSource,
+        source: input.typedSource,
         message: unlockPassphraseMustDiffer,
       });
     }
@@ -1606,17 +1618,27 @@ const refusedWithoutAProfilePrompt = (message: string): ProfileStep => ({
   refusal: refusedWithNothingUnread({ nothingUnread: nothingReadBeforeThePrompt(), message }),
 });
 
+type ProfilePrompt =
+  | { readonly kind: 'answered' }
+  | { readonly kind: 'none'; readonly nothingUnread: NothingRead };
+
 type AskedProfile =
   | {
       readonly kind: 'chosen';
       readonly profile: RecordedInstallationProfile;
-      readonly answeredAtAPrompt: boolean;
+      readonly prompt: ProfilePrompt;
     }
   | { readonly kind: 'refused'; readonly refusal: SettledRefusal };
 
+const chosenWithoutAPrompt = (profile: RecordedInstallationProfile): AskedProfile => ({
+  kind: 'chosen',
+  profile,
+  prompt: { kind: 'none', nothingUnread: nothingReadBeforeThePrompt() },
+});
+
 const askedProfile = (runtime: IntegrationRuntime): Effect.Effect<AskedProfile> => {
   if (!runtime.stdinIsTTY || !aiClientMarkerSet(runtime.env)) {
-    return Effect.succeed({ kind: 'chosen', profile: 'same-user', answeredAtAPrompt: false });
+    return Effect.succeed(chosenWithoutAPrompt('same-user'));
   }
   return Effect.map(
     readChoice(runtime, agentComputerMarkerQuestion, markerAnswers, 'no'),
@@ -1625,11 +1647,26 @@ const askedProfile = (runtime: IntegrationRuntime): Effect.Effect<AskedProfile> 
         ? {
             kind: 'chosen',
             profile: answer === 'yes' ? 'agent-computer' : 'same-user',
-            answeredAtAPrompt: true,
+            prompt: { kind: 'answered' },
           }
         : { kind: 'refused', refusal: answer },
   );
 };
+
+const refusedAfterTheChoice = (input: {
+  readonly runtime: IntegrationRuntime;
+  readonly prompt: ProfilePrompt;
+  readonly message: string;
+}): Effect.Effect<ProfileStep> =>
+  input.prompt.kind === 'answered'
+    ? refusedAfterTheProfilePrompt(input.runtime, input.message)
+    : Effect.succeed({
+        kind: 'refused',
+        refusal: refusedWithNothingUnread({
+          nothingUnread: input.prompt.nothingUnread,
+          message: input.message,
+        }),
+      });
 
 const confirmAgentComputer = (runtime: IntegrationRuntime): Effect.Effect<ConsentAnswer> =>
   askConsent({ stderr: runtime.stderr, input: runtime }, () =>
@@ -1659,10 +1696,10 @@ const confirmProfileChange = (input: {
   readonly runtime: IntegrationRuntime;
   readonly from: RecordedInstallationProfile;
   readonly to: RecordedInstallationProfile;
-}): Effect.Effect<ConsentAnswer> => {
+}): Effect.Effect<ConsentAnswer | 'confirmed-without-a-prompt'> => {
   if (input.to === 'agent-computer') return confirmAgentComputer(input.runtime);
   if (input.from === 'agent-computer') return confirmLeavingAgentComputer(input.runtime);
-  return Effect.succeed('confirmed');
+  return Effect.succeed('confirmed-without-a-prompt');
 };
 
 const declinedProfileRefusal = (input: {
@@ -1804,21 +1841,21 @@ const chooseInstallProfile = (
     const installed = existsSync(layout.trustRecordPath);
     const asked: AskedProfile =
       flagged !== undefined
-        ? { kind: 'chosen', profile: flagged, answeredAtAPrompt: false }
-        : record.kind === 'absent' && !installed
-          ? yield* askedProfile(runtime)
-          : { kind: 'chosen', profile: current, answeredAtAPrompt: false };
+        ? chosenWithoutAPrompt(flagged)
+        : record.kind !== 'absent' || installed
+          ? chosenWithoutAPrompt(current)
+          : yield* askedProfile(runtime);
     if (asked.kind === 'refused') return asked;
     const wanted = asked.profile;
     if (wanted === current) return { kind: 'enroll', profile: current, fresh: !installed };
     if (runtime.env[stateOverrideVariable] !== undefined) {
       const message = `${stateOverrideVariable} is set, so setup cannot record where this profile keeps its state. Unset it, then run stendar setup again.`;
-      return asked.answeredAtAPrompt
-        ? yield* refusedAfterTheProfilePrompt(runtime, message)
-        : refusedWithoutAProfilePrompt(message);
+      return yield* refusedAfterTheChoice({ runtime, prompt: asked.prompt, message });
     }
     const confirmed = yield* confirmProfileChange({ runtime, from: current, to: wanted });
-    if (confirmed !== 'confirmed') {
+    const prompt: ProfilePrompt =
+      confirmed === 'confirmed-without-a-prompt' ? asked.prompt : { kind: 'answered' };
+    if (confirmed !== 'confirmed' && confirmed !== 'confirmed-without-a-prompt') {
       return {
         kind: 'refused',
         refusal: declinedProfileRefusal({ refused: confirmed, to: wanted }),
@@ -1831,10 +1868,11 @@ const chooseInstallProfile = (
       installed,
     });
     if (state.kind === 'unreadable') {
-      return yield* refusedAfterTheProfilePrompt(
+      return yield* refusedAfterTheChoice({
         runtime,
-        `${state.message} The install profile did not change.`,
-      );
+        prompt,
+        message: `${state.message} The install profile did not change.`,
+      });
     }
     const recorded = recordProfile({
       configDirectory: layout.configDirectory,
@@ -1843,7 +1881,9 @@ const chooseInstallProfile = (
           ? { kind: 'remove' }
           : { kind: 'write', profile: wanted, stateDirectory: state.directory },
     });
-    if (recorded.kind === 'refused') return refusedWithoutAProfilePrompt(recorded.message);
+    if (recorded.kind === 'refused') {
+      return yield* refusedAfterTheChoice({ runtime, prompt, message: recorded.message });
+    }
     if (state.kind === 'existing') {
       runtime.stderr.write(
         `${keptStateDirectoryNote({ stateDirectory: state.directory, home: layout.homeDirectory })}\n`,

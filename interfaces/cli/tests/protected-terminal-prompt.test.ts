@@ -569,9 +569,8 @@ describe('the protected terminal secret prompt when the terminal mode cannot be 
       }),
     );
     terminal.push(Buffer.from('typed-after-the-prompt'));
-    const exit = await Effect.runPromiseExit(
-      kept === undefined ? Effect.succeed('no token kept') : kept.drained(),
-    );
+    if (kept === undefined) throw new Error('the read kept no token');
+    const exit = await Effect.runPromiseExit(kept.drained());
 
     expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
     expect(await unreadAfterTheCommand(terminal)).toBe('typed-after-the-prompt');
@@ -1391,7 +1390,7 @@ describe('an echoed answer read after its prompt', () => {
 const drainedInRawMode = (terminal: SecretInputStream) =>
   inRawTerminalMode(
     terminal,
-    Effect.die(new Error('the terminal did not switch to raw mode')),
+    () => Effect.die(new Error('the terminal did not switch to raw mode')),
     (held) => held.drained(),
   );
 
@@ -1399,12 +1398,15 @@ const inRaw = async (terminal: SecretInputStream) => {
   let used = 0;
   let rawWhileUsed = false;
   const result = await Effect.runPromise(
-    inRawTerminalMode(terminal, Effect.succeed('unavailable'), () =>
-      Effect.sync(() => {
-        used += 1;
-        rawWhileUsed = terminal.isRaw === true;
-        return 'used';
-      }),
+    inRawTerminalMode(
+      terminal,
+      () => Effect.succeed('unavailable'),
+      () =>
+        Effect.sync(() => {
+          used += 1;
+          rawWhileUsed = terminal.isRaw === true;
+          return 'used';
+        }),
     ),
   );
   return { result, used, rawWhileUsed };
@@ -1579,7 +1581,7 @@ describe('a protected terminal line read that discards typed-ahead input, after 
 
     expect({ first, drained, next: await rawLine(terminal, written().stream, 'keep') }).toEqual({
       first: 'first',
-      drained: { kind: 'settled', typedAheadShown: false },
+      drained: expect.objectContaining({ kind: 'settled', typedAheadShown: false }),
       next: 'typed-after',
     });
   });
@@ -1616,7 +1618,7 @@ describe('draining typed-ahead input from a terminal', () => {
     await vi.advanceTimersByTimeAsync(terminalQuietMilliseconds * 2);
 
     expect({ drained: await draining, state: await settledState(terminal) }).toEqual({
-      drained: { kind: 'settled', typedAheadShown: true },
+      drained: expect.objectContaining({ kind: 'settled', typedAheadShown: true }),
       state: quietState,
     });
   });
@@ -1631,7 +1633,7 @@ describe('draining typed-ahead input from a terminal', () => {
     const drained = await draining;
 
     expect({ drained, state: await settledState(terminal) }).toEqual({
-      drained: { kind: 'settled', typedAheadShown: true },
+      drained: expect.objectContaining({ kind: 'settled', typedAheadShown: true }),
       state: quietState,
     });
   });
@@ -1644,7 +1646,9 @@ describe('draining typed-ahead input from a terminal', () => {
     const draining = Effect.runPromise(drainedInRawMode(terminal));
     terminal.destroy(new Error('EIO'));
 
-    expect(await draining).toEqual({ kind: 'settled', typedAheadShown: true });
+    expect(await draining).toEqual(
+      expect.objectContaining({ kind: 'settled', typedAheadShown: true }),
+    );
   });
 
   it('reports the drain interrupted when Ctrl-C was typed ahead', async () => {

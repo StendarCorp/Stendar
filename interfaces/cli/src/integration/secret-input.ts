@@ -1830,22 +1830,23 @@ const echoedLine = (input: {
 
 export const inRawTerminalMode = <A>(
   stream: SecretInputStream,
-  unavailable: Effect.Effect<A>,
+  unavailable: (nothingUnread: NothingRead) => Effect.Effect<A>,
   use: (held: ProtectedTerminalMode) => Effect.Effect<A>,
 ): Effect.Effect<A> =>
   Effect.suspend(() => {
     const prior = stream.isRaw === true;
+    const withoutRawMode = Effect.suspend(() => unavailable(nothingUnreadWithoutRawMode));
     return whileTerminalPromptOpen(
       stream,
       inRawModeUntilTermination({
         stream,
         restore: 'checked',
-        use: (held) => (held === undefined ? unavailable : use(held)),
+        use: (held) => (held === undefined ? withoutRawMode : use(held)),
         settled: () => undefined,
       }),
     ).pipe(
       Effect.flatMap((result) =>
-        (stream.isRaw === true) === prior ? Effect.succeed(result) : unavailable,
+        (stream.isRaw === true) === prior ? Effect.succeed(result) : withoutRawMode,
       ),
     );
   });
@@ -1872,7 +1873,8 @@ export const refusalAfterProtectedRead = (input: {
 }): Effect.Effect<SettledRefusal> =>
   inRawTerminalMode<SettledRefusal>(
     input.stream,
-    Effect.sync(() => refusedWithoutRawMode(input.text.refused)),
+    (nothingUnread) =>
+      Effect.succeed(refusedWithNothingUnread({ nothingUnread, message: input.text.refused })),
     (held) => held.refused(input.text),
   );
 
@@ -1960,7 +1962,11 @@ export const widenTerminalQuietWindow = (milliseconds: number): void => {
 };
 
 export type DrainedTerminal =
-  | { readonly kind: 'settled'; readonly typedAheadShown: boolean }
+  | {
+      readonly kind: 'settled';
+      readonly typedAheadShown: boolean;
+      readonly nothingUnread: NothingRead;
+    }
   | UnsettledDrained;
 
 interface UnsettledDrained {
@@ -1988,7 +1994,8 @@ const untilQuiet = (
     stop();
     drained(interrupted ? { kind: 'interrupted', nothingUnread: nothingUnreadByTheRead } : ending);
   };
-  const settle = (): void => finish({ kind: 'settled', typedAheadShown });
+  const settle = (): void =>
+    finish({ kind: 'settled', typedAheadShown, nothingUnread: nothingUnreadByTheRead });
   const drain = (): void => {
     for (let chunk: unknown = stream.read(); chunk !== null; chunk = stream.read()) {
       const bytes = chunkBytes(chunk);

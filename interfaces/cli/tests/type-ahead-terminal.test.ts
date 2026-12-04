@@ -19,6 +19,8 @@ import {
   processWaitingOrGone,
   pythonTerminalWaitsForInput,
   realTerminalReason,
+  harnessTerminal,
+  resizeTerminal,
   runHarnessAtTerminal,
   scriptAvailable,
   streamedInputArgument,
@@ -263,6 +265,54 @@ describe('a typed confirmation on a real terminal counts only when typed after i
       expect(run.report).toEqual({ kind: 'rejected', message: unshownAnswerMessage });
       expect(run.leftoverAfterExit, run.transcript).toBe('');
       expect(run.transcript).not.toContain(passphraseTypedNext);
+    },
+    testBoundMilliseconds,
+  );
+});
+
+const typedAfterTheShrunkConfirmation = 'typed-after-the-confirmation-was-refused';
+
+const confirmationAfterShrinking = (): ((transcript: string, type: TypeAtTerminal) => void) => {
+  let typed = false;
+  return (transcript, type) => {
+    const terminal = harnessTerminal(transcript);
+    if (typed || terminal === undefined || !transcript.includes(markerConfirmationPrompt)) return;
+    typed = true;
+    resizeTerminal(terminal, { rows: 1, columns: 40 });
+    typedInTwoBursts(type, {
+      first: `${markerConfirmationPhrase}\r`,
+      second: `${typedAfterTheShrunkConfirmation}\r`,
+      pauseMilliseconds: burstAfterEnterMilliseconds,
+    });
+  };
+};
+
+describe('the AI-agent marker confirmation on a terminal shrunk while it waits', () => {
+  it(
+    'refuses a confirmation typed after the terminal became too small and takes the typing that follows, so none of it reaches the shell',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await runHarnessAtTerminal({
+        harness,
+        args: (reportPath) => ['marker', reportPath],
+        boundMilliseconds: runBoundMilliseconds,
+        leftoverAfterExit: true,
+        widensQuietWindow: true,
+        onTranscript: confirmationAfterShrinking(),
+      });
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report).toEqual({
+        kind: 'rejected',
+        message:
+          'The terminal is too small to show the confirmation prompt with its answer. Make the terminal larger and run the command again.',
+      });
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
     },
     testBoundMilliseconds,
   );
