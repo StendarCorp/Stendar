@@ -613,3 +613,68 @@ describe('sanitizeErrorText on bracket indexes and tags that name no secret', ()
     );
   });
 });
+
+const spacedSecretNames = [
+  'seed phrase',
+  'recovery phrase',
+  'secret phrase',
+  'private key',
+  'secret key',
+  'api key',
+  'client secret',
+  'access token',
+  'refresh token',
+  'session token',
+  'bot token',
+] as const;
+const spacedNameForms = [
+  {
+    form: 'k: words',
+    line: (name: string) => `restore failed, ${name}: abandon ability able about`,
+  },
+  { form: 'k = "v"', line: (name: string) => `set ${name} = "abandon-ability-able"` },
+  { form: 'k=v', line: (name: string) => `set ${name}=abandon-ability-able; done` },
+  { form: '{"k": "v"}', line: (name: string) => `{"${name}": "abandon ability able about"}` },
+  { form: "{'k': 'v'}", line: (name: string) => `{'${name}': 'abandon ability able about'}` },
+  { form: '"k"="v"', line: (name: string) => `set "${name}"="abandon-ability-able"` },
+  { form: 'o["k"] = "v"', line: (name: string) => `set h["${name}"] = "abandon ability able"` },
+] as const;
+const nameCasings = [
+  (name: string) => name,
+  (name: string) => name.toUpperCase(),
+  (name: string) => name.replace(/\b[a-z]/g, (letter) => letter.toUpperCase()),
+] as const;
+
+describe.each(spacedNameForms)(
+  'sanitizeErrorText on a two-word secret name in $form',
+  ({ line }) => {
+    it.each(spacedSecretNames)(
+      'removes the value under %s in any case and keeps the name',
+      (secretName) => {
+        const leakedPattern = secretName.endsWith('phrase')
+          ? /abandon|ability|able|about/i
+          : /abandon/i;
+        const results = nameCasings.map((casing) => {
+          const name = casing(secretName);
+          const sanitized = sanitizeErrorText(line(name));
+          return {
+            name,
+            leaked: leakedPattern.test(sanitized),
+            keptName: sanitized.includes(name),
+          };
+        });
+
+        expect(results.filter(({ leaked, keptName }) => leaked || !keptName)).toEqual([]);
+      },
+    );
+  },
+);
+
+describe('sanitizeErrorText on two words that name no secret', () => {
+  it.each(['order status: filled at step 3', '{"order status": "filled"}'])(
+    'leaves %s unchanged',
+    (text) => {
+      expect(sanitizeErrorText(text)).toBe(text);
+    },
+  );
+});
