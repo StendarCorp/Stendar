@@ -381,7 +381,6 @@ export const askProtectedLine = (input: {
       readRawTerminalLine({
         ...input,
         shownAs: { kind: 'echoed', ...echoFor(input.output, shown.view, input.echo) },
-        typedAhead: 'discard',
       }),
     );
     switch (typed.kind) {

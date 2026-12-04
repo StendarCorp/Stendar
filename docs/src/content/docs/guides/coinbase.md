@@ -65,7 +65,7 @@ Stendar signs Coinbase requests with ES256, which is ECDSA on the P-256 curve. C
 
 4. At `Coinbase API key name:`, type the key name. The terminal shows what you type. To skip this prompt, pass `--key-name organizations/<org-id>/apiKeys/<key-id>`.
 5. At the settlement prompt, [choose `USD`, `USDC`, or `detect`](#choose-the-settlement-asset) after the prompt appears. The command discards anything typed before the prompt, including a block pasted at the key name prompt, and shows what you type. To skip this prompt, pass `--settlement-asset USD`, `--settlement-asset USDC`, or `--settlement-asset detect`.
-6. At `Coinbase EC private key:`, paste the whole PEM block, from its BEGIN line to its END line. The terminal does not show the key. A one-line copy that holds literal `\n` sequences also works.
+6. At `Coinbase EC private key:`, paste the whole PEM block, from its BEGIN line to its END line. The terminal does not show the key. A one-line copy that holds literal `\n` sequences also works. When an [AI client started the command](/guides/cli/#when-an-ai-client-started-the-command), the notice line `An AI agent may have started this command. Type your passphrase only if you started it yourself.` appears above this prompt, and the command discards anything pasted before the prompt appeared.
 
 To answer an agent's request instead, run `stendar connections fulfill <requestId>`. It takes the same `--key-name`, `--settlement-asset`, `--accept-withdrawal-risk`, `--key-fd`, and `--secret-fd` flags.
 

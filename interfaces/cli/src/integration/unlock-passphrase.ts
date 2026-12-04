@@ -21,7 +21,7 @@ import {
   type NothingRead,
   type ReadFileDescriptor,
   type SettledSecretRead,
-  type TypedAheadTreatment,
+  type TypedAheadRuling,
   wipedOnFailure,
 } from './secret-input.js';
 
@@ -72,7 +72,7 @@ const fromDescriptor = (input: {
 const prompted = (input: {
   readonly source: PassphraseSource;
   readonly prompt: string;
-  readonly typedAhead: TypedAheadTreatment;
+  readonly typedAhead: TypedAheadRuling;
 }): Effect.Effect<SettledSecretRead> =>
   readCommandSecret({
     stdin: input.source.stdin,
@@ -92,7 +92,7 @@ const prompted = (input: {
 const fromTerminal = (input: {
   readonly source: PassphraseSource;
   readonly confirm: boolean;
-  readonly typedAhead: TypedAheadTreatment;
+  readonly typedAhead: TypedAheadRuling;
 }): Effect.Effect<UnlockPassphraseRead> =>
   Effect.gen(function* () {
     const emptyAtTheTerminal = refusalAfterProtectedRead({

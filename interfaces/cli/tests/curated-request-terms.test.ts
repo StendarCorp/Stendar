@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { onceTheCommandReads, unshownAnswerText } from './passphrase-terminal-harness.js';
 import { executeCuratedCommand, type CuratedConnection } from '../src/integration/curated.js';
 import type { ConnectionsRuntime } from '../src/integration/curated-connections.js';
+import { markerGate } from '../src/integration/login-passphrase.js';
 import { failureEnvelope } from './failure-envelope.js';
 
 const requestId = `ccr_${'a'.repeat(32)}`;
@@ -238,6 +239,8 @@ const terminal = (
       stdin,
       stdinIsTTY: true,
       readFileDescriptor: () => Buffer.alloc(0),
+      env: {},
+      markerGate: markerGate(),
     } satisfies NonNullable<ConnectionsRuntime['input']>,
     screens,
     transcripts,
@@ -278,6 +281,8 @@ const pipedInput = (): ConnectionsRuntime['input'] => ({
   stdin: Readable.from([Buffer.from('yes\n')]),
   stdinIsTTY: false,
   readFileDescriptor: () => Buffer.alloc(0),
+  env: {},
+  markerGate: markerGate(),
 });
 
 const failingTerminal = (): ConnectionsRuntime['input'] => ({
@@ -288,6 +293,8 @@ const failingTerminal = (): ConnectionsRuntime['input'] => ({
   }),
   stdinIsTTY: true,
   readFileDescriptor: () => Buffer.alloc(0),
+  env: {},
+  markerGate: markerGate(),
 });
 
 const stderrProperties = (

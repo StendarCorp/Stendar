@@ -21,6 +21,8 @@ import {
   withProtectedTerminalPrompt,
   type SecretInputStream,
   type TerminalWait,
+  refusedWithNothingUnread,
+  typedAheadRuling,
 } from '../src/integration/secret-input.ts';
 import { defectOnRejection } from '@stendar/control/resources';
 import { harnessLoaded, holdUntilReleased, widenQuietWindowWhenAsked } from './pty-driver.ts';
@@ -64,7 +66,6 @@ const rawLine = (
     limit: lineLimit,
     wait: wait === undefined ? undefined : { ...wait, message: 'timed out' },
     refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
-    typedAhead: 'keep',
   });
 
 const echoedAnswer = echoedAnswerAfterPrompt({
@@ -101,7 +102,7 @@ const refusedAfterRead = async (): Promise<unknown> => {
 
 const refusedAfterAnyRead = async (): Promise<unknown> => {
   const answered = await Effect.runPromise(protectedPromptAnswer);
-  if (typeof answered !== 'string' && answered.kind === 'line') answered.bytes.fill(0);
+  if (answered.kind === 'line') answered.bytes.fill(0);
   process.stderr.write(readEndedMarker);
   const refusal = await Effect.runPromise(
     refusalAfterAnyProtectedRead({ stream, text: { refused: 'refused', cancelled: 'cancelled' } }),
@@ -125,8 +126,11 @@ const protectedPromptAnswer = withProtectedTerminalPrompt({
   stream,
   output: process.stderr,
   prompt: terminalReadPrompt,
-  refusal: 'refused',
-  typedAhead: { kind: 'keep' },
+  refusal: refusedWithNothingUnread({
+    nothingUnread: nothingReadBeforeThePrompt(),
+    message: 'refused',
+  }),
+  typedAhead: typedAheadRuling('keep'),
   read: () =>
     defectOnRejection(() =>
       readOwnedProtectedLine({ stream, limit: lineLimit, signal: new AbortController().signal }),
@@ -145,7 +149,7 @@ const commandSecret = readCommandSecret({
   prompt: terminalReadPrompt,
   readFileDescriptor: readOpenedFile,
   readLimit: lineLimit,
-  typedAhead: 'keep',
+  typedAhead: typedAheadRuling('keep'),
 });
 
 const unreadableEchoedAnswer = echoedRefusalWithNothingUnread({

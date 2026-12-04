@@ -226,6 +226,8 @@ const decided = async (): Promise<unknown> => {
         stdin: process.stdin,
         stdinIsTTY: process.stdin.isTTY === true,
         readFileDescriptor: () => Buffer.alloc(0),
+        env: {},
+        markerGate: markerGate(),
       },
     },
   );

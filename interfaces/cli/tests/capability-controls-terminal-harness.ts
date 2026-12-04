@@ -2,7 +2,8 @@ import { Command } from 'commander';
 import { Effect } from 'effect';
 import { executeCuratedCommand, type CuratedConnection } from '../src/integration/curated.js';
 import { registerCapabilityControlsCommands } from '../src/integration/curated-capability-controls.js';
-import { readCommandSecret } from '../src/integration/secret-input.js';
+import { readCommandSecret, typedAheadRuling } from '../src/integration/secret-input.js';
+import { markerGate } from '../src/integration/login-passphrase.js';
 import { holdUntilReleased } from './pty-driver.js';
 
 const kind = process.argv[2];
@@ -129,7 +130,13 @@ const runtime = {
   stderr: process.stderr,
   connect: () => connection,
   writeDescriptor: () => undefined,
-  input: { stdin, stdinIsTTY: stdin.isTTY, readFileDescriptor: () => Buffer.alloc(0) },
+  input: {
+    stdin,
+    stdinIsTTY: stdin.isTTY,
+    readFileDescriptor: () => Buffer.alloc(0),
+    env: {},
+    markerGate: markerGate(),
+  },
 };
 
 if (loginAtTerminal) {
@@ -143,7 +150,7 @@ if (loginAtTerminal) {
       prompt: 'Login passphrase: ',
       readFileDescriptor: () => Buffer.alloc(0),
       readLimit: 8192,
-      typedAhead: 'keep',
+      typedAhead: typedAheadRuling('keep'),
     }),
   );
   if (login.kind !== 'secret') {
