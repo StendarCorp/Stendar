@@ -1,6 +1,12 @@
 import Database from 'better-sqlite3';
 import { execFileSync } from 'node:child_process';
-import { createHash, createPublicKey, generateKeyPairSync, X509Certificate } from 'node:crypto';
+import {
+  createHash,
+  createPublicKey,
+  generateKeyPairSync,
+  randomBytes,
+  X509Certificate,
+} from 'node:crypto';
 import {
   existsSync,
   mkdtempSync,
@@ -23,6 +29,8 @@ import {
   OperationReferenceSchema,
 } from '@stendar/control/contracts/domain-envelopes';
 import { lifecyclePlaceholderOperations } from '@stendar/control/lifecycle/assembly';
+import { ExecutionUncertain } from '@stendar/control/actions';
+import { holdingFailures } from '@stendar/control/coordination/outcome-recording';
 import { createInstallationTrustRecordReader } from '@stendar/client-protocol/installation';
 import { locateInstallationEndpoint } from '../../../../interfaces/cli/src/integration/index.ts';
 import {
@@ -74,6 +82,7 @@ import {
   unlockedEnv,
   type CompositionLayout,
 } from './composition-harness.js';
+import { daemonLogs } from './daemon-logs.js';
 import { recordingExecutionBindingAssembly } from './exchange-lifecycle-binding.js';
 import { Secret } from '@stendar/control/resources';
 import { matching } from '../../../../tests/matchers.js';
@@ -463,14 +472,57 @@ describe('production composition root', () => {
         error: `E${'r'.repeat(64)}`,
         sweep: `pcr_${idDigits('2')}`,
       },
+      { error: `K${randomBytes(32).toString('hex').slice(1)}`, sweep: 'enrollment_secrets' },
     ]);
 
     expect(contexts).toStrictEqual([
       { withheldAnnotations: 'connectionId,secretEffectId,channelId,requestId,error,sweep' },
       { withheldAnnotations: 'connectionId,secretEffectId,channelId,requestId,error,sweep' },
       { withheldAnnotations: 'connectionId,secretEffectId,requestId,error,sweep' },
+      { withheldAnnotations: 'error,sweep' },
     ]);
   }, 120_000);
+
+  it('writes Unclassified for the error and its nested cause of a logged cause whose names are API-key-shaped, and never the names', async () => {
+    const tag = `K${randomBytes(32).toString('hex').slice(1)}`;
+    const causeName = `K${randomBytes(32).toString('hex').slice(1)}`;
+    const failure = Object.assign(
+      new Error('reconciliation target failed', {
+        cause: Object.assign(new Error('stored fact unreadable'), { name: causeName }),
+      }),
+      { _tag: tag },
+    );
+    const logs = daemonLogs();
+
+    await Effect.runPromise(
+      Effect.logWarning('reconciliation target failed', Cause.fail(failure)).pipe(
+        Effect.provide(logs.layer),
+      ),
+    );
+
+    expect({
+      contexts: logs.entries.map(({ context }) => context),
+      named: logs.lines.filter((line) => line.includes(tag) || line.includes(causeName)),
+    }).toStrictEqual({
+      contexts: [{ error: 'Unclassified', errorCause: 'Unclassified' }],
+      named: [],
+    });
+  });
+
+  it('writes the tag of the uncertain execution that held an action to the runtime log', async () => {
+    const logs = daemonLogs();
+
+    await Effect.runPromise(
+      holdingFailures(Effect.fail(new ExecutionUncertain({ reason: 'provider said nothing' })), {
+        whenHeld: undefined,
+        message: 'action held',
+      }).pipe(Effect.provide(logs.layer)),
+    );
+
+    expect(logs.entries.map(({ context }) => context)).toStrictEqual([
+      { error: 'ExecutionUncertain' },
+    ]);
+  });
 
   it('listens on no socket but the runtime socket while it waits for admission on its descriptor', async () => {
     const layout = temporaryLayout();

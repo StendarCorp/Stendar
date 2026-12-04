@@ -101,6 +101,15 @@ export const CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS = [
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITION,
 ] as const;
 
+export const NON_HUMAN_PRINCIPAL_NAME_INDEX_PERSISTENCE_DEFINITIONS = [
+  {
+    factId: NON_HUMAN_PRINCIPAL_FACT_ID,
+    tableName: 'stendar_identity_non_human_principals_name',
+    createStatement:
+      'CREATE INDEX IF NOT EXISTS stendar_identity_non_human_principals_name ON stendar_identity_non_human_principals (display_name, kind, workspace_id)',
+  },
+] as const;
+
 export const CREDENTIAL_PERSISTENCE_DEFINITIONS = [
   NON_HUMAN_PRINCIPAL_PERSISTENCE_DEFINITION,
   CREDENTIAL_PERSISTENCE_DEFINITION,
@@ -257,6 +266,8 @@ const canonicalScopes = (
   }
   return Object.freeze([...seen].sort());
 };
+
+const scopesColumn = (scopes: readonly string[]): string => JSON.stringify(scopes.toSorted());
 
 const displayNameAllowed = (value: string): boolean =>
   value.length > 0 && value.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(value);
@@ -564,7 +575,7 @@ export const createCredentialOwner = (input: {
             issuedCredentialId,
             issuedPrincipalId,
             verifier,
-            JSON.stringify(scopes),
+            scopesColumn(scopes),
             expiresAt,
             issuedAt,
           ],
@@ -629,7 +640,7 @@ export const createCredentialOwner = (input: {
       input.access.execute(
         context,
         'UPDATE stendar_identity_credentials SET scopes_json = ?, version = version + 1 WHERE id = ? AND revoked_at IS NULL AND version = ?',
-        [JSON.stringify(scopes), request.credentialId, expectedVersion],
+        [scopesColumn(scopes), request.credentialId, expectedVersion],
       );
       const changes = input.access.queryRows(context, 'SELECT changes() AS count')[0];
       if (changes?.count !== 1) {
@@ -769,6 +780,49 @@ export const createCredentialOwner = (input: {
 };
 
 export type CredentialOwner = ReturnType<typeof createCredentialOwner>;
+
+export const activeCredentialsWithTerms = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly principalKind: 'agent' | 'automation';
+    readonly displayName: string;
+    readonly scopes: readonly string[];
+    readonly osAccount: OsAccount | null;
+    readonly now: number;
+    readonly limit: number;
+  },
+): readonly CredentialId[] => {
+  const osAccount =
+    input.osAccount === null
+      ? { sql: 'a.credential_id IS NULL', parameters: [] }
+      : {
+          sql: 'a.uid = ? AND a.name = ?',
+          parameters: [input.osAccount.uid, input.osAccount.name],
+        };
+  return input.access
+    .queryRows(
+      context,
+      `SELECT c.id FROM stendar_identity_credentials c
+       JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id
+       LEFT JOIN stendar_identity_credential_os_accounts a ON a.credential_id = c.id
+       WHERE p.kind = ? AND p.display_name = ? AND p.workspace_id = ? AND c.scopes_json = ? AND c.revoked_at IS NULL AND c.expires_at > ? AND ${osAccount.sql}
+       ORDER BY c.rowid LIMIT ?`,
+      [
+        input.principalKind,
+        input.displayName,
+        DEFAULT_WORKSPACE_ID,
+        scopesColumn(input.scopes),
+        new Date(input.now).toISOString(),
+        ...osAccount.parameters,
+        input.limit,
+      ],
+    )
+    .map((row) => {
+      if (typeof row.id !== 'string') throw new TypeError('stored credential has no ID');
+      return credentialId(row.id);
+    });
+};
 
 type CredentialIssueRequest = Parameters<CredentialOwner['issueCredential']>[1];
 type CredentialScopeRequest = Parameters<CredentialOwner['changeCredentialScopes']>[1];

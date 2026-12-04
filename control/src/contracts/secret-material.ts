@@ -1,13 +1,10 @@
-const credentialPrefix =
-  /\bstendar_(?:credential|agent|automation)_[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\b/;
-const pemPrivateKey = /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/;
-const groupedRecoveryCode = /\b[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){4}\b/i;
-const compactRecoveryCode = /\b[0-9A-HJKMNP-TV-Z]{20}\b/i;
-const telegramBotToken = /(?<![A-Za-z0-9_-])[0-9]{5,16}:[A-Za-z0-9_-]{30}[A-Za-z0-9_-]*/u;
+import { SECRET_FORMS, STENDAR_SECRET_PREFIXES } from '@stendar/core/secret-forms';
+
+const { recoveryCode, compactRecoveryCode, ...formsBesideRecoveryCodes } = SECRET_FORMS;
 const credentialIdSource = 'ncr_[0-9a-f]{32}';
 const issuanceSecretSuffixSource = '[A-Za-z0-9_-]{43}';
 
-export const CREDENTIAL_SECRET_PREFIX = 'stendar_credential_';
+export const CREDENTIAL_SECRET_PREFIX = STENDAR_SECRET_PREFIXES.credential;
 export const CREDENTIAL_ID_PATTERN = new RegExp(`^${credentialIdSource}$`, 'u');
 export const ISSUANCE_SECRET_SUFFIX_PATTERN = new RegExp(`^${issuanceSecretSuffixSource}$`, 'u');
 export const FORMATTED_CREDENTIAL_SECRET_PATTERN = new RegExp(
@@ -26,13 +23,11 @@ interface ScanState {
 }
 
 const textHasSecret = (value: string, permitRecoveryCodes: boolean): boolean =>
-  credentialPrefix.test(value) ||
-  pemPrivateKey.test(value) ||
-  telegramBotToken.test(value) ||
-  (!permitRecoveryCodes && (groupedRecoveryCode.test(value) || compactRecoveryCode.test(value)));
+  Object.values(formsBesideRecoveryCodes).some((form) => form.test(value)) ||
+  (!permitRecoveryCodes && (recoveryCode.test(value) || compactRecoveryCode.test(value)));
 
 const textHasIssuanceSecretImpurity = (value: string): boolean =>
-  pemPrivateKey.test(value) || groupedRecoveryCode.test(value);
+  SECRET_FORMS.privateKey.test(value) || recoveryCode.test(value);
 
 const permittedIssuanceSecret = (credentialId: unknown, secret: unknown): secret is string => {
   if (typeof credentialId !== 'string' || typeof secret !== 'string') return false;

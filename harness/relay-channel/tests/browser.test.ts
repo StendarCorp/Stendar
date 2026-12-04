@@ -56,7 +56,7 @@ const openChromePage = async (
   readonly origin: string;
   readonly insecureOrigin: string;
 }> => {
-  const { mark } = trackTestPhases(context, Object.values(chromeStartupPhases));
+  const mark = trackTestPhases(context, Object.values(chromeStartupPhases));
   const server = createServer();
   onTestFinished(() => {
     server.close();

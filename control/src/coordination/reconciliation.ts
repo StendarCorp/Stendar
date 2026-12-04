@@ -35,7 +35,11 @@ import {
 import { invalidateProposalAssignments } from '../authority/proposals/assembly.js';
 import { releaseReservations } from '../authority/reservations/assembly.js';
 import { canonicalJsonStringify, parseDecimal } from '../contracts/index.js';
-import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
+import {
+  annotateLog,
+  type StorageTransactionError,
+  type TransactionContext,
+} from '../resources/index.js';
 import {
   asStorageError,
   bindingBlocker,
@@ -328,7 +332,7 @@ export const makeReconciliation = (dependencies: ReconciliationDependencies): Re
     Effect.logWarning(
       'reconciliation target unreadable; the action stays unreconciled',
       Cause.die(target.error),
-    ).pipe(Effect.annotateLogs({ actionId: target.actionId }));
+    ).pipe(annotateLog({ actionId: target.actionId }));
 
   const recordedOrderRef = (actionId: ActionId) =>
     resource.read((context) =>

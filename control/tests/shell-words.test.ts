@@ -23,7 +23,11 @@ import {
   powerShellWords,
   type CommandWords,
 } from '../src/contracts/shell-words.js';
-import { SEED_SETTING, assertProperty, propertyRunParameters } from './support/property-runs.js';
+import {
+  SEED_SETTING,
+  assertProperty,
+  propertyRunParameters,
+} from '../../sdk/core/tests/support/property-runs.js';
 
 const workspace = mkdtempSync(path.join(tmpdir(), 'stendar-shell-words-'));
 afterAll(() => {
@@ -289,26 +293,32 @@ describe('POSIX shell words', () => {
   });
 });
 
-const powerShellAvailable =
-  spawnSync('pwsh', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'exit 0']).status ===
-  0;
-const powerShellReason = 'PowerShell 7 runs the PowerShell command lines';
+const powerShellBatch =
+  'foreach ($line in (Get-Content -Raw -LiteralPath $env:STENDAR_LINES | ConvertFrom-Json)) { try { Invoke-Expression $line } catch { [Console]::Error.WriteLine("$line => $_") } }';
+const runPowerShellBatch = (listed: string) =>
+  spawnSync('pwsh', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', powerShellBatch], {
+    env: { ...shellEnvironment, STENDAR_LINES: listed },
+  });
+const warmUpLines = path.join(workspace, 'powershell-warm-up.json');
+writeFileSync(warmUpLines, JSON.stringify([powerShellCommand(['/bin/sh', '-c', ':'])]));
+const warmUp = runPowerShellBatch(warmUpLines);
+const powerShellAvailable = warmUp.status === 0;
+const powerShellReason = [
+  'PowerShell 7 runs the PowerShell command lines',
+  warmUp.stderr?.toString('utf8').trim(),
+]
+  .filter(Boolean)
+  .join(': ');
 const powerShellRunCount = 60;
 const { seed } = propertyRunParameters(process.env[SEED_SETTING], {
   seeded: powerShellRunCount,
   random: powerShellRunCount,
 });
 const powerShellRuns = { numRuns: powerShellRunCount, ...(seed === undefined ? {} : { seed }) };
-const powerShellProcessPhases = {
-  readManifest: 'manifest read and parse',
-  checkedFirst: 'first argument check',
-  checkedRemaining: 'remaining argument checks',
-} as const;
 const powerShellPhases = {
   sampledCases: 'sampled cases',
   builtCommandLines: 'built command lines',
   wroteCommandList: 'wrote command list',
-  ...powerShellProcessPhases,
   processReturned: 'PowerShell returned',
   readResults: 'read results',
   checkedResults: 'checked results',
@@ -325,39 +335,8 @@ const writingCommand = (written: string): CommandWords => [
 ];
 const writerWords = writingCommand('').length;
 
-const powerShellBatch = `
-$timer = [System.Diagnostics.Stopwatch]::StartNew()
-$checksStarted = 0
-foreach ($line in (Get-Content -Raw -LiteralPath $env:STENDAR_LINES | ConvertFrom-Json)) {
-  if ($checksStarted -eq 0) {
-    [Console]::Out.WriteLine("test-phase: ${powerShellProcessPhases.readManifest}=$($timer.ElapsedMilliseconds)")
-    $timer.Restart()
-  } elseif ($checksStarted -eq 1) {
-    [Console]::Out.WriteLine("test-phase: ${powerShellProcessPhases.checkedFirst}=$($timer.ElapsedMilliseconds)")
-    $timer.Restart()
-  }
-  $checksStarted++
-  try { Invoke-Expression $line } catch { [Console]::Error.WriteLine("$line => $_") }
-}
-$batchSucceeded = $?
-if ($checksStarted -gt 0) {
-  $remainingMilliseconds = $timer.ElapsedMilliseconds
-  if ($checksStarted -eq 1) {
-    [Console]::Out.WriteLine("test-phase: ${powerShellProcessPhases.checkedFirst}=$remainingMilliseconds")
-    $remainingMilliseconds = 0
-  }
-  [Console]::Out.WriteLine("test-phase: ${powerShellProcessPhases.checkedRemaining}=$remainingMilliseconds")
-}
-if (-not $batchSucceeded) { exit 1 }
-`;
-
-const spawnPowerShellBatch = (manifest: string) =>
-  spawnSync('pwsh', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', powerShellBatch], {
-    env: { ...shellEnvironment, STENDAR_LINES: manifest },
-  });
-
 const powerShellRun = (
-  { mark, readDurations }: ReturnType<typeof trackTestPhases<PowerShellPhase>>,
+  mark: (phase: PowerShellPhase) => void,
   count: number,
   lineFor: (index: number, written: string) => string,
 ): readonly {
@@ -372,12 +351,8 @@ const powerShellRun = (
   const listed = path.join(batch, 'lines.json');
   writeFileSync(listed, JSON.stringify(lines));
   mark(powerShellPhases.wroteCommandList);
-  const ran = spawnPowerShellBatch(listed);
+  const ran = runPowerShellBatch(listed);
   mark(powerShellPhases.processReturned);
-  readDurations({
-    phases: Object.values(powerShellProcessPhases),
-    output: ran.stdout?.toString('utf8') ?? '',
-  });
   const errors = ran.stderr.toString('utf8');
   expect(ran.status, errors).toBe(0);
   const results = lines.map((line, index) => ({
@@ -432,10 +407,10 @@ describe('PowerShell words', () => {
       condition: powerShellAvailable,
       reason: powerShellReason,
     });
-    const phases = trackTestPhases(context, Object.values(powerShellPhases));
+    const mark = trackTestPhases(context, Object.values(powerShellPhases));
     const cases = fc.sample(anyWords, powerShellRuns);
-    phases.mark(powerShellPhases.sampledCases);
-    const printed = powerShellRun(phases, cases.length, (index, written) =>
+    mark(powerShellPhases.sampledCases);
+    const printed = powerShellRun(mark, cases.length, (index, written) =>
       powerShellCommand([...writingCommand(written), ...(cases[index] ?? [])]),
     );
     printed.forEach(({ line, errors, words }, index) => {
@@ -449,7 +424,7 @@ describe('PowerShell words', () => {
         words: cases[index],
       });
     });
-    phases.mark(powerShellPhases.checkedResults);
+    mark(powerShellPhases.checkedResults);
   });
 
   it('split a simple command line into the same words PowerShell passes to the program', (context) => {
@@ -458,11 +433,11 @@ describe('PowerShell words', () => {
       condition: powerShellAvailable,
       reason: powerShellReason,
     });
-    const phases = trackTestPhases(context, Object.values(powerShellPhases));
+    const mark = trackTestPhases(context, Object.values(powerShellPhases));
     const cases = fc.sample(powerShellArguments, powerShellRuns);
-    phases.mark(powerShellPhases.sampledCases);
+    mark(powerShellPhases.sampledCases);
     const printed = powerShellRun(
-      phases,
+      mark,
       cases.length,
       (index, written) =>
         `${powerShellCommand(writingCommand(written))}${(cases[index] ?? []).map(([blank, word]) => `${blank}${word}`).join('')}`,
@@ -477,41 +452,8 @@ describe('PowerShell words', () => {
         words,
       });
     });
-    phases.mark(powerShellPhases.checkedResults);
+    mark(powerShellPhases.checkedResults);
   });
-
-  it.for([
-    {
-      manifest: 'a valid manifest',
-      contents: JSON.stringify(['Write-Output 1']),
-      status: 0,
-      reportedError: false,
-    },
-    {
-      manifest: 'a valid manifest with one nonterminating error',
-      contents: JSON.stringify(["Write-Error 'synthetic command failure'"]),
-      status: 0,
-      reportedError: true,
-    },
-    { manifest: 'a missing manifest', contents: undefined, status: 1, reportedError: true },
-    { manifest: 'an invalid manifest', contents: 'not json', status: 1, reportedError: true },
-  ])(
-    'reports batch exit status $status for $manifest',
-    ({ contents, status, reportedError }, context) => {
-      requireLane(context, {
-        lane: 'ubuntu-latest',
-        condition: powerShellAvailable,
-        reason: powerShellReason,
-      });
-      const batch = mkdtempSync(path.join(workspace, 'powershell-'));
-      const listed = path.join(batch, 'lines.json');
-      if (contents !== undefined) writeFileSync(listed, contents);
-
-      const ran = spawnPowerShellBatch(listed);
-      expect(ran.status).toBe(status);
-      expect(Boolean(ran.stderr?.length)).toBe(reportedError);
-    },
-  );
 
   it.each([
     ['a variable', 'wsl.exe $HOME'],

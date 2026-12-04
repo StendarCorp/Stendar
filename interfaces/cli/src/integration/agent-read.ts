@@ -50,7 +50,9 @@ export const agentCredentialOf = (options: unknown): AgentCredentialName | undef
   return name;
 };
 
-export class AgentReadRefused extends Error {}
+export class AgentReadRefused extends Error {
+  override readonly name = 'AgentReadRefused';
+}
 
 const missingScopeAdvice = (profile: InstallationProfile): string =>
   profile === 'agent-computer'

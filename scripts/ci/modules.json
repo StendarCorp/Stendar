@@ -295,6 +295,12 @@
           "registeredByModuleId": "local-runtime-composition"
         },
         {
+          "namespace": "authority.control-change.same-terms",
+          "sourcePath": "control/src/authority/operations.ts",
+          "targetInterface": "control/src/authority/operations.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
           "namespace": "authority.control-change.read",
           "sourcePath": "control/src/authority/operations.ts",
           "targetInterface": "control/src/authority/operations.ts",
@@ -776,6 +782,9 @@
       "id": "control-resources",
       "roots": [
         "control/src/resources",
+        "control/tests/log-error-tags.test.ts",
+        "control/tests/log-annotations.test.ts",
+        "control/tests/fixtures/log-annotations-compile-fail",
         "control/tests/secret-effects.test.ts",
         "control/tests/read-snapshot.test.ts",
         "control/tests/secret-holder.test.ts",
@@ -791,7 +800,6 @@
         "control/src/contracts",
         "control/tests/decimal-contracts.test.ts",
         "control/tests/decimal-properties.test.ts",
-        "control/tests/property-runs.test.ts",
         "control/tests/support",
         "control/tests/canonical-json-properties.test.ts",
         "control/tests/valuation.test.ts",

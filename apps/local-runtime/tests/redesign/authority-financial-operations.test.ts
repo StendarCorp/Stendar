@@ -233,12 +233,12 @@ const grantEmergency = (
   );
 };
 
-const grantDocument = (principalId: string) =>
+const grantDocument = (principalId: string, grant = 0) =>
   StandingAuthorizationDocumentSchema.parse({
     subject: { principalKind: 'agent', principalId },
     workspaceId: 'default',
     effectType: 'exchange',
-    accounts: { kind: 'list', values: ['venue-account-1'] },
+    accounts: { kind: 'list', values: ['venue-account-1', `venue-account-grant-${String(grant)}`] },
     instruments: { kind: 'list', values: ['VTK-USD'] },
     sides: { kind: 'any' },
     executionPostures: { kind: 'list', values: ['verification_fixture'] },
@@ -254,7 +254,7 @@ const grantDocument = (principalId: string) =>
 const createStandingGrant = async (
   financial: FinancialHarness,
   principalId: string,
-  document = grantDocument(principalId),
+  document = grantDocument(principalId, grantNumber + 1),
 ) => {
   grantNumber += 1;
   await financial.write((context) =>
@@ -796,7 +796,7 @@ describe('financial authority operations over the coordination programs and SQLi
 
     it('shows an agent holding standing-authorizations:read only the grants whose subject is that agent', async () => {
       await withOperations(async ({ financial, invoke }) => {
-        const own = await createStandingGrant(financial, 'agent-1');
+        const own = await createStandingGrant(financial, 'agent-1', grantDocument('agent-1'));
         await createStandingGrant(financial, 'agent-2');
 
         expect(await invoke(reader, 'authority.standing-authorization.list', {})).toStrictEqual({
@@ -952,19 +952,20 @@ describe('financial authority operations over the coordination programs and SQLi
 
     it('shrinks each page below the 65,536-byte output bound and continues with the grants it left out', async () => {
       await withOperations(async ({ financial, invoke }) => {
-        const wide = StandingAuthorizationDocumentSchema.parse({
-          ...grantDocument('agent-1'),
-          instruments: {
-            kind: 'list',
-            values: Array.from(
-              { length: 300 },
-              (_, index) => `INSTRUMENT-${String(index).padStart(4, '0')}`,
-            ),
-          },
-        });
+        const wide = (grant: number) =>
+          StandingAuthorizationDocumentSchema.parse({
+            ...grantDocument('agent-1', grant),
+            instruments: {
+              kind: 'list',
+              values: Array.from(
+                { length: 300 },
+                (_, index) => `INSTRUMENT-${String(index).padStart(4, '0')}`,
+              ),
+            },
+          });
         const created: string[] = [];
         for (let index = 0; index < 30; index += 1) {
-          created.push(await createStandingGrant(financial, 'agent-1', wide));
+          created.push(await createStandingGrant(financial, 'agent-1', wide(index)));
         }
 
         const pages: z.infer<typeof ListedPageSchema>[] = [];

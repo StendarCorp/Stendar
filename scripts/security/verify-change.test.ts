@@ -105,6 +105,7 @@ function repository() {
     typecheckRunner: typecheckRunner(),
     typeAwareLintRunner: typeAwareLintRunner(),
     advisedCommandsRunner: advisedCommandsRunner(),
+    logErrorNamesRunner: logErrorNamesRunner(),
   };
 }
 
@@ -212,6 +213,10 @@ function advisedCommandsRunner(options: StepOptions = {}) {
   return stepRunner({ ...options, log: 'advised-commands.log' });
 }
 
+function logErrorNamesRunner(options: StepOptions = {}) {
+  return stepRunner({ ...options, log: 'log-error-names.log' });
+}
+
 function recordingStep(calls: string[], name: string) {
   return () => {
     calls.push(name);
@@ -261,6 +266,7 @@ const fixtureRootPackage = (fields: Record<string, unknown> = {}) =>
       lint: 'oxlint --quiet',
       'lint:types': 'oxlint --type-aware --quiet',
       'check:advised-commands': 'true',
+      'check:log-error-names': 'true',
       'typecheck:repository': 'tsc --noEmit -p tsconfig.json',
     },
     ...fields,
@@ -586,6 +592,19 @@ describe('change verification binds decisions to a clean committed comparison', 
     expect(runs).toBe(0);
     expect(advised.calls.map(({ cwd }) => cwd)).toEqual([repo.cwd]);
     expect(JSON.parse(readFileSync(evidencePath(result.evidence.summary), 'utf8'))).toEqual(result);
+  });
+
+  it('fails a change whose generated daemon log error names drifted from their producers', () => {
+    const repo = repository();
+    repo.write('control/src/resources/log-error-tags.generated.ts');
+    const result = verifyChange({
+      ...repo,
+      head: repo.commit(),
+      logErrorNamesRunner: logErrorNamesRunner({ status: 1 }),
+    });
+
+    expect(result).toMatchObject({ status: 'failed', reason: 'log-error-names-failed' });
+    expect(result.evidence.logErrorNames).toMatch(/log-error-names\.log$/u);
   });
 
   it('fails a plain documentation change whose advised commands do not parse', () => {
@@ -1096,6 +1115,9 @@ describe('change verification typechecks the merge of the base and the head', ()
       advisedCommandsRunner: advisedCommandsRunner({
         onRun: ({ cwd }) => observe('advised-commands', cwd),
       }),
+      logErrorNamesRunner: logErrorNamesRunner({
+        onRun: ({ cwd }) => observe('log-error-names', cwd),
+      }),
       staticChecksRunner: staticChecks,
       runner: ({ cwd }: { cwd: string }) => {
         observe('full-verifier', cwd);
@@ -1111,6 +1133,7 @@ describe('change verification typechecks the merge of the base and the head', ()
       'typecheck',
       'type-aware-lint',
       'advised-commands',
+      'log-error-names',
       'static-checks',
       'full-verifier',
     ]);
@@ -1539,6 +1562,11 @@ describe('change verification checks formatting and lint on the merged tree', ()
           order.push('advised-commands');
         },
       }),
+      logErrorNamesRunner: logErrorNamesRunner({
+        onRun: () => {
+          order.push('log-error-names');
+        },
+      }),
       staticChecksRunner: staticChecksRunner({
         onRun: () => {
           order.push('static-checks');
@@ -1556,6 +1584,7 @@ describe('change verification checks formatting and lint on the merged tree', ()
       'typecheck',
       'type-aware-lint',
       'advised-commands',
+      'log-error-names',
       'static-checks',
       'full-verifier',
     ]);
@@ -1566,6 +1595,7 @@ describe('change verification checks formatting and lint on the merged tree', ()
       typecheck: join(evidenceDirectory, 'typecheck.log'),
       typeAwareLint: join(evidenceDirectory, 'type-aware-lint.log'),
       advisedCommands: join(evidenceDirectory, 'advised-commands.log'),
+      logErrorNames: join(evidenceDirectory, 'log-error-names.log'),
       staticChecks: join(evidenceDirectory, 'static-checks.log'),
     });
   });

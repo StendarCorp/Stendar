@@ -148,6 +148,16 @@
       "rules": ["stored-json/one-owner"]
     },
     {
+      "id": "secret-form-owner",
+      "reason": "The one-owner rule sends every secret form, Stendar secret prefix and the recovery code alphabet in package source through @stendar/core/secret-forms, so the log redactor and the disclosure scan catch the same forms. It is off only in sdk/core/src/secret-forms.ts, the table itself.",
+      "rules": ["secret-form-policy/one-owner"]
+    },
+    {
+      "id": "log-annotation-owner",
+      "reason": "The one-owner rule sends every log annotation in package source through annotateLog, or through the sweep log its producer takes from SWEEP_LOGS, in @stendar/control/resources. Their LogAnnotations type takes an error only as a LogErrorTag and a sweep only from that producer entry, so the daemon log forwards every sweep a registered producer writes. It is off only in control/src/resources/log-annotations.ts, the module that owns the registry and the annotation type.",
+      "rules": ["log-annotation-policy/one-owner"]
+    },
+    {
       "id": "paused-limit-order-planner-owner",
       "reason": "The restricted-import rule sends every exchange plan through the exchange.plan operation, which refuses live limit orders while they are paused. It is off only in features/exchange/src/operations.ts, the operation that owns the direct planner call.",
       "rules": ["no-restricted-imports"]

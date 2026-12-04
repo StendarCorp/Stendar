@@ -170,6 +170,7 @@ const disclosureFailure = {
 
 const createdRequest = (assignment: unknown) => ({
   kind: 'accepted',
+  sameTerms: null,
   request: {
     id: requestId,
     state: 'pending',
@@ -759,6 +760,7 @@ const decideValuation = async (
             },
           },
           prompt: null,
+          sameTerms: null,
         };
       case 'authority.decision.begin':
         return decisionBegun;

@@ -5,7 +5,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createVitest } from 'vitest/node';
 
 import { requireLane } from '../applicability.js';
-import { browserPath, chromeStartupPhases, noBrowser, openChromePage } from '../chrome.js';
+import { browserPath, chromeStartupPhases, field, noBrowser, openChromePage } from '../chrome.js';
 import { matching } from '../matchers.js';
 import { trackTestPhases } from '../test-phases.js';
 
@@ -54,7 +54,8 @@ describe('the shared headless Chrome page', () => {
       condition: browserPath !== undefined,
       reason: noBrowser,
     });
-    const { mark } = trackTestPhases(context, Object.values(rejectedUpgradePhases));
+    const mark = trackTestPhases(context, Object.values(rejectedUpgradePhases));
+    const phaseOrder: string[] = [];
     let rejectedUpgrade = false;
     const rejectingOrigin = await serveOnLoopback((request, response) => {
       mark(rejectedUpgradePhases.rejectionCallback);
@@ -73,12 +74,37 @@ describe('the shared headless Chrome page', () => {
           super(first ? rejectingUrl : url);
           if (first) rejectedSocketState = () => this.readyState;
         }
+
+        public override send(data: Parameters<WebSocket['send']>[0]): void {
+          const command: unknown = typeof data === 'string' ? JSON.parse(data) : undefined;
+          if (field(command, 'method') === 'Page.addScriptToEvaluateOnNewDocument') {
+            const id = field(command, 'id');
+            const recordInitialization = ({ data: message }: MessageEvent<unknown>): void => {
+              const reply: unknown = JSON.parse(String(message));
+              if (field(reply, 'id') !== id || field(reply, 'result') === undefined) return;
+              this.removeEventListener('message', recordInitialization);
+              phaseOrder.push('page initialization acknowledged');
+            };
+            this.addEventListener('message', recordInitialization);
+          }
+          super.send(data);
+        }
       },
     );
     const page = await openChromePage({
       profilePrefix: 'stendar-chrome-page-',
-      onStartupPhase: mark,
+      onStartupPhase: (phase) => {
+        phaseOrder.push(phase);
+        mark(phase);
+      },
     });
+    expect(phaseOrder).toEqual([
+      'browser spawn requested',
+      'DevTools listening',
+      'DevTools connected',
+      'page initialization acknowledged',
+      'page ready',
+    ]);
     expect(rejectedUpgrade).toBe(true);
     expect([WebSocket.CLOSING, WebSocket.CLOSED]).toContain(rejectedSocketState?.());
     expect(await page.evaluate('21 * 2')).toBe(42);

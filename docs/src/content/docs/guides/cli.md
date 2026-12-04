@@ -65,6 +65,8 @@ Without `--expires-in`, the runtime sets the expiry to the time it creates the r
 - A request that no one decides within 24 hours expires.
 - The runtime refuses to issue a credential that expires more than 365 days after issue.
 
+Stendar never refuses a second credential with the same terms, so it names the twins instead. When an active credential already has the kind, name, scopes and OS account asked for, or another pending request asks for one, `stendar credential issue` names each of them on stderr before it creates the request, says that accepting issues another credential with those terms, and then creates and accepts it. `stendar requests decide <id> --accept` names them above the prompt.
+
 Credential issuance creates a control-change request and asks the assigned human to decide it. If no route exists, the command reports the pending request. Configure the route and decide the request:
 
 ```bash
@@ -90,11 +92,11 @@ JSON output and audit records contain the credential ID, not the secret.
 
 An agent can also create credential, scope, route management, and policy requests, so `requests decide --accept` prints the proposed terms on stderr before it accepts. The terms depend on the kind of request:
 
-- A credential issuance shows the principal kind, the name, each scope, and the expiry.
+- A credential issuance shows the principal kind, the name, each scope, and the expiry. The request keeps the scopes in sorted order and the expiry as a UTC time to the millisecond, whatever order and zone the requester sent. When an active credential has the same principal kind, name, OS account, and scopes, or another pending request asks for the same credential, the command names each of them above the prompt and says that accepting issues another credential.
 - A credential scope change shows the credential ID and every scope the credential keeps.
 - A route management change shows whether it grants or revokes route management, and for which human.
 - A policy change shows each rule with its result or limit and its match.
-- A request from another human for emergency authority shows the capability, the scope, and the human the grant goes to. It shows the scope ID and the human's ID in full, never shortened. It breaks each row of these terms that is wider than the terminal into rows narrower than it. When the terminal is too small to show these terms with the prompt on one screen, the command says so, exits `2` with `requests-decide-declined`, and leaves the request undecided.
+- A request from another human for emergency authority shows the capability, the scope, and the human the grant goes to. It shows the scope ID and the human's ID in full, never shortened. It breaks each row of these terms that is wider than the terminal into rows narrower than it. When the terminal is too small to show these terms with the prompt on one screen, the command says so, exits `2` with `requests-decide-declined`, and leaves the request undecided. When that human already holds an active grant with the same capability and scope, the command refuses before it shows the terms, as [Financial controls](/guides/financial-controls/#emergency-stop-and-resume) describes.
 
 Names and IDs from the request appear in quotes, with every character outside printable ASCII escaped, and each of those rows fits in 80 columns. A long account, instrument, or effect type list shows its first eight values and a count of the rest. When a list is shortened, it names the `stendar requests show` command that prints every value.
 

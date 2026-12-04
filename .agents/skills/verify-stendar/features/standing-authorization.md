@@ -1,6 +1,6 @@
 # Standing authorization consumption
 
-The enrolled human grants an agent a standing authorization in the live smoke's shape. The live smoke is the release QA run on a live rail, and its grant allows 5 per order, 10 in total, two orders, one instrument, and expiry within two hours. A proposal the grant covers executes without a human interrupt and lowers the grant's remaining capacity. Two concurrent proposals that together exceed the remainder yield exactly one execution under the grant, and the other waits for the human. After revocation, the next proposal routes to the human.
+The enrolled human grants an agent a standing authorization in the live smoke's shape. The live smoke is the release QA run on a live rail, and its grant allows 5 per order, 10 in total, two orders, one instrument, and expiry within two hours. A proposal the grant covers executes without a human interrupt and lowers the grant's remaining capacity. Two concurrent proposals that together exceed the remainder yield exactly one execution under the grant, and the other waits for the human. A second request for the same document while the grant stays active creates nothing. After revocation, the next proposal routes to the human.
 
 ## Sub-features
 
@@ -8,6 +8,7 @@ The enrolled human grants an agent a standing authorization in the live smoke's 
 - Agent list of its own grants with remaining capacity and active reservations
 - Covered proposal scheduled under the grant and executed without a human decision
 - Atomic reservation across two concurrent proposals
+- Refusal of a second request for the document of an active grant
 - Human revocation of a grant
 - Proposal routing to the human after revocation
 - Venue external record of each submission
@@ -43,7 +44,7 @@ The agent plans and proposes the covered action and waits until it is `succeeded
 
 The agent plans twice and proposes both plans at once. Together they need 8.08, which exceeds 5.99, and only one action remains. The helper waits until each action is `succeeded` or `awaiting_approval` and tells them apart by state, never by proposal order. The human lists proposals, and the agent lists its grants. G1 then has 1.98 notional and no actions left.
 
-With G1 exhausted, the human requests G2 with the same document, and the agent lists its grants. The human revokes G2, and the agent lists its grants again. The next proposal can now be covered only by G2, so routing it to the human proves the revocation took effect. The agent plans and proposes it, and the human lists proposals. Finally the helper reads the venue record and verifies the audit chain.
+With G1 exhausted but still active, the human requests G1's document again, and the agent lists its grants. The human then requests G2, which differs from G1 only in an expiry one minute later, and the agent lists its grants. The human revokes G2, and the agent lists its grants again. The next proposal can now be covered only by G2, so routing it to the human proves the revocation took effect. The agent plans and proposes it, and the human lists proposals. Finally the helper reads the venue record and verifies the audit chain.
 
 The feature passes when:
 
@@ -51,6 +52,7 @@ The feature passes when:
 - The G1 request printed `standing-authorization-created`, and the agent's first list shows exactly G1, `active`, with remaining notional 10 and count 2.
 - The covered proposal returned `scheduled` under `standing_authorization` naming G1 and ended `succeeded`. It never appeared in a human proposals list. G1 then shows remaining notional 5.99 and count 1.
 - Exactly one concurrent action ended `succeeded` under G1 and exactly one ended `awaiting_approval` under `human_approval`. The human list includes the waiting action. G1 then shows remaining notional 1.98, count 0, and no active reservation.
+- The second request for G1's document printed `same-terms-grant-active` naming exactly G1, and the agent's list after it holds the same grants as before it.
 - G2 was listed `active` with remaining notional 10 and count 2, the revoke printed `revoked`, and the next list shows G2 `revoked`. The proposal after revocation returned `awaiting_approval` under `human_approval` and appears in the human list.
 - The venue record holds exactly two `submit` requests, correlated to the covered action and to the succeeded concurrent action.
 
@@ -65,12 +67,13 @@ Evidence:
 - `standing-07-list-after-covered.json`
 - `standing-08-concurrent.json`
 - `standing-09-list-after-concurrent.json`
-- `standing-10-grant-g2.json`
-- `standing-11-revoke-g2.json`
-- `standing-12-after-revocation.json`
-- `standing-13-proposals-list.json`
-- `standing-14-venue-record.json`
-- `standing-15-audit-final.json`
+- `standing-10-twin-refused.json`
+- `standing-11-grant-g2.json`
+- `standing-12-revoke-g2.json`
+- `standing-13-after-revocation.json`
+- `standing-14-proposals-list.json`
+- `standing-15-venue-record.json`
+- `standing-16-audit-final.json`
 
 ## Gotchas
 
