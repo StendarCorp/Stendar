@@ -67,6 +67,7 @@ import { createCli } from '../src/cli.ts';
 import { setupAgainFor } from '../src/integration/ceremony.ts';
 import { consentRefusalText } from '../src/integration/consent-prompt.ts';
 import { openInstallationClient } from '../src/integration/execute.ts';
+import { defaultHostFacts } from '../src/integration/host-platform.ts';
 import {
   runIntegrationArgv,
   type IntegrationRuntime,
@@ -316,6 +317,7 @@ const run = async (
     stderr: captured.stderr,
     env: input.env,
     platform: 'linux',
+    host: { ...defaultHostFacts, kernelRelease: () => '6.8.0-45-generic' },
     stdinIsTTY: input.stdinIsTTY === true,
     setExitCode: (next) => {
       code = next;
@@ -3863,7 +3865,8 @@ describe("the agent's own computer profile", () => {
       });
 
       for (const statement of [
-        'An over-eager agent',
+        'An over-eager agent is subject to your policy and live limits when it uses Stendar.',
+        'An eligible proposal can run if policy allows it or a standing authorization covers it.',
         'A hostile agent',
         'The provider that runs this computer can read everything on it.',
         'The only hard limit is at the venue.',
@@ -4197,7 +4200,7 @@ describe("the agent's own computer profile", () => {
     }
   });
 
-  it('says after a fresh enrollment that proposals outside standing authorizations wait for an approval, offers Telegram next, and says it only once', async () => {
+  it('explains the default policy and offers Telegram once after a fresh agent-computer enrollment', async () => {
     const paths = await layout();
     try {
       await writeFile(
@@ -4212,8 +4215,12 @@ describe("the agent's own computer profile", () => {
       expect(setup.code, setup.err).toBe(0);
       expect(envelope(setup.out).result.kind).toBe('enrolled');
       expect(setup.err).not.toContain('A hostile agent');
-      expect(setup.err.split('waits for your approval')).toHaveLength(2);
-      expect(setup.err).toContain('If no approval comes, it expires.');
+      expect(
+        setup.err.split(
+          'With the default policy, an eligible proposal waits for your approval unless a standing authorization covers it.',
+        ),
+      ).toHaveLength(2);
+      expect(setup.err).toContain('If you do not decide in time, it expires.');
       expect(setup.err).toContain('run stendar messaging telegram connect next');
 
       const again = await run(setupArgs(), {

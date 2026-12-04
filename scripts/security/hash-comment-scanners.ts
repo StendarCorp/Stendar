@@ -31,14 +31,14 @@ type ShellContext =
 
 const operatorCharacters = new Set([';', '&', '|', '(', ')', '<', '>']);
 
-function lineStarts(source: string): number[] {
+export function lineStarts(source: string): number[] {
   const starts = [0];
   for (let index = 0; index < source.length; index += 1)
     if (source.charCodeAt(index) === 10) starts.push(index + 1);
   return starts;
 }
 
-function locate(
+export function locate(
   starts: readonly number[],
   offset: number,
 ): { readonly line: number; readonly column: number } {
@@ -52,7 +52,7 @@ function locate(
   return { line: low + 1, column: offset - (starts[low] ?? 0) + 1 };
 }
 
-function lineEnd(source: string, offset: number): number {
+export function lineEnd(source: string, offset: number): number {
   const newline = source.indexOf('\n', offset);
   const end = newline === -1 ? source.length : newline;
   return end > offset && source.charCodeAt(end - 1) === 13 ? end - 1 : end;

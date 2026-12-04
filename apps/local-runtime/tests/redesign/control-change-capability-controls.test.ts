@@ -100,9 +100,9 @@ const bindingId = `con_${'a1'.repeat(16)}`;
 const controlsTable = 'stendar_authority_capability_controls';
 
 const liveDisclosure = {
-  code: 'exchange.live.v1',
-  version: 1,
-  text: 'Live execution sends real orders to Coinbase with real money. Each order still needs your approval or a standing authorization, and every capability control must pass.',
+  code: 'exchange.live.v2',
+  version: 2,
+  text: 'Live trading can place Coinbase orders using real funds. By default, you approve each order unless a standing authorization covers it. You can set a policy to allow matching orders automatically. Your trading limits always apply.',
 };
 
 const weakRecoveryDisclosure = {
@@ -1066,6 +1066,103 @@ describe('change_capability_controls through the authority operations', () => {
       expect(
         await harness.query(`SELECT kind, category FROM ${CONTROL_CHANGE_V2_TABLES.requests}`),
       ).toStrictEqual([{ kind: 'change_capability_controls', category: 'execution_controls' }]);
+    });
+  });
+
+  const readRequest = (harness: Harness, request: ControlChangeRequestV2) =>
+    dispatch(composition(harness), harness.principal, 'authority.control-change.read', {
+      requestId: request.id,
+    });
+
+  const closeRequest = {
+    accepted: async (harness: Harness, request: ControlChangeRequestV2) => {
+      expect(await decide(harness, request, 'accepted')).toMatchObject({ kind: 'decided' });
+    },
+    rejected: async (harness: Harness, request: ControlChangeRequestV2) => {
+      expect(await decide(harness, request, 'rejected')).toMatchObject({ kind: 'decided' });
+    },
+    requester_withdrawn: async (harness: Harness, request: ControlChangeRequestV2) => {
+      expect(
+        await dispatch(composition(harness), agent, 'authority.control-change.withdraw', {
+          requestId: request.id,
+        }),
+      ).toMatchObject({ kind: 'normalized-result' });
+    },
+    approval_expired: (harness: Harness, request: ControlChangeRequestV2) =>
+      harness.execute(
+        `UPDATE ${CONTROL_CHANGE_V2_TABLES.requests} SET expires_at = ? WHERE id = ?`,
+        [new Date(start - 1).toISOString(), request.id],
+      ),
+  } as const;
+
+  it('gives the assignee of a pending capability-control request a read prompt with the current live disclosure', async () => {
+    await withDatabase(async (harness) => {
+      const request = await requestChange(harness, 'idem-read-pending', changeControls(widened, 0));
+
+      expect(await readRequest(harness, request)).toMatchObject({
+        kind: 'normalized-result',
+        output: {
+          kind: 'visible',
+          request: { id: request.id, state: 'pending' },
+          prompt: {
+            revision: 'decision-prompt.v2',
+            requestId: request.id,
+            material: {
+              ...changeControls(widened, 0),
+              changes: { kind: 'not_compared' },
+              disclosures: [liveDisclosure],
+            },
+          },
+        },
+      });
+    });
+  });
+
+  it.each(['accepted', 'rejected', 'requester_withdrawn', 'approval_expired'] as const)(
+    'reads a capability-control request closed as %s with its recorded state and no new confirmation prompt',
+    async (state) => {
+      await withDatabase(async (harness) => {
+        const request = await requestChange(
+          harness,
+          'idem-read-closed',
+          changeControls(widened, 0),
+        );
+        await closeRequest[state](harness, request);
+
+        expect(await readRequest(harness, request)).toMatchObject({
+          kind: 'normalized-result',
+          output: {
+            kind: 'visible',
+            request: { id: request.id, state, revisionDigest: request.revisionDigest },
+            prompt: null,
+          },
+        });
+      });
+    },
+  );
+
+  it('keeps the read prompt of a decided request of another kind', async () => {
+    await withDatabase(async (harness) => {
+      const turnParityOn = {
+        kind: 'change_valuation_settings',
+        setting: { asset: 'USDC', connectorId: 'coinbase-advanced-trade', enabled: true },
+        expectedVersion: 0,
+      };
+      const request = await requestChange(harness, 'idem-read-other-kind', turnParityOn);
+      await closeRequest.rejected(harness, request);
+
+      expect(await readRequest(harness, request)).toMatchObject({
+        kind: 'normalized-result',
+        output: {
+          kind: 'visible',
+          request: { id: request.id, state: 'rejected' },
+          prompt: {
+            revision: 'decision-prompt.v2',
+            requestId: request.id,
+            material: turnParityOn,
+          },
+        },
+      });
     });
   });
 

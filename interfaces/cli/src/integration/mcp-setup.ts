@@ -10,6 +10,7 @@ import {
 } from '@stendar/control/authority/messaging';
 import {
   ACTIONS_APPROVE_ON_CARD_SCOPE,
+  NO_OFF_HOST_APPROVAL_ROUTE_NOTICE,
   offHostApprovalRouteExists,
   type ApprovalRouteChannel,
   type ApprovalRouteChannelKind,
@@ -64,7 +65,6 @@ import { integrationExitCodes } from './execute.js';
 import { isWsl, type HostFacts } from './host-platform.js';
 import type { CredentialStore } from './credential-store.js';
 import { mcpLauncherLink } from './release-install.js';
-import { offHostRouteNotice } from './system-install.js';
 import { admitAgentAccount, type AgentAccounts, type CredentialAccount } from './agent-account.js';
 import type { ConsentTerminal } from './consent-prompt.js';
 import { readChoice } from './ceremony.js';
@@ -590,7 +590,7 @@ const offHostRouteUnknownNotice =
 const cardScopeText = (command: ResolvedMcpSetupCommand): string =>
   command.scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE)
     ? `${command.client} is set up as ${command.attendance}: its credential holds ${ACTIONS_APPROVE_ON_CARD_SCOPE}, so a card answer from it counts as your approval. If no person watches ${command.client}, run setup again with --unattended.`
-    : `${command.client} is set up as ${command.attendance}: its credential has no ${ACTIONS_APPROVE_ON_CARD_SCOPE} scope, so a card answer from it decides nothing and each proposal stays on your other approval routes.`;
+    : `${command.client} is set up as ${command.attendance}: its credential has no ${ACTIONS_APPROVE_ON_CARD_SCOPE} scope, so a card answer from it decides nothing. Use another approval route for any proposal that needs your decision.`;
 
 const report = (
   runtime: McpSetupRuntime,
@@ -629,7 +629,7 @@ const report = (
             `On this host, add this line to ${authorizedKeys.file}, with your SSH public key in place of <public key>. It lets that key run only the Stendar MCP server:`,
             authorizedKeys.line,
           ]),
-      ...(offHostRoute === 'none' ? ['', offHostRouteNotice] : []),
+      ...(offHostRoute === 'none' ? ['', NO_OFF_HOST_APPROVAL_ROUTE_NOTICE] : []),
       ...(offHostRoute === 'unknown' ? ['', offHostRouteUnknownNotice] : []),
       '',
     ].join('\n'),

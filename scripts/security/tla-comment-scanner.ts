@@ -1,31 +1,10 @@
-import type { LexedComment, LexedScan } from './hash-comment-scanners.ts';
-
-function lineStarts(source: string): number[] {
-  const starts = [0];
-  for (let index = 0; index < source.length; index += 1)
-    if (source.charCodeAt(index) === 10) starts.push(index + 1);
-  return starts;
-}
-
-function locate(
-  starts: readonly number[],
-  offset: number,
-): { readonly line: number; readonly column: number } {
-  let low = 0;
-  let high = starts.length - 1;
-  while (low < high) {
-    const middle = (low + high + 1) >> 1;
-    if ((starts[middle] ?? 0) <= offset) low = middle;
-    else high = middle - 1;
-  }
-  return { line: low + 1, column: offset - (starts[low] ?? 0) + 1 };
-}
-
-function lineCommentEnd(source: string, offset: number): number {
-  const newline = source.indexOf('\n', offset);
-  const end = newline === -1 ? source.length : newline;
-  return end > offset && source.charCodeAt(end - 1) === 13 ? end - 1 : end;
-}
+import {
+  type LexedComment,
+  type LexedScan,
+  lineEnd,
+  lineStarts,
+  locate,
+} from './hash-comment-scanners.ts';
 
 function blockCommentEnd(source: string, offset: number): number | undefined {
   let depth = 0;
@@ -67,7 +46,7 @@ export function scanTlaComments(source: string): LexedScan {
       continue;
     }
     if (character === '\\' && next === '*') {
-      const end = lineCommentEnd(source, index);
+      const end = lineEnd(source, index);
       comments.push(span(index, end));
       index = end;
       continue;
