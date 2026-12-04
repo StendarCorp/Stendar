@@ -359,6 +359,15 @@ const wordListValues = (separator: string): readonly string[] => [
   `co-op${separator}abandon${separator}${plantedFreeText}`,
 ];
 
+const chainedValues = (separator: string): readonly string[] => [
+  `password:${separator}${plantedFreeText}`,
+  `$1password:${separator}${plantedFreeText}`,
+  `_password:${separator}${plantedFreeText}`,
+  `$_seed:${separator}${plantedFreeText}`,
+  `x$_apiKey=$1seed:${separator}${plantedFreeText}`,
+  `secret:${separator}token:${separator}${plantedFreeText}`,
+];
+
 type PickValue = (values: readonly string[]) => string;
 interface PlantedForm {
   readonly form: string;
@@ -396,6 +405,18 @@ const plantedForms: readonly PlantedForm[] = [
     keys: sensitiveKeys,
     holderBounds: true,
     body: (key, pick) => `${key}\u200b: ${pick(tokenValues)}`,
+  },
+  {
+    form: 'k=k2: v',
+    keys: sensitiveKeys,
+    holderBounds: true,
+    body: (key, pick, separator) => `${key}=${pick(chainedValues(separator))}`,
+  },
+  {
+    form: 'k: k2: v',
+    keys: sensitiveKeys,
+    holderBounds: true,
+    body: (key, pick, separator) => `${key}: ${pick(chainedValues(separator))}`,
   },
   {
     form: 'k:"v"',
@@ -675,6 +696,8 @@ const keyedUnits = [
   ),
   { unit: 'mnemonic: a ', tail: '' },
   { unit: 'seed=a, ', tail: '' },
+  { unit: 'token: a: ', tail: '' },
+  { unit: 'a: token=', tail: '' },
   { unit: '{kty:a,d:', tail: '' },
   { unit: 'a=b {', tail: '' },
   { unit: 'eyJ_', tail: '' },
@@ -1001,6 +1024,10 @@ describe('sanitizeErrorText on secrets named by a header, a flag, an environment
     ['a key that a dollar sign and an underscore lead inside a name', `x$_token=${plantedSecret}`],
     ['a key that a dollar sign and a digit lead inside a name', `x$1token=${plantedSecret}`],
     [
+      'a quoted value under a key that is the value of another key',
+      `x$_token=$1password: "${plantedSecret}"`,
+    ],
+    [
       'a quoted value under a key that a dollar sign and a dot lead inside a name',
       `x$.token="${plantedSecret}"`,
     ],
@@ -1034,6 +1061,16 @@ describe('sanitizeErrorText on keys that name no secret', () => {
     const text = 'COINBASE_PUBLIC_KEY=pk-value ORDER_IDEMPOTENCY_KEY=idem-value';
 
     expect(sanitizeErrorText(text)).toBe(text);
+  });
+
+  it('leaves a usage placeholder after a sensitive flag', () => {
+    expect(sanitizeErrorText('--credential <name> is required')).toBe(
+      '--credential <name> is required',
+    );
+  });
+
+  it('removes a secret in angle brackets that is not a usage placeholder', () => {
+    expect(sanitizeErrorText(`--token <${plantedSecret}>`)).not.toContain(plantedSecret);
   });
 
   it('leaves the value of a name that a letter runs into before the key', () => {
