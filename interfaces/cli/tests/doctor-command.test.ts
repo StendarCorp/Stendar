@@ -1922,10 +1922,14 @@ describe('stendar doctor after a real daemon fails to start', () => {
     },
     180_000,
   );
+});
 
-  it('tells the person to start over on the same version when daemon start finds a changed migration history', async () => {
+describe('stendar daemon start after a real daemon fails to start', () => {
+  it('tells the person to start over on the same version when it finds a changed migration history', async () => {
     const blocked = failingStarts.find(({ reason }) => reason === 'migration_blocked');
-    if (blocked === undefined) throw new Error('no migration_blocked start');
+    if (blocked === undefined) {
+      throw new Error('no migration_blocked start');
+    }
     const { installed } = await blocked.prepare();
     liveDaemons.push(installed.recordPath);
 
