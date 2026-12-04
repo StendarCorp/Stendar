@@ -287,6 +287,9 @@ const charactersBeforeKey = [
   ' a$_',
   ' a$1',
   ' a$.',
+  ' token: a: ',
+  ' --token a: ',
+  ' auth: failed: ',
 ] as const;
 const holderQuotes = ['', "'", '"', '`', String.raw`\'`, String.raw`\"`] as const;
 const valueSeparators = [' ', '\t', ' ', ' ', '　'] as const;
@@ -698,6 +701,9 @@ const keyedUnits = [
   { unit: 'seed=a, ', tail: '' },
   { unit: 'token: a: ', tail: '' },
   { unit: 'a: token=', tail: '' },
+  { head: ' ', key: 'token: ', unit: 'a: ', tail: '' },
+  { head: ' ', key: '--token ', unit: 'a: ', tail: '' },
+  { head: ' ', key: 'token: ', unit: 'token: ', tail: '' },
   { unit: '{kty:a,d:', tail: '' },
   { unit: 'a=b {', tail: '' },
   { unit: 'eyJ_', tail: '' },
@@ -716,12 +722,17 @@ const millisecondsToRedact = (text: string, runs: number): number =>
     }),
   );
 
-const superLinearUnits = (
-  units: readonly { readonly unit: string; readonly tail: string }[],
-  length: number,
-): readonly string[] =>
-  units.flatMap(({ unit, tail }) => {
-    const text = (size: number) => `${unit.repeat(Math.ceil(size / unit.length))}${tail}`;
+interface RepeatedUnit {
+  readonly unit: string;
+  readonly tail: string;
+  readonly head?: string;
+  readonly key?: string;
+}
+
+const superLinearUnits = (units: readonly RepeatedUnit[], length: number): readonly string[] =>
+  units.flatMap(({ unit, tail, head = '', key = '' }) => {
+    const text = (size: number) =>
+      `${head.repeat(head === '' ? 0 : Math.ceil(size / 2 / head.length))}${key}${unit.repeat(Math.ceil(size / unit.length))}${tail}`;
     const short = text(length);
     const long = text(4 * length);
     for (let runs = 1; runs <= 3; runs += 1) {
@@ -729,7 +740,7 @@ const superLinearUnits = (
       const longTime = millisecondsToRedact(long, runs);
       if (longTime <= LINEAR_GROWTH_LIMIT * shortTime + TIMER_NOISE_MILLISECONDS) return [];
     }
-    return [JSON.stringify(`${unit}...${tail}`)];
+    return [JSON.stringify(`${head}...${key}${unit}...${tail}`)];
   });
 
 describe('sanitizeErrorText on large hostile text', () => {
@@ -1023,6 +1034,16 @@ describe('sanitizeErrorText on secrets named by a header, a flag, an environment
     ['a key that a dollar sign leads', `{"$apiToken":"${plantedSecret}"}`],
     ['a key that a dollar sign and an underscore lead inside a name', `x$_token=${plantedSecret}`],
     ['a key that a dollar sign and a digit lead inside a name', `x$1token=${plantedSecret}`],
+    ['a group after a usage placeholder under a flag', `--token <name> {${plantedSecret}}`],
+    [
+      'a group after a usage placeholder under a key',
+      `client_secret: <name> {"v":"${plantedSecret}"}`,
+    ],
+    ['a list after a usage placeholder under a header', `x-api-secret: <name> [${plantedSecret}]`],
+    [
+      'a word list under a key that is the value of another key',
+      `password: mnemonic: abandon ability ${plantedSecret}`,
+    ],
     [
       'a quoted value under a key that is the value of another key',
       `x$_token=$1password: "${plantedSecret}"`,

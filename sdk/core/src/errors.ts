@@ -107,8 +107,7 @@ const COMMAND_LINE_FLAG_IN_TEXT_PATTERN = new RegExp(
   'gu',
 );
 const UNQUOTED_TOKEN_PATTERN = /^[^\s&;,"']+/;
-const ASSIGNMENT_END_PATTERN = /(?:=>|[:=\uff1a])$/u;
-const VALUE_GAP_PATTERN = /^[^\S\r\n]*/u;
+const ASSIGNMENT_CHARACTERS: ReadonlySet<string> = new Set([':', '=', '\uff1a']);
 const USAGE_PLACEHOLDER_PATTERN = /^<[a-z][a-z-]*>$/u;
 const AUTHORIZATION_SCHEME_PATTERN = /^(?:basic|bearer|digest|negotiate|token)$/i;
 const FOLLOWING_TOKEN_PATTERN = new RegExp(
@@ -347,7 +346,10 @@ const opensPlainQuote = (text: string, start: number): boolean => {
 const assignedValue = (text: string, found: KeyedValue): AssignedValue => {
   const { start } = found;
   const token = UNQUOTED_TOKEN_PATTERN.exec(text.slice(start))?.[0] ?? '';
-  if (STRUCTURE_CLOSE_ONLY_PATTERN.test(token) || USAGE_PLACEHOLDER_PATTERN.test(token)) {
+  const placeholder =
+    USAGE_PLACEHOLDER_PATTERN.test(token) &&
+    !FOLLOWING_GROUP_PATTERN.test(text.slice(start + token.length));
+  if (STRUCTURE_CLOSE_ONLY_PATTERN.test(token) || placeholder) {
     return { end: start, opening: '', closing: '' };
   }
   const shaped = valueShape(text, found);
@@ -422,24 +424,14 @@ interface KeyedValueMatch {
   readonly resumeAt: number;
 }
 
-const endsInAssignment = (text: string, value: AssignedValue): boolean =>
-  value.opening === '' &&
-  value.closing === '' &&
-  ASSIGNMENT_END_PATTERN.test(text.slice(Math.max(0, value.end - 2), value.end));
-
-const chainedValue = (
-  text: string,
-  first: AssignedValue,
-  { keyStart, key }: Pick<KeyedValue, 'keyStart' | 'key'>,
-): AssignedValue => {
-  let value = first;
-  while (endsInAssignment(text, value)) {
-    const start = value.end + (VALUE_GAP_PATTERN.exec(text.slice(value.end))?.[0].length ?? 0);
-    const next = assignedValue(text, { keyStart, start, key });
-    if (holdsNoValue(next, start)) break;
-    value = next;
-  }
-  return value;
+const trailingKeyStart = (text: string, start: number, value: AssignedValue): number => {
+  if (value.opening !== '' || value.closing !== '') return value.end;
+  const last = text.charAt(value.end - 1);
+  const arrow = last === '>' && text.charAt(value.end - 2) === '=';
+  if (!arrow && !ASSIGNMENT_CHARACTERS.has(last)) return value.end;
+  let index = value.end - (arrow ? 2 : 1);
+  while (index > start && !ASSIGNMENT_CHARACTERS.has(text.charAt(index - 1))) index -= 1;
+  return index;
 };
 
 const keyedValueSpans = (
@@ -455,12 +447,11 @@ const keyedValueSpans = (
     if (!isSensitiveContextKey(key, holder)) continue;
     const value = assignedValue(text, { keyStart, start: valueStart, key });
     if (holdsNoValue(value, valueStart)) continue;
-    const last = chainedValue(text, value, { keyStart, key });
     spans.push({
       start: valueStart + value.opening.length,
-      end: last.end - last.closing.length,
+      end: value.end - value.closing.length,
     });
-    search.lastIndex = last.end;
+    search.lastIndex = trailingKeyStart(text, valueStart, value);
   }
   return spans;
 };
