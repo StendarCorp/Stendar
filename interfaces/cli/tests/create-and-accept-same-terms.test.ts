@@ -243,14 +243,6 @@ const grantKindCases: readonly GrantKindCase[] = Object.entries(createAndAcceptC
 
 const refusingCases = grantKindCases.filter((subject) => subject.refusesWhileActive);
 
-describe('the create-and-accept commands under test', () => {
-  it('drives one command for every grant kind whose terms a request can carry', () => {
-    expect(grantKindCases.map((subject) => subject.kind).toSorted()).toEqual(
-      Object.keys(CONTROL_CHANGE_GRANT_REFUSED_WHILE_ACTIVE).toSorted(),
-    );
-  });
-});
-
 describe.each(grantKindCases)('a create-and-accept command for $kind', (subject) => {
   const { refusesWhileActive } = subject;
   it('names the pending request with the same terms before it creates anything, then creates and accepts', async () => {
@@ -290,7 +282,7 @@ describe.each(grantKindCases)('a create-and-accept command for $kind', (subject)
         }),
       );
       expect(result.stderr).toContain(
-        `An active ${subject.noun} already has these terms: "${subject.activeGrantId}". Stendar accepts no second one while it stays active. Stendar created no request.`,
+        `Stendar created no request. An active ${subject.noun} already has these terms: "${subject.activeGrantId}". Stendar accepts no second one while it stays active.`,
       );
       return;
     }

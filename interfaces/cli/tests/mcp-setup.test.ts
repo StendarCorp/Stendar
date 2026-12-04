@@ -433,7 +433,7 @@ describe('stendar mcp setup credential file', () => {
       }),
     );
     expect(stderr).toContain(
-      `An active credential already has these terms: "${activeCredential}". Stendar accepts no second one while it stays active. Stendar created no request. No file was written.`,
+      `Stendar created no request. An active credential already has these terms: "${activeCredential}". Stendar accepts no second one while it stays active. No file was written.`,
     );
     expect(existsSync(credentialPath('claude-code'))).toBe(false);
   });

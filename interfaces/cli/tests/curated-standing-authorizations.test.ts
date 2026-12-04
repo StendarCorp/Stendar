@@ -720,7 +720,7 @@ describe('stendar standing-authorizations request permission interrupt', () => {
 
     expect(result.exitCode).toBe(2);
     expect(result.stderr).toBe(
-      `The request was not accepted. An active standing authorization already has these terms: "${grantId}". Stendar accepts no second one while it stays active. Stendar created no request.\n`,
+      `Stendar created no request. An active standing authorization already has these terms: "${grantId}". Stendar accepts no second one while it stays active.\n`,
     );
     expect(JSON.parse(result.stdout)).toEqual(
       failureEnvelope({ kind: 'same-terms-grant-active', sameTermsActive: [grantId] }),
