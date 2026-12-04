@@ -60,6 +60,7 @@ const M2_OPERATION_IDS = [
   'authority.control-change.credential-receipt',
   'authority.control-change.list',
   'authority.control-change.read',
+  'authority.control-change.same-terms',
   'authority.control-change.withdraw',
   'authority.decision.accept',
   'authority.decision.begin',

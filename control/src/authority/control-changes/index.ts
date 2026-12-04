@@ -254,7 +254,7 @@ export const ControlChangeCreateProposalWireSchema = z.discriminatedUnion('kind'
   ...nonIssueV2WireVariants,
 ]);
 
-const ControlChangeCreateProposalV2Schema = z
+export const ControlChangeCreateProposalV2Schema = z
   .discriminatedUnion('kind', [issueCredentialRequest, ...nonIssueV2Variants])
   .superRefine(flagSecretMaterial)
   .transform((proposal) => inScopeOrder(proposal));
@@ -458,7 +458,9 @@ export type ControlChangeGrantTerms =
     });
 
 export const controlChangeGrantTerms = (
-  request: Pick<ControlChangeRequestV2, 'requester' | 'proposal'>,
+  request: Pick<ControlChangeRequestV2, 'requester'> & {
+    readonly proposal: ControlChangeProposalV2 | ControlChangeCreateProposalV2;
+  },
 ): ControlChangeGrantTerms | null => {
   const { proposal } = request;
   switch (proposal.kind) {
@@ -509,6 +511,10 @@ export const ControlChangeSameTermsWireSchema = z
   .strict();
 
 export type ControlChangeSameTerms = z.infer<typeof ControlChangeSameTermsWireSchema>;
+
+export type ControlChangeSameTermsPreview =
+  | { readonly kind: 'invalid-request' }
+  | { readonly kind: 'previewed'; readonly sameTerms: ControlChangeSameTerms | null };
 
 export type ControlChangeCredentialReceipt =
   | { readonly kind: 'unknown' }

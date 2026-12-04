@@ -962,6 +962,29 @@ export const controlChangeCreateContract = {
   },
 };
 
+export const controlChangeSameTermsContract = {
+  ...contractBase(
+    'authority.control-change.same-terms',
+    'Report the active grants and the pending requests that already have the terms of a proposed standing authorization, emergency grant or credential, for the human session that would create the request. The answer creates nothing and writes nothing. A proposal with no grant terms, and every caller that is not a human session, get sameTerms: null.',
+    z.object({ proposal: ControlChangeCreateProposalWireSchema }).strict(),
+    z.union([
+      z.object({ kind: z.literal('invalid-request') }).strict(),
+      z
+        .object({
+          kind: z.literal('previewed'),
+          sameTerms: ControlChangeSameTermsWireSchema.nullable(),
+        })
+        .strict(),
+    ]),
+    ['operation-reference.v1'],
+  ),
+  execution: { kind: 'immediate' as const },
+  stateEffect: { kind: 'read' as const },
+  authorityEffect: { kind: 'neither' as const },
+  access: accessFor('any', 'verified', 'authority.control-change.same-terms.result', 'none'),
+  lifecycle: immediateLifecycle('observed-at'),
+};
+
 export interface AuthorityOperationDependencies {
   readonly controlChanges: ControlChangeOwner;
   readonly decisions: ReturnType<typeof createDecisionOwner>;
@@ -1128,6 +1151,17 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
               )
             : null,
       };
+    },
+  });
+
+  const sameTermsPreview = defineOperation({
+    contract: controlChangeSameTermsContract,
+    handler: async (input, context) => {
+      const caller = principal(context);
+      if (caller.kind !== 'human-session') return { kind: 'previewed' as const, sameTerms: null };
+      return await Effect.runPromise(
+        dependencies.controlChanges.sameTermsForProposal(context, input.proposal),
+      );
     },
   });
 
@@ -1614,6 +1648,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
   return {
     operations: [
       create,
+      sameTermsPreview,
       read,
       list,
       withdraw,

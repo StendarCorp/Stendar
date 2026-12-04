@@ -34,6 +34,7 @@ import {
   CONTROL_CHANGE_PRINCIPAL_PENDING_LIMIT,
   CONTROL_CHANGE_REQUEST_LIFETIME_MILLISECONDS,
   ControlChangeCreateInputV2Schema,
+  ControlChangeCreateProposalV2Schema,
   ControlChangeProposalV2Schema,
   CONTROL_CHANGE_GRANT_REFUSED_WHILE_ACTIVE,
   categoryForControlChangeKindV2,
@@ -62,6 +63,7 @@ import {
   type ControlChangeCredentialReceipt,
   type ControlChangeGrantTerms,
   type ControlChangeSameTerms,
+  type ControlChangeSameTermsPreview,
   type ControlChangeWithdrawalResult,
   type SecretMaterialFieldIssues,
   ControlChangeRecoveryInputSchema,
@@ -105,6 +107,10 @@ export const CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS = [
   },
 ] as const;
 
+type ParsedCreateProposal =
+  | { readonly kind: 'parsed'; readonly proposal: ControlChangeCreateProposalV2 }
+  | { readonly kind: 'invalid' };
+
 type ParsedCreateInput =
   | { readonly kind: 'parsed'; readonly input: ControlChangeCreateInputV2 }
   | { readonly kind: 'secret-material'; readonly fieldIssues: SecretMaterialFieldIssues }
@@ -112,6 +118,7 @@ type ParsedCreateInput =
 
 interface ProposalCodec<Proposal extends ControlChangeProposalV2> {
   readonly parseProposal: (value: unknown) => Proposal;
+  readonly parseCreateProposal: (value: unknown) => ParsedCreateProposal;
   readonly parseCreateInput: (value: unknown) => ParsedCreateInput;
   readonly admits: (
     identity: PrincipalIdentity,
@@ -121,6 +128,12 @@ interface ProposalCodec<Proposal extends ControlChangeProposalV2> {
 
 const m3Proposals: ProposalCodec<ControlChangeProposalV2> = {
   parseProposal: (value) => ControlChangeProposalV2Schema.parse(value),
+  parseCreateProposal: (value) => {
+    const parsed = ControlChangeCreateProposalV2Schema.safeParse(value);
+    return parsed.success
+      ? { kind: 'parsed', proposal: parsed.data }
+      : { kind: 'invalid' as const };
+  },
   parseCreateInput: (value) => {
     const parsed = ControlChangeCreateInputV2Schema.safeParse(value);
     if (parsed.success) return { kind: 'parsed', input: parsed.data };
@@ -1067,7 +1080,7 @@ const pendingRequestsWithTerms = <Proposal extends ControlChangeProposalV2>(
   context: TransactionContext,
   input: {
     readonly store: RequestStore<Proposal>;
-    readonly requestId: ControlChangeRequestId;
+    readonly exclude: ControlChangeRequestId | null;
     readonly terms: ControlChangeGrantTerms;
     readonly now: number;
   },
@@ -1076,14 +1089,16 @@ const pendingRequestsWithTerms = <Proposal extends ControlChangeProposalV2>(
   return input.store.access
     .queryRows(
       context,
-      `SELECT id FROM ${input.store.tables.requests} WHERE kind = ? AND state = 'pending' AND expires_at > ? AND id <> ? ORDER BY rowid`,
-      [input.terms.kind, new Date(input.now).toISOString(), input.requestId],
+      `SELECT id FROM ${input.store.tables.requests} WHERE kind = ? AND state = 'pending' AND expires_at > ? AND id IS NOT ? ORDER BY rowid`,
+      [input.terms.kind, new Date(input.now).toISOString(), input.exclude],
     )
     .flatMap((row) => {
       if (typeof row.id !== 'string')
         throw new TypeError('stored control-change request has no ID');
       const other = loadRequest(context, input.store, row.id);
-      if (other === null) throw new TypeError('pending control-change request disappeared');
+      if (other === null) {
+        throw new TypeError('stored pending control-change request could not be read');
+      }
       const terms = requestGrantTerms(other);
       return terms !== null && canonicalJsonStringify(terms) === termsKey ? [other.id] : [];
     });
@@ -1136,6 +1151,25 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
     runtimeInstanceId: instanceId,
     tables,
     proposals,
+  });
+  const sameTermsOf = (
+    context: TransactionContext,
+    asked: {
+      readonly terms: ControlChangeGrantTerms;
+      readonly exclude: ControlChangeRequestId | null;
+      readonly now: number;
+    },
+  ): ControlChangeSameTerms => ({
+    active: [
+      ...activeGrantsWithTerms(context, {
+        access: input.access,
+        readers: input.activeGrants,
+        terms: asked.terms,
+        now: asked.now,
+      }),
+    ],
+    pending: [...pendingRequestsWithTerms(context, { store, ...asked })],
+    refusesWhileActive: CONTROL_CHANGE_GRANT_REFUSED_WHILE_ACTIVE[asked.terms.kind],
   });
   const withVisibleRequest = <Result>(
     principal: unknown,
@@ -1213,29 +1247,37 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
           }
           return {
             kind: 'same-terms' as const,
-            sameTerms: {
-              active: [
-                ...activeGrantsWithTerms(context, {
-                  access: input.access,
-                  readers: input.activeGrants,
-                  terms,
-                  now: time.now,
-                }),
-              ],
-              pending: [
-                ...pendingRequestsWithTerms(context, {
-                  store,
-                  requestId: request.id,
-                  terms,
-                  now: time.now,
-                }),
-              ],
-              refusesWhileActive: CONTROL_CHANGE_GRANT_REFUSED_WHILE_ACTIVE[terms.kind],
-            },
+            sameTerms: sameTermsOf(context, { terms, exclude: request.id, now: time.now }),
           };
         }),
         (result) => (result.kind === 'same-terms' ? result.sameTerms : null),
       ),
+    sameTermsForProposal: (
+      principal: unknown,
+      proposal: unknown,
+    ): Effect.Effect<ControlChangeSameTermsPreview, Error> =>
+      Effect.gen(function* () {
+        const parsedPrincipal = VerifiedPrincipalContextSchema.safeParse(principal);
+        if (!parsedPrincipal.success) return { kind: 'invalid-request' as const };
+        const parsed = proposals.parseCreateProposal(proposal);
+        if (parsed.kind !== 'parsed') return { kind: 'invalid-request' as const };
+        const identity = principalIdentity(parsedPrincipal.data);
+        if (!proposals.admits(identity, parsed.proposal)) {
+          return { kind: 'invalid-request' as const };
+        }
+        const terms = controlChangeGrantTerms({
+          requester: { kind: identity.kind, id: identity.id },
+          proposal: parsed.proposal,
+        });
+        if (terms === null) return { kind: 'previewed' as const, sameTerms: null };
+        const time = yield* sampleClock(input.clock);
+        return yield* input.resource.read((context) =>
+          Effect.sync(() => ({
+            kind: 'previewed' as const,
+            sameTerms: sameTermsOf(context, { terms, exclude: null, now: time.now }),
+          })),
+        );
+      }),
     credentialReceipt: (
       principal: unknown,
       requestId: string,
