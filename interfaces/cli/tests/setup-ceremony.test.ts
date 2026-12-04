@@ -4735,7 +4735,7 @@ describe('setup custody and the unlock passphrase', () => {
     }
   }, 180_000);
 
-  it('takes the typing waiting at the terminal when it refuses a login passphrase equal to the unlock passphrase even though both came from descriptors, because a refusal at a terminal drains it whichever source each secret came from', async () => {
+  it('leaves the typing waiting at the terminal when it refuses a login passphrase equal to the unlock passphrase and both came from descriptors, since no prompt read the terminal, so a later read still finds it', async () => {
     const paths = await layout();
     const stdin = new AnsweringTerminal([]);
     stdin.push(Buffer.from(`${typedAfterAnAnswer}\r`));
@@ -4760,7 +4760,7 @@ describe('setup custody and the unlock passphrase', () => {
 
       expect(refused.code, refused.err).toBe(2);
       expect(refused.err).toContain('The unlock passphrase must differ from the login passphrase.');
-      expect(leftUnread(stdin)).toBe('');
+      expect(leftUnread(stdin)).toBe(`${typedAfterAnAnswer}\r`);
       expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
     } finally {
       await release(paths);

@@ -39,6 +39,7 @@ type NothingReadReason =
   | 'no-raw-mode'
   | 'descriptor'
   | 'before-the-prompt'
+  | 'no-protected-read'
   | 'drained-by-the-read';
 
 class NothingRead {
@@ -82,6 +83,8 @@ export type { SettledRefusal };
 export type SettledSecretRead = Secret | SettledRefusal;
 
 const nothingUnreadByTheRead = new NothingRead('drained-by-the-read');
+
+const terminalsHeld = new WeakSet<Readable>();
 
 const nothingUnreadWithoutRawMode = new NothingRead('no-raw-mode');
 
@@ -1148,13 +1151,7 @@ const discardedPastLimit = async (input: {
     bytes.fill(0);
     switch (ending.kind) {
       case 'declined':
-        return pastLimitAfterLineEnd(
-          await discardedUntilQuiet({
-            stream: input.stream,
-            interrupted: input.watch.interrupted,
-            seenInterrupt: true,
-          }),
-        );
+        return 'cancelled';
       case 'line-end':
         input.watch.lineEnded();
         return pastLimitAfterLineEnd(
@@ -1617,9 +1614,11 @@ const inRawModeUntilTermination = <A>(input: {
     const prior = stream.isRaw === true;
     return exitingOnTermination(
       Effect.acquireUseRelease(
-        Effect.sync(() =>
-          terminalModeSwitched(stream, true) ? new ProtectedTerminalMode(stream) : undefined,
-        ),
+        Effect.sync(() => {
+          if (!terminalModeSwitched(stream, true)) return undefined;
+          terminalsHeld.add(stream);
+          return new ProtectedTerminalMode(stream);
+        }),
         input.use,
         (held) =>
           Effect.sync(() => {
@@ -1849,15 +1848,14 @@ const echoedLine = (input: {
           }
           if (collected.length >= input.byteLimit) {
             collected.fill(0);
-            return echoedPastLimit(
-              await discardedPastLimit({
-                stream: input.stream,
-                bytes,
-                from: index,
-                watch,
-                declines: echo.declines,
-              }),
-            );
+            const past = await discardedPastLimit({
+              stream: input.stream,
+              bytes,
+              from: index,
+              watch,
+              declines: echo.declines,
+            });
+            return past === 'cancelled' ? declinedAtTheKey() : echoedPastLimit(past);
           }
           collected.push(value);
           echo.typed({ byte: value, collected: collected.length });
@@ -1915,6 +1913,18 @@ const refusedAnswerText = (drained: DrainedTerminal, text: RefusedAnswerText): s
       return text.cancelled;
   }
 };
+
+export const refusalAfterAnyProtectedRead = (input: {
+  readonly stream: SecretInputStream;
+  readonly text: RefusedAnswerText;
+}): Effect.Effect<SettledRefusal> =>
+  Effect.suspend(() =>
+    terminalsHeld.has(input.stream)
+      ? refusalAfterProtectedRead(input)
+      : Effect.succeed(
+          new SettledRefusal(new NothingRead('no-protected-read'), input.text.refused),
+        ),
+  );
 
 export const refusalAfterProtectedRead = (input: {
   readonly stream: SecretInputStream;

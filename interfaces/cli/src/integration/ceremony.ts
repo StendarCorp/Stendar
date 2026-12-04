@@ -129,6 +129,7 @@ import {
   cancelledAnswerMessage,
   nothingReadAtTheTerminal,
   nothingReadBeforeThePrompt,
+  refusalAfterAnyProtectedRead,
   refusalAfterProtectedRead,
   refusedWithNothingUnread,
   secretReadLimit,
@@ -925,7 +926,7 @@ const refusedAfterTheLoginRead = (input: {
   readonly runtime: IntegrationRuntime;
   readonly message: string;
 }): Effect.Effect<SettledRefusal> =>
-  refusalAfterProtectedRead({
+  refusalAfterAnyProtectedRead({
     stream: input.runtime.stdin,
     text: { refused: input.message, cancelled: cancelledAnswerMessage },
   });
@@ -1603,6 +1604,17 @@ const chosenWithoutAPrompt = (profile: RecordedInstallationProfile): AskedProfil
   prompt: { kind: 'none', nothingUnread: nothingReadBeforeThePrompt() },
 });
 
+const profileToEnroll = (input: {
+  readonly runtime: IntegrationRuntime;
+  readonly flagged: RecordedInstallationProfile | undefined;
+  readonly current: RecordedInstallationProfile;
+  readonly known: boolean;
+}): Effect.Effect<AskedProfile> => {
+  if (input.flagged !== undefined) return Effect.succeed(chosenWithoutAPrompt(input.flagged));
+  if (input.known) return Effect.succeed(chosenWithoutAPrompt(input.current));
+  return askedProfile(input.runtime);
+};
+
 const askedProfile = (runtime: IntegrationRuntime): Effect.Effect<AskedProfile> => {
   if (!runtime.stdinIsTTY || !aiClientMarkerSet(runtime.env)) {
     return Effect.succeed(chosenWithoutAPrompt('same-user'));
@@ -1806,12 +1818,12 @@ const chooseInstallProfile = (
     if (layout.kind !== 'located') return { kind: 'enroll', profile: 'same-user', fresh: false };
     const current = record.kind === 'recorded' ? record.profile : 'same-user';
     const installed = existsSync(layout.trustRecordPath);
-    const asked: AskedProfile =
-      flagged !== undefined
-        ? chosenWithoutAPrompt(flagged)
-        : record.kind !== 'absent' || installed
-          ? chosenWithoutAPrompt(current)
-          : yield* askedProfile(runtime);
+    const asked = yield* profileToEnroll({
+      runtime,
+      flagged,
+      current,
+      known: record.kind !== 'absent' || installed,
+    });
     if (asked.kind === 'refused') return asked;
     const wanted = asked.profile;
     if (wanted === current) return { kind: 'enroll', profile: current, fresh: !installed };

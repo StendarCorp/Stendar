@@ -16,6 +16,7 @@ import {
   readOwnedProtectedLine,
   readProtectedLine,
   readRawTerminalLine,
+  refusalAfterAnyProtectedRead,
   refusalAfterProtectedRead,
   withProtectedTerminalPrompt,
   type SecretInputStream,
@@ -98,6 +99,16 @@ const refusedAfterRead = async (): Promise<unknown> => {
   return refusal.message;
 };
 
+const refusedAfterAnyRead = async (): Promise<unknown> => {
+  const answered = await Effect.runPromise(protectedPromptAnswer);
+  if (typeof answered !== 'string' && answered.kind === 'line') answered.bytes.fill(0);
+  process.stderr.write(readEndedMarker);
+  const refusal = await Effect.runPromise(
+    refusalAfterAnyProtectedRead({ stream, text: { refused: 'refused', cancelled: 'cancelled' } }),
+  );
+  return refusal.message;
+};
+
 const controllingTerminalLine = async (): Promise<unknown> => {
   const terminal = openControllingTerminal();
   if (terminal === undefined) return 'unopened';
@@ -155,6 +166,7 @@ const reads: Record<TerminalReader, () => Promise<unknown>> = {
     ),
   'refusal-after-read': refusedAfterRead,
   'refusal-cancelled-while-draining': refusedAfterRead,
+  'refusal-after-any-protected-read': refusedAfterAnyRead,
   'controlling-terminal-line-answered': controllingTerminalLine,
   'protected-prompt-answered': () => Effect.runPromise(protectedPromptAnswer),
   'command-secret-answered': () => Effect.runPromise(commandSecret),

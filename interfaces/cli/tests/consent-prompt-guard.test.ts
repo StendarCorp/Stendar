@@ -498,6 +498,10 @@ const marksNothingLeftUnread: readonly DrainedMark[] = [
     says: 'its claims are governed by the claim list and the after-a-read check',
   },
   {
+    scope: 'refusalAfterAnyProtectedRead',
+    says: 'the stream never entered raw mode in this process, so no protected read ran on it',
+  },
+  {
     scope: 'refusedWithNothingUnread',
     says: 'it builds a refusal from a witness the caller already holds',
   },
@@ -739,8 +743,9 @@ const witnessAfterARead = (): {
   const calls = placedCalls();
   const readers = closedOver(calls, [...answerReads, ...helperEntryPoints], new Set());
   const producers = closedOver(calls, witnessConstructors, readers);
+  const beforeThePrompt = closedOver(calls, [nothingReadWitness], readers);
   const witnessUses = witnessBindings()
-    .filter((binding) => binding.calls.includes(nothingReadWitness))
+    .filter((binding) => binding.calls.some((called) => beforeThePrompt.has(called)))
     .flatMap((binding) =>
       binding.uses.map((use) => ({ ...use, called: `${binding.name} from a witness` })),
     );
@@ -776,7 +781,7 @@ describe('a witness that nothing was read is never claimed after a terminal read
     expect(knownWitnessWrappers.filter((name) => !producers.has(name))).toEqual([]);
   });
 
-  it('claims no witness after a terminal read in the same function, or in a loop that reads, whether it calls the witness there or uses a before-the-prompt witness it made before the read, so a refusal after a read drains the terminal', () => {
+  it('claims no witness after a terminal read in the same function, or in a loop that reads, whether it calls the witness there or uses a before-the-prompt witness or the result of a wrapper of it, made before the read, so a refusal after a read drains the terminal', () => {
     expect(witnessAfterARead().claims).toEqual([]);
   });
 });

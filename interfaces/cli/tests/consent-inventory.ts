@@ -249,6 +249,7 @@ export const consentSites: readonly ConsentSite[] = [
     asks: 'whether an AI agent controls this computer, when setup sees an AI client marker',
     route: [
       ...setupProfileRoute,
+      { file: 'integration/ceremony.ts', scope: 'profileToEnroll' },
       { file: 'integration/ceremony.ts', scope: 'askedProfile' },
       {
         file: 'integration/ceremony.ts',

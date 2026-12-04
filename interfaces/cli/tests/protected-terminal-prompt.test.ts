@@ -1561,6 +1561,75 @@ describe('the protected terminal secret prompt with a prompt timeout', () => {
     });
   });
 
+  it('keeps reading for one second of quiet after the wait runs out when a key was typed before it, then refuses with its timeout message and leaves nothing for the shell', async () => {
+    fakeStreamingTimers();
+    const terminal = new TypedTerminal([]);
+    let settled = false;
+
+    const read = waitedRead(terminal, 1000);
+    void read.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    terminal.push(Buffer.from('correct-hor'));
+    await vi.advanceTimersByTimeAsync(1400);
+    const settledBeforeThePause = settled;
+    await vi.advanceTimersByTimeAsync(100 + terminalQuietMilliseconds * 2);
+
+    expect({
+      settledBeforeThePause,
+      read: await read,
+      left: await unreadAfterTheCommand(terminal),
+      timers: vi.getTimerCount(),
+    }).toEqual({
+      settledBeforeThePause: false,
+      read: { kind: 'rejected', message: 'timed out' },
+      left: nothingUnread,
+      timers: 0,
+    });
+  });
+
+  it('cancels with the cancelled message, not its timeout message, on Ctrl-C typed after the wait ran out', async () => {
+    fakeStreamingTimers();
+    const terminal = new TypedTerminal([]);
+
+    const read = waitedRead(terminal, 1000);
+    await vi.advanceTimersByTimeAsync(990);
+    terminal.push(Buffer.from('correct-hor'));
+    await vi.advanceTimersByTimeAsync(200);
+    terminal.push(Buffer.from('\u0003'));
+    await vi.advanceTimersByTimeAsync(terminalQuietMilliseconds * 2);
+
+    expect(await read).toEqual({ kind: 'rejected', message: cancelledSecretText });
+  });
+
+  it('stops reading 30 seconds after the wait ran out while keys never pause for a second, and refuses with its timeout message', async () => {
+    fakeStreamingTimers();
+    const terminal = new TypedTerminal([]);
+    let settled = false;
+
+    const read = waitedRead(terminal, 1000);
+    void read.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(990);
+    let elapsed = 990;
+    while (elapsed < 1000 + 30_000 + 1000) {
+      if (settled) break;
+      terminal.push(Buffer.from('k'));
+      await vi.advanceTimersByTimeAsync(500);
+      elapsed += 500;
+    }
+
+    expect({
+      endedAfterTheCap: elapsed > 1000 + 30_000 && elapsed <= 1000 + 30_000 + 1000,
+      read: await read,
+    }).toEqual({
+      endedAfterTheCap: true,
+      read: { kind: 'rejected', message: 'timed out' },
+    });
+  });
+
   it('takes the line typed in time and leaves no timer running', async () => {
     fakeStreamingTimers();
     const terminal = new TypedTerminal([]);

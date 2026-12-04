@@ -46,6 +46,14 @@ export const terminalReads = {
     ],
     leavesNothingForTheShell: true,
   },
+  'refusal-after-any-protected-read': {
+    ends: 'refused',
+    typed: [
+      { after: terminalReadPrompt, type: 'yes\r' },
+      { after: readEndedMarker, type: 'left over' },
+    ],
+    leavesNothingForTheShell: true,
+  },
   'controlling-terminal-line-answered': { ends: 'line', typed: answerAtPrompt },
   'protected-prompt-answered': { ends: 'line', typed: answerAtPrompt },
   'command-secret-answered': { ends: 'secret', typed: answerAtPrompt },
