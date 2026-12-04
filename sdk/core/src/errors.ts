@@ -100,7 +100,7 @@ const ASSIGNMENT_KEY_IN_TEXT_PATTERN = new RegExp(
   'gu',
 );
 const QUOTED_SPACED_KEY_IN_TEXT_PATTERN = new RegExp(
-  String.raw`(?!(?<=\\)\\)(\\*${QUOTE_CHARACTER_CLASS})([A-Za-z][A-Za-z0-9_.-]*(?:[ \t]+[A-Za-z0-9_.-]+){1,3})\1(?:\s*\])?[\s\p{Cf}]*${ASSIGNMENT_OPERATOR}\s*`,
+  String.raw`(?!(?<=\\)\\)(\\*${QUOTE_CHARACTER_CLASS})([A-Za-z][A-Za-z0-9_.-]*(?:${SEPARATOR_CHARACTER_CLASS}+[A-Za-z0-9_.-]+){1,3})\1(?:\s*\])?[\s\p{Cf}]*${ASSIGNMENT_OPERATOR}\s*`,
   'gu',
 );
 const ELEMENT_NAME = '[A-Za-z][A-Za-z0-9_.:-]*';
@@ -175,6 +175,33 @@ const FOLLOWING_GROUP_PATTERN = new RegExp(
 
 const normalizeContextKey = (key: string): string => key.replace(/[^a-z0-9]/gi, '').toLowerCase();
 
+const COUNTED_KEY_PARTS: ReadonlySet<string> = new Set(['tokens']);
+const KEY_PART_SEPARATOR_PATTERN = new RegExp(String.raw`[._-]|${SEPARATOR_CHARACTER_CLASS}`, 'u');
+const SPACED_NAME_SEPARATOR_PATTERN = new RegExp(`${SEPARATOR_CHARACTER_CLASS}+`, 'u');
+const SECRET_NAME_TERMS: ReadonlySet<string> = new Set([
+  ...SENSITIVE_CONTEXT_KEY_EXACT,
+  ...SENSITIVE_CONTEXT_KEY_SUBSTRING_TERMS,
+]);
+
+const afterLastSeparator = (key: string): string => {
+  let index = key.length;
+  while (index > 0 && !KEY_PART_SEPARATOR_PATTERN.test(key.charAt(index - 1))) index -= 1;
+  return key.slice(index);
+};
+
+const isSecretWord = (word: string): boolean => {
+  const compact = normalizeContextKey(word);
+  return SENSITIVE_CONTEXT_KEY_EXACT.has(compact) && !COUNTED_KEY_PARTS.has(compact);
+};
+
+const isSpacedSecretName = (name: string): boolean => {
+  const words = name.split(SPACED_NAME_SEPARATOR_PATTERN);
+  return (
+    isSecretWord(words.at(-1) ?? '') ||
+    SECRET_NAME_TERMS.has(normalizeContextKey(words.slice(-2).join('')))
+  );
+};
+
 export type ContextKeyHolder = 'plain' | 'json-web-key';
 
 export const isSensitiveContextKey = (key: string, holder: ContextKeyHolder = 'plain'): boolean => {
@@ -183,13 +210,11 @@ export const isSensitiveContextKey = (key: string, holder: ContextKeyHolder = 'p
   if (SECRET_LOCATION_NAME_PATTERN.test(rawLastSegment)) return false;
   const compactKey = normalizeContextKey(key);
   const lastSegment = normalizeContextKey(rawLastSegment);
-  const lastPart = normalizeContextKey(
-    key.slice(Math.max(key.lastIndexOf('.'), key.lastIndexOf('_'), key.lastIndexOf('-')) + 1),
-  );
+  const lastPart = normalizeContextKey(afterLastSeparator(key));
   if (
     SENSITIVE_CONTEXT_KEY_EXACT.has(compactKey) ||
     SENSITIVE_CONTEXT_KEY_EXACT.has(lastSegment) ||
-    SENSITIVE_CONTEXT_KEY_EXACT.has(lastPart) ||
+    isSecretWord(lastPart) ||
     (ENVIRONMENT_SECRET_NAME_PATTERN.test(rawLastSegment) &&
       !ENVIRONMENT_PUBLIC_VALUE_NAME_PATTERN.test(rawLastSegment))
   ) {
@@ -652,13 +677,13 @@ const keyedValueSpans = (
 
 const LONGEST_PRECEDING_WORD = 40;
 const isWordCharacter = (character: string): boolean => /^[A-Za-z0-9]$/.test(character);
-const isSpaceCharacter = (character: string): boolean => character === ' ' || character === '\t';
+const SPACE_CHARACTER_PATTERN = new RegExp(SEPARATOR_CHARACTER_CLASS, 'u');
 
 const withPrecedingWord = (text: string, keyStart: number, key: string): string => {
   if (isSensitiveContextKey(key)) return key;
   let wordEnd = keyStart;
   while (wordEnd > 0 && keyStart - wordEnd < LONGEST_PRECEDING_WORD) {
-    if (!isSpaceCharacter(text.charAt(wordEnd - 1))) break;
+    if (!SPACE_CHARACTER_PATTERN.test(text.charAt(wordEnd - 1))) break;
     wordEnd -= 1;
   }
   if (wordEnd === keyStart) return key;
@@ -667,7 +692,8 @@ const withPrecedingWord = (text: string, keyStart: number, key: string): string 
     if (!isWordCharacter(text.charAt(wordStart - 1))) break;
     wordStart -= 1;
   }
-  return wordStart === wordEnd ? key : `${text.slice(wordStart, wordEnd)} ${key}`;
+  const joined = `${text.slice(wordStart, wordEnd)} ${key}`;
+  return wordStart < wordEnd && isSpacedSecretName(joined) ? joined : key;
 };
 
 const sensitiveAssignmentSpans = (text: string): readonly Span[] => {
@@ -690,8 +716,9 @@ const sensitiveAssignmentSpans = (text: string): readonly Span[] => {
 const sensitiveQuotedSpacedKeySpans = (text: string): readonly Span[] =>
   keyedValueSpans(text, QUOTED_SPACED_KEY_IN_TEXT_PATTERN, (found) => {
     const separator = found[3] ?? '=';
+    const name = found[2] ?? '';
     return {
-      key: found[2] ?? '',
+      key: isSpacedSecretName(name) ? name : '',
       keyStart: found.index,
       holder: 'plain',
       valueStart: found.index + found[0].length,

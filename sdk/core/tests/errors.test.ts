@@ -1733,6 +1733,7 @@ const spacedNameForms = [
   { form: '"k"="v"', line: (name: string) => `set "${name}"="abandon-ability-able"` },
   { form: 'o["k"] = "v"', line: (name: string) => `set h["${name}"] = "abandon ability able"` },
 ] as const;
+const nameSpacings = [' ', '\t', '\u00a0'] as const;
 const nameCasings = [
   (name: string) => name,
   (name: string) => name.toUpperCase(),
@@ -1743,20 +1744,22 @@ describe.each(spacedNameForms)(
   'sanitizeErrorText on a two-word secret name in $form',
   ({ line }) => {
     it.each(spacedSecretNames)(
-      'removes the value under %s in any case and keeps the name',
+      'removes the value under %s in any case and spacing and keeps the name',
       (secretName) => {
         const leakedPattern = secretName.endsWith('phrase')
           ? /abandon|ability|able|about/i
           : /abandon/i;
-        const results = nameCasings.map((casing) => {
-          const name = casing(secretName);
-          const sanitized = sanitizeErrorText(line(name));
-          return {
-            name,
-            leaked: leakedPattern.test(sanitized),
-            keptName: sanitized.includes(name),
-          };
-        });
+        const results = nameSpacings.flatMap((spacing) =>
+          nameCasings.map((casing) => {
+            const name = casing(secretName).replace(' ', spacing);
+            const sanitized = sanitizeErrorText(line(name));
+            return {
+              name,
+              leaked: leakedPattern.test(sanitized),
+              keptName: sanitized.includes(name),
+            };
+          }),
+        );
 
         expect(results.filter(({ leaked, keptName }) => leaked || !keptName)).toEqual([]);
       },
@@ -1765,10 +1768,15 @@ describe.each(spacedNameForms)(
 );
 
 describe('sanitizeErrorText on two words that name no secret', () => {
-  it.each(['order status: filled at step 3', '{"order status": "filled"}'])(
-    'leaves %s unchanged',
-    (text) => {
-      expect(sanitizeErrorText(text)).toBe(text);
-    },
-  );
+  it.each([
+    'order status: filled at step 3',
+    '{"order status": "filled"}',
+    'password length: 12',
+    'mnemonic length: 24',
+    '{"password length": 12}',
+    'bypass word: hello',
+    'max_tokens: 4096 prompt_tokens=12',
+  ])('leaves %s unchanged', (text) => {
+    expect(sanitizeErrorText(text)).toBe(text);
+  });
 });
