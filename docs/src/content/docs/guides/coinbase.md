@@ -1,19 +1,21 @@
 ---
 title: Connect Coinbase
-description: Give Stendar a portfolio of its own, create a Coinbase API key that Stendar accepts, enter it into Stendar, read the warnings, choose the settlement asset, and revoke the key after you disconnect.
+description: Create a portfolio and Coinbase API key, connect the account, choose the settlement asset, and revoke the key after you disconnect.
 sidebar:
   order: 18
 ---
 
-Stendar connects to one Coinbase portfolio with a Coinbase Developer Platform API key that you create. Stendar authenticates to Coinbase with that key. For each request, the local daemon signs a short-lived ES256 token with your private key. Stendar sends key-signed requests only to `api.coinbase.com`.
+Follow this guide to connect a Coinbase Advanced Trade portfolio. You can read its balances with a view-only key. If you plan to trade, give the key view and trade permissions. Live trading is off until you turn it on, and you [turn it on](/guides/live-controls/#turn-on-live-trading) for each connection separately.
 
-Stendar uses the key to read the key's permissions and the portfolio's accounts and balances. The [connections guide](/guides/connections/) explains requests, claims, observation, and disconnection.
+Before you start, [install and set up Stendar](/getting-started/) and check that the daemon runs. Have your Stendar login passphrase ready. You also need a Coinbase account and access to the Coinbase Developer Platform, where you create the API key.
+
+The local daemon uses the private key to sign short-lived ES256 tokens for `api.coinbase.com`. The [connections guide](/guides/connections/) explains what Stendar stores and how it checks the key's permissions and reads balances.
 
 Enter the private key only at Stendar's protected prompt, on an inherited file descriptor, or on stdin. Never paste the key into an AI chat or give it to an agent. If an agent guides you through these steps, the agent relays them and you type the key into Stendar yourself.
 
 ## Start with a portfolio for Stendar
 
-Give Stendar a Coinbase portfolio of its own, and connect a key that is restricted to that portfolio and can view and trade but not transfer. Move into that portfolio only what you are willing to lose. Together they bound what any agent, or anyone who controls one, can reach through Stendar. An agent that gets around every control in Stendar still holds no more than this key allows.
+Create a dedicated Coinbase portfolio and restrict the key to that portfolio. Leave transfer permission off. If you plan to trade, fund the portfolio with only what you are willing to lose. Restricting the key limits what anyone who obtains it can reach.
 
 Coinbase's documentation gives these facts:
 
@@ -62,7 +64,7 @@ Stendar signs Coinbase requests with ES256, which is ECDSA on the P-256 curve. C
    ```
 
 4. At `Coinbase API key name:`, type the key name. The terminal shows what you type. To skip this prompt, pass `--key-name organizations/<org-id>/apiKeys/<key-id>`.
-5. At the settlement prompt, type `USD`, `USDC`, or `detect` after the prompt appears. The command discards anything typed before the prompt, including a block pasted at the key name prompt, and shows what you type. The section on the settlement asset explains the choice. To skip this prompt, pass `--settlement-asset USD`, `--settlement-asset USDC`, or `--settlement-asset detect`.
+5. At the settlement prompt, [choose `USD`, `USDC`, or `detect`](#choose-the-settlement-asset) after the prompt appears. The command discards anything typed before the prompt, including a block pasted at the key name prompt, and shows what you type. To skip this prompt, pass `--settlement-asset USD`, `--settlement-asset USDC`, or `--settlement-asset detect`.
 6. At `Coinbase EC private key:`, paste the whole PEM block, from its BEGIN line to its END line. The terminal does not show the key. A one-line copy that holds literal `\n` sequences also works.
 
 To answer an agent's request instead, run `stendar connections fulfill <requestId>`. It takes the same `--key-name`, `--settlement-asset`, `--accept-withdrawal-risk`, `--key-fd`, and `--secret-fd` flags.
@@ -115,7 +117,7 @@ Stendar Corp. holds no funds or keys, and does not see or place your orders. Rea
 Stendar shows this notice once, for the first live connection of this installation.
 ```
 
-`shared_key_risk` appears at every enrollment:
+`shared_key_risk` appears at every enrollment, which is each time you connect a key:
 
 ```text
 Another tool or Stendar instance that uses this key can place orders that Stendar cannot see. Use a key created only for Stendar.
@@ -137,10 +139,12 @@ To replace a key that can transfer funds, disconnect, delete the key at Coinbase
 
 ## Choose the settlement asset
 
-Canadian Coinbase accounts settle USD markets in USDC. Coinbase's API does not report this setting, so you state it or let Stendar detect it:
+For a USD-quoted market such as `BTC-USD`, the settlement asset is the currency Coinbase uses to settle the trade. An account can settle a USD-quoted trade in USDC. Coinbase Advanced offers this to eligible international customers through [unified USD and USDC order books](https://www.coinbase.com/blog/coinbase-advanced-is-getting-an-upgrade).
 
-- `USD` or `USDC` records that value.
-- `detect` reads the portfolio's first page of accounts. A `USD` account means `USD`. Otherwise a `USDC` account means `USDC`.
+Choose the asset your Coinbase portfolio uses. The value tells Stendar which asset to use for fee accounting on USD-quoted markets.
+
+- Choose `USD` or `USDC` to record the value directly.
+- Choose `detect` to let Stendar infer it from the first page of the portfolio's accounts. Stendar picks `USD` if that page has a USD account. Otherwise it picks `USDC` if the page has a USDC account. If you know that your portfolio settles in USDC and has both accounts, choose `USDC` explicitly.
 
 The prompt reads `Settlement asset for USD markets (USD, USDC, or detect) [detect]: `. If you press Enter without an answer, the command asks you to type `USD`, `USDC`, or `detect` to confirm. Both prompts follow the rules in [Answer a prompt at the terminal](/guides/cli/#answer-a-prompt-at-the-terminal). Each one takes only an answer typed after it appears, and shows your typing up to six characters, the length of `detect`. Ctrl-C or Ctrl-D cancels the command before it creates or claims a request. The prompts need stderr on the terminal and room for the prompt and six characters. Otherwise the command says that the prompt cannot be shown, names `--settlement-asset`, and exits `2` before it creates or claims a request. Pass `--settlement-asset` to skip both prompts.
 
@@ -152,7 +156,7 @@ Coinbase showed no USD or USDC account in this portfolio. Run the command again 
 
 The request stays pending. Find it with `stendar connections requests`, then run `stendar connections fulfill <requestId> --settlement-asset USD` or `--settlement-asset USDC`.
 
-The connection output shows the recorded settlement asset. Check it. Stendar keeps the recorded value for the life of the connection. Stendar books the fees of fills on USD markets in the recorded asset, so a wrong value books those fees in the wrong asset until you disconnect the connection and connect the account again. Credential replacement is unavailable in the alpha, so only a new enrollment changes the recorded value.
+The connection output shows the recorded settlement asset. Check it. Stendar keeps the recorded value for the life of the connection. Stendar books the fees of fills on USD markets in the recorded asset, so a wrong value books those fees in the wrong asset until you disconnect the connection and connect the account again. Credential replacement is unavailable in the beta, so only a new enrollment changes the recorded value.
 
 ## Read balances in books
 

@@ -2,6 +2,8 @@
 
 Private Coinbase Advanced Trade protocol mechanics for connections and the exchange feature.
 
+Stendar signs Coinbase requests with ES256. See [Coinbase key setup](https://docs.stendar.com/guides/coinbase/#create-the-key) for the ECDSA P-256 requirement and portfolio permissions. The wire format supports both market and limit order configurations. The released beta enables only live market orders, and the verification fixture exercises limit orders.
+
 Import `@stendar/provider-coinbase` for pure protocol data: the `coinbase-advanced-trade` connector definition, the host for each rail and role, the books account ID for a portfolio, the JWT lifetime, the accounts page size, and the snapshot account maximum. It also builds the ES256 JWT header, the claims, and the signing input, and assembles the token from a 64-byte IEEE P1363 signature. The `uri` claim is the method, a space, then the host and path, and leaves out the query string. The entrypoint reads no environment values and loads no assembly, HTTP, filesystem, or child-process module. It imports no `node:crypto` of its own. Control's canonical JSON hashing loads that module. Only the rail selects a host. No base URL can be configured, and no rail resolves the Coinbase sandbox.
 
 `@stendar/provider-coinbase/assembly` exports `makeCoinbaseAuthorization`. It takes the key name, the trusted clock, and an injected signer, and returns the `Bearer` value for each request. The application builds the signer over custody's `signWithHandle` with encoding `ieee-p1363`, so the module never holds private key material. When the signer fails, for example with `ProtectedSecretMissing`, the authorization fails with that same error.

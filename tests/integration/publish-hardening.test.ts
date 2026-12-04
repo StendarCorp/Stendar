@@ -922,9 +922,10 @@ describe('integration: release tarball contents', () => {
     const { release } = fixtureRelease();
     const readme = readFileSync(join(release, 'README.md'), 'utf8');
     const steps = [
-      'gh attestation verify stendar-<version>-linux-x64.tar.gz --repo StendarCorp/Stendar',
-      'tar -xzf stendar-<version>-linux-x64.tar.gz',
-      './stendar-<version>/bin/stendar install',
+      'version=',
+      'gh attestation verify "stendar-${version}-linux-x64.tar.gz" --repo StendarCorp/Stendar',
+      'tar -xzf "stendar-${version}-linux-x64.tar.gz"',
+      '"./stendar-${version}/bin/stendar" install',
       'export PATH="$HOME/.local/bin:$PATH"',
       'stendar setup',
       'stendar daemon start',

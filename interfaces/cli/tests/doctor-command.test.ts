@@ -581,7 +581,7 @@ describe('stendar doctor install profile', () => {
     });
     expect(err.split('\n').slice(0, 5)).toEqual([
       "Install profile: agent's own computer, state in ~/stendar/state.",
-      'An over-eager agent is held to your standing authorizations, and audit records what happened.',
+      'Policy and live limits apply when an agent uses Stendar. The audit log records what happened.',
       'A hostile agent is not stopped: it can rewrite the database, read credentials and replace the launcher.',
       'The provider that runs this computer can read everything on it.',
       'The only hard limit is the venue key and the portfolio it trades.',
@@ -1937,7 +1937,7 @@ describe('stendar daemon start after a real daemon fails to start', () => {
 
     expect(started.code, started.err).not.toBe(0);
     expect(started.err).toContain(
-      'This build cannot open the stored state. If a newer build last ran this state, install that build again. If a build from before the alpha wrote it, start over with the steps under "Start over on the same version" on the Installation page. Otherwise keep the state directory as it is and send this report to support.',
+      'This build cannot open the stored state. If a newer build last ran this state, install that build again. If a build from before the beta wrote it, start over with the steps under "Start over on the same version" on the Installation page. Otherwise keep the state directory as it is and send this report to support.',
     );
   }, 180_000);
 });
