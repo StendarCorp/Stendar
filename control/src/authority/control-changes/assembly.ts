@@ -261,7 +261,19 @@ const visibleRequestPageSql = (
   const rowSql =
     phase === 'pending' ? '(? IS NULL OR requests.rowid > ?)' : '(? IS NULL OR requests.rowid < ?)';
   const direction = phase === 'pending' ? 'ASC' : 'DESC';
-  return `SELECT requests.id AS id, requests.rowid AS rowid FROM ${tables.requests} AS requests WHERE requests.workspace_id = ? AND ((requests.requester_kind = ? AND requests.requester_id = ?) OR (? = 1 AND EXISTS (SELECT 1 FROM ${tables.assignments} AS assignments WHERE assignments.request_id = requests.id AND assignments.assigned_human_id = ?))) AND ${stateSql} AND ${rowSql} ORDER BY requests.rowid ${direction} LIMIT ?`;
+  return `SELECT requests.id AS id, requests.rowid AS rowid FROM ${tables.requests} AS requests WHERE ${requestVisibilitySql(tables)} AND ${stateSql} AND ${rowSql} ORDER BY requests.rowid ${direction} LIMIT ?`;
+};
+
+const requestVisibilitySql = (tables: ControlChangeTableSet): string =>
+  `requests.workspace_id = ? AND ((requests.requester_kind = ? AND requests.requester_id = ?) OR (? = 1 AND EXISTS (SELECT 1 FROM ${tables.assignments} AS assignments WHERE assignments.request_id = requests.id AND assignments.assigned_human_id = ?)))`;
+
+const requestVisibilityParameters = (
+  caller: VerifiedPrincipalContext,
+): readonly [string, string, string, 0 | 1, string] => {
+  const identity = principalIdentity(caller);
+  return caller.kind === 'human-session'
+    ? [identity.workspaceId, identity.kind, identity.id, 1, caller.humanId]
+    : [identity.workspaceId, identity.kind, identity.id, 0, ''];
 };
 
 const changed = (context: TransactionContext, access: AuthorityPersistenceAccess): number =>
@@ -1110,17 +1122,19 @@ const pendingRequestsWithTerms = <Proposal extends ControlChangeProposalV2>(
     readonly exclude: ControlChangeRequestId | null;
     readonly terms: ControlChangeGrantTerms;
     readonly now: number;
+    readonly viewer: VerifiedPrincipalContext;
   },
 ): readonly ControlChangeRequestId[] =>
   input.store.access
     .queryRows(
       context,
-      `SELECT id FROM ${input.store.tables.requests} WHERE kind = ? AND state = 'pending' AND terms_digest = ? AND expires_at > ? AND id IS NOT ? ORDER BY rowid LIMIT ?`,
+      `SELECT requests.id AS id FROM ${input.store.tables.requests} AS requests WHERE requests.kind = ? AND requests.state = 'pending' AND requests.terms_digest = ? AND requests.expires_at > ? AND requests.id IS NOT ? AND ${requestVisibilitySql(input.store.tables)} ORDER BY requests.rowid LIMIT ?`,
       [
         input.terms.kind,
         canonicalJsonSha256(input.terms),
         new Date(input.now).toISOString(),
         input.exclude,
+        ...requestVisibilityParameters(input.viewer),
         CONTROL_CHANGE_SAME_TERMS_LIMIT,
       ],
     )
@@ -1184,6 +1198,7 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
       readonly terms: ControlChangeGrantTerms;
       readonly exclude: ControlChangeRequestId | null;
       readonly now: number;
+      readonly viewer: VerifiedPrincipalContext;
     },
   ): ControlChangeSameTerms => ({
     active: [
@@ -1205,6 +1220,7 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
       request: ControlChangeRequest<Proposal>,
       row: RequestRow<Proposal>,
       time: ClockSample,
+      viewer: VerifiedPrincipalContext,
     ) => Result,
   ): Effect.Effect<Result | { readonly kind: 'unknown' }, Error> =>
     Effect.gen(function* () {
@@ -1215,7 +1231,7 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
         Effect.sync(() => {
           const opened = visible(context, work(time), parsedPrincipal.data, requestId);
           return 'request' in opened
-            ? answer(context, opened.request, opened.row, time)
+            ? answer(context, opened.request, opened.row, time, parsedPrincipal.data)
             : { kind: 'unknown' as const };
         }),
       );
@@ -1266,14 +1282,19 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
       requestId: string,
     ): Effect.Effect<ControlChangeSameTerms | null, Error> =>
       Effect.map(
-        withVisibleRequest(principal, requestId, (context, request, row, time) => {
+        withVisibleRequest(principal, requestId, (context, request, row, time, viewer) => {
           const terms = requestGrantTerms(row);
           if (request.state !== 'pending' || terms === null) {
             return { kind: 'none' as const };
           }
           return {
             kind: 'same-terms' as const,
-            sameTerms: sameTermsOf(context, { terms, exclude: request.id, now: time.now }),
+            sameTerms: sameTermsOf(context, {
+              terms,
+              exclude: request.id,
+              now: time.now,
+              viewer,
+            }),
           };
         }),
         (result) => (result.kind === 'same-terms' ? result.sameTerms : null),
@@ -1303,7 +1324,12 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
         return yield* input.resource.read((context) =>
           Effect.sync(() => ({
             kind: 'previewed' as const,
-            sameTerms: sameTermsOf(context, { terms, exclude: null, now: time.now }),
+            sameTerms: sameTermsOf(context, {
+              terms,
+              exclude: null,
+              now: time.now,
+              viewer: parsedPrincipal.data,
+            }),
           })),
         );
       }),
@@ -1383,8 +1409,6 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
           Effect.sync(() => {
             const caller = parsedPrincipal.data;
             const current = work(time);
-            const assigneeFlag = caller.kind === 'human-session' ? 1 : 0;
-            const assigneeId = caller.kind === 'human-session' ? caller.humanId : '';
             const readRows = (
               phase: 'pending' | 'terminal',
               afterRowid: number | null,
@@ -1392,11 +1416,7 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
             ): { readonly id: string; readonly rowid: number }[] =>
               input.access
                 .queryRows(context, visibleRequestPageSql(tables, phase), [
-                  identity.workspaceId,
-                  identity.kind,
-                  identity.id,
-                  assigneeFlag,
-                  assigneeId,
+                  ...requestVisibilityParameters(caller),
                   afterRowid,
                   afterRowid,
                   batchSize,

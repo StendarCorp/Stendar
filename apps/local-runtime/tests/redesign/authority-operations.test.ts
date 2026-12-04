@@ -1092,7 +1092,7 @@ describe('authority operations', () => {
     });
   });
 
-  it('answers the same-terms preview to any human session, not only the human the route would assign, and names the pending request with those terms', async () => {
+  it('answers the same-terms preview to any human session, naming a pending request with those terms only to a human who can open it', async () => {
     await withOperations(async (harness) => {
       const { request } = await createdRequest(harness, 'idem-preview');
 
@@ -1114,7 +1114,7 @@ describe('authority operations', () => {
         },
         stranger: {
           kind: 'previewed',
-          sameTerms: { active: [], pending: [request.id], refusesWhileActive: false },
+          sameTerms: { active: [], pending: [], refusesWhileActive: false },
         },
       });
     });
