@@ -126,7 +126,7 @@ const FOLLOWING_WORD_PATTERN = new RegExp(
 );
 const KEY_LEAD_PATTERN = new RegExp(`^${KEY_LEAD}`, 'u');
 const ASSIGNMENT_AHEAD_PATTERN = /^[\s\p{Cf}]*(?:=>|[:=\uff1a])/u;
-const LIST_MARKER_PATTERN = /^\p{N}+[.)]$/u;
+const LIST_MARKER_PATTERN = /^(?:\p{N}+[.)]|[\p{Pd}*\u2022\u00b7#]+)$/u;
 const BARE_NUMBER_PATTERN = /^\p{N}+$/u;
 const FIRST_LISTED_WORD_PATTERN = /^(?:\p{N}+[.)])?[\p{L}\p{M}]+(?:-[\p{L}\p{M}]+)*$/u;
 const NUMBERED_LIST_KEY_PATTERN = /mnemonic|phrase/i;

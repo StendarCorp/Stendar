@@ -1323,6 +1323,14 @@ describe('sanitizeErrorText on a value a quote or a word count bounds', () => {
       '{"Cookie":"a=1; s=short","path":"/x"}',
       '{"Cookie":"[REDACTED]","path":"/x"}',
     ],
+    ...['-', '*', '\u2022', '\u2014', '#'].map(
+      (bullet) =>
+        [
+          `nothing of a mnemonic whose words a ${bullet} bullet leads`,
+          `mnemonic=${bullet} abandon ability able about; retrying`,
+          'mnemonic=[REDACTED]; retrying',
+        ] as const,
+    ),
     [
       'the word count that follows a mnemonic',
       'mnemonic: abandon ability able (12 words)',
