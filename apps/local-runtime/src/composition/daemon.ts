@@ -91,6 +91,8 @@ import {
 import {
   makeMessagingOperationComposition,
   makeRelayOperationRegistry,
+  messagingStatusScopeSources,
+  type StatusReaders,
 } from '@stendar/control/authority/messaging/operations';
 import { makeMessagingChannelPrograms } from '@stendar/control/coordination/messaging-channel';
 import { makePairedPhonePrograms } from '@stendar/control/coordination/paired-phone';
@@ -107,6 +109,8 @@ import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/asse
 import {
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
   CREDENTIAL_PERSISTENCE_DEFINITIONS,
+  credentialId,
+  principalId,
 } from '@stendar/control/identity/credentials/assembly';
 import { ENROLLMENT_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/enrollment/assembly';
 import { RECOVERY_CODE_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/recovery/assembly';
@@ -139,14 +143,11 @@ import {
   lifecyclePlaceholderOperations,
   makeLifecycleStatusOperation,
   readTrustedClockCheckpoint,
-  writeTrustedClockCheckpoint,
 } from '@stendar/control/lifecycle/assembly';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 import {
   ResourceUnavailable,
-  isObservedTrustedClockCheckpoint,
   monotonicEpoch,
-  type ObservedTrustedClockCheckpoint,
   type ProtectedBearerReadPort,
   type ProviderHttpTransport,
   type TrustedClockCheckpoint,
@@ -464,29 +465,45 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...PAIRED_PHONE_CHALLENGE_PERSISTENCE_DEFINITIONS,
 ];
 
+type PersistenceDefinition =
+  | { readonly factId: string; readonly createStatement: string }
+  | { readonly factId: string; readonly statements: readonly [string, ...string[]] };
+
+const migrationUnit = (definition: PersistenceDefinition) =>
+  'createStatement' in definition
+    ? {
+        payload: { createStatement: definition.createStatement, factId: definition.factId },
+        statements: [definition.createStatement],
+      }
+    : {
+        payload: { factId: definition.factId, statements: definition.statements },
+        statements: definition.statements,
+      };
+
 export const productionMigrationDefinitions = (
-  definitions: readonly { readonly factId: string; readonly createStatement: string }[],
+  definitions: readonly PersistenceDefinition[],
   resource: SqliteProductDatabaseResource,
 ): ReturnType<Parameters<typeof activateLifecycle>[0]['migrationDefinitions']> =>
-  definitions.map(
-    (definition, index): MigrationDefinition => ({
+  definitions.map((definition, index): MigrationDefinition => {
+    const unit = migrationUnit(definition);
+    return {
       kind: 'transactional',
       id: `production-composition-${String(index + 1)}`,
       compatibilityClass: 'backward_compatible',
       semantics: 'production-composition-v1',
-      definition: {
-        createStatement: definition.createStatement,
-        factId: definition.factId,
-      },
+      definition: unit.payload,
       apply: (context) =>
         Effect.try({
           try: () => {
-            resource.writeTransaction(context).execute(definition.createStatement);
+            const access = resource.writeTransaction(context);
+            for (const statement of unit.statements) {
+              access.execute(statement);
+            }
           },
           catch: (cause) => new StorageTransactionError({ kind: 'operation-failed', cause }),
         }),
-    }),
-  );
+    };
+  });
 
 export const authorizeMigrations = (
   sequence: Parameters<Parameters<typeof activateLifecycle>[0]['authorizeMigrations']>[0],
@@ -558,46 +575,17 @@ export const createDaemonTrustedClocks = (
   readings: ClockReadings = systemClockReadings(),
 ) => {
   const epoch = monotonicEpoch(readings.monotonicEpoch ?? randomUUID());
-  const readStored = () => {
+  const withStoredCheckpoint = <A>(
+    observe: (
+      readCheckpoint: () => Effect.Effect<TrustedClockCheckpoint | null>,
+    ) => Effect.Effect<A>,
+  ) => {
     const resource = holder.current;
-    if (resource === undefined) return Effect.succeed(null);
+    if (resource === undefined) return observe(() => Effect.succeed(null));
     const access = databaseAccess(resource);
     return resource
-      .read((context) => Effect.sync(() => readTrustedClockCheckpoint(context, { access })))
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new ResourceUnavailable({
-              resource: 'trusted-clock-checkpoint',
-              cause,
-            }),
-        ),
-      );
-  };
-  const writeCheckpoint = (checkpoint: ObservedTrustedClockCheckpoint) => {
-    if (!isObservedTrustedClockCheckpoint(checkpoint)) {
-      return Effect.fail(
-        new ResourceUnavailable({
-          resource: 'trusted-clock-checkpoint',
-          cause: 'trusted clock checkpoint was not observed',
-        }),
-      );
-    }
-    const resource = holder.current;
-    if (resource === undefined) {
-      return Effect.fail(
-        new ResourceUnavailable({
-          resource: 'trusted-clock-checkpoint',
-          cause: 'product database is not open',
-        }),
-      );
-    }
-    const access = databaseAccess(resource);
-    return resource
-      .write((context) =>
-        Effect.sync(() => {
-          writeTrustedClockCheckpoint(context, { access, checkpoint });
-        }),
+      .read((context) =>
+        observe(() => Effect.sync(() => readTrustedClockCheckpoint(context, { access }))),
       )
       .pipe(
         Effect.mapError(
@@ -609,17 +597,23 @@ export const createDaemonTrustedClocks = (
         ),
       );
   };
+  const readStored = () => withStoredCheckpoint((readCheckpoint) => readCheckpoint());
+  const readUncertain = () => Effect.succeed(uncertainCheckpoint(epoch));
   const stored = {
     monotonicEpoch: () => Effect.succeed(epoch),
     monotonicNow: () => Effect.sync(() => Math.round(readings.monotonicNow())),
     wallClockNow: () => Effect.sync(() => readings.wallClockNow()),
     readCheckpoint: readStored,
-    writeCheckpoint,
+    withCheckpoint: withStoredCheckpoint,
   } satisfies TrustedClockResource;
   const disclosed = {
     ...stored,
     readCheckpoint: () => readStored().pipe(Effect.orElseSucceed(() => uncertainCheckpoint(epoch))),
-  };
+    withCheckpoint: (observe) =>
+      withStoredCheckpoint(observe).pipe(
+        Effect.catchTag('ResourceUnavailable', () => observe(readUncertain)),
+      ),
+  } satisfies TrustedClockResource;
   return { stored, disclosed };
 };
 
@@ -1343,18 +1337,6 @@ export const productionDaemon = (
     const publishObservation: {
       current: (observation: TrustedTimeObservation) => Effect.Effect<void>;
     } = { current: () => Effect.void };
-    const refreshTrustedTime = (): Effect.Effect<TrustedTimeObservation> =>
-      Effect.gen(function* () {
-        const observation = yield* observeLifecycleTime({ clock: clocks.stored }).pipe(
-          Effect.catchTag('ResourceUnavailable', () =>
-            Effect.map(clocks.stored.monotonicEpoch(), (epoch) =>
-              trustedTimeAfterFailedCheckpointRead(epoch),
-            ),
-          ),
-        );
-        yield* publishObservation.current(observation);
-        return observation;
-      });
     const activated = yield* activateLifecycle({
       stateDirectory: layout.stateDirectory,
       productDatabasePath: layout.productDatabasePath,
@@ -1380,6 +1362,22 @@ export const productionDaemon = (
     });
     const resource = activated.resource;
     const access = databaseAccess(resource);
+    const refreshTrustedTime = (): Effect.Effect<TrustedTimeObservation> =>
+      Effect.gen(function* () {
+        const observation = yield* observeLifecycleTime({
+          resource,
+          access,
+          clock: clocks.stored,
+        }).pipe(
+          Effect.catchTag('ResourceUnavailable', () =>
+            Effect.map(clocks.stored.monotonicEpoch(), (epoch) =>
+              trustedTimeAfterFailedCheckpointRead(epoch),
+            ),
+          ),
+        );
+        yield* publishObservation.current(observation);
+        return observation;
+      });
     const generations = makeInstallationIdentityGenerationStore(resource);
     const effectiveEnv = input.env ?? process.env;
     const custodyStartupFailure = (cause: unknown) =>
@@ -1492,6 +1490,7 @@ export const productionDaemon = (
       authorityScopeSources: [
         ...EXCHANGE_LIFECYCLE_SCOPE_SOURCES,
         ...CONNECTION_LIFECYCLE_SCOPE_SOURCES,
+        ...messagingStatusScopeSources,
       ],
     });
     publishObservation.current = (observation) =>
@@ -1575,7 +1574,30 @@ export const productionDaemon = (
       sessions: sessionsForAuthority.sessions,
       runtimeInstanceId: String(activated.admissionEpoch.instanceId),
     });
-    const messagingComposition = makeMessagingOperationComposition(messagingPrograms);
+    const statusReaders: StatusReaders = {
+      decidingHumanOf: async (principal) => {
+        const listed = await Effect.runPromise(
+          resource.read((context) =>
+            Effect.sync(() =>
+              sessionsForAuthority.credentials.listPrincipals(context, {
+                kind: 'principal',
+                principalId: principalId(principal.principalId),
+                credentialId: credentialId(principal.credentialId),
+              }),
+            ),
+          ),
+        );
+        const decided = listed.principals.find((entry) => entry.id === principal.principalId);
+        if (decided === undefined) {
+          throw new Error('a verified credential has no principal record');
+        }
+        return humanId(decided.decidingHumanId);
+      },
+    };
+    const messagingComposition = makeMessagingOperationComposition(
+      messagingPrograms,
+      statusReaders,
+    );
     const pairedPhonePrograms = makePairedPhonePrograms({
       resource,
       access,
@@ -1594,7 +1616,7 @@ export const productionDaemon = (
         Effect.runForkWith(relayContext)(Effect.logWarning(message));
       },
     });
-    const relayRegistry = makeRelayOperationRegistry(relayLinks);
+    const relayRegistry = makeRelayOperationRegistry(relayLinks, statusReaders);
     const phonePush = makePhonePush({
       programs: pairedPhonePrograms,
       transport: messagingTransport,

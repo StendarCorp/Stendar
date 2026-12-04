@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { FORMATTED_CREDENTIAL_SECRET_PATTERN } from '../contracts/index.js';
+import type { InstallationProfile } from './installation-layout.js';
 
 export type AgentCredentialName = string & { readonly __brand: 'AgentCredentialName' };
 
@@ -29,6 +30,15 @@ export const agentCredentialFile = (input: {
 
 export const systemAgentConfigDirectory = (accountHome: string): string =>
   path.posix.join(accountHome, '.config', 'stendar');
+
+export const agentConfigDirectory = (input: {
+  readonly profile: InstallationProfile;
+  readonly configDirectory: string;
+  readonly accountHome: () => string;
+}): string =>
+  input.profile === 'system'
+    ? systemAgentConfigDirectory(input.accountHome())
+    : input.configDirectory;
 
 export const AGENT_CREDENTIAL_FILE_MAXIMUM_BYTES = 1024;
 

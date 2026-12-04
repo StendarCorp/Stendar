@@ -367,11 +367,12 @@ const m3RequestContract = {
   },
 };
 
-const assignedHuman = (
+const canReadDecisionPrompt = (
   principal: VerifiedPrincipalContext,
   request: ControlChangeRequestV2,
 ): boolean =>
   principal.kind === 'human-session' &&
+  (request.proposal.kind !== 'change_capability_controls' || request.state === 'pending') &&
   request.assignment !== null &&
   String(request.assignment.assignedHumanId) === String(principal.humanId);
 
@@ -1145,7 +1146,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
         version: versionEnvelope(result.request.recordVersion),
         request: requestViewV2(result.request),
         sameTerms:
-          caller.kind !== 'unverified' && assignedHuman(caller, result.request)
+          caller.kind !== 'unverified' && canReadDecisionPrompt(caller, result.request)
             ? await Effect.runPromise(
                 dependencies.controlChanges.sameTerms(context, result.request.id),
               )
@@ -1189,7 +1190,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
         const view = contract.render(result.request);
         if (view === undefined) return { kind: 'unknown' as const };
         const caller = principal(context);
-        const assignee = caller.kind !== 'unverified' && assignedHuman(caller, result.request);
+        const assignee = caller.kind !== 'unverified' && canReadDecisionPrompt(caller, result.request);
         return {
           kind: 'visible' as const,
           request: view,

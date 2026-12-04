@@ -5,24 +5,31 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import {
+  loginPassphrasePrompt,
   loginPassphraseRefusals,
+  markerConfirmationPhrase,
   markerConfirmationPrompt,
+  markerNotice,
 } from '../src/integration/login-passphrase.js';
 import { noLimitPhrasePrompt } from '../src/integration/no-limit-confirmation.js';
-import { stillArrivingMessage } from '../src/integration/secret-input.js';
+import { stillArrivingMessage, unshownAnswerMessage } from '../src/integration/secret-input.js';
 import {
   answerInOrder,
   harnessTestBound,
   processWaitingOrGone,
   pythonTerminalWaitsForInput,
   realTerminalReason,
+  harnessTerminal,
+  resizeTerminal,
   runHarnessAtTerminal,
   scriptAvailable,
   streamedInputArgument,
   streamingStartsMarker,
   streamCadenceEnds,
+  typedInTwoBursts,
   typingOnceWaiting,
   type PtyRun,
+  type TypeAtTerminal,
 } from './pty-driver.js';
 import { matching } from '../../../tests/matchers.js';
 
@@ -33,7 +40,11 @@ const runBoundMilliseconds = 15_000;
 const testBoundMilliseconds = Number(harnessTestBound(runBoundMilliseconds));
 
 const answerAtTerminal = (input: {
-  readonly prompt: 'standing-authorization' | 'standing-authorization-no-limit' | 'marker';
+  readonly prompt:
+    | 'standing-authorization'
+    | 'standing-authorization-no-limit'
+    | 'marker'
+    | 'marker-passphrase';
   readonly shownPrompt: string;
   readonly typedAhead: string;
   readonly afterPrompt: string;
@@ -47,6 +58,25 @@ const answerAtTerminal = (input: {
     ...(input.env === undefined ? {} : { env: input.env }),
     onTranscript: answerInOrder([{ after: input.shownPrompt, type: input.afterPrompt }]),
   });
+
+const passphraseTypedNext = 'the-passphrase-typed-after-the-confirmation';
+const burstAfterEnterMilliseconds = 50;
+
+const overlongConfirmationThenPassphrase = (): ((
+  transcript: string,
+  type: TypeAtTerminal,
+) => void) => {
+  let typed = false;
+  return (transcript, type) => {
+    if (typed || !transcript.includes(markerConfirmationPrompt)) return;
+    typed = true;
+    typedInTwoBursts(type, {
+      first: `${markerConfirmationPhrase}x\r`,
+      second: `${passphraseTypedNext}\r`,
+      pauseMilliseconds: burstAfterEnterMilliseconds,
+    });
+  };
+};
 
 describe('a typed confirmation on a real terminal counts only when typed after its prompt', () => {
   it(
@@ -162,7 +192,30 @@ describe('a typed confirmation on a real terminal counts only when typed after i
       });
 
       expect(run.code, run.transcript).toBe(0);
-      expect(run.report).toEqual({ kind: 'confirmed' });
+      expect(run.report).toEqual({ kind: 'cleared' });
+    },
+    testBoundMilliseconds,
+  );
+
+  it(
+    'does not take a passphrase typed before the AI-agent notice line and the passphrase prompt appeared',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await answerAtTerminal({
+        prompt: 'marker-passphrase',
+        shownPrompt: loginPassphrasePrompt,
+        typedAhead: 'typed-before-the-notice\r',
+        afterPrompt: 'typed-after-the-prompt\r',
+      });
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report, run.transcript).toEqual({ read: 'typed-after-the-prompt' });
+      expect(run.transcript).toContain(markerNotice);
     },
     testBoundMilliseconds,
   );
@@ -185,7 +238,81 @@ describe('a typed confirmation on a real terminal counts only when typed after i
       });
 
       expect(run.code, run.transcript).toBe(0);
-      expect(run.report).toEqual({ kind: 'confirmed' });
+      expect(run.report).toEqual({ kind: 'cleared' });
+    },
+    testBoundMilliseconds,
+  );
+
+  it(
+    'takes the passphrase typed after a marker confirmation it could not show in full, so none of that passphrase reaches the shell or the screen',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await runHarnessAtTerminal({
+        harness,
+        args: (reportPath) => ['marker', reportPath],
+        boundMilliseconds: runBoundMilliseconds,
+        leftoverAfterExit: true,
+        widensQuietWindow: true,
+        onTranscript: overlongConfirmationThenPassphrase(),
+      });
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report).toEqual({ kind: 'rejected', message: unshownAnswerMessage });
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+      expect(run.transcript).not.toContain(passphraseTypedNext);
+    },
+    testBoundMilliseconds,
+  );
+});
+
+const typedAfterTheShrunkConfirmation = 'typed-after-the-confirmation-was-refused';
+
+const confirmationAfterShrinking = (): ((transcript: string, type: TypeAtTerminal) => void) => {
+  let typed = false;
+  return (transcript, type) => {
+    const terminal = harnessTerminal(transcript);
+    if (typed || terminal === undefined || !transcript.includes(markerConfirmationPrompt)) return;
+    typed = true;
+    resizeTerminal(terminal, { rows: 1, columns: 40 });
+    typedInTwoBursts(type, {
+      first: `${markerConfirmationPhrase}\r`,
+      second: `${typedAfterTheShrunkConfirmation}\r`,
+      pauseMilliseconds: burstAfterEnterMilliseconds,
+    });
+  };
+};
+
+describe('the AI-agent marker confirmation on a terminal shrunk while it waits', () => {
+  it(
+    'refuses a confirmation typed after the terminal became too small and takes the typing that follows, so none of it reaches the shell',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await runHarnessAtTerminal({
+        harness,
+        args: (reportPath) => ['marker', reportPath],
+        boundMilliseconds: runBoundMilliseconds,
+        leftoverAfterExit: true,
+        widensQuietWindow: true,
+        onTranscript: confirmationAfterShrinking(),
+      });
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report).toEqual({
+        kind: 'rejected',
+        message:
+          'The terminal is too small to show the confirmation prompt with its answer. Make the terminal larger and run the command again.',
+      });
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
     },
     testBoundMilliseconds,
   );
@@ -196,7 +323,13 @@ const ptyStreamIntervalMilliseconds = 5;
 const testBlockedMilliseconds = 600;
 
 const streamedAtTerminal = (
-  prompt: 'standing-authorization' | 'valuation' | 'emergency' | 'policy' | 'marker',
+  prompt:
+    | 'standing-authorization'
+    | 'valuation'
+    | 'emergency'
+    | 'policy'
+    | 'marker'
+    | 'marker-passphrase',
   typed: string,
 ): Promise<PtyRun> =>
   runHarnessAtTerminal({
@@ -300,6 +433,24 @@ describe('a typed confirmation on a real terminal is refused while typed-ahead i
         message: stillArrivingMessage,
       });
       expect(run.transcript).not.toContain(markerConfirmationPrompt);
+    },
+    testBoundMilliseconds,
+  );
+
+  it(
+    'does not take a passphrase at a marked terminal or show its prompt while typing keeps arriving',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await streamedAtTerminal('marker-passphrase', 'typed-before-the-notice\r');
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report, run.transcript).toEqual({ read: `rejected: ${stillArrivingMessage}` });
+      expect(run.transcript).not.toContain(loginPassphrasePrompt);
     },
     testBoundMilliseconds,
   );

@@ -114,6 +114,9 @@ const withV2Tables = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('table-set-epoch')),
     monotonicNow: () => Effect.succeed(start),
     wallClockNow: () => Effect.succeed(start),
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () =>
       Effect.succeed({
         wallClockMilliseconds: start,
@@ -122,7 +125,6 @@ const withV2Tables = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
         status: 'trusted',
         lastTrustedWallClockMilliseconds: start,
       }),
-    writeCheckpoint: () => Effect.void,
   } satisfies TrustedClockResource;
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) =>

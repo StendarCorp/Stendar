@@ -264,6 +264,9 @@ const withConnectionOwner = (run: (owner: ConnectionOwner) => Promise<void>) =>
         monotonicEpoch: () => Effect.succeed(epoch),
         monotonicNow: () => Effect.sync(() => harness.readings.monotonicMilliseconds),
         wallClockNow: () => Effect.sync(() => harness.readings.wallClockMilliseconds),
+        withCheckpoint(observe) {
+          return observe(() => this.readCheckpoint());
+        },
         readCheckpoint: () =>
           mode === 'uncertain'
             ? Effect.fail(
@@ -279,7 +282,6 @@ const withConnectionOwner = (run: (owner: ConnectionOwner) => Promise<void>) =>
                 status: 'trusted' as const,
                 lastTrustedWallClockMilliseconds: harness.readings.wallClockMilliseconds,
               })),
-        writeCheckpoint: () => Effect.void,
       };
     };
     const recordedAt = () => new Date(harness.readings.wallClockMilliseconds).toISOString();

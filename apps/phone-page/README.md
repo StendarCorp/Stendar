@@ -2,7 +2,7 @@
 
 Private package that builds the static web page the relay serves to a paired phone. The page pairs the phone with Stendar through the relay, registers a passkey for the phone, lists the proposals that wait for the person's decision with their terms, decides the one it opens, and stops everything.
 
-The page talks to Stendar only inside the end-to-end channel of [`@stendar/relay-channel`](https://github.com/StendarCorp/Stendar/blob/main/harness/relay-channel/README.md), with the messages of [`@stendar/paired-phone-protocol`](https://github.com/StendarCorp/Stendar/blob/main/harness/paired-phone-protocol/README.md). The relay sees only sealed frames.
+The page talks to Stendar inside the end-to-end channel of [`@stendar/relay-channel`](https://github.com/StendarCorp/Stendar/blob/main/harness/relay-channel/README.md), with the messages of [`@stendar/paired-phone-protocol`](https://github.com/StendarCorp/Stendar/blob/main/harness/paired-phone-protocol/README.md). The relay forwards sealed frames and sees connection metadata. Its host also serves the page, so the phone relies on that host to serve the expected code. See [what the relay sees](https://docs.stendar.com/guides/paired-phones/#what-the-relay-sees).
 
 ## Build
 
@@ -52,7 +52,7 @@ When the person taps Pair, the page drops the code from the address bar and asks
 - the relay URL and Stendar's static public key,
 - the phone's permanent device token and the runtime token hash,
 - the phone's private key, which the page can use and cannot export,
-- the SHA-256 of the pairing codes of its last 16 pairings, so a home screen app that opens at an older link resumes the current pairing,
+- the SHA-256 of up to 16 recent pairing links, each one once: each pairing's own link and, when the page tried the link it opened at and then paired from another, that link too, so a Home Screen app that opens at an older link resumes the current pairing,
 - a random user ID for the phone's passkey, kept when the phone pairs again,
 - the ID of the phone's passkey, once one is registered.
 
@@ -61,6 +61,8 @@ After pairing, and each time it opens, the page joins its permanent mailbox and 
 When the page holds a pairing and opens at a link that it did not pair with, it keeps running that pairing. For a new link it offers to pair with the link instead. For a link made for another relay it names that relay.
 
 When the browser cleared the page storage, or the page holds a record that it cannot use, the page says that the key is gone, whether or not it opens at a link. It tells the person to revoke the old phone with `stendar relay devices revoke <channel ID>` and pair again. When pairing fails after the page sent a code, Stendar may count the phone as paired, so the page gives the same advice.
+
+A failed pairing offers the same paste box as an unpaired page. A Home Screen app reopens at the link it was added with, and a new link opened on iOS or iPadOS may go to Safari instead of that app. So when the saved link was already used or has expired, the paste box is how the app gets a new one. After the page tried the link it opened at and then paired from a pasted link, it remembers both, so the app resumes that pairing instead of offering the used link again.
 
 ## Passkey
 
@@ -76,7 +78,7 @@ When Stendar refuses the list, the page says that Stendar could not list the wai
 
 ## Decisions and the emergency stop
 
-A proposal the page opens carries Approve and Reject, and the page asks Stendar for a challenge for that action and outcome before either. For an approval it signs the challenge with the phone's passkey and sends the assertion; Approve stays disabled while the phone holds no passkey, and the page says what registering one is for. For a rejection it sends the challenge back with no assertion, so a phone with no passkey still rejects. The page names what Stendar refused: the settings or the amount, a confirmation that ran out, a proposal that moved on, a clock Stendar does not trust, or an assertion Stendar did not accept.
+The daemon sends the decision outcomes allowed by the phone's mode and approval cap. The page shows only those buttons. In `notify` mode the page shows terms and directs the person to the terminal. Before either decision, the page asks for a challenge for that action and outcome. Approval signs the challenge with the phone's passkey and sends the assertion. An offered Approve button stays disabled until the phone holds a passkey. Rejection sends the challenge back without a passkey assertion. If Stendar refuses the decision, the page shows the reason.
 
 Emergency stop asks once and then stops everything, on the phone's key alone. The page says how many actions Stendar cancelled and names `stendar emergency resume` as the way back.
 

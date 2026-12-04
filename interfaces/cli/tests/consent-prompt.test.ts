@@ -3,14 +3,17 @@ import { WriteStream } from 'node:tty';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  askConsent,
+  askConsent as askedConsent,
   askProtectedLine,
+  consentOutcomeOf,
   consentRefusalText,
   oneScreen,
   phraseStep,
+  type ConsentOutcome,
   type ConsentScreens,
   type ConsentTerminal,
 } from '../src/integration/consent-prompt.js';
+import { readChoice } from '../src/integration/ceremony.js';
 import { readProtectedLine } from '../src/integration/secret-input.js';
 import {
   escaped,
@@ -21,9 +24,13 @@ import {
 } from '../src/integration/terminal-terms.js';
 import {
   cancelledAnswerText,
+  inputEndedText,
   isAnswerEcho,
+  nothingUnread,
   onceTheCommandReads,
   PromptedTerminal,
+  unreadAfterTheCommand,
+  trackSecretBuffers,
   unshownAnswerText,
 } from './passphrase-terminal-harness.js';
 import {
@@ -31,6 +38,9 @@ import {
   drainLimitMilliseconds,
   fakeStreamingTimers,
   StreamingTerminal,
+  streamedInto,
+  streamIntervalMilliseconds,
+  typedAfter,
 } from './streaming-terminal.js';
 
 interface Size {
@@ -88,6 +98,11 @@ const terminalOf = (stdin: PromptedTerminal | StreamingTerminal): ConsentTermina
 const yesScreen = (shown: TermsText): ConsentScreens =>
   oneScreen([phraseStep({ shown, phrase: 'yes' })]);
 
+const askConsent = (
+  runtime: Parameters<typeof askedConsent>[0],
+  screensFor: Parameters<typeof askedConsent>[1],
+): Effect.Effect<ConsentOutcome> => Effect.map(askedConsent(runtime, screensFor), consentOutcomeOf);
+
 describe('askConsent on a terminal', () => {
   it('confirms the phrase typed after the terms and prompt appeared', async () => {
     const stdin = new PromptedTerminal(['yes']);
@@ -108,8 +123,8 @@ describe('askConsent on a terminal', () => {
   it('does not count bytes left over from an earlier prompt as the answer', async () => {
     const stdin = new PromptedTerminal(['no']);
     stdin.push(Buffer.from('my passphrase\ryes\r'));
-    const passphrase = await readProtectedLine(stdin, 1024);
-    expect(Buffer.isBuffer(passphrase) ? passphrase.toString('utf8') : passphrase).toBe(
+    const passphrase = await readProtectedLine(stdin, 1024, new AbortController().signal);
+    expect(passphrase.kind === 'line' ? passphrase.bytes.toString('utf8') : passphrase).toBe(
       'my passphrase',
     );
     const stderr = new TerminalOutput(standard, answeringAfterPrompt(stdin));
@@ -312,6 +327,13 @@ describe('askConsent on a terminal', () => {
 
 const choicePrompt = 'Route approvals here? [global/decline] ';
 
+const choiceRefusals = {
+  unavailable: 'unavailable',
+  unreadable: 'unreadable',
+  outputNotTerminal: 'the choice needs stderr on a terminal',
+  tooSmall: 'the choice does not fit',
+};
+
 const protectedChoice = (stdin: PromptedTerminal | StreamingTerminal, output: Writable) =>
   Effect.runPromise(
     askProtectedLine({
@@ -321,7 +343,7 @@ const protectedChoice = (stdin: PromptedTerminal | StreamingTerminal, output: Wr
       echo: 'decline',
       limit: 65,
       wait: undefined,
-      refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
+      refusals: choiceRefusals,
     }),
   );
 
@@ -405,6 +427,69 @@ describe('askConsent shows no more of a typed answer than the fit check counted'
       modes: [true, false],
       raw: false,
     });
+  });
+});
+
+const typedPastLimitThen =
+  (stdin: TypingTerminal, afterEnter: () => void) =>
+  (_output: TerminalOutput, chunk: string): void => {
+    if (isAnswerEcho(chunk)) return;
+    onceTheCommandReads(stdin, () => {
+      onceTheCommandReads(stdin, () => {
+        onceTheCommandReads(stdin, afterEnter);
+        stdin.typeNow('tail\r');
+      });
+      stdin.typeNow('x'.repeat(70));
+    });
+  };
+
+describe('askConsent after the Enter of an answer typed past its byte limit', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('keeps discarding the burst that follows the Enter until the terminal goes quiet, so none of it is left for the shell', async () => {
+    const stdin = new TypingTerminal([]);
+    const stderr = new TerminalOutput(
+      standard,
+      typedPastLimitThen(stdin, () => stdin.typeNow('again\r')),
+    );
+
+    const outcome = await askedOnce(stdin, stderr);
+
+    expect({ outcome, left: await unreadAfterTheCommand(stdin) }).toEqual({
+      outcome: 'answer-not-shown',
+      left: nothingUnread,
+    });
+  });
+
+  it('declines as cancelled when Ctrl-C arrives after the Enter', async () => {
+    const stdin = new TypingTerminal([]);
+    const stderr = new TerminalOutput(
+      standard,
+      typedPastLimitThen(stdin, () => stdin.typeNow('\u0003')),
+    );
+
+    const outcome = await askedOnce(stdin, stderr);
+
+    expect({ outcome, left: await unreadAfterTheCommand(stdin) }).toEqual({
+      outcome: 'declined',
+      left: nothingUnread,
+    });
+  });
+
+  it('declines with the still-arriving reason when typing keeps arriving for a second after the Enter', async () => {
+    fakeStreamingTimers();
+    const stdin = new TypingTerminal([]);
+    const stream = streamedInto(stdin, 'y');
+    const stderr = new TerminalOutput(standard, typedPastLimitThen(stdin, stream.start));
+    try {
+      const outcome = await advancedPastDrainLimit(askedOnce(stdin, stderr));
+
+      expect(outcome).toBe('input-still-arriving');
+    } finally {
+      stream.stop();
+    }
   });
 });
 
@@ -563,11 +648,88 @@ describe('askConsent and askProtectedLine read the terminal size fresh when they
 
     const typed = await protectedChoice(stdin, stderr);
 
-    expect(typedText(typed)).toBe(consentRefusalText('terminal-too-small'));
+    expect(typedText(typed)).toBe(choiceRefusals.tooSmall);
   });
 });
 
 describe('askProtectedLine on a terminal', () => {
+  it('refuses a choice whose input ends before Enter, though every character of it was shown', async () => {
+    const stdin = new TypingTerminal([]);
+    const stderr = new TerminalOutput(standard, (_output, chunk) => {
+      if (isAnswerEcho(chunk)) return;
+      onceTheCommandReads(stdin, () => {
+        stdin.typeNow('global');
+        stdin.push(null);
+      });
+    });
+
+    const typed = await protectedChoice(stdin, stderr);
+
+    expect({ said: typedText(typed), shown: stderr.text }).toEqual({
+      said: inputEndedText,
+      shown: `${choicePrompt}global\n`,
+    });
+  });
+
+  it('keeps reading a choice typed past its byte limit through the Enter that ends it, so none of that typing is left for the shell', async () => {
+    const stdin = new TypingTerminal([]);
+    const stderr = new TerminalOutput(standard, (_output, chunk) => {
+      if (isAnswerEcho(chunk)) return;
+      onceTheCommandReads(stdin, () => {
+        onceTheCommandReads(stdin, () => stdin.typeNow('tail\r'));
+        stdin.typeNow('x'.repeat(70));
+      });
+    });
+
+    const typed = await protectedChoice(stdin, stderr);
+
+    expect({
+      said: typedText(typed),
+      shown: stderr.text,
+      left: await unreadAfterTheCommand(stdin),
+    }).toEqual({
+      said: unshownAnswerText,
+      shown: `${choicePrompt}${'x'.repeat('decline'.length)}\n`,
+      left: nothingUnread,
+    });
+  });
+
+  it('keeps discarding the burst that follows the Enter of a choice typed past its byte limit until the terminal goes quiet', async () => {
+    const stdin = new TypingTerminal([]);
+    const stderr = new TerminalOutput(standard, (_output, chunk) => {
+      if (isAnswerEcho(chunk)) return;
+      onceTheCommandReads(stdin, () => {
+        onceTheCommandReads(stdin, () => {
+          onceTheCommandReads(stdin, () => stdin.typeNow('again\r'));
+          stdin.typeNow('tail\rmore');
+        });
+        stdin.typeNow('x'.repeat(70));
+      });
+    });
+
+    const typed = await protectedChoice(stdin, stderr);
+
+    expect({ said: typedText(typed), left: await unreadAfterTheCommand(stdin) }).toEqual({
+      said: unshownAnswerText,
+      left: nothingUnread,
+    });
+  });
+
+  it('says the answer was cancelled when Ctrl-C arrives after the Enter of a choice typed past its byte limit', async () => {
+    const stdin = new TypingTerminal([]);
+    const stderr = new TerminalOutput(
+      standard,
+      typedPastLimitThen(stdin, () => stdin.typeNow('\u0003')),
+    );
+
+    const typed = await protectedChoice(stdin, stderr);
+
+    expect({ said: typedText(typed), left: await unreadAfterTheCommand(stdin) }).toEqual({
+      said: cancelledAnswerText,
+      left: nothingUnread,
+    });
+  });
+
   it('returns the line typed after the prompt appeared', async () => {
     const stdin = new PromptedTerminal(['global']);
     const stderr = new TerminalOutput(standard, answeringAfterPrompt(stdin));
@@ -594,7 +756,7 @@ describe('askProtectedLine on a terminal', () => {
     const typed = await protectedChoice(stdin, piped);
 
     expect({ typed: typedText(typed), shown }).toEqual({
-      typed: consentRefusalText('output-not-terminal'),
+      typed: choiceRefusals.outputNotTerminal,
       shown: '',
     });
   });
@@ -606,7 +768,7 @@ describe('askProtectedLine on a terminal', () => {
     const typed = await protectedChoice(stdin, stderr);
 
     expect({ typed: typedText(typed), shown: stderr.text }).toEqual({
-      typed: consentRefusalText('terminal-too-small'),
+      typed: choiceRefusals.tooSmall,
       shown: '',
     });
   });
@@ -650,7 +812,29 @@ describe('askProtectedLine on a terminal', () => {
 
     const typed = await protectedChoice(stdin, stderr);
 
-    expect(typedText(typed)).toBe(consentRefusalText('terminal-too-small'));
+    expect(typedText(typed)).toBe(choiceRefusals.tooSmall);
+  });
+
+  it('wipes the answer it read when it refuses it because the terminal shrank silently before the answer was checked', async () => {
+    const answer = 'qzxwv';
+    const stdin = new PromptedTerminal([answer]);
+    const stderr = new TerminalOutput(standard, (output, chunk) => {
+      if (isAnswerEcho(chunk)) return;
+      output.resizeSilently({ rows: 1, columns: 30 });
+      stdin.answerPrompt();
+    });
+    const tracking = trackSecretBuffers(answer);
+    let typed: Buffer | { readonly message: string };
+    try {
+      typed = await protectedChoice(stdin, stderr);
+    } finally {
+      tracking.stop();
+    }
+
+    expect({ typed: typedText(typed), holding: tracking.holding() }).toEqual({
+      typed: choiceRefusals.tooSmall,
+      holding: 0,
+    });
   });
 
   it('refuses an answer after a resize while it waited left the prompt unable to fit', async () => {
@@ -664,7 +848,7 @@ describe('askProtectedLine on a terminal', () => {
 
     const typed = await protectedChoice(stdin, stderr);
 
-    expect(typedText(typed)).toBe(consentRefusalText('terminal-too-small'));
+    expect(typedText(typed)).toBe(choiceRefusals.tooSmall);
   });
 });
 
@@ -756,6 +940,87 @@ describe('askProtectedLine while typed-ahead input keeps arriving', () => {
     vi.useRealTimers();
   });
 
+  it('refuses with the still-arriving reason when typing keeps arriving for a second after the Enter of a choice typed past its byte limit', async () => {
+    fakeStreamingTimers();
+    const stdin = new TypingTerminal([]);
+    const stream = streamedInto(stdin, 'y');
+    const stderr = new TerminalOutput(standard, typedPastLimitThen(stdin, stream.start));
+    try {
+      const typed = await advancedPastDrainLimit(protectedChoice(stdin, stderr));
+
+      expect(typedText(typed)).toBe(consentRefusalText('input-still-arriving'));
+    } finally {
+      stream.stop();
+    }
+  });
+
+  it('refuses a choice typed past its byte limit as not shown, not as timed out, when its wait runs out while it discards the typing after Enter', async () => {
+    fakeStreamingTimers();
+    const stdin = new TypingTerminal([]);
+    const stream = streamedInto(stdin, 'y');
+    const waitMilliseconds = drainLimitMilliseconds / 5;
+    const stderr = new TerminalOutput(
+      standard,
+      typedPastLimitThen(stdin, () => {
+        stream.start();
+        stream.stopAfter(waitMilliseconds * 2);
+      }),
+    );
+    try {
+      const typed = await advancedPastDrainLimit(
+        Effect.runPromise(
+          askProtectedLine({
+            stream: stdin,
+            output: stderr,
+            prompt: choicePrompt,
+            echo: 'decline',
+            limit: 65,
+            wait: { milliseconds: waitMilliseconds, message: 'timed out' },
+            refusals: choiceRefusals,
+          }),
+        ),
+      );
+
+      expect(typedText(typed)).toBe(unshownAnswerText);
+    } finally {
+      stream.stop();
+    }
+  });
+
+  it('says a choice typed past its byte limit was cancelled, not timed out, when Ctrl-C arrives after its wait ran out while it discards the typing after Enter', async () => {
+    fakeStreamingTimers();
+    const stdin = new TypingTerminal([]);
+    const stream = streamedInto(stdin, 'y');
+    const waitMilliseconds = drainLimitMilliseconds / 5;
+    const stderr = new TerminalOutput(
+      standard,
+      typedPastLimitThen(stdin, () => {
+        stream.start();
+        stream.stopAfter(waitMilliseconds * 1.5);
+        typedAfter(stdin, '\u0003', waitMilliseconds * 1.6);
+      }),
+    );
+    try {
+      const typed = await advancedPastDrainLimit(
+        Effect.runPromise(
+          askProtectedLine({
+            stream: stdin,
+            output: stderr,
+            prompt: choicePrompt,
+            echo: 'decline',
+            limit: 65,
+            wait: { milliseconds: waitMilliseconds, message: 'timed out' },
+            refusals: choiceRefusals,
+          }),
+        ),
+      );
+
+      expect(typedText(typed)).toBe(cancelledAnswerText);
+    } finally {
+      stream.stop();
+    }
+  });
+
   it('refuses without showing its prompt and says that typed input kept arriving', async () => {
     fakeStreamingTimers();
     const stdin = new StreamingTerminal('global\r');
@@ -784,5 +1049,42 @@ describe('readableAfterResize when the terminal grows wider', () => {
     });
 
     expect(readable).toBe(false);
+  });
+});
+
+const typedThenMoreArriving =
+  (stdin: TypingTerminal, answer: string, arriving: string) =>
+  (_output: TerminalOutput, chunk: string): void => {
+    if (isAnswerEcho(chunk)) return;
+    onceTheCommandReads(stdin, () => {
+      stdin.typeNow(answer);
+      typedAfter(stdin, arriving, streamIntervalMilliseconds);
+    });
+  };
+
+const refusalText = (answer: string | { readonly message: string }): string =>
+  typeof answer === 'string' ? answer : answer.message;
+
+describe('a setup choice prompt that refuses the answer it read', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('takes the line arriving after an answer that is none of its choices, so the shell is left none of it', async () => {
+    fakeStreamingTimers();
+    const stdin = new TypingTerminal([]);
+    const stderr = new TerminalOutput(
+      standard,
+      typedThenMoreArriving(stdin, 'glbal\r', 'left over\r'),
+    );
+
+    const answer = await advancedPastDrainLimit(
+      Effect.runPromise(readChoice({ stdin, stderr }, choicePrompt, ['global', 'decline'])),
+    );
+
+    expect({ refusal: refusalText(answer), unread: await unreadAfterTheCommand(stdin) }).toEqual({
+      refusal: 'Choose one of global or decline.',
+      unread: nothingUnread,
+    });
   });
 });

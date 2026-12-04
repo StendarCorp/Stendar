@@ -196,9 +196,9 @@ export const consentSites: readonly ConsentSite[] = [
   {
     site: 'login-marker',
     row: 'A13',
-    asks: 'the AI client marker confirmation before a login or unlock passphrase read',
+    asks: 'the AI client marker confirmation before a login or unlock passphrase read from a descriptor or a pipe',
     route: [
-      { file: 'integration/login-passphrase.ts', scope: 'terminalRuleRefusal' },
+      { file: 'integration/login-passphrase.ts', scope: 'terminalRuleClearance' },
       { file: 'integration/login-passphrase.ts', scope: 'confirm' },
       { file: 'integration/login-passphrase.ts', scope: 'confirmMarker' },
       { file: 'integration/login-passphrase.ts', scope: 'typedConfirmation' },
@@ -255,6 +255,7 @@ export const consentSites: readonly ConsentSite[] = [
     asks: 'whether an AI agent controls this computer, when setup sees an AI client marker',
     route: [
       ...setupProfileRoute,
+      { file: 'integration/ceremony.ts', scope: 'profileToEnroll' },
       { file: 'integration/ceremony.ts', scope: 'askedProfile' },
       {
         file: 'integration/ceremony.ts',
@@ -297,6 +298,16 @@ export const consentSites: readonly ConsentSite[] = [
       { file: 'integration/mcp-setup.ts', scope: 'resolveAttendance' },
       { file: 'integration/mcp-setup.ts', scope: 'askedAttendance' },
       { file: 'integration/ceremony.ts', scope: 'readChoice', when: 'Does a person watch' },
+    ],
+  },
+  {
+    site: 'coinbase-settlement',
+    row: 'A15',
+    asks: 'the settlement asset for USD markets, and its confirmation, that connections add coinbase and connections fulfill ask at the terminal',
+    route: [
+      { file: 'integration/curated-connections.ts', scope: 'answersFor' },
+      { file: 'integration/curated-connections.ts', scope: 'promptedSettlement' },
+      { file: 'integration/curated-connections.ts', scope: 'settlementAnswer' },
     ],
   },
   {

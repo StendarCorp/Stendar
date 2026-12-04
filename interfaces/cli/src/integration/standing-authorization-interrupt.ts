@@ -3,6 +3,7 @@ import type { Writable } from 'node:stream';
 import { StandingAuthorizationDocumentWireSchema } from '@stendar/control/authority/standing-authorizations';
 import {
   askConsent,
+  consentOutcomeOf,
   consentRefusalText,
   phraseStep,
   type ConsentOutcome,
@@ -252,7 +253,8 @@ export const standingAuthorizationPermissionInterrupt = (input: {
   ].map((step, index) => (index === 0 ? { ...step, shown: joined(terms, step.shown) } : step));
   return Effect.map(
     askConsent({ stderr: input.stderr, input: input.terminal }, () => [{ above, steps }]),
-    (outcome): PermissionInterruptOutcome => {
+    (answer): PermissionInterruptOutcome => {
+      const outcome = consentOutcomeOf(answer);
       if (outcome === 'confirmed') return { kind: 'confirmed' };
       return { kind: outcome === 'no-terminal' ? 'declined' : outcome };
     },

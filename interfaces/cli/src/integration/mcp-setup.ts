@@ -10,6 +10,7 @@ import {
 } from '@stendar/control/authority/messaging';
 import {
   ACTIONS_APPROVE_ON_CARD_SCOPE,
+  NO_OFF_HOST_APPROVAL_ROUTE_NOTICE,
   offHostApprovalRouteExists,
   type ApprovalRouteChannel,
   type ApprovalRouteChannelKind,
@@ -50,6 +51,7 @@ import {
 } from './curated-support.js';
 import {
   agentClientDefaultScopes,
+  agentClientScopes,
   failure,
   issuedExitCode,
   requestedLifetime,
@@ -63,7 +65,6 @@ import { integrationExitCodes } from './execute.js';
 import { isWsl, type HostFacts } from './host-platform.js';
 import type { CredentialStore } from './credential-store.js';
 import { mcpLauncherLink } from './release-install.js';
-import { offHostRouteNotice } from './system-install.js';
 import { admitAgentAccount, type AgentAccounts, type CredentialAccount } from './agent-account.js';
 import type { ConsentTerminal } from './consent-prompt.js';
 import { readChoice } from './ceremony.js';
@@ -276,8 +277,6 @@ export const registerMcpCommands = (
       if (name === undefined) {
         throw new Error('--name must be 1 to 64 lowercase letters, digits, and hyphens.');
       }
-      const scopes = requestedScopes(source.scope);
-      const scopesRequested = source.scope !== undefined;
       const lifetimeMilliseconds = requestedLifetime(source.expiresIn);
       const systemInstallation = facts.systemInstallation ?? systemInstallationPresent;
       const system = facts.platform === 'linux' && systemInstallation();
@@ -303,6 +302,12 @@ export const registerMcpCommands = (
             : unreadableProfileRecordText(layout.path),
         );
       }
+      const scopes = requestedScopes(
+        source.scope,
+        profileDefaultScopes(layout.profile),
+        agentClientScopes,
+      );
+      const scopesRequested = source.scope !== undefined;
       const attendance = requestedAttendance(layout.profile, source, scopes, scopesRequested);
       return {
         command: {
@@ -529,6 +534,9 @@ const attendanceFlag = (command: ResolvedMcpSetupCommand): string | undefined =>
   return command.target.kind === 'own-account' ? undefined : '--watched';
 };
 
+const profileDefaultScopes = (profile: InstallationProfile): readonly string[] =>
+  profile === 'agent-computer' ? agentClientScopes : agentClientDefaultScopes;
+
 export const mcpClientDefaultScopes = (attendance: McpClientAttendance): readonly string[] =>
   attendance === 'watched'
     ? agentClientDefaultScopes
@@ -557,7 +565,8 @@ const setupCommand = (command: ResolvedMcpSetupCommand): string => {
       : ['--expires-in', durationText(command.lifetimeMilliseconds)]),
     ...(attendance === undefined ? [] : [attendance]),
     ...(command.ssh === undefined ? [] : ['--ssh', `${command.ssh.user}@${command.ssh.host}`]),
-    ...(mcpClientDefaultScopes(command.attendance).every((scope) => command.scopes.includes(scope))
+    ...(!command.scopesRequested &&
+    mcpClientDefaultScopes(command.attendance).every((scope) => command.scopes.includes(scope))
       ? []
       : ['--scope', ...command.scopes]),
   ]);
@@ -581,7 +590,7 @@ const offHostRouteUnknownNotice =
 const cardScopeText = (command: ResolvedMcpSetupCommand): string =>
   command.scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE)
     ? `${command.client} is set up as ${command.attendance}: its credential holds ${ACTIONS_APPROVE_ON_CARD_SCOPE}, so a card answer from it counts as your approval. If no person watches ${command.client}, run setup again with --unattended.`
-    : `${command.client} is set up as ${command.attendance}: its credential has no ${ACTIONS_APPROVE_ON_CARD_SCOPE} scope, so a card answer from it decides nothing and each proposal stays on your other approval routes.`;
+    : `${command.client} is set up as ${command.attendance}: its credential has no ${ACTIONS_APPROVE_ON_CARD_SCOPE} scope, so a card answer from it decides nothing. Use another approval route for any proposal that needs your decision.`;
 
 const report = (
   runtime: McpSetupRuntime,
@@ -620,7 +629,7 @@ const report = (
             `On this host, add this line to ${authorizedKeys.file}, with your SSH public key in place of <public key>. It lets that key run only the Stendar MCP server:`,
             authorizedKeys.line,
           ]),
-      ...(offHostRoute === 'none' ? ['', offHostRouteNotice] : []),
+      ...(offHostRoute === 'none' ? ['', NO_OFF_HOST_APPROVAL_ROUTE_NOTICE] : []),
       ...(offHostRoute === 'unknown' ? ['', offHostRouteUnknownNotice] : []),
       '',
     ].join('\n'),

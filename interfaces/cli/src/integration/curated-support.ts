@@ -102,6 +102,8 @@ export interface CuratedConnection {
   ) => Readonly<Record<string, unknown>>;
 }
 
+export type ReadConnection = Pick<CuratedConnection, 'invoke' | 'lastRequestId'>;
+
 export interface CuratedRuntime {
   readonly stdout: { readonly write: (text: string) => unknown };
   readonly stderr: Writable;

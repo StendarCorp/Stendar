@@ -55,10 +55,12 @@ import type { PageFileFetch } from './phone-page-check.js';
 import type { ExpectedPhonePage, ReleaseSource } from './release-stamp.js';
 import {
   loginPassphraseReadLimit,
+  markerGate,
   readLoginPassphrase,
+  readRuledCommandSecret,
   type OpenControllingTerminal,
 } from './login-passphrase.js';
-import { readCommandSecret, secretReadLimit, type SecretInputStream } from './secret-input.js';
+import { secretReadLimit, type SecretInputStream } from './secret-input.js';
 import { withProcessSessionKey, type ProcessSessionKey } from './session-key.js';
 import { acquireOwnedHumanSession, humanSessionCredential } from './human-session.js';
 import {
@@ -1161,10 +1163,12 @@ const runPrepared = (
           readLimit: loginPassphraseReadLimit,
           automation: prepared.automation,
         })
-      : readCommandSecret({
+      : readRuledCommandSecret({
           stdin: runtime.stdin,
           stderr: runtime.stderr,
           stdinIsTTY: runtime.stdinIsTTY,
+          env: runtime.env,
+          markerGate: markerGate(),
           secretFd: prepared.secretFd,
           login: false,
           readFileDescriptor: runtime.readFileDescriptor,

@@ -5,14 +5,14 @@ import {
   streamCadenceEnds,
   streamingStartsMarker,
   streamingStopsMarker,
-  widenQuietWindowWhenStreamed,
+  widenQuietWindowWhenAsked,
 } from './pty-driver.ts';
 
 harnessLoaded();
 
 const [reportPath] = process.argv.slice(2);
 if (reportPath === undefined) throw new Error('usage: stream-cadence-harness.ts <report path>');
-widenQuietWindowWhenStreamed();
+widenQuietWindowWhenAsked();
 
 const streamCadenceBoundMilliseconds = 3000;
 

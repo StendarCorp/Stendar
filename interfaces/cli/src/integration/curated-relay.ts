@@ -47,6 +47,7 @@ import {
   descriptor,
   integer,
   record,
+  type ReadConnection,
   type RecordValue,
   reportingLostAnswersFor,
   resultExitCode,
@@ -111,6 +112,16 @@ export interface RelayRuntime {
   readonly expectedPhonePage: ExpectedPhonePage;
   readonly fetchPageFile: PageFileFetch;
 }
+
+export type RelayReadCommand = Extract<
+  RelayCommand,
+  { readonly kind: 'relay-status' | 'relay-check-page' | 'relay-devices-list' }
+>;
+
+export type RelayReadRuntime = Pick<
+  RelayRuntime,
+  'stdout' | 'stderr' | 'expectedPhonePage' | 'fetchPageFile'
+> & { readonly connection: ReadConnection };
 
 const defaultPhoneName = 'Phone';
 const pairingReadMilliseconds = RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS / 5;
@@ -217,6 +228,7 @@ const channelIdOf = (value: unknown): MessagingChannelId => {
 export const registerRelayCommands = (
   program: Command,
   bind: CuratedBinder<RelayCommand>,
+  bindRead: CuratedBinder<RelayReadCommand>,
 ): void => {
   const relay = program
     .command('relay')
@@ -243,14 +255,14 @@ export const registerRelayCommands = (
       .option('--secret-fd <fd>'),
     (options) => ({ command: { kind: 'relay-disable' }, secretFd: secretFd(options) }),
   );
-  bind(
+  bindRead(
     relay
       .command('status')
       .description('Show the relay address, whether it is connected, and each phone')
       .option('--secret-fd <fd>'),
     (options) => ({ command: { kind: 'relay-status' }, secretFd: secretFd(options) }),
   );
-  bind(
+  bindRead(
     relay
       .command('check-page')
       .description(
@@ -277,7 +289,7 @@ export const registerRelayCommands = (
     },
   );
   const devices = relay.command('devices').description('List, rename and revoke paired phones');
-  bind(devices.command('list').option('--secret-fd <fd>'), (options) => ({
+  bindRead(devices.command('list').option('--secret-fd <fd>'), (options) => ({
     command: { kind: 'relay-devices-list' },
     secretFd: secretFd(options),
   }));
@@ -321,12 +333,12 @@ export const registerRelayCommands = (
   );
 };
 
-const line = (runtime: RelayRuntime, value: unknown): void => {
+const line = (runtime: Pick<RelayRuntime, 'stdout'>, value: unknown): void => {
   runtime.stdout.write(`${JSON.stringify(value)}\n`);
 };
 
 const invoke = (
-  runtime: RelayRuntime,
+  runtime: Pick<RelayReadRuntime, 'connection'>,
   operationId: string,
   input: unknown,
 ): Effect.Effect<RecordValue | undefined, unknown> =>
@@ -334,14 +346,14 @@ const invoke = (
     containsSecretField(result) ? undefined : record(result),
   );
 
-const malformedResponse = (runtime: RelayRuntime): number => {
+const malformedResponse = (runtime: Pick<RelayRuntime, 'stdout' | 'stderr'>): number => {
   line(runtime, { kind: 'command-failed', code: 'MALFORMED_RESPONSE' });
   runtime.stderr.write('malformed runtime response\n');
   return protocolErrorExitCode;
 };
 
 const printed = (
-  runtime: RelayRuntime,
+  runtime: Pick<RelayRuntime, 'stdout' | 'stderr'>,
   result: RecordValue | undefined,
   successKinds: ReadonlySet<string>,
 ): number => {
@@ -640,7 +652,7 @@ const pageCheckSentence = (check: PhonePageCheck): string => {
   }
 };
 
-const checkPage = (runtime: RelayRuntime): Effect.Effect<number, unknown> =>
+const checkPage = (runtime: RelayReadRuntime): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
     const status = RelayStatusViewSchema.safeParse(
       yield* invoke(runtime, RELAY_STATUS_READ_OPERATION, {}),
@@ -664,7 +676,7 @@ const checkPage = (runtime: RelayRuntime): Effect.Effect<number, unknown> =>
     return pageCheckExitCode[check.kind];
   });
 
-const devicesList = (runtime: RelayRuntime): Effect.Effect<number, unknown> =>
+const devicesList = (runtime: RelayReadRuntime): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
     const read = yield* invoke(runtime, MESSAGING_CHANNELS_READ_OPERATION, {});
     if (read === undefined || !Array.isArray(read.channels)) return malformedResponse(runtime);
@@ -675,24 +687,36 @@ const devicesList = (runtime: RelayRuntime): Effect.Effect<number, unknown> =>
     return 0;
   });
 
-const runRelay = (command: RelayCommand, runtime: RelayRuntime): Effect.Effect<number, unknown> => {
+const runRelayRead = (
+  command: RelayReadCommand,
+  runtime: RelayReadRuntime,
+): Effect.Effect<number, unknown> => {
   switch (command.kind) {
-    case 'relay-enable':
-      return enable(command, runtime);
-    case 'relay-disable':
-      return Effect.map(invoke(runtime, RELAY_DISABLE_OPERATION, {}), (result) =>
-        printed(runtime, result, new Set(['disabled', 'already_disabled'])),
-      );
     case 'relay-status':
       return Effect.map(invoke(runtime, RELAY_STATUS_READ_OPERATION, {}), (result) =>
         printed(runtime, result, new Set(['status'])),
       );
     case 'relay-check-page':
       return checkPage(runtime);
-    case 'relay-pair':
-      return pair(command, runtime);
     case 'relay-devices-list':
       return devicesList(runtime);
+  }
+};
+
+const runRelay = (command: RelayCommand, runtime: RelayRuntime): Effect.Effect<number, unknown> => {
+  switch (command.kind) {
+    case 'relay-status':
+    case 'relay-check-page':
+    case 'relay-devices-list':
+      return runRelayRead(command, runtime);
+    case 'relay-enable':
+      return enable(command, runtime);
+    case 'relay-disable':
+      return Effect.map(invoke(runtime, RELAY_DISABLE_OPERATION, {}), (result) =>
+        printed(runtime, result, new Set(['disabled', 'already_disabled'])),
+      );
+    case 'relay-pair':
+      return pair(command, runtime);
     case 'relay-devices-rename':
       return Effect.map(
         invoke(runtime, RELAY_DEVICE_RENAME_OPERATION, {
@@ -716,5 +740,13 @@ export const runRelayCommand = (
   runtime: RelayRuntime,
 ): Effect.Effect<number, unknown> =>
   runRelay(command, runtime).pipe(
+    reportingLostAnswersFor(runtime, { advise: () => checkState(['stendar', 'relay', 'status']) }),
+  );
+
+export const runRelayReadCommand = (
+  command: RelayReadCommand,
+  runtime: RelayReadRuntime,
+): Effect.Effect<number, unknown> =>
+  runRelayRead(command, runtime).pipe(
     reportingLostAnswersFor(runtime, { advise: () => checkState(['stendar', 'relay', 'status']) }),
   );

@@ -578,7 +578,7 @@ const keptDataRefusal = (input: {
     record.kind === 'recorded' && recordDescribes(record, kept) ? record.release : undefined;
   const keptBeta = keptVersion === undefined ? undefined : releaseBetaNumber(keptVersion);
   const setAsideAdvice =
-    'Run stendar install --set-aside-old-data to move both directories aside and install fresh, as a new alpha build needs, or install the build that set them up.';
+    'Run stendar install --set-aside-old-data to move both directories aside and install the new build with fresh data, or install the build that set them up.';
   if (keptVersion === undefined || keptBeta === undefined) {
     const recordPath = setupReleaseRecordPath(kept.config);
     return {
@@ -606,7 +606,7 @@ const keptConfigRefusal = (input: {
   const record = readSetupReleaseRecord(config);
   const recordPath = setupReleaseRecordPath(config);
   const setAsideAdvice =
-    'Run stendar install --set-aside-old-data to move the state and config directories aside and install fresh, as a new alpha build needs, or install the build that set them up.';
+    'Run stendar install --set-aside-old-data to move the state and config directories aside and install the new build with fresh data, or install the build that set them up.';
   switch (record.kind) {
     case 'absent':
       return undefined;

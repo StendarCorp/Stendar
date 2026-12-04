@@ -50,7 +50,7 @@ const HUMAN_ONLY_M5_OPERATIONS = M5_OPERATIONS.filter((entry) => entry.audience 
 
 const AGENT_VISIBLE_M5_OPERATIONS = M5_OPERATIONS.filter((entry) => entry.audience === 'any');
 
-const liveDisclosure = 'exchange.live.v1';
+const liveDisclosure = 'exchange.live.v2';
 const weakRecoveryDisclosure = 'exchange.weak-recovery.v1';
 
 const narrowedControls = { ...permittingControls, liveExecutionEnabled: false };

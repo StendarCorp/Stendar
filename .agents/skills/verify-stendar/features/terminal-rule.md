@@ -1,6 +1,6 @@
 # Login passphrase terminal rule
 
-Stendar reads the login passphrase at the terminal the human opened. A login command refuses a piped passphrase and an inherited descriptor unless the caller passes the hidden automation flag, and the refusal never names that flag. When an AI client marker is set, the human must type a fixed confirmation at the controlling terminal before the passphrase prompt. A command with a marker and no terminal is refused, even with the flag.
+Stendar reads the login passphrase at the terminal the human opened. A login command refuses a piped passphrase and an inherited descriptor unless the caller passes the hidden automation flag, and the refusal never names that flag. When an AI client marker is set and the human types the passphrase at the terminal, the command writes a notice line above the passphrase prompt and asks for nothing else. Before every passphrase prompt at a marked terminal, `Confirm login passphrase: ` and `Confirm unlock passphrase: ` included, the command discards anything typed before the prompt appeared. When a marker is set and the flag reads the passphrase from standard input or a descriptor, the human must first type a fixed confirmation at the controlling terminal. The command refuses such a passphrase prompt and that confirmation while typed input keeps arriving without a pause. A command with a marker and no terminal is refused, even with the flag.
 
 ## Sub-features
 
@@ -8,8 +8,8 @@ Stendar reads the login passphrase at the terminal the human opened. A login com
 - A login passphrase on `--secret-fd` is refused with `terminal-required`
 - `--automation` admits a piped login passphrase when no marker is set
 - With `CLAUDECODE` set, a command that has no controlling terminal is refused with `confirmation-required`, even with `--automation`
-- With `CLAUDECODE` set at a terminal, a wrong confirmation is refused with `confirmation-mismatch` before the passphrase prompt
-- With `CLAUDECODE` set at a terminal, the typed confirmation `confirm` comes before the passphrase prompt, and the command succeeds
+- With `CLAUDECODE` set, `--automation`, and the passphrase on `--secret-fd`, a wrong confirmation at the controlling terminal is refused with `confirmation-mismatch`
+- With `CLAUDECODE` set at a terminal, the notice line comes before the passphrase prompt, no typed confirmation is asked, and the command succeeds
 - The typed passphrase is not echoed
 - With `CLAUDECODE` set, `--automation`, and the passphrase on `--secret-fd`, the human confirms at the controlling terminal, and the command reads the passphrase from the descriptor
 
@@ -25,7 +25,7 @@ Then pipe the passphrase into the same command to see the refusal.
 
 ## Driving it with the verification helper
 
-After the runner's `stendar setup` enrolls the human and `daemon-and-doctor` passes, the helper runs `stendar capabilities --login` four ways outside a terminal: with the passphrase piped, with it on descriptor 3 through `--secret-fd 3`, piped with `--automation`, and piped with `--automation` and `CLAUDECODE=1`. The product command runner starts each one detached, so none has a controlling terminal. It then drives `stendar capabilities --login` with `CLAUDECODE=1` twice through a util-linux `script` pseudo-terminal. The first run types `confirmed` at the confirmation prompt. The second types `confirm` and then the passphrase. Last, it runs `stendar capabilities --login --automation --secret-fd 4` with `CLAUDECODE=1` through the pseudo-terminal, with the passphrase on descriptor 4 from a private scratch file that it removes afterwards, and types `confirm` at the confirmation prompt that the CLI writes to `/dev/tty`.
+After the runner's `stendar setup` enrolls the human and `daemon-and-doctor` passes, the helper runs `stendar capabilities --login` four ways outside a terminal: with the passphrase piped, with it on descriptor 3 through `--secret-fd 3`, piped with `--automation`, and piped with `--automation` and `CLAUDECODE=1`. The product command runner starts each one detached, so none has a controlling terminal. It then runs `stendar capabilities --login --automation --secret-fd 4` with `CLAUDECODE=1` through a util-linux `script` pseudo-terminal, with the passphrase on descriptor 4 from a private scratch file that it removes afterwards, and types `confirn` at the confirmation prompt that the CLI writes to `/dev/tty`. Next, it drives `stendar capabilities --login` with `CLAUDECODE=1` through the pseudo-terminal and types the passphrase at its prompt. Last, it repeats the descriptor run and types `confirm` at the confirmation prompt.
 
 The feature passes when:
 
@@ -33,9 +33,9 @@ The feature passes when:
 - the flagged run without a marker exits 0
 - the marked run without a terminal exits 2 with `confirmation-required` on stderr
 - no refusal names `automation` on stdout or stderr
-- the mistyped run exits 2 with `confirmation-mismatch` and never shows `Login passphrase: `
-- the confirmed run exits 0 and shows the confirmation prompt before `Login passphrase: `
-- the confirmed run's transcript holds no redaction mark, so the typed passphrase was not echoed
+- the mistyped descriptor run exits 2 with `confirmation-mismatch`
+- the terminal run exits 0, shows the notice line before `Login passphrase: `, and never shows the confirmation prompt
+- the terminal run's transcript holds no redaction mark, so the typed passphrase was not echoed
 - the flagged descriptor run exits 0, shows the confirmation prompt, and never shows `Login passphrase: `
 
 Evidence:
@@ -45,7 +45,7 @@ Evidence:
 - `55-terminal-rule-automation.json`
 - `56-terminal-rule-marker-without-terminal.json`
 - `57-terminal-rule-mistyped-confirmation.json`
-- `58-terminal-rule-confirmed.json`
+- `58-terminal-rule-notice.json`
 - `59-terminal-rule-flagged-confirmed.json`
 
 ## Gotchas

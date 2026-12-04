@@ -21,6 +21,7 @@ import {
   ControlChangeProposalV2WireSchema,
   type ControlChangeCredentialReceipt,
   type ControlChangeKindV2,
+  type ControlChangeRequestState,
 } from '@stendar/control/authority/control-changes';
 import { decisionChallengeBytes } from '@stendar/control/authority/decisions';
 import { ACTIONS_APPROVE_ON_CARD_SCOPE } from '@stendar/control/authority/proposals';
@@ -74,7 +75,7 @@ import {
 } from './outcome-unknown.js';
 import { readValidatedStoredHumanId } from './enrolled-human.js';
 import { installationPathsDetail, locateInstallationEndpoint } from './endpoints.js';
-import { unreadableProfileRecordText } from '@stendar/control/lifecycle';
+import { unreadableProfileRecordText, type AgentCredentialName } from '@stendar/control/lifecycle';
 import {
   installationLayoutOf,
   installationProfileOf,
@@ -118,7 +119,9 @@ import { registerSupportBundleCommand } from './support-bundle.js';
 import {
   registerMessagingCommands,
   runMessagingCommand,
+  runMessagingReadCommand,
   type MessagingCommand,
+  type MessagingReadCommand,
   type MessagingConnection,
   type MessagingConsentStep,
   type MessagingRuntime,
@@ -126,11 +129,18 @@ import {
 import {
   registerRelayCommands,
   runRelayCommand,
+  runRelayReadCommand,
   type RelayCommand,
+  type RelayReadCommand,
   type RelayRuntime,
 } from './curated-relay.js';
 import {
-  readCommandSecret,
+  AgentReadRefused,
+  agentCredentialOf,
+  agentCredentialOption,
+  connectAgentReader,
+} from './agent-read.js';
+import {
   unreadableSecretDescriptorMessage,
   type InputRefusals,
   type TerminalRefusals,
@@ -140,8 +150,11 @@ import {
   loginPassphraseReadLimit,
   automationOption,
   automationRequested,
+  markerGate,
   readLoginPassphrase,
   readNewLoginPassphrase,
+  readRuledCommandSecret,
+  type MarkerGate,
 } from './login-passphrase.js';
 import type { ProcessSessionKey } from './session-key.js';
 import {
@@ -157,6 +170,7 @@ import {
   containsSecretField,
   createAndAcceptControlChange,
   type CuratedBinder,
+  type ReadConnection,
   type CuratedConnection,
   type CuratedPresentation,
   type CuratedRuntime,
@@ -227,6 +241,7 @@ import {
 import { standingAuthorizationDocument } from './standing-authorization-interrupt.js';
 import {
   askConsent,
+  consentOutcomeOf,
   oneScreen,
   phraseStep,
   type ConsentOutcome,
@@ -388,6 +403,7 @@ export const connectCuratedRuntime = (
   key: ProcessSessionKey,
   secretFd: number | undefined,
   automation: boolean,
+  gate: MarkerGate,
 ): Effect.Effect<MessagingConnection, unknown, Scope.Scope> =>
   Effect.gen(function* () {
     const endpoint = locateInstallationEndpoint({ platform: runtime.platform, env: runtime.env });
@@ -410,6 +426,7 @@ export const connectCuratedRuntime = (
       secretFd,
       readLimit: loginPassphraseReadLimit,
       automation,
+      markerGate: gate,
     });
     if (secret.kind === 'rejected') {
       return yield* Effect.fail(new CuratedLoginRejected(secret.message));
@@ -633,12 +650,15 @@ const confirmedAtTerminal = (
   runtime: IntegrationRuntime,
   steps: readonly ConsentStep[],
 ): Effect.Effect<ConsentOutcome> =>
-  askConsent(
-    {
-      stderr: runtime.stderr,
-      input: { stdin: runtime.stdin, stdinIsTTY: runtime.stdinIsTTY },
-    },
-    () => oneScreen(steps),
+  Effect.map(
+    askConsent(
+      {
+        stderr: runtime.stderr,
+        input: { stdin: runtime.stdin, stdinIsTTY: runtime.stdinIsTTY },
+      },
+      () => oneScreen(steps),
+    ),
+    consentOutcomeOf,
   );
 
 const consentSteps = (steps: readonly MessagingConsentStep[]): readonly ConsentStep[] =>
@@ -651,6 +671,7 @@ const consentSteps = (steps: readonly MessagingConsentStep[]): readonly ConsentS
 export const messagingRuntime = (
   runtime: IntegrationRuntime,
   connection: MessagingConnection,
+  gate: MarkerGate,
 ): MessagingRuntime => ({
   stdout: runtime.stdout,
   stderr: runtime.stderr,
@@ -658,8 +679,10 @@ export const messagingRuntime = (
   interactive: runtime.stdinIsTTY,
   now: () => Date.now(),
   readBotToken: (fd) =>
-    readCommandSecret({
+    readRuledCommandSecret({
       stdin: runtime.stdin,
+      env: runtime.env,
+      markerGate: gate,
       stderr: runtime.stderr,
       stdinIsTTY: runtime.stdinIsTTY,
       secretFd: fd,
@@ -683,6 +706,7 @@ const relayAdmissionPrompts = {
 export const relayRuntime = (
   runtime: IntegrationRuntime,
   connection: CuratedConnection,
+  gate: MarkerGate,
 ): RelayRuntime => ({
   stdout: runtime.stdout,
   stderr: runtime.stderr,
@@ -693,8 +717,10 @@ export const relayRuntime = (
   ...phonePageSettings(runtime),
   readAdmission: ({ fd, kind }) => {
     const { prompt, flag } = relayAdmissionPrompts[kind];
-    return readCommandSecret({
+    return readRuledCommandSecret({
       stdin: runtime.stdin,
+      env: runtime.env,
+      markerGate: gate,
       stderr: runtime.stderr,
       stdinIsTTY: runtime.stdinIsTTY,
       secretFd: fd,
@@ -718,6 +744,7 @@ export const relayRuntime = (
 export const curatedRuntime = (
   runtime: IntegrationRuntime,
   connection: CuratedConnection | Promise<CuratedConnection>,
+  gate: MarkerGate,
 ): ConnectionsRuntime => ({
   stdout: runtime.stdout,
   stderr: runtime.stderr,
@@ -727,6 +754,8 @@ export const curatedRuntime = (
     stdin: runtime.stdin,
     stdinIsTTY: runtime.stdinIsTTY,
     readFileDescriptor: runtime.readFileDescriptor,
+    env: runtime.env,
+    markerGate: gate,
   },
   connect: () => connection,
   writeDescriptor: (fd, value) => {
@@ -767,7 +796,7 @@ export const registerAuditCommands = (
 
 const reportCuratedFailure = (runtime: IntegrationRuntime, cause: Cause.Cause<unknown>): number => {
   const failure = Cause.squash(cause);
-  return failure instanceof CuratedLoginRejected
+  return failure instanceof CuratedLoginRejected || failure instanceof AgentReadRefused
     ? reportCommandFailure(runtime, integrationExitCodes.rejection, failure.message)
     : reportTransportError({
         runtime,
@@ -817,9 +846,35 @@ const mcpRemoteWarning = (command: McpRemoteCommand): string | undefined =>
 const noWarning = (): undefined => undefined;
 
 export const registerCuratedCommands = (program: Command, runtime: IntegrationRuntime): void => {
+  const asHuman = <C>(
+    prepared: { readonly command: C; readonly secretFd?: number | undefined },
+    options: unknown,
+    execute: (
+      command: C,
+      connection: MessagingConnection,
+      gate: MarkerGate,
+    ) => Effect.Effect<number, unknown>,
+  ): Effect.Effect<number, unknown> =>
+    withProcessSessionKey((key) =>
+      Effect.gen(function* () {
+        const gate = markerGate();
+        const connection = yield* connectCuratedRuntime(
+          runtime,
+          key,
+          prepared.secretFd,
+          automationRequested(options),
+          gate,
+        );
+        return yield* execute(prepared.command, connection, gate);
+      }).pipe(Effect.scoped),
+    );
   const binder =
     <C>(
-      execute: (command: C, connection: MessagingConnection) => Effect.Effect<number, unknown>,
+      execute: (
+        command: C,
+        connection: MessagingConnection,
+        gate: MarkerGate,
+      ) => Effect.Effect<number, unknown>,
       options: {
         readonly warning?: (command: C) => string | undefined;
       } = {},
@@ -841,35 +896,84 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         if (warned !== undefined && onAgentComputer(runtime)) {
           runtime.stderr.write(`${warned}\n`);
         }
-        const program = withProcessSessionKey((key) =>
-          Effect.gen(function* () {
-            const connection = yield* connectCuratedRuntime(
-              runtime,
-              key,
-              prepared.secretFd,
-              automationRequested(command.opts()),
-            );
-            return yield* execute(prepared.command, connection);
-          }).pipe(Effect.scoped),
-        ).pipe(
-          Effect.catchCause((cause) => Effect.sync(() => reportCuratedFailure(runtime, cause))),
-        );
-        runtime.setExitCode(await Effect.runPromise(exitingOnTermination(program)));
+        await runCurated(asHuman(prepared, command.opts(), execute));
       });
     };
+  const runCurated = async (program: Effect.Effect<number, unknown>): Promise<void> => {
+    const reported = program.pipe(
+      Effect.catchCause((cause) => Effect.sync(() => reportCuratedFailure(runtime, cause))),
+    );
+    runtime.setExitCode(await Effect.runPromise(exitingOnTermination(reported)));
+  };
+  const readBinder =
+    <C>(
+      execute: (command: C, connection: ReadConnection) => Effect.Effect<number, unknown>,
+    ): CuratedBinder<C> =>
+    (command, prepare) => {
+      command
+        .addOption(automationOption())
+        .addOption(agentCredentialOption())
+        .action(async (...args: unknown[]) => {
+          let prepared: ReturnType<typeof prepare>;
+          let credential: AgentCredentialName | undefined;
+          try {
+            prepared = prepare(...args);
+            credential = agentCredentialOf(command.opts());
+          } catch (cause) {
+            reportCommandFailure(
+              runtime,
+              integrationExitCodes.rejection,
+              cause instanceof Error ? cause.message : 'Invalid command.',
+            );
+            return;
+          }
+          const agentName = credential;
+          await runCurated(
+            agentName === undefined
+              ? asHuman(prepared, command.opts(), execute)
+              : Effect.flatMap(
+                  Effect.tryPromise({
+                    try: () =>
+                      connectAgentReader({
+                        platform: runtime.platform,
+                        env: runtime.env,
+                        name: agentName,
+                      }),
+                    catch: (cause) => cause,
+                  }),
+                  (connection) => execute(prepared.command, connection),
+                ),
+          );
+        });
+    };
   const bind = binder<CuratedCommand>(
-    (command, connection) =>
+    (command, connection, gate) =>
       Effect.tryPromise({
-        try: () => executeCuratedCommand(command, curatedRuntime(runtime, connection)),
+        try: () => executeCuratedCommand(command, curatedRuntime(runtime, connection, gate)),
         catch: (cause) => cause,
       }),
     { warning: agentComputerWarning },
   );
-  const bindMessaging = binder<MessagingCommand>((command, connection) =>
-    runMessagingCommand(command, messagingRuntime(runtime, connection)),
+  const bindMessaging = binder<MessagingCommand>((command, connection, gate) =>
+    runMessagingCommand(command, messagingRuntime(runtime, connection, gate)),
   );
-  const bindRelay = binder<RelayCommand>((command, connection) =>
-    runRelayCommand(command, relayRuntime(runtime, connection)),
+  const bindRelay = binder<RelayCommand>((command, connection, gate) =>
+    runRelayCommand(command, relayRuntime(runtime, connection, gate)),
+  );
+  const bindMessagingRead = readBinder<MessagingReadCommand>((command, connection) =>
+    runMessagingReadCommand(command, {
+      stdout: runtime.stdout,
+      stderr: runtime.stderr,
+      connection,
+    }),
+  );
+  const bindRelayRead = readBinder<RelayReadCommand>((command, connection) =>
+    runRelayReadCommand(command, {
+      stdout: runtime.stdout,
+      stderr: runtime.stderr,
+      connection,
+      ...phonePageSettings(runtime),
+    }),
   );
   const credential = program.command('credential').description('Manage credentials');
   bind(
@@ -1254,7 +1358,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     });
   registerAuditCommands(program, bind);
   const humanLogin: DoctorLogin = (key, secretFd, automation) =>
-    connectCuratedRuntime(runtime, key, secretFd, automation);
+    connectCuratedRuntime(runtime, key, secretFd, automation, markerGate());
   registerDoctorCommand(program, runtime, humanLogin);
   registerSupportBundleCommand(program, runtime, {
     login: humanLogin,
@@ -1410,8 +1514,8 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   registerProposalsCommands(program, bind);
   registerEmergencyCommands(program, bind);
   registerApprovalSettingsCommands(program, bind);
-  registerMessagingCommands(program, bindMessaging);
-  registerRelayCommands(program, bindRelay);
+  registerMessagingCommands(program, bindMessaging, bindMessagingRead);
+  registerRelayCommands(program, bindRelay, bindRelayRead);
   registerStandingAuthorizationsCommands(program, bind);
   registerPolicyCommands(program, bind);
   registerBooksCommands(program, bind);
@@ -1420,9 +1524,9 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   registerValuationCommands(program, bind);
   registerConnectionsCommands(
     program,
-    binder<ConnectionsCommand>((command, connection) =>
+    binder<ConnectionsCommand>((command, connection, gate) =>
       Effect.tryPromise({
-        try: () => executeCuratedCommand(command, curatedRuntime(runtime, connection)),
+        try: () => executeCuratedCommand(command, curatedRuntime(runtime, connection, gate)),
         catch: (cause) => cause,
       }),
     ),
@@ -1690,6 +1794,35 @@ const confirmAcceptanceTerms = (
   }
 };
 
+const CLOSED_REQUEST_REFUSALS = {
+  accepted: 'already_decided',
+  rejected: 'already_decided',
+  requester_withdrawn: 'requester_withdrawn',
+  approval_expired: 'approval_expired',
+} as const satisfies Record<Exclude<ControlChangeRequestState, 'pending'>, string>;
+
+const isClosedRequestState = (state: unknown): state is keyof typeof CLOSED_REQUEST_REFUSALS =>
+  typeof state === 'string' && Object.hasOwn(CLOSED_REQUEST_REFUSALS, state);
+
+const capabilityControlsRequestClosure = (
+  runtime: CuratedRuntime,
+  request: RecordValue,
+  humanId: string,
+): { readonly kind: 'open' } | { readonly kind: 'closed'; readonly exitCode: number } => {
+  const state = request.state;
+  if (state === 'pending') return { kind: 'open' };
+  if (!isClosedRequestState(state)) return { kind: 'closed', exitCode: malformed(runtime) };
+  const assigned = assignment(request);
+  if (assigned === undefined) return { kind: 'closed', exitCode: malformed(runtime) };
+  if (assigned !== null && assigned.assignedHumanId !== humanId) {
+    return { kind: 'closed', exitCode: refused(runtime, { kind: 'unknown' }) };
+  }
+  return {
+    kind: 'closed',
+    exitCode: refused(runtime, { kind: CLOSED_REQUEST_REFUSALS[state], request }),
+  };
+};
+
 const requestsDecide = (
   command: Extract<CuratedCommand, { readonly kind: 'requests-decide' }>,
   runtime: StandingAuthorizationsRuntime & CapabilityControlsRuntime,
@@ -1730,6 +1863,16 @@ const requestsDecide = (
       command.secretOutput.kind === 'unavailable'
     ) {
       return secretOutputUnavailable(runtime);
+    }
+    const acceptsCapabilityControls =
+      command.outcome === 'accepted' && proposed?.kind === 'change_capability_controls';
+    if (acceptsCapabilityControls) {
+      const closure = capabilityControlsRequestClosure(
+        runtime,
+        request,
+        connection.session.humanId,
+      );
+      if (closure.kind === 'closed') return closure.exitCode;
     }
     if (command.outcome === 'accepted' && proposed?.kind === 'create_standing_authorization') {
       if (standingAuthorizationDocument(proposed.document).kind === 'invalid') {
@@ -1779,6 +1922,14 @@ const requestsDecide = (
     );
     const refreshedRequest = record(record(refreshed)?.request);
     if (refreshedRequest === undefined) return malformed(runtime);
+    if (acceptsCapabilityControls) {
+      const closure = capabilityControlsRequestClosure(
+        runtime,
+        refreshedRequest,
+        connection.session.humanId,
+      );
+      if (closure.kind === 'closed') return closure.exitCode;
+    }
     const proposal = record(refreshedRequest.proposal);
     if (
       command.outcome === 'accepted' &&

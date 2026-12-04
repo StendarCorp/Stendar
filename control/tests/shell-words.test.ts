@@ -13,6 +13,7 @@ import path from 'node:path';
 import * as fc from 'fast-check';
 import { afterAll, describe, expect, it } from 'vitest';
 import { requireLane } from '../../tests/applicability.js';
+import { trackTestPhases } from '../../tests/test-phases.js';
 import {
   placeholder,
   posixAdvice,
@@ -298,6 +299,16 @@ const { seed } = propertyRunParameters(process.env[SEED_SETTING], {
   random: powerShellRunCount,
 });
 const powerShellRuns = { numRuns: powerShellRunCount, ...(seed === undefined ? {} : { seed }) };
+const powerShellPhases = {
+  sampledCases: 'sampled cases',
+  builtCommandLines: 'built command lines',
+  wroteCommandList: 'wrote command list',
+  processReturned: 'PowerShell returned',
+  readResults: 'read results',
+  checkedResults: 'checked results',
+} as const;
+
+type PowerShellPhase = (typeof powerShellPhases)[keyof typeof powerShellPhases];
 
 const writingCommand = (written: string): CommandWords => [
   '/bin/sh',
@@ -309,6 +320,7 @@ const writingCommand = (written: string): CommandWords => [
 const writerWords = writingCommand('').length;
 
 const powerShellRun = (
+  mark: (phase: PowerShellPhase) => void,
   count: number,
   lineFor: (index: number, written: string) => string,
 ): readonly {
@@ -319,8 +331,10 @@ const powerShellRun = (
   const batch = mkdtempSync(path.join(workspace, 'powershell-'));
   const written = (index: number) => path.join(batch, `out-${String(index)}`);
   const lines = Array.from({ length: count }, (_, index) => lineFor(index, written(index)));
+  mark(powerShellPhases.builtCommandLines);
   const listed = path.join(batch, 'lines.json');
   writeFileSync(listed, JSON.stringify(lines));
+  mark(powerShellPhases.wroteCommandList);
   const ran = spawnSync(
     'pwsh',
     [
@@ -332,13 +346,16 @@ const powerShellRun = (
     ],
     { env: { ...shellEnvironment, STENDAR_LINES: listed } },
   );
+  mark(powerShellPhases.processReturned);
   const errors = ran.stderr.toString('utf8');
   expect(ran.status, errors).toBe(0);
-  return lines.map((line, index) => ({
+  const results = lines.map((line, index) => ({
     line,
     errors,
     words: existsSync(written(index)) ? printedWords(readFileSync(written(index))) : undefined,
   }));
+  mark(powerShellPhases.readResults);
+  return results;
 };
 
 const powerShellQuoteCharacters = ["'", '‘', '’', '‚', '‛'];
@@ -384,8 +401,10 @@ describe('PowerShell words', () => {
       condition: powerShellAvailable,
       reason: powerShellReason,
     });
+    const mark = trackTestPhases(context, Object.values(powerShellPhases));
     const cases = fc.sample(anyWords, powerShellRuns);
-    const printed = powerShellRun(cases.length, (index, written) =>
+    mark(powerShellPhases.sampledCases);
+    const printed = powerShellRun(mark, cases.length, (index, written) =>
       powerShellCommand([...writingCommand(written), ...(cases[index] ?? [])]),
     );
     printed.forEach(({ line, errors, words }, index) => {
@@ -399,6 +418,7 @@ describe('PowerShell words', () => {
         words: cases[index],
       });
     });
+    mark(powerShellPhases.checkedResults);
   });
 
   it('split a simple command line into the same words PowerShell passes to the program', (context) => {
@@ -407,8 +427,11 @@ describe('PowerShell words', () => {
       condition: powerShellAvailable,
       reason: powerShellReason,
     });
+    const mark = trackTestPhases(context, Object.values(powerShellPhases));
     const cases = fc.sample(powerShellArguments, powerShellRuns);
+    mark(powerShellPhases.sampledCases);
     const printed = powerShellRun(
+      mark,
       cases.length,
       (index, written) =>
         `${powerShellCommand(writingCommand(written))}${(cases[index] ?? []).map(([blank, word]) => `${blank}${word}`).join('')}`,
@@ -423,6 +446,7 @@ describe('PowerShell words', () => {
         words,
       });
     });
+    mark(powerShellPhases.checkedResults);
   });
 
   it.each([

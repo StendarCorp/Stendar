@@ -192,6 +192,9 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
       }
       return Effect.succeed(wall);
     },
+    withCheckpoint(observe) {
+      return observe(() => this.readCheckpoint());
+    },
     readCheckpoint: () =>
       Effect.succeed({
         wallClockMilliseconds: wall,
@@ -200,7 +203,6 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
         status,
         lastTrustedWallClockMilliseconds: wall,
       }),
-    writeCheckpoint: () => Effect.void,
   } satisfies TrustedClockResource;
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) =>

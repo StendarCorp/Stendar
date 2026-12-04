@@ -1,3 +1,4 @@
+import { consentRefusalText } from '../src/integration/consent-prompt.js';
 import { generateKeyPairSync, randomBytes, verify } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { closeSync, fstatSync, openSync, writeFileSync } from 'node:fs';
@@ -67,6 +68,7 @@ import {
   claimCallerDescriptors,
   readOpenedFile,
   readProtectedLine,
+  typedAheadRuling,
 } from '../src/integration/secret-input.js';
 import {
   digest,
@@ -1101,6 +1103,7 @@ describe('client protocol integration commands', () => {
         login: false,
         readFileDescriptor: () => owned,
         readLimit: secretReadLimit,
+        typedAhead: typedAheadRuling('keep'),
       }),
     );
     expect(read.kind).toBe('rejected');
@@ -1146,6 +1149,7 @@ describe('client protocol integration commands', () => {
           newPassphrase: true,
           readFileDescriptor: () => Buffer.from(bytes),
           readLimit: secretReadLimit,
+          typedAhead: typedAheadRuling('keep'),
         }),
       );
       expect(read).toEqual({ kind: 'rejected', message: 'invalid-secret: invalid-unicode' });
@@ -1164,6 +1168,7 @@ describe('client protocol integration commands', () => {
         newPassphrase: true,
         readFileDescriptor: () => owned,
         readLimit: secretReadLimit,
+        typedAhead: typedAheadRuling('keep'),
       }),
     );
     expect(read.kind).toBe('rejected');
@@ -1181,6 +1186,7 @@ describe('client protocol integration commands', () => {
         newPassphrase: true,
         readFileDescriptor: () => Buffer.from([0xef, 0xbb, 0xbf, 0x70, 0xc3, 0xa9, 0x0a]),
         readLimit: secretReadLimit,
+        typedAhead: typedAheadRuling('keep'),
       }),
     );
     if (read.kind !== 'secret') throw new Error('the new passphrase was refused');
@@ -1224,6 +1230,21 @@ describe('client protocol integration commands', () => {
     await rm(paths.root, { recursive: true, force: true });
   });
 
+  it('with an AI client marker set and stderr not a terminal, refuses the credential prompt before it reads the terminal', async () => {
+    const paths = await layout();
+    const terminal = new FakeTerminal();
+    const local = await run(['capabilities'], {
+      env: { ...paths.env, CLAUDECODE: '1' },
+      stdin: terminal,
+      stdinIsTTY: true,
+    });
+    expect(local.code).toBe(2);
+    expect(terminal.sawRawRead).toBe(false);
+    expect(local.err).toContain(consentRefusalText('output-not-terminal'));
+    expect(local.err).not.toContain('Credential: ');
+    await rm(paths.root, { recursive: true, force: true });
+  });
+
   it('omits a TTY backspace from the accepted secret instead of keeping the control byte', async () => {
     const captured = streams();
     const read = await Effect.runPromise(
@@ -1261,6 +1282,7 @@ describe('client protocol integration commands', () => {
           throw new Error('descriptor was read');
         },
         readLimit: secretReadLimit,
+        typedAhead: typedAheadRuling('keep'),
       }),
     );
     expect(read.kind === 'secret' && read.reveal((text) => text)).toBe('a');
@@ -1276,8 +1298,14 @@ describe('client protocol integration commands', () => {
     stream.end(Buffer.from(input.typed));
     const lines: unknown[] = [];
     for (let read = 0; read < input.reads; read += 1) {
-      const line = await readProtectedLine(stream, input.limit);
-      lines.push(Buffer.isBuffer(line) ? line.toString('utf8') : line);
+      const line = await readProtectedLine(stream, input.limit, new AbortController().signal);
+      lines.push(
+        line.kind === 'line'
+          ? line.bytes.toString('utf8')
+          : line.kind === 'cancelled'
+            ? { kind: line.kind }
+            : { kind: line.kind, nothingUnread: line.nothingUnread.reason },
+      );
     }
     return lines;
   };
@@ -1354,22 +1382,28 @@ describe('client protocol integration commands', () => {
     ).toEqual(['one', 'two', 'three', '', 'four']);
   });
 
-  it('readProtectedLine returns the bytes of an unterminated line at end of input, then empty lines', async () => {
-    expect(await protectedLines({ typed: 'tail', limit: 64, reads: 2 })).toEqual(['tail', '']);
+  it('readProtectedLine reports an unterminated line at end of input as ended with nothing left unread, and returns none of its bytes', async () => {
+    expect(await protectedLines({ typed: 'tail', limit: 64, reads: 2 })).toEqual([
+      { kind: 'ended', nothingUnread: 'drained-by-the-read' },
+      { kind: 'ended', nothingUnread: 'drained-by-the-read' },
+    ]);
   });
 
-  it('readProtectedLine returns the first limit bytes and carries the remainder to the next read', async () => {
-    expect(await protectedLines({ typed: 'abcdef\n', limit: 3, reads: 2 })).toEqual(['abc', 'def']);
+  it('readProtectedLine reports a line that reaches its limit without its bytes and discards the rest of it through its line end, leaving none of it for the next read', async () => {
+    expect(await protectedLines({ typed: 'abcdef\nghi\n', limit: 4, reads: 2 })).toEqual([
+      { kind: 'limit', nothingUnread: 'drained-by-the-read' },
+      { kind: 'ended', nothingUnread: 'drained-by-the-read' },
+    ]);
   });
 
   it('readProtectedLine drops the last character on backspace', async () => {
     expect(await protectedLines({ typed: 'ab\u007fc\n', limit: 64, reads: 1 })).toEqual(['ac']);
   });
 
-  it('readProtectedLine reports cancellation on an interrupt and discards the rest of that chunk', async () => {
+  it('readProtectedLine reports cancellation on an interrupt without a witness that nothing is unread, and discards the rest of that chunk', async () => {
     expect(await protectedLines({ typed: 'ab\u0003cd\n', limit: 64, reads: 2 })).toEqual([
-      { kind: 'rejected', message: cancelledSecretText },
-      '',
+      { kind: 'cancelled' },
+      { kind: 'ended', nothingUnread: 'drained-by-the-read' },
     ]);
   });
 
@@ -1392,6 +1426,7 @@ describe('client protocol integration commands', () => {
             throw new Error('descriptor was read');
           },
           readLimit: secretReadLimit,
+          typedAhead: typedAheadRuling('keep'),
         }),
       );
     const first = await prompt('Choice: ');
@@ -1417,6 +1452,7 @@ describe('client protocol integration commands', () => {
           throw new Error('descriptor was read');
         },
         readLimit: secretReadLimit,
+        typedAhead: typedAheadRuling('keep'),
       }),
     );
     expect(read.kind).toBe('rejected');
@@ -1972,8 +2008,8 @@ describe('client protocol integration commands', () => {
       expect(refused.code).toBe(3);
       expect(refused.err).toContain('AUTHENTICATION_REJECTED');
       expect(invoked).toEqual([]);
-      const later = await readProtectedLine(terminal, 64);
-      expect(Buffer.isBuffer(later) ? later.toString('utf8') : later).toBe('');
+      const later = await readProtectedLine(terminal, 64, new AbortController().signal);
+      expect(later.kind).toBe('ended');
       expect(refused.out).not.toContain('LEFTOVER-AFTER-LOGIN');
       expect(refused.err).not.toContain('LEFTOVER-AFTER-LOGIN');
     } finally {
@@ -2163,7 +2199,7 @@ describe('client protocol integration commands', () => {
         stdin: secretStdin('human-passphrase\n'),
       });
       expect(approving.code).toBe(2);
-      expect(approving.err).toContain('cannot run with --automation or --secret-fd');
+      expect(approving.err).toContain('refuses a passphrase from --secret-fd or a pipe');
       expect(invoked.slice(before).filter((id) => id.startsWith('authority.'))).toEqual([]);
     } finally {
       await listener.close();

@@ -237,7 +237,8 @@
         "control/src/lifecycle",
         "control/tests/disclosure-diagnostics-file.test.ts",
         "control/tests/installation-layout.test.ts",
-        "control/tests/lifecycle-operations.test.ts"
+        "control/tests/lifecycle-operations.test.ts",
+        "control/tests/trusted-clock-checkpoint.test.ts"
       ],
       "registrations": [
         {

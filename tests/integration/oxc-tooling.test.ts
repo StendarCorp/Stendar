@@ -1,10 +1,20 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, posix, relative, resolve } from 'node:path';
 
 import { Schema } from 'effect';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { manifestDependencySections } from '../../scripts/security/ioc-rules.ts';
 import { lintWorkspaceFixture } from '../workspace-fixture.js';
 import { matching } from '../matchers.js';
 
@@ -21,6 +31,16 @@ const PACKAGE_JSON_SKIP_DIRS = new Set([
 
 function readRepoFile(path: string): string {
   return readFileSync(resolve(REPO_ROOT, path), 'utf8');
+}
+
+function withOxcHookFixture(run: (cwd: string) => string): string {
+  const cwd = mkdtempSync(join(tmpdir(), 'oxc hook fixture '));
+  try {
+    copyFileSync(resolve(REPO_ROOT, '.githooks/pre-commit'), join(cwd, 'pre-commit'));
+    return run(cwd);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
 }
 
 const readJsonFile = <S extends Schema.Top & { readonly DecodingServices: never }>(
@@ -1220,19 +1240,12 @@ describe('integration: Oxc tooling', () => {
   });
 
   it('keeps package.json dependency map keys in lexicographic order', () => {
-    const mapNames = [
-      'dependencies',
-      'devDependencies',
-      'optionalDependencies',
-      'peerDependencies',
-    ] as const;
-
     for (const manifestPath of collectPackageManifests()) {
       const relativePath = manifestPath.slice(REPO_ROOT.length + 1);
 
       const manifest = readJsonFile(relativePath, unknownRecord);
 
-      for (const mapName of mapNames) {
+      for (const mapName of manifestDependencySections) {
         const map = manifest[mapName];
         if (map === undefined) {
           continue;
@@ -1272,13 +1285,111 @@ describe('integration: Oxc tooling', () => {
     expect(preCommit).toContain('CHERRY_PICK_HEAD');
     expect(preCommit).toContain('REVERT_HEAD');
   });
+
+  it('pipes Git directly and uses fixed Bash programs for hook tests', () => {
+    const harnesses = [
+      'scripts/security/forbidden-paths.test.ts',
+      'scripts/security/gitleaks-pre-commit.test.ts',
+      'tests/integration/oxc-tooling.test.ts',
+    ];
+    const isHookParameter = (expression: ts.Expression, index: number): boolean => {
+      if (!ts.isIdentifier(expression)) return false;
+      const owner = ts.findAncestor(expression, ts.isBlock)?.parent;
+      const parameter =
+        owner && ts.isFunctionDeclaration(owner) && owner.name?.text === 'runHookBash'
+          ? owner.parameters[index]?.name
+          : undefined;
+      return (
+        parameter !== undefined && ts.isIdentifier(parameter) && parameter.text === expression.text
+      );
+    };
+
+    const fixedBashSource = (expression: ts.Expression): boolean => {
+      if (ts.isStringLiteralLike(expression)) return true;
+      if (!ts.isCallExpression(expression) || !ts.isPropertyAccessExpression(expression.expression))
+        return false;
+      const { name, expression: pieces } = expression.expression;
+      const [separator] = expression.arguments;
+      return (
+        name.text === 'join' &&
+        ts.isArrayLiteralExpression(pieces) &&
+        separator !== undefined &&
+        ts.isStringLiteral(separator) &&
+        pieces.elements.every((piece) => ts.isStringLiteralLike(piece) || isHookParameter(piece, 0))
+      );
+    };
+
+    const findings = harnesses.flatMap((path) => {
+      const source = ts.createSourceFile(path, readRepoFile(path), ts.ScriptTarget.Latest, true);
+      const unsafeSources: ts.Node[] = [];
+      const visit = (node: ts.Node): void => {
+        if (ts.isCallExpression(node)) {
+          const [command, args] = node.arguments;
+          if (
+            ts.isIdentifier(node.expression) &&
+            node.expression.text === 'runHookBash' &&
+            (!command || !fixedBashSource(command))
+          ) {
+            unsafeSources.push(command ?? node);
+          }
+          if (command && ts.isStringLiteral(command) && command.text === 'bash') {
+            if (
+              path === 'scripts/security/forbidden-paths.test.ts' ||
+              !args ||
+              !ts.isArrayLiteralExpression(args)
+            ) {
+              unsafeSources.push(args ?? node);
+            } else {
+              const [mode, script, ...scriptArgs] = args.elements;
+              const isHookFile =
+                path === 'scripts/security/gitleaks-pre-commit.test.ts' &&
+                args.elements.length === 1 &&
+                mode !== undefined &&
+                ts.isStringLiteral(mode) &&
+                mode.text === './.githooks/pre-commit';
+              const isFixedCommand =
+                mode !== undefined &&
+                ts.isStringLiteral(mode) &&
+                mode.text === '-c' &&
+                script !== undefined &&
+                fixedBashSource(script) &&
+                scriptArgs.every(
+                  (arg) =>
+                    ts.isStringLiteralLike(arg) ||
+                    (path === 'scripts/security/gitleaks-pre-commit.test.ts' &&
+                      ts.isSpreadElement(arg) &&
+                      isHookParameter(arg.expression, 1)),
+                );
+              if (!isHookFile && !isFixedCommand) unsafeSources.push(script ?? args);
+            }
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(source);
+
+      return unsafeSources.map((node) => {
+        const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+        return `${path}:${line + 1}`;
+      });
+    });
+
+    expect(findings, 'Use direct process piping and fixed Bash programs for hook fixtures').toEqual(
+      [],
+    );
+  });
 });
 
 describe('integration: pre-commit hook merge safety', () => {
   it('skips the stash during a merge, cherry-pick or revert so the commit keeps every parent, and still stashes a normal commit', () => {
-    const hookPath = resolve(REPO_ROOT, '.githooks/pre-commit');
-    const script = `
+    const output = withOxcHookFixture((cwd) =>
+      execFileSync(
+        'bash',
+        [
+          '-c',
+          `
 set -eu
+hook="$PWD/pre-commit"
 T=""; T2=""
 cleanup() { [ -n "$T" ] && rm -rf "$T"; [ -n "$T2" ] && rm -rf "$T2"; }
 trap cleanup EXIT
@@ -1299,7 +1410,7 @@ git -c commit.gpgsign=false commit -qm main
 git merge --no-ff --no-commit feature >/dev/null 2>&1 || true
 echo junk > untracked.txt
 
-source "${hookPath}"
+source "$hook"
 
 test -e .git/MERGE_HEAD
 stash_unstaged_changes_for_staged_checks
@@ -1327,12 +1438,11 @@ test "\${OXC_UNSTAGED_STASHED}" = "1"
 restore_stashed_unstaged_changes
 echo CONTROL_OK
 echo ALL_OK
-`;
-
-    const output = execFileSync('bash', ['-c', script], {
-      encoding: 'utf8',
-      timeout: 30_000,
-    });
+`,
+        ],
+        { cwd, encoding: 'utf8', timeout: 30_000 },
+      ),
+    );
 
     expect(output).toContain('MERGE_OK');
     expect(output).toContain('CONTROL_OK');
@@ -1342,10 +1452,16 @@ echo ALL_OK
 
 describe('integration: pre-commit hook oxfmt ignore handling', () => {
   it('does not abort when every staged file is excluded by oxfmt ignore rules', () => {
-    const hookPath = resolve(REPO_ROOT, '.githooks/pre-commit');
-    const script = `
+    const output = withOxcHookFixture((cwd) => {
+      symlinkSync(resolve(REPO_ROOT, 'node_modules'), join(cwd, 'node_modules'), 'junction');
+      return execFileSync(
+        'bash',
+        [
+          '-c',
+          `
 set -eu
-REAL_NODE_MODULES="${REPO_ROOT}/node_modules"
+hook="$PWD/pre-commit"
+REAL_NODE_MODULES="$PWD/node_modules"
 test -x "$REAL_NODE_MODULES/.bin/oxfmt" || { echo "NO_OXFMT"; exit 9; }
 T="$(mktemp -d)"
 # Remove the node_modules symlink explicitly before deleting the temp tree so the
@@ -1366,7 +1482,7 @@ git add seed.txt
 git -c commit.gpgsign=false commit -qm seed
 printf "import   './x'\n" > internal/apps/web/next-env.d.ts
 
-source "${hookPath}"
+source "$hook"
 
 git reset -q
 git add internal/apps/web/next-env.d.ts
@@ -1383,11 +1499,10 @@ git add bad.ts
 rc=0; check_staged_oxfmt || rc=$?
 echo "BAD_RC=$rc"
 echo DONE
-`;
-
-    const output = execFileSync('bash', ['-c', script], {
-      encoding: 'utf8',
-      timeout: 30_000,
+`,
+        ],
+        { cwd, encoding: 'utf8', timeout: 30_000 },
+      );
     });
 
     expect(output).toContain('EXCLUDED_ONLY_RC=0');

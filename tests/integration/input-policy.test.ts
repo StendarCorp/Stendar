@@ -71,6 +71,17 @@ describe('integration: CLI terminal input only through the shared helpers', () =
     expect(result.output).toContain('input-policy(terminal-through-helper)');
   });
 
+  it('rejects a terminal secret prompt that mints its own type-ahead ruling, and names the marker rule as the fix', () => {
+    const result = lintFixture(
+      "import { typedAheadRuling } from '../secret-input.js'; export const kept = typedAheadRuling('keep');",
+    );
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain('input-policy(terminal-through-helper)');
+    expect(result.output).toContain('readRuledCommandSecret');
+    expect(result.output).toContain('login-passphrase.ts');
+    expect(result.output).toContain('a suppression comment is not the fix');
+  });
+
   it('asks for named imports when a command imports the whole terminal helper module', () => {
     const result = lintFixture(
       "import * as input from '../secret-input.js'; export const reader = input;",
