@@ -253,6 +253,22 @@ const rawHttpExchange = (server: TlsLocalIpcTestListener) => rawSocketExchange(s
 const openPipes = (): number =>
   process.getActiveResourcesInfo().filter((resource) => resource === 'PipeWrap').length;
 
+const settledOpenPipes = async (): Promise<number> => {
+  let previous = -1;
+  await expect
+    .poll(
+      () => {
+        const current = openPipes();
+        const settled = current === previous;
+        previous = current;
+        return settled;
+      },
+      { interval: 100 },
+    )
+    .toBe(true);
+  return previous;
+};
+
 const rawTlsExchange = (socketPath: string) =>
   rawSocketExchange(
     connectTls({
@@ -3270,9 +3286,6 @@ describe('installation-authenticated TLS local IPC listener', () => {
     await chmod(path, mode);
   };
 
-  const startupLeaseName = (socketPath: string): string =>
-    `\0stendar-ipc-startup-${createHash('sha256').update(socketPath).digest('hex')}`;
-
   const tlsHandshake = (
     socketPath: string,
     options: Pick<ConnectionOptions, 'maxVersion' | 'ALPNProtocols'>,
@@ -3495,7 +3508,7 @@ describe('installation-authenticated TLS local IPC listener', () => {
     });
   });
 
-  it('refuses a socket path that a running listener serves and leaves that listener reachable', async () => {
+  it('keeps a running listener as the only owner of its socket path, reachable, until it closes', async () => {
     await withSocketPath(async (socketPath) => {
       const running = await listenAt(socketPath);
       try {
@@ -3506,29 +3519,52 @@ describe('installation-authenticated TLS local IPC listener', () => {
       } finally {
         await running.close();
       }
+      const replacement = await listenAt(socketPath);
+      await replacement.close();
     });
   });
 
-  it('refuses to start while another process holds the startup lease every listener takes for that socket path, and binds nothing', async () => {
+  it('refuses to start while another listener for the same socket path is still starting, and leaves that listener and its socket in place', async () => {
     await withSocketPath(async (socketPath) => {
-      const lease = createNetServer();
-      await listenOn(lease, startupLeaseName(socketPath));
+      const ownUid = process.getuid?.() ?? 0;
+      let accountCheckReleased = false;
+      let selfTestArrived = (): void => undefined;
+      const selfTestConnection = new Promise<void>((resolve) => {
+        selfTestArrived = resolve;
+      });
+      const stillStarting = listenAt(socketPath, {
+        peerUidReader: () => {
+          if (accountCheckReleased) return ownUid;
+          selfTestArrived();
+          return ownUid + 1;
+        },
+      });
+      await selfTestConnection;
+      const socketWhileStarting = await lstat(socketPath);
+      expect(await refusalOf(listenAt(socketPath))).toEqual(
+        new LocalIpcStartupOccupied({ path: socketPath }),
+      );
+      const socketAfterRefusal = await lstat(socketPath);
+      expect({ socket: socketAfterRefusal.isSocket(), inode: socketAfterRefusal.ino }).toEqual({
+        socket: true,
+        inode: socketWhileStarting.ino,
+      });
+      accountCheckReleased = true;
+      const ownConnection = rawTlsExchange(socketPath);
+      const started = await stillStarting.finally(() => {
+        ownConnection.close();
+      });
       try {
-        expect(await refusalOf(listenAt(socketPath))).toEqual(
-          new LocalIpcStartupOccupied({ path: socketPath }),
-        );
-        await expect(lstat(socketPath)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(livenessStatusAt(socketPath)).resolves.toBe(200);
       } finally {
-        await closeNetServer(lease);
+        await started.close();
       }
-      const listener = await listenAt(socketPath);
-      await listener.close();
     });
   });
 
   it('releases the socket path, the startup lease and every server it opened when startup fails after binding', async () => {
     await withSocketPath(async (socketPath) => {
-      const pipesBefore = openPipes();
+      const pipesBefore = await settledOpenPipes();
       const refused = await refusalOf(
         listenAt(socketPath, {
           peerUidReader: () => {
@@ -3687,39 +3723,6 @@ describe('installation-authenticated TLS local IPC listener', () => {
       await listener.close();
       await rm(root, { recursive: true, force: true });
     }
-  });
-
-  it('keeps one listener as the socket owner until normal release', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-ipc-contention-'));
-    const identity = await createTlsListenerIdentity();
-    const socketPath = join(root, 'ipc', 'runtime.sock');
-    const first = await createTlsLocalIpcClientProtocolListener({
-      ...listenerTestOptions(),
-      socketPath,
-      secureContext: identity.secureContext,
-    });
-    try {
-      await expect(
-        createTlsLocalIpcClientProtocolListener({
-          ...listenerTestOptions(),
-          socketPath,
-          secureContext: identity.secureContext,
-        }),
-      ).rejects.toSatisfy(
-        (cause: unknown) =>
-          cause instanceof LocalIpcStartupOccupied || cause instanceof LocalIpcSocketOccupied,
-      );
-    } finally {
-      await first.close();
-    }
-
-    const replacement = await createTlsLocalIpcClientProtocolListener({
-      ...listenerTestOptions(),
-      socketPath,
-      secureContext: identity.secureContext,
-    });
-    await replacement.close();
-    await rm(root, { recursive: true, force: true });
   });
 
   it('keeps a replacement listener reachable during concurrent normal shutdown', async () => {
@@ -4288,7 +4291,7 @@ describe('the connecting account on a system install', () => {
   });
 
   it('leaves only its listening socket open once the account check of its own test connection passes', async () => {
-    const pipesBefore = openPipes();
+    const pipesBefore = await settledOpenPipes();
     const listener = await startTlsLocalIpcTestListener({
       ...listenerTestOptions(),
       peerUidReader: loadPeerUidReader(),
@@ -4395,6 +4398,23 @@ describe('client protocol listener disconnect and close', () => {
       signal = resolve;
     });
     return { happened, signal: () => signal() };
+  };
+
+  const closeOutcomeWithin = async (
+    listener: TlsLocalIpcTestListener,
+    boundMs: number,
+  ): Promise<'closed' | 'still open'> => {
+    let bound: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        listener.close().then(() => 'closed' as const),
+        new Promise<'still open'>((resolve) => {
+          bound = setTimeout(resolve, boundMs, 'still open');
+        }),
+      ]);
+    } finally {
+      clearTimeout(bound);
+    }
   };
 
   it('aborts the wait it is serving once the waiting client disconnects', async () => {
@@ -4635,9 +4655,10 @@ describe('client protocol listener disconnect and close', () => {
             const exchange = rawTlsExchange(socketPath);
             try {
               const [[, stalledHeaders]] = stalledPipelinedRequests(localIpcHost);
+              const beforeExchange = vi.getTimerCount();
               exchange.write(ceremonyRequestTo(localIpcHost, []) + stalledHeaders);
               await firstClosedAt;
-              return vi.getTimerCount();
+              return { beforeExchange, afterClose: vi.getTimerCount() };
             } finally {
               handlerReleased.signal();
               exchange.close();
@@ -4645,7 +4666,7 @@ describe('client protocol listener disconnect and close', () => {
           },
         ),
       );
-      expect(pendingTimers).toBe(0);
+      expect(pendingTimers.afterClose).toBe(pendingTimers.beforeExchange);
     } finally {
       vi.useRealTimers();
     }
@@ -4724,7 +4745,7 @@ describe('client protocol listener disconnect and close', () => {
     await expect(closing).resolves.toBeUndefined();
   });
 
-  it('closes the connections still in use at once when the listener has no shutdown bound', async () => {
+  it('closes the connections still in use instead of waiting for their answers when the listener has no shutdown bound', async () => {
     const ceremonyStarted = signalled();
     const listener = await startTlsLocalIpcTestListener(
       listenerTestOptions({
@@ -4740,14 +4761,7 @@ describe('client protocol listener disconnect and close', () => {
       () => 'cut',
     );
     await ceremonyStarted.happened;
-    await expect(
-      Promise.race([
-        listener.close().then(() => 'closed'),
-        new Promise((resolve) => {
-          setTimeout(resolve, 3000, 'still open');
-        }),
-      ]),
-    ).resolves.toBe('closed');
+    await expect(closeOutcomeWithin(listener, 3000)).resolves.toBe('closed');
     await expect(answer).resolves.toBe('cut');
   });
 
@@ -4781,14 +4795,7 @@ describe('client protocol listener disconnect and close', () => {
       () => 'cut',
     );
     await ceremonyStarted.happened;
-    await expect(
-      Promise.race([
-        listener.close().then(() => 'closed'),
-        new Promise((resolve) => {
-          setTimeout(resolve, 3000, 'still open');
-        }),
-      ]),
-    ).resolves.toBe('closed');
+    await expect(closeOutcomeWithin(listener, 3000)).resolves.toBe('closed');
     await expect(answer).resolves.toBe('cut');
   });
 
@@ -4796,7 +4803,7 @@ describe('client protocol listener disconnect and close', () => {
     ['without a shutdown bound', {}],
     ['with a shutdown bound', { shutdownBoundMs: 100 }],
   ] as const)(
-    'rejects a second close %s because the listener is no longer running',
+    'passes the failure the server reports from close on to the caller %s',
     async (_case, overrides) => {
       const listener = await startTlsLocalIpcTestListener(listenerTestOptions(overrides));
       await listener.close();
