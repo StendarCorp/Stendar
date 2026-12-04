@@ -130,13 +130,17 @@ const LIST_MARKER_PATTERN = /^\p{N}+[.)]$/u;
 const BARE_NUMBER_PATTERN = /^\p{N}+$/u;
 const FIRST_LISTED_WORD_PATTERN = /^(?:\p{N}+[.)])?[\p{L}\p{M}]+(?:-[\p{L}\p{M}]+)*$/u;
 const NUMBERED_LIST_KEY_PATTERN = /mnemonic|phrase/i;
-const LONGEST_WORD_LIST = 25;
+const LONGEST_WORD_LIST = 33;
 const WORD_LIST_KEY_PATTERN = /mnemonic|seed|phrase/i;
 const HEADER_LINE_KEY_PATTERN = /(?:^|[.-])(?:set-)?cookie$/i;
 const COOKIE_KEY_PATTERN = /cookies?$/i;
 const OPENING_QUOTE_PATTERN = new RegExp(String.raw`^\\*${QUOTE_CHARACTER_CLASS}`, 'u');
 const COMMENT_START_PATTERN = /^\/\/(?:\s|$)/u;
 const OPENING_QUOTE_CONTEXT_PATTERN = new RegExp(String.raw`(?<=(?:^|[\s([{,:=<>])\p{Cf}*)`, 'uy');
+const ASSIGNMENT_CHARACTER_PATTERN = /[:=\uff1a]/u;
+const KEY_SPACING_PATTERN = /[\s\p{Cf}]/u;
+const QUOTE_OR_BACKSLASH_PATTERN = new RegExp(String.raw`[\\${QUOTE_CHARACTERS.join('')}]`, 'u');
+const KEY_RUN_CHARACTER_PATTERN = /[A-Za-z0-9_.$-]/u;
 const VALUE_TAIL_AFTER_OPERATOR_PATTERN = new RegExp(
   String.raw`[\s\\${QUOTE_CHARACTERS.join('')}]`,
   'u',
@@ -351,23 +355,28 @@ interface AssignedValue {
   readonly end: number;
   readonly opening: string;
   readonly closing: string;
+  readonly joinedKeyStart?: number;
 }
 
 const quotedValue = (text: string, start: number, quote: string): AssignedValue => {
   let end = quotedValueEnd(text, start, quote);
   let last = quote;
+  let joinedKeyStart = text.length;
   for (let joined = CONTINUED_STRING_PATTERN.exec(text.slice(end)); joined !== null; ) {
     const segmentStart = end + joined[0].length;
     const segmentQuote = OPENING_QUOTE_PATTERN.exec(text.slice(segmentStart))?.[0] ?? quote;
     const segmentEnd = quotedValueEnd(text, segmentStart, segmentQuote);
-    if (ASSIGNMENT_AHEAD_PATTERN.test(text.slice(segmentEnd))) break;
     last = segmentQuote;
     end = segmentEnd;
+    if (ASSIGNMENT_AHEAD_PATTERN.test(text.slice(segmentEnd))) {
+      joinedKeyStart = segmentStart;
+      break;
+    }
     joined = CONTINUED_STRING_PATTERN.exec(text.slice(end));
   }
   const closed =
     end - start > quote.length && text.charAt(end - 1) === last.charAt(last.length - 1);
-  return { end, opening: quote, closing: closed ? quote : '' };
+  return { end, opening: quote, closing: closed ? quote : '', joinedKeyStart };
 };
 
 const startsComment = (text: string, start: number): boolean =>
@@ -491,8 +500,16 @@ const trailingKeyStart = (text: string, start: number, value: AssignedValue): nu
     return value.end;
   }
   let index = contentEnd - (arrow ? 2 : 1);
-  while (index > contentStart && ASSIGNMENT_CHARACTERS.has(text.charAt(index - 1))) index -= 1;
-  while (index > contentStart && !ASSIGNMENT_CHARACTERS.has(text.charAt(index - 1))) index -= 1;
+  const walkBack = (pattern: RegExp): void => {
+    while (index > contentStart && pattern.test(text.charAt(index - 1))) index -= 1;
+  };
+  walkBack(ASSIGNMENT_CHARACTER_PATTERN);
+  walkBack(KEY_SPACING_PATTERN);
+  walkBack(QUOTE_OR_BACKSLASH_PATTERN);
+  const keyEnd = index;
+  walkBack(KEY_RUN_CHARACTER_PATTERN);
+  if (index === keyEnd) return value.end;
+  walkBack(QUOTE_OR_BACKSLASH_PATTERN);
   return index;
 };
 
@@ -586,6 +603,7 @@ const keyedValue = (
       trailingKeyStart(text, start, value),
       credentialStart(text, start, value.end),
       innerKeyResume(text, start, value),
+      value.joinedKeyStart ?? text.length,
     ),
   };
 };
