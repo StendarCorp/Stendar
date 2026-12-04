@@ -95,7 +95,7 @@ const KEY_RUN = '[A-Za-z][A-Za-z0-9_.-]*';
 const KEY_LEAD = '[_$0-9.-]*';
 const KEY_RUN_START = String.raw`(?:(?<![A-Za-z0-9_.$-])|(?<=\$)(?=[_0-9.-]*[A-Za-z])|(?=[\\${QUOTE_CHARACTERS.join('')}]))(?!(?<=\\)\\)`;
 const ASSIGNMENT_KEY_IN_TEXT_PATTERN = new RegExp(
-  String.raw`${KEY_RUN_START}(\\*${QUOTE_CHARACTER_CLASS}?)${KEY_LEAD}(${KEY_RUN})\1[\s\p{Cf}]*(=>|[:=\uff1a])\s*`,
+  String.raw`${KEY_RUN_START}(?:(\\*${QUOTE_CHARACTER_CLASS})${KEY_LEAD}(${KEY_RUN})\1|${KEY_LEAD}(${KEY_RUN})(?:\\*${QUOTE_CHARACTER_CLASS})?)[\s\p{Cf}]*(=>|[:=\uff1a])\s*`,
   'gu',
 );
 const HEADER_PAIR_SOURCE = String.raw`(?!(?<=\\)\\)(\\*${QUOTE_CHARACTER_CLASS})([A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+|cookie|authorization)\1${SEPARATOR_CHARACTER_CLASS}*,\s*(?=\\*${QUOTE_CHARACTER_CLASS})`;
@@ -104,8 +104,11 @@ const KEY_AT_PATTERN = new RegExp(
   String.raw`\\*${QUOTE_CHARACTER_CLASS}?${KEY_LEAD}(${KEY_RUN})(?:\\*${QUOTE_CHARACTER_CLASS})?[\s\p{Cf}]*(?:=>|[:=\uff1a])`,
   'uy',
 );
-const OPERATOR_TAIL_PATTERN =
-  /(?<=[:\uff1a])[:=\uff1a]+[^\S\r\n]+(?=\S)|(?<==)[:\uff1a][:=\uff1a]*[^\S\r\n]+(?=\S)/uy;
+const OPERATOR_TAIL_END = String.raw`(?:\s+(?=\S)|(?=\\*${QUOTE_CHARACTER_CLASS}))`;
+const OPERATOR_TAIL_PATTERN = new RegExp(
+  String.raw`(?<=[:\uff1a])[:=\uff1a]+${OPERATOR_TAIL_END}|(?<==)[:\uff1a][:=\uff1a]*${OPERATOR_TAIL_END}`,
+  'uy',
+);
 const COMMAND_LINE_FLAG_SOURCE = String.raw`(?<![A-Za-z0-9_-])[_0-9]*--?([A-Za-z][A-Za-z0-9_-]*)(?:=|${SEPARATOR_CHARACTER_CLASS}+|\\*${QUOTE_CHARACTER_CLASS}${SEPARATOR_CHARACTER_CLASS}*,${SEPARATOR_CHARACTER_CLASS}*(?:\r?\n${SEPARATOR_CHARACTER_CLASS}*)?)`;
 const FLAG_AT_PATTERN = new RegExp(COMMAND_LINE_FLAG_SOURCE, 'uy');
 const COMMAND_LINE_FLAG_IN_TEXT_PATTERN = new RegExp(COMMAND_LINE_FLAG_SOURCE, 'gu');
@@ -134,7 +137,16 @@ const COOKIE_KEY_PATTERN = /cookies?$/i;
 const OPENING_QUOTE_PATTERN = new RegExp(String.raw`^\\*${QUOTE_CHARACTER_CLASS}`, 'u');
 const COMMENT_START_PATTERN = /^\/\/(?:\s|$)/u;
 const OPENING_QUOTE_CONTEXT_PATTERN = new RegExp(String.raw`(?<=(?:^|[\s([{,:=<>])\p{Cf}*)`, 'uy');
+const VALUE_TAIL_AFTER_OPERATOR_PATTERN = new RegExp(
+  String.raw`[\s\\${QUOTE_CHARACTERS.join('')}]`,
+  'u',
+);
 const HOLDER_LOOK_BACK_PATTERN = new RegExp(String.raw`${SEPARATOR_CHARACTER_CLASS}|-`, 'u');
+const AFTER_HOLDER_CLOSE_PATTERN = new RegExp(String.raw`${SEPARATOR_CHARACTER_CLASS}*`, 'uy');
+const NOTHING_AFTER_HOLDER_PATTERN = new RegExp(
+  String.raw`(?=[\r\n,;${STRUCTURE_CLOSE_CHARACTERS}]|$)`,
+  'uy',
+);
 const HEADER_VALUE_CLOSE_PATTERN = new RegExp(
   String.raw`${SEPARATOR_CHARACTER_CLASS}*(?:[,${STRUCTURE_CLOSE_CHARACTERS}]|\r|\n|$)`,
   'uy',
@@ -270,17 +282,33 @@ const insideHolder = (text: string, start: number, end: number, quote: string): 
   return end;
 };
 
+const OPENING_BRACKETS: ReadonlySet<string> = new Set(['[', '{', '(']);
+
+const tokenBeforeBracketedKey = (text: string, start: number, token: string): string => {
+  for (let index = start + 1; index < start + token.length; index += 1) {
+    if (
+      OPENING_BRACKETS.has(text.charAt(index - 1)) &&
+      sensitiveKeyEnd(text, index, 'plain') > index
+    ) {
+      return text.slice(start, index - 1);
+    }
+  }
+  return token;
+};
+
 const unquotedValueEnd = (text: string, { keyStart, start, key }: KeyedValue): number => {
   const quote = holderQuoteBefore(text, keyStart);
-  const token = UNQUOTED_TOKEN_PATTERN.exec(text.slice(start))?.[0] ?? '';
+  const token = tokenBeforeBracketedKey(
+    text,
+    start,
+    UNQUOTED_TOKEN_PATTERN.exec(text.slice(start))?.[0] ?? '',
+  );
   if (HEADER_LINE_KEY_PATTERN.test(key) || (COOKIE_KEY_PATTERN.test(key) && token.includes('='))) {
     return headerValueEnd(text, start, quote);
   }
   let end = start + token.length;
   if (AUTHORIZATION_SCHEME_PATTERN.test(token)) {
-    const following = FOLLOWING_TOKEN_PATTERN.exec(text.slice(end))?.[0] ?? '';
-    const credentialStart = end + following.length - following.trimStart().length;
-    if (!startsSensitiveKey(text, credentialStart, 'plain')) end += following.length;
+    end += FOLLOWING_TOKEN_PATTERN.exec(text.slice(end))?.[0].length ?? 0;
   }
   const marker =
     LIST_MARKER_PATTERN.test(token) ||
@@ -315,8 +343,11 @@ const quotedValue = (text: string, start: number, quote: string): AssignedValue 
   let last = quote;
   for (let joined = CONTINUED_STRING_PATTERN.exec(text.slice(end)); joined !== null; ) {
     const segmentStart = end + joined[0].length;
-    last = OPENING_QUOTE_PATTERN.exec(text.slice(segmentStart))?.[0] ?? quote;
-    end = quotedValueEnd(text, segmentStart, last);
+    const segmentQuote = OPENING_QUOTE_PATTERN.exec(text.slice(segmentStart))?.[0] ?? quote;
+    const segmentEnd = quotedValueEnd(text, segmentStart, segmentQuote);
+    if (ASSIGNMENT_AHEAD_PATTERN.test(text.slice(segmentEnd))) break;
+    last = segmentQuote;
+    end = segmentEnd;
     joined = CONTINUED_STRING_PATTERN.exec(text.slice(end));
   }
   const closed =
@@ -350,7 +381,11 @@ const opensPlainQuote = (text: string, start: number): boolean => {
 
 const assignedValue = (text: string, found: KeyedValue): AssignedValue => {
   const { start } = found;
-  const token = UNQUOTED_TOKEN_PATTERN.exec(text.slice(start))?.[0] ?? '';
+  const token = tokenBeforeBracketedKey(
+    text,
+    start,
+    UNQUOTED_TOKEN_PATTERN.exec(text.slice(start))?.[0] ?? '',
+  );
   const placeholder =
     USAGE_PLACEHOLDER_PATTERN.test(token) &&
     !FOLLOWING_GROUP_PATTERN.test(text.slice(start + token.length));
@@ -427,17 +462,34 @@ interface KeyedValueMatch {
   readonly holder: ContextKeyHolder;
   readonly valueStart: number;
   readonly resumeAt: number;
+  readonly holderClosed: boolean;
 }
 
 const trailingKeyStart = (text: string, start: number, value: AssignedValue): number => {
-  if (value.opening !== '' || value.closing !== '') return value.end;
-  const last = text.charAt(value.end - 1);
-  const arrow = last === '>' && text.charAt(value.end - 2) === '=';
-  if (!arrow && !ASSIGNMENT_CHARACTERS.has(last)) return value.end;
-  let index = value.end - (arrow ? 2 : 1);
-  while (index > start && ASSIGNMENT_CHARACTERS.has(text.charAt(index - 1))) index -= 1;
-  while (index > start && !ASSIGNMENT_CHARACTERS.has(text.charAt(index - 1))) index -= 1;
+  const contentStart = start + value.opening.length;
+  let contentEnd = value.end - value.closing.length;
+  while (
+    contentEnd > contentStart &&
+    VALUE_TAIL_AFTER_OPERATOR_PATTERN.test(text.charAt(contentEnd - 1))
+  ) {
+    contentEnd -= 1;
+  }
+  const last = text.charAt(contentEnd - 1);
+  const arrow = last === '>' && text.charAt(contentEnd - 2) === '=';
+  if (contentEnd <= contentStart || (!arrow && !ASSIGNMENT_CHARACTERS.has(last))) {
+    return value.end;
+  }
+  let index = contentEnd - (arrow ? 2 : 1);
+  while (index > contentStart && ASSIGNMENT_CHARACTERS.has(text.charAt(index - 1))) index -= 1;
+  while (index > contentStart && !ASSIGNMENT_CHARACTERS.has(text.charAt(index - 1))) index -= 1;
   return index;
+};
+
+const credentialStart = (text: string, start: number): number => {
+  const token = UNQUOTED_TOKEN_PATTERN.exec(text.slice(start))?.[0] ?? '';
+  if (!AUTHORIZATION_SCHEME_PATTERN.test(token)) return text.length;
+  const following = FOLLOWING_TOKEN_PATTERN.exec(text.slice(start + token.length))?.[0] ?? '';
+  return start + token.length + following.length - following.trimStart().length;
 };
 
 const stickyMatch = (sticky: RegExp, text: string, index: number): RegExpExecArray | null => {
@@ -456,40 +508,62 @@ const sensitiveKeyEnd = (text: string, start: number, holder: ContextKeyHolder):
   return -1;
 };
 
-const startsSensitiveKey = (text: string, start: number, holder: ContextKeyHolder): boolean => {
-  const key = stickyMatch(KEY_AT_PATTERN, text, start)?.[1];
-  return key !== undefined && isSensitiveContextKey(key, holder);
-};
-
 interface KeyedSpan {
   readonly span: Span;
   readonly resumeAt: number;
 }
 
-const quotedSegment = (text: string, start: number, quote: string): Span => {
-  const end = quotedValueEnd(text, start, quote);
-  const closed =
-    end - start > quote.length && text.charAt(end - 1) === quote.charAt(quote.length - 1);
-  return { start: start + quote.length, end: closed ? end - quote.length : end };
+const holderOpeningBefore = (text: string, keyStart: number): string => {
+  let index = keyStart;
+  while (index > 0 && HOLDER_LOOK_BACK_PATTERN.test(text.charAt(index - 1))) index -= 1;
+  if (!QUOTE_CHARACTER_SET.has(text.charAt(index - 1))) return '';
+  let opening = index - 1;
+  while (opening > 0 && text.charAt(opening - 1) === '\\') opening -= 1;
+  return matchesAt(OPENING_QUOTE_CONTEXT_PATTERN, text, opening) ? text.slice(opening, index) : '';
 };
+
+interface KeyedValueContext {
+  readonly holder: ContextKeyHolder;
+  readonly holderOpening: string;
+  readonly redactedUpTo: number;
+}
 
 const keyedValue = (
   text: string,
   found: KeyedValue,
-  holder: ContextKeyHolder,
+  { holder, holderOpening, redactedUpTo }: KeyedValueContext,
 ): KeyedSpan | null => {
   const { start } = found;
   const quote = OPENING_QUOTE_PATTERN.exec(text.slice(start))?.[0] ?? '';
-  const innerKeyEnd = sensitiveKeyEnd(text, start + quote.length, holder);
-  if (innerKeyEnd > start + quote.length) {
-    const span = quote === '' ? { start, end: innerKeyEnd } : quotedSegment(text, start, quote);
-    return { span, resumeAt: start };
+  if (quote !== '' && quote === holderOpening) {
+    const closed = start + quote.length;
+    const next = closed + (stickyMatch(AFTER_HOLDER_CLOSE_PATTERN, text, closed)?.[0].length ?? 0);
+    if (matchesAt(NOTHING_AFTER_HOLDER_PATTERN, text, next)) return null;
+    if (next > closed) {
+      return keyedValue(
+        text,
+        { ...found, start: next },
+        { holder, holderOpening: '', redactedUpTo },
+      );
+    }
+  }
+  const contentStart = start + quote.length;
+  const innerKeyEnd = sensitiveKeyEnd(text, contentStart, holder);
+  if (innerKeyEnd > contentStart) {
+    if (quote === '' || start < redactedUpTo) {
+      return { span: { start: contentStart, end: innerKeyEnd }, resumeAt: start };
+    }
+    const quoted = quotedValue(text, start, quote);
+    return {
+      span: { start: contentStart, end: quoted.end - quoted.closing.length },
+      resumeAt: start,
+    };
   }
   const value = assignedValue(text, found);
   if (holdsNoValue(value, start)) return null;
   return {
     span: { start: start + value.opening.length, end: value.end - value.closing.length },
-    resumeAt: trailingKeyStart(text, start, value),
+    resumeAt: Math.min(trailingKeyStart(text, start, value), credentialStart(text, start)),
   };
 };
 
@@ -500,17 +574,23 @@ const keyedValueSpans = (
 ): readonly Span[] => {
   search.lastIndex = 0;
   const spans: Span[] = [];
+  let redactedUpTo = 0;
   for (let found = search.exec(text); found !== null; found = search.exec(text)) {
-    const { key, keyStart, holder, valueStart, resumeAt } = matchOf(found);
+    const { key, keyStart, holder, valueStart, resumeAt, holderClosed } = matchOf(found);
     search.lastIndex = resumeAt;
     if (!isSensitiveContextKey(key, holder)) continue;
     const value = keyedValue(
       text,
       { keyStart, start: afterOperatorTail(text, valueStart), key },
-      holder,
+      {
+        holder,
+        holderOpening: holderClosed ? '' : holderOpeningBefore(text, keyStart),
+        redactedUpTo,
+      },
     );
     if (value === null) continue;
     spans.push(value.span);
+    redactedUpTo = Math.max(redactedUpTo, value.span.end);
     search.lastIndex = value.resumeAt;
   }
   return spans;
@@ -519,15 +599,16 @@ const keyedValueSpans = (
 const sensitiveAssignmentSpans = (text: string): readonly Span[] => {
   const holderAt = keyHolderAt(text);
   return keyedValueSpans(text, ASSIGNMENT_KEY_IN_TEXT_PATTERN, (found) => {
-    const separator = found[3] ?? '=';
+    const separator = found[4] ?? '=';
     const afterSeparator = found.index + found[0].lastIndexOf(separator) + separator.length;
     const valueStart = found.index + found[0].length;
     return {
-      key: found[2] ?? '',
+      key: found[2] ?? found[3] ?? '',
       keyStart: found.index,
       holder: holderAt(found.index),
       valueStart,
       resumeAt: afterSeparator,
+      holderClosed: false,
     };
   });
 };
@@ -541,6 +622,7 @@ const sensitiveHeaderPairSpans = (text: string): readonly Span[] =>
       holder: 'plain',
       valueStart,
       resumeAt: valueStart,
+      holderClosed: true,
     };
   });
 
@@ -553,6 +635,7 @@ const sensitiveFlagSpans = (text: string): readonly Span[] =>
       holder: 'plain',
       valueStart,
       resumeAt: valueStart,
+      holderClosed: QUOTE_CHARACTERS.some((quote) => found[0].includes(quote)),
     };
   });
 

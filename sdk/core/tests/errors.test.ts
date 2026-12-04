@@ -295,6 +295,9 @@ const charactersBeforeKey = [
   ' token: auth:\n',
   ' authorization => ',
   ' authorization: Bearer ',
+  ' {"label":"password:",',
+  " 'token=' ",
+  String.raw` {\"password\":\"token:\",`,
 ] as const;
 const holderQuotes = ['', "'", '"', '`', String.raw`\'`, String.raw`\"`] as const;
 const valueSeparators = [' ', '\t', ' ', ' ', '　'] as const;
@@ -739,7 +742,20 @@ const keyedUnits = [
   { unit: 'eyj', tail: '.aaaaaaaaaaa.aaaaaaaaaaa' },
   { unit: `${'a'.repeat(87)}eyJ`, tail: '.aaaaaaaaaaa.aaaaaaaaaaa' },
 ];
-const LINEAR_GROWTH_LIMIT = 8;
+const nestedOpeners = (key: string, inner: string): GrowingText => ({
+  name: JSON.stringify(`${key}...\\"${inner}...`),
+  text: (size) => {
+    const fewest = Math.ceil(Math.sqrt((2 * size) / 3));
+    return `${key}${Array.from({ length: fewest + 1 }, (_, index) => `${'\\'.repeat(fewest + index)}"${inner}`).join('')}`;
+  },
+});
+const nestedOpenerTexts = [
+  nestedOpeners('password: ', 'token: '),
+  nestedOpeners('--password ', '--token '),
+  nestedOpeners('password: ', '--token '),
+  nestedOpeners('{"password":', 'token:'),
+];
+const GROWTH_LIMIT_PER_SIZE_STEP = 2;
 const TIMER_NOISE_MILLISECONDS = 2;
 
 const millisecondsToRedact = (text: string, runs: number): number =>
@@ -758,28 +774,50 @@ interface RepeatedUnit {
   readonly key?: string;
 }
 
-const superLinearUnits = (units: readonly RepeatedUnit[], length: number): readonly string[] =>
-  units.flatMap(({ unit, tail, head = '', key = '' }) => {
-    const text = (size: number) =>
-      `${head.repeat(head === '' ? 0 : Math.ceil(size / 2 / head.length))}${key}${unit.repeat(Math.ceil(size / unit.length))}${tail}`;
+interface GrowingText {
+  readonly name: string;
+  readonly text: (size: number) => string;
+}
+
+const repeatedTexts = (units: readonly RepeatedUnit[]): readonly GrowingText[] =>
+  units.map(({ unit, tail, head = '', key = '' }) => ({
+    name: JSON.stringify(`${head}...${key}${unit}...${tail}`),
+    text: (size) =>
+      `${head.repeat(head === '' ? 0 : Math.ceil(size / 2 / head.length))}${key}${unit.repeat(Math.ceil(size / unit.length))}${tail}`,
+  }));
+
+const superLinearTexts = (
+  texts: readonly GrowingText[],
+  { length, step }: { readonly length: number; readonly step: number },
+): readonly string[] =>
+  texts.flatMap(({ name, text }) => {
     const short = text(length);
-    const long = text(4 * length);
+    const long = text(step * length);
     for (let runs = 1; runs <= 3; runs += 1) {
       const shortTime = millisecondsToRedact(short, runs);
       const longTime = millisecondsToRedact(long, runs);
-      if (longTime <= LINEAR_GROWTH_LIMIT * shortTime + TIMER_NOISE_MILLISECONDS) return [];
+      const limit = GROWTH_LIMIT_PER_SIZE_STEP * step * shortTime + TIMER_NOISE_MILLISECONDS;
+      if (longTime <= limit) return [];
     }
-    return [JSON.stringify(`${head}...${key}${unit}...${tail}`)];
+    return [name];
   });
 
 describe('sanitizeErrorText on large hostile text', () => {
   it('takes no more than linear time on a repeated one- or two-character unit', () => {
     sanitizeErrorText('warm up token=a Cookie: a');
-    expect(superLinearUnits(characterUnits, 4 * 1024)).toEqual([]);
+    expect(superLinearTexts(repeatedTexts(characterUnits), { length: 4 * 1024, step: 4 })).toEqual(
+      [],
+    );
   }, 120_000);
 
   it('takes no more than linear time on a repeated key, header or token start', () => {
-    expect(superLinearUnits(keyedUnits, 512 * 1024)).toEqual([]);
+    expect(superLinearTexts(repeatedTexts(keyedUnits), { length: 512 * 1024, step: 4 })).toEqual(
+      [],
+    );
+  }, 120_000);
+
+  it('takes no more than linear time on quotes that each open with one more backslash', () => {
+    expect(superLinearTexts(nestedOpenerTexts, { length: 128 * 1024, step: 16 })).toEqual([]);
   }, 120_000);
 });
 
@@ -1101,6 +1139,92 @@ describe('sanitizeErrorText on secrets named by a header, a flag, an environment
   ])('removes %s', (_name, line) => {
     expect(sanitizeErrorText(line)).not.toContain(plantedSecret);
   });
+});
+
+const namedRows = (lines: readonly string[]): readonly (readonly [string, string])[] =>
+  lines.map((line) => [JSON.stringify(line.replaceAll(plantedSecret, 'S')), line] as const);
+const pairQuotes = ['"', "'", String.raw`\"`] as const;
+const keysThatEndAString = ['password:', 'token=', 'apiKey: ', 'x-api-key=>'] as const;
+const stringsEndingInKeys = pairQuotes.flatMap((quote) =>
+  keysThatEndAString.flatMap((ending) => [
+    `{${quote}label${quote}:${quote}${ending}${quote},${quote}secret${quote}:${quote}${plantedSecret}${quote}}`,
+    `{${quote}password${quote}:${quote}${ending}${quote},${quote}secret${quote}:${quote}${plantedSecret}${quote}}`,
+    `${quote}${ending}${quote} apikey=${quote}${plantedSecret}`,
+    `${quote}${ending}${quote} authorization: ${quote}Basic ${plantedSecret}${quote}`,
+    `${quote}${ending}${quote} token=>\n${plantedSecret}`,
+  ]),
+);
+const keyOperators = [':', '::', ':=', '=:', '='] as const;
+const valuesEndingInKeys = keyOperators.flatMap((operator) =>
+  ['token', 'password'].flatMap((key) =>
+    [`"${plantedSecret}"`, `\n"${plantedSecret}"`, `\n${plantedSecret}`, plantedSecret].flatMap(
+      (follow) => [
+        `${key}${operator} " credential=${follow}`,
+        `${key}${operator} "x credential${operator}${follow}`,
+        `${key}${operator} 'x apikey:${follow}`,
+      ],
+    ),
+  ),
+);
+const credentialsThatReadAsKeys = ['Basic', 'Bearer', 'Digest', 'Negotiate', 'Token'].flatMap(
+  (scheme) =>
+    ['-apikey=', 'credential:', '.token=>', '_password: '].flatMap((suffix) => [
+      `Authorization: ${scheme} x${plantedSecret}${suffix}`,
+      `secret=${scheme} x${plantedSecret}${suffix}`,
+    ]),
+);
+
+const openingQuotes = ['`', '"', "'", String.raw`\"`] as const;
+const valuesTakingTheNextOpener = openingQuotes.flatMap((quote) =>
+  ['tokens=', 'auth\uff1a', 'mnemonic: ', 'PASSWORD='].flatMap((assigned) => [
+    `${assigned}${quote} ${quote}password${quote}=${plantedSecret}`,
+    `${assigned}${quote}${quote}+ ${quote}apiKey${quote}=${plantedSecret}`,
+    `${assigned}${quote}\t${quote}secret${quote}: ${plantedSecret}`,
+  ]),
+);
+const valuesTakingTheNextBracket = ['[', '{'].flatMap((bracket) =>
+  ['"apikey=a', 'apikey=a', '--token a', 'PASSWORD :: --x-api-keya'].flatMap((lead) => [
+    `${lead}${bracket}secret =${plantedSecret}`,
+    `${lead}${bracket}\\"password\\"=${plantedSecret}`,
+    `${lead}${bracket}private_key \uff1a ${plantedSecret}`,
+  ]),
+);
+
+describe('sanitizeErrorText on a secret after a string or value that ends in a key', () => {
+  it.each(namedRows(stringsEndingInKeys))(
+    'removes the secret after a string that a key ends and its closing quote: %s',
+    (_name, line) => {
+      expect(sanitizeErrorText(line)).not.toContain(plantedSecret);
+    },
+  );
+
+  it.each(namedRows(valuesEndingInKeys))(
+    'removes the secret under a key and operator that end a quoted value: %s',
+    (_name, line) => {
+      expect(sanitizeErrorText(line)).not.toContain(plantedSecret);
+    },
+  );
+
+  it.each(namedRows(valuesTakingTheNextOpener))(
+    'removes the secret under a quoted key whose opening quote closes the value before it: %s',
+    (_name, line) => {
+      expect(sanitizeErrorText(line)).not.toContain(plantedSecret);
+    },
+  );
+
+  it.each(namedRows(valuesTakingTheNextBracket))(
+    'removes the secret under a key that a bracket inside the value before it opens: %s',
+    (_name, line) => {
+      expect(sanitizeErrorText(line)).not.toContain(plantedSecret);
+    },
+  );
+
+  it.each(namedRows(credentialsThatReadAsKeys))(
+    'removes a credential after a scheme that reads as a key and operator: %s',
+    (_name, line) => {
+      expect(sanitizeErrorText(line)).not.toContain(plantedSecret);
+    },
+  );
 });
 
 describe('sanitizeErrorText on keys that name no secret', () => {
