@@ -535,6 +535,22 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
     );
   });
 
+  it('shows the OS account a proposed credential is bound to', async () => {
+    const deciding = requestWorld({
+      ...issueCredential,
+      osAccount: { name: 'worker', uid: 1001 },
+    });
+
+    const result = await decide('accepted', deciding);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr.split('\n').slice(1, 4)).toEqual([
+      'Principal: agent',
+      'Name: "research worker"',
+      'OS account: worker (uid 1001)',
+    ]);
+  });
+
   it('shows a credential scope change', async () => {
     const deciding = requestWorld(changeScopes);
 
@@ -1599,6 +1615,49 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
     });
   });
 
+  it('names every allow rule without a per-action limit as holding the largest limit', async () => {
+    const limited = policyChange.document.rules[0]!;
+    const unlimited = policyChange.document.rules[3]!;
+    const deciding = requestWorld({
+      ...policyChange,
+      document: { defaultDecision: 'deny', rules: [unlimited, limited, unlimited] },
+    });
+
+    const result = await decide('accepted', deciding);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr.split('\n').slice(-8, -6)).toEqual([
+      'Rules that allow: 1, 2, 3',
+      'Largest per-action limit of the allow rules: no limit, rules 1, 3',
+    ]);
+  });
+
+  it('names each execution posture a rule lists', async () => {
+    const rule = policyChange.document.rules[3]!;
+    const deciding = requestWorld({
+      ...policyChange,
+      document: {
+        defaultDecision: 'deny',
+        rules: [
+          {
+            ...rule,
+            match: {
+              ...rule.match,
+              executionPostures: { kind: 'list', values: ['live_rail', 'paper_mode'] },
+            },
+          },
+        ],
+      },
+    });
+
+    const result = await decide('accepted', deciding);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain(
+      '  Matches any effect type; any account; any instrument; any side; postures live_rail, paper_mode\n',
+    );
+  });
+
   it('says no rule allows when every rule only limits or denies', async () => {
     const [, budget, velocity] = policyChange.document.rules;
     const deciding = requestWorld({
@@ -2363,8 +2422,10 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
 
         expect(result.exitCode).toBe(3);
         expect(decisionCalls(deciding.calls)).toEqual([]);
-        expect(result.stderr).not.toContain('Proposed');
-        expect(result.stderr).not.toContain(prompt);
+        expect(JSON.parse(result.stdout)).toEqual(
+          failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+        );
+        expect(result.stderr).toBe('malformed runtime response\n');
       },
     );
 

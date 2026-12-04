@@ -517,6 +517,36 @@ describe('the caller descriptor check', () => {
     expect(callerDescriptorRefusal(4, facts)).toBeUndefined();
   });
 
+  it('counts only a pipe at the peer address of a macOS caller pipe as its write end', () => {
+    const descriptors = new Map([
+      [3, stats({ kind: 'fifo', ino: 0x61 })],
+      [7, stats({ kind: 'fifo', ino: 0x99 })],
+      [8, stats({ kind: 'file', ino: 0xa1 })],
+    ]);
+    const listing = [
+      'p4242',
+      'f3',
+      'tPIPE',
+      'd0x61',
+      'n->0x62, cnt=1',
+      'f7',
+      'tPIPE',
+      'd0x99',
+      'n->0x98, cnt=1',
+      'f8',
+      'tREG',
+      'd0x62',
+      'n/tmp/notes.txt',
+      '',
+    ].join('\n');
+    expect(
+      callerDescriptorRefusal(
+        3,
+        simulatedProcess({ platform: 'darwin', descriptors, writable: [7, 8], listing }),
+      ),
+    ).toBeUndefined();
+  });
+
   it('accepts a macOS pipe whose writer has already closed', () => {
     const descriptors = new Map([[3, stats({ kind: 'fifo', ino: 0x61 })]]);
     const listing = ['p4242', 'f3', 'tPIPE', 'd0x61', ''].join('\n');
