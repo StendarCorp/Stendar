@@ -21,7 +21,10 @@ import {
   CONTROL_CHANGE_V2_TABLES,
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
-import type { ControlChangeRequestV2 } from '@stendar/control/authority/control-changes';
+import {
+  CONTROL_CHANGE_SAME_TERMS_LIMIT,
+  type ControlChangeRequestV2,
+} from '@stendar/control/authority/control-changes';
 import {
   CONTROL_CHANGE_DECIDE_OPERATION,
   decisionChallengeMaterial,
@@ -30,6 +33,7 @@ import { createDecisionOwner } from '@stendar/control/authority/decisions/assemb
 import type { EmergencyPrincipal, EmergencyScope } from '@stendar/control/authority/emergency';
 import {
   EMERGENCY_PERSISTENCE_DEFINITIONS,
+  activeEmergencyGrantsWithTerms,
   activeRestrictionsForAction,
   listActiveRestrictions,
   listEmergencyGrants,
@@ -603,6 +607,30 @@ describe('authority emergency grants and stop authority', () => {
       expect((await grants(harness)).map((grant) => grant.acceptedRequestId)).toStrictEqual([
         first.id,
       ]);
+    });
+  });
+
+  it('holds the active grants it reports for one holder, capability and scope to the bound it is asked for', async () => {
+    await withDatabase(async (harness) => {
+      for (let index = 0; index <= CONTROL_CHANGE_SAME_TERMS_LIMIT; index += 1) {
+        const suffix = index.toString(16).padStart(32, '0');
+        await harness.execute(
+          `INSERT INTO ${grantsTable} (id, holder_human_id, capability, scope_kind, scope_key, scope_json, accepted_request_id, status, recorded_at) VALUES (?, 'human-1', 'stop', 'connector', 'connector:binding-a', ?, ?, 'active', ?)`,
+          [`emg_${suffix}`, JSON.stringify(connectorA), `ccr_${suffix}`, recordedAt],
+        );
+      }
+
+      const found = await read(harness, (context) =>
+        activeEmergencyGrantsWithTerms(context, {
+          access: harness.access,
+          holderHumanId: 'human-1',
+          capability: 'stop',
+          scope: connectorA,
+          limit: CONTROL_CHANGE_SAME_TERMS_LIMIT,
+        }),
+      );
+
+      expect(found.length).toBe(CONTROL_CHANGE_SAME_TERMS_LIMIT);
     });
   });
 

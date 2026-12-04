@@ -612,6 +612,7 @@ describe('exchange lifecycle authority composition', () => {
       )?.output,
     )?.grants;
     if (!Array.isArray(grants)) throw new Error('expected a listed page of grants');
+    expect(grants).toHaveLength(1);
 
     const previewed = await invokeOperation(
       daemon,

@@ -1084,6 +1084,34 @@ describe('authority operations', () => {
     });
   });
 
+  it('answers the same-terms preview to any human session, not only the human the route would assign, and names the pending request with those terms', async () => {
+    await withOperations(async (harness) => {
+      const { request } = await createdRequest(harness, 'idem-preview');
+
+      const assignee = normalized(
+        await invoke(harness, harness.human, 'authority.control-change.same-terms', {
+          proposal: issueProposal,
+        }),
+      );
+      const stranger = normalized(
+        await invoke(harness, otherHuman, 'authority.control-change.same-terms', {
+          proposal: issueProposal,
+        }),
+      );
+
+      expect({ assignee, stranger }).toStrictEqual({
+        assignee: {
+          kind: 'previewed',
+          sameTerms: { active: [], pending: [request.id], refusesWhileActive: false },
+        },
+        stranger: {
+          kind: 'previewed',
+          sameTerms: { active: [], pending: [request.id], refusesWhileActive: false },
+        },
+      });
+    });
+  });
+
   it('returns each withdrawn request across bounded pages and rejects another principal cursor', async () => {
     await withOperations(async (harness) => {
       const ids: string[] = [];

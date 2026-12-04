@@ -22,6 +22,9 @@ import {
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
 import {
+  CONTROL_CHANGE_SAME_TERMS_LIMIT,
+  ControlChangeSameTermsWireSchema,
+  controlChangeGrantTermsDigest,
   controlChangeRequestId,
   type ControlChangeProposalV2,
   type ControlChangeRequest,
@@ -59,6 +62,7 @@ import {
 import {
   EffectFactsSchema,
   canonicalJsonBytes,
+  canonicalJsonStringify,
   parseDecimal,
   type EffectFacts,
 } from '@stendar/control/contracts';
@@ -617,7 +621,44 @@ const requestIds = (harness: Harness) =>
     (rows) => rows.map((row) => String(row.id)),
   );
 
-const previewSameTerms = (harness: Harness, standing: StandingAuthorizationDocument) =>
+let pendingRowCounter = 0;
+
+const insertPendingRequestRow = (
+  harness: Harness,
+  input: {
+    readonly kind: string;
+    readonly proposalJson: string;
+    readonly termsDigest: string | null;
+  },
+) => {
+  pendingRowCounter += 1;
+  const id = `ccr_${(pendingRowCounter + 0xf000).toString(16).padStart(32, '0')}`;
+  return write(harness, (context) => {
+    harness.access.execute(
+      context,
+      `INSERT INTO ${CONTROL_CHANGE_V2_TABLES.requests} (id, requester_kind, requester_id, requester_credential_id, workspace_id, kind, category, proposed_revision_json, revision_digest, disclosure_json, disclosure_digest, terms_digest, target_credential_id, expires_at, state, pending_reason, decision_epoch, record_version, caller_request_id, runtime_instance_id, created_at) VALUES (?, 'agent', 'agent-1', 'credential-agent-1', 'default', ?, 'financial_authority', ?, ?, '{}', ?, ?, NULL, ?, 'pending', NULL, 1, 1, ?, ?, ?)`,
+      [
+        id,
+        input.kind,
+        input.proposalJson,
+        'ab'.repeat(32),
+        'cd'.repeat(32),
+        input.termsDigest,
+        iso(start + day),
+        `caller-${id}`,
+        runtime,
+        iso(start),
+      ],
+    );
+    return id;
+  });
+};
+
+const previewSameTermsAs = (
+  harness: Harness,
+  principal: unknown,
+  standing: StandingAuthorizationDocument,
+) =>
   Effect.runPromise(
     createControlChangeOwner({
       activeGrants: controlChangeActiveGrantReaders,
@@ -629,11 +670,14 @@ const previewSameTerms = (harness: Harness, standing: StandingAuthorizationDocum
       },
       runtimeInstanceId: runtime,
       appendAudit: harness.append,
-    }).sameTermsForProposal(harness.principal, {
+    }).sameTermsForProposal(principal, {
       kind: 'create_standing_authorization',
       document: standing,
     }),
   );
+
+const previewSameTerms = (harness: Harness, standing: StandingAuthorizationDocument) =>
+  previewSameTermsAs(harness, harness.principal, standing);
 
 afterEach(() => {
   for (const directory of directories.splice(0)) {
@@ -827,6 +871,79 @@ describe('standing authorization creation through control-change acceptance', ()
         sameTerms: { active: [], pending: [pending.id], refusesWhileActive: true },
       });
       expect(await requestIds(harness)).toEqual([pending.id]);
+    });
+  });
+
+  it('holds the same-terms preview to the published bound when more active grants and pending requests than the bound have the proposed document', async () => {
+    await withDatabase(async (harness) => {
+      const standing = document();
+      const termsDigest = controlChangeGrantTermsDigest({
+        requester: { kind: 'agent', id: standing.subject.principalId },
+        proposal: { kind: 'create_standing_authorization', document: standing },
+      });
+      if (termsDigest === null) throw new Error('a standing document has grant terms');
+      for (let index = 0; index <= CONTROL_CHANGE_SAME_TERMS_LIMIT; index += 1) {
+        await createGrant(harness, standing);
+        await insertPendingRequestRow(harness, {
+          kind: 'create_standing_authorization',
+          proposalJson: canonicalJsonStringify({
+            kind: 'create_standing_authorization',
+            document: standing,
+          }),
+          termsDigest,
+        });
+      }
+
+      const preview = await previewSameTerms(harness, standing);
+
+      expect(
+        preview.kind === 'previewed' && preview.sameTerms !== null
+          ? {
+              active: preview.sameTerms.active.length,
+              pending: preview.sameTerms.pending.length,
+              published: ControlChangeSameTermsWireSchema.safeParse(preview.sameTerms).success,
+            }
+          : preview,
+      ).toStrictEqual({
+        active: CONTROL_CHANGE_SAME_TERMS_LIMIT,
+        pending: CONTROL_CHANGE_SAME_TERMS_LIMIT,
+        published: true,
+      });
+    });
+  });
+
+  it('answers the same-terms preview of a proposed document while another pending request of the same kind holds a proposal that no longer parses', async () => {
+    await withDatabase(async (harness) => {
+      const standing = document();
+      const pending = await createStandingRequest(harness, standing, 'idem-standing-1');
+      const unreadable = await insertPendingRequestRow(harness, {
+        kind: 'create_standing_authorization',
+        proposalJson: '{"kind":"create_standing_authorization"}',
+        termsDigest: 'ef'.repeat(32),
+      });
+
+      const preview = await previewSameTerms(harness, standing);
+
+      expect(preview).toEqual({
+        kind: 'previewed',
+        sameTerms: { active: [], pending: [pending.id], refusesWhileActive: true },
+      });
+      expect(await requestIds(harness)).toEqual([pending.id, unreadable]);
+    });
+  });
+
+  it('names no grant in a same-terms preview asked for by the agent the document names, even while an active grant has that document', async () => {
+    await withDatabase(async (harness) => {
+      const standing = document();
+      await createGrant(harness, standing);
+
+      const preview = await previewSameTermsAs(
+        harness,
+        agentPrincipal('agent-1', standing.workspaceId),
+        standing,
+      );
+
+      expect(preview).toEqual({ kind: 'previewed', sameTerms: null });
     });
   });
 

@@ -30,6 +30,7 @@ import {
   type CredentialVerification,
   type RevealedCredentialSecret,
 } from '@stendar/control/identity/credentials/assembly';
+import { CONTROL_CHANGE_SAME_TERMS_LIMIT } from '@stendar/control/authority/control-changes';
 import type { TransactionContext } from '@stendar/control/resources';
 import {
   initializeFreshSqliteProductDatabase,
@@ -650,6 +651,7 @@ describe('identity non-human credentials', () => {
             scopes,
             osAccount,
             now,
+            limit: CONTROL_CHANGE_SAME_TERMS_LIMIT,
           }),
         );
 
@@ -657,6 +659,31 @@ describe('identity non-human credentials', () => {
       expect(await found({ uid: 1001, name: 'agent-one' })).toStrictEqual([bound]);
       expect(await found(null, ['audit.read', 'identity.read'])).toStrictEqual([wider]);
       expect(await found(null, ['identity.read', 'audit.read'])).toStrictEqual([wider]);
+    });
+  });
+
+  it('holds the active credentials it reports for one principal kind, name, OS account and scope set to the bound it is asked for', async () => {
+    await withCredentials(async ({ resource, owner, access }) => {
+      for (let index = 0; index <= CONTROL_CHANGE_SAME_TERMS_LIMIT; index += 1) {
+        const issued = await write(resource, (context) =>
+          owner.issueCredential(context, issueInput),
+        );
+        if (issued.kind !== 'issued') throw new Error('expected issuance');
+      }
+
+      const found = await read(resource, (context) =>
+        activeCredentialsWithTerms(context, {
+          access,
+          principalKind: 'agent',
+          displayName: 'Ledger agent',
+          scopes: ['identity.read'],
+          osAccount: null,
+          now: Date.parse(issuedAt) + dayMilliseconds / 2,
+          limit: CONTROL_CHANGE_SAME_TERMS_LIMIT,
+        }),
+      );
+
+      expect(found.length).toBe(CONTROL_CHANGE_SAME_TERMS_LIMIT);
     });
   });
 
