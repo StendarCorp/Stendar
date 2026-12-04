@@ -1190,7 +1190,8 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
         const view = contract.render(result.request);
         if (view === undefined) return { kind: 'unknown' as const };
         const caller = principal(context);
-        const assignee = caller.kind !== 'unverified' && canReadDecisionPrompt(caller, result.request);
+        const assignee =
+          caller.kind !== 'unverified' && canReadDecisionPrompt(caller, result.request);
         return {
           kind: 'visible' as const,
           request: view,
