@@ -26,11 +26,15 @@ interface Specifier {
 
 type CheckModule = (source: Node | null | undefined, specifiers: readonly Specifier[]) => void;
 
+type ImportFix =
+  | { readonly kind: 'primitive' }
+  | { readonly kind: 'reserved'; readonly instead: string };
+
 interface RestrictedImport {
   readonly from: string;
   readonly names: readonly string[];
   readonly importers: readonly string[];
-  readonly instead: string | undefined;
+  readonly fix: ImportFix;
 }
 
 const processModules: ReadonlySet<unknown> = new Set(['process', 'node:process']);
@@ -210,9 +214,12 @@ function restrictedImports(value: JsonValue | undefined): readonly RestrictedImp
     if (!isJsonObject(item)) return [];
     const names = stringArray(item.names);
     const importers = stringArray(item.importers);
-    const instead = typeof item.instead === 'string' ? item.instead : undefined;
+    const fix: ImportFix =
+      typeof item.instead === 'string'
+        ? { kind: 'reserved', instead: item.instead }
+        : { kind: 'primitive' };
     return typeof item.from === 'string' && names !== undefined && importers !== undefined
-      ? [{ from: item.from, names, importers, instead }]
+      ? [{ from: item.from, names, importers, fix }]
       : [];
   });
 }
@@ -237,14 +244,21 @@ function restrictedImportCheck(context: Context): CheckModule {
         restriction.importers.length === 0
           ? 'no module outside secret-input.ts'
           : `only ${restriction.importers.join(', ')}`;
-      if (restriction.instead === undefined) {
-        context.report({ node, messageId: 'primitive', data: { name, importers } });
-      } else {
-        context.report({
-          node,
-          messageId: 'reserved',
-          data: { name, owners: restriction.importers.join(', '), instead: restriction.instead },
-        });
+      switch (restriction.fix.kind) {
+        case 'primitive':
+          context.report({ node, messageId: 'primitive', data: { name, importers } });
+          break;
+        case 'reserved':
+          context.report({
+            node,
+            messageId: 'reserved',
+            data: {
+              name,
+              owners: restriction.importers.join(', '),
+              instead: restriction.fix.instead,
+            },
+          });
+          break;
       }
     }
   };

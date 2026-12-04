@@ -746,6 +746,7 @@ export const curatedRuntime = (
     stdin: runtime.stdin,
     stdinIsTTY: runtime.stdinIsTTY,
     readFileDescriptor: runtime.readFileDescriptor,
+    env: runtime.env,
     markerGate: gate,
   },
   connect: () => connection,

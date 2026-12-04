@@ -1799,6 +1799,15 @@ describe('stendar messaging bot token input', () => {
           kind: 'shared-secret',
         }),
     ],
+    [
+      'the relay admission token',
+      'Relay admission token: ',
+      (runtime: IntegrationRuntime) =>
+        relayRuntime(runtime, messagingWorld({}).connection, markerGate()).readAdmission({
+          fd: undefined,
+          kind: 'admission-token',
+        }),
+    ],
   ] as const)(
     'with an AI client marker set, writes the marker notice above the prompt for %s, discards what was typed before the prompt, and takes the value typed after it',
     async (_name, prompt, read) => {

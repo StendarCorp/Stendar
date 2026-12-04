@@ -645,6 +645,7 @@ const nonTerminal = (
       stdin,
       stdinIsTTY: false,
       readFileDescriptor: fds.readFileDescriptor,
+      env: {},
       markerGate: markerGate(),
     } satisfies ConnectionsInput,
   };
@@ -999,12 +1000,13 @@ const terminalLogin = (terminal: Terminal, passphrases: string[]) => async () =>
   if (secret.kind === 'secret') secret.wipe();
 };
 
-const terminalInput = (terminal: Terminal): ConnectionsInput => ({
+const terminalInput = (terminal: Terminal, env: NodeJS.ProcessEnv = {}): ConnectionsInput => ({
   stdin: terminal,
   stdinIsTTY: true,
   readFileDescriptor: () => {
     throw new Error('a terminal run reads no descriptor');
   },
+  env,
   markerGate: markerGate(),
 });
 
@@ -1026,7 +1028,7 @@ const runOnTerminal = async ({
     scene,
     ...(env === undefined ? {} : { env }),
     ...(stderrShape === undefined ? {} : { stderrShape }),
-    input: terminalInput(terminal),
+    input: terminalInput(terminal, env),
     observe: (text) => terminal.observe(text),
   });
   return { ...result, scene, terminal, passphrases };
@@ -2742,6 +2744,7 @@ describe('stendar connections terminal failures', () => {
         readFileDescriptor: () => {
           throw new Error('this ceremony uses the terminal');
         },
+        env: {},
         markerGate: markerGate(),
       },
     });
@@ -2784,6 +2787,7 @@ describe('stendar connections terminal failures', () => {
         readFileDescriptor: () => {
           throw new Error('this ceremony uses the terminal');
         },
+        env: {},
         markerGate: markerGate(),
       },
     });
@@ -2891,6 +2895,7 @@ describe('stendar connections interrupted piped key read', () => {
             readFileDescriptor: () => {
               throw new Error('a piped run reads no descriptor');
             },
+            env: {},
             markerGate: markerGate(),
           },
           connect: () => scene.client,

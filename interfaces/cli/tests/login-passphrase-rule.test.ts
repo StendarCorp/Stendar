@@ -15,6 +15,8 @@ import {
   mismatchedLoginPassphraseMessage,
   markerNotice,
   readLoginPassphrase,
+  markerGate,
+  readRuledCommandSecret,
   readNewLoginPassphrase,
   terminalPromptWaitMilliseconds,
   type LoginPassphrasePurpose,
@@ -560,6 +562,29 @@ describe('the login passphrase terminal rule', () => {
     expect(stdin.reads).toBe(0);
     expect(confirming.released()).toBe(1);
   });
+});
+
+describe('the marker rule for a secret other than a passphrase', () => {
+  it.each([
+    ['piped on standard input', undefined],
+    ['read from a descriptor', 5],
+  ] as const)(
+    'with a marker set and stderr not a terminal, reads a secret %s without a notice, a confirmation or a refusal',
+    async (_name, secretFd) => {
+      const input = source({ env: marked, stdinIsTTY: false });
+      const read = await Effect.runPromise(
+        readRuledCommandSecret({
+          ...input.value,
+          markerGate: markerGate(),
+          secretFd,
+          login: false,
+          readLimit: 64,
+        }),
+      );
+      expect(read.kind === 'secret' && read.reveal((text) => text)).toBe(passphrase);
+      expect(input.stderr()).toBe('');
+    },
+  );
 });
 
 describe('the login passphrase terminal rule on native Windows', () => {

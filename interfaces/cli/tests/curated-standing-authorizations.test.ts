@@ -112,6 +112,7 @@ const terminalAnswering = (...answers: readonly string[]): ConnectionsInput => (
   stdin: new PromptedTerminal(answers, 'end'),
   stdinIsTTY: true,
   readFileDescriptor: () => Buffer.alloc(0),
+  env: {},
   markerGate: markerGate(),
 });
 
@@ -813,6 +814,7 @@ describe('stendar requests decide refuses a standing authorization when no termi
         stdin: Readable.from([Buffer.from('yes\n')]),
         stdinIsTTY: false,
         readFileDescriptor: () => Buffer.alloc(0),
+        env: {},
         markerGate: markerGate(),
       },
     ],

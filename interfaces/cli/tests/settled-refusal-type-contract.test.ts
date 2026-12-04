@@ -17,6 +17,9 @@ const refusedDeclarations: Readonly<Record<string, string>> = {
   consentWithoutTheBrand: 'TS2739',
   stringOutcomeAfterTheRead: 'TS2322',
   keyReadAfterTheLines: 'TS2322',
+  typedAheadPickedByTheCaller: 'TS2322',
+  typedAheadOfTheOldKeyPrompt: 'TS2353',
+  typedAheadCopiedShape: 'TS2741',
 };
 
 interface DeclarationLines {
@@ -56,7 +59,7 @@ const declarationLines = (): readonly DeclarationLines[] => {
 };
 
 describe('settled refusal type contract', () => {
-  it('refuses a bare message, a copy of every public field, and a string outcome wherever a prompt read the terminal, each with its own error and no other, so a refusal cannot be built from its shape and must come from an exported constructor', () => {
+  it('refuses a bare message, a copy of every public field, and a string outcome wherever a prompt read the terminal, and a type-ahead treatment a secret prompt picks itself, each with its own error and no other, so a refusal must come from an exported constructor and a ruling from the marker rule', () => {
     const result = spawnSync(
       process.execPath,
       [

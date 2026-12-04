@@ -104,6 +104,7 @@ const acceptingRuntime = (connection: CuratedConnection) => {
       readonly stdin: RawCapableTerminal;
       readonly stdinIsTTY: true;
       readonly readFileDescriptor: () => Buffer;
+      readonly env: NodeJS.ProcessEnv;
       readonly markerGate: MarkerGate;
     };
   } = {
@@ -117,6 +118,7 @@ const acceptingRuntime = (connection: CuratedConnection) => {
       stdin,
       stdinIsTTY: true,
       readFileDescriptor: () => Buffer.alloc(0),
+      env: {},
       markerGate: markerGate(),
     },
   };

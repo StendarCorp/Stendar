@@ -100,6 +100,7 @@ export interface ConnectionsInput {
   readonly stdin: SecretInputStream;
   readonly stdinIsTTY: boolean;
   readonly readFileDescriptor: (input: { readonly fd: number; readonly limit: number }) => Buffer;
+  readonly env: NodeJS.ProcessEnv;
   readonly markerGate: MarkerGate;
 }
 
@@ -678,9 +679,10 @@ const terminalKey = (runtime: CuratedRuntime, input: ConnectionsInput): Effect.E
   Effect.flatMap(
     input.markerGate.terminalSecret({
       source: {
+        stdin: input.stdin,
         stderr: runtime.stderr,
         stdinIsTTY: input.stdinIsTTY,
-        env: runtime.env ?? process.env,
+        env: input.env,
       },
       descriptor: undefined,
     }),

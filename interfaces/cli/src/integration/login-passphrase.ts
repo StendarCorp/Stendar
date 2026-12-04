@@ -163,7 +163,15 @@ export type TerminalRuleClearance =
   | { readonly kind: 'cleared'; readonly typedAhead: TypedAheadRuling }
   | RejectedRead;
 
-export type TerminalSecretSource = Pick<PassphraseSource, 'stderr' | 'stdinIsTTY' | 'env'>;
+export type TerminalSecretSource = Pick<
+  PassphraseSource,
+  'stdin' | 'stderr' | 'stdinIsTTY' | 'env'
+>;
+
+const markerDiscardsTypedAhead = (input: {
+  readonly channel: PassphraseChannel;
+  readonly env: NodeJS.ProcessEnv;
+}): boolean => input.channel.kind === 'terminal' && aiClientMarkerSet(input.env);
 
 export interface MarkerGate {
   readonly confirm: (
@@ -191,7 +199,10 @@ export const markerGate = (): MarkerGate => {
     terminalSecret: ({ source, descriptor }) =>
       Effect.sync((): TerminalRuleClearance => {
         const channel = passphraseChannel({ stdinIsTTY: source.stdinIsTTY, descriptor });
-        if (channel.kind !== 'terminal' || !aiClientMarkerSet(source.env)) {
+        if (
+          !markerDiscardsTypedAhead({ channel, env: source.env }) ||
+          !rawTerminalAvailable(source.stdin)
+        ) {
           return { kind: 'cleared', typedAhead: keptTypedAhead };
         }
         const notice = noticeAbovePrompt(source.stderr);
@@ -256,7 +267,9 @@ export const terminalRuleClearance = (input: {
     const marked = aiClientMarkerSet(input.source.env);
     const clearance: TerminalRuleClearance = {
       kind: 'cleared',
-      typedAhead: marked && channel.kind === 'terminal' ? discardedTypedAhead : keptTypedAhead,
+      typedAhead: markerDiscardsTypedAhead({ channel, env: input.source.env })
+        ? discardedTypedAhead
+        : keptTypedAhead,
     };
     if (!input.confirmMarker || !marked) return clearance;
     const confirmation = yield* input.markerGate.confirm(input.source, channel);

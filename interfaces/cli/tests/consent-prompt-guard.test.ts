@@ -17,6 +17,7 @@ const answerReads = new Set([
   'echoedAnswerAfterPrompt',
   'inRawTerminalMode',
   'readCommandSecret',
+  'readRuledCommandSecret',
   'createInterface',
   'question',
 ]);
@@ -54,6 +55,12 @@ const dataEntryReads: readonly DataEntryRead[] = [
     scope: 'readLoginPassphrase',
     reads: 'the login passphrase',
     calledFrom: ['connectCuratedRuntime', 'runPrepared', 'readNewLoginPassphrase'],
+  },
+  {
+    file: 'integration/login-passphrase.ts',
+    scope: 'readRuledCommandSecret',
+    reads: 'a secret other than a passphrase, under the marker rule',
+    calledFrom: ['readBotToken', 'readAdmission', 'runPrepared'],
   },
   {
     file: 'integration/unlock-passphrase.ts',

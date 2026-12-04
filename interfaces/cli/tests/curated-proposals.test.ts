@@ -225,6 +225,7 @@ const run = async (
       stdin: RawCapableTerminal;
       stdinIsTTY: boolean;
       readFileDescriptor: () => Buffer;
+      env: NodeJS.ProcessEnv;
       markerGate: MarkerGate;
     };
   } = {
@@ -241,6 +242,7 @@ const run = async (
       readFileDescriptor: () => {
         throw new Error('this test reads no descriptor');
       },
+      env: {},
       markerGate: markerGate(),
     },
   };

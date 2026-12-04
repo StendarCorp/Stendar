@@ -134,6 +134,7 @@ const runtime = {
     stdin,
     stdinIsTTY: stdin.isTTY,
     readFileDescriptor: () => Buffer.alloc(0),
+    env: {},
     markerGate: markerGate(),
   },
 };

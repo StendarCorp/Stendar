@@ -129,6 +129,7 @@ const terminalAnsweringOnlyAfterPrompt = (replyOrEndOfInput?: string) => {
       stdin,
       stdinIsTTY: true,
       readFileDescriptor: () => Buffer.alloc(0),
+      env: {},
       markerGate: markerGate(),
     } satisfies NonNullable<ConnectionsRuntime['input']>,
     observe: onceAfterPrompt(stdin, () => {
@@ -246,6 +247,7 @@ const kernelQueuedTerminal = (
       stdin,
       stdinIsTTY: true,
       readFileDescriptor: () => Buffer.alloc(0),
+      env: {},
       markerGate: markerGate(),
     } satisfies NonNullable<ConnectionsRuntime['input']>,
     observe: onceAfterPrompt(stdin, () => stdin.typeAfterPrompt(typedAfterPrompt)),
@@ -273,6 +275,7 @@ const pipedAnswer = (answer: string): ConnectionsRuntime['input'] => ({
   stdin: Readable.from([Buffer.from(answer)]),
   stdinIsTTY: false,
   readFileDescriptor: () => Buffer.alloc(0),
+  env: {},
   markerGate: markerGate(),
 });
 
@@ -284,6 +287,7 @@ const failingTerminal = (): ConnectionsRuntime['input'] => ({
   }),
   stdinIsTTY: true,
   readFileDescriptor: () => Buffer.alloc(0),
+  env: {},
   markerGate: markerGate(),
 });
 
@@ -1736,6 +1740,7 @@ describe('the enable prompt drains the terminal before it shows the disclosure',
       stdin: new PassThrough(),
       stdinIsTTY: true,
       readFileDescriptor: () => Buffer.alloc(0),
+      env: {},
       markerGate: markerGate(),
     });
 

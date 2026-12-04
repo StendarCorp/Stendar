@@ -786,6 +786,7 @@ const decideValuation = async (
         stdin,
         stdinIsTTY,
         readFileDescriptor: () => Buffer.alloc(0),
+        env: {},
         markerGate: markerGate(),
       },
     },
