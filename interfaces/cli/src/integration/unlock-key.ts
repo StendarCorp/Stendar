@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
-import { errnoCodeOf } from './process-lock.js';
+import { errnoCodeOf } from './host-platform.js';
 
 export interface SealingHost {
   readonly encryptedCredentialDirectory: string;

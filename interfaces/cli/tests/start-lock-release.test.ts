@@ -654,7 +654,7 @@ describe('stendar setup cleanup of a daemon it started that never answered admis
     );
 
     expect(failed.code, failed.err).toBe(4);
-    expect(failed.err).toContain(releaseFailedDetail(installed));
+    expect(failed.err.split('\n')).toContain(`The ${releaseFailedDetail(installed)}`);
     expect(failed.err).not.toContain('could not be stopped');
   });
 });

@@ -10,6 +10,7 @@ import {
 } from '../src/integration/process-lock.js';
 import { matching } from '../../../tests/matchers.js';
 import { codesOf, diagnosticCodes } from './diagnostic-codes.js';
+import { heldLock } from './start-lock.js';
 import { compileDiagnostics } from './type-probe.js';
 
 const errors = compileDiagnostics(
@@ -52,12 +53,6 @@ const attemptSlot = async (
     ...(dependencies === undefined ? {} : { dependencies }),
   });
 
-const heldLockFor = async (slot: string): Promise<HeldProcessLock> => {
-  const attempt = await attemptSlot(slot);
-  if (attempt.kind !== 'held') throw new Error(`the lock at ${slot} was ${attempt.kind}`);
-  return attempt.lock;
-};
-
 describe('taking a process lock', () => {
   it('compiles a change that holds the lock its attempt reported as held', () => {
     expect(errors.attempted).toStrictEqual([]);
@@ -76,7 +71,7 @@ describe('taking a process lock', () => {
     expect(codesOf(rawTakers.acquired)).toStrictEqual([diagnosticCodes.unexportedLocal]);
   });
 
-  it('reports whether an entry is at the lock path, so the advice never probes it again', async () => {
+  it('reports whether an entry is at the lock path when it cannot take the lock', async () => {
     const directory = slotDirectory();
     const damaged = path.join(directory, 'damaged.lock');
     mkdirSync(damaged);
@@ -90,6 +85,21 @@ describe('taking a process lock', () => {
       kind: 'unavailable',
       detail: 'ENOENT',
       entry: 'absent',
+    });
+  });
+
+  it('names the reclaim holder file, not only the lock, when that holder file is damaged', async () => {
+    const directory = slotDirectory();
+    const slot = path.join(directory, 'slot.lock');
+    const holder = path.join(`${slot}.reclaim`, 'holder.json');
+    writeFileSync(slot, `${JSON.stringify({ pid: 1 })}\n`);
+    mkdirSync(`${slot}.reclaim`);
+    writeFileSync(holder, 'not a lock\n');
+
+    expect(await attemptSlot(slot, { isProcessAlive: () => false })).toEqual({
+      kind: 'unreadable',
+      detail: `is not valid JSON at ${holder}`,
+      entry: 'present',
     });
   });
 
@@ -128,14 +138,14 @@ describe('taking a process lock', () => {
 describe('giving a held process lock back', () => {
   it('reports the release, so a command that finished its work can warn instead of failing', async () => {
     const slot = path.join(slotDirectory(), 'slot.lock');
-    const lock = await heldLockFor(slot);
+    const lock = await heldLock(slot);
 
     expect(await lock.release()).toEqual({ kind: 'released' });
   });
 
   it('reports what stopped it, without rejecting, when another entry took the lock path', async () => {
     const slot = path.join(slotDirectory(), 'slot.lock');
-    const lock = await heldLockFor(slot);
+    const lock = await heldLock(slot);
     rmSync(slot);
     mkdirSync(slot);
 
@@ -189,7 +199,7 @@ describe('HeldProcessLock.requireFor', () => {
   it('covers only its own path, and nothing once released', async () => {
     const directory = slotDirectory();
     const slot = path.join(directory, 'slot.lock');
-    const lock = await heldLockFor(slot);
+    const lock = await heldLock(slot);
 
     expect(() => lock.requireFor(slot)).not.toThrow();
     expect(() => lock.requireFor(path.join(directory, 'other.lock'))).toThrow(

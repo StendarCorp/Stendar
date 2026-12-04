@@ -4,6 +4,7 @@ import { lstat, mkdir, open, rename, rm, rmdir, type FileHandle } from 'node:fs/
 import { dirname, join } from 'node:path';
 import { processRunning, recordProcess } from '@stendar/control/resources/process-signal';
 import { createStateFile } from '@stendar/control/resources/state-file';
+import { errnoCodeOf } from './host-platform.js';
 
 const reclaimHolderFileName = 'holder.json';
 const reclaimRetryDelayMs = 10;
@@ -24,13 +25,34 @@ const delay = async (milliseconds: number): Promise<void> => {
 };
 
 export class ProcessLockUnreadable extends Error {
+  readonly path: string;
   readonly fault: string;
 
   constructor(path: string, fault: string) {
     super(`${path} ${fault}`);
+    this.path = path;
     this.fault = fault;
   }
 }
+
+const errnoPathOf = (cause: unknown): string | undefined =>
+  cause instanceof Error && 'path' in cause && typeof cause.path === 'string'
+    ? cause.path
+    : undefined;
+
+const reclaimFaultPathOf = (path: string, cause: unknown): string | undefined => {
+  const reclaimDirectory = reclaimDirectoryOf(path);
+  const faultPath = cause instanceof ProcessLockUnreadable ? cause.path : errnoPathOf(cause);
+  return faultPath === reclaimDirectory || faultPath?.startsWith(`${reclaimDirectory}/`) === true
+    ? faultPath
+    : undefined;
+};
+
+const attemptDetail = (path: string, cause: unknown): string => {
+  const detail = lockFailureDetail(cause);
+  const faultPath = reclaimFaultPathOf(path, cause);
+  return faultPath === undefined ? detail : `${detail} at ${faultPath}`;
+};
 
 const irregularLockEntry = (path: string, entry: string): ProcessLockUnreadable =>
   new ProcessLockUnreadable(path, `is a ${entry}, not a regular file`);
@@ -314,9 +336,10 @@ export class HeldProcessLock {
     } catch (cause) {
       if (cause instanceof LockHeldByAnother) return { kind: 'busy' };
       const entry = await lockEntryPresence(path);
+      const detail = attemptDetail(path, cause);
       return cause instanceof ProcessLockUnreadable
-        ? { kind: 'unreadable', detail: cause.fault, entry }
-        : { kind: 'unavailable', detail: lockFailureDetail(cause), entry };
+        ? { kind: 'unreadable', detail, entry }
+        : { kind: 'unavailable', detail, entry };
     }
   }
 
@@ -335,11 +358,6 @@ export class HeldProcessLock {
     if (path !== this.path) throw new TypeError(`the lock at ${this.path} does not cover ${path}`);
   }
 }
-
-export const errnoCodeOf = (cause: unknown): string | undefined =>
-  cause instanceof Error && 'code' in cause && typeof cause.code === 'string'
-    ? cause.code
-    : undefined;
 
 export const lockFailureDetail = (cause: unknown): string =>
   cause instanceof ProcessLockUnreadable

@@ -46,7 +46,6 @@ import {
   type SecretInputStream,
 } from '../src/integration/index.js';
 import { LocalWorkFailed } from '../src/integration/local-work.js';
-import { HeldProcessLock } from '../src/integration/process-lock.js';
 import {
   executeSystemSetup,
   prepareSetupUnlock,
@@ -60,15 +59,9 @@ import type { SealingHost } from '../src/integration/unlock-key.js';
 import { adviceWords } from './advised-commands.js';
 import { damagedLockRows } from './damaged-lock.js';
 import { treeSnapshot } from './file-tree.js';
-import { heldStartLock } from './start-lock.js';
+import { heldLock, heldStartLock } from './start-lock.js';
 import { promptedTerminal } from './passphrase-terminal-harness.js';
 import { matching } from '../../../tests/matchers.js';
-
-const heldTestLock = async (lockPath: string): Promise<HeldProcessLock> => {
-  const attempt = await HeldProcessLock.attempt({ path: lockPath });
-  if (attempt.kind !== 'held') throw new Error(`the lock at ${lockPath} was ${attempt.kind}`);
-  return attempt.lock;
-};
 
 const roots: string[] = [];
 const servers: Server[] = [];
@@ -856,7 +849,7 @@ describe('a system service command while another one runs', () => {
     const release = unpackedRelease(path.dirname(system.paths.programDirectory), 1);
     mkdirSync(system.paths.programDirectory, { recursive: true });
     const systemLock = path.join(system.paths.programDirectory, '.install.lock');
-    const lock = await heldTestLock(systemLock);
+    const lock = await heldLock(systemLock);
     try {
       const refused = await run(argv, { system, release });
       const advised = /Run sudo stendar (.+) again when it finishes\./u.exec(refused.stderr);
@@ -1610,7 +1603,7 @@ describe('the unlock key that a system setup seals', () => {
   it('is neither sealed nor removed, and the setup does not run, while another system service command holds the system lock', async () => {
     const system = installedSystem();
     const { runtime, stderr } = systemSetupRuntime(system);
-    const lock = await heldTestLock(path.join(system.paths.programDirectory, '.install.lock'));
+    const lock = await heldLock(path.join(system.paths.programDirectory, '.install.lock'));
     let ran = false;
     try {
       const code = await Effect.runPromise(

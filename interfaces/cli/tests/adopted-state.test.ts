@@ -5,7 +5,11 @@ import {
   enrollmentClientPath,
   readSetupReleaseRecord,
 } from '@stendar/client-protocol/installation';
-import { productDatabaseFile, setupReleaseRecordPath } from '@stendar/control/lifecycle';
+import {
+  productDatabaseFile,
+  setupReleaseRecordPath,
+  setupReleaseRecordText,
+} from '@stendar/control/lifecycle';
 import { afterEach, describe, expect, it } from 'vitest';
 import { recordSetupRelease } from '../src/integration/state-tie.js';
 import { matching } from '../../../tests/matchers.js';
@@ -106,7 +110,7 @@ describe('the setup release record', () => {
       const refusal = recordSetupRelease(developmentRelease, layout);
 
       expect(refusal).toEqual({
-        code: 3,
+        code: 2,
         message: matching.stringContaining(
           `${recordPath(layout.configDirectory)} could not be read`,
         ),
@@ -114,6 +118,24 @@ describe('the setup release record', () => {
       expect(treeSnapshot(layout.configDirectory)).toEqual(before);
     },
   );
+
+  it('writes nothing and refuses the setup when the state directory holds a database and the setup release record names another state directory', () => {
+    const layout = layoutHoldingADatabase();
+    const recorded = path.join(path.dirname(layout.stateDirectory), 'other-state');
+    writeFileSync(
+      setupReleaseRecordPath(layout.configDirectory),
+      setupReleaseRecordText({ release: 'development', stateDirectory: recorded }),
+    );
+    const before = treeSnapshot(layout.configDirectory);
+
+    const refusal = recordSetupRelease(developmentRelease, layout);
+
+    expect(refusal).toEqual({
+      code: 2,
+      message: matching.stringContaining(`ties this install to the state in ${recorded}`),
+    });
+    expect(treeSnapshot(layout.configDirectory)).toEqual(before);
+  });
 
   it('records the state directory it probed when that directory holds no database', () => {
     const layout = layoutHoldingADatabase();

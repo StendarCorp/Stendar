@@ -21,12 +21,10 @@ import {
   StateFileShortWrite,
   type StateFileSystem,
 } from '@stendar/control/resources/state-file';
+import { errnoCodeOf } from './host-platform.js';
 import { HeldProcessLock, type LockRelease } from './process-lock.js';
 
-export const errorCode = (cause: unknown): string =>
-  cause instanceof Error && 'code' in cause && typeof cause.code === 'string'
-    ? cause.code
-    : 'unknown';
+export const errorCode = (cause: unknown): string => errnoCodeOf(cause) ?? 'unknown';
 
 export const unreadableReasons = [
   'symbolic-link',

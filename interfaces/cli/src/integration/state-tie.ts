@@ -1,3 +1,4 @@
+import path from 'node:path';
 import {
   enrollmentClientPath,
   installationHoldsState,
@@ -78,18 +79,31 @@ export class EmptyState {
   }
 }
 
+export const setupReleaseRecordNames = (
+  record: { readonly stateDirectory: string },
+  stateDirectory: string,
+): boolean => path.resolve(record.stateDirectory) === path.resolve(stateDirectory);
+
 const unreadableTieRecord = (record: string, stateDirectory: string): StateProbe => ({
-  kind: 'unreadable',
+  kind: 'untied',
   message: `${record} could not be read, so Setup cannot tell whether it ties Stendar's database in ${stateDirectory} to this install. Repair or remove that file, or move ${stateDirectory} aside, then run setup again.`,
 });
 
 const probeTie = (probed: ProbedDirectory, configDirectory: string): StateProbe => {
   const stateDirectory = probed.directory;
+  const releaseRecordPath = setupReleaseRecordPath(configDirectory);
   const releaseRecord = readSetupReleaseRecord(configDirectory);
   if (releaseRecord.kind === 'unreadable') {
-    return unreadableTieRecord(setupReleaseRecordPath(configDirectory), stateDirectory);
+    return unreadableTieRecord(releaseRecordPath, stateDirectory);
   }
-  if (releaseRecord.kind === 'recorded') return { kind: 'tied', tied: TiedState.of(probed) };
+  if (releaseRecord.kind === 'recorded') {
+    return setupReleaseRecordNames(releaseRecord, stateDirectory)
+      ? { kind: 'tied', tied: TiedState.of(probed) }
+      : {
+          kind: 'untied',
+          message: `Setup found Stendar's database in ${stateDirectory}, but ${releaseRecordPath} ties this install to the state in ${releaseRecord.stateDirectory}, so another build may have set up ${stateDirectory}. Move ${stateDirectory} aside, or use the state directory that record names, then run setup again.`,
+        };
+  }
   const enrollmentRecord = readEnrollmentClient(configDirectory);
   if (enrollmentRecord.kind === 'unreadable') {
     return unreadableTieRecord(enrollmentClientPath(configDirectory), stateDirectory);
@@ -97,7 +111,7 @@ const probeTie = (probed: ProbedDirectory, configDirectory: string): StateProbe 
   return enrollmentRecord.kind === 'absent'
     ? {
         kind: 'untied',
-        message: `Setup found Stendar's database in ${stateDirectory}, and neither ${setupReleaseRecordPath(configDirectory)} nor ${enrollmentClientPath(configDirectory)} ties it to this install, so another build may have set it up. Move ${stateDirectory} aside, or restore the config directory that set it up, then run setup again.`,
+        message: `Setup found Stendar's database in ${stateDirectory}, and neither ${releaseRecordPath} nor ${enrollmentClientPath(configDirectory)} ties it to this install, so another build may have set it up. Move ${stateDirectory} aside, or restore the config directory that set it up, then run setup again.`,
       }
     : { kind: 'tied', tied: TiedState.of(probed) };
 };

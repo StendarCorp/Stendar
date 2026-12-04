@@ -17,6 +17,7 @@ import {
 } from './credential-store.js';
 import { remoteTokenArgument } from './credential-writer.js';
 import type { NotPromise } from './execute.js';
+import type { LockRelease } from './process-lock.js';
 import type { RemoteTokenHolder } from './remote-token-report.js';
 import type { SystemHost } from './system-install.js';
 
@@ -427,6 +428,26 @@ const writtenOf = (line: string | undefined): CredentialStoreWrite | undefined =
 };
 
 const writerStopped = 'the credential writer for that account stopped without a readable answer';
+
+const lockReleaseOf = (line: string | undefined): LockRelease | undefined => {
+  const read = writerLine(line);
+  if (read.kind === 'no-readable-answer') return undefined;
+  const release = ownField(read.message, 'lockRelease');
+  const kind = ownField(release, 'kind');
+  if (kind === 'released') return { kind };
+  const detail = shortText(ownField(release, 'detail'));
+  return kind === 'failed' && detail !== undefined ? { kind, detail } : undefined;
+};
+
+const writerLockRelease = async (
+  nextLine: () => Promise<string | undefined>,
+): Promise<LockRelease> => {
+  for (let line = await nextLine(); line !== undefined; line = await nextLine()) {
+    const release = lockReleaseOf(line);
+    if (release !== undefined) return release;
+  }
+  return { kind: 'failed', detail: writerStopped };
+};
 const writerLineLimit = 4096;
 
 const lineReader = (stream: Readable): (() => Promise<string | undefined>) => {
@@ -497,8 +518,10 @@ export const accountCredentialStore = (
     },
     close: async () => {
       if (secretInput !== undefined && secretInput.writable) secretInput.end();
+      const released =
+        exited === undefined ? ({ kind: 'released' } as const) : await writerLockRelease(nextLine);
       await exited;
-      return { kind: 'released' };
+      return released;
     },
   };
 };
@@ -583,8 +606,10 @@ export const accountRemoteStore = (
     close: async () => {
       if (secretInput !== undefined && secretInput.writable) secretInput.end();
       if (requests !== undefined && requests.writable) requests.end();
+      const released =
+        exited === undefined ? ({ kind: 'released' } as const) : await writerLockRelease(nextLine);
       await exited;
-      return { kind: 'released' };
+      return released;
     },
   };
 };

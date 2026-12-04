@@ -38,6 +38,7 @@ export const damagedLocks: Readonly<Record<string, DamagedLock>> = {
     place: (lockPath) => {
       execFileSync('python3', ['-I', '-c', boundSocket, path.basename(lockPath)], {
         cwd: path.dirname(lockPath),
+        env: { PATH: process.env.PATH },
       });
     },
     detail: 'is a socket, not a regular file',

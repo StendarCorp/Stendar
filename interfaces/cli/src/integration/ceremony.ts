@@ -679,7 +679,7 @@ const stopUnenrolledDaemon = (
       runtime.stderr.write('The daemon that setup started could not be stopped.\n');
     }
     if (stopped.kind === 'start-lock-release-failed') {
-      runtime.stderr.write(`The ${stopped.detail}.\n`);
+      runtime.stderr.write(`The ${stopped.detail}\n`);
     }
   });
 

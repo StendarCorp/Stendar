@@ -47,7 +47,7 @@ import {
 import { reportResult } from './curated-support.js';
 import { probeSocket } from './daemon-launch.js';
 import { integrationExitCodes, type IntegrationRuntime } from './execute.js';
-import { hostFactsOf, isMissingFile, resolvedLocation } from './host-platform.js';
+import { errnoCodeOf, hostFactsOf, isMissingFile, resolvedLocation } from './host-platform.js';
 import {
   damagedLockRepair,
   HeldProcessLock,
@@ -57,6 +57,7 @@ import {
   type ProcessLockAttempt,
 } from './process-lock.js';
 import { readReleaseStamp, releaseBetaNumber, type ReleaseSource } from './release-stamp.js';
+import { setupReleaseRecordNames } from './state-tie.js';
 
 export const launcherNames = ['stendar', 'stendar-mcp-http', 'stendar-mcp-stdio'] as const;
 const releaseParts = [
@@ -120,9 +121,6 @@ const releaseLayout = (env: NodeJS.ProcessEnv): ReleaseLayout | undefined => {
 export const launcherTarget = (layout: ReleaseLayout, name: string): string =>
   path.join(layout.current, 'bin', name);
 
-const errorCode = (cause: unknown): unknown =>
-  cause instanceof Error && 'code' in cause ? cause.code : undefined;
-
 export const entryKind = (target: string): 'absent' | 'link' | 'other' => {
   try {
     return lstatSync(target).isSymbolicLink() ? 'link' : 'other';
@@ -181,7 +179,7 @@ export const isCompleteRelease = (root: string): boolean =>
     try {
       return statSync(path.join(root, part)).isFile();
     } catch (cause) {
-      if (isMissingFile(cause) || errorCode(cause) === 'ENOTDIR') return false;
+      if (isMissingFile(cause) || errnoCodeOf(cause) === 'ENOTDIR') return false;
       throw cause;
     }
   });
@@ -259,16 +257,41 @@ const socketOccupant = async (socketPath: string): Promise<DaemonOccupant | unde
     ? { reason: 'socket-in-use', path: socketPath }
     : undefined;
 
+export type RetakenStartLock =
+  | { readonly kind: 'held' }
+  | { readonly kind: 'occupied'; readonly occupant: DaemonOccupant };
+
+const untakenStartLock = (
+  attempt: Exclude<ProcessLockAttempt, { readonly kind: 'held' }>,
+  startLockPath: string,
+): DaemonOccupant =>
+  attempt.kind === 'busy'
+    ? { reason: 'daemon-starting' }
+    : {
+        reason: 'start-lock-unavailable',
+        path: startLockPath,
+        detail: attempt.detail,
+        entry: attempt.entry,
+      };
+
 export class ReleaseChange {
   readonly #lock: HeldProcessLock;
   readonly #layout: ReleaseLayout;
   readonly #made: ReadonlySet<string>;
+  readonly #stateDirectory: string;
+  readonly #retaken: HeldProcessLock[] = [];
   #open = true;
 
-  private constructor(lock: HeldProcessLock, layout: ReleaseLayout, made: ReadonlySet<string>) {
-    this.#lock = lock;
-    this.#layout = layout;
-    this.#made = made;
+  private constructor(input: {
+    readonly lock: HeldProcessLock;
+    readonly layout: ReleaseLayout;
+    readonly made: ReadonlySet<string>;
+    readonly stateDirectory: string;
+  }) {
+    this.#lock = input.lock;
+    this.#layout = input.layout;
+    this.#made = input.made;
+    this.#stateDirectory = input.stateDirectory;
   }
 
   static async whileDaemonQuiet<T>(
@@ -284,59 +307,66 @@ export class ReleaseChange {
     input.lock.requireFor(input.layout.lock);
     const { daemon } = input;
     const madeDirectories = absentDirectoryChain(daemon.stateDirectory);
-    const made = new Set(madeDirectories);
-    const changed = async (): Promise<ReleaseChangeOutcome<T>> => {
-      const change = new ReleaseChange(input.lock, input.layout, made);
-      try {
-        return { kind: 'changed', value: await work(change) };
-      } finally {
-        change.#open = false;
-      }
+    const startLockPath = composedDaemonStartLockPath(daemon.stateDirectory);
+    const warnUnreleased = (detail: string): void => {
+      input.warn(
+        `Stendar could not release the daemon start lock ${startLockPath} (${detail}). ${unreleasedLockAdvice(
+          {
+            refuses: input.advice.startLockRefuses,
+            holder: `stendar command on the state in ${daemon.stateDirectory}`,
+          },
+        )}`,
+      );
     };
     const removeMadeDirectories = (): void => {
       for (const directory of madeDirectories) removeEmptyDirectory(directory);
     };
     const startLock = await attemptComposedDaemonStartLock(daemon.stateDirectory);
-    const startLockPath = composedDaemonStartLockPath(daemon.stateDirectory);
-    if (startLock.kind === 'held') {
-      try {
-        const occupant = recordedOccupant(daemon) ?? (await socketOccupant(daemon.socketPath));
-        return occupant === undefined ? await changed() : { kind: 'occupied', occupant };
-      } finally {
-        const released = await startLock.lock.release();
-        if (released.kind === 'failed') {
-          input.warn(
-            `Stendar could not release the daemon start lock ${startLockPath} (${released.detail}). ${unreleasedLockAdvice(
-              {
-                refuses: input.advice.startLockRefuses,
-                holder: `stendar command on the state in ${daemon.stateDirectory}`,
-              },
-            )}`,
-          );
-        }
-        removeMadeDirectories();
-      }
+    if (
+      startLock.kind === 'busy' ||
+      (startLock.kind !== 'held' && existsSync(daemon.stateDirectory))
+    ) {
+      removeMadeDirectories();
+      return { kind: 'occupied', occupant: untakenStartLock(startLock, startLockPath) };
     }
+    const change = new ReleaseChange({
+      lock: input.lock,
+      layout: input.layout,
+      made: new Set(madeDirectories),
+      stateDirectory: daemon.stateDirectory,
+    });
     try {
-      if (startLock.kind === 'busy') {
-        return { kind: 'occupied', occupant: { reason: 'daemon-starting' } };
-      }
-      if (existsSync(daemon.stateDirectory)) {
-        return {
-          kind: 'occupied',
-          occupant: {
-            reason: 'start-lock-unavailable',
-            path: startLockPath,
-            detail: startLock.detail,
-            entry: startLock.entry,
-          },
-        };
-      }
-      const occupant = await socketOccupant(daemon.socketPath);
-      return occupant === undefined ? await changed() : { kind: 'occupied', occupant };
+      const occupant =
+        (startLock.kind === 'held' ? recordedOccupant(daemon) : undefined) ??
+        (await socketOccupant(daemon.socketPath));
+      if (occupant !== undefined) return { kind: 'occupied', occupant };
+      return { kind: 'changed', value: await work(change) };
     } finally {
+      change.#open = false;
+      for (const retaken of change.#retaken) {
+        const released = await retaken.release();
+        if (released.kind === 'failed') warnUnreleased(released.detail);
+      }
+      if (change.#retaken.length > 0) removeEmptyDirectory(daemon.stateDirectory);
+      if (startLock.kind === 'held') {
+        const released = await startLock.lock.release();
+        if (released.kind === 'failed') warnUnreleased(released.detail);
+      }
       removeMadeDirectories();
     }
+  }
+
+  async retakeStartLock(): Promise<RetakenStartLock> {
+    this.requireOpen();
+    const attempt = await attemptComposedDaemonStartLock(this.#stateDirectory);
+    if (attempt.kind !== 'held') {
+      return {
+        kind: 'occupied',
+        occupant: untakenStartLock(attempt, composedDaemonStartLockPath(this.#stateDirectory)),
+      };
+    }
+    this.#retaken.push(attempt.lock);
+    return { kind: 'held' };
   }
 
   madeHere(directory: string): boolean {
@@ -402,7 +432,7 @@ const retainedDirectoriesOf = (installation: LocatedInstallation): readonly stri
 ];
 
 const missingOnDisk = (cause: unknown): boolean =>
-  isMissingFile(cause) || errorCode(cause) === 'ENOTDIR';
+  isMissingFile(cause) || errnoCodeOf(cause) === 'ENOTDIR';
 
 const resolvedOnDisk = (directory: string): string => resolvedLocation(directory, missingOnDisk);
 
@@ -752,7 +782,7 @@ const recordProblem = (record: SetupReleaseRecord, kept: KeptData): string => {
 const recordDescribes = (
   record: Extract<SetupReleaseRecord, { readonly kind: 'recorded' }>,
   kept: KeptData,
-): boolean => path.resolve(record.stateDirectory) === path.resolve(kept.state);
+): boolean => setupReleaseRecordNames(record, kept.state);
 
 const keptDataRefusal = (kept: KeptData, check: KeptCheck): KeptRefusal | undefined => {
   const { version, beta, advice } = check;
@@ -965,7 +995,11 @@ export const occupiedMessage = (
   input: {
     readonly state: string;
     readonly again: string;
-    readonly nothing: 'changed nothing' | 'moved nothing' | 'removed nothing';
+    readonly nothing:
+      | 'changed nothing'
+      | 'moved nothing'
+      | 'removed nothing'
+      | 'moved the old data aside but changed no program file';
     readonly advice: OccupantAdvice;
   },
 ): string => {
@@ -1086,11 +1120,27 @@ const installUnderLock = async (
       advice: ownAccountAdvice,
       warn: warnOn(runtime),
     },
-    (change): SetAsideOutcome => {
+    async (change): Promise<SetAsideOutcome> => {
       const moving = freshStart
         ? plannedSetAside({ runtime, change, layout, source, installation })
         : { kind: 'present' as const, present: [] };
       if (moving.kind === 'refused') return moving;
+      const moved = moveAside(runtime, change, moving.present);
+      if (moving.present.some(({ directory }) => directory === 'state')) {
+        const retaken = await change.retakeStartLock();
+        if (retaken.kind === 'occupied') {
+          return {
+            kind: 'refused',
+            refusal: reportedOccupant(retaken.occupant),
+            message: occupiedMessage(retaken.occupant, {
+              state: installation.stateDirectory,
+              again: 'stendar install --set-aside-old-data',
+              nothing: 'moved the old data aside but changed no program file',
+              advice: ownAccountAdvice,
+            }),
+          };
+        }
+      }
       mkdirSync(layout.releases, { recursive: true, mode: 0o755 });
       placeRelease(change, source.root, target);
       replaceWithLink(change, layout.current, path.join('releases', version));
@@ -1098,7 +1148,7 @@ const installUnderLock = async (
       for (const name of launcherNames) {
         replaceWithLink(change, launcherLink(layout, name), launcherTarget(layout, name));
       }
-      return moveAside(runtime, change, moving.present);
+      return moved;
     },
   );
   if (changed.kind === 'occupied') {
@@ -1166,7 +1216,7 @@ const removeEmptyDirectory = (directory: string): void => {
   try {
     rmdirSync(directory);
   } catch (cause) {
-    if (isMissingFile(cause) || ['ENOTEMPTY', 'EEXIST'].includes(String(errorCode(cause)))) return;
+    if (isMissingFile(cause) || ['ENOTEMPTY', 'EEXIST'].includes(errnoCodeOf(cause) ?? '')) return;
     throw cause;
   }
 };

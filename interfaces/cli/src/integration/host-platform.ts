@@ -131,8 +131,12 @@ export const keepAliveSupport = async (input: {
   return mountTable === undefined ? { kind: 'unknown' } : supportFrom({ ...input, mountTable });
 };
 
-export const isMissingFile = (cause: unknown): boolean =>
-  cause instanceof Error && 'code' in cause && cause.code === 'ENOENT';
+export const errnoCodeOf = (cause: unknown): string | undefined =>
+  cause instanceof Error && 'code' in cause && typeof cause.code === 'string'
+    ? cause.code
+    : undefined;
+
+export const isMissingFile = (cause: unknown): boolean => errnoCodeOf(cause) === 'ENOENT';
 
 const readWslConfig = async (input: {
   readonly env: NodeJS.ProcessEnv;

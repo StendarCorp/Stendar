@@ -752,11 +752,10 @@ export const uninstallSystem = async (runtime: IntegrationRuntime): Promise<void
       return;
     }
     const removed = changed.value;
-    const unlockKey = unlockKeyOf(host.paths);
     const retained = {
       state: host.paths.stateDirectory,
       config: host.paths.configDirectory,
-      ...(unlockKey.presence() === 'absent' ? {} : { unlockKey: unlockKey.reportedPath }),
+      ...retainedUnlockKey(host.paths),
     };
     reportResult(runtime, integrationExitCodes.success, {
       kind: 'system-uninstalled',
@@ -818,6 +817,11 @@ const sealingHostOf = (host: SystemHost): SealingHost => ({
   encryptedCredentialDirectory: host.paths.encryptedCredentialDirectory,
   run: host.run,
 });
+
+const retainedUnlockKey = (paths: SystemPaths): { readonly unlockKey?: string } => {
+  const unlockKey = unlockKeyOf(paths);
+  return unlockKey.presence() === 'absent' ? {} : { unlockKey: unlockKey.reportedPath };
+};
 
 export const unlockKeyOf = (paths: SystemPaths): UnlockKeyPath =>
   UnlockKeyPath.of(paths.encryptedCredentialDirectory);

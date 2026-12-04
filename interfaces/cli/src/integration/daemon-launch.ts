@@ -52,6 +52,7 @@ import {
   daemonStartLockRefuses,
 } from './child-env.js';
 import {
+  errnoCodeOf,
   hostFactsOf,
   windowsMountRefusal,
   type HostFacts,
@@ -59,12 +60,7 @@ import {
 } from './host-platform.js';
 import { installationPathsDetail } from './endpoints.js';
 import { isValidHumanId } from './enrolled-human.js';
-import {
-  errnoCodeOf,
-  lockFailureDetail,
-  unreleasedLockAdvice,
-  type LockRelease,
-} from './process-lock.js';
+import { lockFailureDetail, unreleasedLockAdvice, type LockRelease } from './process-lock.js';
 import type { UnlockPassphraseRead } from './unlock-passphrase.js';
 
 const readyTimeoutMs = 90_000;

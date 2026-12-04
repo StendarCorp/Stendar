@@ -88,11 +88,30 @@ describe('the credential writer that runs as the agent account', () => {
         directorySync: { kind: 'synced' },
       });
     } finally {
-      await store.close();
+      expect(await store.close()).toEqual({ kind: 'released' });
     }
 
     expect(readFileSync(target.path, 'utf8')).toBe(`${secret}\n`);
     expect(statSync(target.path).mode & 0o777).toBe(0o600);
+  }, 60_000);
+
+  it('reports the lock release that failed in the writer, so the command can warn that the lock file may remain', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'stendar-agent-home-'));
+    roots.push(home);
+    const target = targetIn(home);
+    const directory = join(home, '.config', 'stendar', 'agent-credentials');
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const lock = join(directory, '.claude-code.credential.lock');
+    const store = accountCredentialStore(target, writerUnderTest);
+
+    expect(await store.open()).toMatchObject({ kind: 'ready' });
+    rmSync(lock);
+    mkdirSync(lock);
+
+    expect(await store.close()).toEqual({
+      kind: 'failed',
+      detail: 'is a directory, not a regular file',
+    });
   }, 60_000);
 
   it('refuses a path that is not under its own home', async () => {

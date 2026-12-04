@@ -70,6 +70,12 @@ const probeSource = [
   'export const reportedKey = (directory: string): { readonly path: string } => ({',
   '  path: UnlockKeyPath.of(directory).reportedPath,',
   '});',
+  'export const retainedUnlockKey = (directory: string): void => {',
+  '  const removing = (): void => {',
+  '    rmSync(UnlockKeyPath.of(directory).reportedPath, { force: true });',
+  '  };',
+  '  removing();',
+  '};',
   '',
 ].join('\n');
 
@@ -82,7 +88,7 @@ const credentialName = 'unlockKeyCredential';
 const credentialLiteral = 'stendar.unlock-key';
 const pathAccessor = 'reportedPath';
 const credentialReaders = new Set(['systemUnit']);
-const pathReaders = new Set(['unclaimedUnlockKey', 'uninstallSystem']);
+const pathReaders = new Set(['unclaimedUnlockKey', 'retainedUnlockKey']);
 
 const describedAt = (sourceFile: ts.SourceFile, node: ts.Node): string => {
   const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
@@ -99,7 +105,10 @@ const declaredName = (node: ts.Node): string | undefined => {
 };
 
 const declaringName = (ancestors: readonly ts.Node[]): string | undefined =>
-  ancestors.map(declaredName).find((name) => name !== undefined);
+  [...ancestors]
+    .reverse()
+    .map(declaredName)
+    .find((name) => name !== undefined);
 
 const namesTheCredential = (node: ts.Node): boolean => {
   if (ts.isPropertyAccessExpression(node)) return node.name.text === credentialName;
@@ -178,7 +187,7 @@ describe('the sealed unlock key path', () => {
     expect(codesOf(keyErrors[probed])).toStrictEqual([code]);
   });
 
-  it('is reported when source outside its keeper reads the path, names the sealed credential or writes its file name, wherever the read hides, and not inside a named refusal builder', () => {
+  it('is reported when source outside its keeper reads the path, names the sealed credential or writes its file name, wherever the read hides, unless the innermost declaration around it is a named message builder', () => {
     expect(probeFindings).toEqual([
       'src/integration/unlock-key-probe.ts:8: UnlockKeyPath.of(directory).reportedPath',
       'src/integration/unlock-key-probe.ts:12: UnlockKeyPath.of(directory).reportedPath',
@@ -190,6 +199,7 @@ describe('the sealed unlock key path', () => {
       'src/integration/unlock-key-probe.ts:24: unlockKeyCredential',
       'src/integration/unlock-key-probe.ts:28: UnlockKeyPath.of(directory).reportedPath',
       'src/integration/unlock-key-probe.ts:30: UnlockKeyPath.of(directory).reportedPath',
+      'src/integration/unlock-key-probe.ts:34: UnlockKeyPath.of(directory).reportedPath',
     ]);
   });
 
