@@ -27,6 +27,7 @@ import {
   daemonLogLockRetryMilliseconds,
 } from '@stendar/client-protocol/installation';
 import { disclosureDiagnosticsLockPath } from '@stendar/control/lifecycle';
+import { StateFileShortWrite } from '@stendar/control/resources/state-file';
 import { createDaemonLogger } from '../../src/composition/daemon.js';
 import { logDaemonFailure } from '../../src/composition/executable-entry.js';
 import { executableEntry, packageRoot } from './composition-harness.js';
@@ -678,7 +679,7 @@ describe('daemon failure line', () => {
     });
   });
 
-  it('records Node system, Node and SQLite error codes of a daemon failure and leaves out any other code', () => {
+  it('records the system, resolver, Node, SQLite and producer error codes of a daemon failure and leaves out any other code', () => {
     const installed = installation();
     const logger = daemonLogger(installed);
     const coded = (code: string, cause?: Error): Error =>
@@ -691,10 +692,19 @@ describe('daemon failure line', () => {
       coded(
         'ECONNRESET',
         coded(
-          'SQLITE_CANTOPEN',
+          'ENOTFOUND',
           coded(
-            'ERR_MODULE_NOT_FOUND',
-            coded('ERR_UNLISTED_STARTUP_CODE', coded('QWERTYUIOPASDFGHJKLZXCVBNM')),
+            'EAI_AGAIN',
+            coded(
+              'SQLITE_IOERR_WRITE',
+              coded(
+                'ERR_MODULE_NOT_FOUND',
+                coded(
+                  'ERR_UNLISTED_STARTUP_CODE',
+                  coded('QWERTYUIOPASDFGHJKLZXCVBNM', new StateFileShortWrite(32, 64)),
+                ),
+              ),
+            ),
           ),
         ),
       ),
@@ -705,10 +715,13 @@ describe('daemon failure line', () => {
       context: {
         errors: [
           { error: 'Error', code: 'ECONNRESET' },
-          { error: 'Error', code: 'SQLITE_CANTOPEN' },
+          { error: 'Error', code: 'ENOTFOUND' },
+          { error: 'Error', code: 'EAI_AGAIN' },
+          { error: 'Error', code: 'SQLITE_IOERR_WRITE' },
           { error: 'Error', code: 'ERR_MODULE_NOT_FOUND' },
           { error: 'Error' },
           { error: 'Error' },
+          { error: 'StateFileShortWrite', code: 'ESHORTWRITE' },
         ],
       },
     });
