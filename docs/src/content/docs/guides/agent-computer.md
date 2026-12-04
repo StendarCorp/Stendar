@@ -177,7 +177,7 @@ The command asks for the login passphrase and prints an `mcpServers` entry. The 
 3. Add `--credential` and `grok-bot` as separate arguments.
 4. Choose **Add plugin**.
 
-[Grok Bot connector setup](https://docs.grok.com/grok-bot/computer-and-apps#connect-an-app) describes both connector types. On Grok Bot's computer, the installed `stendar-mcp-stdio` starts and lists its nine tools, which [Use the eight tools](/guides/mcp/#use-the-eight-tools) describes.
+[Grok Bot connector setup](https://docs.grok.com/grok-bot/computer-and-apps#connect-an-app) describes both connector types. On Grok Bot's computer, the installed `stendar-mcp-stdio` starts and lists its nine tools. [Use the eight tools](/guides/mcp/#use-the-eight-tools) describes the eight that the agent calls and the one that only the approval card calls.
 
 Grok Bot's client could not show an approval card even with the card scope. A test server on its computer found that the client declares form elicitation and MCP Apps, declines the server's form at once, and returns an MCP App page as plain text.
 

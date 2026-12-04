@@ -25,8 +25,6 @@ An AI client is the program you work in, such as Claude Code, Codex CLI, Cursor,
 
 `stendar mcp setup <client>` gives the client an agent credential. The credential is a secret in an owner-only file on your computer. The daemon ties it to the agent and to the scopes the agent holds, such as planning and proposing orders. The client's configuration names the credential and never holds the secret. The agent never needs your exchange key or either passphrase. [Connect an AI client](/guides/mcp/) covers each client.
 
-<span id="the-mcp-server-and-its-eight-tools"></span>
-
 ### The MCP server and its tools
 
 The AI client starts `stendar-mcp-stdio`, Stendar's server for the Model Context Protocol, or MCP. The server reads the agent credential and passes the agent's tool calls to the daemon. It registers nine tools. Every agent gets the same eight:

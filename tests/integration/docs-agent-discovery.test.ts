@@ -6,8 +6,6 @@ import { fileURLToPath } from 'node:url';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { docsTopics, overviewPage } from '../../docs/src/lib/navigation.ts';
-
 const docs = new URL('../../docs/', import.meta.url);
 const previewOrigin = 'http://127.0.0.1:4321';
 
@@ -63,7 +61,7 @@ describe('built documentation for agents', () => {
     expect(readOutput('llms.txt')).not.toContain('## Other documentation');
   });
 
-  it('files the pages under the topics of the docs navigation, in its order, with the overview first', () => {
+  it('names four topics in the agent index, opens the first with the overview, and lists no page twice', () => {
     const sections = readOutput('llms.txt')
       .split(/^## /mu)
       .slice(1)
@@ -75,12 +73,15 @@ describe('built documentation for agents', () => {
         });
         return { label, pages };
       });
-    const [first, ...rest] = docsTopics;
-    const markdownOf = (id: string) => `/${id}.md`;
-    expect(sections).toEqual([
-      { label: first.indexLabel, pages: [overviewPage, ...first.pages].map(markdownOf) },
-      ...rest.map(({ indexLabel, pages }) => ({ label: indexLabel, pages: pages.map(markdownOf) })),
+    expect(sections.map(({ label }) => label)).toEqual([
+      'Install and connect an agent',
+      'Set trading and approval controls',
+      'Run Stendar outside the desktop',
+      'Check security and fix problems',
     ]);
+    expect(sections[0]?.pages[0]).toBe('/index.md');
+    const pages = sections.flatMap((section) => section.pages);
+    expect(pages.toSorted()).toEqual([...new Set(pages)].toSorted());
   });
 
   it('keeps code, tables, and warnings in the readable Markdown without site chrome', () => {

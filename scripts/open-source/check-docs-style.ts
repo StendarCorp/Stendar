@@ -88,6 +88,8 @@ function headingViolation({ file, line, text }: Heading): StyleViolation[] {
 const isUserDoc = (file: string): boolean =>
   file.startsWith(userDocsPrefix) || rootUserDocs.has(file);
 
+const isPackageReadme = (file: string): boolean => file.endsWith('/README.md');
+
 interface Paragraph {
   readonly file: string;
   readonly line: number;
@@ -127,12 +129,12 @@ function aiAgentViolations({
 
 export function checkDocsStyle({ file, source }: DocsSource): StyleViolation[] {
   const lines = sourceLines(source);
-  const isDocsPage = file.startsWith(userDocsPrefix);
+  const namesAgents = isUserDoc(file) || isPackageReadme(file);
   return markdownProse(source).flatMap((block) => {
     const text = proseText(block.segments);
     const quoted = block.kind !== 'title' && quotedBlockStart.test(lines[block.line - 1] ?? '');
     const wording =
-      isDocsPage && !quoted ? aiAgentViolations({ file, line: block.line, text }) : [];
+      namesAgents && !quoted ? aiAgentViolations({ file, line: block.line, text }) : [];
     if (block.kind !== 'paragraph')
       return [...headingViolation({ file, line: block.line, text }), ...wording];
     if (!isUserDoc(file)) return wording;

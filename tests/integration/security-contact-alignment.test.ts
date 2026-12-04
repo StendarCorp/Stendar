@@ -1,10 +1,11 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
 import { isMapping, parseYaml } from '../../scripts/security/yaml-config.ts';
 import { matching } from '../matchers.js';
+import { docsPages, readDocsPage } from './docs-pages.ts';
 
 const REPO_ROOT = resolve(process.cwd());
 const PRIVATE_REPORT_URL = 'https://github.com/StendarCorp/Stendar/security/advisories/new';
@@ -12,17 +13,8 @@ const SECURITY_EMAIL = 'security@stendar.com';
 const SUPPORT_EMAIL = 'support@stendar.com';
 const QUESTIONS_URL = 'https://github.com/StendarCorp/Stendar/discussions/categories/q-a';
 
-const DOCS_PAGES = 'docs/src/content/docs';
-
 function readRepoFile(relativePath: string): string {
   return readFileSync(resolve(REPO_ROOT, relativePath), 'utf8');
-}
-
-function docsPages(): Array<{ readonly file: string; readonly text: string }> {
-  return readdirSync(resolve(REPO_ROOT, DOCS_PAGES), { recursive: true, encoding: 'utf8' })
-    .filter((file) => file.endsWith('.md'))
-    .map((file) => `${DOCS_PAGES}/${file.replaceAll('\\', '/')}`)
-    .map((file) => ({ file, text: readRepoFile(file) }));
 }
 
 function chooserLink(name: string): unknown {
@@ -48,7 +40,7 @@ describe('integration: contact alignment', () => {
     expect(readRepoFile('.github/ISSUE_TEMPLATE/config.yml')).toContain(
       'blank_issues_enabled: false',
     );
-    expect(readRepoFile(`${DOCS_PAGES}/guides/security.md`)).toContain(
+    expect(readDocsPage('guides/security.md')).toContain(
       `[Open a private vulnerability report on GitHub](${PRIVATE_REPORT_URL}) or email [${SECURITY_EMAIL}](mailto:${SECURITY_EMAIL})`,
     );
     expect(chooserLink('Report a security vulnerability')).toEqual({
@@ -63,7 +55,7 @@ describe('integration: contact alignment', () => {
     expect(readRepoFile('README.md')).toContain(`or email ${SUPPORT_EMAIL}. To report a bug`);
     expect(readRepoFile('CONTRIBUTING.md')).toContain(QUESTIONS_URL);
     expect(readRepoFile('CONTRIBUTING.md')).toContain(`by email to ${SUPPORT_EMAIL}`);
-    expect(readRepoFile(`${DOCS_PAGES}/guides/troubleshooting.md`)).toContain(
+    expect(readDocsPage('guides/troubleshooting.md')).toContain(
       `Ask in [GitHub Discussions Q&A](${QUESTIONS_URL}) or email [${SUPPORT_EMAIL}](mailto:${SUPPORT_EMAIL})`,
     );
     expect(chooserLink('Ask a question')).toEqual({

@@ -26,7 +26,7 @@ In a [standard install](/getting-started/installation/#what-the-install-writes),
 Stendar protects you in these ways:
 
 - Commands read the login passphrase and the unlock passphrase at a terminal. A command refuses either one from a pipe or a descriptor unless it carries `--automation`, which is for scripts you write and run yourself.
-- When an AI client sets an environment variable that Stendar knows, Stendar writes a notice line or asks for a typed confirmation before it reads either passphrase, and it refuses input typed ahead of those prompts. [When an AI client started the command](/guides/cli/#when-an-ai-client-started-the-command) lists the variables and the rules.
+- When an AI client sets an environment variable that Stendar knows, Stendar writes a notice line or asks for a typed confirmation before it reads either passphrase, and it discards input typed ahead of those prompts. [When an AI client started the command](/guides/cli/#when-an-ai-client-started-the-command) lists the variables and the rules.
 - Only `stendar setup` enrolls you, and `stendar daemon start` refuses an installation that setup has not enrolled.
 - Stendar refuses a Coinbase key that can transfer funds unless you pass `--accept-withdrawal-risk`.
 - You choose every standing-authorization limit, and the permission interrupt reminds you that any agent with a shell on this OS account can use the grant. The limits bound an agent that uses Stendar's commands, not one that rewrites `product.sqlite`.

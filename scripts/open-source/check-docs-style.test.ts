@@ -117,7 +117,7 @@ describe('docs style: front matter titles use sentence case', () => {
   });
 });
 
-describe('docs style: docs pages call the model an agent, not an AI agent', () => {
+describe('docs style: user documentation calls the model an agent, not an AI agent', () => {
   const page = 'docs/src/content/docs/guides/a.md';
   const violationsIn = (file: string, source: string) =>
     checkDocsStyle({ file, source }).map(({ line, message }) => ({ line, message }));
@@ -184,8 +184,16 @@ describe('docs style: docs pages call the model an agent, not an AI agent', () =
     ).toEqual([]);
   });
 
-  it('leaves files outside the docs pages to their own wording', () => {
-    expect(violationsIn('README.md', 'Never give a key to an AI agent.\n')).toEqual([]);
+  it('refuses "AI agent" in the root user documents and in a package README', () => {
+    for (const file of ['README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'interfaces/cli/README.md'])
+      expect(violationsIn(file, 'Never give a key to an AI agent.\n'), file).toEqual([
+        { line: 1, message: matching.stringContaining('says "AI agent"') },
+      ]);
+  });
+
+  it('leaves the engineering policy and other contributor files to their own wording', () => {
+    for (const file of ['AGENTS.md', 'formal/notes.md'])
+      expect(violationsIn(file, 'The maintainers work with AI agents.\n'), file).toEqual([]);
   });
 });
 

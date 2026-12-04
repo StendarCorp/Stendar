@@ -369,7 +369,7 @@ Stderr says to run the command again only when a second run cannot make the chan
 - `stendar audit export` writes another export file and changes no authority.
 - `stendar recovery-codes replace` replaces the set again, so you end with a set you have seen.
 - `stendar recovery-codes invalidate` leaves the set invalid.
-- `stendar emergency self-stop` asks only for the same setting.
+- `stendar emergency self-stop` enables or disables self-stop for the same principal again, so the setting ends as you asked.
 - `stendar recover` with the same recovery code cannot recover twice, because the first recovery used up the code.
 - `stendar setup` answers `Already initialized` and enrolls no second human when the enrollment completed.
 

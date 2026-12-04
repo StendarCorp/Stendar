@@ -2,7 +2,7 @@
 
 # Stendar
 
-Stendar is a local control plane for AI agents that trade. It holds your exchange key on your machine. When an agent proposes an order through the Model Context Protocol, or MCP, Stendar applies your policy and limits. It asks for approval when required, sends eligible orders to the exchange, and keeps an audit log on your machine.
+Stendar is a local control plane for agents that trade. It holds your exchange key on your machine. When an agent proposes an order through the Model Context Protocol, or MCP, Stendar applies your policy and limits. It asks for approval when required, sends eligible orders to the exchange, and keeps an audit log on your machine.
 
 > **Warning.** If you enable live trading, Stendar can place real orders using your funds. A filled order is final. Read [Risks](#risks) before you connect an account. Nothing in Stendar is financial, investment, legal, or tax advice.
 
@@ -166,7 +166,7 @@ Stendar gives you controls and information. It does not make any order a good on
 - **Software.** The beta is early software and has defects. Policies, limits, approvals, and emergency stops can fail or be set wrong. You choose the policies and limits for your installation.
 - **Coinbase.** Coinbase can be slow, reject or delay orders, change its rules, go down, or return wrong data. Stendar does not control Coinbase.
 - **Your machine.** You secure your device, your OS account, your backups, and your network. Malware on your machine can act as you.
-- **Law and tax.** Rules for digital assets, automated trading, and AI agents differ between countries and change. You are responsible for your own compliance and taxes.
+- **Law and tax.** Rules for digital assets, automated trading, and software agents differ between countries and change. You are responsible for your own compliance and taxes.
 
 Past results, plans, and limits do not predict future results. Stendar makes no promise of profit, loss avoidance, execution quality, data accuracy, or uptime.
 

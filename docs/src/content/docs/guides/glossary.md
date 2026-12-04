@@ -23,7 +23,7 @@ The program you work in that runs an agent, such as Claude Code, Codex CLI, Curs
 
 ## Approval route
 
-The rule that assigns a proposal or a request to the human who decides it. Setup can create a global route to you, and `stendar routes set global --primary self` creates one later. Without a route, a proposal waits with `approval_destination_unavailable`. The route names who decides, not where. See [Financial controls](/guides/financial-controls/).
+The rule that assigns a proposal or a request to the human who decides it. Setup can create a global route to you, and `stendar routes set global --primary self` creates one later. Without a route, a proposal waits with `approval_destination_unavailable`. The route names who decides, not where. One doctor cause keeps the word for a different check: `no_off_host_approval_route` means that no place to decide exists away from the terminal, as [Troubleshooting](/guides/troubleshooting/#approval-route) explains. See [Financial controls](/guides/financial-controls/).
 
 ## Audit log
 
@@ -91,7 +91,7 @@ The secret that proves you are the human who decides. Commands that read your ac
 
 ## MCP
 
-The Model Context Protocol, which AI clients use to call tools. Stendar's MCP server, `stendar-mcp-stdio`, gives the agent eight tools and has a ninth that the approval card calls. See [Connect an AI client](/guides/mcp/).
+The Model Context Protocol, which AI clients use to call tools. Stendar's MCP server, `stendar-mcp-stdio`, registers nine tools: eight that the agent calls and one that only the approval card calls. See [Connect an AI client](/guides/mcp/).
 
 ## Notional
 
