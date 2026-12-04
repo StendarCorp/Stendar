@@ -91,6 +91,8 @@ import {
 import {
   makeMessagingOperationComposition,
   makeRelayOperationRegistry,
+  messagingStatusScopeSources,
+  type StatusReaders,
 } from '@stendar/control/authority/messaging/operations';
 import { makeMessagingChannelPrograms } from '@stendar/control/coordination/messaging-channel';
 import { makePairedPhonePrograms } from '@stendar/control/coordination/paired-phone';
@@ -107,6 +109,8 @@ import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/asse
 import {
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
   CREDENTIAL_PERSISTENCE_DEFINITIONS,
+  credentialId,
+  principalId,
 } from '@stendar/control/identity/credentials/assembly';
 import { ENROLLMENT_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/enrollment/assembly';
 import { RECOVERY_CODE_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/recovery/assembly';
@@ -1485,6 +1489,7 @@ export const productionDaemon = (
       authorityScopeSources: [
         ...EXCHANGE_LIFECYCLE_SCOPE_SOURCES,
         ...CONNECTION_LIFECYCLE_SCOPE_SOURCES,
+        ...messagingStatusScopeSources,
       ],
     });
     publishObservation.current = (observation) =>
@@ -1567,7 +1572,30 @@ export const productionDaemon = (
       sessions: sessionsForAuthority.sessions,
       runtimeInstanceId: String(activated.admissionEpoch.instanceId),
     });
-    const messagingComposition = makeMessagingOperationComposition(messagingPrograms);
+    const statusReaders: StatusReaders = {
+      decidingHumanOf: async (principal) => {
+        const listed = await Effect.runPromise(
+          resource.read((context) =>
+            Effect.sync(() =>
+              sessionsForAuthority.credentials.listPrincipals(context, {
+                kind: 'principal',
+                principalId: principalId(principal.principalId),
+                credentialId: credentialId(principal.credentialId),
+              }),
+            ),
+          ),
+        );
+        const decided = listed.principals.find((entry) => entry.id === principal.principalId);
+        if (decided === undefined) {
+          throw new Error('a verified credential has no principal record');
+        }
+        return humanId(decided.decidingHumanId);
+      },
+    };
+    const messagingComposition = makeMessagingOperationComposition(
+      messagingPrograms,
+      statusReaders,
+    );
     const pairedPhonePrograms = makePairedPhonePrograms({
       resource,
       access,
@@ -1586,7 +1614,7 @@ export const productionDaemon = (
         Effect.runForkWith(relayContext)(Effect.logWarning(message));
       },
     });
-    const relayRegistry = makeRelayOperationRegistry(relayLinks);
+    const relayRegistry = makeRelayOperationRegistry(relayLinks, statusReaders);
     const phonePush = makePhonePush({
       programs: pairedPhonePrograms,
       transport: messagingTransport,

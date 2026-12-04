@@ -137,6 +137,7 @@ export const MESSAGING_CHANNEL_CREDENTIAL_REPLACE_OPERATION =
   'messaging.channel.credential.replace' as const;
 export const MESSAGING_CHANNEL_DISCONNECT_OPERATION = 'messaging.channel.disconnect' as const;
 export const MESSAGING_CHANNELS_READ_OPERATION = 'messaging.channels.read' as const;
+export const MESSAGING_READ_SCOPE = 'messaging:read' as const;
 export const RELAY_ENABLE_OPERATION = 'relay.enable' as const;
 export const RELAY_DISABLE_OPERATION = 'relay.disable' as const;
 export const RELAY_STATUS_READ_OPERATION = 'relay.status.read' as const;

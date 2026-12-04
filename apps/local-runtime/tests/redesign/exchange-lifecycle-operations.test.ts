@@ -143,13 +143,13 @@ const MESSAGING_HUMAN_ONLY_OPERATION_IDS = [
   'messaging.channel.disconnect',
   'messaging.channel.decision-settings.change',
   'messaging.channel.decision-settings.reduce',
-  'messaging.channels.read',
 ];
+
+const STATUS_READ_OPERATION_IDS = ['messaging.channels.read', 'relay.status.read'];
 
 const RELAY_HUMAN_ONLY_OPERATION_IDS = [
   'relay.enable',
   'relay.disable',
-  'relay.status.read',
   'relay.pairing.start',
   'relay.pairing.read',
   'relay.pairing.cancel',
@@ -349,6 +349,7 @@ describe('exchange lifecycle operations', () => {
         ),
         ...MESSAGING_HUMAN_ONLY_OPERATION_IDS,
         ...RELAY_HUMAN_ONLY_OPERATION_IDS,
+        ...STATUS_READ_OPERATION_IDS,
         ...DOCTOR_HUMAN_OPERATION_IDS,
         ...M4_OPERATION_IDS,
         ...M5_OPERATION_IDS,
@@ -381,6 +382,62 @@ describe('exchange lifecycle operations', () => {
     await expect(
       client.describe(OperationIdSchema.parse('authority.emergency.list')),
     ).resolves.toMatchObject({ kind: 'operation-described' });
+  }, 120_000);
+
+  it('lets an agent holding messaging:read query relay and channel status, and nothing that changes them', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...ordinary,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'status-reader', ['messaging:read']);
+    const client = agentClient(daemon, agent.credentialSecret);
+    const discovered = (await client.capabilities()).operations.map(
+      (operation) => operation.operationId,
+    );
+
+    expect(
+      sorted(
+        discovered.filter(
+          (operationId) =>
+            MESSAGING_HUMAN_ONLY_OPERATION_IDS.includes(operationId) ||
+            RELAY_HUMAN_ONLY_OPERATION_IDS.includes(operationId) ||
+            STATUS_READ_OPERATION_IDS.includes(operationId),
+        ),
+      ),
+    ).toStrictEqual(sorted(STATUS_READ_OPERATION_IDS));
+    await expect(
+      queryAs(client, 'relay.status.read', 'relay.status.read', {}, 'query-relay-status'),
+    ).resolves.toMatchObject({
+      kind: 'normalized-result',
+      output: { kind: 'status', relay: { state: 'disabled' }, phones: [] },
+    });
+    await expect(
+      queryAs(client, 'messaging.channels.read', 'messaging.channels.read', {}, 'query-channels'),
+    ).resolves.toMatchObject({
+      kind: 'normalized-result',
+      output: { kind: 'channels', channels: [] },
+    });
+    await expect(
+      invokeSecret(daemon, agent.credentialSecret, 'relay.disable', {}),
+    ).resolves.toStrictEqual({ kind: 'operation-unavailable' });
+  }, 120_000);
+
+  it('refuses relay and channel status to an agent without messaging:read', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...ordinary,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'status-unscoped', M3_AGENT_SCOPES);
+    const client = agentClient(daemon, agent.credentialSecret);
+
+    await expect(
+      queryAs(client, 'relay.status.read', 'relay.status.read', {}, 'query-relay-unscoped'),
+    ).resolves.toMatchObject({ kind: 'invocation-rejected', code: 'MISSING_SCOPE' });
+    await expect(
+      queryAs(client, 'messaging.channels.read', 'messaging.channels.read', {}, 'query-unscoped'),
+    ).resolves.toMatchObject({ kind: 'invocation-rejected', code: 'MISSING_SCOPE' });
   }, 120_000);
 
   it("approves a proposal from the card in the agent's app, under the optional card cap", async () => {
