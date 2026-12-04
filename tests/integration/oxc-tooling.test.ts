@@ -909,7 +909,7 @@ describe('integration: CLI test refusal texts through root lint', () => {
     expect(result.output).toContain('no-restricted-imports');
   });
 
-  it('bans every refusal text the CLI source exports, so a new one cannot become an expected value unseen', () => {
+  it('bans every exported CLI source constant named as a refusal text: a Message that is not a function, or anything ending in Refusals or RefusalText', () => {
     const sourceRoot = resolve(REPO_ROOT, 'interfaces/cli/src');
     const sourceFiles = readdirSync(sourceRoot, { recursive: true, encoding: 'utf8' })
       .filter((file) => file.endsWith('.ts'))
