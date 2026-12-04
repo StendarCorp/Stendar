@@ -680,22 +680,39 @@ describe('curated proposals commands', () => {
     expect(world.calls).toHaveLength(2);
   });
 
-  it('decide stops at its page cap when every page carries another next cursor, and begins no challenge', async () => {
+  it('decide reports the proposal as not in the pages it read, with the cursor to continue from, when every page carries another next cursor', async () => {
     const world = decisionWorld((_cursor, listCall) =>
       listCall > 40 ? listed([otherActionId], null) : listed([otherActionId], `cursor.${listCall}`),
     );
 
     const result = await run(['proposals', 'decide', actionId, '--approve'], world.client);
 
-    expect(result.exitCode).toBe(3);
+    expect(result.exitCode).toBe(2);
     expect(JSON.parse(result.stdout)).toEqual(
-      failureEnvelope({
-        kind: 'command-failed',
-        code: 'MALFORMED_RESPONSE',
-      }),
+      failureEnvelope({ kind: 'not_in_first_pages', actionId, pages: 10, cursor: 'cursor.10' }),
     );
     expect(world.calls).toHaveLength(10);
     expect(world.proofs).toEqual([]);
+  });
+
+  it('decide reads the assignment list from the page the given cursor names', async () => {
+    const world = decisionWorld({
+      first: listed([otherActionId], 'cursor.page-2'),
+      'cursor.10': listed([actionId], null),
+    });
+
+    const result = await run(
+      ['proposals', 'decide', actionId, '--reject', '--cursor', 'cursor.10'],
+      world.client,
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(
+      world.calls
+        .filter((call) => call.operationId === 'authority.proposal-assignments.list')
+        .map((call) => call.input),
+    ).toEqual([{ limit: 100, cursor: 'cursor.10' }]);
+    expect(decideInput(world)).toMatchObject({ actionId, outcome: 'rejected' });
   });
 
   it('decide treats listed decision material that cannot form a challenge as malformed and never begins one', async () => {
@@ -1353,23 +1370,44 @@ describe('curated proposals commands', () => {
     });
   });
 
-  it('review skips a proposal whose begin says its material changed, and decides the next one', async () => {
+  it('review stops and says the daemon holds every challenge it has room for, and decides nothing more', async () => {
+    const world = reviewWorld([...reviewIds].reverse(), {
+      [reviewIds[1]]: { begin: { kind: 'challenge_capacity' } },
+    });
+
+    const result = await run(['proposals', 'review'], world.client, { answer: 'yes' });
+
+    expect(result.exitCode).toBe(2);
+    expect(world.calls.map((call) => call.actionId)).not.toContain(reviewIds[2]);
+    expect(result.stderr).toContain(
+      'Stopped after deciding 1 of 3 proposals. Nothing more was decided. The daemon is holding every decision challenge it has room for, across everyone who decides here, so it began none for the next proposal. They expire within 2 minutes. Run stendar proposals review again to decide the rest.\n',
+    );
+    expect(JSON.parse(result.stdout)).toHaveProperty('result', {
+      kind: 'reviewed',
+      decided: [{ actionId: reviewIds[0], outcome: 'approved_once' }],
+      skipped: [],
+      stopped: 'challenge_capacity',
+      more: false,
+    });
+  });
+
+  it('review stops when a begin reports changed material although the proposal it read again had not changed', async () => {
     const world = reviewWorld([...reviewIds].reverse(), {
       [reviewIds[1]]: { begin: { kind: 'material_changed' } },
     });
 
     const result = await run(['proposals', 'review'], world.client, { answer: 'yes' });
 
-    expect(result.exitCode).toBe(0);
+    expect(result.exitCode).toBe(2);
     expect(result.stderr).toContain(
-      `Skipped ${reviewIds[1]}: it changed or ended after its terms were shown. Nothing was decided.\n`,
+      'Check that stendar and the daemon are the same version, then run stendar proposals review again.',
     );
     expect(JSON.parse(result.stdout)).toMatchObject({
-      decided: [
-        { actionId: reviewIds[0], outcome: 'approved_once' },
-        { actionId: reviewIds[2], outcome: 'approved_once' },
-      ],
-      skipped: [{ actionId: reviewIds[1], reason: 'changed' }],
+      result: {
+        decided: [{ actionId: reviewIds[0], outcome: 'approved_once' }],
+        skipped: [],
+        stopped: 'material_disagreement',
+      },
     });
   });
 

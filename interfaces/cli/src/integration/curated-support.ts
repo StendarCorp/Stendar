@@ -350,6 +350,51 @@ export type CursorWalk =
   | { readonly kind: 'refused'; readonly result: unknown }
   | { readonly kind: 'malformed' };
 
+export type CursorFind =
+  | { readonly kind: 'found'; readonly entry: RecordValue }
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'unfinished'; readonly cursor: string }
+  | { readonly kind: 'refused'; readonly result: unknown }
+  | { readonly kind: 'malformed' };
+
+export const CURSOR_PAGE_LIMIT = maximumCursorPages;
+
+export const findInCursorPages = (
+  connection: CuratedConnection,
+  input: {
+    readonly operationId: string;
+    readonly limit: number;
+    readonly entries: (listed: RecordValue) => unknown;
+    readonly matches: (entry: RecordValue) => boolean;
+    readonly cursor?: string;
+  },
+): Effect.Effect<CursorFind, unknown> =>
+  Effect.gen(function* () {
+    const requestedCursors = new Set<string>(input.cursor === undefined ? [] : [input.cursor]);
+    let cursor = input.cursor;
+    for (let page = 0; page < maximumCursorPages; page += 1) {
+      const read = yield* changeState(connection, succeededOrReported, input.operationId, {
+        limit: input.limit,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+      const listed = record(read);
+      if (listed === undefined || containsSecretField(read)) return { kind: 'malformed' };
+      if (listed.kind !== 'listed') return { kind: 'refused', result: read };
+      const entries = input.entries(listed);
+      if (!Array.isArray(entries)) return { kind: 'malformed' };
+      const found = entries
+        .map((entry) => record(entry))
+        .find((entry) => entry !== undefined && input.matches(entry));
+      if (found !== undefined) return { kind: 'found', entry: found };
+      if (listed.nextCursor === null) return { kind: 'missing' };
+      const next = text(listed.nextCursor);
+      if (next === undefined || requestedCursors.has(next)) return { kind: 'malformed' };
+      requestedCursors.add(next);
+      cursor = next;
+    }
+    return cursor === undefined ? { kind: 'malformed' } : { kind: 'unfinished', cursor };
+  });
+
 export const walkCursorPages = (
   connection: CuratedConnection,
   input: {

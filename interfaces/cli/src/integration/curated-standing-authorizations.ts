@@ -2,7 +2,9 @@ import type { Command } from 'commander';
 import { Effect } from 'effect';
 import {
   createAndAcceptControlChange,
-  type CursorPageVisit,
+  CURSOR_PAGE_LIMIT,
+  findInCursorPages,
+  type CursorFind,
   type CuratedBinder,
   type CuratedConnection,
   type CuratedRuntime,
@@ -18,7 +20,6 @@ import {
   secretFd,
   simple,
   text,
-  walkCursorPages,
 } from './curated-support.js';
 import {
   confirmedNoLimitFields,
@@ -50,7 +51,11 @@ export type StandingAuthorizationsCommand =
       readonly expiryFilled: boolean;
       readonly confirmedNoLimit: ReadonlySet<NoLimitField>;
     }
-  | { readonly kind: 'standing-authorizations-revoke'; readonly id: string };
+  | {
+      readonly kind: 'standing-authorizations-revoke';
+      readonly id: string;
+      readonly cursor: string | undefined;
+    };
 
 const standingAuthorizationsCommandKinds: ReadonlySet<string> = new Set<
   StandingAuthorizationsCommand['kind']
@@ -146,10 +151,20 @@ export const registerStandingAuthorizationsCommands = (
       };
     },
   );
-  bind(standingAuthorizations.command('revoke <id>').option('--secret-fd <fd>'), (id, options) => ({
-    command: { kind: 'standing-authorizations-revoke', id: text(id) ?? '' },
-    secretFd: secretFd(options),
-  }));
+  bind(
+    standingAuthorizations
+      .command('revoke <id>')
+      .option('--cursor <cursor>')
+      .option('--secret-fd <fd>'),
+    (id, options) => ({
+      command: {
+        kind: 'standing-authorizations-revoke',
+        id: text(id) ?? '',
+        cursor: text(record(options)?.cursor),
+      },
+      secretFd: secretFd(options),
+    }),
+  );
 };
 
 const requestStandingAuthorization = (
@@ -186,37 +201,18 @@ const requestStandingAuthorization = (
 const STANDING_AUTHORIZATION_LIST_OPERATION = 'authority.standing-authorization.list';
 const revokeListPageLimit = 100;
 
-type ListedGrant =
-  | { readonly kind: 'found'; readonly grant: RecordValue }
-  | { readonly kind: 'missing' }
-  | { readonly kind: 'refused'; readonly result: unknown }
-  | { readonly kind: 'malformed' };
-
 const findListedGrant = (
   connection: CuratedConnection,
   id: string,
-): Effect.Effect<ListedGrant, unknown> => {
-  let grant: RecordValue | undefined;
-  const visit = (entries: readonly unknown[]): CursorPageVisit => {
-    const found = entries.map((entry) => record(entry)).find((entry) => entry?.id === id);
-    if (found === undefined) return 'next';
-    grant = found;
-    return 'found';
-  };
-  return Effect.map(
-    walkCursorPages(connection, {
-      operationId: STANDING_AUTHORIZATION_LIST_OPERATION,
-      limit: revokeListPageLimit,
-      entries: (listed) => listed.grants,
-      visit,
-    }),
-    (walk): ListedGrant => {
-      if (walk.kind !== 'walked') return walk;
-      if (grant !== undefined) return { kind: 'found', grant };
-      return walk.more ? { kind: 'malformed' } : { kind: 'missing' };
-    },
-  );
-};
+  cursor?: string,
+): Effect.Effect<CursorFind, unknown> =>
+  findInCursorPages(connection, {
+    operationId: STANDING_AUTHORIZATION_LIST_OPERATION,
+    limit: revokeListPageLimit,
+    entries: (listed) => listed.grants,
+    matches: (entry) => entry.id === id,
+    ...(cursor === undefined ? {} : { cursor }),
+  });
 
 const revokeStandingAuthorization = (
   command: Extract<
@@ -227,7 +223,7 @@ const revokeStandingAuthorization = (
   connection: CuratedConnection,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
-    const listed = yield* findListedGrant(connection, command.id);
+    const listed = yield* findListedGrant(connection, command.id, command.cursor);
     switch (listed.kind) {
       case 'malformed':
         return malformed(runtime);
@@ -237,10 +233,18 @@ const revokeStandingAuthorization = (
       case 'missing':
         output(runtime, { kind: 'unknown', id: command.id });
         return 2;
+      case 'unfinished':
+        output(runtime, {
+          kind: 'not_in_first_pages',
+          id: command.id,
+          pages: CURSOR_PAGE_LIMIT,
+          cursor: listed.cursor,
+        });
+        return 2;
       case 'found':
         break;
     }
-    const expectedVersion = integer(listed.grant.version);
+    const expectedVersion = integer(listed.entry.version);
     if (expectedVersion === undefined) return malformed(runtime);
     return yield* simple(
       runtime,
