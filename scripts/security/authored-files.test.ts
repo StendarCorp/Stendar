@@ -816,78 +816,134 @@ describe('Parser-grounded comment and suppression checks', () => {
       ],
     ];
 
-    const cRefusals: readonly (readonly [string, string, number])[] = [
-      ['a block comment that never closes', 'int a;\n/* open\n', 2],
-      ['a string that never closes on its line', 'char *s = "open;\n', 1],
-      ['a carriage return with no line feed in a line splice', 'int a;\n/\\\r* hidden */\n', 2],
+    const removeTheComment = 'Remove the comment';
+    const closeTheLiteral = 'Close it on the line where it opens';
+    const endWithLineFeed = 'End each line with a line feed';
+    const removeOrEscape = 'Remove it, or write it as an escape';
+    const escapeQuestionMark = 'write one of the question marks as';
+    const usePragmaLine = 'Use a #pragma line';
+    const writeNameInFull = 'Write the joined name out in full';
+    const splitTheMarker = 'write the marker as two adjacent strings';
+
+    const cRefusals: readonly (readonly [string, string, number, string])[] = [
+      ['a block comment that never closes', 'int a;\n/* open\n', 2, removeTheComment],
+      ['a string that never closes on its line', 'char *s = "open;\n', 1, closeTheLiteral],
+      [
+        'a carriage return with no line feed in a line splice',
+        'int a;\n/\\\r* hidden */\n',
+        2,
+        endWithLineFeed,
+      ],
       [
         'carriage returns with no line feed between preprocessor lines',
         "#if 0\r#include <a'b.h>\r/* \r#endif\r */\r#include <c'd.h>\r#endif\nint a;\n",
         1,
+        endWithLineFeed,
       ],
-      ['a null character in a line splice', `int a;\n/\\\0\n/\n${hidden}int b;\n`, 2],
-      ['a null character before a directive', `\0#include <a'b.h> /* '\n${hidden}*/\nint b;\n`, 1],
-      ['a trigraph', 'int a;\n/??/\n* hidden */\n', 2],
-      ['a comment opener in an angle header name', '#include <a/*b.h>\nint a;\n', 1],
-      ['a comment marker in a string', 'const char *s = "a // b";\nint a;\n', 1],
-      ['a comment marker in a character', "int a = '/*';\nint b;\n", 1],
-      ['a quote directly after a number', `#define M 1'2' /* '\n${hidden}*/\nint a;\n`, 1],
+      [
+        'a null character in a line splice',
+        `int a;\n/\\\0\n/\n${hidden}int b;\n`,
+        2,
+        removeOrEscape,
+      ],
+      [
+        'a null character before a directive',
+        `\0#include <a'b.h> /* '\n${hidden}*/\nint b;\n`,
+        1,
+        removeOrEscape,
+      ],
+      ['a trigraph', 'int a;\n/??/\n* hidden */\n', 2, escapeQuestionMark],
+      [
+        'a comment opener in an angle header name',
+        '#include <a/*b.h>\nint a;\n',
+        1,
+        splitTheMarker,
+      ],
+      ['a comment marker in a string', 'const char *s = "a // b";\nint a;\n', 1, splitTheMarker],
+      ['a comment marker in a character', "int a = '/*';\nint b;\n", 1, splitTheMarker],
+      [
+        'a quote directly after a number',
+        `#define M 1'2' /* '\n${hidden}*/\nint a;\n`,
+        1,
+        splitTheMarker,
+      ],
       [
         'a quote after a number that ends in a letter outside ASCII',
         `int a = 1\u00e9'a /* ' */;\n`,
         1,
+        splitTheMarker,
       ],
       [
         'a quote after a number that ends in a universal character name',
         `int a = 1\\u00e9'a /* ' */;\n`,
         1,
+        splitTheMarker,
       ],
       [
         'a quote in an angle header name after a byte order mark',
         `\ufeff#include <a'b.h> /* '\n${hidden}*/\nint a;\n`,
         1,
+        splitTheMarker,
       ],
-      ['a backslash in a quoted header name', `#include "a\\" /* "\n${hidden}*/\nint a;\n`, 1],
+      [
+        'a backslash in a quoted header name',
+        `#include "a\\" /* "\n${hidden}*/\nint a;\n`,
+        1,
+        splitTheMarker,
+      ],
       [
         'a quote in a header name that a has-include test names',
         `#if __has_include(<a'b.h>) /* '\n${hidden}*/\n#endif\nint a;\n`,
         1,
+        splitTheMarker,
       ],
       [
         'a quote in a header name that a macro for the has-include test names',
         `#define HAS_HEADER __has_include\n#if HAS_HEADER(<a'b.h>) /* '\n${hidden}*/\n#endif\nint a;\n`,
         2,
+        splitTheMarker,
       ],
       [
         'a backslash in a quoted header name that a macro for the has-include test names',
         `#define HAS_HEADER __has_include\n#if HAS_HEADER("a\\") /* "\n${hidden}*/\n#endif\nint a;\n`,
         2,
+        splitTheMarker,
       ],
       [
         'a quote in a header name that a pragma names',
         `#pragma GCC dependency <a'b.h> /* '\n${hidden}*/\nint a;\n`,
         1,
+        splitTheMarker,
       ],
       [
         'a comment in the string of a pragma operator',
         '_Pragma("message(\\"x\\") /* hidden */")\nint a;\n',
         1,
+        usePragmaLine,
       ],
       [
         'a pragma operator whose string a macro builds with a comment in it',
         '#define STR(x) #x\n#define XSTR(x) STR(x)\n#define SL /\n_Pragma(XSTR(message("a") SL*hidden*SL))\nint a;\n',
         4,
+        usePragmaLine,
       ],
       [
         'a paste operator that joins two slashes',
         `#define PASTE(a, b) a##b\n#define C PASTE(/, /)\nC ${hidden}int a;\n`,
         1,
+        writeNameInFull,
       ],
-      ['a paste operator written with digraphs', '#define CAT(a, b) a %:%: b\nint a;\n', 1],
+      [
+        'a paste operator written with digraphs',
+        '#define CAT(a, b) a %:%: b\nint a;\n',
+        1,
+        writeNameInFull,
+      ],
       [
         'a raw string before a comment',
         `static const char s[] = R"x(a"b)x" /* "\n${hidden}*/ R"y(c)y";\nint a;\n`,
         1,
+        splitTheMarker,
       ],
       ...['L', 'u', 'U', 'u8'].map(
         (prefix) =>
@@ -895,6 +951,7 @@ describe('Parser-grounded comment and suppression checks', () => {
             `a raw string with the ${prefix} prefix before a comment`,
             `const void *s = ${prefix}R"x(a"b)x" /* "\n${hidden}*/ ${prefix}R"y(c)y";\nint a;\n`,
             1,
+            splitTheMarker,
           ] as const,
       ),
     ];
@@ -924,9 +981,15 @@ describe('Parser-grounded comment and suppression checks', () => {
     });
 
     it.each(cRefusals)(
-      'refuses C with %s, because it cannot prove that no compiler reads a comment there',
-      (_name, source, line) => {
-        expect(findingLines(cFile, source)).toEqual([[line, fixSyntax]]);
+      'refuses C with %s and names the way to write it, because it cannot prove that no compiler reads a comment there',
+      (_name, source, line, path) => {
+        expect(
+          scanAuthoredFileFindings({ file: cFile, source }).map((finding) => [
+            finding.line,
+            finding.compliantPath,
+            finding.message.includes(path),
+          ]),
+        ).toEqual([[line, fixSyntax, true]]);
       },
     );
 
@@ -947,7 +1010,7 @@ describe('Parser-grounded comment and suppression checks', () => {
       ['backslashes', '\\'.repeat(1024 * 1024)],
       ['question marks', '?'.repeat(1024 * 1024)],
       ['number signs with spaces between them', '# '.repeat(512 * 1024)],
-    ])('scans a megabyte of C that holds only %s within the test time limit', (_name, source) => {
+    ])('scans a megabyte of C that holds only %s in linear time', (_name, source) => {
       expect(findingLines(cFile, source)).toEqual([]);
     });
 
@@ -970,7 +1033,7 @@ describe('Parser-grounded comment and suppression checks', () => {
       }).toEqual({ standard: false, traditional: true, findings: [] });
     });
 
-    it('reports a comment or refuses the file for every C input above from which a compiler removes text in a standard mode or with Microsoft extensions', (context) => {
+    it('reports a comment or refuses the file for every C input in the comment, refusal and clean tables from which a compiler removes text in a standard mode or with Microsoft extensions', (context) => {
       requireLane(context, {
         lane: 'ubuntu-latest',
         condition: cCompilers().length === cCompilerNames.length,
@@ -1014,12 +1077,11 @@ describe('Parser-grounded comment and suppression checks', () => {
           return kept.status === 0 && kept.stdout !== removed.stdout;
         };
         const modes = [[], ['-std=c17'], ['-std=c2x'], ['-fms-extensions']];
+        const compilers = cCompilers();
         const rows = [...cComments, ...cRefusals, ...cClean];
         const removedFrom = rows
           .filter(([, source]) =>
-            cCompilers().some((compiler) =>
-              modes.some((mode) => removesText(compiler, mode, source)),
-            ),
+            compilers.some((compiler) => modes.some((mode) => removesText(compiler, mode, source))),
           )
           .map(([name, source]) => ({ name, findings: findingLines(cFile, source).length }));
 
@@ -1038,7 +1100,7 @@ describe('Parser-grounded comment and suppression checks', () => {
           cClean
             .filter(
               ([, source]) =>
-                !cCompilers().some((compiler) =>
+                !compilers.some((compiler) =>
                   modes.some((mode) => preprocessed(compiler, mode, source, false).status === 0),
                 ),
             )

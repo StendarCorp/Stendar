@@ -84,25 +84,25 @@ export function scanCComments(source: string): LexedScan {
   if (carriageReturn !== -1)
     return sourceError(
       carriageReturn,
-      'a carriage return with no line feed after it ends a line for the compiler and not for this scanner',
+      'a carriage return with no line feed after it ends a line for the compiler and not for this scanner. End each line with a line feed',
     );
   const control = source.search(controlCharacter);
   if (control !== -1)
     return sourceError(
       control,
-      'a control character is white space to some compilers and not to this scanner',
+      'a control character is white space to some compilers and not to this scanner. Remove it, or write it as an escape such as \\x01 inside a string',
     );
   const replaced = text.search(trigraph);
   if (replaced !== -1)
     return syntaxError(
       replaced,
-      'only some compiler modes replace a trigraph before they look for comments',
+      'only some compiler modes replace a trigraph before they look for comments. Inside a string, write one of the question marks as \\?',
     );
   const paste = text.search(pasteOperator);
   if (paste !== -1)
     return syntaxError(
       paste,
-      'a paste operator lets the compiler build a comment marker or an operator name that this scanner cannot see',
+      'a paste operator lets the compiler build a comment marker or an operator name that this scanner cannot see. Write the joined name out in full',
     );
   const pragma = text.search(pragmaOperator);
   if (pragma !== -1)
@@ -137,7 +137,9 @@ export function scanCComments(source: string): LexedScan {
       if (end === undefined)
         return syntaxError(
           index,
-          character === '"' ? 'a string never closes on its line' : 'a character never closes',
+          character === '"'
+            ? 'a string never closes on its line. Close it on the line where it opens'
+            : 'a character never closes. Close it on the line where it opens',
         );
       index = end;
       continue;
@@ -150,7 +152,7 @@ export function scanCComments(source: string): LexedScan {
     }
     if (character === '/' && next === '*') {
       const close = text.indexOf('*/', index + 2);
-      if (close === -1) return syntaxError(index, 'a /* comment never closes');
+      if (close === -1) return syntaxError(index, 'a /* comment never closes. Remove the comment');
       comments.push(span(index, close + 2));
       index = close + 2;
       continue;
@@ -162,7 +164,7 @@ export function scanCComments(source: string): LexedScan {
   if (marker !== -1)
     return syntaxError(
       marker,
-      'a comment marker sits where this scanner reads a string, a character or a header name, and compilers do not agree on where those end. Write the marker as two adjacent strings, such as "/" "/"',
+      'a comment marker sits where this scanner reads a string, a character or a header name, and compilers do not agree on where those end. Remove the comment if it is one. Otherwise write the marker as two adjacent strings, such as "/" "/", or rename the header',
     );
   return { comments };
 }
