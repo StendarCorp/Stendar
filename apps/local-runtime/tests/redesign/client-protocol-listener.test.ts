@@ -1,11 +1,5 @@
+import { createServer as createNetServer, Socket, type Server as NetServer } from 'node:net';
 import {
-  connect,
-  createServer as createNetServer,
-  Socket,
-  type Server as NetServer,
-} from 'node:net';
-import {
-  connect as connectTls,
   createSecureContext,
   createServer as createTlsServer,
   type ConnectionOptions,
@@ -77,6 +71,7 @@ import {
   watchServerConnections,
 } from '../fixtures/redesign/client-protocol-listener.js';
 import {
+  connectToLocalIpc,
   createTlsListenerIdentity,
   fetchOverLocalIpc,
   localIpcHost,
@@ -269,15 +264,7 @@ const settledOpenPipes = async (): Promise<number> => {
   return previous;
 };
 
-const rawTlsExchange = (socketPath: string) =>
-  rawSocketExchange(
-    connectTls({
-      socket: connect(socketPath),
-      servername: 'stendar.localhost',
-      ALPNProtocols: [CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL],
-      rejectUnauthorized: false,
-    }),
-  );
+const rawTlsExchange = (socketPath: string) => rawSocketExchange(connectToLocalIpc(socketPath));
 
 type WithRawServer = (
   overrides: Partial<ClientProtocolListenerOptions>,
@@ -338,13 +325,7 @@ const clientThatStopsReading = async (input: {
 const withTlsRawServer: WithRawServer = async (overrides, operation) => {
   await withTlsClient(overrides, async ({ socketPath }) => {
     await operation(
-      () =>
-        connectTls({
-          socket: connect(socketPath),
-          servername: 'stendar.localhost',
-          ALPNProtocols: [CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL],
-          rejectUnauthorized: false,
-        }),
+      () => connectToLocalIpc(socketPath),
       ceremonyRequestTo('stendar.localhost', []),
     );
   });
@@ -3291,12 +3272,7 @@ describe('installation-authenticated TLS local IPC listener', () => {
     options: Pick<ConnectionOptions, 'maxVersion' | 'ALPNProtocols'>,
   ): Promise<string | false | null> =>
     new Promise((resolve, reject) => {
-      const socket = connectTls({
-        socket: connect(socketPath),
-        servername: localIpcHost,
-        rejectUnauthorized: false,
-        ...options,
-      });
+      const socket = connectToLocalIpc(socketPath, options);
       socket.once('secureConnect', () => {
         resolve(socket.alpnProtocol);
         socket.destroy();
@@ -4144,13 +4120,7 @@ describe('client protocol listener handling time over pinned TLS', () => {
       async ({ socketPath }) => {
         const started = Date.now();
         const closedAfter = await new Promise<number>((resolve, reject) => {
-          const raw = connect(socketPath);
-          const socket = connectTls({
-            socket: raw,
-            servername: 'stendar.localhost',
-            ALPNProtocols: [CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL],
-            rejectUnauthorized: false,
-          });
+          const socket = connectToLocalIpc(socketPath);
           socket.once('secureConnect', () => {
             socket.write(
               [
@@ -4689,16 +4659,7 @@ describe('client protocol listener disconnect and close', () => {
     const laterLiveness: number[] = [];
     const withServerThenLiveness: WithRawServer = async (overrides, operation) => {
       await withTlsClient(overrides, async ({ socketPath }) => {
-        await operation(
-          () =>
-            connectTls({
-              socket: connect(socketPath),
-              servername: localIpcHost,
-              ALPNProtocols: [CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL],
-              rejectUnauthorized: false,
-            }),
-          ceremonyRequestTo(localIpcHost, []),
-        );
+        await operation(() => connectToLocalIpc(socketPath), ceremonyRequestTo(localIpcHost, []));
         for (let request = 0; request < maximumRequestsPerWindow; request += 1) {
           const response = await fetchOverLocalIpc(socketPath, '/stendar/v1/live', {
             headers: { 'stendar-protocol-major': '1' },

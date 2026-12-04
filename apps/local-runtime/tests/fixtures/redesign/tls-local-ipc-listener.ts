@@ -4,7 +4,12 @@ import { request as httpRequest } from 'node:http';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { connect as connectTls, createSecureContext, type TLSSocket } from 'node:tls';
+import {
+  connect as connectTls,
+  createSecureContext,
+  type ConnectionOptions,
+  type TLSSocket,
+} from 'node:tls';
 import { Effect } from 'effect';
 import {
   CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL,
@@ -64,12 +69,16 @@ export interface TlsLocalIpcTestListener {
   readonly close: () => Promise<void>;
 }
 
-export const connectToLocalIpc = (socketPath: string): TLSSocket =>
+export const connectToLocalIpc = (
+  socketPath: string,
+  options: Pick<ConnectionOptions, 'maxVersion' | 'ALPNProtocols'> = {},
+): TLSSocket =>
   connectTls({
     socket: connect(socketPath),
     servername: localIpcHost,
     ALPNProtocols: [CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL],
     rejectUnauthorized: false,
+    ...options,
   });
 
 const flattenedHeaders = (headers: Readonly<Record<string, string | string[] | undefined>>) =>
