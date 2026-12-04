@@ -29,8 +29,7 @@ import {
   CURSOR_PAGE_LIMIT,
   findInCursorPages,
   type CursorFind,
-  type CursorPageVisit,
-  type CursorWalk,
+  type CursorCollect,
   type CuratedBinder,
   type CuratedConnection,
   type CuratedRuntime,
@@ -46,7 +45,7 @@ import {
   simple,
   succeededOrReported,
   text,
-  walkCursorPages,
+  collectCursorPages,
 } from './curated-support.js';
 import { automationRequested } from './login-passphrase.js';
 import {
@@ -240,28 +239,27 @@ const report = (runtime: CuratedRuntime, value: unknown): number => {
   return resultExitCode(value, proposalsSuccessKinds);
 };
 
-const walkAssignments = (
+const collectAssignments = (
   connection: CuratedConnection,
-  visit: (entries: readonly unknown[]) => CursorPageVisit,
-): Effect.Effect<CursorWalk, unknown> =>
-  walkCursorPages(connection, {
+  collect: (entries: readonly unknown[]) => 'collected' | 'malformed',
+): Effect.Effect<CursorCollect, unknown> =>
+  collectCursorPages(connection, {
     operationId: PROPOSAL_ASSIGNMENTS_LIST_OPERATION,
     limit: decisionListPageLimit,
     entries: (listed) => listed.proposals,
-    visit,
+    collect,
   });
 
 const findListedProposal = (
   connection: CuratedConnection,
-  actionId: string,
-  cursor?: string,
+  input: { readonly actionId: string; readonly cursor?: string },
 ): Effect.Effect<CursorFind, unknown> =>
   findInCursorPages(connection, {
     operationId: PROPOSAL_ASSIGNMENTS_LIST_OPERATION,
     limit: decisionListPageLimit,
     entries: (listed) => listed.proposals,
-    matches: (entry) => entry.actionId === actionId,
-    ...(cursor === undefined ? {} : { cursor }),
+    matches: (entry) => entry.actionId === input.actionId,
+    ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
   });
 
 const challengeMaterial = (
@@ -549,7 +547,10 @@ const decideProposal = (
         });
       }
     }
-    const listed = yield* findListedProposal(connection, actionId, command.cursor);
+    const listed = yield* findListedProposal(connection, {
+      actionId,
+      ...(command.cursor === undefined ? {} : { cursor: command.cursor }),
+    });
     if (listed.kind === 'malformed') return malformed(runtime);
     if (listed.kind === 'refused') return report(runtime, listed.result);
     if (listed.kind === 'missing') {
@@ -624,7 +625,7 @@ const waitingProposals = (
 ): Effect.Effect<WaitingProposals, unknown> => {
   const newestFirst: WaitingProposal[] = [];
   const seen = new Set<string>();
-  const visit = (entries: readonly unknown[]): CursorPageVisit => {
+  const collect = (entries: readonly unknown[]): 'collected' | 'malformed' => {
     for (const entry of entries) {
       const read = waitingProposal(entry);
       if (read.kind === 'malformed') return 'malformed';
@@ -634,10 +635,12 @@ const waitingProposals = (
         newestFirst.push(proposal);
       }
     }
-    return 'next';
+    return 'collected';
   };
-  return Effect.map(walkAssignments(connection, visit), (walk) =>
-    walk.kind === 'walked' ? { kind: 'listed', newestFirst, more: walk.more } : walk,
+  return Effect.map(collectAssignments(connection, collect), (collected) =>
+    collected.kind === 'collected'
+      ? { kind: 'listed', newestFirst, more: collected.more }
+      : collected,
   );
 };
 
@@ -706,16 +709,19 @@ const currentAssignment = (
   connection: CuratedConnection,
   shown: WaitingProposal,
 ): Effect.Effect<CurrentAssignment, unknown> =>
-  Effect.map(findListedProposal(connection, shown.actionId), (found): CurrentAssignment => {
-    if (found.kind === 'refused' || found.kind === 'malformed') return found;
-    if (found.kind !== 'found') return { kind: 'changed' };
-    const read = waitingProposal(found.entry);
-    if (read.kind === 'malformed') return { kind: 'malformed' };
-    return isDeepStrictEqual(read.proposal.materialVersions, shown.materialVersions) &&
-      isDeepStrictEqual(read.proposal.material, shown.material)
-      ? { kind: 'current', proposal: read.proposal }
-      : { kind: 'changed' };
-  });
+  Effect.map(
+    findListedProposal(connection, { actionId: shown.actionId }),
+    (found): CurrentAssignment => {
+      if (found.kind === 'refused' || found.kind === 'malformed') return found;
+      if (found.kind !== 'found') return { kind: 'changed' };
+      const read = waitingProposal(found.entry);
+      if (read.kind === 'malformed') return { kind: 'malformed' };
+      return isDeepStrictEqual(read.proposal.materialVersions, shown.materialVersions) &&
+        isDeepStrictEqual(read.proposal.material, shown.material)
+        ? { kind: 'current', proposal: read.proposal }
+        : { kind: 'changed' };
+    },
+  );
 
 const reviewOne = (
   runtime: TermsConfirmationRuntime,

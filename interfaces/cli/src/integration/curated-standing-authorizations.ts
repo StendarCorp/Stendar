@@ -203,15 +203,14 @@ const revokeListPageLimit = 100;
 
 const findListedGrant = (
   connection: CuratedConnection,
-  id: string,
-  cursor?: string,
+  input: { readonly id: string; readonly cursor?: string },
 ): Effect.Effect<CursorFind, unknown> =>
   findInCursorPages(connection, {
     operationId: STANDING_AUTHORIZATION_LIST_OPERATION,
     limit: revokeListPageLimit,
     entries: (listed) => listed.grants,
-    matches: (entry) => entry.id === id,
-    ...(cursor === undefined ? {} : { cursor }),
+    matches: (entry) => entry.id === input.id,
+    ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
   });
 
 const revokeStandingAuthorization = (
@@ -223,7 +222,10 @@ const revokeStandingAuthorization = (
   connection: CuratedConnection,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
-    const listed = yield* findListedGrant(connection, command.id, command.cursor);
+    const listed = yield* findListedGrant(connection, {
+      id: command.id,
+      ...(command.cursor === undefined ? {} : { cursor: command.cursor }),
+    });
     switch (listed.kind) {
       case 'malformed':
         return malformed(runtime);
