@@ -464,37 +464,41 @@ type PersistenceDefinition =
   | { readonly factId: string; readonly createStatement: string }
   | { readonly factId: string; readonly statements: readonly [string, ...string[]] };
 
-const migrationPayload = (definition: PersistenceDefinition) =>
+const migrationUnit = (definition: PersistenceDefinition) =>
   'createStatement' in definition
-    ? { createStatement: definition.createStatement, factId: definition.factId }
-    : { factId: definition.factId, statements: definition.statements };
-
-const migrationStatements = (definition: PersistenceDefinition): readonly string[] =>
-  'createStatement' in definition ? [definition.createStatement] : definition.statements;
+    ? {
+        payload: { createStatement: definition.createStatement, factId: definition.factId },
+        statements: [definition.createStatement],
+      }
+    : {
+        payload: { factId: definition.factId, statements: definition.statements },
+        statements: definition.statements,
+      };
 
 export const productionMigrationDefinitions = (
   definitions: readonly PersistenceDefinition[],
   resource: SqliteProductDatabaseResource,
 ): ReturnType<Parameters<typeof activateLifecycle>[0]['migrationDefinitions']> =>
-  definitions.map(
-    (definition, index): MigrationDefinition => ({
+  definitions.map((definition, index): MigrationDefinition => {
+    const unit = migrationUnit(definition);
+    return {
       kind: 'transactional',
       id: `production-composition-${String(index + 1)}`,
       compatibilityClass: 'backward_compatible',
       semantics: 'production-composition-v1',
-      definition: migrationPayload(definition),
+      definition: unit.payload,
       apply: (context) =>
         Effect.try({
           try: () => {
             const access = resource.writeTransaction(context);
-            for (const statement of migrationStatements(definition)) {
+            for (const statement of unit.statements) {
               access.execute(statement);
             }
           },
           catch: (cause) => new StorageTransactionError({ kind: 'operation-failed', cause }),
         }),
-    }),
-  );
+    };
+  });
 
 export const authorizeMigrations = (
   sequence: Parameters<Parameters<typeof activateLifecycle>[0]['authorizeMigrations']>[0],

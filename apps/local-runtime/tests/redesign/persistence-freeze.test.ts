@@ -53,11 +53,13 @@ const migrationUnitsOf = async (
             ? Effect.succeed(
                 defineMigrationSequence(
                   productionMigrationDefinitions(definitions, resource),
-                ).units.map(({ unitId, definitionChecksum }, index) => ({
-                  unitId,
-                  factId: definitions[index]?.factId ?? '',
-                  definitionChecksum,
-                })),
+                ).units.map(({ unitId, definitionChecksum }, index) => {
+                  const definition = definitions[index];
+                  if (definition === undefined) {
+                    throw new Error(`migration unit ${unitId} has no persistence definition`);
+                  }
+                  return { unitId, factId: definition.factId, definitionChecksum };
+                }),
               )
             : Effect.fail(new Error('expected a healthy product database')),
       ),
@@ -248,7 +250,7 @@ describe('frozen persistence schema', () => {
     expect(readRows(state.productDatabasePath, 'PRAGMA foreign_key_check')).toStrictEqual([]);
   });
 
-  it('an appended unit that would leave a dangling reference fails activation and commits nothing', async () => {
+  it('an appended unit that would leave a dangling reference blocks the migration at that unit and commits nothing', async () => {
     const state = await frozenStateWithOneMember();
     const historyBefore = migrationHistory(state.productDatabasePath);
 
@@ -262,8 +264,13 @@ describe('frozen persistence schema', () => {
         ],
       }),
     ).rejects.toMatchObject({
-      _tag: 'StorageTransactionError',
-      cause: { message: 'the migration leaves 1 rows that reference a missing row' },
+      _tag: 'MigrationHistoryBlocker',
+      kind: 'MigrationUnitFailed',
+      unitId: `production-composition-${String(PRODUCTION_PERSISTENCE_DEFINITIONS.length + 1)}`,
+      cause: {
+        _tag: 'StorageTransactionError',
+        cause: { message: 'the migration leaves rows that reference a missing row: 1' },
+      },
     });
 
     expect(migrationHistory(state.productDatabasePath)).toStrictEqual(historyBefore);

@@ -1,9 +1,9 @@
-export interface ReleasedMigrationUnit {
+export interface EarlierBuildMigrationUnit {
   readonly unitId: string;
   readonly factId: string;
 }
 
-export const EARLIER_BUILD_MIGRATION_UNITS: readonly ReleasedMigrationUnit[] = [
+export const EARLIER_BUILD_MIGRATION_UNITS: readonly EarlierBuildMigrationUnit[] = [
   { unitId: 'production-composition-1', factId: 'lifecycle.migration-history' },
   { unitId: 'production-composition-2', factId: 'lifecycle.admission-epochs' },
   { unitId: 'production-composition-3', factId: 'lifecycle.execution-generations' },
