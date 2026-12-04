@@ -21,6 +21,7 @@ import { failureEnvelope } from './failure-envelope.js';
 import { onceTheCommandReads, unshownAnswerText } from './passphrase-terminal-harness.js';
 import { checkWith, failingAt, outcomeUnknownCases } from './outcome-unknown.js';
 import { LookupFailed } from '../src/integration/outcome-unknown.js';
+import { markerGate, type MarkerGate } from '../src/integration/login-passphrase.js';
 import { matching } from '../../../tests/matchers.js';
 
 const actionId = `act_${'a'.repeat(32)}`;
@@ -224,6 +225,7 @@ const run = async (
       stdin: RawCapableTerminal;
       stdinIsTTY: boolean;
       readFileDescriptor: () => Buffer;
+      markerGate: MarkerGate;
     };
   } = {
     stdout: stdout.stream,
@@ -239,6 +241,7 @@ const run = async (
       readFileDescriptor: () => {
         throw new Error('this test reads no descriptor');
       },
+      markerGate: markerGate(),
     },
   };
   const program = new Command();

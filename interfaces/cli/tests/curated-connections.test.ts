@@ -27,6 +27,7 @@ import {
   forbiddenSecretMessage,
   readCommandSecret,
   type SecretInputStream,
+  typedAheadRuling,
 } from '../src/integration/secret-input.js';
 import { adviceWords } from './advised-commands.js';
 import { failureEnvelope } from './failure-envelope.js';
@@ -42,6 +43,8 @@ import {
   timedOutAnswer,
   type WriteFailure,
 } from './outcome-unknown.js';
+import { markerGate, markerNotice } from '../src/integration/login-passphrase.js';
+import { consentRefusalText } from '../src/integration/consent-prompt.js';
 import {
   cancelledAnswerText,
   cancelledSecretText,
@@ -642,6 +645,7 @@ const nonTerminal = (
       stdin,
       stdinIsTTY: false,
       readFileDescriptor: fds.readFileDescriptor,
+      markerGate: markerGate(),
     } satisfies ConnectionsInput,
   };
 };
@@ -986,7 +990,7 @@ const terminalLogin = (terminal: Terminal, passphrases: string[]) => async () =>
       login: true,
       readFileDescriptor: () => Buffer.alloc(0),
       readLimit: 8192,
-      typedAhead: 'keep',
+      typedAhead: typedAheadRuling('keep'),
     }),
   );
   passphrases.push(
@@ -1001,6 +1005,7 @@ const terminalInput = (terminal: Terminal): ConnectionsInput => ({
   readFileDescriptor: () => {
     throw new Error('a terminal run reads no descriptor');
   },
+  markerGate: markerGate(),
 });
 
 const runOnTerminal = async ({
@@ -1030,6 +1035,52 @@ const runOnTerminal = async ({
 const literalNewlines = (pem: string): string => pem.trimEnd().split('\n').join('\\n');
 
 describe('stendar connections key input', () => {
+  const enrollWithKeyAhead = (env: NodeJS.ProcessEnv, stderrShape?: StderrShape) =>
+    runOnTerminal({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName, '--settlement-asset', 'USD'],
+      env,
+      ...(stderrShape === undefined ? {} : { stderrShape }),
+      typed: [Buffer.from(`passphrase\r${keyTypedAhead}`)],
+      typedAtPrompt: new Map([[keyPrompt, [Buffer.from(keyAfterThePrompt)]]]),
+    });
+  const keyTypedAhead = syntheticPem();
+  const keyAfterThePrompt = syntheticPem();
+
+  it('with an AI client marker set, writes the marker notice above the key prompt, discards a key typed before the prompt appeared, and enrolls the key typed after it', async () => {
+    const result = await enrollWithKeyAhead({ CLAUDECODE: '1' });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.scene.calls[2]?.input.privateKeyPem).toBe(keyAfterThePrompt);
+    expect(result.stderr.split(markerNotice)).toHaveLength(2);
+    expect(result.stderr.indexOf(`${markerNotice}\n`)).toBeLessThan(
+      result.stderr.indexOf(keyPrompt),
+    );
+    expectNoKeyIn(result, keyTypedAhead);
+    expectNoKeyIn(result, keyAfterThePrompt);
+  });
+
+  it('without an AI client marker, writes no notice and enrolls a key typed before its prompt appeared', async () => {
+    const result = await enrollWithKeyAhead({});
+
+    expect(result.exitCode).toBe(0);
+    expect(result.scene.calls[2]?.input.privateKeyPem).toBe(keyTypedAhead);
+    expect(result.stderr).not.toContain(markerNotice);
+  });
+
+  it('with an AI client marker set and stderr redirected, refuses the key before its prompt and sends no enrollment', async () => {
+    const result = await enrollWithKeyAhead(
+      { CLAUDECODE: '1' },
+      { isTTY: false, rows: 24, columns: 80 },
+    );
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain(consentRefusalText('output-not-terminal'));
+    expect(result.stderr).not.toContain(keyPrompt);
+    expect(operationsOf(result.scene.calls)).not.toContain(
+      'connections.enrollment-request.fulfill',
+    );
+  });
+
   it.each([
     ['an inherited descriptor', 'descriptor'],
     ['stdin when the passphrase comes from --secret-fd', 'stdin'],
@@ -2691,6 +2742,7 @@ describe('stendar connections terminal failures', () => {
         readFileDescriptor: () => {
           throw new Error('this ceremony uses the terminal');
         },
+        markerGate: markerGate(),
       },
     });
 
@@ -2732,6 +2784,7 @@ describe('stendar connections terminal failures', () => {
         readFileDescriptor: () => {
           throw new Error('this ceremony uses the terminal');
         },
+        markerGate: markerGate(),
       },
     });
     await new Promise<void>((resolve) => {
@@ -2838,6 +2891,7 @@ describe('stendar connections interrupted piped key read', () => {
             readFileDescriptor: () => {
               throw new Error('a piped run reads no descriptor');
             },
+            markerGate: markerGate(),
           },
           connect: () => scene.client,
           writeDescriptor: () => undefined,

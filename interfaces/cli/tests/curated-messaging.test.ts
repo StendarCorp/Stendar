@@ -11,11 +11,13 @@ import {
 } from '@stendar/control/authority/messaging';
 import { Secret } from '@stendar/control/resources';
 import { exitingOnTermination } from '@stendar/control/resources/termination';
-import { messagingRuntime } from '../src/integration/curated.js';
+import { messagingRuntime, relayRuntime } from '../src/integration/curated.js';
+import { markerGate, markerNotice } from '../src/integration/login-passphrase.js';
 import type { NoLimitField } from '../src/integration/no-limit-confirmation.js';
 import type { TermsText } from '../src/integration/terminal-terms.js';
 import type { SecretInputStream } from '../src/integration/secret-input.js';
 import {
+  promptedTerminal,
   PromptedTerminal,
   StuckTerminal,
   UnreadableTerminal,
@@ -516,6 +518,7 @@ describe('stendar messaging telegram connect', () => {
           descriptorReads: [],
         }),
         messagingWorld({}).connection,
+        markerGate(),
       );
       const harness = messagingWorld({
         interactive: true,
@@ -1506,6 +1509,7 @@ const decidedAtTerminal = async (input: {
       messagingRuntime(
         integrationRuntime({ stdin, stderr: stderr.stream, stdinIsTTY: true, descriptorReads: [] }),
         harness.connection,
+        markerGate(),
       ),
     ),
   );
@@ -1767,6 +1771,7 @@ describe('stendar messaging bot token input', () => {
     const runtime = messagingRuntime(
       integrationRuntime({ stdin, stderr: stderr.stream, stdinIsTTY: true, descriptorReads: [] }),
       messagingWorld({}).connection,
+      markerGate(),
     );
     const reading = Effect.runPromise(runtime.readBotToken(undefined));
     stdin.write(`${botToken}\r`);
@@ -1775,6 +1780,44 @@ describe('stendar messaging bot token input', () => {
     expect(modes).toEqual([true, false]);
     expect(stderr.value()).toBe('Telegram bot token: \n');
   });
+
+  it.each([
+    [
+      'the Telegram bot token',
+      'Telegram bot token: ',
+      (runtime: IntegrationRuntime) =>
+        messagingRuntime(runtime, messagingWorld({}).connection, markerGate()).readBotToken(
+          undefined,
+        ),
+    ],
+    [
+      'the relay shared secret',
+      'Relay shared secret: ',
+      (runtime: IntegrationRuntime) =>
+        relayRuntime(runtime, messagingWorld({}).connection, markerGate()).readAdmission({
+          fd: undefined,
+          kind: 'shared-secret',
+        }),
+    ],
+  ] as const)(
+    'with an AI client marker set, writes the marker notice above the prompt for %s, discards what was typed before the prompt, and takes the value typed after it',
+    async (_name, prompt, read) => {
+      const terminal = promptedTerminal([botToken]);
+      terminal.input.push(Buffer.from('typed-before-the-prompt\r'));
+      const runtime: IntegrationRuntime = {
+        ...integrationRuntime({
+          stdin: terminal.input,
+          stderr: terminal.output.stream,
+          stdinIsTTY: true,
+          descriptorReads: [],
+        }),
+        env: { CLAUDECODE: '1' },
+      };
+      const secret = await Effect.runPromise(read(runtime));
+      expect(secret.kind === 'secret' && secret.reveal((text) => text)).toBe(botToken);
+      expect(terminal.output.text()).toBe(`${markerNotice}\n\r\u001b[K${prompt}\n`);
+    },
+  );
 
   it('reads the token from --bot-token-fd without prompting', async () => {
     const stderr = capture();
@@ -1787,6 +1830,7 @@ describe('stendar messaging bot token input', () => {
         descriptorReads,
       }),
       messagingWorld({}).connection,
+      markerGate(),
     );
     const read = await Effect.runPromise(runtime.readBotToken(5));
     expect(read.kind === 'secret' && read.reveal((text) => text)).toBe(botToken);
@@ -1823,7 +1867,7 @@ describe('stendar messaging bot token refusals name the bot token option', () =>
   }): Promise<string> => {
     const { runtime } = tokenRuntime(input);
     const read = await Effect.runPromise(
-      messagingRuntime(runtime, messagingWorld({}).connection).readBotToken(input.fd),
+      messagingRuntime(runtime, messagingWorld({}).connection, markerGate()).readBotToken(input.fd),
     );
     if (read.kind !== 'rejected') throw new Error('the bot token read was not refused');
     return read.message;
@@ -1888,7 +1932,7 @@ describe('stendar messaging bot token refusals name the bot token option', () =>
         stdinIsTTY: true,
       });
       const exitCode = await Effect.runPromise(
-        runMessagingCommand(run, messagingRuntime(runtime, harness.connection)),
+        runMessagingCommand(run, messagingRuntime(runtime, harness.connection, markerGate())),
       );
       expect(exitCode).toBe(2);
       expect(stdout()).toContain('"code":"BOT_TOKEN_UNREADABLE"');

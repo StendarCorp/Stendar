@@ -28,6 +28,7 @@ import {
   outcomeUnknownCases,
 } from './outcome-unknown.js';
 import { PromptedTerminal } from './passphrase-terminal-harness.js';
+import { markerGate } from '../src/integration/login-passphrase.js';
 import { matching } from '../../../tests/matchers.js';
 
 const requestId = `ccr_${'a'.repeat(32)}`;
@@ -111,6 +112,7 @@ const terminalAnswering = (...answers: readonly string[]): ConnectionsInput => (
   stdin: new PromptedTerminal(answers, 'end'),
   stdinIsTTY: true,
   readFileDescriptor: () => Buffer.alloc(0),
+  markerGate: markerGate(),
 });
 
 const run = async (
@@ -811,6 +813,7 @@ describe('stendar requests decide refuses a standing authorization when no termi
         stdin: Readable.from([Buffer.from('yes\n')]),
         stdinIsTTY: false,
         readFileDescriptor: () => Buffer.alloc(0),
+        markerGate: markerGate(),
       },
     ],
   ])(

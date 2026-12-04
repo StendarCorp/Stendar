@@ -1,3 +1,4 @@
+import { consentRefusalText } from '../src/integration/consent-prompt.js';
 import { generateKeyPairSync, randomBytes, verify } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { closeSync, fstatSync, openSync, writeFileSync } from 'node:fs';
@@ -64,6 +65,7 @@ import {
   claimCallerDescriptors,
   readOpenedFile,
   readProtectedLine,
+  typedAheadRuling,
 } from '../src/integration/secret-input.js';
 import {
   digest,
@@ -1098,7 +1100,7 @@ describe('client protocol integration commands', () => {
         login: false,
         readFileDescriptor: () => owned,
         readLimit: secretReadLimit,
-        typedAhead: 'keep',
+        typedAhead: typedAheadRuling('keep'),
       }),
     );
     expect(read.kind).toBe('rejected');
@@ -1144,7 +1146,7 @@ describe('client protocol integration commands', () => {
           newPassphrase: true,
           readFileDescriptor: () => Buffer.from(bytes),
           readLimit: secretReadLimit,
-          typedAhead: 'keep',
+          typedAhead: typedAheadRuling('keep'),
         }),
       );
       expect(read).toEqual({ kind: 'rejected', message: 'invalid-secret: invalid-unicode' });
@@ -1163,7 +1165,7 @@ describe('client protocol integration commands', () => {
         newPassphrase: true,
         readFileDescriptor: () => owned,
         readLimit: secretReadLimit,
-        typedAhead: 'keep',
+        typedAhead: typedAheadRuling('keep'),
       }),
     );
     expect(read.kind).toBe('rejected');
@@ -1181,7 +1183,7 @@ describe('client protocol integration commands', () => {
         newPassphrase: true,
         readFileDescriptor: () => Buffer.from([0xef, 0xbb, 0xbf, 0x70, 0xc3, 0xa9, 0x0a]),
         readLimit: secretReadLimit,
-        typedAhead: 'keep',
+        typedAhead: typedAheadRuling('keep'),
       }),
     );
     if (read.kind !== 'secret') throw new Error('the new passphrase was refused');
@@ -1225,6 +1227,21 @@ describe('client protocol integration commands', () => {
     await rm(paths.root, { recursive: true, force: true });
   });
 
+  it('with an AI client marker set and stderr not a terminal, refuses the credential prompt before it reads the terminal', async () => {
+    const paths = await layout();
+    const terminal = new FakeTerminal();
+    const local = await run(['capabilities'], {
+      env: { ...paths.env, CLAUDECODE: '1' },
+      stdin: terminal,
+      stdinIsTTY: true,
+    });
+    expect(local.code).toBe(2);
+    expect(terminal.sawRawRead).toBe(false);
+    expect(local.err).toContain(consentRefusalText('output-not-terminal'));
+    expect(local.err).not.toContain('Credential: ');
+    await rm(paths.root, { recursive: true, force: true });
+  });
+
   it('omits a TTY backspace from the accepted secret instead of keeping the control byte', async () => {
     const captured = streams();
     const read = await Effect.runPromise(
@@ -1262,7 +1279,7 @@ describe('client protocol integration commands', () => {
           throw new Error('descriptor was read');
         },
         readLimit: secretReadLimit,
-        typedAhead: 'keep',
+        typedAhead: typedAheadRuling('keep'),
       }),
     );
     expect(read.kind === 'secret' && read.reveal((text) => text)).toBe('a');
@@ -1406,7 +1423,7 @@ describe('client protocol integration commands', () => {
             throw new Error('descriptor was read');
           },
           readLimit: secretReadLimit,
-          typedAhead: 'keep',
+          typedAhead: typedAheadRuling('keep'),
         }),
       );
     const first = await prompt('Choice: ');
@@ -1432,7 +1449,7 @@ describe('client protocol integration commands', () => {
           throw new Error('descriptor was read');
         },
         readLimit: secretReadLimit,
-        typedAhead: 'keep',
+        typedAhead: typedAheadRuling('keep'),
       }),
     );
     expect(read.kind).toBe('rejected');

@@ -22,6 +22,9 @@ import {
   type SecretInputStream,
   type SecretRead,
   widenTerminalQuietWindow,
+  nothingReadBeforeThePrompt,
+  refusedWithNothingUnread,
+  typedAheadRuling,
 } from '../src/integration/secret-input.js';
 import { mismatchedLoginPassphraseMessage } from '../src/integration/login-passphrase.js';
 import {
@@ -95,7 +98,7 @@ const readAtTerminal = (stdin: SecretInputStream, stderr: Writable): Promise<Sec
         throw new Error('this read uses the terminal');
       },
       readLimit: 8192,
-      typedAhead: 'keep',
+      typedAhead: typedAheadRuling('keep'),
     }),
   );
 
@@ -160,7 +163,7 @@ describe('the protected terminal secret prompt', () => {
           throw new Error('this read uses the terminal');
         },
         readLimit: 16,
-        typedAhead: 'keep',
+        typedAhead: typedAheadRuling('keep'),
       }),
     );
 
@@ -207,7 +210,7 @@ describe('a protected terminal secret read whose input ends before Enter', () =>
             throw new Error('this read uses the terminal');
           },
           readLimit: 8192,
-          typedAhead: 'keep',
+          typedAhead: typedAheadRuling('keep'),
           ...(terminalWait === undefined ? {} : { terminalWait }),
         }),
       );
@@ -239,7 +242,7 @@ describe('a protected terminal secret read typed past its byte limit', () => {
           throw new Error('this read uses the terminal');
         },
         readLimit: 16,
-        typedAhead: 'keep',
+        typedAhead: typedAheadRuling('keep'),
       }),
     );
 
@@ -273,7 +276,7 @@ describe('a protected terminal secret read typed past its byte limit', () => {
           throw new Error('this read uses the terminal');
         },
         readLimit: 16,
-        typedAhead: 'keep',
+        typedAhead: typedAheadRuling('keep'),
       }),
     );
 
@@ -353,23 +356,24 @@ const rawLine = (
   typedAhead: 'keep' | 'discard',
 ): Promise<string> =>
   Effect.runPromise(
-    readRawTerminalLine({
-      stream,
-      output,
+    readCommandSecret({
+      stdin: stream,
+      stderr: output,
+      stdinIsTTY: true,
+      secretFd: undefined,
+      login: false,
       prompt: 'Type it: ',
-      shownAs: { kind: 'hidden' },
-      limit: 64,
-      wait: undefined,
-      refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
-      typedAhead,
+      readFileDescriptor: () => Buffer.alloc(0),
+      readLimit: 63,
+      terminalRefusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
+      typedAhead: typedAheadRuling(typedAhead),
     }),
-  ).then((line) =>
-    line.kind === 'line'
-      ? line.bytes.toString('utf8')
-      : line.kind === 'rejected'
-        ? `rejected: ${line.message}`
-        : line.kind,
-  );
+  ).then((read) => {
+    if (read.kind === 'rejected') return `rejected: ${read.message}`;
+    const text = read.reveal((value) => value);
+    read.wipe();
+    return text;
+  });
 
 describe('a protected terminal line read that discards typed-ahead input', () => {
   it('discards a line an earlier read in the same command kept back, and reads only what is typed after its prompt', async () => {
@@ -494,7 +498,7 @@ describe('the protected terminal secret prompt when the terminal mode cannot be 
           throw new Error('this read uses the terminal');
         },
         readLimit: 8192,
-        typedAhead: 'keep',
+        typedAhead: typedAheadRuling('keep'),
       }),
     ).finally(tracking.stop);
 
@@ -518,7 +522,7 @@ describe('the protected terminal secret prompt when the terminal mode cannot be 
           throw new Error('this read uses the terminal');
         },
         readLimit: 8192,
-        typedAhead: 'keep',
+        typedAhead: typedAheadRuling('keep'),
       }),
     ).finally(tracking.stop);
 
@@ -537,8 +541,11 @@ describe('the protected terminal secret prompt when the terminal mode cannot be 
         stream: terminal,
         output: written().stream,
         prompt: 'Login passphrase: ',
-        refusal: { kind: 'rejected' } as const,
-        typedAhead: { kind: 'keep' },
+        refusal: refusedWithNothingUnread({
+          nothingUnread: nothingReadBeforeThePrompt(),
+          message: 'refused',
+        }),
+        typedAhead: typedAheadRuling('keep'),
         read: () => Effect.succeed(completed),
         discard: (read) => {
           discarded.push(read);
@@ -559,8 +566,11 @@ describe('the protected terminal secret prompt when the terminal mode cannot be 
         stream: terminal,
         output: written().stream,
         prompt: 'Login passphrase: ',
-        refusal: { kind: 'rejected' } as const,
-        typedAhead: { kind: 'keep' },
+        refusal: refusedWithNothingUnread({
+          nothingUnread: nothingReadBeforeThePrompt(),
+          message: 'refused',
+        }),
+        typedAhead: typedAheadRuling('keep'),
         read: (held) =>
           Effect.sync(() => {
             kept = held;
@@ -595,7 +605,7 @@ describe('a protected terminal secret read that is interrupted', () => {
             throw new Error('this read uses the terminal');
           },
           readLimit: 8192,
-          typedAhead: 'keep',
+          typedAhead: typedAheadRuling('keep'),
         }),
       );
       await new Promise((resolve) => {
@@ -632,7 +642,7 @@ describe('a protected terminal secret read that is interrupted', () => {
             },
             readLimit: 8192,
             ...(terminalWait === undefined ? {} : { terminalWait }),
-            typedAhead: 'keep',
+            typedAhead: typedAheadRuling('keep'),
           }),
         );
         await new Promise((resolve) => {
@@ -681,7 +691,7 @@ describe('a protected terminal secret read that is interrupted', () => {
             },
             readLimit: 8192,
             ...(terminalWait === undefined ? {} : { terminalWait }),
-            typedAhead: 'keep',
+            typedAhead: typedAheadRuling('keep'),
           }),
         );
         await new Promise((resolve) => {
@@ -769,7 +779,7 @@ const readPiped = (
         throw new Error('this read uses stdin');
       },
       readLimit: options.readLimit ?? 8192,
-      typedAhead: 'keep',
+      typedAhead: typedAheadRuling('keep'),
     }),
   );
 
@@ -1067,7 +1077,7 @@ const fromDescriptor = (readFileDescriptor: ReadFileDescriptor) =>
       login: true,
       readFileDescriptor,
       readLimit: 16,
-      typedAhead: 'keep',
+      typedAhead: typedAheadRuling('keep'),
     }),
   );
 
@@ -1139,7 +1149,7 @@ describe('the bounds of a command secret', () => {
           throw new Error('this read uses the terminal');
         },
         readLimit: 16,
-        typedAhead: 'keep',
+        typedAhead: typedAheadRuling('keep'),
       }),
     );
 
@@ -1284,7 +1294,7 @@ describe('the protected terminal secret prompt leaves no copy of the typed secre
             throw new Error('this read uses the terminal');
           },
           readLimit: 8192,
-          typedAhead: 'keep',
+          typedAhead: typedAheadRuling('keep'),
         }),
       );
       await vi.waitFor(() => {
@@ -1527,7 +1537,7 @@ describe('the protected terminal secret prompt with a prompt timeout', () => {
           throw new Error('this read uses the terminal');
         },
         readLimit: 8192,
-        typedAhead: 'keep',
+        typedAhead: typedAheadRuling('keep'),
         terminalWait: { milliseconds, message: 'timed out' },
       }),
     );
@@ -1779,17 +1789,21 @@ describe('an echoed protected terminal line that did not show every character', 
     let read: unknown;
     let holding: number;
     try {
-      terminal.push(typed);
+      const prompted = written((chunk) => {
+        if (chunk !== 'Answer: ') return;
+        onceTheCommandReads(terminal, () => {
+          terminal.push(typed);
+        });
+      });
       read = await Effect.runPromise(
         readRawTerminalLine({
           stream: terminal,
-          output: written().stream,
+          output: prompted.stream,
           prompt: 'Answer: ',
           shownAs: { kind: 'echoed', limit: 64, laidOutWidth: 200, currentWidth: () => 200 },
           limit: 64,
           wait: undefined,
           refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
-          typedAhead: 'keep',
         }),
       );
       holding = tracking.holding();

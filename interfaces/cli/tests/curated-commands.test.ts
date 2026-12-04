@@ -36,6 +36,7 @@ import {
   outcomeUnknownCases,
   told,
 } from './outcome-unknown.js';
+import { markerGate, type MarkerGate } from '../src/integration/login-passphrase.js';
 import { matching } from '../../../tests/matchers.js';
 
 const requestIds = {
@@ -103,6 +104,7 @@ const acceptingRuntime = (connection: CuratedConnection) => {
       readonly stdin: RawCapableTerminal;
       readonly stdinIsTTY: true;
       readonly readFileDescriptor: () => Buffer;
+      readonly markerGate: MarkerGate;
     };
   } = {
     stdout: stdout.stream,
@@ -111,7 +113,12 @@ const acceptingRuntime = (connection: CuratedConnection) => {
     writeDescriptor: (fd, text) => {
       descriptors.set(fd, `${descriptors.get(fd) ?? ''}${text}`);
     },
-    input: { stdin, stdinIsTTY: true, readFileDescriptor: () => Buffer.alloc(0) },
+    input: {
+      stdin,
+      stdinIsTTY: true,
+      readFileDescriptor: () => Buffer.alloc(0),
+      markerGate: markerGate(),
+    },
   };
   return { value, stdout, stderr, descriptors };
 };

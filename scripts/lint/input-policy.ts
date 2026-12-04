@@ -30,6 +30,7 @@ interface RestrictedImport {
   readonly from: string;
   readonly names: readonly string[];
   readonly importers: readonly string[];
+  readonly instead: string | undefined;
 }
 
 const processModules: ReadonlySet<unknown> = new Set(['process', 'node:process']);
@@ -189,6 +190,7 @@ const restrictedImportsSchema = {
       from: { type: 'string' },
       names: { type: 'array', items: { type: 'string' }, minItems: 1, uniqueItems: true },
       importers: { type: 'array', items: { type: 'string' }, uniqueItems: true },
+      instead: { type: 'string', minLength: 1 },
     },
     required: ['from', 'names', 'importers'],
     additionalProperties: false,
@@ -208,8 +210,9 @@ function restrictedImports(value: JsonValue | undefined): readonly RestrictedImp
     if (!isJsonObject(item)) return [];
     const names = stringArray(item.names);
     const importers = stringArray(item.importers);
+    const instead = typeof item.instead === 'string' ? item.instead : undefined;
     return typeof item.from === 'string' && names !== undefined && importers !== undefined
-      ? [{ from: item.from, names, importers }]
+      ? [{ from: item.from, names, importers, instead }]
       : [];
   });
 }
@@ -230,17 +233,19 @@ function restrictedImportCheck(context: Context): CheckModule {
       }
       const restriction = applying.find((candidate) => candidate.names.includes(name));
       if (restriction === undefined) continue;
-      context.report({
-        node,
-        messageId: 'primitive',
-        data: {
-          name,
-          importers:
-            restriction.importers.length === 0
-              ? 'no module outside secret-input.ts'
-              : `only ${restriction.importers.join(', ')}`,
-        },
-      });
+      const importers =
+        restriction.importers.length === 0
+          ? 'no module outside secret-input.ts'
+          : `only ${restriction.importers.join(', ')}`;
+      if (restriction.instead === undefined) {
+        context.report({ node, messageId: 'primitive', data: { name, importers } });
+      } else {
+        context.report({
+          node,
+          messageId: 'reserved',
+          data: { name, owners: restriction.importers.join(', '), instead: restriction.instead },
+        });
+      }
     }
   };
 }
@@ -400,6 +405,9 @@ function concatenatedText(node: NodeOf<'BinaryExpression'>): string {
   return parts.join('');
 }
 
+const reservedMessage =
+  'Found an import of {{name}} from interfaces/cli/src/integration/secret-input.ts, which only {{owners}} may import. {{instead}}; a suppression comment is not the fix.';
+
 const wholeModuleMessage =
   'Found a whole-module import of interfaces/cli/src/integration/secret-input.ts. Import only the named helpers you use, so the lint can check each one; a suppression comment is not the fix.';
 
@@ -443,6 +451,7 @@ const plugin: Plugin = {
             'Found {{what}} outside the shared terminal helpers. Ask a person through askConsent or askProtectedLine in interfaces/cli/src/integration/consent-prompt.ts. Those helpers check that the terms fit the terminal and drain typed-ahead input. The process terminal and /dev/tty are opened only in interfaces/cli/src/integration/secret-input.ts. Move the read into the helper or call the helper; a suppression comment is not the fix.',
           primitive:
             'Found an import of {{name}} from interfaces/cli/src/integration/secret-input.ts. It is a raw terminal primitive for {{importers}}. Ask a person through askConsent or askProtectedLine in interfaces/cli/src/integration/consent-prompt.ts instead; a suppression comment is not the fix.',
+          reserved: reservedMessage,
           wholeModule: wholeModuleMessage,
         },
       },
@@ -542,6 +551,7 @@ const plugin: Plugin = {
             'Found {{what}} outside the shared secret reader. Read a passphrase, key or token with readCommandSecret in interfaces/cli/src/integration/secret-input.ts, or through the runtime readFileDescriptor port, which checks the descriptor; then wipe every copy you make. Move the read into the reader or call the reader; a suppression comment is not the fix.',
           primitive:
             'Found an import of {{name}} from interfaces/cli/src/integration/secret-input.ts. It is a low-level secret-reading primitive for {{importers}}. Read the secret with readCommandSecret instead; a suppression comment is not the fix.',
+          reserved: reservedMessage,
           wholeModule: wholeModuleMessage,
         },
       },

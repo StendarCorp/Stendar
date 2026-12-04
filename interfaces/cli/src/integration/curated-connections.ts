@@ -48,7 +48,7 @@ import {
   succeededOrReported,
   text,
 } from './curated-support.js';
-import { automationRequested } from './login-passphrase.js';
+import { automationRequested, type MarkerGate } from './login-passphrase.js';
 import { knowing, lostAmong } from './outcome-unknown.js';
 import { agentComputerBrowserAdvice, onAgentComputer } from './agent-computer.js';
 
@@ -100,6 +100,7 @@ export interface ConnectionsInput {
   readonly stdin: SecretInputStream;
   readonly stdinIsTTY: boolean;
   readonly readFileDescriptor: (input: { readonly fd: number; readonly limit: number }) => Buffer;
+  readonly markerGate: MarkerGate;
 }
 
 export type ConnectionsRuntime = CuratedRuntime & { readonly input?: ConnectionsInput };
@@ -673,21 +674,34 @@ const terminalPemLines = (
   );
 };
 
-const terminalKey = (runtime: CuratedRuntime, stdin: SecretInputStream): Effect.Effect<KeyRead> =>
-  withProtectedTerminalPrompt({
-    stream: stdin,
-    output: runtime.stderr,
-    prompt: keyPrompt,
-    refusal: refusedWithNothingUnread({
-      nothingUnread: nothingReadBeforeThePrompt(),
-      message: 'A protected terminal is required. Pass the private key with --key-fd <fd>.',
+const terminalKey = (runtime: CuratedRuntime, input: ConnectionsInput): Effect.Effect<KeyRead> =>
+  Effect.flatMap(
+    input.markerGate.terminalSecret({
+      source: {
+        stderr: runtime.stderr,
+        stdinIsTTY: input.stdinIsTTY,
+        env: runtime.env ?? process.env,
+      },
+      descriptor: undefined,
     }),
-    typedAhead: { kind: 'keep' },
-    read: (held) => terminalPemLines(stdin, held),
-    discard: (key) => {
-      if (key.kind === 'key') key.wipe();
-    },
-  });
+    (clearance) =>
+      clearance.kind === 'rejected'
+        ? Effect.succeed(clearance)
+        : withProtectedTerminalPrompt({
+            stream: input.stdin,
+            output: runtime.stderr,
+            prompt: keyPrompt,
+            refusal: refusedWithNothingUnread({
+              nothingUnread: nothingReadBeforeThePrompt(),
+              message: 'A protected terminal is required. Pass the private key with --key-fd <fd>.',
+            }),
+            typedAhead: clearance.typedAhead,
+            read: (held) => terminalPemLines(input.stdin, held),
+            discard: (key) => {
+              if (key.kind === 'key') key.wipe();
+            },
+          }),
+  );
 
 const readKey = (runtime: ConnectionsRuntime, source: KeySource): Effect.Effect<KeyRead> => {
   const input = runtime.input;
@@ -700,7 +714,7 @@ const readKey = (runtime: ConnectionsRuntime, source: KeySource): Effect.Effect<
     case 'stdin':
       return pipedKey(input.stdin, source.nothingUnread);
     case 'terminal':
-      return terminalKey(runtime, input.stdin);
+      return terminalKey(runtime, input);
   }
 };
 

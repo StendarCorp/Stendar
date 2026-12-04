@@ -509,6 +509,7 @@ const curatedRuntime = {
     stdin: process.stdin,
     stdinIsTTY: process.stdin.isTTY === true,
     readFileDescriptor: () => Buffer.alloc(0),
+    markerGate: markerGate(),
   },
 };
 
@@ -726,7 +727,7 @@ const exitCodeOf = (current: ConsentSite): Promise<number> => {
       return Effect.runPromise(
         runMessagingCommand(
           messagingCommand(current),
-          messagingRuntime(integrationRuntime, connection),
+          messagingRuntime(integrationRuntime, connection, markerGate()),
         ),
       );
     case 'relay-decisions':
@@ -742,7 +743,7 @@ const exitCodeOf = (current: ConsentSite): Promise<number> => {
             acceptWeakness: false,
             confirmedNoLimit: new Set(),
           },
-          relayRuntime(integrationRuntime, connection),
+          relayRuntime(integrationRuntime, connection, markerGate()),
         ),
       );
     case 'proposal-approve':
