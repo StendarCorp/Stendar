@@ -102,7 +102,7 @@ import {
   type MessagingDecisionResult,
   type MessagingTap,
 } from './messaging-decision.js';
-import { financialAuditAppender, financialNow } from './financial-support.js';
+import { financialAuditAppender, financialNow, type FinancialNow } from './financial-support.js';
 import { makeSingleOwnerWrite } from './owner-programs.js';
 
 export type MessagingBotCheckResult =
@@ -1163,14 +1163,17 @@ export const makeMessagingChannelPrograms = (
   const settingsChangeOnContext = (
     context: TransactionContext,
     input: Parameters<MessagingChannelPrograms['changeDecisionSettings']>[0],
-    recordedAt: string,
+    now: FinancialNow,
   ): MessagingDecisionSettingsChangeResult => {
     const settled = sessions.spendDecisionChallenge(context, {
       challengeId: input.challengeId,
       signature: input.signature,
       operation: input.operation,
       humanId: input.humanId,
+      sessionId: undefined,
     });
+    if (now.kind !== 'trusted') return { kind: 'clock_uncertain' };
+    const recordedAt = now.recordedAt;
     const channel = readMessagingChannel(context, { access, channelId: input.channelId });
     if (channel === null || channel.humanId !== input.humanId) return { kind: 'unknown' };
     if (channel.status.state !== 'active') return { kind: 'not_active' };
@@ -1238,9 +1241,8 @@ export const makeMessagingChannelPrograms = (
     sessions.resource.write((context) =>
       Effect.gen(function* () {
         const now = yield* financialNow(context, { clock, access });
-        if (now.kind === 'clock_uncertain') return { kind: 'clock_uncertain' as const };
         return yield* Effect.try({
-          try: () => settingsChangeOnContext(context, input, now.recordedAt),
+          try: () => settingsChangeOnContext(context, input, now),
           catch: asStorageError,
         });
       }),

@@ -93,6 +93,7 @@ import {
   enrolledHuman,
   financialEpoch,
   financialStart,
+  recordTrustedCheckpoint,
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
@@ -199,20 +200,6 @@ const issueAgent = async (
     workspaceId: 'default',
     scopes: ['actions:propose'],
   });
-};
-
-const recordTrustedCheckpoint = (financial: FinancialHarness): Promise<void> => {
-  const { wallClockMilliseconds, monotonicMilliseconds } = financial.readings;
-  return financial.execute(
-    'INSERT INTO stendar_lifecycle_trusted_time_checkpoints (singleton, wall_clock_milliseconds, monotonic_milliseconds, monotonic_epoch, status, last_trusted_wall_clock_milliseconds) VALUES (1, ?, ?, ?, ?, ?) ON CONFLICT (singleton) DO UPDATE SET wall_clock_milliseconds = excluded.wall_clock_milliseconds, monotonic_milliseconds = excluded.monotonic_milliseconds, monotonic_epoch = excluded.monotonic_epoch, status = excluded.status, last_trusted_wall_clock_milliseconds = excluded.last_trusted_wall_clock_milliseconds',
-    [
-      wallClockMilliseconds,
-      monotonicMilliseconds,
-      financialEpoch,
-      'trusted',
-      wallClockMilliseconds,
-    ],
-  );
 };
 
 interface Harness {

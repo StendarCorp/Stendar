@@ -853,6 +853,7 @@ export const settleProposalDecisionChallenge = (
     readonly challenge: Uint8Array;
     readonly signature: Uint8Array;
     readonly humanId: HumanId;
+    readonly sessionId: string;
   },
 ): ProposalChallengeSettlement => {
   const spent = input.sessions.spendDecisionChallenge(context, {
@@ -861,6 +862,7 @@ export const settleProposalDecisionChallenge = (
     signature: input.signature,
     operation: PROPOSAL_DECISION_DECIDE_OPERATION,
     humanId: input.humanId,
+    sessionId: input.sessionId,
   });
   return spent.kind === 'spent'
     ? { kind: 'settled', materialCanonical: spent.materialCanonical }

@@ -1928,7 +1928,63 @@ describe('decision challenges', () => {
     });
   });
 
-  it('lets one concurrent lifetime change commit and leaves the other challenge unconsumed', async () => {
+  it('rejects a lifetime change naming a version the daemon moved past and spends its challenge', async () => {
+    await withSessions(async ({ sessions }) => {
+      const { privateKey, session } = await authenticate(sessions);
+      const first = await decisionChallenge({
+        sessions,
+        privateKey,
+        session,
+        requestId: 'stale-first',
+        materialVersions: { lifetimeMinutes: 20, version: 0 },
+      });
+      const stale = await decisionChallenge({
+        sessions,
+        privateKey,
+        session,
+        requestId: 'stale-second',
+        materialVersions: { lifetimeMinutes: 25, version: 0 },
+      });
+      expect(
+        await Effect.runPromise(
+          sessions.changeSessionLifetime({
+            humanId: humanId('human-1'),
+            lifetimeMinutes: 20,
+            expectedVersion: 0,
+            challengeId: first.begun.challengeId,
+            signature: first.signature,
+          }),
+        ),
+      ).toEqual({ kind: 'changed', lifetimeMinutes: 20, version: 1 });
+      expect(
+        await Effect.runPromise(
+          sessions.changeSessionLifetime({
+            humanId: humanId('human-1'),
+            lifetimeMinutes: 25,
+            expectedVersion: 0,
+            challengeId: stale.begun.challengeId,
+            signature: stale.signature,
+          }),
+        ),
+      ).toEqual({ kind: 'rejected', reason: 'stale-version' });
+      expect(
+        await Effect.runPromise(
+          sessions.changeSessionLifetime({
+            humanId: humanId('human-1'),
+            lifetimeMinutes: 25,
+            expectedVersion: 0,
+            challengeId: stale.begun.challengeId,
+            signature: stale.signature,
+          }),
+        ),
+      ).toEqual({ kind: 'rejected', reason: 'consumed' });
+      expect(await Effect.runPromise(sessions.readEphemeralState())).toMatchObject({
+        challengeCount: 0,
+      });
+    });
+  });
+
+  it('lets one concurrent lifetime change commit and spends the challenge the loser verified', async () => {
     await withSessions(async ({ sessions }) => {
       const { privateKey, session } = await authenticate(sessions);
       const first = await decisionChallenge({
@@ -1993,7 +2049,7 @@ describe('decision challenges', () => {
             signature: loser.signature,
           }),
         ),
-      ).toEqual({ kind: 'rejected', reason: 'material' });
+      ).toEqual({ kind: 'rejected', reason: 'consumed' });
       expect(
         await Effect.runPromise(
           sessions.changeSessionLifetime({

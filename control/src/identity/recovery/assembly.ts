@@ -29,6 +29,7 @@ import {
 } from '../index.js';
 import {
   boundChallengeSigningBytes,
+  DecisionRefusalRollback,
   SessionTransitionError,
   type HumanSessionService,
   type SessionTransitionReason,
@@ -211,7 +212,7 @@ export type RecoveryReceiptRead =
   | ({ readonly kind: 'receipt' } & AuthenticatorRecoveryReceipt)
   | { readonly kind: 'rejected'; readonly reason: 'malformed' | 'client-key' };
 
-export class RecoveryWriteRejected extends Error {
+export class RecoveryWriteRejected extends DecisionRefusalRollback {
   readonly rejection:
     | { readonly kind: 'rejected'; readonly reason: RecoveryRejectionReason }
     | { readonly kind: 'admission-limited' };
@@ -1157,10 +1158,6 @@ export const createRecoveryCodeOwner = (input: {
         const exit = yield* Effect.exit(
           input.sessions.resource.write((context) =>
             Effect.sync(() => {
-              const active = readActiveSet(context, input.access, request.humanId);
-              if ((active?.version ?? 0) !== request.expectedVersion) {
-                return { kind: 'rejected' as const, reason: 'stale-version' as const };
-              }
               input.sessions.consumeDecisionChallenge(
                 context,
                 challengeConsumption({
@@ -1169,6 +1166,10 @@ export const createRecoveryCodeOwner = (input: {
                   materialVersions: { expectedVersion: request.expectedVersion },
                 }),
               );
+              const active = readActiveSet(context, input.access, request.humanId);
+              if ((active?.version ?? 0) !== request.expectedVersion) {
+                return { kind: 'rejected' as const, reason: 'stale-version' as const };
+              }
               const generated = generateRecoveryCodes();
               const setId = recoveryCodeSetId(`rcs_${randomBytes(16).toString('hex')}`);
               try {
@@ -1249,14 +1250,6 @@ export const createRecoveryCodeOwner = (input: {
         const exit = yield* Effect.exit(
           input.sessions.resource.write((context) =>
             Effect.sync(() => {
-              const active = readActiveSet(context, input.access, request.humanId);
-              if (
-                active === undefined ||
-                active.setId !== setId ||
-                active.version !== request.version
-              ) {
-                return { kind: 'rejected' as const, reason: 'stale-version' as const };
-              }
               input.sessions.consumeDecisionChallenge(
                 context,
                 challengeConsumption({
@@ -1270,6 +1263,14 @@ export const createRecoveryCodeOwner = (input: {
                   }),
                 }),
               );
+              const active = readActiveSet(context, input.access, request.humanId);
+              if (
+                active === undefined ||
+                active.setId !== setId ||
+                active.version !== request.version
+              ) {
+                return { kind: 'rejected' as const, reason: 'stale-version' as const };
+              }
               invalidateRecoveryCodeSet(context, {
                 access: input.access,
                 humanId: request.humanId,
@@ -1510,6 +1511,19 @@ export const createRecoveryCodeOwner = (input: {
           humanId: request.humanId,
           bindingDigest,
         };
+        const refuseSettled = <A>(context: TransactionContext, result: A): A => {
+          input.sessions.consumeDecisionChallenge(context, boundConsumption);
+          return result;
+        };
+        const reportSettled = <A>(result: A) =>
+          Effect.flatMap(
+            Effect.exit(
+              input.sessions.resource.write((context) =>
+                Effect.sync(() => refuseSettled(context, result)),
+              ),
+            ),
+            finishWrite,
+          );
         const clock = yield* readTrustedNow;
         if (clock.kind !== 'trusted')
           return { kind: 'rejected' as const, reason: 'clock-uncertain' as const };
@@ -1591,7 +1605,9 @@ export const createRecoveryCodeOwner = (input: {
             return { kind: 'recovered' as const, ...publicReceipt(replay) };
           });
         if (gate.kind === 'replay') return yield* confirmReplay(gate);
-        if (gate.kind !== 'open' && gate.kind !== 'admission-limited') return gate;
+        if (gate.kind !== 'open' && gate.kind !== 'admission-limited') {
+          return yield* reportSettled(gate);
+        }
         const reserved = yield* finishWrite(
           yield* Effect.exit(
             input.sessions.resource.write((context) =>
@@ -1607,7 +1623,10 @@ export const createRecoveryCodeOwner = (input: {
                     ) ||
                     !consumedCodeMatches(context, input.access, existing, compact)
                   ) {
-                    return { kind: 'rejected' as const, reason: 'attempt-binding' as const };
+                    return refuseSettled(context, {
+                      kind: 'rejected' as const,
+                      reason: 'attempt-binding' as const,
+                    });
                   }
                   return {
                     kind: 'replay' as const,
@@ -1618,17 +1637,26 @@ export const createRecoveryCodeOwner = (input: {
                   };
                 }
                 const versions = readAuthenticatorVersions(context, input.access, request.humanId);
-                if (versions === 'inactive')
-                  return { kind: 'rejected' as const, reason: 'inactive-human' as const };
+                if (versions === 'inactive') {
+                  return refuseSettled(context, {
+                    kind: 'rejected' as const,
+                    reason: 'inactive-human' as const,
+                  });
+                }
                 if (versions === 'missing') {
-                  input.sessions.consumeDecisionChallenge(context, boundConsumption);
-                  return { kind: 'rejected' as const, reason: 'wrong-code' as const };
+                  return refuseSettled(context, {
+                    kind: 'rejected' as const,
+                    reason: 'wrong-code' as const,
+                  });
                 }
                 if (
                   versions.credentialVersion !== request.expectedCredentialVersion ||
                   versions.revocationVersion !== request.expectedRevocationVersion
                 ) {
-                  return { kind: 'rejected' as const, reason: 'credential-stale' as const };
+                  return refuseSettled(context, {
+                    kind: 'rejected' as const,
+                    reason: 'credential-stale' as const,
+                  });
                 }
                 const attempt = recordRecoveryAttempt(
                   context,
@@ -1637,8 +1665,7 @@ export const createRecoveryCodeOwner = (input: {
                   clock.now,
                 );
                 if (attempt.kind === 'limited') {
-                  input.sessions.consumeDecisionChallenge(context, boundConsumption);
-                  return { kind: 'admission-limited' as const };
+                  return refuseSettled(context, { kind: 'admission-limited' as const });
                 }
                 return { kind: 'reserved' as const, attemptRow: attempt.attemptRow };
               }),
@@ -1684,7 +1711,10 @@ export const createRecoveryCodeOwner = (input: {
                   ) ||
                   !consumedCodeMatches(context, input.access, existing, compact)
                 ) {
-                  return { kind: 'rejected' as const, reason: 'attempt-binding' as const };
+                  return refuseSettled(context, {
+                    kind: 'rejected' as const,
+                    reason: 'attempt-binding' as const,
+                  });
                 }
                 return {
                   kind: 'replay' as const,
@@ -1695,17 +1725,26 @@ export const createRecoveryCodeOwner = (input: {
                 };
               }
               const versions = readAuthenticatorVersions(context, input.access, request.humanId);
-              if (versions === 'inactive')
-                return { kind: 'rejected' as const, reason: 'inactive-human' as const };
+              if (versions === 'inactive') {
+                return refuseSettled(context, {
+                  kind: 'rejected' as const,
+                  reason: 'inactive-human' as const,
+                });
+              }
               if (versions === 'missing') {
-                input.sessions.consumeDecisionChallenge(context, boundConsumption);
-                return { kind: 'rejected' as const, reason: 'wrong-code' as const };
+                return refuseSettled(context, {
+                  kind: 'rejected' as const,
+                  reason: 'wrong-code' as const,
+                });
               }
               if (
                 versions.credentialVersion !== request.expectedCredentialVersion ||
                 versions.revocationVersion !== request.expectedRevocationVersion
               ) {
-                return { kind: 'rejected' as const, reason: 'credential-stale' as const };
+                return refuseSettled(context, {
+                  kind: 'rejected' as const,
+                  reason: 'credential-stale' as const,
+                });
               }
               const active = readActiveSet(context, input.access, request.humanId);
               const ordinal =
@@ -1719,8 +1758,10 @@ export const createRecoveryCodeOwner = (input: {
                 throw new TypeError('absent recovery-code comparison matched');
               }
               if (active === undefined || ordinal === undefined) {
-                input.sessions.consumeDecisionChallenge(context, boundConsumption);
-                return { kind: 'rejected' as const, reason: 'wrong-code' as const };
+                return refuseSettled(context, {
+                  kind: 'rejected' as const,
+                  reason: 'wrong-code' as const,
+                });
               }
               input.sessions.consumeDecisionChallenge(context, boundConsumption);
               recoverAuthenticator(context, {

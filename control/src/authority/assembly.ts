@@ -7,7 +7,10 @@ import {
   type IdentityPersistenceAccess,
 } from '../identity/assembly.js';
 import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../identity/index.js';
-import { reservedDecisionChallenge } from '../identity/sessions/assembly.js';
+import {
+  DecisionRefusalRollback,
+  reservedDecisionChallenge,
+} from '../identity/sessions/assembly.js';
 import type { ProductDatabaseResource, TransactionContext } from '../resources/index.js';
 import {
   APPROVAL_ROUTING_MANAGE,
@@ -69,7 +72,7 @@ export interface AuthorityPersistenceAccess {
   ) => void;
 }
 
-export class RouteWriteRejected extends Error {
+export class RouteWriteRejected extends DecisionRefusalRollback {
   readonly rejection: Extract<RouteChangeResult, { readonly kind: 'rejected' }>;
 
   constructor(reason: RouteRejectionReason) {

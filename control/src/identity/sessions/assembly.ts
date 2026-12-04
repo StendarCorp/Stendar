@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify } from 'node:crypto';
-import { Effect, type Scope } from 'effect';
+import { Cause, Effect, type Scope } from 'effect';
 import { canonicalJsonBytes, canonicalJsonStringify } from '../../contracts/index.js';
 import type {
   AuthenticationStrength,
@@ -128,6 +128,7 @@ export interface DecisionChallengeConsumption {
 
 export type DecisionChallengeSpendInput = Omit<DecisionChallengeConsumption, 'materialVersions'> & {
   readonly challenge?: Uint8Array;
+  readonly sessionId: string | undefined;
 };
 
 export type DecisionChallengeSpend =
@@ -151,6 +152,7 @@ export type SessionTransitionReason =
   | 'credential-replaced'
   | 'released'
   | 'binding'
+  | 'presented-session'
   | 'clock-uncertain';
 
 type SecretRejectionReason = Extract<
@@ -246,6 +248,13 @@ type LifetimeChange =
 
 const authentication = (value: AuthenticationCompletion): AuthenticationCompletion => value;
 const lifetimeChange = (value: LifetimeChange): LifetimeChange => value;
+
+export class DecisionRefusalRollback extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DecisionRefusalRollback';
+  }
+}
 
 export class SessionTransitionError extends Error {
   readonly reason: SessionTransitionReason;
@@ -814,14 +823,6 @@ const createHumanSessions = (input: {
     input.resource.read((context) => Effect.sync(() => readHuman(context, id)));
   const readLifetimeEffect = () =>
     input.resource.read((context) => Effect.sync(() => readLifetime(context)));
-  const releaseReservation = (context: TransactionContext, challengeId: string) => {
-    const pending = state.reservations.get(context);
-    if (pending === undefined) return;
-    const index = pending.findIndex((challenge) => challenge.id === challengeId);
-    if (index < 0) return;
-    const [challenge] = pending.splice(index, 1);
-    if (challenge?.state === 'reserved') challenge.state = 'open';
-  };
   const write = <A, E, R>(operation: (context: TransactionContext) => Effect.Effect<A, E, R>) => {
     const pending: LiveChallenge[] = [];
     let transactionContext: TransactionContext | undefined;
@@ -847,19 +848,19 @@ const createHumanSessions = (input: {
           Effect.sync(() => {
             if (transactionContext !== undefined)
               clearReservedDecisionChallenge(transactionContext);
-            if (exit._tag === 'Success') {
-              for (const challenge of pending) {
-                if (challenge.state !== 'reserved') continue;
-                challenge.state = 'consumed';
-                state.challenges.delete(challenge.id);
-                remember(state.consumedChallengeIds, challenge.id);
+            const refused =
+              exit._tag === 'Success' ||
+              Cause.squash(exit.cause) instanceof DecisionRefusalRollback;
+            for (const challenge of pending.splice(0)) {
+              if (challenge.state !== 'reserved') continue;
+              if (!refused) {
+                challenge.state = 'open';
+                continue;
               }
-              return;
+              challenge.state = 'consumed';
+              state.challenges.delete(challenge.id);
+              remember(state.consumedChallengeIds, challenge.id);
             }
-            for (const challenge of pending) {
-              if (challenge.state === 'reserved') challenge.state = 'open';
-            }
-            pending.length = 0;
           }),
       );
     });
@@ -955,6 +956,20 @@ const createHumanSessions = (input: {
     if (!verifyEd25519(challenge.clientPublicKey, signed, signature)) {
       return rejected('client-key');
     }
+    if (spend.sessionId !== undefined) {
+      const presented = state.sessions.get(spend.sessionId);
+      if (
+        presented === undefined ||
+        presented.humanId !== challenge.humanId ||
+        presented.clientPublicKey.byteLength !== challenge.clientPublicKey.byteLength ||
+        !timingSafeEqual(
+          Buffer.from(presented.clientPublicKey),
+          Buffer.from(challenge.clientPublicKey),
+        )
+      ) {
+        return rejected('presented-session');
+      }
+    }
     const authority = currentAuthority(readHuman(context, challenge.humanId), challenge);
     if (authority !== undefined) return rejected(authority);
     challenge.state = 'reserved';
@@ -973,7 +988,7 @@ const createHumanSessions = (input: {
     context: TransactionContext,
     consumption: DecisionChallengeConsumption,
   ): void => {
-    const settled = spendDecisionChallenge(context, consumption);
+    const settled = spendDecisionChallenge(context, { ...consumption, sessionId: undefined });
     if (settled.kind === 'rejected') throw new SessionTransitionError(settled.reason);
     const stated = materialCanonical(consumption.materialVersions);
     if (stated === undefined || stated !== settled.materialCanonical) {
@@ -1510,10 +1525,6 @@ const createHumanSessions = (input: {
           }
           return yield* resource.write((context) =>
             Effect.sync(() => {
-              const current = readLifetime(context);
-              if (current.version !== request.expectedVersion) {
-                return lifetimeChange({ kind: 'rejected', reason: 'stale-version' });
-              }
               try {
                 consumeDecisionChallenge(context, {
                   challengeId: request.challengeId,
@@ -1540,6 +1551,7 @@ const createHumanSessions = (input: {
                       case 'epoch':
                         return lifetimeChange({ kind: 'rejected', reason: 'epoch' });
                       case 'client-key':
+                      case 'presented-session':
                         return lifetimeChange({ kind: 'rejected', reason: 'client-key' });
                       case 'invalid-signature':
                         return lifetimeChange({ kind: 'rejected', reason: 'invalid-signature' });
@@ -1576,13 +1588,16 @@ const createHumanSessions = (input: {
                 }
                 throw error;
               }
+              const current = readLifetime(context);
+              if (current.version !== request.expectedVersion) {
+                return lifetimeChange({ kind: 'rejected', reason: 'stale-version' });
+              }
               const written = writeSessionLifetime(context, {
                 access: input.access,
                 lifetimeMinutes: request.lifetimeMinutes,
                 expectedVersion: request.expectedVersion,
               });
               if (written === 'stale-version') {
-                releaseReservation(context, request.challengeId);
                 return lifetimeChange({ kind: 'rejected', reason: 'stale-version' });
               }
               const version = request.expectedVersion + 1;

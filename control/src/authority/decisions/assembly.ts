@@ -1,4 +1,3 @@
-import { createPublicKey, verify } from 'node:crypto';
 import { Cause, Effect, Exit } from 'effect';
 import { canonicalJsonBytes } from '../../contracts/index.js';
 import {
@@ -17,9 +16,8 @@ import {
 } from '../../identity/credentials/assembly.js';
 import { humanId, type HumanId } from '../../identity/index.js';
 import {
+  DecisionRefusalRollback,
   decisionChallengeMaterialCanonical,
-  decisionChallengeSigningBytes,
-  type HumanSession,
   type HumanSessionService,
   type SessionProof,
   type SessionRejection,
@@ -111,6 +109,24 @@ export type DecisionBeginResult =
       readonly prompt: ReturnType<typeof controlChangeDecisionPrompt>;
     };
 
+export type DecisionBeginShape = 'bare' | 'with-request' | 'begun';
+
+export const DECISION_BEGIN_SHAPES: Readonly<
+  Record<DecisionBeginResult['kind'], DecisionBeginShape>
+> = {
+  begun: 'begun',
+  unknown: 'bare',
+  authentication_required: 'bare',
+  challenge_limit: 'bare',
+  challenge_capacity: 'bare',
+  clock_uncertain: 'bare',
+  material_changed: 'with-request',
+  approval_expired: 'with-request',
+  requester_withdrawn: 'with-request',
+  already_decided: 'with-request',
+  assignment_stale: 'with-request',
+};
+
 export type DecisionResult =
   | { readonly kind: 'unknown' }
   | { readonly kind: 'forbidden' }
@@ -131,7 +147,7 @@ export type DecisionResult =
   | { readonly kind: 'authentication_required' }
   | { readonly kind: 'clock_uncertain' };
 
-export class DecisionAttemptError extends Error {
+export class DecisionAttemptError extends DecisionRefusalRollback {
   readonly result: DecisionResult;
 
   constructor(result: DecisionResult) {
@@ -255,6 +271,7 @@ export const decisionChallengeRejection = (
     case 'inactive-human':
     case 'credential-replaced':
     case 'released':
+    case 'presented-session':
       return 'authentication_required';
     case 'clock-uncertain':
       return 'clock_uncertain';
@@ -346,50 +363,6 @@ export const decisionBeginRejection = (rejection: SessionRejection): DecisionBeg
       const unreachable: never = rejection.reason;
       throw new TypeError(`unknown decision begin result ${String(unreachable)}`);
     }
-  }
-};
-
-export const sessionSignedChallenge = (input: {
-  readonly session: HumanSession;
-  readonly challengeId: string;
-  readonly challenge: Uint8Array;
-  readonly material: Readonly<Record<string, number>>;
-  readonly signature: Uint8Array;
-  readonly operation?: string;
-}): boolean => {
-  if (
-    input.challenge.byteLength !== 32 ||
-    input.signature.byteLength !== 64 ||
-    input.session.clientPublicKey.byteLength !== 32
-  ) {
-    return false;
-  }
-  try {
-    return verify(
-      null,
-      Buffer.from(
-        decisionChallengeSigningBytes({
-          challengeId: input.challengeId,
-          challenge: input.challenge,
-          operation: input.operation ?? CONTROL_CHANGE_DECIDE_OPERATION,
-          materialVersions: input.material,
-          humanId: input.session.humanId,
-          admissionEpoch: input.session.admissionEpoch,
-          runtimeInstanceId: input.session.runtimeInstanceId,
-        }),
-      ),
-      createPublicKey({
-        key: Buffer.concat([
-          Buffer.from('302a300506032b6570032100', 'hex'),
-          Buffer.from(input.session.clientPublicKey),
-        ]),
-        format: 'der',
-        type: 'spki',
-      }),
-      Buffer.from(input.signature),
-    );
-  } catch {
-    return false;
   }
 };
 
@@ -796,6 +769,7 @@ const decideInTransaction = (
     signature: input.request.signature,
     operation: CONTROL_CHANGE_DECIDE_OPERATION,
     humanId: human,
+    sessionId: input.request.sessionId,
   });
   const transactionClock = input.sessions.readTransactionClock(context);
   if (transactionClock.kind !== 'trusted' || !Number.isSafeInteger(transactionClock.now)) {

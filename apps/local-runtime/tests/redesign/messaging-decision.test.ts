@@ -117,6 +117,8 @@ import {
   enrolledHuman,
   financialEpoch,
   financialStart,
+  markTrustedTimeBehind,
+  recordTrustedCheckpoint,
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
@@ -287,20 +289,6 @@ const issueAgent = async (
     workspaceId: 'default',
     scopes: ['actions:propose'],
   });
-};
-
-const recordTrustedCheckpoint = (financial: FinancialHarness): Promise<void> => {
-  const { wallClockMilliseconds, monotonicMilliseconds } = financial.readings;
-  return financial.execute(
-    'INSERT INTO stendar_lifecycle_trusted_time_checkpoints (singleton, wall_clock_milliseconds, monotonic_milliseconds, monotonic_epoch, status, last_trusted_wall_clock_milliseconds) VALUES (1, ?, ?, ?, ?, ?) ON CONFLICT (singleton) DO UPDATE SET wall_clock_milliseconds = excluded.wall_clock_milliseconds, monotonic_milliseconds = excluded.monotonic_milliseconds, monotonic_epoch = excluded.monotonic_epoch, status = excluded.status, last_trusted_wall_clock_milliseconds = excluded.last_trusted_wall_clock_milliseconds',
-    [
-      wallClockMilliseconds,
-      monotonicMilliseconds,
-      financialEpoch,
-      'trusted',
-      wallClockMilliseconds,
-    ],
-  );
 };
 
 const withHarness = <A>(
@@ -2366,13 +2354,6 @@ interface SettingsChangeRefusal {
 
 const spendsIt = 'the daemon spends the challenge of a refused settings change';
 
-const markTrustedTimeBehind = async (harness: Harness): Promise<void> => {
-  await recordTrustedCheckpoint(harness.financial);
-  const { wallClockMilliseconds, monotonicMilliseconds } = harness.financial.readings;
-  harness.financial.readings.wallClockMilliseconds = wallClockMilliseconds - 600_000;
-  harness.financial.readings.monotonicMilliseconds = monotonicMilliseconds + 1_000;
-};
-
 const disconnectChannel = async (harness: Harness): Promise<void> => {
   const ended = await harness.financial.write((context) =>
     disconnectMessagingChannel(context, {
@@ -2439,9 +2420,11 @@ const settingsChangeRefusals: Readonly<Record<RefusedSettingsChange, SettingsCha
   },
   clock_uncertain: {
     change: (harness) =>
-      changeSettings(harness, approveUpTo('1000'), { afterSigning: markTrustedTimeBehind }),
-    openAfter: 1,
-    because: 'the daemon has not confirmed its clock, so it cannot time the challenge',
+      changeSettings(harness, approveUpTo('1000'), {
+        afterSigning: (signing) => markTrustedTimeBehind(signing.financial),
+      }),
+    openAfter: 0,
+    because: 'the daemon discards its sessions and challenges while its clock is uncertain',
   },
 };
 

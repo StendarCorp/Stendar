@@ -6,7 +6,6 @@ import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AUTHORITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/assembly';
 import { CONTROL_CHANGE_DECIDE_OPERATION } from '@stendar/control/authority/decisions';
-import { sessionSignedChallenge } from '@stendar/control/authority/decisions/assembly';
 import {
   PROPOSAL_DECISION_DECIDE_OPERATION,
   proposalDecisionChallengeMaterial,
@@ -277,6 +276,7 @@ const settle = (
             challenge: begun.challenge,
             signature,
             humanId: harness.session.humanId,
+            sessionId: harness.session.sessionId,
           }).kind,
       ),
     ),
@@ -705,35 +705,18 @@ describe('proposal decision challenges', () => {
     expect(result).toEqual({ kind: 'material_changed' });
   });
 
-  it('accept a proposal challenge signature only under the proposal decide operation', async () => {
+  it('settle a proposal challenge only for a signature made under the proposal decide operation', async () => {
     const result = await withHarness(async (harness) => {
       const begun = await begin(harness);
       const proposalSignature = signedUnder(harness, begun, PROPOSAL_DECISION_DECIDE_OPERATION);
       const controlChangeSignature = signedUnder(harness, begun, CONTROL_CHANGE_DECIDE_OPERATION);
-      const check = (signature: Uint8Array, operation?: string) =>
-        sessionSignedChallenge({
-          session: harness.session,
-          challengeId: begun.challengeId,
-          challenge: begun.challenge,
-          material: challengeMaterial,
-          signature,
-          ...(operation === undefined ? {} : { operation }),
-        });
       return {
-        proposalUnderProposal: check(proposalSignature, PROPOSAL_DECISION_DECIDE_OPERATION),
-        proposalUnderControlChange: check(proposalSignature, CONTROL_CHANGE_DECIDE_OPERATION),
-        proposalUnderDefault: check(proposalSignature),
-        controlChangeUnderDefault: check(controlChangeSignature),
         controlChangeSettlement: await settle(harness, begun, controlChangeSignature),
         proposalSettlement: await settle(harness, begun, proposalSignature),
       };
     });
 
     expect(result).toEqual({
-      proposalUnderProposal: true,
-      proposalUnderControlChange: false,
-      proposalUnderDefault: false,
-      controlChangeUnderDefault: true,
       controlChangeSettlement: 'challenge_expired',
       proposalSettlement: 'settled',
     });

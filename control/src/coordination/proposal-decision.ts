@@ -658,6 +658,7 @@ export const makeProposalDecision = (
               challenge: request.challenge,
               signature: request.signature,
               humanId: humanId(principal.humanId),
+              sessionId: request.sessionId,
             }),
           );
           const now = yield* financialNow(context, { clock, access });

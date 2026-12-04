@@ -931,7 +931,7 @@ describe('recovery-code sets', () => {
     });
   });
 
-  it('rejects completion after credential versions change without consuming the code or minting a session', async () => {
+  it('rejects completion as revoked after the authenticator versions change under the challenge, without consuming the code or minting a session', async () => {
     await withRecovery(async ({ owner, sessions, execute }) => {
       const { replaced } = await replaceSet({ owner, sessions }, 0, 'stale-recovery-create');
       const [code] = compactCodes(replaced.codes);
@@ -947,7 +947,7 @@ describe('recovery-code sets', () => {
       );
       expect(await Effect.runPromise(owner.recoverAuthenticator(prepared.request))).toEqual({
         kind: 'rejected',
-        reason: 'credential-stale',
+        reason: 'revoked',
       });
       expect(await Effect.runPromise(owner.readRemainingRecoveryCodes(enrolledHuman))).toEqual({
         kind: 'remaining',
@@ -955,12 +955,7 @@ describe('recovery-code sets', () => {
       });
       const after = await Effect.runPromise(sessions.readEphemeralState());
       expect(before).toMatchObject({ kind: 'ephemeral' });
-      expect(after).toMatchObject({ kind: 'ephemeral' });
-      if (before.kind !== 'ephemeral' || after.kind !== 'ephemeral') {
-        throw new Error('expected ephemeral session state');
-      }
-      expect(after.sessionCount).toBe(before.sessionCount);
-      expect(after.challengeCount).toBe(before.challengeCount);
+      expect(after).toMatchObject({ kind: 'ephemeral', sessionCount: 0, challengeCount: 0 });
     });
   });
 
