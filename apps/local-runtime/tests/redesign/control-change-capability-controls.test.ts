@@ -1118,7 +1118,7 @@ describe('change_capability_controls through the authority operations', () => {
     });
   });
 
-  it.each(Object.keys(closeRequest) as (keyof typeof closeRequest)[])(
+  it.each(['accepted', 'rejected', 'requester_withdrawn', 'approval_expired'] as const)(
     'reads a capability-control request closed as %s with its recorded state and no new confirmation prompt',
     async (state) => {
       await withDatabase(async (harness) => {

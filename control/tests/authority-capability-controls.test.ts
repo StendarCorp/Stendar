@@ -372,7 +372,7 @@ describe('capability controls decision notes', () => {
       null,
       ...weakRecoveryStates.map((weakRecovery) => document({ weakRecovery })),
     ];
-    const shown = new Map(
+    const shown = new Set(
       weakRecoveryStates
         .flatMap((weakRecovery) =>
           baselines.flatMap(
@@ -381,20 +381,18 @@ describe('capability controls decision notes', () => {
                 .disclosures,
           ),
         )
-        .map((disclosure) => [disclosure.code, disclosure]),
+        .map(({ code, version, text }) => JSON.stringify({ code, version, text })),
     );
-    const accepted = new Map(
-      CapabilityControlsDecisionNotesShape.disclosures.element.options.map((option) => [
-        option.shape.code.value,
-        {
+    const accepted = CapabilityControlsDecisionNotesShape.disclosures.element.options.map(
+      (option) =>
+        JSON.stringify({
           code: option.shape.code.value,
           version: option.shape.version.value,
           text: option.shape.text.value,
-        },
-      ]),
+        }),
     );
 
-    expect(accepted).toStrictEqual(shown);
+    expect(accepted.toSorted()).toStrictEqual([...shown].toSorted());
   });
 
   it.each<[CapabilityControlField, Record<string, unknown>]>([

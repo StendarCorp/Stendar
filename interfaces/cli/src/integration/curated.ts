@@ -1666,13 +1666,14 @@ const CLOSED_REQUEST_REFUSALS = {
 const isClosedRequestState = (state: unknown): state is keyof typeof CLOSED_REQUEST_REFUSALS =>
   typeof state === 'string' && Object.hasOwn(CLOSED_REQUEST_REFUSALS, state);
 
-const capabilityControlsRequestStanding = (
+const closedCapabilityControlsRequest = (
   runtime: CuratedRuntime,
   request: RecordValue,
   humanId: string,
 ): { readonly kind: 'open' } | { readonly kind: 'closed'; readonly exitCode: number } => {
   const state = request.state;
-  if (!isClosedRequestState(state)) return { kind: 'open' };
+  if (state === 'pending') return { kind: 'open' };
+  if (!isClosedRequestState(state)) return { kind: 'closed', exitCode: malformed(runtime) };
   const assigned = assignment(request);
   if (assigned === undefined) return { kind: 'closed', exitCode: malformed(runtime) };
   if (assigned !== null && assigned.assignedHumanId !== humanId) {
@@ -1716,12 +1717,8 @@ const requestsDecide = (
     const acceptsCapabilityControls =
       command.outcome === 'accepted' && proposed?.kind === 'change_capability_controls';
     if (acceptsCapabilityControls) {
-      const standing = capabilityControlsRequestStanding(
-        runtime,
-        request,
-        connection.session.humanId,
-      );
-      if (standing.kind === 'closed') return standing.exitCode;
+      const closure = closedCapabilityControlsRequest(runtime, request, connection.session.humanId);
+      if (closure.kind === 'closed') return closure.exitCode;
     }
     const acceptsStandingAuthorization =
       command.outcome === 'accepted' && proposed?.kind === 'create_standing_authorization';
@@ -1785,12 +1782,12 @@ const requestsDecide = (
     const refreshedRequest = record(record(refreshed)?.request);
     if (refreshedRequest === undefined) return malformed(runtime);
     if (acceptsCapabilityControls) {
-      const standing = capabilityControlsRequestStanding(
+      const closure = closedCapabilityControlsRequest(
         runtime,
         refreshedRequest,
         connection.session.humanId,
       );
-      if (standing.kind === 'closed') return standing.exitCode;
+      if (closure.kind === 'closed') return closure.exitCode;
     }
     const proposal = record(refreshedRequest.proposal);
     if (

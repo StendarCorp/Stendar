@@ -1129,8 +1129,8 @@ const decideWorld = (
   }: {
     readonly proposedBindingId?: unknown;
     readonly documentOnLaterReads?: unknown;
-    readonly initialState?: ControlChangeRequestState;
-    readonly stateOnLaterReads?: ControlChangeRequestState;
+    readonly initialState?: ControlChangeRequestState | 'not-a-stored-state';
+    readonly stateOnLaterReads?: ControlChangeRequestState | 'not-a-stored-state';
     readonly requestAssignment?: typeof assignedToSessionHuman;
   } = {},
 ) => {
@@ -1422,6 +1422,21 @@ describe('stendar requests decide --accept of a capability controls change', () 
       'authority.control-change.read',
     ]);
   });
+
+  it.each([
+    ['at the first read', { initialState: 'not-a-stored-state' }],
+    ['by the re-read', { initialState: 'pending', stateOnLaterReads: 'not-a-stored-state' }],
+  ] as const)(
+    'reports a malformed response and makes no decision call when the request is in no state the daemon stores %s',
+    async (_read, states) => {
+      const deciding = decideWorld(enabledDocument, states);
+
+      const result = await decide('accepted', deciding.client, 'enable\n');
+
+      expect(result.exitCode).toBe(3);
+      expect(decisionCalls(deciding.calls)).toEqual([]);
+    },
+  );
 
   it('reports a malformed response and makes no decision call when the proposed binding breaks the contract', async () => {
     const deciding = decideWorld(enabledDocument, {
