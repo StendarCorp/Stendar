@@ -59,10 +59,14 @@ const ENVIRONMENT_PUBLIC_VALUE_NAME_PATTERN = /(?:^|_)(?:PUBLIC|IDEMPOTENCY)_KEY
 const JSON_WEB_KEY_PRIVATE_MEMBERS = new Set(['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k']);
 const WORD_CHARACTER_CLASS = String.raw`[\p{L}\p{N}\p{M}_]`;
 const NON_WORD_CHARACTER_CLASS = String.raw`[^\p{L}\p{N}\p{M}_]`;
-const QUOTE_CHARACTER_CLASS = '["\'`]';
+const KEY_CHARACTER_CLASS = '[A-Za-z0-9_]';
+const SEPARATOR_CHARACTER_CLASS = String.raw`[\p{Zs}\t]`;
+const QUOTE_CHARACTERS = ['"', "'", '`'] as const;
+const QUOTE_CHARACTER_SET: ReadonlySet<string> = new Set(QUOTE_CHARACTERS);
+const QUOTE_CHARACTER_CLASS = `[${QUOTE_CHARACTERS.join('')}]`;
 const JSON_WEB_KEY_IN_TEXT_PATTERN = new RegExp(
   String.raw`(?<!${WORD_CHARACTER_CLASS})kty\\*${QUOTE_CHARACTER_CLASS}?\s*[:=]`,
-  'u',
+  'gu',
 );
 const { privateKey: PRIVATE_KEY_BLOCK_IN_TEXT_PATTERN, ...TOKEN_SECRET_FORMS } = SECRET_FORMS;
 const SHAPES_SHARED_WITH_PUBLIC_VALUES = [
@@ -83,35 +87,48 @@ const BASELINE_PLAIN_SHAPE_PATTERN =
 const BASELINE_WEB_TOKEN_START_PATTERN = /eyj/gi;
 const WEB_TOKEN_RUN_PATTERN = /[A-Za-z0-9_-]*/y;
 const BASELINE_ASSIGNMENT_IN_TEXT_PATTERN = new RegExp(
-  String.raw`(^|${NON_WORD_CHARACTER_CLASS})(api[_-]?private[_-]?key|private[_-]?key|secret[_-]?key|api[_-]?key|authorization|credentials?|mnemonic|password|token|secret|seed|auth)\s*([:=])\s*(?!\/\/)([^\s&;,"']+)`,
+  String.raw`(^|${NON_WORD_CHARACTER_CLASS})(api[_-]?private[_-]?key|private[_-]?key|secret[_-]?key|api[_-]?key|authorization|credentials?|mnemonic|password|token|secret|seed|auth)\s*([:=])\s*(?!\/\/(?:\s|$))([^\s&;,"']+)`,
   'giu',
 );
 const ASSIGNMENT_KEY_IN_TEXT_PATTERN = new RegExp(
-  String.raw`(^|${NON_WORD_CHARACTER_CLASS})(\\*${QUOTE_CHARACTER_CLASS}?)([A-Za-z][A-Za-z0-9_.-]*)\2\s*(=>|[:=])\s*`,
+  String.raw`(?<!${KEY_CHARACTER_CLASS}|-)(\\*${QUOTE_CHARACTER_CLASS}?)([A-Za-z][A-Za-z0-9_.-]*)\1\s*(=>|[:=])\s*`,
   'gu',
 );
 const COMMAND_LINE_FLAG_IN_TEXT_PATTERN = new RegExp(
-  String.raw`(?<!${WORD_CHARACTER_CLASS}|-)--?([A-Za-z][A-Za-z0-9_-]*)(?:=|[ \t]+|\\*${QUOTE_CHARACTER_CLASS}[ \t]*,[ \t]*(?:\r?\n[ \t]*)?)`,
+  String.raw`(?<!${KEY_CHARACTER_CLASS}|-)--?([A-Za-z][A-Za-z0-9_-]*)(?:=|${SEPARATOR_CHARACTER_CLASS}+|\\*${QUOTE_CHARACTER_CLASS}${SEPARATOR_CHARACTER_CLASS}*,${SEPARATOR_CHARACTER_CLASS}*(?:\r?\n${SEPARATOR_CHARACTER_CLASS}*)?)`,
   'gu',
 );
 const UNQUOTED_TOKEN_PATTERN = /^[^\s&;,"']+/;
 const AUTHORIZATION_SCHEME_PATTERN = /^(?:basic|bearer|digest|negotiate|token)$/i;
-const FOLLOWING_TOKEN_PATTERN = /^[ \t]+[^\s&;,"']+/;
+const FOLLOWING_TOKEN_PATTERN = new RegExp(
+  String.raw`^${SEPARATOR_CHARACTER_CLASS}+[^\s&;,"']+`,
+  'u',
+);
 const FOLLOWING_WORD_PATTERN = new RegExp(
-  String.raw`^(?:[ \t]+|[ \t]*,[ \t]*)[\p{L}\p{M}]+(?![^\s&;,"'${'`'}}\]])`,
+  String.raw`^(?:${SEPARATOR_CHARACTER_CLASS}+|${SEPARATOR_CHARACTER_CLASS}*,${SEPARATOR_CHARACTER_CLASS}*)[\p{L}\p{M}\p{N}._-]+(?![^\s&;,"'${'`'}}\]])`,
   'u',
 );
 const WORD_LIST_KEY_PATTERN = /mnemonic|seed|phrase/i;
 const HEADER_LINE_KEY_PATTERN = /cookie/i;
-const OPENING_QUOTE_PATTERN = /^\\*["'`]/;
+const OPENING_QUOTE_PATTERN = new RegExp(String.raw`^\\*${QUOTE_CHARACTER_CLASS}`, 'u');
+const COMMENT_START_PATTERN = /^\/\/(?:\s|$)/u;
 const WORD_CHARACTER_BEFORE_PATTERN = new RegExp(
   String.raw`(?<=${WORD_CHARACTER_CLASS}\p{Cf}*)`,
   'uy',
 );
-const WORD_CHARACTER_AFTER_PATTERN = new RegExp(String.raw`\p{Cf}*${WORD_CHARACTER_CLASS}`, 'uy');
-const HEADER_HOLDER_QUOTES = new Set(['"', "'", '`']);
-const CONTINUED_STRING_PATTERN = /^[ \t]*\+[ \t]*(?:\r?\n[ \t]*)?(?=\\*["'`])/;
-const FOLLOWING_GROUP_PATTERN = /^[ \t]*(?:\{|<|\[(?!REDACTED\]))/;
+const HOLDER_LOOK_BACK_PATTERN = new RegExp(String.raw`${SEPARATOR_CHARACTER_CLASS}|-`, 'u');
+const HEADER_VALUE_CLOSE_PATTERN = new RegExp(
+  String.raw`${SEPARATOR_CHARACTER_CLASS}*(?:[,}\])]|\r|\n|$)`,
+  'uy',
+);
+const CONTINUED_STRING_PATTERN = new RegExp(
+  String.raw`^${SEPARATOR_CHARACTER_CLASS}*\+${SEPARATOR_CHARACTER_CLASS}*(?:\r?\n${SEPARATOR_CHARACTER_CLASS}*)?(?=\\*${QUOTE_CHARACTER_CLASS})`,
+  'u',
+);
+const FOLLOWING_GROUP_PATTERN = new RegExp(
+  String.raw`^${SEPARATOR_CHARACTER_CLASS}*(?:\{|<|\[(?!REDACTED\]))`,
+  'u',
+);
 
 const normalizeContextKey = (key: string): string => key.replace(/[^a-z0-9]/gi, '').toLowerCase();
 
@@ -169,7 +186,7 @@ const groupEnd = (text: string, start: number): number => {
     if (quote !== '') {
       if (character === '\\') index += 1;
       else if (character === quote) quote = '';
-    } else if (character === '"' || character === "'" || character === '`') {
+    } else if (QUOTE_CHARACTER_SET.has(character)) {
       quote = character;
     } else if (character === '{' || character === '[') {
       depth += 1;
@@ -190,10 +207,9 @@ const withFollowingGroups = (text: string, end: number): number => {
   return extended;
 };
 
-const matchesAt = (pattern: RegExp, text: string, index: number): boolean => {
-  const probe = new RegExp(pattern.source, pattern.flags);
-  probe.lastIndex = index;
-  return probe.test(text);
+const matchesAt = (sticky: RegExp, text: string, index: number): boolean => {
+  sticky.lastIndex = index;
+  return sticky.test(text);
 };
 
 const lineEndFrom = (text: string, from: number): number => {
@@ -205,22 +221,19 @@ const lineEndFrom = (text: string, from: number): number => {
 
 const holderQuoteBefore = (text: string, keyStart: number): string => {
   let index = keyStart;
-  while (index > 0 && (text.charAt(index - 1) === ' ' || text.charAt(index - 1) === '\t')) {
-    index -= 1;
-  }
+  while (index > 0 && HOLDER_LOOK_BACK_PATTERN.test(text.charAt(index - 1))) index -= 1;
   const quote = text.charAt(index - 1);
-  if (!HEADER_HOLDER_QUOTES.has(quote) || text.charAt(index - 2) === '\\') return '';
+  if (!QUOTE_CHARACTER_SET.has(quote) || text.charAt(index - 2) === '\\') return '';
   return matchesAt(WORD_CHARACTER_BEFORE_PATTERN, text, index - 1) ? '' : quote;
 };
 
-const headerValueEnd = (text: string, keyStart: number, start: number): number => {
+const headerValueEnd = (text: string, start: number, quote: string): number => {
   const lineEnd = lineEndFrom(text, start);
-  const quote = holderQuoteBefore(text, keyStart);
   if (quote === '') return lineEnd;
   for (let index = start; index < lineEnd; index += 1) {
     const character = text.charAt(index);
     if (character === '\\') index += 1;
-    else if (character === quote && !matchesAt(WORD_CHARACTER_AFTER_PATTERN, text, index + 1)) {
+    else if (character === quote && matchesAt(HEADER_VALUE_CLOSE_PATTERN, text, index + 1)) {
       return index;
     }
   }
@@ -233,10 +246,21 @@ interface KeyedValue {
   readonly key: string;
 }
 
+const insideHolder = (text: string, start: number, end: number, quote: string): number => {
+  if (quote === '') return end;
+  for (let index = start; index < end; index += 1) {
+    const character = text.charAt(index);
+    if (character === '\\') index += 1;
+    else if (character === quote) return index;
+  }
+  return end;
+};
+
 const unquotedValueEnd = (text: string, { keyStart, start, key }: KeyedValue): number => {
+  const quote = holderQuoteBefore(text, keyStart);
+  if (HEADER_LINE_KEY_PATTERN.test(key)) return headerValueEnd(text, start, quote);
   const token = UNQUOTED_TOKEN_PATTERN.exec(text.slice(start))?.[0] ?? '';
   let end = start + token.length;
-  if (HEADER_LINE_KEY_PATTERN.test(key)) return headerValueEnd(text, keyStart, start);
   if (AUTHORIZATION_SCHEME_PATTERN.test(token)) {
     end += FOLLOWING_TOKEN_PATTERN.exec(text.slice(end))?.[0].length ?? 0;
   }
@@ -246,7 +270,7 @@ const unquotedValueEnd = (text: string, { keyStart, start, key }: KeyedValue): n
       word = FOLLOWING_WORD_PATTERN.exec(text.slice(end));
     }
   }
-  return end;
+  return insideHolder(text, start, end, quote);
 };
 
 interface AssignedValue {
@@ -269,6 +293,9 @@ const quotedValue = (text: string, start: number, quote: string): AssignedValue 
   return { end, opening: quote, closing: closed ? quote : '' };
 };
 
+const startsComment = (text: string, start: number): boolean =>
+  COMMENT_START_PATTERN.test(text.slice(start, start + 3));
+
 const valueShape = (text: string, found: KeyedValue): AssignedValue => {
   const { start } = found;
   const first = text.charAt(start);
@@ -277,7 +304,7 @@ const valueShape = (text: string, found: KeyedValue): AssignedValue => {
   }
   const quote = OPENING_QUOTE_PATTERN.exec(text.slice(start))?.[0];
   if (quote !== undefined) return quotedValue(text, start, quote);
-  if (text.startsWith('//', start)) return { end: start, opening: '', closing: '' };
+  if (startsComment(text, start)) return { end: start, opening: '', closing: '' };
   return {
     end: withFollowingGroups(text, unquotedValueEnd(text, found)),
     opening: '',
@@ -293,7 +320,7 @@ const opensPlainQuote = (text: string, start: number): boolean => {
 const assignedValue = (text: string, found: KeyedValue): AssignedValue => {
   const { start } = found;
   const shaped = valueShape(text, found);
-  if (opensPlainQuote(text, start) || text.startsWith('//', start)) return shaped;
+  if (opensPlainQuote(text, start) || startsComment(text, start)) return shaped;
   const tokenEnd = start + (UNQUOTED_TOKEN_PATTERN.exec(text.slice(start))?.[0].length ?? 0);
   return tokenEnd >= shaped.end && tokenEnd > start
     ? { end: tokenEnd, opening: '', closing: '' }
@@ -310,7 +337,7 @@ const holdsNoValue = (value: AssignedValue, start: number): boolean =>
 
 const jsonWebKeyObjects = (text: string): readonly Span[] => {
   const keyMembers = Array.from(
-    text.matchAll(new RegExp(JSON_WEB_KEY_IN_TEXT_PATTERN.source, 'gu')),
+    text.matchAll(JSON_WEB_KEY_IN_TEXT_PATTERN),
     (found) => found.index,
   );
   const objects: Span[] = [];
@@ -328,7 +355,7 @@ const jsonWebKeyObjects = (text: string): readonly Span[] => {
     if (quote !== '') {
       if (character === '\\') index += 1;
       else if (character === quote) quote = '';
-    } else if (character === '"' || character === "'" || character === '`') {
+    } else if (QUOTE_CHARACTER_SET.has(character)) {
       quote = character;
     } else if (character === '{') {
       opened.push({ start: index, holdsKey: false });
@@ -366,10 +393,10 @@ interface KeyedValueMatch {
 
 const keyedValueSpans = (
   text: string,
-  pattern: RegExp,
+  search: RegExp,
   matchOf: (found: RegExpExecArray) => KeyedValueMatch,
 ): readonly Span[] => {
-  const search = new RegExp(pattern.source, pattern.flags);
+  search.lastIndex = 0;
   const spans: Span[] = [];
   for (let found = search.exec(text); found !== null; found = search.exec(text)) {
     const { key, keyStart, holder, valueStarts, resumeAt } = matchOf(found);
@@ -389,12 +416,12 @@ const keyedValueSpans = (
 const sensitiveAssignmentSpans = (text: string): readonly Span[] => {
   const holderAt = keyHolderAt(text);
   return keyedValueSpans(text, ASSIGNMENT_KEY_IN_TEXT_PATTERN, (found) => {
-    const separator = found[4] ?? '=';
+    const separator = found[3] ?? '=';
     const afterSeparator = found.index + found[0].lastIndexOf(separator) + separator.length;
     const valueStart = found.index + found[0].length;
     return {
-      key: found[3] ?? '',
-      keyStart: found.index + (found[1]?.length ?? 0) + (found[2]?.length ?? 0),
+      key: found[2] ?? '',
+      keyStart: found.index,
       holder: holderAt(found.index),
       valueStarts: separator === '=>' ? [valueStart, afterSeparator - 1] : [valueStart],
       resumeAt: afterSeparator,
@@ -407,38 +434,30 @@ const sensitiveFlagSpans = (text: string): readonly Span[] =>
     const valueStart = found.index + found[0].length;
     return {
       key: found[1] ?? '',
-      keyStart: found.index + (found[0].startsWith('--') ? 2 : 1),
+      keyStart: found.index,
       holder: 'plain',
       valueStarts: [valueStart],
       resumeAt: valueStart,
     };
   });
 
-const patternSpans =
-  (pattern: RegExp) =>
-  (text: string): readonly Span[] =>
-    Array.from(
-      text.matchAll(new RegExp(pattern.source, `${pattern.flags.replace('g', '')}g`)),
-      (found) => ({
-        start: found.index,
-        end: found.index + found[0].length,
-      }),
-    );
-
-const firstMatch = (pattern: RegExp, text: string, from: number): RegExpExecArray | null => {
-  const search = new RegExp(pattern.source, pattern.flags);
-  search.lastIndex = from;
-  return search.exec(text);
+const patternSpans = (pattern: RegExp) => {
+  const search = new RegExp(pattern.source, `${pattern.flags.replace('g', '')}g`);
+  return (text: string): readonly Span[] =>
+    Array.from(text.matchAll(search), (found) => ({
+      start: found.index,
+      end: found.index + found[0].length,
+    }));
 };
 
 const tokenRunEnd = (text: string, from: number): number => {
-  const run = new RegExp(WEB_TOKEN_RUN_PATTERN.source, 'y');
-  run.lastIndex = from;
-  return from + (run.exec(text)?.[0].length ?? 0);
+  WEB_TOKEN_RUN_PATTERN.lastIndex = from;
+  return from + (WEB_TOKEN_RUN_PATTERN.exec(text)?.[0].length ?? 0);
 };
 
 const nextPlainShape = (text: string, from: number): Span | null => {
-  const found = firstMatch(BASELINE_PLAIN_SHAPE_PATTERN, text, from);
+  BASELINE_PLAIN_SHAPE_PATTERN.lastIndex = from;
+  const found = BASELINE_PLAIN_SHAPE_PATTERN.exec(text);
   return found === null ? null : { start: found.index, end: found.index + found[0].length };
 };
 
@@ -460,8 +479,8 @@ const webTokenFinder = () => {
     };
     return known;
   };
+  const starts = BASELINE_WEB_TOKEN_START_PATTERN;
   return (text: string, from: number): Span | null => {
-    const starts = new RegExp(BASELINE_WEB_TOKEN_START_PATTERN.source, 'gi');
     starts.lastIndex = from;
     for (let found = starts.exec(text); found !== null; found = starts.exec(text)) {
       const run = runFrom(text, found.index);
