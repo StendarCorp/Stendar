@@ -29,6 +29,7 @@ export {
 } from './installation-layout.js';
 export {
   AGENT_CREDENTIAL_FILE_MAXIMUM_BYTES,
+  agentConfigDirectory,
   agentCredentialDirectory,
   agentCredentialFile,
   agentCredentialFileSecret,
