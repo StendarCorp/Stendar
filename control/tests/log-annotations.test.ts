@@ -4,7 +4,11 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { identifierLogAnnotation, listedLogAnnotation } from '@stendar/control/resources';
+import {
+  closedLogAnnotations,
+  identifierLogAnnotation,
+  listedLogAnnotation,
+} from '@stendar/control/resources';
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const fixtureDirectory = 'tests/fixtures/log-annotations-compile-fail';
@@ -124,6 +128,26 @@ describe('a closed log annotation reads a value its schema or list accepts and w
     expect(annotation.read(`K${randomBytes(32).toString('hex').slice(1)}`)).toEqual({
       kind: 'withheld',
     });
+  });
+
+  it('refuses a forwarded annotation whose read a spread of a closed annotation carried', () => {
+    const forged = {
+      ...listedLogAnnotation(['secret_effects']),
+      read: (value: unknown) => ({ kind: 'forwarded', value: String(value) }) as const,
+    };
+
+    expect(() =>
+      closedLogAnnotations({
+        actionId: listedLogAnnotation(['act_1']),
+        cancellationRequestId: listedLogAnnotation(['acr_1']),
+        connectionId: listedLogAnnotation(['con_1']),
+        secretEffectId: listedLogAnnotation(['sef_1']),
+        channelId: listedLogAnnotation(['mch_1']),
+        requestId: listedLogAnnotation(['cer_1']),
+        error: listedLogAnnotation(['StorageOpenError']),
+        sweep: forged,
+      }),
+    ).toThrow(/sweep/u);
   });
 
   it('forwards a listed value and withholds a value the list does not hold', () => {

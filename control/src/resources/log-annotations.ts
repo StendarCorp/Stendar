@@ -68,24 +68,29 @@ export interface ClosedLogAnnotation<Value extends string> {
 
 const withheld = { kind: 'withheld' } as const;
 
+const readsThisModuleClosed = new WeakSet<ClosedLogAnnotation<string>['read']>();
+
+const closedBy = <Value extends string>(
+  read: ClosedLogAnnotation<Value>['read'],
+): ClosedLogAnnotation<Value> => {
+  readsThisModuleClosed.add(read);
+  return { [closedByThisModule]: true, read };
+};
+
 export const listedLogAnnotation = <const Value extends string>(
   values: readonly Value[],
 ): ClosedLogAnnotation<Value> => {
   const listed = new Map<unknown, Value>(values.map((value) => [value, value]));
-  return {
-    [closedByThisModule]: true,
-    read: (candidate) => {
-      const value = listed.get(candidate);
-      return value === undefined ? withheld : { kind: 'forwarded', value };
-    },
-  };
+  return closedBy((candidate) => {
+    const value = listed.get(candidate);
+    return value === undefined ? withheld : { kind: 'forwarded', value };
+  });
 };
 
 export const identifierLogAnnotation = <Value extends string>(
   schema: z.ZodType<Value>,
-): ClosedLogAnnotation<Value> => ({
-  [closedByThisModule]: true,
-  read: (candidate) => {
+): ClosedLogAnnotation<Value> =>
+  closedBy((candidate) => {
     if (typeof candidate !== 'string' || !FORWARDED_IDENTIFIER_PATTERN.test(candidate)) {
       return withheld;
     }
@@ -93,11 +98,19 @@ export const identifierLogAnnotation = <Value extends string>(
     return parsed.success && parsed.data === candidate
       ? { kind: 'forwarded', value: parsed.data }
       : withheld;
-  },
-});
+  });
 
 export const closedLogAnnotations = <
   Annotations extends Readonly<Record<ForwardedLogAnnotation, ClosedLogAnnotation<string>>>,
 >(
   annotations: Annotations,
-): Annotations => annotations;
+): Annotations => {
+  for (const [annotation, closed] of Object.entries(annotations)) {
+    if (!readsThisModuleClosed.has(closed.read)) {
+      throw new Error(
+        `The ${annotation} log annotation reads its value with a function this module did not close. A daemon log line forwards only values that listedLogAnnotation or identifierLogAnnotation accept, so build it with one of those and do not rebuild or spread the result.`,
+      );
+    }
+  }
+  return annotations;
+};
