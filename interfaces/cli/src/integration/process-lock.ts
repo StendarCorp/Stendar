@@ -21,6 +21,7 @@ const delay = async (milliseconds: number): Promise<void> => {
 };
 
 export class ProcessLockUnreadable extends Error {
+  override readonly name = 'ProcessLockUnreadable';
   readonly path: string;
   readonly fault: string;
 
@@ -239,7 +240,9 @@ const unsettledLock = (path: string): ProcessLockUnreadable =>
     `changed under ${String(lockAttemptLimit)} attempts to take it, and ${reclaimDirectoryOf(path)} may be left behind too`,
   );
 
-class LockHeldByAnother extends Error {}
+class LockHeldByAnother extends Error {
+  override readonly name = 'LockHeldByAnother';
+}
 
 const acquireProcessLock = async (
   path: string,

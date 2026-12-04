@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
+import { STENDAR_SECRET_PREFIXES } from '@stendar/core/secret-forms';
 import { z } from 'zod';
 import { parseJsonAnySpelling } from '../contracts/index.js';
 import {
@@ -8,7 +9,7 @@ import {
   type AgentCredentialName,
 } from './agent-credential-file.js';
 
-export const AGENT_REMOTE_TOKEN_PREFIX = 'stendar_mcp_';
+export const AGENT_REMOTE_TOKEN_PREFIX = STENDAR_SECRET_PREFIXES.mcp;
 
 export const AGENT_REMOTE_TOKEN_FILE_MAXIMUM_BYTES = 1024;
 

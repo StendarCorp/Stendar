@@ -242,6 +242,9 @@ jobs:
           CI_AFFECTED: ${{ steps.scope.outputs.affected }}
         run: node scripts/ci/select-scope.ts --check lint:types
 
+      - name: Check the generated daemon log error names
+        run: corepack pnpm check:log-error-names
+
       - name: Check test discovery
         run: corepack pnpm check:test-discovery
 
@@ -464,6 +467,9 @@ jobs:
 
       - name: Check authored file inventory and new-tree comments
         run: corepack pnpm check:authored-files
+
+      - name: Check the generated daemon log error names
+        run: corepack pnpm check:log-error-names
 
       - name: Check workflow hardening
         run: corepack pnpm check:workflow-hardening

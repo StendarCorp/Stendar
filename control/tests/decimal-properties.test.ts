@@ -13,7 +13,7 @@ import {
   subtractDecimal,
   type Decimal,
 } from '@stendar/control/contracts';
-import { assertProperty } from './support/property-runs.js';
+import { assertProperty } from '../../sdk/core/tests/support/property-runs.js';
 
 const UNITS_PER_WHOLE = 10n ** 18n;
 const LARGEST_UNITS = 10n ** 36n - 1n;

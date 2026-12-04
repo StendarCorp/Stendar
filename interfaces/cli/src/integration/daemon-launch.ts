@@ -144,6 +144,8 @@ type DaemonExitReason = DaemonStartupFailureReason | 'untyped';
 export type StartFailedReason = Exclude<StartFailureReason, 'directory_refused'>;
 
 export class ReleaseFilesMissing extends Error {
+  override readonly name = 'ReleaseFilesMissing';
+
   constructor(options: ErrorOptions) {
     super('the local-runtime package is not installed beside the CLI', options);
   }
@@ -439,12 +441,16 @@ const failedToStart = (reason: RecordedStartFailureReason): FailedToStart => ({
 });
 
 class DaemonRunRecordUnwritable extends Error {
+  override readonly name = 'DaemonRunRecordUnwritable';
+
   constructor(options: ErrorOptions) {
     super('daemon run record could not be written', options);
   }
 }
 
 class CustodyRecordUnwritable extends Error {
+  override readonly name = 'CustodyRecordUnwritable';
+
   constructor(options: ErrorOptions) {
     super('setup could not record the custody mode', options);
   }
@@ -456,6 +462,8 @@ export const errnoSuffix = (cause: unknown): string => {
 };
 
 class StateDirectoryUncreatable extends Error {
+  override readonly name = 'StateDirectoryUncreatable';
+
   constructor(options: { readonly cause: unknown }) {
     super(
       `setup could not create the daemon state directory${errnoSuffix(options.cause)}`,

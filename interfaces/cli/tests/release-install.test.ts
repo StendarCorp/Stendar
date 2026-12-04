@@ -30,7 +30,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   SEED_SETTING,
   propertyRunParameters,
-} from '../../../control/tests/support/property-runs.js';
+} from '../../../sdk/core/tests/support/property-runs.js';
 import cliPackage from '../package.json' with { type: 'json' };
 import type { HostFacts } from '../src/integration/host-platform.js';
 import {
