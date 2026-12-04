@@ -22,6 +22,7 @@ import {
 } from './hash-comment-scanners.ts';
 import type { LexedScan } from './hash-comment-scanners.ts';
 import { scanCComments } from './c-comment-scanner.ts';
+import { scanCssComments } from './css-comment-scanner.ts';
 import { scanTlaComments } from './tla-comment-scanner.ts';
 import { checkRepositoryPersonalEmailAddresses } from './personal-email-addresses.ts';
 
@@ -375,6 +376,7 @@ const lexedCommentScanners: Readonly<Record<string, (source: string) => LexedSca
   dotenv: scanDotenvComments,
   tla: scanTlaComments,
   c: scanCComments,
+  css: scanCssComments,
 };
 
 function scanLexedCommentFindings({

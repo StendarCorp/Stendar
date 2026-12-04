@@ -39,6 +39,10 @@ describe('Authored technical inventory', () => {
       ['formal/MoneyActions.tla', 'authored', 'tla-plus'],
       ['formal/configs/limits.cfg', 'authored', 'tla-plus'],
       ['apps/local-runtime/src/adapters/peer-uid.c', 'authored', 'c'],
+      ['docs/src/styles/docs.css', 'authored', 'css'],
+      ['docs/src/styles/theme.scss', 'authored', 'css-preprocessor'],
+      ['docs/src/styles/theme.sass', 'authored', 'css-preprocessor'],
+      ['docs/src/styles/theme.less', 'authored', 'css-preprocessor'],
       ['internal/apps/relay/Makefile', 'authored', 'makefile'],
       ['features/generated/settings.json', 'authored', 'json'],
       ['features/payments/tests/fixtures/records.jsonl', 'authored-fixture', 'jsonl'],
@@ -246,13 +250,13 @@ describe('Authored technical inventory', () => {
 
   it('fails closed for unsupported formats anywhere in the workspace and names the required parser', () => {
     const result = check({
-      'sdk/core/styles.css': 'a {}',
+      'sdk/core/styles.scss': 'a {}',
       'control/main.rs': 'fn main() {}',
       'features/payments/fixtures/rejected.ts.input': '// rejected',
     });
     expect(result.failures).toHaveLength(3);
     expect(result.failures[0]).toContain(
-      'no safe comment/suppression parser for css; add a css format-aware parser',
+      'no safe comment/suppression parser for css-preprocessor; add a css-preprocessor format-aware parser',
     );
     expect(result.failures[1]).toContain(
       'no safe comment/suppression parser for rust; add a rust format-aware parser',
@@ -782,6 +786,94 @@ describe('Parser-grounded comment and suppression checks', () => {
       ).toEqual([[1, fixSyntax]]);
     });
 
+    it('rejects a C comment whose opener a line splice divides', () => {
+      const file = 'apps/local-runtime/src/adapters/peer-uid.c';
+      expect(findingLines(file, 'int a;\n/\\\n/ hidden\n')).toEqual([[2, removeComment]]);
+      expect(findingLines(file, 'int a;\n/\\\r\n* hidden *\\\n/\n')).toEqual([[2, removeComment]]);
+    });
+
+    it('rejects a C comment after a number with C23 digit separators', () => {
+      expect(
+        findingLines(
+          'apps/local-runtime/src/adapters/peer-uid.c',
+          "int a = 1'000; /* hidden */ int b = 0x1'F;\n",
+        ),
+      ).toEqual([[1, removeComment]]);
+    });
+
+    it('rejects CSS block comments, but not comment markers in strings, escapes or unquoted url values', () => {
+      expect(
+        findingLines(
+          'docs/src/styles/docs.css',
+          [
+            ':root {',
+            '  --a: "/* not */";',
+            "  --b: 'x \\' /* still a string */';",
+            '}',
+            '/* reason */',
+            '.a::before { content: "\\\\"; } /* trailing',
+            '  spans lines */',
+            '.b { background: url(https://example.test/*/a.png); }',
+            '.c { background: URL( //cdn.example.test/x.png ); }',
+            '.d { background: url("x.png") /* after a quoted url */; }',
+            '.e\\/* { color: red; }',
+            '.f { --g: myurl(/* in a function */); }',
+            '.g { --h: #url(/* hash */) @url(/* at-keyword */); }',
+            '.h { --i: a\\ url(/* escaped space */); }',
+            '',
+          ].join('\n'),
+        ),
+      ).toEqual([
+        [5, removeComment],
+        [6, removeComment],
+        [10, removeComment],
+        [12, removeComment],
+        [13, removeComment],
+        [13, removeComment],
+        [14, removeComment],
+      ]);
+    });
+
+    it('rejects a CSS block comment after a hex escape whose whitespace ends it before url(', () => {
+      const file = 'docs/src/styles/docs.css';
+      expect(findingLines(file, 'a{b:\\41 url(/*hidden*/)}\n')).toEqual([[1, removeComment]]);
+      expect(findingLines(file, 'a{b:\\41\turl(/*hidden*/)}\n')).toEqual([[1, removeComment]]);
+      expect(findingLines(file, 'a{b:\\41\r\nurl(/*hidden*/)}\n')).toEqual([[2, removeComment]]);
+      expect(findingLines(file, 'a{b:\\4 url(/*hidden*/)}\n')).toEqual([[1, removeComment]]);
+      expect(findingLines(file, 'a{b:\\000041 url(/*hidden*/)}\n')).toEqual([[1, removeComment]]);
+    });
+
+    it('fails closed on an unclosed CSS comment, an unclosed string or a malformed url value', () => {
+      const file = 'docs/src/styles/docs.css';
+      expect(findingLines(file, 'a {}\n/* open\n')).toEqual([[2, fixSyntax]]);
+      expect(findingLines(file, 'a { content: "open\n}\n')).toEqual([[1, fixSyntax]]);
+      expect(findingLines(file, 'a { background: url(x.png }\n')).toEqual([[1, fixSyntax]]);
+      expect(findingLines(file, "a { background: url(x'y.png); }\n")).toEqual([[1, fixSyntax]]);
+    });
+
+    it('passes a stylesheet without comments through the authored-file check and fails one with a comment', () => {
+      const file = 'docs/src/styles/docs.css';
+      expect(check({ [file]: ':root {\n  --sl-color-accent: #087b89;\n}\n' }).failures).toEqual([]);
+      expect(check({ [file]: '/* reason */\n:root {}\n' }).failures).toEqual([
+        matching.stringContaining('remove the comment or suppression'),
+      ]);
+    });
+
+    it('keeps Sass, SCSS and Less fail-closed until a parser for their line comments exists', () => {
+      for (const file of [
+        'docs/src/styles/theme.scss',
+        'docs/src/styles/theme.sass',
+        'docs/src/styles/theme.less',
+      ]) {
+        expect(findingLines(file, 'a {\n  color: red;\n}\n'), file).toEqual([
+          [
+            undefined,
+            'add a css-preprocessor format-aware parser in check-authored-files.ts and its contract tests before this file can enter the checked scope',
+          ],
+        ]);
+      }
+    });
+
     it('keeps Makefiles fail-closed until a Makefile parser exists', () => {
       expect(findingLines('apps/relay/Makefile', 'all:\n\techo ok\n')).toEqual([
         [
@@ -1037,7 +1129,7 @@ describe('Parser-grounded comment and suppression checks', () => {
             `{"a":"${gitleaksAllow}"}\n${'{"b":1}\n'.repeat(150_000)}`,
             [undefined, 1],
           ],
-          ['control/style.css', `a { content: "${gitleaksAllow}" }\n`, [undefined, 1]],
+          ['control/style.scss', `a { content: "${gitleaksAllow}" }\n`, [undefined, 1]],
           ['control/run.sh', `echo "unterminated ${gitleaksAllow}\n`, [2, 1]],
         ];
         for (const [file, source, [failureLine, markerLine]] of inputs) {
