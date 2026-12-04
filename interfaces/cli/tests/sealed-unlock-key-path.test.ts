@@ -1,23 +1,65 @@
 import { join, relative } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { packageRoot, probeDirectory, probeProgram } from './type-probe.js';
+import { codesOf, diagnosticCodes } from './diagnostic-codes.js';
+import { compileDiagnostics, packageRoot, probeDirectory, probeProgram } from './type-probe.js';
 
-const probePath = join(probeDirectory, 'unlock-key-path-probe.ts');
+const keyErrors = compileDiagnostics(
+  `import { openSync, renameSync, rmSync, truncateSync } from 'node:fs';
+import { UnlockKeyPath } from './unlock-key.js';
+import type { SystemHost } from './system-install.js';
+declare const host: SystemHost;
+declare const directory: string;`,
+  {
+    reported: `const shown = \`the key is \${UnlockKeyPath.of(directory).reportedPath}\`;
+void shown;`,
+    removed: `rmSync(UnlockKeyPath.of(directory), { force: true });`,
+    replaced: `renameSync('/tmp/staged', UnlockKeyPath.of(directory));`,
+    truncated: `truncateSync(UnlockKeyPath.of(directory));`,
+    opened: `openSync(UnlockKeyPath.of(directory), 'w');`,
+    commanded: `void host.run('rm', [UnlockKeyPath.of(directory)]);`,
+    cast: `rmSync(UnlockKeyPath.of(directory) as string, { force: true });`,
+    held: `const target: string = UnlockKeyPath.of(directory);`,
+    minted: `void new UnlockKeyPath('/etc/credstore.encrypted/stendar.unlock-key');`,
+  },
+);
+
+const discardErrors = compileDiagnostics(
+  `import { SealedUnlockKey, UnlockKeyPath, type SealingHost } from './unlock-key.js';
+declare const host: SealingHost;
+declare const directory: string;
+declare const key: Buffer;`,
+  {
+    published: `const sealed = await UnlockKeyPath.of(directory).seal(host, key);
+if (sealed instanceof SealedUnlockKey) sealed.discard();`,
+    minted: `new SealedUnlockKey(UnlockKeyPath.of(directory).reportedPath, Buffer.alloc(32)).discard();`,
+  },
+);
+
+const keeperFile = join(probeDirectory, 'unlock-key.ts');
+const probePath = join(probeDirectory, 'unlock-key-probe.ts');
 const probeSource = [
-  "import { renameSync, rmSync } from 'node:fs';",
-  "import { unlockKeyPath, type SystemPaths } from './system-install.js';",
-  'export const removeKey = (paths: SystemPaths): void => {',
-  '  rmSync(unlockKeyPath(paths), { force: true });',
-  '};',
-  'export const replaceKey = (paths: SystemPaths, staged: string): void => {',
-  '  renameSync(staged, unlockKeyPath(paths));',
-  '};',
-  'export const launderKey = (paths: SystemPaths): void => {',
-  '  const target: string = unlockKeyPath(paths);',
+  "import { rmSync } from 'node:fs';",
+  "import { SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';",
+  "import { UnlockKeyPath } from './unlock-key.js';",
+  'export const removeKey = (directory: string): void => {',
+  '  const target = UnlockKeyPath.of(directory).reportedPath;',
   '  rmSync(target, { force: true });',
   '};',
-  'export const readKey = (paths: SystemPaths): string => `the key is ${unlockKeyPath(paths)}`;',
+  'export const namedKey = (directory: string): string =>',
+  '  `${directory}/${SYSTEM_INSTALLATION.unlockKeyCredential}`;',
+  "export const literalKey = (): string => 'stendar.unlock-key';",
+  'export const templatedKey = (directory: string): string => `${directory}/stendar.unlock-key`;',
+  "export const elementKey = (): string => SYSTEM_INSTALLATION['unlockKeyCredential'];",
+  'export const destructuredKey = (): string => {',
+  '  const { unlockKeyCredential } = SYSTEM_INSTALLATION;',
+  '  return unlockKeyCredential;',
+  '};',
+  'export const shownKey = (directory: string): string =>',
+  '  `the key is ${UnlockKeyPath.of(directory).reportedPath}`;',
+  'export const reportedKey = (directory: string): { readonly path: string } => ({',
+  '  path: UnlockKeyPath.of(directory).reportedPath,',
+  '});',
   '',
 ].join('\n');
 
@@ -25,137 +67,78 @@ const program = probeProgram({
   probes: new Map([[probePath, probeSource]]),
   withPackageSources: true,
 });
-const checker = program.getTypeChecker();
 
-const keeperClass = 'SealedUnlockKey';
-const keyPathBrand = 'UnlockKeyPath';
 const credentialName = 'unlockKeyCredential';
-
-const mutators = new Set([
-  'cp',
-  'cpSync',
-  'copyFile',
-  'copyFileSync',
-  'link',
-  'linkSync',
-  'rename',
-  'renameSync',
-  'rm',
-  'rmSync',
-  'symlink',
-  'symlinkSync',
-  'unlink',
-  'unlinkSync',
-  'writeFile',
-  'writeFileSync',
-]);
-
-const fileSystemDeclaration = /@types\/node\/fs(\/promises)?\.d\.ts$/u;
-
-const namesTheKeyPath = (type: ts.Type): boolean =>
-  (type.isUnion() ? type.types : [type]).some((member) => {
-    const brand = member.getProperty('__brand');
-    if (brand === undefined) return false;
-    const brandType = checker.getTypeOfSymbol(brand);
-    return brandType.isStringLiteral() && brandType.value === keyPathBrand;
-  });
-
-const isPlainString = (type: ts.Type): boolean =>
-  (type.flags & ts.TypeFlags.String) !== 0 && !namesTheKeyPath(type);
-
-const resolvedSymbol = (node: ts.Node): ts.Symbol | undefined => {
-  const symbol = checker.getSymbolAtLocation(node);
-  if (symbol === undefined) return undefined;
-  return (symbol.flags & ts.SymbolFlags.Alias) === 0 ? symbol : checker.getAliasedSymbol(symbol);
-};
-
-const mutatesTheFileSystem = (call: ts.CallExpression): boolean => {
-  const called = resolvedSymbol(call.expression);
-  if (called === undefined || !mutators.has(called.getName())) return false;
-  return (called.getDeclarations() ?? []).some((declaration) =>
-    fileSystemDeclaration.test(declaration.getSourceFile().fileName),
-  );
-};
-
-const insideKeeper = (node: ts.Node): boolean => {
-  for (let current: ts.Node | undefined = node; current !== undefined; current = current.parent) {
-    if (ts.isClassDeclaration(current) && current.name?.text === keeperClass) return true;
-  }
-  return false;
-};
-
-const callFindings = (call: ts.CallExpression): readonly ts.Node[] => {
-  const branded = call.arguments.filter((argument) =>
-    namesTheKeyPath(checker.getTypeAtLocation(argument)),
-  );
-  if (branded.length === 0) return [];
-  if (mutatesTheFileSystem(call)) return branded;
-  const signature = checker.getResolvedSignature(call);
-  if (signature === undefined) return [];
-  return branded.filter((argument) => {
-    const parameter = signature.getParameters()[call.arguments.indexOf(argument)];
-    return (
-      parameter !== undefined &&
-      isPlainString(checker.getTypeOfSymbolAtLocation(parameter, argument))
-    );
-  });
-};
-
-const declarationFinding = (declaration: ts.VariableDeclaration): readonly ts.Node[] =>
-  declaration.type !== undefined &&
-  declaration.initializer !== undefined &&
-  isPlainString(checker.getTypeAtLocation(declaration.type)) &&
-  namesTheKeyPath(checker.getTypeAtLocation(declaration.initializer))
-    ? [declaration]
-    : [];
+const credentialLiteral = 'stendar.unlock-key';
+const pathAccessor = 'reportedPath';
+const credentialReaders = new Set(['systemUnit']);
 
 const describedAt = (sourceFile: ts.SourceFile, node: ts.Node): string => {
   const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
   return `${relative(packageRoot, sourceFile.fileName)}:${String(line + 1)}: ${node.getText(sourceFile)}`;
 };
 
+const declaredName = (node: ts.Node): string | undefined => {
+  if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) return node.name.text;
+  return (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) &&
+    node.name !== undefined &&
+    ts.isIdentifier(node.name)
+    ? node.name.text
+    : undefined;
+};
+
+const declaringName = (ancestors: readonly ts.Node[]): string | undefined =>
+  ancestors.map(declaredName).find((name) => name !== undefined);
+
+const readsOnlyText = (node: ts.Node, parent: ts.Node | undefined): boolean =>
+  parent !== undefined &&
+  (ts.isTemplateSpan(parent) || (ts.isPropertyAssignment(parent) && parent.initializer === node));
+
+const namesTheCredential = (node: ts.Node): boolean => {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text === credentialName;
+  if (ts.isElementAccessExpression(node)) {
+    const argument = node.argumentExpression;
+    return ts.isStringLiteralLike(argument) && argument.text === credentialName;
+  }
+  return (
+    ts.isBindingElement(node) &&
+    ts.isIdentifier(node.name) &&
+    (node.propertyName === undefined
+      ? node.name.text === credentialName
+      : ts.isIdentifier(node.propertyName) && node.propertyName.text === credentialName)
+  );
+};
+
+const writesTheCredential = (node: ts.Node): boolean =>
+  (ts.isStringLiteralLike(node) ||
+    ts.isTemplateHead(node) ||
+    ts.isTemplateMiddle(node) ||
+    ts.isTemplateTail(node)) &&
+  node.text.includes(credentialLiteral);
+
 const unkeptKeyPaths = (sourceFile: ts.SourceFile): string[] => {
   const found: string[] = [];
-  const visit = (node: ts.Node): void => {
-    const findings = ts.isCallExpression(node)
-      ? callFindings(node)
-      : ts.isVariableDeclaration(node)
-        ? declarationFinding(node)
-        : [];
-    for (const finding of findings) {
-      if (!insideKeeper(finding)) found.push(describedAt(sourceFile, finding));
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sourceFile);
-  return found;
-};
-
-const declaringName = (node: ts.Node): string => {
-  let outermost: string | undefined;
-  for (let current: ts.Node | undefined = node; current !== undefined; current = current.parent) {
-    if (ts.isVariableDeclaration(current) && ts.isIdentifier(current.name)) {
-      outermost = current.name.text;
-    }
+  const visit = (node: ts.Node, ancestors: readonly ts.Node[]): void => {
     if (
-      (ts.isFunctionDeclaration(current) || ts.isMethodDeclaration(current)) &&
-      current.name !== undefined
+      ts.isPropertyAccessExpression(node) &&
+      node.name.text === pathAccessor &&
+      !readsOnlyText(node, ancestors.at(-1))
     ) {
-      outermost = current.name.getText(current.getSourceFile());
+      found.push(describedAt(sourceFile, node));
     }
-  }
-  return outermost ?? relative(packageRoot, node.getSourceFile().fileName);
-};
-
-const credentialReaders = (sourceFile: ts.SourceFile): string[] => {
-  const found: string[] = [];
-  const visit = (node: ts.Node): void => {
-    if (ts.isPropertyAccessExpression(node) && node.name.text === credentialName) {
-      found.push(declaringName(node));
+    if (namesTheCredential(node)) {
+      const declaration = declaringName(ancestors);
+      if (declaration === undefined || !credentialReaders.has(declaration)) {
+        found.push(describedAt(sourceFile, node));
+      }
     }
-    ts.forEachChild(node, visit);
+    if (writesTheCredential(node)) found.push(describedAt(sourceFile, node));
+    const nested = [...ancestors, node];
+    ts.forEachChild(node, (child) => {
+      visit(child, nested);
+    });
   };
-  visit(sourceFile);
+  visit(sourceFile, []);
   return found;
 };
 
@@ -163,33 +146,52 @@ const cliSourceFiles = program
   .getSourceFiles()
   .filter(
     (sourceFile) =>
-      sourceFile.fileName.startsWith(join(packageRoot, 'src')) && sourceFile.fileName !== probePath,
+      sourceFile.fileName.startsWith(join(packageRoot, 'src')) &&
+      sourceFile.fileName !== probePath &&
+      sourceFile.fileName !== keeperFile,
   );
 const probe = program.getSourceFile(probePath);
 const probeFindings = probe === undefined ? [] : unkeptKeyPaths(probe);
 const cliFindings = cliSourceFiles.flatMap(unkeptKeyPaths);
-const cliCredentialReaders = [...new Set(cliSourceFiles.flatMap(credentialReaders))].sort();
 
-describe('the sealed unlock key path in the CLI package source', () => {
-  it('is reported when a node:fs mutator takes it, and when a declared plain string holds it, and not when text reads it', () => {
+describe('the sealed unlock key path', () => {
+  it('reads as text where a message or a refusal shows it', () => {
+    expect(keyErrors.reported).toStrictEqual([]);
+  });
+
+  it.each([
+    ['removed', diagnosticCodes.argumentNotAssignable],
+    ['replaced', diagnosticCodes.argumentNotAssignable],
+    ['truncated', diagnosticCodes.argumentNotAssignable],
+    ['opened', diagnosticCodes.argumentNotAssignable],
+    ['commanded', diagnosticCodes.typeNotAssignable],
+    ['cast', diagnosticCodes.uncheckedConversion],
+    ['held', diagnosticCodes.typeNotAssignable],
+    ['minted', diagnosticCodes.privateConstructor],
+  ] as const)('refuses to compile where a %s path leaves its keeper', (probed, code) => {
+    expect(codesOf(keyErrors[probed])).toStrictEqual([code]);
+  });
+
+  it('is reported when source outside its keeper holds the path, names the sealed credential or writes its file name, and not when a template or a refusal field shows it', () => {
     expect(probeFindings).toEqual([
-      'src/integration/unlock-key-path-probe.ts:4: unlockKeyPath(paths)',
-      'src/integration/unlock-key-path-probe.ts:7: unlockKeyPath(paths)',
-      'src/integration/unlock-key-path-probe.ts:10: target: string = unlockKeyPath(paths)',
+      'src/integration/unlock-key-probe.ts:5: UnlockKeyPath.of(directory).reportedPath',
+      'src/integration/unlock-key-probe.ts:9: SYSTEM_INSTALLATION.unlockKeyCredential',
+      "src/integration/unlock-key-probe.ts:10: 'stendar.unlock-key'",
+      'src/integration/unlock-key-probe.ts:11: }/stendar.unlock-key`',
+      "src/integration/unlock-key-probe.ts:12: SYSTEM_INSTALLATION['unlockKeyCredential']",
+      'src/integration/unlock-key-probe.ts:14: unlockKeyCredential',
     ]);
   });
 
-  it('is deleted or replaced only inside the SealedUnlockKey class, which links a key without replacing one and discards only the key it linked', () => {
+  it('is built, deleted and replaced only inside unlock-key.ts in interfaces/cli/src, which links a key without replacing one and discards only the key it linked', () => {
     expect(cliSourceFiles.length).toBeGreaterThan(0);
     expect(cliFindings).toEqual([]);
   });
+});
 
-  it('is the only name built from the sealed credential, apart from its guard, the credential flag and the unit text', () => {
-    expect(cliCredentialReaders).toEqual([
-      'namesTheUnlockKey',
-      'systemUnit',
-      'unlockKeyName',
-      'unlockKeyPath',
-    ]);
+describe('the removal of a sealed unlock key', () => {
+  it('compiles only where a seal returned the key, never on one built from its path', () => {
+    expect(discardErrors.published).toStrictEqual([]);
+    expect(codesOf(discardErrors.minted)).toStrictEqual([diagnosticCodes.privateConstructor]);
   });
 });

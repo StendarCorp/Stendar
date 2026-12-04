@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { compileDiagnostics, diagnosticCodes } from './type-probe.js';
+import { codesOf, diagnosticCodes } from './diagnostic-codes.js';
+import { compileDiagnostics } from './type-probe.js';
 
 const errors = compileDiagnostics(
   `
@@ -22,9 +23,6 @@ void decide(connection, request, { outcome: 'accepted', proof: forged });
     bareOutcome: `void decide(connection, request, 'accepted');`,
   },
 );
-
-const codesOf = (found: readonly { readonly code: number }[]): number[] =>
-  found.map(({ code }) => code);
 
 describe('acceptance proof', () => {
   it('lets a command reject a request without proof and accept one only with the proof the consent helper returned', () => {

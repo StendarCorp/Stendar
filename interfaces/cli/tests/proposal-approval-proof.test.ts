@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { compileDiagnostics, diagnosticCodes } from './type-probe.js';
+import { codesOf, diagnosticCodes } from './diagnostic-codes.js';
+import { compileDiagnostics } from './type-probe.js';
 
 const errors = compileDiagnostics(
   `
@@ -27,9 +28,6 @@ void submitProposalDecision(runtime, connection, challenge, { outcome: 'approved
     requestProof: `void submitProposalDecision(runtime, connection, challenge, { outcome: 'approved_once', proof: requestProof, ...approval });`,
   },
 );
-
-const codesOf = (found: readonly { readonly code: number }[]): number[] =>
-  found.map(({ code }) => code);
 
 describe('proposal approval proof', () => {
   it('lets a command reject or request changes without proof and approve only with the proof the consent helper returned', () => {

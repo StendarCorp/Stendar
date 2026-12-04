@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { compileDiagnostics, diagnosticCodes } from './type-probe.js';
+import { diagnosticCodes } from './diagnostic-codes.js';
+import { compileDiagnostics } from './type-probe.js';
 
 const errors = compileDiagnostics(
   `

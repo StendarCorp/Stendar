@@ -1,6 +1,7 @@
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import type { CompileDiagnostic } from './diagnostic-codes.js';
 
 export const packageRoot = fileURLToPath(new URL('../', import.meta.url));
 export const probeDirectory = join(packageRoot, 'src', 'integration');
@@ -33,11 +34,6 @@ export const probeProgram = (input: {
   return ts.createProgram(roots, options, host);
 };
 
-export interface CompileDiagnostic {
-  readonly code: number;
-  readonly message: string;
-}
-
 export const compileDiagnostics = <const Name extends string>(
   header: string,
   probes: Readonly<Record<Name, string>>,
@@ -63,10 +59,3 @@ export const compileDiagnostics = <const Name extends string>(
   }
   return diagnostics;
 };
-
-export const diagnosticCodes = {
-  typeNotAssignable: 2322,
-  argumentNotAssignable: 2345,
-  privateConstructor: 2673,
-  missingPrivateProperty: 2739,
-} as const;

@@ -4,10 +4,10 @@ import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import cliPackage from '../package.json' with { type: 'json' };
-import { acquireComposedDaemonStartLock } from '../src/integration/child-env.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
 import { matching } from '../../../tests/matchers.js';
+import { whileStartLockHeld } from './start-lock.js';
 
 const roots: string[] = [];
 
@@ -104,15 +104,6 @@ const run = async (
 ) => {
   const { code, result } = await runWithStderr(argv, input);
   return { code, result };
-};
-
-const whileStartLockHeld = async <T>(stateDirectory: string, run: () => Promise<T>): Promise<T> => {
-  const releaseLock = await acquireComposedDaemonStartLock(stateDirectory);
-  try {
-    return await run();
-  } finally {
-    await releaseLock();
-  }
 };
 
 const daemonStatus = (input: { readonly env: NodeJS.ProcessEnv; readonly host: HostFacts }) =>
@@ -475,37 +466,29 @@ describe('stendar daemon start and stop when the start lock cannot be taken', ()
   const unreadableLock = () => {
     const installed = installation();
     writeFileSync(path.join(installed.stateDirectory, 'composed-daemon-start.lock'), 'not-json');
-    return installed.env;
+    return { env: installed.env, detail: 'is not valid JSON' };
   };
   const stateDirectoryUnderAFile = () => {
     const installed = installation();
     const blocker = path.join(installed.stateDirectory, 'blocker');
     writeFileSync(blocker, '');
-    return { ...installed.env, STENDAR_LOCAL_RUNTIME_STATE_DIR: path.join(blocker, 'state') };
+    const stateDirectory = path.join(blocker, 'state');
+    return {
+      env: { ...installed.env, STENDAR_LOCAL_RUNTIME_STATE_DIR: stateDirectory },
+      detail: `daemon start lock ${path.join(stateDirectory, 'composed-daemon-start.lock')} could not be taken (ENOTDIR)`,
+    };
   };
 
   it.each([
-    ['start', 'the start lock file is not valid JSON', unreadableLock, 'is not valid JSON'],
-    ['stop', 'the start lock file is not valid JSON', unreadableLock, 'is not valid JSON'],
-    [
-      'start',
-      'the state directory cannot be created',
-      stateDirectoryUnderAFile,
-      'daemon start lock could not be taken (ENOTDIR)',
-    ],
-    [
-      'stop',
-      'the state directory cannot be created',
-      stateDirectoryUnderAFile,
-      'daemon start lock could not be taken (ENOTDIR)',
-    ],
+    ['start', 'the start lock file is not valid JSON', unreadableLock],
+    ['stop', 'the start lock file is not valid JSON', unreadableLock],
+    ['start', 'the state directory cannot be created', stateDirectoryUnderAFile],
+    ['stop', 'the state directory cannot be created', stateDirectoryUnderAFile],
   ] as const)(
     'stendar daemon %s exits 3 with start_lock_unavailable and writes only its message, with no stack trace, when %s',
-    async (command, _cause, environment, detail) => {
-      const outcome = await runWithStderr(['daemon', command], {
-        env: environment(),
-        host: host(),
-      });
+    async (command, _cause, world) => {
+      const { env, detail } = world();
+      const outcome = await runWithStderr(['daemon', command], { env, host: host() });
 
       expect(outcome).toEqual({
         code: 3,

@@ -1,26 +1,103 @@
-import { describe, expect, it } from 'vitest';
-import { compileDiagnostics, diagnosticCodes } from './type-probe.js';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { readSetupReleaseRecord } from '@stendar/client-protocol/installation';
+import { productDatabaseFile, setupReleaseRecordPath } from '@stendar/control/lifecycle';
+import { afterEach, describe, expect, it } from 'vitest';
+import { recordSetupRelease } from '../src/integration/state-tie.js';
+import { matching } from '../../../tests/matchers.js';
+import { codesOf, diagnosticCodes } from './diagnostic-codes.js';
+import { compileDiagnostics } from './type-probe.js';
 
 const adoptionErrors = compileDiagnostics(
-  `import { TiedState } from './ceremony.js';
+  `import { EmptyState, TiedState, recordProfile } from './state-tie.js';
+import type { RecordedInstallationProfile } from '@stendar/control/lifecycle';
 declare const directories: { readonly stateDirectory: string; readonly configDirectory: string };
+declare const profile: RecordedInstallationProfile;
 declare const adopt: (tied: TiedState) => void;`,
   {
     probed: `const probed = TiedState.probe(directories);
 if (probed.kind === 'tied') adopt(probed.tied);`,
     minted: `adopt(new TiedState(directories.stateDirectory));`,
     forged: `adopt({ directory: directories.stateDirectory });`,
+    recorded: `const probed = EmptyState.probe(directories);
+if (probed.kind === 'empty') {
+  void recordProfile({
+    configDirectory: directories.configDirectory,
+    change: { kind: 'write', profile, state: probed.empty },
+  });
+}`,
+    unprobed: `void recordProfile({
+  configDirectory: directories.configDirectory,
+  change: { kind: 'write', profile, state: { directory: directories.stateDirectory } },
+});`,
   },
 );
+
+const roots: string[] = [];
+
+const developmentRelease = {
+  root: '/opt/stendar-release',
+  stamp: { kind: 'development' },
+} as const;
+
+const layoutHoldingADatabase = (): {
+  readonly stateDirectory: string;
+  readonly configDirectory: string;
+} => {
+  const root = mkdtempSync(path.join(tmpdir(), 'stendar-adopted-state-'));
+  roots.push(root);
+  const stateDirectory = path.join(root, 'state');
+  const configDirectory = path.join(root, 'config');
+  mkdirSync(stateDirectory, { recursive: true });
+  mkdirSync(configDirectory, { recursive: true });
+  writeFileSync(path.join(stateDirectory, productDatabaseFile), '');
+  return { stateDirectory, configDirectory };
+};
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
 
 describe('the state directory that a setup adopts', () => {
   it('compiles only from a probe that found a record tying that directory to this install', () => {
     expect(adoptionErrors.probed).toStrictEqual([]);
-    expect(adoptionErrors.minted.map(({ code }) => code)).toStrictEqual([
-      diagnosticCodes.privateConstructor,
-    ]);
-    expect(adoptionErrors.forged.map(({ code }) => code)).toStrictEqual([
-      diagnosticCodes.argumentNotAssignable,
-    ]);
+    expect(codesOf(adoptionErrors.minted)).toStrictEqual([diagnosticCodes.privateConstructor]);
+    expect(codesOf(adoptionErrors.forged)).toStrictEqual([diagnosticCodes.argumentNotAssignable]);
+  });
+
+  it('records an install profile only against state a probe found, never a bare directory name', () => {
+    expect(adoptionErrors.recorded).toStrictEqual([]);
+    expect(codesOf(adoptionErrors.unprobed)).toStrictEqual([diagnosticCodes.typeNotAssignable]);
+  });
+});
+
+describe('the setup release record', () => {
+  it('writes nothing and refuses the setup when the state directory holds a database that no record in the config directory ties to this install', () => {
+    const layout = layoutHoldingADatabase();
+
+    const refusal = recordSetupRelease(developmentRelease, layout);
+
+    expect(refusal).toEqual({
+      code: 2,
+      message: matching.stringContaining(
+        `Setup found Stendar's database in ${layout.stateDirectory}`,
+      ),
+    });
+    expect(existsSync(setupReleaseRecordPath(layout.configDirectory))).toBe(false);
+  });
+
+  it('records the state directory it probed when that directory holds no database', () => {
+    const layout = layoutHoldingADatabase();
+    rmSync(path.join(layout.stateDirectory, productDatabaseFile));
+
+    const refusal = recordSetupRelease(developmentRelease, layout);
+
+    expect(refusal).toBeUndefined();
+    expect(readSetupReleaseRecord(layout.configDirectory)).toEqual({
+      kind: 'recorded',
+      release: 'development',
+      stateDirectory: layout.stateDirectory,
+    });
   });
 });
