@@ -98,10 +98,15 @@ const ASSIGNMENT_KEY_IN_TEXT_PATTERN = new RegExp(
   String.raw`${KEY_RUN_START}(\\*${QUOTE_CHARACTER_CLASS}?)${KEY_LEAD}(${KEY_RUN})\1[\s\p{Cf}]*(=>|[:=\uff1a])\s*`,
   'gu',
 );
-const HEADER_PAIR_IN_TEXT_PATTERN = new RegExp(
-  String.raw`(?!(?<=\\)\\)(\\*${QUOTE_CHARACTER_CLASS})([A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+|cookie|authorization)\1${SEPARATOR_CHARACTER_CLASS}*,\s*(?=\\*${QUOTE_CHARACTER_CLASS})`,
-  'giu',
+const HEADER_PAIR_SOURCE = String.raw`(?!(?<=\\)\\)(\\*${QUOTE_CHARACTER_CLASS})([A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+|cookie|authorization)\1${SEPARATOR_CHARACTER_CLASS}*,\s*(?=\\*${QUOTE_CHARACTER_CLASS})`;
+const HEADER_PAIR_IN_TEXT_PATTERN = new RegExp(HEADER_PAIR_SOURCE, 'giu');
+const HEADER_PAIR_AT_PATTERN = new RegExp(HEADER_PAIR_SOURCE, 'iuy');
+const FLAG_AT_PATTERN = /-{1,2}([A-Za-z][A-Za-z0-9_-]*)/uy;
+const KEY_AT_PATTERN = new RegExp(
+  String.raw`\\*${QUOTE_CHARACTER_CLASS}?${KEY_LEAD}(${KEY_RUN})(?:\\*${QUOTE_CHARACTER_CLASS})?[\s\p{Cf}]*(?:=>|[:=\uff1a])`,
+  'uy',
 );
+const SEPARATOR_VALUE_PATTERN = /(?:=>|[:=\uff1a])+(?=[^\S\r\n]|$)[^\S\r\n]*/uy;
 const COMMAND_LINE_FLAG_IN_TEXT_PATTERN = new RegExp(
   String.raw`(?<![A-Za-z0-9_-])[_0-9]*--?([A-Za-z][A-Za-z0-9_-]*)(?:=|${SEPARATOR_CHARACTER_CLASS}+|\\*${QUOTE_CHARACTER_CLASS}${SEPARATOR_CHARACTER_CLASS}*,${SEPARATOR_CHARACTER_CLASS}*(?:\r?\n${SEPARATOR_CHARACTER_CLASS}*)?)`,
   'gu',
@@ -275,7 +280,9 @@ const unquotedValueEnd = (text: string, { keyStart, start, key }: KeyedValue): n
   }
   let end = start + token.length;
   if (AUTHORIZATION_SCHEME_PATTERN.test(token)) {
-    end += FOLLOWING_TOKEN_PATTERN.exec(text.slice(end))?.[0].length ?? 0;
+    const following = FOLLOWING_TOKEN_PATTERN.exec(text.slice(end))?.[0] ?? '';
+    const credentialStart = end + following.length - following.trimStart().length;
+    if (!startsAnotherKey(text, credentialStart, 'plain')) end += following.length;
   }
   const marker =
     LIST_MARKER_PATTERN.test(token) ||
@@ -434,6 +441,31 @@ const trailingKeyStart = (text: string, start: number, value: AssignedValue): nu
   return index;
 };
 
+const stickyMatch = (sticky: RegExp, text: string, index: number): RegExpExecArray | null => {
+  sticky.lastIndex = index;
+  return sticky.exec(text);
+};
+
+const afterSeparatorValue = (text: string, start: number): number =>
+  start + (stickyMatch(SEPARATOR_VALUE_PATTERN, text, start)?.[0].length ?? 0);
+
+const startsAnotherKey = (text: string, start: number, holder: ContextKeyHolder): boolean => {
+  const quote = OPENING_QUOTE_PATTERN.exec(text.slice(start))?.[0].length ?? 0;
+  return (
+    startsAnotherKeyAt(text, start, holder) ||
+    (quote > 0 && startsAnotherKeyAt(text, start + quote, holder))
+  );
+};
+
+const startsAnotherKeyAt = (text: string, start: number, holder: ContextKeyHolder): boolean => {
+  const flag = stickyMatch(FLAG_AT_PATTERN, text, start)?.[1];
+  if (flag !== undefined && isSensitiveContextKey(flag)) return true;
+  const key = stickyMatch(KEY_AT_PATTERN, text, start)?.[1];
+  if (key !== undefined && isSensitiveContextKey(key, holder)) return true;
+  const header = stickyMatch(HEADER_PAIR_AT_PATTERN, text, start)?.[2];
+  return header !== undefined && isSensitiveContextKey(header);
+};
+
 const keyedValueSpans = (
   text: string,
   search: RegExp,
@@ -445,13 +477,15 @@ const keyedValueSpans = (
     const { key, keyStart, holder, valueStart, resumeAt } = matchOf(found);
     search.lastIndex = resumeAt;
     if (!isSensitiveContextKey(key, holder)) continue;
-    const value = assignedValue(text, { keyStart, start: valueStart, key });
-    if (holdsNoValue(value, valueStart)) continue;
+    const valueAt = afterSeparatorValue(text, valueStart);
+    if (startsAnotherKey(text, valueAt, holder)) continue;
+    const value = assignedValue(text, { keyStart, start: valueAt, key });
+    if (holdsNoValue(value, valueAt)) continue;
     spans.push({
-      start: valueStart + value.opening.length,
+      start: valueAt + value.opening.length,
       end: value.end - value.closing.length,
     });
-    search.lastIndex = trailingKeyStart(text, valueStart, value);
+    search.lastIndex = trailingKeyStart(text, valueAt, value);
   }
   return spans;
 };

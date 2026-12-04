@@ -290,6 +290,11 @@ const charactersBeforeKey = [
   ' token: a: ',
   ' --token a: ',
   ' auth: failed: ',
+  ' password: ',
+  ' token: password: ',
+  ' token: auth:\n',
+  ' authorization => ',
+  ' authorization: Bearer ',
 ] as const;
 const holderQuotes = ['', "'", '"', '`', String.raw`\'`, String.raw`\"`] as const;
 const valueSeparators = [' ', '\t', ' ', ' ', '　'] as const;
@@ -420,6 +425,24 @@ const plantedForms: readonly PlantedForm[] = [
     keys: sensitiveKeys,
     holderBounds: true,
     body: (key, pick, separator) => `${key}: ${pick(chainedValues(separator))}`,
+  },
+  {
+    form: 'k := v',
+    keys: sensitiveKeys,
+    holderBounds: true,
+    body: (key, pick) => `${key} := ${pick(tokenValues)}`,
+  },
+  {
+    form: 'k:: v',
+    keys: sensitiveKeys,
+    holderBounds: true,
+    body: (key, pick) => `${key}:: ${pick(tokenValues)}`,
+  },
+  {
+    form: 'k := "v"',
+    keys: sensitiveKeys,
+    holderBounds: false,
+    body: (key, pick) => `${key} := "${pick(quotedValues('"'))}"`,
   },
   {
     form: 'k:"v"',
@@ -1041,10 +1064,6 @@ describe('sanitizeErrorText on secrets named by a header, a flag, an environment
     ],
     ['a list after a usage placeholder under a header', `x-api-secret: <name> [${plantedSecret}]`],
     [
-      'a word list under a key that is the value of another key',
-      `password: mnemonic: abandon ability ${plantedSecret}`,
-    ],
-    [
       'a quoted value under a key that is the value of another key',
       `x$_token=$1password: "${plantedSecret}"`,
     ],
@@ -1082,6 +1101,10 @@ describe('sanitizeErrorText on keys that name no secret', () => {
     const text = 'COINBASE_PUBLIC_KEY=pk-value ORDER_IDEMPOTENCY_KEY=idem-value';
 
     expect(sanitizeErrorText(text)).toBe(text);
+  });
+
+  it('removes a word list under a key that is the value of another key', () => {
+    expect(sanitizeErrorText('password: mnemonic: abandon ability zoo')).not.toMatch(/ability|zoo/);
   });
 
   it('leaves a usage placeholder after a sensitive flag', () => {
