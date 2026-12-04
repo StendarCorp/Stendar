@@ -21,6 +21,7 @@ import {
   ControlChangeProposalV2WireSchema,
   type ControlChangeCredentialReceipt,
   type ControlChangeKindV2,
+  type ControlChangeRequestState,
 } from '@stendar/control/authority/control-changes';
 import { decisionChallengeBytes } from '@stendar/control/authority/decisions';
 import { ACTIONS_APPROVE_ON_CARD_SCOPE } from '@stendar/control/authority/proposals';
@@ -663,6 +664,7 @@ export const messagingRuntime = (
       readLimit: botTokenReadLimit,
       terminalRefusals: botTokenTerminalRefusals,
       inputRefusals: botTokenInputRefusals,
+      typedAhead: 'keep',
     }),
   confirmSteps: (steps) => confirmedAtTerminal(runtime, consentSteps(steps)),
 });
@@ -704,6 +706,7 @@ export const relayRuntime = (
         descriptorUnreadable: `The ${flag} descriptor could not be read.`,
         stdinUnreadable: `It could not be read. Pass it with ${flag}.`,
       },
+      typedAhead: 'keep',
     });
   },
   confirmSteps: (steps) => confirmedAtTerminal(runtime, consentSteps(steps)),
@@ -1656,6 +1659,35 @@ const confirmAcceptanceTerms = (
   }
 };
 
+const CLOSED_REQUEST_REFUSALS = {
+  accepted: 'already_decided',
+  rejected: 'already_decided',
+  requester_withdrawn: 'requester_withdrawn',
+  approval_expired: 'approval_expired',
+} as const satisfies Record<Exclude<ControlChangeRequestState, 'pending'>, string>;
+
+const isClosedRequestState = (state: unknown): state is keyof typeof CLOSED_REQUEST_REFUSALS =>
+  typeof state === 'string' && Object.hasOwn(CLOSED_REQUEST_REFUSALS, state);
+
+const capabilityControlsRequestClosure = (
+  runtime: CuratedRuntime,
+  request: RecordValue,
+  humanId: string,
+): { readonly kind: 'open' } | { readonly kind: 'closed'; readonly exitCode: number } => {
+  const state = request.state;
+  if (state === 'pending') return { kind: 'open' };
+  if (!isClosedRequestState(state)) return { kind: 'closed', exitCode: malformed(runtime) };
+  const assigned = assignment(request);
+  if (assigned === undefined) return { kind: 'closed', exitCode: malformed(runtime) };
+  if (assigned !== null && assigned.assignedHumanId !== humanId) {
+    return { kind: 'closed', exitCode: refused(runtime, { kind: 'unknown' }) };
+  }
+  return {
+    kind: 'closed',
+    exitCode: refused(runtime, { kind: CLOSED_REQUEST_REFUSALS[state], request }),
+  };
+};
+
 const requestsDecide = (
   command: Extract<CuratedCommand, { readonly kind: 'requests-decide' }>,
   runtime: StandingAuthorizationsRuntime & CapabilityControlsRuntime,
@@ -1685,6 +1717,16 @@ const requestsDecide = (
       return secretOutputUnavailable(runtime);
     }
     const proposed = record(request.proposal);
+    const acceptsCapabilityControls =
+      command.outcome === 'accepted' && proposed?.kind === 'change_capability_controls';
+    if (acceptsCapabilityControls) {
+      const closure = capabilityControlsRequestClosure(
+        runtime,
+        request,
+        connection.session.humanId,
+      );
+      if (closure.kind === 'closed') return closure.exitCode;
+    }
     const acceptsStandingAuthorization =
       command.outcome === 'accepted' && proposed?.kind === 'create_standing_authorization';
     let standingAuthorizationProof: AcceptanceProof | undefined;
@@ -1746,6 +1788,14 @@ const requestsDecide = (
     );
     const refreshedRequest = record(record(refreshed)?.request);
     if (refreshedRequest === undefined) return malformed(runtime);
+    if (acceptsCapabilityControls) {
+      const closure = capabilityControlsRequestClosure(
+        runtime,
+        refreshedRequest,
+        connection.session.humanId,
+      );
+      if (closure.kind === 'closed') return closure.exitCode;
+    }
     const proposal = record(refreshedRequest.proposal);
     if (
       command.outcome === 'accepted' &&

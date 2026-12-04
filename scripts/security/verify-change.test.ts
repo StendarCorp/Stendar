@@ -21,6 +21,7 @@ import { afterEach, assert, beforeAll, describe, expect, it, vi } from 'vitest';
 import { failureGuidance } from '../ci/verify-change-guidance.ts';
 import { recordProcess } from '../../control/src/resources/process-signal.ts';
 import { readStaticChecks } from '../ci/run-static-checks.ts';
+import { resolveTypeScriptImports } from '../ci/typescript-import-resolver.ts';
 import {
   integrationSelection,
   runFormat,
@@ -326,22 +327,27 @@ afterEach(() => {
 
 const workspaceRoot = new URL('../../', import.meta.url).pathname;
 
+function repositoryImportClosure(entry: string): string[] {
+  const files = new Set<string>();
+  const pending = [entry];
+  for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
+    if (files.has(file)) continue;
+    files.add(file);
+    for (const edge of resolveTypeScriptImports({ repoRoot: workspaceRoot, file }))
+      if (edge.kind === 'repository') pending.push(edge.resolvedFile);
+  }
+  return [...files];
+}
+
+const authoredFilesCheckSources = repositoryImportClosure(
+  'scripts/security/check-authored-files.ts',
+);
+
 function scannerRepository() {
   const repo = repository();
   for (const path of [
-    'scripts/security/check-authored-files.ts',
-    'scripts/security/authored-file-classification.ts',
-    'scripts/security/internal-references.ts',
-    'scripts/security/git-environment.ts',
-    'scripts/security/markdown.ts',
+    ...authoredFilesCheckSources,
     'scripts/security/authored-files.json',
-    'scripts/security/c-comment-scanner.ts',
-    'scripts/security/hash-comment-scanners.ts',
-    'scripts/security/tla-comment-scanner.ts',
-    'scripts/security/personal-email-addresses.ts',
-    'scripts/security/read-failures.ts',
-    'scripts/skills/refresh-pstack.ts',
-    'scripts/ci/modules.ts',
     '.agents/pstack.json',
   ]) {
     repo.write(path, readFileSync(join(workspaceRoot, path), 'utf8'));

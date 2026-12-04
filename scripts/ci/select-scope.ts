@@ -108,6 +108,9 @@ const isRootMarkdown = (file: string): boolean => !file.includes('/') && file.en
 
 const fullScope: CiScope = { affected: false, runtime: true, packages: [] };
 
+const usesAffectedScope = (event: string): boolean =>
+  event === 'pull_request' || event === 'merge_group';
+
 const shaRequirement =
   'scripts/ci/select-scope.ts requires exact base and head commit SHAs. Set TURBO_SCM_BASE and TURBO_SCM_HEAD to full 40-character commit SHAs, not branch names.';
 
@@ -123,7 +126,7 @@ export function selectCiScope(options: {
   readonly affectedPackages?: readonly string[];
 }): CiScope {
   const { event, changed, packages, affectedPackages } = options;
-  if (event !== 'pull_request') return fullScope;
+  if (!usesAffectedScope(event)) return fullScope;
   const added = new Set<string>();
   for (const file of changed) {
     if (insidePackage(file, packages)) continue;
@@ -152,18 +155,19 @@ export function selectCiScope(options: {
   };
 }
 
+const rootTestReaderSchema = Schema.Struct({
+  reads: Schema.NonEmptyArray(Schema.String),
+  tests: Schema.NonEmptyArray(Schema.String),
+});
+
 const integrationSelectionSchema = Schema.Struct({
   harnessRoots: Schema.NonEmptyArray(Schema.String),
   testPrefixes: Schema.NonEmptyArray(Schema.String),
   fastLane: Schema.Struct({
     needsBuild: Schema.Array(Schema.String),
     slowLaneOnly: Schema.Array(Schema.String),
-    readers: Schema.Array(
-      Schema.Struct({
-        reads: Schema.NonEmptyArray(Schema.String),
-        tests: Schema.NonEmptyArray(Schema.String),
-      }),
-    ),
+    readers: Schema.Array(rootTestReaderSchema),
+    packageReaders: Schema.Array(rootTestReaderSchema),
   }),
 });
 
@@ -190,9 +194,25 @@ export function rootTestArguments(options: {
     throw new Error(
       `Unexpected root test shard: ${shard}. Pass the shard as index/count, such as 1/3.`,
     );
-  const rootChanges = changed.filter((file) => !insidePackage(file, packages));
-  if (rootChanges.length === 0) return null;
   const { testPrefixes, fastLane } = selection;
+  const rootProject = [
+    'exec',
+    'vitest',
+    'run',
+    '--config',
+    'tests/integration/vitest.config.ts',
+    `--shard=${shard}`,
+    '--passWithNoTests',
+  ];
+  const rootChanges = changed.filter((file) => !insidePackage(file, packages));
+  if (rootChanges.length === 0) {
+    const packageTests = new Set(
+      fastLane.packageReaders
+        .filter((reader) => changed.some((file) => listed(reader.reads, file)))
+        .flatMap((reader) => reader.tests),
+    );
+    return packageTests.size === 0 ? null : ['pnpm', ...rootProject, ...packageTests];
+  }
   const unaffectedGroups = fastLane.readers.filter(
     (reader) =>
       !rootChanges.some(
@@ -207,17 +227,7 @@ export function rootTestArguments(options: {
     ...fastLane.slowLaneOnly,
     ...unaffectedGroups.flatMap((reader) => reader.tests),
   ];
-  return [
-    'pnpm',
-    'exec',
-    'vitest',
-    'run',
-    '--config',
-    'tests/integration/vitest.config.ts',
-    `--shard=${shard}`,
-    '--passWithNoTests',
-    ...excluded.flatMap((pattern) => ['--exclude', pattern]),
-  ];
+  return ['pnpm', ...rootProject, ...excluded.flatMap((pattern) => ['--exclude', pattern])];
 }
 
 export function turboArguments(
@@ -323,7 +333,7 @@ export function changedFiles(
     .filter(Boolean);
 }
 
-function pullRequestCommits(): { readonly base: string; readonly head: string } {
+function affectedCommits(): { readonly base: string; readonly head: string } {
   const base = process.env.TURBO_SCM_BASE;
   const head = process.env.TURBO_SCM_HEAD;
   if (
@@ -362,7 +372,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   if (process.argv[2] === '--root-tests') {
     const args = rootTestArguments({
-      changed: changedFiles(pullRequestCommits()),
+      changed: changedFiles(affectedCommits()),
       packages: packageGraph([]),
       selection: readIntegrationSelection(),
       shard: String(process.argv[3]),
@@ -372,7 +382,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       execFileSync('corepack', args, { stdio: 'inherit' });
     } else {
       process.stdout.write(
-        'No changed file sits outside the workspace packages, so no root test runs.\n',
+        'No changed file sits outside the workspace packages or in a package path that a root test reads, so no root test runs.\n',
       );
     }
     process.exit(0);
@@ -383,10 +393,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       'scripts/ci/select-scope.ts requires GITHUB_EVENT_NAME. Set it to the GitHub event name, such as pull_request or push.',
     );
   let scope = fullScope;
-  if (event === 'pull_request') {
+  if (usesAffectedScope(event)) {
     scope = selectCiScope({
       event,
-      changed: changedFiles(pullRequestCommits()),
+      changed: changedFiles(affectedCommits()),
       packages: packageGraph([]),
       affectedPackages: packageGraph(['--affected']).map((pkg) => pkg.name),
     });

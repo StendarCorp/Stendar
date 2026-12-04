@@ -88,6 +88,35 @@ export const trackSecretBuffers = (secret: string) => {
   };
 };
 
+const holdsSequence = (array: readonly unknown[], needle: readonly number[]): boolean =>
+  array.some((_, start) => needle.every((byte, offset) => array[start + offset] === byte));
+
+export const trackTypedByteArrays = (secret: string) => {
+  const needle = [...Buffer.from(secret, 'utf8')];
+  const held = new Set<unknown[]>();
+  const push = Array.prototype.push;
+  const tracking = function (this: unknown[], ...items: unknown[]): number {
+    const length: number = Reflect.apply(push, this, items);
+    if (
+      length >= needle.length &&
+      needle.every((byte, offset) => this[length - needle.length + offset] === byte)
+    ) {
+      held.add(this);
+    }
+    return length;
+  };
+  Reflect.set(Array.prototype, 'push', tracking);
+  return {
+    stop: (): void => {
+      Reflect.set(Array.prototype, 'push', push);
+    },
+    counts: () => ({
+      tracked: held.size,
+      unwiped: [...held].filter((array) => holdsSequence(array, needle)).length,
+    }),
+  };
+};
+
 export class PipedInput extends Readable implements SecretInputStream {
   private readonly pending: Buffer[];
   constructor(
@@ -173,10 +202,35 @@ export const terminalWritten = (onWrite: (chunk: string) => void = () => undefin
   return output;
 };
 
+const answeringItsPrompts =
+  (input: PromptedTerminal) =>
+  (chunk: string): void => {
+    if (!isAnswerEcho(chunk) && !chunk.endsWith('\n')) input.answerPrompt();
+  };
+
 export const promptedTerminal = (lines: readonly string[]) => {
   const input = new PromptedTerminal(lines);
+  const output = terminalWritten(answeringItsPrompts(input));
+  return { input, output };
+};
+
+export const promptedTerminalTypingAhead = (typing: {
+  readonly answers: readonly string[];
+  readonly afterTheFirstAnswer: string;
+}) => {
+  const input = new PromptedTerminal(typing.answers);
+  const answering = answeringItsPrompts(input);
+  let endedLines = 0;
   const output = terminalWritten((chunk) => {
-    if (!isAnswerEcho(chunk)) input.answerPrompt();
+    if (chunk !== '\n') {
+      answering(chunk);
+      return;
+    }
+    endedLines += 1;
+    if (endedLines !== 1) return;
+    setImmediate(() => {
+      input.push(Buffer.from(typing.afterTheFirstAnswer));
+    });
   });
   return { input, output };
 };

@@ -1,5 +1,5 @@
 import { execFileSync, spawn, type StdioOptions } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, openSync, writeSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,10 +11,12 @@ import { writeEnrollmentClient } from '@stendar/client-protocol/installation';
 import {
   callerDescriptorRefusal,
   claimCallerDescriptors,
+  outputDescriptorWritable,
   type DescriptorFacts,
   type DescriptorStats,
 } from '../src/integration/secret-input.js';
 import { builtCliProcessesAtOnce, mapWithAtMost } from './limited-concurrency.js';
+import { trackSecretBuffers } from './passphrase-terminal-harness.js';
 
 const builtCli = fileURLToPath(new URL('../dist/bin/stendar.js', import.meta.url));
 const harness = fileURLToPath(new URL('./unlock-descriptor-harness.ts', import.meta.url));
@@ -403,6 +405,7 @@ const stats = (input: {
   readonly kind: 'fifo' | 'file' | 'socket' | 'directory';
   readonly ino: number;
   readonly dev?: number;
+  readonly rdev?: number;
   readonly permissions?: number;
 }): DescriptorStats => ({
   isFIFO: () => input.kind === 'fifo',
@@ -414,7 +417,7 @@ const stats = (input: {
     { fifo: 0o010000, file: 0o100000, socket: 0o140000, directory: 0o040000 }[input.kind] |
     (input.permissions ??
       { fifo: 0o600, file: 0o600, socket: 0o777, directory: 0o700 }[input.kind]),
-  rdev: 0,
+  rdev: input.rdev ?? 0,
 });
 
 const simulatedProcess = (input: {
@@ -667,6 +670,248 @@ describe('the caller descriptor check', () => {
       expect(callerDescriptorRefusal(4, facts)).toBe(
         'The secret input descriptor was opened after the command started',
       );
+    }
+  });
+});
+
+describe('the caller descriptor check on the descriptor itself', () => {
+  const openedLater = 'The secret input descriptor was opened after the command started';
+
+  it('refuses a descriptor number that is not open', () => {
+    const descriptors = new Map([[3, stats({ kind: 'file', ino: 0xe1 })]]);
+
+    expect(callerDescriptorRefusal(9, simulatedProcess({ platform: 'linux', descriptors }))).toBe(
+      'The secret input descriptor is not open',
+    );
+  });
+
+  const descriptorKinds = new Map([
+    [3, stats({ kind: 'directory', ino: 0xe2 })],
+    [4, stats({ kind: 'file', ino: 0xe3 })],
+    [5, stats({ kind: 'fifo', ino: 0xe4 })],
+    [6, stats({ kind: 'socket', ino: 0xe5 })],
+  ]);
+
+  it('refuses a descriptor that names a directory', () => {
+    const facts = simulatedProcess({ platform: 'linux', descriptors: descriptorKinds });
+
+    expect(callerDescriptorRefusal(3, facts)).toBe(
+      'The secret input descriptor must name a file, pipe, or socket',
+    );
+  });
+
+  it('accepts a descriptor that names a file, a pipe or a socket', () => {
+    const facts = simulatedProcess({ platform: 'linux', descriptors: descriptorKinds });
+
+    expect([4, 5, 6].map((fd) => callerDescriptorRefusal(fd, facts))).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it.each([
+    ['device', { dev: 13 }],
+    ['special device number', { rdev: 7 }],
+  ])('refuses a descriptor whose number now names a file on another %s', (_differs, changed) => {
+    const descriptors = new Map([[3, stats({ kind: 'file', ino: 0xe6, dev: 12 })]]);
+    for (const platform of ['linux', 'darwin'] as const) {
+      expect(
+        callerDescriptorRefusal(
+          3,
+          simulatedProcess({
+            platform,
+            descriptors,
+            openedLater: new Map([[3, stats({ kind: 'file', ino: 0xe6, dev: 12, ...changed })]]),
+          }),
+        ),
+      ).toBe(openedLater);
+    }
+  });
+
+  it('does not compare a descriptor with what was open as the command started on a platform that cannot list open descriptors', () => {
+    const descriptors = new Map([[3, stats({ kind: 'file', ino: 0xe7 })]]);
+
+    expect(
+      callerDescriptorRefusal(
+        3,
+        simulatedProcess({ platform: 'win32', descriptors, claimed: false }),
+      ),
+    ).toBeUndefined();
+  });
+});
+
+describe('the caller descriptor check against standard output and standard error', () => {
+  it.each([
+    ['device', { dev: 13 }],
+    ['inode', { ino: 0xf2 }],
+    ['special device number', { rdev: 7 }],
+  ])('accepts a descriptor that matches standard output in all but its %s', (_differs, changed) => {
+    const output = stats({ kind: 'socket', ino: 0xf1, dev: 8 });
+    const descriptors = new Map([
+      [1, output],
+      [2, stats({ kind: 'file', ino: 0xf3, dev: 12 })],
+      [3, stats({ kind: 'socket', ino: 0xf1, dev: 8, ...changed })],
+    ]);
+
+    expect(
+      callerDescriptorRefusal(3, simulatedProcess({ platform: 'linux', descriptors })),
+    ).toBeUndefined();
+  });
+
+  it('accepts a descriptor when standard output and standard error are closed', () => {
+    const descriptors = new Map([[3, stats({ kind: 'socket', ino: 0xf4, dev: 8 })]]);
+
+    expect(
+      callerDescriptorRefusal(3, simulatedProcess({ platform: 'linux', descriptors })),
+    ).toBeUndefined();
+  });
+});
+
+describe('the caller descriptor check for a pipe this process could write', () => {
+  const pipe = { kind: 'fifo', ino: 0x101, dev: 12 } as const;
+
+  it('refuses a pipe descriptor this process can write itself', () => {
+    const descriptors = new Map([[3, stats(pipe)]]);
+
+    expect(
+      callerDescriptorRefusal(
+        3,
+        simulatedProcess({ platform: 'linux', descriptors, writable: [3] }),
+      ),
+    ).toBe(pipeWrite);
+  });
+
+  it.each([
+    ['another pipe', stats({ kind: 'fifo', ino: 0x102, dev: 12 })],
+    ['a pipe with the same inode on another device', stats({ ...pipe, dev: 13 })],
+    ['a file with the same device and inode', stats({ ...pipe, kind: 'file' })],
+  ])('accepts a pipe when this process can write only %s', (_writable, other) => {
+    const descriptors = new Map([
+      [3, stats(pipe)],
+      [4, other],
+    ]);
+
+    expect(
+      callerDescriptorRefusal(
+        3,
+        simulatedProcess({ platform: 'linux', descriptors, writable: [4] }),
+      ),
+    ).toBeUndefined();
+  });
+
+  it('refuses a pipe this process can write through a later descriptor when an earlier listed descriptor has closed', () => {
+    const descriptors = new Map([
+      [3, stats(pipe)],
+      [4, stats(pipe)],
+      [5, stats(pipe)],
+    ]);
+    const facts = simulatedProcess({ platform: 'linux', descriptors, writable: [5] });
+    const closing: DescriptorFacts = {
+      ...facts,
+      stat: (fd) => {
+        if (fd === 4) throw new Error('EBADF');
+        return facts.stat(fd);
+      },
+    };
+
+    expect(callerDescriptorRefusal(3, closing)).toBe(pipeWrite);
+  });
+});
+
+describe('a claimed caller descriptor read', () => {
+  it('returns the descriptor bytes and leaves no other copy of them once the caller wipes what it returned', async () => {
+    const secret = randomBytes(16).toString('hex');
+    const file = join(await temporaryRoot(), 'secret');
+    await writeFile(file, `${secret}\n`, { mode: 0o600 });
+    const fd = openSync(file, 'r');
+    const readFileDescriptor = claimCallerDescriptors();
+    const tracking = trackSecretBuffers(secret);
+    const holding: number[] = [];
+    let text = '';
+    try {
+      const read = readFileDescriptor({ fd, limit: 8_193 });
+      text = read.toString('utf8');
+      holding.push(tracking.holding());
+      read.fill(0);
+      holding.push(tracking.holding());
+    } finally {
+      tracking.stop();
+    }
+
+    expect(text).toBe(`${secret}\n`);
+    expect(holding[0]).toBeGreaterThan(0);
+    expect(holding[1]).toBe(0);
+  });
+});
+
+describe('the macOS open-file listing the caller descriptor check reads', () => {
+  const callerPipe = (fd: number) => new Map([[fd, stats({ kind: 'fifo', ino: 0x61 })]]);
+  const darwinCheck = (fd: number, listing: readonly string[]) =>
+    callerDescriptorRefusal(
+      fd,
+      simulatedProcess({
+        platform: 'darwin',
+        descriptors: callerPipe(fd),
+        listing: listing.join('\n'),
+      }),
+    );
+
+  it('reads the file record that ends the listing', () => {
+    expect(
+      darwinCheck(5, [
+        'p4242',
+        'f6',
+        'tPIPE',
+        'd0x62',
+        'n->0x61, cnt=1',
+        'f5',
+        'tPIPE',
+        'd0x61',
+        'n->0x62, cnt=1',
+        '',
+      ]),
+    ).toBe(pipeWrite);
+  });
+
+  it('reads a descriptor number with more than one digit', () => {
+    expect(
+      darwinCheck(12, ['p4242', 'f12', 'tPIPE', 'd0x61', 'n->0x62, cnt=12', '']),
+    ).toBeUndefined();
+  });
+
+  it('does not count a listed file without a descriptor number as a write end this process holds', () => {
+    expect(
+      darwinCheck(3, [
+        'p4242',
+        'f3',
+        'tPIPE',
+        'd0x61',
+        'n->0x62, cnt=1',
+        'ftxt',
+        'tPIPE',
+        'd0x62',
+        'n->0x61, cnt=1',
+        '',
+      ]),
+    ).toBeUndefined();
+  });
+});
+
+describe('the output descriptor check', () => {
+  it('reports a descriptor this process can write, and not one open only for reading', async () => {
+    const file = join(await temporaryRoot(), 'output');
+    await writeFile(file, '', { mode: 0o600 });
+    const writable = openSync(file, 'w');
+    const readOnly = openSync(file, 'r');
+    try {
+      expect({
+        writable: outputDescriptorWritable(writable),
+        readOnly: outputDescriptorWritable(readOnly),
+      }).toEqual({ writable: true, readOnly: false });
+    } finally {
+      closeSync(writable);
+      closeSync(readOnly);
     }
   });
 });

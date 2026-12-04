@@ -30,16 +30,15 @@ import {
 } from './index.js';
 import {
   StorageTransactionError,
-  isObservedTrustedClockCheckpoint,
   monotonicEpoch,
   runtimeInstanceId,
-  type ObservedTrustedClockCheckpoint,
   type RuntimeInstanceId,
   type TransactionContext,
   type TrustedClockCheckpoint,
-  type TrustedClockResource,
+  type TrustedClockSource,
 } from '../resources/index.js';
 import { CapabilityFamilySchema } from '../contracts/operation-contract.js';
+import { writeTrustedClockCheckpoint } from './trusted-clock-checkpoint.js';
 
 export const LIFECYCLE_FACT_IDS = {
   migrationHistory: 'lifecycle.migration-history',
@@ -491,79 +490,6 @@ export const advanceExecutionGeneration = (
   return generation;
 };
 
-const storedCheckpointSupersedes = (input: {
-  readonly stored: TrustedClockCheckpoint;
-  readonly incoming: ObservedTrustedClockCheckpoint;
-}): boolean =>
-  input.stored.status === 'trusted' &&
-  input.incoming.status === 'trusted' &&
-  observeTrustedTime({
-    previous: input.incoming,
-    wallClockMilliseconds: input.stored.wallClockMilliseconds,
-    monotonicMilliseconds: input.stored.monotonicMilliseconds,
-    monotonicEpoch: input.stored.monotonicEpoch,
-  }).status === 'trusted';
-
-const storedUncertaintyOutlastsIncoming = (input: {
-  readonly stored: TrustedClockCheckpoint;
-  readonly incoming: ObservedTrustedClockCheckpoint;
-  readonly recorded: TrustedTimeObservation;
-}): boolean =>
-  input.stored.status === 'clock_uncertain' &&
-  input.incoming.status === 'trusted' &&
-  input.recorded.status === 'clock_uncertain';
-
-const incomingIsLaterInStoredEpoch = (input: {
-  readonly stored: TrustedClockCheckpoint;
-  readonly incoming: ObservedTrustedClockCheckpoint;
-}): boolean =>
-  input.incoming.monotonicEpoch === input.stored.monotonicEpoch &&
-  input.incoming.monotonicMilliseconds > input.stored.monotonicMilliseconds;
-
-export const writeTrustedClockCheckpoint = (
-  context: TransactionContext,
-  input: {
-    readonly access: Pick<LifecyclePersistenceAccess, 'execute' | 'queryRows'>;
-    readonly checkpoint: ObservedTrustedClockCheckpoint;
-  },
-): void => {
-  if (!isObservedTrustedClockCheckpoint(input.checkpoint)) {
-    throw new TypeError('trusted clock checkpoint was not observed');
-  }
-  const previous = readTrustedClockCheckpoint(context, { access: input.access });
-  if (
-    previous !== null &&
-    storedCheckpointSupersedes({ stored: previous, incoming: input.checkpoint })
-  ) {
-    return;
-  }
-  const recorded = observeTrustedTime({
-    previous,
-    wallClockMilliseconds: input.checkpoint.wallClockMilliseconds,
-    monotonicMilliseconds: input.checkpoint.monotonicMilliseconds,
-    monotonicEpoch: input.checkpoint.monotonicEpoch,
-  });
-  const persistedReading =
-    previous !== null &&
-    storedUncertaintyOutlastsIncoming({ stored: previous, incoming: input.checkpoint, recorded })
-      ? incomingIsLaterInStoredEpoch({ stored: previous, incoming: input.checkpoint })
-        ? recorded.checkpoint
-        : previous
-      : input.checkpoint;
-  input.access.execute(
-    context,
-    'INSERT INTO stendar_lifecycle_trusted_time_checkpoints (singleton, wall_clock_milliseconds, monotonic_milliseconds, monotonic_epoch, status, last_trusted_wall_clock_milliseconds, discontinuity_count) VALUES (1, ?, ?, ?, ?, ?, ?) ON CONFLICT(singleton) DO UPDATE SET wall_clock_milliseconds = excluded.wall_clock_milliseconds, monotonic_milliseconds = excluded.monotonic_milliseconds, monotonic_epoch = excluded.monotonic_epoch, status = excluded.status, last_trusted_wall_clock_milliseconds = MAX(stendar_lifecycle_trusted_time_checkpoints.last_trusted_wall_clock_milliseconds, excluded.last_trusted_wall_clock_milliseconds), discontinuity_count = stendar_lifecycle_trusted_time_checkpoints.discontinuity_count + excluded.discontinuity_count',
-    [
-      persistedReading.wallClockMilliseconds,
-      persistedReading.monotonicMilliseconds,
-      persistedReading.monotonicEpoch,
-      persistedReading.status,
-      input.checkpoint.lastTrustedWallClockMilliseconds,
-      recorded.hostResumed || !recorded.sessionsAndChallengesValid ? 1 : 0,
-    ],
-  );
-};
-
 export const readTrustedClockCheckpoint = (
   context: TransactionContext,
   input: {
@@ -623,7 +549,7 @@ export const readTrustedClockDiscontinuityCount = (
 export const readTrustedTimeOnContext = (
   context: TransactionContext,
   input: {
-    readonly clock: Pick<TrustedClockResource, 'wallClockNow' | 'monotonicNow' | 'monotonicEpoch'>;
+    readonly clock: TrustedClockSource;
     readonly access: Pick<LifecyclePersistenceAccess, 'queryRows'>;
   },
 ): Effect.Effect<TrustedTimeObservation> =>
@@ -647,42 +573,43 @@ export const readTrustedTimeOnContext = (
     );
   });
 
+export const refreshTrustedTimeOnContext = (
+  context: TransactionContext,
+  input: {
+    readonly clock: TrustedClockSource;
+    readonly access: Pick<LifecyclePersistenceAccess, 'execute' | 'queryRows'>;
+  },
+) =>
+  Effect.gen(function* () {
+    const wallClockMilliseconds = yield* input.clock.wallClockNow();
+    const monotonicEpoch = yield* input.clock.monotonicEpoch();
+    const monotonicMilliseconds = yield* input.clock.monotonicNow();
+    return yield* Effect.try({
+      try: () => {
+        const previous = readTrustedClockCheckpoint(context, input);
+        const observation = observeTrustedTime({
+          previous,
+          wallClockMilliseconds,
+          monotonicMilliseconds,
+          monotonicEpoch,
+        });
+        writeTrustedClockCheckpoint(context, {
+          access: input.access,
+          checkpoint: observation.checkpoint,
+          previous,
+        });
+        return { observation, wallClockMilliseconds };
+      },
+      catch: (cause) => cause,
+    });
+  });
+
 export const prepareMigrationHistory = (
   context: TransactionContext,
   input: { readonly access: Pick<LifecyclePersistenceAccess, 'execute'> },
 ): void => {
   input.access.execute(context, migrationHistoryDefinition.createStatement);
 };
-
-export const makeTrustedClockCheckpointPersistence = (input: {
-  readonly read: <A>(
-    operation: (context: TransactionContext) => Effect.Effect<A, StorageTransactionError>,
-  ) => Effect.Effect<A, StorageTransactionError>;
-  readonly write: <A>(
-    operation: (context: TransactionContext) => Effect.Effect<A, StorageTransactionError>,
-  ) => Effect.Effect<A, StorageTransactionError>;
-  readonly access: LifecyclePersistenceAccess;
-}) => ({
-  read: () =>
-    input.read((context) =>
-      Effect.try({
-        try: () => readTrustedClockCheckpoint(context, { access: input.access }),
-        catch: storageFailure,
-      }),
-    ),
-  write: (checkpoint: ObservedTrustedClockCheckpoint) =>
-    input.write((context) =>
-      Effect.try({
-        try: () => {
-          writeTrustedClockCheckpoint(context, {
-            access: input.access,
-            checkpoint,
-          });
-        },
-        catch: storageFailure,
-      }),
-    ),
-});
 
 const migrationHistoryDefinition = LIFECYCLE_PERSISTENCE_DEFINITIONS[0]!;
 const migrationCompatibilityClasses = new Set<MigrationCompatibilityClass>([

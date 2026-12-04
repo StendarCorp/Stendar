@@ -6,6 +6,8 @@ import {
   ClientProtocolError,
   DescribeResultSchema,
   QueryRequestSchema,
+  type ClientProtocolClient,
+  type DescribeResult,
 } from '@stendar/client-protocol';
 import {
   connectionOperationScopeSources,
@@ -79,16 +81,26 @@ const AGENT_ONLY_SCOPES = ['actions:approve-on-card'];
 const RATE_LIMIT_WINDOWS_AWAITED = 4;
 
 const rateLimited = (cause: unknown): boolean =>
-  cause instanceof ClientProtocolError && cause.code === 'RATE_LIMITED';
+  cause instanceof ClientProtocolError &&
+  cause.origin === 'daemon' &&
+  cause.status === 429 &&
+  cause.code === 'RATE_LIMITED';
 
-const pastTheListenerRateLimit = async <A>(request: () => Promise<A>): Promise<A> => {
+const describePastTheListenerRateLimit = async (input: {
+  readonly requestIdPrefix: string;
+  readonly operationId: z.infer<typeof OperationIdSchema>;
+  readonly clientForAttempt: (requestId: string) => Pick<ClientProtocolClient, 'describe'>;
+}): Promise<DescribeResult> => {
+  let attempt = 0;
   const outcome = await vi.waitFor(
     async (): Promise<
-      | { readonly kind: 'answered'; readonly answer: A }
+      | { readonly kind: 'answered'; readonly answer: DescribeResult }
       | { readonly kind: 'refused'; readonly cause: unknown }
     > => {
+      attempt += 1;
       try {
-        return { kind: 'answered', answer: await request() };
+        const client = input.clientForAttempt(`${input.requestIdPrefix}-${String(attempt)}`);
+        return { kind: 'answered', answer: await client.describe(input.operationId) };
       } catch (cause) {
         if (rateLimited(cause)) throw cause;
         return { kind: 'refused', cause };
@@ -119,8 +131,6 @@ const describedProductionOperations = async (label: string) => {
     .map((operation) => operation.operationId)
     .filter((operationId) => !humanDiscovered.includes(operationId));
   const discovered: readonly string[] = [...humanDiscovered, ...agentOnly].sort();
-  const client = (requestId: string, operationId: string) =>
-    agentOnly.includes(operationId) ? agent : humanClient(requestId);
   const registered = emittedRegistrationInventory()
     .registrations.filter((registration) =>
       productionRegistrationModuleIds.includes(registration.registeredByModuleId),
@@ -143,11 +153,11 @@ const describedProductionOperations = async (label: string) => {
     readonly artifact: unknown;
   }[] = [];
   for (const operationId of discovered) {
-    const result = await pastTheListenerRateLimit(() =>
-      client(`${label}-describe-${operationId}`, operationId).describe(
-        OperationIdSchema.parse(operationId),
-      ),
-    );
+    const result = await describePastTheListenerRateLimit({
+      requestIdPrefix: `${label}-describe-${operationId}`,
+      operationId: OperationIdSchema.parse(operationId),
+      clientForAttempt: agentOnly.includes(operationId) ? () => agent : humanClient,
+    });
     if (result.kind === 'operation-described') {
       described.push({ operationId, contract: result.contract, artifact: result.artifact });
     } else {
@@ -271,4 +281,57 @@ describe('published operation fixtures', () => {
     });
     expect(oversized).toEqual([]);
   });
+
+  it('uses a fresh request ID on each rate-limited describe attempt', async () => {
+    const requestIds: string[] = [];
+    const answer = { kind: 'operation-unavailable' } as const;
+    const describeOperation = vi
+      .fn<ClientProtocolClient['describe']>()
+      .mockRejectedValueOnce(
+        new ClientProtocolError({
+          status: 429,
+          code: 'RATE_LIMITED',
+          message: 'request rate exceeds the listener limit',
+          origin: 'daemon',
+        }),
+      )
+      .mockResolvedValueOnce(answer);
+    const operationId = OperationIdSchema.parse('identity.self.read');
+    const result = await describePastTheListenerRateLimit({
+      requestIdPrefix: 'describe-contract',
+      operationId,
+      clientForAttempt: (requestId) => {
+        requestIds.push(requestId);
+        return { describe: describeOperation };
+      },
+    });
+    expect(result).toEqual(answer);
+    expect(describeOperation.mock.calls).toEqual([[operationId], [operationId]]);
+    expect(requestIds).toHaveLength(2);
+    expect(new Set(requestIds).size).toBe(2);
+  });
+
+  it.each([
+    { status: 401, code: 'AUTHENTICATION_REJECTED', origin: 'daemon' },
+    { status: 401, code: 'RATE_LIMITED', origin: 'daemon' },
+    { status: 429, code: 'AUTHENTICATION_REJECTED', origin: 'daemon' },
+    { status: 429, code: 'RATE_LIMITED', origin: 'client' },
+  ] as const)(
+    'propagates a $origin $status $code describe failure on the first attempt',
+    async (error) => {
+      const refusal = new ClientProtocolError({ ...error, message: 'describe failed' });
+      const describeOperation = vi
+        .fn<ClientProtocolClient['describe']>()
+        .mockRejectedValueOnce(refusal)
+        .mockResolvedValueOnce({ kind: 'operation-unavailable' });
+      await expect(
+        describePastTheListenerRateLimit({
+          requestIdPrefix: 'describe-contract',
+          operationId: OperationIdSchema.parse('identity.self.read'),
+          clientForAttempt: () => ({ describe: describeOperation }),
+        }),
+      ).rejects.toBe(refusal);
+      expect(describeOperation).toHaveBeenCalledTimes(1);
+    },
+  );
 });

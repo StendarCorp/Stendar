@@ -638,25 +638,27 @@ export const clockUncertaintyReport = (
 
 export const readTrustedTime = (
   clock: TrustedClockResource,
-): Effect.Effect<TrustedTimeObservation> =>
-  Effect.gen(function* () {
-    const wallClockMilliseconds = yield* clock.wallClockNow();
-    const monotonicMilliseconds = yield* clock.monotonicNow();
-    const monotonicEpoch = yield* clock.monotonicEpoch();
-    return yield* clock.readCheckpoint().pipe(
-      Effect.map((previous) =>
-        observeTrustedTime({
-          previous,
-          wallClockMilliseconds,
-          monotonicMilliseconds,
-          monotonicEpoch,
-        }),
-      ),
-      Effect.catchTag('ResourceUnavailable', () =>
-        Effect.succeed(trustedTimeAfterFailedCheckpointRead(monotonicEpoch)),
-      ),
-    );
-  });
+): Effect.Effect<TrustedTimeObservation> => {
+  const observe = (readCheckpoint: TrustedClockResource['readCheckpoint']) =>
+    Effect.gen(function* () {
+      const previous = yield* Effect.result(readCheckpoint());
+      const wallClockMilliseconds = yield* clock.wallClockNow();
+      const monotonicMilliseconds = yield* clock.monotonicNow();
+      const monotonicEpoch = yield* clock.monotonicEpoch();
+      if (previous._tag === 'Failure') return trustedTimeAfterFailedCheckpointRead(monotonicEpoch);
+      return observeTrustedTime({
+        previous: previous.success,
+        wallClockMilliseconds,
+        monotonicMilliseconds,
+        monotonicEpoch,
+      });
+    });
+  return Effect.suspend(() => clock.withCheckpoint(observe)).pipe(
+    Effect.catchTag('ResourceUnavailable', () =>
+      Effect.map(clock.monotonicEpoch(), trustedTimeAfterFailedCheckpointRead),
+    ),
+  );
+};
 
 export type MigrationApplicationResult =
   | {
@@ -880,7 +882,7 @@ export const applyMigrationSequence = ({
   sequence,
   authorization,
 }: {
-  readonly resource: ProductDatabaseResource;
+  readonly resource: Pick<ProductDatabaseResource, 'write'>;
   readonly persistence: LifecyclePersistence;
   readonly sequence: DefinedMigrationSequence;
   readonly authorization: MigrationHistoryAuthorization;

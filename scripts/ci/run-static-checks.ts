@@ -261,6 +261,14 @@ const cleanCheckout = (cwd: string): Checkout => {
 const comparedCommits = new Map<unknown, Commit>([
   ['${{ github.event.pull_request.base.sha }}', 'base'],
   ['${{ github.event.pull_request.head.sha }}', 'head'],
+  [
+    "${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.pull_request.base.sha }}",
+    'base',
+  ],
+  [
+    "${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || github.event.pull_request.head.sha }}",
+    'head',
+  ],
 ]);
 
 const unreproducible = ['if', 'working-directory', 'continue-on-error', 'uses'];

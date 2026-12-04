@@ -95,6 +95,7 @@ import {
   type CredentialName,
 } from './credential.js';
 import { retryableProtocolCode, sendChange, settleRead } from './lost-answer.js';
+import type { MaxToolInputElements } from './tool-input-limit.js';
 
 export type InstallationConnector = (
   input: Parameters<typeof createInstallationClient>[0],
@@ -116,6 +117,7 @@ export interface MCPServerConfig {
   readonly now?: () => Date;
   readonly name?: string;
   readonly version?: string;
+  readonly maxToolInputElements?: MaxToolInputElements;
 }
 
 const SERVER_INSTRUCTIONS = [
@@ -678,7 +680,7 @@ const APP_CARD_TOOL_UI = { resourceUri: APP_CARD_URI };
 
 const PLAN_PROPOSE_DESCRIPTION = [
   'Propose one stored plan, named by its planId and planDigest, as an action.',
-  'Creates an action, which may execute at once inside a standing authorization.',
+  'Creates an action that may execute at once if policy allows it or a standing authorization covers it. Live trading controls still apply.',
   'One plan makes one action: proposing the same plan again under a new idempotencyKey returns that action with replayed true and places no second order.',
   'To trade again, store a new plan with stendar_exchange_plan.',
   ...KEYED_CALL_SENTENCES,
@@ -1588,10 +1590,12 @@ const cardRelay =
 
 export function createMCPServer(config: MCPServerConfig): McpServer {
   const cardStates = createCardVerifier();
+  const { maxToolInputElements } = config;
   const server = new McpServer(
     { name: config.name ?? 'stendar', version: config.version ?? '0.1.0' },
     {
       supportedProtocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
+      ...(maxToolInputElements === undefined ? {} : { maxToolInputElements }),
       capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
       cacheHints: { 'tools/list': ONE_HOUR_PRIVATE, 'server/discover': ONE_HOUR_PRIVATE },
       instructions: SERVER_INSTRUCTIONS,

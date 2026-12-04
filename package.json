@@ -2,7 +2,7 @@
   "name": "stendar-workspace",
   "version": "0.0.0",
   "private": true,
-  "description": "A local control plane for AI agents that trade.",
+  "description": "A local control plane for agents that trade.",
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
@@ -46,7 +46,8 @@
     "lint:fix": "oxlint --fix"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "^2.0.0",
+    "@csstools/css-tokenizer": "4.0.0",
+    "@modelcontextprotocol/client": "^2.3.0",
     "@stendar/cli": "workspace:*",
     "@stendar/client-protocol": "workspace:*",
     "@stendar/connections": "workspace:*",
@@ -64,7 +65,7 @@
     "@vitest/coverage-v8": "catalog:",
     "effect": "4.0.0-rc.112",
     "istanbul-lib-coverage": "^3.2.2",
-    "js-yaml": "4.3.1",
+    "js-yaml": "4.3.2",
     "local-runtime": "workspace:*",
     "mdast-util-from-markdown": "2.0.3",
     "mdast-util-gfm": "3.1.0",
@@ -80,7 +81,7 @@
     "yaml": "2.8.4"
   },
   "engines": {
-    "node": ">=22.22.2"
+    "node": ">=22.23.4"
   },
   "packageManager": "pnpm@11.28.9"
 }

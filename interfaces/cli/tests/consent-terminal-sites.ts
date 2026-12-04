@@ -63,7 +63,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
     answers: [{ after: typeEnable, type: 'enable\r' }],
     consented: decided,
     shortTerminal: { rows: 6, columns: 80 },
-    echoTerminal: { rows: 20, columns: 31 },
+    echoTerminal: { rows: 22, columns: 31 },
   },
   {
     site: 'capability-controls-enable-live',
@@ -71,7 +71,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
     answers: [{ after: typeEnable, type: 'enable\r' }],
     consented: ['authority.control-change.create', ...decided],
     shortTerminal: { rows: 3, columns: 80 },
-    echoTerminal: { rows: 8, columns: 31 },
+    echoTerminal: { rows: 10, columns: 31 },
   },
   requestAccept('valuation', 'A8', { shortRows: 6, echoTerminal: { rows: 9, columns: 46 } }),
   {
