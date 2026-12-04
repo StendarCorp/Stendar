@@ -11,6 +11,7 @@ import {
   descriptor,
   integer,
   record,
+  type ReadConnection,
   type RecordValue,
   reportingLostAnswersFor,
   resultExitCode,
@@ -88,6 +89,12 @@ export interface MessagingRuntime {
   readonly pause?: (milliseconds: number) => Effect.Effect<void>;
 }
 
+export type MessagingReadCommand = Extract<MessagingCommand, { readonly kind: 'messaging-status' }>;
+
+export type MessagingReadRuntime = Pick<MessagingRuntime, 'stdout' | 'stderr'> & {
+  readonly connection: ReadConnection;
+};
+
 const messagingChannelRecordType = 'messaging-channel';
 const lostReplyFollowMilliseconds = 30_000;
 const waitSliceMilliseconds = 1_000;
@@ -141,6 +148,7 @@ const tokenAndPassphraseDescriptors = (
 export const registerMessagingCommands = (
   program: Command,
   bind: CuratedBinder<MessagingCommand>,
+  bindRead: CuratedBinder<MessagingReadCommand>,
 ): void => {
   const messaging = program
     .command('messaging')
@@ -208,18 +216,18 @@ export const registerMessagingCommands = (
     command: { kind: 'messaging-telegram-disconnect' },
     secretFd: secretFd(options),
   }));
-  bind(messaging.command('status').option('--secret-fd <fd>'), (options) => ({
+  bindRead(messaging.command('status').option('--secret-fd <fd>'), (options) => ({
     command: { kind: 'messaging-status' },
     secretFd: secretFd(options),
   }));
 };
 
-const line = <T>(runtime: MessagingRuntime, value: NotPromise<T>): void => {
+const line = <T>(runtime: Pick<MessagingRuntime, 'stdout'>, value: NotPromise<T>): void => {
   runtime.stdout.write(`${JSON.stringify(value)}\n`);
 };
 
 const invoke = (
-  runtime: MessagingRuntime,
+  runtime: Pick<MessagingReadRuntime, 'connection'>,
   operationId: string,
   input: unknown,
 ): Effect.Effect<RecordValue | undefined, unknown> =>
@@ -227,7 +235,7 @@ const invoke = (
     containsSecretField(result) ? undefined : record(result),
   );
 
-const malformedResponse = (runtime: MessagingRuntime): number => {
+const malformedResponse = (runtime: Pick<MessagingRuntime, 'stdout' | 'stderr'>): number => {
   line(runtime, { kind: 'command-failed', code: 'MALFORMED_RESPONSE' });
   runtime.stderr.write('malformed runtime response\n');
   return protocolErrorExitCode;
@@ -706,7 +714,7 @@ const disconnect = (runtime: MessagingRuntime): Effect.Effect<number, unknown> =
     return resultExitCode(result, new Set(['disconnected', 'cancelled']));
   });
 
-const status = (runtime: MessagingRuntime): Effect.Effect<number, unknown> =>
+const status = (runtime: MessagingReadRuntime): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
     const read = yield* invoke(runtime, 'messaging.channels.read', {});
     if (read === undefined) return malformedResponse(runtime);
@@ -717,6 +725,16 @@ const status = (runtime: MessagingRuntime): Effect.Effect<number, unknown> =>
     }
     return resultExitCode(read, new Set(['channels']));
   });
+
+const runMessagingRead = (
+  command: MessagingReadCommand,
+  runtime: MessagingReadRuntime,
+): Effect.Effect<number, unknown> => {
+  switch (command.kind) {
+    case 'messaging-status':
+      return status(runtime);
+  }
+};
 
 const runMessaging = (
   command: MessagingCommand,
@@ -732,7 +750,7 @@ const runMessaging = (
     case 'messaging-telegram-disconnect':
       return disconnect(runtime);
     case 'messaging-status':
-      return status(runtime);
+      return runMessagingRead(command, runtime);
   }
 };
 
@@ -741,6 +759,16 @@ export const runMessagingCommand = (
   runtime: MessagingRuntime,
 ): Effect.Effect<number, unknown> =>
   runMessaging(command, runtime).pipe(
+    reportingLostAnswersFor(runtime, {
+      advise: () => checkState(['stendar', 'messaging', 'status']),
+    }),
+  );
+
+export const runMessagingReadCommand = (
+  command: MessagingReadCommand,
+  runtime: MessagingReadRuntime,
+): Effect.Effect<number, unknown> =>
+  runMessagingRead(command, runtime).pipe(
     reportingLostAnswersFor(runtime, {
       advise: () => checkState(['stendar', 'messaging', 'status']),
     }),

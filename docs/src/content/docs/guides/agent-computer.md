@@ -21,6 +21,7 @@ Setup's agent-computer profile sets defaults for a computer that an agent contro
 
 - Setup records the profile in `install-profile.json` in the config directory. On a fresh install it keeps the state in `~/stendar/state`, because some agent computers drop `~/.local/state` when they update.
 - `stendar mcp setup` sets up every client as unattended, so the credentials it issues hold no `actions:approve-on-card`. It refuses `--watched` and that scope.
+- `stendar mcp setup` also grants `messaging:read`, so the agent can read relay and messaging status, as [Let the agent read status](#let-the-agent-read-status) describes.
 - `stendar proposals decide --approve` and `stendar proposals review` warn you before they read the login passphrase.
 - `stendar connections add coinbase` advises you not to sign in to Coinbase in the computer's browser.
 - Setup offers no stored unlock, so you type the unlock passphrase at each daemon start.
@@ -75,6 +76,21 @@ Setup starts the daemon. Run `stendar daemon status` and check for `"runState":"
 While you control the computer, run `stendar mcp setup <client>` for the agent's MCP client and add the entry it prints to the client. The [Grok Bot example](#connect-grok-bot) shows the steps for one hosted agent.
 
 On this profile, Stendar asks for no approval card, because the credential lacks `actions:approve-on-card`. When your policy requires approval and no standing authorization covers a proposal, it waits for your decision until it expires.
+
+## Let the agent read status
+
+On this profile, `stendar mcp setup` also gives the credential the `messaging:read` scope. With it, the agent can run these four commands without the login passphrase, naming the credential that setup wrote:
+
+```sh
+stendar relay status --credential <name>
+stendar relay check-page --credential <name>
+stendar relay devices list --credential <name>
+stendar messaging status --credential <name>
+```
+
+Each command reads as that agent credential and prints what the same command prints for you. It shows your relay, your paired phones and your messaging channels, and it changes nothing. None of them prints the bot token, the relay secret or a phone's keys. Every command that changes the relay, a phone or a channel refuses `--credential` as an unknown option, and the daemon refuses those changes to every agent. `--credential` with `--secret-fd` is refused too.
+
+A credential without `messaging:read` gets `The agent credential <name> lacks the scope messaging:read. Run stendar mcp setup to write it again.` and exit `2`. Run `stendar mcp setup <client> --name <name>` again while you control the computer, as in [Connect the agent](#connect-the-agent).
 
 ## Unlock and approve while you control the computer
 
