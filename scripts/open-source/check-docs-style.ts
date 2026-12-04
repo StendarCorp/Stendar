@@ -105,13 +105,39 @@ function paragraphViolation({ file, line, length }: Paragraph): StyleViolation[]
   ];
 }
 
+const aiAgent = /\bAI\s+agent/gu;
+const quotedBlockStart = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)*>/u;
+
+function aiAgentViolations({
+  file,
+  line,
+  text,
+}: {
+  readonly file: string;
+  readonly line: number;
+  readonly text: string;
+}): StyleViolation[] {
+  return [...text.matchAll(aiAgent)].map((match) => ({
+    file,
+    line: line + sourceLines(text.slice(0, match.index)).length - 1,
+    message:
+      'says "AI agent"; call the model an agent and the program it works in an AI client, as the glossary does, and quote program output in a code span or a block quote',
+  }));
+}
+
 export function checkDocsStyle({ file, source }: DocsSource): StyleViolation[] {
+  const lines = sourceLines(source);
+  const isDocsPage = file.startsWith(userDocsPrefix);
   return markdownProse(source).flatMap((block) => {
+    const text = proseText(block.segments);
+    const quoted = block.kind !== 'title' && quotedBlockStart.test(lines[block.line - 1] ?? '');
+    const wording =
+      isDocsPage && !quoted ? aiAgentViolations({ file, line: block.line, text }) : [];
     if (block.kind !== 'paragraph')
-      return headingViolation({ file, line: block.line, text: proseText(block.segments) });
-    if (!isUserDoc(file)) return [];
+      return [...headingViolation({ file, line: block.line, text }), ...wording];
+    if (!isUserDoc(file)) return wording;
     const length = block.segments.reduce((total, segment) => total + [...segment.value].length, 0);
-    return paragraphViolation({ file, line: block.line, length });
+    return [...paragraphViolation({ file, line: block.line, length }), ...wording];
   });
 }
 

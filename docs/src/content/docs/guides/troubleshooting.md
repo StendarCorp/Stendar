@@ -5,27 +5,79 @@ sidebar:
   order: 2
 ---
 
-When something stops working, run `stendar doctor` first. It reports each part of your installation that can stop work, with the part's state, a typed cause, and one next step when the cause has one.
+This page starts with the problems people hit most often and how to fix each one. When your problem is not there, run `stendar doctor` and look up what it reports under [Causes and next steps](#causes-and-next-steps). The page ends with [where to get help](#get-help).
+
+## Common problems
+
+### The AI client does not list the Stendar tools
+
+`stendar-mcp-stdio` starts without a running daemon, a trust record, or a credential, so a missing tool list points at the client's configuration.
+
+1. Run `stendar mcp setup <client>` and add the entry it prints in the place that [Choose an AI client](/guides/mcp/#choose-an-ai-client) names for your client. For Claude Code and Codex, run the printed `claude mcp add` or `codex mcp add` command.
+2. For Claude Code, check that `claude mcp list` lists `stendar`.
+3. On Windows, the client starts the server inside your WSL distribution through `wsl.exe`, and the server must run as the same Linux user as the daemon. Cursor 3.x's Agents Window does not run MCP servers from WSL, so use Cursor's Editor Window.
+
+When the tools are listed but a call fails, the call returns a blocker with one next step. [Fix an adapter blocker](/guides/mcp/#fix-an-adapter-blocker) lists them.
+
+### A command fails with a clock message
+
+After a reboot, after a wake from sleep, or after the system clock changed while the daemon was stopped, the daemon needs about one minute to confirm its clock. Until then, a command that logs in exits `2` with `CLOCK_UNCERTAIN` and says `The daemon is still confirming its clock after it started, so it cannot authenticate yet.` The message ends with the number of seconds to wait. Wait that long, then run the command again. Doctor reports `login_refused` in that minute.
+
+When the message says instead that the system clock reads earlier than the last time the daemon trusted it, correct the host clock, as the `clock_behind` cause says.
+
+### The daemon is not running after a reboot
+
+Outside the system service profile, Stendar does not start at boot. After a reboot, `stendar daemon status` reports `not_started_since_restart`. Run `stendar daemon start` and type the unlock passphrase. Until then, AI clients get `runtime_unreachable`.
+
+Under WSL, `wsl --shutdown`, a WSL update, and a Windows restart also stop the daemon, and WSL can stop an idle distribution. [Keep WSL running](/getting-started/installation/#keep-wsl-running) shows the setting that prevents the idle stop.
+
+On the [system service](/guides/headless-server/#reboots-outages-and-a-locked-service), unattended start brings the service back at boot. A service set up for a passphrase at each start comes back locked, and doctor reports `service_locked`. Run `sudo stendar daemon unlock` and type the unlock passphrase.
+
+### An approval never arrives on the phone or in Telegram
+
+Check these in order:
+
+1. Run `stendar proposals list` to see whether the proposal waits for you. A proposal that your policy allows directly, or that a standing authorization covers, runs without asking.
+2. Run `stendar daemon status`. Stendar sends nothing to Telegram or a phone while the daemon is stopped or the computer sleeps.
+3. For Telegram, run `stendar messaging status`. It shows the channel's state, decision mode, last successful poll, and any conflict. In `notify` mode, messages carry no buttons. A conflict pauses decisions until you [replace the bot token](/guides/telegram-decisions/#replace-the-bot-token).
+4. For a phone, run `stendar relay status` and check that the relay is on and the phone is listed. Notifications are off until you tap Notify me on the phone page, and on an iPhone or iPad they work only on a page opened from the Home Screen. A phone in `notify` mode shows the terms and decides nothing. [Set what a phone may decide](/guides/paired-phones/#set-what-a-phone-may-decide) changes that.
+
+`stendar doctor` reports the messaging channel, the relay, and each paired phone in its own part.
+
+### Install refuses because another build's data is there
+
+Each beta build starts with fresh data, because the stored formats can change between builds. When the state or config directory holds data that another build set up, `stendar install` refuses and names `stendar install --set-aside-old-data`. Settle or cancel any open Coinbase orders first, then follow [Move to a new beta build](/getting-started/installation/#move-to-a-new-beta-build).
+
+### You forgot a passphrase
+
+- **Login passphrase.** Run `stendar recover` with one of the recovery codes that setup showed you. It uses up that code, asks for a new login passphrase twice, and ends every open session.
+- **Unlock passphrase.** The beta has no way to recover it, and recovery codes do not recover it. Without it the daemon cannot decrypt its secrets, so you start again with fresh data and lose the install's audit log and books. Cancel open orders and check balances on Coinbase itself, and delete the old API key at Coinbase. Then follow [Uninstall](/getting-started/installation/#uninstall), set the state and config directories it prints aside or delete them, and install again.
+
+## Run doctor
+
+Run `stendar doctor` on the machine where Stendar runs. If the daemon is running, have your Stendar login passphrase ready.
 
 ```bash
 stendar doctor
 ```
 
-Doctor sends nothing anywhere. It reads this machine and the local daemon, then prints the report in your terminal. Stendar sees the report only if you send it to support yourself.
+Start with the lines that name a problem and a next step. If a line shows a code you do not recognize, look it up under [Causes and next steps](#causes-and-next-steps). On a [system service install](#install-profile), run `sudo stendar doctor` to check the unlock source, agent accounts, and remote tokens too.
+
+Doctor reads this machine and the local daemon. When the relay is on, doctor also [fetches the phone page files from the relay](#phone-page). If you need help, [review the report before sharing it](#share-the-report-with-support).
 
 ## What doctor checks
 
 Doctor checks the host first. These checks need no daemon: the install profile, the Node version, the platform, the installation trust record, the state and config directory layout, and the daemon's run state. Under WSL, doctor also reports the distribution, the Linux user, and the WSL keep-alive setting.
 
-When the daemon answers, doctor logs in as the enrolled human and adds the daemon's parts: the clock, enrollment, capability families, each connection, waiting connection requests, and an open messaging channel. The login passphrase comes from the terminal prompt. A login passphrase on the file descriptor that `--secret-fd <fd>` names, or on standard input, needs `--automation`, as the [CLI guide](/guides/cli/#automation) describes.
+When the daemon answers, doctor logs in as the enrolled human and adds the daemon's parts: the clock, enrollment, capability families, each connection, waiting connection requests, and an open messaging channel. The login passphrase comes from the terminal prompt. A login passphrase on the file descriptor that `--secret-fd <fd>` names, or on standard input, needs `--automation`, as [Automation](/guides/cli/#automation) describes.
 
 Doctor changes no product state, apart from what every login writes, such as the login throttle. It deletes no file and never applies a fix.
 
 ## Read the report
 
-Stdout carries the report as one JSON line. Each part has a `kind`, a `state`, a `cause`, and `needsAction`, plus a `step` when the cause has one. A part can also carry a `subjectId`, such as a connection ID, a `subjectLabel`, such as the Node version or a connection's connector and rail, a `count`, and an `ageSeconds` since the last success.
+Standard output carries the report as one JSON line. Each part has a `kind` for the check, a `state` for its observed status, a `cause` code, and `needsAction`. Look for `step` when you need to know what to do. A part can also include `subjectId`, `subjectLabel`, `count`, and `ageSeconds`.
 
-Stderr carries one line for each part that needs action. The line is `<kind> <cause>: <step>`, or `<kind> <cause>` when the part has no step. The last line is always `Review this report before you send it to anyone.`
+Standard error carries one readable line for each part that needs action. Each line gives `<kind> <cause>: <step>` or just `<kind> <cause>` when the part has no step. The last line is always `Review this report before you send it to anyone.`
 
 A part can show a step without needing action. For example, a daemon you stopped reports `stopped` with the step to start it again.
 
@@ -93,7 +145,7 @@ A trust record that does not exist yet needs no action, because the run state gi
 | `profile_system`         | No           | None                                                                                               | No             |
 | `profile_agent_computer` | No           | If no AI agent controls this computer, run `stendar setup --profile same-user` to switch profiles. | No             |
 
-The `profile` part says whether Stendar runs as your own user, as the `stendar` system service that `sudo stendar install --system` installs on a headless Linux server, or on [the agent's own computer profile](/getting-started/installation/#an-ai-agents-own-computer). On the system service profile, doctor ignores the state and config directory variables, reports no `layout` part, and reports a `service` part in place of the run state. On the agent's own computer profile, `subjectLabel` names the state directory relative to your home directory, and doctor prints the profile's four statements in short form before anything else. When the install profile record sets the state directory, the `layout` part reports `layout_recorded`.
+The `profile` part says whether Stendar runs as your own user, as the `stendar` system service that `sudo stendar install --system` installs on a headless Linux server, or on [the agent's own computer profile](/getting-started/installation/#the-agents-own-computer). On the system service profile, doctor ignores the state and config directory variables, reports no `layout` part, and reports a `service` part in place of the run state. On the agent's own computer profile, `subjectLabel` names the state directory relative to your home directory, and doctor prints the profile's four statements in short form before anything else. When the install profile record sets the state directory, the `layout` part reports `layout_recorded`.
 
 ### Service
 
@@ -178,7 +230,7 @@ Each remote token that `stendar mcp remote add` wrote gets a `remote_token` part
 | `readiness_timeout`          | Yes          | Run `stendar daemon start` again. If it fails again, send this report to support.                                                                                                            | Yes            |
 | `untyped`                    | Yes          | Review the daemon log in the state directory, then send this report to support.                                                                                                              | No             |
 
-For `migration_blocked`, the alpha's stored formats can still change between builds, so start over as [Start over on the same version](/getting-started/installation/#start-over-on-the-same-version) describes.
+For `migration_blocked`, the beta's stored formats can still change between builds, so start over as [Start over on the same version](/getting-started/installation/#start-over-on-the-same-version) describes.
 
 `untyped` means the daemon exited without reporting a reason. Doctor names the daemon log but does not print its path or any line from it. Review any log line before you share it, because logs can hold more than the report does.
 
@@ -284,11 +336,11 @@ While the relay is on, doctor reads the phone page files from the relay and comp
 
 ### Approval route
 
-| Cause                        | Needs action | Next step                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Needs a secret |
-| ---------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| `no_off_host_approval_route` | Yes          | No off-host approval route: a proposal outside your standing authorizations waits until it expires. Set up a client a person watches with `sudo stendar mcp setup <client> --for-user <agent-user> --watched --ssh <agent-user>@<host>`, connect Telegram with `stendar messaging telegram connect` and allow approvals there with `stendar messaging telegram decisions --mode approve-and-reject --cap <usd>`, or pair a phone with `stendar relay pair`, register a passkey on it, and allow approvals with `stendar relay devices decisions <channelId> --mode approve-and-reject --cap <usd>`. | Yes            |
+| Cause                        | Needs action | Next step                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Needs a secret |
+| ---------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------- |
+| `no_off_host_approval_route` | Yes          | No off-host approval route. Decide waiting proposals at the terminal before they expire. To approve away from the terminal, set up a watched client with `sudo stendar mcp setup <client> --for-user <agent-user> --watched --ssh <agent-user>@<host>`, connect Telegram with `stendar messaging telegram connect` and allow approvals there with `stendar messaging telegram decisions --mode approve-and-reject --cap <usd>`, or pair a phone with `stendar relay pair`, register a passkey on it, and allow approvals with `stendar relay devices decisions <channelId> --mode approve-and-reject --cap <usd>`. | Yes            |
 
-On a system install, doctor shows this part to you when none of your credentials is a watched client's, unrevoked and unexpired, and no messaging channel is active in `approve-and-reject` mode without a conflict that pauses it. A paired phone counts only once it holds a passkey, because a phone without one cannot confirm an approval, and only while the relay is on, because the phone reaches the daemon through it. A watched client holds `actions:approve-on-card`, so a card answer from it counts as your approval. Without one, a proposal that your standing authorizations do not cover can only wait. The part only informs. It blocks nothing, and your agent does not see it.
+On a system install, doctor checks for a [place to decide away from the server's terminal](/guides/headless-server/). The part's name keeps the word route, though it checks where you decide, not who decides. An unrevoked, unexpired credential with `actions:approve-on-card` counts. So does an active Telegram channel in `approve-and-reject` mode with no conflict. A paired phone also needs a registered passkey and an enabled relay. You can still decide a waiting proposal with `stendar proposals decide <actionId>` over SSH. Your agent does not see this warning.
 
 ## What your agent sees
 
@@ -302,7 +354,7 @@ An agent relays your next steps. It never asks for your login passphrase, your u
 
 1. Run `stendar doctor`.
 2. Review the whole report before you send it. Doctor leaves out names, labels you chose, account identifiers, balances, the host name, secrets, and file paths. Under WSL it includes the Linux user, so that support can compare it with your `wsl.exe -u` entry. No redaction catches every leak, so read it yourself.
-3. Send it by email to support@stendar.com, or paste it into the contact form on the Stendar website. The contact form removes line breaks and keeps 4,000 characters. When the report is longer, doctor adds a line on stderr that tells you to send it by email instead.
+3. Email the reviewed report to [support@stendar.com](mailto:support@stendar.com) or paste it into the [Stendar contact form](https://stendar.com/contact). The form removes line breaks and keeps up to 4,000 characters. Use email for a longer report.
 
 To save the report to a file, redirect stdout:
 
@@ -328,3 +380,9 @@ The command writes one new file that only your OS account can read, and never re
 - The event types and times of the newest 50 audit records, without amounts, addresses, or account identifiers. It reads at most the oldest 5,000 audit records, so in a larger audit log they are the last 50 of those, and stderr says so. When the daemon is down, the login is refused, or Stendar cannot locate the installation, the file says so instead.
 
 Stderr names the file, says what it holds, and says that Stendar sent nothing. Read the file, then email it to support@stendar.com if you choose to. Stendar has no command that sends a report for you, and no telemetry, crash reporting, or upload.
+
+## Get help
+
+- **Questions.** Ask in [GitHub Discussions Q&A](https://github.com/StendarCorp/Stendar/discussions/categories/q-a) or email [support@stendar.com](mailto:support@stendar.com). Discussions are public, so never post a passphrase, a recovery code, an API key, a bot token, an agent credential, or an account identifier.
+- **Bugs.** Open a [GitHub issue](https://github.com/StendarCorp/Stendar/issues/new/choose) from one of the issue templates. Give the steps that reproduce the bug and the output of `stendar --version`. Review a doctor report or support bundle before you attach it.
+- **Security vulnerabilities.** Report them privately, as [Report a vulnerability](/guides/security/#report-a-vulnerability) describes. Do not open a public issue.

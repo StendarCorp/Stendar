@@ -117,6 +117,78 @@ describe('docs style: front matter titles use sentence case', () => {
   });
 });
 
+describe('docs style: docs pages call the model an agent, not an AI agent', () => {
+  const page = 'docs/src/content/docs/guides/a.md';
+  const violationsIn = (file: string, source: string) =>
+    checkDocsStyle({ file, source }).map(({ line, message }) => ({ line, message }));
+
+  it('refuses "AI agent" in a front matter title, a heading, a paragraph and link text, and names the terms to use', () => {
+    expect(
+      violationsIn(
+        page,
+        [
+          '---',
+          'title: Give an AI agent a key',
+          '---',
+          '',
+          '## An AI agent computer',
+          '',
+          'Never give a key to an AI agent.',
+          '',
+          '[AI agents](/guides/b/) explains it.',
+          '',
+        ].join('\n'),
+      ),
+    ).toEqual([
+      {
+        line: 2,
+        message: matching.stringContaining(
+          'says "AI agent"; call the model an agent and the program it works in an AI client, as the glossary does, and quote program output in a code span or a block quote',
+        ),
+      },
+      { line: 5, message: matching.stringContaining('says "AI agent"') },
+      { line: 7, message: matching.stringContaining('says "AI agent"') },
+      { line: 9, message: matching.stringContaining('says "AI agent"') },
+    ]);
+  });
+
+  it('names the line of the match inside a paragraph, also when the words break across lines', () => {
+    expect(
+      violationsIn(page, 'First line.\nSecond line with an AI\nagent.\n').map(({ line }) => line),
+    ).toEqual([2]);
+  });
+
+  it('accepts "AI client", "agent", code spans, code blocks, table cells and block quotes, also inside a list', () => {
+    expect(
+      violationsIn(
+        page,
+        [
+          'An AI client runs the agent.',
+          '',
+          'The prompt says `An AI agent may have started this command.`',
+          '',
+          '```text',
+          'An AI agent may have started this command.',
+          '```',
+          '',
+          '| Step |',
+          '| ---- |',
+          '| If no AI agent controls this computer. |',
+          '',
+          '> An AI agent on that computer can tap Approve.',
+          '',
+          '- > An AI agent may tap.',
+          '',
+        ].join('\n'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('leaves files outside the docs pages to their own wording', () => {
+    expect(violationsIn('README.md', 'Never give a key to an AI agent.\n')).toEqual([]);
+  });
+});
+
 describe('docs style: tracked prose', () => {
   it('reads tracked Markdown and MDX files and skips agent skill folders', () => {
     const root = repositoryWith({
