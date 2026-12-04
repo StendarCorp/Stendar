@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -796,7 +796,11 @@ describe('Parser-grounded comment and suppression checks', () => {
         'int a;\n/\\\v\n/ hidden\nint b;\n',
         [2],
       ],
-      ['a comment opener in an angle header name', '#include <a/*b.h>\nint a; /* hidden */\n', [1]],
+      [
+        'a comment opener in an angle header name, which this scanner reads as the start of a comment',
+        '#include <a/*b.h>\nint a; /* hidden */\n',
+        [1],
+      ],
     ];
 
     const cRefusals: readonly (readonly [string, string, number])[] = [
@@ -863,6 +867,17 @@ describe('Parser-grounded comment and suppression checks', () => {
         1,
       ],
       [
+        'a pragma operator whose string a macro builds with a comment in it',
+        '#define STR(x) #x\n#define XSTR(x) STR(x)\n#define SL /\n_Pragma(XSTR(message("a") SL*hidden*SL))\nint a;\n',
+        4,
+      ],
+      [
+        'a paste operator that joins two slashes',
+        `#define PASTE(a, b) a##b\n#define C PASTE(/, /)\nC ${hidden}int a;\n`,
+        1,
+      ],
+      ['a paste operator written with digraphs', '#define CAT(a, b) a %:%: b\nint a;\n', 1],
+      [
         'a raw string before a comment',
         `static const char s[] = R"x(a"b)x" /* "\n${hidden}*/ R"y(c)y";\nint a;\n`,
         1,
@@ -908,18 +923,30 @@ describe('Parser-grounded comment and suppression checks', () => {
       expect(findingLines(cFile, source)).toEqual([]);
     });
 
+    const cCompilerNames = ['cc', 'clang'];
     const cCompilers = (): readonly string[] =>
-      ['cc', 'clang'].filter((compiler) => spawnSync(compiler, ['--version']).status === 0);
+      cCompilerNames.filter((compiler) => spawnSync(compiler, ['--version']).status === 0);
 
     it('reports a comment or refuses the file for every C input above from which a compiler removes text', (context) => {
       requireLane(context, {
         lane: 'ubuntu-latest',
-        condition: cCompilers().includes('cc'),
-        reason: 'the comparison needs a C compiler named cc on the path',
+        condition: cCompilers().length === cCompilerNames.length,
+        reason: 'the comparison needs the C compilers named cc and clang on the path',
       });
       const headers = mkdtempSync(join(tmpdir(), 'stendar-c-headers-'));
       try {
-        for (const header of ["a'b.h", 'a"b.h', 'a\\']) writeFileSync(join(headers, header), '');
+        mkdirSync(join(headers, 'sys'));
+        mkdirSync(join(headers, 'a'));
+        for (const header of [
+          "a'b.h",
+          'a"b.h',
+          'a\\',
+          'node_api.h',
+          'sys/peer-uid.h',
+          'sys/ucred.h',
+          'a/*b.h',
+        ])
+          writeFileSync(join(headers, header), '');
         const preprocessed = (
           compiler: string,
           mode: readonly string[],
@@ -943,7 +970,7 @@ describe('Parser-grounded comment and suppression checks', () => {
           const kept = preprocessed(compiler, mode, source, true);
           return kept.status === 0 && kept.stdout !== removed.stdout;
         };
-        const modes = [[], ['-std=c17'], ['-std=c2x']];
+        const modes = [[], ['-std=c17'], ['-std=c2x'], ['-fms-extensions']];
         const rows = [...cComments, ...cRefusals, ...cClean];
         const removedFrom = rows
           .filter(([, source]) =>
@@ -959,9 +986,21 @@ describe('Parser-grounded comment and suppression checks', () => {
             'a quote in an angle header name',
             'a quote in a header name that a macro for the has-include test names',
             'a raw string before a comment',
+            'a pragma operator whose string a macro builds with a comment in it',
+            'a paste operator that joins two slashes',
           ]),
         );
         expect(removedFrom.filter(({ findings }) => findings === 0)).toEqual([]);
+        expect(
+          cClean
+            .filter(
+              ([, source]) =>
+                !cCompilers().some((compiler) =>
+                  modes.some((mode) => preprocessed(compiler, mode, source, false).status === 0),
+                ),
+            )
+            .map(([name]) => name),
+        ).toEqual([]);
       } finally {
         rmSync(headers, { recursive: true, force: true });
       }

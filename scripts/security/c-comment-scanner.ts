@@ -11,6 +11,8 @@ const loneCarriageReturn = /\r(?!\n)/u;
 const controlCharacter = /[\0-\x08\x0e-\x1f\x7f]/u;
 const trigraph = /\?\?[=/'()!<>-]/u;
 const commentMarker = /\/[/*]/u;
+const pasteOperator = /(?:#|%:)(?:#|%:)/u;
+const pragmaOperator = /(?<![\w$])_Pragma(?![\w$])/u;
 
 function spliceLines(source: string): {
   readonly text: string;
@@ -94,6 +96,18 @@ export function scanCComments(source: string): LexedScan {
     return syntaxError(
       replaced,
       'only some compiler modes replace a trigraph before they look for comments',
+    );
+  const paste = text.search(pasteOperator);
+  if (paste !== -1)
+    return syntaxError(
+      paste,
+      'a paste operator lets the compiler build a comment marker or an operator name that this scanner cannot see',
+    );
+  const pragma = text.search(pragmaOperator);
+  if (pragma !== -1)
+    return syntaxError(
+      pragma,
+      'the _Pragma operator makes the compiler read the text of a string again, where a macro can place a comment. Use a #pragma line',
     );
   let index = 0;
   while (index < text.length) {
