@@ -58,7 +58,7 @@ describe('annotateLog', () => {
 
   it('refuses to compile a sweep annotation in the failure annotations of a secret effect left for recovery', () => {
     expect(compilerErrorIn('recovery-sweep.ts')).toContain(
-      "Type 'string' is not assignable to type 'never'",
+      "Type 'string' is not assignable to type 'undefined'",
     );
   });
 });
