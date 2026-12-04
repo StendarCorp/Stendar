@@ -327,25 +327,34 @@ const writerWords = writingCommand('').length;
 
 const powerShellBatch = `
 $timer = [System.Diagnostics.Stopwatch]::StartNew()
-$first = $true
+$checksStarted = 0
 foreach ($line in (Get-Content -Raw -LiteralPath $env:STENDAR_LINES | ConvertFrom-Json)) {
-  if ($first) {
+  if ($checksStarted -eq 0) {
     [Console]::Out.WriteLine("test-phase: ${powerShellProcessPhases.readManifest}=$($timer.ElapsedMilliseconds)")
     $timer.Restart()
-  }
-  try { Invoke-Expression $line } catch { [Console]::Error.WriteLine("$line => $_") }
-  if ($first) {
+  } elseif ($checksStarted -eq 1) {
     [Console]::Out.WriteLine("test-phase: ${powerShellProcessPhases.checkedFirst}=$($timer.ElapsedMilliseconds)")
-    $first = $false
     $timer.Restart()
   }
+  $checksStarted++
+  try { Invoke-Expression $line } catch { [Console]::Error.WriteLine("$line => $_") }
 }
 $batchSucceeded = $?
-if (-not $first) {
-  [Console]::Out.WriteLine("test-phase: ${powerShellProcessPhases.checkedRemaining}=$($timer.ElapsedMilliseconds)")
+if ($checksStarted -gt 0) {
+  $remainingMilliseconds = $timer.ElapsedMilliseconds
+  if ($checksStarted -eq 1) {
+    [Console]::Out.WriteLine("test-phase: ${powerShellProcessPhases.checkedFirst}=$remainingMilliseconds")
+    $remainingMilliseconds = 0
+  }
+  [Console]::Out.WriteLine("test-phase: ${powerShellProcessPhases.checkedRemaining}=$remainingMilliseconds")
 }
 if (-not $batchSucceeded) { exit 1 }
 `;
+
+const spawnPowerShellBatch = (manifest: string) =>
+  spawnSync('pwsh', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', powerShellBatch], {
+    env: { ...shellEnvironment, STENDAR_LINES: manifest },
+  });
 
 const powerShellRun = (
   { mark, readDurations }: ReturnType<typeof trackTestPhases<PowerShellPhase>>,
@@ -363,11 +372,7 @@ const powerShellRun = (
   const listed = path.join(batch, 'lines.json');
   writeFileSync(listed, JSON.stringify(lines));
   mark(powerShellPhases.wroteCommandList);
-  const ran = spawnSync(
-    'pwsh',
-    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', powerShellBatch],
-    { env: { ...shellEnvironment, STENDAR_LINES: listed } },
-  );
+  const ran = spawnPowerShellBatch(listed);
   mark(powerShellPhases.processReturned);
   readDurations({
     phases: Object.values(powerShellProcessPhases),
@@ -474,6 +479,39 @@ describe('PowerShell words', () => {
     });
     phases.mark(powerShellPhases.checkedResults);
   });
+
+  it.for([
+    {
+      manifest: 'a valid manifest',
+      contents: JSON.stringify(['Write-Output 1']),
+      status: 0,
+      reportedError: false,
+    },
+    {
+      manifest: 'a valid manifest with one nonterminating error',
+      contents: JSON.stringify(["Write-Error 'synthetic command failure'"]),
+      status: 0,
+      reportedError: true,
+    },
+    { manifest: 'a missing manifest', contents: undefined, status: 1, reportedError: true },
+    { manifest: 'an invalid manifest', contents: 'not json', status: 1, reportedError: true },
+  ])(
+    'reports batch exit status $status for $manifest',
+    ({ contents, status, reportedError }, context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: powerShellAvailable,
+        reason: powerShellReason,
+      });
+      const batch = mkdtempSync(path.join(workspace, 'powershell-'));
+      const listed = path.join(batch, 'lines.json');
+      if (contents !== undefined) writeFileSync(listed, contents);
+
+      const ran = spawnPowerShellBatch(listed);
+      expect(ran.status).toBe(status);
+      expect(Boolean(ran.stderr?.length)).toBe(reportedError);
+    },
+  );
 
   it.each([
     ['a variable', 'wsl.exe $HOME'],
