@@ -21,6 +21,7 @@ import {
   ControlChangeProposalV2WireSchema,
   type ControlChangeCredentialReceipt,
   type ControlChangeKindV2,
+  type ControlChangeRequestState,
 } from '@stendar/control/authority/control-changes';
 import { decisionChallengeBytes } from '@stendar/control/authority/decisions';
 import { ACTIONS_APPROVE_ON_CARD_SCOPE } from '@stendar/control/authority/proposals';
@@ -1661,12 +1662,12 @@ const CLOSED_REQUEST_REFUSALS = {
   rejected: 'already_decided',
   requester_withdrawn: 'requester_withdrawn',
   approval_expired: 'approval_expired',
-} as const;
+} as const satisfies Record<Exclude<ControlChangeRequestState, 'pending'>, string>;
 
 const isClosedRequestState = (state: unknown): state is keyof typeof CLOSED_REQUEST_REFUSALS =>
   typeof state === 'string' && Object.hasOwn(CLOSED_REQUEST_REFUSALS, state);
 
-const closedCapabilityControlsRequest = (
+const capabilityControlsRequestClosure = (
   runtime: CuratedRuntime,
   request: RecordValue,
   humanId: string,
@@ -1717,7 +1718,11 @@ const requestsDecide = (
     const acceptsCapabilityControls =
       command.outcome === 'accepted' && proposed?.kind === 'change_capability_controls';
     if (acceptsCapabilityControls) {
-      const closure = closedCapabilityControlsRequest(runtime, request, connection.session.humanId);
+      const closure = capabilityControlsRequestClosure(
+        runtime,
+        request,
+        connection.session.humanId,
+      );
       if (closure.kind === 'closed') return closure.exitCode;
     }
     const acceptsStandingAuthorization =
@@ -1782,7 +1787,7 @@ const requestsDecide = (
     const refreshedRequest = record(record(refreshed)?.request);
     if (refreshedRequest === undefined) return malformed(runtime);
     if (acceptsCapabilityControls) {
-      const closure = closedCapabilityControlsRequest(
+      const closure = capabilityControlsRequestClosure(
         runtime,
         refreshedRequest,
         connection.session.humanId,
