@@ -50,11 +50,26 @@ describe('annotateLog', () => {
     );
   });
 
-  it('refuses to compile a forwarded annotation schema that accepts any string', () => {
-    expect(compilerErrorIn('open-annotation-schema.ts')).toContain(
-      "Type 'ZodString' is not assignable to type 'never'",
+  it.each([
+    ['accepts any string', 'open-annotation-schema.ts'],
+    ['brands any string as a closed value', 'branded-annotation-schema.ts'],
+  ])('refuses to compile a forwarded annotation schema that %s', (_name, fixture) => {
+    expect(compilerErrorIn(fixture)).toContain(
+      "is not assignable to type 'ClosedLogAnnotation<string>'",
     );
   });
+
+  it.each([
+    ['a held action', 'held-error-annotation.ts'],
+    ['a secret effect left for recovery', 'recovery-error-annotation.ts'],
+  ])(
+    'refuses to compile an error annotation carried into the failure annotations of %s',
+    (_name, fixture) => {
+      expect(compilerErrorIn(fixture)).toContain(
+        "Types of property 'error' are incompatible",
+      );
+    },
+  );
 
   it('refuses to compile a sweep annotation in the failure annotations of a secret effect left for recovery', () => {
     expect(compilerErrorIn('recovery-sweep.ts')).toContain(

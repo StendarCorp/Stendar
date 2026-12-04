@@ -9,6 +9,9 @@
     "inferred-sweep.ts",
     "recovery-sweep.ts",
     "unlisted-sweep.ts",
-    "open-annotation-schema.ts"
+    "open-annotation-schema.ts",
+    "branded-annotation-schema.ts",
+    "held-error-annotation.ts",
+    "recovery-error-annotation.ts"
   ]
 }
