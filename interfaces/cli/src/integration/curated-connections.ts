@@ -562,27 +562,38 @@ const keyTooLongMessage = 'The private key is longer than 8,192 bytes.';
 
 type HeldKey = Extract<KeyRead, { readonly kind: 'key' }>;
 
-const readPemLines = (stdin: SecretInputStream, lines: Buffer[]): Effect.Effect<HeldKey, string> =>
+interface RefusedKey {
+  readonly message: string;
+  readonly terminalTaken: 'by-the-read' | 'not-yet';
+}
+
+const refusedKey = (message: string): RefusedKey => ({ message, terminalTaken: 'not-yet' });
+
+const readPemLines = (
+  stdin: SecretInputStream,
+  lines: Buffer[],
+): Effect.Effect<HeldKey, RefusedKey> =>
   Effect.gen(function* () {
     let used = 0;
     let begun = false;
     for (;;) {
       const read = yield* protectedLine(stdin, keyByteLimit - used + 1);
       if (read.kind !== 'line') {
-        return yield* Effect.fail(
-          unfinishedLineMessage(read, {
+        return yield* Effect.fail({
+          message: unfinishedLineMessage(read, {
             tooLong: keyTooLongMessage,
             cancelled: cancelledSecretMessage,
           }),
-        );
+          terminalTaken: 'by-the-read',
+        } satisfies RefusedKey);
       }
       const line = read.bytes;
       lines.push(line);
       used += line.byteLength + 1;
-      if (used > keyByteLimit) return yield* Effect.fail(keyTooLongMessage);
+      if (used > keyByteLimit) return yield* Effect.fail(refusedKey(keyTooLongMessage));
       if (!begun && line.byteLength > 0) {
         if (!startsPem(line)) {
-          return yield* Effect.fail('The private key must start with its BEGIN line.');
+          return yield* Effect.fail(refusedKey('The private key must start with its BEGIN line.'));
         }
         begun = true;
       }
@@ -591,19 +602,22 @@ const readPemLines = (stdin: SecretInputStream, lines: Buffer[]): Effect.Effect<
     const kept = lines.filter((line) => line.byteLength > 0);
     const separated = kept.flatMap((line, index) => (index === 0 ? [line] : [newline, line]));
     const key = keyFromBytes(Buffer.concat(separated), lines);
-    if (key.kind !== 'key') return yield* Effect.fail(key.message);
+    if (key.kind !== 'key') return yield* Effect.fail(refusedKey(key.message));
     return key;
   });
 
 const terminalPemLines = (stdin: SecretInputStream): Effect.Effect<KeyRead> => {
   const lines: Buffer[] = [];
   return readPemLines(stdin, lines).pipe(
-    Effect.catch((refused: string) =>
+    Effect.catch((refused: RefusedKey) =>
       Effect.gen(function* () {
         wipeAll(lines);
+        if (refused.terminalTaken === 'by-the-read') {
+          return { kind: 'rejected', message: refused.message } satisfies KeyRead;
+        }
         return yield* refusalAfterProtectedRead({
           stream: stdin,
-          text: { refused, cancelled: cancelledSecretMessage },
+          text: { refused: refused.message, cancelled: cancelledSecretMessage },
         });
       }),
     ),
@@ -625,7 +639,7 @@ const terminalKey = (runtime: CuratedRuntime, stdin: SecretInputStream): Effect.
       message: 'A protected terminal is required. Pass the private key with --key-fd <fd>.',
     } satisfies KeyRead,
     typedAhead: { kind: 'keep' },
-    read: terminalPemLines(stdin),
+    read: () => terminalPemLines(stdin),
     discard: (key) => {
       if (key.kind === 'key') key.wipe();
     },

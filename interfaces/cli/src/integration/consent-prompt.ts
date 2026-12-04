@@ -1,14 +1,16 @@
 import { Effect } from 'effect';
 import type { Writable } from 'node:stream';
 import {
-  drainTypedAhead,
+  cancelledAnswerMessage,
   echoedAnswerAfterPrompt,
   inRawTerminalMode,
   inputEndedMessage,
   readRawTerminalLine,
+  refusalAfterProtectedRead,
   stillArrivingMessage,
   unshownAnswerMessage,
   type EchoLayout,
+  type ProtectedTerminalMode,
   type SecretInputStream,
   type SecretRead,
   type TerminalRefusals,
@@ -174,9 +176,21 @@ const stepAt = (shown: ShownSteps): ConsentStep | undefined => {
   return undefined;
 };
 
+const drainedRefusal = (drained: 'interrupted' | 'still-arriving'): ConsentOutcome =>
+  drained === 'still-arriving' ? 'input-still-arriving' : 'declined';
+
+const refusedAfterTheAnswer = (
+  held: ProtectedTerminalMode,
+  refusal: ConsentOutcome,
+): Effect.Effect<ConsentOutcome> =>
+  Effect.map(held.drained(), (drained) =>
+    drained.kind === 'settled' ? refusal : drainedRefusal(drained.kind),
+  );
+
 const answeredStep = (
   stderr: Writable,
   stdin: SecretInputStream,
+  held: ProtectedTerminalMode,
   shown: ShownSteps,
   typedAheadShown: boolean,
 ): Effect.Effect<StepOutcome> =>
@@ -205,15 +219,12 @@ const answeredStep = (
       }),
     );
     if (typed.kind !== 'answered') return typed.kind;
-    if (!readable) return 'terminal-too-small';
-    if (!step.accepts(typed.answer)) return 'declined';
+    if (!readable) return yield* refusedAfterTheAnswer(held, 'terminal-too-small');
+    if (!step.accepts(typed.answer)) return yield* refusedAfterTheAnswer(held, 'declined');
     shown.visible = `${counted}\n`;
     shown.position = { screen, step: index + 1 };
     return 'answered';
   });
-
-const drainedRefusal = (drained: 'interrupted' | 'still-arriving'): ConsentOutcome =>
-  drained === 'still-arriving' ? 'input-still-arriving' : 'declined';
 
 const consentSteps = (
   stderr: Writable,
@@ -224,11 +235,9 @@ const consentSteps = (
     let shown: ShownSteps | undefined;
     for (;;) {
       if (shown !== undefined && stepAt(shown) === undefined) return 'confirmed';
-      const outcome: StepOutcome = yield* inRawTerminalMode(
-        stdin,
-        'unreadable',
+      const outcome: StepOutcome = yield* inRawTerminalMode(stdin, 'unreadable', (held) =>
         Effect.gen(function* () {
-          const drained = yield* drainTypedAhead(stdin);
+          const drained = yield* held.drained();
           if (drained.kind !== 'settled') {
             stdin.destroy();
             return drainedRefusal(drained.kind);
@@ -244,7 +253,7 @@ const consentSteps = (
               view: viewOf(stderr),
             };
           }
-          return yield* answeredStep(stderr, stdin, shown, drained.typedAheadShown);
+          return yield* answeredStep(stderr, stdin, held, shown, drained.typedAheadShown);
         }),
       );
       if (outcome === 'unreadable') stdin.destroy();
@@ -305,7 +314,10 @@ export const askProtectedLine = (input: {
       case 'line':
         if (readable) return typed.bytes;
         typed.bytes.fill(0);
-        return rejectedLine(input.refusals.tooSmall);
+        return yield* refusalAfterProtectedRead({
+          stream: input.stream,
+          text: { refused: input.refusals.tooSmall, cancelled: cancelledAnswerMessage },
+        });
       case 'limit':
         return refusedLine('answer-not-shown');
       case 'still-arriving':

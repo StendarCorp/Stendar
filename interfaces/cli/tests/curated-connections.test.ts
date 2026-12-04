@@ -911,8 +911,11 @@ class Terminal extends Readable implements SecretInputStream {
     });
   }
 
+  readonly arrived: { readonly text: string; readonly raw: boolean }[] = [];
+
   arrive(value: string): void {
     const chunk = Buffer.from(value);
+    this.arrived.push({ text: value, raw: this.isRaw });
     this.released.push(chunk);
     this.push(chunk);
   }
@@ -2376,6 +2379,9 @@ describe('stendar connections settlement answers at end of input', () => {
   );
 });
 
+const terminalModeSwitches = (terminal: Terminal): readonly string[] =>
+  terminal.events.filter((event) => event.startsWith('raw:'));
+
 describe('stendar connections terminal input cleanup', () => {
   const failing = (atConfirmation: string) =>
     runOnTerminal({
@@ -2464,6 +2470,38 @@ describe('stendar connections terminal input cleanup', () => {
     expect(result.terminal.released.at(-1)?.every((byte) => byte === 0)).toBe(true);
     expect(await unreadAfterTheCommand(result.terminal)).toBe(nothingUnread);
     expectNoKeyIn(result, pem);
+  });
+
+  it('takes the typing that arrives while the terminal is protected before it refuses a settlement answer it does not offer, so a later read finds none of it', async () => {
+    const result = await runOnTerminal({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+      typed: [Buffer.from('passphrase\r')],
+      typedAtPrompt: new Map([[settlementPrompt, [Buffer.from('EURO\r')]]]),
+      arrivingAtTheNextRead: Buffer.from('leftover-after-refusal\r'),
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain('Answer USD, USDC, or detect.');
+    expect(result.terminal.arrived).toEqual([{ text: 'leftover-after-refusal\r', raw: true }]);
+    expect(await unreadAfterTheCommand(result.terminal)).toBe(nothingUnread);
+  });
+
+  it('protects the terminal again to discard the typing still arriving before it refuses a blank key name', async () => {
+    const result = await runOnTerminal({
+      argv: ['connections', 'add', 'coinbase', '--settlement-asset', 'USD'],
+      typed: [Buffer.from('passphrase\r')],
+      typedAtPrompt: new Map([[keyNamePrompt, [Buffer.from('\r')]]]),
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain('A key name is required.');
+    expect(terminalModeSwitches(result.terminal)).toEqual([
+      'raw:true',
+      'raw:false',
+      'raw:true',
+      'raw:false',
+    ]);
+    expect(await unreadAfterTheCommand(result.terminal)).toBe(nothingUnread);
   });
 
   it('takes and zeroes the key lines still arriving before it refuses a first line that is not the PEM BEGIN line, so a later read finds none of them', async () => {

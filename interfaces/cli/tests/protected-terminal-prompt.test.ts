@@ -5,6 +5,7 @@ import { Cause, Effect, Exit, Fiber } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import {
+  cancelledAnswerMessage,
   readCommandSecret,
   readRawTerminalLine,
   stillArrivingMessage,
@@ -13,6 +14,7 @@ import {
   type SecretRead,
   widenTerminalQuietWindow,
 } from '../src/integration/secret-input.js';
+import { mismatchedLoginPassphraseMessage } from '../src/integration/login-passphrase.js';
 import {
   inputEndedText,
   nothingUnread,
@@ -33,6 +35,7 @@ import {
   StreamingTerminal,
 } from './streaming-terminal.js';
 import {
+  answerInOrder,
   harnessProcessId,
   harnessTestBound,
   inCookedMode,
@@ -495,7 +498,7 @@ describe('the protected terminal secret prompt when the terminal mode cannot be 
         prompt: 'Login passphrase: ',
         refusal: { kind: 'rejected' } as const,
         typedAhead: { kind: 'keep' },
-        read: Effect.succeed(completed),
+        read: () => Effect.succeed(completed),
         discard: (read) => {
           discarded.push(read);
         },
@@ -693,6 +696,87 @@ const readPiped = (
       readLimit: options.readLimit ?? 8192,
     }),
   );
+
+const mismatched = ['one-passphrase', 'another-passphrase'] as const;
+const typedWhileRefusing = 'left over';
+const afterTheAnswerLine = '\r\n';
+
+const mismatchedAtTerminal = (input: {
+  readonly caller: 'unlock' | 'login';
+  readonly prompts: readonly [string, string];
+  readonly typed: string;
+}): Promise<PtyRun> =>
+  runHarnessAtTerminal({
+    harness,
+    args: (reportPath) => [input.caller, reportPath, '0'],
+    boundMilliseconds: promptBoundMilliseconds,
+    leftoverAfterExit: true,
+    widensQuietWindow: true,
+    onTranscript: answerInOrder([
+      { after: input.prompts[0], type: `${mismatched[0]}\r` },
+      { after: input.prompts[1], type: `${mismatched[1]}\r` },
+      { after: afterTheAnswerLine, type: input.typed },
+    ]),
+  });
+
+const mismatchRows = [
+  {
+    caller: 'login',
+    prompts: ['Login passphrase: ', 'Confirm login passphrase: '],
+    refusal: mismatchedLoginPassphraseMessage,
+  },
+  {
+    caller: 'unlock',
+    prompts: ['Unlock passphrase: ', 'Confirm unlock passphrase: '],
+    refusal: 'The unlock passphrase entries did not match.',
+  },
+] as const satisfies readonly {
+  readonly caller: 'unlock' | 'login';
+  readonly prompts: readonly [string, string];
+  readonly refusal: string;
+}[];
+
+describe('two passphrase entries that do not match on a real terminal', () => {
+  it.for(mismatchRows)(
+    'takes the typing that arrives while the $caller prompt refuses the entries, so none of it reaches the shell or the screen',
+    { timeout: testBoundMilliseconds },
+    async (row, context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await mismatchedAtTerminal({ ...row, typed: typedWhileRefusing });
+
+      expect(run.report, run.transcript).toEqual({ kind: 'rejected', message: row.refusal });
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+      expect(run.transcript).not.toContain(typedWhileRefusing);
+      expect(run.code, run.transcript).toBe(0);
+    },
+  );
+
+  it.for(mismatchRows)(
+    'says the answer was cancelled when Ctrl-C arrives while the $caller prompt refuses the entries, and exits by itself',
+    { timeout: testBoundMilliseconds },
+    async (row, context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await mismatchedAtTerminal({ ...row, typed: '\u0003' });
+
+      expect(run.report, run.transcript).toEqual({
+        kind: 'rejected',
+        message: cancelledAnswerMessage,
+      });
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+      expect(run.code, run.transcript).toBe(0);
+    },
+  );
+});
 
 describe('the protected terminal secret prompt on a real terminal when the command is signalled', () => {
   it.for(

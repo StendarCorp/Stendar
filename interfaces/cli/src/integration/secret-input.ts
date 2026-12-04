@@ -1395,10 +1395,34 @@ const whileTerminalPromptOpen = <A>(stream: Readable, use: Effect.Effect<A>): Ef
       }),
   );
 
+class ProtectedTerminalMode {
+  readonly #stream: SecretInputStream;
+
+  constructor(stream: SecretInputStream) {
+    this.#stream = stream;
+  }
+
+  drained(): Effect.Effect<DrainedTerminal> {
+    return Effect.suspend(() => {
+      discardUnreadTerminalBytes(this.#stream);
+      return zeroedUntilQuiet(this.#stream);
+    });
+  }
+
+  refused(text: RefusedAnswerText): Effect.Effect<SecretRejection> {
+    return Effect.map(this.drained(), (drained) => ({
+      kind: 'rejected',
+      message: refusedAnswerText(drained, text),
+    }));
+  }
+}
+
+export type { ProtectedTerminalMode };
+
 const inRawModeUntilTermination = <A>(input: {
   readonly stream: SecretInputStream;
   readonly restore: 'required' | 'checked';
-  readonly use: (raw: boolean) => Effect.Effect<A>;
+  readonly use: (held: ProtectedTerminalMode | undefined) => Effect.Effect<A>;
   readonly settled: (exit: Exit.Exit<A>) => void;
 }): Effect.Effect<A> =>
   Effect.suspend(() => {
@@ -1406,11 +1430,13 @@ const inRawModeUntilTermination = <A>(input: {
     const prior = stream.isRaw === true;
     return exitingOnTermination(
       Effect.acquireUseRelease(
-        Effect.sync(() => terminalModeSwitched(stream, true)),
+        Effect.sync(() =>
+          terminalModeSwitched(stream, true) ? new ProtectedTerminalMode(stream) : undefined,
+        ),
         input.use,
-        (raw) =>
+        (held) =>
           Effect.sync(() => {
-            if (raw && input.restore === 'required') stream.setRawMode?.(prior);
+            if (held !== undefined && input.restore === 'required') stream.setRawMode?.(prior);
             else terminalModeSwitched(stream, prior);
           }),
       ).pipe(Effect.onExit((exit) => Effect.sync(() => input.settled(exit)))),
@@ -1499,7 +1525,7 @@ export const withProtectedTerminalPrompt = <A, B>(input: {
   readonly prompt: string;
   readonly refusal: B;
   readonly typedAhead: TypedAhead<B>;
-  readonly read: Effect.Effect<A>;
+  readonly read: (held: ProtectedTerminalMode) => Effect.Effect<A>;
   readonly discard: (read: A) => void;
 }): Effect.Effect<A | B> =>
   Effect.suspend(() => {
@@ -1510,17 +1536,17 @@ export const withProtectedTerminalPrompt = <A, B>(input: {
       inRawModeUntilTermination({
         stream,
         restore: 'required',
-        use: (raw): Effect.Effect<PromptedRead<A | B>> =>
-          raw
-            ? promptedRead({
+        use: (held): Effect.Effect<PromptedRead<A | B>> =>
+          held === undefined
+            ? Effect.succeed({ kind: 'read', value: input.refusal })
+            : promptedRead({
                 ...input,
-                read: Effect.tap(input.read, (read) =>
+                read: Effect.tap(input.read(held), (read) =>
                   Effect.sync(() => {
                     completed = { read };
                   }),
                 ),
-              })
-            : Effect.succeed({ kind: 'read', value: input.refusal }),
+              }),
         settled: (exit) => {
           if (exit._tag !== 'Failure') return;
           discardUnreadTerminalBytes(stream);
@@ -1569,11 +1595,22 @@ const echoedLine = (input: {
     };
     const collected: number[] = [];
     const echo = shownKeys(input.output, { ...input.echo, prompt: input.prompt });
-    const finished = (): EchoedAnswer => {
-      const whole = echo.showedAll(collected.length);
-      const answer = Buffer.from(collected).toString('utf8').trim();
+    const finished = async (): Promise<EchoedAnswer> => {
+      if (echo.showedAll(collected.length)) {
+        const answer = Buffer.from(collected).toString('utf8').trim();
+        collected.fill(0);
+        return { kind: 'answered', answer };
+      }
       collected.fill(0);
-      return whole ? { kind: 'answered', answer } : { kind: 'answer-not-shown' };
+      return echoedPastLimit(
+        pastLimitAfterLineEnd(
+          await discardedUntilQuiet({
+            stream: input.stream,
+            interrupted: controller.signal,
+            seenInterrupt: false,
+          }),
+        ),
+      );
     };
     const read = (async (): Promise<EchoedAnswer> => {
       for (;;) {
@@ -1592,7 +1629,7 @@ const echoedLine = (input: {
           }
           if (lineEndBytes.has(value)) {
             bytes.fill(0);
-            return finished();
+            return await finished();
           }
           if (backspaceBytes.has(value)) {
             dropLastUtf8Character(collected);
@@ -1630,7 +1667,7 @@ const echoedLine = (input: {
 export const inRawTerminalMode = <A>(
   stream: SecretInputStream,
   unavailable: A,
-  use: Effect.Effect<A>,
+  use: (held: ProtectedTerminalMode) => Effect.Effect<A>,
 ): Effect.Effect<A> =>
   Effect.suspend(() => {
     const prior = stream.isRaw === true;
@@ -1639,16 +1676,10 @@ export const inRawTerminalMode = <A>(
       inRawModeUntilTermination({
         stream,
         restore: 'checked',
-        use: (raw) => (raw ? use : Effect.succeed(unavailable)),
+        use: (held) => (held === undefined ? Effect.succeed(unavailable) : use(held)),
         settled: () => undefined,
       }),
     ).pipe(Effect.map((result) => ((stream.isRaw === true) === prior ? result : unavailable)));
-  });
-
-export const drainTypedAhead = (stream: SecretInputStream): Effect.Effect<DrainedTerminal> =>
-  Effect.suspend(() => {
-    discardUnreadTerminalBytes(stream);
-    return zeroedUntilQuiet(stream);
   });
 
 export interface RefusedAnswerText {
@@ -1671,12 +1702,11 @@ export const refusalAfterProtectedRead = (input: {
   readonly stream: SecretInputStream;
   readonly text: RefusedAnswerText;
 }): Effect.Effect<SecretRejection> =>
-  rawTerminalAvailable(input.stream)
-    ? Effect.map(drainTypedAhead(input.stream), (drained) => ({
-        kind: 'rejected',
-        message: refusedAnswerText(drained, input.text),
-      }))
-    : Effect.succeed({ kind: 'rejected', message: input.text.refused });
+  inRawTerminalMode<SecretRejection>(
+    input.stream,
+    { kind: 'rejected', message: input.text.refused },
+    (held) => held.refused(input.text),
+  );
 
 export const echoedAnswerAfterPrompt = (input: {
   readonly stream: SecretInputStream;
@@ -1726,15 +1756,16 @@ export const readRawTerminalLine = (input: {
                 ? stillArrivingSecret
                 : typedKeys(input.shownAs, input.output, input.prompt).cancelled,
           },
-    read: readTerminalLine({
-      stream: input.stream,
-      output: input.output,
-      prompt: input.prompt,
-      limit: input.limit,
-      shownAs: input.shownAs,
-      wait: input.wait,
-      unreadable: { kind: 'rejected', message: input.refusals.unreadable },
-    }),
+    read: () =>
+      readTerminalLine({
+        stream: input.stream,
+        output: input.output,
+        prompt: input.prompt,
+        limit: input.limit,
+        shownAs: input.shownAs,
+        wait: input.wait,
+        unreadable: { kind: 'rejected', message: input.refusals.unreadable },
+      }),
     discard: wipeLine,
   });
 

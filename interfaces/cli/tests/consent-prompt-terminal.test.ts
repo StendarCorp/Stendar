@@ -396,6 +396,52 @@ const typedPastLimitThenEnter = (
   };
 };
 
+const wrongAnswer = 'no\r';
+const afterTheAnswerLine = '\r\n';
+const typedWhileRefusing = 'left over';
+
+const refusedThenTyped = (
+  site: ConsentSiteCase,
+  typedAfterTheAnswer: string,
+): ((transcript: string, type: TypeAtTerminal) => void) =>
+  answerInOrder([
+    ...site.answers.slice(0, -1),
+    { after: lastAnswerPrompt(site), type: wrongAnswer },
+    { after: afterTheAnswerLine, type: typedAfterTheAnswer },
+  ]);
+
+const refusedAnswerRules: readonly ConsentRule[] = [
+  {
+    rule: 'takes the typing that arrives while it refuses the answer it read, so none of that typing reaches the shell or the screen',
+    timed: true,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        leftoverAfterExit: true,
+        widensQuietWindow: true,
+        onTranscript: refusedThenTyped(site, typedWhileRefusing),
+      });
+
+      declinedWithoutConsent(site, run);
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+      expect(run.transcript).not.toContain(typedWhileRefusing);
+    },
+  },
+  {
+    rule: 'refuses the answer it read by itself when Ctrl-C arrives while it refuses, instead of ending on the signal',
+    timed: true,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        leftoverAfterExit: true,
+        widensQuietWindow: true,
+        onTranscript: refusedThenTyped(site, '\u0003'),
+      });
+
+      declinedWithoutConsent(site, run);
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+    },
+  },
+];
+
 const consentRules: readonly ConsentRule[] = [
   {
     rule: 'discards an answer typed while the command stalls right after writing its prompt, shows none of it, and takes only the answer typed after the stall',
@@ -775,6 +821,7 @@ for (const site of sites) {
   describe(`the ${site.row} consent prompt (${site.site}) on a real terminal`, () => {
     const rules = [
       ...consentRules,
+      ...(site.takesEveryAnswer === true ? [] : refusedAnswerRules),
       ...(site.answers.length > 1 ? chainedRules : []),
       ...(routedBeforeAskingSites.has(site.site) ? requestDecideRules : []),
       ...(site.site === asksBeforeRouting ? askedBeforeRoutingRules : []),

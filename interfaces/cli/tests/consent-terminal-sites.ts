@@ -29,6 +29,7 @@ export interface ConsentSiteCase {
   readonly consented: readonly string[];
   readonly shortTerminal: Size;
   readonly echoTerminal: Size;
+  readonly takesEveryAnswer?: true;
 }
 
 const decided = ['authority.decision.begin', 'authority.decision.accept'];
@@ -192,6 +193,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
     row: 'A16',
     answers: [{ after: reviewPrompt, type: 'yes\r' }],
     consented: ['authority.proposal-decision.approve'],
+    takesEveryAnswer: true,
     shortTerminal: { rows: 4, columns: 80 },
     echoTerminal: { rows: 8, columns: 46 },
   },

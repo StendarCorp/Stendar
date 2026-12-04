@@ -130,7 +130,10 @@ export const readUnlockPassphrase = (input: {
       case 'descriptor':
         return fromDescriptor(channel.fd, input.source.readFileDescriptor);
       case 'piped':
-        return rejected(unlockPassphraseRequiredMessage);
+        return yield* refusalAfterProtectedRead({
+          stream: input.source.stdin,
+          text: { refused: unlockPassphraseRequiredMessage, cancelled: cancelledAnswerMessage },
+        });
       case 'terminal':
         return yield* fromTerminal({ source: input.source, confirm: input.confirm });
     }

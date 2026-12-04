@@ -7,9 +7,10 @@ import {
   type PassphraseSource,
 } from '../src/integration/login-passphrase.ts';
 import { readUnlockPassphrase } from '../src/integration/unlock-passphrase.ts';
-import { harnessLoaded } from './pty-driver.ts';
+import { harnessLoaded, widenQuietWindowWhenAsked } from './pty-driver.ts';
 
 harnessLoaded();
+widenQuietWindowWhenAsked();
 
 const [caller, reportPath, stallText] = process.argv.slice(2);
 const stallMilliseconds = Number(stallText);

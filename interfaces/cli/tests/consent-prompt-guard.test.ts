@@ -334,12 +334,7 @@ describe('every consent screen and page layout decides fit with one predicate', 
   });
 });
 
-const notAnswerReads = new Set([
-  'drainTypedAhead',
-  'inRawTerminalMode',
-  'createInterface',
-  'question',
-]);
+const notAnswerReads = new Set(['inRawTerminalMode', 'createInterface', 'question']);
 
 const answerPrompts = new Set(
   [
@@ -349,7 +344,24 @@ const answerPrompts = new Set(
   ].filter((name) => !notAnswerReads.has(name)),
 );
 
+const promptReads = (): ReadonlySet<string> => {
+  const reads = new Set(answerPrompts);
+  for (let added = reads.size, before = 0; added !== before; added = reads.size) {
+    before = reads.size;
+    for (const wrapper of sites.filter(
+      (site) => reads.has(site.called) && site.scope !== '<module>',
+    )) {
+      reads.add(wrapper.scope);
+    }
+  }
+  return reads;
+};
+
+const promptReadNames = promptReads();
+
 const refusalConstructors = new Set(['rejected']);
+
+const readEndingText = new Set(['unfinishedLineMessage']);
 
 const refusalShaped = (node: ts.ObjectLiteralExpression): boolean => {
   const names = node.properties.map((property) =>
@@ -358,11 +370,90 @@ const refusalShaped = (node: ts.ObjectLiteralExpression): boolean => {
   return names.includes('message') && names.every((name) => name === 'message' || name === 'kind');
 };
 
-const inside = (node: ts.Node, ancestor: ts.Node): boolean => {
-  for (let parent: ts.Node | undefined = node; parent !== undefined; parent = parent.parent) {
-    if (parent === ancestor) return true;
+const refusalLike = (node: ts.Node): boolean => {
+  if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node))
+    return refusalLike(node.expression);
+  if (ts.isObjectLiteralExpression(node)) return refusalShaped(node);
+  if (!ts.isCallExpression(node)) return false;
+  const called = calledName(node);
+  return called !== undefined && refusalConstructors.has(called);
+};
+
+const refusalMessage = (node: ts.Node): ts.Expression | undefined => {
+  if (ts.isObjectLiteralExpression(node)) {
+    for (const property of node.properties) {
+      if (
+        ts.isPropertyAssignment(property) &&
+        ts.isIdentifier(property.name) &&
+        property.name.text === 'message'
+      ) {
+        return property.initializer;
+      }
+    }
+    return undefined;
+  }
+  return ts.isCallExpression(node) ? node.arguments[0] : undefined;
+};
+
+const forwardsTheRead = (node: ts.Node, bound: ReadonlySet<string>): boolean => {
+  const value = refusalMessage(node);
+  if (value === undefined) return false;
+  if (ts.isIdentifier(value)) return bound.has(value.text);
+  if (ts.isPropertyAccessExpression(value)) {
+    return (
+      value.name.text === 'message' &&
+      ts.isIdentifier(value.expression) &&
+      bound.has(value.expression.text)
+    );
+  }
+  if (ts.isCallExpression(value)) {
+    const called = calledName(value);
+    return (
+      called !== undefined &&
+      readEndingText.has(called) &&
+      value.arguments.some((argument) => ts.isIdentifier(argument) && bound.has(argument.text))
+    );
   }
   return false;
+};
+
+const insideArgumentsOf = (node: ts.Node, call: ts.CallExpression): boolean => {
+  for (let parent: ts.Node | undefined = node; parent !== undefined; parent = parent.parent) {
+    if (parent === call) return true;
+    if (ts.isFunctionLike(parent)) return false;
+  }
+  return false;
+};
+
+const drainedExits = new Set(['refusalAfterProtectedRead', 'refused', 'drained']);
+
+const moduleNames = (source: ts.SourceFile): ReadonlySet<string> => {
+  const names = new Set<string>();
+  for (const statement of source.statements) {
+    if (ts.isImportDeclaration(statement)) {
+      const bindings = statement.importClause?.namedBindings;
+      if (bindings !== undefined && ts.isNamedImports(bindings)) {
+        for (const element of bindings.elements) names.add(element.name.text);
+      }
+      continue;
+    }
+    if (ts.isFunctionDeclaration(statement) && statement.name !== undefined) {
+      names.add(statement.name.text);
+      continue;
+    }
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (ts.isIdentifier(declaration.name)) names.add(declaration.name.text);
+    }
+  }
+  return names;
+};
+
+const enclosingBody = (node: ts.Node): ts.Node | undefined => {
+  for (let parent = node.parent; parent !== undefined; parent = parent.parent) {
+    if (ts.isFunctionLike(parent)) return parent;
+  }
+  return undefined;
 };
 
 interface MintedRefusal {
@@ -371,57 +462,164 @@ interface MintedRefusal {
   readonly refusal: string;
 }
 
-const readBindings = (reads: readonly ts.CallExpression[]): Map<string, Set<string>> => {
-  const bound = new Map<string, Set<string>>();
-  for (const read of reads) {
-    for (let parent: ts.Node | undefined = read; parent !== undefined; parent = parent.parent) {
-      if (ts.isFunctionLike(parent)) break;
-      if (!ts.isVariableDeclaration(parent) || !ts.isIdentifier(parent.name)) continue;
-      const scope = enclosingScope(read);
-      bound.set(scope, (bound.get(scope) ?? new Set<string>()).add(parent.name.text));
-      break;
-    }
+const boundByTheRead = (read: ts.CallExpression): string | undefined => {
+  for (let parent: ts.Node | undefined = read; parent !== undefined; parent = parent.parent) {
+    if (ts.isFunctionLike(parent)) return undefined;
+    if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) return parent.name.text;
   }
-  return bound;
+  return undefined;
 };
 
-const mentionsAny = (node: ts.Node, names: ReadonlySet<string>): boolean => {
-  if (ts.isIdentifier(node)) return names.has(node.text);
-  return ts.forEachChild(node, (child) => (mentionsAny(child, names) ? true : undefined)) ?? false;
+const effectResults = new Set(['succeed', 'fail']);
+
+const returnedAsIs = (node: ts.Node): boolean => {
+  for (let child = node, parent = node.parent; parent !== undefined; parent = parent.parent) {
+    if (ts.isReturnStatement(parent)) return true;
+    if (ts.isParenthesizedExpression(parent) || ts.isYieldExpression(parent)) {
+      child = parent;
+      continue;
+    }
+    if (ts.isBinaryExpression(parent) && parent.right === child) {
+      child = parent;
+      continue;
+    }
+    if (ts.isCallExpression(parent)) {
+      const called = calledName(parent);
+      if (called === undefined || !effectResults.has(called)) return false;
+      child = parent;
+      continue;
+    }
+    return false;
+  }
+  return false;
 };
+
+const afterAReadInTheSameBody = (
+  node: ts.Node,
+  reads: readonly ts.CallExpression[],
+): readonly ts.CallExpression[] =>
+  reads.filter((read) => enclosingBody(read) === enclosingBody(node) && node.pos > read.pos);
+
+const stepAccepted = 'answered';
+
+const outcomeUnions = ['ConsentOutcome', 'ConsentRefusal', 'StepOutcome'];
+
+const consentOutcomes = (): ReadonlySet<string> => {
+  const path = join(sourceRoot, 'integration/consent-prompt.ts');
+  const source = ts.createSourceFile(
+    path,
+    readFileSync(path, 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const names = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isTypeAliasDeclaration(node) &&
+      outcomeUnions.includes(node.name.text) &&
+      ts.isUnionTypeNode(node.type)
+    ) {
+      for (const member of node.type.types) {
+        if (ts.isLiteralTypeNode(member) && ts.isStringLiteral(member.literal)) {
+          names.add(member.literal.text);
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return names;
+};
+
+const outcomeNames = consentOutcomes();
 
 const mintedWhereAnswersAreRead = (): readonly MintedRefusal[] =>
   sourceFiles(sourceRoot).flatMap((path) => {
     const file = relative(sourceRoot, path).split('\\').join('/');
-    if (helperModules.has(file)) return [];
     const source = ts.createSourceFile(
       path,
       readFileSync(path, 'utf8'),
       ts.ScriptTarget.Latest,
       true,
     );
+    const declared = moduleNames(source);
     const reading: ts.CallExpression[] = [];
+    const draining: ts.CallExpression[] = [];
     const minted: ts.Node[] = [];
+    const refusalConstants = new Set<string>();
+    const refusingHelpers = new Set<string>();
+    const drainingScopes = new Set<string>();
+    const returned: ts.Identifier[] = [];
+    const outcomes: ts.StringLiteral[] = [];
     const visit = (node: ts.Node): void => {
       if (ts.isCallExpression(node)) {
         const called = calledName(node);
-        if (called !== undefined && answerPrompts.has(called)) reading.push(node);
-        if (called !== undefined && refusalConstructors.has(called)) minted.push(node);
+        if (called !== undefined && promptReadNames.has(called) && declared.has(called)) {
+          reading.push(node);
+        }
+        if (called !== undefined && drainedExits.has(called)) {
+          drainingScopes.add(enclosingScope(node));
+          draining.push(node);
+        }
       }
-      if (ts.isObjectLiteralExpression(node) && refusalShaped(node)) minted.push(node);
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.initializer !== undefined &&
+        refusalLike(node.initializer)
+      ) {
+        refusalConstants.add(node.name.text);
+      }
+      if (refusalLike(node)) {
+        minted.push(node);
+        const scope = enclosingScope(node);
+        if (scope !== '<module>' && declared.has(scope)) refusingHelpers.add(scope);
+      }
+      if (ts.isReturnStatement(node) && node.expression !== undefined) {
+        const value = ts.isYieldExpression(node.expression)
+          ? (node.expression.expression ?? node.expression)
+          : node.expression;
+        if (ts.isIdentifier(value) && refusalConstants.has(value.text)) returned.push(value);
+        if (
+          ts.isStringLiteral(value) &&
+          outcomeNames.has(value.text) &&
+          value.text !== stepAccepted
+        ) {
+          outcomes.push(value);
+        }
+      }
       ts.forEachChild(node, visit);
     };
     visit(source);
-    const readingScopes = new Set(reading.map(enclosingScope));
-    const bound = readBindings(reading);
-    return minted
-      .filter((node) => readingScopes.has(enclosingScope(node)))
-      .filter((node) => !reading.some((read) => inside(node, read)))
-      .filter((node) => !mentionsAny(node, bound.get(enclosingScope(node)) ?? new Set()))
-      .map((node) => ({
+    const forwarded = (node: ts.Node, reads: readonly ts.CallExpression[]): boolean =>
+      forwardsTheRead(
+        node,
+        new Set([...reads, ...draining].flatMap((read) => boundByTheRead(read) ?? [])),
+      );
+    const throughAHelper = minted
+      .map((node) => enclosingScope(node))
+      .filter((scope) => refusingHelpers.has(scope) && !drainingScopes.has(scope));
+    const helperCalls: ts.CallExpression[] = [];
+    const findCalls = (node: ts.Node): void => {
+      if (ts.isCallExpression(node)) {
+        const called = calledName(node);
+        if (called !== undefined && throughAHelper.includes(called) && returnedAsIs(node)) {
+          helperCalls.push(node);
+        }
+      }
+      ts.forEachChild(node, findCalls);
+    };
+    findCalls(source);
+    const built = helperModules.has(file) ? [] : [...minted, ...returned, ...helperCalls];
+    return [...new Set([...built, ...outcomes])]
+      .map((node) => ({ node, reads: afterAReadInTheSameBody(node, reading) }))
+      .filter(({ reads }) => reads.length > 0)
+      .filter(({ node }) => !reading.some((read) => insideArgumentsOf(node, read)))
+      .filter(({ node, reads }) => !forwarded(node, reads))
+      .map(({ node }) => ({
         file,
         scope: enclosingScope(node),
-        refusal: node.getText().replace(/\s+/g, ' '),
+        refusal: node.getText().replace(/\s+/gu, ' '),
       }));
   });
 

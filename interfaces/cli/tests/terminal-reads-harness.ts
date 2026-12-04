@@ -3,7 +3,6 @@ import type { Writable } from 'node:stream';
 import { Effect } from 'effect';
 import {
   discardUnreadTerminalBytes,
-  drainTypedAhead,
   echoedAnswerAfterPrompt,
   inRawTerminalMode,
   openControllingTerminal,
@@ -21,15 +20,17 @@ import {
   type TerminalWait,
 } from '../src/integration/secret-input.ts';
 import { defectOnRejection } from '@stendar/control/resources';
-import { harnessLoaded, holdUntilReleased } from './pty-driver.ts';
+import { harnessLoaded, holdUntilReleased, widenQuietWindowWhenAsked } from './pty-driver.ts';
 import {
   drainedMarker,
   isTerminalReader,
+  readEndedMarker,
   terminalReadPrompt,
   type TerminalReader,
 } from './terminal-reads.ts';
 
 harnessLoaded();
+widenQuietWindowWhenAsked();
 
 const [reader, reportPath] = process.argv.slice(2);
 if (reader === undefined || !isTerminalReader(reader) || reportPath === undefined) {
@@ -88,6 +89,7 @@ const refusedAfterRead = async (): Promise<unknown> => {
   process.stderr.write(terminalReadPrompt);
   const line = await readProtectedLine(stream, lineLimit, new AbortController().signal);
   if (line.kind === 'line') line.bytes.fill(0);
+  process.stderr.write(readEndedMarker);
   const refusal = await Effect.runPromise(
     refusalAfterProtectedRead({ stream, text: { refused: 'refused', cancelled: 'cancelled' } }),
   );
@@ -112,11 +114,12 @@ const protectedPromptAnswer = withProtectedTerminalPrompt({
   prompt: terminalReadPrompt,
   refusal: 'refused',
   typedAhead: { kind: 'keep' },
-  read: defectOnRejection(() =>
-    readOwnedProtectedLine({ stream, limit: lineLimit, signal: new AbortController().signal }),
-  ),
+  read: () =>
+    defectOnRejection(() =>
+      readOwnedProtectedLine({ stream, limit: lineLimit, signal: new AbortController().signal }),
+    ),
   discard: (read) => {
-    if ('bytes' in read) read.bytes.fill(0);
+    if (read.kind === 'line') read.bytes.fill(0);
   },
 });
 
@@ -136,17 +139,15 @@ const reads: Record<TerminalReader, () => Promise<unknown>> = {
     Promise.resolve(rawTerminalAvailable(stream) ? 'available' : 'unavailable'),
   'unread-bytes-discarded': () =>
     Effect.runPromise(
-      inRawTerminalMode<unknown>(stream, 'unavailable', defectOnRejection(readThenDiscard)),
+      inRawTerminalMode<unknown>(stream, 'unavailable', () => defectOnRejection(readThenDiscard)),
     ),
-  'refusal-after-read': () =>
-    Effect.runPromise(
-      inRawTerminalMode<unknown>(stream, 'unavailable', defectOnRejection(refusedAfterRead)),
-    ),
+  'refusal-after-read': refusedAfterRead,
+  'refusal-cancelled-while-draining': refusedAfterRead,
   'controlling-terminal-line-answered': controllingTerminalLine,
   'protected-prompt-answered': () => Effect.runPromise(protectedPromptAnswer),
   'command-secret-answered': () => Effect.runPromise(commandSecret),
   'typed-ahead-drain': () =>
-    Effect.runPromise(inRawTerminalMode<unknown>(stream, 'unavailable', drainTypedAhead(stream))),
+    Effect.runPromise(inRawTerminalMode<unknown>(stream, 'unavailable', (held) => held.drained())),
   'owned-chunk-abandoned': () => readOwnedChunk({ stream, signal: abandonedSoon() }),
   'owned-line-abandoned': () =>
     readOwnedProtectedLine({ stream, limit: lineLimit, signal: abandonedSoon() }),
@@ -155,15 +156,13 @@ const reads: Record<TerminalReader, () => Promise<unknown>> = {
     Effect.runPromise(rawLine({ milliseconds: abandonAfterMilliseconds })),
   'line-answered': () => Effect.runPromise(rawLine(undefined)),
   'echoed-answer': () =>
-    Effect.runPromise(inRawTerminalMode(stream, { kind: 'unreadable' }, echoedAnswer)),
+    Effect.runPromise(inRawTerminalMode(stream, { kind: 'unreadable' }, () => echoedAnswer)),
   'typed-between-drain-and-prompt': () =>
     Effect.runPromise(
-      inRawTerminalMode(
-        stream,
-        { kind: 'unreadable' },
+      inRawTerminalMode(stream, { kind: 'unreadable' }, (held) =>
         Effect.andThen(
           Effect.andThen(
-            drainTypedAhead(stream),
+            held.drained(),
             Effect.sync(() => {
               process.stderr.write(drainedMarker);
               holdUntilReleased();

@@ -2,6 +2,7 @@ import type { TypedAnswer } from './pty-driver.ts';
 
 export const terminalReadPrompt = 'answer: ';
 export const drainedMarker = '<<DRAINED>>';
+export const readEndedMarker = '<<READ-ENDED>>';
 
 export type ReadEnding =
   | 'settled'
@@ -18,6 +19,7 @@ export type ReadEnding =
 export interface TerminalRead {
   readonly ends: ReadEnding;
   readonly typed: readonly TypedAnswer[];
+  readonly leavesNothingForTheShell?: true;
 }
 
 const answerAtPrompt: readonly TypedAnswer[] = [{ after: terminalReadPrompt, type: 'yes\r' }];
@@ -30,7 +32,19 @@ export const terminalReads = {
   },
   'refusal-after-read': {
     ends: 'refused',
-    typed: [{ after: terminalReadPrompt, type: 'yes\rleft over\r' }],
+    typed: [
+      { after: terminalReadPrompt, type: 'yes\r' },
+      { after: readEndedMarker, type: 'left over' },
+    ],
+    leavesNothingForTheShell: true,
+  },
+  'refusal-cancelled-while-draining': {
+    ends: 'cancelled',
+    typed: [
+      { after: terminalReadPrompt, type: 'yes\r' },
+      { after: readEndedMarker, type: '\u0003' },
+    ],
+    leavesNothingForTheShell: true,
   },
   'controlling-terminal-line-answered': { ends: 'line', typed: answerAtPrompt },
   'protected-prompt-answered': { ends: 'line', typed: answerAtPrompt },

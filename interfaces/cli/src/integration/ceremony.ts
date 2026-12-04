@@ -991,9 +991,15 @@ const strengthWarningRefusal = (input: {
       overrideChoices,
     );
     if (typeof override !== 'string') return override;
-    return override === 'accept'
-      ? undefined
-      : { message: `The ${subject.noun} was refused (${listed}).` };
+    if (override === 'accept') return undefined;
+    const refusal = yield* refusalAfterProtectedRead({
+      stream: runtime.stdin,
+      text: {
+        refused: `The ${subject.noun} was refused (${listed}).`,
+        cancelled: cancelledAnswerMessage,
+      },
+    });
+    return { message: refusal.message };
   });
 
 const unlockStrengthRefusal = (input: {
@@ -1091,7 +1097,10 @@ const checkUnlockThenReadLogin = (
     const secret = yield* input.reads.login();
     if (secret.kind === 'rejected') return secret;
     if (wipedWhenEqualToUnlock(unlockDigest, secret)) {
-      return { kind: 'rejected', message: unlockPassphraseMustDiffer };
+      return yield* refusalAfterProtectedRead({
+        stream: runtime.stdin,
+        text: { refused: unlockPassphraseMustDiffer, cancelled: cancelledAnswerMessage },
+      });
     }
     input.keepPassphrase(secret);
     return unlock;
@@ -1542,6 +1551,21 @@ type ProfileStep =
   | { readonly kind: 'switched'; readonly profile: RecordedInstallationProfile }
   | { readonly kind: 'refused'; readonly message: string };
 
+const refusedProfile = (
+  runtime: IntegrationRuntime,
+  answered: boolean,
+  message: string,
+): Effect.Effect<ProfileStep> =>
+  answered
+    ? Effect.map(
+        refusalAfterProtectedRead({
+          stream: runtime.stdin,
+          text: { refused: message, cancelled: cancelledAnswerMessage },
+        }),
+        (refusal) => ({ kind: 'refused', message: refusal.message }),
+      )
+    : Effect.succeed({ kind: 'refused', message });
+
 type AskedProfile =
   | { readonly kind: 'chosen'; readonly profile: RecordedInstallationProfile }
   | { readonly kind: 'refused'; readonly message: string };
@@ -1732,27 +1756,30 @@ const chooseInstallProfile = (
     if (layout.kind !== 'located') return { kind: 'enroll', profile: 'same-user', fresh: false };
     const current = record.kind === 'recorded' ? record.profile : 'same-user';
     const installed = existsSync(layout.trustRecordPath);
-    const asked: AskedProfile =
+    const choice: { readonly asked: AskedProfile; readonly answered: boolean } =
       flagged !== undefined
-        ? { kind: 'chosen', profile: flagged }
+        ? { asked: { kind: 'chosen', profile: flagged }, answered: false }
         : record.kind === 'absent' && !installed
-          ? yield* askedProfile(runtime)
-          : { kind: 'chosen', profile: current };
+          ? { asked: yield* askedProfile(runtime), answered: true }
+          : { asked: { kind: 'chosen', profile: current }, answered: false };
+    const asked = choice.asked;
     if (asked.kind === 'refused') return asked;
     const wanted = asked.profile;
     if (wanted === current) return { kind: 'enroll', profile: current, fresh: !installed };
     if (runtime.env[stateOverrideVariable] !== undefined) {
-      return {
-        kind: 'refused',
-        message: `${stateOverrideVariable} is set, so setup cannot record where this profile keeps its state. Unset it, then run stendar setup again.`,
-      };
+      return yield* refusedProfile(
+        runtime,
+        choice.answered,
+        `${stateOverrideVariable} is set, so setup cannot record where this profile keeps its state. Unset it, then run stendar setup again.`,
+      );
     }
     const confirmed = yield* confirmProfileChange({ runtime, from: current, to: wanted });
     if (confirmed !== 'confirmed') {
-      return {
-        kind: 'refused',
-        message: declinedProfileMessage({ outcome: confirmed, to: wanted }),
-      };
+      return yield* refusedProfile(
+        runtime,
+        true,
+        declinedProfileMessage({ outcome: confirmed, to: wanted }),
+      );
     }
     const state = profileStateDirectory({
       current: layout.stateDirectory,
@@ -1761,7 +1788,11 @@ const chooseInstallProfile = (
       installed,
     });
     if (state.kind === 'unreadable') {
-      return { kind: 'refused', message: `${state.message} The install profile did not change.` };
+      return yield* refusedProfile(
+        runtime,
+        true,
+        `${state.message} The install profile did not change.`,
+      );
     }
     const recorded = recordProfile({
       configDirectory: layout.configDirectory,
