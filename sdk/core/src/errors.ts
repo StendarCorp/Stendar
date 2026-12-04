@@ -89,6 +89,7 @@ const FOLLOWING_WORD_PATTERN = /^(?:[ \t]+|[ \t]*,[ \t]*)[A-Za-z]+(?![^\s&;,"'`}
 const WORD_LIST_KEY_PATTERN = /mnemonic|seed|phrase/i;
 const HEADER_LINE_KEY_PATTERN = /cookie/i;
 const OPENING_QUOTE_PATTERN = /^\\*["'`]/;
+const WORD_CHARACTER_PATTERN = /[A-Za-z0-9_]/u;
 const CONTINUED_STRING_PATTERN = /^[ \t]*\+[ \t]*(?:\r?\n[ \t]*)?(?=\\*["'`])/;
 const FOLLOWING_GROUP_PATTERN = /^[ \t]*(?:\{|<|\[(?!REDACTED\]))/;
 
@@ -175,6 +176,11 @@ interface TextBounds {
   readonly lineBreaks: readonly number[];
 }
 
+const quoteOpensString = (text: string, index: number): boolean => {
+  const before = index === 0 ? '' : text.charAt(index - 1);
+  return before !== '\\' && !WORD_CHARACTER_PATTERN.test(before);
+};
+
 const textBounds = (text: string): TextBounds => {
   const quoteStarts: number[] = [];
   const quoteEnds: number[] = [];
@@ -194,7 +200,10 @@ const textBounds = (text: string): TextBounds => {
     } else if (quote !== '') {
       if (character === '\\') index += 1;
       else if (character === quote) close(index);
-    } else if (character === '"' || character === "'" || character === '`') {
+    } else if (
+      (character === '"' || character === "'" || character === '`') &&
+      quoteOpensString(text, index)
+    ) {
       quote = character;
       opened = index;
     }
