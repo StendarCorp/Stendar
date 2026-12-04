@@ -245,6 +245,38 @@ describe('the error names a daemon log line can carry follow the producers that 
       ],
       '  error.name = tag;',
     ],
+    [
+      'a member write on a caught error a callback parameter holds',
+      [
+        'export const named = (work: Promise<void>, tag: string): Error => {',
+        "  const error = new Error('x');",
+        '  void work.catch((caught) => {',
+      ],
+      '    caught.name = tag; });',
+    ],
+    [
+      'a member write on a local that a member read initializes',
+      [
+        'declare const result: { readonly error: Error };',
+        'export const named = (tag: string): Error => {',
+        '  const error = result.error;',
+      ],
+      '  error.name = tag;',
+    ],
+    [
+      'a member write on a parameter typed any',
+      ['export const named = (error: any, tag: string): Error => {'],
+      '  error.name = tag;',
+    ],
+    [
+      'a member write on an element of a list of errors',
+      [
+        'declare const errors: Error[];',
+        'export const named = (tag: string): Error => {',
+        '  const error = new Error();',
+      ],
+      '  errors[0]!.name = tag;',
+    ],
   ])('refuses an error name that an expression builds in %s', (_name, lead, write) => {
     const { problems } = listedIn({
       'control/src/named.ts': [...lead, write, '  return error;', '};'].join('\n'),
@@ -282,6 +314,20 @@ describe('the error names a daemon log line can carry follow the producers that 
       problems: [],
       listed: matching.arrayContaining(['AssignedName']),
     });
+  });
+
+  it('lists nothing for a name a plain object local holds', () => {
+    const { problems } = listedIn({
+      'control/src/plain.ts': [
+        'export const parsed = (value: string): string | undefined => {',
+        '  const current: { name?: string } = {};',
+        '  current.name = value;',
+        '  return current.name;',
+        '};',
+      ].join('\n'),
+    });
+
+    expect(problems).toEqual([]);
   });
 
   it('refuses an error subclass whose only name is a static member, which names the class and not its errors', () => {

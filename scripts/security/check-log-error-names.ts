@@ -157,10 +157,6 @@ const constructsError = (node: ts.Expression, subclasses: ReadonlySet<string>): 
   return errorConstructorName.test(constructed) || subclasses.has(constructed);
 };
 
-const returnedByUntypedCall = (initializer: ts.Expression): boolean =>
-  ts.isCallExpression(initializer) ||
-  (ts.isAwaitExpression(initializer) && ts.isCallExpression(unwrapped(initializer.expression)));
-
 const holdsDeclaredError = (
   declaration: ts.VariableDeclaration | ts.ParameterDeclaration,
   parsed: ts.SourceFile,
@@ -175,16 +171,26 @@ const holdsDeclaredError = (
   );
 };
 
-const returnsUnknownValue = (
+const holdsPlainValue = (
   declaration: ts.VariableDeclaration | ts.ParameterDeclaration,
-): boolean =>
-  declaration.type === undefined &&
-  declaration.initializer !== undefined &&
-  returnedByUntypedCall(unwrapped(declaration.initializer));
+): boolean => {
+  const declared = declaration.type;
+  if (declared !== undefined) {
+    return (
+      declared.kind !== ts.SyntaxKind.AnyKeyword && declared.kind !== ts.SyntaxKind.UnknownKeyword
+    );
+  }
+  const written = declaration.initializer;
+  return (
+    written !== undefined &&
+    (ts.isObjectLiteralExpression(unwrapped(written)) ||
+      ts.isArrayLiteralExpression(unwrapped(written)))
+  );
+};
 
 interface ErrorHoldingLocals {
   readonly errors: ReadonlySet<string>;
-  readonly callResults: ReadonlySet<string>;
+  readonly plainValues: ReadonlySet<string>;
 }
 
 const errorHoldingLocals = (
@@ -192,18 +198,18 @@ const errorHoldingLocals = (
   subclasses: ReadonlySet<string>,
 ): ErrorHoldingLocals => {
   const errors = new Set<string>();
-  const callResults = new Set<string>();
+  const plainValues = new Set<string>();
   const visit = (node: ts.Node): void => {
     const caught = ts.isCatchClause(node) ? node.variableDeclaration?.name : undefined;
     if (caught !== undefined && ts.isIdentifier(caught)) errors.add(caught.text);
     if ((ts.isVariableDeclaration(node) || ts.isParameter(node)) && ts.isIdentifier(node.name)) {
       if (holdsDeclaredError(node, parsed, subclasses)) errors.add(node.name.text);
-      else if (returnsUnknownValue(node)) callResults.add(node.name.text);
+      else if (holdsPlainValue(node)) plainValues.add(node.name.text);
     }
     ts.forEachChild(node, visit);
   };
   visit(parsed);
-  return { errors, callResults };
+  return { errors, plainValues };
 };
 
 const comparedName = (node: ts.Node): string | undefined => {
@@ -316,9 +322,9 @@ export function errorShapesOf(file: string, source: string): SourceShapes {
       (ts.isIdentifier(target) && locals.errors.has(target.text))
     );
   };
-  const mayHoldError = (node: ts.Expression): boolean => {
+  const holdsPlainLocal = (node: ts.Expression): boolean => {
     const target = unwrapped(node);
-    return holdsError(node) || (ts.isIdentifier(target) && locals.callResults.has(target.text));
+    return ts.isIdentifier(target) && locals.plainValues.has(target.text);
   };
   const takesName = (node: ts.Expression): boolean => ts.isNewExpression(node) || holdsError(node);
   const read = (node: ts.Node): void => {
@@ -328,7 +334,7 @@ export function errorShapesOf(file: string, source: string): SourceShapes {
       const written = literal(assigned.value);
       if (written !== undefined && assigned.member === 'name') names.push(written);
       else if (written !== undefined) codes.push(written);
-      else if (assigned.member === 'name' && mayHoldError(assigned.target)) {
+      else if (assigned.member === 'name' && !holdsPlainLocal(assigned.target)) {
         problems.push(unreadable(node, 'the name of an error'));
       }
     }
