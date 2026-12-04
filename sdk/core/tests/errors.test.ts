@@ -392,7 +392,7 @@ describe('sanitizeErrorText on secrets named by a header, a flag, an environment
       `٣'Cookie: n=O'B; sid=${plantedSecret}`,
     ],
     [
-      'a cookie after a quote that a zero-width joiner follows',
+      'a cookie after a contraction that a zero-width space splits',
       `don​'t Cookie: n=O'B; sid=${plantedSecret}`,
     ],
     [
