@@ -1,7 +1,10 @@
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { identifierLogAnnotation, listedLogAnnotation } from '@stendar/control/resources';
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const fixtureDirectory = 'tests/fixtures/log-annotations-compile-fail';
@@ -73,5 +76,52 @@ describe('annotateLog', () => {
     expect(compilerErrorIn('recovery-sweep.ts')).toContain(
       "Type 'string' is not assignable to type 'undefined'",
     );
+  });
+});
+
+describe('a closed log annotation reads a value its schema or list accepts and withholds every other', () => {
+  it('forwards only the generated identifier shape when its schema accepts any string', () => {
+    const annotation = identifierLogAnnotation(z.string());
+    const identifier = `con_${'a'.repeat(32)}`;
+
+    expect([
+      annotation.read(identifier),
+      annotation.read(`con_${'A'.repeat(32)}`),
+      annotation.read(`ghp_${'z'.repeat(36)}`),
+      annotation.read('session=con_1; Path=/'),
+      annotation.read(`${identifier} `),
+      annotation.read(identifier.length),
+    ]).toEqual([
+      { kind: 'forwarded', value: identifier },
+      { kind: 'withheld' },
+      { kind: 'withheld' },
+      { kind: 'withheld' },
+      { kind: 'withheld' },
+      { kind: 'withheld' },
+    ]);
+  });
+
+  it('withholds a value a transforming schema would turn into a listed value', () => {
+    const annotation = identifierLogAnnotation(
+      z.string().transform((value) => `con_${'a'.repeat(32)}${value}` as `con_${string}`),
+    );
+
+    expect(annotation.read(`K${randomBytes(32).toString('hex').slice(1)}`)).toEqual({
+      kind: 'withheld',
+    });
+  });
+
+  it('forwards a listed value and withholds a value the list does not hold', () => {
+    const annotation = listedLogAnnotation(['secret_effects', 'enrollment_claims']);
+
+    expect([
+      annotation.read('enrollment_claims'),
+      annotation.read('Secret_Effects'),
+      annotation.read(Object.create({ toString: () => 'secret_effects' })),
+    ]).toEqual([
+      { kind: 'forwarded', value: 'enrollment_claims' },
+      { kind: 'withheld' },
+      { kind: 'withheld' },
+    ]);
   });
 });
