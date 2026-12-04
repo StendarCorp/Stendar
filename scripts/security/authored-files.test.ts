@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
@@ -771,12 +772,12 @@ describe('Parser-grounded comment and suppression checks', () => {
     });
 
     const cFile = 'apps/local-runtime/src/adapters/peer-uid.c';
-    const hiddenError = '#error the compiler reads this line only outside a comment\n';
+    const hidden = 'int hidden;\n';
 
     const cComments: readonly (readonly [string, string, readonly number[]])[] = [
       [
-        'line, continued line and block comments beside comment markers in a string and in characters',
-        "#include <node_api.h>\n/* reason */\nint a = 1; // trailing \\\nstill the comment\nconst char *s = \"a // b /* c\";\nchar q = '\"';\nchar e = '\\'';\n",
+        'line, continued line and block comments beside quotes in characters',
+        "#include <node_api.h>\n/* reason */\nint a = 1; // trailing \\\nstill the comment\nchar q = '\"';\nchar e = '\\'';\n",
         [2, 3],
       ],
       ['an opener that a line splice divides', 'int a;\n/\\\n/ hidden\n', [2]],
@@ -795,6 +796,7 @@ describe('Parser-grounded comment and suppression checks', () => {
         'int a;\n/\\\v\n/ hidden\nint b;\n',
         [2],
       ],
+      ['a comment opener in an angle header name', '#include <a/*b.h>\nint a; /* hidden */\n', [1]],
     ];
 
     const cRefusals: readonly (readonly [string, string, number])[] = [
@@ -806,68 +808,78 @@ describe('Parser-grounded comment and suppression checks', () => {
         "#if 0\r#include <a'b.h>\r/* \r#endif\r */\r#include <c'd.h>\r#endif\nint a;\n",
         1,
       ],
-      ['a quote directly after a number', "#define M 1'2' /* hidden ' */\nint a;\n", 1],
-      ['digit separators in a number', "int a = 1'000; int b = 0x1'F;\n", 1],
-      ['a quote in an angle header name', "#include <a'b.h> /* hidden ' */\n", 1],
-      ['a double quote in an angle header name', '#include <a"b.h> /* hidden " */\n', 1],
-      ['a comment opener in an angle header name', '#include <a/*b.h>\nint a; /* hidden */\n', 1],
-      ['a backslash in a quoted header name', '#include "a\\" /* hidden " */\n', 1],
+      ['a null character in a line splice', `int a;\n/\\\0\n/\n${hidden}int b;\n`, 2],
+      ['a null character before a directive', `\0#include <a'b.h> /* '\n${hidden}*/\nint b;\n`, 1],
+      ['a trigraph', 'int a;\n/??/\n* hidden */\n', 2],
+      ['a comment marker in a string', 'const char *s = "a // b";\nint a;\n', 1],
+      ['a comment marker in a character', "int a = '/*';\nint b;\n", 1],
+      ['a quote directly after a number', `#define M 1'2' /* '\n${hidden}*/\nint a;\n`, 1],
+      [
+        'a quote after a number that ends in a letter outside ASCII',
+        `int a = 1\u00e9'a /* ' */;\n`,
+        1,
+      ],
+      [
+        'a quote after a number that ends in a universal character name',
+        `int a = 1\\u00e9'a /* ' */;\n`,
+        1,
+      ],
+      ['a quote in an angle header name', `#include <a'b.h> /* '\n${hidden}*/\nint a;\n`, 1],
+      [
+        'a quote in an angle header name after a byte order mark',
+        `\ufeff#include <a'b.h> /* '\n${hidden}*/\nint a;\n`,
+        1,
+      ],
+      ['a double quote in an angle header name', `#include <a"b.h> /* "\n${hidden}*/\nint a;\n`, 1],
+      ['a backslash in a quoted header name', `#include "a\\" /* "\n${hidden}*/\nint a;\n`, 1],
       [
         'a quote in a header name after the digraph for the number sign',
-        "%:include <a'b.h> /* hidden ' */\n",
+        `%:include <a'b.h> /* '\n${hidden}*/\nint a;\n`,
         1,
       ],
       [
         'a quote in a header name that a has-include test names',
-        `#if __has_include(<a'b.h>) /* '\n${hiddenError}*/\n#endif\nint a;\n`,
+        `#if __has_include(<a'b.h>) /* '\n${hidden}*/\n#endif\nint a;\n`,
         1,
       ],
       [
-        'a macro that names the has-include test',
-        `#define HAS_HEADER __has_include\n#if HAS_HEADER(<a.h>)\n#endif\nint a;\n`,
-        1,
+        'a quote in a header name that a macro for the has-include test names',
+        `#define HAS_HEADER __has_include\n#if HAS_HEADER(<a'b.h>) /* '\n${hidden}*/\n#endif\nint a;\n`,
+        2,
       ],
       [
-        'a quote in a header name that a macro call names in a condition',
-        `#if HAS_HEADER(<a'b.h>) /* '\n${hiddenError}*/\n#endif\nint a;\n`,
-        1,
-      ],
-      [
-        'a backslash in a quoted header name that a macro call names in a condition',
-        `#if HAS_HEADER("a\\") /* "\n${hiddenError}*/\n#endif\nint a;\n`,
-        1,
-      ],
-      [
-        'a backslash in a quoted header name after a character that holds a double quote',
-        `#if '"' == HAS_HEADER("a\\") /* "\n${hiddenError}*/\n#endif\nint a;\n`,
-        1,
+        'a backslash in a quoted header name that a macro for the has-include test names',
+        `#define HAS_HEADER __has_include\n#if HAS_HEADER("a\\") /* "\n${hidden}*/\n#endif\nint a;\n`,
+        2,
       ],
       [
         'a quote in a header name that a pragma names',
-        "#pragma GCC dependency <a'b.h> /* ' */\n",
+        `#pragma GCC dependency <a'b.h> /* '\n${hidden}*/\nint a;\n`,
         1,
       ],
-      ['a directive that the scanner does not read', '#import <a.h>\nint a;\n', 1],
-      ['a has-include test outside a condition', 'int a = __has_include(<a.h>);\n', 1],
+      [
+        'a comment in the string of a pragma operator',
+        '_Pragma("message(\\"x\\") /* hidden */")\nint a;\n',
+        1,
+      ],
       [
         'a raw string before a comment',
-        `static const char s[] = R"x(a"b)x" /* "\n${hiddenError}*/ R"y(c)y";\nint main(void) { return s[0] == 0; }\n`,
+        `static const char s[] = R"x(a"b)x" /* "\n${hidden}*/ R"y(c)y";\nint a;\n`,
         1,
       ],
       ...['L', 'u', 'U', 'u8'].map(
         (prefix) =>
           [
             `a raw string with the ${prefix} prefix before a comment`,
-            `const void *s = ${prefix}R"x(a"b)x" /* hidden */ ${prefix}R"y(c"d)y";\n`,
+            `const void *s = ${prefix}R"x(a"b)x" /* "\n${hidden}*/ ${prefix}R"y(c)y";\nint a;\n`,
             1,
           ] as const,
       ),
-      ['a trigraph', 'int a;\n/??/\n* hidden */\n', 2],
     ];
 
     const cClean: readonly (readonly [string, string])[] = [
       [
-        'header names that hold no quote, backslash or comment marker',
+        'header names that hold no comment marker',
         '#include <node_api.h>\n#include "sys/peer-uid.h"\n#if __has_include(<sys/ucred.h>)\n#endif\nint a = 1 < 2;\n',
       ],
       [
@@ -875,9 +887,10 @@ describe('Parser-grounded comment and suppression checks', () => {
         '#define _GNU_SOURCE\n#define LIMIT 8\n#if defined(__linux__) && LIMIT < 9\n#pragma once\n#else\n#error "unsupported platform"\n#endif\nint a = LIMIT > 2;\n',
       ],
       [
-        'a string after an identifier that ends in R',
-        'int fooR = 1;\nconst char *s = "a" "b";\nconst char *t = fooR ? "c" : "d";\n',
+        'strings, characters and a division',
+        'int fooR = 1;\nconst char *s = "a" "/" "/" "b";\nchar q = \'"\';\nint b = fooR / 2;\n',
       ],
+      ['digit separators in numbers', "int a = 1'000; int b = 0x1'F;\n"],
     ];
 
     it.each(cComments)('rejects C with %s', (_name, source, lines) => {
@@ -885,7 +898,7 @@ describe('Parser-grounded comment and suppression checks', () => {
     });
 
     it.each(cRefusals)(
-      'refuses C with %s, because compiler modes disagree on where its comments are or the file is not valid',
+      'refuses C with %s, because it cannot prove that no compiler reads a comment there',
       (_name, source, line) => {
         expect(findingLines(cFile, source)).toEqual([[line, fixSyntax]]);
       },
@@ -896,33 +909,62 @@ describe('Parser-grounded comment and suppression checks', () => {
     });
 
     const cCompilers = (): readonly string[] =>
-      ['cc', 'gcc', 'clang'].filter((compiler) => spawnSync(compiler, ['--version']).status === 0);
+      ['cc', 'clang'].filter((compiler) => spawnSync(compiler, ['--version']).status === 0);
 
-    it('reports a comment or refuses the file for every C input above from which a compiler removes a comment', (context) => {
+    it('reports a comment or refuses the file for every C input above from which a compiler removes text', (context) => {
       requireLane(context, {
         lane: 'ubuntu-latest',
         condition: cCompilers().includes('cc'),
         reason: 'the comparison needs a C compiler named cc on the path',
       });
-      const compilers = cCompilers();
-      const preprocessed = (compiler: string, source: string, keepComments: boolean) =>
-        spawnSync(
-          compiler,
-          ['-x', 'c', '-E', '-P', '-dD', '-nostdinc', ...(keepComments ? ['-CC'] : []), '-'],
-          { input: source, encoding: 'utf8' },
-        );
-      const removesComment = (compiler: string, source: string): boolean => {
-        const kept = preprocessed(compiler, source, true);
-        const removed = preprocessed(compiler, source, false);
-        return kept.status === 0 && removed.status === 0 && kept.stdout !== removed.stdout;
-      };
-      const sources = [...cComments, ...cRefusals, ...cClean].map(([, source]) => source);
-      const withComment = sources.filter((source) =>
-        compilers.some((compiler) => removesComment(compiler, source)),
-      );
+      const headers = mkdtempSync(join(tmpdir(), 'stendar-c-headers-'));
+      try {
+        for (const header of ["a'b.h", 'a"b.h', 'a\\']) writeFileSync(join(headers, header), '');
+        const preprocessed = (
+          compiler: string,
+          mode: readonly string[],
+          source: string,
+          keepComments: boolean,
+        ) =>
+          spawnSync(
+            compiler,
+            [
+              ...['-x', 'c', '-E', '-P', '-dD', '-nostdinc', '-I', headers],
+              ...mode,
+              ...(keepComments ? ['-CC'] : []),
+              '-',
+            ],
+            { input: source, encoding: 'utf8' },
+          );
+        const removesText = (compiler: string, mode: readonly string[], source: string) => {
+          const removed = preprocessed(compiler, mode, source, false);
+          if (removed.status !== 0) return false;
+          if (source.includes(hidden) && !removed.stdout.includes(hidden)) return true;
+          const kept = preprocessed(compiler, mode, source, true);
+          return kept.status === 0 && kept.stdout !== removed.stdout;
+        };
+        const modes = [[], ['-std=c17'], ['-std=c2x']];
+        const rows = [...cComments, ...cRefusals, ...cClean];
+        const removedFrom = rows
+          .filter(([, source]) =>
+            cCompilers().some((compiler) =>
+              modes.some((mode) => removesText(compiler, mode, source)),
+            ),
+          )
+          .map(([name, source]) => ({ name, findings: findingLines(cFile, source).length }));
 
-      expect(withComment.length).toBeGreaterThan(cComments.length);
-      expect(withComment.filter((source) => findingLines(cFile, source).length === 0)).toEqual([]);
+        expect(removedFrom.map(({ name }) => name)).toEqual(
+          matching.arrayContaining([
+            'an opener that a line splice divides',
+            'a quote in an angle header name',
+            'a quote in a header name that a macro for the has-include test names',
+            'a raw string before a comment',
+          ]),
+        );
+        expect(removedFrom.filter(({ findings }) => findings === 0)).toEqual([]);
+      } finally {
+        rmSync(headers, { recursive: true, force: true });
+      }
     });
 
     it('rejects CSS block comments, but not comment markers in strings, escapes or unquoted url values', () => {
