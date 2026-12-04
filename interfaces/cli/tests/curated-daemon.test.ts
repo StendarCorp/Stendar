@@ -40,6 +40,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 });
 import { acquireComposedDaemonStartLock, StartInProgress } from '../src/integration/child-env.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
+import { refusedWithoutAPrompt } from './settled-refusals.ts';
 
 const roots: string[] = [];
 
@@ -1125,7 +1126,7 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        readUnlockPassphrase: Effect.succeed({ kind: 'rejected', message: 'refused unlock' }),
+        readUnlockPassphrase: Effect.succeed(refusedWithoutAPrompt('refused unlock')),
         platform: 'linux',
         env: enrolledEnv(root),
         host: linuxHost(),
@@ -1892,7 +1893,7 @@ describe("setup's daemon start", () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        readUnlockPassphrase: Effect.succeed({ kind: 'rejected', message: 'refused unlock' }),
+        readUnlockPassphrase: Effect.succeed(refusedWithoutAPrompt('refused unlock')),
         platform: 'linux',
         env: installationEnv(root),
         publicKey: new Uint8Array(32),

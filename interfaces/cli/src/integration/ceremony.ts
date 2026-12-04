@@ -109,10 +109,10 @@ import { releaseSourceOf, shippedLicenseLine } from './release-install.js';
 import {
   askConsent,
   askProtectedChoice,
-  consentRefusalText,
   oneScreen,
   phraseStep,
-  type ConsentOutcome,
+  type ConsentAnswer,
+  type ConsentRefused,
   type PromptRefusals,
 } from './consent-prompt.js';
 import {
@@ -127,9 +127,14 @@ import {
 import { joined, joinedWith, literal } from './terminal-terms.js';
 import {
   cancelledAnswerMessage,
+  nothingReadAtTheTerminal,
+  nothingReadBeforeThePrompt,
+  nothingReadOffTheTerminal,
   refusalAfterProtectedRead,
+  refusedWithNothingUnread,
   secretReadLimit,
-  type SecretRead,
+  type SettledRefusal,
+  type SettledSecretRead,
 } from './secret-input.js';
 import type { ProcessSessionKey } from './session-key.js';
 import { executeSystemSetup, installationProfileOf } from './system-install.js';
@@ -229,7 +234,7 @@ const readPassphrase = (input: {
   readonly automation: boolean;
   readonly confirm: boolean;
   readonly markerGate?: MarkerGate;
-}): Effect.Effect<SecretRead> =>
+}): Effect.Effect<SettledSecretRead> =>
   readNewLoginPassphrase({
     source: input.runtime,
     secretFd: input.secretFd,
@@ -254,7 +259,7 @@ export const readChoice = <T extends string>(
   prompt: string,
   allowed: readonly T[],
   preselected?: T,
-): Effect.Effect<T | { readonly message: string }> =>
+): Effect.Effect<T | SettledRefusal> =>
   Effect.gen(function* () {
     const answer = yield* askProtectedChoice({
       stream: runtime.stdin,
@@ -916,6 +921,22 @@ const wipedWhenEqualToUnlock = (unlockDigest: Buffer, secret: SetupSecret): bool
 
 const unlockPassphraseMustDiffer = 'The unlock passphrase must differ from the login passphrase.';
 
+type LoginReadSource = ReturnType<typeof nothingReadOffTheTerminal>;
+
+const refusedAfterTheLoginRead = (input: {
+  readonly runtime: IntegrationRuntime;
+  readonly source: LoginReadSource;
+  readonly message: string;
+}): Effect.Effect<SettledRefusal> =>
+  input.source === 'at-the-terminal'
+    ? refusalAfterProtectedRead({
+        stream: input.runtime.stdin,
+        text: { refused: input.message, cancelled: cancelledAnswerMessage },
+      })
+    : Effect.succeed(
+        refusedWithNothingUnread({ nothingUnread: input.source, message: input.message }),
+      );
+
 type SetupSecret = Extract<
   Effect.Success<ReturnType<typeof readPassphrase>>,
   { readonly kind: 'secret' }
@@ -927,9 +948,10 @@ const readSetupPassphrase = (input: {
   readonly automation: boolean;
   readonly markerGate: MarkerGate;
   readonly again: SetupAgain;
+  readonly source: LoginReadSource;
 }) => {
   input.runtime.stderr.write(`${authorityExplanation}\n`);
-  return Effect.map(
+  return Effect.flatMap(
     readPassphrase({
       runtime: input.runtime,
       secretFd: input.secretFd,
@@ -937,24 +959,33 @@ const readSetupPassphrase = (input: {
       confirm: input.runtime.stdinIsTTY && input.secretFd === undefined,
       markerGate: input.markerGate,
     }),
-    encodableSetupPassphrase(input.again),
+    encodableSetupPassphrase({
+      again: input.again,
+      runtime: input.runtime,
+      source: input.source,
+    }),
   );
 };
 
 const encodableSetupPassphrase =
-  (again: SetupAgain) =>
-  (secret: SecretRead): SecretRead => {
-    if (secret.kind === 'rejected') return secret;
+  (input: {
+    readonly again: SetupAgain;
+    readonly runtime: IntegrationRuntime;
+    readonly source: LoginReadSource;
+  }) =>
+  (secret: SettledSecretRead): Effect.Effect<SettledSecretRead> => {
+    if (secret.kind === 'rejected') return Effect.succeed(secret);
     const encoded = secret.reveal(encodePassphrase);
     if (encoded.kind === 'encoded') {
       encoded.bytes.fill(0);
-      return secret;
+      return Effect.succeed(secret);
     }
     secret.wipe();
-    return {
-      kind: 'rejected',
-      message: `invalid-secret: ${encoded.reason}. Run \`${again.setup}\` again with a different login passphrase.`,
-    };
+    return refusedAfterTheLoginRead({
+      runtime: input.runtime,
+      source: input.source,
+      message: `invalid-secret: ${encoded.reason}. Run \`${input.again.setup}\` again with a different login passphrase.`,
+    });
   };
 
 const passphraseStrengthSubject = {
@@ -974,16 +1005,18 @@ const strengthWarningRefusal = (input: {
   readonly subject: typeof passphraseStrengthSubject | typeof unlockPassphraseStrengthSubject;
   readonly listed: string;
   readonly accepted: boolean;
-}): Effect.Effect<{ readonly message: string } | undefined> =>
+}): Effect.Effect<SettledRefusal | undefined> =>
   Effect.gen(function* () {
     const { runtime, subject, listed } = input;
     const warning = `${subject.heading} strength warning: ${listed}.\n`;
-    if (input.accepted || !runtime.stdinIsTTY) runtime.stderr.write(warning);
+    const readable = nothingReadAtTheTerminal({ stdinIsTTY: runtime.stdinIsTTY });
+    if (input.accepted || readable !== 'can-read') runtime.stderr.write(warning);
     if (input.accepted) return undefined;
-    if (!runtime.stdinIsTTY) {
-      return {
+    if (readable !== 'can-read') {
+      return refusedWithNothingUnread({
+        nothingUnread: readable,
         message: `The ${subject.noun} was refused (${listed}). Pass ${subject.flag} to keep it.`,
-      };
+      });
     }
     const override = yield* readChoice(
       runtime,
@@ -992,21 +1025,20 @@ const strengthWarningRefusal = (input: {
     );
     if (typeof override !== 'string') return override;
     if (override === 'accept') return undefined;
-    const refusal = yield* refusalAfterProtectedRead({
+    return yield* refusalAfterProtectedRead({
       stream: runtime.stdin,
       text: {
         refused: `The ${subject.noun} was refused (${listed}).`,
         cancelled: cancelledAnswerMessage,
       },
     });
-    return { message: refusal.message };
   });
 
 const unlockStrengthRefusal = (input: {
   readonly runtime: IntegrationRuntime;
   readonly unlock: string;
   readonly acceptUnlockPassphrase: boolean;
-}): Effect.Effect<{ readonly message: string } | undefined> => {
+}): Effect.Effect<SettledRefusal | undefined> => {
   const reasons = enrollmentPassphraseStrengthFindings(input.unlock.normalize('NFKC'));
   if (reasons.length === 0) return Effect.succeed(undefined);
   return strengthWarningRefusal({
@@ -1019,7 +1051,8 @@ const unlockStrengthRefusal = (input: {
 
 interface SetupPassphraseReads {
   readonly unlock: (unlockSecretFd: number | undefined) => Effect.Effect<UnlockPassphraseRead>;
-  readonly login: () => Effect.Effect<SecretRead>;
+  readonly login: () => Effect.Effect<SettledSecretRead>;
+  readonly loginSource: LoginReadSource;
 }
 
 const setupPassphraseReads = (
@@ -1027,6 +1060,10 @@ const setupPassphraseReads = (
   prepared: PreparedCommand,
 ): SetupPassphraseReads => {
   const gate = markerGate();
+  const loginSource = nothingReadOffTheTerminal({
+    stdinIsTTY: runtime.stdinIsTTY,
+    descriptor: prepared.secretFd,
+  });
   const preset = runtime.setupUnlockPassphrase;
   const again = setupAgainOf(runtime, prepared);
   return {
@@ -1047,7 +1084,9 @@ const setupPassphraseReads = (
         automation: prepared.automation,
         markerGate: gate,
         again,
+        source: loginSource,
       }),
+    loginSource,
   };
 };
 
@@ -1088,18 +1127,17 @@ const checkUnlockThenReadLogin = (
       unlock: unlockText,
       acceptUnlockPassphrase: input.acceptUnlockPassphrase,
     });
-    if (strengthRefusal !== undefined) {
-      return { kind: 'rejected', message: strengthRefusal.message };
-    }
+    if (strengthRefusal !== undefined) return strengthRefusal;
     const unlockDigest = normalizedDigest(unlockText);
     input.keepUnlockDigest(unlockDigest);
     if (!input.firstStart()) return unlock;
     const secret = yield* input.reads.login();
     if (secret.kind === 'rejected') return secret;
     if (wipedWhenEqualToUnlock(unlockDigest, secret)) {
-      return yield* refusalAfterProtectedRead({
-        stream: runtime.stdin,
-        text: { refused: unlockPassphraseMustDiffer, cancelled: cancelledAnswerMessage },
+      return yield* refusedAfterTheLoginRead({
+        runtime,
+        source: input.reads.loginSource,
+        message: unlockPassphraseMustDiffer,
       });
     }
     input.keepPassphrase(secret);
@@ -1362,7 +1400,7 @@ const completeAdmittedAttempt = (input: {
   readonly acceptLoginPassphrase: boolean;
   readonly unlockDigest: Buffer | undefined;
   readonly passphraseReadBeforeStart: SetupSecret | undefined;
-  readonly readLogin: () => Effect.Effect<SecretRead>;
+  readonly readLogin: () => Effect.Effect<SettledSecretRead>;
   readonly again: SetupAgain;
 }): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
@@ -1549,41 +1587,51 @@ type ProfileStep =
       readonly fresh: boolean;
     }
   | { readonly kind: 'switched'; readonly profile: RecordedInstallationProfile }
-  | { readonly kind: 'refused'; readonly message: string };
+  | { readonly kind: 'refused'; readonly refusal: SettledRefusal };
 
-const refusedProfile = (
+const refusedAfterTheProfilePrompt = (
   runtime: IntegrationRuntime,
-  answered: boolean,
   message: string,
 ): Effect.Effect<ProfileStep> =>
-  answered
-    ? Effect.map(
-        refusalAfterProtectedRead({
-          stream: runtime.stdin,
-          text: { refused: message, cancelled: cancelledAnswerMessage },
-        }),
-        (refusal) => ({ kind: 'refused', message: refusal.message }),
-      )
-    : Effect.succeed({ kind: 'refused', message });
+  Effect.map(
+    refusalAfterProtectedRead({
+      stream: runtime.stdin,
+      text: { refused: message, cancelled: cancelledAnswerMessage },
+    }),
+    (refusal): ProfileStep => ({ kind: 'refused', refusal }),
+  );
+
+const refusedWithoutAProfilePrompt = (message: string): ProfileStep => ({
+  kind: 'refused',
+  refusal: refusedWithNothingUnread({ nothingUnread: nothingReadBeforeThePrompt(), message }),
+});
 
 type AskedProfile =
-  | { readonly kind: 'chosen'; readonly profile: RecordedInstallationProfile }
-  | { readonly kind: 'refused'; readonly message: string };
+  | {
+      readonly kind: 'chosen';
+      readonly profile: RecordedInstallationProfile;
+      readonly answeredAtAPrompt: boolean;
+    }
+  | { readonly kind: 'refused'; readonly refusal: SettledRefusal };
 
 const askedProfile = (runtime: IntegrationRuntime): Effect.Effect<AskedProfile> => {
   if (!runtime.stdinIsTTY || !aiClientMarkerSet(runtime.env)) {
-    return Effect.succeed({ kind: 'chosen', profile: 'same-user' });
+    return Effect.succeed({ kind: 'chosen', profile: 'same-user', answeredAtAPrompt: false });
   }
   return Effect.map(
     readChoice(runtime, agentComputerMarkerQuestion, markerAnswers, 'no'),
     (answer): AskedProfile =>
       typeof answer === 'string'
-        ? { kind: 'chosen', profile: answer === 'yes' ? 'agent-computer' : 'same-user' }
-        : { kind: 'refused', message: answer.message },
+        ? {
+            kind: 'chosen',
+            profile: answer === 'yes' ? 'agent-computer' : 'same-user',
+            answeredAtAPrompt: true,
+          }
+        : { kind: 'refused', refusal: answer },
   );
 };
 
-const confirmAgentComputer = (runtime: IntegrationRuntime): Effect.Effect<ConsentOutcome> =>
+const confirmAgentComputer = (runtime: IntegrationRuntime): Effect.Effect<ConsentAnswer> =>
   askConsent({ stderr: runtime.stderr, input: runtime }, () =>
     oneScreen([
       phraseStep({
@@ -1597,7 +1645,7 @@ const confirmAgentComputer = (runtime: IntegrationRuntime): Effect.Effect<Consen
     ]),
   );
 
-const confirmLeavingAgentComputer = (runtime: IntegrationRuntime): Effect.Effect<ConsentOutcome> =>
+const confirmLeavingAgentComputer = (runtime: IntegrationRuntime): Effect.Effect<ConsentAnswer> =>
   askConsent({ stderr: runtime.stderr, input: runtime }, () =>
     oneScreen([
       phraseStep({
@@ -1611,19 +1659,21 @@ const confirmProfileChange = (input: {
   readonly runtime: IntegrationRuntime;
   readonly from: RecordedInstallationProfile;
   readonly to: RecordedInstallationProfile;
-}): Effect.Effect<ConsentOutcome> => {
+}): Effect.Effect<ConsentAnswer> => {
   if (input.to === 'agent-computer') return confirmAgentComputer(input.runtime);
   if (input.from === 'agent-computer') return confirmLeavingAgentComputer(input.runtime);
   return Effect.succeed('confirmed');
 };
 
-const declinedProfileMessage = (input: {
-  readonly outcome: Exclude<ConsentOutcome, 'confirmed'>;
+const declinedProfileRefusal = (input: {
+  readonly refused: ConsentRefused;
   readonly to: RecordedInstallationProfile;
-}): string =>
-  input.outcome === 'declined'
-    ? `The install profile did not change. To use the ${profileLabels[input.to]} profile, run stendar setup --profile ${posixWord(input.to)} again and type yes.`
-    : consentRefusalText(input.outcome);
+}): SettledRefusal =>
+  input.refused.kind === 'declined'
+    ? input.refused.refusal.instead(
+        `The install profile did not change. To use the ${profileLabels[input.to]} profile, run stendar setup --profile ${posixWord(input.to)} again and type yes.`,
+      )
+    : input.refused.refusal;
 
 const keptStateDirectoryNote = (input: {
   readonly stateDirectory: string;
@@ -1736,10 +1786,9 @@ const chooseInstallProfile = (
     const flagged = prepared.command.kind === 'setup' ? prepared.command.profile : undefined;
     if (runtime.platform !== 'linux') {
       return flagged === 'agent-computer'
-        ? {
-            kind: 'refused',
-            message: "The agent's own computer profile is available on Linux only.",
-          }
+        ? refusedWithoutAProfilePrompt(
+            "The agent's own computer profile is available on Linux only.",
+          )
         : { kind: 'enroll', profile: 'same-user', fresh: false };
     }
     const configLayout = layoutOf(runtime, () => ({ kind: 'absent' }));
@@ -1747,39 +1796,33 @@ const chooseInstallProfile = (
       return { kind: 'enroll', profile: 'same-user', fresh: false };
     const record = readInstallationProfileRecord(configLayout.configDirectory);
     if (record.kind === 'unreadable') {
-      return {
-        kind: 'refused',
-        message: unreadableProfileRecordText(record.path),
-      };
+      return refusedWithoutAProfilePrompt(unreadableProfileRecordText(record.path));
     }
     const layout = layoutOf(runtime, () => record);
     if (layout.kind !== 'located') return { kind: 'enroll', profile: 'same-user', fresh: false };
     const current = record.kind === 'recorded' ? record.profile : 'same-user';
     const installed = existsSync(layout.trustRecordPath);
-    const choice: { readonly asked: AskedProfile; readonly answered: boolean } =
+    const asked: AskedProfile =
       flagged !== undefined
-        ? { asked: { kind: 'chosen', profile: flagged }, answered: false }
+        ? { kind: 'chosen', profile: flagged, answeredAtAPrompt: false }
         : record.kind === 'absent' && !installed
-          ? { asked: yield* askedProfile(runtime), answered: true }
-          : { asked: { kind: 'chosen', profile: current }, answered: false };
-    const asked = choice.asked;
+          ? yield* askedProfile(runtime)
+          : { kind: 'chosen', profile: current, answeredAtAPrompt: false };
     if (asked.kind === 'refused') return asked;
     const wanted = asked.profile;
     if (wanted === current) return { kind: 'enroll', profile: current, fresh: !installed };
     if (runtime.env[stateOverrideVariable] !== undefined) {
-      return yield* refusedProfile(
-        runtime,
-        choice.answered,
-        `${stateOverrideVariable} is set, so setup cannot record where this profile keeps its state. Unset it, then run stendar setup again.`,
-      );
+      const message = `${stateOverrideVariable} is set, so setup cannot record where this profile keeps its state. Unset it, then run stendar setup again.`;
+      return asked.answeredAtAPrompt
+        ? yield* refusedAfterTheProfilePrompt(runtime, message)
+        : refusedWithoutAProfilePrompt(message);
     }
     const confirmed = yield* confirmProfileChange({ runtime, from: current, to: wanted });
     if (confirmed !== 'confirmed') {
-      return yield* refusedProfile(
-        runtime,
-        true,
-        declinedProfileMessage({ outcome: confirmed, to: wanted }),
-      );
+      return {
+        kind: 'refused',
+        refusal: declinedProfileRefusal({ refused: confirmed, to: wanted }),
+      };
     }
     const state = profileStateDirectory({
       current: layout.stateDirectory,
@@ -1788,9 +1831,8 @@ const chooseInstallProfile = (
       installed,
     });
     if (state.kind === 'unreadable') {
-      return yield* refusedProfile(
+      return yield* refusedAfterTheProfilePrompt(
         runtime,
-        true,
         `${state.message} The install profile did not change.`,
       );
     }
@@ -1801,7 +1843,7 @@ const chooseInstallProfile = (
           ? { kind: 'remove' }
           : { kind: 'write', profile: wanted, stateDirectory: state.directory },
     });
-    if (recorded.kind === 'refused') return recorded;
+    if (recorded.kind === 'refused') return refusedWithoutAProfilePrompt(recorded.message);
     if (state.kind === 'existing') {
       runtime.stderr.write(
         `${keptStateDirectoryNote({ stateDirectory: state.directory, home: layout.homeDirectory })}\n`,
@@ -1827,7 +1869,12 @@ const executeSameAccountSetup = (
   Effect.gen(function* () {
     const step = yield* chooseInstallProfile(runtime, prepared);
     if (step.kind === 'refused') {
-      return fail(runtime, integrationExitCodes.rejection, requestIdFor(prepared), step.message);
+      return fail(
+        runtime,
+        integrationExitCodes.rejection,
+        requestIdFor(prepared),
+        step.refusal.message,
+      );
     }
     if (step.kind === 'switched') {
       return succeed(

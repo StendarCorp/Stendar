@@ -6,10 +6,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import {
   loginPassphraseRefusals,
+  markerConfirmationPhrase,
   markerConfirmationPrompt,
 } from '../src/integration/login-passphrase.js';
 import { noLimitPhrasePrompt } from '../src/integration/no-limit-confirmation.js';
-import { stillArrivingMessage } from '../src/integration/secret-input.js';
+import { stillArrivingMessage, unshownAnswerMessage } from '../src/integration/secret-input.js';
 import {
   answerInOrder,
   harnessTestBound,
@@ -21,8 +22,10 @@ import {
   streamedInputArgument,
   streamingStartsMarker,
   streamCadenceEnds,
+  typedInTwoBursts,
   typingOnceWaiting,
   type PtyRun,
+  type TypeAtTerminal,
 } from './pty-driver.js';
 import { matching } from '../../../tests/matchers.js';
 
@@ -47,6 +50,25 @@ const answerAtTerminal = (input: {
     ...(input.env === undefined ? {} : { env: input.env }),
     onTranscript: answerInOrder([{ after: input.shownPrompt, type: input.afterPrompt }]),
   });
+
+const passphraseTypedNext = 'the-passphrase-typed-after-the-confirmation';
+const burstAfterEnterMilliseconds = 50;
+
+const overlongConfirmationThenPassphrase = (): ((
+  transcript: string,
+  type: TypeAtTerminal,
+) => void) => {
+  let typed = false;
+  return (transcript, type) => {
+    if (typed || !transcript.includes(markerConfirmationPrompt)) return;
+    typed = true;
+    typedInTwoBursts(type, {
+      first: `${markerConfirmationPhrase}x\r`,
+      second: `${passphraseTypedNext}\r`,
+      pauseMilliseconds: burstAfterEnterMilliseconds,
+    });
+  };
+};
 
 describe('a typed confirmation on a real terminal counts only when typed after its prompt', () => {
   it(
@@ -186,6 +208,32 @@ describe('a typed confirmation on a real terminal counts only when typed after i
 
       expect(run.code, run.transcript).toBe(0);
       expect(run.report).toEqual({ kind: 'confirmed' });
+    },
+    testBoundMilliseconds,
+  );
+
+  it(
+    'takes the passphrase typed after a marker confirmation it could not show in full, so none of that passphrase reaches the shell or the screen',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await runHarnessAtTerminal({
+        harness,
+        args: (reportPath) => ['marker', reportPath],
+        boundMilliseconds: runBoundMilliseconds,
+        leftoverAfterExit: true,
+        widensQuietWindow: true,
+        onTranscript: overlongConfirmationThenPassphrase(),
+      });
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report).toEqual({ kind: 'rejected', message: unshownAnswerMessage });
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+      expect(run.transcript).not.toContain(passphraseTypedNext);
     },
     testBoundMilliseconds,
   );

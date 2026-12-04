@@ -13,14 +13,20 @@ import {
   discardUnreadTerminalBytes,
   forbiddenSecretMessage,
   inputEndedMessage,
+  nothingReadAtTheTerminal,
+  nothingReadBeforeThePrompt,
+  nothingReadOffTheTerminal,
   readBounded,
   readOwnedProtectedLine,
   refusalAfterProtectedRead,
+  refusedWithNothingUnread,
   stillArrivingMessage,
+  type NothingRead,
   type ProtectedLineResult,
+  type ProtectedTerminalMode,
   withProtectedTerminalPrompt,
   type SecretInputStream,
-  type SecretRejection,
+  type SettledRefusal,
 } from './secret-input.js';
 import { askProtectedChoice, type PromptRefusals } from './consent-prompt.js';
 import {
@@ -419,16 +425,24 @@ const settlementByteLimit = 16;
 const missingKeySourceMessage =
   'Pass the private key with --key-fd <fd>, on stdin when the passphrase comes from --secret-fd, or at the terminal prompt.';
 
-const missingKeySource: SecretRejection = { kind: 'rejected', message: missingKeySourceMessage };
+const missingKeySource = (): SettledRefusal =>
+  refusedWithNothingUnread({
+    nothingUnread: nothingReadBeforeThePrompt(),
+    message: missingKeySourceMessage,
+  });
 
 type KeySource =
-  | { readonly kind: 'descriptor'; readonly fd: number }
-  | { readonly kind: 'stdin' }
+  | { readonly kind: 'descriptor'; readonly fd: number; readonly nothingUnread: NothingRead }
+  | { readonly kind: 'stdin'; readonly nothingUnread: NothingRead }
   | { readonly kind: 'terminal' };
 
-type KeyRead =
-  | { readonly kind: 'key'; readonly pem: string; readonly wipe: () => void }
-  | { readonly kind: 'rejected'; readonly message: string };
+type HeldPrivateKey = { readonly kind: 'key'; readonly pem: string; readonly wipe: () => void };
+
+type InvalidKey = { readonly kind: 'invalid'; readonly message: string };
+
+type KeyRead = HeldPrivateKey | SettledRefusal;
+
+export type { KeyRead };
 
 interface EnrollmentAnswers {
   readonly keyName: string;
@@ -439,54 +453,73 @@ const keySourceFor = (
   choice: KeyInputChoice,
   input: ConnectionsInput | undefined,
 ): KeySource | undefined => {
-  if (choice.keyFd !== undefined) return { kind: 'descriptor', fd: choice.keyFd };
+  const offTheTerminal = nothingReadOffTheTerminal({
+    stdinIsTTY: input?.stdinIsTTY === true,
+    descriptor: choice.keyFd,
+  });
+  if (offTheTerminal === 'at-the-terminal') return { kind: 'terminal' };
+  if (choice.keyFd !== undefined) {
+    return { kind: 'descriptor', fd: choice.keyFd, nothingUnread: offTheTerminal };
+  }
   if (input === undefined) return undefined;
-  if (input.stdinIsTTY) return { kind: 'terminal' };
-  return choice.loginFromDescriptor ? { kind: 'stdin' } : undefined;
+  return choice.loginFromDescriptor ? { kind: 'stdin', nothingUnread: offTheTerminal } : undefined;
 };
 
 const wipeAll = (buffers: readonly Buffer[]): void => {
   for (const buffer of buffers) buffer.fill(0);
 };
 
-const keyFromBytes = (bytes: Buffer, owned: readonly Buffer[]): KeyRead => {
+const keyFromBytes = (bytes: Buffer, owned: readonly Buffer[]): HeldPrivateKey | InvalidKey => {
   const wipe = () => wipeAll([bytes, ...owned]);
   if (bytes.byteLength > keyByteLimit) {
     wipe();
-    return { kind: 'rejected', message: 'The private key is longer than 8,192 bytes.' };
+    return { kind: 'invalid', message: 'The private key is longer than 8,192 bytes.' };
   }
   const pem = bytes.toString('utf8').replaceAll('\\n', '\n').replaceAll('\r', '').trim();
   if (pem.length === 0) {
     wipe();
-    return { kind: 'rejected', message: 'No private key was given.' };
+    return { kind: 'invalid', message: 'No private key was given.' };
   }
   return { kind: 'key', pem: `${pem}\n`, wipe };
 };
 
-const descriptorKey = (input: ConnectionsInput, fd: number): KeyRead => {
+const keyOffTheTerminal = (input: {
+  readonly read: HeldPrivateKey | InvalidKey;
+  readonly nothingUnread: NothingRead;
+}): KeyRead =>
+  input.read.kind === 'key'
+    ? input.read
+    : refusedWithNothingUnread({
+        nothingUnread: input.nothingUnread,
+        message: input.read.message,
+      });
+
+const descriptorKey = (
+  input: ConnectionsInput,
+  fd: number,
+  nothingUnread: NothingRead,
+): KeyRead => {
   let bytes: Buffer;
   try {
     bytes = input.readFileDescriptor({ fd, limit: keyByteLimit + 1 });
   } catch {
-    return {
-      kind: 'rejected',
+    return refusedWithNothingUnread({
+      nothingUnread,
       message: 'The key descriptor could not be read. Pass the private key with --key-fd <fd>.',
-    };
+    });
   }
-  return keyFromBytes(bytes, []);
+  return keyOffTheTerminal({ read: keyFromBytes(bytes, []), nothingUnread });
 };
 
-const unreadableKey: KeyRead = {
-  kind: 'rejected',
-  message: 'The private key could not be read. Pass the private key with --key-fd <fd>.',
-};
+const unreadableKeyMessage =
+  'The private key could not be read. Pass the private key with --key-fd <fd>.';
 
-const pipedKey = (stdin: SecretInputStream): Effect.Effect<KeyRead> =>
+const pipedKey = (stdin: SecretInputStream, nothingUnread: NothingRead): Effect.Effect<KeyRead> =>
   Effect.callback<KeyRead>((resume) => {
     const controller = new AbortController();
     const read = readBounded(stdin, keyByteLimit + 1, controller.signal).then(
-      (bytes) => keyFromBytes(bytes, []),
-      () => unreadableKey,
+      (bytes) => keyOffTheTerminal({ read: keyFromBytes(bytes, []), nothingUnread }),
+      (): KeyRead => refusedWithNothingUnread({ nothingUnread, message: unreadableKeyMessage }),
     );
     void read.then((key) => resume(Effect.succeed(key)));
     return Effect.callback<void>((settled) => {
@@ -526,21 +559,29 @@ const protectedLine = (stdin: SecretInputStream, limit: number): Effect.Effect<O
     });
   });
 
-const unfinishedLineMessage = (
+interface UnfinishedLine {
+  readonly message: string;
+  readonly nothingUnread: NothingRead | 'the-terminal-is-unsettled';
+}
+
+const unfinishedLine = (
   line: Exclude<ProtectedLineResult, { readonly kind: 'line' }> | { readonly kind: 'unreadable' },
   refusals: { readonly tooLong: string; readonly cancelled: string },
-): string => {
+): UnfinishedLine => {
   switch (line.kind) {
     case 'ended':
-      return inputEndedMessage;
+      return { message: inputEndedMessage, nothingUnread: line.nothingUnread };
     case 'limit':
-      return refusals.tooLong;
+      return { message: refusals.tooLong, nothingUnread: line.nothingUnread };
     case 'still-arriving':
-      return stillArrivingMessage;
+      return { message: stillArrivingMessage, nothingUnread: line.nothingUnread };
     case 'cancelled':
-      return refusals.cancelled;
+      return { message: refusals.cancelled, nothingUnread: 'the-terminal-is-unsettled' };
     case 'unreadable':
-      return unreadableAnswer.message;
+      return {
+        message: unreadableAnswer.message,
+        nothingUnread: 'the-terminal-is-unsettled',
+      };
   }
 };
 
@@ -562,12 +603,12 @@ const keyTooLongMessage = 'The private key is longer than 8,192 bytes.';
 
 type HeldKey = Extract<KeyRead, { readonly kind: 'key' }>;
 
-interface RefusedKey {
-  readonly message: string;
-  readonly terminalTaken: 'by-the-read' | 'not-yet';
-}
+type RefusedKey = UnfinishedLine;
 
-const refusedKey = (message: string): RefusedKey => ({ message, terminalTaken: 'not-yet' });
+const refusedKey = (message: string): RefusedKey => ({
+  message,
+  nothingUnread: 'the-terminal-is-unsettled',
+});
 
 const readPemLines = (
   stdin: SecretInputStream,
@@ -579,13 +620,12 @@ const readPemLines = (
     for (;;) {
       const read = yield* protectedLine(stdin, keyByteLimit - used + 1);
       if (read.kind !== 'line') {
-        return yield* Effect.fail({
-          message: unfinishedLineMessage(read, {
+        return yield* Effect.fail(
+          unfinishedLine(read, {
             tooLong: keyTooLongMessage,
             cancelled: cancelledSecretMessage,
           }),
-          terminalTaken: 'by-the-read',
-        } satisfies RefusedKey);
+        );
       }
       const line = read.bytes;
       lines.push(line);
@@ -606,18 +646,22 @@ const readPemLines = (
     return key;
   });
 
-const terminalPemLines = (stdin: SecretInputStream): Effect.Effect<KeyRead> => {
+const terminalPemLines = (
+  stdin: SecretInputStream,
+  held: ProtectedTerminalMode,
+): Effect.Effect<KeyRead> => {
   const lines: Buffer[] = [];
   return readPemLines(stdin, lines).pipe(
     Effect.catch((refused: RefusedKey) =>
       Effect.gen(function* () {
         wipeAll(lines);
-        if (refused.terminalTaken === 'by-the-read') {
-          return { kind: 'rejected', message: refused.message } satisfies KeyRead;
+        const { nothingUnread } = refused;
+        if (nothingUnread !== 'the-terminal-is-unsettled') {
+          return refusedWithNothingUnread({ nothingUnread, message: refused.message });
         }
-        return yield* refusalAfterProtectedRead({
-          stream: stdin,
-          text: { refused: refused.message, cancelled: cancelledSecretMessage },
+        return yield* held.refused({
+          refused: refused.message,
+          cancelled: cancelledSecretMessage,
         });
       }),
     ),
@@ -634,12 +678,12 @@ const terminalKey = (runtime: CuratedRuntime, stdin: SecretInputStream): Effect.
     stream: stdin,
     output: runtime.stderr,
     prompt: keyPrompt,
-    refusal: {
-      kind: 'rejected',
+    refusal: refusedWithNothingUnread({
+      nothingUnread: nothingReadBeforeThePrompt(),
       message: 'A protected terminal is required. Pass the private key with --key-fd <fd>.',
-    } satisfies KeyRead,
+    }),
     typedAhead: { kind: 'keep' },
-    read: () => terminalPemLines(stdin),
+    read: (held) => terminalPemLines(stdin, held),
     discard: (key) => {
       if (key.kind === 'key') key.wipe();
     },
@@ -648,13 +692,13 @@ const terminalKey = (runtime: CuratedRuntime, stdin: SecretInputStream): Effect.
 const readKey = (runtime: ConnectionsRuntime, source: KeySource): Effect.Effect<KeyRead> => {
   const input = runtime.input;
   if (input === undefined) {
-    return Effect.succeed(missingKeySource);
+    return Effect.succeed(missingKeySource());
   }
   switch (source.kind) {
     case 'descriptor':
-      return Effect.sync(() => descriptorKey(input, source.fd));
+      return Effect.sync(() => descriptorKey(input, source.fd, source.nothingUnread));
     case 'stdin':
-      return pipedKey(input.stdin);
+      return pipedKey(input.stdin, source.nothingUnread);
     case 'terminal':
       return terminalKey(runtime, input.stdin);
   }
@@ -665,17 +709,22 @@ const terminalAnswer = (
   stdin: SecretInputStream,
   prompt: string,
   limit: number,
-): Effect.Effect<string | { readonly message: string }> =>
+): Effect.Effect<string | SettledRefusal> =>
   Effect.gen(function* () {
     runtime.stderr.write(prompt);
     const read = yield* protectedLine(stdin, limit + 1);
     if (read.kind !== 'line') {
-      return {
-        message: unfinishedLineMessage(read, {
-          tooLong: 'The answer is too long.',
-          cancelled: cancelledAnswerMessage,
-        }),
-      };
+      const refused = unfinishedLine(read, {
+        tooLong: 'The answer is too long.',
+        cancelled: cancelledAnswerMessage,
+      });
+      const { nothingUnread } = refused;
+      return nothingUnread === 'the-terminal-is-unsettled'
+        ? yield* refusalAfterProtectedRead({
+            stream: stdin,
+            text: { refused: refused.message, cancelled: cancelledAnswerMessage },
+          })
+        : refusedWithNothingUnread({ nothingUnread, message: refused.message });
     }
     const answer = read.bytes.toString('utf8').trim();
     read.bytes.fill(0);
@@ -685,7 +734,7 @@ const terminalAnswer = (
 const promptedKeyName = (
   runtime: CuratedRuntime,
   stdin: SecretInputStream,
-): Effect.Effect<string | { readonly message: string }> =>
+): Effect.Effect<string | SettledRefusal> =>
   Effect.gen(function* () {
     for (let blanks = 0; blanks < blankAnswerLimit; blanks += 1) {
       const answer = yield* terminalAnswer(runtime, stdin, keyNamePrompt, keyNameByteLimit);
@@ -710,7 +759,7 @@ const settlementAnswer = (
   runtime: CuratedRuntime,
   stdin: SecretInputStream,
   prompt: string,
-): Effect.Effect<string | { readonly message: string }> =>
+): Effect.Effect<string | SettledRefusal> =>
   askProtectedChoice({
     stream: stdin,
     output: runtime.stderr,
@@ -721,7 +770,7 @@ const settlementAnswer = (
     refusals: settlementRefusals,
   });
 
-const refusedSettlement = (stdin: SecretInputStream): Effect.Effect<SecretRejection> =>
+const refusedSettlement = (stdin: SecretInputStream): Effect.Effect<SettledRefusal> =>
   refusalAfterProtectedRead({
     stream: stdin,
     text: { refused: invalidSettlementMessage, cancelled: cancelledAnswerMessage },
@@ -730,7 +779,7 @@ const refusedSettlement = (stdin: SecretInputStream): Effect.Effect<SecretReject
 const promptedSettlement = (
   runtime: CuratedRuntime,
   stdin: SecretInputStream,
-): Effect.Effect<SettlementChoice | { readonly message: string }> =>
+): Effect.Effect<SettlementChoice | SettledRefusal> =>
   Effect.gen(function* () {
     runtime.stderr.write(settlementNotice);
     const answer = yield* settlementAnswer(runtime, stdin, settlementPrompt);
@@ -759,25 +808,30 @@ const promptedSettlement = (
 const answersFor = (
   runtime: ConnectionsRuntime,
   choice: KeyInputChoice,
-): Effect.Effect<EnrollmentAnswers | { readonly message: string }> =>
+): Effect.Effect<EnrollmentAnswers | SettledRefusal> =>
   Effect.gen(function* () {
-    const terminal = runtime.input?.stdinIsTTY === true ? runtime.input.stdin : undefined;
-    if (terminal !== undefined) {
-      runtime.stderr.write(
-        onAgentComputer(runtime)
-          ? `${portfolioAdvice}\n${agentComputerBrowserAdvice}\n`
-          : `${portfolioAdvice}\n`,
-      );
+    const input = runtime.input;
+    const readable = nothingReadAtTheTerminal({ stdinIsTTY: input?.stdinIsTTY === true });
+    if (readable !== 'can-read' || input === undefined) {
+      const nothingUnread = readable === 'can-read' ? nothingReadBeforeThePrompt() : readable;
+      const keyName =
+        choice.keyName ??
+        refusedWithNothingUnread({
+          nothingUnread,
+          message: 'Pass --key-name when stdin is not a terminal.',
+        });
+      if (typeof keyName !== 'string') return keyName;
+      return { keyName, settlement: choice.settlement ?? 'detect' };
     }
-    const keyName =
-      choice.keyName ??
-      (terminal === undefined
-        ? { message: 'Pass --key-name when stdin is not a terminal.' }
-        : yield* promptedKeyName(runtime, terminal));
+    const terminal = input.stdin;
+    runtime.stderr.write(
+      onAgentComputer(runtime)
+        ? `${portfolioAdvice}\n${agentComputerBrowserAdvice}\n`
+        : `${portfolioAdvice}\n`,
+    );
+    const keyName = choice.keyName ?? (yield* promptedKeyName(runtime, terminal));
     if (typeof keyName !== 'string') return keyName;
-    const settlement =
-      choice.settlement ??
-      (terminal === undefined ? 'detect' : yield* promptedSettlement(runtime, terminal));
+    const settlement = choice.settlement ?? (yield* promptedSettlement(runtime, terminal));
     if (typeof settlement !== 'string') return settlement;
     return { keyName, settlement };
   });

@@ -10,6 +10,7 @@ import {
   readRawTerminalLine,
   stillArrivingMessage,
   withProtectedTerminalPrompt,
+  type ProtectedTerminalMode,
   type SecretInputStream,
   type SecretRead,
   widenTerminalQuietWindow,
@@ -507,6 +508,34 @@ describe('the protected terminal secret prompt when the terminal mode cannot be 
 
     expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
     expect(discarded).toEqual([completed]);
+  });
+
+  it('leaves input typed after the prompt released for the shell, even when the read kept the token that settles the terminal', async () => {
+    const terminal = new TypedTerminal([]);
+    let kept: ProtectedTerminalMode | undefined;
+
+    await Effect.runPromise(
+      withProtectedTerminalPrompt({
+        stream: terminal,
+        output: written().stream,
+        prompt: 'Login passphrase: ',
+        refusal: { kind: 'rejected' } as const,
+        typedAhead: { kind: 'keep' },
+        read: (held) =>
+          Effect.sync(() => {
+            kept = held;
+            return { kind: 'secret' } as const;
+          }),
+        discard: () => undefined,
+      }),
+    );
+    terminal.push(Buffer.from('typed-after-the-prompt'));
+    const drained = await Effect.runPromise(
+      kept?.drained() ?? Effect.succeed({ kind: 'still-arriving' } as const),
+    );
+
+    expect(drained).toEqual({ kind: 'settled', typedAheadShown: false });
+    expect(await unreadAfterTheCommand(terminal)).toBe('typed-after-the-prompt');
   });
 });
 

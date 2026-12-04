@@ -52,7 +52,7 @@ export const terminalReads = {
   'typed-ahead-drain': { ends: 'settled', typed: [] },
   'owned-chunk-abandoned': { ends: 'abandoned', typed: [] },
   'owned-line-abandoned': { ends: 'cancelled', typed: [] },
-  'line-abandoned': { ends: 'rejected', typed: [] },
+  'line-abandoned': { ends: 'cancelled', typed: [] },
   'waited-line-timed-out': { ends: 'rejected', typed: [] },
   'line-answered': { ends: 'line', typed: answerAtPrompt },
   'echoed-answer': { ends: 'answered', typed: answerAtPrompt },

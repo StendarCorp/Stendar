@@ -15,7 +15,6 @@ const answerReads = new Set([
   'readRawTerminalLine',
   'withProtectedTerminalPrompt',
   'echoedAnswerAfterPrompt',
-  'drainTypedAhead',
   'inRawTerminalMode',
   'readCommandSecret',
   'createInterface',
@@ -334,206 +333,65 @@ describe('every consent screen and page layout decides fit with one predicate', 
   });
 });
 
-const notAnswerReads = new Set(['inRawTerminalMode', 'createInterface', 'question']);
+const readlineReads = new Set(['createInterface', 'question']);
 
-const answerPrompts = new Set(
-  [
-    ...answerReads,
-    ...helperEntryPoints,
-    ...[...dataEntryReads, ...dataEntryWrappers].map((entry) => entry.scope),
-  ].filter((name) => !notAnswerReads.has(name)),
-);
+const nothingReadWitness = 'nothingReadBeforeThePrompt';
 
-const promptReads = (): ReadonlySet<string> => {
-  const reads = new Set(answerPrompts);
-  for (let added = reads.size, before = 0; added !== before; added = reads.size) {
-    before = reads.size;
-    for (const wrapper of sites.filter(
-      (site) => reads.has(site.called) && site.scope !== '<module>',
-    )) {
-      reads.add(wrapper.scope);
-    }
-  }
-  return reads;
-};
-
-const promptReadNames = promptReads();
-
-const refusalConstructors = new Set(['rejected']);
-
-const readEndingText = new Set(['unfinishedLineMessage']);
-
-const refusalShaped = (node: ts.ObjectLiteralExpression): boolean => {
-  const names = node.properties.map((property) =>
-    property.name !== undefined && ts.isIdentifier(property.name) ? property.name.text : '',
-  );
-  return names.includes('message') && names.every((name) => name === 'message' || name === 'kind');
-};
-
-const refusalLike = (node: ts.Node): boolean => {
-  if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node))
-    return refusalLike(node.expression);
-  if (ts.isObjectLiteralExpression(node)) return refusalShaped(node);
-  if (!ts.isCallExpression(node)) return false;
-  const called = calledName(node);
-  return called !== undefined && refusalConstructors.has(called);
-};
-
-const refusalMessage = (node: ts.Node): ts.Expression | undefined => {
-  if (ts.isObjectLiteralExpression(node)) {
-    for (const property of node.properties) {
-      if (
-        ts.isPropertyAssignment(property) &&
-        ts.isIdentifier(property.name) &&
-        property.name.text === 'message'
-      ) {
-        return property.initializer;
-      }
-    }
-    return undefined;
-  }
-  return ts.isCallExpression(node) ? node.arguments[0] : undefined;
-};
-
-const forwardsTheRead = (node: ts.Node, bound: ReadonlySet<string>): boolean => {
-  const value = refusalMessage(node);
-  if (value === undefined) return false;
-  if (ts.isIdentifier(value)) return bound.has(value.text);
-  if (ts.isPropertyAccessExpression(value)) {
-    return (
-      value.name.text === 'message' &&
-      ts.isIdentifier(value.expression) &&
-      bound.has(value.expression.text)
-    );
-  }
-  if (ts.isCallExpression(value)) {
-    const called = calledName(value);
-    return (
-      called !== undefined &&
-      readEndingText.has(called) &&
-      value.arguments.some((argument) => ts.isIdentifier(argument) && bound.has(argument.text))
-    );
-  }
-  return false;
-};
-
-const insideArgumentsOf = (node: ts.Node, call: ts.CallExpression): boolean => {
-  for (let parent: ts.Node | undefined = node; parent !== undefined; parent = parent.parent) {
-    if (parent === call) return true;
-    if (ts.isFunctionLike(parent)) return false;
-  }
-  return false;
-};
-
-const drainedExits = new Set(['refusalAfterProtectedRead', 'refused', 'drained']);
-
-const moduleNames = (source: ts.SourceFile): ReadonlySet<string> => {
-  const names = new Set<string>();
-  for (const statement of source.statements) {
-    if (ts.isImportDeclaration(statement)) {
-      const bindings = statement.importClause?.namedBindings;
-      if (bindings !== undefined && ts.isNamedImports(bindings)) {
-        for (const element of bindings.elements) names.add(element.name.text);
-      }
-      continue;
-    }
-    if (ts.isFunctionDeclaration(statement) && statement.name !== undefined) {
-      names.add(statement.name.text);
-      continue;
-    }
-    if (!ts.isVariableStatement(statement)) continue;
-    for (const declaration of statement.declarationList.declarations) {
-      if (ts.isIdentifier(declaration.name)) names.add(declaration.name.text);
-    }
-  }
-  return names;
-};
-
-const enclosingBody = (node: ts.Node): ts.Node | undefined => {
-  for (let parent = node.parent; parent !== undefined; parent = parent.parent) {
-    if (ts.isFunctionLike(parent)) return parent;
-  }
-  return undefined;
-};
-
-interface MintedRefusal {
+interface WitnessClaim {
   readonly file: string;
   readonly scope: string;
-  readonly refusal: string;
+  readonly says: string;
 }
 
-const boundByTheRead = (read: ts.CallExpression): string | undefined => {
-  for (let parent: ts.Node | undefined = read; parent !== undefined; parent = parent.parent) {
-    if (ts.isFunctionLike(parent)) return undefined;
-    if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) return parent.name.text;
-  }
-  return undefined;
-};
+const claimsNothingWasRead: readonly WitnessClaim[] = [
+  {
+    file: 'integration/ceremony.ts',
+    scope: 'refusedWithoutAProfilePrompt',
+    says: 'setup took the install profile from a flag or a record, so no prompt read it',
+  },
+  {
+    file: 'integration/consent-prompt.ts',
+    scope: 'answeredStep',
+    says: 'the terminal is too small for this step, so its prompt was never written',
+  },
+  {
+    file: 'integration/consent-prompt.ts',
+    scope: 'consentSteps',
+    says: 'the terms do not fit the screen, or there is no step to answer, so no prompt was written',
+  },
+  {
+    file: 'integration/consent-prompt.ts',
+    scope: 'askConsent',
+    says: 'stderr is not a terminal and no step was shown',
+  },
+  {
+    file: 'integration/consent-prompt.ts',
+    scope: 'refusedBeforeTheLine',
+    says: 'the prompt line does not fit, or its output is not a terminal, so it was never written',
+  },
+  {
+    file: 'integration/curated-connections.ts',
+    scope: 'missingKeySource',
+    says: 'the command named no place to read the private key from',
+  },
+  {
+    file: 'integration/curated-connections.ts',
+    scope: 'terminalKey',
+    says: 'the terminal gave no raw mode, so the key prompt was never written',
+  },
+  {
+    file: 'integration/curated-connections.ts',
+    scope: 'answersFor',
+    says: 'stdin is not a terminal, so the key name prompt was never written',
+  },
+  {
+    file: 'integration/login-passphrase.ts',
+    scope: 'refusedBeforeThePrompt',
+    says: 'no controlling terminal opened, so the confirmation prompt was never written',
+  },
+];
 
-const effectResults = new Set(['succeed', 'fail']);
-
-const returnedAsIs = (node: ts.Node): boolean => {
-  for (let child = node, parent = node.parent; parent !== undefined; parent = parent.parent) {
-    if (ts.isReturnStatement(parent)) return true;
-    if (ts.isParenthesizedExpression(parent) || ts.isYieldExpression(parent)) {
-      child = parent;
-      continue;
-    }
-    if (ts.isBinaryExpression(parent) && parent.right === child) {
-      child = parent;
-      continue;
-    }
-    if (ts.isCallExpression(parent)) {
-      const called = calledName(parent);
-      if (called === undefined || !effectResults.has(called)) return false;
-      child = parent;
-      continue;
-    }
-    return false;
-  }
-  return false;
-};
-
-const afterAReadInTheSameBody = (
-  node: ts.Node,
-  reads: readonly ts.CallExpression[],
-): readonly ts.CallExpression[] =>
-  reads.filter((read) => enclosingBody(read) === enclosingBody(node) && node.pos > read.pos);
-
-const stepAccepted = 'answered';
-
-const outcomeUnions = ['ConsentOutcome', 'ConsentRefusal', 'StepOutcome'];
-
-const consentOutcomes = (): ReadonlySet<string> => {
-  const path = join(sourceRoot, 'integration/consent-prompt.ts');
-  const source = ts.createSourceFile(
-    path,
-    readFileSync(path, 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-  );
-  const names = new Set<string>();
-  const visit = (node: ts.Node): void => {
-    if (
-      ts.isTypeAliasDeclaration(node) &&
-      outcomeUnions.includes(node.name.text) &&
-      ts.isUnionTypeNode(node.type)
-    ) {
-      for (const member of node.type.types) {
-        if (ts.isLiteralTypeNode(member) && ts.isStringLiteral(member.literal)) {
-          names.add(member.literal.text);
-        }
-      }
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-  return names;
-};
-
-const outcomeNames = consentOutcomes();
-
-const mintedWhereAnswersAreRead = (): readonly MintedRefusal[] =>
+const witnessClaims = (): readonly { readonly file: string; readonly scope: string }[] =>
   sourceFiles(sourceRoot).flatMap((path) => {
     const file = relative(sourceRoot, path).split('\\').join('/');
     const source = ts.createSourceFile(
@@ -542,89 +400,44 @@ const mintedWhereAnswersAreRead = (): readonly MintedRefusal[] =>
       ts.ScriptTarget.Latest,
       true,
     );
-    const declared = moduleNames(source);
-    const reading: ts.CallExpression[] = [];
-    const draining: ts.CallExpression[] = [];
-    const minted: ts.Node[] = [];
-    const refusalConstants = new Set<string>();
-    const refusingHelpers = new Set<string>();
-    const drainingScopes = new Set<string>();
-    const returned: ts.Identifier[] = [];
-    const outcomes: ts.StringLiteral[] = [];
+    const found: { readonly file: string; readonly scope: string }[] = [];
     const visit = (node: ts.Node): void => {
-      if (ts.isCallExpression(node)) {
-        const called = calledName(node);
-        if (called !== undefined && promptReadNames.has(called) && declared.has(called)) {
-          reading.push(node);
-        }
-        if (called !== undefined && drainedExits.has(called)) {
-          drainingScopes.add(enclosingScope(node));
-          draining.push(node);
-        }
-      }
-      if (
-        ts.isVariableDeclaration(node) &&
-        ts.isIdentifier(node.name) &&
-        node.initializer !== undefined &&
-        refusalLike(node.initializer)
-      ) {
-        refusalConstants.add(node.name.text);
-      }
-      if (refusalLike(node)) {
-        minted.push(node);
-        const scope = enclosingScope(node);
-        if (scope !== '<module>' && declared.has(scope)) refusingHelpers.add(scope);
-      }
-      if (ts.isReturnStatement(node) && node.expression !== undefined) {
-        const value = ts.isYieldExpression(node.expression)
-          ? (node.expression.expression ?? node.expression)
-          : node.expression;
-        if (ts.isIdentifier(value) && refusalConstants.has(value.text)) returned.push(value);
-        if (
-          ts.isStringLiteral(value) &&
-          outcomeNames.has(value.text) &&
-          value.text !== stepAccepted
-        ) {
-          outcomes.push(value);
-        }
+      if (ts.isCallExpression(node) && calledName(node) === nothingReadWitness) {
+        found.push({ file, scope: enclosingScope(node) });
       }
       ts.forEachChild(node, visit);
     };
     visit(source);
-    const forwarded = (node: ts.Node, reads: readonly ts.CallExpression[]): boolean =>
-      forwardsTheRead(
-        node,
-        new Set([...reads, ...draining].flatMap((read) => boundByTheRead(read) ?? [])),
-      );
-    const throughAHelper = minted
-      .map((node) => enclosingScope(node))
-      .filter((scope) => refusingHelpers.has(scope) && !drainingScopes.has(scope));
-    const helperCalls: ts.CallExpression[] = [];
-    const findCalls = (node: ts.Node): void => {
-      if (ts.isCallExpression(node)) {
-        const called = calledName(node);
-        if (called !== undefined && throughAHelper.includes(called) && returnedAsIs(node)) {
-          helperCalls.push(node);
-        }
-      }
-      ts.forEachChild(node, findCalls);
-    };
-    findCalls(source);
-    const built = helperModules.has(file) ? [] : [...minted, ...returned, ...helperCalls];
-    return [...new Set([...built, ...outcomes])]
-      .map((node) => ({ node, reads: afterAReadInTheSameBody(node, reading) }))
-      .filter(({ reads }) => reads.length > 0)
-      .filter(({ node }) => !reading.some((read) => insideArgumentsOf(node, read)))
-      .filter(({ node, reads }) => !forwarded(node, reads))
-      .map(({ node }) => ({
-        file,
-        scope: enclosingScope(node),
-        refusal: node.getText().replace(/\s+/gu, ' '),
-      }));
+    return found;
   });
 
-describe('every CLI prompt that refuses the answer it read takes the input still arriving first', () => {
-  it('builds no refusal of its own where it reads a terminal answer, so each one leaves through the drained refusal', () => {
-    expect(mintedWhereAnswersAreRead()).toEqual([]);
+const claimKey = (claim: { readonly file: string; readonly scope: string }): string =>
+  `${claim.file} ${claim.scope}`;
+
+describe('the witness that no prompt read the terminal is claimed only where this list says why', () => {
+  it('claims it in no scope the list leaves out, so a refusal after a read cannot borrow it', () => {
+    const listed = new Set(claimsNothingWasRead.map(claimKey));
+    const unlisted = [...new Set(witnessClaims().map(claimKey))].filter(
+      (claim) => !listed.has(claim),
+    );
+
+    expect(unlisted).toEqual([]);
+  });
+
+  it.each(claimsNothingWasRead)(
+    'still claims in $scope of $file that $says, so the list has no stale entry',
+    (claim) => {
+      expect(witnessClaims().map(claimKey)).toContain(claimKey(claim));
+    },
+  );
+
+  it('names only readers the sources still call, and no readline reader at all, so the reader list has no stale entry', () => {
+    const called = new Set(sites.map((site) => site.called));
+    const stale = [...answerReads].filter((name) => !called.has(name) && !readlineReads.has(name));
+
+    expect({ stale, readline: [...readlineReads].filter((name) => called.has(name)) }).toEqual({
+      stale: [],
+      readline: [],
+    });
   });
 });

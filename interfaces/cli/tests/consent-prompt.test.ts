@@ -3,11 +3,13 @@ import { WriteStream } from 'node:tty';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  askConsent,
+  askConsent as askedConsent,
   askProtectedLine,
+  consentOutcomeOf,
   consentRefusalText,
   oneScreen,
   phraseStep,
+  type ConsentOutcome,
   type ConsentScreens,
   type ConsentTerminal,
 } from '../src/integration/consent-prompt.js';
@@ -94,6 +96,11 @@ const terminalOf = (stdin: PromptedTerminal | StreamingTerminal): ConsentTermina
 
 const yesScreen = (shown: TermsText): ConsentScreens =>
   oneScreen([phraseStep({ shown, phrase: 'yes' })]);
+
+const askConsent = (
+  runtime: Parameters<typeof askedConsent>[0],
+  screensFor: Parameters<typeof askedConsent>[1],
+): Effect.Effect<ConsentOutcome> => Effect.map(askedConsent(runtime, screensFor), consentOutcomeOf);
 
 describe('askConsent on a terminal', () => {
   it('confirms the phrase typed after the terms and prompt appeared', async () => {

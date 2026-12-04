@@ -30,6 +30,7 @@ export interface ConsentSiteCase {
   readonly shortTerminal: Size;
   readonly echoTerminal: Size;
   readonly takesEveryAnswer?: true;
+  readonly saysTheAnswerWasCancelled?: true;
 }
 
 const decided = ['authority.decision.begin', 'authority.decision.accept'];
@@ -130,6 +131,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
   },
   {
     site: 'login-marker',
+    saysTheAnswerWasCancelled: true,
     row: 'A13',
     answers: [{ after: markerConfirmationPrompt, type: `${markerConfirmationPhrase}\r` }],
     consented: ['login.marker.confirmed'],
@@ -138,6 +140,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
   },
   {
     site: 'setup-route',
+    saysTheAnswerWasCancelled: true,
     row: 'A14',
     answers: [{ after: routeChoice, type: 'global\r' }],
     consented: ['setup.choice.taken'],
@@ -146,6 +149,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
   },
   {
     site: 'setup-recovery-codes',
+    saysTheAnswerWasCancelled: true,
     row: 'A14',
     answers: [{ after: recoveryChoice, type: 'decline\r' }],
     consented: ['setup.choice.taken'],
@@ -154,6 +158,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
   },
   {
     site: 'setup-unlock-strength',
+    saysTheAnswerWasCancelled: true,
     row: 'A14',
     answers: [
       { after: 'Unlock passphrase: ', type: `${weakUnlockPassphrase}\r`, hidden: true },
@@ -166,6 +171,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
   },
   {
     site: 'mcp-setup-attendance',
+    saysTheAnswerWasCancelled: true,
     row: 'A17',
     answers: [{ after: attendanceChoice, type: 'watched\r' }],
     consented: ['authority.control-change.create'],
@@ -174,6 +180,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
   },
   {
     site: 'coinbase-settlement',
+    saysTheAnswerWasCancelled: true,
     row: 'A15',
     answers: [{ after: settlementChoice, type: 'USDC\r' }],
     consented: ['connections.enrollment-request.create'],

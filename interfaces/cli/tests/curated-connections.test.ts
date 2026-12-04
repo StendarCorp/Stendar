@@ -23,6 +23,7 @@ import {
   type ConnectionsRuntime,
 } from '../src/integration/curated-connections.js';
 import {
+  cancelledSecretMessage,
   forbiddenSecretMessage,
   readCommandSecret,
   type SecretInputStream,
@@ -874,6 +875,7 @@ interface TerminalScript {
   readonly typed: readonly Buffer[];
   readonly typedAtPrompt?: ReadonlyMap<string, readonly Buffer[]>;
   readonly arrivingAtTheNextRead?: Buffer;
+  readonly arrivesAtPromptWrite?: number;
   readonly arrivingAfterLogin?: readonly Buffer[];
   readonly endsAtPrompt?: string;
 }
@@ -886,6 +888,8 @@ class Terminal extends Readable implements SecretInputStream {
 
   private readonly typedAtPrompt: ReadonlyMap<string, readonly Buffer[]>;
   private arrivingAtTheNextRead: Buffer | undefined;
+  private readonly arrivesAtPromptWrite: number;
+  private readonly promptWrites = new Map<string, number>();
   private arrivingAfterLogin: readonly Buffer[];
   private endsAtPrompt: string | undefined;
 
@@ -894,6 +898,7 @@ class Terminal extends Readable implements SecretInputStream {
     this.queue = [...script.typed];
     this.typedAtPrompt = script.typedAtPrompt ?? new Map();
     this.arrivingAtTheNextRead = script.arrivingAtTheNextRead;
+    this.arrivesAtPromptWrite = script.arrivesAtPromptWrite ?? 1;
     this.arrivingAfterLogin = script.arrivingAfterLogin ?? [];
     this.endsAtPrompt = script.endsAtPrompt;
   }
@@ -927,6 +932,8 @@ class Terminal extends Readable implements SecretInputStream {
     if (ends) this.endsAtPrompt = undefined;
     const typed = this.typedAtPrompt.get(text) ?? [];
     if (typed.length === 0 && !ends) return;
+    const writes = (this.promptWrites.get(text) ?? 0) + 1;
+    this.promptWrites.set(text, writes);
     onceTheCommandReads(this, () => {
       const copies = typed.map((chunk) => Buffer.from(chunk));
       this.released.push(...copies);
@@ -937,7 +944,7 @@ class Terminal extends Readable implements SecretInputStream {
       }
       this.queue.push(...copies);
       if (this.readableLength === 0) this._read();
-      this.arriveAtTheNextRead();
+      if (writes >= this.arrivesAtPromptWrite) this.arriveAtTheNextRead();
     });
   }
 
@@ -2379,8 +2386,7 @@ describe('stendar connections settlement answers at end of input', () => {
   );
 });
 
-const terminalModeSwitches = (terminal: Terminal): readonly string[] =>
-  terminal.events.filter((event) => event.startsWith('raw:'));
+const blankKeyNameAnswersDocumented = 3;
 
 describe('stendar connections terminal input cleanup', () => {
   const failing = (atConfirmation: string) =>
@@ -2486,22 +2492,38 @@ describe('stendar connections terminal input cleanup', () => {
     expect(await unreadAfterTheCommand(result.terminal)).toBe(nothingUnread);
   });
 
-  it('protects the terminal again to discard the typing still arriving before it refuses a blank key name', async () => {
+  it('takes the typing that arrives while it protects the terminal again before it refuses a blank key name, so a later read finds none of it', async () => {
     const result = await runOnTerminal({
       argv: ['connections', 'add', 'coinbase', '--settlement-asset', 'USD'],
       typed: [Buffer.from('passphrase\r')],
       typedAtPrompt: new Map([[keyNamePrompt, [Buffer.from('\r')]]]),
+      arrivingAtTheNextRead: Buffer.from('leftover-after-the-key-name\r'),
+      arrivesAtPromptWrite: blankKeyNameAnswersDocumented,
     });
 
     expect(result.exitCode).toBe(2);
     expect(result.stderr).toContain('A key name is required.');
-    expect(terminalModeSwitches(result.terminal)).toEqual([
-      'raw:true',
-      'raw:false',
-      'raw:true',
-      'raw:false',
-    ]);
+    expect(result.terminal.arrived).toEqual([{ text: 'leftover-after-the-key-name\r', raw: true }]);
     expect(await unreadAfterTheCommand(result.terminal)).toBe(nothingUnread);
+  });
+
+  it('takes the key lines that arrive while it protects the terminal again before it reports a cancelled private key, so a later read finds none of them', async () => {
+    const pem = syntheticPem();
+    const script = {
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName, '--settlement-asset', 'USD'],
+      typed: [Buffer.from('passphrase\r')],
+      typedAtPrompt: new Map([[keyPrompt, [Buffer.from('\u0003')]]]),
+      arrivingAtTheNextRead: Buffer.from(pem),
+    };
+    const tracking = trackSecretBuffers(pem.slice(40, 100));
+    const result = await runOnTerminal(script).finally(tracking.stop);
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain(cancelledSecretMessage);
+    expect(result.terminal.arrived).toEqual([{ text: pem, raw: true }]);
+    expect(tracking.holding()).toBe(0);
+    expect(await unreadAfterTheCommand(result.terminal)).toBe(nothingUnread);
+    expectNoKeyIn(result, pem);
   });
 
   it('takes and zeroes the key lines still arriving before it refuses a first line that is not the PEM BEGIN line, so a later read finds none of them', async () => {

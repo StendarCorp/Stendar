@@ -4,7 +4,9 @@ import { Effect } from 'effect';
 import {
   discardUnreadTerminalBytes,
   echoedAnswerAfterPrompt,
+  echoedRefusalWithNothingUnread,
   inRawTerminalMode,
+  nothingReadBeforeThePrompt,
   openControllingTerminal,
   processSecretInput,
   rawTerminalAvailable,
@@ -134,12 +136,19 @@ const commandSecret = readCommandSecret({
   readLimit: lineLimit,
 });
 
+const unreadableEchoedAnswer = echoedRefusalWithNothingUnread({
+  kind: 'unreadable',
+  nothingUnread: nothingReadBeforeThePrompt(),
+});
+
 const reads: Record<TerminalReader, () => Promise<unknown>> = {
   'raw-terminal-available': () =>
     Promise.resolve(rawTerminalAvailable(stream) ? 'available' : 'unavailable'),
   'unread-bytes-discarded': () =>
     Effect.runPromise(
-      inRawTerminalMode<unknown>(stream, 'unavailable', () => defectOnRejection(readThenDiscard)),
+      inRawTerminalMode<unknown>(stream, Effect.succeed('unavailable'), () =>
+        defectOnRejection(readThenDiscard),
+      ),
     ),
   'refusal-after-read': refusedAfterRead,
   'refusal-cancelled-while-draining': refusedAfterRead,
@@ -147,7 +156,9 @@ const reads: Record<TerminalReader, () => Promise<unknown>> = {
   'protected-prompt-answered': () => Effect.runPromise(protectedPromptAnswer),
   'command-secret-answered': () => Effect.runPromise(commandSecret),
   'typed-ahead-drain': () =>
-    Effect.runPromise(inRawTerminalMode<unknown>(stream, 'unavailable', (held) => held.drained())),
+    Effect.runPromise(
+      inRawTerminalMode<unknown>(stream, Effect.succeed('unavailable'), (held) => held.drained()),
+    ),
   'owned-chunk-abandoned': () => readOwnedChunk({ stream, signal: abandonedSoon() }),
   'owned-line-abandoned': () =>
     readOwnedProtectedLine({ stream, limit: lineLimit, signal: abandonedSoon() }),
@@ -156,10 +167,12 @@ const reads: Record<TerminalReader, () => Promise<unknown>> = {
     Effect.runPromise(rawLine({ milliseconds: abandonAfterMilliseconds })),
   'line-answered': () => Effect.runPromise(rawLine(undefined)),
   'echoed-answer': () =>
-    Effect.runPromise(inRawTerminalMode(stream, { kind: 'unreadable' }, () => echoedAnswer)),
+    Effect.runPromise(
+      inRawTerminalMode(stream, Effect.succeed(unreadableEchoedAnswer), () => echoedAnswer),
+    ),
   'typed-between-drain-and-prompt': () =>
     Effect.runPromise(
-      inRawTerminalMode(stream, { kind: 'unreadable' }, (held) =>
+      inRawTerminalMode(stream, Effect.succeed(unreadableEchoedAnswer), (held) =>
         Effect.andThen(
           Effect.andThen(
             held.drained(),

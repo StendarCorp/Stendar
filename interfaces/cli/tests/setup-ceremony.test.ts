@@ -232,6 +232,19 @@ class AnsweringTerminal extends Readable implements SecretInputStream {
   }
 }
 
+const unreadBytes = (chunk: unknown): Buffer =>
+  Buffer.isBuffer(chunk) ? chunk : Buffer.from(typeof chunk === 'string' ? chunk : '', 'utf8');
+
+const leftUnread = (terminal: Readable): string => {
+  const chunks: Buffer[] = [];
+  for (let chunk: unknown = terminal.read(); chunk !== null; chunk = terminal.read()) {
+    chunks.push(unreadBytes(chunk));
+  }
+  return Buffer.concat(chunks).toString('utf8');
+};
+
+const typedAfterAnAnswer = 'LEFTOVER-AFTER-THE-ANSWER';
+
 class StallingAnsweringTerminal extends AnsweringTerminal {
   override setRawMode(mode: boolean): this {
     super.setRawMode(mode);
@@ -848,6 +861,27 @@ describe('setup and login ceremonies', () => {
       }
     },
   );
+
+  it('takes the typing that follows a declined strength warning, so a later read finds none of it', async () => {
+    const paths = await layout();
+    const stdin = new AnsweringTerminal([
+      'global',
+      'decline',
+      'unlock-14-char',
+      'unlock-14-char',
+      `decline\r${typedAfterAnAnswer}`,
+    ]);
+    try {
+      const refused = await run(['setup'], { env: paths.env, stdin, stdinIsTTY: true });
+
+      expect(refused.code, refused.err).toBe(2);
+      expect(refused.err).toContain('The unlock passphrase was refused (short).');
+      expect(leftUnread(stdin)).toBe('');
+      expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
+    } finally {
+      await release(paths);
+    }
+  });
 
   it('refuses non-interactive setup before admission when the choices are missing', async () => {
     const paths = await layout();
@@ -3797,6 +3831,98 @@ describe("the agent's own computer profile", () => {
   const recorded = async (path: string): Promise<unknown> =>
     JSON.parse(await readFile(path, 'utf8')) as unknown;
 
+  const stateOverrideVariable = 'STENDAR_LOCAL_RUNTIME_STATE_DIR';
+  const stateOverrideRefusal = `${stateOverrideVariable} is set, so setup cannot record where this profile keeps its state. Unset it, then run stendar setup again.`;
+
+  it('takes the typing that follows the marker answer before it refuses the profile over a state directory override, so a later read finds none of it', async () => {
+    const paths = await agentHome();
+    try {
+      const stdin = new AnsweringTerminal([`yes\r${typedAfterAnAnswer}`]);
+      const refused = await run(['setup'], {
+        env: {
+          ...paths.env,
+          CURSOR_AGENT: '1',
+          [stateOverrideVariable]: join(paths.root, 'elsewhere'),
+        },
+        stdin,
+        stdinIsTTY: true,
+        stderrSize: bigTerminal,
+      });
+
+      expect(refused.code).toBe(2);
+      expect(refused.err).toContain(stateOverrideRefusal);
+      expect(leftUnread(stdin)).toBe('');
+      expect(existsSync(paths.record)).toBe(false);
+    } finally {
+      await rm(paths.root, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves the typing waiting at the terminal when no prompt read the profile and a state directory override refuses it, so a later read still finds it', async () => {
+    const paths = await agentHome();
+    try {
+      const stdin = new AnsweringTerminal([]);
+      stdin.push(Buffer.from(`${typedAfterAnAnswer}\r`));
+      const refused = await run(['setup', '--profile', 'agent-computer'], {
+        env: { ...paths.env, [stateOverrideVariable]: join(paths.root, 'elsewhere') },
+        stdin,
+        stdinIsTTY: true,
+        stderrSize: bigTerminal,
+      });
+
+      expect(refused.code).toBe(2);
+      expect(refused.err).toContain(stateOverrideRefusal);
+      expect(leftUnread(stdin)).toBe(`${typedAfterAnAnswer}\r`);
+      expect(existsSync(paths.record)).toBe(false);
+    } finally {
+      await rm(paths.root, { recursive: true, force: true });
+    }
+  });
+
+  it('takes the typing that follows a declined profile confirmation, so a later read finds none of it', async () => {
+    const paths = await agentHome();
+    try {
+      const stdin = new AnsweringTerminal([`no\r${typedAfterAnAnswer}`]);
+      const declined = await run(['setup', '--profile', 'agent-computer'], {
+        env: paths.env,
+        stdin,
+        stdinIsTTY: true,
+        stderrSize: bigTerminal,
+      });
+
+      expect(declined.code).toBe(2);
+      expect(declined.err).toContain('The install profile did not change.');
+      expect(leftUnread(stdin)).toBe('');
+      expect(existsSync(paths.record)).toBe(false);
+    } finally {
+      await rm(paths.root, { recursive: true, force: true });
+    }
+  });
+
+  it('takes the typing that follows a confirmed profile change before it refuses an unreadable state directory, so a later read finds none of it', async () => {
+    const paths = await agentHome();
+    try {
+      const state = join(paths.home, 'stendar', 'state');
+      await mkdir(join(paths.home, 'stendar'));
+      await symlink(state, state);
+      const stdin = new AnsweringTerminal([`yes\r${typedAfterAnAnswer}`]);
+
+      const refused = await run(['setup', '--profile', 'agent-computer'], {
+        env: paths.env,
+        stdin,
+        stdinIsTTY: true,
+        stderrSize: bigTerminal,
+      });
+
+      expect(refused.code).not.toBe(0);
+      expect(refused.err).toContain('The install profile did not change.');
+      expect(leftUnread(stdin)).toBe('');
+      expect(existsSync(paths.record)).toBe(false);
+    } finally {
+      await rm(paths.root, { recursive: true, force: true });
+    }
+  });
+
   it('asks whether an AI agent controls this computer when a marker is set, and keeps the same-user profile on Enter', async () => {
     const paths = await agentHome();
     try {
@@ -4519,6 +4645,70 @@ describe('setup custody and the unlock passphrase', () => {
     unlockFd(unlock),
     '--automation',
   ];
+
+  it('takes the typing that follows a login passphrase typed at the terminal and equal to the unlock passphrase, so a later read finds none of it', async () => {
+    const paths = await layout();
+    const stdin = new AnsweringTerminal([
+      unlockPassphrase,
+      `${unlockPassphrase}\r${typedAfterAnAnswer}`,
+    ]);
+    try {
+      const refused = await run(
+        [
+          'setup',
+          '--route',
+          'global',
+          '--recovery-codes',
+          'decline',
+          '--accept-login-passphrase',
+          '--accept-unlock-passphrase',
+          '--automation',
+          '--unlock-secret-fd',
+          unlockFd(),
+        ],
+        { env: paths.env, stdin, stdinIsTTY: true },
+      );
+
+      expect(refused.code, refused.err).toBe(2);
+      expect(refused.err).toContain('The unlock passphrase must differ from the login passphrase.');
+      expect(leftUnread(stdin)).toBe('');
+      expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
+    } finally {
+      await release(paths);
+    }
+  }, 180_000);
+
+  it('leaves the typing waiting at the terminal when the login passphrase equal to the unlock passphrase came from a descriptor, so a later read still finds it', async () => {
+    const paths = await layout();
+    const stdin = new AnsweringTerminal([]);
+    stdin.push(Buffer.from(`${typedAfterAnAnswer}\r`));
+    try {
+      const refused = await run(
+        [
+          'setup',
+          '--route',
+          'global',
+          '--recovery-codes',
+          'decline',
+          '--accept-login-passphrase',
+          '--accept-unlock-passphrase',
+          '--automation',
+          '--unlock-secret-fd',
+          unlockFd(),
+          '--secret-fd',
+          await descriptorFor(paths.root, 'equal.passphrase', unlockPassphrase),
+        ],
+        { env: paths.env, stdin, stdinIsTTY: true },
+      );
+
+      expect(refused.code, refused.err).toBe(2);
+      expect(refused.err).toContain('The unlock passphrase must differ from the login passphrase.');
+      expect(leftUnread(stdin)).toBe(`${typedAfterAnAnswer}\r`);
+      expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
+    } finally {
+      await release(paths);
+    }
+  }, 180_000);
 
   it('refuses an equal passphrase on a first setup before it starts a daemon, so a retry with the same passphrase is refused again and a new unlock passphrase enrolls', async () => {
     const paths = await layout();
