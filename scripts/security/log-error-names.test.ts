@@ -218,6 +218,33 @@ describe('the error names a daemon log line can carry follow the producers that 
       ],
       '  error.name = tag;',
     ],
+    [
+      'a compound assignment on an error a local holds',
+      ['export const named = (tag: string): Error => {', "  const error = new Error('x');"],
+      '  error.name += tag;',
+    ],
+    [
+      'a nullish assignment on an error a local holds',
+      ['export const named = (tag: string): Error => {', "  const error = new Error('x');"],
+      '  error.name ??= tag;',
+    ],
+    [
+      'a member write on a local that a cast initializes',
+      [
+        'export const named = (caught: unknown, tag: string): Error => {',
+        '  const error = caught as Error;',
+      ],
+      '  error.name = tag;',
+    ],
+    [
+      'a member write on a local that an untyped call returns',
+      [
+        'declare const made: () => Error;',
+        'export const named = (tag: string): Error => {',
+        '  const error = made();',
+      ],
+      '  error.name = tag;',
+    ],
   ])('refuses an error name that an expression builds in %s', (_name, lead, write) => {
     const { problems } = listedIn({
       'control/src/named.ts': [...lead, write, '  return error;', '};'].join('\n'),
@@ -255,6 +282,21 @@ describe('the error names a daemon log line can carry follow the producers that 
       problems: [],
       listed: matching.arrayContaining(['AssignedName']),
     });
+  });
+
+  it('refuses an error subclass whose only name is a static member, which names the class and not its errors', () => {
+    const { problems } = listedIn({
+      'control/src/static.ts': [
+        'export class Bee extends Error {',
+        "  static readonly tag = 'Bee';",
+        "  static override readonly name = 'Bee';",
+        '}',
+      ].join('\n'),
+    });
+
+    expect(problems).toEqual([
+      matching.stringContaining('control/src/static.ts:1 class Bee extends Error and sets no name'),
+    ]);
   });
 
   it('refuses an error subclass whose name a getter returns', () => {
