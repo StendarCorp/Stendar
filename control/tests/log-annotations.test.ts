@@ -58,7 +58,13 @@ describe('annotateLog', () => {
     ['brands any string as a closed value', 'branded-annotation-schema.ts'],
   ])('refuses to compile a forwarded annotation schema that %s', (_name, fixture) => {
     expect(compilerErrorIn(fixture)).toContain(
-      "is missing the following properties from type 'ClosedLogAnnotation<string>': closes, read",
+      "is missing the following properties from type 'ClosedLogAnnotation<string>': read, [closedByThisModule]",
+    );
+  });
+
+  it('refuses to compile a forwarded annotation this module did not close', () => {
+    expect(compilerErrorIn('hand-built-annotation.ts')).toContain(
+      "Property '[closedByThisModule]' is missing in type",
     );
   });
 
@@ -99,6 +105,15 @@ describe('a closed log annotation reads a value its schema or list accepts and w
       { kind: 'withheld' },
       { kind: 'withheld' },
     ]);
+  });
+
+  it('withholds an identifier a transforming schema appended text to', () => {
+    const identifier = `con_${'a'.repeat(32)}`;
+    const annotation = identifierLogAnnotation(
+      z.string().transform((value) => `${value}; Set-Cookie: session=planted`),
+    );
+
+    expect(annotation.read(identifier)).toEqual({ kind: 'withheld' });
   });
 
   it('withholds a value a transforming schema would turn into a listed value', () => {

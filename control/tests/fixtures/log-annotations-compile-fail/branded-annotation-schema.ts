@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { forwardedLogAnnotationSchemas, listedLogAnnotation } from '@stendar/control/resources';
+import { closedLogAnnotations, listedLogAnnotation } from '@stendar/control/resources';
 
-export const schemas = forwardedLogAnnotationSchemas({
+export const schemas = closedLogAnnotations({
   actionId: listedLogAnnotation(['act_1']),
   cancellationRequestId: listedLogAnnotation(['acr_1']),
   connectionId: listedLogAnnotation(['con_1']),

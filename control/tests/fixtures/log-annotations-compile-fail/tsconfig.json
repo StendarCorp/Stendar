@@ -11,6 +11,7 @@
     "unlisted-sweep.ts",
     "open-annotation-schema.ts",
     "branded-annotation-schema.ts",
+    "hand-built-annotation.ts",
     "held-error-annotation.ts",
     "recovery-error-annotation.ts"
   ]

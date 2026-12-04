@@ -59,8 +59,10 @@ export type ReadLogAnnotation<Value extends string> =
   | { readonly kind: 'forwarded'; readonly value: Value }
   | { readonly kind: 'withheld' };
 
+const closedByThisModule: unique symbol = Symbol('closedLogAnnotation');
+
 export interface ClosedLogAnnotation<Value extends string> {
-  readonly closes: 'listed values' | 'generated identifier';
+  readonly [closedByThisModule]: true;
   readonly read: (value: unknown) => ReadLogAnnotation<Value>;
 }
 
@@ -71,7 +73,7 @@ export const listedLogAnnotation = <const Value extends string>(
 ): ClosedLogAnnotation<Value> => {
   const listed = new Map<unknown, Value>(values.map((value) => [value, value]));
   return {
-    closes: 'listed values',
+    [closedByThisModule]: true,
     read: (candidate) => {
       const value = listed.get(candidate);
       return value === undefined ? withheld : { kind: 'forwarded', value };
@@ -82,18 +84,20 @@ export const listedLogAnnotation = <const Value extends string>(
 export const identifierLogAnnotation = <Value extends string>(
   schema: z.ZodType<Value>,
 ): ClosedLogAnnotation<Value> => ({
-  closes: 'generated identifier',
+  [closedByThisModule]: true,
   read: (candidate) => {
     if (typeof candidate !== 'string' || !FORWARDED_IDENTIFIER_PATTERN.test(candidate)) {
       return withheld;
     }
     const parsed = schema.safeParse(candidate);
-    return parsed.success ? { kind: 'forwarded', value: parsed.data } : withheld;
+    return parsed.success && parsed.data === candidate
+      ? { kind: 'forwarded', value: parsed.data }
+      : withheld;
   },
 });
 
-export const forwardedLogAnnotationSchemas = <
-  Schemas extends Readonly<Record<ForwardedLogAnnotation, ClosedLogAnnotation<string>>>,
+export const closedLogAnnotations = <
+  Annotations extends Readonly<Record<ForwardedLogAnnotation, ClosedLogAnnotation<string>>>,
 >(
-  schemas: Schemas,
-): Schemas => schemas;
+  annotations: Annotations,
+): Annotations => annotations;

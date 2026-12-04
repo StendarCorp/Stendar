@@ -7,7 +7,7 @@ import { annotateLog, type HeldLogAnnotations } from './log-annotations.js';
 export { defectOnRejection } from './rejection.js';
 export {
   annotateLog,
-  forwardedLogAnnotationSchemas,
+  closedLogAnnotations,
   identifierLogAnnotation,
   listedLogAnnotation,
   REGISTERED_SWEEPS,

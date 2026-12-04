@@ -143,7 +143,7 @@ import {
 } from '@stendar/control/lifecycle/assembly';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 import {
-  forwardedLogAnnotationSchemas,
+  closedLogAnnotations,
   identifierLogAnnotation,
   listedLogAnnotation,
   LOG_ERROR_TAGS,
@@ -1198,7 +1198,7 @@ export const createDaemonLogger = (input: {
   );
 };
 
-const FORWARDED_LOG_ANNOTATIONS = forwardedLogAnnotationSchemas({
+const FORWARDED_LOG_ANNOTATIONS = closedLogAnnotations({
   actionId: identifierLogAnnotation(ActionIdSchema),
   cancellationRequestId: identifierLogAnnotation(CancellationRequestIdSchema),
   connectionId: identifierLogAnnotation(ConnectionIdSchema),
