@@ -909,6 +909,47 @@ describe('integration: CLI test refusal texts through root lint', () => {
     expect(result.output).toContain('no-restricted-imports');
   });
 
+  it('bans every refusal text the CLI source exports, so a new one cannot become an expected value unseen', () => {
+    const sourceRoot = resolve(REPO_ROOT, 'interfaces/cli/src');
+    const sourceFiles = readdirSync(sourceRoot, { recursive: true, encoding: 'utf8' })
+      .filter((file) => file.endsWith('.ts'))
+      .map((file) => join(sourceRoot, file));
+    const refusalTexts = sourceFiles.flatMap((file) =>
+      ts
+        .createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest)
+        .statements.filter(ts.isVariableStatement)
+        .filter((statement) =>
+          (statement.modifiers ?? []).some(
+            (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword,
+          ),
+        )
+        .flatMap((statement) => [...statement.declarationList.declarations])
+        .flatMap((declaration) => {
+          if (!ts.isIdentifier(declaration.name)) return [];
+          const name = declaration.name.text;
+          const computed =
+            declaration.initializer !== undefined &&
+            (ts.isArrowFunction(declaration.initializer) ||
+              ts.isFunctionExpression(declaration.initializer));
+          return /(?:Refusals|RefusalText)$/u.test(name) || (name.endsWith('Message') && !computed)
+            ? [name]
+            : [];
+        }),
+    );
+    const bannedNames = (value: unknown): readonly string[] => {
+      if (Array.isArray(value)) return value.flatMap(bannedNames);
+      if (typeof value !== 'object' || value === null) return [];
+      const names = 'importNames' in value ? value.importNames : undefined;
+      if (Array.isArray(names) && names.includes('consentRefusalText')) {
+        return names.filter((name) => typeof name === 'string');
+      }
+      return Object.values(value).flatMap(bannedNames);
+    };
+    const banned: unknown = JSON.parse(readRepoFile('.oxlintrc.json'));
+
+    expect([...bannedNames(banned)].toSorted()).toEqual([...new Set(refusalTexts)].toSorted());
+  });
+
   it('accepts a CLI test that takes only the consent outcome type from the consent prompt', () => {
     const result = lintWorkspaceFixture({
       parent: 'interfaces/cli/tests',

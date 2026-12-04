@@ -49,21 +49,23 @@ const coverTest = (testId: string, hits: MutantHits): void => {
 
 export interface WatchedChildren {
   readonly nodeOption: string;
-  readonly credit: (testIds: readonly string[]) => void;
+  readonly credit: (testId: string | undefined) => void;
 }
 
 export const watchChildren = (activeMutant: string | undefined): WatchedChildren => {
   const coverageDirectory = mkdtempSync(join(tmpdir(), 'stendar-mutation-children-'));
   return {
     nodeOption: `--import=${childPreloadUrl({ coverageDirectory, activeMutant })}`,
-    credit: (testIds) => {
+    credit: (testId) => {
       try {
-        if (testIds.length === 0) return;
+        if (testId === undefined) return;
         for (const report of readdirSync(coverageDirectory)) {
-          const hits = Schema.decodeUnknownSync(reportSchema)(
-            readFileSync(join(coverageDirectory, report), 'utf8'),
+          coverTest(
+            testId,
+            Schema.decodeUnknownSync(reportSchema)(
+              readFileSync(join(coverageDirectory, report), 'utf8'),
+            ),
           );
-          for (const testId of testIds) coverTest(testId, hits);
         }
       } finally {
         rmSync(coverageDirectory, { recursive: true, force: true });

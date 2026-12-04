@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { relative } from 'node:path';
+import { relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Schema } from 'effect';
 import { createVitest } from 'vitest/node';
@@ -18,9 +18,15 @@ const reportSchema = Schema.fromJsonString(
 export const filesMissingFromDryRun = (input: {
   readonly sliceFiles: readonly string[];
   readonly report: string;
+  readonly reportRoot: string;
 }): readonly string[] => {
   const { testFiles } = Schema.decodeUnknownSync(reportSchema)(input.report);
-  return input.sliceFiles.filter((file) => (testFiles[file]?.tests.length ?? 0) === 0);
+  const reported = new Set(
+    Object.entries(testFiles)
+      .filter(([, { tests }]) => tests.length > 0)
+      .map(([file]) => resolve(input.reportRoot, file)),
+  );
+  return input.sliceFiles.filter((file) => !reported.has(file));
 };
 
 const sliceTestFiles = async (): Promise<readonly string[]> => {
@@ -31,9 +37,7 @@ const sliceTestFiles = async (): Promise<readonly string[]> => {
   });
   try {
     const specifications = await vitest.globTestSpecifications();
-    return [
-      ...new Set(specifications.map((specification) => relative(root, specification.moduleId))),
-    ];
+    return [...new Set(specifications.map((specification) => specification.moduleId))];
   } finally {
     await vitest.close();
   }
@@ -47,10 +51,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const missing = filesMissingFromDryRun({
     sliceFiles: await sliceTestFiles(),
     report: readFileSync(reportPath, 'utf8'),
+    reportRoot: root,
   });
   if (missing.length > 0) {
     process.stderr.write(
-      `::error::The mutation dry run reported no test from ${String(missing.length)} test files of the slice, so their tests killed no mutant. A failing test in the dry run ends it early. Run the slice tests with the mutation setup to find it:\n${missing.join('\n')}\n`,
+      `::error::The mutation dry run reported no test from ${String(missing.length)} test files of the slice, so their tests killed no mutant. A failing test in the dry run ends it early. Run the slice tests with the mutation setup to find it:\n${missing.map((file) => relative(root, file)).join('\n')}\n`,
     );
     process.exitCode = 1;
   }

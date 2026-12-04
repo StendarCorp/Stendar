@@ -31,7 +31,7 @@ afterEach(() => {
 const watched = (activeMutant: string | undefined) => {
   const children = watchChildren(activeMutant);
   onTestFinished(() => {
-    children.credit([]);
+    children.credit(undefined);
   });
   return children;
 };
@@ -56,7 +56,7 @@ describe('a child process of a mutation test run', () => {
     const children = watched('7');
 
     const activeMutant = runChild(children.nodeOption);
-    children.credit(['test-with-mutant']);
+    children.credit('test-with-mutant');
 
     expect(activeMutant).toBe('7');
     expect(mutantNamespace().mutantCoverage?.perTest['test-with-mutant']).toBeUndefined();
@@ -67,7 +67,7 @@ describe('a child process of a mutation test run', () => {
 
     runChild(children.nodeOption);
     runChild(children.nodeOption);
-    children.credit(['test-in-dry-run']);
+    children.credit('test-in-dry-run');
 
     expect(mutantNamespace().mutantCoverage?.perTest['test-in-dry-run']).toEqual({ 2: 4 });
   });
@@ -76,7 +76,7 @@ describe('a child process of a mutation test run', () => {
     const children = watched(undefined);
 
     runChild(children.nodeOption);
-    children.credit([]);
+    children.credit(undefined);
 
     expect(mutantNamespace().mutantCoverage).toBeUndefined();
   });

@@ -10,16 +10,27 @@ const report = JSON.stringify({
 });
 
 describe('the check that a mutation dry run reached every test file of its slice', () => {
-  it('names each slice test file the dry run reported no test from', () => {
+  it('names each slice test file the dry run reported no test from, matching report paths from the root the run used', () => {
     expect(
       filesMissingFromDryRun({
-        sliceFiles: ['tests/ran.test.ts', 'tests/emptied.test.ts', 'tests/dropped.test.ts'],
+        sliceFiles: [
+          '/repository/tests/ran.test.ts',
+          '/repository/tests/emptied.test.ts',
+          '/repository/tests/dropped.test.ts',
+        ],
         report,
+        reportRoot: '/repository',
       }),
-    ).toEqual(['tests/emptied.test.ts', 'tests/dropped.test.ts']);
+    ).toEqual(['/repository/tests/emptied.test.ts', '/repository/tests/dropped.test.ts']);
   });
 
   it('names no file when the dry run reported a test from each one', () => {
-    expect(filesMissingFromDryRun({ sliceFiles: ['tests/ran.test.ts'], report })).toEqual([]);
+    expect(
+      filesMissingFromDryRun({
+        sliceFiles: ['/repository/tests/ran.test.ts'],
+        report,
+        reportRoot: '/repository',
+      }),
+    ).toEqual([]);
   });
 });
