@@ -150,7 +150,7 @@ Every durable fact in product code and repository tooling has one authoritative 
 
 Make operations converge on the same end state after retries or partial prior runs. Respect financial retry boundaries in SECURITY. Build a rerunnable verification tool when it makes non-trivial work or its evidence reviewable. Run one-use checks directly when possible; keep necessary temporary scripts outside the repository and remove them after use. Commit a tool only when it remains useful for verification or CI.
 
-Until an install holds user data that a migration must keep, change released persistence definitions, migrations, and operation contracts in place. Do not add a copied table or a new contract version for such a change. Development installs restart from a fresh state directory.
+Released persistence definitions are frozen, so an install keeps its data from one build to the next. Change the schema by appending a migration unit to the end of `PRODUCTION_PERSISTENCE_DEFINITIONS`. The unit is an `ALTER TABLE` statement, or a table rebuild that creates the new table, copies the rows, drops the old table and renames the new one. In the same change, append the unit's row to `FROZEN_MIGRATION_UNITS` in the released migration sequence fixture. Never edit, remove or reorder a released unit or an existing row of that list. Until an install holds user data that an operation contract must keep, change operation contracts in place and do not add a new contract version for such a change.
 
 ### React integration
 

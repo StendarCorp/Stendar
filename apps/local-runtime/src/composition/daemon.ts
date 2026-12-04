@@ -460,8 +460,20 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...PAIRED_PHONE_CHALLENGE_PERSISTENCE_DEFINITIONS,
 ];
 
+type PersistenceDefinition =
+  | { readonly factId: string; readonly createStatement: string }
+  | { readonly factId: string; readonly statements: readonly [string, ...string[]] };
+
+const migrationPayload = (definition: PersistenceDefinition) =>
+  'createStatement' in definition
+    ? { createStatement: definition.createStatement, factId: definition.factId }
+    : { factId: definition.factId, statements: definition.statements };
+
+const migrationStatements = (definition: PersistenceDefinition): readonly string[] =>
+  'createStatement' in definition ? [definition.createStatement] : definition.statements;
+
 export const productionMigrationDefinitions = (
-  definitions: readonly { readonly factId: string; readonly createStatement: string }[],
+  definitions: readonly PersistenceDefinition[],
   resource: SqliteProductDatabaseResource,
 ): ReturnType<Parameters<typeof activateLifecycle>[0]['migrationDefinitions']> =>
   definitions.map(
@@ -470,14 +482,14 @@ export const productionMigrationDefinitions = (
       id: `production-composition-${String(index + 1)}`,
       compatibilityClass: 'backward_compatible',
       semantics: 'production-composition-v1',
-      definition: {
-        createStatement: definition.createStatement,
-        factId: definition.factId,
-      },
+      definition: migrationPayload(definition),
       apply: (context) =>
         Effect.try({
           try: () => {
-            resource.writeTransaction(context).execute(definition.createStatement);
+            const access = resource.writeTransaction(context);
+            for (const statement of migrationStatements(definition)) {
+              access.execute(statement);
+            }
           },
           catch: (cause) => new StorageTransactionError({ kind: 'operation-failed', cause }),
         }),

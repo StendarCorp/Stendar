@@ -151,6 +151,9 @@ export interface SqliteProductDatabaseResource {
   readonly read: <A, E, R>(
     operation: (context: TransactionContext) => Effect.Effect<A, E, R>,
   ) => Effect.Effect<A, E | StorageTransactionError, R>;
+  readonly migrationWrite: <A, E, R>(
+    operation: (context: TransactionContext) => Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | StorageTransactionError, R>;
   readonly readTransaction: (context: TransactionContext) => SqliteReadAccess;
   readonly writeTransaction: (context: TransactionContext) => SqliteWriteAccess;
 }
@@ -467,6 +470,39 @@ const makeResource = (
     },
     write: (operation) => withConnection(runTransaction('write', operation)),
     read: (operation) => withConnection(runTransaction('read', operation)),
+    migrationWrite: (operation) =>
+      withConnection(
+        Effect.acquireUseRelease(
+          storageFailure(() => {
+            database.pragma('foreign_keys = OFF');
+          }, transactionError),
+          () =>
+            runTransaction('write', (context) =>
+              Effect.flatMap(operation(context), (value) =>
+                Effect.flatMap(
+                  storageFailure(() => database.pragma('foreign_key_check'), transactionError),
+                  (violations) =>
+                    Array.isArray(violations) && violations.length > 0
+                      ? Effect.fail(
+                          new StorageTransactionError({
+                            kind: 'operation-failed',
+                            cause: new Error(
+                              `the migration leaves ${String(violations.length)} rows that reference a missing row`,
+                            ),
+                          }),
+                        )
+                      : Effect.succeed(value),
+                ),
+              ),
+            ),
+          () =>
+            Effect.sync(() => {
+              if (database.open) {
+                database.pragma('foreign_keys = ON');
+              }
+            }),
+        ),
+      ),
   };
 };
 

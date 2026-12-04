@@ -1327,3 +1327,95 @@ describe('SQLite product database resource', () => {
     }
   });
 });
+
+const referencedFixture = (resource: SqliteProductDatabaseResource) =>
+  resource.write((context) =>
+    Effect.sync(() => {
+      const access = resource.writeTransaction(context);
+      access.execute('CREATE TABLE fixture_parents (id TEXT PRIMARY KEY)');
+      access.execute(
+        'CREATE TABLE fixture_children (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES fixture_parents (id))',
+      );
+      access.execute("INSERT INTO fixture_parents (id) VALUES ('parent')");
+      access.execute("INSERT INTO fixture_children (id, parent_id) VALUES ('child', 'parent')");
+    }),
+  );
+
+const rebuildParents = (resource: SqliteProductDatabaseResource, keptRows: string) =>
+  resource.migrationWrite((context) =>
+    Effect.sync(() => {
+      const access = resource.writeTransaction(context);
+      access.execute(
+        'CREATE TABLE fixture_parents_rebuilt (id TEXT PRIMARY KEY CHECK (length(id) > 0))',
+      );
+      access.execute(
+        `INSERT INTO fixture_parents_rebuilt (id) SELECT id FROM fixture_parents WHERE ${keptRows}`,
+      );
+      access.execute('DROP TABLE fixture_parents');
+      access.execute('ALTER TABLE fixture_parents_rebuilt RENAME TO fixture_parents');
+    }),
+  );
+
+const parentIds = (resource: SqliteProductDatabaseResource) =>
+  resource.read((context) =>
+    Effect.sync(() =>
+      resource.readTransaction(context).queryRows('SELECT id FROM fixture_parents ORDER BY id'),
+    ),
+  );
+
+describe('SQLite product database migration write', () => {
+  it('rebuilds a table that another table references and keeps foreign keys enforced for later writes', async () => {
+    const databasePath = createDatabasePath();
+    const outcome = await withResource(databasePath, (resource) =>
+      Effect.flatMap(referencedFixture(resource), () =>
+        Effect.flatMap(rebuildParents(resource, '1 = 1'), () =>
+          Effect.flatMap(
+            Effect.result(
+              resource.write((context) =>
+                Effect.sync(() => {
+                  resource
+                    .writeTransaction(context)
+                    .execute(
+                      "INSERT INTO fixture_children (id, parent_id) VALUES ('orphan', 'missing-parent')",
+                    );
+                }),
+              ),
+            ),
+            (orphanWrite) =>
+              Effect.map(parentIds(resource), (parents) => ({ orphanWrite, parents })),
+          ),
+        ),
+      ),
+    );
+
+    expect(outcome.parents).toStrictEqual([{ id: 'parent' }]);
+    expect(outcome.orphanWrite._tag).toBe('Failure');
+    if (outcome.orphanWrite._tag === 'Failure') {
+      expect(outcome.orphanWrite.failure).toMatchObject({
+        kind: 'operation-failed',
+        cause: { code: 'SQLITE_CONSTRAINT_FOREIGNKEY' },
+      });
+    }
+  });
+
+  it('rolls back a migration write that leaves a reference to a missing row and reports a typed failure', async () => {
+    const databasePath = createDatabasePath();
+    const outcome = await withResource(databasePath, (resource) =>
+      Effect.flatMap(referencedFixture(resource), () =>
+        Effect.flatMap(Effect.result(rebuildParents(resource, "id <> 'parent'")), (rebuild) =>
+          Effect.map(parentIds(resource), (parents) => ({ rebuild, parents })),
+        ),
+      ),
+    );
+
+    expect(outcome.rebuild._tag).toBe('Failure');
+    if (outcome.rebuild._tag === 'Failure') {
+      expect(outcome.rebuild.failure).toBeInstanceOf(StorageTransactionError);
+      expect(outcome.rebuild.failure).toMatchObject({
+        kind: 'operation-failed',
+        cause: { message: 'the migration leaves 1 rows that reference a missing row' },
+      });
+    }
+    expect(outcome.parents).toStrictEqual([{ id: 'parent' }]);
+  });
+});
