@@ -954,19 +954,19 @@ const retryRouting = <Proposal extends ControlChangeProposalV2>(
   if (loaded === null) return { kind: 'unknown' };
   const current = expireIfDue(context, input, loaded);
   const request = toRequest(context, input.access, current);
-  const manager =
+  const routingHumanId =
     input.principal.kind === 'human-session' &&
     holdsApprovalRoutingGrant(context, input.access, humanId(input.principal.humanId))
       ? humanId(input.principal.humanId)
       : null;
-  if (manager === null && !canRead(input.principal, current, request.assignment))
+  if (routingHumanId === null && !canRead(input.principal, current, request.assignment))
     return { kind: 'unknown' };
   if (current.state === 'accepted' || current.state === 'rejected') {
     return { kind: 'already_decided', request };
   }
   if (current.state === 'approval_expired') return { kind: 'approval_expired', request };
   if (current.state === 'requester_withdrawn') return { kind: 'requester_withdrawn', request };
-  if (manager === null) return { kind: 'forbidden' };
+  if (routingHumanId === null) return { kind: 'forbidden' };
   if (controlChangeAssignmentExists(context, input.access, current.id)) {
     return {
       kind: 'assignment-exists',
@@ -1012,7 +1012,7 @@ const retryRouting = <Proposal extends ControlChangeProposalV2>(
     assignedAt: input.time.recordedAt,
     status: 'active',
   });
-  audit(context, input, updated, 'authority.control-change.assign', manager);
+  audit(context, input, updated, 'authority.control-change.assign', routingHumanId);
   return { kind: 'assigned', request: toRequest(context, input.access, updated) };
 };
 

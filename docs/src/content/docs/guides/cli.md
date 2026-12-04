@@ -195,7 +195,7 @@ stendar audit verify
 stendar audit export
 ```
 
-`stendar audit read` reads one page of audit records. A control-change record's `actorId` names the human or agent that created, routed, withdrew or decided the request, and is `null` when the request expired. `--limit` accepts 1 to 50 and defaults to 50. Any other limit exits `2` before the command connects. Pass the page's `nextCursor` as `--cursor` to read the next page. A cursor works only for the caller that received it and expires after ten minutes.
+`stendar audit read` reads one page of audit records. A control-change record's `actorId` names the human, agent or automation that created, routed, withdrew or decided the request, and is `null` when the request expired. `--limit` accepts 1 to 50 and defaults to 50. Any other limit exits `2` before the command connects. Pass the page's `nextCursor` as `--cursor` to read the next page. A cursor works only for the caller that received it and expires after ten minutes.
 
 The export command writes a derived JSONL file and a signed evidence manifest. The local audit chain remains authoritative.
 

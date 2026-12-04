@@ -171,8 +171,8 @@
               {
                 "group": [
                   "@stendar/control/authority/capability-controls",
-                  "**/authority/capability-controls/index.js",
-                  "**/authority/capability-controls/index"
+                  "**/capability-controls/index.js",
+                  "**/capability-controls/index"
                 ],
                 "importNames": ["LIVE_EXECUTION_DISCLOSURE", "WEAK_RECOVERY_DISCLOSURE"],
                 "message": "Show the notices that the runtime's decision prompt lists for a capability controls request, or build them with capabilityControlsDecisionNotes from the current controls. A notice list built any other way can differ from the notices the runtime records for the decision."
@@ -203,6 +203,11 @@
                 "group": ["**/planning-v2.js", "**/planning-v2"],
                 "importNames": ["planExchangeV2"],
                 "message": "Plan an exchange through the exchange.plan operation, which refuses live limit orders while they are paused."
+              },
+              {
+                "group": ["**/capability-controls/index.js", "**/capability-controls/index"],
+                "importNames": ["LIVE_EXECUTION_DISCLOSURE", "WEAK_RECOVERY_DISCLOSURE"],
+                "message": "Build the notices for a capability controls request with capabilityControlsDecisionNotes. A notice list built any other way can differ from the notices the runtime records for the decision."
               }
             ]
           }
