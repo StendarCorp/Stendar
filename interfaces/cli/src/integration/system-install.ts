@@ -498,16 +498,17 @@ const systemDaemonScope = (runtime: IntegrationRuntime, host: SystemHost): Daemo
   host: hostFactsOf(runtime),
 });
 
-const stopServiceAccountDaemon = `List the processes of the ${SYSTEM_INSTALLATION.serviceAccount} account with pgrep -a -u ${SYSTEM_INSTALLATION.serviceAccount}, stop any stendar daemon among them with sudo kill and its process ID`;
+const findServiceAccountDaemon = `the processes of the ${SYSTEM_INSTALLATION.serviceAccount} account with pgrep -a -u ${SYSTEM_INSTALLATION.serviceAccount}, stop any stendar daemon among them with sudo kill and its process ID`;
+
+const stopServiceAccountDaemon = `List ${findServiceAccountDaemon}`;
 
 const serviceAccountAdvice: OccupantAdvice = {
-  daemon: 'The daemon that sudo stendar setup --system started',
-  stopDaemon: (pid) => `Let that setup finish, or stop the process with sudo kill ${String(pid)}`,
-  starter: 'A sudo stendar setup --system',
-  afterStart: 'Let that setup finish',
+  daemon: 'A leftover stendar daemon',
+  stopDaemon: (pid) => `Stop the process with sudo kill ${String(pid)}`,
+  starter: `A ${sudoStendarCommand} that has not exited`,
+  afterStart: 'Wait for that command to exit',
   stopAny: stopServiceAccountDaemon,
-  stopSocket:
-    'Stop the service with sudo stendar daemon stop, let any sudo stendar setup --system finish',
+  stopSocket: `Stop the service with sudo stendar daemon stop, list ${findServiceAccountDaemon}`,
 };
 
 const occupiedRefusal = (

@@ -452,34 +452,36 @@ describe('stendar install --system', () => {
   });
 });
 
-const setupDaemonPid = 4321;
-const setupDaemonTicks = '100';
+const leftoverDaemonPid = 4321;
+const leftoverDaemonTicks = '100';
 
-const setupDaemonHolds = {
-  'the setup daemon runs': {
+const leftoverHolds = {
+  'a daemon that an earlier setup left running still runs': {
     hold: async (state: string) => {
       writeFileSync(
         path.join(state, 'daemon-process.json'),
         `${JSON.stringify({
           version: 'daemon-process.v1',
           boot: { kind: 'unknown' },
-          pid: setupDaemonPid,
-          startTimeTicks: setupDaemonTicks,
+          pid: leftoverDaemonPid,
+          startTimeTicks: leftoverDaemonTicks,
           startedAt: '2026-11-15T06:00:00.000Z',
           end: { kind: 'started' },
         })}\n`,
       );
       return async () => undefined;
     },
-    refusal: { reason: 'daemon-running', pid: setupDaemonPid },
+    refusal: { reason: 'daemon-running', pid: leftoverDaemonPid },
+    advice: `Stop the process with sudo kill ${String(leftoverDaemonPid)}`,
   },
-  'a setup holds the daemon start lock': {
+  'a command that has not exited holds the daemon start lock': {
     hold: (state: string) => acquireComposedDaemonStartLock(state),
     refusal: { reason: 'daemon-starting' },
+    advice: 'Wait for that command to exit',
   },
 } as const;
 
-describe('stendar install --system and uninstall --system while the service or its setup daemon uses the release', () => {
+describe('stendar install --system and uninstall --system while the service or a leftover daemon uses the release', () => {
   it('refuses to install while the service runs, says to stop it first, and changes nothing', async () => {
     const system = fakeSystem();
     const base = path.dirname(system.paths.programDirectory);
@@ -500,34 +502,39 @@ describe('stendar install --system and uninstall --system while the service or i
 
   it.each(
     (['install', 'uninstall'] as const).flatMap((command) =>
-      Object.entries(setupDaemonHolds).map(([holds, held]) => [command, holds, held] as const),
+      Object.entries(leftoverHolds).map(([holds, held]) => [command, holds, held] as const),
     ),
-  )('refuses %s --system while %s and changes nothing', async (command, _holds, held) => {
-    const system = fakeSystem();
-    const base = path.dirname(system.paths.programDirectory);
-    await run(['install', '--system'], { system, release: unpackedRelease(base, 1) });
-    system.installed = true;
-    rmSync(path.join(system.paths.launcherDirectory, 'stendar'));
-    const releaseHold = await held.hold(system.paths.stateDirectory);
-    try {
-      const before = treeSnapshot(base);
+  )(
+    'refuses %s --system while %s, says how to clear it, and changes nothing',
+    async (command, _holds, held) => {
+      const system = fakeSystem();
+      const base = path.dirname(system.paths.programDirectory);
+      await run(['install', '--system'], { system, release: unpackedRelease(base, 1) });
+      system.installed = true;
+      rmSync(path.join(system.paths.launcherDirectory, 'stendar'));
+      const releaseHold = await held.hold(system.paths.stateDirectory);
+      try {
+        const before = treeSnapshot(base);
 
-      const refused = await run([command, '--system'], {
-        system,
-        release: unpackedRelease(base, 1),
-        processStartTime: (pid) => (pid === setupDaemonPid ? setupDaemonTicks : undefined),
-      });
+        const refused = await run([command, '--system'], {
+          system,
+          release: unpackedRelease(base, 1),
+          processStartTime: (pid) => (pid === leftoverDaemonPid ? leftoverDaemonTicks : undefined),
+        });
 
-      expect(refused.result).toEqual({
-        kind: `system-${command}-refused`,
-        ...held.refusal,
-      });
-      expect(refused.stderr).toContain(`run sudo stendar ${command} --system again`);
-      expect(treeSnapshot(base)).toEqual(before);
-    } finally {
-      await releaseHold();
-    }
-  });
+        expect(refused.result).toEqual({
+          kind: `system-${command}-refused`,
+          ...held.refusal,
+        });
+        expect(refused.stderr).toContain(
+          `${held.advice}, then run sudo stendar ${command} --system again`,
+        );
+        expect(treeSnapshot(base)).toEqual(before);
+      } finally {
+        await releaseHold();
+      }
+    },
+  );
 
   it.each(['install', 'uninstall'] as const)(
     'refuses %s --system, names the daemon start lock and changes nothing, when that lock cannot be read',

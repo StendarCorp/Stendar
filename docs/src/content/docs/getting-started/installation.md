@@ -87,7 +87,7 @@ On a computer that runs the service, `stendar install` without `--system` refuse
 
 - With `service-running` while the service runs. Stop it with `sudo stendar daemon stop` first.
 - With `kept-data-unknown`, `older-version` or `upgrade-unavailable`, as `stendar install` does, when another build set up the kept state in `/var/lib/stendar`, as `/etc/stendar/setup-release.json` records, or when that record is missing, unreadable, or names another state directory. With no database in `/var/lib/stendar`, it still refuses when that record names another build or cannot be read. [Move to a new build](/guides/headless-server/#move-to-a-new-build) moves the old data aside.
-- With the daemon refusals that [Uninstall](#uninstall) lists, while the daemon that `sudo stendar setup --system` starts still runs or starts, or when it cannot take the daemon start lock in `/var/lib/stendar`. `sudo stendar uninstall --system` refuses in the same cases. To find that daemon, list the processes of the `stendar` account with `pgrep -a -u stendar`.
+- With the daemon refusals that [Uninstall](#uninstall) lists, while a daemon an earlier `sudo stendar setup --system` left running still uses `/var/lib/stendar`, while a command that has not exited is starting one, or when it cannot take the daemon start lock in `/var/lib/stendar`. `sudo stendar uninstall --system` refuses in the same cases. To find that daemon, list the processes of the `stendar` account with `pgrep -a -u stendar`.
 
 ## An AI agent's own computer
 
