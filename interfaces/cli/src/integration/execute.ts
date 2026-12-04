@@ -163,6 +163,7 @@ export interface IntegrationRuntime {
   readonly expectedPhonePage?: ExpectedPhonePage;
   readonly fetchPageFile?: PageFileFetch;
   readonly spawnSetupDaemon?: SpawnDaemon;
+  readonly setupDaemonExitWaitMs?: number;
   readonly setupUnlockPassphrase?: () => Buffer;
   readonly systemHost?: SystemHost;
   readonly ceremony?: (

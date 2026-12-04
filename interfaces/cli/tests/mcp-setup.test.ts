@@ -757,7 +757,7 @@ describe('stendar mcp setup credential file', () => {
     },
   );
 
-  it('issues nothing, names the setup lock and leaves no staged lock file when the lock cannot be taken', async () => {
+  it('issues nothing, names the setup lock and the entry at its path, and leaves no staged lock file when a directory is there', async () => {
     mkdirSync(join(configDirectory, 'agent-credentials'), { mode: 0o700 });
     const lock = join(configDirectory, 'agent-credentials', '.codex.credential.lock');
     mkdirSync(lock);
@@ -765,8 +765,8 @@ describe('stendar mcp setup credential file', () => {
     const { exitCode, result, stderr, daemon } = await setUp(commandFor('codex'));
 
     expect(exitCode).toBe(3);
-    expect(result).toMatchObject({ kind: 'command-failed', code: 'MCP_SETUP_LOCK_UNAVAILABLE' });
-    expect(stderr).toContain(lock);
+    expect(result).toMatchObject({ kind: 'command-failed', code: 'MCP_SETUP_LOCK_UNREADABLE' });
+    expect(stderr).toContain(`${lock} is a directory, not a regular file`);
     expect(stderr).toContain('No credential was issued.');
     expect(daemon.invoked).toEqual([]);
     expect(readdirSync(join(configDirectory, 'agent-credentials'))).toEqual([

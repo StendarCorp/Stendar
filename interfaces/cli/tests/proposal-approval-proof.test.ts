@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { compileErrors } from './type-probe.js';
+import { codesOf, diagnosticCodes } from './diagnostic-codes.js';
+import { compileDiagnostics } from './type-probe.js';
 
-const errors = compileErrors(
+const errors = compileDiagnostics(
   `
 import { submitProposalDecision } from './curated-proposals.js';
 import type { AcceptanceProof, ApprovalProof } from './terms-confirmation.js';
@@ -34,14 +35,14 @@ describe('proposal approval proof', () => {
   });
 
   it('refuses to compile an approval that carries no proof', () => {
-    expect(errors.withoutProof.join('\n')).toContain("Property 'proof' is missing");
+    expect(codesOf(errors.withoutProof)).toStrictEqual([diagnosticCodes.argumentNotAssignable]);
   });
 
   it('refuses to compile a proof built outside the consent helper', () => {
-    expect(errors.forgedProof.join('\n')).toContain('#decision');
+    expect(codesOf(errors.forgedProof)).toStrictEqual([diagnosticCodes.missingPrivateProperty]);
   });
 
   it('refuses to compile an approval that carries the proof of an accepted request', () => {
-    expect(errors.requestProof.join('\n')).toContain('"request"');
+    expect(codesOf(errors.requestProof)).toStrictEqual([diagnosticCodes.typeNotAssignable]);
   });
 });
