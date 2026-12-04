@@ -95,6 +95,7 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
       'pull-request-model: Check each formal model changed with the code it describes',
     );
     expect(names).not.toContain('pull-request-static: Lint workspace');
+    expect(names).not.toContain('pull-request-static: Check the generated daemon log error names');
     expect(names).not.toContain('secret-scan: Scan git history');
   });
 

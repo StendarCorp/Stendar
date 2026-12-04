@@ -1109,6 +1109,9 @@ describe('change verification typechecks the merge of the base and the head', ()
       advisedCommandsRunner: advisedCommandsRunner({
         onRun: ({ cwd }) => observe('advised-commands', cwd),
       }),
+      logErrorNamesRunner: logErrorNamesRunner({
+        onRun: ({ cwd }) => observe('log-error-names', cwd),
+      }),
       staticChecksRunner: staticChecks,
       runner: ({ cwd }: { cwd: string }) => {
         observe('full-verifier', cwd);
@@ -1124,6 +1127,7 @@ describe('change verification typechecks the merge of the base and the head', ()
       'typecheck',
       'type-aware-lint',
       'advised-commands',
+      'log-error-names',
       'static-checks',
       'full-verifier',
     ]);
@@ -1552,6 +1556,11 @@ describe('change verification checks formatting and lint on the merged tree', ()
           order.push('advised-commands');
         },
       }),
+      logErrorNamesRunner: logErrorNamesRunner({
+        onRun: () => {
+          order.push('log-error-names');
+        },
+      }),
       staticChecksRunner: staticChecksRunner({
         onRun: () => {
           order.push('static-checks');
@@ -1569,6 +1578,7 @@ describe('change verification checks formatting and lint on the merged tree', ()
       'typecheck',
       'type-aware-lint',
       'advised-commands',
+      'log-error-names',
       'static-checks',
       'full-verifier',
     ]);
@@ -1579,6 +1589,7 @@ describe('change verification checks formatting and lint on the merged tree', ()
       typecheck: join(evidenceDirectory, 'typecheck.log'),
       typeAwareLint: join(evidenceDirectory, 'type-aware-lint.log'),
       advisedCommands: join(evidenceDirectory, 'advised-commands.log'),
+      logErrorNames: join(evidenceDirectory, 'log-error-names.log'),
       staticChecks: join(evidenceDirectory, 'static-checks.log'),
     });
   });
