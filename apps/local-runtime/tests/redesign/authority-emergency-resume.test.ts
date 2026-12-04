@@ -1029,6 +1029,48 @@ describe('authority emergency resume', () => {
     });
   });
 
+  it('returns resumed for a resume key repeated after a later stop that another key already lifted, leaving the scope resumed and writing nothing', async () => {
+    await withDatabase(async (harness) => {
+      const stopGrant = await acceptEmergencyAuthority(harness, 'idem-stop', 'stop', globalScope);
+      await acceptEmergencyAuthority(harness, 'idem-resume', 'resume', globalScope);
+      const stopAgain = (idempotencyKey: string) =>
+        stop(harness, {
+          actor: human,
+          scope: connectorA,
+          authority: { kind: 'emergency_grant', grantId: stopGrant.id },
+          idempotencyKey,
+        });
+      await stopAgain('idem-stop-a1');
+      const first = await resume(harness, {
+        principal: human,
+        scope: connectorA,
+        idempotencyKey: 'idem-resume-a',
+      });
+      expect(first.kind).toBe('resumed');
+      await stopAgain('idem-stop-a2');
+      expect(
+        (
+          await resume(harness, {
+            principal: human,
+            scope: connectorA,
+            idempotencyKey: 'idem-resume-b',
+          })
+        ).kind,
+      ).toBe('resumed');
+      const before = await tableContents(harness);
+
+      expect(
+        await resume(harness, {
+          principal: human,
+          scope: connectorA,
+          idempotencyKey: 'idem-resume-a',
+        }),
+      ).toStrictEqual(first);
+      expect(await tableContents(harness)).toStrictEqual(before);
+      expect(await activeRestrictions(harness)).toStrictEqual([]);
+    });
+  });
+
   it('returns not_stopped for a scope that was never stopped, for a scope already resumed, and for a global scope while only a connector is stopped, writing nothing', async () => {
     await withDatabase(async (harness) => {
       const stopGrant = await acceptEmergencyAuthority(harness, 'idem-stop', 'stop', globalScope);

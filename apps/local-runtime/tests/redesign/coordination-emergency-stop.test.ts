@@ -1073,7 +1073,7 @@ interface ReplayModel {
   readonly events: Map<string, ReplayChange[]>;
   readonly lastResume: Map<string, number>;
   readonly stopKeys: Map<string, string>;
-  readonly resumeKeys: Map<string, { readonly scope: string; readonly position: number }>;
+  readonly resumeKeys: Map<string, string>;
 }
 
 const emptyReplayModel = (): ReplayModel => ({
@@ -1086,11 +1086,10 @@ const emptyReplayModel = (): ReplayModel => ({
 const modelStopped = (model: ReplayModel, scope: string): boolean =>
   model.events.get(scope)?.at(-1) === 'stop';
 
-const modelRecord = (model: ReplayModel, scope: string, change: ReplayChange): number => {
+const modelRecord = (model: ReplayModel, scope: string, change: ReplayChange): void => {
   const events = model.events.get(scope) ?? [];
   events.push(change);
   model.events.set(scope, events);
-  return events.length - 1;
 };
 
 const modelCall = (
@@ -1109,24 +1108,23 @@ const modelCall = (
     modelRecord(model, scope, 'stop');
     return { answer: 'stopped', writes: true };
   }
-  const binding = model.resumeKeys.get(key);
-  if (binding !== undefined) {
-    const later = model.events.get(binding.scope)?.slice(binding.position + 1) ?? [];
+  const boundScope = model.resumeKeys.get(key);
+  if (boundScope !== undefined) {
     return {
       answer:
-        binding.scope === scope && !later.includes('stop') ? 'resumed' : 'idempotency_conflict',
+        boundScope === scope && !modelStopped(model, scope) ? 'resumed' : 'idempotency_conflict',
       writes: false,
     };
   }
   if (!modelStopped(model, scope)) return { answer: 'not_stopped', writes: false };
-  const position = modelRecord(model, scope, 'resume');
-  model.resumeKeys.set(key, { scope, position });
+  modelRecord(model, scope, 'resume');
+  model.resumeKeys.set(key, scope);
   model.lastResume.set(scope, model.resumeKeys.size);
   return { answer: 'resumed', writes: true };
 };
 
 describe('emergency stop and resume replays', () => {
-  it('answers every stop and resume as a reference model of scope stops and key bindings does, holds the stops the model holds, and writes only when the model records an event, over any order of stops and resumes with fresh and reused keys', async () => {
+  it('answers every stop and resume as a reference model that replays a reused resume key while its scope is not stopped now does, holds the stops the model holds, and writes only when the model records an event, over any order of stops and resumes with fresh and reused keys', async () => {
     await withFinancialDatabase(async (harness) => {
       await grantHumanStop(harness, globalScope);
       await grantHumanResume(harness, globalScope);
