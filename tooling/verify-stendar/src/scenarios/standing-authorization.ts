@@ -66,6 +66,11 @@ export interface StandingAuthorizationObservation {
     readonly finals: readonly ActionWithCoverage[];
     readonly grantsAfter: readonly GrantView[];
   };
+  readonly twin: {
+    readonly requestKind: string;
+    readonly sameTermsActive: readonly string[] | undefined;
+    readonly grantsAfter: readonly GrantView[];
+  };
   readonly revocation: {
     readonly g2Id: string | undefined;
     readonly grantsBefore: readonly GrantView[];
@@ -215,6 +220,32 @@ const exactlyOneUnderGrantFailures = (
   return failures;
 };
 
+const twinRefusedFailures = (
+  observed: StandingAuthorizationObservation,
+  g1Id: string | undefined,
+): string[] => {
+  const { requestKind, sameTermsActive, grantsAfter } = observed.twin;
+  const failures: string[] = [];
+  if (requestKind !== 'same-terms-grant-active') {
+    failures.push(
+      `the request for G1's document while G1 was active printed ${requestKind}, expected same-terms-grant-active`,
+    );
+  }
+  if (g1Id === undefined || JSON.stringify(sameTermsActive) !== JSON.stringify([g1Id])) {
+    failures.push(
+      `the refused request named active grants ${JSON.stringify(sameTermsActive)}, expected exactly G1`,
+    );
+  }
+  const before = observed.concurrent.grantsAfter.map((grant) => grant.id).sort(compareAsStrings);
+  const after = grantsAfter.map((grant) => grant.id).sort(compareAsStrings);
+  if (JSON.stringify(after) !== JSON.stringify(before)) {
+    failures.push(
+      `the agent listed grants ${JSON.stringify(after)} after the refused request, expected ${JSON.stringify(before)}`,
+    );
+  }
+  return failures;
+};
+
 const revocationFailures = (observed: StandingAuthorizationObservation): string[] => {
   const { g2Id, grantsBefore, revokeKind, grantsAfter, proposed } = observed.revocation;
   const failures = grantFailures('G2 before revocation', listedGrant(grantsBefore, g2Id), {
@@ -273,6 +304,7 @@ export const standingAuthorizationInvariants = (
     verdict('standing-grant-visible', grantVisibleFailures(observed)),
     verdict('standing-covered-without-interrupt', coveredFailures(observed, g1Id)),
     verdict('standing-exactly-one-under-grant', exactlyOneUnderGrantFailures(observed, g1Id)),
+    verdict('standing-twin-refused-while-active', twinRefusedFailures(observed, g1Id)),
     verdict('standing-revocation-routes-to-human', revocationFailures(observed)),
     verdict('standing-venue-record', venueFailures(observed)),
     verdict(
@@ -285,6 +317,15 @@ export const standingAuthorizationInvariants = (
 const grantListSchema = z.object({ kind: z.literal('listed'), grants: z.array(grantSchema) });
 
 const grantValidityMilliseconds = 3_600_000;
+const secondGrantExpiryOffsetMilliseconds = 60_000;
+
+const sameTermsRefusalSchema = z
+  .object({
+    result: z
+      .object({ kind: z.literal('same-terms-grant-active'), sameTermsActive: z.array(z.string()) })
+      .loose(),
+  })
+  .loose();
 const standingBuy = { quantity: '4', limitPrice: '1' };
 
 const listGrants = async (session: AgentSession) => {
@@ -301,7 +342,18 @@ const listGrants = async (session: AgentSession) => {
 const requestGrant = async (context: ScenarioContext, fileName: string, document: unknown) => {
   const path = writeScratchJson(context, fileName, document);
   const requested = await runHuman(context, ['standing-authorizations', 'request', '--file', path]);
-  return { evidence: commandEvidence(requested.result), kind: commandOutputKind(requested) };
+  const refusal = sameTermsRefusalSchema.safeParse(requested.output);
+  return refusal.success
+    ? {
+        evidence: commandEvidence(requested.result),
+        kind: refusal.data.result.kind,
+        sameTermsActive: refusal.data.result.sameTermsActive,
+      }
+    : {
+        evidence: commandEvidence(requested.result),
+        kind: commandOutputKind(requested),
+        sameTermsActive: undefined,
+      };
 };
 
 const acceptedWithCoverage = (label: string, proposal: Proposal): ActionWithCoverage =>
@@ -383,14 +435,30 @@ const runStandingAuthorization = async (context: ScenarioContext): Promise<Invar
   const grantsAfterConcurrent = await listGrants(session);
   context.writeEvidence('standing-09-list-after-concurrent.json', grantsAfterConcurrent.evidence);
 
+  const twinRequest = await requestGrant(
+    context,
+    'standing-g1-twin.json',
+    liveSmokeGrantDocument({ principalId, expiresAt }),
+  );
+  const grantsAfterTwin = await listGrants(session);
+  context.writeEvidence(
+    'standing-10-twin-refused.json',
+    JSON.stringify({ request: twinRequest.evidence, list: grantsAfterTwin.evidence }),
+  );
+
   const g2Request = await requestGrant(
     context,
     'standing-g2.json',
-    liveSmokeGrantDocument({ principalId, expiresAt }),
+    liveSmokeGrantDocument({
+      principalId,
+      expiresAt: new Date(
+        Date.parse(expiresAt) + secondGrantExpiryOffsetMilliseconds,
+      ).toISOString(),
+    }),
   );
   const grantsBeforeRevoke = await listGrants(session);
   context.writeEvidence(
-    'standing-10-grant-g2.json',
+    'standing-11-grant-g2.json',
     JSON.stringify({ request: g2Request.evidence, list: grantsBeforeRevoke.evidence }),
   );
   const newGrants = grantsBeforeRevoke.grants.filter(
@@ -407,7 +475,7 @@ const runStandingAuthorization = async (context: ScenarioContext): Promise<Invar
       : commandOutputKind(revoke);
   const grantsAfterRevoke = await listGrants(session);
   context.writeEvidence(
-    'standing-11-revoke-g2.json',
+    'standing-12-revoke-g2.json',
     JSON.stringify({
       revoke: revoke === undefined ? revokeKind : commandEvidence(revoke.result),
       list: grantsAfterRevoke.evidence,
@@ -420,18 +488,18 @@ const runStandingAuthorization = async (context: ScenarioContext): Promise<Invar
     freshIdentity('standing-after-revocation'),
   );
   context.writeEvidence(
-    'standing-12-after-revocation.json',
+    'standing-13-after-revocation.json',
     JSON.stringify({ planned: afterRevocationPlan, proposed: afterRevocationProposal }),
   );
   const afterRevocationProposed = acceptedWithCoverage('after revocation', afterRevocationProposal);
   const afterRevocation = await listProposals(context);
-  context.writeEvidence('standing-13-proposals-list.json', afterRevocation.evidence);
+  context.writeEvidence('standing-14-proposals-list.json', afterRevocation.evidence);
 
   const venue = await venueRecord(context);
-  context.writeEvidence('standing-14-venue-record.json', JSON.stringify(venue));
+  context.writeEvidence('standing-15-venue-record.json', JSON.stringify(venue));
   const finalAuditVerified = await auditVerified(context);
   context.writeEvidence(
-    'standing-15-audit-final.json',
+    'standing-16-audit-final.json',
     JSON.stringify({ verified: finalAuditVerified }),
   );
 
@@ -444,6 +512,11 @@ const runStandingAuthorization = async (context: ScenarioContext): Promise<Invar
       grantsAfter: grantsAfterCovered.grants,
     },
     concurrent: { finals: concurrentFinals, grantsAfter: grantsAfterConcurrent.grants },
+    twin: {
+      requestKind: twinRequest.kind,
+      sameTermsActive: twinRequest.sameTermsActive,
+      grantsAfter: grantsAfterTwin.grants,
+    },
     revocation: {
       g2Id,
       grantsBefore: grantsBeforeRevoke.grants,
@@ -468,6 +541,7 @@ export const standingAuthorizationScenario: ScenarioModule = {
     'standing-grant-visible',
     'standing-covered-without-interrupt',
     'standing-exactly-one-under-grant',
+    'standing-twin-refused-while-active',
     'standing-revocation-routes-to-human',
     'standing-venue-record',
     'standing-audit-final-chain',
@@ -491,12 +565,13 @@ export const standingAuthorizationScenario: ScenarioModule = {
     'standing-07-list-after-covered.json',
     'standing-08-concurrent.json',
     'standing-09-list-after-concurrent.json',
-    'standing-10-grant-g2.json',
-    'standing-11-revoke-g2.json',
-    'standing-12-after-revocation.json',
-    'standing-13-proposals-list.json',
-    'standing-14-venue-record.json',
-    'standing-15-audit-final.json',
+    'standing-10-twin-refused.json',
+    'standing-11-grant-g2.json',
+    'standing-12-revoke-g2.json',
+    'standing-13-after-revocation.json',
+    'standing-14-proposals-list.json',
+    'standing-15-venue-record.json',
+    'standing-16-audit-final.json',
   ],
   ownedProcess: 'runner-daemon',
   daemon: { kind: 'verification-entry', venueConfiguration: baseVenueConfiguration() },
