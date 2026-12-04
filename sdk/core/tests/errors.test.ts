@@ -915,6 +915,68 @@ describe('sanitizeErrorText on values longer than one token', () => {
   });
 });
 
+const finalSecretWords = [
+  'token',
+  'seed',
+  'auth',
+  'authorization',
+  'secret',
+  'password',
+  'passphrase',
+  'credential',
+  'credentials',
+  'mnemonic',
+] as const;
+const compoundKeyWithFinalSecretWord = fc
+  .tuple(
+    fc.array(fc.tuple(fc.stringMatching(/^[a-z][a-z0-9]{0,7}$/), fc.constantFrom('_', '-', '.')), {
+      minLength: 1,
+      maxLength: 3,
+    }),
+    fc.constantFrom(...finalSecretWords),
+    fc.constantFrom(
+      (word: string) => word,
+      (word: string) => word.toUpperCase(),
+      (word: string) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`,
+    ),
+  )
+  .map(([parts, word, casing]) =>
+    casing(`${parts.map(([part, separator]) => `${part}${separator}`).join('')}${word}`),
+  );
+const compoundKeyForms = [
+  ...assignmentForms,
+  { form: 'k: "v"', line: (key: string) => `refused ${key}: "planted-value-1"` },
+  { form: 'k: v', line: (key: string) => `refused ${key}: planted-value-1 at step` },
+] as const;
+
+describe('isSensitiveContextKey on a key whose last part after a separator is a secret word', () => {
+  it('reports the key as sensitive', () => {
+    assertProperty(
+      fc.property(compoundKeyWithFinalSecretWord, (key) => {
+        expect(isSensitiveContextKey(key)).toBe(true);
+      }),
+    );
+  });
+});
+
+describe('sanitizeErrorText on a key whose last part after a separator is a secret word', () => {
+  it('removes the assigned value and keeps the key in each quoted and unquoted form', () => {
+    assertProperty(
+      fc.property(
+        compoundKeyWithFinalSecretWord,
+        fc.constantFrom(...compoundKeyForms),
+        (key, { line }) => {
+          const sanitized = sanitizeErrorText(line(key));
+          expect({
+            leaked: sanitized.includes('planted-value-1'),
+            keptKey: sanitized.includes(key),
+          }).toEqual({ leaked: false, keptKey: true });
+        },
+      ),
+    );
+  });
+});
+
 const plantedSecret = randomBytes(24).toString('base64url');
 const quotedArgument = (argument: string): string => inspect(['node', 'stendar', argument]);
 
@@ -1505,5 +1567,216 @@ describe('sanitizeErrorText against the redactor it replaced', () => {
         expect(kept).toEqual([]);
       }),
     );
+  });
+});
+
+const plantedTaggedValue = 'planted-value-2';
+const indexedAndTaggedForms = [
+  {
+    form: "o['k'] = 'v'",
+    line: (key: string, value: string) => `set h['${key}'] = '${value}' ok`,
+    redacted: "set h['token'] = '[REDACTED]' ok",
+  },
+  {
+    form: 'o["k"]="v"',
+    line: (key: string, value: string) => `set h["${key}"]="${value}" ok`,
+    redacted: 'set h["token"]="[REDACTED]" ok',
+  },
+  {
+    form: 'o[`k`] = v',
+    line: (key: string, value: string) => `set h[\`${key}\`] = ${value}; ok`,
+    redacted: 'set h[`token`] = [REDACTED]; ok',
+  },
+  {
+    form: 'o[k]=v',
+    line: (key: string, value: string) => `set h[${key}]=${value}; ok`,
+    redacted: 'set h[token]=[REDACTED]; ok',
+  },
+  {
+    form: "o[ 'k' ] = 'v'",
+    line: (key: string, value: string) => `set h[ '${key}' ] = '${value}' ok`,
+    redacted: "set h[ 'token' ] = '[REDACTED]' ok",
+  },
+  {
+    form: "o[\\n'k'\\n] = 'v'",
+    line: (key: string, value: string) => `set h[\n'${key}'\n] = '${value}' ok`,
+    redacted: "set h[\n'token'\n] = '[REDACTED]' ok",
+  },
+  {
+    form: "o['k'] += 'v'",
+    line: (key: string, value: string) => `set h['${key}'] += '${value}' ok`,
+    redacted: "set h['token'] += '[REDACTED]' ok",
+  },
+  {
+    form: 'o[:k] = v',
+    line: (key: string, value: string) => `set params[:${key}] = ${value}; ok`,
+    redacted: 'set params[:token] = [REDACTED]; ok',
+  },
+  {
+    form: '{ :k => "v" }',
+    line: (key: string, value: string) => `set { :${key} => "${value}" } ok`,
+    redacted: 'set { :token => "[REDACTED]" } ok',
+  },
+  {
+    form: 'call :k => "v"',
+    line: (key: string, value: string) => `authenticate :${key} => "${value}" ok`,
+    redacted: 'authenticate :token => "[REDACTED]" ok',
+  },
+  {
+    form: "o['k'] ||= 'v'",
+    line: (key: string, value: string) => `set h['${key}'] ||= '${value}' ok`,
+    redacted: "set h['token'] ||= '[REDACTED]' ok",
+  },
+  {
+    form: '<k>v</k>',
+    line: (key: string, value: string) => `body <${key}>${value}</${key}> ok`,
+    redacted: 'body <token>[REDACTED]</token> ok',
+  },
+  {
+    form: '<k a="1">v</k>',
+    line: (key: string, value: string) => `body <${key} encoding="utf-8">${value}</${key}> ok`,
+    redacted: 'body <token encoding="utf-8">[REDACTED]</token> ok',
+  },
+  {
+    form: 'multi-line <k>',
+    line: (key: string, value: string) => `body <${key}>\n  ${value}\n</${key}> ok`,
+    redacted: 'body <token>[REDACTED]</token> ok',
+  },
+  {
+    form: '<ns:k>v</ns:k>',
+    line: (key: string, value: string) => `body <ns:${key}>${value}</ns:${key}> ok`,
+    redacted: 'body <ns:token>[REDACTED]</ns:token> ok',
+  },
+  {
+    form: '<k> with CDATA',
+    line: (key: string, value: string) => `body <${key}><![CDATA[${value}]]></${key}> ok`,
+    redacted: 'body <token>[REDACTED]</token> ok',
+  },
+  {
+    form: '<k> with a child element',
+    line: (key: string, value: string) => `body <${key}><value>${value}</value></${key}> ok`,
+    redacted: 'body <token>[REDACTED]</token> ok',
+  },
+  {
+    form: '<k> with a < inside the value',
+    line: (key: string, value: string) => `body <${key}>ab<c${value}</${key}> ok`,
+    redacted: 'body <token>[REDACTED]</token> ok',
+  },
+  {
+    form: 'unclosed <k>v',
+    line: (key: string, value: string) => `body <${key}>${value}\nnext line`,
+    redacted: 'body <token>[REDACTED]\nnext line',
+  },
+] as const;
+
+describe.each(indexedAndTaggedForms)(
+  'sanitizeErrorText on a sensitive key in $form',
+  ({ line, redacted }) => {
+    it('replaces only the value', () => {
+      expect(sanitizeErrorText(line('token', plantedTaggedValue))).toBe(redacted);
+    });
+
+    it.each(sensitiveKeys)('removes the value under %s and keeps the key', (key) => {
+      const sanitized = sanitizeErrorText(line(key, plantedTaggedValue));
+
+      expect({
+        leaked: sanitized.includes(plantedTaggedValue),
+        keptKey: sanitized.includes(key),
+      }).toEqual({ leaked: false, keptKey: true });
+    });
+  },
+);
+
+describe('sanitizeErrorText on bracket indexes and tags that name no secret', () => {
+  it.each([
+    ['a bracket index', "headers['content-type'] = 'json'"],
+    ['an element', '<venue>coinbase</venue>'],
+    ['a placeholder in usage text', 'Usage: stendar pair <token> [--relay <url>]'],
+    ['a placeholder followed by more lines', 'expected <password> argument\norder=42 failed'],
+    ['a placeholder followed by punctuation', 'expected <token>, got none'],
+    ['a generic type', 'list<Token> items failed at step 3'],
+    ['a generic type in parentheses', 'Promise<Token>) failed at step 3'],
+    ['a self-closing element', '<token />\nline two\n</token>'],
+    [
+      'a placeholder before a later element of the same name',
+      'usage: pair <token>\nstep 2 ok\nreply <token>S</token>',
+    ],
+  ])('leaves %s unchanged apart from a later element', (_name, text) => {
+    expect(sanitizeErrorText(text)).toBe(
+      text.replace('<token>S</token>', '<token>[REDACTED]</token>'),
+    );
+  });
+});
+
+const spacedSecretNames = [
+  'seed phrase',
+  'recovery phrase',
+  'secret phrase',
+  'private key',
+  'secret key',
+  'api key',
+  'client secret',
+  'access token',
+  'refresh token',
+  'session token',
+  'bot token',
+] as const;
+const spacedNameForms = [
+  {
+    form: 'k: words',
+    line: (name: string) => `restore failed, ${name}: abandon ability able about`,
+  },
+  { form: 'k = "v"', line: (name: string) => `set ${name} = "abandon-ability-able"` },
+  { form: 'k=v', line: (name: string) => `set ${name}=abandon-ability-able; done` },
+  { form: '{"k": "v"}', line: (name: string) => `{"${name}": "abandon ability able about"}` },
+  { form: "{'k': 'v'}", line: (name: string) => `{'${name}': 'abandon ability able about'}` },
+  { form: '"k"="v"', line: (name: string) => `set "${name}"="abandon-ability-able"` },
+  { form: 'o["k"] = "v"', line: (name: string) => `set h["${name}"] = "abandon ability able"` },
+] as const;
+const nameSpacings = [' ', '\t', '\u00a0'] as const;
+const nameCasings = [
+  (name: string) => name,
+  (name: string) => name.toUpperCase(),
+  (name: string) => name.replace(/\b[a-z]/g, (letter) => letter.toUpperCase()),
+] as const;
+
+describe.each(spacedNameForms)(
+  'sanitizeErrorText on a two-word secret name in $form',
+  ({ line }) => {
+    it.each(spacedSecretNames)(
+      'removes the value under %s in any case and spacing and keeps the name',
+      (secretName) => {
+        const leakedPattern = secretName.endsWith('phrase')
+          ? /abandon|ability|able|about/i
+          : /abandon/i;
+        const results = nameSpacings.flatMap((spacing) =>
+          nameCasings.map((casing) => {
+            const name = casing(secretName).replace(' ', spacing);
+            const sanitized = sanitizeErrorText(line(name));
+            return {
+              name,
+              leaked: leakedPattern.test(sanitized),
+              keptName: sanitized.includes(name),
+            };
+          }),
+        );
+
+        expect(results.filter(({ leaked, keptName }) => leaked || !keptName)).toEqual([]);
+      },
+    );
+  },
+);
+
+describe('sanitizeErrorText on two words that name no secret', () => {
+  it.each([
+    'order status: filled at step 3',
+    '{"order status": "filled"}',
+    'password length: 12',
+    'mnemonic length: 24',
+    '{"password length": 12}',
+    'bypass word: hello',
+    'max_tokens: 4096 prompt_tokens=12',
+  ])('leaves %s unchanged', (text) => {
+    expect(sanitizeErrorText(text)).toBe(text);
   });
 });

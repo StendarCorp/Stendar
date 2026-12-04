@@ -94,10 +94,19 @@ const BASELINE_ASSIGNMENT_IN_TEXT_PATTERN = new RegExp(
 const KEY_RUN = '[A-Za-z][A-Za-z0-9_.-]*';
 const KEY_LEAD = '[_$0-9.-]*';
 const KEY_RUN_START = String.raw`(?:(?<![A-Za-z0-9_.$-])|(?<=\$)(?=[_0-9.-]*[A-Za-z])|(?=[\\${QUOTE_CHARACTERS.join('')}]))(?!(?<=\\)\\)`;
+const ASSIGNMENT_OPERATOR = String.raw`(=>|(?:\+|\|\||\?\?)?=|[:=\uff1a])`;
 const ASSIGNMENT_KEY_IN_TEXT_PATTERN = new RegExp(
-  String.raw`${KEY_RUN_START}(?:(\\*${QUOTE_CHARACTER_CLASS})${KEY_LEAD}(${KEY_RUN})\1|${KEY_LEAD}(${KEY_RUN})(?:\\*${QUOTE_CHARACTER_CLASS})?)[\s\p{Cf}]*(=>|[:=\uff1a])\s*`,
+  String.raw`${KEY_RUN_START}(?:(\\*${QUOTE_CHARACTER_CLASS})${KEY_LEAD}(${KEY_RUN})\1|${KEY_LEAD}(${KEY_RUN})(?:\\*${QUOTE_CHARACTER_CLASS})?)(?:\s*\])?[\s\p{Cf}]*${ASSIGNMENT_OPERATOR}\s*`,
   'gu',
 );
+const QUOTED_SPACED_KEY_IN_TEXT_PATTERN = new RegExp(
+  String.raw`(?!(?<=\\)\\)(\\*${QUOTE_CHARACTER_CLASS})([A-Za-z][A-Za-z0-9_.-]*(?:${SEPARATOR_CHARACTER_CLASS}+[A-Za-z0-9_.-]+){1,3})\1(?:\s*\])?[\s\p{Cf}]*${ASSIGNMENT_OPERATOR}\s*`,
+  'gu',
+);
+const ELEMENT_NAME = '[A-Za-z][A-Za-z0-9_.:-]*';
+const ELEMENT_OPEN_TAG_PATTERN = new RegExp(`<(${ELEMENT_NAME})(?:\\s[^<>]*)?(?<!\\/)>`, 'g');
+const ELEMENT_CLOSE_TAG_PATTERN = new RegExp(`</(${ELEMENT_NAME})\\s*>`, 'g');
+const UNCLOSED_ELEMENT_VALUE_PATTERN = /[A-Za-z0-9_+/=-][^\n<]*/y;
 const HEADER_PAIR_SOURCE = String.raw`(?!(?<=\\)\\)(\\*${QUOTE_CHARACTER_CLASS})([A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+|cookie|authorization)\1${SEPARATOR_CHARACTER_CLASS}*,\s*(?=\\*${QUOTE_CHARACTER_CLASS})`;
 const HEADER_PAIR_IN_TEXT_PATTERN = new RegExp(HEADER_PAIR_SOURCE, 'giu');
 const KEY_AT_PATTERN = new RegExp(
@@ -166,6 +175,33 @@ const FOLLOWING_GROUP_PATTERN = new RegExp(
 
 const normalizeContextKey = (key: string): string => key.replace(/[^a-z0-9]/gi, '').toLowerCase();
 
+const COUNTED_KEY_PARTS: ReadonlySet<string> = new Set(['tokens']);
+const KEY_PART_SEPARATOR_PATTERN = new RegExp(String.raw`[._-]|${SEPARATOR_CHARACTER_CLASS}`, 'u');
+const SPACED_NAME_SEPARATOR_PATTERN = new RegExp(`${SEPARATOR_CHARACTER_CLASS}+`, 'u');
+const SECRET_NAME_TERMS: ReadonlySet<string> = new Set([
+  ...SENSITIVE_CONTEXT_KEY_EXACT,
+  ...SENSITIVE_CONTEXT_KEY_SUBSTRING_TERMS,
+]);
+
+const afterLastSeparator = (key: string): string => {
+  let index = key.length;
+  while (index > 0 && !KEY_PART_SEPARATOR_PATTERN.test(key.charAt(index - 1))) index -= 1;
+  return key.slice(index);
+};
+
+const isSecretWord = (word: string): boolean => {
+  const compact = normalizeContextKey(word);
+  return SENSITIVE_CONTEXT_KEY_EXACT.has(compact) && !COUNTED_KEY_PARTS.has(compact);
+};
+
+const isSpacedSecretName = (name: string): boolean => {
+  const words = name.split(SPACED_NAME_SEPARATOR_PATTERN);
+  return (
+    isSecretWord(words.at(-1) ?? '') ||
+    SECRET_NAME_TERMS.has(normalizeContextKey(words.slice(-2).join('')))
+  );
+};
+
 export type ContextKeyHolder = 'plain' | 'json-web-key';
 
 export const isSensitiveContextKey = (key: string, holder: ContextKeyHolder = 'plain'): boolean => {
@@ -174,9 +210,11 @@ export const isSensitiveContextKey = (key: string, holder: ContextKeyHolder = 'p
   if (SECRET_LOCATION_NAME_PATTERN.test(rawLastSegment)) return false;
   const compactKey = normalizeContextKey(key);
   const lastSegment = normalizeContextKey(rawLastSegment);
+  const lastPart = normalizeContextKey(afterLastSeparator(key));
   if (
     SENSITIVE_CONTEXT_KEY_EXACT.has(compactKey) ||
     SENSITIVE_CONTEXT_KEY_EXACT.has(lastSegment) ||
+    isSecretWord(lastPart) ||
     (ENVIRONMENT_SECRET_NAME_PATTERN.test(rawLastSegment) &&
       !ENVIRONMENT_PUBLIC_VALUE_NAME_PATTERN.test(rawLastSegment))
   ) {
@@ -637,6 +675,27 @@ const keyedValueSpans = (
   return spans;
 };
 
+const LONGEST_PRECEDING_WORD = 40;
+const isWordCharacter = (character: string): boolean => /^[A-Za-z0-9]$/.test(character);
+const SPACE_CHARACTER_PATTERN = new RegExp(SEPARATOR_CHARACTER_CLASS, 'u');
+
+const withPrecedingWord = (text: string, keyStart: number, key: string): string => {
+  if (isSensitiveContextKey(key)) return key;
+  let wordEnd = keyStart;
+  while (wordEnd > 0 && keyStart - wordEnd < LONGEST_PRECEDING_WORD) {
+    if (!SPACE_CHARACTER_PATTERN.test(text.charAt(wordEnd - 1))) break;
+    wordEnd -= 1;
+  }
+  if (wordEnd === keyStart) return key;
+  let wordStart = wordEnd;
+  while (wordStart > 0 && wordEnd - wordStart < LONGEST_PRECEDING_WORD) {
+    if (!isWordCharacter(text.charAt(wordStart - 1))) break;
+    wordStart -= 1;
+  }
+  const joined = `${text.slice(wordStart, wordEnd)} ${key}`;
+  return wordStart < wordEnd && isSpacedSecretName(joined) ? joined : key;
+};
+
 const sensitiveAssignmentSpans = (text: string): readonly Span[] => {
   const holderAt = keyHolderAt(text);
   return keyedValueSpans(text, ASSIGNMENT_KEY_IN_TEXT_PATTERN, (found) => {
@@ -644,7 +703,7 @@ const sensitiveAssignmentSpans = (text: string): readonly Span[] => {
     const afterSeparator = found.index + found[0].lastIndexOf(separator) + separator.length;
     const valueStart = found.index + found[0].length;
     return {
-      key: found[2] ?? found[3] ?? '',
+      key: found[2] ?? withPrecedingWord(text, found.index, found[3] ?? ''),
       keyStart: found.index,
       holder: holderAt(found.index),
       valueStart,
@@ -652,6 +711,76 @@ const sensitiveAssignmentSpans = (text: string): readonly Span[] => {
       holderClosed: false,
     };
   });
+};
+
+const sensitiveQuotedSpacedKeySpans = (text: string): readonly Span[] =>
+  keyedValueSpans(text, QUOTED_SPACED_KEY_IN_TEXT_PATTERN, (found) => {
+    const separator = found[3] ?? '=';
+    const name = found[2] ?? '';
+    return {
+      key: isSpacedSecretName(name) ? name : '',
+      keyStart: found.index,
+      holder: 'plain',
+      valueStart: found.index + found[0].length,
+      resumeAt: found.index + found[0].lastIndexOf(separator) + separator.length,
+      holderClosed: false,
+    };
+  });
+
+const tagsByName = (text: string, pattern: RegExp): ReadonlyMap<string, readonly number[]> => {
+  const byName = new Map<string, number[]>();
+  for (const found of text.matchAll(new RegExp(pattern.source, 'g'))) {
+    const name = found[1] ?? '';
+    const positions = byName.get(name);
+    if (positions === undefined) byName.set(name, [found.index]);
+    else positions.push(found.index);
+  }
+  return byName;
+};
+
+const firstAtOrAfter = (positions: readonly number[], from: number): number | undefined => {
+  let low = 0;
+  let high = positions.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if ((positions[middle] ?? from) < from) low = middle + 1;
+    else high = middle;
+  }
+  return positions[low];
+};
+
+interface ElementTags {
+  readonly openings: ReadonlyMap<string, readonly number[]>;
+  readonly closings: ReadonlyMap<string, readonly number[]>;
+}
+
+const elementValueEnd = (
+  text: string,
+  name: string,
+  valueStart: number,
+  tags: ElementTags,
+): number => {
+  const closing = firstAtOrAfter(tags.closings.get(name) ?? [], valueStart);
+  const nextOpening = firstAtOrAfter(tags.openings.get(name) ?? [], valueStart);
+  if (closing !== undefined && (nextOpening === undefined || nextOpening > closing)) return closing;
+  const unclosed = new RegExp(UNCLOSED_ELEMENT_VALUE_PATTERN.source, 'y');
+  unclosed.lastIndex = valueStart;
+  return valueStart + (unclosed.exec(text)?.[0].length ?? 0);
+};
+
+const sensitiveElementSpans = (text: string): readonly Span[] => {
+  const tags = {
+    openings: tagsByName(text, ELEMENT_OPEN_TAG_PATTERN),
+    closings: tagsByName(text, ELEMENT_CLOSE_TAG_PATTERN),
+  };
+  const spans: Span[] = [];
+  for (const found of text.matchAll(new RegExp(ELEMENT_OPEN_TAG_PATTERN.source, 'g'))) {
+    const name = found[1] ?? '';
+    if (!isSensitiveContextKey(name.slice(name.lastIndexOf(':') + 1))) continue;
+    const start = found.index + found[0].length;
+    spans.push({ start, end: elementValueEnd(text, name, start, tags) });
+  }
+  return spans;
 };
 
 const sensitiveHeaderPairSpans = (text: string): readonly Span[] =>
@@ -834,6 +963,8 @@ const removedBy = (
 const baselinePasses = [baselineShapeSpans, baselineAssignmentSpans];
 const sensitiveKeyedSpans = (text: string): readonly Span[] => [
   ...sensitiveAssignmentSpans(text),
+  ...sensitiveQuotedSpacedKeySpans(text),
+  ...sensitiveElementSpans(text),
   ...sensitiveHeaderPairSpans(text),
   ...sensitiveFlagSpans(text),
 ];
