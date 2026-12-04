@@ -1161,6 +1161,43 @@ const readAsAgent = (harness: Harness, requestId: string) =>
   );
 
 describe('standing authorization records written by the released build', () => {
+  it('refuses to accept a pending request the released build stored with an offset expiry while a grant with the same document is active', async () => {
+    await withDatabase(async (harness) => {
+      const standing = document({ expiry: { kind: 'at', expiresAt: releasedExpiryInstant } });
+      const first = await createStandingRequest(harness, standing, 'idem-standing-1');
+      await decideRequest(harness, first, 'accepted');
+      const second = await createStandingRequest(harness, standing, 'idem-standing-2');
+      await respellStoredRequest(harness, second.id, respellStoredExpiry);
+      const released = await readAsAgent(harness, second.id);
+      if (released.kind !== 'visible') throw new Error('expected the released request');
+
+      const decided = await decideRequest(harness, released.request, 'accepted');
+
+      expect(decided).toEqual({
+        kind: 'action_stale',
+        request: matching.objectContaining({ id: second.id, state: 'pending' }),
+      });
+      expect((await grantRows(harness)).map((row) => row.accepted_request_id)).toEqual([first.id]);
+    });
+  });
+
+  it('counts a grant accepted from a pending request the released build stored with an offset expiry as a twin of the same document', async () => {
+    await withDatabase(async (harness) => {
+      const standing = document({ expiry: { kind: 'at', expiresAt: releasedExpiryInstant } });
+      const first = await createStandingRequest(harness, standing, 'idem-standing-1');
+      await respellStoredRequest(harness, first.id, respellStoredExpiry);
+      const released = await readAsAgent(harness, first.id);
+      if (released.kind !== 'visible') throw new Error('expected the released request');
+      await decideRequest(harness, released.request, 'accepted');
+      const [grant] = await grantRows(harness);
+
+      expect(await previewSameTerms(harness, standing)).toEqual({
+        kind: 'previewed',
+        sameTerms: { active: [grant?.id], pending: [], refusesWhileActive: true },
+      });
+    });
+  });
+
   it('selects a grant whose stored document spells its expiry with an offset and no milliseconds, keeping that spelling', async () => {
     await withDatabase(async (harness) => {
       const id = await createGrant(
