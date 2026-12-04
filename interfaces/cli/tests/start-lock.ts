@@ -1,11 +1,8 @@
 import { attemptComposedDaemonStartLock } from '../src/integration/child-env.js';
-import type { HeldProcessLock, ProcessLockDependencies } from '../src/integration/process-lock.js';
+import type { HeldProcessLock } from '../src/integration/process-lock.js';
 
-export const heldStartLock = async (
-  stateDirectory: string,
-  dependencies?: ProcessLockDependencies,
-): Promise<HeldProcessLock> => {
-  const attempt = await attemptComposedDaemonStartLock(stateDirectory, dependencies);
+export const heldStartLock = async (stateDirectory: string): Promise<HeldProcessLock> => {
+  const attempt = await attemptComposedDaemonStartLock(stateDirectory);
   if (attempt.kind !== 'held') {
     throw new Error(`the daemon start lock in ${stateDirectory} was ${attempt.kind}`);
   }
