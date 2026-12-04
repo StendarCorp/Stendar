@@ -136,7 +136,7 @@ stendar daemon start
 
 `stendar install` reports `repaired`. It copies the release back, links the launchers again, keeps every file in the state and config directories, and asks no question. It prints both directories and says to run `stendar daemon start`, or to restart the daemon when it is still running.
 
-When setup starts on a state directory that holds no database yet, it records its build in `setup-release.json` in the config directory. The beta's stored formats can change between builds, so `stendar install` refuses to repair in these cases:
+When setup starts on a state directory that holds no database yet, it records its build in `setup-release.json` in the config directory. `stendar install` does not upgrade an install in place, so it refuses to repair in these cases:
 
 - The record names another build.
 - The record is missing or unreadable, or names another state directory, so `stendar install` cannot tell which build the state belongs to.

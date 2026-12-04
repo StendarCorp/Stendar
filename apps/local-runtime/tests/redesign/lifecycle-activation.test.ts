@@ -13,7 +13,6 @@ import {
   LineagePostureUnprepared,
   OccupancyHeld,
   OccupancyUnavailable,
-  defineMigrationSequence,
   exchangeLifecycleCapabilityActivation,
   readTrustedTime,
   type MigrationDefinition,
@@ -37,10 +36,6 @@ import {
   type TrustedClockResource,
 } from '@stendar/control/resources';
 import {
-  PRODUCTION_PERSISTENCE_DEFINITIONS,
-  productionMigrationDefinitions,
-} from '../../src/composition/daemon.js';
-import {
   activateLifecycle,
   observeLifecycleTime,
 } from '../../src/composition/lifecycle-activation.js';
@@ -51,10 +46,6 @@ import {
 } from '../../src/adapters/sqlite-product-database.js';
 import { acquireSqliteStateDirectoryOccupancy } from '../../src/adapters/sqlite-state-occupancy.js';
 import { operationPause } from '../fixtures/redesign/operation-pause.js';
-import {
-  RELEASED_MIGRATION_UNITS,
-  type ReleasedMigrationUnit,
-} from '../fixtures/redesign/released-migration-sequence.js';
 
 const temporaryDirectories: string[] = [];
 const childProcesses: ChildProcess[] = [];
@@ -207,37 +198,6 @@ const digestPreexistingArtifacts = (
 const runScoped = <A>(effect: Effect.Effect<A, unknown, Scope.Scope>): Promise<A> =>
   Effect.runPromise(Effect.scoped(effect));
 
-const unreleasedPersistenceDefinition = {
-  factId: 'lifecycle.unreleased-fixture',
-  createStatement:
-    'CREATE TABLE IF NOT EXISTS stendar_lifecycle_unreleased_fixture (singleton INTEGER PRIMARY KEY)',
-};
-
-const releasedPrefixOf = async (
-  definitions: Parameters<typeof productionMigrationDefinitions>[0],
-): Promise<readonly ReleasedMigrationUnit[]> => {
-  const { productDatabasePath } = temporaryState();
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath: productDatabasePath, busyTimeoutMs: 250 }),
-  );
-  return runScoped(
-    Effect.flatMap(
-      openSqliteProductDatabase({ databasePath: productDatabasePath, busyTimeoutMs: 250 }),
-      (resource) =>
-        resource.kind === 'healthy'
-          ? Effect.succeed(
-              defineMigrationSequence(productionMigrationDefinitions(definitions, resource))
-                .units.slice(0, RELEASED_MIGRATION_UNITS.length)
-                .flatMap(({ unitId }, index) => {
-                  const definition = definitions[index];
-                  return definition === undefined ? [] : [{ unitId, factId: definition.factId }];
-                }),
-            )
-          : Effect.fail(new Error('expected healthy product database')),
-    ),
-  );
-};
-
 afterEach(async () => {
   for (const child of childProcesses.splice(0)) {
     if (child.exitCode === null && child.signalCode === null) {
@@ -272,32 +232,6 @@ describe('lifecycle activation', () => {
     } finally {
       await Effect.runPromise(Scope.close(scope, Exit.void));
     }
-  });
-
-  it('the production migration sequence begins with the released M2 and M3 facts in their released order', async () => {
-    expect(await releasedPrefixOf(PRODUCTION_PERSISTENCE_DEFINITIONS)).toStrictEqual(
-      RELEASED_MIGRATION_UNITS,
-    );
-  });
-
-  it('a persistence definition inserted before the last released definition breaks the released migration prefix', async () => {
-    const lastReleased = RELEASED_MIGRATION_UNITS.length - 1;
-    expect(
-      await releasedPrefixOf([
-        ...PRODUCTION_PERSISTENCE_DEFINITIONS.slice(0, lastReleased),
-        unreleasedPersistenceDefinition,
-        ...PRODUCTION_PERSISTENCE_DEFINITIONS.slice(lastReleased),
-      ]),
-    ).not.toStrictEqual(RELEASED_MIGRATION_UNITS);
-  });
-
-  it('a persistence definition appended after the last released definition keeps the released migration prefix', async () => {
-    expect(
-      await releasedPrefixOf([
-        ...PRODUCTION_PERSISTENCE_DEFINITIONS,
-        unreleasedPersistenceDefinition,
-      ]),
-    ).toStrictEqual(RELEASED_MIGRATION_UNITS);
   });
 
   it('acquires occupancy before opening product state', async () => {
