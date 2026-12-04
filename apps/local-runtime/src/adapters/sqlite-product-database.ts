@@ -151,6 +151,9 @@ export interface SqliteProductDatabaseResource {
   readonly read: <A, E, R>(
     operation: (context: TransactionContext) => Effect.Effect<A, E, R>,
   ) => Effect.Effect<A, E | StorageTransactionError, R>;
+  readonly migrationWrite: <A, E, R>(
+    operation: (context: TransactionContext) => Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | StorageTransactionError, R>;
   readonly readTransaction: (context: TransactionContext) => SqliteReadAccess;
   readonly writeTransaction: (context: TransactionContext) => SqliteWriteAccess;
 }
@@ -314,6 +317,30 @@ const makeTransactionAccess = (database: Database.Database): SqliteWriteAccess =
     ),
 });
 
+const schemaObjectNames = (database: Database.Database): readonly string[] =>
+  database
+    .prepare(
+      "SELECT name FROM sqlite_schema WHERE type IN ('index', 'trigger') AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    )
+    .all()
+    .map((row) => String(sqliteRow(row).name));
+
+const migrationDamage = (
+  database: Database.Database,
+  before: readonly string[],
+): string | undefined => {
+  const after = new Set(schemaObjectNames(database));
+  const removed = before.filter((name) => !after.has(name));
+  if (removed.length > 0) {
+    return `the migration removes indexes or triggers without creating them again: ${removed.join(', ')}`;
+  }
+  const violations: unknown = database.pragma('foreign_key_check');
+  const count = Array.isArray(violations) ? violations.length : 0;
+  return count === 0
+    ? undefined
+    : `the migration leaves rows that reference a missing row: ${String(count)}`;
+};
+
 const makeResource = (
   database: Database.Database,
   settings: VerifiedConnectionSettings,
@@ -467,6 +494,50 @@ const makeResource = (
     },
     write: (operation) => withConnection(runTransaction('write', operation)),
     read: (operation) => withConnection(runTransaction('read', operation)),
+    migrationWrite: (operation) =>
+      withConnection(
+        Effect.acquireUseRelease(
+          storageFailure(() => {
+            database.pragma('foreign_keys = OFF');
+            if (database.pragma('foreign_keys', { simple: true }) !== 0) {
+              throw new Error('foreign key enforcement did not turn off for the migration');
+            }
+          }, transactionError),
+          () =>
+            runTransaction('write', (context) =>
+              Effect.flatMap(
+                storageFailure(() => schemaObjectNames(database), transactionError),
+                (before) =>
+                  Effect.flatMap(operation(context), (value) =>
+                    Effect.flatMap(
+                      storageFailure(() => migrationDamage(database, before), transactionError),
+                      (damage) =>
+                        damage === undefined
+                          ? Effect.succeed(value)
+                          : Effect.fail(
+                              new StorageTransactionError({
+                                kind: 'operation-failed',
+                                cause: new Error(damage),
+                              }),
+                            ),
+                    ),
+                  ),
+              ),
+            ),
+          () =>
+            Effect.sync(() => {
+              if (!database.open) return;
+              let enforced = false;
+              try {
+                if (database.inTransaction) database.exec('ROLLBACK');
+                database.pragma('foreign_keys = ON');
+                enforced = database.pragma('foreign_keys', { simple: true }) === 1;
+              } finally {
+                if (!enforced && database.open) database.close();
+              }
+            }),
+        ),
+      ),
   };
 };
 

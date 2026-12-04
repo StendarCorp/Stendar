@@ -34,7 +34,7 @@ import {
   type WslConfigReport,
 } from './host-platform.js';
 import { changeState, commandResultLine, descriptor, record, text } from './curated-support.js';
-import { answersLiveness, startOverOnTheSameVersion } from './daemon-launch.js';
+import { answersLiveness, blockedMigrationStep } from './daemon-launch.js';
 import { locateInstallationEndpoint } from './endpoints.js';
 import { automationOption, automationRequested } from './login-passphrase.js';
 import { agentComputerShortStatements } from './agent-computer.js';
@@ -381,7 +381,7 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     partKind: 'start_failure',
     cause: 'migration_blocked',
     needsAction: true,
-    step: secretStep(startOverOnTheSameVersion),
+    step: secretStep(blockedMigrationStep),
   }),
   hostRow({
     partKind: 'start_failure',
