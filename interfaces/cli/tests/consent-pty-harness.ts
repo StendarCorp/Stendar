@@ -290,14 +290,17 @@ const answers = (operationId: string): unknown => {
         },
         prompt:
           site === 'emergency' ? { requestId, actor: { kind: 'human', id: 'human-2' } } : null,
+        sameTerms: null,
       };
     case 'authority.capability-controls.read':
       return {
         kind: 'controls',
         controls: [{ kind: 'controls', bindingId, document: defaultControlsDocument, version: 0 }],
       };
+    case 'authority.control-change.same-terms':
+      return { kind: 'previewed', sameTerms: null };
     case 'authority.control-change.create':
-      return { kind: 'accepted', request: pendingRequest };
+      return { kind: 'accepted', sameTerms: null, request: pendingRequest };
     case 'authority.decision.begin':
       return {
         kind: 'begun',

@@ -18,6 +18,7 @@ import {
   type AuthorityPersistenceAccess,
 } from '@stendar/control/authority/assembly';
 import {
+  CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_V2_TABLES,
   createControlChangeOwner,
@@ -74,6 +75,7 @@ import {
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
 import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
+import { noActiveGrants } from './control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -195,7 +197,10 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
           return result._tag === 'Success' ? null : failureText(result.failure);
         };
         const applyV2Definitions = async () => {
-          for (const definition of CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS) {
+          for (const definition of [
+            ...CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
+            ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
+          ]) {
             await execute(definition.createStatement);
           }
         };
@@ -341,6 +346,7 @@ const ownerClock = {
 
 const m3Owner = (harness: Harness) =>
   createControlChangeOwner({
+    activeGrants: noActiveGrants,
     resource: harness.resource,
     access: harness.access,
     clock: ownerClock,
@@ -355,6 +361,7 @@ const decisionOwner = (
   } = {},
 ) =>
   createDecisionOwner({
+    activeGrants: noActiveGrants,
     resource: harness.resource,
     sessions: harness.sessions,
     access: harness.access,

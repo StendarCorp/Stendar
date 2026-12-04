@@ -50,6 +50,7 @@ const daemonAnswers: Readonly<Record<string, unknown>> = {
   'authority.control-change.read': {
     kind: 'visible',
     prompt: null,
+    sameTerms: null,
     request: {
       ...pendingRequest,
       proposal: {
@@ -64,7 +65,11 @@ const daemonAnswers: Readonly<Record<string, unknown>> = {
     kind: 'controls',
     controls: [{ kind: 'controls', bindingId, document: defaultDocument, version: 0 }],
   },
-  'authority.control-change.create': { kind: 'accepted', request: pendingRequest },
+  'authority.control-change.create': {
+    kind: 'accepted',
+    sameTerms: null,
+    request: pendingRequest,
+  },
   'authority.decision.begin': {
     kind: 'begun',
     challengeId: 'challenge-1',

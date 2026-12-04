@@ -41,6 +41,7 @@ import {
 import { defaultHostFacts, type HostFacts } from '../src/integration/host-platform.js';
 import {
   capture,
+  createCalls,
   credentialId,
   fakeDaemon,
   newId,
@@ -404,7 +405,7 @@ describe('stendar mcp setup credential file', () => {
   it('issues an agent credential with the default scopes and 90-day lifetime named after the client', async () => {
     const { daemon } = await setUp(commandFor('claude-code'));
 
-    expect(daemon.invoked[0]).toEqual({
+    expect(createCalls(daemon)[0]).toEqual({
       operationId: 'authority.control-change.create',
       input: matching.objectContaining({
         proposal: {
@@ -416,6 +417,28 @@ describe('stendar mcp setup credential file', () => {
         },
       }),
     });
+  });
+
+  it('writes no credential file and names the active credential when the runtime reports that one with the same terms refuses a second', async () => {
+    const activeCredential = credentialId('4');
+    const { exitCode, result, stderr } = await setUp(
+      commandFor('claude-code'),
+      fakeDaemon({
+        sameTerms: { active: [activeCredential], pending: [], refusesWhileActive: true },
+      }),
+    );
+
+    expect(exitCode).toBe(2);
+    expect(result).toEqual(
+      matching.objectContaining({
+        kind: 'same-terms-grant-active',
+        sameTermsActive: [activeCredential],
+      }),
+    );
+    expect(stderr).toContain(
+      `Stendar created no request. An active credential already has these terms: "${activeCredential}". Stendar accepts no second one while it stays active. No file was written.`,
+    );
+    expect(existsSync(credentialPath('claude-code'))).toBe(false);
   });
 
   it('writes the secret to an owner-only file in an owner-only directory and prints it nowhere', async () => {
@@ -1069,7 +1092,7 @@ describe('stendar mcp setup options', () => {
     });
     const retried = await parse(retryAdvice ?? [], options);
     if (retried.command === undefined) throw new Error(`advice did not parse: ${retried.error}`);
-    const callsBeforeRetry = daemon.invoked.length;
+
     const retry = await setUp(retried.command, daemon);
 
     expect(retry.exitCode).toBe(0);
@@ -1079,7 +1102,7 @@ describe('stendar mcp setup options', () => {
         entry.endsWith('.credential'),
       ),
     ).toEqual(['codex-work.credential']);
-    expect(daemon.invoked[callsBeforeRetry]).toEqual({
+    expect(createCalls(daemon).at(-1)).toEqual({
       operationId: 'authority.control-change.create',
       input: matching.objectContaining({
         proposal: {
@@ -1214,7 +1237,7 @@ describe('stendar mcp setup for an agent account on a system install', () => {
     expect(added).toEqual(['grok']);
     expect(readFileSync(path, 'utf8')).toBe(`${newSecret}\n`);
     expect(setup.result).toMatchObject({ credentialFile: path });
-    expect(setup.daemon.invoked[0]).toMatchObject({
+    expect(createCalls(setup.daemon)[0]).toMatchObject({
       operationId: 'authority.control-change.create',
       input: { proposal: { osAccount: { uid: 1001, name: 'grok' } } },
     });

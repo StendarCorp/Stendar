@@ -389,6 +389,7 @@ const controlsRead = (document: unknown, version: number) => ({
 
 const createdRequest = (assignment: unknown) => ({
   kind: 'accepted',
+  sameTerms: null,
   request: {
     id: requestId,
     state: 'pending',
@@ -1161,6 +1162,7 @@ const decideWorld = (
             },
           },
           prompt: null,
+          sameTerms: null,
         };
       case 'authority.decision.begin':
         return decisionBegun;

@@ -20,6 +20,7 @@ import {
   succeededOrReported,
   text,
 } from './curated-support.js';
+import { sameTermsDeclined } from './curated-same-terms.js';
 import {
   bindingTo,
   listedCredentials,
@@ -393,9 +394,18 @@ const issueUnderLock = (
         ...(issuance.osAccount === undefined ? {} : { osAccount: issuance.osAccount }),
       },
       keyPrefix: 'mcp-setup',
+      disclose: runtime.stderr,
     });
     if (acceptance.kind === 'malformed') return malformed(runtime);
     if (acceptance.kind === 'rejected') return refused(runtime, acceptance.result);
+    if (acceptance.kind === 'refused-same-terms') {
+      const declined = sameTermsDeclined(acceptance.refused, acceptance.outcome);
+      return failure(runtime, {
+        result: declined.result,
+        message: `${declined.message} No file was written.`,
+        exitCode: integrationExitCodes.rejection,
+      });
+    }
     if (acceptance.kind === 'pending') {
       return failure(runtime, {
         result: { kind: 'mcp-setup-pending', requestId: acceptance.requestId },
@@ -406,6 +416,7 @@ const issueUnderLock = (
         exitCode: integrationExitCodes.rejection,
       });
     }
+    if (acceptance.kind === 'refused-by-human') return acceptance.exitCode;
     const decided = record(acceptance.decision);
     const credentialId = text(decided?.credentialId);
     if (decided === undefined || decided.kind === 'malformed') return malformed(runtime);
