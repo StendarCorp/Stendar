@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { FORMATTED_CREDENTIAL_SECRET_PATTERN } from '@stendar/control/contracts';
 import { posixWords } from '@stendar/control/contracts/shell-words';
 import { z } from 'zod';
 
@@ -139,7 +140,7 @@ const fileFailures = (observed: McpSetupObservation): string[] => {
       `the agent-credentials directory mode is ${(file.directoryMode & 0o777).toString(8)}, not 700`,
     );
   }
-  if (forbiddenEvidenceMaterial(file.secret) !== 'credential-secret') {
+  if (!FORMATTED_CREDENTIAL_SECRET_PATTERN.test(file.secret)) {
     failures.push('the credential file holds no agent credential secret');
   }
   return failures;

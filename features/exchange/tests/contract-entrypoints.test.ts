@@ -20,6 +20,9 @@ const permittedRepositoryRoots = [
   'sdk/provider-coinbase/',
   'node_modules/',
 ].map((root) => pathToFileURL(resolve(repositoryRoot, root)).href + '/');
+const permittedSharedTables = ['sdk/core/dist/secret-forms.js'].map(
+  (file) => pathToFileURL(resolve(repositoryRoot, file)).href,
+);
 
 interface TracedResolution {
   readonly specifier: string;
@@ -99,7 +102,8 @@ describe('exchange contract entrypoint', () => {
       resolutions.filter(
         (resolution) =>
           resolution.url.startsWith('file:') &&
-          !permittedRepositoryRoots.some((root) => resolution.url.startsWith(root)),
+          !permittedRepositoryRoots.some((root) => resolution.url.startsWith(root)) &&
+          !permittedSharedTables.includes(resolution.url),
       ),
     ).toStrictEqual([]);
   }, 90_000);

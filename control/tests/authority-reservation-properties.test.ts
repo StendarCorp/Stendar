@@ -22,7 +22,7 @@ import type {
 import { standingAuthorizationId } from '@stendar/control/authority/standing-authorizations';
 import { parseDecimal, type Decimal } from '@stendar/control/contracts';
 import type { TransactionContext } from '@stendar/control/resources';
-import { assertProperty } from './support/property-runs.js';
+import { assertProperty } from '../../sdk/core/tests/support/property-runs.js';
 
 const HOUR = 3_600_000;
 const DAY = 86_400_000;

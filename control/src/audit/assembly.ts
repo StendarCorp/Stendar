@@ -1,6 +1,7 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { chmod, lstat, mkdir, open, readdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { SECRET_FORMS } from '@stendar/core/secret-forms';
 import { Effect, Semaphore } from 'effect';
 import {
   canonicalJsonBytes,
@@ -430,7 +431,10 @@ const validateReadRequest = (request: AuditReadRequest): AuditReadRequest => {
 const lineageState = (): AuditRecordReference => ({ ordinal: 1 });
 
 const evidenceSigningKeyId = (publicKeyPem: string): string => {
-  if (publicKeyPem.includes('PRIVATE KEY') || textEncoder.encode(publicKeyPem).byteLength > 4096) {
+  if (
+    SECRET_FORMS.privateKey.test(publicKeyPem) ||
+    textEncoder.encode(publicKeyPem).byteLength > 4096
+  ) {
     throw new AuditInputError({ field: 'lineage' });
   }
   const key = createPublicKey(publicKeyPem);

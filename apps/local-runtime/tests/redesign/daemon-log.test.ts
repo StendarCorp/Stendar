@@ -1,4 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import {
   appendFileSync,
   closeSync,
@@ -26,6 +27,7 @@ import {
   daemonLogLockRetryMilliseconds,
 } from '@stendar/client-protocol/installation';
 import { disclosureDiagnosticsLockPath } from '@stendar/control/lifecycle';
+import { StateFileShortWrite } from '@stendar/control/resources/state-file';
 import { createDaemonLogger } from '../../src/composition/daemon.js';
 import { logDaemonFailure } from '../../src/composition/executable-entry.js';
 import { executableEntry, packageRoot } from './composition-harness.js';
@@ -585,7 +587,7 @@ describe('daemon failure line', () => {
 
   const providerFailure = (): Error => {
     const response = Object.assign(new Error(`Coinbase answered ${providerPayload}`), {
-      code: 'PROVIDER_REJECTED',
+      code: 'ECONNRESET',
       body: providerPayload,
       accountId,
     });
@@ -639,13 +641,92 @@ describe('daemon failure line', () => {
       level: 'error',
       msg: 'DaemonStartupFailed',
       context: {
-        errors: [{ error: 'TypeError' }, { error: 'Error', code: 'PROVIDER_REJECTED' }],
+        errors: [{ error: 'TypeError' }, { error: 'Error', code: 'ECONNRESET' }],
         stack: matching.stringMatching(
           /^ {4}at providerFailure \(<release>\/apps\/local-runtime\/tests\/redesign\/daemon-log\.test\.ts:\d+:\d+\)/u,
         ),
       },
     });
     expect(line).not.toContain(workspaceRoot);
+  });
+  it('writes DaemonStartupFailed and Unclassified for a daemon failure whose tag and cause name are API-key-shaped, and never the names', () => {
+    const installed = installation();
+    const logger = daemonLogger(installed);
+    const tag = `K${randomBytes(32).toString('hex').slice(1)}`;
+    const causeName = `K${randomBytes(32).toString('hex').slice(1)}`;
+
+    logDaemonFailure(
+      logger,
+      Object.assign(
+        new Error('startup refused', {
+          cause: Object.assign(new Error('custody refused'), { name: causeName }),
+        }),
+        { _tag: tag },
+      ),
+    );
+
+    const [line] = lines(installed.currentLog);
+    const written: unknown = JSON.parse(line ?? '');
+    expect({
+      written,
+      named: [tag, causeName].filter((name) => line?.includes(name)),
+    }).toMatchObject({
+      written: {
+        msg: 'DaemonStartupFailed',
+        context: { errors: [{ error: 'Unclassified' }, { error: 'Unclassified' }] },
+      },
+      named: [],
+    });
+  });
+
+  it('records the system, resolver, Node, SQLite and producer error codes of a daemon failure and leaves out any other code', () => {
+    const installed = installation();
+    const logger = daemonLogger(installed);
+    const coded = (code: string, cause?: Error): Error =>
+      Object.assign(new Error(`failed with ${code}`, cause === undefined ? {} : { cause }), {
+        code,
+      });
+
+    logDaemonFailure(
+      logger,
+      coded(
+        'ECONNRESET',
+        coded(
+          'ENOTFOUND',
+          coded(
+            'EAI_AGAIN',
+            coded(
+              'SQLITE_IOERR_WRITE',
+              coded(
+                'ERR_MODULE_NOT_FOUND',
+                coded(
+                  'ERR_UNLISTED_STARTUP_CODE',
+                  coded('QWERTYUIOPASDFGHJKLZXCVBNM', new StateFileShortWrite(32, 64)),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    const [line] = lines(installed.currentLog);
+    expect(JSON.parse(line ?? '')).toMatchObject({
+      context: {
+        errors: [
+          { error: 'Error', code: 'ECONNRESET' },
+          { error: 'Error', code: 'ENOTFOUND' },
+          { error: 'Error', code: 'EAI_AGAIN' },
+          { error: 'Error', code: 'SQLITE_IOERR_WRITE' },
+          { error: 'Error', code: 'ERR_MODULE_NOT_FOUND' },
+          { error: 'Error' },
+          { error: 'Error' },
+          { error: 'StateFileShortWrite', code: 'ESHORTWRITE' },
+        ],
+      },
+    });
+    expect(line).not.toContain('ERR_UNLISTED_STARTUP_CODE');
+    expect(line).not.toContain('QWERTYUIOPASDFGHJKLZXCVBNM');
   });
 });
 

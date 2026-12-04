@@ -100,6 +100,8 @@ export const notChecks = {
     'Format workspace': 'verify:change checks the format of the whole merged tree in its own step',
     'Typecheck affected packages': 'verify:change typechecks the merged tree in its own step',
     'Lint type-aware affected packages': 'verify:change runs the type-aware lint in its own step',
+    'Check the generated daemon log error names':
+      'verify:change runs the generated daemon log error names check in its own step',
     'Check the job stayed inside its time budget': setup,
   },
   'pull-request-model': {

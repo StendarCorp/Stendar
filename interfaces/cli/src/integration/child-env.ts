@@ -69,6 +69,8 @@ export const buildComposedDaemonChildEnv = (
 const startLockFileName = 'composed-daemon-start.lock';
 
 export class StartInProgress extends Error {
+  override readonly name = 'StartInProgress';
+
   constructor() {
     super('Another daemon start is in progress.');
   }

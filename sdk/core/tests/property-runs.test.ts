@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { propertyRunParameters } from './support/property-runs.js';
-import { matching } from '../../tests/matchers.js';
+import { matching } from '../../../tests/matchers.js';
 
 describe('property run seeds', () => {
   it('runs with one fixed seed when no seed is set', () => {

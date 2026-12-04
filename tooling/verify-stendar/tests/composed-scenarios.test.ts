@@ -309,12 +309,12 @@ describe('verify-stendar composed scenarios', () => {
   });
 
   it('detects private keys and credential-shaped values even when they were not registered', () => {
-    expect(forbiddenEvidenceMaterial('-----BEGIN PRIVATE KEY-----')).toBe('private-key');
+    expect(forbiddenEvidenceMaterial('-----BEGIN PRIVATE KEY-----')).toBe('privateKey');
     expect(
       forbiddenEvidenceMaterial(
         'stendar_credential_credential_12345678901234567890_abcdefghijklmnopqrstuvwxyzABCDEFGH1',
       ),
-    ).toBe('credential-secret');
+    ).toBe('stendarSecret');
     expect(forbiddenEvidenceMaterial('{"kind":"verified"}')).toBeUndefined();
   });
 
