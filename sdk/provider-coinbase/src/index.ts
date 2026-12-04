@@ -17,14 +17,33 @@ export const COINBASE_CONNECTOR_ID = 'coinbase-advanced-trade';
 export const COINBASE_CONNECTOR_REVISION = 1;
 export const COINBASE_FIXTURE_HOST = 'coinbase.verification.invalid';
 export const COINBASE_JWT_LIFETIME_MILLISECONDS = 120_000;
-export const COINBASE_ACCOUNTS_PAGE_SIZE = 250;
-export const COINBASE_SNAPSHOT_MAXIMUM_ACCOUNTS = 1_000;
-export const COINBASE_ACCOUNTS_MAXIMUM_PAGES = 10;
 export const COINBASE_ORDER_SEARCH_MARGIN_MILLISECONDS = 300_000;
-export const COINBASE_ORDER_SEARCH_MAXIMUM_PAGES = 10;
 export const COINBASE_RECONCILIATION_MINIMUM_INTERVAL_MILLISECONDS = 30_000;
-export const COINBASE_MAXIMUM_FILLS_PER_ORDER = 1_000;
-export const COINBASE_FILLS_MAXIMUM_PAGES = 10;
+
+export interface CoinbasePagerBound {
+  readonly pageSize: number;
+  readonly maximumRecords: number;
+  readonly maximumPages: number;
+}
+
+const pagerBound = (input: {
+  readonly pageSize: number;
+  readonly maximumRecords: number;
+}): CoinbasePagerBound => ({
+  pageSize: input.pageSize,
+  maximumRecords: input.maximumRecords,
+  maximumPages: Math.ceil((input.maximumRecords + 1) / input.pageSize) + 1,
+});
+
+export const COINBASE_PAGERS = {
+  accounts: pagerBound({ pageSize: 250, maximumRecords: 1_000 }),
+  orderSearch: pagerBound({ pageSize: 100, maximumRecords: 1_000 }),
+  fills: pagerBound({ pageSize: 100, maximumRecords: 1_000 }),
+} as const;
+
+export type CoinbasePagerName = keyof typeof COINBASE_PAGERS;
+
+export const COINBASE_MAXIMUM_FILLS_PER_ORDER = COINBASE_PAGERS.fills.maximumRecords;
 
 export const COINBASE_CONNECTOR_DEFINITION: ConnectorDefinition = ConnectorDefinitionSchema.parse({
   connectorId: COINBASE_CONNECTOR_ID,
@@ -802,6 +821,7 @@ export const coinbaseOrderSearchRequest = (input: {
       ['product_ids', input.productId],
       ['start_date', rfc3339(input.startMilliseconds)],
       ['end_date', rfc3339(input.endMilliseconds)],
+      ['limit', String(COINBASE_PAGERS.orderSearch.pageSize)],
       ...(input.cursor === null ? [] : [['cursor', input.cursor] as const]),
     ],
   };
@@ -852,6 +872,25 @@ export const coinbaseFillsRequest = (input: {
     pathTemplate: '/orders/historical/fills',
     query: [
       ['order_ids', input.orderId],
+      ['limit', String(COINBASE_PAGERS.fills.pageSize)],
+      ...(input.cursor === null ? [] : [['cursor', input.cursor] as const]),
+    ],
+  };
+};
+
+export const coinbaseAccountsRequest = (input: {
+  readonly portfolioUuid: string;
+  readonly cursor: string | null;
+}): CoinbaseBrokerageGetRequest => {
+  if (!isCanonicalUuid(input.portfolioUuid)) {
+    throw new TypeError('a Coinbase portfolio UUID must be a canonical UUID');
+  }
+  return {
+    path: '/accounts',
+    pathTemplate: '/accounts',
+    query: [
+      ['limit', String(COINBASE_PAGERS.accounts.pageSize)],
+      ['retail_portfolio_id', input.portfolioUuid],
       ...(input.cursor === null ? [] : [['cursor', input.cursor] as const]),
     ],
   };

@@ -15,7 +15,11 @@ import {
   makeCoinbaseTradeClient,
   type CoinbaseSigner,
 } from '@stendar/provider-coinbase/assembly';
-import type { CoinbaseAdjustedFillTradeType, CoinbaseRail } from '@stendar/provider-coinbase';
+import {
+  COINBASE_PAGERS,
+  type CoinbaseAdjustedFillTradeType,
+  type CoinbaseRail,
+} from '@stendar/provider-coinbase';
 import { matching } from '../../../tests/matchers.js';
 
 const KEY_NAME = 'organizations/test-org/apiKeys/test-key';
@@ -387,7 +391,10 @@ const SEARCH_WINDOW_QUERY = [
   ['product_ids', 'BTC-USD'],
   ['start_date', '2026-11-12T15:55:00Z'],
   ['end_date', '2026-11-12T16:10:00Z'],
+  ['limit', String(COINBASE_PAGERS.orderSearch.pageSize)],
 ];
+
+const SEARCH_PAGES = COINBASE_PAGERS.orderSearch.maximumPages;
 
 const otherOrder = (index: number) => ({
   ...FILLED_MARKET_ORDER,
@@ -472,33 +479,36 @@ describe('Coinbase trade client searchOrders', () => {
     expect(requests).toHaveLength(3);
   });
 
-  it('returns incomplete after ten requests when eleven pages hold no match, so the page limit is never read as not_found', async () => {
+  it('returns incomplete when a page beyond the last one it reads holds no match, so the page limit is never read as not_found', async () => {
     const { client, requests } = tradeClientFor({
       replies: [
-        ...continuingPages(10),
-        searchPage([otherOrder(10)], { hasNext: false, cursor: '' }),
+        ...continuingPages(SEARCH_PAGES),
+        searchPage([otherOrder(SEARCH_PAGES)], { hasNext: false, cursor: '' }),
       ],
     });
     expect(await Effect.runPromise(client.searchOrders(SEARCH_INPUT))).toStrictEqual({
       kind: 'incomplete',
     });
-    expect(requests).toHaveLength(10);
+    expect(requests).toHaveLength(SEARCH_PAGES);
   });
 
-  it('returns not_found when the tenth page is the last page and holds no match', async () => {
+  it('returns not_found when the last page it reads is the final page and holds no match', async () => {
     const { client, requests } = tradeClientFor({
-      replies: [...continuingPages(9), searchPage([otherOrder(9)], { hasNext: false, cursor: '' })],
+      replies: [
+        ...continuingPages(SEARCH_PAGES - 1),
+        searchPage([otherOrder(SEARCH_PAGES - 1)], { hasNext: false, cursor: '' }),
+      ],
     });
     expect(await Effect.runPromise(client.searchOrders(SEARCH_INPUT))).toStrictEqual({
       kind: 'not_found',
     });
-    expect(requests).toHaveLength(10);
+    expect(requests).toHaveLength(SEARCH_PAGES);
   });
 
-  it('returns found when the match is on the tenth page', async () => {
+  it('returns found when the match is on the last page it reads', async () => {
     const { client } = tradeClientFor({
       replies: [
-        ...continuingPages(9),
+        ...continuingPages(SEARCH_PAGES - 1),
         searchPage([FILLED_MARKET_ORDER], { hasNext: true, cursor: 'x' }),
       ],
     });
@@ -627,6 +637,7 @@ describe('Coinbase trade client searchOrders', () => {
       ['product_ids', 'BTC-USD'],
       ['start_date', '2023-11-14T22:13:20.123Z'],
       ['end_date', '2023-11-14T22:13:20.124Z'],
+      ['limit', String(COINBASE_PAGERS.orderSearch.pageSize)],
     ]);
   });
 
@@ -674,6 +685,12 @@ describe('Coinbase trade client searchOrders', () => {
 });
 
 const FILL_ORDER_ID = LIMIT_ORDER_ID;
+
+const FILLS_PAGES = COINBASE_PAGERS.fills.maximumPages;
+const FILLS_QUERY = [
+  ['order_ids', FILL_ORDER_ID],
+  ['limit', String(COINBASE_PAGERS.fills.pageSize)],
+];
 
 const fillEntryIdOf = (index: number) =>
   `0e1f2a3b-4c5d-4e6f-8a7b-${String(index).padStart(12, '0')}`;
@@ -732,7 +749,7 @@ describe('Coinbase trade client listFills', () => {
       method: 'GET',
       path: '/api/v3/brokerage/orders/historical/fills',
       pathTemplate: '/api/v3/brokerage/orders/historical/fills',
-      query: [['order_ids', FILL_ORDER_ID]],
+      query: FILLS_QUERY,
       body: null,
       credential: { kind: 'caller_signed' },
     });
@@ -765,11 +782,8 @@ describe('Coinbase trade client listFills', () => {
       adjustedFill(6, 'SYNTHETIC'),
     ]);
     expect(requests.map((request) => request.query)).toEqual([
-      [['order_ids', FILL_ORDER_ID]],
-      [
-        ['order_ids', FILL_ORDER_ID],
-        ['cursor', 'fills-cursor-1'],
-      ],
+      FILLS_QUERY,
+      [...FILLS_QUERY, ['cursor', 'fills-cursor-1']],
     ]);
   });
 
@@ -827,17 +841,27 @@ describe('Coinbase trade client listFills', () => {
       ],
     });
     const failure = await failureOf(client.listFills(FILL_ORDER_ID));
-    expect(failure).toMatchObject({ _tag: 'CoinbaseFillsLimitExceeded', fillCount: 1_001 });
+    expect(failure).toMatchObject({
+      _tag: 'CoinbaseFillsLimitExceeded',
+      fillCount: 1_001,
+      reason: 'record_limit',
+    });
     expect(requests).toHaveLength(2);
   });
 
-  it('fails with CoinbaseFillsLimitExceeded when the tenth fills page still names another cursor, and requests no eleventh page', async () => {
+  it('fails with CoinbaseFillsLimitExceeded for the page limit when the last fills page it reads still names another cursor, and requests no further page', async () => {
     const { client, requests } = tradeClientFor({
-      replies: Array.from({ length: 11 }, (_, page) => fillsPage([fill(page + 1)], `c${page + 1}`)),
+      replies: Array.from({ length: FILLS_PAGES + 1 }, (_, page) =>
+        fillsPage([fill(page + 1)], `c${page + 1}`),
+      ),
     });
     const failure = await failureOf(client.listFills(FILL_ORDER_ID));
-    expect(failure).toMatchObject({ _tag: 'CoinbaseFillsLimitExceeded', fillCount: 10 });
-    expect(requests).toHaveLength(10);
+    expect(failure).toMatchObject({
+      _tag: 'CoinbaseFillsLimitExceeded',
+      fillCount: FILLS_PAGES,
+      reason: 'page_limit',
+    });
+    expect(requests).toHaveLength(FILLS_PAGES);
   });
 
   it.each([
