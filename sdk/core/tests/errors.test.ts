@@ -611,6 +611,7 @@ const scanCharacters = [
   'a',
   'Z',
   '1',
+  '$',
   '_',
   '.',
   '-',
@@ -644,6 +645,9 @@ const scanCharacters = [
 const characterUnits = [
   ...scanCharacters,
   ...scanCharacters.flatMap((first) => scanCharacters.map((second) => `${first}${second}`)),
+  'a1-',
+  'a1.',
+  '$_$-$.$0',
 ].flatMap((unit) => [
   { unit, tail: '' },
   { unit, tail: 'a' },
@@ -971,6 +975,16 @@ describe('sanitizeErrorText on secrets named by a header, a flag, an environment
       `{ \u6771kty: 'oct', k: '${plantedSecret}' }`,
     ],
     ['a key that a digit leads', `3token=${plantedSecret}`],
+    ['a key that follows a dollar sign inside a name', `x$client_secret=${plantedSecret}`],
+    [
+      'a key that a digit leads after a word list',
+      `mnemonic: alpha bravo 3token = ${plantedSecret}`,
+    ],
+    [
+      'a JSON web key member after a word list',
+      `{ kty: 'oct', seed: alpha, k : ${plantedSecret} }`,
+    ],
+    ['a flag that a digit runs into', `3--token ${plantedSecret}`],
     ['every pair of a cookie environment name', `HTTP_COOKIE=sid=a1; csrf=${plantedSecret}`],
     ['every pair under a cookies key', `cookies: a=1; b=${plantedSecret}`],
     ['every pair under a session cookie key', `sessionCookie: sid=a1; csrf=${plantedSecret}`],

@@ -274,6 +274,15 @@ describe('the error names a daemon log line can carry follow the producers that 
       '  catch (res) { res.name = tag; }',
     ],
     [
+      'a member write on a local whose name a plain parameter elsewhere shares',
+      [
+        'export const length = (error: string): number => error.length;',
+        'export const named = (tag: string): Error => {',
+        "  const error = Object.assign(new Error('x'), { a: 1 });",
+      ],
+      '  error.name = tag;',
+    ],
+    [
       'a member write on a parameter typed any',
       ['export const named = (error: any, tag: string): Error => {'],
       '  error.name = tag;',

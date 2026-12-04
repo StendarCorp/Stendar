@@ -198,17 +198,22 @@ const errorHoldingLocals = (
   subclasses: ReadonlySet<string>,
 ): ErrorHoldingLocals => {
   const errors = new Set<string>();
-  const plainValues = new Set<string>();
+  const plain = new Set<string>();
+  const unclassified = new Set<string>();
   const visit = (node: ts.Node): void => {
     const caught = ts.isCatchClause(node) ? node.variableDeclaration?.name : undefined;
     if (caught !== undefined && ts.isIdentifier(caught)) errors.add(caught.text);
     if ((ts.isVariableDeclaration(node) || ts.isParameter(node)) && ts.isIdentifier(node.name)) {
       if (holdsDeclaredError(node, parsed, subclasses)) errors.add(node.name.text);
-      else if (holdsPlainValue(node)) plainValues.add(node.name.text);
+      else if (holdsPlainValue(node)) plain.add(node.name.text);
+      else unclassified.add(node.name.text);
     }
     ts.forEachChild(node, visit);
   };
   visit(parsed);
+  const plainValues = new Set(
+    [...plain].filter((name) => !errors.has(name) && !unclassified.has(name)),
+  );
   return { errors, plainValues };
 };
 

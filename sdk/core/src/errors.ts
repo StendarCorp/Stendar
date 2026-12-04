@@ -93,7 +93,7 @@ const BASELINE_ASSIGNMENT_IN_TEXT_PATTERN = new RegExp(
 );
 const KEY_RUN = '[A-Za-z][A-Za-z0-9_.-]*';
 const KEY_LEAD = '[_$0-9.-]*';
-const KEY_RUN_START = String.raw`(?:(?<![A-Za-z0-9_.-])|(?=[\\${QUOTE_CHARACTERS.join('')}]))(?!(?<=\\)\\)`;
+const KEY_RUN_START = String.raw`(?:(?<![A-Za-z0-9_.$-])|(?<=\$)(?=[A-Za-z])|(?=[\\${QUOTE_CHARACTERS.join('')}]))(?!(?<=\\)\\)`;
 const ASSIGNMENT_KEY_IN_TEXT_PATTERN = new RegExp(
   String.raw`${KEY_RUN_START}(\\*${QUOTE_CHARACTER_CLASS}?)${KEY_LEAD}(${KEY_RUN})\1[\s\p{Cf}]*(=>|[:=\uff1a])\s*`,
   'gu',
@@ -103,7 +103,7 @@ const HEADER_PAIR_IN_TEXT_PATTERN = new RegExp(
   'giu',
 );
 const COMMAND_LINE_FLAG_IN_TEXT_PATTERN = new RegExp(
-  String.raw`(?<![A-Za-z0-9-])--?([A-Za-z][A-Za-z0-9_-]*)(?:=|${SEPARATOR_CHARACTER_CLASS}+|\\*${QUOTE_CHARACTER_CLASS}${SEPARATOR_CHARACTER_CLASS}*,${SEPARATOR_CHARACTER_CLASS}*(?:\r?\n${SEPARATOR_CHARACTER_CLASS}*)?)`,
+  String.raw`(?<![A-Za-z0-9_-])[_0-9]*--?([A-Za-z][A-Za-z0-9_-]*)(?:=|${SEPARATOR_CHARACTER_CLASS}+|\\*${QUOTE_CHARACTER_CLASS}${SEPARATOR_CHARACTER_CLASS}*,${SEPARATOR_CHARACTER_CLASS}*(?:\r?\n${SEPARATOR_CHARACTER_CLASS}*)?)`,
   'gu',
 );
 const UNQUOTED_TOKEN_PATTERN = /^[^\s&;,"']+/;
@@ -116,6 +116,7 @@ const FOLLOWING_WORD_PATTERN = new RegExp(
   String.raw`^(?:${SEPARATOR_CHARACTER_CLASS}+|${SEPARATOR_CHARACTER_CLASS}*,${SEPARATOR_CHARACTER_CLASS}*)(?:\p{N}+[.)]?${SEPARATOR_CHARACTER_CLASS}+)?([\p{L}\p{M}\p{N}.-]+)(?![^\s&;,"'${'`'}}\]])`,
   'u',
 );
+const KEY_LEAD_PATTERN = new RegExp(`^${KEY_LEAD}`, 'u');
 const ASSIGNMENT_AHEAD_PATTERN = /^[\s\p{Cf}]*(?:=>|[:=\uff1a])/u;
 const LIST_MARKER_PATTERN = /^\p{N}+[.)]$/u;
 const BARE_NUMBER_PATTERN = /^\p{N}+$/u;
@@ -283,7 +284,13 @@ const unquotedValueEnd = (text: string, { keyStart, start, key }: KeyedValue): n
       if (word === null) break;
       const after = end + word[0].length;
       const assigns = ASSIGNMENT_AHEAD_PATTERN.test(text.slice(after));
-      if (assigns && isSensitiveContextKey(word[1] ?? '')) break;
+      const named = (word[1] ?? '').replace(KEY_LEAD_PATTERN, '');
+      if (
+        assigns &&
+        (isSensitiveContextKey(named) || isSensitiveContextKey(named, 'json-web-key'))
+      ) {
+        break;
+      }
       end = after;
     }
   }
