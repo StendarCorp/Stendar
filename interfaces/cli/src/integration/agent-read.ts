@@ -44,7 +44,7 @@ export const agentCredentialOf = (options: unknown): AgentCredentialName | undef
   }
   if (source.secretFd !== undefined || source.automation === true) {
     throw new Error(
-      `${agentCredentialFlag} reads as an agent and takes no login passphrase, so drop --secret-fd.`,
+      `${agentCredentialFlag} reads as an agent and takes no login passphrase, so it cannot run with an option that reads one.`,
     );
   }
   return name;

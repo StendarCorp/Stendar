@@ -215,22 +215,20 @@ describe('read-only status commands run as an agent with --credential', () => {
     },
   );
 
-  it('refuses --credential beside --secret-fd, since an agent read takes no login passphrase', async () => {
-    const world = await agentWorld();
+  it.each([[['--secret-fd', '3']], [['--automation']]])(
+    'refuses --credential beside %j, since an agent read takes no login passphrase',
+    async (flags) => {
+      const world = await agentWorld();
 
-    const result = await world.run([
-      'relay',
-      'status',
-      '--credential',
-      credentialName,
-      '--secret-fd',
-      '3',
-    ]);
+      const result = await world.run(['relay', 'status', '--credential', credentialName, ...flags]);
 
-    expect(result.exitCode).toBe(2);
-    expect(result.stdout).toContain('takes no login passphrase, so drop --secret-fd.');
-    expect(world.queried).toEqual([]);
-  });
+      expect(result.exitCode).toBe(2);
+      expect(result.stdout).toContain(
+        '--credential reads as an agent and takes no login passphrase, so it cannot run with an option that reads one.',
+      );
+      expect(world.queried).toEqual([]);
+    },
+  );
 
   it('names the credential and the setup step when its file is missing, and sends nothing', async () => {
     const world = await agentWorld({ writeCredential: false });
