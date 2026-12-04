@@ -88,9 +88,10 @@ const refusedAfterRead = async (): Promise<unknown> => {
   process.stderr.write(terminalReadPrompt);
   const line = await readProtectedLine(stream, lineLimit, new AbortController().signal);
   if (line.kind === 'line') line.bytes.fill(0);
-  return Effect.runPromise(
+  const refusal = await Effect.runPromise(
     refusalAfterProtectedRead({ stream, text: { refused: 'refused', cancelled: 'cancelled' } }),
   );
+  return refusal.message;
 };
 
 const controllingTerminalLine = async (): Promise<unknown> => {
