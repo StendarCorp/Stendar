@@ -31,10 +31,11 @@ stendar proposals decide <action-id> --approve
 stendar proposals decide <action-id> --approve --pin-policy --approval-validity 4h
 stendar proposals decide <action-id> --request-changes
 stendar proposals decide <action-id> --reject
+stendar proposals decide <action-id> --reject --cursor <cursor>
 stendar proposals retry-routing <action-id>
 ```
 
-`proposals list` shows the pending proposals assigned to you. `proposals decide` takes exactly one of `--approve`, `--request-changes`, and `--reject`. It reads up to ten pages of your assignment list to find the proposal, and reports the answer as malformed when the tenth page still names another.
+`proposals list` shows the pending proposals assigned to you. `proposals decide` takes exactly one of `--approve`, `--request-changes`, and `--reject`. It reads up to ten pages of your assignment list to find the proposal. When the tenth page still names another, it prints `not_in_first_pages` with the cursor of the page it stopped at and exits `2`, and decides nothing. Pass that cursor as `--cursor` to read the next ten pages from there.
 
 `--approve` runs only at a terminal. It shows the action ID, the proposal's title, each of its lines, its consequences, its fees, and when it expires. Every identifier is shown in full. Then it asks you to type `yes`. Long terms take more than one screen, and you press Enter to see the next one. Anything other than `yes` declines and decides nothing. Unless standard input and standard error are both a terminal, `--approve` declines with exit `2`. It also refuses `--automation` and `--secret-fd`, so you type the login passphrase at the same terminal. `--request-changes` and `--reject` need no terminal.
 
@@ -59,7 +60,13 @@ stendar proposals review
 
 Ctrl-C, Ctrl-D, or `no` at a prompt that pages through a long proposal stops the review. An answer that holds a character the prompt did not show, such as a longer answer or a key that does not print, also stops it, and the command says it did not take that answer. Nothing is decided without its own answer, and there is no way to approve them all at once. Before it sends a decision, the command reads your assignment list again, up to ten pages, and checks that the proposal still has the terms it showed you. Each decision then signs that proposal's own decision challenge. An approval from `proposals review` uses your configured approval validity and does not pin the policy revision. To pin it or set a validity, use `proposals decide`.
 
-After each answer the command prints what it decided. A proposal that changed or ended after its terms were shown is skipped with a line that says so, and so is one that policy or an emergency stop does not allow. When the daemon no longer accepts your login session part way through, the command stops, says how many it decided, decides nothing more, and exits `2`. It stops the same way when the daemon refuses a decision challenge, which can mean that your session ended, and it says on its own line when the daemon already holds eight decision challenges open for you and began none for the next proposal. Open challenges expire within two minutes, and a decision the daemon refuses spends its challenge instead of holding it open. It also stops when you stop it, when the daemon has not confirmed its clock, when the terminal input cannot be read, or when the terms no longer fit the terminal. When it finishes, or stops for one of these reasons, it prints a JSON summary of what it decided and skipped. A malformed daemon answer or a failed request also stops it with a line that says how many it decided, but without that summary. When the malformed answer is to a decision it sent, the line says that decision's outcome is unknown and names `stendar actions show` for it.
+After each answer the command prints what it decided. A proposal that changed or ended after its terms were shown is skipped with a line that says so, and so is one that policy or an emergency stop does not allow.
+
+The command stops, says how many it decided, decides nothing more, and exits `2` when the daemon no longer accepts your login session part way through, when the daemon refuses a decision challenge, which can mean that your session ended, when the daemon says the decision material changed although the proposal it read again had not changed, which means this command and the daemon disagree on that material, when you stop it, when the daemon has not confirmed its clock, when the terminal input cannot be read, or when the terms no longer fit the terminal.
+
+Two of those stops name a challenge limit. One line says that the daemon already holds eight decision challenges open for you. A different line says that the daemon holds every challenge it has room for across everyone who decides there, and began none for the next proposal. Open challenges expire within two minutes, and a decision the daemon refuses spends the challenge it verified instead of holding it open. A request that does not prove it holds its challenge spends nothing, and that challenge stays open until it expires. While the daemon has not confirmed its clock it keeps no sessions or challenges at all.
+
+When it finishes, or stops for one of these reasons, it prints a JSON summary of what it decided and skipped. A malformed daemon answer or a failed request also stops it with a line that says how many it decided, but without that summary. When the malformed answer is to a decision it sent, the line says that decision's outcome is unknown and names `stendar actions show` for it.
 
 `proposals review` runs only at a terminal. Unless standard input and standard error are both a terminal, it prints `proposals-review-declined`, exits `2`, and decides nothing. It refuses `--automation` and `--secret-fd`. One run reads up to ten pages of waiting proposals, newest first, and walks those oldest first. When more wait, it says so, and you run it again for the rest. The oldest of them wait until a later run reaches them.
 
@@ -116,9 +123,10 @@ stendar standing-authorizations list
 stendar standing-authorizations list --limit 20 --cursor <cursor>
 stendar standing-authorizations request --file grant.json
 stendar standing-authorizations revoke <id>
+stendar standing-authorizations revoke <id> --cursor <cursor>
 ```
 
-The list shows one page of grants, newest first, including revoked and expired ones. A page holds at most 50 grants unless you pass `--limit` from 1 to 100. The runtime returns fewer when a page would exceed its 64 KiB output bound. Pass the page's `nextCursor` as `--cursor` to read the next page. A cursor works only for the caller that received it, expires after ten minutes, and does not survive a daemon restart. `revoke` reads up to ten pages to find the grant. When the tenth page still names another, the command reports the answer as malformed and revokes nothing.
+The list shows one page of grants, newest first, including revoked and expired ones. A page holds at most 50 grants unless you pass `--limit` from 1 to 100. The runtime returns fewer when a page would exceed its 64 KiB output bound. Pass the page's `nextCursor` as `--cursor` to read the next page. A cursor works only for the caller that received it, expires after ten minutes, and does not survive a daemon restart. `revoke` reads up to ten pages to find the grant. When the tenth page still names another, the command prints `not_in_first_pages` with the cursor of the page it stopped at, exits `2`, and revokes nothing. Pass that cursor as `--cursor` to `revoke` to read the next ten pages from there.
 
 A request is a control-change request that the assigned human decides. When the route assigns it to you, you decide it in the same session.
 

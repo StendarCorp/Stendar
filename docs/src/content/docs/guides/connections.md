@@ -88,7 +88,7 @@ An observation reads the account's key permissions and balances and publishes th
 
 The alpha has no observation schedule. Stendar runs at most one observation per connection at a time.
 
-A run publishes one complete balance snapshot, or nothing. If any page of the provider's account list fails, the run publishes nothing. A snapshot of more than 1,000 accounts fails with `snapshot_too_large`.
+A run publishes one complete balance snapshot, or nothing. If any page of the provider's account list fails, the run publishes nothing. A snapshot of more than 1,000 accounts fails with `snapshot_too_large`, and so does an account list that still names another page after ten pages.
 
 Books needs a confirmed clock to order observations. The clock is unconfirmed for about a minute when the daemon starts after a reboot, or when the system clock changed while the daemon was stopped. A run in that window makes no provider call, records `clock_uncertain`, and retries 60 seconds later. That retry is not a failure. After any other failure, Stendar does not observe the connection again until you refresh it or the daemon restarts.
 
