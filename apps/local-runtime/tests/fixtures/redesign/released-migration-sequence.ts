@@ -637,4 +637,19 @@ export const FROZEN_MIGRATION_UNITS: readonly FrozenMigrationUnit[] = [
     factId: 'authority.paired-phone-challenges',
     definitionChecksum: 'b0db64604c407760ebdbb08195a2ebe65ed6783f9a5d66bd4b0b3dc2d0379069',
   },
+  {
+    unitId: 'production-composition-103',
+    factId: 'authority.control-change-requests',
+    definitionChecksum: 'f2b973ef75f9995554ccb4ee5a6e2d030b15f00c9adc740b231a5471e6c51ab4',
+  },
+  {
+    unitId: 'production-composition-104',
+    factId: 'authority.control-change-requests',
+    definitionChecksum: '011922ae24cf791694c0cbfb5ff3cf29e163d61a2bc7d741a3142940817d381c',
+  },
+  {
+    unitId: 'production-composition-105',
+    factId: 'identity.non-human-principals',
+    definitionChecksum: 'cdba1e326a2e4852c5049af1f0a999e7fc58995f280e6fa8c12b9533ff0ab9e8',
+  },
 ];

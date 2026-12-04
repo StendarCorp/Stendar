@@ -18,7 +18,8 @@ import { ControlChangeAcceptanceRejected } from '../decisions/assembly.js';
 import { capacityTotals, listActiveReservationsForCapacity } from '../reservations/assembly.js';
 import type { Capacity, ReservationRequest } from '../reservations/index.js';
 import {
-  StandingAuthorizationDocumentSchema,
+  StandingAuthorizationStoredDocumentSchema,
+  canonicalStandingAuthorizationDocument,
   isSufficient,
   matchStandingAuthorization,
   remainingCapacity,
@@ -211,7 +212,7 @@ const storedDocument = (row: Row, json: string): StandingAuthorizationDocument =
   } catch (error) {
     throw storedFactError(row, error);
   }
-  const parsed = StandingAuthorizationDocumentSchema.safeParse(value);
+  const parsed = StandingAuthorizationStoredDocumentSchema.safeParse(value);
   if (!parsed.success) throw storedFactError(row, parsed.error);
   return parsed.data;
 };
@@ -313,6 +314,36 @@ export const readMaximumStandingAuthorizationSequence = (
   return maximum;
 };
 
+export const activeStandingAuthorizationsWithDocument = (
+  context: TransactionContext,
+  input: {
+    readonly access: StandingAuthorizationPersistenceAccess;
+    readonly document: StandingAuthorizationDocument;
+    readonly now: number;
+    readonly limit: number;
+  },
+): readonly StandingAuthorizationId[] => {
+  const digest = canonicalJsonSha256(canonicalStandingAuthorizationDocument(input.document));
+  return input.access
+    .queryRows(
+      context,
+      `SELECT ${grantColumns} FROM ${grantsTable} WHERE status = 'active' AND subject_kind = ? AND subject_id = ? AND workspace_id = ? ORDER BY sequence`,
+      [
+        input.document.subject.principalKind,
+        input.document.subject.principalId,
+        input.document.workspaceId,
+      ],
+    )
+    .map(grantFromRow)
+    .filter(
+      (grant) =>
+        !expiredAt(grant.document, input.now) &&
+        canonicalJsonSha256(canonicalStandingAuthorizationDocument(grant.document)) === digest,
+    )
+    .slice(0, input.limit)
+    .map((grant) => grant.id);
+};
+
 export const applyAcceptedStandingAuthorization = (
   context: TransactionContext,
   input: {
@@ -329,7 +360,7 @@ export const applyAcceptedStandingAuthorization = (
   },
 ): void => {
   const { access, request } = input;
-  const document = request.proposal.document;
+  const document = canonicalStandingAuthorizationDocument(request.proposal.document);
   if (document.workspaceId !== request.workspaceId) {
     throw new ControlChangeAcceptanceRejected();
   }

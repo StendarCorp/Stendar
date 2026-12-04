@@ -65,6 +65,8 @@ Without `--expires-in`, the runtime sets the expiry to the time it creates the r
 - A request that no one decides within 24 hours expires.
 - The runtime refuses to issue a credential that expires more than 365 days after issue.
 
+Stendar never refuses a second credential with the same terms, so it names the twins instead. When an active credential already has the kind, name, scopes and OS account asked for, or another pending request asks for one, `stendar credential issue` names each of them on stderr before it creates the request, says that accepting issues another credential with those terms, and then creates and accepts it. `stendar requests decide <id> --accept` names them above the prompt.
+
 Credential issuance creates a control-change request and asks the assigned human to decide it. If no route exists, the command reports the pending request. Configure the route and decide the request:
 
 ```bash
@@ -90,11 +92,11 @@ JSON output and audit records contain the credential ID, not the secret.
 
 An agent can also create credential, scope, route management, and policy requests, so `requests decide --accept` prints the proposed terms on stderr before it accepts. The terms depend on the kind of request:
 
-- A credential issuance shows the principal kind, the name, each scope, and the expiry.
+- A credential issuance shows the principal kind, the name, each scope, and the expiry. The request keeps the scopes in sorted order and the expiry as a UTC time to the millisecond, whatever order and zone the requester sent. When an active credential has the same principal kind, name, OS account, and scopes, or another pending request asks for the same credential, the command names each of them above the prompt and says that accepting issues another credential.
 - A credential scope change shows the credential ID and every scope the credential keeps.
 - A route management change shows whether it grants or revokes route management, and for which human.
 - A policy change shows each rule with its result or limit and its match.
-- A request from another human for emergency authority shows the capability, the scope, and the human the grant goes to. It shows the scope ID and the human's ID in full, never shortened. It breaks each row of these terms that is wider than the terminal into rows narrower than it. When the terminal is too small to show these terms with the prompt on one screen, the command says so, exits `2` with `requests-decide-declined`, and leaves the request undecided.
+- A request from another human for emergency authority shows the capability, the scope, and the human the grant goes to. It shows the scope ID and the human's ID in full, never shortened. It breaks each row of these terms that is wider than the terminal into rows narrower than it. When the terminal is too small to show these terms with the prompt on one screen, the command says so, exits `2` with `requests-decide-declined`, and leaves the request undecided. When that human already holds an active grant with the same capability and scope, the command refuses before it shows the terms, as [Financial controls](/guides/financial-controls/#emergency-stop-and-resume) describes.
 
 Names and IDs from the request appear in quotes, with every character outside printable ASCII escaped, and each of those rows fits in 80 columns. A long account, instrument, or effect type list shows its first eight values and a count of the rest. When a list is shortened, it names the `stendar requests show` command that prints every value.
 
@@ -269,7 +271,7 @@ On the [system service](/getting-started/installation/#a-headless-linux-server),
 
 ## Answer a prompt at the terminal
 
-These rules hold for every prompt that asks you to accept terms, confirm an account or the AI client marker, or make a setup choice. Where a rule also covers a passphrase prompt, it says so. A command that declines says why and exits `2`. Each command's own section names the result it prints.
+These rules hold for every prompt that asks you to accept terms, confirm an account or the AI client marker, make a setup choice, or choose the Coinbase settlement asset. Where a rule also covers a passphrase prompt, it says so. A command that declines says why and exits `2`. Each command's own section names the result it prints.
 
 [Terminal prompt limits](/guides/security/#terminal-prompt-limits) lists the limits of these rules that Stendar accepts for the beta, and the repository's `SECURITY.md` explains them.
 
@@ -279,6 +281,7 @@ These rules hold for every prompt that asks you to accept terms, confirm an acco
 - When typed input keeps arriving for a full second without that pause, the command shows neither the terms nor the prompt. It says `Typed input kept arriving at the prompt, so none of it was taken as the answer.` and exits `2`.
 - The same rule holds before the AI client confirmation and before a passphrase prompt at a terminal that an AI client marked, as [Automation](#automation) describes.
 - The command also discards anything that reaches the terminal as the prompt appears. Only what you type after the prompt appears counts. A key pressed at the very instant the prompt appears may be discarded, or may still count.
+- When the command pauses right after it writes the prompt, it also discards what you type during the pause. The prompt shows none of it and keeps waiting, so type the answer again.
 
 ### Typing the answer
 
@@ -288,11 +291,20 @@ These rules hold for every prompt that asks you to accept terms, confirm an acco
 - A setup choice prompt with a preselected answer takes that answer when the answer is empty.
 - The command declines an answer that holds a character it did not show, such as a tab or a character past that length.
 - It also declines once Backspace cannot be redrawn. That happens after the terminal width changed while you typed, or when the prompt row and the longest answer would reach the last column.
-- Either way it says `Stendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.`
+- Either way it says `Stendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.` It discards the typing that follows, as [After a decline](#after-a-decline) describes.
 - After your answer or a decline, the next output starts on its own line.
-- At every one of these prompts, Ctrl-C or Ctrl-D declines, and the command exits `2`. Ctrl-C declines even when it reaches the terminal as the prompt appears, and the command then exits by itself.
+- At every one of these prompts, Ctrl-C or Ctrl-D declines, the command discards the typing that follows in the same way as a refused answer, and it exits `2`. Ctrl-C declines even when it reaches the terminal as the prompt appears, and the command then exits by itself.
 - A paged prompt shows the next page when you press Enter and stops when you type `no`.
-- After any decline, input that keeps arriving goes to your shell once the command exits.
+
+### After a decline
+
+- When an answer passes the prompt's byte limit, the command keeps reading until you press Enter and typing then stops for 50 milliseconds, for at most one second after Enter. It discards all of that input and then declines, so none of it reaches your shell.
+- A prompt that read your answer and then refused it discards typing until it stops for 50 milliseconds, for at most one second, before it says why, so none of it reaches your shell.
+- When typing keeps arriving for that whole second, the command says `Typed input kept arriving at the prompt, so none of it was taken as the answer.`, and what arrives after that second goes to your shell.
+- When that input holds Ctrl-C, a prompt that asks you to accept terms or confirm an account declines with its own message. A hidden passphrase prompt, the private key prompt, and a new passphrase that is not valid UTF-8 say `The secret input was cancelled.`. Every other prompt says `The answer was cancelled, so nothing was taken.`, including the step that finds two passphrase entries do not match.
+- The refusals that discard this way include a setup choice, settlement asset, or AI client marker confirmation prompt that the terminal is too small to show or whose stderr is not a terminal, an answer a terms prompt does not accept, an answer the prompt did not show in full, a terms screen that no longer fits once you answer, a setup choice it does not offer, an install profile change you decline or that setup cannot record, a passphrase strength warning you decline, a login confirmation phrase that does not match, two passphrase entries that do not match, a new passphrase that is not valid UTF-8, an unlock passphrase that matches the login passphrase, a private key longer than 8,192 bytes or whose first line is not its BEGIN line, a key name left blank, a settlement asset that is not `USD`, `USDC`, or `detect`, and the three blank answers that end the settlement prompt.
+- After any other decline, input that keeps arriving goes to your shell once the command exits.
+- The Coinbase key name prompt is not one of these prompts. It reads a line with the terminal's own line editing, so the terminal echoes what you type however long it is, input typed before the prompt appeared counts as the answer, and Ctrl-C ends the command on `SIGINT` with status `130` and no message. The command still discards the typing that follows when it refuses three blank answers, and it still takes only a line you ended with Enter.
 
 ### Terminal size and resizing
 
@@ -304,9 +316,9 @@ These rules hold for every prompt that asks you to accept terms, confirm an acco
 
 ### Without a terminal
 
-- The terms, setup's choice prompts, and the AI client notice line need stderr on the terminal. When stderr is piped or redirected, the command says that the terms are shown only on a terminal and exits `2`. A command that would write the notice line gives the same refusal before it asks for the passphrase.
+- The terms, setup's choice prompts, the AI client confirmation, and the AI client notice line need stderr on the terminal. When stderr is piped or redirected, setup's choice prompts and the confirmation say that the prompt is shown only on a terminal. The terms say that they are shown only on a terminal, and a command that would write the notice line says the same before it asks for the passphrase or another secret. Each exits `2`.
 - On a terminal that cannot switch to raw mode, which lets Stendar read each key as you press it, the login and unlock passphrase prompts and setup's choice prompts refuse with `terminal-required`. When the terminal itself cannot be read, they refuse with `terminal-unreadable`. Both exit `2`.
-- The login passphrase prompt, the AI client confirmation, and setup's choice prompts give up with `terminal-timeout` when they receive no input within 120 seconds.
+- The login and unlock passphrase prompts, the AI client confirmation, and setup's choice prompts give up with `terminal-timeout` when no answer ends with Enter within 120 seconds. When you typed at the prompt before the wait ran out, they keep reading until you press Enter or typing pauses for one second, for at most 30 more seconds, and take none of it. Before they say so, they discard typing until it stops for 50 milliseconds, for at most one second, so an answer typed as the prompt gives up does not reach your shell.
 
 ### Signals
 
@@ -397,9 +409,9 @@ Every flag that reads a secret from a descriptor, such as `--secret-fd`, `--unlo
 
 ### When an AI client started the command
 
-Stendar knows the environment variables that Claude Code, Codex, Copilot, Gemini CLI, Cline, and several other AI clients set. It also knows `CURSOR_AGENT` and `GROK_BOT_CLAIM_PRINCIPAL`, which Grok Bot reported in the shell of its own computer. When one of them shows that an AI client started the command, Stendar writes a notice line or asks for a typed confirmation before it reads the login passphrase or the unlock passphrase.
+Stendar knows the environment variables that Claude Code, Codex, Copilot, Gemini CLI, Cline, and several other AI clients set. It also knows `CURSOR_AGENT` and `GROK_BOT_CLAIM_PRINCIPAL`, which Grok Bot reported in the shell of its own computer. When one of them shows that an AI client started the command, Stendar writes a notice line or asks for a typed confirmation before it reads the login passphrase or the unlock passphrase. At the terminal, it also writes the notice line before the other secrets you type there: the Coinbase private key, the Telegram bot token, the relay shared secret or admission token, and the secret at the `Credential: ` prompt.
 
-Before you type a passphrase at the terminal, Stendar writes the notice line `An AI agent may have started this command. Type your passphrase only if you started it yourself.` above the passphrase prompt. A command writes the notice line once, before the first passphrase that you type at the terminal. Stendar then discards anything typed before the passphrase prompt appeared. It does the same before every later passphrase prompt at a marked terminal, including `Confirm login passphrase: ` and `Confirm unlock passphrase: `.
+Before you type a passphrase or one of those secrets at the terminal, Stendar writes the notice line `An AI agent may have started this command. Type your passphrase only if you started it yourself.` above its prompt. A command writes the notice line once, before the first secret that you type at the terminal. Stendar then discards anything typed before that prompt appeared. It does the same before every later secret prompt at a marked terminal, including `Confirm login passphrase: ` and `Confirm unlock passphrase: `. The other secrets read from a descriptor or from standard input get no notice line and no confirmation.
 
 When `--automation` reads a passphrase from standard input or a descriptor, Stendar instead asks you to type `confirm` at the controlling terminal first. `--automation` does not skip that confirmation.
 

@@ -511,6 +511,7 @@ export const confirmRequestTermsAcceptance = (
     readonly requestId: string;
     readonly proposal: ShownProposal;
     readonly readPrompt: unknown;
+    readonly disclosures: readonly TermsText[];
   },
 ): Effect.Effect<AcceptanceConfirmation> =>
   Effect.gen(function* () {
@@ -533,7 +534,7 @@ export const confirmRequestTermsAcceptance = (
       requestId: input.requestId,
       proposal: input.proposal,
       ...shown,
-      disclosures: [],
+      disclosures: input.disclosures,
       prompt: acceptancePrompt,
       phrase: confirmationPhrase,
     });

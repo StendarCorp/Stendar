@@ -8,6 +8,7 @@ import {
   type CuratedRuntime,
 } from '../src/integration/curated.js';
 import { registerEmergencyCommands } from '../src/integration/curated-emergency.js';
+import { SAME_TERMS_OPERATION } from '../src/integration/curated-support.js';
 import { failureEnvelope } from './failure-envelope.js';
 import {
   checkWith,
@@ -101,6 +102,7 @@ const world = (respond: (operationId: string, input: unknown) => unknown) => {
 
 const createdRequest = (assignment: unknown) => ({
   kind: 'accepted',
+  sameTerms: null,
   request: {
     id: requestId,
     state: 'pending',
@@ -129,8 +131,18 @@ const decisionBegun = {
   },
 };
 
-const grantWorld = (assignment: unknown, decision: unknown = { kind: 'decided' }) =>
+const previewed = (sameTerms: unknown = null) => ({ kind: 'previewed', sameTerms });
+
+const createAnswering = (created: unknown) =>
+  world((operationId) => (operationId === SAME_TERMS_OPERATION ? previewed() : created));
+
+const grantWorld = (
+  assignment: unknown,
+  decision: unknown = { kind: 'decided' },
+  sameTerms: unknown = null,
+) =>
   world((operationId) => {
+    if (operationId === SAME_TERMS_OPERATION) return previewed(sameTerms);
     if (operationId === 'authority.control-change.create') return createdRequest(assignment);
     if (operationId === 'authority.decision.begin') return decisionBegun;
     if (operationId === 'authority.decision.accept') return decision;
@@ -152,11 +164,12 @@ describe('stendar emergency authority', () => {
 
     expect(result.exitCode).toBe(0);
     expect(granted.calls.map((call) => call.operationId)).toEqual([
+      SAME_TERMS_OPERATION,
       'authority.control-change.create',
       'authority.decision.begin',
       'authority.decision.accept',
     ]);
-    const [create, , decide] = granted.calls;
+    const [, create, , decide] = granted.calls;
     expect(create?.input).toEqual({
       idempotencyKey: matching.stringMatching(/^emergency-authority-[0-9a-f]{32}$/u),
       callerRequestId: matching.stringMatching(/^cli-[0-9a-f]{32}$/u),
@@ -194,6 +207,7 @@ describe('stendar emergency authority', () => {
 
     expect(result.exitCode).toBe(0);
     expect(pending.calls.map((call) => call.operationId)).toEqual([
+      SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
     expect(JSON.parse(result.stdout)).toEqual({ kind: 'emergency-authority-pending', requestId });
@@ -212,6 +226,7 @@ describe('stendar emergency authority', () => {
 
     expect(result.exitCode).toBe(0);
     expect(pending.calls.map((call) => call.operationId)).toEqual([
+      SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
     expect(JSON.parse(result.stdout)).toEqual({ kind: 'emergency-authority-pending', requestId });
@@ -219,7 +234,7 @@ describe('stendar emergency authority', () => {
   });
 
   it('prints a refused create result and exits 2 without beginning a decision', async () => {
-    const refused = world(() => ({ kind: 'rejected', reason: 'invalid-request' }));
+    const refused = createAnswering({ kind: 'rejected', reason: 'invalid-request' });
 
     const result = await run(
       ['emergency', 'authority', '--capability', 'resume', '--scope', 'global'],
@@ -228,6 +243,7 @@ describe('stendar emergency authority', () => {
 
     expect(result.exitCode).toBe(2);
     expect(refused.calls.map((call) => call.operationId)).toEqual([
+      SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
     expect(JSON.parse(result.stdout)).toEqual(
@@ -237,6 +253,7 @@ describe('stendar emergency authority', () => {
 
   it('prints a refused decision and exits 2 without claiming the grant', async () => {
     const refused = world((operationId) => {
+      if (operationId === SAME_TERMS_OPERATION) return previewed();
       if (operationId === 'authority.control-change.create') {
         return createdRequest(assignedTo('human-1'));
       }
@@ -265,7 +282,7 @@ describe('stendar emergency authority', () => {
       { kind: 'accepted', request: { id: requestId, assignment: { version: 'one' } } },
     ],
   ])('exits 3 as a malformed runtime response for %s', async (_case, created) => {
-    const broken = world(() => created);
+    const broken = createAnswering(created);
 
     const result = await run(
       ['emergency', 'authority', '--capability', 'stop', '--scope', 'global'],
@@ -274,6 +291,7 @@ describe('stendar emergency authority', () => {
 
     expect(result.exitCode).toBe(3);
     expect(broken.calls.map((call) => call.operationId)).toEqual([
+      SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
     expect(JSON.parse(result.stdout)).toEqual(
@@ -294,6 +312,7 @@ describe('stendar emergency authority', () => {
 
     expect(result.exitCode).toBe(3);
     expect(broken.calls.map((call) => call.operationId)).toEqual([
+      SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
     expect(JSON.parse(result.stdout)).toEqual(

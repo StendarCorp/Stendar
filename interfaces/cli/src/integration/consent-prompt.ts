@@ -1,15 +1,22 @@
 import { Effect } from 'effect';
 import type { Writable } from 'node:stream';
 import {
-  drainTypedAhead,
+  cancelledAnswerMessage,
   echoedAnswerAfterPrompt,
   inRawTerminalMode,
+  inputEndedMessage,
+  nothingReadAtTheTerminal,
+  nothingReadBeforeThePrompt,
   readRawTerminalLine,
+  refusalAfterProtectedRead,
+  refusedWithNothingUnread,
   stillArrivingMessage,
   unshownAnswerMessage,
   type EchoLayout,
+  type NothingRead,
+  type ProtectedTerminalMode,
   type SecretInputStream,
-  type SecretRead,
+  type SettledRefusal,
   type TerminalRefusals,
   type TerminalWait,
 } from './secret-input.js';
@@ -42,6 +49,16 @@ export type ConsentRefusal =
   | 'answer-not-shown';
 
 export type ConsentOutcome = 'confirmed' | 'declined' | 'unreadable' | ConsentRefusal;
+
+export interface ConsentRefused {
+  readonly kind: Exclude<ConsentOutcome, 'confirmed'>;
+  readonly refusal: SettledRefusal;
+}
+
+export type ConsentAnswer = 'confirmed' | ConsentRefused;
+
+export const consentOutcomeOf = (answer: ConsentAnswer): ConsentOutcome =>
+  answer === 'confirmed' ? 'confirmed' : answer.kind;
 
 export interface ConsentStep {
   readonly shown: TermsText;
@@ -156,7 +173,7 @@ interface ShownSteps {
   view: TerminalView;
 }
 
-type StepOutcome = ConsentOutcome | 'answered';
+type StepOutcome = ConsentAnswer | 'answered';
 
 const stepAt = (shown: ShownSteps): ConsentStep | undefined => {
   for (
@@ -173,11 +190,40 @@ const stepAt = (shown: ShownSteps): ConsentStep | undefined => {
   return undefined;
 };
 
+const afterDraining = (
+  drained: 'settled' | 'interrupted' | 'still-arriving',
+): ConsentRefused['kind'] | 'settled' => {
+  switch (drained) {
+    case 'settled':
+      return 'settled';
+    case 'still-arriving':
+      return 'input-still-arriving';
+    case 'interrupted':
+      return 'declined';
+  }
+};
+
+const refusedAfterTheAnswer = (
+  held: ProtectedTerminalMode,
+  refusal: ConsentRefused['kind'],
+): Effect.Effect<ConsentRefused> =>
+  Effect.map(
+    held.refusedAfterTheRead({
+      refused: consentRefusalText(refusal),
+      cancelled: cancelledAnswerMessage,
+    }),
+    (settled): ConsentRefused => {
+      const drained = afterDraining(settled.drained);
+      return { kind: drained === 'settled' ? refusal : drained, refusal: settled.refusal };
+    },
+  );
+
 const answeredStep = (
   stderr: Writable,
   stdin: SecretInputStream,
+  held: ProtectedTerminalMode,
   shown: ShownSteps,
-  typedAheadShown: boolean,
+  drained: { readonly typedAheadShown: boolean; readonly nothingUnread: NothingRead },
 ): Effect.Effect<StepOutcome> =>
   Effect.gen(function* () {
     const step = stepAt(shown);
@@ -189,7 +235,9 @@ const answeredStep = (
     }
     const counted = `${shown.visible}${step.shown}${step.echo}`;
     const watched = { visible: counted, view: shown.view };
-    if (!fitsNow(stderr, watched)) return 'terminal-too-small';
+    if (!fitsNow(stderr, watched)) {
+      return unreadAtNoPrompt('terminal-too-small', drained.nothingUnread);
+    }
     const above = index === 0 ? shown.screens[screen]!.above : '';
     const { value: typed, readable } = yield* whileReadable(
       stderr,
@@ -198,75 +246,108 @@ const answeredStep = (
         stream: stdin,
         output: stderr,
         prompt: `${above}${step.shown}`,
-        typedAheadShown,
+        typedAheadShown: drained.typedAheadShown,
         echo: echoFor(stderr, viewOf(stderr), step.echo),
         byteLimit: typedAnswerByteLimit,
       }),
     );
-    if (typed.kind !== 'answered') return typed.kind;
-    if (!readable) return 'terminal-too-small';
-    if (!step.accepts(typed.answer)) return 'declined';
+    if (typed.kind !== 'answered') {
+      return {
+        kind: typed.kind,
+        refusal: refusedWithNothingUnread({
+          nothingUnread: typed.nothingUnread,
+          message: consentRefusalText(typed.kind),
+        }),
+      };
+    }
+    if (!readable) return yield* refusedAfterTheAnswer(held, 'terminal-too-small');
+    if (!step.accepts(typed.answer)) return yield* refusedAfterTheAnswer(held, 'declined');
     shown.visible = `${counted}\n`;
     shown.position = { screen, step: index + 1 };
     return 'answered';
   });
 
-const drainedRefusal = (drained: 'interrupted' | 'still-arriving'): ConsentOutcome =>
-  drained === 'still-arriving' ? 'input-still-arriving' : 'declined';
-
 const consentSteps = (
   stderr: Writable,
   stdin: SecretInputStream,
   screensFor: (screen: TerminalScreen) => ConsentScreens,
-): Effect.Effect<ConsentOutcome> =>
+): Effect.Effect<ConsentAnswer> =>
   Effect.gen(function* () {
     let shown: ShownSteps | undefined;
     for (;;) {
       if (shown !== undefined && stepAt(shown) === undefined) return 'confirmed';
       const outcome: StepOutcome = yield* inRawTerminalMode(
         stdin,
-        'unreadable',
-        Effect.gen(function* () {
-          const drained = yield* drainTypedAhead(stdin);
-          if (drained.kind !== 'settled') {
+        (nothingUnread) =>
+          Effect.sync((): StepOutcome => {
             stdin.destroy();
-            return drainedRefusal(drained.kind);
-          }
-          if (shown === undefined) {
-            const screens = screensFor(screenOf(freshOutput(stderr)));
-            if (screens === 'terminal-too-small') return screens;
-            if (!screens.some((screen) => screen.steps.length > 0)) return 'declined';
-            shown = {
-              screens,
-              position: { screen: 0, step: 0 },
-              visible: '',
-              view: viewOf(stderr),
-            };
-          }
-          return yield* answeredStep(stderr, stdin, shown, drained.typedAheadShown);
-        }),
+            return unreadAtNoPrompt('unreadable', nothingUnread);
+          }),
+        (held) =>
+          Effect.gen(function* () {
+            const drained = yield* held.drained();
+            if (drained.kind !== 'settled') {
+              stdin.destroy();
+              const kind = afterDraining(drained.kind);
+              return unreadAtNoPrompt(
+                kind === 'settled' ? 'declined' : kind,
+                drained.nothingUnread,
+              );
+            }
+            if (shown === undefined) {
+              const screens = screensFor(screenOf(freshOutput(stderr)));
+              if (screens === 'terminal-too-small') {
+                return unreadAtNoPrompt(screens, drained.nothingUnread);
+              }
+              if (!screens.some((screen) => screen.steps.length > 0)) {
+                return unreadAtNoPrompt('declined', drained.nothingUnread);
+              }
+              shown = {
+                screens,
+                position: { screen: 0, step: 0 },
+                visible: '',
+                view: viewOf(stderr),
+              };
+            }
+            return yield* answeredStep(stderr, stdin, held, shown, drained);
+          }),
       );
-      if (outcome === 'unreadable') stdin.destroy();
       if (outcome !== 'answered') return outcome;
     }
   });
 
+const unreadAtNoPrompt = (
+  kind: ConsentRefused['kind'],
+  nothingUnread: NothingRead,
+): ConsentRefused => ({
+  kind,
+  refusal: refusedWithNothingUnread({ nothingUnread, message: consentRefusalText(kind) }),
+});
+
 export const askConsent = (
   runtime: ConsentRuntime,
   screensFor: (screen: TerminalScreen) => ConsentScreens,
-): Effect.Effect<ConsentOutcome> => {
+): Effect.Effect<ConsentAnswer> => {
   const { input } = runtime;
-  if (input?.stdinIsTTY !== true) return Effect.succeed('no-terminal');
-  if (!isTerminalOutput(runtime.stderr)) return Effect.succeed('output-not-terminal');
+  const readable = nothingReadAtTheTerminal({
+    stdinIsTTY: input?.stdinIsTTY === true,
+    outputIsTerminal: isTerminalOutput(runtime.stderr),
+  });
+  if (readable !== 'can-read' || input === undefined) {
+    const nothingUnread = readable === 'can-read' ? nothingReadBeforeThePrompt() : readable;
+    const kind =
+      nothingUnread.reason === 'output-not-terminal' ? 'output-not-terminal' : 'no-terminal';
+    return Effect.succeed(unreadAtNoPrompt(kind, nothingUnread));
+  }
   return consentSteps(runtime.stderr, input.stdin, screensFor);
 };
 
-export type ProtectedLineRefusal = Extract<SecretRead, { readonly kind: 'rejected' }>;
+export type ProtectedLineRefusal = SettledRefusal;
 
-const refusedLine = (refusal: ConsentRefusal): ProtectedLineRefusal => ({
-  kind: 'rejected',
-  message: consentRefusalText(refusal),
-});
+export interface PromptRefusals extends TerminalRefusals {
+  readonly outputNotTerminal: string;
+  readonly tooSmall: string;
+}
 
 export const askProtectedLine = (input: {
   readonly stream: SecretInputStream;
@@ -275,34 +356,82 @@ export const askProtectedLine = (input: {
   readonly echo: string;
   readonly limit: number;
   readonly wait: TerminalWait | undefined;
-  readonly refusals: TerminalRefusals;
+  readonly refusals: PromptRefusals;
 }): Effect.Effect<Buffer | ProtectedLineRefusal> =>
   Effect.gen(function* () {
-    if (!isTerminalOutput(input.output)) return refusedLine('output-not-terminal');
+    if (!isTerminalOutput(input.output)) {
+      return yield* refusalAfterProtectedRead({
+        stream: input.stream,
+        text: { refused: input.refusals.outputNotTerminal, cancelled: cancelledAnswerMessage },
+      });
+    }
     const shown = {
       visible: `${input.prompt}${input.echo}`,
       view: viewOf(freshOutput(input.output)),
     };
-    if (!fitsNow(input.output, shown)) return refusedLine('terminal-too-small');
+    if (!fitsNow(input.output, shown)) {
+      return yield* refusalAfterProtectedRead({
+        stream: input.stream,
+        text: { refused: input.refusals.tooSmall, cancelled: cancelledAnswerMessage },
+      });
+    }
     const { value: typed, readable } = yield* whileReadable(
       input.output,
       shown,
       readRawTerminalLine({
         ...input,
         shownAs: { kind: 'echoed', ...echoFor(input.output, shown.view, input.echo) },
-        typedAhead: 'discard',
       }),
     );
-    if (Buffer.isBuffer(typed)) {
-      if (readable) return typed;
-      typed.fill(0);
-      return refusedLine('terminal-too-small');
+    switch (typed.kind) {
+      case 'line':
+        if (readable) return typed.bytes;
+        typed.bytes.fill(0);
+        return yield* refusalAfterProtectedRead({
+          stream: input.stream,
+          text: { refused: input.refusals.tooSmall, cancelled: cancelledAnswerMessage },
+        });
+      case 'limit':
+        return refusedWithNothingUnread({
+          nothingUnread: typed.nothingUnread,
+          message: consentRefusalText('answer-not-shown'),
+        });
+      case 'still-arriving':
+        return refusedWithNothingUnread({
+          nothingUnread: typed.nothingUnread,
+          message: consentRefusalText('input-still-arriving'),
+        });
+      case 'ended':
+        return refusedWithNothingUnread({
+          nothingUnread: typed.nothingUnread,
+          message: inputEndedMessage,
+        });
+      case 'rejected':
+        return typed;
     }
-    return typed;
   });
 
-export const consentRefusalText = (refusal: ConsentRefusal | 'unreadable'): string => {
+const longestOf = (choices: readonly string[]): string =>
+  choices.reduce((longest, choice) => (choice.length > longest.length ? choice : longest), '');
+
+export const askProtectedChoice = (
+  input: Omit<Parameters<typeof askProtectedLine>[0], 'echo'> & {
+    readonly choices: readonly string[];
+  },
+): Effect.Effect<string | ProtectedLineRefusal> => {
+  const { choices, ...line } = input;
+  return Effect.map(askProtectedLine({ ...line, echo: longestOf(choices) }), (typed) => {
+    if (!Buffer.isBuffer(typed)) return typed;
+    const answer = typed.toString('utf8').trim();
+    typed.fill(0);
+    return answer;
+  });
+};
+
+export const consentRefusalText = (refusal: ConsentRefusal | 'declined' | 'unreadable'): string => {
   switch (refusal) {
+    case 'declined':
+      return 'The terms were not accepted, so nothing was confirmed.';
     case 'no-terminal':
       return 'A person must answer at a terminal. Run the command at a terminal.';
     case 'output-not-terminal':

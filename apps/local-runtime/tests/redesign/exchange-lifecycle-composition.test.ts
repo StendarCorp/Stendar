@@ -113,6 +113,7 @@ const CARD_APPROVAL_MIGRATION_COUNT = 2;
 const RELAY_SETTINGS_MIGRATION_COUNT = 1;
 
 const PAIRED_PHONE_CHALLENGE_MIGRATION_COUNT = 2;
+const SAME_TERMS_MIGRATION_COUNT = 3;
 
 const M2_BUILD_MIGRATION_COUNT = 39;
 
@@ -407,7 +408,8 @@ describe('exchange lifecycle composition', () => {
           CARD_APPROVAL_MIGRATION_COUNT +
           CREDENTIAL_OS_ACCOUNT_MIGRATION_COUNT +
           RELAY_SETTINGS_MIGRATION_COUNT +
-          PAIRED_PHONE_CHALLENGE_MIGRATION_COUNT,
+          PAIRED_PHONE_CHALLENGE_MIGRATION_COUNT +
+          SAME_TERMS_MIGRATION_COUNT,
       ),
     );
     expect(tableNames(layout)).toEqual(matching.arrayContaining(M3_TABLES));

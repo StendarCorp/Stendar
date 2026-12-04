@@ -140,9 +140,11 @@ export const consentSites: readonly ConsentSite[] = [
     proposalKind: 'create_standing_authorization',
     route: [
       requestsDecide,
+      acceptanceTerms,
       {
         file: 'integration/terms-confirmation.ts',
         scope: 'confirmStandingAuthorizationAcceptance',
+        when: 'create_standing_authorization',
       },
       standingAuthorizationInterrupt,
     ],
@@ -155,6 +157,10 @@ export const consentSites: readonly ConsentSite[] = [
       {
         file: 'integration/curated-standing-authorizations.ts',
         scope: 'requestStandingAuthorization',
+      },
+      {
+        file: 'integration/curated-standing-authorizations.ts',
+        scope: 'confirmStandingAuthorizationCreation',
       },
       standingAuthorizationInterrupt,
     ],
@@ -249,6 +255,7 @@ export const consentSites: readonly ConsentSite[] = [
     asks: 'whether an AI agent controls this computer, when setup sees an AI client marker',
     route: [
       ...setupProfileRoute,
+      { file: 'integration/ceremony.ts', scope: 'profileToEnroll' },
       { file: 'integration/ceremony.ts', scope: 'askedProfile' },
       {
         file: 'integration/ceremony.ts',
@@ -294,6 +301,16 @@ export const consentSites: readonly ConsentSite[] = [
     ],
   },
   {
+    site: 'coinbase-settlement',
+    row: 'A15',
+    asks: 'the settlement asset for USD markets, and its confirmation, that connections add coinbase and connections fulfill ask at the terminal',
+    route: [
+      { file: 'integration/curated-connections.ts', scope: 'answersFor' },
+      { file: 'integration/curated-connections.ts', scope: 'promptedSettlement' },
+      { file: 'integration/curated-connections.ts', scope: 'settlementAnswer' },
+    ],
+  },
+  {
     site: 'proposal-review',
     row: 'A16',
     asks: 'proposals review, once for each waiting proposal',
@@ -320,6 +337,8 @@ export const consentSites: readonly ConsentSite[] = [
 
 export const preparatoryCalls: Readonly<Record<string, string>> = {
   'authority.control-change.read': 'reads the request whose terms the prompt shows',
+  'authority.control-change.same-terms':
+    'reads which grants and requests already have the proposed terms, before the prompt and before any request exists',
   'authority.capability-controls.read': 'reads the current controls the prompt compares against',
   'authority.routing.retry':
     'routes an unassigned request to a human before the prompt, which decides nothing about it',

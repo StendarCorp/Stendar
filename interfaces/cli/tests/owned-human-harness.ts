@@ -42,6 +42,7 @@ import {
 } from '../src/integration/index.js';
 import { type CuratedConnection } from '../src/integration/curated-support.js';
 import type { ProcessSessionKey } from '../src/integration/session-key.js';
+import { markerGate } from '../src/integration/login-passphrase.js';
 
 export const digest = 'a'.repeat(64);
 export const token = 'fixture-token';
@@ -462,7 +463,13 @@ export const exerciseOwnedHumanCommand = async <A, E>(input: {
         heldKey = key;
         return Effect.scoped(
           Effect.gen(function* () {
-            const connection = yield* connectCuratedRuntime(runtime, key, undefined, true);
+            const connection = yield* connectCuratedRuntime(
+              runtime,
+              key,
+              undefined,
+              true,
+              markerGate(),
+            );
             return yield* input.use(connection);
           }),
         );

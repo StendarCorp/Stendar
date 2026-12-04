@@ -21,6 +21,7 @@ import {
   controlChangeCreateContract,
   controlChangeCredentialReceiptContract,
   controlChangeRequestContracts,
+  controlChangeSameTermsContract,
   grantsReadContract,
   issuanceSecretRevealContract,
   routesHistoryContract,
@@ -69,6 +70,7 @@ const doctorContract = makeDoctorReadOperation({
 const contracts: readonly OperationContract[] = [
   controlChangeCreateContract,
   controlChangeCredentialReceiptContract,
+  controlChangeSameTermsContract,
   controlChangeRequestContracts.read,
   controlChangeRequestContracts.list,
   controlChangeRequestContracts.withdraw,

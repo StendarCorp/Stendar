@@ -156,6 +156,14 @@ You choose every limit. The request file must name the per-action notional, the 
 
 Before the request is created, and again when you accept one with `stendar requests decide <id> --accept`, the CLI lists every limit and the expiry with its exact end date, time, and zone. It reminds you that any agent with a shell on this OS account can use the grant.
 
+Stendar guards against an accidental duplicate of one document: while an active standing authorization has a byte-identical document, it refuses a second one. The request keeps its expiry as a UTC time to the millisecond, so an expiry written in another zone or without milliseconds is the same expiry, and digits past the millisecond are dropped.
+
+The guard is not a ceiling on how many standing authorizations you may hold. Documents that differ in any way, a different expiry millisecond included, are different grants, and each one you accept stays active alongside the others.
+
+When an active, unexpired grant already has the document of the request, `requests decide --accept` shows no terms, names that grant, exits `2` with `requests-decide-declined` and the grant's ID in `sameTermsActive`, and leaves the request pending for you to reject. The daemon refuses that acceptance as `action_stale` too. When other pending requests have the same document, the command names each of them above the prompt. Once you accept one of them, Stendar refuses the others while its grant stays active. A revoked or expired grant does not count. The commands name only the pending requests you can open, which are the ones you made and the ones assigned to you. A pending request that an earlier Stendar build created is not named, but accepting it is still refused while a grant with its document is active.
+
+`stendar standing-authorizations request` reads which grants and requests already have the document before it creates anything. That read writes nothing. When an active grant already has the document, the command creates no request, names that grant, and exits `2` with `same-terms-grant-active` and the grant's ID in `sameTermsActive`. When only other pending requests have it, the command names each of them above the prompt, then creates the request and accepts it. A grant that becomes active between that read and the acceptance still stops the acceptance: the command then withdraws the request it created, names that grant, and exits `2` with `requests-decide-declined`. When the withdrawal does not take, it prints the `stendar requests decide` command that rejects the request it created.
+
 Names and IDs from the request, such as account and instrument IDs, appear in quotes, one per labelled row, with every character outside printable ASCII escaped. Each of those rows fits in 80 columns, so a value too long for its row is shortened to its start, `...`, and its end. A long list shows eight values and a count of the rest. Next to the prompt come a summary row for each list, such as `Accounts: 3 listed above`. After them come the sides, postures, limits, expiry, effect, subject, and workspace. So names and IDs in a request an agent wrote cannot add lines or hide them, and cannot push those terms off the screen.
 
 With long lists, scroll up to read the accounts, instruments, and bindings. `stendar requests show <id>` prints the full request as JSON, with every value in full, including those after the eighth in a list and those shortened on screen.
@@ -206,9 +214,15 @@ When another human asks for emergency authority and the request comes to you, `s
 - Stdin or stderr is not on a terminal. The command shows no terms.
 - Typed input keeps arriving before the terms or the prompt appear.
 
+A human holds at most one active emergency grant for each capability and scope. When the human the request names already holds one with the same capability and scope, `requests decide --accept` shows no terms, names that grant, exits `2` with `requests-decide-declined` and the grant's ID in `sameTermsActive`, and leaves the request pending for you to reject. The daemon refuses that acceptance as `action_stale` too. Other pending requests from that human for the same capability and scope appear above the prompt.
+
+`stendar emergency authority` reads which grants the human already holds before it creates anything. That read writes nothing. When the human already holds an active grant with the capability and scope asked for, the command creates no request, names that grant, and exits `2` with `same-terms-grant-active` and the grant's ID in `sameTermsActive`. Other pending requests with the same capability and scope appear on stderr before it creates the request. A grant that becomes active between that read and the acceptance still stops the acceptance: the command then withdraws the request it created, names that grant, and exits `2` with `requests-decide-declined`. When the withdrawal does not take, it prints the `stendar requests decide` command that rejects the request it created.
+
 A stop applies to one scope: self, workspace, connector, or global. `--scope` takes `global`, `workspace:<id>`, `connector:<bindingId>`, or `self:<agent|automation>:<principalId>`.
 
 A stop cancels in-scope work that has no submission attempt. It also durably denies new proposals in its scope. Resume runs no work and revives nothing the stop cancelled.
+
+A resume repeated with the same idempotency key returns the same resume while its scope stays resumed. Once the scope is stopped again, that key is refused as reused and the scope stays stopped, so a late retry never lifts a stop it did not see. Resume again with a new key. A stop repeated with its key after a resume stops the scope again.
 
 Every agent can stop itself by default. An agent can never resume.
 

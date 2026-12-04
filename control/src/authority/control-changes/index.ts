@@ -1,11 +1,16 @@
 import { z } from 'zod';
-import { canonicalJsonSha256, secretMaterialPaths } from '../../contracts/index.js';
+import {
+  InstantSchema,
+  OffsetDateTimeSchema,
+  canonicalJsonSha256,
+  secretMaterialPaths,
+} from '../../contracts/index.js';
 import {
   FIELD_ISSUE_ENVELOPE_REVISION,
   MAX_FIELD_ISSUES,
   type FieldIssue,
 } from '../../contracts/domain-envelopes.js';
-import { humanId, OsAccountSchema, type HumanId } from '../../identity/index.js';
+import { humanId, OsAccountSchema, type HumanId, type OsAccount } from '../../identity/index.js';
 import {
   CapabilityControlsDecisionNotesShape,
   CapabilityControlsDocumentSchema,
@@ -17,7 +22,9 @@ import type { ControlChangeCategory, RouteFallback } from '../index.js';
 import { PolicyRevisionDocumentSchema, PolicyRevisionDocumentWireSchema } from '../policy/index.js';
 import {
   StandingAuthorizationDocumentSchema,
+  StandingAuthorizationStoredDocumentSchema,
   StandingAuthorizationDocumentWireSchema,
+  canonicalStandingAuthorizationDocument,
 } from '../standing-authorizations/index.js';
 
 declare const ControlChangeRequestIdTypeId: unique symbol;
@@ -26,6 +33,7 @@ export const CONTROL_CHANGE_CREATE_OPERATION = 'authority.control-change.create'
 export const CONTROL_CHANGE_REQUEST_LIFETIME_MILLISECONDS = 86_400_000;
 export const CONTROL_CHANGE_PRINCIPAL_PENDING_LIMIT = 8;
 export const CONTROL_CHANGE_CREDENTIAL_PENDING_LIMIT = 4;
+export const CONTROL_CHANGE_SAME_TERMS_LIMIT = 64;
 
 export type ControlChangeRequestId = string & {
   readonly [ControlChangeRequestIdTypeId]: typeof ControlChangeRequestIdTypeId;
@@ -46,15 +54,16 @@ const displayName = displayNameBound
   .trim()
   .min(1)
   .refine((value) => !/[\u0000-\u001f\u007f]/u.test(value));
-const registeredHuman = safeToken.refine((value): value is HumanId => {
-  try {
-    humanId(value);
-    return true;
-  } catch {
-    return false;
-  }
-});
-const expiresAt = z.iso.datetime({ offset: true });
+const registeredHuman = safeToken
+  .refine((value) => {
+    try {
+      humanId(value);
+      return true;
+    } catch {
+      return false;
+    }
+  })
+  .transform(humanId);
 
 const issueCredentialWire = z
   .object({
@@ -62,12 +71,14 @@ const issueCredentialWire = z
     principalKind: z.enum(['agent', 'automation']),
     displayName: displayNameWire,
     scopes: scopesWire,
-    expiresAt,
+    expiresAt: OffsetDateTimeSchema,
     osAccount: OsAccountSchema.optional(),
   })
   .strict();
 
-const issueCredentialRequestWire = issueCredentialWire.extend({ expiresAt: expiresAt.optional() });
+const issueCredentialRequestWire = issueCredentialWire.extend({
+  expiresAt: OffsetDateTimeSchema.optional(),
+});
 
 const changeCredentialScopesWire = z
   .object({
@@ -94,7 +105,11 @@ export const ControlChangeProposalWireSchema = z.discriminatedUnion('kind', [
 ]);
 
 const issueCredential = issueCredentialWire.extend({ displayName, scopes });
-const issueCredentialRequest = issueCredentialRequestWire.extend({ displayName, scopes });
+const issueCredentialRequest = issueCredentialRequestWire.extend({
+  displayName,
+  scopes,
+  expiresAt: InstantSchema.optional(),
+});
 const changeCredentialScopes = changeCredentialScopesWire.extend({ scopes });
 const changeRouteManagementGrant = changeRouteManagementGrantWire.extend({
   targetHumanId: registeredHuman,
@@ -143,6 +158,9 @@ const changeCapabilityControls = changeCapabilityControlsWire.extend({
 });
 
 const createStandingAuthorization = createStandingAuthorizationWire.extend({
+  document: StandingAuthorizationStoredDocumentSchema,
+});
+const createStandingAuthorizationRequest = createStandingAuthorizationWire.extend({
   document: StandingAuthorizationDocumentSchema,
 });
 const changePolicy = changePolicyWire.extend({ document: PolicyRevisionDocumentSchema });
@@ -162,6 +180,13 @@ const flagSecretMaterial = (proposal: unknown, context: z.RefinementCtx): void =
     });
   }
 };
+
+const inScopeOrder = <
+  Proposal extends { readonly kind: string; readonly scopes?: readonly string[] },
+>(
+  proposal: Proposal,
+): Proposal =>
+  proposal.scopes === undefined ? proposal : { ...proposal, scopes: proposal.scopes.toSorted() };
 
 export type SecretMaterialFieldIssues = readonly [FieldIssue, ...FieldIssue[]];
 
@@ -215,6 +240,16 @@ const nonIssueV2WireVariants = [
 
 const nonIssueV2Variants = [...plainNonIssueV2Variants, changeCapabilityControls] as const;
 
+const nonIssueV2RequestVariants = [
+  changeCredentialScopes,
+  changeRouteManagementGrant,
+  createStandingAuthorizationRequest,
+  changePolicy,
+  EmergencyAuthorityProposalSchema,
+  changeValuationSettings,
+  changeCapabilityControls,
+] as const;
+
 export const ControlChangeProposalV2WireSchema = z.discriminatedUnion('kind', [
   issueCredentialWire,
   ...nonIssueV2WireVariants,
@@ -229,9 +264,10 @@ export const ControlChangeCreateProposalWireSchema = z.discriminatedUnion('kind'
   ...nonIssueV2WireVariants,
 ]);
 
-const ControlChangeCreateProposalV2Schema = z
-  .discriminatedUnion('kind', [issueCredentialRequest, ...nonIssueV2Variants])
-  .superRefine(flagSecretMaterial);
+export const ControlChangeCreateProposalV2Schema = z
+  .discriminatedUnion('kind', [issueCredentialRequest, ...nonIssueV2RequestVariants])
+  .superRefine(flagSecretMaterial)
+  .transform((proposal) => inScopeOrder(proposal));
 
 export const ControlChangeDecisionMaterialWireSchema = z.discriminatedUnion('kind', [
   issueCredentialWire,
@@ -414,6 +450,90 @@ export type ControlChangeReadResult<
 > =
   | { readonly kind: 'unknown' }
   | { readonly kind: 'visible'; readonly request: ControlChangeRequest<Proposal> };
+
+type ProposalOf<Kind extends ControlChangeKindV2> = Extract<
+  ControlChangeProposalV2,
+  { readonly kind: Kind }
+>;
+
+export type ControlChangeGrantTerms =
+  | Pick<ProposalOf<'create_standing_authorization'>, 'kind' | 'document'>
+  | (Pick<ProposalOf<'grant_emergency_authority'>, 'kind' | 'capability' | 'scope'> & {
+      readonly holderHumanId: string;
+    })
+  | (Pick<ProposalOf<'issue_credential'>, 'kind' | 'principalKind' | 'displayName'> & {
+      readonly scopes: readonly string[];
+      readonly osAccount: OsAccount | null;
+    });
+
+export const controlChangeGrantTerms = (
+  request: Pick<ControlChangeRequestV2, 'requester'> & {
+    readonly proposal: ControlChangeProposalV2 | ControlChangeCreateProposalV2;
+  },
+): ControlChangeGrantTerms | null => {
+  const { proposal } = request;
+  switch (proposal.kind) {
+    case 'create_standing_authorization':
+      return {
+        kind: proposal.kind,
+        document: canonicalStandingAuthorizationDocument(proposal.document),
+      };
+    case 'grant_emergency_authority':
+      return request.requester.kind === 'human'
+        ? {
+            kind: proposal.kind,
+            capability: proposal.capability,
+            scope: proposal.scope,
+            holderHumanId: request.requester.id,
+          }
+        : null;
+    case 'issue_credential':
+      return {
+        kind: proposal.kind,
+        principalKind: proposal.principalKind,
+        displayName: proposal.displayName,
+        scopes: proposal.scopes.toSorted(),
+        osAccount: proposal.osAccount ?? null,
+      };
+    case 'change_credential_scopes':
+    case 'change_route_management_grant':
+    case 'change_policy':
+    case 'change_valuation_settings':
+    case 'change_capability_controls':
+      return null;
+    default: {
+      const unreachable: never = proposal;
+      throw new TypeError(`unknown control-change kind ${String(unreachable)}`);
+    }
+  }
+};
+
+export const controlChangeGrantTermsDigest = (
+  request: Parameters<typeof controlChangeGrantTerms>[0],
+): string | null => {
+  const terms = controlChangeGrantTerms(request);
+  return terms === null ? null : canonicalJsonSha256(terms);
+};
+
+export const CONTROL_CHANGE_GRANT_REFUSED_WHILE_ACTIVE = {
+  create_standing_authorization: true,
+  grant_emergency_authority: true,
+  issue_credential: false,
+} as const satisfies Readonly<Record<ControlChangeGrantTerms['kind'], boolean>>;
+
+export const ControlChangeSameTermsWireSchema = z
+  .object({
+    active: z.array(z.string().min(1).max(256)).max(CONTROL_CHANGE_SAME_TERMS_LIMIT),
+    pending: z.array(z.string().min(1).max(256)).max(CONTROL_CHANGE_SAME_TERMS_LIMIT),
+    refusesWhileActive: z.boolean(),
+  })
+  .strict();
+
+export type ControlChangeSameTerms = z.infer<typeof ControlChangeSameTermsWireSchema>;
+
+export type ControlChangeSameTermsPreview =
+  | { readonly kind: 'invalid-request' }
+  | { readonly kind: 'previewed'; readonly sameTerms: ControlChangeSameTerms | null };
 
 export type ControlChangeCredentialReceipt =
   | { readonly kind: 'unknown' }

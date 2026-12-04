@@ -64,8 +64,8 @@ Stendar signs Coinbase requests with ES256, which is ECDSA on the P-256 curve. C
    ```
 
 4. At `Coinbase API key name:`, type the key name. The terminal shows what you type. To skip this prompt, pass `--key-name organizations/<org-id>/apiKeys/<key-id>`.
-5. At the settlement prompt, [choose `USD`, `USDC`, or `detect`](#choose-the-settlement-asset). To skip this prompt, pass `--settlement-asset USD`, `--settlement-asset USDC`, or `--settlement-asset detect`.
-6. At `Coinbase EC private key:`, paste the whole PEM block, from its BEGIN line to its END line. The terminal does not show the key. A one-line copy that holds literal `\n` sequences also works.
+5. At the settlement prompt, [choose `USD`, `USDC`, or `detect`](#choose-the-settlement-asset) after the prompt appears. The command discards anything typed before the prompt, including a block pasted at the key name prompt, and shows what you type. To skip this prompt, pass `--settlement-asset USD`, `--settlement-asset USDC`, or `--settlement-asset detect`.
+6. At `Coinbase EC private key:`, paste the whole PEM block, from its BEGIN line to its END line. The terminal does not show the key. A one-line copy that holds literal `\n` sequences also works. When an [AI client started the command](/guides/cli/#when-an-ai-client-started-the-command), the notice line `An AI agent may have started this command. Type your passphrase only if you started it yourself.` appears above this prompt, and the command discards anything pasted before the prompt appeared.
 
 To answer an agent's request instead, run `stendar connections fulfill <requestId>`. It takes the same `--key-name`, `--settlement-asset`, `--accept-withdrawal-risk`, `--key-fd`, and `--secret-fd` flags.
 
@@ -146,7 +146,7 @@ Choose the asset your Coinbase portfolio uses. The value tells Stendar which ass
 - Choose `USD` or `USDC` to record the value directly.
 - Choose `detect` to let Stendar infer it from the first page of the portfolio's accounts. Stendar picks `USD` if that page has a USD account. Otherwise it picks `USDC` if the page has a USDC account. If you know that your portfolio settles in USDC and has both accounts, choose `USDC` explicitly.
 
-The prompt reads `Settlement asset for USD markets (USD, USDC, or detect) [detect]: `. If you press Enter without an answer, the command asks you to type `USD`, `USDC`, or `detect` to confirm.
+The prompt reads `Settlement asset for USD markets (USD, USDC, or detect) [detect]: `. If you press Enter without an answer, the command asks you to type `USD`, `USDC`, or `detect` to confirm. Both prompts follow the rules in [Answer a prompt at the terminal](/guides/cli/#answer-a-prompt-at-the-terminal). Each one takes only an answer typed after it appears, and shows your typing up to six characters, the length of `detect`. Ctrl-C or Ctrl-D cancels the command before it creates or claims a request. The prompts need stderr on the terminal and room for the prompt and six characters. Otherwise the command says that the prompt cannot be shown, names `--settlement-asset`, and exits `2` before it creates or claims a request. Pass `--settlement-asset` to skip both prompts.
 
 If detection finds neither account, the command prints the following message and exits non-zero:
 
