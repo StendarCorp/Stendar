@@ -588,7 +588,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
     },
     accept: decisionContract(
       CONTROL_CHANGE_ACCEPT_OPERATION,
-      'Accept a control-change request as its assigned human',
+      'Accept a control-change request as its assigned human. The answer is action_stale when the request has moved on since the prompt, which includes an active grant that already has the terms of a standing authorization or emergency grant request, because Stendar accepts no second one while that grant stays active.',
       acceptInput,
       'grants',
     ),

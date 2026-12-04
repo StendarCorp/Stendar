@@ -106,10 +106,10 @@ export interface SameTermsDeclined {
   readonly message: string;
 }
 
-const outcomeSentence = (outcome: SameTermsOutcome): string => {
+const outcomeSentence = (
+  outcome: Exclude<SameTermsOutcome, { readonly kind: 'not-created' }>,
+): string => {
   switch (outcome.kind) {
-    case 'not-created':
-      return 'Stendar created no request.';
     case 'pending-for-rejection':
       return 'Reject this request with --reject.';
     case 'withdrawn':
@@ -135,15 +135,25 @@ const declinedResult = (
         sameTermsActive: [...refused.active],
       };
 
+const declinedSentences = (
+  outcome: SameTermsOutcome,
+): { readonly lead: string; readonly trailing: string } =>
+  outcome.kind === 'not-created'
+    ? { lead: 'Stendar created no request.', trailing: '' }
+    : { lead: 'The request was not accepted.', trailing: ` ${outcomeSentence(outcome)}` };
+
 export const sameTermsDeclined = (
   refused: ActiveSameTerms,
   outcome: SameTermsOutcome,
-): SameTermsDeclined => ({
-  result: declinedResult(refused, outcome),
-  message: `The request was not accepted. An active ${grantNouns[refused.grant]} already has these terms: ${refused.active
-    .map(inFull)
-    .join(', ')}. Stendar accepts no second one while it stays active. ${outcomeSentence(outcome)}`,
-});
+): SameTermsDeclined => {
+  const { lead, trailing } = declinedSentences(outcome);
+  return {
+    result: declinedResult(refused, outcome),
+    message: `${lead} An active ${grantNouns[refused.grant]} already has these terms: ${refused.active
+      .map(inFull)
+      .join(', ')}. Stendar accepts no second one while it stays active.${trailing}`,
+  };
+};
 
 export const sameTermsDisclosures = (sameTerms: SameTerms | null): readonly TermsText[] => {
   if (sameTerms === null) return [];
