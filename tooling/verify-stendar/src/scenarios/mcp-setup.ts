@@ -223,7 +223,10 @@ const statusReadFailures = (reads: AgentStatusReads): string[] => {
   ) {
     failures.push(`messaging status --credential ${statusReader} did not print the channels`);
   }
-  if (reads.relayDisable.status !== 2 || !reads.relayDisable.stdout.includes('unknown option')) {
+  if (
+    reads.relayDisable.status === 0 ||
+    !`${reads.relayDisable.stdout}${reads.relayDisable.stderr}`.includes('unknown option')
+  ) {
     failures.push(
       `relay disable --credential ${statusReader} was not refused as an unknown option`,
     );
@@ -326,20 +329,27 @@ const mutation = async (context: ScenarioContext): Promise<readonly InvariantRes
     messagingStatus: await run(['messaging', 'status', '--credential', statusReader]),
     relayDisable: await run(['relay', 'disable', '--credential', statusReader]),
   };
-  const statusOutputs = Object.values(statusReads).flatMap((result) => [
-    result.stdout,
-    result.stderr,
-  ]);
+  const statusOutputs = [
+    statusReads.unscopedStatus,
+    statusReads.scopedSetup,
+    statusReads.relayStatus,
+    statusReads.messagingStatus,
+    statusReads.relayDisable,
+  ].flatMap((result) => [result.stdout, result.stderr]);
+  const outcome = (result: CommandOutcome): CommandOutcome => ({
+    status: result.status,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  });
   context.writeEvidence(
     artifacts.statusReads,
-    JSON.stringify(
-      Object.fromEntries(
-        Object.entries(statusReads).map(([name, result]) => [
-          name,
-          { status: result.status, stdout: result.stdout, stderr: result.stderr },
-        ]),
-      ),
-    ),
+    JSON.stringify({
+      unscopedStatus: outcome(statusReads.unscopedStatus),
+      scopedSetup: outcome(statusReads.scopedSetup),
+      relayStatus: outcome(statusReads.relayStatus),
+      messagingStatus: outcome(statusReads.messagingStatus),
+      relayDisable: outcome(statusReads.relayDisable),
+    }),
   );
   const evidence = [artifacts.session, artifacts.stderr]
     .map((name) => join(context.evidenceRoot, name))

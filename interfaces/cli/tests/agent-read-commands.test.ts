@@ -78,11 +78,22 @@ const missingScope = (requestId: string) =>
   });
 
 const agentWorld = async (
-  options: { readonly writeCredential?: boolean; readonly scoped?: boolean } = {},
+  options: {
+    readonly writeCredential?: boolean;
+    readonly scoped?: boolean;
+    readonly agentComputer?: boolean;
+  } = {},
 ) => {
   const identity = await tlsIdentity();
   const paths = await layout();
   await writeTrust(paths.config, identity);
+  if (options.agentComputer === true) {
+    await writeFile(
+      join(paths.config, 'install-profile.json'),
+      `${JSON.stringify({ version: 'install-profile.v1', profile: 'agent-computer', stateDirectory: paths.state })}\n`,
+      { mode: 0o600 },
+    );
+  }
   const secret = agentSecret();
   if (options.writeCredential !== false) {
     const directory = join(paths.config, 'agent-credentials');
@@ -217,7 +228,7 @@ describe('read-only status commands run as an agent with --credential', () => {
     ]);
 
     expect(result.exitCode).toBe(2);
-    expect(result.stdout).toContain('drop --secret-fd and --automation');
+    expect(result.stdout).toContain('takes no login passphrase, so drop --secret-fd.');
     expect(world.queried).toEqual([]);
   });
 
@@ -235,7 +246,7 @@ describe('read-only status commands run as an agent with --credential', () => {
   });
 
   it.each([[['relay', 'status']], [['relay', 'devices', 'list']], [['messaging', 'status']]])(
-    'tells the agent on %j to set its credential up again when it lacks messaging:read',
+    'tells the agent on %j to set its credential up again with --scope when it lacks messaging:read',
     async (argv) => {
       const world = await agentWorld({ scoped: false });
 
@@ -243,9 +254,32 @@ describe('read-only status commands run as an agent with --credential', () => {
 
       expect(result.exitCode).toBe(2);
       expect(result.stdout).toContain(
-        'The agent credential grok-bot lacks the scope messaging:read. Run stendar mcp setup to write it again.',
+        'The agent credential grok-bot lacks the scope messaging:read. Run stendar mcp setup again with --scope, and name messaging:read and every other scope the agent needs.',
       );
       expect(world.invoked).toEqual([]);
     },
   );
+
+  it("tells the agent to run setup again on the agent's own computer, where setup grants messaging:read by default", async () => {
+    const world = await agentWorld({ scoped: false, agentComputer: true });
+
+    const result = await world.run(['relay', 'status', '--credential', credentialName]);
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stdout).toContain(
+      'The agent credential grok-bot lacks the scope messaging:read. Run stendar mcp setup to write it again.',
+    );
+  });
+
+  it('checks the relay page through the read-only status query, which reports the relay off', async () => {
+    const world = await agentWorld();
+
+    const result = await world.run(['relay', 'check-page', '--credential', credentialName]);
+
+    expect(result.exitCode).toBe(2);
+    expect(result.lines).toEqual([{ kind: 'command-failed', code: 'RELAY_DISABLED' }]);
+    expect(world.queried).toEqual(['relay.status.read']);
+    expect(world.invoked).toEqual([]);
+    expect(world.ceremonies).toEqual([]);
+  });
 });

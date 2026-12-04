@@ -72,7 +72,7 @@ stendar relay devices list --credential grok-bot
 stendar messaging status --credential grok-bot
 ```
 
-Each command reads as the agent credential that `stendar mcp setup` wrote under that name and prints what the same command prints for you. It shows your relay, your paired phones and your messaging channels, and it changes nothing. None of them prints the bot token, the relay secret or a phone's keys. Every command that changes the relay, a phone or a channel refuses `--credential` as an unknown option, and the daemon refuses those changes to every agent. `--credential` with `--secret-fd` or `--automation` is refused too.
+Each command reads as the agent credential that `stendar mcp setup` wrote under that name and prints what the same command prints for you. It shows your relay, your paired phones and your messaging channels, and it changes nothing. None of them prints the bot token, the relay secret or a phone's keys. Every command that changes the relay, a phone or a channel refuses `--credential` as an unknown option, and the daemon refuses those changes to every agent. `--credential` with `--secret-fd` is refused too.
 
 A credential without `messaging:read` gets `The agent credential grok-bot lacks the scope messaging:read. Run stendar mcp setup to write it again.` and exit `2`. Run `stendar mcp setup cursor --name grok-bot` again, as in [Connect the agent](#connect-the-agent).
 

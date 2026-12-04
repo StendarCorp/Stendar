@@ -75,7 +75,7 @@ const passing: McpSetupObservation = {
       stdout: JSON.stringify({ kind: 'channels', channels: [] }),
       stderr: '',
     },
-    relayDisable: { status: 2, stdout: 'error: unknown option.\n', stderr: '' },
+    relayDisable: { status: 1, stdout: '', stderr: 'error: unknown option.\n' },
   },
   printed: ['{}', 'no secret here'],
 };

@@ -1887,6 +1887,23 @@ describe("stendar mcp setup on the agent's own computer profile", () => {
     expect(command?.scopes).toContain('messaging:read');
   });
 
+  it('keeps a narrowed --scope in the setup advice it prints, so following it never grants messaging:read', async () => {
+    const narrowed = agentClientDefaultScopes.filter(
+      (scope) => scope !== 'actions:approve-on-card',
+    );
+    const { command } = await parseOnAgentComputer(['codex', '--scope', ...narrowed]);
+    if (command === undefined) throw new Error('no command was prepared');
+    const setup = await setUp({ ...command, credentialFile: commandFor('codex').credentialFile });
+    const advised = [...setup.stderr.matchAll(/[Rr]un stendar mcp setup (.+?) again/gu)].map(
+      (match) => adviceWords(match[1]),
+    );
+
+    expect(advised).not.toEqual([]);
+    for (const words of advised) {
+      expect((await parseOnAgentComputer(words)).command?.scopes).toEqual(narrowed);
+    }
+  });
+
   it.each([[['--watched']], [['--scope', 'actions:approve-on-card']]])(
     'refuses %j before it issues anything',
     async (flags) => {

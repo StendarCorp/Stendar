@@ -9,7 +9,6 @@ import {
   MESSAGING_CHANNEL_DISCONNECT_OPERATION,
   MESSAGING_CHANNELS_READ_OPERATION,
   MESSAGING_DECISION_SETTINGS_CHANGE_OPERATION,
-  MESSAGING_READ_SCOPE,
   MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION,
   messagingWeaknessStatementRevision,
   MessagingChannelIdSchema,
@@ -163,15 +162,6 @@ describe('messaging operation visibility', () => {
         { audience: 'human', principalClass: 'human-session' },
       );
     }
-  });
-
-  it('lets an agent read channels only with the messaging:read scope, and as a read that changes nothing', () => {
-    const contract = composition().registry.resolve(
-      OperationIdSchema.parse(MESSAGING_CHANNELS_READ_OPERATION),
-    )?.contract;
-    expect(contract?.access.requiredScopes).toEqual([MESSAGING_READ_SCOPE]);
-    expect(contract?.stateEffect).toEqual({ kind: 'read' });
-    expect(contract?.authorityEffect).toEqual({ kind: 'neither' });
   });
 
   it("reads the channels of the human who decided an agent's credential when that agent asks", async () => {

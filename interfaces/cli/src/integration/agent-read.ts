@@ -13,6 +13,7 @@ import {
   parseAgentCredentialName,
   resolveInstallationLayout,
   type AgentCredentialName,
+  type InstallationProfile,
 } from '@stendar/control/lifecycle';
 import {
   record,
@@ -43,13 +44,18 @@ export const agentCredentialOf = (options: unknown): AgentCredentialName | undef
   }
   if (source.secretFd !== undefined || source.automation === true) {
     throw new Error(
-      `${agentCredentialFlag} reads as an agent without the login passphrase: drop --secret-fd and --automation.`,
+      `${agentCredentialFlag} reads as an agent and takes no login passphrase, so drop --secret-fd.`,
     );
   }
   return name;
 };
 
 export class AgentReadRefused extends Error {}
+
+const missingScopeAdvice = (profile: InstallationProfile): string =>
+  profile === 'agent-computer'
+    ? 'Run stendar mcp setup to write it again.'
+    : `Run stendar mcp setup again with --scope, and name ${MESSAGING_READ_SCOPE} and every other scope the agent needs.`;
 
 export const connectAgentReader = async (input: {
   readonly platform: NodeJS.Platform;
@@ -102,7 +108,7 @@ export const connectAgentReader = async (input: {
       });
       if (result.kind === 'invocation-rejected' && result.code === 'MISSING_SCOPE') {
         throw new AgentReadRefused(
-          `The agent credential ${input.name} lacks the scope ${MESSAGING_READ_SCOPE}. Run stendar mcp setup to write it again.`,
+          `The agent credential ${input.name} lacks the scope ${MESSAGING_READ_SCOPE}. ${missingScopeAdvice(layout.profile)}`,
         );
       }
       return result.kind === 'normalized-result' ? result.output : result;

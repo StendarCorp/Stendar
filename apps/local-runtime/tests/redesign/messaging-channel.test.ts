@@ -2915,7 +2915,7 @@ describe('messaging daemon composition', () => {
     expect(daemon.logLines().join('\n')).not.toContain(botToken);
   }, 180_000);
 
-  it('lists none of the eight messaging operations in an agent principal discovered catalog and refuses to describe them, while the human sees all eight', async () => {
+  it('lists only the channels read among the messaging operations in an agent catalog and refuses to describe the seven that change a channel, while the human sees all eight', async () => {
     const daemon = await startMessagingDaemon(temporaryLayout(), newTelegramWorld());
     const enrolled = await authenticateHuman(daemon, 'global');
     const agent = await issueAgent(daemon, enrolled, 'messaging-agent', M3_AGENT_SCOPES);
@@ -2924,9 +2924,11 @@ describe('messaging daemon composition', () => {
       (operation) => operation.operationId,
     );
     expect(discovered.filter((operationId) => messagingOperationIds.includes(operationId))).toEqual(
-      [],
+      [MESSAGING_CHANNELS_READ_OPERATION],
     );
-    for (const operationId of messagingOperationIds) {
+    for (const operationId of messagingOperationIds.filter(
+      (operationId) => operationId !== MESSAGING_CHANNELS_READ_OPERATION,
+    )) {
       await expect(client.describe(OperationIdSchema.parse(operationId))).resolves.toEqual({
         kind: 'operation-unavailable',
       });
@@ -2941,6 +2943,44 @@ describe('messaging daemon composition', () => {
     expect(humanCatalog.operations.map((operation) => operation.operationId)).toEqual(
       matching.arrayContaining([...messagingOperationIds]),
     );
+  }, 180_000);
+
+  it('shows an agent holding messaging:read the channel of the human who decided its credential', async () => {
+    const world = newTelegramWorld();
+    const daemon = await startMessagingDaemon(temporaryLayout(), world);
+    const enrolled = await authenticateHuman(daemon, 'global');
+    const connect = await invokeOperation(
+      daemon,
+      enrolled.privateKey,
+      enrolled.session,
+      MESSAGING_CHANNEL_CONNECT_OPERATION,
+      { botToken },
+      'agent-read-connect',
+    );
+    const channelId = textField(outputOfInvocation(connect), 'channelId');
+    const agent = await issueAgent(daemon, enrolled, 'messaging-reader', ['messaging:read']);
+    const client = agentClient(daemon, agent.credentialSecret);
+    const described = await client.describe(
+      OperationIdSchema.parse(MESSAGING_CHANNELS_READ_OPERATION),
+    );
+    if (described.kind !== 'operation-described') throw new Error('channels read not described');
+
+    const read = await client.query({
+      queryKind: OperationIdSchema.parse(MESSAGING_CHANNELS_READ_OPERATION),
+      contractVersion: described.contract.contractVersion,
+      contractDigest: described.contract.contractDigest,
+      arguments: {},
+      requestId: 'agent-channels-read',
+    });
+
+    expect(read).toMatchObject({
+      kind: 'normalized-result',
+      output: {
+        kind: 'channels',
+        channels: [{ channelId, channelKind: 'telegram', state: 'awaiting_start' }],
+      },
+    });
+    expect(JSON.stringify(read)).not.toContain(botToken);
   }, 180_000);
 
   it('shows the enrolled human a messaging part in doctor.read without any Telegram identifier or the bot token, never shows an agent anything about messaging, and keeps the one-line report with the parts that exist today and a channel in a webhook conflict in notify mode with a fresh poll under 4,000 characters', async () => {

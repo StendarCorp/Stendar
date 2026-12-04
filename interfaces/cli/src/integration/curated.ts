@@ -822,6 +822,22 @@ const mcpRemoteWarning = (command: McpRemoteCommand): string | undefined =>
 const noWarning = (): undefined => undefined;
 
 export const registerCuratedCommands = (program: Command, runtime: IntegrationRuntime): void => {
+  const asHuman = <C>(
+    prepared: { readonly command: C; readonly secretFd?: number | undefined },
+    options: unknown,
+    execute: (command: C, connection: MessagingConnection) => Effect.Effect<number, unknown>,
+  ): Effect.Effect<number, unknown> =>
+    withProcessSessionKey((key) =>
+      Effect.gen(function* () {
+        const connection = yield* connectCuratedRuntime(
+          runtime,
+          key,
+          prepared.secretFd,
+          automationRequested(options),
+        );
+        return yield* execute(prepared.command, connection);
+      }).pipe(Effect.scoped),
+    );
   const binder =
     <C>(
       execute: (command: C, connection: MessagingConnection) => Effect.Effect<number, unknown>,
@@ -846,18 +862,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         if (warned !== undefined && onAgentComputer(runtime)) {
           runtime.stderr.write(`${warned}\n`);
         }
-        const program = withProcessSessionKey((key) =>
-          Effect.gen(function* () {
-            const connection = yield* connectCuratedRuntime(
-              runtime,
-              key,
-              prepared.secretFd,
-              automationRequested(command.opts()),
-            );
-            return yield* execute(prepared.command, connection);
-          }).pipe(Effect.scoped),
-        );
-        await runCurated(program);
+        await runCurated(asHuman(prepared, command.opts(), execute));
       });
     };
   const runCurated = async (program: Effect.Effect<number, unknown>): Promise<void> => {
@@ -891,17 +896,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           const agentName = credential;
           await runCurated(
             agentName === undefined
-              ? withProcessSessionKey((key) =>
-                  Effect.gen(function* () {
-                    const connection = yield* connectCuratedRuntime(
-                      runtime,
-                      key,
-                      prepared.secretFd,
-                      automationRequested(command.opts()),
-                    );
-                    return yield* execute(prepared.command, connection);
-                  }).pipe(Effect.scoped),
-                )
+              ? asHuman(prepared, command.opts(), execute)
               : Effect.flatMap(
                   Effect.tryPromise({
                     try: () =>

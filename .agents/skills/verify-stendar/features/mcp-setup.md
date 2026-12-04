@@ -34,7 +34,7 @@ The feature passes when:
 - No setup output, stderr line, or session evidence contains the credential secret.
 - The report gives `attendance` `watched`, lists `actions:approve-on-card` in `scopes`, and gives `offHostRoute` `not-checked`, since this is not a system service install.
 - `stendar relay status --credential claude-code` exits 2 and says the credential lacks the scope `messaging:read`, because a same-user setup does not grant it by default.
-- With `--credential status-reader`, `stendar relay status` exits 0 with `kind: "status"`, `stendar messaging status` exits 0 with `kind: "channels"`, and `stendar relay disable` exits 2 as an unknown option.
+- With `--credential status-reader`, `stendar relay status` exits 0 with `kind: "status"`, `stendar messaging status` exits 0 with `kind: "channels"`, and `stendar relay disable` exits nonzero with `error: unknown option.`.
 
 Evidence:
 

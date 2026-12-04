@@ -101,12 +101,10 @@ const accessFor = (
 });
 
 const statusReadAccess = (operationId: string) => ({
+  ...accessFor(operationId),
   audience: 'any' as const,
   principalClass: 'verified' as const,
   requiredScopes: [MESSAGING_READ_SCOPE] as string[],
-  presence: 'none' as const,
-  disclosureProfile: `${operationId}.result`,
-  sizeBounds: { inputBytes: 4_096, outputBytes: 16_384 },
 });
 
 const immediateLifecycle = {
