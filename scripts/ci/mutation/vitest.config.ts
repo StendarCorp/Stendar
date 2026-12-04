@@ -31,6 +31,7 @@ export default defineConfig({
     env: { TZ: 'UTC' },
     testTimeout: 30000,
     hookTimeout: 30000,
+    maxConcurrency: 1,
     include: [...slice.tests],
     setupFiles: ['scripts/ci/mutation/child-processes.ts'],
     exclude: [

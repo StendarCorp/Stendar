@@ -1,10 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { harnessLoadedChannel } from '../../../interfaces/cli/tests/harness-loaded.ts';
-import { childPreloadUrl } from './child-coverage.ts';
+import { harnessLoadedChannel } from '../../../interfaces/cli/tests/child-instrumentation.ts';
+import { mutantNamespace, watchChildren } from './child-coverage.ts';
 
 const instrumentedChild = `
 import { channel } from 'node:diagnostics_channel';
@@ -23,22 +20,13 @@ cover('2');
 process.stdout.write(String(namespace.activeMutant));
 `;
 
-const directories: string[] = [];
-
 afterEach(() => {
-  for (const directory of directories.splice(0))
-    rmSync(directory, { recursive: true, force: true });
+  delete mutantNamespace().mutantCoverage;
 });
 
-const coverageDirectory = (): string => {
-  const directory = mkdtempSync(join(tmpdir(), 'stendar-child-coverage-'));
-  directories.push(directory);
-  return directory;
-};
-
-const runChild = (preload: string): string => {
+const runChild = (nodeOption: string): string => {
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', instrumentedChild], {
-    env: { PATH: process.env.PATH, NODE_OPTIONS: `--import=${preload}` },
+    env: { PATH: process.env.PATH, NODE_OPTIONS: nodeOption },
     encoding: 'utf8',
   });
   expect(child.status).toBe(0);
@@ -46,28 +34,32 @@ const runChild = (preload: string): string => {
 };
 
 describe('a child process of a mutation test run', () => {
-  it('runs with the mutant of the test that started it switched on', () => {
-    const directory = coverageDirectory();
+  it('runs with the mutant of the test that started it switched on, and credits that test with nothing', () => {
+    const children = watchChildren('7');
 
-    const activeMutant = runChild(
-      childPreloadUrl({ coverageDirectory: directory, activeMutant: '7' }),
-    );
+    const activeMutant = runChild(children.nodeOption);
+    children.credit('test-with-mutant');
 
-    expect({ activeMutant, reports: readdirSync(directory) }).toEqual({
-      activeMutant: '7',
-      reports: [],
-    });
+    expect(activeMutant).toBe('7');
+    expect(mutantNamespace().mutantCoverage?.perTest['test-with-mutant']).toBeUndefined();
   });
 
-  it('reports only the code it reached after its harness loaded', () => {
-    const directory = coverageDirectory();
+  it('credits the test that started it with the code it reached after its harness loaded', () => {
+    const children = watchChildren(undefined);
 
-    runChild(childPreloadUrl({ coverageDirectory: directory, activeMutant: undefined }));
+    runChild(children.nodeOption);
+    runChild(children.nodeOption);
+    children.credit('test-in-dry-run');
 
-    expect(
-      readdirSync(directory).map((report): unknown =>
-        JSON.parse(readFileSync(join(directory, report), 'utf8')),
-      ),
-    ).toEqual([{ 2: 2 }]);
+    expect(mutantNamespace().mutantCoverage?.perTest['test-in-dry-run']).toEqual({ 2: 4 });
+  });
+
+  it('credits no test when no test is being measured', () => {
+    const children = watchChildren(undefined);
+
+    runChild(children.nodeOption);
+    children.credit(undefined);
+
+    expect(mutantNamespace().mutantCoverage).toBeUndefined();
   });
 });

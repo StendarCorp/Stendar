@@ -13,7 +13,7 @@ import {
   type RecordedProcess,
 } from '@stendar/control/resources/process-signal';
 import { widenTerminalQuietWindow } from '../src/integration/secret-input.js';
-import { harnessLoadedChannel } from './harness-loaded.ts';
+import { childNodeOptionsVariable, harnessLoadedChannel } from './child-instrumentation.ts';
 
 const tsxDirectory = fileURLToPath(new URL('../../../apps/local-runtime/', import.meta.url));
 const bundleDirectory = fileURLToPath(new URL('../node_modules/.cache/', import.meta.url));
@@ -590,9 +590,9 @@ export const runHarnessAtTerminal = async (input: {
           [loadedAtVariable]: loadedPath,
           ...(input.holdsUntilReleased === true ? { [releasedByVariable]: releasePath } : {}),
           ...(input.streamed === undefined ? {} : { [streamedVariable]: '1' }),
-          ...(process.env.NODE_OPTIONS === undefined
+          ...(process.env[childNodeOptionsVariable] === undefined
             ? {}
-            : { NODE_OPTIONS: process.env.NODE_OPTIONS }),
+            : { NODE_OPTIONS: process.env[childNodeOptionsVariable] }),
           PATH: process.env.PATH,
           SHELL: '/bin/sh',
           TERM: 'dumb',

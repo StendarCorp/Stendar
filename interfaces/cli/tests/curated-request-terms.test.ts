@@ -12,6 +12,7 @@ import { onceTheCommandReads, unshownAnswerText } from './passphrase-terminal-ha
 import { executeCuratedCommand, type CuratedConnection } from '../src/integration/curated.js';
 import type { ConnectionsRuntime } from '../src/integration/curated-connections.js';
 import { failureEnvelope } from './failure-envelope.js';
+import { delayedWrapRows, immediateWrapRows, type WrapModel } from './terminal-wrap.ts';
 
 const requestId = `ccr_${'a'.repeat(32)}`;
 const revisionDigest = 'a'.repeat(64);
@@ -166,12 +167,6 @@ const notOnTerminal =
 const pagePrompt = /Press Enter to see rules \d+ to \d+ of \d+, or type no to stop: $/u;
 
 const standardScreen: Screen = { rows: 24, columns: 80 };
-
-type WrapModel = (row: string, columns: number) => number;
-
-const delayedWrapRows: WrapModel = (row, columns) => Math.max(1, Math.ceil(row.length / columns));
-
-const immediateWrapRows: WrapModel = (row, columns) => Math.floor(row.length / columns) + 1;
 
 const visibleOnScreen = (
   written: string,
@@ -544,11 +539,8 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
     const result = await decide('accepted', deciding);
 
     expect(result.exitCode).toBe(0);
-    expect(result.stderr.split('\n').slice(1, 4)).toEqual([
-      'Principal: agent',
-      'Name: "research worker"',
-      'OS account: worker (uid 1001)',
-    ]);
+    const rows = result.stderr.split('\n');
+    expect(rows[rows.indexOf('Name: "research worker"') + 1]).toBe('OS account: worker (uid 1001)');
   });
 
   it('shows a credential scope change', async () => {

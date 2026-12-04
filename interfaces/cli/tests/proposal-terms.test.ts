@@ -5,6 +5,7 @@ import { assertProperty } from '../../../control/tests/support/property-runs.js'
 import { proposalTerms, reviewedProposalTerms } from '../src/integration/proposal-terms.js';
 import type { TerminalScreen } from '../src/integration/terminal-terms.js';
 import type { ShownTerms } from '../src/integration/terms-confirmation.js';
+import { immediateWrapRows } from './terminal-wrap.ts';
 
 const actionId = `act_${'a'.repeat(32)}`;
 
@@ -18,11 +19,9 @@ const shownViews = [
   { terms: reviewedProposalTerms, lastEcho: reviewEcho },
 ] as const;
 
-const screenRowsUsed = (rows: readonly string[], columns: number): number =>
-  rows.reduce((used, row) => used + Math.floor(row.length / columns) + 1, 0);
-
 const fits = (rows: readonly string[], echo: string, screen: TerminalScreen): boolean =>
-  screenRowsUsed([...rows, '', echo], screen.columns) <= screen.rows;
+  [...rows, '', echo].reduce((used, row) => used + immediateWrapRows(row, screen.columns), 0) <=
+  screen.rows;
 
 const material = fc.record({
   revision: fc.constant('decision-material.v1' as const),
@@ -41,10 +40,14 @@ const material = fc.record({
   expiresAt: fc.constant('2026-10-11T12:15:00.000Z'),
 });
 
+const narrowestColumns = 10;
+
 const screen = fc.record({
   rows: fc.integer({ min: 3, max: 30 }),
-  columns: fc.integer({ min: 10, max: 80 }),
+  columns: fc.integer({ min: narrowestColumns, max: 80 }),
 });
+
+const firstClosingRow = 'Consequences: '.slice(0, narrowestColumns - 1);
 
 const view = fc.constantFrom(...shownViews);
 
@@ -165,7 +168,7 @@ describe('proposal terms on a terminal screen', () => {
         const whole = pagedScreens(terms(actionId, shown), tallScreen(size.columns));
         if (whole === 'terminal-too-small') throw new Error('a tall screen always fits');
         const closing = whole.last.slice(
-          whole.last.findLastIndex((row) => row.startsWith('Consequen')),
+          whole.last.findLastIndex((row) => row.startsWith(firstClosingRow)),
         );
         const oneRowTooTall = whole.last.some((row) => !fits([row], pageEcho, size));
         expect(oneRowTooTall || !fits(closing, lastEcho, size)).toBe(true);
