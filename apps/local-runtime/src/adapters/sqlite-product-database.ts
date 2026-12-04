@@ -527,9 +527,14 @@ const makeResource = (
           () =>
             Effect.sync(() => {
               if (!database.open) return;
-              if (database.inTransaction) database.exec('ROLLBACK');
-              database.pragma('foreign_keys = ON');
-              if (database.pragma('foreign_keys', { simple: true }) !== 1) database.close();
+              let enforced = false;
+              try {
+                if (database.inTransaction) database.exec('ROLLBACK');
+                database.pragma('foreign_keys = ON');
+                enforced = database.pragma('foreign_keys', { simple: true }) === 1;
+              } finally {
+                if (!enforced && database.open) database.close();
+              }
             }),
         ),
       ),

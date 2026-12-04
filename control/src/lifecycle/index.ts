@@ -277,14 +277,12 @@ export type MigrationHistoryBlockerKind =
   | 'MigrationHistoryFork'
   | 'UnsupportedMigrationHead'
   | 'UnknownMigrationSemantics'
-  | 'UnsupportedMigrationCompatibility'
-  | 'MigrationUnitFailed';
+  | 'UnsupportedMigrationCompatibility';
 
 export class MigrationHistoryBlocker extends Data.TaggedError('MigrationHistoryBlocker')<{
   readonly kind: MigrationHistoryBlockerKind;
   readonly unitId?: string;
   readonly head?: string;
-  readonly cause?: StorageTransactionError;
 }> {}
 
 export class OccupancyHeld extends Data.TaggedError('OccupancyHeld')<{
@@ -911,24 +909,12 @@ export const applyMigrationSequence = ({
                   return Effect.flatMap(
                     authorizeNextMigration(currentHistory, unit, authorization),
                     () =>
-                      Effect.catchIf(
-                        resource.write((context) =>
-                          Effect.flatMap(persistence.prepareMigrationHistory(context), () =>
-                            Effect.flatMap(unit.apply(context), () =>
-                              persistence.appendMigrationHistory(context, unit),
-                            ),
+                      resource.write((context) =>
+                        Effect.flatMap(persistence.prepareMigrationHistory(context), () =>
+                          Effect.flatMap(unit.apply(context), () =>
+                            persistence.appendMigrationHistory(context, unit),
                           ),
                         ),
-                        (failure) => failure.kind === 'operation-failed',
-                        (failure) =>
-                          Effect.fail(
-                            new MigrationHistoryBlocker({
-                              kind: 'MigrationUnitFailed',
-                              unitId: unit.unitId,
-                              head: unit.cumulativeHead,
-                              cause: failure,
-                            }),
-                          ),
                       ),
                   );
                 }),
