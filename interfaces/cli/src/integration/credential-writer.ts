@@ -168,6 +168,6 @@ export async function runCredentialWriter(): Promise<void> {
         : { kind: 'unwritable', message: requested.message },
     );
   } finally {
-    await store.close();
+    send({ lockRelease: await store.close() });
   }
 }

@@ -174,6 +174,15 @@
                 "group": ["**/web-push.js", "**/web-push"],
                 "importNames": ["sealWebPush"],
                 "message": "Encrypt a phone push with encryptWebPush, which uses a new sender key and salt for every message. sealWebPush takes both from its caller only so a test can check the RFC 8291 example, and reusing them reuses an AES-GCM nonce."
+              },
+              {
+                "group": [
+                  "@stendar/control/authority/capability-controls",
+                  "**/capability-controls/index.js",
+                  "**/capability-controls/index"
+                ],
+                "importNames": ["LIVE_EXECUTION_DISCLOSURE", "WEAK_RECOVERY_DISCLOSURE"],
+                "message": "Show the notices that the runtime's decision prompt lists for a capability controls request, or build them with capabilityControlsDecisionNotes from the current controls. A notice list built any other way can differ from the notices the runtime records for the decision."
               }
             ]
           }
@@ -201,6 +210,11 @@
                 "group": ["**/planning-v2.js", "**/planning-v2"],
                 "importNames": ["planExchangeV2"],
                 "message": "Plan an exchange through the exchange.plan operation, which refuses live limit orders while they are paused."
+              },
+              {
+                "group": ["**/capability-controls/index.js", "**/capability-controls/index"],
+                "importNames": ["LIVE_EXECUTION_DISCLOSURE", "WEAK_RECOVERY_DISCLOSURE"],
+                "message": "Build the notices for a capability controls request with capabilityControlsDecisionNotes. A notice list built any other way can differ from the notices the runtime records for the decision."
               }
             ]
           }

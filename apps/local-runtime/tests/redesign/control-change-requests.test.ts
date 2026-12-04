@@ -739,6 +739,65 @@ describe('control-change requests', () => {
     });
   });
 
+  it('names the principal that asked, routed, or withdrew in both copies of each control-change record, and no one for an expiry', async () => {
+    await withControlChanges(async ({ owner, clock, installRoute, auditView }) => {
+      const unrouted = await accept(owner, agent, issueInput('idem-actor-unrouted', 'Unrouted'));
+      await installRoute({ kind: 'global' });
+      const assigned = await Effect.runPromise(
+        owner.retryRouting({
+          principal: manager,
+          body: {
+            requestId: unrouted.id,
+            expectedRecordVersion: unrouted.recordVersion,
+            expectedRevisionDigest: unrouted.revisionDigest,
+          },
+        }),
+      );
+      expect(assigned.kind).toBe('assigned');
+      const withdrawn = await Effect.runPromise(owner.withdraw(agent, unrouted.id));
+      expect(withdrawn.kind).toBe('requester_withdrawn');
+      const asked = await accept(owner, manager, issueInput('idem-actor-human', 'Asked'));
+      clock.advance(approvalLifetimeMs + 1_000);
+      expect(await Effect.runPromise(owner.read(manager, asked.id))).toMatchObject({
+        kind: 'visible',
+        request: { state: 'approval_expired' },
+      });
+      const { chain } = await auditView('default');
+      const actorsOf = (eventType: string, requestId: string) =>
+        chain
+          .filter(
+            ({ eventType: recorded, evidence }) =>
+              recorded === eventType &&
+              typeof evidence === 'object' &&
+              evidence !== null &&
+              'requestId' in evidence &&
+              evidence.requestId === requestId,
+          )
+          .map((record) => [record.scope, record.actorId]);
+
+      expect(actorsOf('authority.control-change.create', unrouted.id)).toEqual([
+        ['authority', 'agent-1'],
+        ['default', 'agent-1'],
+      ]);
+      expect(actorsOf('authority.control-change.assign', unrouted.id)).toEqual([
+        ['authority', 'human-1'],
+        ['default', 'human-1'],
+      ]);
+      expect(actorsOf('authority.control-change.withdraw', unrouted.id)).toEqual([
+        ['authority', 'agent-1'],
+        ['default', 'agent-1'],
+      ]);
+      expect(actorsOf('authority.control-change.create', asked.id)).toEqual([
+        ['authority', 'human-1'],
+        ['default', 'human-1'],
+      ]);
+      expect(actorsOf('authority.control-change.expire', asked.id)).toEqual([
+        ['authority', null],
+        ['default', null],
+      ]);
+    });
+  });
+
   it('expires a request one second after the 24-hour deadline before acceptance can begin', async () => {
     await withControlChanges(async ({ owner, clock, installRoute }) => {
       await installRoute({ kind: 'global' });

@@ -37,6 +37,13 @@ const liveDisclosureText =
 const weakRecoveryDisclosureText =
   "If Coinbase's response to an order is lost, Stendar searches recent orders for the order's client order ID. If none is found, the order may or may not exist. Stendar never resubmits it and keeps its exposure reserved. Only provider evidence, such as the order a later search finds, or an uncertainty allowance restores capacity.";
 
+const liveDisclosure = { code: 'exchange.live.v2', version: 2, text: liveDisclosureText };
+const weakRecoveryDisclosure = {
+  code: 'exchange.weak-recovery.v1',
+  version: 1,
+  text: weakRecoveryDisclosureText,
+};
+
 const defaultDocument = {
   liveExecutionEnabled: false,
   allowLiveTrading: false,
@@ -696,6 +703,19 @@ describe('stendar capability-controls enable-live', () => {
     });
   });
 
+  it('with --accept-weak-recovery shows only the live-execution disclosure when the current controls already accept weak recovery', async () => {
+    const enabling = enableWorld({ current: enabledDocument, version: 3 });
+
+    const result = await run(enableLive('--accept-weak-recovery'), enabling.client, 'enable\n');
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toBe(`${liveDisclosureText}\n\nType enable to continue: enable\n`);
+    expect(proposalOf(enabling.calls[1])).toMatchObject({
+      document: { weakRecovery: 'accepted' },
+      expectedVersion: 3,
+    });
+  });
+
   it('turns unbounded into the unbounded variant and amount/duration into a value with its window in milliseconds', async () => {
     const enabling = enableWorld();
 
@@ -1136,34 +1156,50 @@ const decideWorld = (
     initialState = 'pending',
     stateOnLaterReads = initialState,
     requestAssignment = assignedToSessionHuman,
+    promptedDisclosures = [liveDisclosure],
+    promptedProposal,
+    prompted = true,
   }: {
     readonly proposedBindingId?: unknown;
     readonly documentOnLaterReads?: unknown;
     readonly initialState?: ControlChangeRequestState | 'not-a-stored-state';
     readonly stateOnLaterReads?: ControlChangeRequestState | 'not-a-stored-state';
     readonly requestAssignment?: typeof assignedToSessionHuman;
+    readonly promptedDisclosures?: readonly unknown[];
+    readonly promptedProposal?: unknown;
+    readonly prompted?: boolean;
   } = {},
 ) => {
   let reads = 0;
   return world((operationId) => {
     switch (operationId) {
-      case 'authority.control-change.read':
+      case 'authority.control-change.read': {
         reads += 1;
+        const proposal = {
+          kind: 'change_capability_controls',
+          bindingId: proposedBindingId,
+          document: reads === 1 ? document : documentOnLaterReads,
+          expectedVersion: 0,
+        };
         return {
           kind: 'visible',
           request: {
             ...createdRequest(requestAssignment).request,
             state: reads === 1 ? initialState : stateOnLaterReads,
-            proposal: {
-              kind: 'change_capability_controls',
-              bindingId: proposedBindingId,
-              document: reads === 1 ? document : documentOnLaterReads,
-              expectedVersion: 0,
-            },
+            proposal,
           },
-          prompt: null,
+          prompt: prompted
+            ? {
+                material: {
+                  ...(promptedProposal ?? proposal),
+                  changes: { kind: 'not_compared' },
+                  disclosures: promptedDisclosures,
+                },
+              }
+            : null,
           sameTerms: null,
         };
+      }
       case 'authority.decision.begin':
         return decisionBegun;
       case 'authority.decision.accept':
@@ -1309,24 +1345,27 @@ describe('stendar requests decide --accept of a capability controls change', () 
     const largestNotional = `${'9'.repeat(18)}.${'9'.repeat(18)}`;
     return {
       instrumentIds,
-      deciding: decideWorld({
-        ...enabledDocument,
-        instruments: { kind: 'list', instrumentIds },
-        limits: {
-          perOrderNotional: { kind: 'value', notional: largestNotional },
-          rollingNotional: {
-            kind: 'value',
-            notional: largestNotional,
-            windowMilliseconds: Number.MAX_SAFE_INTEGER,
+      deciding: decideWorld(
+        {
+          ...enabledDocument,
+          instruments: { kind: 'list', instrumentIds },
+          limits: {
+            perOrderNotional: { kind: 'value', notional: largestNotional },
+            rollingNotional: {
+              kind: 'value',
+              notional: largestNotional,
+              windowMilliseconds: Number.MAX_SAFE_INTEGER,
+            },
+            rollingOrderCount: {
+              kind: 'value',
+              count: Number.MAX_SAFE_INTEGER,
+              windowMilliseconds: Number.MAX_SAFE_INTEGER,
+            },
           },
-          rollingOrderCount: {
-            kind: 'value',
-            count: Number.MAX_SAFE_INTEGER,
-            windowMilliseconds: Number.MAX_SAFE_INTEGER,
-          },
+          weakRecovery: 'accepted',
         },
-        weakRecovery: 'accepted',
-      }),
+        { promptedDisclosures: [liveDisclosure, weakRecoveryDisclosure] },
+      ),
     };
   };
 
@@ -1482,8 +1521,10 @@ describe('stendar requests decide --accept of a capability controls change', () 
     });
   });
 
-  it('shows the weak-recovery disclosure too when the document accepts weak recovery', async () => {
-    const deciding = decideWorld(enabledDocument);
+  it('shows the weak-recovery disclosure too when the runtime prompt for the request lists it', async () => {
+    const deciding = decideWorld(enabledDocument, {
+      promptedDisclosures: [liveDisclosure, weakRecoveryDisclosure],
+    });
 
     const result = await decide('accepted', deciding.client, 'enable\n');
 
@@ -1491,6 +1532,44 @@ describe('stendar requests decide --accept of a capability controls change', () 
     expect(disclosedFrom(result.stderr)).toBe(
       `${liveDisclosureText}\n\n${weakRecoveryDisclosureText}\n\n${confirmationPrompt}enable\n`,
     );
+  });
+
+  it('shows only the disclosures the runtime prompt lists, so a request that keeps an already accepted weak recovery shows no weak-recovery disclosure', async () => {
+    const deciding = decideWorld(enabledDocument, { promptedDisclosures: [liveDisclosure] });
+
+    const result = await decide('accepted', deciding.client, 'enable\n');
+
+    expect(result.exitCode).toBe(0);
+    expect(disclosedFrom(result.stderr)).toBe(
+      `${liveDisclosureText}\n\n${confirmationPrompt}enable\n`,
+    );
+  });
+
+  it('shows nothing and makes no decision call when the runtime gives this human no prompt for the request', async () => {
+    const deciding = decideWorld(enabledDocument, { prompted: false });
+
+    const result = await decide('accepted', deciding.client, 'enable\n');
+
+    expect(result.exitCode).toBe(2);
+    expect(decisionCalls(deciding.calls)).toEqual([]);
+    expect(result.stderr).not.toContain(liveDisclosureText);
+  });
+
+  it('reports a malformed response and makes no decision call when the runtime prompt describes a different proposal', async () => {
+    const deciding = decideWorld(enabledDocument, {
+      promptedProposal: {
+        kind: 'change_capability_controls',
+        bindingId,
+        document: { ...enabledDocument, instruments: { kind: 'any' } },
+        expectedVersion: 0,
+      },
+    });
+
+    const result = await decide('accepted', deciding.client, 'enable\n');
+
+    expect(result.exitCode).toBe(3);
+    expect(decisionCalls(deciding.calls)).toEqual([]);
+    expect(result.stderr).not.toContain(liveDisclosureText);
   });
 
   it.each([

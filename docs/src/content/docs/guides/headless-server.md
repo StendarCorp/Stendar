@@ -39,12 +39,18 @@ sudo stendar setup --system
 
 Install creates the `stendar` account and the `stendar-clients` group. Setup enrolls you at the terminal, then enables and starts `stendar.service`. The service starts at every boot.
 
+Setup holds the system service lock from before it checks the unlock key until the service starts. While setup runs, `sudo stendar install --system`, `sudo stendar uninstall --system`, `sudo stendar daemon start` and `sudo stendar daemon unlock` refuse with `in-progress`, and setup refuses the same way while one of them runs. Each of them refuses with `lock-unavailable` when it cannot read the lock file `/opt/stendar/.install.lock`, for example because the file is damaged, and names that file. When a command cannot release that lock when it ends, it still finishes and warns, naming the file and the commands that refuse while it is there.
+
+Before it enables the service, setup stops the daemon that ran the ceremony. When that daemon still runs 10 seconds after setup asks it to stop, or setup cannot tell whether it stopped, setup leaves the service off, names the process or file in the way, and says what to do before you run `sudo stendar setup --system` again.
+
 Setup asks how the service opens its encrypted secrets after a restart. It preselects unattended start. Use `--unlock-source unattended` or `--unlock-source passphrase` to select a mode in the command. This choice stays fixed for the existing encrypted secret store. Each source has a cost:
 
 - **Unattended start.** Stendar comes back by itself after a reboot by the provider, a crash or `systemctl restart`, with nobody present. In exchange, `systemd-creds` seals the unlock key on the server. Root can unseal it. Without a TPM2, anyone with a copy of the disk can too. `sudo stendar doctor` shows `unattended_tpm2` or `unattended_host_key`.
 - **Passphrase at each start.** The unlock secret never stays on the server. In exchange, after every restart, including a crash or a reboot by the provider, the service waits locked. Nothing runs and nothing is sent until you run `sudo stendar daemon unlock` over SSH and type the unlock passphrase.
 
 Against an agent, the two sources are equal, because an agent's account can read neither the sealed key nor the secret file. The passphrase source keeps the unlock secret off the disk, so it protects against a copy of the disk. It does not protect against root, which can read the running service's memory or replace the `stendar` launcher before your next `sudo stendar daemon unlock`.
+
+Setup refuses, before it asks, when `/etc/credstore.encrypted/stendar.unlock-key` exists and no `/etc/stendar/custody.json` claims it, because that key may be the only one that opens an encrypted secret store whose record moved or was lost. It names the key and leaves it in place. Restore the custody record, or move the key aside as [Move to a new build](#move-to-a-new-build) does, then run setup again. Setup writes a new key only where no key is. When a key appears there while setup seals its own, setup refuses the same way. When setup sealed a new key and ends before the secret store uses it, setup removes that key again, unless the file there is no longer the one it sealed.
 
 Run human commands, such as `stendar proposals decide` and `stendar messaging telegram connect`, from your own account. Add it to the group once, then log in again. Doctor treats every member of the group as an agent account, so when your account is in `sudo`, `sudo stendar doctor` reports it as `agent_account_privileged`. That warning is about an agent that would run as your account.
 
@@ -123,7 +129,7 @@ Stopping never waits for an approval. Obtain the authority to stop once, right a
 
 ## Move to a new build
 
-`sudo stendar install --system` refuses to install a newer or an older build over the installed one. A new build is a fresh install with fresh data, as [Move to a new beta build](/getting-started/installation/#move-to-a-new-beta-build) explains.
+`sudo stendar install --system` refuses to install a newer or an older build over the installed one. It also refuses to install over the kept data in `/var/lib/stendar` and `/etc/stendar` that another build set up, with the refusals that [A headless Linux server](/getting-started/installation/#a-headless-linux-server) lists. A new build is a fresh install with fresh data, as [Move to a new beta build](/getting-started/installation/#move-to-a-new-beta-build) explains.
 
 1. Settle or cancel any open Coinbase orders, and wait for any action you started to finish. If setup refused because systemd-creds cannot open the sealed unlock key, Stendar cannot reach that custody, so cancel open orders and check balances on Coinbase itself.
 2. Uninstall the old build. This stops and disables the service:

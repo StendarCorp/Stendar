@@ -42,12 +42,14 @@ import {
   type RecordedProcess,
 } from '@stendar/control/resources/process-signal';
 import { exitingOnTermination } from '@stendar/control/resources/termination';
+import { defectOnRejection } from '@stendar/control/resources';
 import { Effect, Option, type Scope } from 'effect';
 import {
-  acquireComposedDaemonStartLock,
+  attemptComposedDaemonStartLock,
   buildComposedDaemonChildEnv,
   composedDaemonStartLockNamesThisProcess,
-  StartInProgress,
+  composedDaemonStartLockPath,
+  daemonStartLockRefuses,
 } from './child-env.js';
 import {
   hostFactsOf,
@@ -56,13 +58,14 @@ import {
   type MountRefusal,
 } from './host-platform.js';
 import { installationPathsDetail } from './endpoints.js';
+import { errnoCodeOf } from './errno.js';
 import { isValidHumanId } from './enrolled-human.js';
-import { ProcessLockUnreadable } from './process-lock.js';
+import { lockFailureDetail, unreleasedLockAdvice, type LockRelease } from './process-lock.js';
 import type { UnlockPassphraseRead } from './unlock-passphrase.js';
 
 const readyTimeoutMs = 90_000;
 const livenessTimeoutMs = 5_000;
-const daemonExitWaitMs = 10_000;
+export const daemonExitWaitMs = 10_000;
 const admissionDescriptorSlot = 3;
 const unlockPassphraseDescriptorSlot = 4;
 const startupFailureDescriptorSlot = 5;
@@ -453,11 +456,6 @@ class CustodyRecordUnwritable extends Error {
   }
 }
 
-const errnoCodeOf = (cause: unknown): string | undefined =>
-  cause instanceof Error && 'code' in cause && typeof cause.code === 'string'
-    ? cause.code
-    : undefined;
-
 export const errnoSuffix = (cause: unknown): string => {
   const code = errnoCodeOf(cause);
   return code === undefined ? '' : ` (${code})`;
@@ -490,38 +488,38 @@ export interface StartLockReleaseFailed {
   readonly detail: string;
 }
 
-const failureCode = (cause: unknown): string =>
-  errnoCodeOf(cause) ??
-  (cause instanceof Error
-    ? `${cause.name}: ${cause.message}`
-    : typeof cause === 'string'
-      ? cause
-      : 'a value that is not an error');
-
-const untakenStartLock = (cause: unknown) => ({
-  kind: 'start-lock-unavailable' as const,
-  detail: `daemon start lock could not be taken (${failureCode(cause)})`,
+const untakenStartLock = (stateDirectory: string, detail: string): StartLockUnavailable => ({
+  kind: 'start-lock-unavailable',
+  detail: `daemon start lock ${composedDaemonStartLockPath(stateDirectory)} could not be taken (${detail})`,
 });
 
-const attemptStartLock = (stateDirectory: string) =>
-  acquireComposedDaemonStartLock(stateDirectory).then(
-    (release) => ({ kind: 'held' as const, release }),
-    (cause: unknown) => {
-      if (cause instanceof StartInProgress) return { kind: 'busy' as const };
-      if (cause instanceof ProcessLockUnreadable) {
-        return { kind: 'start-lock-unavailable' as const, detail: cause.message };
-      }
-      return untakenStartLock(cause);
-    },
-  );
+export type StartLockAttempt =
+  | { readonly kind: 'held'; readonly release: () => Promise<LockRelease> }
+  | { readonly kind: 'busy' }
+  | StartLockUnavailable;
 
-type StartLock = Awaited<ReturnType<typeof attemptStartLock>>;
+export const attemptStartLock = async (stateDirectory: string): Promise<StartLockAttempt> => {
+  const attempt = await attemptComposedDaemonStartLock(stateDirectory);
+  switch (attempt.kind) {
+    case 'held': {
+      const { lock } = attempt;
+      return { kind: 'held', release: () => lock.release() };
+    }
+    case 'busy':
+      return { kind: 'busy' };
+    case 'unreadable':
+    case 'unavailable':
+      return untakenStartLock(stateDirectory, attempt.detail);
+  }
+};
 
-type HoldStartLock = (stateDirectory: string) => Effect.Effect<StartLock, never, Scope.Scope>;
+type HoldStartLock = (
+  stateDirectory: string,
+) => Effect.Effect<StartLockAttempt, never, Scope.Scope>;
 
 export interface RetainedStartLock {
   readonly stateDirectory: string;
-  readonly release: Extract<StartLock, { readonly kind: 'held' }>['release'];
+  readonly release: Extract<StartLockAttempt, { readonly kind: 'held' }>['release'];
 }
 
 export interface StartLockRetained extends StartLockReleaseFailed {
@@ -530,31 +528,43 @@ export interface StartLockRetained extends StartLockReleaseFailed {
 
 interface StartLockReleaseFailure {
   readonly detail: string;
+  readonly error: string;
   readonly retained: RetainedStartLock;
 }
 
+const startLockReleaseDetail = (stateDirectory: string, error: string): string =>
+  `daemon start lock ${composedDaemonStartLockPath(stateDirectory)} could not be released (${error}); run \`stendar daemon status\` to see whether the daemon runs. ${unreleasedLockAdvice(
+    {
+      refuses: daemonStartLockRefuses,
+      holder: `stendar command on the state in ${stateDirectory}`,
+    },
+  )}`;
+
 const releaseStartLock = (
   stateDirectory: string,
-  lock: StartLock,
+  lock: StartLockAttempt,
   onReleaseFailed: (failure: StartLockReleaseFailure) => void,
-): Effect.Effect<void> =>
-  lock.kind === 'held'
-    ? Effect.tryPromise({ try: lock.release, catch: (cause) => cause }).pipe(
-        Effect.catch((cause) =>
-          Effect.sync(() => {
-            onReleaseFailed({
-              detail: `daemon start lock could not be released (${failureCode(cause)}); run \`stendar daemon status\` to see whether the daemon runs`,
-              retained: { stateDirectory, release: lock.release },
-            });
-          }),
-        ),
-      )
-    : Effect.void;
+): Effect.Effect<void> => {
+  if (lock.kind !== 'held') return Effect.void;
+  const { release } = lock;
+  return defectOnRejection(release).pipe(
+    Effect.flatMap((released) =>
+      Effect.sync(() => {
+        if (released.kind === 'released') return;
+        onReleaseFailed({
+          detail: startLockReleaseDetail(stateDirectory, released.detail),
+          error: released.detail,
+          retained: { stateDirectory, release },
+        });
+      }),
+    ),
+  );
+};
 
 const reportingStartLockRelease = <A, B>(
   run: (holdStartLock: HoldStartLock) => Effect.Effect<A>,
   onReleaseFailed: (result: A, failure: StartLockReleaseFailure) => B,
-  takeStartLock: (stateDirectory: string) => Promise<StartLock> = attemptStartLock,
+  takeStartLock: (stateDirectory: string) => Promise<StartLockAttempt> = attemptStartLock,
 ): Effect.Effect<A | B> =>
   Effect.suspend(() => {
     let releaseFailure: StartLockReleaseFailure | undefined;
@@ -563,7 +573,11 @@ const reportingStartLockRelease = <A, B>(
         Effect.tryPromise({
           try: () => takeStartLock(stateDirectory),
           catch: (cause) => cause,
-        }).pipe(Effect.catch((cause) => Effect.succeed(untakenStartLock(cause)))),
+        }).pipe(
+          Effect.catch((cause) =>
+            Effect.succeed(untakenStartLock(stateDirectory, lockFailureDetail(cause))),
+          ),
+        ),
         (lock) =>
           releaseStartLock(stateDirectory, lock, (failure) => {
             releaseFailure = failure;
@@ -576,7 +590,7 @@ const reportingStartLockRelease = <A, B>(
 
 const retakingStartLock =
   (retained: RetainedStartLock) =>
-  async (stateDirectory: string): Promise<StartLock> => {
+  async (stateDirectory: string): Promise<StartLockAttempt> => {
     const namesThisProcess =
       stateDirectory === retained.stateDirectory &&
       (await composedDaemonStartLockNamesThisProcess(stateDirectory).catch((cause: unknown) => {
@@ -666,14 +680,23 @@ const launchedRun = (
   };
 };
 
-export type StopDaemonResult =
+export type HeldStopResult =
   | { readonly kind: 'stopped'; readonly pid: number }
   | { readonly kind: 'not-running' }
   | { readonly kind: 'record-unreadable' }
   | { readonly kind: 'exit-timeout'; readonly pid: number }
   | StartLockUnavailable
-  | StartLockReleaseFailed
   | { readonly kind: 'unavailable'; readonly detail: string };
+
+export interface StopStartLockReleaseFailed extends StartLockReleaseFailed {
+  readonly error: string;
+  readonly stop: HeldStopResult;
+}
+
+export type StopDaemonResult = HeldStopResult | StopStartLockReleaseFailed;
+
+export const stopOutcomeOf = (result: StopDaemonResult): HeldStopResult =>
+  result.kind === 'start-lock-release-failed' ? result.stop : result;
 
 export interface StopDaemonDependencies {
   readonly bootIdentity: () => HostBootIdentity;
@@ -704,7 +727,7 @@ interface StopDaemonInput {
 const stopHoldingStartLock = (
   input: StopDaemonInput,
   holdStartLock: HoldStartLock,
-): Effect.Effect<StopDaemonResult> =>
+): Effect.Effect<HeldStopResult> =>
   Effect.scoped(
     Effect.gen(function* () {
       const dependencies = { ...defaultStopDependencies, ...input.dependencies };
@@ -752,10 +775,20 @@ const stopHoldingStartLock = (
     exitingOnTermination,
   );
 
+const stopLockReleaseFailed = (
+  stop: HeldStopResult,
+  failure: StartLockReleaseFailure,
+): StopStartLockReleaseFailed => ({
+  kind: 'start-lock-release-failed',
+  detail: failure.detail,
+  error: failure.error,
+  stop,
+});
+
 export const stopRecordedDaemon = (input: StopDaemonInput): Effect.Effect<StopDaemonResult> =>
   reportingStartLockRelease(
     (holdStartLock) => stopHoldingStartLock(input, holdStartLock),
-    startLockReleaseFailed,
+    stopLockReleaseFailed,
   );
 
 export const stopRecordedDaemonUnderRetainedLock = (
