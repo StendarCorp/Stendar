@@ -2,11 +2,11 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const docsPagesPath = 'docs/src/content/docs';
+const docsPagesPath = 'docs/src/content/docs';
 
 const docsPagesDirectory = fileURLToPath(new URL(`../../${docsPagesPath}/`, import.meta.url));
 
-export interface DocsPage {
+interface DocsPage {
   readonly page: string;
   readonly file: string;
   readonly text: string;

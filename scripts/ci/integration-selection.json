@@ -49,7 +49,8 @@
         "tests": [
           "tests/integration/docs-agent-discovery.test.ts",
           "tests/integration/docs-mcp-tools.test.ts",
-          "tests/integration/security-contact-alignment.test.ts"
+          "tests/integration/security-contact-alignment.test.ts",
+          "tests/integration/turbo-task-graph.test.ts"
         ]
       },
       {

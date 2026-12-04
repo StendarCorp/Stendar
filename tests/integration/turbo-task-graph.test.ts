@@ -215,20 +215,24 @@ function relativeImports(path: string): readonly string[] {
     .filter((specifier) => specifier.startsWith('.'));
 }
 
+const LEAF_ASSET = /\.(?:avif|gif|ico|jpe?g|json|otf|png|svg|ttf|txt|wasm|webp|woff2?)$/;
+
 function importedFile(importer: string, specifier: string, options: ts.CompilerOptions): string {
   const file = specifier.replace(/\?.*$/s, '');
-  const resolved = ts.resolveModuleName(
-    file,
-    resolve(REPO_ROOT, importer),
-    options,
-    ts.sys,
-  ).resolvedModule;
-  if (resolved !== undefined) return relative(REPO_ROOT, resolved.resolvedFileName);
-  const asset = resolve(REPO_ROOT, dirname(importer), file);
-  if (!statSync(asset, { throwIfNoEntry: false })?.isFile()) {
-    throw new Error(`${importer} imports ${specifier}, which resolves to no file`);
+  const onDisk = resolve(REPO_ROOT, dirname(importer), file);
+  if (LEAF_ASSET.test(file) && statSync(onDisk, { throwIfNoEntry: false })?.isFile()) {
+    return relative(REPO_ROOT, onDisk);
   }
-  return relative(REPO_ROOT, asset);
+  const resolved =
+    file === specifier
+      ? ts.resolveModuleName(file, resolve(REPO_ROOT, importer), options, ts.sys).resolvedModule
+      : undefined;
+  if (resolved === undefined) {
+    throw new Error(
+      `${importer} imports ${specifier}, which resolves to no TypeScript module and to no image, font, JSON, text or WebAssembly file; this test cannot follow the imports of any other file type`,
+    );
+  }
+  return relative(REPO_ROOT, resolved.resolvedFileName);
 }
 
 function filesOutsidePackage(
