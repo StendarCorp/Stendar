@@ -1159,7 +1159,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
     handler: async (input, context) => {
       const caller = principal(context);
       if (caller.kind !== 'human-session') return { kind: 'previewed' as const, sameTerms: null };
-      return await Effect.runPromise(
+      return Effect.runPromise(
         dependencies.controlChanges.sameTermsForProposal(context, input.proposal),
       );
     },
