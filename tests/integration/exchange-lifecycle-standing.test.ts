@@ -29,6 +29,7 @@ import {
 
 const testTimeoutMilliseconds = 180_000;
 const grantValidityMilliseconds = 3_600_000;
+const secondGrantValidityOffsetMilliseconds = 60_000;
 
 const capacity = (notional: string, count: number) => ({
   notional: { kind: 'bounded', amount: notional },
@@ -53,9 +54,12 @@ describe('the verification daemon routes exchange proposals through the live smo
   }, testTimeoutMilliseconds);
 
   it(
-    'executes a covered proposal without an interrupt, lets exactly one of two concurrent proposals execute under the grant, and routes the next proposal to the human after revocation',
+    'executes a covered proposal without an interrupt, lets exactly one of two concurrent proposals execute under the grant, and routes the next proposal to the human after revoking a second grant that differs only in its expiry',
     async () => {
       const expiresAt = new Date(Date.now() + grantValidityMilliseconds).toISOString();
+      const secondExpiresAt = new Date(
+        Date.now() + grantValidityMilliseconds + secondGrantValidityOffsetMilliseconds,
+      ).toISOString();
       const daemon = await startVerificationDaemon({
         layout: temporaryLayout(),
         venueConfiguration: baseVenueConfiguration(),
@@ -135,7 +139,7 @@ describe('the verification daemon routes exchange proposals through the live smo
       await createStandingAuthorization({
         daemon,
         human,
-        document: liveSmokeGrantDocument({ principalId, expiresAt }),
+        document: liveSmokeGrantDocument({ principalId, expiresAt: secondExpiresAt }),
       });
       const beforeRevocation = await listAgentGrants({ daemon, secret });
       expect(beforeRevocation).toHaveLength(2);

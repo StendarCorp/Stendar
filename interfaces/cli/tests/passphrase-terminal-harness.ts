@@ -1,7 +1,7 @@
 import type { EventEmitter } from 'node:events';
 import { Readable, Writable } from 'node:stream';
 import type { ControllingTerminal } from '../src/integration/login-passphrase.js';
-import type { SecretInputStream } from '../src/integration/secret-input.js';
+import { readProtectedLine, type SecretInputStream } from '../src/integration/secret-input.js';
 
 export class UnreadInput extends Readable implements SecretInputStream {
   reads = 0;
@@ -169,6 +169,21 @@ export const written = (onWrite: (chunk: string) => void = () => undefined) => {
   return { stream, text: () => text };
 };
 
+export const nothingUnread = 'nothing unread';
+
+const endOfUnread = Buffer.from('\r');
+
+export const unreadAfterTheCommand = async (
+  stdin: Readable & SecretInputStream,
+): Promise<string> => {
+  if (!stdin.readableEnded && !stdin.destroyed) stdin.push(Buffer.from(endOfUnread));
+  const line = await readProtectedLine(stdin, 1024, new AbortController().signal);
+  if (line.kind !== 'line') return line.kind;
+  const unread = line.bytes.toString('utf8');
+  line.bytes.fill(0);
+  return unread === '' ? nothingUnread : unread;
+};
+
 export const onceTheCommandReads = (stream: EventEmitter, typed: () => void): void => {
   const reading = (event: string | symbol): void => {
     if (event !== 'readable' && event !== 'data') return;
@@ -251,6 +266,8 @@ export const separateTerminal = (lines: readonly string[]) => {
 export const cancelledSecretText = 'The secret input was cancelled.';
 
 export const cancelledAnswerText = 'The answer was cancelled, so nothing was taken.';
+
+export const inputEndedText = 'The terminal input ended before the answer was complete.';
 
 export const unshownAnswerText =
   'Stendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.';

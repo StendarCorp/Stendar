@@ -21,7 +21,9 @@
     { "name": "effect-generator-policy", "specifier": "./scripts/lint/effect-generator-policy.ts" },
     { "name": "shell-command-policy", "specifier": "./scripts/lint/shell-command-policy.ts" },
     { "name": "temp-directory-policy", "specifier": "./scripts/lint/temp-directory-policy.ts" },
-    { "name": "launch-policy", "specifier": "./scripts/lint/launch-policy.ts" }
+    { "name": "launch-policy", "specifier": "./scripts/lint/launch-policy.ts" },
+    { "name": "secret-form-policy", "specifier": "./scripts/lint/secret-form-policy.ts" },
+    { "name": "log-annotation-policy", "specifier": "./scripts/lint/log-annotation-policy.ts" }
   ],
   "env": {
     "builtin": true,
@@ -261,6 +263,12 @@
                 "from": "interfaces/cli/src/integration/secret-input.ts",
                 "names": ["openControllingTerminal"],
                 "importers": ["interfaces/cli/src/integration/login-passphrase.ts"]
+              },
+              {
+                "from": "interfaces/cli/src/integration/secret-input.ts",
+                "names": ["typedAheadRuling"],
+                "importers": ["interfaces/cli/src/integration/login-passphrase.ts"],
+                "instead": "Take the type-ahead ruling for a terminal secret prompt from the marker rule in interfaces/cli/src/integration/login-passphrase.ts, through readRuledCommandSecret or a markerGate's terminalSecret, which writes the AI agent notice and discards typed-ahead input when an AI client marker is set"
               },
               {
                 "from": "interfaces/cli/src/integration/secret-input.ts",
@@ -668,6 +676,30 @@
       }
     },
     {
+      "files": ["**/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "secret-form-policy/one-owner": "error"
+      }
+    },
+    {
+      "files": ["sdk/core/src/secret-forms.ts"],
+      "rules": {
+        "secret-form-policy/one-owner": "off"
+      }
+    },
+    {
+      "files": ["**/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "log-annotation-policy/one-owner": "error"
+      }
+    },
+    {
+      "files": ["control/src/resources/log-annotations.ts"],
+      "rules": {
+        "log-annotation-policy/one-owner": "off"
+      }
+    },
+    {
       "files": ["interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
         "exit-policy/shared-exit-codes": "error"
@@ -921,7 +953,7 @@
               },
               {
                 "path": "interfaces/cli/tests/streaming-terminal.ts",
-                "reason": "streams input on an interval, and stops it after a set time, under the fake timers fakeStreamingTimers installs"
+                "reason": "streams input on an interval, stops it after a set time, and types one burst after a set time, under the fake timers fakeStreamingTimers installs"
               },
               {
                 "path": "interfaces/cli/tests/type-ahead-pty-harness.ts",

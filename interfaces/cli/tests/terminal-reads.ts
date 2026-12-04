@@ -2,13 +2,14 @@ import type { TypedAnswer } from './pty-driver.ts';
 
 export const terminalReadPrompt = 'answer: ';
 export const drainedMarker = '<<DRAINED>>';
+export const readEndedMarker = '<<READ-ENDED>>';
 
 export type ReadEnding =
   | 'settled'
   | 'abandoned'
   | 'cancelled'
   | 'rejected'
-  | 'bytes'
+  | 'refused'
   | 'answered'
   | 'declined'
   | 'available'
@@ -18,6 +19,7 @@ export type ReadEnding =
 export interface TerminalRead {
   readonly ends: ReadEnding;
   readonly typed: readonly TypedAnswer[];
+  readonly leavesNothingForTheShell?: true;
 }
 
 const answerAtPrompt: readonly TypedAnswer[] = [{ after: terminalReadPrompt, type: 'yes\r' }];
@@ -28,16 +30,39 @@ export const terminalReads = {
     ends: 'cancelled',
     typed: [{ after: terminalReadPrompt, type: 'yes\rleft over\r' }],
   },
-  'controlling-terminal-line-answered': { ends: 'bytes', typed: answerAtPrompt },
+  'refusal-after-read': {
+    ends: 'refused',
+    typed: [
+      { after: terminalReadPrompt, type: 'yes\r' },
+      { after: readEndedMarker, type: 'left over' },
+    ],
+    leavesNothingForTheShell: true,
+  },
+  'refusal-cancelled-while-draining': {
+    ends: 'cancelled',
+    typed: [
+      { after: terminalReadPrompt, type: 'yes\r' },
+      { after: readEndedMarker, type: '\u0003' },
+    ],
+    leavesNothingForTheShell: true,
+  },
+  'refusal-after-any-protected-read': {
+    ends: 'refused',
+    typed: [
+      { after: terminalReadPrompt, type: 'yes\r' },
+      { after: readEndedMarker, type: 'left over' },
+    ],
+    leavesNothingForTheShell: true,
+  },
+  'controlling-terminal-line-answered': { ends: 'line', typed: answerAtPrompt },
   'protected-prompt-answered': { ends: 'line', typed: answerAtPrompt },
   'command-secret-answered': { ends: 'secret', typed: answerAtPrompt },
   'typed-ahead-drain': { ends: 'settled', typed: [] },
   'owned-chunk-abandoned': { ends: 'abandoned', typed: [] },
   'owned-line-abandoned': { ends: 'cancelled', typed: [] },
-  'line-abandoned': { ends: 'rejected', typed: [] },
+  'line-abandoned': { ends: 'cancelled', typed: [] },
   'waited-line-timed-out': { ends: 'rejected', typed: [] },
-  'line-answered': { ends: 'bytes', typed: answerAtPrompt },
-  'unsignalled-line-answered': { ends: 'bytes', typed: answerAtPrompt },
+  'line-answered': { ends: 'line', typed: answerAtPrompt },
   'echoed-answer': { ends: 'answered', typed: answerAtPrompt },
   'typed-between-drain-and-prompt': {
     ends: 'declined',

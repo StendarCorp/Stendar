@@ -1,5 +1,10 @@
 import { Writable } from 'node:stream';
-import { record, text, type CuratedConnection } from '../src/integration/curated-support.js';
+import {
+  record,
+  SAME_TERMS_OPERATION,
+  text,
+  type CuratedConnection,
+} from '../src/integration/curated-support.js';
 import type { WriteFailure } from './outcome-unknown.js';
 
 export const credentialId = (digit: string) => `ncr_${digit.repeat(32)}`;
@@ -24,6 +29,11 @@ export interface FakeDaemon {
   readonly connection: CuratedConnection;
 }
 
+export const createCalls = (
+  daemon: FakeDaemon,
+): readonly { readonly operationId: string; readonly input: unknown }[] =>
+  daemon.invoked.filter((call) => call.operationId === 'authority.control-change.create');
+
 export const fakeDaemon = (
   options: {
     readonly assignedHumanId?: string | null;
@@ -36,6 +46,7 @@ export const fakeDaemon = (
     readonly credentials?: () => unknown;
     readonly channels?: readonly unknown[];
     readonly relay?: unknown;
+    readonly sameTerms?: unknown;
   } = {},
 ): FakeDaemon => {
   const invoked: { operationId: string; input: unknown }[] = [];
@@ -49,10 +60,14 @@ export const fakeDaemon = (
     if (operationId === options.failAt?.operationId) {
       throw options.failAt.failure(operationId, identity);
     }
+    if (operationId === SAME_TERMS_OPERATION) {
+      return { kind: 'previewed', sameTerms: options.sameTerms ?? null };
+    }
     if (operationId === 'authority.control-change.create') {
       await options.beforeCreate?.();
       return {
         kind: 'accepted',
+        sameTerms: null,
         request: {
           id: `ccr_${'7'.repeat(32)}`,
           recordVersion: 1,

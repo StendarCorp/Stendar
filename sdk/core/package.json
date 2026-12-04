@@ -2,7 +2,7 @@
   "name": "@stendar/core",
   "version": "0.0.0",
   "private": true,
-  "description": "Redacting structured logger shared by the daemon and the MCP server.",
+  "description": "Redacting structured logger shared by the daemon and the MCP server, and the table of secret forms that the log redactor and the disclosure scan find in text.",
   "license": "Apache-2.0",
   "files": [
     "dist",
@@ -23,6 +23,10 @@
     "./logger-node": {
       "types": "./dist/logger-node.d.ts",
       "import": "./dist/logger-node.js"
+    },
+    "./secret-forms": {
+      "types": "./dist/secret-forms.d.ts",
+      "import": "./dist/secret-forms.js"
     }
   },
   "scripts": {

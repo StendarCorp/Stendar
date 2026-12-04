@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import type { Socket } from 'node:net';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { setFlagsFromString } from 'node:v8';
 import { Cause, Data, Effect, Fiber, Logger, References } from 'effect';
 import type { Scope } from 'effect/Scope';
@@ -76,7 +76,10 @@ import {
 import { AUDIT_PERSISTENCE_DEFINITIONS } from '@stendar/control/audit/assembly';
 import { createAuthorityOwner } from '@stendar/control/authority/assembly';
 import { AUTHORITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/assembly';
-import { createControlChangeOwner } from '@stendar/control/authority/control-changes/assembly';
+import {
+  CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
+  createControlChangeOwner,
+} from '@stendar/control/authority/control-changes/assembly';
 import { createDecisionOwner } from '@stendar/control/authority/decisions/assembly';
 import {
   MESSAGING_CHANNEL_RECORD_TYPE,
@@ -108,6 +111,7 @@ import { humanId } from '@stendar/control/identity';
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
 import {
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
+  NON_HUMAN_PRINCIPAL_NAME_INDEX_PERSISTENCE_DEFINITIONS,
   CREDENTIAL_PERSISTENCE_DEFINITIONS,
   credentialId,
   principalId,
@@ -146,7 +150,15 @@ import {
 } from '@stendar/control/lifecycle/assembly';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 import {
+  closedLogAnnotations,
+  identifierLogAnnotation,
+  listedLogAnnotation,
+  LOG_ERROR_TAGS,
+  logErrorTag,
+  REGISTERED_SWEEPS,
   ResourceUnavailable,
+  type ClosedLogAnnotation,
+  type LogErrorTag,
   monotonicEpoch,
   type ProtectedBearerReadPort,
   type ProviderHttpTransport,
@@ -242,6 +254,7 @@ import {
   coinbaseExchangeCapabilityActivation,
   executionBindingAssembledRecord,
   makeConnectionExecutionPortCatalog,
+  controlChangeActiveGrantReaders,
   m5AcceptanceAppliers,
   m5DecisionBaselines,
   type ExchangeLifecycleInput,
@@ -462,6 +475,8 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
   ...RELAY_SETTINGS_PERSISTENCE_DEFINITIONS,
   ...PAIRED_PHONE_CHALLENGE_PERSISTENCE_DEFINITIONS,
+  ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
+  ...NON_HUMAN_PRINCIPAL_NAME_INDEX_PERSISTENCE_DEFINITIONS,
 ];
 
 type PersistenceDefinition =
@@ -1144,13 +1159,10 @@ const directoryPlaceholders = (
     if (configured === undefined) return [];
     const directory = path.resolve(configured);
     if (path.dirname(directory) === directory) return [];
-    const spellings = new Set(
-      [directory, realDirectory(directory)].flatMap((spelling) => [
-        spelling,
-        pathToFileURL(spelling).pathname,
-      ]),
-    );
-    return [...spellings].map((prefix) => ({ prefix, placeholder }));
+    return [...new Set([directory, realDirectory(directory)])].map((prefix) => ({
+      prefix,
+      placeholder,
+    }));
   });
 
 export const createDaemonLogger = (input: {
@@ -1187,56 +1199,52 @@ export const createDaemonLogger = (input: {
   );
 };
 
-const LOG_ERROR_CLASSIFICATION = /^[A-Za-z][A-Za-z0-9]{0,63}$/u;
-
-const FORWARDED_LOG_ANNOTATIONS = {
-  actionId: ActionIdSchema,
-  cancellationRequestId: CancellationRequestIdSchema,
-  connectionId: ConnectionIdSchema,
-  secretEffectId: z.union([SecretEffectIdSchema, MessagingSecretEffectIdSchema]),
-  channelId: MessagingChannelIdSchema,
-  requestId: EnrollmentRequestIdSchema,
-  error: z.string().regex(LOG_ERROR_CLASSIFICATION),
-  sweep: z.string().regex(/^[a-z][a-z_]{0,63}$/u),
-} satisfies Readonly<Record<string, z.ZodType<string>>>;
+const FORWARDED_LOG_ANNOTATIONS = closedLogAnnotations({
+  actionId: identifierLogAnnotation(ActionIdSchema),
+  cancellationRequestId: identifierLogAnnotation(CancellationRequestIdSchema),
+  connectionId: identifierLogAnnotation(ConnectionIdSchema),
+  secretEffectId: identifierLogAnnotation(
+    z.union([SecretEffectIdSchema, MessagingSecretEffectIdSchema]),
+  ),
+  channelId: identifierLogAnnotation(MessagingChannelIdSchema),
+  requestId: identifierLogAnnotation(EnrollmentRequestIdSchema),
+  error: listedLogAnnotation(LOG_ERROR_TAGS),
+  sweep: listedLogAnnotation(REGISTERED_SWEEPS),
+});
 
 const forwardedLogAnnotations = (
   annotations: Readonly<Record<string, unknown>>,
 ): { readonly forwarded: Record<string, string>; readonly withheld: string[] } => {
   const forwarded: Record<string, string> = {};
   const withheld: string[] = [];
-  for (const [key, schema] of Object.entries(FORWARDED_LOG_ANNOTATIONS)) {
+  const closedAnnotations: Readonly<Record<string, ClosedLogAnnotation<string>>> =
+    FORWARDED_LOG_ANNOTATIONS;
+  for (const [key, closed] of Object.entries(closedAnnotations)) {
     if (annotations[key] === undefined) continue;
-    const parsed = schema.safeParse(annotations[key]);
-    if (parsed.success) forwarded[key] = parsed.data;
+    const read = closed.read(annotations[key]);
+    if (read.kind === 'forwarded') forwarded[key] = read.value;
     else withheld.push(key);
   }
   return { forwarded, withheld };
 };
 
-export const safeErrorClassName = (error: unknown): string | undefined => {
-  if (!(error instanceof Error)) return undefined;
-  const tag = '_tag' in error ? error._tag : undefined;
-  const name = typeof tag === 'string' ? tag : error.name;
-  return LOG_ERROR_CLASSIFICATION.test(name) ? name : undefined;
-};
-
 const nestedCause = (error: unknown): unknown =>
   typeof error === 'object' && error !== null && 'cause' in error ? error.cause : undefined;
 
-const errorClassNames = (
-  error: unknown,
-): { readonly error: string; readonly errorCause?: string } => {
-  const errorCause = safeErrorClassName(nestedCause(error));
+interface ErrorClassNames {
+  readonly error?: LogErrorTag;
+  readonly errorCause?: LogErrorTag;
+}
+
+const errorClassNames = (error: unknown): ErrorClassNames => {
+  const cause = nestedCause(error);
   return {
-    error: safeErrorClassName(error) ?? 'Unclassified',
-    ...(errorCause === undefined ? {} : { errorCause }),
+    error: logErrorTag(error),
+    ...(cause instanceof Error ? { errorCause: logErrorTag(cause) } : {}),
   };
 };
 
-const redactedCauseClassification = (
-  cause: Cause.Cause<unknown>,
-): { readonly error?: string; readonly errorCause?: string } => {
+const redactedCauseClassification = (cause: Cause.Cause<unknown>): ErrorClassNames => {
   for (const reason of cause.reasons) {
     if (Cause.isFailReason(reason)) return errorClassNames(reason.error);
     if (Cause.isDieReason(reason)) return errorClassNames(reason.defect);
@@ -1466,6 +1474,7 @@ export const productionDaemon = (
       clock: clocks.disclosed,
       runtimeInstanceId: activated.admissionEpoch.instanceId,
       appendAudit: append,
+      activeGrants: controlChangeActiveGrantReaders,
     };
     const controlChanges = createControlChangeOwner(controlChangeInput);
     const sessionsForAuthority = yield* createIdentityGovernanceSurface({
@@ -1508,6 +1517,7 @@ export const productionDaemon = (
       appendAudit: append,
       acceptanceAppliers: m5AcceptanceAppliers(append),
       decisionBaselines: m5DecisionBaselines,
+      activeGrants: controlChangeActiveGrantReaders,
     });
     const authority = createAuthorityOwner({ resource, access });
     const authorityComposition = makeAuthorityOperationComposition({

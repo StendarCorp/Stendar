@@ -14,7 +14,7 @@ import {
   type StandingAuthorizationMatchField,
   type StandingAuthorizationSubject,
 } from '@stendar/control/authority/standing-authorizations';
-import { assertProperty } from './support/property-runs.js';
+import { assertProperty } from '../../sdk/core/tests/support/property-runs.js';
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = { [key: string]: Json };

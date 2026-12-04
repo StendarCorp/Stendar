@@ -88,7 +88,9 @@ export const credentialFileState = (file: AgentCredentialFile): PreviousFile => 
   }
 };
 
-class CredentialFileUnwritable extends Error {}
+class CredentialFileUnwritable extends Error {
+  override readonly name = 'CredentialFileUnwritable';
+}
 
 const ownerOnlyDirectory = (directory: string): number => {
   mkdirSync(path.dirname(directory), { recursive: true, mode: 0o700 });
@@ -173,7 +175,9 @@ const removeOwnerOnlyFile = (
   }
 };
 
-class SetupInProgress extends Error {}
+class SetupInProgress extends Error {
+  override readonly name = 'SetupInProgress';
+}
 
 export const setupLockPath = (file: AgentCredentialFile): string =>
   path.join(file.directory, `.${path.basename(file.path)}.lock`);

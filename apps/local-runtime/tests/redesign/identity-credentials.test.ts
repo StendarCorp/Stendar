@@ -8,6 +8,7 @@ import { humanId } from '@stendar/control/identity';
 import {
   IDENTITY_PERSISTENCE_DEFINITIONS,
   commitEnrollmentHuman,
+  type IdentityPersistenceAccess,
 } from '@stendar/control/identity/assembly';
 import {
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
@@ -17,6 +18,7 @@ import {
   ListedCredentialsSchema,
   ListedPrincipalSchema,
   ListedPrincipalsSchema,
+  activeCredentialsWithTerms,
   closedCredentialScopes,
   applyAcceptedCredentialChange,
   createCredentialOwner,
@@ -28,6 +30,7 @@ import {
   type CredentialVerification,
   type RevealedCredentialSecret,
 } from '@stendar/control/identity/credentials/assembly';
+import { CONTROL_CHANGE_SAME_TERMS_LIMIT } from '@stendar/control/authority/control-changes';
 import type { TransactionContext } from '@stendar/control/resources';
 import {
   initializeFreshSqliteProductDatabase,
@@ -47,6 +50,7 @@ const withCredentials = async <A>(
   run: (input: {
     readonly resource: SqliteProductDatabaseResource;
     readonly owner: CredentialOwner;
+    readonly access: IdentityPersistenceAccess;
     readonly databasePath: string;
     readonly comparisons: () => number;
   }) => Promise<A>,
@@ -97,7 +101,7 @@ const withCredentials = async <A>(
           },
         });
         return yield* Effect.promise(() =>
-          run({ resource, owner, databasePath, comparisons: () => comparisons }),
+          run({ resource, owner, access, databasePath, comparisons: () => comparisons }),
         );
       }),
     ),
@@ -606,6 +610,80 @@ describe('identity non-human credentials', () => {
       expect(listed.credentials.map((credential) => credential.osAccount)).toEqual([
         { uid: 1001, name: 'agent-one' },
       ]);
+    });
+  });
+
+  it('finds only the unrevoked, unexpired credentials with the same principal kind, name, OS account and scope set', async () => {
+    await withCredentials(async ({ resource, owner, access }) => {
+      const issue = async (
+        overrides: Partial<Parameters<CredentialOwner['issueCredential']>[1]>,
+      ) => {
+        const issued = await write(resource, (context) =>
+          owner.issueCredential(context, { ...issueInput, ...overrides }),
+        );
+        if (issued.kind !== 'issued') throw new Error('expected issuance');
+        return issued.credential.id;
+      };
+      const matching = await issue({});
+      const bound = await issue({ osAccount: { uid: 1001, name: 'agent-one' } });
+      const revoked = await issue({});
+      await write(resource, (context) =>
+        owner.revokeCredential(context, {
+          credentialId: credentialId(revoked),
+          actor: humanReader,
+          revokedAt: issuedAt,
+        }),
+      );
+      await issue({ expiresAt: iso(Date.parse(issuedAt) + dayMilliseconds) });
+      const wider = await issue({ scopes: ['identity.read', 'audit.read'] });
+      await issue({ displayName: 'Other agent' });
+      await issue({ kind: 'automation' });
+      const now = Date.parse(issuedAt) + 2 * dayMilliseconds;
+      const found = (
+        osAccount: { readonly uid: number; readonly name: string } | null,
+        scopes: readonly string[] = ['identity.read'],
+      ) =>
+        read(resource, (context) =>
+          activeCredentialsWithTerms(context, {
+            access,
+            principalKind: 'agent',
+            displayName: 'Ledger agent',
+            scopes,
+            osAccount,
+            now,
+            limit: CONTROL_CHANGE_SAME_TERMS_LIMIT,
+          }),
+        );
+
+      expect(await found(null)).toStrictEqual([matching]);
+      expect(await found({ uid: 1001, name: 'agent-one' })).toStrictEqual([bound]);
+      expect(await found(null, ['audit.read', 'identity.read'])).toStrictEqual([wider]);
+      expect(await found(null, ['identity.read', 'audit.read'])).toStrictEqual([wider]);
+    });
+  });
+
+  it('holds the active credentials it reports for one principal kind, name, OS account and scope set to the bound it is asked for', async () => {
+    await withCredentials(async ({ resource, owner, access }) => {
+      for (let index = 0; index <= CONTROL_CHANGE_SAME_TERMS_LIMIT; index += 1) {
+        const issued = await write(resource, (context) =>
+          owner.issueCredential(context, issueInput),
+        );
+        if (issued.kind !== 'issued') throw new Error('expected issuance');
+      }
+
+      const found = await read(resource, (context) =>
+        activeCredentialsWithTerms(context, {
+          access,
+          principalKind: 'agent',
+          displayName: 'Ledger agent',
+          scopes: ['identity.read'],
+          osAccount: null,
+          now: Date.parse(issuedAt) + dayMilliseconds / 2,
+          limit: CONTROL_CHANGE_SAME_TERMS_LIMIT,
+        }),
+      );
+
+      expect(found.length).toBe(CONTROL_CHANGE_SAME_TERMS_LIMIT);
     });
   });
 

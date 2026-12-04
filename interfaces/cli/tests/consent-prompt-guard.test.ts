@@ -15,14 +15,14 @@ const answerReads = new Set([
   'readRawTerminalLine',
   'withProtectedTerminalPrompt',
   'echoedAnswerAfterPrompt',
-  'drainTypedAhead',
   'inRawTerminalMode',
   'readCommandSecret',
+  'readRuledCommandSecret',
   'createInterface',
   'question',
 ]);
 
-const helperEntryPoints = new Set(['askConsent', 'askProtectedLine']);
+const helperEntryPoints = new Set(['askConsent', 'askProtectedLine', 'askProtectedChoice']);
 
 interface DataEntryRead {
   readonly file: string;
@@ -57,6 +57,12 @@ const dataEntryReads: readonly DataEntryRead[] = [
     calledFrom: ['connectCuratedRuntime', 'runPrepared', 'readNewLoginPassphrase'],
   },
   {
+    file: 'integration/login-passphrase.ts',
+    scope: 'readRuledCommandSecret',
+    reads: 'a secret other than a passphrase, under the marker rule',
+    calledFrom: ['readBotToken', 'readAdmission', 'runPrepared'],
+  },
+  {
     file: 'integration/unlock-passphrase.ts',
     scope: 'prompted',
     reads: 'the unlock passphrase',
@@ -65,9 +71,8 @@ const dataEntryReads: readonly DataEntryRead[] = [
   {
     file: 'integration/curated-connections.ts',
     scope: 'protectedLine',
-    reads:
-      'the Coinbase API key name and the settlement asset, a choice read from one shared reader so a pasted block works (inventory row A15, out of class)',
-    calledFrom: ['terminalAnswer', 'terminalPemLines'],
+    reads: 'the Coinbase API key name and each line of the Coinbase EC private key',
+    calledFrom: ['terminalAnswer', 'readPemLines'],
   },
   {
     file: 'integration/curated-connections.ts',
@@ -81,8 +86,8 @@ const dataEntryWrappers: readonly DataEntryRead[] = [
   {
     file: 'integration/curated-connections.ts',
     scope: 'terminalAnswer',
-    reads: 'the Coinbase API key name and the settlement asset through protectedLine',
-    calledFrom: ['promptedKeyName', 'promptedSettlement'],
+    reads: 'the Coinbase API key name through protectedLine',
+    calledFrom: ['promptedKeyName'],
   },
 ];
 
@@ -332,5 +337,458 @@ describe('every consent screen and page layout decides fit with one predicate', 
         called: 'readableOnScreen',
       },
     ]);
+  });
+});
+
+const readlineReads = new Set(['createInterface', 'question']);
+
+const nothingReadWitness = 'nothingReadBeforeThePrompt';
+
+interface WitnessClaim {
+  readonly file: string;
+  readonly scope: string;
+  readonly says: string;
+}
+
+const claimsNothingWasRead: readonly WitnessClaim[] = [
+  {
+    file: 'integration/ceremony.ts',
+    scope: 'chosenWithoutAPrompt',
+    says: 'setup took the install profile from a flag, a record, or a terminal without the agent marker, so no prompt read it',
+  },
+  {
+    file: 'integration/ceremony.ts',
+    scope: 'refusedWithoutAProfilePrompt',
+    says: 'setup took the install profile from a flag or a record, so no prompt read it',
+  },
+  {
+    file: 'integration/consent-prompt.ts',
+    scope: 'askConsent',
+    says: 'stderr is not a terminal and no step was shown',
+  },
+  {
+    file: 'integration/curated-connections.ts',
+    scope: 'missingKeySource',
+    says: 'the command named no place to read the private key from',
+  },
+  {
+    file: 'integration/curated-connections.ts',
+    scope: 'terminalKey',
+    says: 'the terminal gave no raw mode, so the key prompt was never written',
+  },
+  {
+    file: 'integration/curated-connections.ts',
+    scope: 'answersFor',
+    says: 'stdin is not a terminal, so the key name prompt was never written',
+  },
+  {
+    file: 'integration/login-passphrase.ts',
+    scope: 'refusedBeforeThePrompt',
+    says: 'no controlling terminal opened, so the confirmation prompt was never written',
+  },
+];
+
+const witnessClaims = (): readonly { readonly file: string; readonly scope: string }[] =>
+  sourceFiles(sourceRoot).flatMap((path) => {
+    const file = relative(sourceRoot, path).split('\\').join('/');
+    const source = ts.createSourceFile(
+      path,
+      readFileSync(path, 'utf8'),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const found: { readonly file: string; readonly scope: string }[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && calledName(node) === nothingReadWitness) {
+        found.push({ file, scope: enclosingScope(node) });
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    return found;
+  });
+
+const claimKey = (claim: { readonly file: string; readonly scope: string }): string =>
+  `${claim.file} ${claim.scope}`;
+
+describe('the witness that no prompt read the terminal is claimed only where this list says why', () => {
+  it('claims it in no scope the list leaves out, so a refusal after a read cannot borrow it', () => {
+    const listed = new Set(claimsNothingWasRead.map(claimKey));
+    const unlisted = [...new Set(witnessClaims().map(claimKey))].filter(
+      (claim) => !listed.has(claim),
+    );
+
+    expect(unlisted).toEqual([]);
+  });
+
+  it.each(claimsNothingWasRead)(
+    'still claims in $scope of $file that $says, so the list has no stale entry',
+    (claim) => {
+      expect(witnessClaims().map(claimKey)).toContain(claimKey(claim));
+    },
+  );
+
+  it('names only readers the sources still call, and no readline reader at all, so the reader list has no stale entry', () => {
+    const called = new Set(sites.map((site) => site.called));
+    const stale = [...answerReads].filter((name) => !called.has(name) && !readlineReads.has(name));
+
+    expect({ stale, readline: [...readlineReads].filter((name) => called.has(name)) }).toEqual({
+      stale: [],
+      readline: [],
+    });
+  });
+});
+
+const moduleWitnesses = new Set(['nothingUnreadByTheRead', 'nothingUnreadWithoutRawMode']);
+
+const witnessClasses = new Set(['NothingRead', 'SettledRefusal']);
+
+interface DrainedMark {
+  readonly scope: string;
+  readonly says: string;
+  readonly calledFrom?: readonly string[];
+}
+
+const marksNothingLeftUnread: readonly DrainedMark[] = [
+  {
+    scope: 'readEnded',
+    says: 'the terminal input ended, so nothing is left to read',
+  },
+  {
+    scope: 'pastLimitLine',
+    says: 'discardedPastLimit read past the limit to the end of the line and then until the terminal was quiet',
+    calledFrom: ['scanProtectedLine'],
+  },
+  {
+    scope: 'echoedRefusal',
+    says: 'the echoed read ended, failed, or drained past its limit until the terminal was quiet',
+    calledFrom: ['echoedPastLimit', 'echoedLine'],
+  },
+  {
+    scope: 'untilQuiet',
+    says: 'the drain read the terminal until it was quiet, or gave up while input kept arriving',
+  },
+  {
+    scope: 'quietAfterTheRead',
+    says: 'the drain read the terminal until it was quiet, after a Ctrl-C or after the terminal mode was not put back',
+  },
+  {
+    scope: 'instead',
+    says: 'a refusal takes a new message and keeps how its terminal was settled',
+  },
+  {
+    scope: 'nothingUnreadByTheRead',
+    says: 'it is the module-private witness that a read ended or drained the terminal',
+  },
+  {
+    scope: 'nothingUnreadWithoutRawMode',
+    says: 'it is the module-private witness that the terminal gave no raw mode, so no protected read ran',
+  },
+  {
+    scope: 'refusedWithoutRawMode',
+    says: 'the protected prompt could not enter raw mode, so it read nothing',
+  },
+  {
+    scope: 'inRawTerminalMode',
+    says: 'the terminal gave no raw mode before the read, so no protected read ran',
+  },
+  {
+    scope: 'nothingReadAtTheTerminal',
+    says: 'stdin or stderr is not a terminal, or raw mode is unavailable, so no protected read can run',
+  },
+  {
+    scope: 'nothingReadOffTheTerminal',
+    says: 'the secret comes from a descriptor or from stdin that is not a terminal, so this read leaves the terminal alone',
+  },
+  {
+    scope: 'nothingReadBeforeThePrompt',
+    says: 'its claims are governed by the claim list and the after-a-read check',
+  },
+  {
+    scope: 'refusalAfterAnyProtectedRead',
+    says: 'the stream never entered raw mode in this process, so no protected read ran on it',
+  },
+  {
+    scope: 'refusedWithNothingUnread',
+    says: 'it builds a refusal from a witness the caller already holds',
+  },
+  {
+    scope: 'refusedAfterTheRead',
+    says: 'the held terminal mode drained the terminal until it was quiet',
+  },
+  {
+    scope: 'cancelled',
+    says: 'the held terminal mode drained the terminal until it was quiet',
+  },
+];
+
+const markScope = (node: ts.Node): string => {
+  let outermost = '<module>';
+  for (let parent = node.parent; parent !== undefined; parent = parent.parent) {
+    const name = ts.isFunctionLike(parent)
+      ? functionName(parent)
+      : ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)
+        ? parent.name.text
+        : undefined;
+    if (name !== undefined) outermost = name;
+  }
+  return outermost;
+};
+
+const drainedMarks = (): readonly string[] => {
+  const path = join(sourceRoot, 'integration/secret-input.ts');
+  const source = ts.createSourceFile(
+    path,
+    readFileSync(path, 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const found: string[] = [];
+  const visit = (node: ts.Node): void => {
+    const namesTheWitness =
+      ts.isIdentifier(node) &&
+      moduleWitnesses.has(node.text) &&
+      !(ts.isVariableDeclaration(node.parent) && node.parent.name === node);
+    const mintsAWitness = ts.isNewExpression(node) && witnessClasses.has(node.expression.getText());
+    if (namesTheWitness || mintsAWitness) found.push(markScope(node));
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
+};
+
+const secretInputSites = sites.filter((site) => site.file === 'integration/secret-input.ts');
+
+describe('a witness or a settled refusal is made only where the list says how the terminal was settled', () => {
+  it('makes a witness or a settled refusal, or names a module-private witness, in no scope the list leaves out, so a refusal that drained nothing cannot claim it', () => {
+    const listed = new Set(marksNothingLeftUnread.map((mark) => mark.scope));
+
+    expect([...new Set(drainedMarks())].filter((scope) => !listed.has(scope))).toEqual([]);
+  });
+
+  it.each(marksNothingLeftUnread)(
+    'still makes a witness or a settled refusal in $scope because $says, so the list has no stale entry',
+    (mark) => {
+      expect(drainedMarks()).toContain(mark.scope);
+    },
+  );
+
+  it.each(marksNothingLeftUnread.filter((mark) => mark.calledFrom !== undefined))(
+    'calls $scope only from its listed callers, each of which ended or drained the read first',
+    (mark) => {
+      const callers = new Set(
+        secretInputSites.filter((site) => site.called === mark.scope).map((site) => site.scope),
+      );
+
+      expect([...callers].toSorted()).toEqual([...(mark.calledFrom ?? [])].toSorted());
+    },
+  );
+});
+
+const witnessConstructors = [
+  'nothingReadBeforeThePrompt',
+  'nothingReadAtTheTerminal',
+  'nothingReadOffTheTerminal',
+];
+
+const knownWitnessWrappers = [
+  'refusedBeforeThePrompt',
+  'refusedWithoutAProfilePrompt',
+  'missingKeySource',
+  'chosenWithoutAPrompt',
+];
+
+interface PlacedCall {
+  readonly file: string;
+  readonly scope: string;
+  readonly outermost: string;
+  readonly called: string;
+  readonly start: number;
+  readonly end: number;
+  readonly loop: { readonly start: number; readonly end: number } | undefined;
+  readonly line: number;
+}
+
+const enclosingLoop = (
+  node: ts.Node,
+): { readonly start: number; readonly end: number } | undefined => {
+  for (let parent = node.parent; parent !== undefined; parent = parent.parent) {
+    if (ts.isFunctionLike(parent) && functionName(parent) !== undefined) return undefined;
+    if (ts.isIterationStatement(parent, false)) {
+      return { start: parent.getStart(), end: parent.getEnd() };
+    }
+  }
+  return undefined;
+};
+
+const placedCalls = (): readonly PlacedCall[] =>
+  sourceFiles(sourceRoot).flatMap((path) => {
+    const file = relative(sourceRoot, path).split('\\').join('/');
+    const source = ts.createSourceFile(
+      path,
+      readFileSync(path, 'utf8'),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const found: PlacedCall[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node)) {
+        const called = calledName(node);
+        if (called !== undefined) {
+          found.push({
+            file,
+            scope: enclosingScope(node),
+            outermost: markScope(node),
+            called,
+            start: node.getStart(),
+            end: node.getEnd(),
+            loop: enclosingLoop(node),
+            line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+          });
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    return found;
+  });
+
+interface WitnessBinding {
+  readonly file: string;
+  readonly outermost: string;
+  readonly name: string;
+  readonly calls: readonly string[];
+  readonly uses: readonly Omit<PlacedCall, 'called'>[];
+}
+
+const calledWithin = (node: ts.Node): readonly string[] => {
+  const called: string[] = [];
+  const visit = (inner: ts.Node): void => {
+    if (ts.isCallExpression(inner)) {
+      const name = calledName(inner);
+      if (name !== undefined) called.push(name);
+    }
+    ts.forEachChild(inner, visit);
+  };
+  visit(node);
+  return called;
+};
+
+const witnessBindings = (): readonly WitnessBinding[] =>
+  sourceFiles(sourceRoot).flatMap((path) => {
+    const file = relative(sourceRoot, path).split('\\').join('/');
+    const source = ts.createSourceFile(
+      path,
+      readFileSync(path, 'utf8'),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const declared: { readonly node: ts.VariableDeclaration; readonly name: string }[] = [];
+    const findDeclarations = (node: ts.Node): void => {
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.initializer !== undefined
+      ) {
+        declared.push({ node, name: node.name.text });
+      }
+      ts.forEachChild(node, findDeclarations);
+    };
+    findDeclarations(source);
+    const names = new Set(declared.map(({ name }) => name));
+    const identifiers: ts.Identifier[] = [];
+    const findIdentifiers = (node: ts.Node): void => {
+      if (ts.isIdentifier(node) && names.has(node.text)) identifiers.push(node);
+      ts.forEachChild(node, findIdentifiers);
+    };
+    findIdentifiers(source);
+    const byName = Map.groupBy(identifiers, (identifier) => identifier.text);
+    return declared.map(({ node, name }) => {
+      const outermost = markScope(node);
+      const uses = (byName.get(name) ?? [])
+        .filter((identifier) => identifier !== node.name && markScope(identifier) === outermost)
+        .map((identifier) => ({
+          file,
+          scope: enclosingScope(identifier),
+          outermost,
+          start: identifier.getStart(),
+          end: identifier.getEnd(),
+          loop: enclosingLoop(identifier),
+          line: source.getLineAndCharacterOfPosition(identifier.getStart()).line + 1,
+        }));
+      return { file, outermost, name, calls: calledWithin(node.initializer ?? node), uses };
+    });
+  });
+
+const closedOver = (
+  calls: readonly PlacedCall[],
+  seeds: Iterable<string>,
+  excluded: ReadonlySet<string>,
+): ReadonlySet<string> => {
+  const names = new Set(seeds);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const call of calls) {
+      if (
+        names.has(call.called) &&
+        call.outermost !== '<module>' &&
+        !names.has(call.outermost) &&
+        !excluded.has(call.outermost)
+      ) {
+        names.add(call.outermost);
+        grew = true;
+      }
+    }
+  }
+  return names;
+};
+
+const witnessAfterARead = (): {
+  readonly producers: ReadonlySet<string>;
+  readonly claims: readonly string[];
+} => {
+  const calls = placedCalls();
+  const readers = closedOver(calls, [...answerReads, ...helperEntryPoints], new Set());
+  const producers = closedOver(calls, witnessConstructors, readers);
+  const beforeThePrompt = closedOver(calls, [nothingReadWitness], readers);
+  const witnessUses = witnessBindings()
+    .filter((binding) => binding.calls.some((called) => beforeThePrompt.has(called)))
+    .flatMap((binding) =>
+      binding.uses.map((use) => ({ ...use, called: `${binding.name} from a witness` })),
+    );
+  const scopes = Map.groupBy(
+    [...calls, ...witnessUses],
+    (call) => `${call.file} ${call.outermost}`,
+  );
+  const claims = [...scopes.values()].flatMap((inScope) => {
+    const reads = inScope.filter((call) => readers.has(call.called));
+    if (reads.length === 0) return [];
+    const firstReadEnds = Math.min(...reads.map((read) => read.end));
+    return inScope
+      .filter((call) => producers.has(call.called) || call.called.endsWith(' from a witness'))
+      .filter(
+        (claim) =>
+          claim.start >= firstReadEnds ||
+          reads.some(
+            (read) =>
+              claim.loop !== undefined &&
+              read.start >= claim.loop.start &&
+              read.end <= claim.loop.end,
+          ),
+      )
+      .map((claim) => `${claim.file}:${String(claim.line)} ${claim.outermost} ${claim.called}`);
+  });
+  return { producers, claims };
+};
+
+describe('a witness that nothing was read is never claimed after a terminal read', () => {
+  it('finds every known witness wrapper, so a wrapper cannot hide a claim from the check', () => {
+    const { producers } = witnessAfterARead();
+
+    expect(knownWitnessWrappers.filter((name) => !producers.has(name))).toEqual([]);
+  });
+
+  it('claims no witness after a terminal read in the same function, or in a loop that reads, whether it calls the witness there or uses a before-the-prompt witness or the result of a wrapper of it, made before the read, so a refusal after a read drains the terminal', () => {
+    expect(witnessAfterARead().claims).toEqual([]);
   });
 });

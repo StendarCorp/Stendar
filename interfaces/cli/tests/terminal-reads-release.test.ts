@@ -9,23 +9,28 @@ import {
   runHarnessAtTerminal,
   scriptAvailable,
 } from './pty-driver.js';
-import { terminalReads, type TerminalReader } from './terminal-reads.js';
+import { terminalReads, type TerminalRead } from './terminal-reads.js';
 
 const harness = fileURLToPath(new URL('./terminal-reads-harness.ts', import.meta.url));
 const runBoundMilliseconds = 8_000;
 const testBoundMilliseconds = Number(harnessTestBound(runBoundMilliseconds));
 
-const readAtTerminal = (reader: string, typed: (typeof terminalReads)[TerminalReader]['typed']) =>
+const readsAtTerminal: readonly (readonly [string, TerminalRead])[] = Object.entries(terminalReads);
+
+const readAtTerminal = (reader: string, read: TerminalRead) =>
   runHarnessAtTerminal({
     harness,
     args: (reportPath) => [reader, reportPath],
     boundMilliseconds: runBoundMilliseconds,
     holdsUntilReleased: true,
-    onTranscript: answerInOrder(typed),
+    ...(read.leavesNothingForTheShell === true
+      ? { leftoverAfterExit: true, widensQuietWindow: true }
+      : {}),
+    onTranscript: answerInOrder(read.typed),
   });
 
 describe('terminal reads on a real terminal', () => {
-  for (const [reader, read] of Object.entries(terminalReads)) {
+  for (const [reader, read] of readsAtTerminal) {
     it(
       `ends the ${reader} read as ${read.ends}`,
       async (context) => {
@@ -35,9 +40,12 @@ describe('terminal reads on a real terminal', () => {
           reason: realTerminalReason,
         });
 
-        const run = await readAtTerminal(reader, read.typed);
+        const run = await readAtTerminal(reader, read);
 
         expect(run.report, run.transcript).toEqual({ reader, read: read.ends });
+        if (read.leavesNothingForTheShell === true) {
+          expect(run.leftoverAfterExit, run.transcript).toBe('');
+        }
       },
       testBoundMilliseconds,
     );
@@ -51,7 +59,7 @@ describe('terminal reads on a real terminal', () => {
           reason: realTerminalReason,
         });
 
-        const run = await readAtTerminal(reader, read.typed);
+        const run = await readAtTerminal(reader, read);
 
         expect(run.code, run.transcript).toBe(naturalExitCode);
       },

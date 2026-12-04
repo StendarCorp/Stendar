@@ -12,14 +12,21 @@ import {
   loginPassphraseRefusals,
   markerConfirmationPhrase,
   markerConfirmationPrompt,
+  mismatchedLoginPassphraseMessage,
   markerNotice,
   readLoginPassphrase,
+  markerGate,
+  readRuledCommandSecret,
+  readNewLoginPassphrase,
   terminalPromptWaitMilliseconds,
   type LoginPassphrasePurpose,
   type PassphraseSource,
 } from '../src/integration/login-passphrase.js';
 import {
   cancelledAnswerText,
+  isAnswerEcho,
+  nothingUnread,
+  onceTheCommandReads,
   PromptedTerminal,
   promptedTerminal,
   promptedTerminalTypingAhead,
@@ -29,9 +36,16 @@ import {
   UnreadableTerminal,
   UnreadInput,
   terminalWritten,
+  unreadAfterTheCommand,
   unshownAnswerText,
   written,
 } from './passphrase-terminal-harness.js';
+import {
+  advancedPastDrainLimit,
+  fakeStreamingTimers,
+  streamIntervalMilliseconds,
+  typedAfter,
+} from './streaming-terminal.js';
 import type { SecretInputStream, SecretRead } from '../src/integration/secret-input.js';
 
 const passphrase = 'login-rule-passphrase-4471';
@@ -79,6 +93,8 @@ const valueOf = (result: SecretRead): string =>
   result.kind === 'secret' ? result.reveal((text) => text) : `rejected: ${result.message}`;
 
 const marked = { CLAUDECODE: '1' } as const;
+
+const drainAfterTheWaitMilliseconds = 100;
 
 describe('the login passphrase terminal rule', () => {
   it('refuses a piped login passphrase without the automation flag and leaves stdin unread', async () => {
@@ -317,6 +333,47 @@ describe('the login passphrase terminal rule', () => {
     },
   );
 
+  it.each([
+    [
+      'stderr is piped or redirected',
+      () => written(),
+      'The confirmation prompt is shown only on a terminal. Keep stderr on the terminal, not piped or redirected, and run the command again.',
+    ],
+    [
+      'the terminal is too small for the prompt and its answer',
+      () => {
+        const output = terminalWritten();
+        Object.assign(output.stream, { rows: 1, columns: 10 });
+        return output;
+      },
+      'The terminal is too small to show the confirmation prompt with its answer. Make the terminal larger and run the command again.',
+    ],
+  ])(
+    'refuses the confirmation without showing it when %s, and says so without naming terms',
+    async (_case, outputFor, refusal) => {
+      const confirming = new PromptedTerminal([markerConfirmationPhrase]);
+      const output = outputFor();
+      const stdin = new UnreadInput();
+      const result = await read({
+        source: source({
+          stdin,
+          env: marked,
+          controllingTerminal: () => ({
+            input: confirming,
+            output: output.stream,
+            release: () => undefined,
+          }),
+        }).value,
+        automation: true,
+      });
+      expect({ result, shown: output.text(), reads: stdin.reads }).toEqual({
+        result: { kind: 'rejected', message: refusal },
+        shown: '',
+        reads: 0,
+      });
+    },
+  );
+
   it('refuses a confirmation longer than the prompt shows, even when it starts with confirm, and leaves stdin unread', async () => {
     const confirming = separateTerminal(['confirmed']);
     const stdin = new UnreadInput();
@@ -454,6 +511,7 @@ describe('the login passphrase terminal rule', () => {
     await vi.advanceTimersByTimeAsync(terminalPromptWaitMilliseconds - 1);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(drainAfterTheWaitMilliseconds);
     expect(await pending).toEqual({
       kind: 'rejected',
       message: loginPassphraseRefusals.terminalTimeout,
@@ -473,6 +531,7 @@ describe('the login passphrase terminal rule', () => {
       automation: false,
     });
     await vi.advanceTimersByTimeAsync(terminalPromptWaitMilliseconds);
+    await vi.advanceTimersByTimeAsync(drainAfterTheWaitMilliseconds);
     expect(await pending).toEqual({
       kind: 'rejected',
       message: loginPassphraseRefusals.terminalTimeout,
@@ -495,6 +554,7 @@ describe('the login passphrase terminal rule', () => {
     await vi.advanceTimersByTimeAsync(1);
     await vi.advanceTimersByTimeAsync(terminalPromptWaitMilliseconds);
     await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(drainAfterTheWaitMilliseconds);
     expect(await pending).toEqual({
       kind: 'rejected',
       message: loginPassphraseRefusals.terminalTimeout,
@@ -502,6 +562,29 @@ describe('the login passphrase terminal rule', () => {
     expect(stdin.reads).toBe(0);
     expect(confirming.released()).toBe(1);
   });
+});
+
+describe('the marker rule for a secret other than a passphrase', () => {
+  it.each([
+    ['piped on standard input', undefined],
+    ['read from a descriptor', 5],
+  ] as const)(
+    'with a marker set and stderr not a terminal, reads a secret %s without a notice, a confirmation or a refusal',
+    async (_name, secretFd) => {
+      const input = source({ env: marked, stdinIsTTY: false });
+      const read = await Effect.runPromise(
+        readRuledCommandSecret({
+          ...input.value,
+          markerGate: markerGate(),
+          secretFd,
+          login: false,
+          readLimit: 64,
+        }),
+      );
+      expect(read.kind === 'secret' && read.reveal((text) => text)).toBe(passphrase);
+      expect(input.stderr()).toBe('');
+    },
+  );
 });
 
 describe('the login passphrase terminal rule on native Windows', () => {
@@ -556,5 +639,96 @@ describe('the login passphrase terminal rule on native Windows', () => {
     });
     expect(valueOf(result)).toBe(passphrase);
     expect(terminal.output.text()).toBe(`${markerNotice}\nLogin passphrase: \n`);
+  });
+});
+
+const confirmingWhileMoreArrives = (answer: string, arriving: string) => {
+  const input = new TypedTerminal([]);
+  let released = 0;
+  const output = terminalWritten((chunk) => {
+    if (isAnswerEcho(chunk)) return;
+    onceTheCommandReads(input, () => {
+      input.push(Buffer.from(answer));
+      typedAfter(input, arriving, streamIntervalMilliseconds);
+    });
+  });
+  return {
+    input,
+    terminal: {
+      input,
+      output: output.stream,
+      release: () => {
+        released += 1;
+      },
+    },
+    released: () => released,
+  };
+};
+
+describe('the login marker confirmation that refuses the answer it read', () => {
+  it('takes the line arriving after a confirmation that is not the phrase, so the shell is left none of it', async () => {
+    fakeStreamingTimers();
+    const confirming = confirmingWhileMoreArrives('no\r', 'left over\r');
+    const stdin = new UnreadInput();
+
+    const result = await advancedPastDrainLimit(
+      read({
+        source: source({ stdin, env: marked, controllingTerminal: () => confirming.terminal })
+          .value,
+        automation: true,
+      }),
+    );
+
+    expect({ result, unread: await unreadAfterTheCommand(confirming.input) }).toEqual({
+      result: { kind: 'rejected', message: loginPassphraseRefusals.confirmationMismatch },
+      unread: nothingUnread,
+    });
+    expect({ reads: stdin.reads, released: confirming.released() }).toEqual({
+      reads: 0,
+      released: 1,
+    });
+  });
+});
+
+const typingThenMoreArriving = (answers: readonly string[], arriving: string) => {
+  const input = new PromptedTerminal(answers);
+  let prompts = 0;
+  const output = terminalWritten((chunk) => {
+    if (isAnswerEcho(chunk)) return;
+    prompts += 1;
+    input.answerPrompt();
+    if (prompts === answers.length) typedAfter(input, arriving, streamIntervalMilliseconds);
+  });
+  return { input, output };
+};
+
+describe('the new login passphrase prompt that refuses the entries it read', () => {
+  it('takes the line arriving after two entries that do not match, so the shell is left none of it', async () => {
+    fakeStreamingTimers();
+    const terminal = typingThenMoreArriving([passphrase, `${passphrase}-other`], 'left over\r');
+
+    const result = await advancedPastDrainLimit(
+      Effect.runPromise(
+        readNewLoginPassphrase({
+          source: source({
+            stdin: terminal.input,
+            stderr: terminal.output.stream,
+            stdinIsTTY: true,
+          }).value,
+          secretFd: undefined,
+          readLimit: loginPassphraseReadLimit,
+          automation: false,
+          confirm: true,
+        }),
+      ),
+    );
+
+    expect({
+      result: valueOf(result),
+      unread: await unreadAfterTheCommand(terminal.input),
+    }).toEqual({
+      result: `rejected: ${mismatchedLoginPassphraseMessage}`,
+      unread: nothingUnread,
+    });
   });
 });

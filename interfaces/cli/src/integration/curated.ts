@@ -141,7 +141,6 @@ import {
   connectAgentReader,
 } from './agent-read.js';
 import {
-  readCommandSecret,
   unreadableSecretDescriptorMessage,
   type InputRefusals,
   type TerminalRefusals,
@@ -151,8 +150,11 @@ import {
   loginPassphraseReadLimit,
   automationOption,
   automationRequested,
+  markerGate,
   readLoginPassphrase,
   readNewLoginPassphrase,
+  readRuledCommandSecret,
+  type MarkerGate,
 } from './login-passphrase.js';
 import type { ProcessSessionKey } from './session-key.js';
 import {
@@ -170,8 +172,10 @@ import {
   type CuratedBinder,
   type ReadConnection,
   type CuratedConnection,
+  type CuratedPresentation,
   type CuratedRuntime,
   decide,
+  declinedForActiveSameTerms,
   descriptor,
   durableIdentity,
   durationMilliseconds,
@@ -237,6 +241,7 @@ import {
 import { standingAuthorizationDocument } from './standing-authorization-interrupt.js';
 import {
   askConsent,
+  consentOutcomeOf,
   oneScreen,
   phraseStep,
   type ConsentOutcome,
@@ -244,9 +249,15 @@ import {
 } from './consent-prompt.js';
 import { confirmRequestTermsAcceptance } from './curated-request-terms.js';
 import {
+  activeSameTerms,
+  sameTermsDisclosures,
+  sameTermsRead,
+  type SameTerms,
+} from './curated-same-terms.js';
+import {
   confirmStandingAuthorizationAcceptance,
   refuseRequestAcceptance,
-  type AcceptanceProof,
+  unavailableTerminal,
 } from './terms-confirmation.js';
 import { isTerminalOutput, literal, screenOf } from './terminal-terms.js';
 import {
@@ -385,13 +396,16 @@ export const withRecoverySecretCleanup = <A, E>(
     ),
   );
 
-class CuratedLoginRejected extends Error {}
+class CuratedLoginRejected extends Error {
+  override readonly name = 'CuratedLoginRejected';
+}
 
 export const connectCuratedRuntime = (
   runtime: IntegrationRuntime,
   key: ProcessSessionKey,
   secretFd: number | undefined,
   automation: boolean,
+  gate: MarkerGate,
 ): Effect.Effect<MessagingConnection, unknown, Scope.Scope> =>
   Effect.gen(function* () {
     const endpoint = locateInstallationEndpoint({ platform: runtime.platform, env: runtime.env });
@@ -414,6 +428,7 @@ export const connectCuratedRuntime = (
       secretFd,
       readLimit: loginPassphraseReadLimit,
       automation,
+      markerGate: gate,
     });
     if (secret.kind === 'rejected') {
       return yield* Effect.fail(new CuratedLoginRejected(secret.message));
@@ -637,12 +652,15 @@ const confirmedAtTerminal = (
   runtime: IntegrationRuntime,
   steps: readonly ConsentStep[],
 ): Effect.Effect<ConsentOutcome> =>
-  askConsent(
-    {
-      stderr: runtime.stderr,
-      input: { stdin: runtime.stdin, stdinIsTTY: runtime.stdinIsTTY },
-    },
-    () => oneScreen(steps),
+  Effect.map(
+    askConsent(
+      {
+        stderr: runtime.stderr,
+        input: { stdin: runtime.stdin, stdinIsTTY: runtime.stdinIsTTY },
+      },
+      () => oneScreen(steps),
+    ),
+    consentOutcomeOf,
   );
 
 const consentSteps = (steps: readonly MessagingConsentStep[]): readonly ConsentStep[] =>
@@ -655,6 +673,7 @@ const consentSteps = (steps: readonly MessagingConsentStep[]): readonly ConsentS
 export const messagingRuntime = (
   runtime: IntegrationRuntime,
   connection: MessagingConnection,
+  gate: MarkerGate,
 ): MessagingRuntime => ({
   stdout: runtime.stdout,
   stderr: runtime.stderr,
@@ -662,8 +681,10 @@ export const messagingRuntime = (
   interactive: runtime.stdinIsTTY,
   now: () => Date.now(),
   readBotToken: (fd) =>
-    readCommandSecret({
+    readRuledCommandSecret({
       stdin: runtime.stdin,
+      env: runtime.env,
+      markerGate: gate,
       stderr: runtime.stderr,
       stdinIsTTY: runtime.stdinIsTTY,
       secretFd: fd,
@@ -673,7 +694,6 @@ export const messagingRuntime = (
       readLimit: botTokenReadLimit,
       terminalRefusals: botTokenTerminalRefusals,
       inputRefusals: botTokenInputRefusals,
-      typedAhead: 'keep',
     }),
   confirmSteps: (steps) => confirmedAtTerminal(runtime, consentSteps(steps)),
 });
@@ -688,6 +708,7 @@ const relayAdmissionPrompts = {
 export const relayRuntime = (
   runtime: IntegrationRuntime,
   connection: CuratedConnection,
+  gate: MarkerGate,
 ): RelayRuntime => ({
   stdout: runtime.stdout,
   stderr: runtime.stderr,
@@ -698,8 +719,10 @@ export const relayRuntime = (
   ...phonePageSettings(runtime),
   readAdmission: ({ fd, kind }) => {
     const { prompt, flag } = relayAdmissionPrompts[kind];
-    return readCommandSecret({
+    return readRuledCommandSecret({
       stdin: runtime.stdin,
+      env: runtime.env,
+      markerGate: gate,
       stderr: runtime.stderr,
       stdinIsTTY: runtime.stdinIsTTY,
       secretFd: fd,
@@ -715,7 +738,6 @@ export const relayRuntime = (
         descriptorUnreadable: `The ${flag} descriptor could not be read.`,
         stdinUnreadable: `It could not be read. Pass it with ${flag}.`,
       },
-      typedAhead: 'keep',
     });
   },
   confirmSteps: (steps) => confirmedAtTerminal(runtime, consentSteps(steps)),
@@ -724,6 +746,7 @@ export const relayRuntime = (
 export const curatedRuntime = (
   runtime: IntegrationRuntime,
   connection: CuratedConnection | Promise<CuratedConnection>,
+  gate: MarkerGate,
 ): ConnectionsRuntime => ({
   stdout: runtime.stdout,
   stderr: runtime.stderr,
@@ -733,6 +756,8 @@ export const curatedRuntime = (
     stdin: runtime.stdin,
     stdinIsTTY: runtime.stdinIsTTY,
     readFileDescriptor: runtime.readFileDescriptor,
+    env: runtime.env,
+    markerGate: gate,
   },
   connect: () => connection,
   writeDescriptor: (fd, value) => {
@@ -826,22 +851,32 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   const asHuman = <C>(
     prepared: { readonly command: C; readonly secretFd?: number | undefined },
     options: unknown,
-    execute: (command: C, connection: MessagingConnection) => Effect.Effect<number, unknown>,
+    execute: (
+      command: C,
+      connection: MessagingConnection,
+      gate: MarkerGate,
+    ) => Effect.Effect<number, unknown>,
   ): Effect.Effect<number, unknown> =>
     withProcessSessionKey((key) =>
       Effect.gen(function* () {
+        const gate = markerGate();
         const connection = yield* connectCuratedRuntime(
           runtime,
           key,
           prepared.secretFd,
           automationRequested(options),
+          gate,
         );
-        return yield* execute(prepared.command, connection);
+        return yield* execute(prepared.command, connection, gate);
       }).pipe(Effect.scoped),
     );
   const binder =
     <C>(
-      execute: (command: C, connection: MessagingConnection) => Effect.Effect<number, unknown>,
+      execute: (
+        command: C,
+        connection: MessagingConnection,
+        gate: MarkerGate,
+      ) => Effect.Effect<number, unknown>,
       options: {
         readonly warning?: (command: C) => string | undefined;
       } = {},
@@ -914,18 +949,18 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         });
     };
   const bind = binder<CuratedCommand>(
-    (command, connection) =>
+    (command, connection, gate) =>
       Effect.tryPromise({
-        try: () => executeCuratedCommand(command, curatedRuntime(runtime, connection)),
+        try: () => executeCuratedCommand(command, curatedRuntime(runtime, connection, gate)),
         catch: (cause) => cause,
       }),
     { warning: agentComputerWarning },
   );
-  const bindMessaging = binder<MessagingCommand>((command, connection) =>
-    runMessagingCommand(command, messagingRuntime(runtime, connection)),
+  const bindMessaging = binder<MessagingCommand>((command, connection, gate) =>
+    runMessagingCommand(command, messagingRuntime(runtime, connection, gate)),
   );
-  const bindRelay = binder<RelayCommand>((command, connection) =>
-    runRelayCommand(command, relayRuntime(runtime, connection)),
+  const bindRelay = binder<RelayCommand>((command, connection, gate) =>
+    runRelayCommand(command, relayRuntime(runtime, connection, gate)),
   );
   const bindMessagingRead = readBinder<MessagingReadCommand>((command, connection) =>
     runMessagingReadCommand(command, {
@@ -1325,7 +1360,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     });
   registerAuditCommands(program, bind);
   const humanLogin: DoctorLogin = (key, secretFd, automation) =>
-    connectCuratedRuntime(runtime, key, secretFd, automation);
+    connectCuratedRuntime(runtime, key, secretFd, automation, markerGate());
   registerDoctorCommand(program, runtime, humanLogin);
   registerSupportBundleCommand(program, runtime, {
     login: humanLogin,
@@ -1491,9 +1526,9 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   registerValuationCommands(program, bind);
   registerConnectionsCommands(
     program,
-    binder<ConnectionsCommand>((command, connection) =>
+    binder<ConnectionsCommand>((command, connection, gate) =>
       Effect.tryPromise({
-        try: () => executeCuratedCommand(command, curatedRuntime(runtime, connection)),
+        try: () => executeCuratedCommand(command, curatedRuntime(runtime, connection, gate)),
         catch: (cause) => cause,
       }),
     ),
@@ -1628,7 +1663,7 @@ const issuanceSecretLost = (runtime: CuratedRuntime, credentialId: string): numb
 
 const issueCredential = (
   command: Extract<CuratedCommand, { readonly kind: 'credential-issue' }>,
-  runtime: CuratedRuntime,
+  runtime: CuratedRuntime & CuratedPresentation,
   connection: CuratedConnection,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
@@ -1648,9 +1683,14 @@ const issueCredential = (
         ...(expiration === undefined ? {} : { expiresAt: expiration }),
       },
       keyPrefix: 'credential',
+      disclose: runtime.stderr,
     });
     if (acceptance.kind === 'rejected') return refused(runtime, acceptance.result);
     if (acceptance.kind === 'malformed') return malformed(runtime);
+    if (acceptance.kind === 'refused-same-terms') {
+      return declinedForActiveSameTerms(runtime, acceptance);
+    }
+    if (acceptance.kind === 'refused-by-human') return acceptance.exitCode;
     const { requestId } = acceptance;
     if (acceptance.kind === 'pending') {
       output(runtime, { kind: 'credential-issue-pending', requestId });
@@ -1691,7 +1731,8 @@ const confirmAcceptanceTerms = (
     readonly requestId: string;
     readonly proposal: RecordValue | undefined;
     readonly readPrompt: unknown;
-    readonly standingAuthorizationProof: AcceptanceProof | undefined;
+    readonly confirmedNoLimit: ReadonlySet<NoLimitField>;
+    readonly sameTerms: SameTerms | null;
   },
 ): Effect.Effect<AcceptanceConfirmation> => {
   const kind = text(input.proposal?.kind);
@@ -1711,10 +1752,31 @@ const confirmAcceptanceTerms = (
   const proposal = parsed.data;
   switch (proposal.kind) {
     case 'create_standing_authorization':
-      return Effect.succeed(
-        input.standingAuthorizationProof === undefined
-          ? { kind: 'refused', exitCode: malformed(runtime) }
-          : { kind: 'proceed', proof: input.standingAuthorizationProof },
+      return Effect.map(
+        confirmStandingAuthorizationAcceptance({
+          requestId: input.requestId,
+          proposal: input.proposal,
+          document: proposal.document,
+          stderr: runtime.stderr,
+          terminal: runtime.input,
+          confirmedNoLimit: input.confirmedNoLimit,
+          question: literal('Accept this standing authorization?'),
+          notices: sameTermsDisclosures(input.sameTerms),
+        }),
+        (interrupted): AcceptanceConfirmation => {
+          if (interrupted.kind === 'proceed') return interrupted;
+          return {
+            kind: 'refused',
+            exitCode:
+              interrupted.kind === 'unavailable'
+                ? refuseRequestAcceptance(runtime, {
+                    requestId: input.requestId,
+                    confirmation: interrupted.confirmation,
+                    phrase: 'yes',
+                  })
+                : refusedByInterrupt(runtime, interrupted.refusal),
+          };
+        },
       );
     case 'change_capability_controls':
       return confirmCapabilityControlsAcceptance(runtime, { requestId: input.requestId, proposal });
@@ -1729,6 +1791,7 @@ const confirmAcceptanceTerms = (
         requestId: input.requestId,
         proposal,
         readPrompt: input.readPrompt,
+        disclosures: sameTermsDisclosures(input.sameTerms),
       });
   }
 };
@@ -1783,14 +1846,26 @@ const requestsDecide = (
       output(runtime, opened);
       return resultExitCode(opened, successfulResultKinds);
     }
+    const proposed = record(request.proposal);
+    const read = sameTermsRead(visible.sameTerms, text(proposed?.kind));
+    if (read.kind === 'malformed') return malformed(runtime);
+    const { sameTerms } = read;
+    if (command.outcome === 'accepted') {
+      const refused = activeSameTerms(sameTerms);
+      if (refused !== undefined) {
+        return declinedForActiveSameTerms(runtime, {
+          refused,
+          outcome: { kind: 'pending-for-rejection', requestId: command.requestId },
+        });
+      }
+    }
     if (
       command.outcome === 'accepted' &&
-      record(request.proposal)?.kind === 'issue_credential' &&
+      proposed?.kind === 'issue_credential' &&
       command.secretOutput.kind === 'unavailable'
     ) {
       return secretOutputUnavailable(runtime);
     }
-    const proposed = record(request.proposal);
     const acceptsCapabilityControls =
       command.outcome === 'accepted' && proposed?.kind === 'change_capability_controls';
     if (acceptsCapabilityControls) {
@@ -1801,31 +1876,18 @@ const requestsDecide = (
       );
       if (closure.kind === 'closed') return closure.exitCode;
     }
-    const acceptsStandingAuthorization =
-      command.outcome === 'accepted' && proposed?.kind === 'create_standing_authorization';
-    let standingAuthorizationProof: AcceptanceProof | undefined;
-    if (acceptsStandingAuthorization) {
-      const read = standingAuthorizationDocument(proposed.document);
-      if (read.kind === 'invalid') return malformed(runtime);
-      const interrupted = yield* confirmStandingAuthorizationAcceptance({
-        requestId: command.requestId,
-        proposal: request.proposal,
-        document: read.document,
-        stderr: runtime.stderr,
-        terminal: runtime.input,
-        confirmedNoLimit: command.confirmedNoLimit,
-        question: literal('Accept this standing authorization?'),
-      });
-      if (interrupted.kind === 'unavailable') {
+    if (command.outcome === 'accepted' && proposed?.kind === 'create_standing_authorization') {
+      if (standingAuthorizationDocument(proposed.document).kind === 'invalid') {
+        return malformed(runtime);
+      }
+      const unavailable = unavailableTerminal(runtime.input, runtime.stderr);
+      if (unavailable !== undefined) {
         return refuseRequestAcceptance(runtime, {
           requestId: command.requestId,
-          confirmation: interrupted.confirmation,
+          confirmation: unavailable,
           phrase: 'yes',
         });
       }
-      if (interrupted.kind === 'interrupted')
-        return refusedByInterrupt(runtime, interrupted.refusal);
-      standingAuthorizationProof = interrupted.proof;
     }
     const assigned = assignment(request);
     if (assigned === undefined) return malformed(runtime);
@@ -1881,11 +1943,21 @@ const requestsDecide = (
     }
     let decision: RequestDecision = { outcome: 'rejected' };
     if (command.outcome === 'accepted') {
+      const reread = sameTermsRead(record(refreshed)?.sameTerms, text(proposal?.kind));
+      if (reread.kind === 'malformed') return malformed(runtime);
+      const refused = activeSameTerms(reread.sameTerms);
+      if (refused !== undefined) {
+        return declinedForActiveSameTerms(runtime, {
+          refused,
+          outcome: { kind: 'pending-for-rejection', requestId: command.requestId },
+        });
+      }
       const confirmation = yield* confirmAcceptanceTerms(runtime, {
         requestId: command.requestId,
         proposal,
         readPrompt: record(refreshed)?.prompt,
-        standingAuthorizationProof,
+        confirmedNoLimit: command.confirmedNoLimit,
+        sameTerms: reread.sameTerms,
       });
       if (confirmation.kind === 'refused') return confirmation.exitCode;
       decision = { outcome: 'accepted', proof: confirmation.proof };

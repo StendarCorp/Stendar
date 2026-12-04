@@ -72,6 +72,8 @@ export type StateFileCreation =
   | { readonly kind: 'not-created'; readonly cause: unknown };
 
 export class StateFileShortWrite extends Error {
+  override readonly name = 'StateFileShortWrite';
+
   readonly code = 'ESHORTWRITE';
   readonly written: number;
   readonly expected: number;

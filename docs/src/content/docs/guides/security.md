@@ -26,7 +26,7 @@ In a [standard install](/getting-started/installation/#what-the-install-writes),
 Stendar protects you in these ways:
 
 - Commands read the login passphrase and the unlock passphrase at a terminal. A command refuses either one from a pipe or a descriptor unless it carries `--automation`, which is for scripts you write and run yourself.
-- When an AI client sets an environment variable that Stendar knows, Stendar writes a notice line or asks for a typed confirmation before it reads either passphrase, and it discards input typed ahead of those prompts. [When an AI client started the command](/guides/cli/#when-an-ai-client-started-the-command) lists the variables and the rules.
+- When an AI client sets an environment variable that Stendar knows, Stendar writes a notice line or asks for a typed confirmation before it reads either passphrase. It also writes the notice line before the Coinbase private key, the Telegram bot token, a relay secret, or a credential that you type at the terminal. It discards input typed ahead of all those prompts. [When an AI client started the command](/guides/cli/#when-an-ai-client-started-the-command) lists the variables and the rules.
 - Only `stendar setup` enrolls you, and `stendar daemon start` refuses an installation that setup has not enrolled.
 - Stendar refuses a Coinbase key that can transfer funds unless you pass `--accept-withdrawal-risk`.
 - You choose every standing-authorization limit, and the permission interrupt reminds you that any agent with a shell on this OS account can use the grant. The limits bound an agent that uses Stendar's commands, not one that rewrites `product.sqlite`.
@@ -54,7 +54,7 @@ Login passphrase verification proves knowledge of the login passphrase. Stendar 
 
 ## Terminal prompt limits
 
-[Answer a prompt at the terminal](/guides/cli/#answer-a-prompt-at-the-terminal) states the prompt rules. A prompt that asks you to accept terms, confirm an account, or make a setup choice checks that the terms, the prompt, and the row your answer is typed onto fit on the terminal, and reads the terminal size again when you answer. Stendar accepts these limits for the beta:
+[Answer a prompt at the terminal](/guides/cli/#answer-a-prompt-at-the-terminal) states the prompt rules. A prompt that asks you to accept terms, confirm an account, make a setup choice, or choose the Coinbase settlement asset checks that the terms, the prompt, and the row your answer is typed onto fit on the terminal, and reads the terminal size again when you answer. Stendar accepts these limits for the beta:
 
 - A resize in about the last 0.2 milliseconds before the command checks your answer can go unseen.
 - A terminal that does not reflow its lines when it resizes can cut off the end of the prompt line.
@@ -62,8 +62,14 @@ Login passphrase verification proves knowledge of the login passphrase. Stendar 
 - These prompts show what you type up to the length of the longest answer, and the row stays on the screen and in scrollback. A passphrase typed at one of them by mistake shows that many of its first characters, though the command does not take it.
 - Typed-ahead input that the terminal showed on rows above the prompt, such as input ended with Enter, stays visible above the terms. The command clears only the row where the prompt starts, and it takes none of that input as the answer.
 - When backspace erases a character, the command redraws only the row the cursor is on and assumes the prompt line began at the left edge. Output from another process on that row can leave the redrawn row shifted. The command still takes only the answer it showed.
-- A key pressed at the very instant the prompt appears may be discarded, or may still count as the answer.
-- After a prompt declines, input that keeps arriving goes to your shell once the command exits.
+- A prompt that refuses the answer it read takes the terminal back under its own control to discard the typing that follows. Where that refusal is a second step, such as a choice the prompt does not offer or two passphrase entries that do not match, a character that arrives in the instant between your answer and that step shows on the screen. The command still discards it, so your shell does not receive what arrives inside the one-second discard window. A Ctrl-C that arrives in that instant raises `SIGINT` instead: the command exits on the signal with status `130` and none of its own output.
+- The command discards the input that waits when it has written the prompt, since the terminal does not record when each key arrived. An answer typed while the command pauses right after writing the prompt never shows on the prompt line, and the prompt keeps waiting until you type the answer again. A key pressed at the very instant the prompt appears may be discarded, or may still count as the answer.
+- After a prompt declines, input that keeps arriving goes to your shell once the command exits. Four kinds of decline are the exception, and each discards that input before it says why:
+  - A Ctrl-C or Ctrl-D typed at the prompt discards typing until it stops for 50 milliseconds, for at most one second.
+  - For an answer that passes the prompt's byte limit, the command discards input until you press Enter and typing then stops for 50 milliseconds, for at most one second after Enter.
+  - For an answer the prompt read and then refused, the command discards typing until it stops for 50 milliseconds, for at most one second. Such answers include an answer a terms prompt does not accept, an answer it did not show in full, a choice it does not offer, a phrase or passphrase entry that does not match, and a private key it will not take. A setup choice, settlement asset, or AI client marker confirmation prompt that the terminal is too small to show, or whose stderr is not a terminal, discards typing in the same way.
+  - When a prompt's 120-second wait runs out after you typed at it, the command keeps reading until you press Enter or typing pauses for one second, for at most 30 more seconds, and then discards typing until it stops for 50 milliseconds, for at most one second.
+- When typing keeps arriving for that whole second, what arrives after that second goes to your shell. When that input holds Ctrl-C, a prompt that asks you to accept terms or confirm an account declines with its own message. A hidden passphrase prompt, the private key prompt, and a new passphrase that is not valid UTF-8 say that the secret input was cancelled. Every other prompt says the answer was cancelled, including the step that finds two passphrase entries do not match.
 
 ## Threat model
 

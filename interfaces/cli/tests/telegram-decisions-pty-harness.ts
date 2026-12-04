@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { Effect } from 'effect';
 import { MessagingDecisionSettingsSchema } from '@stendar/control/authority/messaging';
 import { messagingRuntime } from '../src/integration/curated.ts';
+import { markerGate } from '../src/integration/login-passphrase.ts';
 import {
   runMessagingCommand,
   type MessagingCommand,
@@ -147,7 +148,7 @@ stdin.setRawMode = (mode: boolean) => {
 };
 
 const exitCode = await Effect.runPromise(
-  runMessagingCommand(command(flow), messagingRuntime(runtime, connection)),
+  runMessagingCommand(command(flow), messagingRuntime(runtime, connection, markerGate())),
 );
 writeFileSync(
   reportPath,

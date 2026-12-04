@@ -2,7 +2,30 @@ import type { Scope } from 'effect';
 import { Data, Effect } from 'effect';
 import type { ExecutionPosture } from '../contracts/index.js';
 
+import { annotateLog, type HeldLogAnnotations } from './log-annotations.js';
+
 export { defectOnRejection } from './rejection.js';
+export {
+  annotateLog,
+  closedLogAnnotations,
+  identifierLogAnnotation,
+  listedLogAnnotation,
+  REGISTERED_SWEEPS,
+  SWEEP_LOGS,
+  type ClosedLogAnnotation,
+  type HeldLogAnnotations,
+  type LogAnnotations,
+  type ReadLogAnnotation,
+  type SweepLog,
+} from './log-annotations.js';
+export {
+  LOG_ERROR_CODES,
+  LOG_ERROR_TAGS,
+  logErrorTag,
+  UNCLASSIFIED_LOG_ERROR,
+  type LogErrorCode,
+  type LogErrorTag,
+} from './log-error-tags.js';
 export { SECRET_REDACTION_MARKER, Secret, SecretWiped } from './secret.js';
 
 declare const TransactionContextTypeId: unique symbol;
@@ -638,11 +661,14 @@ export const secretEffectRecoveryStep = (input: {
 
 export const leaveSecretEffectForRecovery = (
   removal: Effect.Effect<void, ResourceUnavailable | StorageTransactionError>,
-  failure: { readonly message: string; readonly annotations: Readonly<Record<string, string>> },
+  failure: {
+    readonly message: string;
+    readonly annotations?: HeldLogAnnotations;
+  },
 ): Effect.Effect<void> => {
   const logFailure =
     (log: typeof Effect.logWarning) => (error: ResourceUnavailable | StorageTransactionError) =>
-      log(failure.message).pipe(Effect.annotateLogs({ ...failure.annotations, error: error._tag }));
+      log(failure.message).pipe(annotateLog({ ...failure.annotations, error: error._tag }));
   return removal.pipe(
     Effect.catchTags({
       ResourceUnavailable: logFailure(Effect.logError),

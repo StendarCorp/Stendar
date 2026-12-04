@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TraceCorrelationSchema } from '@stendar/control/contracts/domain-envelopes';
 import { runIntegrationArgv } from '../src/integration/index.js';
+import { SAME_TERMS_OPERATION } from '../src/integration/curated-support.js';
 import {
   digest,
   fixtureListener,
@@ -103,8 +104,10 @@ const enrollmentId = `cer_${'f'.repeat(32)}`;
 const credentialId = `ncr_${'7'.repeat(32)}`;
 
 const answers: Readonly<Record<string, unknown>> = {
+  [SAME_TERMS_OPERATION]: { kind: 'previewed', sameTerms: null },
   'authority.control-change.create': {
     kind: 'accepted',
+    sameTerms: null,
     request: {
       id: requestId,
       state: 'pending',

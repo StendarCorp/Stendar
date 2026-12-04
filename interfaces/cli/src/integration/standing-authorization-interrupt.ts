@@ -3,6 +3,7 @@ import type { Writable } from 'node:stream';
 import { StandingAuthorizationDocumentWireSchema } from '@stendar/control/authority/standing-authorizations';
 import {
   askConsent,
+  consentOutcomeOf,
   consentRefusalText,
   phraseStep,
   type ConsentOutcome,
@@ -218,10 +219,14 @@ export const standingAuthorizationPermissionInterrupt = (input: {
   readonly terminal: PermissionInterruptTerminal | undefined;
   readonly confirmedNoLimit: ReadonlySet<NoLimitField>;
   readonly question: TermsText;
+  readonly notices: readonly TermsText[];
 }): Effect.Effect<PermissionInterruptOutcome> => {
   const { document } = input;
   const above = joined(lines(listedAboveLines(document)), literal('\n'));
-  const terms = joined(lines(summaryLines(document, input.expiryFilled)), literal('\n'));
+  const terms = joined(
+    lines([...summaryLines(document, input.expiryFilled), ...input.notices]),
+    literal('\n'),
+  );
   const unconfirmed = noLimitFields.filter(
     (field) => document[field].kind === 'unbounded' && !input.confirmedNoLimit.has(field),
   );
@@ -248,7 +253,8 @@ export const standingAuthorizationPermissionInterrupt = (input: {
   ].map((step, index) => (index === 0 ? { ...step, shown: joined(terms, step.shown) } : step));
   return Effect.map(
     askConsent({ stderr: input.stderr, input: input.terminal }, () => [{ above, steps }]),
-    (outcome): PermissionInterruptOutcome => {
+    (answer): PermissionInterruptOutcome => {
+      const outcome = consentOutcomeOf(answer);
       if (outcome === 'confirmed') return { kind: 'confirmed' };
       return { kind: outcome === 'no-terminal' ? 'declined' : outcome };
     },
