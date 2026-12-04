@@ -85,9 +85,6 @@ const nothingUnreadByTheRead = new NothingRead('drained-by-the-read');
 
 const nothingUnreadWithoutRawMode = new NothingRead('no-raw-mode');
 
-const refusedByTheRead = (message: string): SettledRefusal =>
-  new SettledRefusal(nothingUnreadByTheRead, message);
-
 const refusedWithoutRawMode = (message: string): SettledRefusal =>
   new SettledRefusal(nothingUnreadWithoutRawMode, message);
 
@@ -1311,8 +1308,7 @@ const readWaitedLine = async (
       { waiting: controller.signal, interrupted, lineEnded: () => clearTimeout(timer) },
       echo,
     );
-    if (scanned.kind !== 'cancelled' || !waitRanOut) return scanned;
-    return refusedByTheRead(wait.message);
+    return scanned.kind === 'cancelled' && waitRanOut ? { kind: 'timed-out' } : scanned;
   } finally {
     clearTimeout(timer);
     interrupted.removeEventListener('abort', abort);
@@ -1322,7 +1318,10 @@ const readWaitedLine = async (
 export const unshownAnswerMessage =
   'Stendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.';
 
-type ScannedLine = ProtectedLineResult | SettledRefusal;
+type ScannedLine =
+  | ProtectedLineResult
+  | { readonly kind: 'timed-out' }
+  | { readonly kind: 'unreadable' };
 
 const wipeLine = (line: ScannedLine): void => {
   if (line.kind === 'line') line.bytes.fill(0);
@@ -1333,7 +1332,6 @@ const scannedTerminalLine = (input: {
   readonly limit: number;
   readonly echo: TypedKeys;
   readonly wait: TerminalWait | undefined;
-  readonly unreadable: SettledRefusal;
 }): Effect.Effect<ScannedLine> =>
   Effect.callback<ScannedLine>((resume) => {
     const interrupted = new AbortController();
@@ -1341,7 +1339,7 @@ const scannedTerminalLine = (input: {
       input.wait === undefined
         ? readProtectedLine(input.stream, input.limit, interrupted.signal, input.echo)
         : readWaitedLine(input.stream, input.limit, input.echo, input.wait, interrupted.signal)
-    ).catch((): SettledRefusal => input.unreadable);
+    ).catch((): ScannedLine => ({ kind: 'unreadable' }));
     void read.then((line) => resume(Effect.succeed(line)));
     return Effect.callback<void>((settled) => {
       interrupted.abort();
@@ -1354,17 +1352,31 @@ const scannedTerminalLine = (input: {
 
 const settledTerminalLine = (
   line: ScannedLine,
-  input: { readonly echo: TypedKeys; readonly held: ProtectedTerminalMode },
+  input: {
+    readonly echo: TypedKeys;
+    readonly held: ProtectedTerminalMode;
+    readonly wait: TerminalWait | undefined;
+    readonly unreadableMessage: string;
+  },
 ): Effect.Effect<TerminalLine> => {
-  if (line.kind === 'cancelled') return input.held.cancelled(input.echo.cancelledMessage);
-  if (line.kind !== 'line' || input.echo.showedAll(line.bytes.byteLength)) {
-    return Effect.succeed(line);
+  const refused = (message: string): Effect.Effect<SettledRefusal> =>
+    input.held.refused({ refused: message, cancelled: input.echo.cancelledMessage });
+  switch (line.kind) {
+    case 'cancelled':
+      return input.held.cancelled(input.echo.cancelledMessage);
+    case 'timed-out':
+      return refused(input.wait?.message ?? input.unreadableMessage);
+    case 'unreadable':
+      return refused(input.unreadableMessage);
+    case 'line':
+      if (input.echo.showedAll(line.bytes.byteLength)) return Effect.succeed(line);
+      line.bytes.fill(0);
+      return refused(unshownAnswerMessage);
+    case 'ended':
+    case 'limit':
+    case 'still-arriving':
+      return Effect.succeed(line);
   }
-  line.bytes.fill(0);
-  return input.held.refused({
-    refused: unshownAnswerMessage,
-    cancelled: input.echo.cancelledMessage,
-  });
 };
 
 const readTerminalLine = (input: {
@@ -1374,13 +1386,18 @@ const readTerminalLine = (input: {
   readonly limit: number;
   readonly shownAs: TypedLine;
   readonly wait: TerminalWait | undefined;
-  readonly unreadable: SettledRefusal;
+  readonly unreadableMessage: string;
   readonly held: ProtectedTerminalMode;
 }): Effect.Effect<TerminalLine> =>
   Effect.suspend(() => {
     const echo = typedKeys(input.shownAs, input.output, input.prompt);
     return Effect.flatMap(scannedTerminalLine({ ...input, echo }), (line) =>
-      settledTerminalLine(line, { echo, held: input.held }),
+      settledTerminalLine(line, {
+        echo,
+        held: input.held,
+        wait: input.wait,
+        unreadableMessage: input.unreadableMessage,
+      }),
     );
   });
 
@@ -1497,8 +1514,6 @@ const whileTerminalPromptOpen = <A>(stream: Readable, use: Effect.Effect<A>): Ef
       }),
   );
 
-const terminalAlreadySettled: DrainedTerminal = { kind: 'settled', typedAheadShown: false };
-
 export interface SettledAfterTheRead {
   readonly drained: DrainedTerminal['kind'];
   readonly refusal: SettledRefusal;
@@ -1518,7 +1533,9 @@ class ProtectedTerminalMode {
 
   drained(): Effect.Effect<DrainedTerminal> {
     return Effect.suspend(() => {
-      if (this.#spent) return Effect.succeed(terminalAlreadySettled);
+      if (this.#spent) {
+        return Effect.die(new Error('A protected terminal mode was used after its release.'));
+      }
       discardUnreadTerminalBytes(this.#stream);
       return zeroedUntilQuiet(this.#stream);
     });
@@ -1573,7 +1590,7 @@ export type TypedAheadTreatment = 'keep' | 'discard';
 
 type TypedAhead<B> =
   | { readonly kind: 'keep' }
-  | { readonly kind: 'discard'; readonly refused: (drained: UnsettledDrain) => B };
+  | { readonly kind: 'discard'; readonly refused: (drained: UnsettledDrained) => B };
 
 interface PromptedRead<A> {
   readonly kind: 'read' | 'interrupted-before-prompt';
@@ -1623,7 +1640,7 @@ const promptedRead = <A, B>(input: {
   const read = Effect.map(input.read, (value): PromptedRead<A | B> => ({ kind: 'read', value }));
   const { typedAhead } = input;
   if (typedAhead.kind === 'keep') return afterPrompt({ ...input, typedAheadShown: false }, read);
-  const refused = (drained: UnsettledDrain): PromptedRead<A | B> => ({
+  const refused = (drained: UnsettledDrained): PromptedRead<A | B> => ({
     kind: 'interrupted-before-prompt',
     value: typedAhead.refused(drained),
   });
@@ -1637,11 +1654,11 @@ const promptedRead = <A, B>(input: {
             Effect.suspend(() =>
               zeroedBuffered(input.stream) === 'settled'
                 ? read
-                : Effect.succeed(refused('interrupted')),
+                : Effect.map(drainedAfterInterrupt(input.stream), refused),
             ),
           ),
         )
-      : Effect.succeed(refused(drained.kind)),
+      : Effect.succeed(refused(drained)),
   );
 };
 
@@ -1874,9 +1891,12 @@ export const echoedAnswerAfterPrompt = (input: {
       Effect.suspend(() =>
         zeroedBuffered(input.stream) === 'settled'
           ? echoedLine(input)
-          : Effect.sync((): EchoedAnswer => {
+          : Effect.map(drainedAfterInterrupt(input.stream), (drained): EchoedAnswer => {
               input.stream.destroy();
-              return echoedRefusal('declined');
+              return echoedRefusalWithNothingUnread({
+                kind: 'declined',
+                nothingUnread: drained.nothingUnread,
+              });
             }),
       ),
     ),
@@ -1903,11 +1923,13 @@ export const readRawTerminalLine = (input: {
         : {
             kind: 'discard',
             refused: (drained) =>
-              refusedByTheRead(
-                drained === 'still-arriving'
-                  ? stillArrivingMessage
-                  : typedKeys(input.shownAs, input.output, input.prompt).cancelledMessage,
-              ),
+              refusedWithNothingUnread({
+                nothingUnread: drained.nothingUnread,
+                message:
+                  drained.kind === 'still-arriving'
+                    ? stillArrivingMessage
+                    : typedKeys(input.shownAs, input.output, input.prompt).cancelledMessage,
+              }),
           },
     read: (held) =>
       readTerminalLine({
@@ -1917,10 +1939,12 @@ export const readRawTerminalLine = (input: {
         limit: input.limit,
         shownAs: input.shownAs,
         wait: input.wait,
-        unreadable: refusedByTheRead(input.refusals.unreadable),
+        unreadableMessage: input.refusals.unreadable,
         held,
       }),
-    discard: wipeLine,
+    discard: (read) => {
+      if (read.kind === 'line') read.bytes.fill(0);
+    },
   });
 
 const leastTerminalQuietMilliseconds = 50;
@@ -1937,7 +1961,12 @@ export const widenTerminalQuietWindow = (milliseconds: number): void => {
 
 export type DrainedTerminal =
   | { readonly kind: 'settled'; readonly typedAheadShown: boolean }
-  | { readonly kind: UnsettledDrain };
+  | UnsettledDrained;
+
+interface UnsettledDrained {
+  readonly kind: UnsettledDrain;
+  readonly nothingUnread: NothingRead;
+}
 
 const untilQuiet = (
   stream: Readable,
@@ -1957,7 +1986,7 @@ const untilQuiet = (
   };
   const finish = (ending: DrainedTerminal): void => {
     stop();
-    drained(interrupted ? { kind: 'interrupted' } : ending);
+    drained(interrupted ? { kind: 'interrupted', nothingUnread: nothingUnreadByTheRead } : ending);
   };
   const settle = (): void => finish({ kind: 'settled', typedAheadShown });
   const drain = (): void => {
@@ -1973,7 +2002,7 @@ const untilQuiet = (
     }, terminalQuietMilliseconds);
   };
   const limit = setTimeout(
-    () => finish({ kind: 'still-arriving' }),
+    () => finish({ kind: 'still-arriving', nothingUnread: nothingUnreadByTheRead }),
     terminalSettleLimitMilliseconds,
   );
   stream.on('error', settle);
@@ -1986,6 +2015,15 @@ const untilQuiet = (
 const zeroedUntilQuiet = (stream: Readable): Effect.Effect<DrainedTerminal> =>
   Effect.callback<DrainedTerminal>((resume) =>
     Effect.sync(untilQuiet(stream, false, (drained) => resume(Effect.succeed(drained)))),
+  );
+
+const drainedAfterInterrupt = (stream: Readable): Effect.Effect<UnsettledDrained> =>
+  Effect.callback<UnsettledDrained>((resume) =>
+    Effect.sync(
+      untilQuiet(stream, true, () =>
+        resume(Effect.succeed({ kind: 'interrupted', nothingUnread: nothingUnreadByTheRead })),
+      ),
+    ),
   );
 
 export const readCommandSecret = (input: {
@@ -2057,9 +2095,15 @@ export const readCommandSecret = (input: {
         });
       }
       case 'limit':
-        return refusedByTheRead(tooLongMessage);
+        return refusedWithNothingUnread({
+          nothingUnread: typed.nothingUnread,
+          message: tooLongMessage,
+        });
       case 'still-arriving':
-        return refusedByTheRead(stillArrivingMessage);
+        return refusedWithNothingUnread({
+          nothingUnread: typed.nothingUnread,
+          message: stillArrivingMessage,
+        });
       case 'ended':
         return refusedWithNothingUnread({
           nothingUnread: typed.nothingUnread,

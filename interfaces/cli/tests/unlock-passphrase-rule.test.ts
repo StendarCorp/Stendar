@@ -112,6 +112,8 @@ const readLogin = async (input: {
   return result.kind === 'secret' ? result.reveal((text) => text) : `rejected: ${result.message}`;
 };
 
+const drainAfterTheWaitMilliseconds = 100;
+
 describe('the unlock passphrase terminal rule', () => {
   it('refuses an unlock passphrase descriptor without the automation flag and leaves it unread', async () => {
     const input = source();
@@ -474,6 +476,7 @@ describe('the unlock passphrase terminal rule', () => {
     await vi.advanceTimersByTimeAsync(terminalPromptWaitMilliseconds - 1);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(drainAfterTheWaitMilliseconds);
     expect(await pending).toEqual({
       kind: 'rejected',
       message: loginPassphraseRefusals.terminalTimeout,

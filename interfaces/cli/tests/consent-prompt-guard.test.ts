@@ -441,3 +441,112 @@ describe('the witness that no prompt read the terminal is claimed only where thi
     });
   });
 });
+
+const drainedWitness = 'nothingUnreadByTheRead';
+
+interface DrainedMark {
+  readonly scope: string;
+  readonly says: string;
+  readonly calledFrom?: readonly string[];
+}
+
+const marksNothingLeftUnread: readonly DrainedMark[] = [
+  {
+    scope: 'readEnded',
+    says: 'the terminal input ended, so nothing is left to read',
+  },
+  {
+    scope: 'pastLimitLine',
+    says: 'discardedPastLimit read past the limit to the end of the line and then until the terminal was quiet',
+    calledFrom: ['scanProtectedLine'],
+  },
+  {
+    scope: 'echoedRefusal',
+    says: 'the echoed read ended, failed, or drained past its limit until the terminal was quiet',
+    calledFrom: ['echoedPastLimit', 'echoedLine'],
+  },
+  {
+    scope: 'untilQuiet',
+    says: 'the drain read the terminal until it was quiet, or gave up while input kept arriving',
+  },
+  {
+    scope: 'drainedAfterInterrupt',
+    says: 'the drain read the terminal after Ctrl-C until it was quiet',
+  },
+  {
+    scope: 'refusedAfterTheRead',
+    says: 'the held terminal mode drained the terminal until it was quiet',
+  },
+  {
+    scope: 'cancelled',
+    says: 'the held terminal mode drained the terminal until it was quiet',
+  },
+];
+
+const markScope = (node: ts.Node): string => {
+  let outermost = '<module>';
+  for (let parent = node.parent; parent !== undefined; parent = parent.parent) {
+    const name = ts.isFunctionLike(parent)
+      ? functionName(parent)
+      : ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)
+        ? parent.name.text
+        : undefined;
+    if (name !== undefined) outermost = name;
+  }
+  return outermost;
+};
+
+const drainedMarks = (): readonly string[] => {
+  const path = join(sourceRoot, 'integration/secret-input.ts');
+  const source = ts.createSourceFile(
+    path,
+    readFileSync(path, 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const found: string[] = [];
+  const visit = (node: ts.Node): void => {
+    const namesTheWitness =
+      ts.isIdentifier(node) &&
+      node.text === drainedWitness &&
+      !(ts.isVariableDeclaration(node.parent) && node.parent.name === node);
+    const marksDrained =
+      ts.isNewExpression(node) &&
+      node.expression.getText() === 'SettledRefusal' &&
+      node.arguments?.[0] !== undefined &&
+      ts.isStringLiteral(node.arguments[0]) &&
+      node.arguments[0].text === 'drained';
+    if (namesTheWitness || marksDrained) found.push(markScope(node));
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
+};
+
+const secretInputSites = sites.filter((site) => site.file === 'integration/secret-input.ts');
+
+describe('a refusal says the read left nothing unread only where a read ended or drained the terminal', () => {
+  it('marks nothing left unread in no scope the list leaves out, so a refusal that drained nothing cannot claim it', () => {
+    const listed = new Set(marksNothingLeftUnread.map((mark) => mark.scope));
+
+    expect([...new Set(drainedMarks())].filter((scope) => !listed.has(scope))).toEqual([]);
+  });
+
+  it.each(marksNothingLeftUnread)(
+    'still marks nothing left unread in $scope because $says, so the list has no stale entry',
+    (mark) => {
+      expect(drainedMarks()).toContain(mark.scope);
+    },
+  );
+
+  it.each(marksNothingLeftUnread.filter((mark) => mark.calledFrom !== undefined))(
+    'calls $scope only from its listed callers, each of which ended or drained the read first',
+    (mark) => {
+      const callers = new Set(
+        secretInputSites.filter((site) => site.called === mark.scope).map((site) => site.scope),
+      );
+
+      expect([...callers].toSorted()).toEqual([...(mark.calledFrom ?? [])].toSorted());
+    },
+  );
+});

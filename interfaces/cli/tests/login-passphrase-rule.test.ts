@@ -92,6 +92,8 @@ const valueOf = (result: SecretRead): string =>
 
 const marked = { CLAUDECODE: '1' } as const;
 
+const drainAfterTheWaitMilliseconds = 100;
+
 describe('the login passphrase terminal rule', () => {
   it('refuses a piped login passphrase without the automation flag and leaves stdin unread', async () => {
     const stdin = new UnreadInput();
@@ -507,6 +509,7 @@ describe('the login passphrase terminal rule', () => {
     await vi.advanceTimersByTimeAsync(terminalPromptWaitMilliseconds - 1);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(drainAfterTheWaitMilliseconds);
     expect(await pending).toEqual({
       kind: 'rejected',
       message: loginPassphraseRefusals.terminalTimeout,
@@ -526,6 +529,7 @@ describe('the login passphrase terminal rule', () => {
       automation: false,
     });
     await vi.advanceTimersByTimeAsync(terminalPromptWaitMilliseconds);
+    await vi.advanceTimersByTimeAsync(drainAfterTheWaitMilliseconds);
     expect(await pending).toEqual({
       kind: 'rejected',
       message: loginPassphraseRefusals.terminalTimeout,
@@ -548,6 +552,7 @@ describe('the login passphrase terminal rule', () => {
     await vi.advanceTimersByTimeAsync(1);
     await vi.advanceTimersByTimeAsync(terminalPromptWaitMilliseconds);
     await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(drainAfterTheWaitMilliseconds);
     expect(await pending).toEqual({
       kind: 'rejected',
       message: loginPassphraseRefusals.terminalTimeout,

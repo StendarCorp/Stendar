@@ -549,7 +549,7 @@ describe('the protected terminal secret prompt when the terminal mode cannot be 
     expect(discarded).toEqual([completed]);
   });
 
-  it('leaves input typed after the prompt released for the shell, even when the read kept the token that settles the terminal', async () => {
+  it('dies when a read uses the token that settles the terminal after the prompt released it, and leaves input typed after the release for the shell', async () => {
     const terminal = new TypedTerminal([]);
     let kept: ProtectedTerminalMode | undefined;
 
@@ -569,11 +569,11 @@ describe('the protected terminal secret prompt when the terminal mode cannot be 
       }),
     );
     terminal.push(Buffer.from('typed-after-the-prompt'));
-    const drained = await Effect.runPromise(
-      kept?.drained() ?? Effect.succeed({ kind: 'still-arriving' } as const),
+    const exit = await Effect.runPromiseExit(
+      kept === undefined ? Effect.succeed('no token kept') : kept.drained(),
     );
 
-    expect(drained).toEqual({ kind: 'settled', typedAheadShown: false });
+    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
     expect(await unreadAfterTheCommand(terminal)).toBe('typed-after-the-prompt');
   });
 });
@@ -849,6 +849,47 @@ describe('two passphrase entries that do not match on a real terminal', () => {
         message: cancelledAnswerMessage,
       });
       expect(run.leftoverAfterExit, run.transcript).toBe('');
+      expect(run.code, run.transcript).toBe(0);
+    },
+  );
+});
+
+const waitedPrompt = 'Waited passphrase: ';
+const waitedMilliseconds = 400;
+const typedAfterTheWait = 'se-battery\r';
+
+describe('a protected terminal secret prompt whose wait runs out on a real terminal', () => {
+  it(
+    'refuses with the wait message and leaves the keys typed across the expiry for neither the shell nor the screen',
+    { timeout: testBoundMilliseconds },
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+      let typedFirstHalf = false;
+
+      const run = await runHarnessAtTerminal({
+        harness,
+        args: (reportPath) => ['waited', reportPath, '0'],
+        boundMilliseconds: promptBoundMilliseconds,
+        leftoverAfterExit: true,
+        widensQuietWindow: true,
+        onTranscript: (transcript, type) => {
+          if (typedFirstHalf || !transcript.includes(waitedPrompt)) return;
+          typedFirstHalf = true;
+          type('correct-hor');
+          setTimeout(() => type(typedAfterTheWait), waitedMilliseconds + 100);
+        },
+      });
+
+      expect(run.report, run.transcript).toEqual({
+        kind: 'rejected',
+        message: 'The waited prompt received no input in time.',
+      });
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+      expect(run.transcript).not.toContain('battery');
       expect(run.code, run.transcript).toBe(0);
     },
   );
@@ -1456,9 +1497,28 @@ describe('the protected terminal secret prompt with a prompt timeout', () => {
     const terminal = new TypedTerminal([]);
 
     const read = waitedRead(terminal, 1000);
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(1000 + terminalQuietMilliseconds * 2);
 
     expect(await read).toEqual({ kind: 'rejected', message: 'timed out' });
+  });
+
+  it('refuses with its timeout message and leaves no keystroke for the shell when the wait runs out while a passphrase is being typed', async () => {
+    fakeStreamingTimers();
+    const terminal = new TypedTerminal([]);
+
+    const read = waitedRead(terminal, 1000);
+    await vi.advanceTimersByTimeAsync(990);
+    terminal.push(Buffer.from('correct-hor'));
+    await vi.advanceTimersByTimeAsync(20);
+    terminal.push(Buffer.from('se-batt'));
+    await vi.advanceTimersByTimeAsync(10);
+    terminal.push(Buffer.from('ery\r'));
+    await vi.advanceTimersByTimeAsync(terminalQuietMilliseconds * 2);
+
+    expect({ read: await read, left: await unreadAfterTheCommand(terminal) }).toEqual({
+      read: { kind: 'rejected', message: 'timed out' },
+      left: nothingUnread,
+    });
   });
 
   it('takes the line typed in time and leaves no timer running', async () => {
@@ -1595,7 +1655,7 @@ describe('draining typed-ahead input from a terminal', () => {
     const draining = Effect.runPromise(drainedInRawMode(terminal));
     await vi.advanceTimersByTimeAsync(terminalQuietMilliseconds * 2);
 
-    expect(await draining).toEqual({ kind: 'interrupted' });
+    expect((await draining).kind).toBe('interrupted');
   });
 });
 
