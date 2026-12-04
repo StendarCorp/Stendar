@@ -9,19 +9,63 @@ import {
 const lineSplice = /\\[ \t\f\v]*\r?\n/gu;
 const loneCarriageReturn = /\r(?!\n)/u;
 const trigraph = /\?\?[=/'()!<>-]/u;
-const headerNameContext =
-  /(?:^|\n)[ \t\f\v]*(?:#|%:)[ \t\f\v]*(?:include|include_next|import|embed)\b[ \t\f\v]*|\b__has_(?:include|include_next|embed)\b[ \t\f\v]*\([ \t\f\v]*/gu;
+const directiveLine = /^([ \t\f\v]*(?:#|%:)[ \t\f\v]*)([A-Za-z_]\w*)?([^\n]*)$/u;
+const conditionDirectives = ['if', 'ifdef', 'ifndef', 'elif', 'elifdef', 'elifndef'];
+const tokenDirectives = ['define', 'undef'];
+const readDirectives = new Set([
+  ...conditionDirectives,
+  ...tokenDirectives,
+  'include',
+  'else',
+  'endif',
+  'error',
+  'warning',
+  'pragma',
+  'line',
+]);
+const headerTest = /\b__has_(?:include|include_next|embed)\b/u;
+const angleSpan = /<[^>]*>/gu;
+const rawStringPrefix = /(?<![\w$])(?:u8|u|U|L)?R$/u;
 
-function unreadableHeaderName(text: string): number | undefined {
-  for (const context of text.matchAll(headerNameContext)) {
-    const start = context.index + context[0].length;
-    const close = text[start] === '<' ? '>' : text[start] === '"' ? '"' : undefined;
-    if (close === undefined) continue;
-    const end = text.indexOf(close, start + 1);
-    const line = lineEnd(text, start);
-    if (end === -1 || end > line) continue;
-    const name = text.slice(start + 1, end);
-    if (close === '>' ? /['"]|\/\*|\/\//u.test(name) : name.includes('\\')) return start;
+const unreadDirective =
+  'this scanner reads only the standard directives, and any other line that starts with a number sign can change how the compiler reads its text';
+const unreadableHeaderName =
+  'a directive holds a quote or a comment marker between angle brackets, or a double quote and a backslash, and the compiler reads those as part of a header name only where it expects one';
+const headerTestOutsideCondition =
+  'a has-include test outside a condition directive makes the compiler read a header name where this scanner reads ordinary code';
+
+function unreadableLine(
+  line: string,
+): { readonly column: number; readonly reason: string } | undefined {
+  const directive = directiveLine.exec(line);
+  const [, lead = '', name, rest = ''] = directive ?? [];
+  const tested = headerTest.exec(line);
+  if (directive === null)
+    return tested === null
+      ? undefined
+      : { column: tested.index, reason: headerTestOutsideCondition };
+  const column = lead.length;
+  if (name === undefined)
+    return rest.trim() === '' ? undefined : { column, reason: unreadDirective };
+  if (!readDirectives.has(name)) return { column, reason: unreadDirective };
+  if (tested !== null && !conditionDirectives.includes(name))
+    return { column: tested.index, reason: headerTestOutsideCondition };
+  if (tokenDirectives.includes(name)) return undefined;
+  if (rest.includes('"') && rest.includes('\\')) return { column, reason: unreadableHeaderName };
+  for (const [span] of rest.matchAll(angleSpan))
+    if (/['"]|\/\*|\/\//u.test(span)) return { column, reason: unreadableHeaderName };
+  return undefined;
+}
+
+function unreadableDirective(
+  text: string,
+): { readonly offset: number; readonly reason: string } | undefined {
+  let start = 0;
+  for (const line of text.split('\n')) {
+    const unreadable = unreadableLine(line);
+    if (unreadable !== undefined)
+      return { offset: start + unreadable.column, reason: unreadable.reason };
+    start += line.length + 1;
   }
   return undefined;
 }
@@ -102,12 +146,8 @@ export function scanCComments(source: string): LexedScan {
       replaced,
       'only some compiler modes replace a trigraph before they look for comments',
     );
-  const headerName = unreadableHeaderName(text);
-  if (headerName !== undefined)
-    return syntaxError(
-      headerName,
-      'a header name holds a quote, a backslash or a comment marker, which the compiler reads as part of the name only where it expects a header',
-    );
+  const directive = unreadableDirective(text);
+  if (directive !== undefined) return syntaxError(directive.offset, directive.reason);
   let index = 0;
   while (index < text.length) {
     const character = text[index];
@@ -124,6 +164,11 @@ export function scanCComments(source: string): LexedScan {
         );
       continue;
     }
+    if (character === '"' && rawStringPrefix.test(text.slice(Math.max(0, index - 4), index)))
+      return syntaxError(
+        index,
+        'a string directly after an R prefix is a raw string in GNU C and an ordinary string in ISO C',
+      );
     if (character === '"' || character === "'") {
       const end = literalEnd(text, index, character);
       if (end === undefined)
