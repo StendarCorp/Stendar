@@ -92,13 +92,7 @@ export const CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS = [
     factId: CONTROL_CHANGE_FACT_IDS.requests,
     tableName: CONTROL_CHANGE_V2_TABLES.requests,
     createStatement:
-      "CREATE TABLE IF NOT EXISTS stendar_authority_control_change_requests_v2 (id TEXT PRIMARY KEY, requester_kind TEXT NOT NULL CHECK (requester_kind IN ('human', 'agent', 'automation')), requester_id TEXT NOT NULL, requester_credential_id TEXT, workspace_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (length(kind) BETWEEN 1 AND 64), category TEXT NOT NULL CHECK (category IN ('financial_authority', 'policy', 'human_security', 'integration_access', 'execution_controls')), proposed_revision_json TEXT NOT NULL, revision_digest TEXT NOT NULL CHECK (length(revision_digest) = 64), disclosure_json TEXT NOT NULL, disclosure_digest TEXT NOT NULL CHECK (length(disclosure_digest) = 64), terms_digest TEXT CHECK (terms_digest IS NULL OR (length(terms_digest) = 64 AND terms_digest NOT GLOB '*[^0-9a-f]*')), target_credential_id TEXT, expires_at TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('pending', 'requester_withdrawn', 'approval_expired', 'accepted', 'rejected')), pending_reason TEXT, decision_epoch INTEGER NOT NULL CHECK (decision_epoch > 0), record_version INTEGER NOT NULL CHECK (record_version > 0), caller_request_id TEXT NOT NULL, runtime_instance_id TEXT NOT NULL, created_at TEXT NOT NULL, CHECK ((requester_kind = 'human' AND requester_credential_id IS NULL) OR (requester_kind IN ('agent', 'automation') AND requester_credential_id IS NOT NULL)), CHECK ((kind = 'change_credential_scopes' AND target_credential_id IS NOT NULL) OR (kind <> 'change_credential_scopes' AND target_credential_id IS NULL)), CHECK ((state = 'pending' AND pending_reason = 'approval_destination_unavailable') OR (state = 'pending' AND pending_reason IS NULL) OR (state <> 'pending' AND pending_reason IS NULL)))",
-  },
-  {
-    factId: CONTROL_CHANGE_FACT_IDS.requests,
-    tableName: 'stendar_authority_control_change_requests_v2_terms',
-    createStatement:
-      'CREATE INDEX IF NOT EXISTS stendar_authority_control_change_requests_v2_terms ON stendar_authority_control_change_requests_v2 (kind, state, terms_digest)',
+      "CREATE TABLE IF NOT EXISTS stendar_authority_control_change_requests_v2 (id TEXT PRIMARY KEY, requester_kind TEXT NOT NULL CHECK (requester_kind IN ('human', 'agent', 'automation')), requester_id TEXT NOT NULL, requester_credential_id TEXT, workspace_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (length(kind) BETWEEN 1 AND 64), category TEXT NOT NULL CHECK (category IN ('financial_authority', 'policy', 'human_security', 'integration_access', 'execution_controls')), proposed_revision_json TEXT NOT NULL, revision_digest TEXT NOT NULL CHECK (length(revision_digest) = 64), disclosure_json TEXT NOT NULL, disclosure_digest TEXT NOT NULL CHECK (length(disclosure_digest) = 64), target_credential_id TEXT, expires_at TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('pending', 'requester_withdrawn', 'approval_expired', 'accepted', 'rejected')), pending_reason TEXT, decision_epoch INTEGER NOT NULL CHECK (decision_epoch > 0), record_version INTEGER NOT NULL CHECK (record_version > 0), caller_request_id TEXT NOT NULL, runtime_instance_id TEXT NOT NULL, created_at TEXT NOT NULL, CHECK ((requester_kind = 'human' AND requester_credential_id IS NULL) OR (requester_kind IN ('agent', 'automation') AND requester_credential_id IS NOT NULL)), CHECK ((kind = 'change_credential_scopes' AND target_credential_id IS NOT NULL) OR (kind <> 'change_credential_scopes' AND target_credential_id IS NULL)), CHECK ((state = 'pending' AND pending_reason = 'approval_destination_unavailable') OR (state = 'pending' AND pending_reason IS NULL) OR (state <> 'pending' AND pending_reason IS NULL)))",
   },
   {
     factId: CONTROL_CHANGE_FACT_IDS.bindings,
@@ -116,6 +110,21 @@ export const CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS = [
     factId: decisionFactId,
     tableName: CONTROL_CHANGE_V2_TABLES.decisions,
     createStatement: `CREATE TABLE IF NOT EXISTS stendar_authority_decisions_v2 (request_id TEXT PRIMARY KEY, outcome TEXT NOT NULL CHECK (outcome IN ('accepted', 'rejected')), record_version INTEGER NOT NULL CHECK (record_version > 0), revision_digest TEXT NOT NULL CHECK (length(revision_digest) = 64), assignment_version INTEGER NOT NULL CHECK (assignment_version > 0), decision_epoch INTEGER NOT NULL CHECK (decision_epoch > 0), human_id TEXT NOT NULL, session_id TEXT NOT NULL, method_class TEXT NOT NULL CHECK (method_class IN (${sqlList(SESSION_METHOD_CLASSES)})), credential_id TEXT, recorded_at TEXT NOT NULL)`,
+  },
+] as const;
+
+export const CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS = [
+  {
+    factId: CONTROL_CHANGE_FACT_IDS.requests,
+    tableName: CONTROL_CHANGE_V2_TABLES.requests,
+    createStatement:
+      "ALTER TABLE stendar_authority_control_change_requests_v2 ADD COLUMN terms_digest TEXT CHECK (terms_digest IS NULL OR (length(terms_digest) = 64 AND terms_digest NOT GLOB '*[^0-9a-f]*'))",
+  },
+  {
+    factId: CONTROL_CHANGE_FACT_IDS.requests,
+    tableName: 'stendar_authority_control_change_requests_v2_terms',
+    createStatement:
+      'CREATE INDEX IF NOT EXISTS stendar_authority_control_change_requests_v2_terms ON stendar_authority_control_change_requests_v2 (kind, state, terms_digest)',
   },
 ] as const;
 

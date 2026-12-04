@@ -24,6 +24,7 @@ import {
   type AuthorityPersistenceAccess,
 } from '@stendar/control/authority/assembly';
 import {
+  CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
@@ -339,6 +340,7 @@ const withOperations = async <A>(
                 ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
                 ...AUDIT_PERSISTENCE_DEFINITIONS,
                 ...CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
+                ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
               ]) {
                 resource.writeTransaction(context).execute(definition.createStatement);
               }

@@ -17,6 +17,7 @@ import {
   type AuthorityPersistenceAccess,
 } from '@stendar/control/authority/assembly';
 import {
+  CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_V2_TABLES,
   createControlChangeOwner,
@@ -164,7 +165,10 @@ const withV2Tables = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
             ]) {
               resource.writeTransaction(context).execute(statement);
             }
-            for (const definition of CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS) {
+            for (const definition of [
+              ...CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
+              ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
+            ]) {
               resource.writeTransaction(context).execute(definition.createStatement);
             }
             resource

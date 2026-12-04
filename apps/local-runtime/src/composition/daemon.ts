@@ -76,7 +76,10 @@ import {
 import { AUDIT_PERSISTENCE_DEFINITIONS } from '@stendar/control/audit/assembly';
 import { createAuthorityOwner } from '@stendar/control/authority/assembly';
 import { AUTHORITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/assembly';
-import { createControlChangeOwner } from '@stendar/control/authority/control-changes/assembly';
+import {
+  CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
+  createControlChangeOwner,
+} from '@stendar/control/authority/control-changes/assembly';
 import { createDecisionOwner } from '@stendar/control/authority/decisions/assembly';
 import {
   MESSAGING_CHANNEL_RECORD_TYPE,
@@ -463,6 +466,7 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
   ...RELAY_SETTINGS_PERSISTENCE_DEFINITIONS,
   ...PAIRED_PHONE_CHALLENGE_PERSISTENCE_DEFINITIONS,
+  ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
 ];
 
 type PersistenceDefinition =
