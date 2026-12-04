@@ -302,6 +302,31 @@ describe('the error names a daemon log line can carry follow the producers that 
       '  error.name = tag;',
     ],
     [
+      'a member write on a parameter whose generic type extends Error',
+      ['export const named = <E extends Error>(error: E, tag: string): Error => {'],
+      '  error.name = tag;',
+    ],
+    [
+      'a member write on a local whose interface extends Error',
+      [
+        'interface Failure extends Error { readonly code: string }',
+        'declare const make: () => Failure;',
+        'export const named = (tag: string): Error => {',
+        '  const error: Failure = make();',
+      ],
+      '  error.name = tag;',
+    ],
+    [
+      'a member write on a parameter whose type aliases Error',
+      ['type Failure = Error;', 'export const named = (error: Failure, tag: string): Error => {'],
+      '  error.name = tag;',
+    ],
+    [
+      'a member write on a parameter of a partial error type',
+      ['export const named = (error: Partial<Error>, tag: string): Error => {'],
+      '  error.name = tag;',
+    ],
+    [
       'a member write on a parameter typed any',
       ['export const named = (error: any, tag: string): Error => {'],
       '  error.name = tag;',

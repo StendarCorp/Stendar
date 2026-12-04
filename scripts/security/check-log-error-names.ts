@@ -171,15 +171,41 @@ const holdsDeclaredError = (
   );
 };
 
+const plainKeywordTypes: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.StringKeyword,
+  ts.SyntaxKind.NumberKeyword,
+  ts.SyntaxKind.BooleanKeyword,
+  ts.SyntaxKind.BigIntKeyword,
+  ts.SyntaxKind.SymbolKeyword,
+  ts.SyntaxKind.UndefinedKeyword,
+  ts.SyntaxKind.NullKeyword,
+  ts.SyntaxKind.VoidKeyword,
+  ts.SyntaxKind.NeverKeyword,
+]);
+
+const namesPlainType = (type: ts.TypeNode): boolean => {
+  if (plainKeywordTypes.has(type.kind)) return true;
+  if (ts.isLiteralTypeNode(type) || ts.isTypeLiteralNode(type)) return true;
+  if (ts.isArrayTypeNode(type)) return namesPlainType(type.elementType);
+  if (ts.isTupleTypeNode(type)) {
+    return type.elements.every(
+      (element) => !ts.isNamedTupleMember(element) && namesPlainType(element),
+    );
+  }
+  if (ts.isUnionTypeNode(type) || ts.isIntersectionTypeNode(type)) {
+    return type.types.every(namesPlainType);
+  }
+  if (ts.isParenthesizedTypeNode(type) || ts.isTypeOperatorNode(type)) {
+    return namesPlainType(type.type);
+  }
+  return false;
+};
+
 const holdsPlainValue = (
   declaration: ts.VariableDeclaration | ts.ParameterDeclaration,
 ): boolean => {
   const declared = declaration.type;
-  if (declared !== undefined) {
-    return (
-      declared.kind !== ts.SyntaxKind.AnyKeyword && declared.kind !== ts.SyntaxKind.UnknownKeyword
-    );
-  }
+  if (declared !== undefined) return namesPlainType(declared);
   const written = declaration.initializer;
   return (
     written !== undefined &&
