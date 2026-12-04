@@ -55,7 +55,7 @@ import {
 import { readCurrentExecutionGeneration } from '../lifecycle/assembly.js';
 import {
   annotateLog,
-  type LogAnnotations,
+  type HeldLogAnnotations,
   type StorageTransactionError,
   type TransactionContext,
 } from '../resources/index.js';
@@ -172,7 +172,7 @@ export const holdingFailures = <A, E, R>(
   hold: {
     readonly whenHeld: A;
     readonly message: string;
-    readonly annotations?: Omit<LogAnnotations, 'error'>;
+    readonly annotations?: HeldLogAnnotations;
   },
 ): Effect.Effect<A, E, R> =>
   program.pipe(

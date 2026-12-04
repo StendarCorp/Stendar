@@ -55,7 +55,7 @@ describe('annotateLog', () => {
     ['brands any string as a closed value', 'branded-annotation-schema.ts'],
   ])('refuses to compile a forwarded annotation schema that %s', (_name, fixture) => {
     expect(compilerErrorIn(fixture)).toContain(
-      "is not assignable to type 'ClosedLogAnnotation<string>'",
+      "is missing the following properties from type 'ClosedLogAnnotation<string>': closes, read",
     );
   });
 
@@ -65,9 +65,7 @@ describe('annotateLog', () => {
   ])(
     'refuses to compile an error annotation carried into the failure annotations of %s',
     (_name, fixture) => {
-      expect(compilerErrorIn(fixture)).toContain(
-        "Types of property 'error' are incompatible",
-      );
+      expect(compilerErrorIn(fixture)).toContain("is not assignable to type 'HeldLogAnnotations'");
     },
   );
 

@@ -17,6 +17,10 @@ export interface LogAnnotations<Sweep extends string = never> {
   readonly [DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION]?: DisclosureDiagnostic;
 }
 
+export type HeldLogAnnotations = Omit<LogAnnotations, 'error'> & {
+  readonly error?: never;
+};
+
 type Annotated = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
 
 const annotatedWith = (annotations: LogAnnotations<string>): Annotated =>
@@ -49,14 +53,47 @@ type ForwardedLogAnnotation = Exclude<
   typeof DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION
 >;
 
-type ClosedValueSchema<Schema> = Schema extends z.ZodType
-  ? string extends z.output<Schema>
-    ? never
-    : Schema
-  : never;
+const FORWARDED_IDENTIFIER_PATTERN = /^[a-z]{3}_[0-9a-f]{32}$/u;
+
+export type ReadLogAnnotation<Value extends string> =
+  | { readonly kind: 'forwarded'; readonly value: Value }
+  | { readonly kind: 'withheld' };
+
+export interface ClosedLogAnnotation<Value extends string> {
+  readonly closes: 'listed values' | 'generated identifier';
+  readonly read: (value: unknown) => ReadLogAnnotation<Value>;
+}
+
+const withheld = { kind: 'withheld' } as const;
+
+export const listedLogAnnotation = <const Value extends string>(
+  values: readonly Value[],
+): ClosedLogAnnotation<Value> => {
+  const listed = new Map<unknown, Value>(values.map((value) => [value, value]));
+  return {
+    closes: 'listed values',
+    read: (candidate) => {
+      const value = listed.get(candidate);
+      return value === undefined ? withheld : { kind: 'forwarded', value };
+    },
+  };
+};
+
+export const identifierLogAnnotation = <Value extends string>(
+  schema: z.ZodType<Value>,
+): ClosedLogAnnotation<Value> => ({
+  closes: 'generated identifier',
+  read: (candidate) => {
+    if (typeof candidate !== 'string' || !FORWARDED_IDENTIFIER_PATTERN.test(candidate)) {
+      return withheld;
+    }
+    const parsed = schema.safeParse(candidate);
+    return parsed.success ? { kind: 'forwarded', value: parsed.data } : withheld;
+  },
+});
 
 export const forwardedLogAnnotationSchemas = <
-  Schemas extends Readonly<Record<ForwardedLogAnnotation, z.ZodType<string>>>,
+  Schemas extends Readonly<Record<ForwardedLogAnnotation, ClosedLogAnnotation<string>>>,
 >(
-  schemas: Schemas & { readonly [Key in keyof Schemas]: ClosedValueSchema<Schemas[Key]> },
+  schemas: Schemas,
 ): Schemas => schemas;

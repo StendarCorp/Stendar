@@ -46,4 +46,3 @@ describe('integration: annotateLog in control resources owns every log annotatio
     expect(result.status, result.output).toBe(0);
   });
 });
-

@@ -28,9 +28,9 @@ interface ClassShape {
   readonly file: string;
   readonly line: number;
   readonly className: string;
-  readonly base: string | undefined;
+  readonly base?: string;
   readonly tagged: boolean;
-  readonly reads: string | undefined;
+  readonly reads?: string;
   readonly unreadable: readonly string[];
 }
 
@@ -269,10 +269,21 @@ const prototypeErrorName = (constructor: unknown): string | undefined => {
   }
 };
 
+const ECMASCRIPT_ERROR_CONSTRUCTORS = [
+  AggregateError,
+  Error,
+  EvalError,
+  RangeError,
+  ReferenceError,
+  SyntaxError,
+  TypeError,
+  URIError,
+];
+
 export const globalErrorNames = (): readonly string[] =>
-  Object.getOwnPropertyNames(globalThis)
-    .map((global) => prototypeErrorName(Reflect.get(globalThis, global)))
-    .filter((name): name is string => name !== undefined);
+  ECMASCRIPT_ERROR_CONSTRUCTORS.map(prototypeErrorName).filter(
+    (name): name is string => name !== undefined,
+  );
 
 export const runtimeErrorNames = (
   modules: readonly Readonly<Record<string, unknown>>[],

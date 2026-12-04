@@ -69,7 +69,7 @@ const maximumReportedCauses = 8;
 const systemErrorCodes = (): readonly string[] =>
   [...getSystemErrorMap().values()].map(([name]) => name);
 const resolverErrorCodes = (): readonly string[] =>
-  Object.values(dns).filter((value): value is string => typeof value === 'string');
+  Object.values(dns).filter((value) => typeof value === 'string');
 const MODULE_LOAD_ERROR_CODES = [
   'ERR_DLOPEN_FAILED',
   'ERR_INTERNAL_ASSERTION',

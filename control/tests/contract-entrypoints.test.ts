@@ -166,6 +166,8 @@ const secretHolderExports = ['SECRET_REDACTION_MARKER', 'Secret', 'SecretWiped']
 const logAnnotationExports = [
   'annotateLog',
   'forwardedLogAnnotationSchemas',
+  'identifierLogAnnotation',
+  'listedLogAnnotation',
   'LOG_ERROR_CODES',
   'LOG_ERROR_TAGS',
   'logErrorTag',

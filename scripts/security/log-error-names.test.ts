@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { Cause } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { matching } from '../../tests/matchers.ts';
 import { loggedErrorNames, renderGeneratedModule } from './check-log-error-names.ts';
 
 const roots: string[] = [];
@@ -56,7 +57,7 @@ describe('the error names a daemon log line can carry follow the producers that 
 
     expect({ problems, listed: listed.names }).toEqual({
       problems: [],
-      listed: expect.arrayContaining(['AbortError', 'CustodyUnavailable', 'StorageOpenError']),
+      listed: matching.arrayContaining(['AbortError', 'CustodyUnavailable', 'StorageOpenError']),
     });
   });
 
@@ -69,14 +70,14 @@ describe('the error names a daemon log line can carry follow the producers that 
       ].join('\n'),
     });
 
-    expect(listed.names).toEqual(expect.arrayContaining(['DataError', 'OperationError']));
+    expect(listed.names).toEqual(matching.arrayContaining(['DataError', 'OperationError']));
   });
 
   it('lists the runtime error names the Effect package declares, which Effect.try can produce', () => {
     const { listed } = listedIn({});
 
     expect(listed.names).toEqual(
-      expect.arrayContaining(['NoSuchElementError', 'TimeoutError', 'UnknownError']),
+      matching.arrayContaining(['NoSuchElementError', 'TimeoutError', 'UnknownError']),
     );
   });
 
@@ -118,11 +119,11 @@ describe('the error names a daemon log line can carry follow the producers that 
 
     expect({ problems, listed: listed.names }).toEqual({
       problems: [
-        expect.stringContaining(
+        matching.stringContaining(
           'control/src/locks.ts:1 class SetupInProgress extends Error and sets no name',
         ),
       ],
-      listed: expect.not.arrayContaining(['SetupInProgress']),
+      listed: matching.not.arrayContaining(['SetupInProgress']),
     });
   });
 
@@ -144,9 +145,9 @@ describe('the error names a daemon log line can carry follow the producers that 
     });
 
     expect(problems).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining('control/src/built.ts:3 builds the _tag of an error'),
-        expect.stringContaining('control/src/built.ts:9 builds the name of an error'),
+      matching.arrayContaining([
+        matching.stringContaining('control/src/built.ts:3 builds the _tag of an error'),
+        matching.stringContaining('control/src/built.ts:9 builds the name of an error'),
       ]),
     );
   });

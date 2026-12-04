@@ -2,15 +2,20 @@ import type { Scope } from 'effect';
 import { Data, Effect } from 'effect';
 import type { ExecutionPosture } from '../contracts/index.js';
 
-import { annotateLog, type LogAnnotations } from './log-annotations.js';
+import { annotateLog, type HeldLogAnnotations } from './log-annotations.js';
 
 export { defectOnRejection } from './rejection.js';
 export {
   annotateLog,
   forwardedLogAnnotationSchemas,
+  identifierLogAnnotation,
+  listedLogAnnotation,
   REGISTERED_SWEEPS,
   SWEEP_LOGS,
+  type ClosedLogAnnotation,
+  type HeldLogAnnotations,
   type LogAnnotations,
+  type ReadLogAnnotation,
   type SweepLog,
 } from './log-annotations.js';
 export {
@@ -657,7 +662,7 @@ export const leaveSecretEffectForRecovery = (
   removal: Effect.Effect<void, ResourceUnavailable | StorageTransactionError>,
   failure: {
     readonly message: string;
-    readonly annotations?: Omit<LogAnnotations, 'error'>;
+    readonly annotations?: HeldLogAnnotations;
   },
 ): Effect.Effect<void> => {
   const logFailure =

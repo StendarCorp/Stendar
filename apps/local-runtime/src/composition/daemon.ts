@@ -144,10 +144,13 @@ import {
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 import {
   forwardedLogAnnotationSchemas,
+  identifierLogAnnotation,
+  listedLogAnnotation,
   LOG_ERROR_TAGS,
   logErrorTag,
   REGISTERED_SWEEPS,
   ResourceUnavailable,
+  type ClosedLogAnnotation,
   type LogErrorTag,
   isObservedTrustedClockCheckpoint,
   monotonicEpoch,
@@ -1196,14 +1199,16 @@ export const createDaemonLogger = (input: {
 };
 
 const FORWARDED_LOG_ANNOTATIONS = forwardedLogAnnotationSchemas({
-  actionId: ActionIdSchema,
-  cancellationRequestId: CancellationRequestIdSchema,
-  connectionId: ConnectionIdSchema,
-  secretEffectId: z.union([SecretEffectIdSchema, MessagingSecretEffectIdSchema]),
-  channelId: MessagingChannelIdSchema,
-  requestId: EnrollmentRequestIdSchema,
-  error: z.enum(LOG_ERROR_TAGS),
-  sweep: z.enum(REGISTERED_SWEEPS),
+  actionId: identifierLogAnnotation(ActionIdSchema),
+  cancellationRequestId: identifierLogAnnotation(CancellationRequestIdSchema),
+  connectionId: identifierLogAnnotation(ConnectionIdSchema),
+  secretEffectId: identifierLogAnnotation(
+    z.union([SecretEffectIdSchema, MessagingSecretEffectIdSchema]),
+  ),
+  channelId: identifierLogAnnotation(MessagingChannelIdSchema),
+  requestId: identifierLogAnnotation(EnrollmentRequestIdSchema),
+  error: listedLogAnnotation(LOG_ERROR_TAGS),
+  sweep: listedLogAnnotation(REGISTERED_SWEEPS),
 });
 
 const forwardedLogAnnotations = (
@@ -1211,10 +1216,12 @@ const forwardedLogAnnotations = (
 ): { readonly forwarded: Record<string, string>; readonly withheld: string[] } => {
   const forwarded: Record<string, string> = {};
   const withheld: string[] = [];
-  for (const [key, schema] of Object.entries(FORWARDED_LOG_ANNOTATIONS)) {
+  const closedAnnotations: Readonly<Record<string, ClosedLogAnnotation<string>>> =
+    FORWARDED_LOG_ANNOTATIONS;
+  for (const [key, closed] of Object.entries(closedAnnotations)) {
     if (annotations[key] === undefined) continue;
-    const parsed = schema.safeParse(annotations[key]);
-    if (parsed.success) forwarded[key] = parsed.data;
+    const read = closed.read(annotations[key]);
+    if (read.kind === 'forwarded') forwarded[key] = read.value;
     else withheld.push(key);
   }
   return { forwarded, withheld };
