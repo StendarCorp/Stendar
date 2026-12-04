@@ -52,7 +52,11 @@ const WEB_TOKEN_RUN_PATTERN = /[A-Za-z0-9_-]*/y;
 const BASELINE_ASSIGNMENT_IN_TEXT_PATTERN =
   /(^|[?&;,\s])(api[_-]?private[_-]?key|private[_-]?key|secret[_-]?key|api[_-]?key|authorization|credentials?|mnemonic|password|token|secret|seed|auth)\s*([:=])\s*(?!\/\/)([^\s&;,"']+)/gi;
 const ASSIGNMENT_KEY_IN_TEXT_PATTERN =
-  /(^|[?&;,\s{([])(\\*["'`]?)([A-Za-z][A-Za-z0-9_.-]*)\2\s*(=>|[:=])\s*/g;
+  /(^|[?&;,\s{([]|(?<=\s):):?(\\*["'`]?)([A-Za-z][A-Za-z0-9_.-]*)\2(?:\s*\])?\s*(=>|(?:\+|\|\||\?\?)?=|:)\s*/g;
+const ELEMENT_NAME = '[A-Za-z][A-Za-z0-9_.:-]*';
+const ELEMENT_OPEN_TAG_PATTERN = new RegExp(`<(${ELEMENT_NAME})(?:\\s[^<>]*)?(?<!\\/)>`, 'g');
+const ELEMENT_CLOSE_TAG_PATTERN = new RegExp(`</(${ELEMENT_NAME})\\s*>`, 'g');
+const UNCLOSED_ELEMENT_VALUE_PATTERN = /[A-Za-z0-9_+/=-][^\n<]*/y;
 const UNQUOTED_TOKEN_PATTERN = /^[^\s&;,"']+/;
 const AUTHORIZATION_SCHEME_PATTERN = /^(?:basic|bearer|digest|negotiate|token)$/i;
 const FOLLOWING_TOKEN_PATTERN = /^[ \t]+[^\s&;,"']+/;
@@ -218,7 +222,7 @@ const sensitiveAssignmentSpans = (text: string): readonly Span[] => {
     const separator = found[4] ?? '=';
     const afterSeparator = found.index + found[0].lastIndexOf(separator) + separator.length;
     if (!isSensitiveContextKey(found[3] ?? '')) {
-      pattern.lastIndex = afterSeparator;
+      pattern.lastIndex = separator === ':' ? afterSeparator - 1 : afterSeparator;
       continue;
     }
     const key = found[3] ?? '';
@@ -234,6 +238,62 @@ const sensitiveAssignmentSpans = (text: string): readonly Span[] => {
     }
     spans.push({ start: valueStart + value.opening.length, end: value.end - value.closing.length });
     pattern.lastIndex = value.end;
+  }
+  return spans;
+};
+
+const tagsByName = (text: string, pattern: RegExp): ReadonlyMap<string, readonly number[]> => {
+  const byName = new Map<string, number[]>();
+  for (const found of text.matchAll(new RegExp(pattern.source, 'g'))) {
+    const name = found[1] ?? '';
+    const positions = byName.get(name);
+    if (positions === undefined) byName.set(name, [found.index]);
+    else positions.push(found.index);
+  }
+  return byName;
+};
+
+const firstAtOrAfter = (positions: readonly number[], from: number): number | undefined => {
+  let low = 0;
+  let high = positions.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if ((positions[middle] ?? from) < from) low = middle + 1;
+    else high = middle;
+  }
+  return positions[low];
+};
+
+interface ElementTags {
+  readonly openings: ReadonlyMap<string, readonly number[]>;
+  readonly closings: ReadonlyMap<string, readonly number[]>;
+}
+
+const elementValueEnd = (
+  text: string,
+  name: string,
+  valueStart: number,
+  tags: ElementTags,
+): number => {
+  const closing = firstAtOrAfter(tags.closings.get(name) ?? [], valueStart);
+  const nextOpening = firstAtOrAfter(tags.openings.get(name) ?? [], valueStart);
+  if (closing !== undefined && (nextOpening === undefined || nextOpening > closing)) return closing;
+  const unclosed = new RegExp(UNCLOSED_ELEMENT_VALUE_PATTERN.source, 'y');
+  unclosed.lastIndex = valueStart;
+  return valueStart + (unclosed.exec(text)?.[0].length ?? 0);
+};
+
+const sensitiveElementSpans = (text: string): readonly Span[] => {
+  const tags = {
+    openings: tagsByName(text, ELEMENT_OPEN_TAG_PATTERN),
+    closings: tagsByName(text, ELEMENT_CLOSE_TAG_PATTERN),
+  };
+  const spans: Span[] = [];
+  for (const found of text.matchAll(new RegExp(ELEMENT_OPEN_TAG_PATTERN.source, 'g'))) {
+    const name = found[1] ?? '';
+    if (!isSensitiveContextKey(name.slice(name.lastIndexOf(':') + 1))) continue;
+    const start = found.index + found[0].length;
+    spans.push({ start, end: elementValueEnd(text, name, start, tags) });
   }
   return spans;
 };
@@ -416,6 +476,7 @@ const baselinePasses = [baselineShapeSpans, baselineAssignmentSpans];
 const passes = [
   patternSpans(PRIVATE_KEY_BLOCK_IN_TEXT_PATTERN),
   sensitiveAssignmentSpans,
+  sensitiveElementSpans,
   patternSpans(SENSITIVE_VALUE_IN_TEXT_PATTERN),
 ];
 

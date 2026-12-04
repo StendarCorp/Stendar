@@ -475,3 +475,141 @@ describe('sanitizeErrorText against the redactor it replaced', () => {
     );
   });
 });
+
+const plantedTaggedValue = 'planted-value-2';
+const indexedAndTaggedForms = [
+  {
+    form: "o['k'] = 'v'",
+    line: (key: string, value: string) => `set h['${key}'] = '${value}' ok`,
+    redacted: "set h['token'] = '[REDACTED]' ok",
+  },
+  {
+    form: 'o["k"]="v"',
+    line: (key: string, value: string) => `set h["${key}"]="${value}" ok`,
+    redacted: 'set h["token"]="[REDACTED]" ok',
+  },
+  {
+    form: 'o[`k`] = v',
+    line: (key: string, value: string) => `set h[\`${key}\`] = ${value}; ok`,
+    redacted: 'set h[`token`] = [REDACTED]; ok',
+  },
+  {
+    form: 'o[k]=v',
+    line: (key: string, value: string) => `set h[${key}]=${value}; ok`,
+    redacted: 'set h[token]=[REDACTED]; ok',
+  },
+  {
+    form: "o[ 'k' ] = 'v'",
+    line: (key: string, value: string) => `set h[ '${key}' ] = '${value}' ok`,
+    redacted: "set h[ 'token' ] = '[REDACTED]' ok",
+  },
+  {
+    form: "o[\\n'k'\\n] = 'v'",
+    line: (key: string, value: string) => `set h[\n'${key}'\n] = '${value}' ok`,
+    redacted: "set h[\n'token'\n] = '[REDACTED]' ok",
+  },
+  {
+    form: "o['k'] += 'v'",
+    line: (key: string, value: string) => `set h['${key}'] += '${value}' ok`,
+    redacted: "set h['token'] += '[REDACTED]' ok",
+  },
+  {
+    form: 'o[:k] = v',
+    line: (key: string, value: string) => `set params[:${key}] = ${value}; ok`,
+    redacted: 'set params[:token] = [REDACTED]; ok',
+  },
+  {
+    form: '{ :k => "v" }',
+    line: (key: string, value: string) => `set { :${key} => "${value}" } ok`,
+    redacted: 'set { :token => "[REDACTED]" } ok',
+  },
+  {
+    form: 'call :k => "v"',
+    line: (key: string, value: string) => `authenticate :${key} => "${value}" ok`,
+    redacted: 'authenticate :token => "[REDACTED]" ok',
+  },
+  {
+    form: "o['k'] ||= 'v'",
+    line: (key: string, value: string) => `set h['${key}'] ||= '${value}' ok`,
+    redacted: "set h['token'] ||= '[REDACTED]' ok",
+  },
+  {
+    form: '<k>v</k>',
+    line: (key: string, value: string) => `body <${key}>${value}</${key}> ok`,
+    redacted: 'body <token>[REDACTED]</token> ok',
+  },
+  {
+    form: '<k a="1">v</k>',
+    line: (key: string, value: string) => `body <${key} encoding="utf-8">${value}</${key}> ok`,
+    redacted: 'body <token encoding="utf-8">[REDACTED]</token> ok',
+  },
+  {
+    form: 'multi-line <k>',
+    line: (key: string, value: string) => `body <${key}>\n  ${value}\n</${key}> ok`,
+    redacted: 'body <token>[REDACTED]</token> ok',
+  },
+  {
+    form: '<ns:k>v</ns:k>',
+    line: (key: string, value: string) => `body <ns:${key}>${value}</ns:${key}> ok`,
+    redacted: 'body <ns:token>[REDACTED]</ns:token> ok',
+  },
+  {
+    form: '<k> with CDATA',
+    line: (key: string, value: string) => `body <${key}><![CDATA[${value}]]></${key}> ok`,
+    redacted: 'body <token>[REDACTED]</token> ok',
+  },
+  {
+    form: '<k> with a child element',
+    line: (key: string, value: string) => `body <${key}><value>${value}</value></${key}> ok`,
+    redacted: 'body <token>[REDACTED]</token> ok',
+  },
+  {
+    form: '<k> with a < inside the value',
+    line: (key: string, value: string) => `body <${key}>ab<c${value}</${key}> ok`,
+    redacted: 'body <token>[REDACTED]</token> ok',
+  },
+  {
+    form: 'unclosed <k>v',
+    line: (key: string, value: string) => `body <${key}>${value}\nnext line`,
+    redacted: 'body <token>[REDACTED]\nnext line',
+  },
+] as const;
+
+describe.each(indexedAndTaggedForms)(
+  'sanitizeErrorText on a sensitive key in $form',
+  ({ line, redacted }) => {
+    it('replaces only the value', () => {
+      expect(sanitizeErrorText(line('token', plantedTaggedValue))).toBe(redacted);
+    });
+
+    it.each(sensitiveKeys)('removes the value under %s and keeps the key', (key) => {
+      const sanitized = sanitizeErrorText(line(key, plantedTaggedValue));
+
+      expect({
+        leaked: sanitized.includes(plantedTaggedValue),
+        keptKey: sanitized.includes(key),
+      }).toEqual({ leaked: false, keptKey: true });
+    });
+  },
+);
+
+describe('sanitizeErrorText on bracket indexes and tags that name no secret', () => {
+  it.each([
+    ['a bracket index', "headers['content-type'] = 'json'"],
+    ['an element', '<venue>coinbase</venue>'],
+    ['a placeholder in usage text', 'Usage: stendar pair <token> [--relay <url>]'],
+    ['a placeholder followed by more lines', 'expected <password> argument\norder=42 failed'],
+    ['a placeholder followed by punctuation', 'expected <token>, got none'],
+    ['a generic type', 'list<Token> items failed at step 3'],
+    ['a generic type in parentheses', 'Promise<Token>) failed at step 3'],
+    ['a self-closing element', '<token />\nline two\n</token>'],
+    [
+      'a placeholder before a later element of the same name',
+      'usage: pair <token>\nstep 2 ok\nreply <token>S</token>',
+    ],
+  ])('leaves %s unchanged apart from a later element', (_name, text) => {
+    expect(sanitizeErrorText(text)).toBe(
+      text.replace('<token>S</token>', '<token>[REDACTED]</token>'),
+    );
+  });
+});
