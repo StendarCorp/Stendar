@@ -82,6 +82,7 @@ const cliSlice = (mutate: MutationSlice['mutate']): MutationSlice => ({
     'interfaces/cli/tests/outcome-unknown-type-contract.test.ts',
     'interfaces/cli/tests/proposal-approval-proof.test.ts',
     'interfaces/cli/tests/real-terminal-proofs.test.ts',
+    'interfaces/cli/tests/settled-refusal-type-contract.test.ts',
     'interfaces/cli/tests/terms-text-types.test.ts',
   ],
   sourcePackages: [],
