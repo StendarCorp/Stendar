@@ -377,22 +377,34 @@ describe('the pull request fast lane runs the root contract tests a change can b
     ]);
   });
 
+  const docsReaderTests = [
+    'tests/integration/docs-agent-discovery.test.ts',
+    'tests/integration/docs-mcp-tools.test.ts',
+    'tests/integration/security-contact-alignment.test.ts',
+    'tests/integration/turbo-task-graph.test.ts',
+  ];
+
   it.each([
-    ['docs/src/content/docs/guides/new-page.md'],
-    ['docs/src/lib/navigation.ts'],
-    ['ai/mcp/src/server.ts'],
-  ])('runs the root tests that compare the docs with the code when only %s changes', (file) => {
-    const args = rootTestArguments({
-      changed: [file],
-      packages: [
-        { name: '@stendar/docs', path: 'docs' },
-        { name: '@stendar/mcp', path: 'ai/mcp' },
-      ],
-      selection: readIntegrationSelection(),
-      shard: '1/3',
-    });
-    expect(args).toContain('tests/integration/docs-mcp-tools.test.ts');
-  });
+    ['docs/src/content/docs/guides/new-page.md', docsReaderTests],
+    ['docs/src/lib/navigation.ts', docsReaderTests],
+    ['docs/src/pages/stendar-logo.png.ts', docsReaderTests],
+    ['ai/mcp/src/server.ts', ['tests/integration/docs-mcp-tools.test.ts']],
+  ])(
+    'runs the root tests that compare the docs with the code when only %s changes',
+    (file, tests) => {
+      expect(
+        rootTestArguments({
+          changed: [file],
+          packages: [
+            { name: '@stendar/docs', path: 'docs' },
+            { name: '@stendar/mcp', path: 'ai/mcp' },
+          ],
+          selection: readIntegrationSelection(),
+          shard: '2/3',
+        }),
+      ).toEqual([...rootProject, ...tests]);
+    },
+  );
 
   it.each([
     '.github/workflows/ci.yml',
@@ -441,11 +453,46 @@ describe('the pull request fast lane runs the root contract tests a change can b
       ...fastLane.needsBuild,
       ...fastLane.slowLaneOnly,
       ...fastLane.readers.flatMap((reader) => reader.tests),
-      ...fastLane.packageReaders.flatMap((reader) => reader.tests),
     ];
     const unmatched = patterns.filter(
       (pattern) => !rootTestFiles.some((file) => path.posix.matchesGlob(file, pattern)),
     );
     expect(unmatched).toEqual([]);
+  });
+
+  it('names each root test that reads a package path by its exact tracked file, because the test runner takes the name as a plain filter and not as a pattern', () => {
+    const root = path.resolve(import.meta.dirname, '../..');
+    const include = rootConfig.test?.include ?? [];
+    const rootTestFiles = execFileSync('git', ['ls-files', '-z', '--', '*.test.ts'], {
+      cwd: root,
+      encoding: 'utf8',
+    })
+      .split('\0')
+      .filter((file) => include.some((glob) => path.posix.matchesGlob(file, glob)));
+    const named = readIntegrationSelection().fastLane.packageReaders.flatMap(
+      (reader) => reader.tests,
+    );
+
+    expect(named.filter((test) => !rootTestFiles.includes(test))).toEqual([]);
+  });
+
+  it('names only package paths that hold tracked files as the paths a root test reads', () => {
+    const root = path.resolve(import.meta.dirname, '../..');
+    const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' })
+      .split('\0')
+      .filter(Boolean);
+    const packageRoots = tracked
+      .filter((file) => file.endsWith('/package.json'))
+      .map((file) => path.posix.dirname(file));
+    const reads = readIntegrationSelection().fastLane.packageReaders.flatMap(
+      (reader) => reader.reads,
+    );
+    const unread = reads.filter(
+      (entry) =>
+        !packageRoots.some((packageRoot) => entry.startsWith(`${packageRoot}/`)) ||
+        !tracked.some((file) => (entry.endsWith('/') ? file.startsWith(entry) : file === entry)),
+    );
+
+    expect(unread).toEqual([]);
   });
 });
