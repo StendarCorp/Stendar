@@ -43,7 +43,7 @@ import { reportResult } from './curated-support.js';
 import { attemptStartLock, errnoSuffix, probeSocket } from './daemon-launch.js';
 import { integrationExitCodes, type IntegrationRuntime } from './execute.js';
 import { hostFactsOf, isMissingFile, resolvedLocation } from './host-platform.js';
-import { HeldProcessLock } from './process-lock.js';
+import { attemptProcessLock, HeldProcessLock } from './process-lock.js';
 import { readReleaseStamp, releaseBetaNumber, type ReleaseSource } from './release-stamp.js';
 
 export const launcherNames = ['stendar', 'stendar-mcp-http', 'stendar-mcp-stdio'] as const;
@@ -208,6 +208,27 @@ export type ReleaseChangeOutcome<T> =
   | { readonly kind: 'changed'; readonly value: T }
   | { readonly kind: 'occupied'; readonly occupant: DaemonOccupant };
 
+export const unusableLockMessage = (input: {
+  readonly label: string;
+  readonly lock: string;
+  readonly detail: string;
+  readonly holder: string;
+  readonly again: string;
+}): string =>
+  `Stendar could not take the ${input.label} ${input.lock} (${input.detail}), so Stendar did nothing. Remove that path once no ${input.holder} runs, then run ${input.again} again.`;
+
+export const unreleasedLockAdvice = (input: {
+  readonly refuses: string;
+  readonly holder: string;
+}): string =>
+  `${input.refuses} refuses while that path is there. Remove it once no ${input.holder} runs.`;
+
+export type UnusableLock = {
+  readonly reason: 'lock-unavailable';
+  readonly path: string;
+  readonly detail: string;
+};
+
 const recordedOccupant = (daemon: DaemonScope): DaemonOccupant | undefined => {
   const stored = readDaemonRunRecord(daemon.stateDirectory);
   if (stored.kind === 'unreadable') {
@@ -276,7 +297,12 @@ export class ReleaseChange {
     } finally {
       await startLock.release().catch((cause: unknown) => {
         input.warn(
-          `Stendar could not release the daemon start lock ${startLockPath}${errnoSuffix(cause)}. A daemon start refuses while that path is there. Remove it once no stendar command runs on the state in ${daemon.stateDirectory}.`,
+          `Stendar could not release the daemon start lock ${startLockPath}${errnoSuffix(cause)}. ${unreleasedLockAdvice(
+            {
+              refuses: 'A daemon start',
+              holder: `stendar command on the state in ${daemon.stateDirectory}`,
+            },
+          )}`,
         );
       });
     }
@@ -491,6 +517,7 @@ type InstallRefusal =
   | {
       readonly reason: 'not-a-release' | 'invalid-home' | 'in-progress' | 'system-installation';
     }
+  | UnusableLock
   | DaemonOccupant
   | {
       readonly reason:
@@ -508,6 +535,7 @@ type InstallRefusal =
 
 type UninstallRefusal =
   | { readonly reason: 'in-progress' }
+  | UnusableLock
   | DaemonOccupant
   | { readonly reason: 'data-inside-program'; readonly path: string };
 
@@ -520,28 +548,49 @@ const refuse = (runtime: IntegrationRuntime, refusal: CommandRefusal, message: s
   runtime.stderr.write(`${message}\n`);
 };
 
-class InstallInProgress extends Error {}
+const installLockHolder = 'stendar install or uninstall';
 
 const holdInstallLock = async (
   runtime: IntegrationRuntime,
   command: ReleaseCommand,
   layout: ReleaseLayout,
 ): Promise<HeldProcessLock | undefined> => {
-  const lockPath = layout.lock;
-  try {
-    return await HeldProcessLock.acquire(lockPath, {
+  const attempt = await attemptProcessLock((held) =>
+    HeldProcessLock.acquire(layout.lock, {
       label: 'stendar install lock',
-      holder: 'stendar install or uninstall',
-      held: () => new InstallInProgress(),
-    });
-  } catch (cause) {
-    if (!(cause instanceof InstallInProgress)) throw cause;
-    refuse(
-      runtime,
-      { kind: `${command}-refused`, reason: 'in-progress' },
-      `Another stendar install or uninstall is running. Run stendar ${posixWord(command)} again when it finishes.`,
-    );
-    return undefined;
+      holder: installLockHolder,
+      held,
+    }),
+  );
+  switch (attempt.kind) {
+    case 'held':
+      return attempt.lock;
+    case 'busy':
+      refuse(
+        runtime,
+        { kind: `${command}-refused`, reason: 'in-progress' },
+        `Another stendar install or uninstall is running. Run stendar ${posixWord(command)} again when it finishes.`,
+      );
+      return undefined;
+    case 'unreadable':
+    case 'unavailable':
+      refuse(
+        runtime,
+        {
+          kind: `${command}-refused`,
+          reason: 'lock-unavailable',
+          path: layout.lock,
+          detail: attempt.detail,
+        },
+        unusableLockMessage({
+          label: 'install lock',
+          lock: layout.lock,
+          detail: attempt.detail,
+          holder: installLockHolder,
+          again: `stendar ${posixWord(command)}`,
+        }),
+      );
+      return undefined;
   }
 };
 

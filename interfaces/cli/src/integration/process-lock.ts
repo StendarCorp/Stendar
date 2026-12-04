@@ -240,3 +240,38 @@ export class HeldProcessLock {
     if (path !== this.path) throw new TypeError(`the lock at ${this.path} does not cover ${path}`);
   }
 }
+
+export const errnoCodeOf = (cause: unknown): string | undefined =>
+  cause instanceof Error && 'code' in cause && typeof cause.code === 'string'
+    ? cause.code
+    : undefined;
+
+export const lockFailureDetail = (cause: unknown): string =>
+  errnoCodeOf(cause) ??
+  (cause instanceof Error
+    ? `${cause.name}: ${cause.message}`
+    : typeof cause === 'string'
+      ? cause
+      : 'a value that is not an error');
+
+class LockHeldByAnother extends Error {}
+
+export type ProcessLockAttempt<Held> =
+  | { readonly kind: 'held'; readonly lock: Held }
+  | { readonly kind: 'busy' }
+  | { readonly kind: 'unreadable'; readonly detail: string }
+  | { readonly kind: 'unavailable'; readonly detail: string };
+
+export const attemptProcessLock = <Held>(
+  take: (held: () => Error) => Promise<Held>,
+): Promise<ProcessLockAttempt<Held>> =>
+  take(() => new LockHeldByAnother()).then(
+    (lock): ProcessLockAttempt<Held> => ({ kind: 'held', lock }),
+    (cause: unknown): ProcessLockAttempt<Held> => {
+      if (cause instanceof LockHeldByAnother) return { kind: 'busy' };
+      if (cause instanceof ProcessLockUnreadable) {
+        return { kind: 'unreadable', detail: cause.message };
+      }
+      return { kind: 'unavailable', detail: lockFailureDetail(cause) };
+    },
+  );

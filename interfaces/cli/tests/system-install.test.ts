@@ -262,6 +262,14 @@ const fakeSystem = (
   return system;
 };
 
+const reportedResult = (stdout: string): Record<string, unknown> | undefined => {
+  const line = stdout.trim().split('\n').at(-1) ?? '';
+  const parsed: unknown = line.length === 0 ? undefined : JSON.parse(line);
+  const envelope =
+    typeof parsed === 'object' && parsed !== null && 'result' in parsed ? parsed.result : parsed;
+  return envelope as Record<string, unknown> | undefined;
+};
+
 const run = async (
   argv: readonly string[],
   input: {
@@ -300,13 +308,9 @@ const run = async (
     systemHost: input.system.host,
     ...(input.release === undefined ? {} : { release: input.release }),
   });
-  const line = stdout.trim().split('\n').at(-1) ?? '';
-  const parsed: unknown = line.length === 0 ? undefined : JSON.parse(line);
-  const envelope =
-    typeof parsed === 'object' && parsed !== null && 'result' in parsed ? parsed.result : parsed;
   return {
     code,
-    result: envelope as Record<string, unknown> | undefined,
+    result: reportedResult(stdout),
     stderr: terminal?.output.text() ?? stderr,
   };
 };
@@ -585,6 +589,9 @@ describe('stendar install --system and uninstall --system while the service or i
       path.join(system.paths.programDirectory, 'current', 'bin', 'stendar'),
     );
     expect(installed.stderr).toContain(`could not release the daemon start lock ${lock} (EISDIR)`);
+    expect(installed.stderr).toContain(
+      `A daemon start refuses while that path is there. Remove it once no stendar command on the state in ${system.paths.stateDirectory} runs.`,
+    );
   });
 });
 
@@ -962,6 +969,43 @@ describe('sudo stendar daemon unlock', () => {
   });
 });
 
+describe('a system service command while the system service lock cannot be read', () => {
+  it.each([
+    [['install', '--system'], 'system-install-refused', fakeSystem, undefined],
+    [['uninstall', '--system'], 'system-uninstall-refused', installedSystem, undefined],
+    [['daemon', 'start'], 'system-daemon-start-refused', installedSystem, undefined],
+    [['daemon', 'unlock'], 'system-daemon-unlock-refused', lockedSystem, [fixturePassphrase]],
+  ] as const)(
+    'refuses %j, names the lock file and changes nothing',
+    async (argv, kind, prepared, typed) => {
+      const system = prepared();
+      const release = unpackedRelease(path.dirname(system.paths.programDirectory), 1);
+      mkdirSync(system.paths.programDirectory, { recursive: true });
+      const lock = path.join(system.paths.programDirectory, '.install.lock');
+      writeFileSync(lock, 'not a lock\n');
+      const before = treeSnapshot(system.paths.programDirectory);
+
+      const refused = await run(argv, {
+        system,
+        release,
+        ...(typed === undefined ? {} : { typed }),
+      });
+
+      expect(refused.code).toBe(integrationExitCodes.rejection);
+      expect(refused.result).toEqual({
+        kind,
+        reason: 'lock-unavailable',
+        path: lock,
+        detail: matching.stringContaining('is not valid JSON'),
+      });
+      expect(refused.stderr).toContain(`could not take the system service lock ${lock}`);
+      const advised = /then run sudo stendar (.+) again\./u.exec(refused.stderr);
+      expect(adviceWords(advised?.[1])).toEqual(argv);
+      expect(treeSnapshot(system.paths.programDirectory)).toEqual(before);
+    },
+  );
+});
+
 describe('the unlock source that setup prepares', () => {
   const chosen = (source: 'unattended' | 'passphrase') => {
     let asked = 0;
@@ -1250,10 +1294,12 @@ const systemSetupRuntime = (
   setupDaemonExitWaitMs?: number,
 ) => {
   let stderr = '';
+  let stdout = '';
   const runtime = resolveIntegrationRuntime({
     stdin: Readable.from([]) as SecretInputStream,
     stdout: new Writable({
-      write(_chunk, _encoding, callback) {
+      write(chunk, _encoding, callback) {
+        stdout += String(chunk);
         callback();
       },
     }),
@@ -1272,7 +1318,7 @@ const systemSetupRuntime = (
     ...(spawnSetupDaemon === undefined ? {} : { spawnSetupDaemon }),
     ...(setupDaemonExitWaitMs === undefined ? {} : { setupDaemonExitWaitMs }),
   });
-  return { runtime, stderr: () => stderr };
+  return { runtime, stderr: () => stderr, result: () => reportedResult(stdout) };
 };
 
 const setUpSystem = (
@@ -1381,6 +1427,9 @@ describe('sudo stendar setup --system once the setup ceremony finishes', () => {
     expect(setup.stderr()).toContain(
       `The daemon that setup started no longer runs, but setup could not release the daemon start lock ${lock} (EISDIR)`,
     );
+    expect(setup.stderr()).toContain(
+      'A daemon start refuses while that path is there. Remove it once no sudo stendar command runs. Then run sudo stendar setup --system again.',
+    );
     expect(setup.stderr()).not.toContain('could not be stopped');
   });
 
@@ -1400,6 +1449,58 @@ describe('sudo stendar setup --system once the setup ceremony finishes', () => {
     expect(daemon.child.exitCode).toBeNull();
     expect(setup.stderr()).toContain(`could not read the daemon run record ${record}`);
     expect(setup.stderr()).toContain('pgrep -a -u stendar');
+  });
+});
+
+describe('sudo stendar setup --system before it prepares an unlock source', () => {
+  const unattended: UnlockSourceChoice = {
+    requested: 'unattended',
+    choose: Effect.succeed('unattended'),
+  };
+  const ranSetup = (ran: { current: boolean }) =>
+    Effect.sync(() => {
+      ran.current = true;
+      return integrationExitCodes.success;
+    });
+
+  it('refuses as not installed, and runs no setup, when the program directory is gone', async () => {
+    const system = fakeSystem({ accounts: true });
+    const { runtime, stderr, result } = systemSetupRuntime(system);
+    const ran = { current: false };
+
+    const code = await Effect.runPromise(
+      executeSystemSetup(runtime, () => ranSetup(ran), unattended),
+    );
+
+    expect(code).toBe(integrationExitCodes.rejection);
+    expect(ran.current).toBe(false);
+    expect(result()).toEqual({ kind: 'system-setup-refused', reason: 'not-installed' });
+    expect(stderr()).toContain(
+      'Run sudo stendar install --system before sudo stendar setup --system.',
+    );
+  });
+
+  it('refuses, names the lock file and seals nothing, when the system service lock cannot be read', async () => {
+    const system = installedSystem();
+    const { runtime, stderr, result } = systemSetupRuntime(system);
+    const lock = path.join(system.paths.programDirectory, '.install.lock');
+    writeFileSync(lock, 'not a lock\n');
+    const ran = { current: false };
+
+    const code = await Effect.runPromise(
+      executeSystemSetup(runtime, () => ranSetup(ran), unattended),
+    );
+
+    expect(code).toBe(integrationExitCodes.rejection);
+    expect(ran.current).toBe(false);
+    expect(result()).toEqual({
+      kind: 'system-setup-refused',
+      reason: 'lock-unavailable',
+      path: lock,
+      detail: matching.stringContaining('is not valid JSON'),
+    });
+    expect(stderr()).toContain(`could not take the system service lock ${lock}`);
+    expect(existsSync(system.paths.encryptedCredentialDirectory)).toBe(false);
   });
 });
 
@@ -1483,6 +1584,9 @@ describe('the unlock key that a system setup seals', () => {
     expect(code).toBe(integrationExitCodes.rejection);
     expect(existsSync(sealedKey(system))).toBe(false);
     expect(stderr()).toContain(`could not release the system service lock ${lock} (EISDIR)`);
+    expect(stderr()).toContain(
+      'A sudo stendar command for the system service refuses while that path is there. Remove it once no sudo stendar command runs.',
+    );
   });
 
   it('is kept, with the refusal naming it, and no staged key is left, when another key reached the sealed key path while this setup sealed its own', async () => {

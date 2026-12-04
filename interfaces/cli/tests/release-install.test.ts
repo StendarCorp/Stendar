@@ -376,6 +376,31 @@ describe('stendar install', () => {
     },
   );
 
+  it.each(['install', 'uninstall'] as const)(
+    'refuses %s, names the install lock and leaves the installation unchanged, when that lock cannot be read',
+    async (command) => {
+      const { root, home } = workspace();
+      const installed = unpackedRelease(root, 10);
+      const paths = layout(home);
+      expect((await run(['install'], { env: baseEnv(home), release: installed })).code).toBe(0);
+      const before = treeEntries(paths.data);
+      const lock = path.join(home, '.stendar-install.lock');
+      writeFileSync(lock, 'not a lock\n');
+
+      const refused = await run([command], { env: baseEnv(home), release: installed });
+
+      expect(refused.code).toBe(2);
+      expect(refused.result).toEqual({
+        kind: `${command}-refused`,
+        reason: 'lock-unavailable',
+        path: lock,
+        detail: matching.stringContaining('is not valid JSON'),
+      });
+      expect(refused.stderr).toContain(`could not take the install lock ${lock}`);
+      expect(treeEntries(paths.data)).toEqual(before);
+    },
+  );
+
   it('refuses a newer version while upgrades are unavailable and leaves the installation unchanged', async () => {
     const { root, home } = workspace();
     const installedRelease = unpackedRelease(root, 3);

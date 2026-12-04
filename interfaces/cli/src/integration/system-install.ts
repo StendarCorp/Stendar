@@ -51,7 +51,7 @@ import {
   type UnlockSource,
 } from './execute.js';
 import { hostFactsOf, isWsl } from './host-platform.js';
-import { HeldProcessLock } from './process-lock.js';
+import { attemptProcessLock, HeldProcessLock } from './process-lock.js';
 import {
   entryKind,
   installedVersion,
@@ -67,12 +67,15 @@ import {
   removeInstalled,
   replaceWithLink,
   occupiedMessage,
+  unreleasedLockAdvice,
+  unusableLockMessage,
   warnOn,
   type DaemonOccupant,
   type DaemonScope,
   type KeptRefusal,
   type OccupantAdvice,
   type ReleaseLayout,
+  type UnusableLock,
 } from './release-install.js';
 import { releaseBetaNumber } from './release-stamp.js';
 import { readUnlockPassphrase } from './unlock-passphrase.js';
@@ -174,7 +177,10 @@ export const installationLayoutOf = (runtime: IntegrationRuntime): InstallationL
     profileRecord: readInstallationProfileRecord,
   });
 
+const sudoStendarCommand = 'sudo stendar command';
+
 type SystemRefusal = { readonly message: string } & (
+  | UnusableLock
   | {
       readonly reason:
         | 'not-root'
@@ -406,28 +412,46 @@ export const systemUnit = (input: {
   ].join('\n');
 };
 
+const systemLockHolder = 'sudo stendar command for the system service';
+
 const holdSystemLock = async (
   runtime: IntegrationRuntime,
   command: SystemCommand,
   layout: ReleaseLayout,
 ): Promise<HeldProcessLock | undefined> => {
-  try {
-    return await HeldProcessLock.acquire(layout.lock, {
+  const attempt = await attemptProcessLock((held) =>
+    HeldProcessLock.acquire(layout.lock, {
       label: 'stendar system service lock',
-      holder: 'a sudo stendar command for the system service',
-      held: () => new SystemInstallInProgress(),
-    });
-  } catch (cause) {
-    if (!(cause instanceof SystemInstallInProgress)) throw cause;
-    refuseSystem(runtime, command, {
-      reason: 'in-progress',
-      message: `Another sudo stendar command for the system service is running. Run sudo ${systemInvocation(command)} again when it finishes.`,
-    });
-    return undefined;
+      holder: systemLockHolder,
+      held,
+    }),
+  );
+  switch (attempt.kind) {
+    case 'held':
+      return attempt.lock;
+    case 'busy':
+      refuseSystem(runtime, command, {
+        reason: 'in-progress',
+        message: `Another sudo stendar command for the system service is running. Run sudo ${systemInvocation(command)} again when it finishes.`,
+      });
+      return undefined;
+    case 'unreadable':
+    case 'unavailable':
+      refuseSystem(runtime, command, {
+        reason: 'lock-unavailable',
+        path: layout.lock,
+        detail: attempt.detail,
+        message: unusableLockMessage({
+          label: 'system service lock',
+          lock: layout.lock,
+          detail: attempt.detail,
+          holder: sudoStendarCommand,
+          again: `sudo ${systemInvocation(command)}`,
+        }),
+      });
+      return undefined;
   }
 };
-
-class SystemInstallInProgress extends Error {}
 
 const releaseRefusal = (
   layout: ReleaseLayout,
@@ -1233,7 +1257,9 @@ const setupDaemonStopRefusal = (
 ): string | undefined =>
   unstoppedSetupDaemon(stop, stopOutcomeOf(result)) ??
   (result.kind === 'start-lock-release-failed'
-    ? `The daemon that setup started no longer runs, but setup could not release the daemon start lock ${composedDaemonStartLockPath(stop.stateDirectory)} (${result.error}), ${serviceNotTurnedOn}. Once this command has exited, ${setupAgain}.`
+    ? `The daemon that setup started no longer runs, but setup could not release the daemon start lock ${composedDaemonStartLockPath(stop.stateDirectory)} (${result.error}), ${serviceNotTurnedOn}. ${unreleasedLockAdvice(
+        { refuses: 'A daemon start', holder: sudoStendarCommand },
+      )} Then ${setupAgain}.`
     : undefined);
 
 type RunSetup = (runtime: IntegrationRuntime) => Effect.Effect<number, unknown>;
@@ -1252,18 +1278,16 @@ export const executeSystemSetup = (
     ) {
       return integrationExitCodes.rejection;
     }
+    const installFirst = 'Run sudo stendar install --system before sudo stendar setup --system.';
+    if (!existsSync(host.paths.programDirectory)) {
+      refuseSystem(runtime, 'setup', { reason: 'not-installed', message: installFirst });
+      return integrationExitCodes.rejection;
+    }
     const accounts = yield* localWork('Looking up the service accounts', () =>
       lookupAccounts(host),
     );
-    if (
-      accounts === undefined ||
-      accounts.serviceUid === 0 ||
-      !existsSync(host.paths.programDirectory)
-    ) {
-      refuseSystem(runtime, 'setup', {
-        reason: 'account-unusable',
-        message: 'Run sudo stendar install --system before sudo stendar setup --system.',
-      });
+    if (accounts === undefined || accounts.serviceUid === 0) {
+      refuseSystem(runtime, 'setup', { reason: 'account-unusable', message: installFirst });
       return integrationExitCodes.rejection;
     }
     return yield* Effect.acquireUseRelease(
@@ -1283,7 +1307,12 @@ const releasingSystemLock = (runtime: IntegrationRuntime, lock: HeldProcessLock)
     Effect.catch((cause) =>
       Effect.sync(() => {
         runtime.stderr.write(
-          `Stendar could not release the system service lock ${lock.path}${errnoSuffix(cause)}. The next sudo stendar command takes it over once this command has exited.\n`,
+          `Stendar could not release the system service lock ${lock.path}${errnoSuffix(cause)}. ${unreleasedLockAdvice(
+            {
+              refuses: 'A sudo stendar command for the system service',
+              holder: sudoStendarCommand,
+            },
+          )}\n`,
         );
       }),
     ),

@@ -37,7 +37,7 @@ sudo stendar setup --system
 
 Install creates the `stendar` account and the `stendar-clients` group, and enables nothing. Setup runs the setup ceremony at your terminal, then enables and starts `stendar.service`, so it starts at every boot.
 
-Setup holds the system service lock from before it checks the unlock key until the service starts. While setup runs, `sudo stendar install --system`, `sudo stendar uninstall --system`, `sudo stendar daemon start` and `sudo stendar daemon unlock` refuse with `in-progress`, and setup refuses the same way while one of them runs.
+Setup holds the system service lock from before it checks the unlock key until the service starts. While setup runs, `sudo stendar install --system`, `sudo stendar uninstall --system`, `sudo stendar daemon start` and `sudo stendar daemon unlock` refuse with `in-progress`, and setup refuses the same way while one of them runs. Each of them refuses with `lock-unavailable` when it cannot read the lock file `/opt/stendar/.install.lock`, for example because the file is damaged, and names that file.
 
 Before it enables the service, setup stops the daemon that ran the ceremony. When that daemon still runs 10 seconds after setup asks it to stop, or setup cannot tell whether it stopped, setup leaves the service off, names the process or file in the way, and says what to do before you run `sudo stendar setup --system` again.
 

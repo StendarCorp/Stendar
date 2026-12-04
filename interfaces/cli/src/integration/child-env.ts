@@ -83,6 +83,7 @@ export const composedDaemonStartLockNamesThisProcess = (stateDirectory: string):
 export const acquireComposedDaemonStartLock = async (
   stateDirectory: string,
   dependencies?: ProcessLockDependencies,
+  held: () => Error = () => new StartInProgress(),
 ): Promise<() => Promise<void>> => {
   await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
   return acquireProcessLock(
@@ -90,7 +91,7 @@ export const acquireComposedDaemonStartLock = async (
     {
       label: 'Composed daemon start lock',
       holder: 'daemon start',
-      held: () => new StartInProgress(),
+      held,
     },
     dependencies,
   );

@@ -21,7 +21,7 @@ import {
   StateFileShortWrite,
   type StateFileSystem,
 } from '@stendar/control/resources/state-file';
-import { HeldProcessLock, ProcessLockUnreadable } from './process-lock.js';
+import { attemptProcessLock, HeldProcessLock } from './process-lock.js';
 
 export const errorCode = (cause: unknown): string =>
   cause instanceof Error && 'code' in cause && typeof cause.code === 'string'
@@ -173,25 +173,16 @@ const removeOwnerOnlyFile = (
   }
 };
 
-class SetupInProgress extends Error {}
-
 export const setupLockPath = (file: AgentCredentialFile): string =>
   path.join(file.directory, `.${path.basename(file.path)}.lock`);
 
 const attemptSetupLock = (file: AgentCredentialFile) =>
-  HeldProcessLock.acquire(setupLockPath(file), {
-    label: 'stendar mcp lock',
-    holder: 'stendar mcp command',
-    held: () => new SetupInProgress(),
-  }).then(
-    (lock) => ({ kind: 'held' as const, lock }),
-    (cause: unknown) => {
-      if (cause instanceof SetupInProgress) return { kind: 'busy' as const };
-      if (cause instanceof ProcessLockUnreadable) {
-        return { kind: 'unreadable' as const, message: cause.message };
-      }
-      return { kind: 'failed' as const, cause };
-    },
+  attemptProcessLock((held) =>
+    HeldProcessLock.acquire(setupLockPath(file), {
+      label: 'stendar mcp lock',
+      holder: 'stendar mcp command',
+      held,
+    }),
   );
 
 export type CredentialStoreOpen =
@@ -257,9 +248,9 @@ const ownerOnlyStore = (
       const attempt = await attemptSetupLock(file);
       if (attempt.kind === 'busy') return { kind: 'busy' };
       if (attempt.kind === 'unreadable') {
-        return { kind: 'lock-unreadable', message: attempt.message };
+        return { kind: 'lock-unreadable', message: attempt.detail };
       }
-      if (attempt.kind === 'failed') return { kind: 'lock-failed', code: errorCode(attempt.cause) };
+      if (attempt.kind === 'unavailable') return { kind: 'lock-failed', code: attempt.detail };
       lock = attempt.lock;
       return { kind: 'ready', previous: previousFile(lock, file) };
     },

@@ -47,7 +47,6 @@ import {
   acquireComposedDaemonStartLock,
   buildComposedDaemonChildEnv,
   composedDaemonStartLockNamesThisProcess,
-  StartInProgress,
 } from './child-env.js';
 import {
   hostFactsOf,
@@ -57,7 +56,7 @@ import {
 } from './host-platform.js';
 import { installationPathsDetail } from './endpoints.js';
 import { isValidHumanId } from './enrolled-human.js';
-import { ProcessLockUnreadable } from './process-lock.js';
+import { attemptProcessLock, errnoCodeOf, lockFailureDetail } from './process-lock.js';
 import type { UnlockPassphraseRead } from './unlock-passphrase.js';
 
 const readyTimeoutMs = 90_000;
@@ -445,11 +444,6 @@ class CustodyRecordUnwritable extends Error {
   }
 }
 
-const errnoCodeOf = (cause: unknown): string | undefined =>
-  cause instanceof Error && 'code' in cause && typeof cause.code === 'string'
-    ? cause.code
-    : undefined;
-
 export const errnoSuffix = (cause: unknown): string => {
   const code = errnoCodeOf(cause);
   return code === undefined ? '' : ` (${code})`;
@@ -480,32 +474,33 @@ export interface StartLockReleaseFailed {
   readonly detail: string;
 }
 
-const failureCode = (cause: unknown): string =>
-  errnoCodeOf(cause) ??
-  (cause instanceof Error
-    ? `${cause.name}: ${cause.message}`
-    : typeof cause === 'string'
-      ? cause
-      : 'a value that is not an error');
-
-const untakenStartLock = (cause: unknown) => ({
-  kind: 'start-lock-unavailable' as const,
-  detail: `daemon start lock could not be taken (${failureCode(cause)})`,
+const untakenStartLock = (detail: string): StartLockUnavailable => ({
+  kind: 'start-lock-unavailable',
+  detail: `daemon start lock could not be taken (${detail})`,
 });
 
-export const attemptStartLock = (stateDirectory: string) =>
-  acquireComposedDaemonStartLock(stateDirectory).then(
-    (release) => ({ kind: 'held' as const, release }),
-    (cause: unknown) => {
-      if (cause instanceof StartInProgress) return { kind: 'busy' as const };
-      if (cause instanceof ProcessLockUnreadable) {
-        return { kind: 'start-lock-unavailable' as const, detail: cause.message };
-      }
-      return untakenStartLock(cause);
-    },
-  );
+export type StartLockAttempt =
+  | { readonly kind: 'held'; readonly release: () => Promise<void> }
+  | { readonly kind: 'busy' }
+  | StartLockUnavailable;
 
-type StartLock = Awaited<ReturnType<typeof attemptStartLock>>;
+export const attemptStartLock = async (stateDirectory: string): Promise<StartLockAttempt> => {
+  const attempt = await attemptProcessLock((held) =>
+    acquireComposedDaemonStartLock(stateDirectory, undefined, held),
+  );
+  switch (attempt.kind) {
+    case 'held':
+      return { kind: 'held', release: attempt.lock };
+    case 'busy':
+      return { kind: 'busy' };
+    case 'unreadable':
+      return { kind: 'start-lock-unavailable', detail: attempt.detail };
+    case 'unavailable':
+      return untakenStartLock(attempt.detail);
+  }
+};
+
+type StartLock = StartLockAttempt;
 
 type HoldStartLock = (stateDirectory: string) => Effect.Effect<StartLock, never, Scope.Scope>;
 
@@ -533,7 +528,7 @@ const releaseStartLock = (
     ? Effect.tryPromise({ try: lock.release, catch: (cause) => cause }).pipe(
         Effect.catch((cause) =>
           Effect.sync(() => {
-            const error = failureCode(cause);
+            const error = lockFailureDetail(cause);
             onReleaseFailed({
               detail: `daemon start lock could not be released (${error}); run \`stendar daemon status\` to see whether the daemon runs`,
               error,
@@ -556,7 +551,9 @@ const reportingStartLockRelease = <A, B>(
         Effect.tryPromise({
           try: () => takeStartLock(stateDirectory),
           catch: (cause) => cause,
-        }).pipe(Effect.catch((cause) => Effect.succeed(untakenStartLock(cause)))),
+        }).pipe(
+          Effect.catch((cause) => Effect.succeed(untakenStartLock(lockFailureDetail(cause)))),
+        ),
         (lock) =>
           releaseStartLock(stateDirectory, lock, (failure) => {
             releaseFailure = failure;
