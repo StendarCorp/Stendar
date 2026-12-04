@@ -4,9 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { Cause, Effect, Exit, Fiber } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
+import { matching } from '../../../tests/matchers.js';
 import { Secret } from '@stendar/control/resources';
 import {
-  drainTypedAhead,
   echoedAnswerAfterPrompt,
   inRawTerminalMode,
   rawTerminalAvailable,
@@ -15,13 +15,21 @@ import {
   readRawTerminalLine,
   wipedOnFailure,
   withProtectedTerminalPrompt,
+  type ProtectedTerminalMode,
   type ReadFileDescriptor,
   type SecretInputStream,
   type SecretRead,
   widenTerminalQuietWindow,
+  nothingReadBeforeThePrompt,
+  refusedWithNothingUnread,
+  typedAheadRuling,
 } from '../src/integration/secret-input.js';
 import {
+  cancelledAnswerText,
   cancelledSecretText,
+  inputEndedText,
+  mismatchedLoginPassphraseText,
+  nothingUnread,
   onceTheCommandReads,
   PipedInput,
   stillArrivingText,
@@ -31,6 +39,7 @@ import {
   TypedTerminal,
   UnreadInput,
   UnrestorableTerminal,
+  unreadAfterTheCommand,
   unshownAnswerText,
   written,
 } from './passphrase-terminal-harness.js';
@@ -41,6 +50,7 @@ import {
   StreamingTerminal,
 } from './streaming-terminal.js';
 import {
+  answerInOrder,
   harnessProcessId,
   harnessTestBound,
   inCookedMode,
@@ -88,7 +98,7 @@ const readAtTerminal = (stdin: SecretInputStream, stderr: Writable): Promise<Sec
         throw new Error('this read uses the terminal');
       },
       readLimit: 8192,
-      typedAhead: 'keep',
+      typedAhead: typedAheadRuling('keep'),
     }),
   );
 
@@ -153,7 +163,7 @@ describe('the protected terminal secret prompt', () => {
           throw new Error('this read uses the terminal');
         },
         readLimit: 16,
-        typedAhead: 'keep',
+        typedAhead: typedAheadRuling('keep'),
       }),
     );
 
@@ -175,6 +185,106 @@ describe('the protected terminal secret prompt', () => {
       expect(terminal.rawModes).toEqual([true, false]);
     },
   );
+});
+
+describe('a protected terminal secret read whose input ends before Enter', () => {
+  it.each([
+    ['without a prompt timeout', undefined],
+    ['with a prompt timeout', { milliseconds: 60_000, message: 'timed out' }],
+  ] as const)(
+    'refuses the passphrase typed so far and takes none of it as the secret, %s',
+    async (_wait, terminalWait) => {
+      const terminal = new TypedTerminal([]);
+      terminal.push(Buffer.from(typedSecret));
+      terminal.push(null);
+
+      const read = await Effect.runPromise(
+        readCommandSecret({
+          stdin: terminal,
+          stderr: written().stream,
+          stdinIsTTY: true,
+          secretFd: undefined,
+          login: true,
+          prompt: 'Login passphrase: ',
+          readFileDescriptor: () => {
+            throw new Error('this read uses the terminal');
+          },
+          readLimit: 8192,
+          typedAhead: typedAheadRuling('keep'),
+          ...(terminalWait === undefined ? {} : { terminalWait }),
+        }),
+      );
+
+      expect(read).toEqual({ kind: 'rejected', message: inputEndedText });
+    },
+  );
+});
+
+describe('a protected terminal secret read typed past its byte limit', () => {
+  it('refuses the passphrase as too long only after the Enter that ends it, so none of that typing is left for the shell', async () => {
+    const terminal = new TypedTerminal([]);
+    onceTheCommandReads(terminal, () => {
+      onceTheCommandReads(terminal, () => {
+        terminal.push(Buffer.from('tail\r'));
+      });
+      terminal.push(Buffer.from('p'.repeat(40)));
+    });
+
+    const read = await Effect.runPromise(
+      readCommandSecret({
+        stdin: terminal,
+        stderr: written().stream,
+        stdinIsTTY: true,
+        secretFd: undefined,
+        login: true,
+        prompt: 'Login passphrase: ',
+        readFileDescriptor: () => {
+          throw new Error('this read uses the terminal');
+        },
+        readLimit: 16,
+        typedAhead: typedAheadRuling('keep'),
+      }),
+    );
+
+    expect({ read, left: await unreadAfterTheCommand(terminal) }).toEqual({
+      read: { kind: 'rejected', message: 'invalid-secret: too-long' },
+      left: nothingUnread,
+    });
+  });
+
+  it('zeroes the chunk that took the passphrase past its byte limit before it waits for the Enter', async () => {
+    const terminal = new TypedTerminal([]);
+    const pastLimit = Buffer.from('p'.repeat(40));
+    let zeroedWhileWaiting: boolean | undefined;
+    onceTheCommandReads(terminal, () => {
+      onceTheCommandReads(terminal, () => {
+        zeroedWhileWaiting = pastLimit.every((byte) => byte === 0);
+        terminal.push(Buffer.from('tail\r'));
+      });
+      terminal.push(pastLimit);
+    });
+
+    const read = await Effect.runPromise(
+      readCommandSecret({
+        stdin: terminal,
+        stderr: written().stream,
+        stdinIsTTY: true,
+        secretFd: undefined,
+        login: true,
+        prompt: 'Login passphrase: ',
+        readFileDescriptor: () => {
+          throw new Error('this read uses the terminal');
+        },
+        readLimit: 16,
+        typedAhead: typedAheadRuling('keep'),
+      }),
+    );
+
+    expect({ read, zeroedWhileWaiting }).toEqual({
+      read: { kind: 'rejected', message: 'invalid-secret: too-long' },
+      zeroedWhileWaiting: true,
+    });
+  });
 });
 
 const typeAtEachPrompt = (input: {
@@ -246,23 +356,24 @@ const rawLine = (
   typedAhead: 'keep' | 'discard',
 ): Promise<string> =>
   Effect.runPromise(
-    readRawTerminalLine({
-      stream,
-      output,
+    readCommandSecret({
+      stdin: stream,
+      stderr: output,
+      stdinIsTTY: true,
+      secretFd: undefined,
+      login: false,
       prompt: 'Type it: ',
-      shownAs: { kind: 'hidden' },
-      limit: 64,
-      wait: undefined,
-      refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
-      typedAhead,
+      readFileDescriptor: () => Buffer.alloc(0),
+      readLimit: 63,
+      terminalRefusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
+      typedAhead: typedAheadRuling(typedAhead),
     }),
-  ).then((line) =>
-    Buffer.isBuffer(line)
-      ? line.toString('utf8')
-      : line.kind === 'rejected'
-        ? `rejected: ${line.message}`
-        : line.kind,
-  );
+  ).then((read) => {
+    if (read.kind === 'rejected') return `rejected: ${read.message}`;
+    const text = read.reveal((value) => value);
+    read.wipe();
+    return text;
+  });
 
 describe('a protected terminal line read that discards typed-ahead input', () => {
   it('discards a line an earlier read in the same command kept back, and reads only what is typed after its prompt', async () => {
@@ -387,7 +498,7 @@ describe('the protected terminal secret prompt when the terminal mode cannot be 
           throw new Error('this read uses the terminal');
         },
         readLimit: 8192,
-        typedAhead: 'keep',
+        typedAhead: typedAheadRuling('keep'),
       }),
     ).finally(tracking.stop);
 
@@ -411,7 +522,7 @@ describe('the protected terminal secret prompt when the terminal mode cannot be 
           throw new Error('this read uses the terminal');
         },
         readLimit: 8192,
-        typedAhead: 'keep',
+        typedAhead: typedAheadRuling('keep'),
       }),
     ).finally(tracking.stop);
 
@@ -430,9 +541,12 @@ describe('the protected terminal secret prompt when the terminal mode cannot be 
         stream: terminal,
         output: written().stream,
         prompt: 'Login passphrase: ',
-        refusal: { kind: 'rejected' } as const,
-        typedAhead: { kind: 'keep' },
-        read: Effect.succeed(completed),
+        refusal: refusedWithNothingUnread({
+          nothingUnread: nothingReadBeforeThePrompt(),
+          message: 'refused',
+        }),
+        typedAhead: typedAheadRuling('keep'),
+        read: () => Effect.succeed(completed),
         discard: (read) => {
           discarded.push(read);
         },
@@ -441,6 +555,36 @@ describe('the protected terminal secret prompt when the terminal mode cannot be 
 
     expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
     expect(discarded).toEqual([completed]);
+  });
+
+  it('dies when a read uses the token that settles the terminal after the prompt released it, and leaves input typed after the release for the shell', async () => {
+    const terminal = new TypedTerminal([]);
+    let kept: ProtectedTerminalMode | undefined;
+
+    await Effect.runPromise(
+      withProtectedTerminalPrompt({
+        stream: terminal,
+        output: written().stream,
+        prompt: 'Login passphrase: ',
+        refusal: refusedWithNothingUnread({
+          nothingUnread: nothingReadBeforeThePrompt(),
+          message: 'refused',
+        }),
+        typedAhead: typedAheadRuling('keep'),
+        read: (held) =>
+          Effect.sync(() => {
+            kept = held;
+            return { kind: 'secret' } as const;
+          }),
+        discard: () => undefined,
+      }),
+    );
+    terminal.push(Buffer.from('typed-after-the-prompt'));
+    if (kept === undefined) throw new Error('the read kept no token');
+    const exit = await Effect.runPromiseExit(kept.drained());
+
+    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+    expect(await unreadAfterTheCommand(terminal)).toBe('typed-after-the-prompt');
   });
 });
 
@@ -461,7 +605,7 @@ describe('a protected terminal secret read that is interrupted', () => {
             throw new Error('this read uses the terminal');
           },
           readLimit: 8192,
-          typedAhead: 'keep',
+          typedAhead: typedAheadRuling('keep'),
         }),
       );
       await new Promise((resolve) => {
@@ -498,7 +642,7 @@ describe('a protected terminal secret read that is interrupted', () => {
             },
             readLimit: 8192,
             ...(terminalWait === undefined ? {} : { terminalWait }),
-            typedAhead: 'keep',
+            typedAhead: typedAheadRuling('keep'),
           }),
         );
         await new Promise((resolve) => {
@@ -547,7 +691,7 @@ describe('a protected terminal secret read that is interrupted', () => {
             },
             readLimit: 8192,
             ...(terminalWait === undefined ? {} : { terminalWait }),
-            typedAhead: 'keep',
+            typedAhead: typedAheadRuling('keep'),
           }),
         );
         await new Promise((resolve) => {
@@ -635,9 +779,168 @@ const readPiped = (
         throw new Error('this read uses stdin');
       },
       readLimit: options.readLimit ?? 8192,
-      typedAhead: 'keep',
+      typedAhead: typedAheadRuling('keep'),
     }),
   );
+
+const mismatched = ['one-passphrase', 'another-passphrase'] as const;
+const typedWhileRefusing = 'left over';
+const afterTheAnswerLine = '\r\n';
+
+const mismatchedAtTerminal = (input: {
+  readonly caller: 'unlock' | 'login';
+  readonly prompts: readonly [string, string];
+  readonly typed: string;
+}): Promise<PtyRun> =>
+  runHarnessAtTerminal({
+    harness,
+    args: (reportPath) => [input.caller, reportPath, '0'],
+    boundMilliseconds: promptBoundMilliseconds,
+    leftoverAfterExit: true,
+    widensQuietWindow: true,
+    onTranscript: answerInOrder([
+      { after: input.prompts[0], type: `${mismatched[0]}\r` },
+      { after: input.prompts[1], type: `${mismatched[1]}\r` },
+      { after: afterTheAnswerLine, type: input.typed },
+    ]),
+  });
+
+const mismatchRows = [
+  {
+    caller: 'login',
+    prompts: ['Login passphrase: ', 'Confirm login passphrase: '],
+    refusal: mismatchedLoginPassphraseText,
+  },
+  {
+    caller: 'unlock',
+    prompts: ['Unlock passphrase: ', 'Confirm unlock passphrase: '],
+    refusal: 'The unlock passphrase entries did not match.',
+  },
+] as const satisfies readonly {
+  readonly caller: 'unlock' | 'login';
+  readonly prompts: readonly [string, string];
+  readonly refusal: string;
+}[];
+
+describe('two passphrase entries that do not match on a real terminal', () => {
+  it.for(mismatchRows)(
+    'takes the typing that arrives while the $caller prompt refuses the entries, so none of it reaches the shell or the screen',
+    { timeout: testBoundMilliseconds },
+    async (row, context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await mismatchedAtTerminal({ ...row, typed: typedWhileRefusing });
+
+      expect(run.report, run.transcript).toEqual({ kind: 'rejected', message: row.refusal });
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+      expect(run.transcript).not.toContain(typedWhileRefusing);
+      expect(run.code, run.transcript).toBe(0);
+    },
+  );
+
+  it.for(mismatchRows)(
+    'says the answer was cancelled when Ctrl-C arrives while the $caller prompt refuses the entries, and exits by itself',
+    { timeout: testBoundMilliseconds },
+    async (row, context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await mismatchedAtTerminal({ ...row, typed: '\u0003' });
+
+      expect(run.report, run.transcript).toEqual({
+        kind: 'rejected',
+        message: cancelledAnswerText,
+      });
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+      expect(run.code, run.transcript).toBe(0);
+    },
+  );
+});
+
+const waitedPrompt = 'Waited passphrase: ';
+const waitedMilliseconds = 400;
+const typedAfterTheWait = 'se-battery\r';
+const typedAcrossTheExpiry = 'correct-horse-battery\r';
+const keyGapMilliseconds = 120;
+
+describe('a protected terminal secret prompt whose wait runs out on a real terminal', () => {
+  it(
+    'refuses with the wait message and leaves the keys typed across the expiry for neither the shell nor the screen',
+    { timeout: testBoundMilliseconds },
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+      let typedFirstHalf = false;
+
+      const run = await runHarnessAtTerminal({
+        harness,
+        args: (reportPath) => ['waited', reportPath, '0'],
+        boundMilliseconds: promptBoundMilliseconds,
+        leftoverAfterExit: true,
+        widensQuietWindow: true,
+        onTranscript: (transcript, type) => {
+          if (typedFirstHalf || !transcript.includes(waitedPrompt)) return;
+          typedFirstHalf = true;
+          type('correct-hor');
+          setTimeout(() => type(typedAfterTheWait), waitedMilliseconds + 100);
+        },
+      });
+
+      expect(run.report, run.transcript).toEqual({
+        kind: 'rejected',
+        message: 'The waited prompt received no input in time.',
+      });
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+      expect(run.transcript).not.toContain('battery');
+      expect(run.code, run.transcript).toBe(0);
+    },
+  );
+
+  it(
+    'leaves nothing for the shell when the keys keep arriving one every 120 ms across the expiry at the production quiet window',
+    { timeout: testBoundMilliseconds },
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+      let startedTyping = false;
+
+      const run = await runHarnessAtTerminal({
+        harness,
+        args: (reportPath) => ['waited', reportPath, '0'],
+        boundMilliseconds: promptBoundMilliseconds,
+        leftoverAfterExit: true,
+        onTranscript: (transcript, type) => {
+          if (startedTyping || !transcript.includes(waitedPrompt)) return;
+          startedTyping = true;
+          [...typedAcrossTheExpiry].forEach((key, index) => {
+            setTimeout(() => type(key), index * keyGapMilliseconds);
+          });
+        },
+      });
+
+      expect(run.report, run.transcript).toEqual({
+        kind: 'rejected',
+        message: 'The waited prompt received no input in time.',
+      });
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+      expect(run.transcript).not.toContain('battery');
+      expect(run.code, run.transcript).toBe(0);
+    },
+  );
+});
 
 describe('the protected terminal secret prompt on a real terminal when the command is signalled', () => {
   it.for(
@@ -774,7 +1077,7 @@ const fromDescriptor = (readFileDescriptor: ReadFileDescriptor) =>
       login: true,
       readFileDescriptor,
       readLimit: 16,
-      typedAhead: 'keep',
+      typedAhead: typedAheadRuling('keep'),
     }),
   );
 
@@ -846,7 +1149,7 @@ describe('the bounds of a command secret', () => {
           throw new Error('this read uses the terminal');
         },
         readLimit: 16,
-        typedAhead: 'keep',
+        typedAhead: typedAheadRuling('keep'),
       }),
     );
 
@@ -903,7 +1206,7 @@ describe('the protected terminal secret prompt leaves no copy of the typed secre
   it.each([
     ['ends the line', `${typedSecret}\r`, 'secret'],
     ['cancels it with Ctrl-C', `${typedSecret}\u0003`, 'rejected'],
-    ['types past the read limit', typedSecret.repeat(600), 'rejected'],
+    ['types past the read limit and then Enter', `${typedSecret.repeat(600)}\r`, 'rejected'],
   ] as const)('when the person %s', async (_typing, typed, kind) => {
     const terminal = new TypedTerminal([]);
     const chunk = Buffer.from(typed);
@@ -936,7 +1239,7 @@ describe('the protected terminal secret prompt leaves no copy of the typed secre
       (terminal: TypedTerminal) => {
         terminal.push(null);
       },
-      'secret',
+      'rejected',
     ],
     [
       'fails',
@@ -991,7 +1294,7 @@ describe('the protected terminal secret prompt leaves no copy of the typed secre
             throw new Error('this read uses the terminal');
           },
           readLimit: 8192,
-          typedAhead: 'keep',
+          typedAhead: typedAheadRuling('keep'),
         }),
       );
       await vi.waitFor(() => {
@@ -1102,8 +1405,8 @@ describe('an echoed answer read after its prompt', () => {
     const tracking = trackSecretBuffers(typedSecret);
     let answer: unknown;
     try {
-      const first = await readProtectedLine(terminal, 64);
-      expect(Buffer.isBuffer(first) && first.toString('utf8')).toBe('first');
+      const first = await readProtectedLine(terminal, 64, new AbortController().signal);
+      expect(first.kind === 'line' && first.bytes.toString('utf8')).toBe('first');
       const prompted = written((chunk) => {
         if (chunk === 'Type yes: ') {
           onceTheCommandReads(terminal, () => {
@@ -1132,18 +1435,26 @@ describe('an echoed answer read after its prompt', () => {
   });
 });
 
+const drainedInRawMode = (terminal: SecretInputStream) =>
+  inRawTerminalMode(
+    terminal,
+    () => Effect.die(new Error('the terminal did not switch to raw mode')),
+    (held) => held.drained(),
+  );
+
 const inRaw = async (terminal: SecretInputStream) => {
   let used = 0;
   let rawWhileUsed = false;
   const result = await Effect.runPromise(
     inRawTerminalMode(
       terminal,
-      'unavailable',
-      Effect.sync(() => {
-        used += 1;
-        rawWhileUsed = terminal.isRaw === true;
-        return 'used';
-      }),
+      () => Effect.succeed('unavailable'),
+      () =>
+        Effect.sync(() => {
+          used += 1;
+          rawWhileUsed = terminal.isRaw === true;
+          return 'used';
+        }),
     ),
   );
   return { result, used, rawWhileUsed };
@@ -1226,7 +1537,7 @@ describe('the protected terminal secret prompt with a prompt timeout', () => {
           throw new Error('this read uses the terminal');
         },
         readLimit: 8192,
-        typedAhead: 'keep',
+        typedAhead: typedAheadRuling('keep'),
         terminalWait: { milliseconds, message: 'timed out' },
       }),
     );
@@ -1236,9 +1547,97 @@ describe('the protected terminal secret prompt with a prompt timeout', () => {
     const terminal = new TypedTerminal([]);
 
     const read = waitedRead(terminal, 1000);
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(1000 + terminalQuietMilliseconds * 2);
 
     expect(await read).toEqual({ kind: 'rejected', message: 'timed out' });
+  });
+
+  it('refuses with its timeout message and leaves no keystroke for the shell when the wait runs out while a passphrase is being typed', async () => {
+    fakeStreamingTimers();
+    const terminal = new TypedTerminal([]);
+
+    const read = waitedRead(terminal, 1000);
+    await vi.advanceTimersByTimeAsync(990);
+    terminal.push(Buffer.from('correct-hor'));
+    await vi.advanceTimersByTimeAsync(20);
+    terminal.push(Buffer.from('se-batt'));
+    await vi.advanceTimersByTimeAsync(10);
+    terminal.push(Buffer.from('ery\r'));
+    await vi.advanceTimersByTimeAsync(terminalQuietMilliseconds * 2);
+
+    expect({ read: await read, left: await unreadAfterTheCommand(terminal) }).toEqual({
+      read: { kind: 'rejected', message: 'timed out' },
+      left: nothingUnread,
+    });
+  });
+
+  it('keeps reading for one second of quiet after the wait runs out when a key was typed before it, then refuses with its timeout message and leaves nothing for the shell', async () => {
+    fakeStreamingTimers();
+    const terminal = new TypedTerminal([]);
+    let settled = false;
+
+    const read = waitedRead(terminal, 1000);
+    void read.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    terminal.push(Buffer.from('correct-hor'));
+    await vi.advanceTimersByTimeAsync(1400);
+    const settledBeforeThePause = settled;
+    await vi.advanceTimersByTimeAsync(100 + terminalQuietMilliseconds * 2);
+
+    expect({
+      settledBeforeThePause,
+      read: await read,
+      left: await unreadAfterTheCommand(terminal),
+      timers: vi.getTimerCount(),
+    }).toEqual({
+      settledBeforeThePause: false,
+      read: { kind: 'rejected', message: 'timed out' },
+      left: nothingUnread,
+      timers: 0,
+    });
+  });
+
+  it('cancels with the cancelled message, not its timeout message, on Ctrl-C typed after the wait ran out', async () => {
+    fakeStreamingTimers();
+    const terminal = new TypedTerminal([]);
+
+    const read = waitedRead(terminal, 1000);
+    await vi.advanceTimersByTimeAsync(990);
+    terminal.push(Buffer.from('correct-hor'));
+    await vi.advanceTimersByTimeAsync(200);
+    terminal.push(Buffer.from('\u0003'));
+    await vi.advanceTimersByTimeAsync(terminalQuietMilliseconds * 2);
+
+    expect(await read).toEqual({ kind: 'rejected', message: cancelledSecretText });
+  });
+
+  it('stops reading 30 seconds after the wait ran out while keys never pause for a second, and refuses with its timeout message', async () => {
+    fakeStreamingTimers();
+    const terminal = new TypedTerminal([]);
+    let settled = false;
+
+    const read = waitedRead(terminal, 1000);
+    void read.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(990);
+    let elapsed = 990;
+    while (elapsed < 1000 + 30_000 + 1000) {
+      if (settled) break;
+      terminal.push(Buffer.from('k'));
+      await vi.advanceTimersByTimeAsync(500);
+      elapsed += 500;
+    }
+
+    expect({
+      endedAfterTheCap: elapsed > 1000 + 30_000 && elapsed <= 1000 + 30_000 + 1000,
+      read: await read,
+    }).toEqual({
+      endedAfterTheCap: true,
+      read: { kind: 'rejected', message: 'timed out' },
+    });
   });
 
   it('takes the line typed in time and leaves no timer running', async () => {
@@ -1294,12 +1693,12 @@ describe('a protected terminal line read that discards typed-ahead input, after 
     terminal.push(Buffer.from('first\rkept\r'));
     const first = await rawLine(terminal, written().stream, 'keep');
 
-    const drained = await Effect.runPromise(drainTypedAhead(terminal));
+    const drained = await Effect.runPromise(drainedInRawMode(terminal));
     terminal.push(Buffer.from('typed-after\r'));
 
     expect({ first, drained, next: await rawLine(terminal, written().stream, 'keep') }).toEqual({
       first: 'first',
-      drained: { kind: 'settled', typedAheadShown: false },
+      drained: matching.objectContaining({ kind: 'settled', typedAheadShown: false }),
       next: 'typed-after',
     });
   });
@@ -1332,11 +1731,11 @@ describe('draining typed-ahead input from a terminal', () => {
     const terminal = new TypedTerminal([]);
     terminal.push(Buffer.from('typed-ahead'));
 
-    const draining = Effect.runPromise(drainTypedAhead(terminal));
+    const draining = Effect.runPromise(drainedInRawMode(terminal));
     await vi.advanceTimersByTimeAsync(terminalQuietMilliseconds * 2);
 
     expect({ drained: await draining, state: await settledState(terminal) }).toEqual({
-      drained: { kind: 'settled', typedAheadShown: true },
+      drained: matching.objectContaining({ kind: 'settled', typedAheadShown: true }),
       state: quietState,
     });
   });
@@ -1346,12 +1745,12 @@ describe('draining typed-ahead input from a terminal', () => {
     const terminal = new TypedTerminal([]);
     terminal.push(Buffer.from('typed-ahead'));
 
-    const draining = Effect.runPromise(drainTypedAhead(terminal));
+    const draining = Effect.runPromise(drainedInRawMode(terminal));
     terminal.push(null);
     const drained = await draining;
 
     expect({ drained, state: await settledState(terminal) }).toEqual({
-      drained: { kind: 'settled', typedAheadShown: true },
+      drained: matching.objectContaining({ kind: 'settled', typedAheadShown: true }),
       state: quietState,
     });
   });
@@ -1361,10 +1760,12 @@ describe('draining typed-ahead input from a terminal', () => {
     const terminal = new TypedTerminal([]);
     terminal.push(Buffer.from('typed-ahead'));
 
-    const draining = Effect.runPromise(drainTypedAhead(terminal));
+    const draining = Effect.runPromise(drainedInRawMode(terminal));
     terminal.destroy(new Error('EIO'));
 
-    expect(await draining).toEqual({ kind: 'settled', typedAheadShown: true });
+    expect(await draining).toEqual(
+      matching.objectContaining({ kind: 'settled', typedAheadShown: true }),
+    );
   });
 
   it('reports the drain interrupted when Ctrl-C was typed ahead', async () => {
@@ -1372,10 +1773,10 @@ describe('draining typed-ahead input from a terminal', () => {
     const terminal = new TypedTerminal([]);
     terminal.push(Buffer.from('typed\u0003'));
 
-    const draining = Effect.runPromise(drainTypedAhead(terminal));
+    const draining = Effect.runPromise(drainedInRawMode(terminal));
     await vi.advanceTimersByTimeAsync(terminalQuietMilliseconds * 2);
 
-    expect(await draining).toEqual({ kind: 'interrupted' });
+    expect((await draining).kind).toBe('interrupted');
   });
 });
 
@@ -1388,17 +1789,21 @@ describe('an echoed protected terminal line that did not show every character', 
     let read: unknown;
     let holding: number;
     try {
-      terminal.push(typed);
+      const prompted = written((chunk) => {
+        if (chunk !== 'Answer: ') return;
+        onceTheCommandReads(terminal, () => {
+          terminal.push(typed);
+        });
+      });
       read = await Effect.runPromise(
         readRawTerminalLine({
           stream: terminal,
-          output: written().stream,
+          output: prompted.stream,
           prompt: 'Answer: ',
           shownAs: { kind: 'echoed', limit: 64, laidOutWidth: 200, currentWidth: () => 200 },
           limit: 64,
           wait: undefined,
           refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
-          typedAhead: 'keep',
         }),
       );
       holding = tracking.holding();

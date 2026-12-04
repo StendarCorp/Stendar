@@ -896,6 +896,10 @@ describe('integration: CLI test refusal texts through root lint', () => {
       'the forbidden-secret message through the integration index',
       "import { forbiddenSecretMessage } from '../src/integration/index.js';\nexport const text = forbiddenSecretMessage;",
     ],
+    [
+      'the cancelled-answer message',
+      "import { cancelledAnswerMessage } from '../src/integration/secret-input.js';\nexport const text = cancelledAnswerMessage;",
+    ],
   ])('rejects a CLI test that takes its expected refusal from %s', (_label, source) => {
     const result = lintWorkspaceFixture({
       parent: 'interfaces/cli/tests',

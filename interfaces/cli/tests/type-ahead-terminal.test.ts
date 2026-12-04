@@ -6,24 +6,33 @@ import { describe, expect, it, vi } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import {
   loginPassphrasePrompt,
+  markerConfirmationPhrase,
   markerConfirmationPrompt,
   markerNotice,
 } from '../src/integration/login-passphrase.js';
 import { noLimitPhrasePrompt } from '../src/integration/no-limit-confirmation.js';
-import { loginRefusalTexts, stillArrivingText } from './passphrase-terminal-harness.js';
+import {
+  loginRefusalTexts,
+  stillArrivingText,
+  unshownAnswerText,
+} from './passphrase-terminal-harness.js';
 import {
   answerInOrder,
   harnessTestBound,
   processWaitingOrGone,
   pythonTerminalWaitsForInput,
   realTerminalReason,
+  harnessTerminal,
+  resizeTerminal,
   runHarnessAtTerminal,
   scriptAvailable,
   streamedInputArgument,
   streamingStartsMarker,
   streamCadenceEnds,
+  typedInTwoBursts,
   typingOnceWaiting,
   type PtyRun,
+  type TypeAtTerminal,
 } from './pty-driver.js';
 import { matching } from '../../../tests/matchers.js';
 
@@ -52,6 +61,25 @@ const answerAtTerminal = (input: {
     ...(input.env === undefined ? {} : { env: input.env }),
     onTranscript: answerInOrder([{ after: input.shownPrompt, type: input.afterPrompt }]),
   });
+
+const passphraseTypedNext = 'the-passphrase-typed-after-the-confirmation';
+const burstAfterEnterMilliseconds = 50;
+
+const overlongConfirmationThenPassphrase = (): ((
+  transcript: string,
+  type: TypeAtTerminal,
+) => void) => {
+  let typed = false;
+  return (transcript, type) => {
+    if (typed || !transcript.includes(markerConfirmationPrompt)) return;
+    typed = true;
+    typedInTwoBursts(type, {
+      first: `${markerConfirmationPhrase}x\r`,
+      second: `${passphraseTypedNext}\r`,
+      pauseMilliseconds: burstAfterEnterMilliseconds,
+    });
+  };
+};
 
 describe('a typed confirmation on a real terminal counts only when typed after its prompt', () => {
   it(
@@ -214,6 +242,80 @@ describe('a typed confirmation on a real terminal counts only when typed after i
 
       expect(run.code, run.transcript).toBe(0);
       expect(run.report).toEqual({ kind: 'cleared' });
+    },
+    testBoundMilliseconds,
+  );
+
+  it(
+    'takes the passphrase typed after a marker confirmation it could not show in full, so none of that passphrase reaches the shell or the screen',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await runHarnessAtTerminal({
+        harness,
+        args: (reportPath) => ['marker', reportPath],
+        boundMilliseconds: runBoundMilliseconds,
+        leftoverAfterExit: true,
+        widensQuietWindow: true,
+        onTranscript: overlongConfirmationThenPassphrase(),
+      });
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report).toEqual({ kind: 'rejected', message: unshownAnswerText });
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+      expect(run.transcript).not.toContain(passphraseTypedNext);
+    },
+    testBoundMilliseconds,
+  );
+});
+
+const typedAfterTheShrunkConfirmation = 'typed-after-the-confirmation-was-refused';
+
+const confirmationAfterShrinking = (): ((transcript: string, type: TypeAtTerminal) => void) => {
+  let typed = false;
+  return (transcript, type) => {
+    const terminal = harnessTerminal(transcript);
+    if (typed || terminal === undefined || !transcript.includes(markerConfirmationPrompt)) return;
+    typed = true;
+    resizeTerminal(terminal, { rows: 1, columns: 40 });
+    typedInTwoBursts(type, {
+      first: `${markerConfirmationPhrase}\r`,
+      second: `${typedAfterTheShrunkConfirmation}\r`,
+      pauseMilliseconds: burstAfterEnterMilliseconds,
+    });
+  };
+};
+
+describe('the AI-agent marker confirmation on a terminal shrunk while it waits', () => {
+  it(
+    'refuses a confirmation typed after the terminal became too small and takes the typing that follows, so none of it reaches the shell',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+
+      const run = await runHarnessAtTerminal({
+        harness,
+        args: (reportPath) => ['marker', reportPath],
+        boundMilliseconds: runBoundMilliseconds,
+        leftoverAfterExit: true,
+        widensQuietWindow: true,
+        onTranscript: confirmationAfterShrinking(),
+      });
+
+      expect(run.code, run.transcript).toBe(0);
+      expect(run.report).toEqual({
+        kind: 'rejected',
+        message:
+          'The terminal is too small to show the confirmation prompt with its answer. Make the terminal larger and run the command again.',
+      });
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
     },
     testBoundMilliseconds,
   );
