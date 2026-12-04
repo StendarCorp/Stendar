@@ -830,6 +830,7 @@ describe('integration: web push encryption through root lint', () => {
         'push.ts': `import { encryptWebPush } from ${webPushModule};\nexport const encrypt = encryptWebPush;`,
       },
     });
+    expect(result.status, result.output).toBe(0);
     expect(result.output).not.toContain('no-restricted-imports');
   });
 });
@@ -863,6 +864,7 @@ describe('integration: CLI test listeners through root lint', () => {
         'listener.test.ts': `import type { ClientProtocolListenerOptions } from ${listenerModule};\nexport type Options = ClientProtocolListenerOptions;`,
       },
     });
+    expect(result.status, result.output).toBe(0);
     expect(result.output).not.toContain('no-restricted-imports');
   });
 });
@@ -880,6 +882,14 @@ describe('integration: CLI test refusal texts through root lint', () => {
     [
       'the still-arriving message',
       "import { stillArrivingMessage } from '../src/integration/secret-input.js';\nexport const text = stillArrivingMessage;",
+    ],
+    [
+      'the login refusal table',
+      "import { loginPassphraseRefusals } from '../src/integration/login-passphrase.js';\nexport const text = loginPassphraseRefusals.terminalRequired;",
+    ],
+    [
+      'the still-arriving message from a test two folders down',
+      "import { stillArrivingMessage } from '../../src/integration/secret-input.js';\nexport const text = stillArrivingMessage;",
     ],
     [
       'the forbidden-secret message through the integration index',
@@ -902,6 +912,7 @@ describe('integration: CLI test refusal texts through root lint', () => {
           "import type { ConsentOutcome } from '../src/integration/consent-prompt.js';\nexport type Outcome = ConsentOutcome;",
       },
     });
+    expect(result.status, result.output).toBe(0);
     expect(result.output).not.toContain('no-restricted-imports');
   });
 });

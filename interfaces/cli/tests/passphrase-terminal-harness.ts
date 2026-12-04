@@ -268,3 +268,15 @@ export const stillArrivingText =
 
 export const forbiddenSecretText =
   'Pass the secret on stdin or with --secret-fd. Flags and environment variables are not accepted.';
+
+export const loginRefusalTexts = {
+  terminalRequired:
+    'terminal-required: Run this command yourself in a terminal you opened. Never give the login passphrase, the unlock passphrase, or a key to an agent.',
+  confirmationUnavailable:
+    'confirmation-required: An AI agent may have started this command, and no terminal can confirm it. Run this command yourself in a terminal you opened.',
+  confirmationMismatch:
+    'confirmation-mismatch: The confirmation did not match. Run this command yourself in a terminal you opened.',
+  terminalTimeout: 'terminal-timeout: The terminal prompt received no input within 120 seconds.',
+  terminalUnreadable:
+    'terminal-unreadable: The terminal could not be read. Run this command yourself in a terminal you opened.',
+} as const;

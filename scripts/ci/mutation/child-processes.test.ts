@@ -67,7 +67,7 @@ afterAll(() => {
 });
 `;
 
-const runFixture = (): unknown => {
+const runFixture = (setupFiles: readonly string[]) => {
   const directory = mkdtempSync(join(tmpdir(), 'stendar-mutation-setup-'));
   onTestFinished(() => {
     rmSync(directory, { recursive: true, force: true });
@@ -78,22 +78,38 @@ const runFixture = (): unknown => {
   writeFileSync(join(directory, 'fixture.test.ts'), fixtureTests(resultPath));
   writeFileSync(
     join(directory, 'vitest.config.mjs'),
-    `export default { test: { include: ['fixture.test.ts'], setupFiles: ['./stryker-stand-in.ts', ${JSON.stringify(setupFile)}] } };`,
+    `export default { test: { include: ['fixture.test.ts'], provide: { mode: 'dry-run' }, setupFiles: ${JSON.stringify(setupFiles)} } };`,
   );
-  spawnSync(
+  const run = spawnSync(
     process.execPath,
     [join(repositoryRoot, 'node_modules/vitest/vitest.mjs'), 'run', '--root', directory],
     { cwd: directory, env: { PATH: process.env.PATH }, encoding: 'utf8' },
   );
-  return JSON.parse(readFileSync(resultPath, 'utf8'));
+  return {
+    status: run.status,
+    output: `${run.stdout}${run.stderr}`,
+    result: (): unknown => JSON.parse(readFileSync(resultPath, 'utf8')),
+  };
 };
 
 describe('the mutation run setup for tests that start child processes', () => {
   it('credits a test with its child coverage and lets the next test start even when that test cleanup fails', () => {
-    expect(runFixture()).toEqual({
+    const run = runFixture(['./stryker-stand-in.ts', setupFile]);
+
+    expect(run.status, run.output).toBe(1);
+    expect(run.output).toContain('cleanup failed');
+    expect(run.result()).toEqual({
       perTest: { 'starts a child': { 5: 1 } },
       laterTestRan: true,
       preloadLeftSet: false,
     });
+  }, 60_000);
+
+  it('stops a dry run whose tests Stryker has not named, so no child coverage is dropped unseen', () => {
+    const run = runFixture([setupFile]);
+
+    expect(run.status, run.output).toBe(1);
+    expect(run.output).toContain('must load after the Stryker setup');
+    expect(run.result()).toEqual({ perTest: {}, laterTestRan: false, preloadLeftSet: false });
   }, 60_000);
 });

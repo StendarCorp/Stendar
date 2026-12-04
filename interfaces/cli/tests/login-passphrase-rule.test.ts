@@ -8,7 +8,6 @@ import {
   confirmLoginPassphrasePrompt,
   controllingTerminalFor,
   loginPassphrasePrompt,
-  loginPassphraseRefusals,
   markerConfirmationPhrase,
   markerConfirmationPrompt,
   markerNotice,
@@ -19,9 +18,10 @@ import {
 } from '../src/integration/login-passphrase.js';
 import {
   cancelledAnswerText,
+  loginRefusalTexts,
   outputNotTerminalText,
-  promptedTerminal,
   PromptedTerminal,
+  promptedTerminal,
   promptedTerminalTypingAhead,
   separateTerminal,
   StuckTerminal,
@@ -85,14 +85,14 @@ describe('the login passphrase terminal rule', () => {
   it('refuses a piped login passphrase without the automation flag and leaves stdin unread', async () => {
     const stdin = new UnreadInput();
     const result = await read({ source: source({ stdin }).value, automation: false });
-    expect(result).toEqual({ kind: 'rejected', message: loginPassphraseRefusals.terminalRequired });
+    expect(result).toEqual({ kind: 'rejected', message: loginRefusalTexts.terminalRequired });
     expect(stdin.reads).toBe(0);
   });
 
   it('refuses a login passphrase descriptor without the automation flag and leaves it unread', async () => {
     const input = source();
     const result = await read({ source: input.value, automation: false, secretFd: 3 });
-    expect(result).toEqual({ kind: 'rejected', message: loginPassphraseRefusals.terminalRequired });
+    expect(result).toEqual({ kind: 'rejected', message: loginRefusalTexts.terminalRequired });
     expect(input.descriptorReads).toEqual([]);
   });
 
@@ -109,7 +109,7 @@ describe('the login passphrase terminal rule', () => {
   });
 
   it('never names the automation flag in a refusal', () => {
-    for (const message of Object.values(loginPassphraseRefusals)) {
+    for (const message of Object.values(loginRefusalTexts)) {
       expect(message).not.toContain(automationFlag);
       expect(message).not.toContain('automation');
     }
@@ -125,7 +125,7 @@ describe('the login passphrase terminal rule', () => {
       });
       expect(result).toEqual({
         kind: 'rejected',
-        message: loginPassphraseRefusals.confirmationUnavailable,
+        message: loginRefusalTexts.confirmationUnavailable,
       });
       expect(stdin.reads).toBe(0);
     },
@@ -144,7 +144,7 @@ describe('the login passphrase terminal rule', () => {
       source: source({ stdin, stdinIsTTY: true }).value,
       automation: false,
     });
-    expect(result).toEqual({ kind: 'rejected', message: loginPassphraseRefusals.terminalRequired });
+    expect(result).toEqual({ kind: 'rejected', message: loginRefusalTexts.terminalRequired });
     expect(stdin.reads).toBe(0);
   });
 
@@ -152,7 +152,7 @@ describe('the login passphrase terminal rule', () => {
     const stdin = new StuckTerminal();
     const input = source({ stdin, stdinIsTTY: true });
     const result = await read({ source: input.value, automation: false });
-    expect(result).toEqual({ kind: 'rejected', message: loginPassphraseRefusals.terminalRequired });
+    expect(result).toEqual({ kind: 'rejected', message: loginRefusalTexts.terminalRequired });
     expect(input.stderr()).toBe('');
     expect(stdin.reads).toBe(0);
   });
@@ -165,9 +165,9 @@ describe('the login passphrase terminal rule', () => {
     });
     expect(result).toEqual({
       kind: 'rejected',
-      message: loginPassphraseRefusals.terminalUnreadable,
+      message: loginRefusalTexts.terminalUnreadable,
     });
-    expect(loginPassphraseRefusals.terminalUnreadable).not.toContain('--secret-fd');
+    expect(loginRefusalTexts.terminalUnreadable).not.toContain('--secret-fd');
   });
 
   it('treats a marker with an empty value as unset', async () => {
@@ -254,7 +254,7 @@ describe('the login passphrase terminal rule', () => {
       });
       expect(result).toEqual({
         kind: 'rejected',
-        message: loginPassphraseRefusals.confirmationUnavailable,
+        message: loginRefusalTexts.confirmationUnavailable,
       });
       expect(output.text()).toBe('');
       expect(confirming.reads).toBe(0);
@@ -273,7 +273,7 @@ describe('the login passphrase terminal rule', () => {
     });
     expect(result).toEqual({
       kind: 'rejected',
-      message: loginPassphraseRefusals.confirmationMismatch,
+      message: loginRefusalTexts.confirmationMismatch,
     });
     expect(confirming.output.text()).toBe(`\r\u001b[K${markerConfirmationPrompt}no\n`);
     expect(stdin.reads).toBe(0);
@@ -340,7 +340,7 @@ describe('the login passphrase terminal rule', () => {
     });
     expect(result).toEqual({
       kind: 'rejected',
-      message: loginPassphraseRefusals.confirmationMismatch,
+      message: loginRefusalTexts.confirmationMismatch,
     });
     expect(stdin.reads).toBe(0);
     expect(confirming.released()).toBe(1);
@@ -473,7 +473,7 @@ describe('the login passphrase terminal rule', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(await pending).toEqual({
       kind: 'rejected',
-      message: loginPassphraseRefusals.terminalTimeout,
+      message: loginRefusalTexts.terminalTimeout,
     });
     expect(terminal.isRaw).toBe(false);
   });
@@ -492,7 +492,7 @@ describe('the login passphrase terminal rule', () => {
     await vi.advanceTimersByTimeAsync(terminalPromptWaitMilliseconds);
     expect(await pending).toEqual({
       kind: 'rejected',
-      message: loginPassphraseRefusals.terminalTimeout,
+      message: loginRefusalTexts.terminalTimeout,
     });
     expect(pauses).toBe(1);
   });
@@ -514,7 +514,7 @@ describe('the login passphrase terminal rule', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(await pending).toEqual({
       kind: 'rejected',
-      message: loginPassphraseRefusals.terminalTimeout,
+      message: loginRefusalTexts.terminalTimeout,
     });
     expect(stdin.reads).toBe(0);
     expect(confirming.released()).toBe(1);
@@ -532,7 +532,7 @@ describe('the login passphrase terminal rule on native Windows', () => {
   it('refuses a command without a console instead of waiting on its input', async () => {
     const stdin = new UnreadInput();
     const result = await read({ source: windows({ stdin }), automation: false });
-    expect(result).toEqual({ kind: 'rejected', message: loginPassphraseRefusals.terminalRequired });
+    expect(result).toEqual({ kind: 'rejected', message: loginRefusalTexts.terminalRequired });
     expect(stdin.reads).toBe(0);
   });
 
@@ -541,7 +541,7 @@ describe('the login passphrase terminal rule on native Windows', () => {
     const result = await read({ source: windows({ stdin, env: marked }), automation: true });
     expect(result).toEqual({
       kind: 'rejected',
-      message: loginPassphraseRefusals.confirmationUnavailable,
+      message: loginRefusalTexts.confirmationUnavailable,
     });
     expect(stdin.reads).toBe(0);
   });
@@ -550,7 +550,7 @@ describe('the login passphrase terminal rule on native Windows', () => {
     const refused = source({ platform: 'win32' });
     expect(await read({ source: refused.value, automation: false, secretFd: 0 })).toEqual({
       kind: 'rejected',
-      message: loginPassphraseRefusals.terminalRequired,
+      message: loginRefusalTexts.terminalRequired,
     });
     expect(refused.descriptorReads).toEqual([]);
     const accepted = source({ platform: 'win32' });

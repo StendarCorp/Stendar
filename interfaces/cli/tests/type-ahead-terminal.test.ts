@@ -6,12 +6,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import {
   loginPassphrasePrompt,
-  loginPassphraseRefusals,
   markerConfirmationPrompt,
   markerNotice,
 } from '../src/integration/login-passphrase.js';
 import { noLimitPhrasePrompt } from '../src/integration/no-limit-confirmation.js';
-import { stillArrivingText } from './passphrase-terminal-harness.js';
+import { loginRefusalTexts, stillArrivingText } from './passphrase-terminal-harness.js';
 import {
   answerInOrder,
   harnessTestBound,
@@ -145,7 +144,7 @@ describe('a typed confirmation on a real terminal counts only when typed after i
       expect(run.code, run.transcript).toBe(0);
       expect(run.report).toEqual({
         kind: 'rejected',
-        message: loginPassphraseRefusals.confirmationMismatch,
+        message: loginRefusalTexts.confirmationMismatch,
       });
     },
     testBoundMilliseconds,
