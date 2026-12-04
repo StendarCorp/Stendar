@@ -1175,13 +1175,18 @@ const executeSetup = (
     if ('message' in flagged) {
       return fail(runtime, integrationExitCodes.rejection, requestId, flagged.message);
     }
-    const releaseRecorded = recordSetupRelease(runtime, layout);
-    if (releaseRecorded !== undefined) {
-      return fail(runtime, releaseRecorded.code, requestId, releaseRecorded.message);
+    const probed = TiedState.probe(layout);
+    const unowned = unownedStateRefusal(probed);
+    if (unowned !== undefined) {
+      return fail(runtime, unowned.code, requestId, unowned.message);
     }
     const choices = 'kind' in flagged ? yield* promptChoices(runtime, flagged) : flagged;
     if ('message' in choices) {
       return fail(runtime, integrationExitCodes.rejection, requestId, choices.message);
+    }
+    const releaseRecorded = recordSetupRelease(runtime, layout, probed);
+    if (releaseRecorded !== undefined) {
+      return fail(runtime, releaseRecorded.code, requestId, releaseRecorded.message);
     }
     const admitted = yield* prepareDaemonAdmission({
       platform: runtime.platform,
@@ -1599,37 +1604,50 @@ const keptStateDirectoryNote = (input: {
     : `Stendar keeps its state in ${input.stateDirectory}, where it already is.`;
 
 type ProfileState =
-  | { readonly kind: 'existing'; readonly directory: string }
+  | { readonly kind: 'existing'; readonly tied: TiedState }
   | { readonly kind: 'new'; readonly directory: string }
   | { readonly kind: 'default' };
 
-type StateProbe =
-  | { readonly kind: 'empty' | 'tied' }
+export type StateProbe =
+  | { readonly kind: 'empty' }
+  | { readonly kind: 'tied'; readonly tied: TiedState }
   | { readonly kind: 'untied' | 'unreadable'; readonly message: string };
 
-const probeState = (input: {
-  readonly stateDirectory: string;
-  readonly configDirectory: string;
-}): StateProbe => {
-  const { stateDirectory, configDirectory } = input;
-  let holds: boolean;
-  try {
-    holds = installationHoldsState(stateDirectory);
-  } catch (cause) {
-    return {
-      kind: 'unreadable',
-      message: `Setup could not check whether ${stateDirectory} holds Stendar's database${errnoSuffix(cause)}. Make that directory readable, or move it away.`,
-    };
+export class TiedState {
+  readonly #directory: string;
+
+  private constructor(directory: string) {
+    this.#directory = directory;
   }
-  if (!holds) return { kind: 'empty' };
-  return readSetupReleaseRecord(configDirectory).kind === 'absent' &&
-    readEnrollmentClient(configDirectory).kind === 'absent'
-    ? {
-        kind: 'untied',
-        message: `Setup found Stendar's database in ${stateDirectory}, and neither ${setupReleaseRecordPath(configDirectory)} nor ${enrollmentClientPath(configDirectory)} ties it to this install, so another build may have set it up. Move ${stateDirectory} aside, or restore the config directory that set it up, then run setup again.`,
-      }
-    : { kind: 'tied' };
-};
+
+  get directory(): string {
+    return this.#directory;
+  }
+
+  static probe(input: {
+    readonly stateDirectory: string;
+    readonly configDirectory: string;
+  }): StateProbe {
+    const { stateDirectory, configDirectory } = input;
+    let holds: boolean;
+    try {
+      holds = installationHoldsState(stateDirectory);
+    } catch (cause) {
+      return {
+        kind: 'unreadable',
+        message: `Setup could not check whether ${stateDirectory} holds Stendar's database${errnoSuffix(cause)}. Make that directory readable, or move it away.`,
+      };
+    }
+    if (!holds) return { kind: 'empty' };
+    return readSetupReleaseRecord(configDirectory).kind === 'absent' &&
+      readEnrollmentClient(configDirectory).kind === 'absent'
+      ? {
+          kind: 'untied',
+          message: `Setup found Stendar's database in ${stateDirectory}, and neither ${setupReleaseRecordPath(configDirectory)} nor ${enrollmentClientPath(configDirectory)} ties it to this install, so another build may have set it up. Move ${stateDirectory} aside, or restore the config directory that set it up, then run setup again.`,
+        }
+      : { kind: 'tied', tied: new TiedState(stateDirectory) };
+  }
+}
 
 const profileStateDirectory = (input: {
   readonly current: string;
@@ -1638,24 +1656,24 @@ const profileStateDirectory = (input: {
   readonly wanted: RecordedInstallationProfile;
   readonly installed: boolean;
 }): ProfileState | { readonly kind: 'refused'; readonly message: string } => {
-  const current = probeState({
+  const current = TiedState.probe({
     stateDirectory: input.current,
     configDirectory: input.configDirectory,
   });
   if (current.kind === 'unreadable' || current.kind === 'untied') {
     return { kind: 'refused', message: current.message };
   }
-  if (current.kind === 'tied') return { kind: 'existing', directory: input.current };
+  if (current.kind === 'tied') return { kind: 'existing', tied: current.tied };
   const agentDirectory = agentComputerStateDirectory(input.home);
   if (input.wanted === 'agent-computer') {
-    const agent = probeState({
+    const agent = TiedState.probe({
       stateDirectory: agentDirectory,
       configDirectory: input.configDirectory,
     });
     if (agent.kind === 'unreadable' || agent.kind === 'untied') {
       return { kind: 'refused', message: agent.message };
     }
-    if (agent.kind === 'tied') return { kind: 'existing', directory: agentDirectory };
+    if (agent.kind === 'tied') return { kind: 'existing', tied: agent.tied };
   }
   if (input.installed) return { kind: 'new', directory: input.current };
   return input.wanted === 'agent-computer'
@@ -1668,24 +1686,33 @@ const enrolledCredentialAdvice =
 
 const stateOverrideVariable = 'STENDAR_LOCAL_RUNTIME_STATE_DIR';
 
-const recordSetupRelease = (
-  runtime: IntegrationRuntime,
-  layout: { readonly configDirectory: string; readonly stateDirectory: string },
+const setupStopped = 'Setup stopped before it started the daemon.';
+
+const unownedStateRefusal = (
+  probed: StateProbe,
 ): { readonly code: number; readonly message: string } | undefined => {
-  const stopped = 'Setup stopped before it started the daemon.';
-  const probed = probeState(layout);
   switch (probed.kind) {
     case 'unreadable':
-      return { code: integrationExitCodes.protocolError, message: `${probed.message} ${stopped}` };
+      return {
+        code: integrationExitCodes.protocolError,
+        message: `${probed.message} ${setupStopped}`,
+      };
     case 'untied':
-      return { code: integrationExitCodes.rejection, message: `${probed.message} ${stopped}` };
+      return { code: integrationExitCodes.rejection, message: `${probed.message} ${setupStopped}` };
     case 'tied':
-      return undefined;
     case 'empty':
-      break;
+      return undefined;
     default:
       return probed satisfies never;
   }
+};
+
+const recordSetupRelease = (
+  runtime: IntegrationRuntime,
+  layout: { readonly configDirectory: string; readonly stateDirectory: string },
+  probed: StateProbe,
+): { readonly code: number; readonly message: string } | undefined => {
+  if (probed.kind !== 'empty') return undefined;
   const { stamp } = releaseSourceOf(runtime);
   try {
     writeSetupReleaseRecord(layout.configDirectory, {
@@ -1696,7 +1723,7 @@ const recordSetupRelease = (
   } catch (cause) {
     return {
       code: integrationExitCodes.protocolError,
-      message: `The setup release record ${setupReleaseRecordPath(layout.configDirectory)} could not be written${errnoSuffix(cause)}. ${stopped}`,
+      message: `The setup release record ${setupReleaseRecordPath(layout.configDirectory)} could not be written${errnoSuffix(cause)}. ${setupStopped}`,
     };
   }
 };
@@ -1789,17 +1816,23 @@ const chooseInstallProfile = (
     if (state.kind === 'refused') {
       return { kind: 'refused', message: `${state.message} The install profile did not change.` };
     }
+    const stateDirectory =
+      state.kind === 'existing'
+        ? state.tied.directory
+        : state.kind === 'new'
+          ? state.directory
+          : undefined;
     const recorded = recordProfile({
       configDirectory: layout.configDirectory,
       change:
-        state.kind === 'default'
+        stateDirectory === undefined
           ? { kind: 'remove' }
-          : { kind: 'write', profile: wanted, stateDirectory: state.directory },
+          : { kind: 'write', profile: wanted, stateDirectory },
     });
     if (recorded.kind === 'refused') return recorded;
     if (state.kind === 'existing') {
       runtime.stderr.write(
-        `${keptStateDirectoryNote({ stateDirectory: state.directory, home: layout.homeDirectory })}\n`,
+        `${keptStateDirectoryNote({ stateDirectory: state.tied.directory, home: layout.homeDirectory })}\n`,
       );
     } else if (state.kind === 'new') {
       runtime.stderr.write(`Stendar keeps its state in ${state.directory}.\n`);

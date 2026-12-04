@@ -2305,6 +2305,23 @@ describe('setup and login ceremonies', () => {
     }
   });
 
+  it('writes no setup release record when the route choice is not one of the answers the prompt shows', async () => {
+    const paths = await layout();
+    try {
+      const setup = await run(['setup'], {
+        env: paths.env,
+        stdin: new AnsweringTerminal(['all']),
+        stdinIsTTY: true,
+      });
+
+      expect(setup.code, setup.err).toBe(2);
+      expect(setup.err).toContain('Choose one of global or decline.');
+      expect(existsSync(join(paths.config, 'setup-release.json'))).toBe(false);
+    } finally {
+      await release(paths);
+    }
+  });
+
   it('refuses a route choice longer than every answer the prompt shows, ends the prompt line, and requests no admission', async () => {
     const paths = await layout();
     try {
