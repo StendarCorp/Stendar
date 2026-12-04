@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { Cause, Effect, Exit, Fiber } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
+import { matching } from '../../../tests/matchers.js';
 import { Secret } from '@stendar/control/resources';
 import {
   cancelledAnswerMessage,
@@ -1581,7 +1582,7 @@ describe('a protected terminal line read that discards typed-ahead input, after 
 
     expect({ first, drained, next: await rawLine(terminal, written().stream, 'keep') }).toEqual({
       first: 'first',
-      drained: expect.objectContaining({ kind: 'settled', typedAheadShown: false }),
+      drained: matching.objectContaining({ kind: 'settled', typedAheadShown: false }),
       next: 'typed-after',
     });
   });
@@ -1618,7 +1619,7 @@ describe('draining typed-ahead input from a terminal', () => {
     await vi.advanceTimersByTimeAsync(terminalQuietMilliseconds * 2);
 
     expect({ drained: await draining, state: await settledState(terminal) }).toEqual({
-      drained: expect.objectContaining({ kind: 'settled', typedAheadShown: true }),
+      drained: matching.objectContaining({ kind: 'settled', typedAheadShown: true }),
       state: quietState,
     });
   });
@@ -1633,7 +1634,7 @@ describe('draining typed-ahead input from a terminal', () => {
     const drained = await draining;
 
     expect({ drained, state: await settledState(terminal) }).toEqual({
-      drained: expect.objectContaining({ kind: 'settled', typedAheadShown: true }),
+      drained: matching.objectContaining({ kind: 'settled', typedAheadShown: true }),
       state: quietState,
     });
   });
@@ -1647,7 +1648,7 @@ describe('draining typed-ahead input from a terminal', () => {
     terminal.destroy(new Error('EIO'));
 
     expect(await draining).toEqual(
-      expect.objectContaining({ kind: 'settled', typedAheadShown: true }),
+      matching.objectContaining({ kind: 'settled', typedAheadShown: true }),
     );
   });
 
