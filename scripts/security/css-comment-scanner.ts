@@ -3,7 +3,14 @@ import { type LexedComment, type LexedScan, lineStarts, locate } from './hash-co
 
 export function scanCssComments(source: string): LexedScan {
   const parseErrors: ParseError[] = [];
-  const tokens = tokenize({ css: source }, { onParseError: (error) => parseErrors.push(error) });
+  const tokens = tokenize(
+    { css: source },
+    {
+      onParseError: (error) => {
+        parseErrors.push(error);
+      },
+    },
+  );
   const starts = lineStarts(source);
   const [parseError] = parseErrors;
   if (parseError)
