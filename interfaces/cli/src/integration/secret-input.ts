@@ -44,8 +44,6 @@ export const integrationCommands = {
   status: 'status',
 } as const;
 
-const integrationCommandNames = new Set<string>(Object.values(integrationCommands));
-
 export const commandTokens = (
   argv: readonly string[] | undefined,
   options: { readonly from?: string } | undefined,
@@ -274,8 +272,7 @@ const isIntegrationCommand = (command: string): command is keyof typeof integrat
 const isIntegrationOptionKey = (key: string): key is IntegrationOptionKey =>
   Object.hasOwn(integrationOptionDefinitions, key);
 
-const inlineValueFlags = (command: string): ReadonlySet<string> => {
-  if (!isIntegrationCommand(command)) return new Set();
+const inlineValueFlags = (command: keyof typeof integrationCommandOptions): ReadonlySet<string> => {
   const options = integrationCommandOptions[command];
   return new Set(
     options
@@ -346,9 +343,7 @@ export const rejectsSecretChannel = (
     return true;
   }
   const allowed =
-    command !== undefined && integrationCommandNames.has(command)
-      ? inlineValueFlags(command)
-      : undefined;
+    command !== undefined && isIntegrationCommand(command) ? inlineValueFlags(command) : undefined;
   if (allowed !== undefined && tokens.some(bareSecretFlag)) return true;
   if (inlineValueOutsideCommandOptions(tokens, allowed)) return true;
   return allowed !== undefined && !helpRequested(tokens) && forbiddenEnvironment(env);

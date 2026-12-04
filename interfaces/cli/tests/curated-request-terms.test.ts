@@ -894,6 +894,17 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
       }
     });
 
+    it('shows the full policy once, above the first page', async () => {
+      const result = await decide('accepted', sixtyFourRules());
+
+      expect(result.exitCode).toBe(0);
+      expect(result.screens.length).toBeGreaterThan(1);
+      expect(result.stderr.split('\n').filter((row) => row === 'Proposed policy')).toHaveLength(1);
+      expect(result.stderr.indexOf('Proposed policy')).toBeLessThan(
+        result.stderr.indexOf('Rule summary: '),
+      );
+    });
+
     it('names the rules each page shows and the rules the next page shows', async () => {
       const result = await decide('accepted', sixtyFourRules());
 
