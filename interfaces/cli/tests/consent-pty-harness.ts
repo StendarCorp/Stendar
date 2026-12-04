@@ -36,6 +36,7 @@ import { agentCredentialFile, parseAgentCredentialName } from '@stendar/control/
 import {
   loginPassphrasePrompt,
   markerGate,
+  passphraseChannel,
   type PassphraseSource,
 } from '../src/integration/login-passphrase.ts';
 import { preparatoryCalls } from './consent-inventory.ts';
@@ -44,10 +45,11 @@ import {
   heldMarker,
   holdSignal,
   holdUntilReleased,
+  resumedMarker,
   streamedInputArgument,
   streamingStartsMarker,
   streamingStopsMarker,
-  widenQuietWindowWhenStreamed,
+  widenQuietWindowWhenAsked,
 } from './pty-driver.ts';
 
 harnessLoaded();
@@ -73,12 +75,13 @@ const consentSites = [
   'proposal-approve',
   'mcp-setup-attendance',
   'proposal-review',
+  'coinbase-settlement',
 ] as const;
 
 type ConsentSite = (typeof consentSites)[number];
 
 const [siteArgument, reportPath, inputArgument] = process.argv.slice(2);
-widenQuietWindowWhenStreamed();
+widenQuietWindowWhenAsked();
 const site = consentSites.find((candidate) => candidate === siteArgument);
 if (site === undefined || reportPath === undefined) {
   throw new Error(`usage: consent-pty-harness.ts ${consentSites.join('|')} <report path>`);
@@ -92,6 +95,9 @@ const botTokenFd = 7;
 const actionId = `act_${'c'.repeat(32)}`;
 const planDigest = 'b'.repeat(64);
 const issuedCredentialId = `ncr_${'1'.repeat(32)}`;
+const enrollmentRequestId = `cer_${'e'.repeat(32)}`;
+const enrollmentClaimId = `ccl_${'f'.repeat(32)}`;
+const coinbaseKeyFd = 9;
 
 const decisionMaterial: DecisionMaterial = {
   revision: 'decision-material.v1',
@@ -381,6 +387,15 @@ const answers = (operationId: string): unknown => {
       return { kind: 'cancelled', channelId, version: 3 };
     case 'messaging.channel.decision-settings.change':
       return { kind: 'changed', channelId, version: 4 };
+    case 'connections.enrollment-request.create':
+      return { kind: 'accepted', request: { requestId: enrollmentRequestId } };
+    case 'connections.enrollment-request.claim':
+      return {
+        kind: 'accepted',
+        claim: { claimId: enrollmentClaimId, requestId: enrollmentRequestId },
+      };
+    case 'connections.enrollment-request.fulfill':
+      return { kind: 'accepted', connection: { warnings: [] }, riskNotice: false };
     default:
       throw new Error(`unexpected operation ${operationId}`);
   }
@@ -465,6 +480,7 @@ if (streamed) {
 
 const stallAfter = process.env.STENDAR_HARNESS_STALL_AFTER;
 const stallBefore = process.env.STENDAR_HARNESS_STALL_BEFORE;
+const marksResumed = process.env.STENDAR_HARNESS_MARK_RESUMED === '1';
 if (stallAfter !== undefined || stallBefore !== undefined) {
   const writeStderr = process.stderr.write.bind(process.stderr);
   let stalled = false;
@@ -478,6 +494,7 @@ if (stallAfter !== undefined || stallBefore !== undefined) {
     if (!stalled && stallAfter !== undefined && String(chunk).endsWith(stallAfter)) {
       stalled = true;
       holdUntilReleased();
+      if (marksResumed) process.stdout.write(`${resumedMarker}\n`);
     }
     return written;
   }) as typeof process.stderr.write;
@@ -492,6 +509,16 @@ const curatedRuntime = {
     stdin: process.stdin,
     stdinIsTTY: process.stdin.isTTY === true,
     readFileDescriptor: () => Buffer.alloc(0),
+  },
+};
+
+const coinbaseRuntime = {
+  ...curatedRuntime,
+  env: {},
+  input: {
+    ...curatedRuntime.input,
+    readFileDescriptor: ({ fd }: { readonly fd: number }) =>
+      fd === coinbaseKeyFd ? Buffer.from('synthetic coinbase key\n') : Buffer.alloc(0),
   },
 };
 
@@ -569,7 +596,7 @@ const markerSource: PassphraseSource = {
 
 const markerConfirmed = async (): Promise<number> => {
   const confirmation = await Effect.runPromise(
-    markerGate().confirm(markerSource, { kind: 'descriptor', fd: 3 }),
+    markerGate().confirm(markerSource, passphraseChannel({ stdinIsTTY: false, descriptor: 3 })),
   );
   if (confirmation.kind === 'cleared') {
     operations.push('login.marker.confirmed');
@@ -729,6 +756,23 @@ const exitCodeOf = (current: ConsentSite): Promise<number> => {
       );
     case 'proposal-review':
       return executeCuratedCommand({ kind: 'proposals-review' }, curatedRuntime);
+    case 'coinbase-settlement':
+      return executeCuratedCommand(
+        {
+          kind: 'connections-add',
+          label: undefined,
+          rail: 'live_rail',
+          key: {
+            keyName: 'organizations/org-1/apiKeys/key-1',
+            settlement: undefined,
+            acceptWithdrawalRisk: false,
+            keyFd: coinbaseKeyFd,
+            loginFromDescriptor: false,
+            inputArguments: [],
+          },
+        },
+        coinbaseRuntime,
+      );
     case 'capability-controls-accept':
     case 'credential-issue':
     case 'credential-scopes':

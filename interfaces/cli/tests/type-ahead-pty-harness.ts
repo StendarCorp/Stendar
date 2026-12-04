@@ -5,6 +5,7 @@ import {
   loginPassphraseReadLimit,
   markerConfirmationPrompt,
   markerGate,
+  passphraseChannel,
   readLoginPassphrase,
   type PassphraseSource,
 } from '../src/integration/login-passphrase.ts';
@@ -13,7 +14,7 @@ import {
   streamedInputArgument,
   streamingStartsMarker,
   streamingStopsMarker,
-  widenQuietWindowWhenStreamed,
+  widenQuietWindowWhenAsked,
 } from './pty-driver.ts';
 
 harnessLoaded();
@@ -29,7 +30,7 @@ const prompts = [
   'policy-paged',
 ] as const;
 const [promptArgument, reportPath, inputArgument] = process.argv.slice(2);
-widenQuietWindowWhenStreamed();
+widenQuietWindowWhenAsked();
 
 const prompt = prompts.find((candidate) => candidate === promptArgument);
 if (prompt === undefined || reportPath === undefined) {
@@ -133,6 +134,7 @@ const readPrompts: Readonly<Record<(typeof prompts)[number], unknown>> = {
 };
 
 const printsTerminalPath: readonly (typeof prompts)[number][] = [
+  'marker',
   'emergency',
   'policy',
   'policy-paged',
@@ -250,7 +252,9 @@ const source: PassphraseSource = {
 };
 
 const confirmed = (): Promise<unknown> =>
-  Effect.runPromise(markerGate().confirm(source, { kind: 'descriptor', fd: 3 }));
+  Effect.runPromise(
+    markerGate().confirm(source, passphraseChannel({ stdinIsTTY: false, descriptor: 3 })),
+  );
 
 const passphraseAtTerminal = async (): Promise<unknown> => {
   const taken = await Effect.runPromise(
