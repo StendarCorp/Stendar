@@ -2,7 +2,7 @@
 
 Private package that builds the static web page the relay serves to a paired phone. The page pairs the phone with Stendar through the relay, registers a passkey for the phone, lists the proposals that wait for the person's decision with their terms, decides the one it opens, and stops everything.
 
-The page talks to Stendar only inside the end-to-end channel of [`@stendar/relay-channel`](https://github.com/StendarCorp/Stendar/blob/main/harness/relay-channel/README.md), with the messages of [`@stendar/paired-phone-protocol`](https://github.com/StendarCorp/Stendar/blob/main/harness/paired-phone-protocol/README.md). The relay sees only sealed frames.
+The page talks to Stendar inside the end-to-end channel of [`@stendar/relay-channel`](https://github.com/StendarCorp/Stendar/blob/main/harness/relay-channel/README.md), with the messages of [`@stendar/paired-phone-protocol`](https://github.com/StendarCorp/Stendar/blob/main/harness/paired-phone-protocol/README.md). The relay forwards sealed frames and sees connection metadata. Its host also serves the page, so the phone relies on that host to serve the expected code. See [what the relay sees](https://docs.stendar.com/guides/paired-phones/#what-the-relay-sees).
 
 ## Build
 
@@ -78,7 +78,7 @@ When Stendar refuses the list, the page says that Stendar could not list the wai
 
 ## Decisions and the emergency stop
 
-A proposal the page opens carries Approve and Reject, and the page asks Stendar for a challenge for that action and outcome before either. For an approval it signs the challenge with the phone's passkey and sends the assertion; Approve stays disabled while the phone holds no passkey, and the page says what registering one is for. For a rejection it sends the challenge back with no assertion, so a phone with no passkey still rejects. The page names what Stendar refused: the settings or the amount, a confirmation that ran out, a proposal that moved on, a clock Stendar does not trust, or an assertion Stendar did not accept.
+The daemon sends the decision outcomes allowed by the phone's mode and approval cap. The page shows only those buttons. In `notify` mode the page shows terms and directs the person to the terminal. Before either decision, the page asks for a challenge for that action and outcome. Approval signs the challenge with the phone's passkey and sends the assertion. An offered Approve button stays disabled until the phone holds a passkey. Rejection sends the challenge back without a passkey assertion. If Stendar refuses the decision, the page shows the reason.
 
 Emergency stop asks once and then stops everything, on the phone's key alone. The page says how many actions Stendar cancelled and names `stendar emergency resume` as the way back.
 

@@ -5,23 +5,25 @@ sidebar:
   order: 20
 ---
 
-A paired phone is a phone page that you pair with your Stendar daemon through a relay. It shows the proposals that wait on your decision and the terms of the one you open, it registers one passkey that your daemon verifies, and it holds an emergency stop that needs nothing but the phone's own key.
+Use a paired phone to read proposals, decide them, or stop Stendar away from the computer running the daemon. The relay connects the phone to the daemon and serves the page you open in your phone's browser.
 
-What a paired phone may decide follows its decision settings, the same settings a Telegram channel follows. A new phone starts in mode notify, where it decides nothing, and `stendar relay devices decisions` raises what it may decide. Deciding in the CLI with `stendar proposals decide <actionId>` always works.
+A newly paired phone can show proposals and send an emergency stop. To approve a proposal from the phone, register its passkey and turn on approvals for that phone. Use [`stendar proposals decide`](/guides/financial-controls/#decide-proposals) to decide at the terminal.
 
-The relay host serves the phone page, so a phone finishes pairing in its browser. The page needs a secure context, WebCrypto X25519, IndexedDB and a platform authenticator, which current Safari on iOS and iPadOS and current Chrome on Android have. On iOS and iPadOS, add the page to the Home Screen and pair from there, because Safari and each Home Screen app keep separate storage. Add it while Safari shows a new pairing link, and pair only from the Home Screen app. The Home Screen app reopens at the link it was added with. If that link was already used or has expired, pairing fails, and the page then takes a new link pasted into its Pairing link box.
+Before you start, [set up Stendar](/getting-started/#4-run-setup) and make sure the daemon is running. Use current Safari on an iPhone or iPad, or current Chrome on Android. The phone page needs a secure browser context, WebCrypto X25519, IndexedDB, and a built-in authenticator for its passkey.
 
-Every `stendar relay` command needs your login passphrase. Enter it at the prompt, or pass it on an inherited file descriptor with `--secret-fd <fd>`.
+Every `stendar relay` command needs your login passphrase. Enter it at the prompt, or, with `--automation`, pass it on an inherited file descriptor with `--secret-fd <fd>`, as [Automation](/guides/cli/#automation) describes.
+
+Choose and enable a relay, check the page it serves, and pair the phone. Then register the passkey and choose what the phone may decide. Notifications are optional.
 
 ## What the relay sees
 
 The daemon opens outbound WebSocket connections to the relay and opens no listener. The relay forwards end-to-end encrypted frames between the daemon and each paired phone, and it cannot read them. It does see connection metadata, such as IP addresses and connection times.
 
-The relay host also serves the phone page. A browser sends no part of the link after `#` in a request, so the pairing code in the link is not in any request the relay host receives. The page itself reads that part of the link, though, and it reads what the daemon sends the phone. A relay host that serves a hostile page can read both. Pair only through a relay host you trust to serve the Stendar phone page.
+The relay host also serves the phone page. The pairing link carries a one-time secret after `#`. The browser keeps that part of the link out of its HTTP requests, and the phone page reads it locally. The terminal shows a separate six-digit code that you enter on the phone. A relay host that serves a hostile page can read the link secret, the code you type, and what the daemon sends the phone. Pair only through a relay host you trust to serve the Stendar phone page.
 
 ## Choose the hosted relay or your own
 
-The Stendar-operated relay at `wss://relay.stendar.com/relay` needs nothing from you but `stendar relay enable --hosted`. Stendar Corp. runs it and serves the phone page from it, so you trust Stendar Corp. to serve the page your release expects. [Check the page the relay serves](#check-the-page-the-relay-serves) tells you whether it does.
+Choose `stendar relay enable --hosted` to use the Stendar-operated relay at `wss://relay.stendar.com/relay`. Stendar Corp. runs the relay and serves the phone page from it. [Check the page from your computer](#check-the-page-the-relay-serves) before pairing.
 
 A relay you run yourself takes that trust back to you. The `stendar-relay` program and its container image are in the source repository, and the image holds the phone page built from the same commit. Two builds of one commit write the same page bytes, so a relay built from your release's commit serves the page that release expects. The [relay README](https://github.com/StendarCorp/Stendar/blob/main/apps/relay/README.md) says how to build and run it behind a reverse proxy that serves `wss:`, and the [phone page README](https://github.com/StendarCorp/Stendar/blob/main/apps/phone-page/README.md) says how to build and check the page. Then turn the relay on with its address, as below.
 
@@ -92,6 +94,8 @@ A match says the relay served the expected files to this computer when you ran t
 
 ## Pair a phone
 
+On an iPhone or iPad, open the new pairing link in Safari and add the page to the Home Screen before entering the pairing code. Open the Home Screen app to finish pairing. Safari and the Home Screen app keep separate storage. If the Home Screen app opens an expired or already used link, start a new pairing and paste the new link into **Pairing link**.
+
 Run this in a terminal you can see while you hold the phone:
 
 ```bash
@@ -100,10 +104,12 @@ stendar relay pair --name "My phone"
 
 `--name` takes 1 to 64 characters with no control characters, and the name is `Phone` without it. The command needs an interactive terminal, because it shows you the code to type on the phone. Without one it exits `2` with `CONFIRMATION_REQUIRED`.
 
-1. The command prints `{"kind":"pairing-started","pairingId","expiresAt"}` and shows the pairing link on stderr, with a QR code when the terminal is wide enough. The link works once, for 10 minutes. Whoever opens it first can pair, so show it only to your phone.
+1. Open the pairing link on your phone. The terminal shows the link, a QR code if there is enough room, and the pairing expiry. The link works once, for 10 minutes. Keep it private. The first person to open it can start pairing, and finishing requires the code in the next step.
 2. When the phone opens the link, the terminal shows a random six-digit code, and the phone asks for it.
 3. Type that code on the phone. The phone never sends the code. It proves to the daemon that it knows the code, and the daemon proves the same back, over the encrypted pairing channel. When the proof matches, the daemon stores the phone as a messaging channel in mode notify and sends the phone its own relay mailbox over the same channel. It waits up to 30 seconds for the phone to open that mailbox.
-4. The command prints `{"kind":"paired","channelId"}` and exits `0`.
+4. Wait for the terminal to print `{"kind":"paired","channelId"}`. Keep the `channelId` for [setting the phone's decision mode](#set-what-a-phone-may-decide). You can find it later with `stendar relay devices list`.
+
+At the start, the command prints `{"kind":"pairing-started","pairingId","expiresAt"}` on stdout and sends the link and QR code to stderr. It exits `0` once the phone pairs.
 
 A wrong code is refused, and the phone and the terminal both say how many tries are left. The third wrong code ends the pairing. The phone counts its own tries too, and takes at most three codes for one pairing whatever the other end says. If the terminal says that a phone did not prove the code and you did not type one, someone else opened the link: press Ctrl+C. Press it too when your phone says Stendar did not accept a code that matches the terminal, because the phone may be talking to someone other than your daemon. A code counts only while the terminal that started the pairing still shows it, so Stendar stops taking codes for that pairing within 5 seconds of the command stopping. This also happens when you close the terminal.
 
@@ -169,7 +175,9 @@ stendar relay devices decisions <channelId> --mode <notify|reject|approve-and-re
 | `reject`             | Reject.                                                      |
 | `approve-and-reject` | Approve and Reject. Approve only for a plan inside your cap. |
 
-`approve-and-reject` needs `--cap`, a positive USD amount of worst-case notional per action, or `no-limit`. The other modes refuse `--cap`. Turning a decision on, or raising the cap, is a grants-class change: it needs your login passphrase and a fresh challenge that Stendar binds to the exact settings, and the command prints the phone's weakness statement and asks you to confirm it. Without a terminal, pass `--accept-weakness`. With `--cap no-limit`, type `no per-action limit` after the statement, or pass `--confirm-no-per-action-limit`. Lowering the mode or the cap is a reduction and prints no statement.
+Use the channel ID from pairing or `stendar relay devices list`. To choose `approve-and-reject`, first register the phone's passkey. Set `--cap` to the most you will let the phone approve per action, measured in USD worst-case notional, or to `no-limit`. The other modes refuse `--cap`.
+
+When you turn a decision on or raise the cap, the command asks you to confirm the phone's weakness statement. It uses your login passphrase and a fresh challenge bound to the exact settings. Without a terminal, pass `--accept-weakness`. With `--cap no-limit`, type `no per-action limit` after the statement, or pass `--confirm-no-per-action-limit`. Lowering the mode or the cap prints no statement.
 
 The command prints `{"kind":"changed","channelId","version"}`, or exits `2` with `declined` when you turn the statement down, `WEAKNESS_CONFIRMATION_REQUIRED` when no terminal can show the statement and you passed no `--accept-weakness`, and `NO_ACTIVE_PHONE` when that channel ID is not an active phone of this Stendar. `stendar relay devices list` shows each phone's settings.
 
@@ -177,11 +185,11 @@ This is the statement, with the last sentence only for `approve-and-reject`:
 
 > Phone decisions are weaker than the CLI. You decide in a browser on the phone, on a page the relay host serves. The relay forwards only encrypted frames and cannot read them, but a relay host that serves a hostile page can read what Stendar sends the phone and show you terms that are not the ones Stendar sent. An approval needs a signature from the one passkey this phone registered, and the page says a person unlocked it. Stendar cannot check that claim, and it cannot tell a passkey the phone holds from one a page made up: the first passkey to register is the one it trusts, so a relay host that serves a hostile page can register its own and approve up to the cap with nobody there. Register the passkey yourself as soon as you pair, and check when it was registered with stendar relay devices list. A rejection and a stop need no passkey, so anyone holding the unlocked phone, and a hostile page, can reject a proposal or stop everything. Approvals from this phone are limited to {cap} USD worst-case notional per action.
 
-[What the relay sees](#what-the-relay-sees) describes the relay host's position in full. Your AI agent cannot see or change these settings.
+[What the relay sees](#what-the-relay-sees) describes the relay host's position in full. Your agent cannot see or change these settings.
 
 ## Decide from the phone
 
-A proposal you open on the phone carries the buttons its decision settings allow: notify carries none and says to decide at the terminal, reject carries Reject, and approve-and-reject carries Approve and Reject, with Approve only up to its per-action cap on worst-case notional. The daemon sends the phone that list with the terms, and checks the settings again when the phone asks to decide, so a page that draws a button anyway is refused. The first valid decision on any route wins, so a proposal you decide at the terminal is settled on the phone too.
+A proposal you open on the phone carries the buttons its decision settings allow: notify carries none and says to decide at the terminal, reject carries Reject, and approve-and-reject carries Approve and Reject, with Approve only up to its per-action cap on worst-case notional. The daemon sends the phone that list with the terms, and checks the settings again when the phone asks to decide, so a page that draws a button anyway is refused. The first valid decision in any place to decide wins, so a proposal you decide at the terminal is settled on the phone too.
 
 An approval needs the phone's passkey. A rejection does not, because it only reduces what Stendar may do: a phone with no passkey can reject and stop, never approve.
 
