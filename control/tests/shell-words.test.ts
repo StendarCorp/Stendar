@@ -327,11 +327,12 @@ const writerWords = writingCommand('').length;
 
 const powerShellBatch = `
 $timer = [System.Diagnostics.Stopwatch]::StartNew()
-$lines = Get-Content -Raw -LiteralPath $env:STENDAR_LINES | ConvertFrom-Json
-[Console]::Out.WriteLine("test-phase: ${powerShellProcessPhases.readManifest}=$($timer.ElapsedMilliseconds)")
 $first = $true
-$timer.Restart()
-foreach ($line in $lines) {
+foreach ($line in (Get-Content -Raw -LiteralPath $env:STENDAR_LINES | ConvertFrom-Json)) {
+  if ($first) {
+    [Console]::Out.WriteLine("test-phase: ${powerShellProcessPhases.readManifest}=$($timer.ElapsedMilliseconds)")
+    $timer.Restart()
+  }
   try { Invoke-Expression $line } catch { [Console]::Error.WriteLine("$line => $_") }
   if ($first) {
     [Console]::Out.WriteLine("test-phase: ${powerShellProcessPhases.checkedFirst}=$($timer.ElapsedMilliseconds)")
@@ -339,7 +340,11 @@ foreach ($line in $lines) {
     $timer.Restart()
   }
 }
-[Console]::Out.WriteLine("test-phase: ${powerShellProcessPhases.checkedRemaining}=$($timer.ElapsedMilliseconds)")
+$batchSucceeded = $?
+if (-not $first) {
+  [Console]::Out.WriteLine("test-phase: ${powerShellProcessPhases.checkedRemaining}=$($timer.ElapsedMilliseconds)")
+}
+if (-not $batchSucceeded) { exit 1 }
 `;
 
 const powerShellRun = (

@@ -73,3 +73,25 @@ it('reports only designated numeric child durations alongside the outer timing o
     'Test phase durations [start child=3ms, read manifest=4ms, check first=0ms, check remaining=not reached, child returned=47ms, check results=6ms]',
   ]);
 });
+
+it('reports an allowlisted child phase read after abort as not reached', async (context) => {
+  const timeout = new AbortController();
+  const onTestFailed = vi.fn<TestContext['onTestFailed']>();
+  const messages: string[] = [];
+  const phases = ['read manifest', 'check first'] as const;
+  const { readDurations } = trackTestPhases(
+    { signal: timeout.signal, onTestFailed },
+    phases,
+    () => 0,
+    (message) => {
+      messages.push(message);
+    },
+  );
+
+  readDurations({ phases, output: 'test-phase: read manifest=4' });
+  timeout.abort();
+  readDurations({ phases, output: 'test-phase: check first=8' });
+  await onTestFailed.mock.calls[0]?.[0](context);
+
+  expect(messages).toEqual(['Test phase durations [read manifest=4ms, check first=not reached]']);
+});

@@ -10,6 +10,10 @@ export const trackTestPhases = <const Phase extends string>(
 ) => {
   let previousMark = now();
   const durations = new Map<Phase, number>();
+  const record = (phase: Phase, duration: () => number): void => {
+    if (context.signal.aborted || durations.has(phase)) return;
+    durations.set(phase, duration());
+  };
 
   context.onTestFailed(() => {
     const summary = phases.map((phase) => {
@@ -20,18 +24,19 @@ export const trackTestPhases = <const Phase extends string>(
   });
 
   return {
-    mark: (phase: Phase) => {
-      if (context.signal.aborted || durations.has(phase)) return;
-      const reached = now();
-      durations.set(phase, reached - previousMark);
-      previousMark = reached;
-    },
+    mark: (phase: Phase) =>
+      record(phase, () => {
+        const reached = now();
+        const duration = reached - previousMark;
+        previousMark = reached;
+        return duration;
+      }),
     readDurations: ({ phases, output }: { phases: readonly Phase[]; output: string }) => {
       for (const match of output.matchAll(/^test-phase: ([^=\r\n]+)=([0-9]+)\r?$/gmu)) {
         const phase = phases.find((phase) => phase === match[1]);
         const duration = Number(match[2]);
-        if (phase !== undefined && !durations.has(phase) && Number.isSafeInteger(duration)) {
-          durations.set(phase, duration);
+        if (phase !== undefined && Number.isSafeInteger(duration)) {
+          record(phase, () => duration);
         }
       }
     },
