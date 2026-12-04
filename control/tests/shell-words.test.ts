@@ -289,10 +289,22 @@ describe('POSIX shell words', () => {
   });
 });
 
-const powerShellAvailable =
-  spawnSync('pwsh', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'exit 0']).status ===
-  0;
-const powerShellReason = 'PowerShell 7 runs the PowerShell command lines';
+const powerShellBatch =
+  'foreach ($line in (Get-Content -Raw -LiteralPath $env:STENDAR_LINES | ConvertFrom-Json)) { try { Invoke-Expression $line } catch { [Console]::Error.WriteLine("$line => $_") } }';
+const runPowerShellBatch = (listed: string) =>
+  spawnSync('pwsh', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', powerShellBatch], {
+    env: { ...shellEnvironment, STENDAR_LINES: listed },
+  });
+const warmUpLines = path.join(workspace, 'powershell-warm-up.json');
+writeFileSync(warmUpLines, JSON.stringify([powerShellCommand(['/bin/sh', '-c', ':'])]));
+const warmUp = runPowerShellBatch(warmUpLines);
+const powerShellAvailable = warmUp.status === 0;
+const powerShellReason = [
+  'PowerShell 7 runs the PowerShell command lines',
+  warmUp.stderr?.toString('utf8').trim(),
+]
+  .filter(Boolean)
+  .join(': ');
 const powerShellRunCount = 60;
 const { seed } = propertyRunParameters(process.env[SEED_SETTING], {
   seeded: powerShellRunCount,
@@ -335,17 +347,7 @@ const powerShellRun = (
   const listed = path.join(batch, 'lines.json');
   writeFileSync(listed, JSON.stringify(lines));
   mark(powerShellPhases.wroteCommandList);
-  const ran = spawnSync(
-    'pwsh',
-    [
-      '-NoLogo',
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      'foreach ($line in (Get-Content -Raw -LiteralPath $env:STENDAR_LINES | ConvertFrom-Json)) { try { Invoke-Expression $line } catch { [Console]::Error.WriteLine("$line => $_") } }',
-    ],
-    { env: { ...shellEnvironment, STENDAR_LINES: listed } },
-  );
+  const ran = runPowerShellBatch(listed);
   mark(powerShellPhases.processReturned);
   const errors = ran.stderr.toString('utf8');
   expect(ran.status, errors).toBe(0);
