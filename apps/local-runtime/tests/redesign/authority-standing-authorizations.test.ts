@@ -649,6 +649,7 @@ const insertPendingRequestRow = (
     readonly kind: string;
     readonly proposalJson: string;
     readonly termsDigest: string | null;
+    readonly assignedHumanId: string | null;
   },
 ) => {
   pendingRowCounter += 1;
@@ -670,6 +671,13 @@ const insertPendingRequestRow = (
         iso(start),
       ],
     );
+    if (input.assignedHumanId !== null) {
+      harness.access.execute(
+        context,
+        `INSERT INTO ${CONTROL_CHANGE_V2_TABLES.assignments} (request_id, assignment_version, request_version, revision_digest, decision_epoch, selector_key, route_revision, assigned_human_id, human_authority_epoch, fallback_human_id, fallback_delay_ms, runtime_instance_id, cause, assigned_at, status) VALUES (?, 1, 1, ?, 1, 'global', 1, ?, 1, NULL, NULL, ?, 'initial_resolution', ?, 'active')`,
+        [id, 'ab'.repeat(32), input.assignedHumanId, runtime, iso(start)],
+      );
+    }
     return id;
   });
 };
@@ -894,6 +902,44 @@ describe('standing authorization creation through control-change acceptance', ()
     });
   });
 
+  it('names in a same-terms preview only the pending requests with the proposed document that the asking human can open', async () => {
+    await withDatabase(async (harness) => {
+      const standing = document();
+      const termsDigest = controlChangeGrantTermsDigest({
+        requester: { kind: 'agent', id: standing.subject.principalId },
+        proposal: { kind: 'create_standing_authorization', document: standing },
+      });
+      if (termsDigest === null) throw new Error('a standing document has grant terms');
+      const proposalJson = canonicalJsonStringify({
+        kind: 'create_standing_authorization',
+        document: standing,
+      });
+      const assigned = await insertPendingRequestRow(harness, {
+        kind: 'create_standing_authorization',
+        proposalJson,
+        termsDigest,
+        assignedHumanId: enrolledHuman,
+      });
+      await insertPendingRequestRow(harness, {
+        kind: 'create_standing_authorization',
+        proposalJson,
+        termsDigest,
+        assignedHumanId: 'human-2',
+      });
+      await insertPendingRequestRow(harness, {
+        kind: 'create_standing_authorization',
+        proposalJson,
+        termsDigest,
+        assignedHumanId: null,
+      });
+
+      expect(await previewSameTerms(harness, standing)).toEqual({
+        kind: 'previewed',
+        sameTerms: { active: [], pending: [assigned], refusesWhileActive: true },
+      });
+    });
+  });
+
   it('holds the same-terms preview to the published bound when more active grants and pending requests than the bound have the proposed document', async () => {
     await withDatabase(async (harness) => {
       const standing = document();
@@ -911,6 +957,7 @@ describe('standing authorization creation through control-change acceptance', ()
             document: standing,
           }),
           termsDigest,
+          assignedHumanId: enrolledHuman,
         });
       }
 
@@ -940,6 +987,7 @@ describe('standing authorization creation through control-change acceptance', ()
         kind: 'create_standing_authorization',
         proposalJson: '{"kind":"create_standing_authorization"}',
         termsDigest: 'ef'.repeat(32),
+        assignedHumanId: enrolledHuman,
       });
 
       const preview = await previewSameTerms(harness, standing);
