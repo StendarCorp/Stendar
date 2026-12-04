@@ -420,6 +420,7 @@ const createPersistentFixtureDispatcher = (input: {
                 recordedAt: '2026-09-19T00:00:00.000Z',
                 scope: principal.workspaceId,
                 eventType: 'fixture.action.accepted',
+                actorId: null,
                 evidence: {
                   recordId,
                   amount: acceptedIntent.amount,

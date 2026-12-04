@@ -687,6 +687,7 @@ export const appendAuthorityAuditWithWorkspaceCopy = <
   AuthorityRecord extends {
     readonly id: string;
     readonly scope: string;
+    readonly actorId: string | null;
     readonly evidence: object;
   },
 >(
@@ -716,6 +717,7 @@ export const routeAuditRecord = (input: {
   readonly recordedAt: string;
   readonly scope: string;
   readonly eventType: string;
+  readonly actorId: HumanId;
   readonly evidence: {
     readonly selectorKey: string;
     readonly revision: number;
@@ -727,6 +729,7 @@ export const routeAuditRecord = (input: {
   recordedAt: input.recordedAt,
   scope: 'authority',
   eventType: input.result.kind === 'replaced' ? ROUTE_REPLACE_OPERATION : ROUTE_REMOVE_OPERATION,
+  actorId: input.actorHumanId,
   evidence: {
     selectorKey: input.result.selectorKey,
     revision: input.result.revision,
