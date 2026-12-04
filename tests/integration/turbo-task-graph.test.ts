@@ -1,5 +1,13 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, matchesGlob, relative, resolve } from 'node:path';
 
@@ -208,16 +216,19 @@ function relativeImports(path: string): readonly string[] {
 }
 
 function importedFile(importer: string, specifier: string, options: ts.CompilerOptions): string {
+  const file = specifier.replace(/\?.*$/s, '');
   const resolved = ts.resolveModuleName(
-    specifier,
+    file,
     resolve(REPO_ROOT, importer),
     options,
     ts.sys,
   ).resolvedModule;
-  if (resolved === undefined) {
+  if (resolved !== undefined) return relative(REPO_ROOT, resolved.resolvedFileName);
+  const asset = resolve(REPO_ROOT, dirname(importer), file);
+  if (!statSync(asset, { throwIfNoEntry: false })?.isFile()) {
     throw new Error(`${importer} imports ${specifier}, which resolves to no file`);
   }
-  return relative(REPO_ROOT, resolved.resolvedFileName);
+  return relative(REPO_ROOT, asset);
 }
 
 function filesOutsidePackage(

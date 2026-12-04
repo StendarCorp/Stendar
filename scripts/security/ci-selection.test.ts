@@ -320,6 +320,16 @@ const selection = {
         tests: ['tests/integration/*-policy.test.ts'],
       },
     ],
+    packageReaders: [
+      {
+        reads: ['sdk/core/docs/'],
+        tests: ['tests/integration/core-docs.test.ts', 'tests/integration/contact.test.ts'],
+      },
+      {
+        reads: ['interfaces/cli/src/tools.ts'],
+        tests: ['tests/integration/core-docs.test.ts'],
+      },
+    ],
   },
 } satisfies RootTestSelection;
 
@@ -347,8 +357,41 @@ const alwaysExcluded = [
 ];
 
 describe('the pull request fast lane runs the root contract tests a change can break', () => {
-  it('runs no root test for a change only inside packages', () => {
+  it('runs no root test for a change only inside packages that no root test reads', () => {
     expect(rootTests(['sdk/core/src/index.ts', 'interfaces/cli/README.md'])).toBeNull();
+  });
+
+  it('runs only the root tests that read a package path when a change touches that path and no file outside the packages', () => {
+    expect(rootTests(['sdk/core/docs/guide.md', 'sdk/core/src/index.ts'])).toEqual([
+      ...rootProject,
+      'tests/integration/core-docs.test.ts',
+      'tests/integration/contact.test.ts',
+    ]);
+  });
+
+  it('runs a root test once when a change touches two package paths it reads', () => {
+    expect(rootTests(['interfaces/cli/src/tools.ts', 'sdk/core/docs/guide.md'])).toEqual([
+      ...rootProject,
+      'tests/integration/core-docs.test.ts',
+      'tests/integration/contact.test.ts',
+    ]);
+  });
+
+  it.each([
+    ['docs/src/content/docs/guides/new-page.md'],
+    ['docs/src/lib/navigation.ts'],
+    ['ai/mcp/src/server.ts'],
+  ])('runs the root tests that compare the docs with the code when only %s changes', (file) => {
+    const args = rootTestArguments({
+      changed: [file],
+      packages: [
+        { name: '@stendar/docs', path: 'docs' },
+        { name: '@stendar/mcp', path: 'ai/mcp' },
+      ],
+      selection: readIntegrationSelection(),
+      shard: '1/3',
+    });
+    expect(args).toContain('tests/integration/docs-mcp-tools.test.ts');
   });
 
   it.each([
@@ -398,6 +441,7 @@ describe('the pull request fast lane runs the root contract tests a change can b
       ...fastLane.needsBuild,
       ...fastLane.slowLaneOnly,
       ...fastLane.readers.flatMap((reader) => reader.tests),
+      ...fastLane.packageReaders.flatMap((reader) => reader.tests),
     ];
     const unmatched = patterns.filter(
       (pattern) => !rootTestFiles.some((file) => path.posix.matchesGlob(file, pattern)),

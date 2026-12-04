@@ -42,6 +42,20 @@
           "tests/integration/evidence-order.test.ts"
         ]
       }
+    ],
+    "packageReaders": [
+      {
+        "reads": ["docs/"],
+        "tests": [
+          "tests/integration/docs-agent-discovery.test.ts",
+          "tests/integration/docs-mcp-tools.test.ts",
+          "tests/integration/security-contact-alignment.test.ts"
+        ]
+      },
+      {
+        "reads": ["ai/mcp/src/"],
+        "tests": ["tests/integration/docs-mcp-tools.test.ts"]
+      }
     ]
   }
 }
