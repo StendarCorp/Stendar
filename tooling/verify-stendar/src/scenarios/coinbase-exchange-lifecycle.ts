@@ -856,7 +856,7 @@ const issueAndEnroll = async (context: ScenarioContext) => {
 };
 
 const enableLiveNotices = [
-  'Live execution sends real orders to Coinbase with real money. Each order still needs your approval or a standing authorization, and every capability control must pass.',
+  'Live trading can place Coinbase orders using real funds. By default, you approve each order unless a standing authorization covers it. You can set a policy to allow matching orders automatically. Your trading limits always apply.',
   "If Coinbase's response to an order is lost, Stendar searches recent orders for the order's client order ID. If none is found, the order may or may not exist. Stendar never resubmits it and keeps its exposure reserved. Only provider evidence, such as the order a later search finds, or an uncertainty allowance restores capacity.",
 ];
 

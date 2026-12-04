@@ -73,7 +73,7 @@ export const unlockPassphraseRejectedMessage = 'unlock passphrase rejected';
 const daemonExited = (reason: DaemonExitReason): string =>
   `The daemon exited before it became reachable: ${reason}.`;
 export const blockedMigrationStep =
-  'This build cannot open the stored state. If a newer build last ran this state, install that build again. If a build from before the alpha wrote it, start over with the steps under "Start over on the same version" on the Installation page. Otherwise keep the state directory as it is and send this report to support.';
+  'This build cannot open the stored state. If a newer build last ran this state, install that build again. If a build from before the beta wrote it, start over with the steps under "Start over on the same version" on the Installation page. Otherwise keep the state directory as it is and send this report to support.';
 
 const startFailureMessages = {
   unlock_passphrase_rejected: unlockPassphraseRejectedMessage,
