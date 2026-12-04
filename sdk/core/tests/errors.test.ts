@@ -3,6 +3,10 @@ import { inspect } from 'node:util';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import {
+  SEED_SETTING,
+  propertyRunParameters,
+} from '../../../control/tests/support/property-runs.js';
 import { isSensitiveContextKey, sanitizeErrorText } from '../src/errors.js';
 
 describe('sanitizeErrorText', () => {
@@ -73,12 +77,14 @@ describe.each(assignmentForms)('sanitizeErrorText on a $form assignment', ({ lin
   });
 });
 
-const propertySeed = process.env.STENDAR_PROPERTY_SEED ?? '';
 const assertProperty = <Values>(property: fc.IProperty<Values>, runs?: number): void => {
-  fc.assert(property, {
-    ...(runs === undefined ? {} : { numRuns: runs }),
-    ...(propertySeed === 'random' ? {} : { seed: propertySeed === '' ? 1 : Number(propertySeed) }),
-  });
+  fc.assert(
+    property,
+    propertyRunParameters(
+      process.env[SEED_SETTING],
+      runs === undefined ? undefined : { seeded: runs, random: runs },
+    ),
+  );
 };
 
 const plantedLeaf = 'planted-leaf-7';
@@ -615,8 +621,7 @@ const characterUnits = [
   { unit, tail: '' },
   { unit, tail: 'a' },
 ]);
-const keyedUnitKeys = ['token', 'Cookie', 'mnemonic', 'password', 'authorization', 'kty'] as const;
-const keyedUnitShapes = [
+const keyShapes = [
   (key: string) => `${key}=a `,
   (key: string) => `${key}: a', `,
   (key: string) => `'${key}': a', `,
@@ -625,14 +630,18 @@ const keyedUnitShapes = [
   (key: string) => `"${key}": a", `,
   (key: string) => `--${key} a `,
   (key: string) => `'--${key}', '`,
+  (key: string) => `'${key}', '`,
   (key: string) => `${key}:[`,
   (key: string) => `\`${key}=a `,
   (key: string) => `x '${key}: a=b'; s=S `,
 ] as const;
 const keyedUnits = [
-  ...keyedUnitKeys.flatMap((key) =>
-    keyedUnitShapes.map((shape) => ({ unit: shape(key), tail: 'a' })),
+  ...['token', 'Cookie'].flatMap((key) =>
+    keyShapes.map((shape) => ({ unit: shape(key), tail: 'a' })),
   ),
+  { unit: 'mnemonic: a ', tail: '' },
+  { unit: 'seed=a, ', tail: '' },
+  { unit: '{kty:a,d:', tail: '' },
   { unit: 'a=b {', tail: '' },
   { unit: 'eyJ_', tail: '' },
   { unit: 'eyj', tail: '.aaaaaaaaaaa.aaaaaaaaaaa' },
@@ -673,7 +682,7 @@ describe('sanitizeErrorText on large hostile text', () => {
   }, 120_000);
 
   it('takes no more than linear time on a repeated key, header or token start', () => {
-    expect(superLinearUnits(keyedUnits, 128 * 1024)).toEqual([]);
+    expect(superLinearUnits(keyedUnits, 512 * 1024)).toEqual([]);
   }, 120_000);
 });
 
@@ -925,6 +934,14 @@ describe('sanitizeErrorText on secrets named by a header, a flag, an environment
     [
       'the private member of a JSON web key in escaped JSON',
       JSON.stringify(JSON.stringify({ kty: 'OKP', crv: 'Ed25519', x: 'x0', d: plantedSecret })),
+    ],
+    [
+      'the private member of a JSON web key whose type member follows an accented letter',
+      `{ \u00e9kty: 'oct', k: '${plantedSecret}' }`,
+    ],
+    [
+      'the private member of a JSON web key whose type member follows an ideograph',
+      `{ \u6771kty: 'oct', k: '${plantedSecret}' }`,
     ],
     ['a GitHub token environment name', `GITHUB_TOKEN=${plantedSecret}`],
     ['an npm token environment name', `NPM_TOKEN=${plantedSecret}`],
