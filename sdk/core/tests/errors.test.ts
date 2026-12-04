@@ -3,10 +3,7 @@ import { inspect } from 'node:util';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import {
-  SEED_SETTING,
-  propertyRunParameters,
-} from '../../../control/tests/support/property-runs.js';
+import { SEED_SETTING, propertyRunParameters } from './support/property-runs.js';
 import { isSensitiveContextKey, sanitizeErrorText } from '../src/errors.js';
 
 describe('sanitizeErrorText', () => {

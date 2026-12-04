@@ -31,7 +31,7 @@ import {
   referenceCanonicalJson,
   type Json,
 } from './support/json-values.js';
-import { assertProperty } from './support/property-runs.js';
+import { assertProperty } from '../../sdk/core/tests/support/property-runs.js';
 
 const SIGNED_MANIFEST_DOMAIN_LINE = 'stendar:signed-artifact:v1:audit-evidence-manifest:v1\n';
 const ATTRIBUTION_KEY = 'stendarAttribution';

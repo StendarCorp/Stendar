@@ -794,7 +794,6 @@
         "control/src/contracts",
         "control/tests/decimal-contracts.test.ts",
         "control/tests/decimal-properties.test.ts",
-        "control/tests/property-runs.test.ts",
         "control/tests/support",
         "control/tests/canonical-json-properties.test.ts",
         "control/tests/valuation.test.ts",
