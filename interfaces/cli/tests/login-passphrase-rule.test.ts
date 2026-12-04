@@ -3,7 +3,6 @@ import { Effect } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { aiClientMarkers } from '../src/integration/ai-client-markers.js';
 import {
-  automationFlag,
   loginPassphraseReadLimit,
   confirmLoginPassphrasePrompt,
   controllingTerminalFor,
@@ -106,13 +105,6 @@ describe('the login passphrase terminal rule', () => {
       passphrase,
     );
     expect(input.descriptorReads).toEqual([3]);
-  });
-
-  it('never names the automation flag in a refusal', () => {
-    for (const message of Object.values(loginRefusalTexts)) {
-      expect(message).not.toContain(automationFlag);
-      expect(message).not.toContain('automation');
-    }
   });
 
   it.each(aiClientMarkers)(

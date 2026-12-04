@@ -795,6 +795,7 @@ describe('integration: control imports through root lint', () => {
         'boundary.ts': `import { readFileSync } from 'node:fs';\nexport const value = readFileSync;`,
       },
     });
+    expect(result.status, result.output).toBe(0);
     expect(result.output).not.toContain('no-restricted-imports');
   });
 });

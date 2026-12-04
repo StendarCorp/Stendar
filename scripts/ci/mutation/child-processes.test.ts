@@ -67,7 +67,7 @@ afterAll(() => {
 });
 `;
 
-const runFixture = (setupFiles: readonly string[]) => {
+const runFixture = (mode: 'dry-run' | 'mutant', setupFiles: readonly string[]) => {
   const directory = mkdtempSync(join(tmpdir(), 'stendar-mutation-setup-'));
   onTestFinished(() => {
     rmSync(directory, { recursive: true, force: true });
@@ -78,7 +78,7 @@ const runFixture = (setupFiles: readonly string[]) => {
   writeFileSync(join(directory, 'fixture.test.ts'), fixtureTests(resultPath));
   writeFileSync(
     join(directory, 'vitest.config.mjs'),
-    `export default { test: { include: ['fixture.test.ts'], provide: { mode: 'dry-run' }, setupFiles: ${JSON.stringify(setupFiles)} } };`,
+    `export default { test: { include: ['fixture.test.ts'], provide: { mode: ${JSON.stringify(mode)} }, setupFiles: ${JSON.stringify(setupFiles)} } };`,
   );
   const run = spawnSync(
     process.execPath,
@@ -94,7 +94,7 @@ const runFixture = (setupFiles: readonly string[]) => {
 
 describe('the mutation run setup for tests that start child processes', () => {
   it('credits a test with its child coverage and lets the next test start even when that test cleanup fails', () => {
-    const run = runFixture(['./stryker-stand-in.ts', setupFile]);
+    const run = runFixture('dry-run', ['./stryker-stand-in.ts', setupFile]);
 
     expect(run.status, run.output).toBe(1);
     expect(run.output).toContain('cleanup failed');
@@ -106,10 +106,19 @@ describe('the mutation run setup for tests that start child processes', () => {
   }, 60_000);
 
   it('stops a dry run whose tests Stryker has not named, so no child coverage is dropped unseen', () => {
-    const run = runFixture([setupFile]);
+    const run = runFixture('dry-run', [setupFile]);
 
     expect(run.status, run.output).toBe(1);
     expect(run.output).toContain('must load after the Stryker setup');
     expect(run.result()).toEqual({ perTest: {}, laterTestRan: false, preloadLeftSet: false });
+  }, 60_000);
+
+  it('lets every test of a mutant run start, where Stryker names no test', () => {
+    const run = runFixture('mutant', [setupFile]);
+
+    expect(run.status, run.output).toBe(1);
+    expect(run.output).toContain('cleanup failed');
+    expect(run.output).not.toContain('must load after the Stryker setup');
+    expect(run.result()).toEqual({ perTest: {}, laterTestRan: true, preloadLeftSet: false });
   }, 60_000);
 });
