@@ -23,9 +23,9 @@ import {
   type ConnectionsRuntime,
 } from '../src/integration/curated-connections.js';
 import {
+  cancelledSecretMessage,
   forbiddenSecretMessage,
   readCommandSecret,
-  readProtectedLine,
   type SecretInputStream,
 } from '../src/integration/secret-input.js';
 import { adviceWords } from './advised-commands.js';
@@ -43,11 +43,16 @@ import {
   type WriteFailure,
 } from './outcome-unknown.js';
 import {
+  cancelledAnswerText,
   cancelledSecretText,
+  nothingUnread,
+  onceTheCommandReads,
   PipedInput,
   trackSecretAllocations,
   trackSecretBuffers,
+  unreadAfterTheCommand,
   UnreadInput,
+  unshownAnswerText,
 } from './passphrase-terminal-harness.js';
 
 const jsonRecord = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown));
@@ -76,6 +81,8 @@ const keyPrompt = 'Coinbase EC private key: ';
 const keyNamePrompt = 'Coinbase API key name: ';
 const confirmationPrompt = 'Confirm or correct the settlement asset (type USD, USDC, or detect): ';
 const inputEndedLine = 'The terminal input ended before the answer was complete.\n';
+const settlementUnreadableLine =
+  'The terminal input could not be read. Pass --settlement-asset USD, USDC, or detect.\n';
 const notConfirmedLine =
   'The settlement asset was not confirmed. Run the command again and type USD, USDC, or detect.\n';
 const keyName = 'organizations/org-1/apiKeys/key-1';
@@ -95,18 +102,29 @@ const syntheticPem = (): string =>
 const pemBodyLines = (pem: string): readonly string[] =>
   pem.split('\n').filter((line) => line.length > 0 && !line.startsWith('-----'));
 
-const capture = (observe?: (text: string) => void) => {
+interface StderrShape {
+  readonly isTTY: boolean;
+  readonly rows: number;
+  readonly columns: number;
+}
+
+const standardTerminal: StderrShape = { isTTY: true, rows: 24, columns: 80 };
+
+const capture = (observe?: (text: string) => void, shape: StderrShape = standardTerminal) => {
   let value = '';
   const writes: string[] = [];
   return {
-    stream: new Writable({
-      write(chunk, _encoding, done) {
-        value += String(chunk);
-        writes.push(String(chunk));
-        observe?.(String(chunk));
-        done();
-      },
-    }),
+    stream: Object.assign(
+      new Writable({
+        write(chunk, _encoding, done) {
+          value += String(chunk);
+          writes.push(String(chunk));
+          observe?.(String(chunk));
+          done();
+        },
+      }),
+      shape,
+    ),
     value: () => value,
     writes,
   };
@@ -531,12 +549,14 @@ const run = async ({
   input,
   env = {},
   observe,
+  stderrShape = standardTerminal,
 }: {
   readonly argv: readonly string[];
   readonly scene: ReturnType<typeof world>;
   readonly input?: ConnectionsInput;
   readonly env?: NodeJS.ProcessEnv;
   readonly observe?: (text: string) => void;
+  readonly stderrShape?: StderrShape;
 }) => {
   const channels: string[] = [];
   const stdout = capture((text) => {
@@ -545,7 +565,7 @@ const run = async ({
   const stderr = capture((text) => {
     channels.push(`stderr:${text}`);
     observe?.(text);
-  });
+  }, stderrShape);
   const runtime: ConnectionsRuntime = {
     stdout: stdout.stream,
     stderr: stderr.stream,
@@ -854,6 +874,8 @@ describe('stendar connections add coinbase', () => {
 interface TerminalScript {
   readonly typed: readonly Buffer[];
   readonly typedAtPrompt?: ReadonlyMap<string, readonly Buffer[]>;
+  readonly arrivingAtTheNextRead?: Buffer;
+  readonly arrivesAtPromptWrite?: number;
   readonly arrivingAfterLogin?: readonly Buffer[];
   readonly endsAtPrompt?: string;
 }
@@ -865,6 +887,9 @@ class Terminal extends Readable implements SecretInputStream {
   private readonly queue: Buffer[];
 
   private readonly typedAtPrompt: ReadonlyMap<string, readonly Buffer[]>;
+  private arrivingAtTheNextRead: Buffer | undefined;
+  private readonly arrivesAtPromptWrite: number;
+  private readonly promptWrites = new Map<string, number>();
   private arrivingAfterLogin: readonly Buffer[];
   private endsAtPrompt: string | undefined;
 
@@ -872,6 +897,8 @@ class Terminal extends Readable implements SecretInputStream {
     super({ highWaterMark: 1 });
     this.queue = [...script.typed];
     this.typedAtPrompt = script.typedAtPrompt ?? new Map();
+    this.arrivingAtTheNextRead = script.arrivingAtTheNextRead;
+    this.arrivesAtPromptWrite = script.arrivesAtPromptWrite ?? 1;
     this.arrivingAfterLogin = script.arrivingAfterLogin ?? [];
     this.endsAtPrompt = script.endsAtPrompt;
   }
@@ -889,8 +916,11 @@ class Terminal extends Readable implements SecretInputStream {
     });
   }
 
+  readonly arrived: { readonly text: string; readonly raw: boolean }[] = [];
+
   arrive(value: string): void {
     const chunk = Buffer.from(value);
+    this.arrived.push({ text: value, raw: this.isRaw });
     this.released.push(chunk);
     this.push(chunk);
   }
@@ -902,7 +932,9 @@ class Terminal extends Readable implements SecretInputStream {
     if (ends) this.endsAtPrompt = undefined;
     const typed = this.typedAtPrompt.get(text) ?? [];
     if (typed.length === 0 && !ends) return;
-    setImmediate(() => {
+    const writes = (this.promptWrites.get(text) ?? 0) + 1;
+    this.promptWrites.set(text, writes);
+    onceTheCommandReads(this, () => {
       const copies = typed.map((chunk) => Buffer.from(chunk));
       this.released.push(...copies);
       if (ends) {
@@ -912,7 +944,15 @@ class Terminal extends Readable implements SecretInputStream {
       }
       this.queue.push(...copies);
       if (this.readableLength === 0) this._read();
+      if (writes >= this.arrivesAtPromptWrite) this.arriveAtTheNextRead();
     });
+  }
+
+  private arriveAtTheNextRead(): void {
+    const arriving = this.arrivingAtTheNextRead;
+    if (arriving === undefined) return;
+    this.arrivingAtTheNextRead = undefined;
+    onceTheCommandReads(this, () => this.arrive(arriving.toString('utf8')));
   }
 
   failsNextRestore = false;
@@ -966,8 +1006,13 @@ const terminalInput = (terminal: Terminal): ConnectionsInput => ({
 const runOnTerminal = async ({
   argv,
   env,
+  stderrShape,
   ...script
-}: TerminalScript & { readonly argv: readonly string[]; readonly env?: NodeJS.ProcessEnv }) => {
+}: TerminalScript & {
+  readonly argv: readonly string[];
+  readonly env?: NodeJS.ProcessEnv;
+  readonly stderrShape?: StderrShape;
+}) => {
   const terminal = new Terminal(script);
   const passphrases: string[] = [];
   const scene = world(enrollmentResponses(), terminalLogin(terminal, passphrases));
@@ -975,6 +1020,7 @@ const runOnTerminal = async ({
     argv,
     scene,
     ...(env === undefined ? {} : { env }),
+    ...(stderrShape === undefined ? {} : { stderrShape }),
     input: terminalInput(terminal),
     observe: (text) => terminal.observe(text),
   });
@@ -1039,12 +1085,16 @@ describe('stendar connections key input', () => {
     ['one coalesced chunk', (value: string) => [Buffer.from(value)]],
     ['one chunk per byte', bytewise],
   ])(
-    'reads the login passphrase, key name, settlement answer, and PEM from %s on the one shared stdin reader, with echo on for the answers and raw mode only around the PEM',
+    'reads the login passphrase and key name typed ahead from %s on the shared stdin reader, then the settlement answer and the PEM each in raw mode after its own prompt',
     async (_name, chunked) => {
       const pem = syntheticPem();
       const result = await runOnTerminal({
         argv: ['connections', 'add', 'coinbase'],
-        typed: chunked(`passphrase\r${keyName}\nUSDC\n${pem}`),
+        typed: chunked(`passphrase\r${keyName}\n`),
+        typedAtPrompt: new Map([
+          [settlementPrompt, chunked('USDC\r')],
+          [keyPrompt, chunked(pem)],
+        ]),
       });
 
       expect(result.exitCode).toBe(0);
@@ -1054,18 +1104,31 @@ describe('stendar connections key input', () => {
         privateKeyPem: pem,
         confirmedSettlementAsset: 'USDC',
       });
-      expect(result.terminal.events.slice(0, 10)).toEqual([
+      const prompts = [
+        portfolioAdvice,
+        keyNamePrompt,
+        settlementNotice,
+        settlementPrompt,
+        keyPrompt,
+      ];
+      const modesAndPrompts = result.terminal.events.filter(
+        (event) =>
+          event.startsWith('raw:') || prompts.some((prompt) => event === `stderr:${prompt}`),
+      );
+      expect(modesAndPrompts.slice(0, 11)).toEqual([
         'raw:true',
         'raw:false',
         `stderr:${portfolioAdvice}`,
         `stderr:${keyNamePrompt}`,
         `stderr:${settlementNotice}`,
+        'raw:true',
         `stderr:${settlementPrompt}`,
+        'raw:false',
         'raw:true',
         `stderr:${keyPrompt}`,
-        'stderr:\n',
         'raw:false',
       ]);
+      expect(result.stderr).toContain(`${settlementPrompt}USDC\n${keyPrompt}\n`);
       expect(result.terminal.isRaw).toBe(false);
     },
   );
@@ -1079,20 +1142,17 @@ describe('stendar connections key input', () => {
       const pem = syntheticPem();
       const result = await runOnTerminal({
         argv,
-        typed: [Buffer.from(`passphrase\r${keyName}\nUSDC\n${pem}`)],
+        typed: [Buffer.from(`passphrase\r${keyName}\n`)],
+        typedAtPrompt: new Map([
+          [settlementPrompt, [Buffer.from('USD\r')]],
+          [keyPrompt, [Buffer.from(pem)]],
+        ]),
       });
 
       expect(result.exitCode).toBe(0);
-      const shown = result.terminal.events.filter((event) => event.startsWith('stderr:'));
-      expect(shown).toEqual([
-        `stderr:${portfolioAdvice}`,
-        `stderr:${keyNamePrompt}`,
-        `stderr:${settlementNotice}`,
-        `stderr:${settlementPrompt}`,
-        `stderr:${keyPrompt}`,
-        'stderr:\n',
-        `stderr:${sharedKeyRiskLine}\n`,
-      ]);
+      expect(result.stderr).toBe(
+        `${portfolioAdvice}${keyNamePrompt}${settlementNotice}${settlementPrompt}USD\n${keyPrompt}\n${sharedKeyRiskLine}\n`,
+      );
     },
   );
 
@@ -1108,7 +1168,11 @@ describe('stendar connections key input', () => {
       const result = await runOnTerminal({
         argv: ['connections', 'add', 'coinbase'],
         env: { HOME: join(root, 'home'), STENDAR_LOCAL_RUNTIME_CONFIG_DIR: config },
-        typed: [Buffer.from(`passphrase\r${keyName}\nUSDC\n${syntheticPem()}`)],
+        typed: [Buffer.from(`passphrase\r${keyName}\n`)],
+        typedAtPrompt: new Map([
+          [settlementPrompt, [Buffer.from('USDC\r')]],
+          [keyPrompt, [Buffer.from(syntheticPem())]],
+        ]),
       });
 
       expect(result.exitCode).toBe(0);
@@ -1124,7 +1188,11 @@ describe('stendar connections key input', () => {
     const pem = syntheticPem();
     const result = await runOnTerminal({
       argv: ['connections', 'add', 'coinbase'],
-      typed: [Buffer.from(`passphrase\r\n${keyName}\nUSDC\n${pem.replaceAll('\n', '\r\n')}`)],
+      typed: [Buffer.from(`passphrase\r\n${keyName}\n`)],
+      typedAtPrompt: new Map([
+        [settlementPrompt, [Buffer.from('USDC\r')]],
+        [keyPrompt, [Buffer.from(pem.replaceAll('\n', '\r\n'))]],
+      ]),
     });
 
     expect(result.exitCode).toBe(0);
@@ -1157,7 +1225,7 @@ describe('stendar connections key input', () => {
     ['left in the chunk that ended the CRLF login', ['passphrase\r\n'], []],
     ['arriving on its own after the login and before the prompt', ['passphrase\r'], ['\n']],
   ])(
-    'answers an empty line %s at the confirmation prompt with the asset typed there',
+    'discards an empty line %s, and takes the asset typed at the settlement prompt without asking for confirmation',
     async (_name, typed, arriving) => {
       const pem = syntheticPem();
       const result = await runOnTerminal({
@@ -1168,6 +1236,7 @@ describe('stendar connections key input', () => {
       });
 
       expect(result.exitCode).toBe(0);
+      expect(result.terminal.events).not.toContain(`stderr:${confirmationPrompt}`);
       expect(result.passphrases).toEqual(['passphrase']);
       expect(result.scene.calls[2]?.input).toMatchObject({
         keyName,
@@ -1187,6 +1256,131 @@ describe('stendar connections key input', () => {
     expect(result.exitCode).toBe(2);
     expect(result.scene.calls).toEqual([]);
     expect(result.stderr).toContain('A key name is required.\n');
+  });
+});
+
+describe('stendar connections settlement prompts at the terminal', () => {
+  const settleAt = (typedAtPrompt: ReadonlyMap<string, readonly Buffer[]>) =>
+    runOnTerminal({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+      typed: [Buffer.from('passphrase\r')],
+      typedAtPrompt,
+    });
+
+  it('shows the settlement answer as it is typed and ends the prompt line before the key prompt', async () => {
+    const pem = syntheticPem();
+    const result = await settleAt(
+      new Map([
+        [settlementPrompt, [Buffer.from('USDC\r')]],
+        [keyPrompt, [Buffer.from(pem)]],
+      ]),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain(`${settlementPrompt}USDC\n${keyPrompt}`);
+    expect(result.scene.calls[2]?.input).toMatchObject({ confirmedSettlementAsset: 'USDC' });
+  });
+
+  it('shows the confirmation answer as it is typed and ends the prompt line', async () => {
+    const pem = syntheticPem();
+    const result = await settleAt(
+      new Map([
+        [settlementPrompt, [Buffer.from('\r')]],
+        [confirmationPrompt, [Buffer.from('USD\r')]],
+        [keyPrompt, [Buffer.from(pem)]],
+      ]),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain(`${settlementPrompt}\n`);
+    expect(result.stderr).toContain(`${confirmationPrompt}USD\n${keyPrompt}`);
+    expect(result.scene.calls[2]?.input).toMatchObject({ confirmedSettlementAsset: 'USD' });
+  });
+
+  it.each([
+    [
+      'stderr is piped or redirected',
+      { isTTY: false, rows: 24, columns: 80 },
+      'The settlement asset prompt is shown only on a terminal. Keep stderr on the terminal, not piped or redirected, or pass --settlement-asset USD, USDC, or detect.',
+    ],
+    [
+      'the terminal is too small for the prompt and its longest answer',
+      { isTTY: true, rows: 1, columns: 30 },
+      'The terminal is too small to show the settlement asset prompt with its longest answer. Make the terminal larger, or pass --settlement-asset USD, USDC, or detect.',
+    ],
+  ])(
+    'refuses the settlement prompt without showing it when %s, names --settlement-asset and not the terms, before any call',
+    async (_case, stderrShape, refusal) => {
+      const result = await runOnTerminal({
+        argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+        typed: [Buffer.from('passphrase\r')],
+        typedAtPrompt: new Map([[settlementPrompt, [Buffer.from('USDC\r')]]]),
+        stderrShape,
+      });
+
+      expect(result.exitCode).toBe(2);
+      expect(result.scene.calls).toEqual([]);
+      expect(result.stderr).not.toContain(settlementPrompt);
+      expect(result.stderr).toContain(`${refusal}\n`);
+      expect(result.stderr).not.toContain('terms');
+    },
+  );
+
+  it('refuses a settlement answer longer than the prompt shows, before any call', async () => {
+    const result = await settleAt(new Map([[settlementPrompt, [Buffer.from('detectx\r')]]]));
+
+    expect(result.exitCode).toBe(2);
+    expect(result.scene.calls).toEqual([]);
+    expect(result.stderr).toContain(`${settlementPrompt}detect\n${unshownAnswerText}\n`);
+  });
+
+  it.each([
+    ['Ctrl-C', '\u0003\r'],
+    ['Ctrl-D', '\u0004\r'],
+  ])(
+    'cancels the settlement answer on %s before any call, ends the prompt line, and says the answer was cancelled',
+    async (_key, typed) => {
+      const result = await settleAt(new Map([[settlementPrompt, [Buffer.from(typed)]]]));
+
+      expect(result.exitCode).toBe(2);
+      expect(result.scene.calls).toEqual([]);
+      expect(result.stderr).toContain(`${settlementPrompt}\n${cancelledAnswerText}\n`);
+    },
+  );
+
+  it.each([
+    ['one coalesced chunk', (value: string) => [Buffer.from(value)]],
+    ['one chunk per byte', bytewise],
+  ])(
+    'takes no settlement answer typed ahead of its prompt from %s, and waits for the one typed after it',
+    async (_name, chunked) => {
+      const pem = syntheticPem();
+      const result = await runOnTerminal({
+        argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+        typed: [Buffer.from('passphrase\r'), ...chunked('\n\n\n\nUSD\n')],
+        typedAtPrompt: new Map([
+          [settlementPrompt, [Buffer.from('USDC\r')]],
+          [keyPrompt, [Buffer.from(pem)]],
+        ]),
+      });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.terminal.events).not.toContain(`stderr:${confirmationPrompt}`);
+      expect(result.scene.calls[2]?.input).toMatchObject({ confirmedSettlementAsset: 'USDC' });
+    },
+  );
+
+  it('cancels the key name on Ctrl-C before any call and says the answer was cancelled, not a secret', async () => {
+    const result = await runOnTerminal({
+      argv: ['connections', 'add', 'coinbase'],
+      typed: [Buffer.from('passphrase\r')],
+      typedAtPrompt: new Map([[keyNamePrompt, [Buffer.from('\u0003')]]]),
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.scene.calls).toEqual([]);
+    expect(result.stderr).toContain(`${cancelledAnswerText}\n`);
+    expect(result.stderr).not.toContain(cancelledSecretText);
   });
 });
 
@@ -1657,7 +1851,8 @@ describe('stendar connections settlement asset', () => {
     const pem = syntheticPem();
     const result = await runOnTerminal({
       argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
-      typed: [Buffer.from(`passphrase\rEUR\n${pem}`)],
+      typed: [Buffer.from('passphrase\r')],
+      typedAtPrompt: new Map([[settlementPrompt, [Buffer.from(`EUR\r${pem}`)]]]),
     });
 
     expect(result.exitCode).toBe(2);
@@ -2034,7 +2229,7 @@ describe('stendar connections delayed line feed', () => {
     });
 
   it.each(['USD', 'USDC'] as const)(
-    'treats %s typed after a delayed line feed as the explicit settlement correction, not as key input',
+    'takes no %s typed in the same burst as a blank settlement answer, and waits for the answer typed at the confirmation prompt',
     async (asset) => {
       const pem = syntheticPem();
       const result = await runOnTerminal({
@@ -2042,27 +2237,31 @@ describe('stendar connections delayed line feed', () => {
         typed: [Buffer.from('passphrase\r')],
         typedAtPrompt: new Map([
           [settlementPrompt, [Buffer.from(`\n${asset}\n`)]],
+          [confirmationPrompt, [Buffer.from('detect\r')]],
           [keyPrompt, [Buffer.from(pem)]],
         ]),
       });
 
       expect(result.exitCode).toBe(0);
-      expect(result.terminal.events).toContain(`stderr:${confirmationPrompt}`);
-      expect(result.scene.calls[2]?.input).toMatchObject({
-        confirmedSettlementAsset: asset,
-        privateKeyPem: pem,
-      });
+      expect(result.stderr).toContain(`${confirmationPrompt}detect\n`);
+      expect(result.scene.calls[2]?.input).not.toHaveProperty('confirmedSettlementAsset');
+      expect(result.scene.calls[2]?.input.privateKeyPem).toBe(pem);
     },
   );
 
-  it('fails closed before any call or key read when a delayed line feed is followed directly by a PEM', async () => {
+  it('discards a PEM pasted in the same burst as a blank settlement answer before the confirmation prompt, and fails closed before any call or key read', async () => {
     const pem = syntheticPem();
-    const result = await delayed({ afterSettlementPrompt: [`\n${pem}`] });
+    const result = await runOnTerminal({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+      typed: [Buffer.from('passphrase\r')],
+      typedAtPrompt: new Map([[settlementPrompt, [Buffer.from(`\n${pem}`)]]]),
+      endsAtPrompt: confirmationPrompt,
+    });
 
     expect(result.exitCode).toBe(2);
     expect(result.scene.calls).toEqual([]);
     expect(result.terminal.events).not.toContain(`stderr:${keyPrompt}`);
-    expect(result.stderr).toContain('The answer is too long.\n');
+    expect(result.stderr).toContain(inputEndedLine);
     expectNoKeyIn(result, pem);
   });
 
@@ -2090,25 +2289,26 @@ describe('stendar connections delayed line feed', () => {
     expect(result.stderr).toContain(inputEndedLine);
   });
 
-  it('fails closed before any call when the confirmation is cancelled', async () => {
+  it('fails closed before any call when the confirmation is cancelled, ends the prompt line, and says the answer was cancelled', async () => {
     const result = await delayed({ afterSettlementPrompt: ['\n'], atConfirmation: ['\u0003'] });
 
     expect(result.exitCode).toBe(2);
     expect(result.scene.calls).toEqual([]);
-    expect(result.stderr).toContain(`${cancelledSecretText}\n`);
+    expect(result.stderr).toContain(`${confirmationPrompt}\n${cancelledAnswerText}\n`);
   });
 
-  it('fails closed before any call on an invalid confirmation without echoing it', async () => {
+  it('fails closed before any call on an invalid confirmation, and repeats it only in the prompt echo', async () => {
     const result = await delayed({
       afterSettlementPrompt: ['\n'],
-      atConfirmation: ['EURO-PROBE\n'],
+      atConfirmation: ['EURO\n'],
     });
 
     expect(result.exitCode).toBe(2);
     expect(result.scene.calls).toEqual([]);
-    expect(result.stderr).toContain('Answer USD, USDC, or detect.\n');
-    expect(result.stderr).not.toContain('EURO-PROBE');
-    expect(result.stdout).not.toContain('EURO-PROBE');
+    expect(result.stderr.split(confirmationPrompt).at(-1)).toBe(
+      'EURO\nAnswer USD, USDC, or detect.\n',
+    );
+    expect(result.stdout).not.toContain('EURO');
   });
 
   it('refuses a first key line that is not the PEM BEGIN line and sends no fulfillment', async () => {
@@ -2129,19 +2329,6 @@ describe('stendar connections delayed line feed', () => {
     expectNoKeyIn(result, pem);
   });
 });
-
-const nothingBuffered = Symbol('nothing buffered');
-
-const laterRead = async (stream: Readable) => {
-  const read = readProtectedLine(stream, 8_192);
-  const settled = await Promise.race([
-    read,
-    new Promise<typeof nothingBuffered>((resolve) => {
-      setImmediate(() => resolve(nothingBuffered));
-    }),
-  ]);
-  return Buffer.isBuffer(settled) ? settled.toString('utf8') : settled;
-};
 
 describe('stendar connections settlement answers at end of input', () => {
   const tokens = ['USD', 'USDC', 'detect'] as const;
@@ -2200,27 +2387,7 @@ describe('stendar connections settlement answers at end of input', () => {
   );
 });
 
-describe('stendar connections blank confirmation accounting', () => {
-  it.each([
-    ['one coalesced chunk', (value: string) => [Buffer.from(value)]],
-    ['one chunk per byte', bytewise],
-  ])(
-    'counts every blank from %s, so an initial blank and three confirmation blanks fail closed before a following token',
-    async (_name, chunked) => {
-      const result = await runOnTerminal({
-        argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
-        typed: [Buffer.from('passphrase\r'), ...chunked('\n\n\n\nUSD\n')],
-      });
-
-      expect(result.exitCode).toBe(2);
-      expect(result.scene.calls).toEqual([]);
-      expect(
-        result.terminal.events.filter((event) => event === `stderr:${confirmationPrompt}`),
-      ).toHaveLength(3);
-      expect(result.stderr).toContain(notConfirmedLine);
-    },
-  );
-});
+const blankKeyNameAnswersDocumented = 3;
 
 describe('stendar connections terminal input cleanup', () => {
   const failing = (atConfirmation: string) =>
@@ -2241,7 +2408,7 @@ describe('stendar connections terminal input cleanup', () => {
 
     expect(result.exitCode).toBe(2);
     expect(result.scene.calls).toEqual([]);
-    expect(await laterRead(result.terminal)).toBe(nothingBuffered);
+    expect(await unreadAfterTheCommand(result.terminal)).toBe(nothingUnread);
     for (const chunk of result.terminal.released)
       expect(chunk.every((byte) => byte === 0)).toBe(true);
   });
@@ -2251,12 +2418,15 @@ describe('stendar connections terminal input cleanup', () => {
     const result = await runOnTerminal({
       argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
       typed: [Buffer.from('passphrase\r')],
-      typedAtPrompt: new Map([[settlementPrompt, [Buffer.from(`\n${pem}`)]]]),
+      typedAtPrompt: new Map([
+        [settlementPrompt, [Buffer.from(`\n${pem}`)]],
+        [confirmationPrompt, [Buffer.from('\u0003')]],
+      ]),
     });
 
     expect(result.exitCode).toBe(2);
     expect(result.scene.calls).toEqual([]);
-    expect(await laterRead(result.terminal)).toBe(nothingBuffered);
+    expect(await unreadAfterTheCommand(result.terminal)).toBe(nothingUnread);
     for (const chunk of result.terminal.released)
       expect(chunk.every((byte) => byte === 0)).toBe(true);
     expectNoKeyIn(result, pem);
@@ -2272,9 +2442,105 @@ describe('stendar connections terminal input cleanup', () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.scene.calls[2]?.input.privateKeyPem).toBe(pem);
-    expect(await laterRead(result.terminal)).toBe(nothingBuffered);
+    expect(await unreadAfterTheCommand(result.terminal)).toBe(nothingUnread);
     for (const chunk of result.terminal.released)
       expect(chunk.every((byte) => byte === 0)).toBe(true);
+  });
+
+  const keyLimitBytes = 8_192;
+
+  const refusedKeyStillArriving = async (pem: string, firstLines: string) => {
+    const script = {
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName, '--settlement-asset', 'USD'],
+      typed: [Buffer.from('passphrase\r')],
+      typedAtPrompt: new Map([[keyPrompt, [Buffer.from(firstLines)]]]),
+      arrivingAtTheNextRead: Buffer.from(pem),
+    };
+    const tracking = trackSecretBuffers(pem.slice(40, 100));
+    const result = await runOnTerminal(script).finally(tracking.stop);
+    return { ...result, holding: tracking.holding() };
+  };
+
+  it('takes and zeroes the key lines still arriving before it refuses a key whose line ends exactly at the byte limit, so a later read finds none of them', async () => {
+    const pem = syntheticPem();
+    const begin = pem.split('\n')[0]!;
+    const atLimit = `${begin}\n${'A'.repeat(keyLimitBytes - 1 - begin.length)}\n`;
+
+    const result = await refusedKeyStillArriving(pem, atLimit);
+
+    expect(result.exitCode).toBe(2);
+    expect(operationsOf(result.scene.calls)).not.toContain(
+      'connections.enrollment-request.fulfill',
+    );
+    expect(result.stderr).toContain('The private key is longer than 8,192 bytes.\n');
+    expect(result.holding).toBe(0);
+    expect(result.terminal.released.at(-1)?.every((byte) => byte === 0)).toBe(true);
+    expect(await unreadAfterTheCommand(result.terminal)).toBe(nothingUnread);
+    expectNoKeyIn(result, pem);
+  });
+
+  it('takes the typing that arrives while the terminal is protected before it refuses a settlement answer it does not offer, so a later read finds none of it', async () => {
+    const result = await runOnTerminal({
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+      typed: [Buffer.from('passphrase\r')],
+      typedAtPrompt: new Map([[settlementPrompt, [Buffer.from('EURO\r')]]]),
+      arrivingAtTheNextRead: Buffer.from('leftover-after-refusal\r'),
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain('Answer USD, USDC, or detect.');
+    expect(result.terminal.arrived).toEqual([{ text: 'leftover-after-refusal\r', raw: true }]);
+    expect(await unreadAfterTheCommand(result.terminal)).toBe(nothingUnread);
+  });
+
+  it('takes the typing that arrives while it protects the terminal again before it refuses a blank key name, so a later read finds none of it', async () => {
+    const result = await runOnTerminal({
+      argv: ['connections', 'add', 'coinbase', '--settlement-asset', 'USD'],
+      typed: [Buffer.from('passphrase\r')],
+      typedAtPrompt: new Map([[keyNamePrompt, [Buffer.from('\r')]]]),
+      arrivingAtTheNextRead: Buffer.from('leftover-after-the-key-name\r'),
+      arrivesAtPromptWrite: blankKeyNameAnswersDocumented,
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain('A key name is required.');
+    expect(result.terminal.arrived).toEqual([{ text: 'leftover-after-the-key-name\r', raw: true }]);
+    expect(await unreadAfterTheCommand(result.terminal)).toBe(nothingUnread);
+  });
+
+  it('takes the key lines that arrive while it protects the terminal again before it reports a cancelled private key, so a later read finds none of them', async () => {
+    const pem = syntheticPem();
+    const script = {
+      argv: ['connections', 'add', 'coinbase', '--key-name', keyName, '--settlement-asset', 'USD'],
+      typed: [Buffer.from('passphrase\r')],
+      typedAtPrompt: new Map([[keyPrompt, [Buffer.from('\u0003')]]]),
+      arrivingAtTheNextRead: Buffer.from(pem),
+    };
+    const tracking = trackSecretBuffers(pem.slice(40, 100));
+    const result = await runOnTerminal(script).finally(tracking.stop);
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain(cancelledSecretMessage);
+    expect(result.terminal.arrived).toEqual([{ text: pem, raw: true }]);
+    expect(tracking.holding()).toBe(0);
+    expect(await unreadAfterTheCommand(result.terminal)).toBe(nothingUnread);
+    expectNoKeyIn(result, pem);
+  });
+
+  it('takes and zeroes the key lines still arriving before it refuses a first line that is not the PEM BEGIN line, so a later read finds none of them', async () => {
+    const pem = syntheticPem();
+
+    const result = await refusedKeyStillArriving(pem, 'not a key\n');
+
+    expect(result.exitCode).toBe(2);
+    expect(operationsOf(result.scene.calls)).not.toContain(
+      'connections.enrollment-request.fulfill',
+    );
+    expect(result.stderr).toContain('The private key must start with its BEGIN line.\n');
+    expect(result.holding).toBe(0);
+    expect(result.terminal.released.at(-1)?.every((byte) => byte === 0)).toBe(true);
+    expect(await unreadAfterTheCommand(result.terminal)).toBe(nothingUnread);
+    expectNoKeyIn(result, pem);
   });
 });
 
@@ -2375,8 +2641,8 @@ describe('stendar connections interrupted terminal reads', () => {
     terminal.arrive('LATER-INPUT\n');
     await settleTurns(3);
 
-    expect(await laterRead(terminal)).toBe('LATER-INPUT');
-    expect(await laterRead(terminal)).toBe(nothingBuffered);
+    expect(await unreadAfterTheCommand(terminal)).toBe('LATER-INPUT');
+    expect(await unreadAfterTheCommand(terminal)).toBe(nothingUnread);
     expect(run.scene.calls).toEqual([]);
     for (const chunk of terminal.released.slice(0, 1)) {
       expect(chunk.every((byte) => byte === 0)).toBe(true);
@@ -2399,8 +2665,8 @@ describe('stendar connections interrupted terminal reads', () => {
 
     expect(terminal.isRaw).toBe(false);
     expect(operationsOf(run.scene.calls)).not.toContain('connections.enrollment-request.fulfill');
-    expect(await laterRead(terminal)).toBe('LATER-INPUT');
-    expect(await laterRead(terminal)).toBe(nothingBuffered);
+    expect(await unreadAfterTheCommand(terminal)).toBe('LATER-INPUT');
+    expect(await unreadAfterTheCommand(terminal)).toBe(nothingUnread);
     expectNoKeyIn({ stdout: run.stdout.value(), stderr: run.stderr.value() }, pem);
   });
 });
@@ -2498,7 +2764,7 @@ describe('stendar connections terminal failures', () => {
 
     expect(result.exitCode).toBe(3);
     expect(scene.calls).toEqual([]);
-    expect(await laterRead(terminal)).toBe(nothingBuffered);
+    expect(await unreadAfterTheCommand(terminal)).toBe(nothingUnread);
   });
 
   it('fails closed before any call when the terminal stream errors during an answer', async () => {
@@ -2520,9 +2786,7 @@ describe('stendar connections terminal failures', () => {
     const result = await running;
     expect(result.exitCode).toBe(2);
     expect(scene.calls).toEqual([]);
-    expect(result.stderr).toContain(
-      'The terminal input could not be read. Pass the private key with --key-fd <fd>.\n',
-    );
+    expect(result.stderr).toContain(settlementUnreadableLine);
     for (const chunk of terminal.released) expect(chunk.every((byte) => byte === 0)).toBe(true);
   });
 });
@@ -2594,7 +2858,7 @@ describe('stendar connections interrupted piped key read', () => {
     expect(operationsOf(scene.calls)).not.toContain('connections.enrollment-request.fulfill');
     expect(tracking.holding()).toBe(0);
     for (const chunk of chunks) expect(chunk.every((byte) => byte === 0)).toBe(true);
-    expect(await laterRead(stdin)).toBe('LATER-INPUT');
+    expect(await unreadAfterTheCommand(stdin)).toBe('LATER-INPUT');
   });
 });
 
@@ -2675,9 +2939,7 @@ describe('stendar connections closed and failed terminal streams', () => {
     const result = await running;
     expect(result.exitCode).toBe(2);
     expect(scene.calls).toEqual([]);
-    expect(result.stderr).toContain(
-      'The terminal input could not be read. Pass the private key with --key-fd <fd>.\n',
-    );
+    expect(result.stderr).toContain(settlementUnreadableLine);
   });
 
   it('restores the terminal mode and sends no fulfillment when the terminal is destroyed after PEM lines accumulated', async () => {

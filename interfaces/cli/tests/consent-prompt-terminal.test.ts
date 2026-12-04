@@ -11,7 +11,7 @@ import {
   tooSmall,
 } from './consent-terminal-sites.js';
 import { stillArrivingMessage } from '../src/integration/secret-input.js';
-import { unshownAnswerText } from './passphrase-terminal-harness.js';
+import { cancelledAnswerText, unshownAnswerText } from './passphrase-terminal-harness.js';
 import {
   answerInOrder,
   bundleHarness,
@@ -21,11 +21,13 @@ import {
   processWaitingOrGone,
   inCookedMode,
   realTerminalReason,
+  resumedMarker,
   runHarnessAtTerminal,
   scriptAvailable,
   streamedInputArgument,
   streamingStartsMarker,
   typeAfterHeldShrinkAndRestore,
+  typedInTwoBursts,
   type TypeAtTerminal,
   afterEachWrite,
   typeAfterResize,
@@ -88,7 +90,10 @@ const consentAtTerminal = (
     readonly stderrToFile?: boolean;
     readonly unassigned?: boolean;
     readonly exitsByItself?: boolean;
+    readonly leftoverAfterExit?: boolean;
+    readonly widensQuietWindow?: boolean;
     readonly stallAfter?: string;
+    readonly marksResumed?: boolean;
     readonly stallBefore?: string;
     readonly streamed?: { readonly text: string; readonly startsWhen?: () => boolean };
     readonly onTranscript?: (transcript: string, type: TypeAtTerminal) => void;
@@ -108,12 +113,15 @@ const consentAtTerminal = (
       STENDAR_HARNESS_TERMINAL: `${String(input.size?.rows ?? 24)}x${String(input.size?.columns ?? 80)}`,
       ...(input.unassigned === true ? { STENDAR_HARNESS_UNASSIGNED: '1' } : {}),
       ...(input.stallAfter === undefined ? {} : { STENDAR_HARNESS_STALL_AFTER: input.stallAfter }),
+      ...(input.marksResumed === true ? { STENDAR_HARNESS_MARK_RESUMED: '1' } : {}),
       ...(input.stallBefore === undefined
         ? {}
         : { STENDAR_HARNESS_STALL_BEFORE: input.stallBefore }),
     },
     ...(input.stderrToFile === true ? { stderrToFile: true } : {}),
     ...(input.exitsByItself === true ? { terminalModeAfterExit: true } : {}),
+    ...(input.leftoverAfterExit === true ? { leftoverAfterExit: true } : {}),
+    ...(input.widensQuietWindow === true ? { widensQuietWindow: true } : {}),
     ...(input.stallAfter === undefined && input.stallBefore === undefined
       ? {}
       : { holdsUntilReleased: true }),
@@ -137,11 +145,15 @@ const reportOf = (run: PtyRun): { readonly exitCode: number; readonly changeCall
   return report as { readonly exitCode: number; readonly changeCalls: string[] };
 };
 
-const declinedWithoutConsent = (site: ConsentSiteCase, run: PtyRun): void => {
+const consentedNothing = (site: ConsentSiteCase, run: PtyRun): void => {
   const report = reportOf(run);
-  expect(report.exitCode, run.transcript).toBe(2);
   for (const call of site.consented) expect(report.changeCalls, run.transcript).not.toContain(call);
   expect(report.changeCalls, run.transcript).toEqual([]);
+};
+
+const declinedWithoutConsent = (site: ConsentSiteCase, run: PtyRun): void => {
+  expect(reportOf(run).exitCode, run.transcript).toBe(2);
+  consentedNothing(site, run);
 };
 
 const declinedThenExitedByItself = (site: ConsentSiteCase, run: PtyRun): void => {
@@ -355,7 +367,227 @@ const withLastAnswer = (
   ),
 });
 
+const pastEveryByteLimit = 'x'.repeat(100);
+const burstAfterEnterMilliseconds = 50;
+
+const typedPastLimitThen = (
+  site: ConsentSiteCase,
+  ending: string,
+): ((transcript: string, type: TypeAtTerminal) => void) => {
+  const typeEarlier = answerInOrder(site.answers.slice(0, -1));
+  const prompt = lastAnswerPrompt(site);
+  let typed: 'nothing' | 'past-limit' | 'line-end' = 'nothing';
+  return (transcript, type) => {
+    typeEarlier(transcript, type);
+    const shownAt = transcript.lastIndexOf(prompt);
+    if (shownAt === -1 || typed === 'line-end') return;
+    if (typed === 'nothing') {
+      typed = 'past-limit';
+      type(pastEveryByteLimit);
+      return;
+    }
+    if (transcript.slice(shownAt + prompt.length).startsWith('x')) {
+      typed = 'line-end';
+      typedInTwoBursts(type, {
+        first: ending,
+        second: 'again\r',
+        pauseMilliseconds: burstAfterEnterMilliseconds,
+      });
+    }
+  };
+};
+
+const wrongAnswer = 'no\r';
+const afterTheAnswerLine = '\r\n';
+const typedWhileRefusing = 'left over';
+
+const refusedThenTyped = (
+  site: ConsentSiteCase,
+  typedAfterTheAnswer: string,
+): ((transcript: string, type: TypeAtTerminal) => void) =>
+  answerInOrder([
+    ...site.answers.slice(0, -1),
+    { after: lastAnswerPrompt(site), type: wrongAnswer },
+    { after: afterTheAnswerLine, type: typedAfterTheAnswer },
+  ]);
+
+const afterTheFirstShownCharacter = (
+  site: ConsentSiteCase,
+  burst: (answer: string) => { readonly first: string; readonly second: string },
+): ((transcript: string, type: TypeAtTerminal) => void) => {
+  const typeEarlier = answerInOrder(site.answers.slice(0, -1));
+  const prompt = lastAnswerPrompt(site);
+  const answer = site.answers.at(-1)?.type ?? wrongAnswer;
+  const shownFirst = answer.slice(0, 1);
+  let typed: 'nothing' | 'first-character' | 'burst' = 'nothing';
+  return (transcript, type) => {
+    typeEarlier(transcript, type);
+    const shownAt = transcript.lastIndexOf(prompt);
+    if (shownAt === -1 || typed === 'burst') return;
+    if (typed === 'nothing') {
+      typed = 'first-character';
+      type(shownFirst);
+      return;
+    }
+    if (transcript.slice(shownAt + prompt.length).startsWith(shownFirst)) {
+      typed = 'burst';
+      typedInTwoBursts(type, {
+        ...burst(answer),
+        pauseMilliseconds: burstAfterEnterMilliseconds,
+      });
+    }
+  };
+};
+
+const tabbedAnswerThenBurst = (
+  site: ConsentSiteCase,
+): ((transcript: string, type: TypeAtTerminal) => void) =>
+  afterTheFirstShownCharacter(site, (answer) => ({
+    first: `\t${answer.slice(1)}`,
+    second: typedWhileRefusing,
+  }));
+
+const interruptedAnswerThenBurst = (
+  site: ConsentSiteCase,
+): ((transcript: string, type: TypeAtTerminal) => void) =>
+  afterTheFirstShownCharacter(site, () => ({
+    first: '\u0003',
+    second: typedWhileRefusing,
+  }));
+
+const refusedAnswerRules: readonly ConsentRule[] = [
+  {
+    rule: 'takes the typing that arrives while it refuses the answer it read, so none of that typing reaches the shell or the screen',
+    timed: true,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        leftoverAfterExit: true,
+        widensQuietWindow: true,
+        onTranscript: refusedThenTyped(site, typedWhileRefusing),
+      });
+
+      declinedWithoutConsent(site, run);
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+      expect(run.transcript).not.toContain(typedWhileRefusing);
+    },
+  },
+];
+
+const interruptedWhileRefusing = (site: ConsentSiteCase): Promise<PtyRun> =>
+  consentAtTerminal(site, {
+    leftoverAfterExit: true,
+    widensQuietWindow: true,
+    onTranscript: refusedThenTyped(site, '\u0003'),
+  });
+
+const ownRefusalMessageRules: readonly ConsentRule[] = [
+  {
+    rule: 'says why it did not accept the terms, not that the answer was cancelled, when Ctrl-C arrives while it refuses the answer it read, instead of ending on the signal',
+    timed: true,
+    holds: async (site) => {
+      const run = await interruptedWhileRefusing(site);
+
+      declinedWithoutConsent(site, run);
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+      expect(run.transcript).not.toContain(cancelledAnswerText);
+    },
+  },
+];
+
+const cancelledAnswerRules: readonly ConsentRule[] = [
+  {
+    rule: 'says the answer was cancelled when Ctrl-C arrives while it refuses the answer it read, instead of ending on the signal',
+    timed: true,
+    holds: async (site) => {
+      const run = await interruptedWhileRefusing(site);
+
+      declinedWithoutConsent(site, run);
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+      expect(run.transcript).toContain(cancelledAnswerText);
+    },
+  },
+];
+
 const consentRules: readonly ConsentRule[] = [
+  {
+    rule: 'declines an answer holding a Tab it could not show only after the Enter that ends it and the burst typed after that Enter, so none of that typing reaches the shell',
+    timed: true,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        leftoverAfterExit: true,
+        widensQuietWindow: true,
+        onTranscript: tabbedAnswerThenBurst(site),
+      });
+
+      declinedWithoutConsent(site, run);
+      expect(run.transcript).toContain(unshownAnswerText);
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+      expect(run.transcript).not.toContain(typedWhileRefusing);
+    },
+  },
+  {
+    rule: 'takes the burst typed after a Ctrl-C typed into its answer, so none of that typing reaches the shell',
+    timed: true,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        leftoverAfterExit: true,
+        widensQuietWindow: true,
+        onTranscript: interruptedAnswerThenBurst(site),
+      });
+
+      declinedWithoutConsent(site, run);
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+      expect(run.transcript).not.toContain(typedWhileRefusing);
+    },
+  },
+  {
+    rule: 'discards an answer typed while the command stalls right after writing its prompt, shows none of it, and takes only the answer typed after the stall',
+    timed: true,
+    holds: async (site) => {
+      const prompt = lastAnswerPrompt(site);
+      const run = await consentAtTerminal(site, {
+        stallAfter: prompt,
+        marksResumed: true,
+        onTranscript: answerInOrder([
+          ...site.answers.slice(0, -1),
+          { after: prompt, type: site.answers.at(-1)?.type ?? 'yes\r', immediately: true },
+          { after: resumedMarker, type: 'n\r' },
+        ]),
+      });
+
+      consentedNothing(site, run);
+      expect(run.transcript.split(resumedMarker).at(-1), run.transcript).toMatch(/^\r\nn\r\n/u);
+    },
+  },
+  {
+    rule: 'declines an answer typed past its byte limit only after the Enter that ends it and the burst typed after that Enter, so none of that typing reaches the shell',
+    timed: true,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        leftoverAfterExit: true,
+        widensQuietWindow: true,
+        onTranscript: typedPastLimitThen(site, 'TAIL\r'),
+      });
+
+      declinedWithoutConsent(site, run);
+      expect(run.transcript).toContain(unshownAnswerText);
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+    },
+  },
+  {
+    rule: 'takes the burst typed after a Ctrl-C ends an answer typed past its byte limit, so none of that typing reaches the shell',
+    timed: true,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        leftoverAfterExit: true,
+        widensQuietWindow: true,
+        onTranscript: typedPastLimitThen(site, 'TAIL\u0003'),
+      });
+
+      declinedWithoutConsent(site, run);
+      expect(run.leftoverAfterExit, run.transcript).toBe('');
+    },
+  },
   {
     rule: 'shows no more of an overlong typed answer than the row the fit check counted, and declines it',
     timed: false,
@@ -700,6 +932,12 @@ for (const site of sites) {
   describe(`the ${site.row} consent prompt (${site.site}) on a real terminal`, () => {
     const rules = [
       ...consentRules,
+      ...(site.takesEveryAnswer === true ? [] : refusedAnswerRules),
+      ...(site.takesEveryAnswer === true
+        ? []
+        : site.saysTheAnswerWasCancelled === true
+          ? cancelledAnswerRules
+          : ownRefusalMessageRules),
       ...(site.answers.length > 1 ? chainedRules : []),
       ...(routedBeforeAskingSites.has(site.site) ? requestDecideRules : []),
       ...(site.site === asksBeforeRouting ? askedBeforeRoutingRules : []),

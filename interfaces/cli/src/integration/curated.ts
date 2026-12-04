@@ -237,6 +237,7 @@ import {
 import { standingAuthorizationDocument } from './standing-authorization-interrupt.js';
 import {
   askConsent,
+  consentOutcomeOf,
   oneScreen,
   phraseStep,
   type ConsentOutcome,
@@ -637,12 +638,15 @@ const confirmedAtTerminal = (
   runtime: IntegrationRuntime,
   steps: readonly ConsentStep[],
 ): Effect.Effect<ConsentOutcome> =>
-  askConsent(
-    {
-      stderr: runtime.stderr,
-      input: { stdin: runtime.stdin, stdinIsTTY: runtime.stdinIsTTY },
-    },
-    () => oneScreen(steps),
+  Effect.map(
+    askConsent(
+      {
+        stderr: runtime.stderr,
+        input: { stdin: runtime.stdin, stdinIsTTY: runtime.stdinIsTTY },
+      },
+      () => oneScreen(steps),
+    ),
+    consentOutcomeOf,
   );
 
 const consentSteps = (steps: readonly MessagingConsentStep[]): readonly ConsentStep[] =>

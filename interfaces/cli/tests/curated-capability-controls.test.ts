@@ -138,8 +138,8 @@ const terminalAnsweringOnlyAfterPrompt = (replyOrEndOfInput?: string) => {
 
 const passphraseReadByLoginReader = async (stdin: PassThrough, typed: string) => {
   stdin.write(typed);
-  const passphrase = await readProtectedLine(stdin, 64);
-  if (Buffer.isBuffer(passphrase)) passphrase.fill(0);
+  const passphrase = await readProtectedLine(stdin, 64, new AbortController().signal);
+  if (passphrase.kind === 'line') passphrase.bytes.fill(0);
 };
 
 interface TerminalDriverState {

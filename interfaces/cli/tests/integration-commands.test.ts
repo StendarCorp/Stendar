@@ -1278,8 +1278,14 @@ describe('client protocol integration commands', () => {
     stream.end(Buffer.from(input.typed));
     const lines: unknown[] = [];
     for (let read = 0; read < input.reads; read += 1) {
-      const line = await readProtectedLine(stream, input.limit);
-      lines.push(Buffer.isBuffer(line) ? line.toString('utf8') : line);
+      const line = await readProtectedLine(stream, input.limit, new AbortController().signal);
+      lines.push(
+        line.kind === 'line'
+          ? line.bytes.toString('utf8')
+          : line.kind === 'cancelled'
+            ? { kind: line.kind }
+            : { kind: line.kind, nothingUnread: line.nothingUnread.reason },
+      );
     }
     return lines;
   };
@@ -1356,22 +1362,28 @@ describe('client protocol integration commands', () => {
     ).toEqual(['one', 'two', 'three', '', 'four']);
   });
 
-  it('readProtectedLine returns the bytes of an unterminated line at end of input, then empty lines', async () => {
-    expect(await protectedLines({ typed: 'tail', limit: 64, reads: 2 })).toEqual(['tail', '']);
+  it('readProtectedLine reports an unterminated line at end of input as ended with nothing left unread, and returns none of its bytes', async () => {
+    expect(await protectedLines({ typed: 'tail', limit: 64, reads: 2 })).toEqual([
+      { kind: 'ended', nothingUnread: 'drained-by-the-read' },
+      { kind: 'ended', nothingUnread: 'drained-by-the-read' },
+    ]);
   });
 
-  it('readProtectedLine returns the first limit bytes and carries the remainder to the next read', async () => {
-    expect(await protectedLines({ typed: 'abcdef\n', limit: 3, reads: 2 })).toEqual(['abc', 'def']);
+  it('readProtectedLine reports a line that reaches its limit without its bytes and discards the rest of it through its line end, leaving none of it for the next read', async () => {
+    expect(await protectedLines({ typed: 'abcdef\nghi\n', limit: 4, reads: 2 })).toEqual([
+      { kind: 'limit', nothingUnread: 'drained-by-the-read' },
+      { kind: 'ended', nothingUnread: 'drained-by-the-read' },
+    ]);
   });
 
   it('readProtectedLine drops the last character on backspace', async () => {
     expect(await protectedLines({ typed: 'ab\u007fc\n', limit: 64, reads: 1 })).toEqual(['ac']);
   });
 
-  it('readProtectedLine reports cancellation on an interrupt and discards the rest of that chunk', async () => {
+  it('readProtectedLine reports cancellation on an interrupt without a witness that nothing is unread, and discards the rest of that chunk', async () => {
     expect(await protectedLines({ typed: 'ab\u0003cd\n', limit: 64, reads: 2 })).toEqual([
-      { kind: 'rejected', message: cancelledSecretText },
-      '',
+      { kind: 'cancelled' },
+      { kind: 'ended', nothingUnread: 'drained-by-the-read' },
     ]);
   });
 
@@ -1976,8 +1988,8 @@ describe('client protocol integration commands', () => {
       expect(refused.code).toBe(3);
       expect(refused.err).toContain('AUTHENTICATION_REJECTED');
       expect(invoked).toEqual([]);
-      const later = await readProtectedLine(terminal, 64);
-      expect(Buffer.isBuffer(later) ? later.toString('utf8') : later).toBe('');
+      const later = await readProtectedLine(terminal, 64, new AbortController().signal);
+      expect(later.kind).toBe('ended');
       expect(refused.out).not.toContain('LEFTOVER-AFTER-LOGIN');
       expect(refused.err).not.toContain('LEFTOVER-AFTER-LOGIN');
     } finally {

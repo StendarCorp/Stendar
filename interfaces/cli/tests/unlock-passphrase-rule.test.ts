@@ -15,15 +15,26 @@ import {
   type PassphraseSource,
 } from '../src/integration/login-passphrase.js';
 import {
+  isAnswerEcho,
+  nothingUnread,
+  PromptedTerminal,
   promptedTerminal,
   promptedTerminalTypingAhead,
   separateTerminal,
   StuckTerminal,
+  terminalWritten,
   TypedTerminal,
+  unreadAfterTheCommand,
   UnreadableTerminal,
   UnreadInput,
   written,
 } from './passphrase-terminal-harness.js';
+import {
+  advancedPastDrainLimit,
+  fakeStreamingTimers,
+  streamIntervalMilliseconds,
+  typedAfter,
+} from './streaming-terminal.js';
 import {
   readUnlockPassphrase,
   type UnlockPassphraseRead,
@@ -100,6 +111,8 @@ const readLogin = async (input: {
   );
   return result.kind === 'secret' ? result.reveal((text) => text) : `rejected: ${result.message}`;
 };
+
+const drainAfterTheWaitMilliseconds = 100;
 
 describe('the unlock passphrase terminal rule', () => {
   it('refuses an unlock passphrase descriptor without the automation flag and leaves it unread', async () => {
@@ -463,6 +476,7 @@ describe('the unlock passphrase terminal rule', () => {
     await vi.advanceTimersByTimeAsync(terminalPromptWaitMilliseconds - 1);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(drainAfterTheWaitMilliseconds);
     expect(await pending).toEqual({
       kind: 'rejected',
       message: loginPassphraseRefusals.terminalTimeout,
@@ -520,5 +534,44 @@ describe('the unlock passphrase terminal rule on native Windows', () => {
       message: loginPassphraseRefusals.confirmationUnavailable,
     });
     expect(input.descriptorReads).toEqual([]);
+  });
+});
+
+const answeringThenMoreArriving = (answers: readonly string[], arriving: string) => {
+  const input = new PromptedTerminal(answers);
+  let prompts = 0;
+  const output = terminalWritten((chunk) => {
+    if (isAnswerEcho(chunk)) return;
+    prompts += 1;
+    input.answerPrompt();
+    if (prompts === answers.length) typedAfter(input, arriving, streamIntervalMilliseconds);
+  });
+  return { input, output };
+};
+
+describe('the unlock passphrase prompt that refuses the entries it read', () => {
+  it('takes the line arriving after two entries that do not match, so the shell is left none of it', async () => {
+    fakeStreamingTimers();
+    const terminal = answeringThenMoreArriving([unlock, login], 'left over\r');
+
+    const result = await advancedPastDrainLimit(
+      read({
+        source: source({
+          stdin: terminal.input,
+          stderr: terminal.output.stream,
+          stdinIsTTY: true,
+        }).value,
+        automation: false,
+        confirm: true,
+      }),
+    );
+
+    expect({
+      result: valueOf(result),
+      unread: await unreadAfterTheCommand(terminal.input),
+    }).toEqual({
+      result: 'rejected: The unlock passphrase entries did not match.',
+      unread: nothingUnread,
+    });
   });
 });
