@@ -217,7 +217,9 @@ describe('sanitizeErrorText on any unquoted value', () => {
     assertProperty(
       fc.property(
         fc.constantFrom(...sensitiveKeys),
-        fc.stringMatching(/^[^\s&;,"'][^\s&;,"']{0,15}$/).filter((value) => value !== '//'),
+        fc
+          .stringMatching(/^[^\s&;,"'][^\s&;,"']{0,15}$/)
+          .filter((value) => value !== '//' && !/^[)\]}]+$/u.test(value)),
         (key, value) => {
           const sanitized = sanitizeErrorText(`${key}=${value} next1`);
           expect(sanitized.slice(0, key.length + 1)).toBe(`${key}=`);
@@ -231,6 +233,16 @@ describe('sanitizeErrorText on any unquoted value', () => {
 
   it('leaves a value that is only the two slashes that open a comment', () => {
     expect(sanitizeErrorText('token=// next1')).toBe('token=// next1');
+  });
+
+  it.each([
+    ['an arrow and the brace that closes the object', '{ apiKey => }'],
+    ['a colon and the brace that closes the object', '{ token: }'],
+    ['an equals sign and the bracket that closes the list', '[ token= ]'],
+    ['an equals sign and the parenthesis that closes the call', '( token= )'],
+    ['an arrow and the brace that closes a printed map', 'Map(1) { token => }'],
+  ])('leaves a key followed by %s, which assigns no value', (_name, text) => {
+    expect(sanitizeErrorText(text)).toBe(text);
   });
 });
 
@@ -816,6 +828,16 @@ describe('sanitizeErrorText on keys that name no secret', () => {
 
   it('leaves the value of a public key or idempotency key environment name', () => {
     const text = 'COINBASE_PUBLIC_KEY=pk-value ORDER_IDEMPOTENCY_KEY=idem-value';
+
+    expect(sanitizeErrorText(text)).toBe(text);
+  });
+
+  it.each([
+    ['a letter', 'xtoken'],
+    ['a digit', '3token'],
+    ['an underscore', '_token'],
+  ])('leaves the value of a name that %s runs into before the key', (_name, name) => {
+    const text = `${name}=short`;
 
     expect(sanitizeErrorText(text)).toBe(text);
   });

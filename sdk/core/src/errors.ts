@@ -58,9 +58,10 @@ const ENVIRONMENT_SECRET_NAME_PATTERN =
 const ENVIRONMENT_PUBLIC_VALUE_NAME_PATTERN = /(?:^|_)(?:PUBLIC|IDEMPOTENCY)_KEY$/u;
 const JSON_WEB_KEY_PRIVATE_MEMBERS = new Set(['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k']);
 const WORD_CHARACTER_CLASS = String.raw`[\p{L}\p{N}\p{M}_]`;
-const NON_WORD_CHARACTER_CLASS = String.raw`[^\p{L}\p{N}\p{M}_]`;
 const KEY_CHARACTER_CLASS = '[A-Za-z0-9_]';
 const SEPARATOR_CHARACTER_CLASS = String.raw`[\p{Zs}\t]`;
+const STRUCTURE_CLOSE_CHARACTERS = String.raw`)\]}`;
+const STRUCTURE_CLOSE_ONLY_PATTERN = new RegExp(`^[${STRUCTURE_CLOSE_CHARACTERS}]+$`, 'u');
 const QUOTE_CHARACTERS = ['"', "'", '`'] as const;
 const QUOTE_CHARACTER_SET: ReadonlySet<string> = new Set(QUOTE_CHARACTERS);
 const QUOTE_CHARACTER_CLASS = `[${QUOTE_CHARACTERS.join('')}]`;
@@ -87,7 +88,7 @@ const BASELINE_PLAIN_SHAPE_PATTERN =
 const BASELINE_WEB_TOKEN_START_PATTERN = /eyj/gi;
 const WEB_TOKEN_RUN_PATTERN = /[A-Za-z0-9_-]*/y;
 const BASELINE_ASSIGNMENT_IN_TEXT_PATTERN = new RegExp(
-  String.raw`(^|${NON_WORD_CHARACTER_CLASS})(api[_-]?private[_-]?key|private[_-]?key|secret[_-]?key|api[_-]?key|authorization|credentials?|mnemonic|password|token|secret|seed|auth)\s*([:=])\s*(?!\/\/(?:\s|$))([^\s&;,"']+)`,
+  String.raw`(?<!${KEY_CHARACTER_CLASS})(api[_-]?private[_-]?key|private[_-]?key|secret[_-]?key|api[_-]?key|authorization|credentials?|mnemonic|password|token|secret|seed|auth)\s*([:=](?!>))\s*(?!\/\/(?:\s|$))(?![${STRUCTURE_CLOSE_CHARACTERS}]+(?:[\s&;,"']|$))([^\s&;,"']+)`,
   'giu',
 );
 const ASSIGNMENT_KEY_IN_TEXT_PATTERN = new RegExp(
@@ -118,7 +119,7 @@ const WORD_CHARACTER_BEFORE_PATTERN = new RegExp(
 );
 const HOLDER_LOOK_BACK_PATTERN = new RegExp(String.raw`${SEPARATOR_CHARACTER_CLASS}|-`, 'u');
 const HEADER_VALUE_CLOSE_PATTERN = new RegExp(
-  String.raw`${SEPARATOR_CHARACTER_CLASS}*(?:[,}\])]|\r|\n|$)`,
+  String.raw`${SEPARATOR_CHARACTER_CLASS}*(?:[,${STRUCTURE_CLOSE_CHARACTERS}]|\r|\n|$)`,
   'uy',
 );
 const CONTINUED_STRING_PATTERN = new RegExp(
@@ -319,9 +320,11 @@ const opensPlainQuote = (text: string, start: number): boolean => {
 
 const assignedValue = (text: string, found: KeyedValue): AssignedValue => {
   const { start } = found;
+  const token = UNQUOTED_TOKEN_PATTERN.exec(text.slice(start))?.[0] ?? '';
+  if (STRUCTURE_CLOSE_ONLY_PATTERN.test(token)) return { end: start, opening: '', closing: '' };
   const shaped = valueShape(text, found);
   if (opensPlainQuote(text, start) || startsComment(text, start)) return shaped;
-  const tokenEnd = start + (UNQUOTED_TOKEN_PATTERN.exec(text.slice(start))?.[0].length ?? 0);
+  const tokenEnd = start + token.length;
   return tokenEnd >= shaped.end && tokenEnd > start
     ? { end: tokenEnd, opening: '', closing: '' }
     : shaped;
@@ -387,7 +390,7 @@ interface KeyedValueMatch {
   readonly key: string;
   readonly keyStart: number;
   readonly holder: ContextKeyHolder;
-  readonly valueStarts: readonly number[];
+  readonly valueStart: number;
   readonly resumeAt: number;
 }
 
@@ -399,16 +402,16 @@ const keyedValueSpans = (
   search.lastIndex = 0;
   const spans: Span[] = [];
   for (let found = search.exec(text); found !== null; found = search.exec(text)) {
-    const { key, keyStart, holder, valueStarts, resumeAt } = matchOf(found);
+    const { key, keyStart, holder, valueStart, resumeAt } = matchOf(found);
     search.lastIndex = resumeAt;
     if (!isSensitiveContextKey(key, holder)) continue;
-    for (const start of valueStarts) {
-      const value = assignedValue(text, { keyStart, start, key });
-      if (holdsNoValue(value, start)) continue;
-      spans.push({ start: start + value.opening.length, end: value.end - value.closing.length });
-      search.lastIndex = value.end;
-      break;
-    }
+    const value = assignedValue(text, { keyStart, start: valueStart, key });
+    if (holdsNoValue(value, valueStart)) continue;
+    spans.push({
+      start: valueStart + value.opening.length,
+      end: value.end - value.closing.length,
+    });
+    search.lastIndex = value.end;
   }
   return spans;
 };
@@ -423,7 +426,7 @@ const sensitiveAssignmentSpans = (text: string): readonly Span[] => {
       key: found[2] ?? '',
       keyStart: found.index,
       holder: holderAt(found.index),
-      valueStarts: separator === '=>' ? [valueStart, afterSeparator - 1] : [valueStart],
+      valueStart,
       resumeAt: afterSeparator,
     };
   });
@@ -436,7 +439,7 @@ const sensitiveFlagSpans = (text: string): readonly Span[] =>
       key: found[1] ?? '',
       keyStart: found.index,
       holder: 'plain',
-      valueStarts: [valueStart],
+      valueStart,
       resumeAt: valueStart,
     };
   });
@@ -516,14 +519,11 @@ const baselineShapeSpans = (text: string): readonly Span[] => {
 };
 
 const baselineAssignmentSpans = (text: string): readonly Span[] =>
-  Array.from(
-    text.matchAll(new RegExp(BASELINE_ASSIGNMENT_IN_TEXT_PATTERN.source, 'gi')),
-    (found) => ({
-      key: found[2] ?? '',
-      value: found[4] ?? '',
-      end: found.index + found[0].length,
-    }),
-  )
+  Array.from(text.matchAll(BASELINE_ASSIGNMENT_IN_TEXT_PATTERN), (found) => ({
+    key: found[1] ?? '',
+    value: found[3] ?? '',
+    end: found.index + found[0].length,
+  }))
     .filter(({ key, value }) => value.length > 0 && isSensitiveContextKey(key))
     .map(({ value, end }) => ({ start: end - value.length, end }));
 
