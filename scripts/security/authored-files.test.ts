@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -8,6 +9,7 @@ import {
   scanAuthoredFile,
   scanAuthoredFileFindings,
 } from './check-authored-files.ts';
+import { requireLane } from '../../tests/applicability.js';
 import { matching } from '../../tests/matchers.js';
 
 function check(sources: Record<string, string>) {
@@ -768,102 +770,159 @@ describe('Parser-grounded comment and suppression checks', () => {
       expect(findingLines('formal/MoneyActions.tla', 'X == "open\n')).toEqual([[1, fixSyntax]]);
     });
 
-    it('rejects C line comments, continued line comments and block comments, but not a comment marker in a string or a character', () => {
-      expect(
-        findingLines(
-          'apps/local-runtime/src/adapters/peer-uid.c',
-          "#include <node_api.h>\n/* reason */\nint a = 1; // trailing \\\nstill the comment\nconst char *s = \"a // b /* c\";\nchar q = '\"';\nchar e = '\\'';\n",
-        ),
-      ).toEqual([
-        [2, removeComment],
-        [3, removeComment],
-      ]);
-      expect(
-        findingLines('apps/local-runtime/src/adapters/peer-uid.c', 'int a;\n/* open\n'),
-      ).toEqual([[2, fixSyntax]]);
-      expect(
-        findingLines('apps/local-runtime/src/adapters/peer-uid.c', 'char *s = "open;\n'),
-      ).toEqual([[1, fixSyntax]]);
-    });
+    const cFile = 'apps/local-runtime/src/adapters/peer-uid.c';
+    const hiddenError = '#error the compiler reads this line only outside a comment\n';
 
-    it('rejects a C comment whose opener a line splice divides', () => {
-      const file = 'apps/local-runtime/src/adapters/peer-uid.c';
-      expect(findingLines(file, 'int a;\n/\\\n/ hidden\n')).toEqual([[2, removeComment]]);
-      expect(findingLines(file, 'int a;\n/\\\r\n* hidden *\\\n/\n')).toEqual([[2, removeComment]]);
-    });
-
-    it.each([
-      ['a form feed before the line end', 'int a;\n/\\\f\n* hidden */\n'],
-      ['a vertical tab before the line end', 'int a;\n/\\\v\n/ hidden\nint b;\n'],
-    ])('rejects a C comment whose opener a line splice with %s divides', (_splice, source) => {
-      expect(findingLines('apps/local-runtime/src/adapters/peer-uid.c', source)).toEqual([
-        [2, removeComment],
-      ]);
-    });
-
-    it.each([
-      ['in a line splice', 'int a;\n/\\\r* hidden */\n', 2],
+    const cComments: readonly (readonly [string, string, readonly number[]])[] = [
       [
-        'between preprocessor lines',
+        'line, continued line and block comments beside comment markers in a string and in characters',
+        "#include <node_api.h>\n/* reason */\nint a = 1; // trailing \\\nstill the comment\nconst char *s = \"a // b /* c\";\nchar q = '\"';\nchar e = '\\'';\n",
+        [2, 3],
+      ],
+      ['an opener that a line splice divides', 'int a;\n/\\\n/ hidden\n', [2]],
+      [
+        'an opener and a closer that line splices divide, one with a carriage return and a line feed',
+        'int a;\n/\\\r\n* hidden *\\\n/\n',
+        [2],
+      ],
+      [
+        'an opener that a line splice with a form feed divides',
+        'int a;\n/\\\f\n* hidden */\n',
+        [2],
+      ],
+      [
+        'an opener that a line splice with a vertical tab divides',
+        'int a;\n/\\\v\n/ hidden\nint b;\n',
+        [2],
+      ],
+    ];
+
+    const cRefusals: readonly (readonly [string, string, number])[] = [
+      ['a block comment that never closes', 'int a;\n/* open\n', 2],
+      ['a string that never closes on its line', 'char *s = "open;\n', 1],
+      ['a carriage return with no line feed in a line splice', 'int a;\n/\\\r* hidden */\n', 2],
+      [
+        'carriage returns with no line feed between preprocessor lines',
         "#if 0\r#include <a'b.h>\r/* \r#endif\r */\r#include <c'd.h>\r#endif\nint a;\n",
         1,
       ],
-    ])(
-      'refuses a C file with a carriage return that no line feed follows %s, because it ends a line for the compiler and not for the scanner',
-      (_place, source, line) => {
-        expect(findingLines('apps/local-runtime/src/adapters/peer-uid.c', source)).toEqual([
-          [line, fixSyntax],
-        ]);
-      },
-    );
-
-    it.each([
-      ['a comment follows', "#define M 1'2' /* hidden ' */\nint a;\n"],
-      ['digit separators group it', "int a = 1'000; int b = 0x1'F;\n"],
-    ])(
-      'refuses a C number that a quote follows directly when %s, because C23 reads a digit separator there and C17 a character',
-      (_case, source) => {
-        expect(findingLines('apps/local-runtime/src/adapters/peer-uid.c', source)).toEqual([
-          [1, fixSyntax],
-        ]);
-      },
-    );
-
-    it.each([
-      ['a quote in an angle name', "#include <a'b.h> /* hidden ' */\n"],
-      ['a double quote in an angle name', '#include <a"b.h> /* hidden " */\n'],
-      ['a comment opener in an angle name', '#include <a/*b.h>\nint a; /* hidden */\n'],
-      ['a backslash in a quoted name', '#include "a\\" /* hidden " */\n'],
+      ['a quote directly after a number', "#define M 1'2' /* hidden ' */\nint a;\n", 1],
+      ['digit separators in a number', "int a = 1'000; int b = 0x1'F;\n", 1],
+      ['a quote in an angle header name', "#include <a'b.h> /* hidden ' */\n", 1],
+      ['a double quote in an angle header name', '#include <a"b.h> /* hidden " */\n', 1],
+      ['a comment opener in an angle header name', '#include <a/*b.h>\nint a; /* hidden */\n', 1],
+      ['a backslash in a quoted header name', '#include "a\\" /* hidden " */\n', 1],
       [
-        'a quote in a name after the digraph for the number sign',
+        'a quote in a header name after the digraph for the number sign',
         "%:include <a'b.h> /* hidden ' */\n",
+        1,
       ],
       [
-        'a quote in a name that a has-include test names',
-        "#if __has_include(<a'b.h>) /* hidden ' */\n#endif\n",
+        'a quote in a header name that a has-include test names',
+        `#if __has_include(<a'b.h>) /* '\n${hiddenError}*/\n#endif\nint a;\n`,
+        1,
       ],
-    ])(
-      'refuses a C header name with %s, because the compiler reads the name as one token only where it expects a header',
-      (_case, source) => {
-        expect(findingLines('apps/local-runtime/src/adapters/peer-uid.c', source)).toEqual([
-          [1, fixSyntax],
-        ]);
-      },
-    );
+      [
+        'a macro that names the has-include test',
+        `#define HAS_HEADER __has_include\n#if HAS_HEADER(<a.h>)\n#endif\nint a;\n`,
+        1,
+      ],
+      [
+        'a quote in a header name that a macro call names in a condition',
+        `#if HAS_HEADER(<a'b.h>) /* '\n${hiddenError}*/\n#endif\nint a;\n`,
+        1,
+      ],
+      [
+        'a backslash in a quoted header name that a macro call names in a condition',
+        `#if HAS_HEADER("a\\") /* "\n${hiddenError}*/\n#endif\nint a;\n`,
+        1,
+      ],
+      [
+        'a backslash in a quoted header name after a character that holds a double quote',
+        `#if '"' == HAS_HEADER("a\\") /* "\n${hiddenError}*/\n#endif\nint a;\n`,
+        1,
+      ],
+      [
+        'a quote in a header name that a pragma names',
+        "#pragma GCC dependency <a'b.h> /* ' */\n",
+        1,
+      ],
+      ['a directive that the scanner does not read', '#import <a.h>\nint a;\n', 1],
+      ['a has-include test outside a condition', 'int a = __has_include(<a.h>);\n', 1],
+      [
+        'a raw string before a comment',
+        `static const char s[] = R"x(a"b)x" /* "\n${hiddenError}*/ R"y(c)y";\nint main(void) { return s[0] == 0; }\n`,
+        1,
+      ],
+      ...['L', 'u', 'U', 'u8'].map(
+        (prefix) =>
+          [
+            `a raw string with the ${prefix} prefix before a comment`,
+            `const void *s = ${prefix}R"x(a"b)x" /* hidden */ ${prefix}R"y(c"d)y";\n`,
+            1,
+          ] as const,
+      ),
+      ['a trigraph', 'int a;\n/??/\n* hidden */\n', 2],
+    ];
 
-    it('reads C header names that hold no quote, backslash or comment marker', () => {
-      expect(
-        findingLines(
-          'apps/local-runtime/src/adapters/peer-uid.c',
-          '#include <node_api.h>\n#include "sys/peer-uid.h"\n#if __has_include(<sys/ucred.h>)\n#endif\nint a = 1 < 2;\n',
-        ),
-      ).toEqual([]);
+    const cClean: readonly (readonly [string, string])[] = [
+      [
+        'header names that hold no quote, backslash or comment marker',
+        '#include <node_api.h>\n#include "sys/peer-uid.h"\n#if __has_include(<sys/ucred.h>)\n#endif\nint a = 1 < 2;\n',
+      ],
+      [
+        'definitions, conditions, a pragma and an error line',
+        '#define _GNU_SOURCE\n#define LIMIT 8\n#if defined(__linux__) && LIMIT < 9\n#pragma once\n#else\n#error "unsupported platform"\n#endif\nint a = LIMIT > 2;\n',
+      ],
+      [
+        'a string after an identifier that ends in R',
+        'int fooR = 1;\nconst char *s = "a" "b";\nconst char *t = fooR ? "c" : "d";\n',
+      ],
+    ];
+
+    it.each(cComments)('rejects C with %s', (_name, source, lines) => {
+      expect(findingLines(cFile, source)).toEqual(lines.map((line) => [line, removeComment]));
     });
 
-    it('refuses a C trigraph, because only some compiler modes replace it before they look for comments', () => {
-      expect(
-        findingLines('apps/local-runtime/src/adapters/peer-uid.c', 'int a;\n/??/\n* hidden */\n'),
-      ).toEqual([[2, fixSyntax]]);
+    it.each(cRefusals)(
+      'refuses C with %s, because compiler modes disagree on where its comments are or the file is not valid',
+      (_name, source, line) => {
+        expect(findingLines(cFile, source)).toEqual([[line, fixSyntax]]);
+      },
+    );
+
+    it.each(cClean)('finds no comment in C with %s', (_name, source) => {
+      expect(findingLines(cFile, source)).toEqual([]);
+    });
+
+    const cCompilers = (): readonly string[] =>
+      ['cc', 'gcc', 'clang'].filter((compiler) => spawnSync(compiler, ['--version']).status === 0);
+
+    it('reports a comment or refuses the file for every C input above from which a compiler removes a comment', (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: cCompilers().includes('cc'),
+        reason: 'the comparison needs a C compiler named cc on the path',
+      });
+      const compilers = cCompilers();
+      const preprocessed = (compiler: string, source: string, keepComments: boolean) =>
+        spawnSync(
+          compiler,
+          ['-x', 'c', '-E', '-P', '-dD', '-nostdinc', ...(keepComments ? ['-CC'] : []), '-'],
+          { input: source, encoding: 'utf8' },
+        );
+      const removesComment = (compiler: string, source: string): boolean => {
+        const kept = preprocessed(compiler, source, true);
+        const removed = preprocessed(compiler, source, false);
+        return kept.status === 0 && removed.status === 0 && kept.stdout !== removed.stdout;
+      };
+      const sources = [...cComments, ...cRefusals, ...cClean].map(([, source]) => source);
+      const withComment = sources.filter((source) =>
+        compilers.some((compiler) => removesComment(compiler, source)),
+      );
+
+      expect(withComment.length).toBeGreaterThan(cComments.length);
+      expect(withComment.filter((source) => findingLines(cFile, source).length === 0)).toEqual([]);
     });
 
     it('rejects CSS block comments, but not comment markers in strings, escapes or unquoted url values', () => {
