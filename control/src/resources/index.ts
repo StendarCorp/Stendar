@@ -14,9 +14,11 @@ export {
   type SweepLog,
 } from './log-annotations.js';
 export {
+  LOG_ERROR_CODES,
   LOG_ERROR_TAGS,
   logErrorTag,
   UNCLASSIFIED_LOG_ERROR,
+  type LogErrorCode,
   type LogErrorTag,
 } from './log-error-tags.js';
 export { SECRET_REDACTION_MARKER, Secret, SecretWiped } from './secret.js';

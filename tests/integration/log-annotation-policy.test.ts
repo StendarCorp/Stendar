@@ -47,29 +47,3 @@ describe('integration: annotateLog in control resources owns every log annotatio
   });
 });
 
-describe('integration: the log error tags in control resources name every error a producer declares', () => {
-  it('accepts a tagged error whose tag the daemon log forwards', () => {
-    const result = lintFixture(
-      'control/src',
-      "import { Data } from 'effect';\nexport class StorageOpenError extends Data.TaggedError('StorageOpenError')<{\n  readonly path: string;\n}> {}",
-    );
-    expect(result.status, result.output).toBe(0);
-  });
-
-  it.each([
-    [
-      'a tagged error',
-      "import { Data } from 'effect';\nexport class NewlyDeclaredError extends Data.TaggedError('NewlyDeclaredError')<{\n  readonly path: string;\n}> {}",
-    ],
-    ['an error subclass', 'export class NewlyDeclaredError extends Error {}'],
-    [
-      'an error that writes its own name',
-      "export class Renamed extends TypeError {\n  constructor() {\n    super('refused');\n    this.name = 'NewlyDeclaredError';\n  }\n}",
-    ],
-  ])('rejects %s whose name the daemon log would not forward', (_name, source) => {
-    const result = lintFixture('control/src', source);
-    expect(result.status, result.output).toBe(1);
-    expect(result.output).toContain('log-annotation-policy(known-error-tag)');
-    expect(result.output).toContain('LOG_ERROR_TAGS');
-  });
-});

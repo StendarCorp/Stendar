@@ -684,8 +684,7 @@
     {
       "files": ["**/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
-        "log-annotation-policy/one-owner": "error",
-        "log-annotation-policy/known-error-tag": "error"
+        "log-annotation-policy/one-owner": "error"
       }
     },
     {

@@ -441,7 +441,9 @@ const refuse = (runtime: IntegrationRuntime, refusal: CommandRefusal, message: s
   runtime.stderr.write(`${message}\n`);
 };
 
-class InstallInProgress extends Error {}
+class InstallInProgress extends Error {
+  override readonly name = 'InstallInProgress';
+}
 
 const holdInstallLock = async (
   runtime: IntegrationRuntime,

@@ -373,7 +373,9 @@ export const withRecoverySecretCleanup = <A, E>(
     ),
   );
 
-class CuratedLoginRejected extends Error {}
+class CuratedLoginRejected extends Error {
+  override readonly name = 'CuratedLoginRejected';
+}
 
 export const connectCuratedRuntime = (
   runtime: IntegrationRuntime,

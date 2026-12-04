@@ -411,7 +411,9 @@ const holdSystemLock = async (
   }
 };
 
-class SystemInstallInProgress extends Error {}
+class SystemInstallInProgress extends Error {
+  override readonly name = 'SystemInstallInProgress';
+}
 
 const releaseRefusal = (
   layout: ReleaseLayout,
