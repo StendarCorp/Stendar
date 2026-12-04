@@ -681,7 +681,8 @@
     },
     {
       "files": [
-        "interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "interfaces/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "apps/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
         "ai/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
         "sdk/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
         "tooling/verify-stendar/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"
