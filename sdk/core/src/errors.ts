@@ -87,7 +87,7 @@ const BASELINE_PLAIN_SHAPE_PATTERN =
 const BASELINE_WEB_TOKEN_START_PATTERN = /eyj/gi;
 const WEB_TOKEN_RUN_PATTERN = /[A-Za-z0-9_-]*/y;
 const BASELINE_ASSIGNMENT_IN_TEXT_PATTERN = new RegExp(
-  String.raw`(?<!${KEY_CHARACTER_CLASS})(api[_-]?private[_-]?key|private[_-]?key|secret[_-]?key|api[_-]?key|authorization|credentials?|mnemonic|password|token|secret|seed|auth)\s*([:=](?!>))\s*(?!\/\/(?:\s|$))(?![${STRUCTURE_CLOSE_CHARACTERS}]+(?:[\s&;,"']|$))([^\s&;,"']+)`,
+  String.raw`(?<!${KEY_CHARACTER_CLASS})(api[_-]?private[_-]?key|private[_-]?key|secret[_-]?key|api[_-]?key|authorization|credentials?|mnemonic|password|token|secret|seed|auth)\s*((?![:=]>)[:=])\s*(?!\/\/(?:\s|$))(?![${STRUCTURE_CLOSE_CHARACTERS}]+(?:[\s&;,"']|$))([^\s&;,"']+)`,
   'giu',
 );
 const KEY_RUN = '[A-Za-z][A-Za-z0-9_.-]*';
