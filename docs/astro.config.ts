@@ -37,7 +37,7 @@ export default defineConfig({
       title: 'Stendar Docs',
       routeMiddleware: './src/starlight-discovery.ts',
       customCss: ['./src/styles/docs.css'],
-      favicon: '/stendar-logo.png',
+      favicon: '/favicon.png',
       description: siteDescription,
       head: [
         { tag: 'meta', attrs: { property: 'og:image', content: socialCard } },
@@ -60,10 +60,10 @@ export default defineConfig({
           items: [...pages],
         })),
         {
-          label: 'Project',
+          label: 'External project links',
           collapsed: true,
           items: [
-            { label: 'Website', link: website },
+            { label: 'Stendar website', link: website },
             { label: 'GitHub', link: repository },
             { label: 'Releases', link: `${repository}/releases` },
             { label: 'Discussions', link: `${repository}/discussions` },

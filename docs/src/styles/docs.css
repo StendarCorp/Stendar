@@ -18,3 +18,35 @@
   aspect-ratio: 240 / 314;
   background: url('/stendar-logo.png') center / contain no-repeat;
 }
+
+.social-icons a {
+  align-items: center;
+  gap: 0.35em;
+  font-size: var(--sl-text-sm);
+  text-decoration: none;
+}
+
+.social-icons a .sr-only {
+  position: static;
+  width: auto;
+  height: auto;
+  margin: 0;
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
+}
+
+.social-icons a:is(:hover, :focus-visible) {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+:where(.sidebar-content .top-level, .sl-markdown-content, main footer)
+  a:is([href^='https://'], [href^='http://']):not([href^='https://docs.stendar.com/'])::after {
+  content: '↗';
+  content: '↗' / ' (external link)';
+  display: inline-block;
+  margin-inline-start: 0.25em;
+  font-size: 0.85em;
+  line-height: 1;
+}

@@ -1,5 +1,5 @@
 export { buildComposedDaemonChildEnv } from './child-env.js';
-export { doctorHostRows, writeDoctorReport } from './doctor.js';
+export { doctorHostRows } from './doctor.js';
 export { mcpClientDefaultScopes } from './mcp-setup.js';
 export { locateInstallationEndpoint, type InstallationEndpoint } from './endpoints.js';
 export {
