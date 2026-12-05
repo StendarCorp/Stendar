@@ -420,8 +420,8 @@ const withOwner = async <A>(
           clearButtons: makeTelegramButtonClear({ transport }),
           sessions: {
             resource,
-            consumeDecisionChallenge: () => {
-              throw new Error('connect never consumes a decision challenge');
+            spendDecisionChallenge: () => {
+              throw new Error('connect never settles a decision challenge');
             },
           },
           runtimeInstanceId: 'runtime-messaging-channel',

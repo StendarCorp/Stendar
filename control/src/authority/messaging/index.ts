@@ -469,6 +469,7 @@ export const messagingChannelPaused = (channel: {
 
 export interface MessagingDecisionSettingsChangeInput {
   readonly humanId: HumanId;
+  readonly sessionId: string;
   readonly operation: MessagingDecisionSettingsOperation;
   readonly channelId: MessagingChannelId;
   readonly expectedVersion: number;

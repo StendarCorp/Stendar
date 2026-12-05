@@ -761,7 +761,7 @@ describe('identity and governance operations', () => {
       });
       expect(stale).toMatchObject({
         kind: 'normalized-result',
-        output: { kind: 'rejected', reason: 'stale-version' },
+        output: { kind: 'authentication_required' },
       });
       expect(await dispatch(surface, human, 'identity.self.read', {})).toMatchObject({
         output: { recoveryCodeCount: 0 },

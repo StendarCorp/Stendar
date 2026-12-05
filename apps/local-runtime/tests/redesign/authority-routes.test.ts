@@ -28,6 +28,7 @@ import {
   createAuthorityOwner,
   replaceRoute,
   runRouteChange,
+  type RouteChallengeRefusal,
   type AuthorityPersistenceAccess,
 } from '@stendar/control/authority/assembly';
 import { canonicalJsonBytes } from '@stendar/control/contracts';
@@ -129,11 +130,17 @@ interface AuthorityContext {
   readonly apply: (
     mutation: RouteMutation,
     audit?: 'commit' | 'fail',
-  ) => Promise<import('@stendar/control/authority').RouteChangeResult>;
-  readonly prepare: (mutation: RouteMutation) => Promise<{
+  ) => Promise<import('@stendar/control/authority').RouteChangeResult | RouteChallengeRefusal>;
+  readonly prepare: (
+    mutation: RouteMutation,
+    presented?: RouteMutation,
+  ) => Promise<{
     readonly run: (
       audit?: 'commit' | 'fail',
-    ) => Effect.Effect<import('@stendar/control/authority').RouteChangeResult, Error>;
+    ) => Effect.Effect<
+      import('@stendar/control/authority').RouteChangeResult | RouteChallengeRefusal,
+      Error
+    >;
   }>;
   readonly auditCount: () => Promise<number>;
   readonly auditView: (workspaceId: string) => Promise<HumanWorkspaceAuditView>;
@@ -290,12 +297,14 @@ const withAuthority = async <A>(
         const persistence = makeAuditPersistence({ resource, access });
         const owner = createAuthorityOwner({ resource, access });
         let requestNumber = 0;
-        const prepare = async (mutation: RouteMutation) => {
+        const materialOf = (mutation: RouteMutation) => {
           const material = routeMutationMaterial(mutation);
-          const materialVersions =
-            material !== null && typeof material === 'object' && 'digest0' in material
-              ? material
-              : { digest0: 0 };
+          return material !== null && typeof material === 'object' && 'digest0' in material
+            ? material
+            : { digest0: 0 };
+        };
+        const prepare = async (mutation: RouteMutation, presented: RouteMutation = mutation) => {
+          const materialVersions = materialOf(mutation);
           requestNumber += 1;
           const payload = canonicalJsonBytes({
             materialVersions,
@@ -334,22 +343,23 @@ const withAuthority = async <A>(
               runRouteChange({
                 routeTransaction: sessions.resource,
                 access,
-                mutation,
+                mutation: presented,
                 challenge: {
                   challengeId: challenge.challengeId,
                   humanId: session.humanId,
-                  operation: mutation.operation,
-                  materialVersions,
+                  operation: presented.operation,
+                  materialVersions: materialOf(presented),
                 },
-                consumeChallenge: (context, evidence) => {
+                consumeChallenge: (context, evidence) =>
                   sessions.consumeDecisionChallenge(context, {
                     challengeId: evidence.challengeId,
                     signature,
                     operation: evidence.operation,
                     materialVersions: evidence.materialVersions,
                     humanId: evidence.humanId,
-                  });
-                },
+                    sessionId: session.sessionId,
+                    callerClock: 'transaction-only',
+                  }),
                 appendAudit: (context, record) => {
                   if (audit === 'fail') throw new Error('audit failed');
                   appendAuditRecord(context, { persistence, record });
@@ -583,6 +593,42 @@ describe('authority grants and routes', () => {
         ],
       });
       expect(await auditCount()).toBe(2);
+    });
+  });
+
+  it('spends the challenge of a route change refused for a stale revision, so the same challenge cannot be presented again', async () => {
+    await withAuthority(async ({ apply, prepare, owner, auditCount }) => {
+      expect(await apply(replaceGlobal(null))).toMatchObject({ kind: 'replaced', revision: 1 });
+      const stale = await prepare(replaceGlobal(null));
+
+      expect(await Effect.runPromise(stale.run())).toEqual({
+        kind: 'rejected',
+        reason: 'stale-revision',
+      });
+      expect(await Effect.runPromise(stale.run())).toEqual({
+        kind: 'challenge-refused',
+        reason: 'consumed',
+      });
+      expect(await Effect.runPromise(owner.listRoutes())).toMatchObject([{ revision: 1 }]);
+      expect(await auditCount()).toBe(1);
+    });
+  });
+
+  it('spends the challenge of a route change whose mutation differs from the one the challenge signed', async () => {
+    await withAuthority(async ({ apply, prepare, owner, auditCount }) => {
+      expect(await apply(replaceGlobal(null))).toMatchObject({ kind: 'replaced', revision: 1 });
+      const swapped = await prepare(replaceGlobal(null), replaceGlobal(1));
+
+      expect(await Effect.runPromise(swapped.run())).toEqual({
+        kind: 'challenge-refused',
+        reason: 'material',
+      });
+      expect(await Effect.runPromise(swapped.run())).toEqual({
+        kind: 'challenge-refused',
+        reason: 'consumed',
+      });
+      expect(await Effect.runPromise(owner.listRoutes())).toMatchObject([{ revision: 1 }]);
+      expect(await auditCount()).toBe(1);
     });
   });
 
@@ -925,15 +971,16 @@ describe('authority grants and routes', () => {
                 operation: ROUTE_REPLACE_OPERATION,
                 materialVersions: material,
               },
-              consumeChallenge: (context, evidence) => {
+              consumeChallenge: (context, evidence) =>
                 sessions.consumeDecisionChallenge(context, {
                   challengeId: evidence.challengeId,
                   signature,
                   operation: evidence.operation,
                   materialVersions: evidence.materialVersions,
                   humanId: evidence.humanId,
-                });
-              },
+                  sessionId: session.sessionId,
+                  callerClock: 'transaction-only',
+                }),
               appendAudit: (context, record) => {
                 appendAuditRecord(context, { persistence, record });
               },

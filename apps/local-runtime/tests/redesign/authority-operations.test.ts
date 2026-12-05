@@ -570,15 +570,16 @@ const withOperations = async <A>(
                   operation: mutation.operation,
                   materialVersions: material,
                 },
-                consumeChallenge: (context, evidence) => {
+                consumeChallenge: (context, evidence) =>
                   sessions.consumeDecisionChallenge(context, {
                     challengeId: evidence.challengeId,
                     signature,
                     operation: evidence.operation,
                     materialVersions: evidence.materialVersions,
                     humanId: evidence.humanId,
-                  });
-                },
+                    sessionId: session.sessionId,
+                    callerClock: 'transaction-only',
+                  }),
                 appendAudit: (context, record) => {
                   appendAuditRecord(context, { persistence, record });
                 },
@@ -1387,6 +1388,47 @@ describe('authority operations', () => {
       expect(prompt.revision).toBe('decision-prompt.v1');
       expect(prompt.expiresAt).toBe('2026-09-24T00:00:00.000Z');
       expect(prompt.challengeExpiresAt).toBe('2026-09-23T00:02:00.000Z');
+    });
+  });
+
+  const beginOver = async (
+    harness: Harness,
+    request: RequestView,
+    materialVersions: ReturnType<typeof materialFor>,
+  ) => {
+    const proof = proofFor({
+      privateKey: harness.privateKey,
+      session: harness.session,
+      payload: canonicalJsonBytes({ materialVersions, operation: CONTROL_CHANGE_DECIDE_OPERATION }),
+      requestId: harness.nextRequestId(),
+    });
+    return normalized(
+      await invoke(harness, harness.human, 'authority.decision.begin', {
+        requestId: request.id,
+        sessionId: harness.session.sessionId,
+        proof: { ...proof, signature: encode(proof.signature) },
+      }),
+    );
+  };
+
+  it('answers challenge_limit to a decision begin once the human holds eight open challenges', async () => {
+    await withOperations(async (harness) => {
+      const { request } = await createdRequest(harness, 'idem-begin-challenge-limit');
+      const material = materialFor(request);
+      for (let begun = 0; begun < 8; begun += 1) {
+        expect((await beginOver(harness, request, material)).kind).toBe('begun');
+      }
+      expect(await beginOver(harness, request, material)).toEqual({ kind: 'challenge_limit' });
+    });
+  });
+
+  it('answers material_changed to a decision begin whose proof signs a record version the request no longer has', async () => {
+    await withOperations(async (harness) => {
+      const { request } = await createdRequest(harness, 'idem-begin-material-changed');
+      const stale = { ...materialFor(request), recordVersion: request.recordVersion + 1 };
+      const answered = await beginOver(harness, request, stale);
+      expect(answered.kind).toBe('material_changed');
+      expect(recordOf(answered.request).recordVersion).toBe(request.recordVersion);
     });
   });
 

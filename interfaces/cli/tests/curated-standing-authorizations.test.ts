@@ -1638,6 +1638,63 @@ describe('stendar standing-authorizations revoke', () => {
     );
   });
 
+  it('reports the grant as not in the pages it read, with the cursor to continue from, when every list page names another new cursor', async () => {
+    let listCalls = 0;
+    const grants = world((operationId) => {
+      if (operationId !== 'authority.standing-authorization.list') return { kind: 'revoked' };
+      listCalls += 1;
+      return {
+        kind: 'listed',
+        grants: [{ ...listedGrant(7), id: otherGrantId }],
+        nextCursor: `cursor.page-${listCalls}`,
+      };
+    });
+
+    const result = await run(['standing-authorizations', 'revoke', grantId], grants.client);
+
+    expect(result.exitCode).toBe(2);
+    expect(grants.calls).toHaveLength(10);
+    expect(grants.calls.map((call) => call.operationId)).not.toContain(
+      'authority.standing-authorization.revoke',
+    );
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({
+        kind: 'not_in_first_pages',
+        id: grantId,
+        pages: 10,
+        cursor: 'cursor.page-10',
+      }),
+    );
+  });
+
+  it('revokes the grant it finds on the page the given cursor names', async () => {
+    const revoked = { kind: 'revoked', id: grantId, version: 3, status: 'revoked' };
+    const grants = world((operationId, input) => {
+      if (operationId === 'authority.standing-authorization.revoke') return revoked;
+      return record(input)?.cursor === 'cursor.page-10'
+        ? { kind: 'listed', grants: [listedGrant(3)], nextCursor: null }
+        : { kind: 'listed', grants: [{ ...listedGrant(7), id: otherGrantId }], nextCursor: null };
+    });
+
+    const result = await run(
+      ['standing-authorizations', 'revoke', grantId, '--cursor', 'cursor.page-10'],
+      grants.client,
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(grants.calls.map(({ operationId, input }) => ({ operationId, input }))).toEqual([
+      {
+        operationId: 'authority.standing-authorization.list',
+        input: { limit: 100, cursor: 'cursor.page-10' },
+      },
+      {
+        operationId: 'authority.standing-authorization.revoke',
+        input: { id: grantId, expectedVersion: 3 },
+      },
+    ]);
+    expect(JSON.parse(result.stdout)).toEqual(revoked);
+  });
+
   it('prints a refusal returned for the second list page and exits 2 without revoking', async () => {
     const uncertain = {
       kind: 'clock_uncertain',

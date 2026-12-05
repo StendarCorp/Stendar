@@ -355,6 +355,101 @@ export const succeededOrReported = {
   ...commandReports,
 };
 
+export const CURSOR_PAGE_LIMIT = 10;
+
+export type CursorFind =
+  | { readonly kind: 'found'; readonly entry: RecordValue }
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'unfinished'; readonly cursor: string }
+  | { readonly kind: 'refused'; readonly result: unknown }
+  | { readonly kind: 'malformed' };
+
+export type CursorCollect =
+  | { readonly kind: 'collected'; readonly more: boolean }
+  | { readonly kind: 'refused'; readonly result: unknown }
+  | { readonly kind: 'malformed' };
+
+interface CursorPageRequest {
+  readonly operationId: string;
+  readonly limit: number;
+  readonly entries: (listed: RecordValue) => unknown;
+}
+
+type CursorPage =
+  | {
+      readonly kind: 'page';
+      readonly entries: readonly unknown[];
+      readonly nextCursor: string | null;
+    }
+  | { readonly kind: 'refused'; readonly result: unknown }
+  | { readonly kind: 'malformed' };
+
+const readCursorPage = (
+  connection: CuratedConnection,
+  input: CursorPageRequest & {
+    readonly cursor: string | undefined;
+    readonly requested: Set<string>;
+  },
+): Effect.Effect<CursorPage, unknown> =>
+  Effect.gen(function* () {
+    const read = yield* changeState(connection, succeededOrReported, input.operationId, {
+      limit: input.limit,
+      ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+    });
+    const listed = record(read);
+    if (listed === undefined || containsSecretField(read)) return { kind: 'malformed' };
+    if (listed.kind !== 'listed') return { kind: 'refused', result: read };
+    const entries = input.entries(listed);
+    if (!Array.isArray(entries)) return { kind: 'malformed' };
+    if (listed.nextCursor === null) return { kind: 'page', entries, nextCursor: null };
+    const next = text(listed.nextCursor);
+    if (next === undefined || input.requested.has(next)) return { kind: 'malformed' };
+    input.requested.add(next);
+    return { kind: 'page', entries, nextCursor: next };
+  });
+
+export const findInCursorPages = (
+  connection: CuratedConnection,
+  input: CursorPageRequest & {
+    readonly matches: (entry: RecordValue) => boolean;
+    readonly cursor?: string;
+  },
+): Effect.Effect<CursorFind, unknown> =>
+  Effect.gen(function* () {
+    const requested = new Set<string>(input.cursor === undefined ? [] : [input.cursor]);
+    let cursor = input.cursor;
+    for (let page = 0; page < CURSOR_PAGE_LIMIT; page += 1) {
+      const read = yield* readCursorPage(connection, { ...input, cursor, requested });
+      if (read.kind !== 'page') return read;
+      const found = read.entries
+        .map((entry) => record(entry))
+        .find((entry) => entry !== undefined && input.matches(entry));
+      if (found !== undefined) return { kind: 'found', entry: found };
+      if (read.nextCursor === null) return { kind: 'missing' };
+      cursor = read.nextCursor;
+    }
+    return cursor === undefined ? { kind: 'missing' } : { kind: 'unfinished', cursor };
+  });
+
+export const collectCursorPages = (
+  connection: CuratedConnection,
+  input: CursorPageRequest & {
+    readonly collect: (entries: readonly unknown[]) => 'collected' | 'malformed';
+  },
+): Effect.Effect<CursorCollect, unknown> =>
+  Effect.gen(function* () {
+    const requested = new Set<string>();
+    let cursor: string | undefined;
+    for (let page = 0; page < CURSOR_PAGE_LIMIT; page += 1) {
+      const read = yield* readCursorPage(connection, { ...input, cursor, requested });
+      if (read.kind !== 'page') return read;
+      if (input.collect(read.entries) === 'malformed') return { kind: 'malformed' };
+      if (read.nextCursor === null) return { kind: 'collected', more: false };
+      cursor = read.nextCursor;
+    }
+    return { kind: 'collected', more: true };
+  });
+
 export const simple = (
   runtime: CuratedRuntime,
   connection: CuratedConnection,

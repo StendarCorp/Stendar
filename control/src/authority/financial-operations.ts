@@ -13,6 +13,8 @@ import {
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
+  kindsWithShape,
+  type ResultShapes,
 } from '../contracts/operation-contract.js';
 import { humanId, type HumanId } from '../identity/index.js';
 import type { ClockUncertaintyReport } from '../lifecycle/index.js';
@@ -142,6 +144,19 @@ const nextCursorSchema = z.string().min(1).max(cursorCharacters).nullable();
 const bareKinds = <const Kinds extends readonly [string, ...string[]]>(kinds: Kinds) =>
   z.object({ kind: z.enum(kinds) }).strict();
 
+const PROPOSAL_BEGIN_SHAPES: ResultShapes<ProposalDecisionBeginResult, 'action', 'begun'> = {
+  begun: 'begun',
+  unknown: 'bare',
+  forbidden: 'bare',
+  authentication_required: 'bare',
+  challenge_limit: 'bare',
+  challenge_capacity: 'bare',
+  clock_uncertain: 'bare',
+  material_changed: 'bare',
+  assignment_stale: 'bare',
+  action_stale: 'with-action',
+};
+
 const accessFor = (operationId: string, presence: 'none' | 'fresh-human-presence') => ({
   audience: 'human' as const,
   principalClass: 'human-session' as const,
@@ -219,14 +234,13 @@ export const proposalDecisionBeginContract = {
             .strict(),
         })
         .strict(),
-      bareKinds([
-        'unknown',
-        'forbidden',
-        'authentication_required',
-        'clock_uncertain',
-        'assignment_stale',
-      ]),
-      actionStaleSchema,
+      bareKinds(kindsWithShape(PROPOSAL_BEGIN_SHAPES, 'bare')),
+      z
+        .object({
+          kind: z.enum(kindsWithShape(PROPOSAL_BEGIN_SHAPES, 'with-action')),
+          ...actionShape,
+        })
+        .strict(),
     ]),
     ['operation-reference.v1', 'proposal-decision-prompt.v1'],
   ),
@@ -925,32 +939,36 @@ interface ProposalActionRow {
 
 type ProgramResult<Result> = Effect.Effect<Result, unknown>;
 
+export type ProposalDecisionBeginResult =
+  | {
+      readonly kind: 'begun';
+      readonly challengeId: string;
+      readonly challenge: Uint8Array;
+      readonly expiresAt: string;
+      readonly prompt: ProposalDecisionPrompt;
+      readonly expected: {
+        readonly actionVersion: number;
+        readonly planDigest: string;
+        readonly assignmentVersion: number;
+      };
+    }
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'forbidden' }
+  | { readonly kind: 'action_stale'; readonly action: ProposalActionRow }
+  | { readonly kind: 'authentication_required' }
+  | { readonly kind: 'challenge_limit' }
+  | { readonly kind: 'challenge_capacity' }
+  | { readonly kind: 'clock_uncertain' }
+  | { readonly kind: 'material_changed' }
+  | { readonly kind: 'assignment_stale' };
+
 export interface ProposalOperationDependencies {
   readonly beginProposalDecision: (input: {
     readonly principal: unknown;
     readonly actionId: string;
     readonly sessionId: string;
     readonly proof: SessionProof;
-  }) => ProgramResult<
-    | {
-        readonly kind: 'begun';
-        readonly challengeId: string;
-        readonly challenge: Uint8Array;
-        readonly expiresAt: string;
-        readonly prompt: ProposalDecisionPrompt;
-        readonly expected: {
-          readonly actionVersion: number;
-          readonly planDigest: string;
-          readonly assignmentVersion: number;
-        };
-      }
-    | { readonly kind: 'unknown' }
-    | { readonly kind: 'forbidden' }
-    | { readonly kind: 'action_stale'; readonly action: ProposalActionRow }
-    | { readonly kind: 'authentication_required' }
-    | { readonly kind: 'clock_uncertain' }
-    | { readonly kind: 'assignment_stale' }
-  >;
+  }) => ProgramResult<ProposalDecisionBeginResult>;
   readonly decideProposal: (input: {
     readonly principal: unknown;
     readonly actionId: string;
@@ -1115,7 +1133,10 @@ export const createProposalOperations = (dependencies: ProposalOperationDependen
           return { kind: result.kind, ...actionView(result.action) };
         case 'assignment_stale':
         case 'authentication_required':
+        case 'challenge_limit':
+        case 'challenge_capacity':
         case 'clock_uncertain':
+        case 'material_changed':
         case 'forbidden':
         case 'unknown':
         default:

@@ -76,7 +76,7 @@ export async function driveTerminal(options: {
   let terminalBytes = 0;
   const stdout: Buffer[] = [];
   let stdoutBytes = 0;
-  let cursor = 0;
+  let readFrom = 0;
   let next = 0;
   let failure: Error | undefined;
   let deadline: NodeJS.Timeout | undefined;
@@ -144,8 +144,8 @@ export async function driveTerminal(options: {
   const advance = () => {
     if (failure !== undefined) return;
     for (let step = options.steps[next]; step !== undefined; step = options.steps[next]) {
-      const index = terminal.indexOf(step.prompt, cursor);
-      const page = pagePrompt === undefined ? -1 : terminal.indexOf(pagePrompt, cursor);
+      const index = terminal.indexOf(step.prompt, readFrom);
+      const page = pagePrompt === undefined ? -1 : terminal.indexOf(pagePrompt, readFrom);
       const paging = pagePrompt !== undefined && page >= 0 && (index < 0 || page < index);
       if (!paging && index < 0) return;
       if (ownedCommand === undefined || !waitingOrGone(ownedCommand)) {
@@ -156,12 +156,12 @@ export async function driveTerminal(options: {
         return;
       }
       if (paging) {
-        cursor = page + pagePrompt.length;
+        readFrom = page + pagePrompt.length;
         child.stdin.write('\r');
         armDeadline();
         continue;
       }
-      cursor = index + step.prompt.length;
+      readFrom = index + step.prompt.length;
       child.stdin.write(`${step.input}\r`);
       next += 1;
       armDeadline();

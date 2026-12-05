@@ -373,15 +373,16 @@ const withControlChanges = async <A>(
                 operation: mutation.operation,
                 materialVersions: material,
               },
-              consumeChallenge: (context, evidence) => {
+              consumeChallenge: (context, evidence) =>
                 sessions.consumeDecisionChallenge(context, {
                   challengeId: evidence.challengeId,
                   signature,
                   operation: evidence.operation,
                   materialVersions: evidence.materialVersions,
                   humanId: evidence.humanId,
-                });
-              },
+                  sessionId: authenticated.session.sessionId,
+                  callerClock: 'transaction-only',
+                }),
               appendAudit: (context, record) => {
                 appendAuditRecord(context, { persistence, record });
               },

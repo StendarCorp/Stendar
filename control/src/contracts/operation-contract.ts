@@ -223,3 +223,37 @@ export const defineOperation = <Input, Output, Context = unknown>(
   }
   return definition;
 };
+
+type ResultFields<Result, Kind extends string> = Exclude<
+  keyof Extract<Result, { readonly kind: Kind }>,
+  'kind'
+>;
+
+export type ResultShapes<
+  Result extends { readonly kind: string },
+  Payload extends string,
+  Begun extends Result['kind'],
+> = {
+  readonly [Kind in Result['kind']]: Kind extends Begun
+    ? 'begun'
+    : [ResultFields<Result, Kind>] extends [never]
+      ? 'bare'
+      : [ResultFields<Result, Kind>] extends [Payload]
+        ? `with-${Payload}`
+        : never;
+};
+
+export const kindsWithShape = <Kind extends string, Shape extends string>(
+  shapes: Readonly<Record<Kind, Shape>>,
+  shape: Shape,
+): readonly [Kind, ...Kind[]] => {
+  const named = (value: string): value is Kind => value in shapes;
+  const matching = Object.keys(shapes)
+    .filter(named)
+    .filter((kind) => shapes[kind] === shape);
+  const first = matching.at(0);
+  if (first === undefined) {
+    throw new TypeError(`no result kind answers with the shape ${shape}`);
+  }
+  return [first, ...matching.slice(1)];
+};

@@ -724,6 +724,59 @@ describe('curated command presentation', () => {
     );
   });
 
+  it.each([
+    ['challenge_limit', { kind: 'challenge_limit' }],
+    [
+      'material_changed',
+      { kind: 'material_changed', request: { id: requestIds.third, recordVersion: 10 } },
+    ],
+  ])('requests decide reports a begin answered %s and decides nothing', async (kind, answer) => {
+    const decisionSignature = vi.fn(() => 'signed');
+    const invoke = vi.fn(async (operationId: string) => {
+      if (operationId === 'authority.control-change.read') {
+        return {
+          kind: 'visible',
+          request: {
+            id: requestIds.third,
+            recordVersion: 9,
+            revisionDigest: 'c'.repeat(64),
+            decisionEpoch: 1,
+            assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 1 },
+            proposal: {
+              kind: 'change_credential_scopes',
+              credentialId: 'cred_assigned',
+              scopes: ['audit:read'],
+              expectedCredentialVersion: 1,
+            },
+          },
+          prompt: null,
+          sameTerms: null,
+        };
+      }
+      if (operationId === 'authority.decision.begin') return answer;
+      return { kind: 'decided', outcome: 'accepted', credentialId: null };
+    });
+    const result = acceptingRuntime(connection(invoke, { decisionSignature }));
+
+    await executeCuratedCommand(
+      {
+        kind: 'requests-decide',
+        requestId: requestIds.third,
+        outcome: 'accepted',
+        secretOutput: { kind: 'terminal' },
+        confirmedNoLimit: new Set(),
+      },
+      result.value,
+    );
+
+    expect(JSON.parse(result.stdout.value())).toEqual({
+      requestId: matching.stringMatching(/^req_[0-9a-f]{32}$/u),
+      result: { ...answer, kind },
+    });
+    expect(decisionSignature).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenLastCalledWith('authority.decision.begin', matching.anything());
+  });
+
   it('requests decide assigns a declined-route pending issuance after routes set and reveals the parked secret once', async () => {
     const secret = 'stendar_secret_pending_complete';
     const digest = 'd'.repeat(64);

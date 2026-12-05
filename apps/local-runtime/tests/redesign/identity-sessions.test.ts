@@ -782,6 +782,37 @@ describe('session lifetime', () => {
     });
   });
 
+  it('spends a lifetime challenge whose request names another lifetime than the one it signed', async () => {
+    await withSessions(async ({ sessions }) => {
+      const first = await authenticate(sessions);
+      const before = await Effect.runPromise(sessions.readEphemeralState());
+      const challenge = await decisionChallenge({
+        sessions,
+        privateKey: first.privateKey,
+        session: first.session,
+        requestId: 'begin-lifetime-material',
+        materialVersions: { lifetimeMinutes: 20, version: 0 },
+      });
+      const present = (lifetimeMinutes: number) =>
+        Effect.runPromise(
+          sessions.changeSessionLifetime({
+            humanId: humanId('human-1'),
+            sessionId: first.session.sessionId,
+            lifetimeMinutes,
+            expectedVersion: 0,
+            challengeId: challenge.begun.challengeId,
+            signature: challenge.signature,
+          }),
+        );
+      expect(await present(30)).toEqual({ kind: 'rejected', reason: 'material' });
+      expect(await Effect.runPromise(sessions.readEphemeralState())).toEqual(before);
+      expect(await present(20)).toEqual({ kind: 'rejected', reason: 'consumed' });
+      expect(await Effect.runPromise(sessions.readSessionLifetime())).toMatchObject({
+        version: 0,
+      });
+    });
+  });
+
   it('keeps the issued lifetime when the setting later changes', async () => {
     await withSessions(async ({ sessions, setClock }) => {
       const first = await authenticate(sessions);
@@ -796,6 +827,7 @@ describe('session lifetime', () => {
         await Effect.runPromise(
           sessions.changeSessionLifetime({
             humanId: humanId('human-1'),
+            sessionId: first.session.sessionId,
             lifetimeMinutes: 20,
             expectedVersion: 0,
             challengeId: challenge.begun.challengeId,
@@ -845,6 +877,7 @@ describe('session lifetime', () => {
           await Effect.runPromise(
             sessions.changeSessionLifetime({
               humanId: humanId('human-1'),
+              sessionId: 'hse_0123456789abcdef0123456789abcdef',
               lifetimeMinutes,
               expectedVersion: 0,
               challengeId: 'hch_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
@@ -867,6 +900,7 @@ describe('session lifetime', () => {
         await Effect.runPromise(
           sessions.changeSessionLifetime({
             humanId: humanId('human-1'),
+            sessionId: 'hse_0123456789abcdef0123456789abcdef',
             lifetimeMinutes: 15,
             expectedVersion: 0,
             challengeId: 'hch_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
@@ -900,6 +934,7 @@ describe('session lifetime', () => {
         return Effect.runPromise(
           sessions.changeSessionLifetime({
             humanId: humanId('human-1'),
+            sessionId: session.sessionId,
             lifetimeMinutes,
             expectedVersion,
             challengeId: challenge.begun.challengeId,
@@ -975,6 +1010,7 @@ describe('session lifetime', () => {
         Effect.runPromise(
           sessions.changeSessionLifetime({
             humanId: humanId('human-1'),
+            sessionId: session.sessionId,
             lifetimeMinutes: 25,
             expectedVersion: 0,
             challengeId: challenge.begun.challengeId,
@@ -1005,6 +1041,7 @@ describe('session lifetime', () => {
         await Effect.runPromise(
           sessions.changeSessionLifetime({
             humanId: humanId('human-1'),
+            sessionId: session.sessionId,
             lifetimeMinutes: 1,
             expectedVersion: 0,
             challengeId: first.begun.challengeId,
@@ -1024,6 +1061,7 @@ describe('session lifetime', () => {
         await Effect.runPromise(
           sessions.changeSessionLifetime({
             humanId: humanId('human-1'),
+            sessionId: session.sessionId,
             lifetimeMinutes: 60,
             expectedVersion: 1,
             challengeId: second.begun.challengeId,
@@ -1214,7 +1252,7 @@ describe('authentication challenges', () => {
     });
   });
 
-  it('caps outstanding authentication challenges per human and across humans', async () => {
+  it('separates the per-human challenge limit from the daemon-wide challenge capacity', async () => {
     await withSessions(async ({ sessions, setClock }) => {
       const { publicKey } = generateKeyPairSync('ed25519');
       const clientPublicKey = rawPublicKey(publicKey);
@@ -1257,7 +1295,7 @@ describe('authentication challenges', () => {
             clientPublicKey,
           }),
         ),
-      ).toEqual({ kind: 'rejected', reason: 'challenge-limit' });
+      ).toEqual({ kind: 'rejected', reason: 'challenge-capacity' });
     });
   });
 });
@@ -1749,6 +1787,7 @@ describe('decision challenges', () => {
       const change = (lifetimeMinutes: number) =>
         sessions.changeSessionLifetime({
           humanId: humanId('human-1'),
+          sessionId: session.sessionId,
           lifetimeMinutes,
           expectedVersion: 0,
           challengeId: challenge.begun.challengeId,
@@ -1779,6 +1818,7 @@ describe('decision challenges', () => {
         await Effect.runPromise(
           sessions.changeSessionLifetime({
             humanId: humanId('human-1'),
+            sessionId: session.sessionId,
             lifetimeMinutes: 12,
             expectedVersion: 0,
             challengeId: challenge.begun.challengeId,
@@ -1791,6 +1831,7 @@ describe('decision challenges', () => {
         await Effect.runPromise(
           sessions.changeSessionLifetime({
             humanId: humanId('human-1'),
+            sessionId: session.sessionId,
             lifetimeMinutes: 12,
             expectedVersion: 0,
             challengeId: challenge.begun.challengeId,
@@ -1819,7 +1860,8 @@ describe('decision challenges', () => {
             context: Parameters<HumanSessionService['consumeDecisionChallenge']>[0],
             input: Parameters<HumanSessionService['consumeDecisionChallenge']>[1],
           ) => {
-            sessions.consumeDecisionChallenge(context, input);
+            const consumed = sessions.consumeDecisionChallenge(context, input);
+            if (consumed.kind === 'rejected') throw new Error(`challenge ${consumed.reason}`);
           },
           (
             _context: Parameters<HumanSessionService['consumeDecisionChallenge']>[0],
@@ -1835,6 +1877,8 @@ describe('decision challenges', () => {
         operation: challenge.operation,
         materialVersions: { lifetimeMinutes: 12, version: 0 },
         humanId: humanId('human-1'),
+        sessionId: session.sessionId,
+        callerClock: 'transaction-only' as const,
       };
       const failed = await Effect.runPromise(
         Effect.exit(coordinator.execute(transition, [consumption, { fail: true }])),
@@ -1885,6 +1929,7 @@ describe('decision challenges', () => {
         await Effect.runPromise(
           sessions.changeSessionLifetime({
             humanId: humanId('human-1'),
+            sessionId: session.sessionId,
             lifetimeMinutes: 12,
             expectedVersion: 0,
             challengeId: challenge.begun.challengeId,
@@ -1895,7 +1940,7 @@ describe('decision challenges', () => {
     });
   });
 
-  it('rejects changed request material and still accepts the bound material', async () => {
+  it('rejects changed request material and spends the challenge it was signed for', async () => {
     await withSessions(async ({ sessions }) => {
       const { privateKey, session } = await authenticate(sessions);
       const challenge = await decisionChallenge({
@@ -1909,6 +1954,7 @@ describe('decision challenges', () => {
         await Effect.runPromise(
           sessions.changeSessionLifetime({
             humanId: humanId('human-1'),
+            sessionId: session.sessionId,
             lifetimeMinutes: 15,
             expectedVersion: 0,
             challengeId: challenge.begun.challengeId,
@@ -1920,17 +1966,77 @@ describe('decision challenges', () => {
         await Effect.runPromise(
           sessions.changeSessionLifetime({
             humanId: humanId('human-1'),
+            sessionId: session.sessionId,
             lifetimeMinutes: 12,
             expectedVersion: 0,
             challengeId: challenge.begun.challengeId,
             signature: challenge.signature,
           }),
         ),
-      ).toEqual({ kind: 'changed', lifetimeMinutes: 12, version: 1 });
+      ).toEqual({ kind: 'rejected', reason: 'consumed' });
     });
   });
 
-  it('lets one concurrent lifetime change commit and leaves the other challenge unconsumed', async () => {
+  it('rejects a lifetime change naming a version the daemon moved past and spends its challenge', async () => {
+    await withSessions(async ({ sessions }) => {
+      const { privateKey, session } = await authenticate(sessions);
+      const first = await decisionChallenge({
+        sessions,
+        privateKey,
+        session,
+        requestId: 'stale-first',
+        materialVersions: { lifetimeMinutes: 20, version: 0 },
+      });
+      const stale = await decisionChallenge({
+        sessions,
+        privateKey,
+        session,
+        requestId: 'stale-second',
+        materialVersions: { lifetimeMinutes: 25, version: 0 },
+      });
+      expect(
+        await Effect.runPromise(
+          sessions.changeSessionLifetime({
+            humanId: humanId('human-1'),
+            sessionId: session.sessionId,
+            lifetimeMinutes: 20,
+            expectedVersion: 0,
+            challengeId: first.begun.challengeId,
+            signature: first.signature,
+          }),
+        ),
+      ).toEqual({ kind: 'changed', lifetimeMinutes: 20, version: 1 });
+      expect(
+        await Effect.runPromise(
+          sessions.changeSessionLifetime({
+            humanId: humanId('human-1'),
+            sessionId: session.sessionId,
+            lifetimeMinutes: 25,
+            expectedVersion: 0,
+            challengeId: stale.begun.challengeId,
+            signature: stale.signature,
+          }),
+        ),
+      ).toEqual({ kind: 'rejected', reason: 'stale-version' });
+      expect(
+        await Effect.runPromise(
+          sessions.changeSessionLifetime({
+            humanId: humanId('human-1'),
+            sessionId: session.sessionId,
+            lifetimeMinutes: 25,
+            expectedVersion: 0,
+            challengeId: stale.begun.challengeId,
+            signature: stale.signature,
+          }),
+        ),
+      ).toEqual({ kind: 'rejected', reason: 'consumed' });
+      expect(await Effect.runPromise(sessions.readEphemeralState())).toMatchObject({
+        challengeCount: 0,
+      });
+    });
+  });
+
+  it('lets one concurrent lifetime change commit and spends the challenge the loser verified', async () => {
     await withSessions(async ({ sessions }) => {
       const { privateKey, session } = await authenticate(sessions);
       const first = await decisionChallenge({
@@ -1952,6 +2058,7 @@ describe('decision challenges', () => {
           [
             sessions.changeSessionLifetime({
               humanId: humanId('human-1'),
+              sessionId: session.sessionId,
               lifetimeMinutes: 20,
               expectedVersion: 0,
               challengeId: first.begun.challengeId,
@@ -1959,6 +2066,7 @@ describe('decision challenges', () => {
             }),
             sessions.changeSessionLifetime({
               humanId: humanId('human-1'),
+              sessionId: session.sessionId,
               lifetimeMinutes: 30,
               expectedVersion: 0,
               challengeId: second.begun.challengeId,
@@ -1989,17 +2097,19 @@ describe('decision challenges', () => {
         await Effect.runPromise(
           sessions.changeSessionLifetime({
             humanId: humanId('human-1'),
+            sessionId: session.sessionId,
             lifetimeMinutes: winnerMinutes,
             expectedVersion: 1,
             challengeId: loser.begun.challengeId,
             signature: loser.signature,
           }),
         ),
-      ).toEqual({ kind: 'rejected', reason: 'material' });
+      ).toEqual({ kind: 'rejected', reason: 'consumed' });
       expect(
         await Effect.runPromise(
           sessions.changeSessionLifetime({
             humanId: humanId('human-1'),
+            sessionId: session.sessionId,
             lifetimeMinutes: winnerMinutes,
             expectedVersion: 1,
             challengeId: retry.begun.challengeId,
@@ -2071,6 +2181,7 @@ describe('session service lifetime', () => {
       await Effect.runPromise(
         sessions.changeSessionLifetime({
           humanId: humanId('human-1'),
+          sessionId: session.sessionId,
           lifetimeMinutes: 20,
           expectedVersion: 0,
           challengeId: challenge.begun.challengeId,

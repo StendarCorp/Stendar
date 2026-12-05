@@ -505,6 +505,18 @@ describe('Coinbase trade client searchOrders', () => {
     expect((await Effect.runPromise(client.searchOrders(SEARCH_INPUT))).kind).toBe('found');
   });
 
+  it('returns incomplete after ten requests when every page is empty and names another cursor, so an answer that makes no progress still ends', async () => {
+    const { client, requests } = tradeClientFor({
+      replies: Array.from({ length: 11 }, (_, page) =>
+        searchPage([], { hasNext: true, cursor: `cursor-${page + 1}` }),
+      ),
+    });
+    expect(await Effect.runPromise(client.searchOrders(SEARCH_INPUT))).toStrictEqual({
+      kind: 'incomplete',
+    });
+    expect(requests).toHaveLength(10);
+  });
+
   it('returns not_found for an empty last page', async () => {
     const { client } = tradeClientFor({
       replies: [searchPage([], { hasNext: false, cursor: '' })],
@@ -816,6 +828,25 @@ describe('Coinbase trade client listFills', () => {
       replies: [fillsPage(fillRange(0, 500), 'c1'), fillsPage(fillRange(500, 500), '')],
     });
     expect(await Effect.runPromise(client.listFills(FILL_ORDER_ID))).toHaveLength(1_000);
+  });
+
+  it('returns all 1,000 fills when Coinbase lists one fill on each page, so the fill cap and not a page count ends the listing', async () => {
+    const { client, requests } = tradeClientFor({
+      replies: Array.from({ length: 1_000 }, (_, page) =>
+        fillsPage([fill(page)], page === 999 ? '' : `c${page + 1}`),
+      ),
+    });
+    expect(await Effect.runPromise(client.listFills(FILL_ORDER_ID))).toHaveLength(1_000);
+    expect(requests).toHaveLength(1_000);
+  });
+
+  it('fails with CoinbaseFillsLimitExceeded once one fill on each page passes 1,000 fills, and requests no further page', async () => {
+    const { client, requests } = tradeClientFor({
+      replies: Array.from({ length: 1_002 }, (_, page) => fillsPage([fill(page)], `c${page + 1}`)),
+    });
+    const failure = await failureOf(client.listFills(FILL_ORDER_ID));
+    expect(failure).toMatchObject({ _tag: 'CoinbaseFillsLimitExceeded', fillCount: 1_001 });
+    expect(requests).toHaveLength(1_001);
   });
 
   it('fails with CoinbaseFillsLimitExceeded for 1,001 fills and requests no page after the count passes 1,000', async () => {
