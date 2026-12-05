@@ -30,17 +30,57 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   SEED_SETTING,
   propertyRunParameters,
-} from '../../../control/tests/support/property-runs.js';
+} from '../../../sdk/core/tests/support/property-runs.js';
 import cliPackage from '../package.json' with { type: 'json' };
 import type { HostFacts } from '../src/integration/host-platform.js';
-import { acquireComposedDaemonStartLock } from '../src/integration/child-env.js';
-import { HeldProcessLock } from '../src/integration/process-lock.js';
+import {
+  attemptComposedDaemonStartLock,
+  composedDaemonStartLockPath,
+} from '../src/integration/child-env.js';
+import {
+  placeRelease,
+  ReleaseChange,
+  type OccupantAdvice,
+} from '../src/integration/release-install.js';
 import { systemPaths, type SystemHost } from '../src/integration/system-install.js';
 import {
   runIntegrationArgv,
   type ReleaseStamp,
   type SecretInputStream,
 } from '../src/integration/index.js';
+import { matching } from '../../../tests/matchers.js';
+import { damagedLockRows } from './damaged-lock.js';
+import { treeEntries, treeSnapshot } from './file-tree.js';
+import { heldLock, heldStartLock } from './start-lock.js';
+import { codesOf, diagnosticCodes } from './diagnostic-codes.js';
+import { compileDiagnostics } from './type-probe.js';
+
+const testAdvice: OccupantAdvice = {
+  daemon: 'The daemon',
+  stopDaemon: () => 'Stop it',
+  starter: 'A start',
+  afterStart: 'When it finishes, stop the daemon',
+  stopAny: 'Stop any running daemon',
+  stopSocket: 'Stop it',
+  startLockRefuses: 'Later commands refuse',
+};
+
+const changeErrors = compileDiagnostics(
+  `import { placeRelease, ReleaseChange, type DaemonScope, type OccupantAdvice, type ReleaseLayout } from './release-install.js';
+import type { HeldProcessLock } from './process-lock.js';
+declare const lock: HeldProcessLock;
+declare const layout: ReleaseLayout;
+declare const daemon: DaemonScope;
+declare const advice: OccupantAdvice;
+declare const warn: (line: string) => void;`,
+  {
+    guarded: `await ReleaseChange.whileDaemonQuiet({ lock, layout, daemon, advice, warn }, (change) => {
+  placeRelease(change, '/unpacked', '/releases/0.1.0-beta.3');
+});`,
+    minted: `placeRelease(new ReleaseChange(lock, layout), '/unpacked', '/releases/0.1.0-beta.3');`,
+    forged: `placeRelease({ requireOpen: () => undefined }, '/unpacked', '/releases/0.1.0-beta.3');`,
+  },
+);
 
 const roots: string[] = [];
 
@@ -118,6 +158,7 @@ const run = async (
     readonly release?: { readonly root: string; readonly stamp: ReleaseStamp };
     readonly host?: HostFacts;
     readonly systemHost?: SystemHost;
+    readonly onStderr?: (line: string) => void;
   },
 ) => {
   let stdout = '';
@@ -136,6 +177,7 @@ const run = async (
     }),
     stderr: sink((chunk) => {
       stderr += chunk;
+      input.onStderr?.(chunk);
     }),
     env: input.env,
     platform: 'linux',
@@ -151,25 +193,6 @@ const run = async (
     typeof parsed === 'object' && parsed !== null && 'result' in parsed ? parsed.result : parsed;
   return { code, result: envelope as Record<string, unknown> | undefined, stdout, stderr };
 };
-
-const treeEntries = (root: string, prefix = ''): string[] =>
-  readdirSync(root)
-    .flatMap((name) => {
-      const entry = path.join(prefix, name);
-      const info = lstatSync(path.join(root, name));
-      return info.isDirectory() && !info.isSymbolicLink()
-        ? [entry, ...treeEntries(path.join(root, name), entry)]
-        : [entry];
-    })
-    .sort();
-
-const treeSnapshot = (root: string): string[] =>
-  treeEntries(root).map((entry) => {
-    const location = path.join(root, entry);
-    const info = lstatSync(location);
-    if (info.isSymbolicLink()) return `${entry} -> ${readlinkSync(location)}`;
-    return info.isDirectory() ? entry : `${entry}: ${readFileSync(location, 'utf8')}`;
-  });
 
 const groupOrOtherWritable = (root: string): string[] =>
   [root, ...treeEntries(root).map((entry) => path.join(root, entry))].filter((entry) => {
@@ -354,23 +377,81 @@ describe('stendar install', () => {
       const paths = layout(home);
       expect((await run(['install'], { env: baseEnv(home), release: installed })).code).toBe(0);
       const before = treeEntries(paths.data);
-      const lock = await HeldProcessLock.acquire(path.join(home, '.stendar-install.lock'), {
-        label: 'test install lock',
-        holder: 'test',
-        held: () => new Error('held'),
-      });
+      const installLock = path.join(home, '.stendar-install.lock');
+      const lock = await heldLock(installLock);
       try {
         const refused = await run([command], { env: baseEnv(home), release: installed });
 
         expect(refused.code).toBe(2);
-        expect(refused.result).toEqual({ kind: `${command}-refused`, reason: 'in-progress' });
-        expect(refused.stderr).toContain('Another stendar install or uninstall is running.');
+        expect(refused.result).toEqual({
+          kind: `${command}-refused`,
+          reason: 'in-progress',
+          path: installLock,
+        });
+        expect(refused.stderr).toContain(
+          `Another stendar install or uninstall holds the install lock ${installLock}.`,
+        );
         expect(treeEntries(paths.data)).toEqual(before);
       } finally {
         await lock.release();
       }
     },
   );
+
+  it.each(
+    (['install', 'uninstall'] as const).flatMap((command) =>
+      damagedLockRows.map(([damage, lock]) => [command, damage, lock] as const),
+    ),
+  )(
+    'refuses %s, names the install lock and leaves the installation unchanged, when that lock %s',
+    async (command, _description, lock) => {
+      const { root, home } = workspace();
+      const installed = unpackedRelease(root, 10);
+      const paths = layout(home);
+      expect((await run(['install'], { env: baseEnv(home), release: installed })).code).toBe(0);
+      const before = treeEntries(paths.data);
+      const lockPath = path.join(home, '.stendar-install.lock');
+      lock.place(lockPath);
+
+      const refused = await run([command], { env: baseEnv(home), release: installed });
+
+      expect(refused.code).toBe(2);
+      expect(refused.result).toEqual({
+        kind: `${command}-refused`,
+        reason: 'lock-unavailable',
+        path: lockPath,
+        detail: matching.stringContaining(lock.detail),
+      });
+      expect(refused.stderr).toContain(`could not take the install lock ${lockPath}`);
+      expect(treeEntries(paths.data)).toEqual(before);
+    },
+  );
+
+  it('installs, and warns that the install lock stayed, when that lock cannot be released after the install finished', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3);
+    const paths = layout(home);
+    const lock = path.join(home, '.stendar-install.lock');
+
+    const installed = await run(['install'], {
+      env: baseEnv(home),
+      release,
+      onStderr: (chunk) => {
+        if (!chunk.includes(`Add ${paths.bin} to PATH`)) return;
+        rmSync(lock);
+        mkdirSync(lock);
+      },
+    });
+
+    expect(installed.code).toBe(0);
+    expect(installed.result).toMatchObject({ kind: 'installed', version: release.version });
+    expect(realpathSync(path.join(paths.bin, 'stendar'))).toBe(
+      realpathSync(path.join(paths.releases, release.version, 'bin', 'stendar')),
+    );
+    expect(installed.stderr).toContain(
+      `Stendar could not release the install lock ${lock} (is a directory, not a regular file). A stendar install and uninstall refuse while that path is there. Remove it once no stendar install or uninstall runs.`,
+    );
+  });
 
   it('refuses a newer version while upgrades are unavailable and leaves the installation unchanged', async () => {
     const { root, home } = workspace();
@@ -916,6 +997,120 @@ describe('stendar install --set-aside-old-data', () => {
     });
   });
 
+  it('moves the config back and leaves the program files as they were when the state cannot be moved aside', async () => {
+    const { home, release, state, config, paths } = await anotherBuildsHome();
+    removeProgramFiles(paths);
+    const configBefore = treeSnapshot(config);
+
+    const installed = await run(['install', '--set-aside-old-data'], {
+      env: baseEnv(home),
+      release,
+      onStderr: (chunk) => {
+        if (!chunk.includes(`Moved the old config from ${config}`)) return;
+        mkdirSync(`${state}-old`);
+        writeFileSync(path.join(`${state}-old`, 'in-the-way'), 'x\n');
+      },
+    });
+
+    expect(installed.code).toBe(3);
+    expect(installed.result).toEqual({ kind: 'command-failed', code: 'INSTALL_FAILED' });
+    expect(installed.stderr).toContain(
+      `Moved the old config back from ${config}-old to ${config}.`,
+    );
+    expect({
+      releasePlaced: existsSync(path.join(paths.releases, release.version)),
+      currentLinked: existsSync(paths.current),
+      launcherLinked: existsSync(path.join(paths.bin, 'stendar')),
+      stateInPlace: existsSync(path.join(state, 'product.sqlite')),
+      config: treeSnapshot(config),
+    }).toEqual({
+      releasePlaced: false,
+      currentLinked: false,
+      launcherLinked: false,
+      stateInPlace: true,
+      config: configBefore,
+    });
+  });
+
+  it('refuses with daemon-starting, lists the moves it made, and changes no program file when a daemon start takes the moved state path before install takes its start lock again', async () => {
+    const { home, release, state, config, paths } = await anotherBuildsHome();
+    removeProgramFiles(paths);
+    const startLock = composedDaemonStartLockPath(state);
+
+    const installed = await run(['install', '--set-aside-old-data'], {
+      env: baseEnv(home),
+      release,
+      onStderr: (chunk) => {
+        if (!chunk.includes(`Moved the old state from ${state}`)) return;
+        mkdirSync(state, { mode: 0o700 });
+        writeFileSync(startLock, JSON.stringify({ pid: process.pid }));
+      },
+    });
+
+    expect(installed.code).toBe(2);
+    expect(installed.result).toEqual({
+      kind: 'install-refused',
+      reason: 'daemon-starting',
+      setAside: [
+        { directory: 'config', from: config, to: `${config}-old` },
+        { directory: 'state', from: state, to: `${state}-old` },
+      ],
+    });
+    expect(installed.stderr).toContain('moved the old data aside but changed no program file');
+    expect({
+      releasePlaced: existsSync(path.join(paths.releases, release.version)),
+      launcherLinked: existsSync(path.join(paths.bin, 'stendar')),
+      stateMoved: existsSync(path.join(`${state}-old`, 'product.sqlite')),
+      startLockKept: readFileSync(startLock, 'utf8'),
+    }).toEqual({
+      releasePlaced: false,
+      launcherLinked: false,
+      stateMoved: true,
+      startLockKept: JSON.stringify({ pid: process.pid }),
+    });
+  });
+
+  it('refuses, lists the moves it made, and changes no program file when the old state path holds a daemon record it cannot read once it takes the start lock there again', async () => {
+    const { home, release, state, config, paths } = await anotherBuildsHome();
+    removeProgramFiles(paths);
+
+    const installed = await run(['install', '--set-aside-old-data'], {
+      env: baseEnv(home),
+      release,
+      onStderr: (chunk) => {
+        if (!chunk.includes(`Moved the old state from ${state}`)) return;
+        mkdirSync(state, { mode: 0o700 });
+        writeFileSync(path.join(state, 'daemon-process.json'), 'not json\n');
+      },
+    });
+
+    expect(installed.code).toBe(2);
+    expect(installed.result).toMatchObject({
+      kind: 'install-refused',
+      reason: 'daemon-record-unreadable',
+      setAside: [
+        { directory: 'config', from: config, to: `${config}-old` },
+        { directory: 'state', from: state, to: `${state}-old` },
+      ],
+    });
+    expect({
+      releasePlaced: existsSync(path.join(paths.releases, release.version)),
+      launcherLinked: existsSync(path.join(paths.bin, 'stendar')),
+      startLockLeft: existsSync(composedDaemonStartLockPath(state)),
+    }).toEqual({ releasePlaced: false, launcherLinked: false, startLockLeft: false });
+  });
+
+  it('leaves neither a start lock nor an empty state directory at the old state path, nor a start lock in the moved state', async () => {
+    const { home, release, state, paths } = await anotherBuildsHome();
+    removeProgramFiles(paths);
+
+    const installed = await setAsideRun(home, {}, release);
+
+    expect(installed.code).toBe(0);
+    expect(existsSync(state)).toBe(false);
+    expect(existsSync(composedDaemonStartLockPath(`${state}-old`))).toBe(false);
+  });
+
   it('picks the next free name when a directory from an earlier set-aside is in the way', async () => {
     const { home, release, state, config, paths } = await anotherBuildsHome();
     removeProgramFiles(paths);
@@ -978,7 +1173,7 @@ describe('stendar install --set-aside-old-data', () => {
   it('refuses while a daemon start holds the old state, and changes nothing', async () => {
     const { home, release, state, paths } = await anotherBuildsHome();
     removeLaunchers(paths);
-    const releaseStart = await acquireComposedDaemonStartLock(state);
+    const releaseStart = await heldStartLock(state);
     const before = treeSnapshot(home);
 
     try {
@@ -988,7 +1183,7 @@ describe('stendar install --set-aside-old-data', () => {
       expect(refused.result).toEqual({ kind: 'install-refused', reason: 'daemon-starting' });
       expect(treeSnapshot(home)).toEqual(before);
     } finally {
-      await releaseStart();
+      await releaseStart.release();
     }
   });
 
@@ -1411,44 +1606,217 @@ describe('stendar install over state that another build set up', () => {
   );
 });
 
-describe('stendar install over kept state while the daemon runs', () => {
-  it('relinks and says to restart the daemon rather than start it', async () => {
-    const { home, release, state, config, paths } = await installedHome();
-    runRecord(state, { kind: 'started' });
+const daemonHolds = {
+  'the recorded daemon runs': {
+    hold: async (state: string) => {
+      runRecord(state, { kind: 'started' });
+      return async () => undefined;
+    },
+    host: runningDaemonHost,
+    refusal: { reason: 'daemon-running', pid: recordedPid },
+  },
+  'a daemon start holds the state': {
+    hold: async (state: string) => {
+      const lock = await heldStartLock(state);
+      return () => lock.release();
+    },
+    host: host(),
+    refusal: { reason: 'daemon-starting' },
+  },
+} as const;
 
-    const repaired = await run(['install'], {
-      env: baseEnv(home, { PATH: `/usr/bin:${paths.bin}` }),
-      release,
-      host: runningDaemonHost,
-    });
+describe('a change to the installed release', () => {
+  it('compiles only with the evidence that the daemon guard hands its work', () => {
+    expect(changeErrors.guarded).toStrictEqual([]);
+    expect(codesOf(changeErrors.minted)).toStrictEqual([diagnosticCodes.privateConstructor]);
+    expect(codesOf(changeErrors.forged)).toStrictEqual([diagnosticCodes.argumentNotAssignable]);
+  });
 
-    expect(repaired.code).toBe(0);
-    expect(repaired.result).toMatchObject({ kind: 'repaired', retained: { state, config } });
-    expect(repaired.stderr).toBe(
-      `Kept Stendar state in ${state} and config in ${config}. The daemon is running. Restart it with stendar daemon stop and then stendar daemon start, so that it runs the files just installed.\n`,
-    );
+  it('refuses to place a release through a change that the guarded work kept after the guard ended, and places nothing', async () => {
+    const { root, home } = workspace();
+    const paths = { ...layout(home), lock: path.join(home, '.stendar-install.lock') };
+    const source = unpackedRelease(root, 3);
+    const target = path.join(paths.releases, '0.1.0-beta.3');
+    const lock = await heldLock(paths.lock);
+    try {
+      let kept: ReleaseChange | undefined;
+      const outcome = await ReleaseChange.whileDaemonQuiet(
+        {
+          lock,
+          layout: paths,
+          daemon: {
+            stateDirectory: path.join(home, 'state'),
+            socketPath: path.join(home, 'runtime.sock'),
+            host: host(),
+          },
+          advice: testAdvice,
+          warn: () => undefined,
+        },
+        (change) => {
+          kept = change;
+        },
+      );
+      if (kept === undefined) throw new Error('the guard ran no work');
+      const leaked = kept;
+
+      expect(outcome.kind).toBe('changed');
+      expect(() => {
+        placeRelease(leaked, source.root, target);
+      }).toThrow(`the release change in ${paths.data} ended`);
+      expect(existsSync(target)).toBe(false);
+    } finally {
+      await lock.release();
+    }
+  });
+
+  it('holds the daemon start lock through its work when the state directory is absent, then leaves neither the lock nor that directory', async () => {
+    const { root, home } = workspace();
+    const paths = { ...layout(home), lock: path.join(home, '.stendar-install.lock') };
+    const state = path.join(home, '.local', 'state', 'stendar');
+    const source = unpackedRelease(root, 3);
+    const target = path.join(paths.releases, '0.1.0-beta.3');
+    const lock = await heldLock(paths.lock);
+    try {
+      const contended: string[] = [];
+      const outcome = await ReleaseChange.whileDaemonQuiet(
+        {
+          lock,
+          layout: paths,
+          daemon: {
+            stateDirectory: state,
+            socketPath: path.join(home, 'runtime.sock'),
+            host: host(),
+          },
+          advice: testAdvice,
+          warn: () => undefined,
+        },
+        async (change) => {
+          mkdirSync(paths.releases, { recursive: true, mode: 0o755 });
+          placeRelease(change, source.root, target);
+          const contender = await attemptComposedDaemonStartLock(state);
+          contended.push(contender.kind);
+          if (contender.kind === 'held') await contender.lock.release();
+        },
+      );
+
+      expect(outcome.kind).toBe('changed');
+      expect(contended).toEqual(['busy']);
+      expect(existsSync(target)).toBe(true);
+      expect(existsSync(state)).toBe(false);
+      expect(existsSync(path.dirname(state))).toBe(false);
+    } finally {
+      await lock.release();
+    }
+  });
+
+  it('takes the daemon start lock again at the state path once it moves the state aside, holds it for the rest of the work, then leaves neither that lock nor the state directory it made', async () => {
+    const { root, home } = workspace();
+    const paths = { ...layout(home), lock: path.join(home, '.stendar-install.lock') };
+    const state = path.join(home, '.local', 'state', 'stendar');
+    mkdirSync(state, { recursive: true });
+    writeFileSync(path.join(state, 'product.sqlite'), 'state\n');
+    const source = unpackedRelease(root, 3);
+    const target = path.join(paths.releases, '0.1.0-beta.3');
+    const lock = await heldLock(paths.lock);
+    try {
+      const contended: string[] = [];
+      const moved: string[] = [];
+      const outcome = await ReleaseChange.whileDaemonQuiet(
+        {
+          lock,
+          layout: paths,
+          daemon: {
+            stateDirectory: state,
+            socketPath: path.join(home, 'runtime.sock'),
+            host: host(),
+          },
+          advice: testAdvice,
+          warn: () => undefined,
+        },
+        async (change) => {
+          const aside = await change.moveStateAside({ from: state, to: `${state}-old` }, () => {
+            moved.push(`${state}-old`);
+          });
+          mkdirSync(paths.releases, { recursive: true, mode: 0o755 });
+          placeRelease(change, source.root, target);
+          const contender = await attemptComposedDaemonStartLock(state);
+          contended.push(contender.kind);
+          if (contender.kind === 'held') await contender.lock.release();
+          return aside.kind;
+        },
+      );
+
+      expect(outcome).toEqual({ kind: 'changed', value: 'moved' });
+      expect(moved).toEqual([`${state}-old`]);
+      expect(contended).toEqual(['busy']);
+      expect(readFileSync(path.join(`${state}-old`, 'product.sqlite'), 'utf8')).toBe('state\n');
+      expect(existsSync(composedDaemonStartLockPath(`${state}-old`))).toBe(false);
+      expect(existsSync(state)).toBe(false);
+    } finally {
+      await lock.release();
+    }
   });
 });
 
+describe('stendar install and uninstall while a daemon holds the kept state', () => {
+  it.each(
+    (['install', 'uninstall'] as const).flatMap((command) =>
+      Object.entries(daemonHolds).map(([holds, held]) => [command, holds, held] as const),
+    ),
+  )(
+    'refuses stendar %s while %s, says to stop the daemon first, and changes nothing',
+    async (command, _holds, held) => {
+      const { home, release, state, paths } = await installedHome();
+      removeLaunchers(paths);
+      const releaseHold = await held.hold(state);
+      try {
+        const before = treeSnapshot(home);
+
+        const refused = await run([command], { env: baseEnv(home), release, host: held.host });
+
+        expect(refused.code).toBe(2);
+        expect(refused.result).toEqual({ kind: `${command}-refused`, ...held.refusal });
+        expect(refused.stderr).toContain('stendar daemon stop');
+        expect(refused.stderr).toContain(`run stendar ${command} again`);
+        expect(treeSnapshot(home)).toEqual(before);
+      } finally {
+        await releaseHold();
+      }
+    },
+  );
+
+  it.each(
+    (['install', 'uninstall'] as const).flatMap((command) =>
+      damagedLockRows.map(([damage, lock]) => [command, damage, lock] as const),
+    ),
+  )(
+    'refuses stendar %s, names the daemon start lock and says to repair it, and changes nothing, when that lock %s',
+    async (command, _description, lock) => {
+      const { home, release, state, paths } = await installedHome();
+      removeLaunchers(paths);
+      const lockPath = composedDaemonStartLockPath(state);
+      lock.place(lockPath);
+      const before = treeSnapshot(home);
+
+      const refused = await run([command], { env: baseEnv(home), release });
+
+      expect(refused.code).toBe(2);
+      expect(refused.result).toEqual({
+        kind: `${command}-refused`,
+        reason: 'start-lock-unavailable',
+        path: lockPath,
+        detail: matching.stringContaining(lock.detail),
+      });
+      expect(refused.stderr).toContain(`could not take the daemon start lock ${lockPath}`);
+      expect(refused.stderr).toContain(
+        `remove that path, and ${lockPath}.reclaim if it is there, once no daemon start runs, then run stendar ${command} again`,
+      );
+      expect(treeSnapshot(home)).toEqual(before);
+    },
+  );
+});
+
 describe('stendar uninstall', () => {
-  it('refuses while the recorded daemon runs and removes nothing', async () => {
-    const { home, state, paths } = await installedHome();
-    runRecord(state, { kind: 'started' });
-    const before = treeEntries(home);
-
-    const refused = await run(['uninstall'], { env: baseEnv(home), host: runningDaemonHost });
-
-    expect(refused.code).toBe(2);
-    expect(refused.result).toMatchObject({
-      kind: 'uninstall-refused',
-      reason: 'daemon-running',
-      pid: recordedPid,
-    });
-    expect(refused.stderr).toContain('Stop the daemon with stendar daemon stop');
-    expect(treeEntries(home)).toEqual(before);
-    expect(existsSync(paths.current)).toBe(true);
-  });
-
   it('removes the release directories, current, and both links, keeps state and config, prints the retained paths, and tells the user to remove the stendar entry from each AI client', async () => {
     const { home, state, config, paths } = await installedHome();
     runRecord(state, { kind: 'stopped' });

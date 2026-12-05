@@ -26,7 +26,7 @@ See [SECURITY.md](https://github.com/StendarCorp/Stendar/blob/main/SECURITY.md) 
 
 ## Property tests
 
-A property test checks an invariant against many generated inputs, not only the cases its author thought of. Property tests use `fast-check` through `assertProperty` in `tests/support/property-runs.ts`. [`decimal-properties.test.ts`](https://github.com/StendarCorp/Stendar/blob/main/control/tests/decimal-properties.test.ts) is the reference example.
+A property test checks an invariant against many generated inputs, not only the cases its author thought of. Property tests use `fast-check` through `assertProperty` in `sdk/core/tests/support/property-runs.ts`. [`decimal-properties.test.ts`](https://github.com/StendarCorp/Stendar/blob/main/control/tests/decimal-properties.test.ts) is the reference example.
 
 Follow these patterns:
 
@@ -36,7 +36,7 @@ Follow these patterns:
 - **Compare rejections too.** When an operation can throw a typed error, compare its outcome, a value or an error code, so a property also proves when it rejects.
 - **Generate invalid input on purpose.** For a parser, generate known-invalid spellings and non-string values, and prove that each one is rejected rather than coerced.
 - **Model stateful code.** For code that keeps state, generate a sequence of steps, run it against the real code and against a small reference model, and compare the two after every step. [`authority-reservation-properties.test.ts`](https://github.com/StendarCorp/Stendar/blob/main/control/tests/authority-reservation-properties.test.ts) does this for limits and reservations, on an in-memory `node:sqlite` database.
-- **Keep it fast.** `tests/support/property-runs.ts` sets the number of cases per property. Keep a package's properties to a few seconds under `pnpm test`.
+- **Keep it fast.** `sdk/core/tests/support/property-runs.ts` sets the number of cases per property. Keep a package's properties to a few seconds under `pnpm test`.
 
 ### Seeds and replay
 

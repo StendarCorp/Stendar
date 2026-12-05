@@ -53,9 +53,10 @@ import {
   type OperationContract,
   type OperationDefinition,
 } from './operation-contract.js';
+import { annotateLog, DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION } from '../resources/log-annotations.js';
 import { defectOnRejection } from '../resources/rejection.js';
 
-export const DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION = 'stendar.disclosureDiagnostic';
+export { DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION } from '../resources/log-annotations.js';
 
 export type ReportedDisclosureDiagnostic =
   | { readonly kind: 'absent' }
@@ -1091,7 +1092,7 @@ export const makeOperationDispatcher = (input: {
             recorded,
             (diagnostic) =>
               Effect.logWarning('disclosure failed').pipe(
-                Effect.annotateLogs(DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION, diagnostic),
+                annotateLog({ [DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION]: diagnostic }),
               ),
             { discard: true },
           ),

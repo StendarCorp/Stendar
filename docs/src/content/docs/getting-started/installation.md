@@ -90,6 +90,12 @@ The daemon reads which account opened each connection to its socket from the ker
 
 On a computer that runs the service, `stendar install` without `--system` refuses, because every `stendar` command there uses the service. `sudo stendar uninstall --system` stops and disables the service. It removes the unit, the release and the launcher links. It keeps `/etc/stendar`, `/var/lib/stendar`, the sealed unlock key, the `stendar` account and the `stendar-clients` group. A newer build is a fresh install here too, as [Move to a new build](/guides/headless-server/#move-to-a-new-build) in the headless server guide explains.
 
+`sudo stendar install --system` refuses, and changes nothing, in these cases:
+
+- With `service-running` while the service runs. Stop it with `sudo stendar daemon stop` first.
+- With `kept-data-unknown`, `older-version` or `upgrade-unavailable`, as `stendar install` does, when another build set up the kept state in `/var/lib/stendar`, as `/etc/stendar/setup-release.json` records, or when that record is missing, unreadable, or names another state directory. With no database in `/var/lib/stendar`, it still refuses when that record names another build or cannot be read. [Move to a new build](/guides/headless-server/#move-to-a-new-build) moves the old data aside.
+- With the daemon refusals that [Uninstall](#uninstall) lists, while a daemon an earlier `sudo stendar setup --system` left running still uses `/var/lib/stendar`, while a command that has not exited is starting one, or when `/var/lib/stendar` exists and it cannot take the daemon start lock there. `sudo stendar uninstall --system` refuses in the same cases. To find that daemon, list the processes of the `stendar` account with `pgrep -a -u stendar`.
+
 <span id="an-ai-agents-own-computer"></span>
 
 ## The agent's own computer
@@ -193,7 +199,11 @@ To move to a new beta build:
 
    It moves the state directory and the config directory to siblings whose names end in `-old`, such as `~/.config/stendar-old`, or `-old-2` when that name is taken. It keeps every file and reports each move on stderr as it makes it. It lists the moves under `setAside`, each with its `directory`, `from` and `to`, and then installs as a fresh install. When the state holds no database, it moves the config directory aside even when this build set it up. When state that this build set up is there, it moves nothing and repairs the install as plain `stendar install` does.
 
-   It refuses, and moves nothing, with `daemon-running` while the old daemon still runs, with `socket-in-use` while a process answers on the old state's socket, with `daemon-starting` while a `stendar daemon start` holds the old state, and with `daemon-record-unreadable` when it cannot read the old daemon's run record. It refuses with `set-aside-unsafe` when a directory to move is or holds your home directory, the program files, the unpacked release, or the other data directory, such as a config directory set inside the state directory. It follows links when it checks this. Move those directories by hand, as steps 2 and 3 of [Start over on the same version](#start-over-on-the-same-version) describe. Then, instead of its step 4, run `./stendar-<version>/bin/stendar install` from the unpacked release, without `--set-aside-old-data`. The `--set-aside-old-data` flag cannot be combined with `--system`.
+   It refuses, and moves nothing, while the old daemon runs or starts, with the refusals that [Uninstall](#uninstall) lists for `stendar install`. It moves the config directory first and the state directory last. When it cannot move the state directory, it moves the config directory back, changes no program file, and fails with `INSTALL_FAILED`.
+
+   Once it has moved the state, it takes the daemon start lock again at the old state path and checks that path for a daemon before it changes any program file. When it finds one there, usually because a `stendar daemon start` took that path first, it refuses with the same refusals, changes no program file, and lists the moves it already made under `setAside`. Stop that daemon with `stendar daemon stop`, then run the command again.
+
+   It refuses with `set-aside-unsafe` when a directory to move is or holds your home directory, the program files, the unpacked release, or the other data directory, such as a config directory set inside the state directory. It follows links when it checks this. Move those directories by hand, as steps 2 and 3 of [Start over on the same version](#start-over-on-the-same-version) describe. Then, instead of its step 4, run `./stendar-<version>/bin/stendar install` from the unpacked release, without `--set-aside-old-data`. The `--set-aside-old-data` flag cannot be combined with `--system`.
 
 4. Run setup again from [Quick start](/getting-started/). On the agent's own computer profile, run `stendar setup --profile agent-computer`, because the profile record moved with the config directory, and `stendar install` says so. Run `stendar mcp setup` again for each AI client. For each remote agent, run `stendar mcp remote add <name>` again with the flags you first gave it, run the start commands it prints, and give the new token to the agent's host, as [Remote agents](/guides/remote-agents/) describes. The new install issues new credentials, so the old ones stop working. If you used Telegram or paired phones, connect Telegram again as [Telegram decisions](/guides/telegram-decisions/) describes, and turn the relay on and pair your phones again as [Approve from your phone](/guides/paired-phones/) describes, because the new state holds no messaging channel and no paired phone.
 
@@ -228,6 +238,8 @@ The old directories hold the encrypted secret file and the agent credential file
 
 When you no longer need the old files, delete them. Revoke the old Coinbase API key at Coinbase at that point too, unless you connected the same key to the new install.
 
+`stendar setup` refuses, and starts no daemon, when the state directory holds a database that no record in the config directory ties to this install. That happens when the config directory holds neither `setup-release.json` nor `enrollment-receipt.json`, as when only the config directory moved aside, when it cannot read one of those records, and when `setup-release.json` names another state directory. The refusal names the state directory and the record that does not tie it. Move that directory aside too, or restore the config directory that set it up, then run setup again.
+
 ## Uninstall
 
 ```sh
@@ -235,9 +247,13 @@ stendar daemon stop
 stendar uninstall
 ```
 
-`stendar uninstall` refuses while the daemon runs, and while another install or uninstall holds the install lock. It removes the release directories, `current`, and the launchers in `~/.local/bin`. It keeps the state and config directories and prints both paths, so reinstalling the same build finds your installation intact. Remove the `stendar` entry from each AI client that you set up.
+`stendar uninstall` refuses while another install or uninstall holds the install lock `~/.stendar-install.lock`, and with `lock-unavailable` when it cannot read that file, for example because the file is damaged. Both refusals name the file. It removes the release directories, `current`, and the launchers in `~/.local/bin`. It keeps the state and config directories and prints both paths, so reinstalling the same build finds your installation intact. Remove the `stendar` entry from each AI client that you set up.
 
-When `stendar install` finds state and config there, it reports `repaired`, prints both paths again, and says to run `stendar daemon start`, or to restart the daemon when it is still running. It refuses in these cases:
+`stendar install` and `stendar uninstall` hold the daemon start lock in the state directory while they change the program files, so no daemon starts from files that are half replaced. They create the state directory to take that lock when it is not there yet, and remove it again when they leave it empty. When they cannot create it, a `stendar daemon start` fails there the same way, so they go on without that lock. Each refuses, and changes nothing, with `daemon-running` while the daemon runs, with `daemon-starting` while a `stendar daemon start` holds the state, with `socket-in-use` while a process answers on the state's socket, with `daemon-record-unreadable` when it cannot read the daemon's run record, and with `start-lock-unavailable` when it cannot take the daemon start lock, for example because the lock file is damaged. Stop the daemon with `stendar daemon stop`, then run the command again.
+
+When the command cannot release the start lock after it changed the program files, it still finishes, names the lock file, says that `stendar daemon start`, `stendar daemon stop`, `stendar setup`, `stendar install` and `stendar uninstall` refuse while that file is there, and says to remove it once no `stendar` command runs on the state. When it cannot release the install lock `~/.stendar-install.lock`, it finishes in the same way, names that file, and says to remove it once no `stendar install` or `stendar uninstall` runs.
+
+When `stendar install` finds state and config there, it reports `repaired`, prints both paths again, and says to run `stendar daemon start`. It refuses in these cases:
 
 - State is there, and another build set it up, as `setup-release.json` in the config directory records.
 - State is there, and that record is missing, unreadable, or names another state directory.

@@ -396,7 +396,9 @@ export const withRecoverySecretCleanup = <A, E>(
     ),
   );
 
-class CuratedLoginRejected extends Error {}
+class CuratedLoginRejected extends Error {
+  override readonly name = 'CuratedLoginRejected';
+}
 
 export const connectCuratedRuntime = (
   runtime: IntegrationRuntime,
@@ -1777,7 +1779,11 @@ const confirmAcceptanceTerms = (
         },
       );
     case 'change_capability_controls':
-      return confirmCapabilityControlsAcceptance(runtime, { requestId: input.requestId, proposal });
+      return confirmCapabilityControlsAcceptance(runtime, {
+        requestId: input.requestId,
+        proposal,
+        readPrompt: input.readPrompt,
+      });
     case 'change_valuation_settings':
       return confirmValuationAcceptance(runtime, { requestId: input.requestId, proposal });
     case 'issue_credential':

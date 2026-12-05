@@ -32,7 +32,6 @@ import {
 import type { ControlChangeRequestV2 } from '@stendar/control/authority/control-changes';
 import {
   CONTROL_CHANGE_DECIDE_OPERATION,
-  controlChangeReadPrompt,
   decisionChallengeMaterial,
 } from '@stendar/control/authority/decisions';
 import {
@@ -979,21 +978,6 @@ describe('change_capability_controls decision material', () => {
       });
     });
   });
-
-  it('gives the read prompt the disclosures without a comparison, because a read has no decision baseline', async () => {
-    await withDatabase(async (harness) => {
-      const request = await requestChange(
-        harness,
-        'idem-read',
-        changeControls(widenedWithWeakRecovery, 0),
-      );
-      expect(controlChangeReadPrompt(request).material).toStrictEqual({
-        ...changeControls(widenedWithWeakRecovery, 0),
-        changes: { kind: 'not_compared' },
-        disclosures: [liveDisclosure, weakRecoveryDisclosure],
-      });
-    });
-  });
 });
 
 describe('change_capability_controls through the authority operations', () => {
@@ -1114,11 +1098,43 @@ describe('change_capability_controls through the authority operations', () => {
             requestId: request.id,
             material: {
               ...changeControls(widened, 0),
-              changes: { kind: 'not_compared' },
+              changes: { kind: 'compared', fields: widenedFields },
               disclosures: [liveDisclosure],
             },
           },
         },
+      });
+    });
+  });
+
+  it('publishes the same comparison and disclosures in the authority.control-change.read prompt as in the decision prompt, so a terminal that shows the read prompt shows what the decision records', async () => {
+    await withDatabase(async (harness) => {
+      await acceptWidening(harness, 'idem-read-base', widenedWithWeakRecovery, 0);
+      const next = { ...widenedWithWeakRecovery, instruments: { kind: 'any' } };
+      const request = await requestChange(harness, 'idem-read-next', changeControls(next, 1));
+      const read = await dispatch(
+        composition(harness),
+        harness.principal,
+        'authority.control-change.read',
+        { requestId: request.id },
+      );
+      expect(read).toMatchObject({
+        kind: 'normalized-result',
+        output: {
+          kind: 'visible',
+          prompt: {
+            material: {
+              ...changeControls(next, 1),
+              changes: { kind: 'compared', fields: ['instruments'] },
+              disclosures: [liveDisclosure],
+            },
+          },
+        },
+      });
+      expect(await promptMaterial(harness, request)).toStrictEqual({
+        ...changeControls(next, 1),
+        changes: { kind: 'compared', fields: ['instruments'] },
+        disclosures: [liveDisclosure],
       });
     });
   });

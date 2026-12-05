@@ -214,6 +214,9 @@ export const resolveIntegrationRuntime = (
     ...(input?.nodeEngineRange === undefined ? {} : { nodeEngineRange: input.nodeEngineRange }),
     ...(input?.ceremony === undefined ? {} : { ceremony: input.ceremony }),
     ...(input?.spawnSetupDaemon === undefined ? {} : { spawnSetupDaemon: input.spawnSetupDaemon }),
+    ...(input?.setupDaemonExitWaitMs === undefined
+      ? {}
+      : { setupDaemonExitWaitMs: input.setupDaemonExitWaitMs }),
     ...(input?.release === undefined ? {} : { release: input.release }),
     ...(input?.expectedPhonePage === undefined
       ? {}

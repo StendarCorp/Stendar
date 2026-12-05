@@ -17,7 +17,7 @@ import {
   exchangeEvidence,
   interpretExchangeEvidence,
 } from '@stendar/feature-exchange';
-import { propertyRunParameters } from '../../../../control/tests/support/property-runs.js';
+import { propertyRunParameters } from '../../../../sdk/core/tests/support/property-runs.js';
 import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,

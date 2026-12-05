@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { newAgentRemoteToken } from '@stendar/control/lifecycle';
 
 import { scenarioDeclarationFailures } from '../src/runner.js';
 import { productionScenarios } from '../src/scenarios/registry.js';
@@ -108,6 +109,15 @@ describe('mcp-setup verifier scenario', () => {
       failedIds({
         ...passing,
         credentialFile: { ...presentCredentialFile, directoryMode: 0o40755 },
+      }),
+    ).toEqual(['mcp-setup-owner-only-credential-file']);
+  });
+
+  it('fails the file invariant when the credential file holds a remote agent token instead of an agent credential secret', () => {
+    expect(
+      failedIds({
+        ...passing,
+        credentialFile: { ...presentCredentialFile, secret: newAgentRemoteToken() },
       }),
     ).toEqual(['mcp-setup-owner-only-credential-file']);
   });

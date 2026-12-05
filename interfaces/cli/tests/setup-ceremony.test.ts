@@ -2371,6 +2371,23 @@ describe('setup and login ceremonies', () => {
     }
   });
 
+  it('writes no setup release record when the route choice is not one of the answers the prompt shows', async () => {
+    const paths = await layout();
+    try {
+      const setup = await run(['setup'], {
+        env: paths.env,
+        stdin: new AnsweringTerminal(['all']),
+        stdinIsTTY: true,
+      });
+
+      expect(setup.code, setup.err).toBe(2);
+      expect(setup.err).toContain('Choose one of global or decline.');
+      expect(existsSync(join(paths.config, 'setup-release.json'))).toBe(false);
+    } finally {
+      await release(paths);
+    }
+  });
+
   it('refuses a route choice longer than every answer the prompt shows, ends the prompt line, and requests no admission', async () => {
     const paths = await layout();
     try {
@@ -2604,6 +2621,7 @@ describe('setup and login ceremonies', () => {
 
   it('asks for the unlock source on a system install, and takes Enter as unattended start with a sealed key', async () => {
     const root = mkdtempSync(join(tmpdir(), 'stendar-setup-unlock-source-'));
+    mkdirSync(join(root, 'opt', 'stendar'), { recursive: true });
     const sealed: { readonly args: readonly string[]; readonly key: string }[] = [];
     const systemHost: NonNullable<IntegrationRuntime['systemHost']> = {
       installed: () => true,
@@ -2613,6 +2631,7 @@ describe('setup and login ceremonies', () => {
       glibc: true,
       paths: {
         ...systemPaths,
+        programDirectory: join(root, 'opt', 'stendar'),
         configDirectory: join(root, 'config'),
         encryptedCredentialDirectory: join(root, 'credstore.encrypted'),
       },
@@ -2650,6 +2669,45 @@ describe('setup and login ceremonies', () => {
       expect(sealed[0]?.args.join(' ')).not.toContain(sealed[0]?.key ?? 'unset');
     } finally {
       await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to start a daemon on a state directory that holds a database when no record in the fresh config ties it to this install, and names the directory', async () => {
+    const paths = await layout();
+    try {
+      await writeFile(join(paths.state, 'product.sqlite'), '');
+
+      const setup = await run(setupArgs(), {
+        env: paths.env,
+        stdin: secretStdin(`${strongPassphrase}\n`),
+      });
+
+      expect(setup.code, setup.err).toBe(2);
+      expect(setup.err).toContain(`Move ${paths.state} aside, or restore the config directory`);
+      expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
+      expect(existsSync(join(paths.config, 'setup-release.json'))).toBe(false);
+    } finally {
+      await release(paths);
+    }
+  });
+
+  it('refuses before it asks where to route approvals when the state directory holds a database that no record in the fresh config ties to this install', async () => {
+    const paths = await layout();
+    try {
+      await writeFile(join(paths.state, 'product.sqlite'), '');
+
+      const setup = await run(['setup'], {
+        env: paths.env,
+        stdin: new AnsweringTerminal(['global', 'decline']),
+        stdinIsTTY: true,
+      });
+
+      expect(setup.code, setup.err).toBe(2);
+      expect(setup.err).toContain(`Move ${paths.state} aside, or restore the config directory`);
+      expect(setup.err).not.toContain('Route otherwise unmatched approvals');
+      expect(existsSync(join(paths.config, 'setup-release.json'))).toBe(false);
+    } finally {
+      await release(paths);
     }
   });
 
@@ -4269,6 +4327,30 @@ describe("the agent's own computer profile", () => {
         `Setup could not check whether ${state} holds Stendar's database (ELOOP). Make that directory readable, or move it away. The install profile did not change.`,
       );
       expect(existsSync(paths.record)).toBe(false);
+    } finally {
+      await rm(paths.root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses the agent's own computer profile and records nothing when ~/stendar/state holds a database that no record in the fresh config ties to this install", async () => {
+    const paths = await agentHome();
+    try {
+      const state = join(paths.home, 'stendar', 'state');
+      await mkdir(state, { recursive: true, mode: 0o700 });
+      await writeFile(join(state, 'product.sqlite'), '');
+
+      const setup = await run(['setup', '--profile', 'agent-computer'], {
+        env: paths.env,
+        stdin: new AnsweringTerminal(['yes', 'neither']),
+        stdinIsTTY: true,
+        stderrSize: bigTerminal,
+      });
+
+      expect(setup.code).toBe(2);
+      expect(setup.err).toContain(`Move ${state} aside, or restore the config directory`);
+      expect(setup.err).toContain('The install profile did not change.');
+      expect(existsSync(paths.record)).toBe(false);
+      expect(existsSync(join(state, 'daemon-process.json'))).toBe(false);
     } finally {
       await rm(paths.root, { recursive: true, force: true });
     }

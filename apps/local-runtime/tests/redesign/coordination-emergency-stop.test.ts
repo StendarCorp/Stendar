@@ -58,7 +58,7 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from './coordination-financial-harness.js';
-import { propertyRunParameters } from '../../../../control/tests/support/property-runs.js';
+import { propertyRunParameters } from '../../../../sdk/core/tests/support/property-runs.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();

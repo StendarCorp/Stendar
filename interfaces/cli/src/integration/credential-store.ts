@@ -21,12 +21,10 @@ import {
   StateFileShortWrite,
   type StateFileSystem,
 } from '@stendar/control/resources/state-file';
-import { HeldProcessLock, ProcessLockUnreadable } from './process-lock.js';
+import { errnoCodeOf } from './errno.js';
+import { HeldProcessLock, type LockRelease } from './process-lock.js';
 
-export const errorCode = (cause: unknown): string =>
-  cause instanceof Error && 'code' in cause && typeof cause.code === 'string'
-    ? cause.code
-    : 'unknown';
+export const errorCode = (cause: unknown): string => errnoCodeOf(cause) ?? 'unknown';
 
 export const unreadableReasons = [
   'symbolic-link',
@@ -88,7 +86,9 @@ export const credentialFileState = (file: AgentCredentialFile): PreviousFile => 
   }
 };
 
-class CredentialFileUnwritable extends Error {}
+class CredentialFileUnwritable extends Error {
+  override readonly name = 'CredentialFileUnwritable';
+}
 
 const ownerOnlyDirectory = (directory: string): number => {
   mkdirSync(path.dirname(directory), { recursive: true, mode: 0o700 });
@@ -173,26 +173,11 @@ const removeOwnerOnlyFile = (
   }
 };
 
-class SetupInProgress extends Error {}
-
 export const setupLockPath = (file: AgentCredentialFile): string =>
   path.join(file.directory, `.${path.basename(file.path)}.lock`);
 
 const attemptSetupLock = (file: AgentCredentialFile) =>
-  HeldProcessLock.acquire(setupLockPath(file), {
-    label: 'stendar mcp lock',
-    holder: 'stendar mcp command',
-    held: () => new SetupInProgress(),
-  }).then(
-    (lock) => ({ kind: 'held' as const, lock }),
-    (cause: unknown) => {
-      if (cause instanceof SetupInProgress) return { kind: 'busy' as const };
-      if (cause instanceof ProcessLockUnreadable) {
-        return { kind: 'unreadable' as const, message: cause.message };
-      }
-      return { kind: 'failed' as const, cause };
-    },
-  );
+  HeldProcessLock.attempt({ path: setupLockPath(file) });
 
 export type CredentialStoreOpen =
   | { readonly kind: 'ready'; readonly previous: PreviousFile }
@@ -208,7 +193,7 @@ export type CredentialStoreWrite =
 export interface CredentialStore {
   readonly open: () => Promise<CredentialStoreOpen>;
   readonly write: (secret: string) => Promise<CredentialStoreWrite>;
-  readonly close: () => Promise<void>;
+  readonly close: () => Promise<LockRelease>;
 }
 
 export type TokenReplacement =
@@ -257,9 +242,12 @@ const ownerOnlyStore = (
       const attempt = await attemptSetupLock(file);
       if (attempt.kind === 'busy') return { kind: 'busy' };
       if (attempt.kind === 'unreadable') {
-        return { kind: 'lock-unreadable', message: attempt.message };
+        return {
+          kind: 'lock-unreadable',
+          message: `The stendar mcp lock ${setupLockPath(file)} ${attempt.detail}`,
+        };
       }
-      if (attempt.kind === 'failed') return { kind: 'lock-failed', code: errorCode(attempt.cause) };
+      if (attempt.kind === 'unavailable') return { kind: 'lock-failed', code: attempt.detail };
       lock = attempt.lock;
       return { kind: 'ready', previous: previousFile(lock, file) };
     },
@@ -282,9 +270,11 @@ const ownerOnlyStore = (
     close: async () => {
       const releasing = lock;
       lock = undefined;
-      if (releasing !== undefined) await releasing.release();
+      const released: LockRelease =
+        releasing === undefined ? { kind: 'released' } : await releasing.release();
       if (directoryFd !== undefined) closeSync(directoryFd);
       directoryFd = undefined;
+      return released;
     },
   };
   return { store, opened };

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { compileErrors } from './type-probe.js';
+import { diagnosticCodes } from './diagnostic-codes.js';
+import { compileDiagnostics } from './type-probe.js';
 
-const errors = compileErrors(
+const errors = compileDiagnostics(
   `
 import { phraseStep } from './consent-prompt.js';
 import { counted, joined, joinedWith, literal, shownRow, type TermsText } from './terminal-terms.js';
@@ -36,16 +37,16 @@ describe('consent terms text types', () => {
   });
 
   it.each([
-    'plainRow',
-    'templateRow',
-    'dynamicLiteral',
-    'templateLiteral',
-    'brandedLiteral',
-    'patternedLiteral',
-    'templateSeparator',
-    'templateUnit',
-    'plainStep',
-  ] as const)('refuses to compile terms built from a plain string (%s)', (probe) => {
-    expect(errors[probe].join('\n')).toMatch(/is not assignable to (type|parameter of type)/u);
+    ['plainRow', diagnosticCodes.typeNotAssignable],
+    ['templateRow', diagnosticCodes.typeNotAssignable],
+    ['dynamicLiteral', diagnosticCodes.argumentNotAssignable],
+    ['templateLiteral', diagnosticCodes.argumentNotAssignable],
+    ['brandedLiteral', diagnosticCodes.argumentNotAssignable],
+    ['patternedLiteral', diagnosticCodes.argumentNotAssignable],
+    ['templateSeparator', diagnosticCodes.argumentNotAssignable],
+    ['templateUnit', diagnosticCodes.argumentNotAssignable],
+    ['plainStep', diagnosticCodes.typeNotAssignable],
+  ] as const)('refuses to compile terms built from a plain string (%s)', (probe, code) => {
+    expect(errors[probe].map((diagnostic) => diagnostic.code)).toStrictEqual([code]);
   });
 });

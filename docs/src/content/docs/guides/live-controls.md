@@ -68,7 +68,7 @@ Live trading can place Coinbase orders using real funds. By default, you approve
 
 See [how approvals work](/guides/financial-controls/#how-approvals-work) for details about policy rules and standing authorizations.
 
-With `--accept-weak-recovery`, it also prints the weak-recovery disclosure:
+With `--accept-weak-recovery`, it also prints the weak-recovery disclosure, unless the current controls already accept weak recovery:
 
 ```text
 If Coinbase's response to an order is lost, Stendar searches recent orders for the order's client order ID. If none is found, the order may or may not exist. Stendar never resubmits it and keeps its exposure reserved. Only provider evidence, such as the order a later search finds, or an uncertainty allowance restores capacity.
@@ -142,9 +142,9 @@ stendar requests decide <request-id> --accept
 `request` prints `capability-controls-requested` with the request ID. An agent can also create this request. When you accept, `requests decide` does this:
 
 1. It prints the proposed controls. Every field appears in the format `capability-controls show` uses, followed by the proposed binding ID. A list of more than eight instruments is printed in full above the other fields and counted on the `instruments` line.
-2. It shows the same disclosures as `enable-live` and asks you to type `enable`. Check the binding ID and the controls before you type `enable`.
+2. It shows the disclosures that the daemon lists for the request and asks you to type `enable`. The daemon lists the live-execution disclosure, and the weak-recovery disclosure when the request changes `weakRecovery` to `accepted`. Check the binding ID and the controls before you type `enable`.
 
-The command needs a terminal for the same reason as `enable-live`, and the [terminal prompt rules](/guides/cli/#answer-a-prompt-at-the-terminal) apply. The rows after the instrument list, the disclosures, and the prompt must fit on one screen. When they do not, the command says that the terminal is too small, exits `2` with `requests-decide-declined`, and leaves the request undecided. When typed input keeps arriving before the terms or the prompt appear, it exits `2` with `requests-decide-declined` and leaves the request undecided.
+The command needs a terminal for the same reason as `enable-live`, and the [terminal prompt rules](/guides/cli/#answer-a-prompt-at-the-terminal) apply. When the request is assigned to another human, the command shows nothing, says that only the assigned human can accept it, exits `2` with `requests-decide-declined`, and leaves the request undecided. The rows after the instrument list, the disclosures, and the prompt must fit on one screen. When they do not, the command says that the terminal is too small, exits `2` with `requests-decide-declined`, and leaves the request undecided. When typed input keeps arriving before the terms or the prompt appear, it exits `2` with `requests-decide-declined` and leaves the request undecided.
 
 Closed requests show their recorded outcome. Stendar does not store a transcript of the confirmation prompt with the decision.
 

@@ -38,8 +38,9 @@ vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return { ...actual, spawn: vi.fn(actual.spawn) };
 });
-import { acquireComposedDaemonStartLock, StartInProgress } from '../src/integration/child-env.js';
+import { attemptComposedDaemonStartLock } from '../src/integration/child-env.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
+import { whileStartLockHeld } from './start-lock.js';
 import { refusedWithoutAPrompt } from './settled-refusals.ts';
 
 const roots: string[] = [];
@@ -138,15 +139,6 @@ const unlocked = Effect.sync(() => ({
 
 const custodyRecordPath = (root: string): string => join(root, 'config', 'custody.json');
 
-const whileStartLockHeld = async <T>(stateDirectory: string, run: () => Promise<T>): Promise<T> => {
-  const releaseLock = await acquireComposedDaemonStartLock(stateDirectory);
-  try {
-    return await run();
-  } finally {
-    await releaseLock();
-  }
-};
-
 const launchedChild = (): ChildProcess => {
   const child = Object.assign(new EventEmitter(), {
     pid: 4321,
@@ -209,17 +201,13 @@ const concurrentStart = async (root: string) => {
   return { result, spawned: spawnDaemon.mock.calls.length };
 };
 
-const startLockAfterStop = (stateDirectory: string): Promise<'free' | 'held'> =>
-  acquireComposedDaemonStartLock(stateDirectory).then(
-    async (release) => {
-      await release();
-      return 'free' as const;
-    },
-    (cause: unknown) => {
-      if (cause instanceof StartInProgress) return 'held' as const;
-      throw cause;
-    },
-  );
+const startLockAfterStop = async (stateDirectory: string): Promise<'free' | 'held'> => {
+  const attempt = await attemptComposedDaemonStartLock(stateDirectory);
+  if (attempt.kind === 'busy') return 'held';
+  if (attempt.kind !== 'held') throw new Error(attempt.detail);
+  await attempt.lock.release();
+  return 'free';
+};
 
 const observeStop = async <A>(input: {
   readonly root: string;
@@ -817,12 +805,10 @@ describe('curated daemon lifecycle', () => {
       }),
     );
 
-    const reacquired = acquireComposedDaemonStartLock(root, { isProcessAlive: () => true });
+    const reacquired = await attemptComposedDaemonStartLock(root, { isProcessAlive: () => true });
 
-    await expect(reacquired).resolves.toBeTypeOf('function');
-    await (
-      await reacquired
-    )();
+    expect(reacquired.kind).toBe('held');
+    if (reacquired.kind === 'held') await reacquired.lock.release();
   });
 
   it('refuses to start before setup without reading the unlock passphrase, spawning, or writing a run record', async () => {
@@ -2528,7 +2514,7 @@ describe("setup's daemon start", () => {
     expect(spawnDaemon).not.toHaveBeenCalled();
   });
 
-  it('reports the start lock error code without spawning when the start lock path is a directory', async () => {
+  it('names the entry at the start lock path without spawning when that path is a directory', async () => {
     const root = await mkdtemp(join(tmpdir(), 'stendar-setup-lock-directory-'));
     roots.push(root);
     await mkdir(join(root, 'state', 'composed-daemon-start.lock'), { recursive: true });
@@ -2547,7 +2533,7 @@ describe("setup's daemon start", () => {
 
     expect(prepared.admission).toEqual({
       kind: 'unavailable',
-      detail: 'daemon start lock could not be taken (EISDIR)',
+      detail: `daemon start lock ${join(root, 'state', 'composed-daemon-start.lock')} could not be taken (is a directory, not a regular file)`,
     });
     expect(spawnDaemon).not.toHaveBeenCalled();
   });

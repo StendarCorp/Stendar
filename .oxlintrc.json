@@ -21,7 +21,9 @@
     { "name": "effect-generator-policy", "specifier": "./scripts/lint/effect-generator-policy.ts" },
     { "name": "shell-command-policy", "specifier": "./scripts/lint/shell-command-policy.ts" },
     { "name": "temp-directory-policy", "specifier": "./scripts/lint/temp-directory-policy.ts" },
-    { "name": "launch-policy", "specifier": "./scripts/lint/launch-policy.ts" }
+    { "name": "launch-policy", "specifier": "./scripts/lint/launch-policy.ts" },
+    { "name": "secret-form-policy", "specifier": "./scripts/lint/secret-form-policy.ts" },
+    { "name": "log-annotation-policy", "specifier": "./scripts/lint/log-annotation-policy.ts" }
   ],
   "env": {
     "builtin": true,
@@ -167,6 +169,15 @@
                 "group": ["**/web-push.js", "**/web-push"],
                 "importNames": ["sealWebPush"],
                 "message": "Encrypt a phone push with encryptWebPush, which uses a new sender key and salt for every message. sealWebPush takes both from its caller only so a test can check the RFC 8291 example, and reusing them reuses an AES-GCM nonce."
+              },
+              {
+                "group": [
+                  "@stendar/control/authority/capability-controls",
+                  "**/capability-controls/index.js",
+                  "**/capability-controls/index"
+                ],
+                "importNames": ["LIVE_EXECUTION_DISCLOSURE", "WEAK_RECOVERY_DISCLOSURE"],
+                "message": "Show the notices that the runtime's decision prompt lists for a capability controls request, or build them with capabilityControlsDecisionNotes from the current controls. A notice list built any other way can differ from the notices the runtime records for the decision."
               }
             ]
           }
@@ -194,6 +205,11 @@
                 "group": ["**/planning-v2.js", "**/planning-v2"],
                 "importNames": ["planExchangeV2"],
                 "message": "Plan an exchange through the exchange.plan operation, which refuses live limit orders while they are paused."
+              },
+              {
+                "group": ["**/capability-controls/index.js", "**/capability-controls/index"],
+                "importNames": ["LIVE_EXECUTION_DISCLOSURE", "WEAK_RECOVERY_DISCLOSURE"],
+                "message": "Build the notices for a capability controls request with capabilityControlsDecisionNotes. A notice list built any other way can differ from the notices the runtime records for the decision."
               }
             ]
           }
@@ -671,6 +687,30 @@
       "files": ["**/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
         "exit-policy/inspect-cause": "error"
+      }
+    },
+    {
+      "files": ["**/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "secret-form-policy/one-owner": "error"
+      }
+    },
+    {
+      "files": ["sdk/core/src/secret-forms.ts"],
+      "rules": {
+        "secret-form-policy/one-owner": "off"
+      }
+    },
+    {
+      "files": ["**/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "log-annotation-policy/one-owner": "error"
+      }
+    },
+    {
+      "files": ["control/src/resources/log-annotations.ts"],
+      "rules": {
+        "log-annotation-policy/one-owner": "off"
       }
     },
     {
