@@ -1115,6 +1115,23 @@
       "rules": { "no-restricted-imports": "off" }
     },
     {
+      "files": ["tests/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}", "scripts/**/*.test.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["**/check-licenses.ts", "**/check-licenses.js", "**/check-licenses"],
+                "importNames": ["readRecord", "readCompiledNotices"],
+                "message": "A test passes its own licence and compiled-notice records, so the next dependency bump cannot break it. Build a RecordedLicenses or CompiledNotices value in the test, or call licenseCheck with a repository root to check the live records."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": [
         "*/*/tests/fixtures/*-compile-fail/**/*.ts",
         "control/tests/fixtures/*-compile-fail/**/*.ts",
