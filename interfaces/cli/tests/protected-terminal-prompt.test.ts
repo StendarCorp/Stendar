@@ -1685,7 +1685,8 @@ describe('the protected terminal secret prompt with a prompt timeout', () => {
     terminal.push(Buffer.from('k'));
     await vi.advanceTimersByTimeAsync(200);
     terminal.push(Buffer.from(`${'p'.repeat(9000)}\r`));
-    for (let typed = 0; typed < 200 && !settled; typed += 1) {
+    for (let typed = 0; typed < 200; typed += 1) {
+      if (settled) break;
       terminal.push(Buffer.from('k'));
       await vi.advanceTimersByTimeAsync(20);
     }
