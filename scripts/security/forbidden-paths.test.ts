@@ -27,6 +27,46 @@ import { resolveGitleaksBinary } from './pinned-gitleaks.ts';
 
 const CHECKER_CLI_PATH = fileURLToPath(new URL('./check-forbidden-paths.ts', import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+
+const fixtureIdentity = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com'];
+
+function checkOutPolicy(
+  workDir: string,
+  configs: { readonly gitignore: string; readonly gitleaks: string },
+): string[] {
+  const policyPath = 'scripts/security/secret-path-policy.json';
+  const policy = JSON.parse(readFileSync(join(REPO_ROOT, policyPath), 'utf8')) as {
+    credentialSecretFixtures: { path: string }[];
+    scannerFixtures: { paths: string[] }[];
+    historyScannerFixtures: { paths: string[]; matchParts: string[] }[];
+  };
+  const fixtures = [
+    ...policy.credentialSecretFixtures.map((fixture) => fixture.path),
+    ...policy.scannerFixtures.flatMap((fixture) => fixture.paths),
+  ];
+  for (const path of ['scripts/security/check-secret-path-policy.ts', policyPath, ...fixtures]) {
+    mkdirSync(join(workDir, path, '..'), { recursive: true });
+    copyFileSync(join(REPO_ROOT, path), join(workDir, path));
+  }
+  writeFileSync(join(workDir, '.gitignore'), configs.gitignore);
+  writeFileSync(join(workDir, '.gitleaks.toml'), configs.gitleaks);
+  copyFileSync(join(REPO_ROOT, '.oxfmtrc.json'), join(workDir, '.oxfmtrc.json'));
+  expect(spawnSync('git', ['init', '--quiet', workDir]).status).toBe(0);
+  for (const fixture of policy.historyScannerFixtures) {
+    for (const path of fixture.paths) {
+      mkdirSync(join(workDir, path, '..'), { recursive: true });
+      writeFileSync(join(workDir, path), `value = '${fixture.matchParts.join('')}'\n`);
+      expect(spawnSync('git', ['add', path], { cwd: workDir }).status).toBe(0);
+      expect(
+        spawnSync('git', [...fixtureIdentity, 'commit', '--quiet', '-m', 'held'], { cwd: workDir })
+          .status,
+      ).toBe(0);
+      expect(spawnSync('git', ['rm', '--quiet', path], { cwd: workDir }).status).toBe(0);
+    }
+  }
+  expect(spawnSync('git', ['add', '-A'], { cwd: workDir }).status).toBe(0);
+  return fixtures;
+}
 const RELATIVE_CHECKER_PATH = 'scripts/security/check-forbidden-paths.ts';
 const PRE_COMMIT_HOOK = fileURLToPath(new URL('../../.githooks/pre-commit', import.meta.url));
 const PRE_MERGE_COMMIT_HOOK = fileURLToPath(
@@ -285,47 +325,12 @@ describe('generated secret filename policy', () => {
   it('fails the parity CLI on drift or a dead fixture and repairs only generated configuration when requested', () => {
     const workDir = mkdtempSync(join(tmpdir(), 'secret-path-parity-'));
     try {
-      const policyPath = 'scripts/security/secret-path-policy.json';
-      const policy = JSON.parse(readFileSync(join(REPO_ROOT, policyPath), 'utf8')) as {
-        credentialSecretFixtures: { path: string }[];
-        scannerFixtures: { paths: string[] }[];
-        historyScannerFixtures: { paths: string[]; matchParts: string[] }[];
-      };
-      const fixtures = [
-        ...policy.credentialSecretFixtures.map((fixture) => fixture.path),
-        ...policy.scannerFixtures.flatMap((fixture) => fixture.paths),
-      ];
-      for (const path of [
-        'scripts/security/check-secret-path-policy.ts',
-        policyPath,
-        ...fixtures,
-      ]) {
-        mkdirSync(join(workDir, path, '..'), { recursive: true });
-        copyFileSync(join(REPO_ROOT, path), join(workDir, path));
-      }
       const ignore = readFileSync(join(REPO_ROOT, '.gitignore'), 'utf8');
       const leaks = readFileSync(join(REPO_ROOT, '.gitleaks.toml'), 'utf8');
-      writeFileSync(join(workDir, '.gitignore'), `incorrect-pattern\n${ignore}`);
-      writeFileSync(
-        join(workDir, '.gitleaks.toml'),
-        `${leaks}\n[[allowlists]]\npaths = ['''.*''']\n`,
-      );
-      copyFileSync(join(REPO_ROOT, '.oxfmtrc.json'), join(workDir, '.oxfmtrc.json'));
-      expect(spawnSync('git', ['init', '--quiet', workDir]).status).toBe(0);
-      const identity = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com'];
-      for (const fixture of policy.historyScannerFixtures) {
-        for (const path of fixture.paths) {
-          mkdirSync(join(workDir, path, '..'), { recursive: true });
-          writeFileSync(join(workDir, path), `value = '${fixture.matchParts.join('')}'\n`);
-          expect(spawnSync('git', ['add', path], { cwd: workDir }).status).toBe(0);
-          expect(
-            spawnSync('git', [...identity, 'commit', '--quiet', '-m', 'held'], { cwd: workDir })
-              .status,
-          ).toBe(0);
-          expect(spawnSync('git', ['rm', '--quiet', path], { cwd: workDir }).status).toBe(0);
-        }
-      }
-      expect(spawnSync('git', ['add', '-A'], { cwd: workDir }).status).toBe(0);
+      const fixtures = checkOutPolicy(workDir, {
+        gitignore: `incorrect-pattern\n${ignore}`,
+        gitleaks: `${leaks}\n[[allowlists]]\npaths = ['''.*''']\n`,
+      });
       const script = join(workDir, 'scripts/security/check-secret-path-policy.ts');
       const drift = spawnSync(process.execPath, [script], { encoding: 'utf8' });
       expect(drift.status).toBe(1);
@@ -347,6 +352,41 @@ describe('generated secret filename policy', () => {
       expect(missing.stderr).toContain(`Secret path policy: ${dead} is not a tracked file.`);
     } finally {
       rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('prints the history scan configuration with every history fixture path, and refuses to judge history fixtures in a shallow checkout', () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'secret-path-history-'));
+    const shallowDir = `${workDir}-shallow`;
+    try {
+      checkOutPolicy(workDir, {
+        gitignore: readFileSync(join(REPO_ROOT, '.gitignore'), 'utf8'),
+        gitleaks: readFileSync(join(REPO_ROOT, '.gitleaks.toml'), 'utf8'),
+      });
+      expect(
+        spawnSync('git', [...fixtureIdentity, 'commit', '--quiet', '-m', 'tree'], { cwd: workDir })
+          .status,
+      ).toBe(0);
+      const script = 'scripts/security/check-secret-path-policy.ts';
+      const printed = spawnSync(process.execPath, [join(workDir, script), '--history-config'], {
+        encoding: 'utf8',
+      });
+      expect(printed.status).toBe(0);
+      expect(printed.stdout).toBe(renderHistoryScanConfig());
+      expect(
+        spawnSync('git', ['clone', '--quiet', '--depth', '1', `file://${workDir}`, shallowDir])
+          .status,
+      ).toBe(0);
+      const shallow = spawnSync(process.execPath, [join(shallowDir, script)], {
+        encoding: 'utf8',
+      });
+      expect(shallow.status).toBe(1);
+      expect(shallow.stderr).toContain(
+        'this checkout lacks the full history that proves them. Fetch the full history with git fetch --unshallow',
+      );
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+      rmSync(shallowDir, { recursive: true, force: true });
     }
   });
 

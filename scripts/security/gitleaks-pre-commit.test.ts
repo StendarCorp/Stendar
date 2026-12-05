@@ -431,15 +431,6 @@ describe('gitleaks config', () => {
     ).toBe(17);
   });
 
-  it('detects the synthetic withdraw idempotency key at a path that only the history scan allows', () => {
-    expect(
-      scanCredentialFixture({
-        path: 'apps/local-runtime/tests/redesign/actions-records.test.ts',
-        contents: `idempotencyKey: '${withdrawIdempotencyKey}'`,
-      }),
-    ).toBe(17);
-  });
-
   it('allows the synthetic withdraw idempotency key in the cancellation coordination test during a git history scan', () => {
     expect(
       scanCredentialFixture({

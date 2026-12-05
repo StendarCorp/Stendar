@@ -321,6 +321,15 @@ export const renderHistoryScanConfig = (): string =>
   }).gitleaks;
 
 const heldInHistory = (path: string, secret: string): boolean => {
+  const shallow = spawnSync('git', ['rev-parse', '--is-shallow-repository'], {
+    cwd: fileURLToPath(root),
+    encoding: 'utf8',
+  });
+  if (shallow.stdout.trim() !== 'false') {
+    throw new Error(
+      'The secret path policy names history scanner fixtures, and this checkout lacks the full history that proves them. Fetch the full history with git fetch --unshallow, or check out with fetch-depth: 0, then run the check again',
+    );
+  }
   const found = spawnSync(
     'git',
     ['log', '--format=%H', '--max-count=1', `-S${secret}`, 'HEAD', '--', path],
