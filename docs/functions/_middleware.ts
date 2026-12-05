@@ -1,13 +1,38 @@
 interface MiddlewareContext {
   readonly env?: { readonly DOCS_PUBLIC_LAUNCH?: string } | undefined;
+  readonly request: Request;
   readonly next: () => Promise<Response>;
 }
 
-export function onRequest(context: MiddlewareContext): Response | Promise<Response> {
-  if (context.env?.DOCS_PUBLIC_LAUNCH === 'true') {
-    return context.next();
-  }
+const restrictions =
+  "base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'";
+const contentSecurityPolicy = [
+  restrictions,
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://static.cloudflareinsights.com",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "worker-src 'self' blob:",
+  "connect-src 'self' https://cloudflareinsights.com",
+].join('; ');
 
+export async function onRequest(context: MiddlewareContext): Promise<Response> {
+  if (context.env?.DOCS_PUBLIC_LAUNCH === 'true') {
+    const asset = await context.next();
+    const response = new Response(asset.body, asset);
+    response.headers.set('Content-Security-Policy', contentSecurityPolicy);
+    response.headers.set('X-Content-Type-Options', 'nosniff');
+    response.headers.set('X-Frame-Options', 'DENY');
+    response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+    const path = new URL(context.request.url).pathname;
+    if (
+      (asset.ok || asset.status === 304) &&
+      /^\/_astro\/(?:[^/]+\.[\w-]{8}|ec\.[\w-]{5})\.(?:js|css)$/.test(path)
+    ) {
+      response.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+    }
+    return response;
+  }
   return new Response(
     [
       '<!DOCTYPE html>',
@@ -25,6 +50,10 @@ export function onRequest(context: MiddlewareContext): Response | Promise<Respon
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',
         'x-robots-tag': 'noindex, nofollow',
+        'content-security-policy':
+          "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+        'x-content-type-options': 'nosniff',
+        'x-frame-options': 'DENY',
       },
     },
   );
