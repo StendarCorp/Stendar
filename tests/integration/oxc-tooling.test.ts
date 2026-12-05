@@ -331,10 +331,83 @@ describe('integration: runtime test syntax through root lint', () => {
       `import { expect as verify } from 'vitest'; it('checks contract', () => { verify(work()).toEqual(verify.stringMatching(/a/u)); });`,
       'typed-matchers',
     ],
+    [
+      'mock of the module the test is named for',
+      `import { it, expect, vi } from 'vitest';\nimport { work } from '../src/contract.ts';\nvi.mock('../src/contract.ts');\nit('checks contract', () => { expect(work()).toBe(1); });`,
+      'mocked-subject',
+    ],
+    [
+      'test that only asserts an export is gone',
+      `import { it, expect } from 'vitest';\nimport * as api from '../src/index.ts';\nit('drops the legacy export', () => { expect('legacy' in api).toBe(false); expect(api).not.toHaveProperty('older'); });`,
+      'absence-only',
+    ],
+    [
+      'test that only asserts a path is gone',
+      `import { it, expect } from 'vitest';\nimport { existsSync } from 'node:fs';\nit('has no legacy folder', () => { expect(existsSync('legacy')).toBe(false); });`,
+      'absence-only',
+    ],
+    [
+      'expected value computed by the code under test',
+      `import { it, expect } from 'vitest';\nimport { total } from '../src/contract.ts';\nit('adds the fee', () => { expect(total({ amount: 2 })).toEqual(total({ amount: 2 })); });`,
+      'expected-from-subject',
+    ],
+    [
+      'expected value kept in a const computed by the code under test',
+      `import { it, expect } from 'vitest';\nimport { total } from '../src/contract.ts';\nit('adds the fee', () => { const expected = total({ amount: 2 }); expect(total({ amount: 2 })).toEqual(expected); });`,
+      'expected-from-subject',
+    ],
+    [
+      'doMock of the module the test imports dynamically',
+      `import { it, expect, vi } from 'vitest';\nit('checks contract', async () => { vi.doMock('../src/contract.js'); const { work } = await import('../src/contract.ts'); expect(work()).toBe(1); });`,
+      'mocked-subject',
+    ],
+    [
+      'test that only asserts a module member is gone through Reflect',
+      `import { it, expect } from 'vitest';\nimport * as api from '../src/index.ts';\nit('drops the legacy export', () => { expect(Reflect.has(api, 'legacy')).toBe(false); expect(Object.keys(api)).not.toContain('older'); });`,
+      'absence-only',
+    ],
   ])('rejects %s syntax', (_name, source, rule) => {
     const result = lintRuntimeFixture(source);
     expect(result.status, result.output).toBe(1);
     expect(result.output).toContain(rule);
+  });
+
+  it.each([
+    [
+      'a mock of a boundary the subject depends on',
+      `import { it, expect, vi } from 'vitest';\nimport { work } from '../src/contract.ts';\nvi.mock('../src/clock.ts');\nit('checks contract', () => { expect(work()).toBe(1); });`,
+    ],
+    [
+      'an absence check next to a behavior check',
+      `import { it, expect } from 'vitest';\nimport * as api from '../src/index.ts';\nit('serves the new export in place of the legacy one', () => { expect('legacy' in api).toBe(false); expect(api.work()).toBe(1); });`,
+    ],
+    [
+      'a path check after running the code that removes the path',
+      `import { it, expect } from 'vitest';\nimport { existsSync } from 'node:fs';\nimport { cleanUp } from '../src/contract.ts';\nit('removes the lock file', () => { cleanUp('state'); expect(existsSync('state/lock')).toBe(false); });`,
+    ],
+    [
+      'an expected value written out from the contract',
+      `import { it, expect } from 'vitest';\nimport { total } from '../src/contract.ts';\nit('adds the fee', () => { expect(total({ amount: 2 })).toBe(3); });`,
+    ],
+    [
+      'a relation between calls on different inputs',
+      `import { it, expect } from 'vitest';\nimport { total } from '../src/contract.ts';\nit('ignores key order', () => { expect(total({ amount: 2, fee: 1 })).toEqual(total({ fee: 1, amount: 2 })); });`,
+    ],
+    [
+      'a path check after a setup hook runs the code that removes the path',
+      `import { it, expect, beforeEach, describe } from 'vitest';\nimport { existsSync } from 'node:fs';\nimport { cleanUp } from '../src/contract.ts';\ndescribe('clean up', () => { beforeEach(() => { cleanUp('state'); }); it('removes the lock file', () => { expect(existsSync('state/lock')).toBe(false); }); });`,
+    ],
+    [
+      'an ordering comparison between two calls',
+      `import { it, expect } from 'vitest';\nimport { nextSequence } from '../src/contract.ts';\nit('issues increasing numbers', () => { const first = nextSequence(); expect(nextSequence()).toBeGreaterThan(first); });`,
+    ],
+    [
+      'a negated comparison between two calls',
+      `import { it, expect } from 'vitest';\nimport { createToken } from '../src/contract.ts';\nit('issues a fresh token each time', () => { const first = createToken(); expect(first).not.toBe(createToken()); });`,
+    ],
+  ])('accepts %s', (_name, source) => {
+    const result = lintRuntimeFixture(source);
+    expect(result.status, result.output).toBe(0);
   });
 
   it('accepts matchers built through tests/matchers', () => {

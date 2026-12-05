@@ -869,6 +869,9 @@
         "test-policy/typed-matchers": "error",
         "test-policy/cli-tree-once": "error",
         "test-policy/compiler-at-module-scope": "error",
+        "test-policy/mocked-subject": "error",
+        "test-policy/absence-only": "error",
+        "test-policy/expected-from-subject": "error",
         "suppression-policy/no-suppression": [
           "error",
           {
