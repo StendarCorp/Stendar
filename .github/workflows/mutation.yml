@@ -33,9 +33,18 @@ jobs:
           - slice: listener
             run-minutes: 120
             job-minutes: 165
-          - slice: cli-consent-views
-            run-minutes: 120
-            job-minutes: 165
+          - slice: cli-consent-prompt
+            run-minutes: 270
+            job-minutes: 350
+          - slice: cli-terms-screens
+            run-minutes: 270
+            job-minutes: 350
+          - slice: cli-terms-confirmation
+            run-minutes: 270
+            job-minutes: 350
+          - slice: cli-request-terms
+            run-minutes: 270
+            job-minutes: 350
           - slice: cli-secret-input-1
             run-minutes: 270
             job-minutes: 350
@@ -52,6 +61,21 @@ jobs:
             run-minutes: 270
             job-minutes: 350
           - slice: cli-secret-input-6
+            run-minutes: 270
+            job-minutes: 350
+          - slice: cli-secret-input-7
+            run-minutes: 270
+            job-minutes: 350
+          - slice: cli-secret-input-8
+            run-minutes: 270
+            job-minutes: 350
+          - slice: cli-secret-input-9
+            run-minutes: 270
+            job-minutes: 350
+          - slice: cli-secret-input-10
+            run-minutes: 270
+            job-minutes: 350
+          - slice: cli-secret-input-11
             run-minutes: 270
             job-minutes: 350
     steps:
@@ -112,6 +136,13 @@ jobs:
           path: ${{ runner.temp }}/mutation-baseline/
           if-no-files-found: error
           retention-days: 30
+
+      - name: Check the dry run reached every test file of the slice
+        if: ${{ !cancelled() && steps.mutation.outcome == 'success' }}
+        env:
+          STENDAR_MUTATION_SLICE: ${{ matrix.slice }}
+          STENDAR_MUTATION_REPORT_DIR: ${{ runner.temp }}/mutation-baseline
+        run: node scripts/ci/mutation/dry-run-files.ts "$STENDAR_MUTATION_REPORT_DIR/mutation.json"
 
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts ${{ matrix.job-minutes }}

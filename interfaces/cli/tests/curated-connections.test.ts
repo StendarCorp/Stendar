@@ -23,8 +23,6 @@ import {
   type ConnectionsRuntime,
 } from '../src/integration/curated-connections.js';
 import {
-  cancelledSecretMessage,
-  forbiddenSecretMessage,
   readCommandSecret,
   type SecretInputStream,
   typedAheadRuling,
@@ -44,11 +42,12 @@ import {
   type WriteFailure,
 } from './outcome-unknown.js';
 import { markerGate, markerNotice } from '../src/integration/login-passphrase.js';
-import { consentRefusalText } from '../src/integration/consent-prompt.js';
 import {
   cancelledAnswerText,
   cancelledSecretText,
+  forbiddenSecretText,
   nothingUnread,
+  outputNotTerminalText,
   onceTheCommandReads,
   PipedInput,
   trackSecretAllocations,
@@ -1076,7 +1075,7 @@ describe('stendar connections key input', () => {
     );
 
     expect(result.exitCode).toBe(2);
-    expect(result.stderr).toContain(consentRefusalText('output-not-terminal'));
+    expect(result.stderr).toContain(outputNotTerminalText);
     expect(result.stderr).not.toContain(keyPrompt);
     expect(operationsOf(result.scene.calls)).not.toContain(
       'connections.enrollment-request.fulfill',
@@ -1460,7 +1459,7 @@ describe('stendar connections key input refusals', () => {
       expect(JSON.parse(result.stdout)).toMatchObject(
         failureEnvelope({ kind: 'command-failed', code: 'REJECTED' }),
       );
-      expect(result.stderr).toBe(`${forbiddenSecretMessage}\n`);
+      expect(result.stderr).toBe(`${forbiddenSecretText}\n`);
       expectNoKeyIn(result, pem);
     },
   );
@@ -2573,7 +2572,7 @@ describe('stendar connections terminal input cleanup', () => {
     const result = await runOnTerminal(script).finally(tracking.stop);
 
     expect(result.exitCode).toBe(2);
-    expect(result.stderr).toContain(cancelledSecretMessage);
+    expect(result.stderr).toContain(cancelledSecretText);
     expect(result.terminal.arrived).toEqual([{ text: pem, raw: true }]);
     expect(tracking.holding()).toBe(0);
     expect(await unreadAfterTheCommand(result.terminal)).toBe(nothingUnread);
@@ -3156,7 +3155,7 @@ describe('stendar connections show', () => {
     const result = await parseWithoutConnecting(['connections', 'show', connectionId, 'extra']);
 
     expect(result.exitCode).toBe(2);
-    expect(result.stderr).toBe(`${forbiddenSecretMessage}\n`);
+    expect(result.stderr).toBe(`${forbiddenSecretText}\n`);
     expect(result.connected).not.toHaveBeenCalled();
   });
 });

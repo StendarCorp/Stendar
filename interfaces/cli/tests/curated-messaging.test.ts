@@ -2,7 +2,7 @@ import { PassThrough, Writable } from 'node:stream';
 import { Command } from 'commander';
 import { Effect } from 'effect';
 import { assert, describe, expect, it } from 'vitest';
-import { consentRefusalText, type ConsentOutcome } from '../src/integration/consent-prompt.js';
+import { type ConsentOutcome } from '../src/integration/consent-prompt.js';
 import {
   MessagingChannelIdSchema,
   MessagingDecisionSettingsSchema,
@@ -20,6 +20,7 @@ import {
   promptedTerminal,
   PromptedTerminal,
   StuckTerminal,
+  terminalTooSmallText,
   terminalWritten,
   UnreadableTerminal,
   written,
@@ -535,6 +536,30 @@ describe('stendar messaging telegram connect', () => {
       expect(harness.stdout()).toContain('"kind":"declined"');
     },
   );
+
+  it('says the terminal input could not be read and cancels the pending connect when the terminal cannot switch to raw mode', async () => {
+    const terminal = messagingRuntime(
+      integrationRuntime({
+        stdin: new PassThrough(),
+        stderr: Object.assign(capture().stream, { isTTY: true }),
+        stdinIsTTY: true,
+        descriptorReads: [],
+      }),
+      messagingWorld({}).connection,
+      markerGate(),
+    );
+    const harness = messagingWorld({
+      interactive: true,
+      confirm: (question) => terminal.confirmSteps([{ kind: 'yes-no', prompt: question }]),
+    });
+    expect(await harness.run(connectCommand())).toBe(2);
+    expect(harness.stderr()).toContain('\nThe terminal input could not be read.\n');
+    expect(operations(harness.world)).not.toContain('messaging.channel.confirm');
+    expect(harness.world.calls.at(-1)).toEqual({
+      operationId: 'messaging.channel.cancel',
+      input: { channelId },
+    });
+  });
 
   it('shows a Telegram display name quoted, with control characters escaped and its length bounded to one row, before it asks', async () => {
     const harness = messagingWorld({
@@ -1534,7 +1559,7 @@ describe('stendar messaging telegram decisions checks its whole consent sequence
     });
 
     expect(decided.exitCode).toBe(2);
-    expect(decided.stderr).toContain(consentRefusalText('terminal-too-small'));
+    expect(decided.stderr).toContain(terminalTooSmallText);
     expect(decided.stderr).not.toContain('Type no per-action limit to allow it: ');
     expect(operations(decided.world)).toEqual(['messaging.channels.read']);
   });

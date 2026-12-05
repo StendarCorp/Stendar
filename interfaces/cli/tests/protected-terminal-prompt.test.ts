@@ -7,14 +7,12 @@ import { requireLane } from '../../../tests/applicability.js';
 import { matching } from '../../../tests/matchers.js';
 import { Secret } from '@stendar/control/resources';
 import {
-  cancelledAnswerMessage,
   echoedAnswerAfterPrompt,
   inRawTerminalMode,
   rawTerminalAvailable,
   readCommandSecret,
   readProtectedLine,
   readRawTerminalLine,
-  stillArrivingMessage,
   wipedOnFailure,
   withProtectedTerminalPrompt,
   type ProtectedTerminalMode,
@@ -26,19 +24,21 @@ import {
   refusedWithNothingUnread,
   typedAheadRuling,
 } from '../src/integration/secret-input.js';
-import { mismatchedLoginPassphraseMessage } from '../src/integration/login-passphrase.js';
 import {
-  inputEndedText,
-  nothingUnread,
+  cancelledAnswerText,
   cancelledSecretText,
+  inputEndedText,
+  mismatchedLoginPassphraseText,
+  nothingUnread,
+  onceTheCommandReads,
   PipedInput,
+  stillArrivingText,
   trackSecretAllocations,
   trackSecretBuffers,
   trackTypedByteArrays,
   TypedTerminal,
   UnreadInput,
   UnrestorableTerminal,
-  onceTheCommandReads,
   unreadAfterTheCommand,
   unshownAnswerText,
   written,
@@ -472,7 +472,7 @@ describe('a protected terminal line read while typed-ahead input keeps arriving'
       const line = await advancedPastDrainLimit(rawLine(terminal, prompted.stream, 'discard'));
 
       expect({ line, prompt: prompted.text(), closed: terminal.destroyed }).toEqual({
-        line: `rejected: ${stillArrivingMessage}`,
+        line: `rejected: ${stillArrivingText}`,
         prompt: '',
         closed: true,
       });
@@ -809,7 +809,7 @@ const mismatchRows = [
   {
     caller: 'login',
     prompts: ['Login passphrase: ', 'Confirm login passphrase: '],
-    refusal: mismatchedLoginPassphraseMessage,
+    refusal: mismatchedLoginPassphraseText,
   },
   {
     caller: 'unlock',
@@ -856,7 +856,7 @@ describe('two passphrase entries that do not match on a real terminal', () => {
 
       expect(run.report, run.transcript).toEqual({
         kind: 'rejected',
-        message: cancelledAnswerMessage,
+        message: cancelledAnswerText,
       });
       expect(run.leftoverAfterExit, run.transcript).toBe('');
       expect(run.code, run.transcript).toBe(0);

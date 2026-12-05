@@ -65,7 +65,6 @@ import { setupReleaseRecordPath, setupReleaseRecordText } from '@stendar/control
 import { encodeInstallationCertificate } from '../../../apps/local-runtime/src/adapters/installation-certificate.ts';
 import { createCli } from '../src/cli.ts';
 import { setupAgainFor } from '../src/integration/ceremony.ts';
-import { consentRefusalText } from '../src/integration/consent-prompt.ts';
 import { openInstallationClient } from '../src/integration/execute.ts';
 import { defaultHostFacts } from '../src/integration/host-platform.ts';
 import {
@@ -73,10 +72,7 @@ import {
   type IntegrationRuntime,
   type SecretInputStream,
 } from '../src/integration/index.ts';
-import {
-  loginPassphraseRefusals,
-  terminalPromptWaitMilliseconds,
-} from '../src/integration/login-passphrase.ts';
+import { terminalPromptWaitMilliseconds } from '../src/integration/login-passphrase.ts';
 import type { ProcessSessionKey } from '../src/integration/session-key.ts';
 import { systemPaths } from '../src/integration/system-install.ts';
 import { drainLimitMilliseconds } from './streaming-terminal.js';
@@ -88,6 +84,8 @@ import {
   stallsAfterItsPrompt,
 } from './pty-driver.ts';
 import {
+  loginRefusalTexts,
+  noTerminalText,
   onceTheCommandReads,
   StuckTerminal,
   trackSecretAllocations,
@@ -844,7 +842,7 @@ describe('setup and login ceremonies', () => {
       const stdin = new StuckTerminal();
       const refused = await run(['setup'], { env: paths.env, stdin, stdinIsTTY: true });
       expect(refused.code, refused.err).toBe(2);
-      expect(refused.err.trim()).toBe(loginPassphraseRefusals.terminalRequired);
+      expect(refused.err.trim()).toBe(loginRefusalTexts.terminalRequired);
       expect(refused.err).not.toContain('--secret-fd');
       expect(stdin.reads).toBe(0);
       expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
@@ -2474,7 +2472,7 @@ describe('setup and login ceremonies', () => {
       expect(setup.code, setup.err).toBe(2);
       expect(setup.err).toContain('Route otherwise unmatched approvals');
       expect(setup.err).not.toContain('Create recovery codes?');
-      expect(setup.err).toContain(loginPassphraseRefusals.terminalTimeout);
+      expect(setup.err).toContain(loginRefusalTexts.terminalTimeout);
       expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
     } finally {
       vi.useRealTimers();
@@ -2559,7 +2557,7 @@ describe('setup and login ceremonies', () => {
       const setup = await pending;
       expect(setup.code, setup.err).toBe(2);
       expect(setup.err).toContain('Route otherwise unmatched approvals');
-      expect(setup.err).toContain(loginPassphraseRefusals.terminalTimeout);
+      expect(setup.err).toContain(loginRefusalTexts.terminalTimeout);
       expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
     } finally {
       vi.useRealTimers();
@@ -4148,7 +4146,7 @@ describe("the agent's own computer profile", () => {
         "The install profile did not change. To use the agent's own computer profile, run stendar setup --profile agent-computer again and type yes.",
       );
       expect(piped.code).toBe(2);
-      expect(piped.err).toContain(consentRefusalText('no-terminal'));
+      expect(piped.err).toContain(noTerminalText);
       expect(existsSync(paths.record)).toBe(false);
     } finally {
       await rm(paths.root, { recursive: true, force: true });
@@ -4263,7 +4261,7 @@ describe("the agent's own computer profile", () => {
       });
 
       expect(piped.code).toBe(2);
-      expect(piped.err).toContain(consentRefusalText('no-terminal'));
+      expect(piped.err).toContain(noTerminalText);
       expect(declined.code).toBe(2);
       expect(declined.err).toContain('The install profile did not change.');
       expect(await readFile(paths.record, 'utf8')).toBe(record);
@@ -5204,7 +5202,7 @@ describe('setup custody and the unlock passphrase', () => {
           { env: paths.env, stdin: new UnreadInput() },
         );
         expect(refused.code, refused.err).toBe(2);
-        expect(refused.err).toContain(loginPassphraseRefusals.terminalRequired);
+        expect(refused.err).toContain(loginRefusalTexts.terminalRequired);
       }
     } finally {
       await release(paths);

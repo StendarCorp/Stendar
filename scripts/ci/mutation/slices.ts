@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { globSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
@@ -36,27 +36,61 @@ const declaredName = (statement: ts.Statement): string | undefined => {
     : undefined;
 };
 
-const lineRange = (range: DeclarationRange): string => {
-  const file = ts.createSourceFile(
-    range.path,
-    readFileSync(`${root}${range.path}`, 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
+const sourceFile = (path: string): ts.SourceFile =>
+  ts.createSourceFile(path, readFileSync(`${root}${path}`, 'utf8'), ts.ScriptTarget.Latest, true);
+
+const lineOf = (file: ts.SourceFile, position: number): number =>
+  file.getLineAndCharacterOfPosition(position).line + 1;
+
+const nestedStatement = (outer: ts.Node, name: string): ts.Statement | undefined =>
+  ts.forEachChild(outer, (child) =>
+    ts.isVariableStatement(child) && declaredName(child) === name
+      ? child
+      : nestedStatement(child, name),
   );
-  const lineOf = (position: number): number =>
-    file.getLineAndCharacterOfPosition(position).line + 1;
-  const startOf = (name: string): number => {
-    const statement = file.statements.find((candidate) => declaredName(candidate) === name);
-    if (statement === undefined) {
-      throw new Error(
-        `${range.path} has no top-level declaration named ${name}; move the mutation slice boundary to one it has`,
-      );
-    }
-    return lineOf(statement.getStart(file));
-  };
+
+const boundaryStatement = (file: ts.SourceFile, boundary: string): ts.Statement => {
+  const [name, inner, ...deeper] = boundary.split('.');
+  const outer =
+    deeper.length === 0
+      ? file.statements.find((candidate) => declaredName(candidate) === name)
+      : undefined;
+  const statement =
+    outer === undefined || inner === undefined ? outer : nestedStatement(outer, inner);
+  if (statement === undefined) {
+    throw new Error(
+      `${file.fileName} has no declaration named ${boundary}; move the mutation slice boundary to a top-level declaration it has, or to outer.inner for a variable declared inside one`,
+    );
+  }
+  return statement;
+};
+
+const lineRange = (range: DeclarationRange): string => {
+  const file = sourceFile(range.path);
+  const startOf = (boundary: string): number =>
+    lineOf(file, boundaryStatement(file, boundary).getStart(file));
   const first = range.from === undefined ? 1 : startOf(range.from);
-  const last = range.before === undefined ? lineOf(file.end) : startOf(range.before) - 1;
+  const last = range.before === undefined ? lineOf(file, file.end) : startOf(range.before) - 1;
   return `${range.path}:${String(first)}-${String(last)}`;
+};
+
+export const nodesAcrossBoundary = (input: {
+  readonly path: string;
+  readonly boundary: string;
+}): readonly string[] => {
+  const file = sourceFile(input.path);
+  const statement = boundaryStatement(file, input.boundary);
+  const splitLine = lineOf(file, statement.getStart(file));
+  const across: string[] = [];
+  for (let node = statement.parent; !ts.isSourceFile(node); node = node.parent) {
+    if (
+      (ts.isFunctionLike(node) || ts.isBlock(node)) &&
+      lineOf(file, node.getStart(file)) < splitLine
+    ) {
+      across.unshift(`${String(lineOf(file, node.getStart(file)))} ${ts.SyntaxKind[node.kind]}`);
+    }
+  }
+  return across;
 };
 
 export const mutatePattern = (target: MutateTarget): string =>
@@ -69,7 +103,12 @@ const secretInputBoundaries = [
   'rejectsSecretChannel',
   'tracksOpenDescriptors',
   'ReadFileDescriptor',
+  'readOwnedChunk',
+  'readOwnedChunk.take',
   'EchoLayout',
+  'readWaitedLine',
+  'ProtectedTerminalMode',
+  'inRawTerminalMode',
 ] as const;
 
 const cliSlice = (mutate: MutationSlice['mutate']): MutationSlice => ({
@@ -82,6 +121,7 @@ const cliSlice = (mutate: MutationSlice['mutate']): MutationSlice => ({
     'interfaces/cli/tests/outcome-unknown-type-contract.test.ts',
     'interfaces/cli/tests/proposal-approval-proof.test.ts',
     'interfaces/cli/tests/real-terminal-proofs.test.ts',
+    'interfaces/cli/tests/settled-refusal-type-contract.test.ts',
     'interfaces/cli/tests/terms-text-types.test.ts',
   ],
   sourcePackages: [],
@@ -122,16 +162,16 @@ export const mutationSlices: ReadonlyMap<string, MutationSlice> = new Map([
       dryRunMinutes: 5,
     },
   ],
+  ['cli-consent-prompt', cliSlice(['interfaces/cli/src/integration/consent-prompt.ts'])],
   [
-    'cli-consent-views',
+    'cli-terms-screens',
     cliSlice([
-      'interfaces/cli/src/integration/consent-prompt.ts',
-      'interfaces/cli/src/integration/curated-request-terms.ts',
       'interfaces/cli/src/integration/proposal-terms.ts',
       'interfaces/cli/src/integration/terminal-terms.ts',
-      'interfaces/cli/src/integration/terms-confirmation.ts',
     ]),
   ],
+  ['cli-terms-confirmation', cliSlice(['interfaces/cli/src/integration/terms-confirmation.ts'])],
+  ['cli-request-terms', cliSlice(['interfaces/cli/src/integration/curated-request-terms.ts'])],
   ...secretInputSlices,
   [
     'listener',
@@ -154,6 +194,13 @@ export const mutationSlices: ReadonlyMap<string, MutationSlice> = new Map([
     },
   ],
 ]);
+
+export const reloadsModules = (source: string): boolean => /\bvi\.resetModules\(/u.test(source);
+
+export const testsReloadingModules = (slice: MutationSlice): readonly string[] =>
+  slice.tests
+    .flatMap((pattern) => globSync(pattern, { cwd: root }))
+    .filter((path) => reloadsModules(readFileSync(`${root}${path}`, 'utf8')));
 
 export const sliceSetting = 'STENDAR_MUTATION_SLICE';
 

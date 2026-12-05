@@ -1010,6 +1010,15 @@ describe('stendar requests decide permission interrupt for a standing authorizat
     expect(decided.calls.at(-1)?.operationId).toBe('authority.decision.accept');
   });
 
+  it('shows the expiry the request carries without the notice about a missing expiry', async () => {
+    const decided = decideWorld(grantDocument);
+    const result = await decideRun(decided.client, { input: terminalAnswering('yes') });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain('(2026-12-31T00:00:00.000Z)');
+    expect(result.stderr).not.toContain('The file has no expiry');
+  });
+
   it('decides nothing when the human at a terminal does not type yes', async () => {
     const decided = decideWorld(grantDocument);
     const result = await decideRun(decided.client, { input: terminalAnswering('no') });

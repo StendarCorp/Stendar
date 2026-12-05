@@ -144,6 +144,7 @@ interface Terminal {
   readonly reviewAnswers?: readonly string[];
   readonly stdinIsTTY?: boolean;
   readonly stderrIsTTY?: boolean;
+  readonly screen?: { readonly rows: number; readonly columns: number };
 }
 
 interface ProofCall {
@@ -230,7 +231,10 @@ const run = async (
     };
   } = {
     stdout: stdout.stream,
-    stderr: Object.assign(stderr.stream, { isTTY: terminal.stderrIsTTY ?? true }),
+    stderr: Object.assign(stderr.stream, {
+      isTTY: terminal.stderrIsTTY ?? true,
+      ...terminal.screen,
+    }),
     connect: () => {
       connects += 1;
       return client;
@@ -840,6 +844,24 @@ describe('curated proposals commands', () => {
     const shown = result.stderr.slice(0, result.stderr.indexOf(approvalPrompt));
     for (const line of material.lines) expect(shown).toContain(`${line.label}: "${line.value}"`);
     expect(decisionCall(world)?.operationId).toBe('authority.proposal-decision.approve');
+  });
+
+  it('decide --approve declines and decides nothing when the terminal is too small for a page of the proposal', async () => {
+    const world = decisionWorld(
+      { first: listed([actionId], null) },
+      begunWith(promptFor(shownMaterial)),
+    );
+
+    const result = await run(['proposals', 'decide', actionId, '--approve'], world.client, {
+      answer: 'yes',
+      screen: { rows: 3, columns: 20 },
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain(
+      'The proposal was not approved. The terminal is too small to show a page of the terms with its prompt.',
+    );
+    expect(decisionCall(world)).toBeUndefined();
   });
 
   it('decide --approve escapes control characters in the decision material', async () => {
