@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https';
 import { chmod, lstat, mkdir, rm } from 'node:fs/promises';
@@ -364,20 +365,11 @@ const authenticationCredential = (request: IncomingMessage): AuthenticationResul
   return { kind: 'credential', credential };
 };
 
-const listenPath = (server: Server | NetServer, path: string): Promise<void> =>
-  new Promise((resolve, reject) => {
-    const onError = (cause: Error) => {
-      server.off('listening', onListening);
-      reject(cause);
-    };
-    const onListening = () => {
-      server.off('error', onError);
-      resolve();
-    };
-    server.once('error', onError);
-    server.once('listening', onListening);
-    server.listen(path);
-  });
+const listenPath = async (server: Server | NetServer, path: string): Promise<void> => {
+  const listening = once(server, 'listening');
+  server.listen(path);
+  await listening;
+};
 
 const close = (server: Server | NetServer): Promise<void> =>
   new Promise((resolve, reject) => {
