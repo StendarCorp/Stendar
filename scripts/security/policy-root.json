@@ -24,6 +24,7 @@
     "**/package.json",
     "**/vitest*.config.*",
     "turbo.json",
+    "ai/mcp/context-budget.json",
     "scripts/ci/**",
     "scripts/lint/**",
     "scripts/security/**",
