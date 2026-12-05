@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { Deferred, Effect, Queue, Semaphore, type Scope } from 'effect';
-import {
-  type ProductDatabaseResource,
-  type StorageTransactionError,
-  type TransactionContext,
-  type TrustedClockResource,
+import type {
+  ProductDatabaseResource,
+  StorageTransactionError,
+  TransactionContext,
+  TrustedClockResource,
 } from '../../resources/index.js';
-import { type HumanId } from '../index.js';
-import { type IdentityPersistenceAccess } from '../assembly.js';
+import type { HumanId } from '../index.js';
+import type { IdentityPersistenceAccess } from '../assembly.js';
 
 export const AUTHENTICATION_THROTTLE_FACT_ID = 'identity.authentication-throttle' as const;
 

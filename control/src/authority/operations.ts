@@ -45,7 +45,7 @@ import {
   sealCredentialSecret,
   type RevealedCredentialSecret,
 } from '../identity/credentials/assembly.js';
-import { type HumanSessionService } from '../identity/sessions/assembly.js';
+import type { HumanSessionService } from '../identity/sessions/assembly.js';
 import type { TransactionContext } from '../resources/index.js';
 import {
   CONTROL_CHANGE_CATEGORIES,

@@ -119,12 +119,16 @@ export const trackTypedByteArrays = (secret: string) => {
 
 export class PipedInput extends Readable implements SecretInputStream {
   private readonly pending: Buffer[];
+  readonly chunks: readonly Buffer[];
+  private readonly after: 'end' | 'fail' | 'wait';
   constructor(
-    readonly chunks: readonly Buffer[],
-    private readonly after: 'end' | 'fail' | 'wait' = 'end',
+    chunks: readonly Buffer[],
+    after: 'end' | 'fail' | 'wait' = 'end',
     arrival: 'buffered' | 'paced' = 'paced',
   ) {
     super();
+    this.chunks = chunks;
+    this.after = after;
     this.pending = [...chunks];
     if (arrival === 'buffered') for (const chunk of this.pending.splice(0)) this.push(chunk);
   }
@@ -195,11 +199,10 @@ export const onceTheCommandReads = (stream: EventEmitter, typed: () => void): vo
 
 export class PromptedTerminal extends TypedTerminal {
   private readonly answers: string[];
-  constructor(
-    answers: readonly string[],
-    private readonly afterLastAnswer: 'wait' | 'end' = 'wait',
-  ) {
+  private readonly afterLastAnswer: 'wait' | 'end';
+  constructor(answers: readonly string[], afterLastAnswer: 'wait' | 'end' = 'wait') {
     super([]);
+    this.afterLastAnswer = afterLastAnswer;
     this.answers = [...answers];
   }
   answerPrompt(): void {

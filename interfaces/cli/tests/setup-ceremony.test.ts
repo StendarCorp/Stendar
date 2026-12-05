@@ -166,8 +166,11 @@ const secretStdin = (value: string): SecretInputStream =>
 class TtySecretInput extends Readable implements SecretInputStream {
   isRaw = false;
 
-  constructor(private readonly secret: string) {
+  private readonly secret: string;
+
+  constructor(secret: string) {
     super();
+    this.secret = secret;
   }
 
   override _read(): void {}
@@ -195,12 +198,16 @@ class AnsweringTerminal extends Readable implements SecretInputStream {
   isRaw = false;
   private prompts = 0;
   private pending: Buffer | undefined;
+  private readonly answers: readonly string[];
+  private readonly typed: 'after-prompt' | 'ahead-of-prompt';
 
   constructor(
-    private readonly answers: readonly string[],
-    private readonly typed: 'after-prompt' | 'ahead-of-prompt' = 'after-prompt',
+    answers: readonly string[],
+    typed: 'after-prompt' | 'ahead-of-prompt' = 'after-prompt',
   ) {
     super();
+    this.answers = answers;
+    this.typed = typed;
   }
 
   override _read(): void {}
@@ -260,12 +267,11 @@ const stalledMilliseconds = 150;
 
 class TypingOnAfterTheAnswer extends AnsweringTerminal {
   private answered = 0;
+  private readonly afterTheAnswer: () => void;
 
-  constructor(
-    answers: readonly string[],
-    private readonly afterTheAnswer: () => void = () => undefined,
-  ) {
+  constructor(answers: readonly string[], afterTheAnswer: () => void = () => undefined) {
     super(answers);
+    this.afterTheAnswer = afterTheAnswer;
   }
 
   override setRawMode(mode: boolean): this {

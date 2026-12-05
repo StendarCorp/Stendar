@@ -1,11 +1,7 @@
 import { Effect } from 'effect';
 import type { EnrollmentState } from './enrollment/assembly.js';
 import type { AuthenticatorRecoveryResult } from './recovery/assembly.js';
-import {
-  type HumanSession,
-  type HumanSessionService,
-  type SessionProof,
-} from './sessions/assembly.js';
+import type { HumanSession, HumanSessionService, SessionProof } from './sessions/assembly.js';
 import { humanId, type HumanId } from './index.js';
 
 export const identityCeremonyMethods = [
