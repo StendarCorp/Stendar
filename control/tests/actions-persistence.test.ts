@@ -10,11 +10,7 @@ import {
   type ActionsPersistenceAccess,
 } from '@stendar/control/actions/assembly';
 import { ActionsReadInputError } from '@stendar/control/actions';
-import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
+import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 
 type Context = Parameters<ActionsPersistenceAccess['execute']>[0];
 type Columns = Readonly<Record<string, unknown>>;
@@ -77,7 +73,7 @@ const expectedIndexes = [
   'stendar_actions_records_state',
 ];
 
-const accessFor = (resource: SqliteProductDatabaseResource): ActionsPersistenceAccess => ({
+const accessFor = (resource: SqliteTestDatabase): ActionsPersistenceAccess => ({
   queryRows: (context, sql, parameters) =>
     resource.readTransaction(context).queryRows(sql, parameters),
   execute: (context, sql, parameters) =>
@@ -86,21 +82,17 @@ const accessFor = (resource: SqliteProductDatabaseResource): ActionsPersistenceA
 
 const withDatabase = async <A>(
   operation: (input: {
-    readonly resource: SqliteProductDatabaseResource;
+    readonly resource: SqliteTestDatabase;
     readonly access: ActionsPersistenceAccess;
   }) => Promise<A>,
 ): Promise<A> => {
   const directory = mkdtempSync(join(tmpdir(), 'stendar-actions-persistence-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-  );
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-        if (resource.kind !== 'healthy') throw new Error('expected a healthy database');
+        const resource = yield* openSqliteTestDatabase(databasePath);
         const access = accessFor(resource);
         yield* installSchema(resource, access);
         return yield* Effect.promise(() => operation({ resource, access }));
@@ -109,7 +101,7 @@ const withDatabase = async <A>(
   );
 };
 
-const installSchema = (resource: SqliteProductDatabaseResource, access: ActionsPersistenceAccess) =>
+const installSchema = (resource: SqliteTestDatabase, access: ActionsPersistenceAccess) =>
   resource.write((context) =>
     Effect.sync(() => {
       for (const definition of ACTIONS_PERSISTENCE_DEFINITIONS) {
@@ -196,13 +188,13 @@ const cancellationRequestColumns = (overrides: Columns = {}): Columns => ({
   ...overrides,
 });
 
-const write = (resource: SqliteProductDatabaseResource, operation: (context: Context) => void) =>
+const write = (resource: SqliteTestDatabase, operation: (context: Context) => void) =>
   Effect.runPromise(
     Effect.result(resource.write((context) => Effect.sync(() => operation(context)))),
   );
 
 const count = (
-  resource: SqliteProductDatabaseResource,
+  resource: SqliteTestDatabase,
   access: ActionsPersistenceAccess,
   table: string,
 ): Promise<unknown> =>
@@ -224,7 +216,7 @@ const failureText = (result: { readonly _tag: string; readonly failure?: unknown
 };
 
 const seedAction = (
-  resource: SqliteProductDatabaseResource,
+  resource: SqliteTestDatabase,
   access: ActionsPersistenceAccess,
   record: Columns = {},
 ) =>

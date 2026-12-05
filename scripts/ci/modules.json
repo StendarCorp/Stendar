@@ -620,9 +620,15 @@
       "id": "control-actions",
       "roots": [
         "control/src/actions",
+        "control/tests/actions-cancellation.test.ts",
+        "control/tests/actions-claims.test.ts",
         "control/tests/actions-contract.test.ts",
         "control/tests/fixtures/actions-compile-fail",
-        "control/tests/actions-operations.test.ts"
+        "control/tests/actions-operations.test.ts",
+        "control/tests/actions-outcomes.test.ts",
+        "control/tests/actions-persistence.test.ts",
+        "control/tests/actions-plans.test.ts",
+        "control/tests/actions-records.test.ts"
       ],
       "moneyPath": true,
       "registrations": [

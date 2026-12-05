@@ -38,12 +38,8 @@ import {
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
 import type { TransactionContext } from '@stendar/control/resources';
-import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
-import { matching } from '../../../../tests/matchers.js';
+import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { matching } from '../../tests/matchers.js';
 
 const directories: string[] = [];
 const hex = (digit: string): string => digit.repeat(32);
@@ -108,7 +104,7 @@ const awaitingApproval: ActionInitialState = {
   coverage: { kind: 'human_approval' },
 };
 
-const accessFor = (resource: SqliteProductDatabaseResource): ActionsPersistenceAccess => ({
+const accessFor = (resource: SqliteTestDatabase): ActionsPersistenceAccess => ({
   queryRows: (context, sql, parameters) =>
     resource.readTransaction(context).queryRows(sql, parameters),
   execute: (context, sql, parameters) =>
@@ -116,7 +112,7 @@ const accessFor = (resource: SqliteProductDatabaseResource): ActionsPersistenceA
 });
 
 interface Database {
-  readonly resource: SqliteProductDatabaseResource;
+  readonly resource: SqliteTestDatabase;
   readonly access: ActionsPersistenceAccess;
 }
 
@@ -124,14 +120,10 @@ const withDatabase = async <A>(operation: (database: Database) => Promise<A>): P
   const directory = mkdtempSync(join(tmpdir(), 'stendar-actions-records-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-  );
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-        if (resource.kind !== 'healthy') throw new Error('expected a healthy database');
+        const resource = yield* openSqliteTestDatabase(databasePath);
         const access = accessFor(resource);
         yield* resource.write((context) =>
           Effect.sync(() => {
