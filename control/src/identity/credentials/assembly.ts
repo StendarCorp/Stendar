@@ -828,6 +828,16 @@ type CredentialIssueRequest = Parameters<CredentialOwner['issueCredential']>[1];
 type CredentialScopeRequest = Parameters<CredentialOwner['changeCredentialScopes']>[1];
 type CredentialRevokeRequest = Parameters<CredentialOwner['revokeCredential']>[1];
 
+export class CredentialChangeRejected extends Error {
+  readonly reason: string;
+
+  constructor(reason: string) {
+    super(`credential change rejected: ${reason}`);
+    this.name = 'CredentialChangeRejected';
+    this.reason = reason;
+  }
+}
+
 export interface CredentialDisclosure {
   secret?: RevealedCredentialSecret;
   credentialId?: CredentialId;
@@ -847,7 +857,7 @@ export const applyAcceptedCredentialChange = (
   if (input.change.kind === 'issue') {
     const result = input.owner.issueCredential(context, input.change.request);
     if (result.kind === 'rejected') {
-      throw new TypeError(`credential change rejected: ${result.reason}`);
+      throw new CredentialChangeRejected(result.reason);
     }
     input.disclosure.secret = result.secret;
     input.disclosure.credentialId = credentialId(result.credential.id);
@@ -859,7 +869,7 @@ export const applyAcceptedCredentialChange = (
   }
   const result = input.owner.changeCredentialScopes(context, input.change.request);
   if (result.kind === 'rejected') {
-    throw new TypeError(`credential change rejected: ${result.reason}`);
+    throw new CredentialChangeRejected(result.reason);
   }
   input.disclosure.credentialId = credentialId(result.credential.id);
 };

@@ -265,13 +265,18 @@ const run = async (
   return { stdout: stdout.value(), stderr: stderr.value(), connects, ...outcome };
 };
 
-const decisionWorld = (pages: Readonly<Record<string, unknown>>, beginResult: unknown = begun) => {
+const decisionWorld = (
+  pages: Readonly<Record<string, unknown>> | ((cursor: string, listCall: number) => unknown),
+  beginResult: unknown = begun,
+) => {
+  let listCalls = 0;
   const calls: { readonly operationId: string; readonly input: unknown }[] = [];
   const invoke = vi.fn(async (operationId: string, input?: unknown) => {
     calls.push({ operationId, input });
     if (operationId === 'authority.proposal-assignments.list') {
       const cursor = (input as { readonly cursor?: string }).cursor ?? 'first';
-      return pages[cursor];
+      listCalls += 1;
+      return typeof pages === 'function' ? pages(cursor, listCalls) : pages[cursor];
     }
     if (operationId === 'authority.proposal-decision.begin') return beginResult;
     if (operationId === 'authority.proposal-decision.approve') return decided('approved_once');
@@ -684,6 +689,41 @@ describe('curated proposals commands', () => {
     expect(world.calls).toHaveLength(2);
   });
 
+  it('decide reports the proposal as not in the pages it read, with the cursor to continue from, when every page carries another next cursor', async () => {
+    const world = decisionWorld((_cursor, listCall) =>
+      listCall > 40 ? listed([otherActionId], null) : listed([otherActionId], `cursor.${listCall}`),
+    );
+
+    const result = await run(['proposals', 'decide', actionId, '--approve'], world.client);
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'not_in_first_pages', actionId, pages: 10, cursor: 'cursor.10' }),
+    );
+    expect(world.calls).toHaveLength(10);
+    expect(world.proofs).toEqual([]);
+  });
+
+  it('decide reads the assignment list from the page the given cursor names', async () => {
+    const world = decisionWorld({
+      first: listed([otherActionId], 'cursor.page-2'),
+      'cursor.10': listed([actionId], null),
+    });
+
+    const result = await run(
+      ['proposals', 'decide', actionId, '--reject', '--cursor', 'cursor.10'],
+      world.client,
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(
+      world.calls
+        .filter((call) => call.operationId === 'authority.proposal-assignments.list')
+        .map((call) => call.input),
+    ).toEqual([{ limit: 100, cursor: 'cursor.10' }]);
+    expect(decideInput(world)).toMatchObject({ actionId, outcome: 'rejected' });
+  });
+
   it('decide treats listed decision material that cannot form a challenge as malformed and never begins one', async () => {
     for (const item of [
       { ...listItem(actionId), planDigest: 'not-a-digest' },
@@ -721,6 +761,20 @@ describe('curated proposals commands', () => {
     ]);
     expect(world.signatures).toEqual([]);
   });
+
+  it.each([{ kind: 'challenge_limit' }, { kind: 'material_changed' }] as const)(
+    'decide prints the $kind refusal of its begin and exits two without signing or deciding',
+    async (refusal) => {
+      const world = decisionWorld({ first: listed([actionId], null) }, refusal);
+
+      const result = await run(['proposals', 'decide', actionId, '--reject'], world.client);
+
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal));
+      expect(world.signatures).toEqual([]);
+      expect(decisionCall(world)).toBeUndefined();
+    },
+  );
 
   it('decide treats a begun result without its expectations as malformed and never decides', async () => {
     const world = decisionWorld(
@@ -1310,7 +1364,7 @@ describe('curated proposals commands', () => {
       expect(result.exitCode).toBe(2);
       expect(world.calls.map((call) => call.actionId)).not.toContain(reviewIds[2]);
       expect(result.stderr).toContain(
-        'Stopped after deciding 1 of 3 proposals. Nothing more was decided. The daemon refused the decision challenge for the next proposal. Your login session may have ended, too many decision challenges may be open, or the proposal may have changed. Open challenges expire within 2 minutes. Run stendar proposals review again to decide the rest.\n',
+        'Stopped after deciding 1 of 3 proposals. Nothing more was decided. The daemon refused the decision challenge for the next proposal. Your login session may have ended. Run stendar proposals review again to decide the rest.\n',
       );
       expect(JSON.parse(result.stdout)).toHaveProperty('result', {
         kind: 'reviewed',
@@ -1321,6 +1375,95 @@ describe('curated proposals commands', () => {
       });
     },
   );
+
+  it('review stops and says the open decision challenges reached their limit, and decides nothing more', async () => {
+    const world = reviewWorld([...reviewIds].reverse(), {
+      [reviewIds[1]]: { begin: { kind: 'challenge_limit' } },
+    });
+
+    const result = await run(['proposals', 'review'], world.client, { answer: 'yes' });
+
+    expect(result.exitCode).toBe(2);
+    expect(world.calls.map((call) => call.actionId)).not.toContain(reviewIds[2]);
+    expect(result.stderr).toContain(
+      'Stopped after deciding 1 of 3 proposals. Nothing more was decided. The daemon already holds 8 decision challenges open for you, so it began none for the next proposal. They expire within 2 minutes. Run stendar proposals review again to decide the rest.\n',
+    );
+    expect(JSON.parse(result.stdout)).toHaveProperty('result', {
+      kind: 'reviewed',
+      decided: [{ actionId: reviewIds[0], outcome: 'approved_once' }],
+      skipped: [],
+      stopped: 'challenge_limit',
+      more: false,
+    });
+  });
+
+  it('review stops and says the daemon holds every challenge it has room for, and decides nothing more', async () => {
+    const world = reviewWorld([...reviewIds].reverse(), {
+      [reviewIds[1]]: { begin: { kind: 'challenge_capacity' } },
+    });
+
+    const result = await run(['proposals', 'review'], world.client, { answer: 'yes' });
+
+    expect(result.exitCode).toBe(2);
+    expect(world.calls.map((call) => call.actionId)).not.toContain(reviewIds[2]);
+    expect(result.stderr).toContain(
+      'Stopped after deciding 1 of 3 proposals. Nothing more was decided. The daemon is holding every decision challenge it has room for, across everyone who decides here, so it began none for the next proposal. They expire within 2 minutes. Run stendar proposals review again to decide the rest.\n',
+    );
+    expect(JSON.parse(result.stdout)).toHaveProperty('result', {
+      kind: 'reviewed',
+      decided: [{ actionId: reviewIds[0], outcome: 'approved_once' }],
+      skipped: [],
+      stopped: 'challenge_capacity',
+      more: false,
+    });
+  });
+
+  it('review stops when a begin reports changed material although the proposal it read again had not changed', async () => {
+    const world = reviewWorld([...reviewIds].reverse(), {
+      [reviewIds[1]]: { begin: { kind: 'material_changed' } },
+    });
+
+    const result = await run(['proposals', 'review'], world.client, { answer: 'yes' });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain(
+      'Check that stendar and the daemon are the same version, then run stendar proposals review again.',
+    );
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      result: {
+        decided: [{ actionId: reviewIds[0], outcome: 'approved_once' }],
+        skipped: [],
+        stopped: 'material_disagreement',
+      },
+    });
+  });
+
+  it('review skips a proposal whose begin reports changed material when reading it again shows it changed, and decides the rest', async () => {
+    const newestFirst = [...reviewIds].reverse();
+    const world = reviewWorld(
+      newestFirst,
+      { [reviewIds[1]]: { begin: { kind: 'material_changed' } } },
+      (_cursor, listCall) =>
+        listedFor(
+          listCall === 4 ? newestFirst.filter((id) => id !== reviewIds[1]) : newestFirst,
+          null,
+        ),
+    );
+
+    const result = await run(['proposals', 'review'], world.client, { answer: 'yes' });
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      kind: 'reviewed',
+      decided: [
+        { actionId: reviewIds[0], outcome: 'approved_once' },
+        { actionId: reviewIds[2], outcome: 'approved_once' },
+      ],
+      skipped: [{ actionId: reviewIds[1], reason: 'changed' }],
+      stopped: null,
+      more: false,
+    });
+  });
 
   const sessionRejected = new ClientProtocolError({
     status: 401,

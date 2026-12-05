@@ -33,7 +33,6 @@ import {
   maximumSessionLifetimeMinutes,
   minimumSessionLifetimeMinutes,
   type HumanSessionService,
-  type SessionTransitionReason,
 } from './sessions/assembly.js';
 
 const invocationRejectionCodes = [...DISPATCHER_INVOCATION_REJECTION_CODES];
@@ -315,25 +314,41 @@ export const identityOperationScopeSources = [
   identitySessionLifetimeChangeContract,
 ] as const;
 
-const freshChallengeFailures = new Set<RecoveryRejectionReason | SessionTransitionReason>([
-  'missing',
-  'malformed',
-  'expired',
-  'consumed',
-  'epoch',
-  'client-key',
-  'invalid-signature',
-  'material',
-  'operation',
-  'human',
-  'inactive-human',
-  'revoked',
-  'authority-epoch',
-  'credential-replaced',
-  'released',
-  'binding',
-  'challenge-limit',
-]);
+const challengeFailureReports: Readonly<
+  Record<RecoveryRejectionReason, 'fresh-challenge' | 'reported'>
+> = {
+  missing: 'fresh-challenge',
+  malformed: 'fresh-challenge',
+  expired: 'fresh-challenge',
+  consumed: 'fresh-challenge',
+  epoch: 'fresh-challenge',
+  'client-key': 'fresh-challenge',
+  'invalid-signature': 'fresh-challenge',
+  material: 'fresh-challenge',
+  operation: 'fresh-challenge',
+  human: 'fresh-challenge',
+  'inactive-human': 'fresh-challenge',
+  revoked: 'fresh-challenge',
+  'authority-epoch': 'fresh-challenge',
+  'credential-replaced': 'fresh-challenge',
+  released: 'fresh-challenge',
+  binding: 'fresh-challenge',
+  'presented-session': 'fresh-challenge',
+  'challenge-limit': 'fresh-challenge',
+  'challenge-capacity': 'fresh-challenge',
+  'clock-uncertain': 'reported',
+  'wrong-code': 'reported',
+  'credential-stale': 'reported',
+  authenticator: 'reported',
+  'revocation-set': 'reported',
+  'attempt-binding': 'reported',
+  'stale-version': 'reported',
+  'dependency-failure': 'reported',
+};
+
+const freshChallengeFailures: ReadonlyMap<string, 'fresh-challenge' | 'reported'> = new Map(
+  Object.entries(challengeFailureReports),
+);
 
 const signatureBytes = (value: string | undefined): Uint8Array | undefined => {
   if (value === undefined || !/^[A-Za-z0-9_-]{1,256}$/u.test(value)) return undefined;
@@ -354,7 +369,7 @@ const challengeRejection = (
 ):
   | { readonly kind: 'authentication_required' }
   | { readonly kind: 'rejected'; readonly reason: string } =>
-  [...freshChallengeFailures].some((failure) => failure === reason)
+  freshChallengeFailures.get(reason) === 'fresh-challenge'
     ? { kind: 'authentication_required' }
     : { kind: 'rejected', reason };
 
@@ -368,6 +383,7 @@ export interface IdentityOperationDependencies {
   } | null>;
   readonly replaceRecoveryCodes: (input: {
     readonly humanId: string;
+    readonly sessionId: string;
     readonly expectedVersion: number;
     readonly challengeId: string;
     readonly signature: Uint8Array;
@@ -382,6 +398,7 @@ export interface IdentityOperationDependencies {
   >;
   readonly invalidateRecoveryCodes: (input: {
     readonly humanId: string;
+    readonly sessionId: string;
     readonly setId: string;
     readonly version: number;
     readonly challengeId: string;
@@ -553,6 +570,7 @@ export const createIdentityOperations = (dependencies: IdentityOperationDependen
         }
         const replaced = await dependencies.replaceRecoveryCodes({
           humanId: principal.humanId,
+          sessionId: principal.sessionId,
           expectedVersion: input.expectedVersion,
           challengeId: challenge.challengeId,
           signature: challenge.signature,
@@ -578,6 +596,7 @@ export const createIdentityOperations = (dependencies: IdentityOperationDependen
         }
         const invalidated = await dependencies.invalidateRecoveryCodes({
           humanId: principal.humanId,
+          sessionId: principal.sessionId,
           setId: input.setId,
           version: input.version,
           challengeId: challenge.challengeId,
@@ -608,6 +627,7 @@ export const createIdentityOperations = (dependencies: IdentityOperationDependen
         const changed = await Effect.runPromise(
           dependencies.sessions.changeSessionLifetime({
             humanId: humanId(principal.humanId),
+            sessionId: principal.sessionId,
             lifetimeMinutes: input.lifetimeMinutes,
             expectedVersion: input.expectedVersion,
             challengeId: challenge.challengeId,

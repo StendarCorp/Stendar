@@ -85,6 +85,7 @@ import {
   enrolledHuman,
   financialEpoch,
   financialStart,
+  recordTrustedCheckpoint,
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
@@ -355,8 +356,8 @@ const withDelivery = <A>(
         }),
         sessions: {
           resource: financial.resource,
-          consumeDecisionChallenge: () => {
-            throw new Error('delivery never consumes a challenge');
+          spendDecisionChallenge: () => {
+            throw new Error('delivery never settles a challenge');
           },
         },
         runtimeInstanceId: runtime,
@@ -2304,20 +2305,6 @@ const referenceStates = (harness: DeliveryHarness) =>
     `SELECT message_id, outcome, state FROM ${referencesTable} WHERE channel_id = ? ORDER BY message_id, outcome`,
     [harness.channelId],
   );
-
-const recordTrustedCheckpoint = (financial: FinancialHarness): Promise<void> => {
-  const { wallClockMilliseconds, monotonicMilliseconds } = financial.readings;
-  return financial.execute(
-    'INSERT INTO stendar_lifecycle_trusted_time_checkpoints (singleton, wall_clock_milliseconds, monotonic_milliseconds, monotonic_epoch, status, last_trusted_wall_clock_milliseconds) VALUES (1, ?, ?, ?, ?, ?) ON CONFLICT (singleton) DO UPDATE SET wall_clock_milliseconds = excluded.wall_clock_milliseconds, monotonic_milliseconds = excluded.monotonic_milliseconds, monotonic_epoch = excluded.monotonic_epoch, status = excluded.status, last_trusted_wall_clock_milliseconds = excluded.last_trusted_wall_clock_milliseconds',
-    [
-      wallClockMilliseconds,
-      monotonicMilliseconds,
-      financialEpoch,
-      'trusted',
-      wallClockMilliseconds,
-    ],
-  );
-};
 
 const answerToTap = async (
   harness: DeliveryHarness,

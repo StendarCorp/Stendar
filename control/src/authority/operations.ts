@@ -38,13 +38,14 @@ import { signedCursors } from '../contracts/signed-cursor.js';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
+  kindsWithShape,
 } from '../contracts/operation-contract.js';
 import { humanId } from '../identity/index.js';
 import {
   sealCredentialSecret,
   type RevealedCredentialSecret,
 } from '../identity/credentials/assembly.js';
-import { SessionTransitionError, type HumanSessionService } from '../identity/sessions/assembly.js';
+import { type HumanSessionService } from '../identity/sessions/assembly.js';
 import type { TransactionContext } from '../resources/index.js';
 import {
   CONTROL_CHANGE_CATEGORIES,
@@ -59,7 +60,6 @@ import {
 import {
   routeAuditRecord,
   runRouteChange,
-  RouteWriteRejected,
   type AuthorityPersistenceAccess,
   type createAuthorityOwner,
 } from './assembly.js';
@@ -81,7 +81,11 @@ import {
   HexDecisionChallengeSchema,
   hexDecisionChallenge,
 } from './decisions/index.js';
-import { discardSecret, type createDecisionOwner } from './decisions/assembly.js';
+import {
+  DECISION_BEGIN_SHAPES,
+  discardSecret,
+  type createDecisionOwner,
+} from './decisions/assembly.js';
 
 export const AUTHORITY_CONTROL_CHANGE_RECORD_TYPE = 'authority.control-change-request';
 export const ISSUANCE_SECRET_REVEAL_OPERATION = 'authority.issuance-secret.reveal';
@@ -384,17 +388,6 @@ const fallbackView = (fallback: RouteFallback) =>
         delayMilliseconds: fallback.delayMilliseconds,
       };
 
-class AuthorityRouteClockUncertain extends Error {
-  constructor() {
-    super('clock-uncertain');
-    this.name = 'AuthorityRouteClockUncertain';
-  }
-}
-
-const isClockUncertain = (error: unknown): boolean =>
-  error instanceof AuthorityRouteClockUncertain ||
-  (error instanceof Error && error.name === 'AuthorityRouteClockUncertain');
-
 const requestOperationContracts = <View, Prompt, ReadPrompt>(
   contract: RequestContract<View, Prompt, ReadPrompt>,
 ) => {
@@ -558,17 +551,10 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
               prompt: contract.prompt,
             })
             .strict(),
-          z.object({ kind: z.literal('unknown') }).strict(),
-          z.object({ kind: z.literal('authentication_required') }).strict(),
-          z.object({ kind: z.literal('clock_uncertain') }).strict(),
+          z.object({ kind: z.enum(kindsWithShape(DECISION_BEGIN_SHAPES, 'bare')) }).strict(),
           z
             .object({
-              kind: z.enum([
-                'approval_expired',
-                'requester_withdrawn',
-                'already_decided',
-                'assignment_stale',
-              ]),
+              kind: z.enum(kindsWithShape(DECISION_BEGIN_SHAPES, 'with-request')),
               request: contract.view,
             })
             .strict(),
@@ -1470,62 +1456,53 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
       const material = routeMutationMaterial(mutation);
       if (!('digest0' in material)) return material;
       const signature = decodeBytes(input.signature);
-      try {
-        const result = await Effect.runPromise(
-          runRouteChange({
-            routeTransaction: dependencies.sessions.resource,
-            access: dependencies.access,
-            mutation,
-            challenge: {
-              challengeId: input.challengeId,
-              humanId: actor,
-              operation: mutation.operation,
-              materialVersions: material,
-            },
-            consumeChallenge: (transaction, evidence) => {
-              try {
-                dependencies.sessions.consumeDecisionChallenge(transaction, {
-                  challengeId: evidence.challengeId,
-                  signature,
-                  operation: evidence.operation,
-                  materialVersions: evidence.materialVersions,
-                  humanId: evidence.humanId,
-                });
-              } catch (error) {
-                if (error instanceof SessionTransitionError && error.reason === 'clock-uncertain') {
-                  throw new AuthorityRouteClockUncertain();
-                }
-                if (error instanceof SessionTransitionError) {
-                  throw new RouteWriteRejected('authentication-required');
-                }
-                throw error;
-              }
-            },
-            appendAudit: dependencies.appendRouteAudit,
-            recordedAt: new Date(now).toISOString(),
-          }),
-        );
-        if (result.kind === 'replaced') {
-          return {
-            kind: 'replaced' as const,
-            selectorKey: result.selectorKey,
-            revision: result.revision,
-          };
-        }
-        if (result.kind === 'rejected' && result.reason === 'missing-grant') {
-          return { kind: 'forbidden' as const };
-        }
-        if (result.kind === 'rejected' && result.reason === 'authentication-required') {
-          return { kind: 'authentication_required' as const };
-        }
-        if (result.kind === 'removed') {
-          throw new Error('route replace returned removal');
-        }
-        return result;
-      } catch (error) {
-        if (isClockUncertain(error)) return { kind: 'clock_uncertain' as const };
-        throw error;
+      const result = await Effect.runPromise(
+        runRouteChange({
+          routeTransaction: dependencies.sessions.resource,
+          access: dependencies.access,
+          mutation,
+          challenge: {
+            challengeId: input.challengeId,
+            humanId: actor,
+            operation: mutation.operation,
+            materialVersions: material,
+          },
+          consumeChallenge: (transaction, evidence) =>
+            dependencies.sessions.consumeDecisionChallenge(transaction, {
+              challengeId: evidence.challengeId,
+              signature,
+              operation: evidence.operation,
+              materialVersions: evidence.materialVersions,
+              humanId: evidence.humanId,
+              sessionId: caller.sessionId,
+              callerClock: 'transaction-only',
+            }),
+          appendAudit: dependencies.appendRouteAudit,
+          recordedAt: new Date(now).toISOString(),
+        }),
+      );
+      if (result.kind === 'challenge-refused') {
+        return result.reason === 'clock-uncertain'
+          ? { kind: 'clock_uncertain' as const }
+          : { kind: 'authentication_required' as const };
       }
+      if (result.kind === 'replaced') {
+        return {
+          kind: 'replaced' as const,
+          selectorKey: result.selectorKey,
+          revision: result.revision,
+        };
+      }
+      if (result.kind === 'rejected' && result.reason === 'missing-grant') {
+        return { kind: 'forbidden' as const };
+      }
+      if (result.kind === 'rejected' && result.reason === 'authentication-required') {
+        return { kind: 'authentication_required' as const };
+      }
+      if (result.kind === 'removed') {
+        throw new Error('route replace returned removal');
+      }
+      return result;
     },
   });
 

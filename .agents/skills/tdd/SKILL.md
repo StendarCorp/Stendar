@@ -29,6 +29,7 @@ Prefer a better seam over a bad test. A bad test is one that mostly tests mocks,
 - Keep each test focused on its slice. Avoid broad fixture churn or unrelated coverage expansion.
 - If the behavior depends on timing, make the test deterministic and name the signal it locks down.
 - If a finding exposes a class of failures, follow "Fix bug classes at the source" in `AGENTS.md` in the same PR.
+- A bug fix adds one regression test, not one per call site. Put that test on the code the fix changed, so that reverting the fix makes it fail. Each call site keeps at most one test that proves it uses that code.
 
 ## Final Response
 

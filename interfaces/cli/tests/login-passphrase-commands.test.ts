@@ -189,6 +189,7 @@ interface LoginCommand {
   readonly unlockLines?: readonly string[];
   readonly confirmsTypedPassphrase?: boolean;
   readonly typedPassphraseRefusal?: { readonly code: number; readonly message: string };
+  readonly provesTheReadPath?: true;
 }
 
 const enrolled = (
@@ -199,10 +200,13 @@ const enrolled = (
   argv: () => [...commandPath, ...extra()],
   installation: 'enrolled',
   login: 'message',
-  typedPassphraseRefusal: { code: 3, message: 'authentication was rejected' },
 });
 
-const terminalOnlyLoginCommands: readonly LoginCommand[] = [enrolled(['proposals', 'review'])];
+const loginRejected = { code: 3, message: 'authentication was rejected' } as const;
+
+const terminalOnlyLoginCommands: readonly LoginCommand[] = [
+  { ...enrolled(['proposals', 'review']), typedPassphraseRefusal: loginRejected },
+];
 
 const terminalOnlyRefusal =
   'proposals review reads the login passphrase and every answer at a terminal. Run it at a terminal without --secret-fd.';
@@ -214,17 +218,22 @@ const setupLoginCommand: LoginCommand = {
   login: 'message',
   unlockArgv: ['--unlock-secret-fd', String(unlockDescriptor)],
   unlockLines: [unlockPassphrase, unlockPassphrase],
+  provesTheReadPath: true,
 };
 
 const loginCommands: readonly LoginCommand[] = [
-  enrolled(['credential', 'issue'], () => [
-    '--kind',
-    'agent',
-    '--name',
-    'Table reader',
-    '--scope',
-    'audit:read',
-  ]),
+  {
+    ...enrolled(['credential', 'issue'], () => [
+      '--kind',
+      'agent',
+      '--name',
+      'Table reader',
+      '--scope',
+      'audit:read',
+    ]),
+    typedPassphraseRefusal: loginRejected,
+    provesTheReadPath: true,
+  },
   enrolled(['credential', 'list']),
   enrolled(['credential', 'revoke'], () => ['cred_table']),
   enrolled(['requests', 'list']),
@@ -240,6 +249,7 @@ const loginCommands: readonly LoginCommand[] = [
     ...enrolled(['recover'], () => ['--code-fd', String(codeDescriptor)]),
     confirmsTypedPassphrase: true,
     typedPassphraseRefusal: { code: 2, message: 'Recovery input is invalid.' },
+    provesTheReadPath: true,
   },
   enrolled(['audit', 'read']),
   enrolled(['audit', 'verify']),
@@ -248,11 +258,13 @@ const loginCommands: readonly LoginCommand[] = [
     ...enrolled(['doctor']),
     login: 'doctor-part',
     typedPassphraseRefusal: { code: 5, message: 'login_refused' },
+    provesTheReadPath: true,
   },
   {
     ...enrolled(['support-bundle'], () => [freshBundleFile()]),
     login: 'doctor-part',
     typedPassphraseRefusal: { code: 0, message: 'the login was refused' },
+    provesTheReadPath: true,
   },
   enrolled(['actions', 'list']),
   enrolled(['actions', 'show'], () => [actionId]),
@@ -368,7 +380,11 @@ const loginCommands: readonly LoginCommand[] = [
   enrolled(['mcp', 'remote', 'rotate'], () => ['grok-bot', '--output-fd', '1']),
   enrolled(['mcp', 'remote', 'revoke'], () => ['grok-bot']),
   enrolled(['mcp', 'remote', 'list']),
-  enrolled(['capabilities'], () => ['--login']),
+  {
+    ...enrolled(['capabilities'], () => ['--login']),
+    typedPassphraseRefusal: loginRejected,
+    provesTheReadPath: true,
+  },
   enrolled(['describe'], () => ['audit.read', '--login']),
   enrolled(['invoke'], () => [
     'audit.read',
@@ -629,6 +645,26 @@ describe('every command that reads the login passphrase follows the terminal rul
         expect(stdin.reads).toBe(0);
       });
 
+      it('reads a login passphrase descriptor with the automation flag when no marker is set', async () => {
+        const result = await run({
+          argv: [...withChannel(command, 'descriptor'), automationFlag],
+          env: envFor(command),
+          channel: { stdin: new CountedInput(''), stdinIsTTY: false, descriptor: true },
+          descriptors,
+        });
+        admitted(command, result);
+        expect(result.descriptorReads).toContain(loginDescriptor);
+      });
+    },
+  );
+
+  describe.each(
+    loginCommands
+      .filter((command) => command.provesTheReadPath === true)
+      .map((command) => [command.path.join(' '), command] as const),
+  )(
+    'stendar %s, for every command that reads the login passphrase the way it does',
+    (_name, command) => {
       it('refuses a login passphrase descriptor without the automation flag and leaves it unread', async () => {
         const result = await run({
           argv: withChannel(command, 'descriptor'),
@@ -650,17 +686,6 @@ describe('every command that reads the login passphrase follows the terminal rul
         });
         admitted(command, result);
         expect(stdin.reads).toBeGreaterThan(0);
-      });
-
-      it('reads a login passphrase descriptor with the automation flag when no marker is set', async () => {
-        const result = await run({
-          argv: [...withChannel(command, 'descriptor'), automationFlag],
-          env: envFor(command),
-          channel: { stdin: new CountedInput(''), stdinIsTTY: false, descriptor: true },
-          descriptors,
-        });
-        admitted(command, result);
-        expect(result.descriptorReads).toContain(loginDescriptor);
       });
 
       it('refuses with the automation flag when a marker is set and no terminal can confirm it', async () => {

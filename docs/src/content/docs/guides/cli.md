@@ -202,7 +202,7 @@ stendar recovery-codes invalidate
 stendar recover
 ```
 
-Replacing the set invalidates every prior recovery code. Authenticator recovery consumes one valid code, replaces the named login passphrase authenticator, and invalidates outstanding sessions. `stendar recover` asks for the replacement login passphrase twice at the terminal, or, with `--automation`, reads it once from `--replacement-fd <fd>`.
+Replacing the set invalidates every prior recovery code. `replace` and `invalidate` each sign a fresh decision challenge, and only the login session that began it can present it. When the daemon refuses the change after it verifies that challenge, for example because the set changed in the meantime, the challenge is spent, and running the command again begins a new one. Authenticator recovery consumes one valid code, replaces the named login passphrase authenticator, and invalidates outstanding sessions. `stendar recover` asks for the replacement login passphrase twice at the terminal, or, with `--automation`, reads it once from `--replacement-fd <fd>`.
 
 ## Read and export audit evidence
 
@@ -457,7 +457,7 @@ When the relay is on, doctor also [fetches the phone page files from the relay](
 
 Stdout carries the report `{"kind":"doctor","parts":[...]}`, which a terminal shows one field per line, as [How results print](#how-results-print) describes. Each part has its `kind`, `state`, typed `cause`, and `needsAction`, and a part with a next step carries one `step`. A part can also carry `subjectId`, `subjectLabel`, `count`, and `ageSeconds`.
 
-Stderr carries one `<kind> <cause>: <step>` line for each part that needs action, without the step when the part has none, then `Review this report before you send it to anyone.` A report longer than 4,000 characters adds a line that suggests email to support@stendar.com instead of the contact form.
+On the agent's own computer profile, stderr starts with the install profile lines. Stderr then carries one `<kind> <cause>: <step>` line for each part that needs action, without the step when the part has none, then `Review this report before you send it to anyone.`
 
 Doctor exits `0` only when it read the daemon's parts and no part needs action. Otherwise it exits `5` and prints the report as the `result` of the `{"requestId", "result"}` envelope. A daemon that is down always gives `5`, because doctor cannot read its parts.
 

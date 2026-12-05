@@ -28,6 +28,7 @@ import {
   messagingDecisionSettingsMaterial,
   type MessagingChannelId,
   type MessagingDecisionSettings,
+  type MessagingDecisionSettingsChangeResult,
   type MessagingDecisionSettingsOperation,
   type TelegramMessageId,
 } from '@stendar/control/authority/messaging';
@@ -38,6 +39,7 @@ import {
   confirmMessagingChannel,
   createMessagingChannel,
   createPairedPhoneChannel,
+  disconnectMessagingChannel,
   readTelegramChannel,
   recordMessagingConflict,
   messagingChannelBot,
@@ -111,6 +113,8 @@ import {
   enrolledHuman,
   financialEpoch,
   financialStart,
+  markTrustedTimeBehind,
+  recordTrustedCheckpoint,
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
@@ -281,20 +285,6 @@ const issueAgent = async (
     workspaceId: 'default',
     scopes: ['actions:propose'],
   });
-};
-
-const recordTrustedCheckpoint = (financial: FinancialHarness): Promise<void> => {
-  const { wallClockMilliseconds, monotonicMilliseconds } = financial.readings;
-  return financial.execute(
-    'INSERT INTO stendar_lifecycle_trusted_time_checkpoints (singleton, wall_clock_milliseconds, monotonic_milliseconds, monotonic_epoch, status, last_trusted_wall_clock_milliseconds) VALUES (1, ?, ?, ?, ?, ?) ON CONFLICT (singleton) DO UPDATE SET wall_clock_milliseconds = excluded.wall_clock_milliseconds, monotonic_milliseconds = excluded.monotonic_milliseconds, monotonic_epoch = excluded.monotonic_epoch, status = excluded.status, last_trusted_wall_clock_milliseconds = excluded.last_trusted_wall_clock_milliseconds',
-    [
-      wallClockMilliseconds,
-      monotonicMilliseconds,
-      financialEpoch,
-      'trusted',
-      wallClockMilliseconds,
-    ],
-  );
 };
 
 const withHarness = <A>(
@@ -530,6 +520,7 @@ const changeSettings = async (
     readonly expectedVersion?: number;
     readonly signedSettings?: MessagingDecisionSettings;
     readonly channelId?: MessagingChannelId;
+    readonly afterSigning?: (harness: Harness) => Promise<void>;
   } = {},
 ) => {
   const channelId = options.channelId ?? harness.channelId;
@@ -548,9 +539,11 @@ const changeSettings = async (
       weaknessRevision,
     }),
   );
+  await options.afterSigning?.(harness);
   return run(
     harness.channels.changeDecisionSettings({
       humanId: enrolledHuman,
+      sessionId: harness.session.sessionId,
       operation,
       channelId,
       expectedVersion,
@@ -2349,4 +2342,115 @@ describe('messaging decision references bound to the trusted-time discontinuity 
     expect(result.tapped).toEqual({ kind: 'reference_retired' });
     expect(result.action.record.state).toBe('awaiting_approval');
   });
+});
+
+type RefusedSettingsChange = Exclude<MessagingDecisionSettingsChangeResult['kind'], 'changed'>;
+
+interface SettingsChangeRefusal {
+  readonly change: (harness: Harness) => Promise<MessagingDecisionSettingsChangeResult>;
+  readonly openAfter: 0 | 1;
+  readonly because: string;
+}
+
+const spendsIt = 'the daemon spends the challenge of a refused settings change';
+
+const disconnectChannel = async (harness: Harness): Promise<void> => {
+  const ended = await harness.financial.write((context) =>
+    disconnectMessagingChannel(context, {
+      access: harness.financial.access,
+      channelId: harness.channelId,
+      humanId: enrolledHuman,
+      recordedAt: iso(financialStart),
+    }),
+  );
+  if (ended.kind !== 'disconnected')
+    throw new Error(`expected a disconnected channel ${ended.kind}`);
+};
+
+const settingsChangeRefusals: Readonly<Record<RefusedSettingsChange, SettingsChangeRefusal>> = {
+  unknown: {
+    change: (harness) =>
+      changeSettings(harness, approveUpTo('1000'), {
+        channelId: MessagingChannelIdSchema.parse(`mch_${'c'.repeat(32)}`),
+        expectedVersion: 1,
+      }),
+    openAfter: 0,
+    because: spendsIt,
+  },
+  not_active: {
+    change: async (harness) => {
+      const expectedVersion = await channelVersion(harness);
+      await disconnectChannel(harness);
+      return changeSettings(harness, approveUpTo('1000'), { expectedVersion });
+    },
+    openAfter: 0,
+    because: spendsIt,
+  },
+  channel_changed: {
+    change: async (harness) => {
+      await enableApprovals(harness);
+      return changeSettings(harness, settings({ kind: 'notify' }), {
+        expectedVersion: (await channelVersion(harness)) - 1,
+      });
+    },
+    openAfter: 0,
+    because: spendsIt,
+  },
+  weakness_revision_stale: {
+    change: (harness) =>
+      changeSettings(harness, settings({ kind: 'reject' }), {
+        weaknessRevision: messagingWeaknessStatementRevision('telegram') + 1,
+      }),
+    openAfter: 0,
+    because: spendsIt,
+  },
+  not_a_reduction: {
+    change: (harness) =>
+      changeSettings(harness, settings({ kind: 'reject' }), {
+        operation: MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION,
+      }),
+    openAfter: 0,
+    because: spendsIt,
+  },
+  authentication_required: {
+    change: (harness) =>
+      changeSettings(harness, approveUpTo('100000'), { signedSettings: approveUpTo('1000') }),
+    openAfter: 0,
+    because: spendsIt,
+  },
+  clock_uncertain: {
+    change: (harness) =>
+      changeSettings(harness, approveUpTo('1000'), {
+        afterSigning: (signing) => markTrustedTimeBehind(signing.financial),
+      }),
+    openAfter: 1,
+    because: 'the daemon refuses on its own clock before it reads the challenge',
+  },
+};
+
+const ephemeralCounts = async (
+  harness: Harness,
+): Promise<{ readonly sessions: number; readonly challenges: number }> => {
+  const ephemeral = await run(harness.sessions.readEphemeralState());
+  if (ephemeral.kind !== 'ephemeral') throw new Error(`expected ephemeral state ${ephemeral.kind}`);
+  return { sessions: ephemeral.sessionCount, challenges: ephemeral.challengeCount };
+};
+
+describe('messaging decision settings challenge accounting', () => {
+  it.each(Object.entries(settingsChangeRefusals).map(([kind, refusal]) => ({ kind, ...refusal })))(
+    'leaves $openAfter decision challenges open after a settings change refused with $kind, because $because',
+    async ({ kind, change, openAfter }) => {
+      const result = await withHarness(async (harness) => {
+        const sessionsBefore = (await ephemeralCounts(harness)).sessions;
+        const refused = await change(harness);
+        return { refused, sessionsBefore, after: await ephemeralCounts(harness) };
+      });
+
+      expect(result.refused.kind).toBe(kind);
+      expect(result.after).toStrictEqual({
+        sessions: result.sessionsBefore,
+        challenges: openAfter,
+      });
+    },
+  );
 });

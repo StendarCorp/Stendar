@@ -775,6 +775,7 @@ const exitCodeOf = (current: ConsentSite): Promise<number> => {
           kind: 'proposals-decide',
           actionId,
           decision: { outcome: 'approved_once', pinPolicyRevision: false, approvalValidity: null },
+          cursor: undefined,
         },
         curatedRuntime,
       );

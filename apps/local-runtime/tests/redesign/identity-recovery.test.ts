@@ -454,6 +454,7 @@ const replaceSet = async (
   const replaced = await Effect.runPromise(
     input.owner.replaceRecoveryCodeSet({
       humanId: enrolledHuman,
+      sessionId: authenticated.session.sessionId,
       expectedVersion,
       challengeId: challenge.begun.challengeId,
       signature: challenge.signature,
@@ -933,7 +934,7 @@ describe('recovery-code sets', () => {
     });
   });
 
-  it('rejects completion after credential versions change without consuming the code or minting a session', async () => {
+  it('rejects completion as revoked after the authenticator versions change under the challenge, without consuming the code or minting a session', async () => {
     await withRecovery(async ({ owner, sessions, execute }) => {
       const { replaced } = await replaceSet({ owner, sessions }, 0, 'stale-recovery-create');
       const [code] = compactCodes(replaced.codes);
@@ -949,7 +950,7 @@ describe('recovery-code sets', () => {
       );
       expect(await Effect.runPromise(owner.recoverAuthenticator(prepared.request))).toEqual({
         kind: 'rejected',
-        reason: 'credential-stale',
+        reason: 'revoked',
       });
       expect(await Effect.runPromise(owner.readRemainingRecoveryCodes(enrolledHuman))).toEqual({
         kind: 'remaining',
@@ -957,12 +958,7 @@ describe('recovery-code sets', () => {
       });
       const after = await Effect.runPromise(sessions.readEphemeralState());
       expect(before).toMatchObject({ kind: 'ephemeral' });
-      expect(after).toMatchObject({ kind: 'ephemeral' });
-      if (before.kind !== 'ephemeral' || after.kind !== 'ephemeral') {
-        throw new Error('expected ephemeral session state');
-      }
-      expect(after.sessionCount).toBe(before.sessionCount);
-      expect(after.challengeCount).toBe(before.challengeCount);
+      expect(after).toMatchObject({ kind: 'ephemeral', sessionCount: 0, challengeCount: 0 });
     });
   });
 
@@ -1017,6 +1013,7 @@ describe('recovery-code sets', () => {
       const missing = await Effect.runPromise(
         owner.replaceRecoveryCodeSet({
           humanId: enrolledHuman,
+          sessionId: authenticated.session.sessionId,
           expectedVersion: 1,
           challengeId: 'hch_00000000000000000000000000000000',
           signature: new Uint8Array(64),
@@ -1034,6 +1031,7 @@ describe('recovery-code sets', () => {
       const replaced = await Effect.runPromise(
         owner.replaceRecoveryCodeSet({
           humanId: enrolledHuman,
+          sessionId: authenticated.session.sessionId,
           expectedVersion: 1,
           challengeId: challenge.begun.challengeId,
           signature: challenge.signature,
@@ -1056,6 +1054,7 @@ describe('recovery-code sets', () => {
         await Effect.runPromise(
           owner.invalidateRecoveryCodeSet({
             humanId: enrolledHuman,
+            sessionId: staleAuthenticator.session.sessionId,
             setId: created.replaced.set.setId,
             version: 1,
             challengeId: staleChallenge.begun.challengeId,
@@ -1095,6 +1094,7 @@ describe('recovery-code sets', () => {
         await Effect.runPromise(
           owner.invalidateRecoveryCodeSet({
             humanId: enrolledHuman,
+            sessionId: currentAuthenticator.session.sessionId,
             setId: replaced.set.setId,
             version: replaced.set.version,
             challengeId: currentChallenge.begun.challengeId,
@@ -1105,6 +1105,94 @@ describe('recovery-code sets', () => {
       expect(await Effect.runPromise(owner.readRemainingRecoveryCodes(enrolledHuman))).toEqual({
         kind: 'remaining',
         count: 0,
+      });
+    });
+  });
+
+  it('spends a replacement challenge whose request names another version than the one it signed', async () => {
+    await withRecovery(async ({ owner, sessions }) => {
+      await replaceSet({ owner, sessions }, 0, 'material-replace-create');
+      const authenticated = await authenticate(sessions);
+      const before = await Effect.runPromise(sessions.readEphemeralState());
+      const challenge = await decisionChallenge({
+        sessions,
+        privateKey: authenticated.privateKey,
+        session: authenticated.session,
+        requestId: 'material-replace',
+        operation: RECOVERY_CODE_SET_REPLACE_OPERATION,
+        materialVersions: { expectedVersion: 1 },
+      });
+      const present = (expectedVersion: number) =>
+        Effect.runPromise(
+          owner.replaceRecoveryCodeSet({
+            humanId: enrolledHuman,
+            sessionId: authenticated.session.sessionId,
+            expectedVersion,
+            challengeId: challenge.begun.challengeId,
+            signature: challenge.signature,
+          }),
+        );
+      expect(await present(2)).toEqual({ kind: 'rejected', reason: 'material' });
+      expect(await Effect.runPromise(sessions.readEphemeralState())).toEqual(before);
+      expect(await present(1)).toEqual({ kind: 'rejected', reason: 'consumed' });
+    });
+  });
+
+  it('spends an invalidation challenge whose request names another set version than the one it signed', async () => {
+    await withRecovery(async ({ owner, sessions }) => {
+      const created = await replaceSet({ owner, sessions }, 0, 'material-invalidate-create');
+      const authenticated = await authenticate(sessions);
+      const before = await Effect.runPromise(sessions.readEphemeralState());
+      const challenge = await decisionChallenge({
+        sessions,
+        privateKey: authenticated.privateKey,
+        session: authenticated.session,
+        requestId: 'material-invalidate',
+        operation: RECOVERY_CODE_SET_INVALIDATE_OPERATION,
+        materialVersions: recoveryCodeSetInvalidationMaterial({
+          setId: created.replaced.set.setId,
+          version: 1,
+        }),
+      });
+      const present = (version: number) =>
+        Effect.runPromise(
+          owner.invalidateRecoveryCodeSet({
+            humanId: enrolledHuman,
+            sessionId: authenticated.session.sessionId,
+            setId: created.replaced.set.setId,
+            version,
+            challengeId: challenge.begun.challengeId,
+            signature: challenge.signature,
+          }),
+        );
+      expect(await present(2)).toEqual({ kind: 'rejected', reason: 'material' });
+      expect(await Effect.runPromise(sessions.readEphemeralState())).toEqual(before);
+      expect(await present(1)).toEqual({ kind: 'rejected', reason: 'consumed' });
+    });
+  });
+
+  it('refuses a recovery completion that signs other authenticator versions than the recovery began with as an unproven request that holds the challenge', async () => {
+    await withRecovery(async ({ owner, sessions }) => {
+      const { replaced } = await replaceSet({ owner, sessions }, 0, 'material-recovery-create');
+      const [code] = compactCodes(replaced.codes);
+      if (code === undefined) throw new Error('expected a code');
+      const before = await Effect.runPromise(sessions.readEphemeralState());
+      if (before.kind !== 'ephemeral') throw new Error('expected ephemeral session state');
+      const prepared = await recoveryRequest(owner, code, 'material-recovery', {
+        credentialVersion: 2,
+        revocationVersion: 0,
+      });
+      expect(await Effect.runPromise(owner.recoverAuthenticator(prepared.request))).toEqual({
+        kind: 'rejected',
+        reason: 'client-key',
+      });
+      expect(await Effect.runPromise(sessions.readEphemeralState())).toEqual({
+        ...before,
+        challengeCount: before.challengeCount + 1,
+      });
+      expect(await Effect.runPromise(owner.readRemainingRecoveryCodes(enrolledHuman))).toEqual({
+        kind: 'remaining',
+        count: 8,
       });
     });
   });
@@ -1555,6 +1643,7 @@ describe('recovery-code sets', () => {
         Effect.runPromise(
           owner.replaceRecoveryCodeSet({
             humanId: enrolledHuman,
+            sessionId: authenticated.session.sessionId,
             expectedVersion: 1,
             challengeId: challenge.begun.challengeId,
             signature: challenge.signature,
@@ -1672,6 +1761,7 @@ describe('recovery-code sets', () => {
         await Effect.runPromise(
           owner.invalidateRecoveryCodeSet({
             humanId: enrolledHuman,
+            sessionId: authenticated.session.sessionId,
             setId: created.replaced.set.setId,
             version: created.replaced.set.version,
             challengeId: challenge.begun.challengeId,

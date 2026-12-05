@@ -187,6 +187,7 @@ await Effect.runPromise(
         throw new Error(`expected decision challenge ${JSON.stringify(challenge)}`);
       const replaced = yield* owner.replaceRecoveryCodeSet({
         humanId: enrolledHuman,
+        sessionId: completed.session.sessionId,
         expectedVersion: 1,
         challengeId: challenge.challengeId,
         signature: signBytes(

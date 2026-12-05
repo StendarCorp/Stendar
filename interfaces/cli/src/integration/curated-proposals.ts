@@ -19,12 +19,17 @@ import { posixWord } from '@stendar/control/contracts/shell-words';
 import {
   CHALLENGE_BEGIN_METHOD,
   challengeLifetimeMilliseconds,
+  maximumOutstandingChallengesPerHuman,
 } from '@stendar/control/identity/sessions/assembly';
 import { Effect } from 'effect';
 import {
   approvalValidityFromText,
   changeState,
   containsSecretField,
+  CURSOR_PAGE_LIMIT,
+  findInCursorPages,
+  type CursorFind,
+  type CursorCollect,
   type CuratedBinder,
   type CuratedConnection,
   type CuratedRuntime,
@@ -40,6 +45,7 @@ import {
   simple,
   succeededOrReported,
   text,
+  collectCursorPages,
 } from './curated-support.js';
 import { automationRequested } from './login-passphrase.js';
 import {
@@ -87,6 +93,7 @@ export type ProposalsCommand =
       readonly kind: 'proposals-decide';
       readonly actionId: string;
       readonly decision: ProposalDecision;
+      readonly cursor: string | undefined;
     }
   | { readonly kind: 'proposals-review' }
   | { readonly kind: 'proposals-retry-routing'; readonly actionId: string };
@@ -111,7 +118,6 @@ const proposalsSuccessKinds: ReadonlySet<string> = new Set([
 
 const PROPOSAL_ASSIGNMENTS_LIST_OPERATION = 'authority.proposal-assignments.list';
 const decisionListPageLimit = 100;
-const reviewMaxPages = 10;
 
 const decisionFromOptions = (options: unknown): ProposalDecision => {
   const source = record(options) ?? {};
@@ -179,6 +185,7 @@ export const registerProposalsCommands = (
       .option('--reject')
       .option('--pin-policy')
       .option('--approval-validity <value>')
+      .option('--cursor <cursor>')
       .option('--secret-fd <fd>'),
     (actionId, options) => {
       const decision = decisionFromOptions(options);
@@ -192,7 +199,12 @@ export const registerProposalsCommands = (
         );
       }
       return {
-        command: { kind: 'proposals-decide', actionId: text(actionId) ?? '', decision },
+        command: {
+          kind: 'proposals-decide',
+          actionId: text(actionId) ?? '',
+          decision,
+          cursor: text(record(options)?.cursor),
+        },
         secretFd: fd,
       };
     },
@@ -227,40 +239,27 @@ const report = (runtime: CuratedRuntime, value: unknown): number => {
   return resultExitCode(value, proposalsSuccessKinds);
 };
 
-type ListedProposal =
-  | { readonly kind: 'found'; readonly item: RecordValue }
-  | { readonly kind: 'missing' }
-  | { readonly kind: 'refused'; readonly result: unknown }
-  | { readonly kind: 'malformed' };
+const collectAssignments = (
+  connection: CuratedConnection,
+  collect: (entries: readonly unknown[]) => 'collected' | 'malformed',
+): Effect.Effect<CursorCollect, unknown> =>
+  collectCursorPages(connection, {
+    operationId: PROPOSAL_ASSIGNMENTS_LIST_OPERATION,
+    limit: decisionListPageLimit,
+    entries: (listed) => listed.proposals,
+    collect,
+  });
 
 const findListedProposal = (
   connection: CuratedConnection,
-  actionId: string,
-): Effect.Effect<ListedProposal, unknown> =>
-  Effect.gen(function* () {
-    const requestedCursors = new Set<string>();
-    let cursor: string | undefined;
-    while (true) {
-      const page = yield* invoke(connection, PROPOSAL_ASSIGNMENTS_LIST_OPERATION, {
-        limit: decisionListPageLimit,
-        ...(cursor === undefined ? {} : { cursor }),
-      });
-      const listed = record(page);
-      if (listed === undefined) return { kind: 'malformed' };
-      if (listed.kind !== 'listed') return { kind: 'refused', result: page };
-      if (!Array.isArray(listed.proposals)) return { kind: 'malformed' };
-      const item = listed.proposals
-        .map((entry) => record(entry))
-        .find((entry) => entry?.actionId === actionId);
-      if (item !== undefined) return { kind: 'found', item };
-      if (listed.nextCursor === null) return { kind: 'missing' };
-      const nextCursor = text(listed.nextCursor);
-      if (nextCursor === undefined || requestedCursors.has(nextCursor)) {
-        return { kind: 'malformed' };
-      }
-      requestedCursors.add(nextCursor);
-      cursor = nextCursor;
-    }
+  input: { readonly actionId: string; readonly cursor?: string },
+): Effect.Effect<CursorFind, unknown> =>
+  findInCursorPages(connection, {
+    operationId: PROPOSAL_ASSIGNMENTS_LIST_OPERATION,
+    limit: decisionListPageLimit,
+    entries: (listed) => listed.proposals,
+    matches: (entry) => entry.actionId === input.actionId,
+    ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
   });
 
 const challengeMaterial = (
@@ -548,14 +547,26 @@ const decideProposal = (
         });
       }
     }
-    const listed = yield* findListedProposal(connection, actionId);
+    const listed = yield* findListedProposal(connection, {
+      actionId,
+      ...(command.cursor === undefined ? {} : { cursor: command.cursor }),
+    });
     if (listed.kind === 'malformed') return malformed(runtime);
     if (listed.kind === 'refused') return report(runtime, listed.result);
     if (listed.kind === 'missing') {
       output(runtime, { kind: 'unknown', actionId });
       return 2;
     }
-    const begun = yield* beginDecision(connection, actionId, listed.item);
+    if (listed.kind === 'unfinished') {
+      output(runtime, {
+        kind: 'not_in_first_pages',
+        actionId,
+        pages: CURSOR_PAGE_LIMIT,
+        cursor: listed.cursor,
+      });
+      return 2;
+    }
+    const begun = yield* beginDecision(connection, actionId, listed.entry);
     if (begun.kind === 'malformed') return malformed(runtime);
     if (begun.kind === 'answered') return report(runtime, begun.result);
     const verdict = yield* verdictOf(runtime, decision, actionId, begun.prompt);
@@ -609,49 +620,12 @@ const waitingProposal = (entry: unknown): WaitingEntry => {
   };
 };
 
-type PageVisit = 'next' | 'found' | 'malformed';
-
-type AssignmentWalk =
-  | { readonly kind: 'walked'; readonly found: boolean; readonly more: boolean }
-  | { readonly kind: 'refused'; readonly result: unknown }
-  | { readonly kind: 'malformed' };
-
-const walkAssignments = (
-  connection: CuratedConnection,
-  visit: (entries: readonly unknown[]) => PageVisit,
-): Effect.Effect<AssignmentWalk, unknown> =>
-  Effect.gen(function* () {
-    const requestedCursors = new Set<string>();
-    let cursor: string | undefined;
-    for (let page = 0; page < reviewMaxPages; page += 1) {
-      const read = yield* invoke(connection, PROPOSAL_ASSIGNMENTS_LIST_OPERATION, {
-        limit: decisionListPageLimit,
-        ...(cursor === undefined ? {} : { cursor }),
-      });
-      const listed = record(read);
-      if (listed === undefined || containsSecretField(read)) return { kind: 'malformed' };
-      if (listed.kind !== 'listed') return { kind: 'refused', result: read };
-      if (!Array.isArray(listed.proposals)) return { kind: 'malformed' };
-      const visited = visit(listed.proposals);
-      if (visited === 'malformed') return { kind: 'malformed' };
-      if (visited === 'found') return { kind: 'walked', found: true, more: false };
-      if (listed.nextCursor === null) return { kind: 'walked', found: false, more: false };
-      const nextCursor = text(listed.nextCursor);
-      if (nextCursor === undefined || requestedCursors.has(nextCursor)) {
-        return { kind: 'malformed' };
-      }
-      requestedCursors.add(nextCursor);
-      cursor = nextCursor;
-    }
-    return { kind: 'walked', found: false, more: true };
-  });
-
 const waitingProposals = (
   connection: CuratedConnection,
 ): Effect.Effect<WaitingProposals, unknown> => {
   const newestFirst: WaitingProposal[] = [];
   const seen = new Set<string>();
-  const visit = (entries: readonly unknown[]): PageVisit => {
+  const collect = (entries: readonly unknown[]): 'collected' | 'malformed' => {
     for (const entry of entries) {
       const read = waitingProposal(entry);
       if (read.kind === 'malformed') return 'malformed';
@@ -661,10 +635,12 @@ const waitingProposals = (
         newestFirst.push(proposal);
       }
     }
-    return 'next';
+    return 'collected';
   };
-  return Effect.map(walkAssignments(connection, visit), (walk) =>
-    walk.kind === 'walked' ? { kind: 'listed', newestFirst, more: walk.more } : walk,
+  return Effect.map(collectAssignments(connection, collect), (collected) =>
+    collected.kind === 'collected'
+      ? { kind: 'listed', newestFirst, more: collected.more }
+      : collected,
   );
 };
 
@@ -672,6 +648,9 @@ type SkipReason = 'skipped' | 'changed' | 'expired' | 'policy_denied' | 'emergen
 
 type StopReason =
   | 'authentication_required'
+  | 'challenge_limit'
+  | 'challenge_capacity'
+  | 'material_disagreement'
   | 'session_rejected'
   | 'clock_uncertain'
   | 'stopped_by_person'
@@ -690,6 +669,7 @@ const changedKinds: ReadonlySet<string> = new Set([
   'forbidden',
   'assignment_stale',
   'action_stale',
+  'material_changed',
 ]);
 
 const reviewedFrom = (value: unknown, actionId: string): Reviewed => {
@@ -708,7 +688,12 @@ const reviewedFrom = (value: unknown, actionId: string): Reviewed => {
   if (kind === 'policy_denied' || kind === 'emergency_stop') {
     return { kind: 'skipped', reason: kind };
   }
-  if (kind === 'authentication_required' || kind === 'clock_uncertain') {
+  if (
+    kind === 'authentication_required' ||
+    kind === 'challenge_limit' ||
+    kind === 'challenge_capacity' ||
+    kind === 'clock_uncertain'
+  ) {
     return { kind: 'stopped', reason: kind };
   }
   return { kind: 'malformed' };
@@ -723,25 +708,20 @@ type CurrentAssignment =
 const currentAssignment = (
   connection: CuratedConnection,
   shown: WaitingProposal,
-): Effect.Effect<CurrentAssignment, unknown> => {
-  let current: WaitingProposal | undefined;
-  const visit = (entries: readonly unknown[]): PageVisit => {
-    const entry = entries.find((candidate) => record(candidate)?.actionId === shown.actionId);
-    if (entry === undefined) return 'next';
-    const read = waitingProposal(entry);
-    if (read.kind === 'malformed') return 'malformed';
-    current = read.proposal;
-    return 'found';
-  };
-  return Effect.map(walkAssignments(connection, visit), (walk): CurrentAssignment => {
-    if (walk.kind !== 'walked') return walk;
-    return current !== undefined &&
-      isDeepStrictEqual(current.materialVersions, shown.materialVersions) &&
-      isDeepStrictEqual(current.material, shown.material)
-      ? { kind: 'current', proposal: current }
-      : { kind: 'changed' };
-  });
-};
+): Effect.Effect<CurrentAssignment, unknown> =>
+  Effect.map(
+    findListedProposal(connection, { actionId: shown.actionId }),
+    (found): CurrentAssignment => {
+      if (found.kind === 'refused' || found.kind === 'malformed') return found;
+      if (found.kind !== 'found') return { kind: 'changed' };
+      const read = waitingProposal(found.entry);
+      if (read.kind === 'malformed') return { kind: 'malformed' };
+      return isDeepStrictEqual(read.proposal.materialVersions, shown.materialVersions) &&
+        isDeepStrictEqual(read.proposal.material, shown.material)
+        ? { kind: 'current', proposal: read.proposal }
+        : { kind: 'changed' };
+    },
+  );
 
 const reviewOne = (
   runtime: TermsConfirmationRuntime,
@@ -765,7 +745,15 @@ const reviewOne = (
     if (current.kind !== 'current') return current;
     const begun = yield* beginDecision(connection, actionId, current.proposal.item);
     if (begun.kind === 'malformed') return begun;
-    if (begun.kind === 'answered') return reviewedFrom(begun.result, actionId);
+    if (begun.kind === 'answered') {
+      if (text(record(begun.result)?.kind) !== 'material_changed') {
+        return reviewedFrom(begun.result, actionId);
+      }
+      const reread = yield* currentAssignment(connection, shown);
+      if (reread.kind === 'changed') return { kind: 'skipped', reason: 'changed' };
+      if (reread.kind !== 'current') return reread;
+      return { kind: 'stopped', reason: 'material_disagreement' };
+    }
     if (
       begun.prompt.kind === 'unusable' ||
       !isDeepStrictEqual(begun.prompt.prompt.material, material)
@@ -816,7 +804,13 @@ const skippedLine = (actionId: string, reason: SkipReason): string => {
 const stoppedText = (reason: StopReason): string => {
   switch (reason) {
     case 'authentication_required':
-      return `The daemon refused the decision challenge for the next proposal. Your login session may have ended, too many decision challenges may be open, or the proposal may have changed. Open challenges expire within ${challengeLifetimeMilliseconds / 60_000} minutes. Run stendar proposals review again to decide the rest.`;
+      return 'The daemon refused the decision challenge for the next proposal. Your login session may have ended. Run stendar proposals review again to decide the rest.';
+    case 'challenge_limit':
+      return `The daemon already holds ${maximumOutstandingChallengesPerHuman} decision challenges open for you, so it began none for the next proposal. They expire within ${challengeLifetimeMilliseconds / 60_000} minutes. Run stendar proposals review again to decide the rest.`;
+    case 'challenge_capacity':
+      return `The daemon is holding every decision challenge it has room for, across everyone who decides here, so it began none for the next proposal. They expire within ${challengeLifetimeMilliseconds / 60_000} minutes. Run stendar proposals review again to decide the rest.`;
+    case 'material_disagreement':
+      return 'The daemon did not accept the decision material this command signed, although the proposal had not changed when it was read again. Check that stendar and the daemon are the same version, then run stendar proposals review again.';
     case 'session_rejected':
       return 'The daemon did not accept your login session, so it has likely ended. Run stendar proposals review again to decide the rest.';
     case 'clock_uncertain':

@@ -556,13 +556,17 @@ export const relayDeviceRevokeContract = {
   access: accessFor(RELAY_DEVICE_REVOKE_OPERATION),
 };
 
-const humanCaller = (context: unknown): HumanId => {
+const humanSessionCaller = (
+  context: unknown,
+): { readonly humanId: HumanId; readonly sessionId: string } => {
   const caller = VerifiedPrincipalContextSchema.parse(context);
   if (caller.kind !== 'human-session') {
     throw new TypeError('a messaging channel operation requires a human session');
   }
-  return humanId(caller.humanId);
+  return { humanId: humanId(caller.humanId), sessionId: caller.sessionId };
 };
+
+const humanCaller = (context: unknown): HumanId => humanSessionCaller(context).humanId;
 
 export interface StatusReaders {
   readonly decidingHumanOf: (principal: NonHumanCredentialPrincipalContext) => Promise<HumanId>;
@@ -644,7 +648,7 @@ const createMessagingOperations = (
         handler: async (input, context) =>
           Effect.runPromise(
             programs.changeDecisionSettings({
-              humanId: humanCaller(context),
+              ...humanSessionCaller(context),
               operation,
               channelId: input.channelId,
               expectedVersion: input.expectedVersion,

@@ -5148,7 +5148,13 @@ describe('every CLI command in the command registry, classified by what a lost a
     ).toEqual([]);
   };
 
-  it.each(changes.flatMap((row) => failures.map((failure) => ({ ...row, ...failure }))))(
+  const connectionLostOnly = failures.filter((failure) => failure.code === 'CONNECTION_LOST');
+
+  it.each(
+    changes.flatMap((row, index) =>
+      (index === 0 ? failures : connectionLostOnly).map((failure) => ({ ...row, ...failure })),
+    ),
+  )(
     '$command reports a $code on $change, its first daemon change after the reads it needs, through the shared outcome-unknown report with no advice to repeat a change outside the repeats made by design, and exits 6',
     async ({
       command,

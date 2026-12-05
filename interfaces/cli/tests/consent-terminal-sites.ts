@@ -29,8 +29,8 @@ export interface ConsentSiteCase {
   readonly consented: readonly string[];
   readonly shortTerminal: Size;
   readonly echoTerminal: Size;
-  readonly takesEveryAnswer?: true;
   readonly saysTheAnswerWasCancelled?: true;
+  readonly provesThePromptReader?: true;
 }
 
 const decided = ['authority.decision.begin', 'authority.decision.accept'];
@@ -49,7 +49,10 @@ const requestAccept = (
 });
 
 export const consentTerminalSites: readonly ConsentSiteCase[] = [
-  requestAccept('emergency', 'A1', { shortRows: 6, echoTerminal: { rows: 8, columns: 46 } }),
+  {
+    ...requestAccept('emergency', 'A1', { shortRows: 6, echoTerminal: { rows: 8, columns: 46 } }),
+    provesThePromptReader: true,
+  },
   requestAccept('policy', 'A2', { shortRows: 6, echoTerminal: { rows: 14, columns: 46 } }),
   requestAccept('credential-issue', 'A3', {
     shortRows: 6,
@@ -132,6 +135,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
   {
     site: 'login-marker',
     saysTheAnswerWasCancelled: true,
+    provesThePromptReader: true,
     row: 'A13',
     answers: [{ after: markerConfirmationPrompt, type: `${markerConfirmationPhrase}\r` }],
     consented: ['login.marker.confirmed'],
@@ -200,7 +204,6 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
     row: 'A16',
     answers: [{ after: reviewPrompt, type: 'yes\r' }],
     consented: ['authority.proposal-decision.approve'],
-    takesEveryAnswer: true,
     shortTerminal: { rows: 4, columns: 80 },
     echoTerminal: { rows: 8, columns: 46 },
   },

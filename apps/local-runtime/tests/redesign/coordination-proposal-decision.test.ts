@@ -40,6 +40,7 @@ import { makeProposalAcceptance } from '@stendar/control/coordination/proposal-a
 import {
   makeProposalDecision,
   type ProposalDecisionPrograms,
+  type ProposalDecisionResult,
 } from '@stendar/control/coordination/proposal-decision';
 import { createIdentityOwner } from '@stendar/control/identity/assembly';
 import {
@@ -52,6 +53,7 @@ import {
   CHALLENGE_BEGIN_METHOD,
   acquireHumanSessions,
   defaultSessionLifetimeMinutes,
+  maximumOutstandingChallengesPerHuman,
   authenticationChallengeSigningBytes,
   decisionChallengeSigningBytes,
   sessionProofSigningBytes,
@@ -66,8 +68,8 @@ import {
 } from '@stendar/control/resources';
 import {
   enrolledHuman,
-  financialEpoch,
   financialStart,
+  markTrustedTimeBehind,
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
@@ -145,6 +147,7 @@ interface DecisionHarness {
   readonly programs: ProposalDecisionPrograms;
   readonly sessions: HumanSessionService;
   readonly session: HumanSession;
+  readonly otherSession: HumanSession;
   readonly privateKey: KeyObject;
   readonly human: HumanSessionPrincipalContext;
   readonly agent: NonHumanCredentialPrincipalContext;
@@ -240,29 +243,37 @@ const withDecisions = <A>(run: (harness: DecisionHarness) => Promise<A>): Promis
               throw new Error('this harness never changes the session lifetime');
             },
           });
-          const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-          const begun = yield* sessions.beginAuthentication({
-            humanId: enrolledHuman,
-            clientPublicKey: rawPublicKey(publicKey),
+          const login = Effect.gen(function* () {
+            const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+            const begun = yield* sessions.beginAuthentication({
+              humanId: enrolledHuman,
+              clientPublicKey: rawPublicKey(publicKey),
+            });
+            if (begun.kind !== 'challenge') {
+              throw new Error(`expected authentication ${begun.kind}`);
+            }
+            const authenticated = yield* sessions.completeAuthentication({
+              challengeId: begun.challengeId,
+              passphrase: secret,
+              signature: signBytes(
+                authenticationChallengeSigningBytes({
+                  challengeId: begun.challengeId,
+                  challenge: begun.challenge,
+                  humanId: 'human-1',
+                  admissionEpoch: 1,
+                  runtimeInstanceId: runtime,
+                }),
+                privateKey,
+              ),
+            });
+            if (authenticated.kind !== 'authenticated') {
+              throw new Error(`expected a session ${authenticated.kind}`);
+            }
+            return { session: authenticated.session, privateKey };
           });
-          if (begun.kind !== 'challenge') throw new Error(`expected authentication ${begun.kind}`);
-          const authenticated = yield* sessions.completeAuthentication({
-            challengeId: begun.challengeId,
-            passphrase: secret,
-            signature: signBytes(
-              authenticationChallengeSigningBytes({
-                challengeId: begun.challengeId,
-                challenge: begun.challenge,
-                humanId: 'human-1',
-                admissionEpoch: 1,
-                runtimeInstanceId: runtime,
-              }),
-              privateKey,
-            ),
-          });
-          if (authenticated.kind !== 'authenticated') {
-            throw new Error(`expected a session ${authenticated.kind}`);
-          }
+          const authenticated = yield* login;
+          const otherLogin = yield* login;
+          const privateKey = authenticated.privateKey;
           let requestNumber = 0;
           return yield* Effect.promise(() =>
             run({
@@ -275,6 +286,7 @@ const withDecisions = <A>(run: (harness: DecisionHarness) => Promise<A>): Promis
               }),
               sessions,
               session: authenticated.session,
+              otherSession: otherLogin.session,
               privateKey,
               human: humanPrincipal('human-1', 'session-human-1'),
               agent,
@@ -425,6 +437,8 @@ interface DecisionChoice {
   readonly expectedAssignmentVersion?: number;
   readonly pinPolicyRevision?: boolean;
   readonly approvalValidity?: ApprovalValidity | null;
+  readonly sessionId?: string;
+  readonly signature?: Uint8Array;
 }
 
 const decisionRequest = (
@@ -441,8 +455,9 @@ const decisionRequest = (
   outcome: choice.outcome ?? 'approved_once',
   pinPolicyRevision: choice.pinPolicyRevision ?? false,
   approvalValidity: choice.approvalValidity ?? null,
-  sessionId: harness.session.sessionId,
+  sessionId: choice.sessionId ?? harness.session.sessionId,
   ...signed,
+  ...(choice.signature === undefined ? {} : { signature: choice.signature }),
 });
 
 const decide = (
@@ -623,21 +638,131 @@ const expireProposerCredential = async (harness: DecisionHarness) => {
   harness.advance(60_000);
 };
 
-const markTrustedTimeBehind = async (harness: DecisionHarness) => {
-  const { wallClockMilliseconds, monotonicMilliseconds } = harness.financial.readings;
-  await harness.financial.execute(
-    'INSERT INTO stendar_lifecycle_trusted_time_checkpoints (singleton, wall_clock_milliseconds, monotonic_milliseconds, monotonic_epoch, status, last_trusted_wall_clock_milliseconds) VALUES (1, ?, ?, ?, ?, ?)',
-    [
-      wallClockMilliseconds,
-      monotonicMilliseconds,
-      financialEpoch,
-      'trusted',
-      wallClockMilliseconds,
-    ],
-  );
-  harness.financial.readings.wallClockMilliseconds = wallClockMilliseconds - 600_000;
-  harness.financial.readings.monotonicMilliseconds = monotonicMilliseconds + 1_000;
+const ephemeralCounts = async (
+  harness: DecisionHarness,
+): Promise<{ readonly sessions: number; readonly challenges: number }> => {
+  const ephemeral = await Effect.runPromise(harness.sessions.readEphemeralState());
+  if (ephemeral.kind !== 'ephemeral') throw new Error(`expected ephemeral state ${ephemeral.kind}`);
+  return { sessions: ephemeral.sessionCount, challenges: ephemeral.challengeCount };
 };
+
+const openChallenges = async (harness: DecisionHarness): Promise<number> =>
+  (await ephemeralCounts(harness)).challenges;
+
+type RefusedDecision = Exclude<ProposalDecisionResult['kind'], 'decided'>;
+
+type DecisionRefusal = {
+  readonly cause: string;
+  readonly refuse: (harness: DecisionHarness, action: ActionRow) => Promise<unknown>;
+  readonly choice: (harness: DecisionHarness) => DecisionChoice;
+} & ({ readonly spends: true } | { readonly spends: false; readonly holdsIt: string });
+
+type DecisionRefusalCauses = Readonly<
+  Record<RefusedDecision, readonly [DecisionRefusal, ...DecisionRefusal[]]>
+>;
+
+const missingSession = `hse_${'ab'.repeat(16)}`;
+const nothing = () => Promise.resolve(undefined);
+
+const retireAssignment = (harness: DecisionHarness, action: ActionRow) =>
+  harness.financial.write((context) => {
+    invalidateProposalAssignments(context, {
+      access: harness.financial.access,
+      actionId: action.record.id,
+      recordedAt: iso(financialStart + 1_000),
+    });
+  });
+
+const decisionRefusals: DecisionRefusalCauses = {
+  unknown: [
+    {
+      cause: 'an agent credential decides for a human',
+      refuse: nothing,
+      choice: (harness) => ({ principal: harness.agent }),
+      spends: false,
+      holdsIt: 'an agent credential never holds a human decision challenge',
+    },
+  ],
+  forbidden: [
+    {
+      cause: 'the assignment was retired before the decision arrived',
+      refuse: retireAssignment,
+      choice: () => ({}),
+      spends: true,
+    },
+  ],
+  action_stale: [
+    {
+      cause: 'the creator withdrew the proposal',
+      refuse: withdrawAsCreator,
+      choice: () => ({}),
+      spends: true,
+    },
+  ],
+  assignment_stale: [
+    {
+      cause: 'the client named an assignment version the daemon does not hold',
+      refuse: nothing,
+      choice: () => ({ expectedAssignmentVersion: 2 }),
+      spends: true,
+    },
+  ],
+  authentication_required: [
+    {
+      cause: 'the client named a session the daemon does not hold',
+      refuse: nothing,
+      choice: () => ({ sessionId: missingSession }),
+      spends: false,
+      holdsIt: 'a session the daemon does not hold cannot present the challenge',
+    },
+    {
+      cause: 'the client named another login of the same human',
+      refuse: nothing,
+      choice: (harness) => ({ sessionId: harness.otherSession.sessionId }),
+      spends: false,
+      holdsIt: 'only the login that began the challenge presents it',
+    },
+  ],
+  clock_uncertain: [
+    {
+      cause: 'the trusted time checkpoint fell behind the readings',
+      refuse: (harness) => markTrustedTimeBehind(harness.financial),
+      choice: () => ({}),
+      spends: false,
+      holdsIt: 'the daemon refuses on its own clock before it reads the challenge',
+    },
+  ],
+  emergency_stop: [
+    {
+      cause: 'the agent stopped itself before the decision arrived',
+      refuse: stopAgentSelf,
+      choice: () => ({}),
+      spends: true,
+    },
+  ],
+  policy_denied: [
+    {
+      cause: 'an accepted policy document denies the venue account',
+      refuse: (harness) =>
+        acceptPolicyDocument(harness, venueAccountRule('deny-venue-account', 'deny')),
+      choice: () => ({}),
+      spends: true,
+    },
+  ],
+  challenge_expired: [
+    {
+      cause: 'the client sent a signature the challenge does not carry',
+      refuse: nothing,
+      choice: () => ({ signature: new Uint8Array(64) }),
+      spends: false,
+      holdsIt: 'the caller did not prove it holds the challenge',
+    },
+  ],
+};
+
+const refusalCauses = Object.entries(decisionRefusals).flatMap(([kind, causes]) =>
+  causes.map((refusal) => ({ kind, ...refusal })),
+);
 
 const expectUndecided = async (harness: DecisionHarness, action: ActionRow) => {
   expect(await decisionRows(harness)).toStrictEqual([]);
@@ -699,6 +824,45 @@ describe('proposal decision begin', () => {
       );
 
       expect(begun).toStrictEqual({ kind: 'authentication_required' });
+    });
+  });
+
+  it('refuses a begin past the open decision challenge limit as challenge_limit', async () => {
+    await withDecisions(async (harness) => {
+      const { action } = await routedProposal(harness);
+      for (let open = 0; open < maximumOutstandingChallengesPerHuman; open += 1) {
+        expect(await beginFor(harness, action, harness.human)).toMatchObject({ kind: 'begun' });
+      }
+
+      const refused = await beginFor(harness, action, harness.human);
+
+      expect(refused).toStrictEqual({ kind: 'challenge_limit' });
+    });
+  });
+
+  it('refuses a begin whose proof signs material the assignment does not hold as material_changed', async () => {
+    await withDecisions(async (harness) => {
+      const { action } = await routedProposal(harness);
+      const otherMaterial = proposalDecisionChallengeMaterial({
+        actionId: action.record.id,
+        actionVersion: action.record.version + 1,
+        planDigest: action.record.planDigest,
+        materialDigest: exchangeMaterialDigest,
+        assignmentVersion: 1,
+        decisionEpoch: 1,
+        humanAuthorityEpoch: 1,
+      });
+
+      const refused = await Effect.runPromise(
+        harness.programs.beginProposalDecision({
+          principal: harness.human,
+          actionId: action.record.id,
+          sessionId: harness.session.sessionId,
+          proof: proofFor(harness, otherMaterial),
+        }),
+      );
+
+      expect(refused).toStrictEqual({ kind: 'material_changed' });
     });
   });
 });
@@ -1027,7 +1191,7 @@ describe('proposal decision staleness', () => {
     });
   });
 
-  it('returns policy_denied naming the rule after a stricter policy denies the account, leaving the action and the challenge unchanged', async () => {
+  it('returns policy_denied naming the rule after a stricter policy denies the account, leaving the action unchanged and taking a fresh challenge for the rejection', async () => {
     await withDecisions(async (harness) => {
       const { action } = await routedProposal(harness);
       const signed = await challengeFor(harness, action);
@@ -1042,7 +1206,12 @@ describe('proposal decision staleness', () => {
         control: 'policy_rule',
       });
       await expectUndecided(harness, action);
-      const rejected = await decide(harness, action, signed, { outcome: 'rejected' });
+      expect(await decide(harness, action, signed, { outcome: 'rejected' })).toStrictEqual({
+        kind: 'challenge_expired',
+      });
+      const rejected = await decide(harness, action, await challengeFor(harness, action), {
+        outcome: 'rejected',
+      });
       expect(rejected).toMatchObject({ kind: 'decided', outcome: 'rejected' });
     });
   });
@@ -1165,7 +1334,7 @@ describe('proposal decision refusal proof', () => {
     await withDecisions(async (harness) => {
       const { action } = await routedProposal(harness);
       const signed = await challengeFor(harness, action);
-      await markTrustedTimeBehind(harness);
+      await markTrustedTimeBehind(harness.financial);
 
       const result = await decide(harness, action, signed);
 
@@ -1223,4 +1392,55 @@ describe('proposal decision atomicity', () => {
       });
     },
   );
+});
+
+describe('proposal decision challenge accounting', () => {
+  it.each(refusalCauses.filter((refusal) => refusal.spends))(
+    'spends the decision challenge and leaves none open when $kind refuses a decision because $cause',
+    async ({ kind, refuse, choice }) => {
+      await withDecisions(async (harness) => {
+        const { action } = await routedProposal(harness);
+        const signed = await challengeFor(harness, action);
+        await refuse(harness, action);
+
+        const result = await decide(harness, action, signed, choice(harness));
+
+        expect(result.kind).toBe(kind);
+        expect(await openChallenges(harness)).toBe(0);
+        expect(await decisionRows(harness)).toStrictEqual([]);
+      });
+    },
+  );
+
+  it.each(refusalCauses.filter((refusal) => !refusal.spends))(
+    'leaves the decision challenge open when $kind refuses a decision because $cause, because $holdsIt',
+    async ({ kind, refuse, choice }) => {
+      await withDecisions(async (harness) => {
+        const { action } = await routedProposal(harness);
+        const signed = await challengeFor(harness, action);
+        await refuse(harness, action);
+
+        const result = await decide(harness, action, signed, choice(harness));
+
+        expect(result.kind).toBe(kind);
+        expect(await ephemeralCounts(harness)).toStrictEqual({ sessions: 2, challenges: 1 });
+        expect(await decisionRows(harness)).toStrictEqual([]);
+      });
+    },
+  );
+
+  it('begins an eleventh decision challenge after ten decisions that policy refused, because a refusal holds no challenge open', async () => {
+    await withDecisions(async (harness) => {
+      const { action } = await routedProposal(harness);
+      await acceptPolicyDocument(harness, venueAccountRule('deny-venue-account', 'deny'));
+      for (let refused = 0; refused < 10; refused += 1) {
+        const signed = await challengeFor(harness, action);
+        expect(await decide(harness, action, signed)).toMatchObject({ kind: 'policy_denied' });
+      }
+
+      const begun = await beginFor(harness, action, harness.human);
+
+      expect(begun).toMatchObject({ kind: 'begun' });
+    });
+  });
 });

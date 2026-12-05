@@ -382,6 +382,7 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
           const replaced = await Effect.runPromise(
             recovery.replaceRecoveryCodeSet({
               humanId: humanId(request.humanId),
+              sessionId: request.sessionId,
               expectedVersion: request.expectedVersion,
               challengeId: request.challengeId,
               signature: request.signature,
@@ -401,6 +402,7 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
           const invalidated = await Effect.runPromise(
             recovery.invalidateRecoveryCodeSet({
               humanId: humanId(request.humanId),
+              sessionId: request.sessionId,
               setId: request.setId,
               version: request.version,
               challengeId: request.challengeId,

@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
-import { Data, Effect } from 'effect';
+import { Effect } from 'effect';
 import { readActionRow, readStoredPlan } from '../actions/assembly.js';
 import { readLatestProposalAssignment } from '../authority/proposals/assembly.js';
 import { DecisionMaterialSchema } from '../authority/proposals/index.js';
@@ -91,7 +91,10 @@ import {
   type TransactionContext,
   type TrustedClockResource,
 } from '../resources/index.js';
-import { SessionTransitionError, type HumanSessionService } from '../identity/sessions/assembly.js';
+import {
+  decisionChallengeMaterialCanonical,
+  type HumanSessionService,
+} from '../identity/sessions/assembly.js';
 import { asStorageError } from './execution-start.js';
 import {
   decideMessagingTap,
@@ -99,7 +102,7 @@ import {
   type MessagingDecisionResult,
   type MessagingTap,
 } from './messaging-decision.js';
-import { financialAuditAppender, financialNow } from './financial-support.js';
+import { financialAuditAppender, financialNow, type FinancialNow } from './financial-support.js';
 import { makeSingleOwnerWrite } from './owner-programs.js';
 
 export type MessagingBotCheckResult =
@@ -133,7 +136,9 @@ export interface MessagingChannelDependencies {
   readonly custody: MessagingCredentialCustody;
   readonly checkBot: MessagingBotCheck;
   readonly clearButtons: MessagingButtonClear;
-  readonly sessions: Pick<HumanSessionService, 'resource' | 'consumeDecisionChallenge'>;
+  readonly sessions: Pick<HumanSessionService, 'spendDecisionChallenge'> & {
+    readonly resource: ProductDatabaseResource;
+  };
   readonly runtimeInstanceId: string;
   readonly randomBytes?: (size: number) => Uint8Array;
 }
@@ -201,10 +206,6 @@ const replaceRemovalFailureMessage = 'messaging credential replace handle remova
 const disconnectRemovalFailureMessage = 'messaging channel disconnect handle removal failed';
 const conflictRemovalFailureMessage = 'messaging channel conflict handle removal failed';
 const sweepRemovalFailureMessage = 'messaging channel secret effect sweep removal failed';
-
-class MessagingSettingsRejected extends Data.TaggedError('MessagingSettingsRejected')<{
-  readonly kind: 'clock_uncertain' | 'authentication_required';
-}> {}
 
 type ConnectCommit =
   | {
@@ -1164,8 +1165,18 @@ export const makeMessagingChannelPrograms = (
   const settingsChangeOnContext = (
     context: TransactionContext,
     input: Parameters<MessagingChannelPrograms['changeDecisionSettings']>[0],
-    recordedAt: string,
+    now: FinancialNow,
   ): MessagingDecisionSettingsChangeResult => {
+    const settled = sessions.spendDecisionChallenge(context, {
+      challengeId: input.challengeId,
+      signature: input.signature,
+      operation: input.operation,
+      humanId: input.humanId,
+      sessionId: input.sessionId,
+      callerClock: now.kind === 'trusted' ? 'trusted' : 'uncertain',
+    });
+    if (now.kind !== 'trusted') return { kind: 'clock_uncertain' };
+    const recordedAt = now.recordedAt;
     const channel = readMessagingChannel(context, { access, channelId: input.channelId });
     if (channel === null || channel.humanId !== input.humanId) return { kind: 'unknown' };
     if (channel.status.state !== 'active') return { kind: 'not_active' };
@@ -1182,27 +1193,24 @@ export const makeMessagingChannelPrograms = (
     ) {
       return { kind: 'not_a_reduction' };
     }
-    try {
-      sessions.consumeDecisionChallenge(context, {
-        challengeId: input.challengeId,
-        signature: input.signature,
-        operation: input.operation,
-        materialVersions: messagingDecisionSettingsMaterial({
+    if (settled.kind !== 'spent') {
+      return {
+        kind: settled.reason === 'clock-uncertain' ? 'clock_uncertain' : 'authentication_required',
+      };
+    }
+    if (
+      settled.materialCanonical !==
+      decisionChallengeMaterialCanonical(
+        messagingDecisionSettingsMaterial({
           operation: input.operation,
           channelId: channel.channelId,
           channelVersion: channel.version,
           settings: input.settings,
           weaknessRevision: input.weaknessRevision,
         }),
-        humanId: input.humanId,
-      });
-    } catch (error) {
-      if (error instanceof SessionTransitionError) {
-        throw new MessagingSettingsRejected({
-          kind: error.reason === 'clock-uncertain' ? 'clock_uncertain' : 'authentication_required',
-        });
-      }
-      throw error;
+      )
+    ) {
+      return { kind: 'authentication_required' };
     }
     const changed = changeMessagingDecisionSettings(context, {
       access,
@@ -1233,23 +1241,15 @@ export const makeMessagingChannelPrograms = (
   };
 
   const changeDecisionSettings: MessagingChannelPrograms['changeDecisionSettings'] = (input) =>
-    sessions.resource
-      .write((context) =>
-        Effect.gen(function* () {
-          const now = yield* financialNow(context, { clock, access });
-          if (now.kind === 'clock_uncertain') return { kind: 'clock_uncertain' as const };
-          return yield* Effect.try({
-            try: () => settingsChangeOnContext(context, input, now.recordedAt),
-            catch: (cause) =>
-              cause instanceof MessagingSettingsRejected ? cause : asStorageError(cause),
-          });
-        }),
-      )
-      .pipe(
-        Effect.catchTag('MessagingSettingsRejected', (rejected) =>
-          Effect.succeed({ kind: rejected.kind }),
-        ),
-      );
+    sessions.resource.write((context) =>
+      Effect.gen(function* () {
+        const now = yield* financialNow(context, { clock, access });
+        return yield* Effect.try({
+          try: () => settingsChangeOnContext(context, input, now),
+          catch: asStorageError,
+        });
+      }),
+    );
 
   const retryRemovals: MessagingChannelPrograms['retryRemovals'] = () =>
     Effect.gen(function* () {
