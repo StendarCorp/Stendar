@@ -8,7 +8,8 @@ export interface ResultOutput {
 const indentStep = '  ';
 const nestingLimit = 32;
 const tooDeep = '[nested too deep to show here, run the command with --json]';
-const bareText = /^[!#-[\]-~]+$/u;
+const printableToken = /^[\x21-\x7e]+$/u;
+const quoteOrBackslash = /["\\]/u;
 const spelledLikeOtherJson =
   /^(?:null|true|false)$|^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$|^[[{]/u;
 
@@ -21,7 +22,9 @@ const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const shownText = (value: string): string =>
-  bareText.test(value) && !spelledLikeOtherJson.test(value) ? value : quotedTermsText(value);
+  printableToken.test(value) && !quoteOrBackslash.test(value) && !spelledLikeOtherJson.test(value)
+    ? value
+    : quotedTermsText(value);
 
 const shapeOf = (value: unknown, depth: number): Shape => {
   if (typeof value === 'string') return { kind: 'scalar', text: shownText(value) };
