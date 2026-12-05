@@ -29,11 +29,7 @@ import { EffectFactsSchema } from '@stendar/control/contracts';
 import { humanId } from '@stendar/control/identity';
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
 import type { TransactionContext } from '@stendar/control/resources';
-import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
+import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 
 const directories: string[] = [];
 const firstActionId = `act_${'1'.repeat(32)}`;
@@ -71,7 +67,7 @@ const globalRoute: ProposalRoute = {
 };
 
 interface Authority {
-  readonly resource: SqliteProductDatabaseResource;
+  readonly resource: SqliteTestDatabase;
   readonly access: ProposalPersistenceAccess;
 }
 
@@ -79,14 +75,10 @@ const withAuthority = async <A>(operation: (authority: Authority) => Promise<A>)
   const directory = mkdtempSync(join(tmpdir(), 'stendar-proposal-routing-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-  );
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-        if (resource.kind !== 'healthy') throw new Error('expected a healthy database');
+        const resource = yield* openSqliteTestDatabase(databasePath);
         const access: ProposalPersistenceAccess = {
           queryRows: (context, sql, parameters) =>
             resource.readTransaction(context).queryRows(sql, parameters),
@@ -118,10 +110,7 @@ const withAuthority = async <A>(operation: (authority: Authority) => Promise<A>)
   );
 };
 
-const attempt = <A>(
-  resource: SqliteProductDatabaseResource,
-  operation: (context: TransactionContext) => A,
-) =>
+const attempt = <A>(resource: SqliteTestDatabase, operation: (context: TransactionContext) => A) =>
   Effect.result(
     resource.write((context) =>
       Effect.try({ try: () => operation(context), catch: (cause) => cause }),
@@ -129,7 +118,7 @@ const attempt = <A>(
   );
 
 const write = async <A>(
-  resource: SqliteProductDatabaseResource,
+  resource: SqliteTestDatabase,
   operation: (context: TransactionContext) => A,
 ): Promise<A> => {
   const result = await Effect.runPromise(attempt(resource, operation));
@@ -138,7 +127,7 @@ const write = async <A>(
 };
 
 const rejection = async (
-  resource: SqliteProductDatabaseResource,
+  resource: SqliteTestDatabase,
   operation: (context: TransactionContext) => unknown,
 ): Promise<unknown> => {
   const result = await Effect.runPromise(attempt(resource, operation));
@@ -147,7 +136,7 @@ const rejection = async (
 };
 
 const read = <A>(
-  resource: SqliteProductDatabaseResource,
+  resource: SqliteTestDatabase,
   operation: (context: TransactionContext) => A,
 ): Promise<A> =>
   Effect.runPromise(resource.read((context) => Effect.sync(() => operation(context))));

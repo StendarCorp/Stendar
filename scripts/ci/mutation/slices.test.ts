@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { globSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { mutatePattern, mutationSlices, nodesAcrossBoundary, reloadsModules } from './slices.ts';
 
@@ -67,5 +68,21 @@ describe('the line range a mutation slice takes from a split file', () => {
         `${String(executor)} Block`,
       ],
     ]);
+  });
+});
+
+describe('the files a mutation slice names', () => {
+  it('match at least one file in the repository for every mutated path and every test pattern', () => {
+    const root = fileURLToPath(new URL('../../../', import.meta.url));
+    const unmatched = [...mutationSlices].flatMap(([name, slice]) =>
+      [
+        ...slice.mutate.map((target) => (typeof target === 'string' ? target : target.path)),
+        ...slice.tests,
+        ...slice.testsInstrumentationBreaks,
+      ]
+        .filter((pattern) => globSync(pattern, { cwd: root }).length === 0)
+        .map((pattern) => `${name}: ${pattern}`),
+    );
+    expect(unmatched).toEqual([]);
   });
 });
