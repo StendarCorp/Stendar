@@ -37,7 +37,7 @@ export default defineConfig({
       title: 'Stendar Docs',
       routeMiddleware: './src/starlight-discovery.ts',
       customCss: ['./src/styles/docs.css'],
-      favicon: '/favicon.svg',
+      favicon: '/favicon.png',
       description: siteDescription,
       head: [
         { tag: 'meta', attrs: { property: 'og:image', content: socialCard } },
