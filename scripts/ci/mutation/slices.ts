@@ -69,7 +69,11 @@ const secretInputBoundaries = [
   'rejectsSecretChannel',
   'tracksOpenDescriptors',
   'ReadFileDescriptor',
+  'readOwnedChunk',
   'EchoLayout',
+  'readWaitedLine',
+  'ProtectedTerminalMode',
+  'inRawTerminalMode',
 ] as const;
 
 const cliSlice = (mutate: MutationSlice['mutate']): MutationSlice => ({
@@ -123,16 +127,16 @@ export const mutationSlices: ReadonlyMap<string, MutationSlice> = new Map([
       dryRunMinutes: 5,
     },
   ],
+  ['cli-consent-prompt', cliSlice(['interfaces/cli/src/integration/consent-prompt.ts'])],
   [
-    'cli-consent-views',
+    'cli-terms-screens',
     cliSlice([
-      'interfaces/cli/src/integration/consent-prompt.ts',
-      'interfaces/cli/src/integration/curated-request-terms.ts',
       'interfaces/cli/src/integration/proposal-terms.ts',
       'interfaces/cli/src/integration/terminal-terms.ts',
-      'interfaces/cli/src/integration/terms-confirmation.ts',
     ]),
   ],
+  ['cli-terms-confirmation', cliSlice(['interfaces/cli/src/integration/terms-confirmation.ts'])],
+  ['cli-request-terms', cliSlice(['interfaces/cli/src/integration/curated-request-terms.ts'])],
   ...secretInputSlices,
   [
     'listener',

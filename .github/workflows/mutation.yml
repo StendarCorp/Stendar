@@ -33,7 +33,16 @@ jobs:
           - slice: listener
             run-minutes: 120
             job-minutes: 165
-          - slice: cli-consent-views
+          - slice: cli-consent-prompt
+            run-minutes: 270
+            job-minutes: 350
+          - slice: cli-terms-screens
+            run-minutes: 270
+            job-minutes: 350
+          - slice: cli-terms-confirmation
+            run-minutes: 270
+            job-minutes: 350
+          - slice: cli-request-terms
             run-minutes: 270
             job-minutes: 350
           - slice: cli-secret-input-1
@@ -52,6 +61,18 @@ jobs:
             run-minutes: 270
             job-minutes: 350
           - slice: cli-secret-input-6
+            run-minutes: 270
+            job-minutes: 350
+          - slice: cli-secret-input-7
+            run-minutes: 270
+            job-minutes: 350
+          - slice: cli-secret-input-8
+            run-minutes: 270
+            job-minutes: 350
+          - slice: cli-secret-input-9
+            run-minutes: 270
+            job-minutes: 350
+          - slice: cli-secret-input-10
             run-minutes: 270
             job-minutes: 350
     steps:
