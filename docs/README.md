@@ -28,7 +28,7 @@ The Pages project uses `docs/wrangler.toml` and serves the build from `docs/dist
 
 Each page shows the date of its last commit, which the build reads from git. Build from a full clone. In a shallow clone, every page shows the date of the newest commit. Without git history, pages show no date.
 
-`docs/functions/_middleware.ts` returns `403` and `X-Robots-Tag: noindex, nofollow` unless `DOCS_PUBLIC_LAUNCH=true` is set on the Pages project. Astro's local dev and preview commands serve the docs without this Pages middleware.
+`docs/wrangler.toml` sets `DOCS_PUBLIC_LAUNCH` to `"true"` for production. Deploy from the `docs` directory so Wrangler reads that setting. Pages previews keep the launch gate and return `403` with `X-Robots-Tag: noindex, nofollow`. Astro's local dev and preview commands serve the docs without this middleware.
 
 ## Writing rules
 
