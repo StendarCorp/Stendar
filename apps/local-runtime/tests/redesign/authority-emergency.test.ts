@@ -85,9 +85,9 @@ import {
   controlChangeActiveGrantReaders,
   m3AcceptanceAppliers,
 } from '../../src/exchange-lifecycle/assembly.js';
-import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
+import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
-import { noActiveGrants } from './control-change-no-active-grants.js';
+import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';

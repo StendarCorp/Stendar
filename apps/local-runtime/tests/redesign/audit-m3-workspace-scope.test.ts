@@ -88,7 +88,7 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from './coordination-financial-harness.js';
-import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
+import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
 const day = 86_400_000;

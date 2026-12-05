@@ -485,6 +485,15 @@ export class StorageTransactionError extends Data.TaggedError('StorageTransactio
   readonly cause?: unknown;
 }> {}
 
+export const storageTransactionError = (cause: unknown): StorageTransactionError =>
+  new StorageTransactionError({
+    kind:
+      cause instanceof Error && /database is (?:busy|locked)/iu.test(cause.message)
+        ? 'busy'
+        : 'operation-failed',
+    cause,
+  });
+
 export type StorageResourceError = StorageOpenError | StorageSettingError;
 
 export interface ProductDatabaseResource {

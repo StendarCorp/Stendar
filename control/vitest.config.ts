@@ -7,5 +7,7 @@ export default defineConfig({
     globals: false,
     environment: 'node',
     env: { TZ: 'UTC' },
+    testTimeout: 30000,
+    hookTimeout: 30000,
   },
 });

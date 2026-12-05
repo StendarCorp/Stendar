@@ -150,7 +150,7 @@ export const mutationSlices: ReadonlyMap<string, MutationSlice> = new Map([
         'control/tests/authority-capability-controls.test.ts',
         'control/tests/authority-policy-properties.test.ts',
         'control/tests/authority-reservation-properties.test.ts',
-        'apps/local-runtime/tests/redesign/authority-reservations.test.ts',
+        'control/tests/authority-reservations.test.ts',
         'apps/local-runtime/tests/redesign/authority-capability-controls.test.ts',
         'apps/local-runtime/tests/redesign/authority-financial-operations.test.ts',
         'apps/local-runtime/tests/redesign/authority-standing-authorizations.test.ts',

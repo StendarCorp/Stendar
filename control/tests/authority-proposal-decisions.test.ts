@@ -47,13 +47,9 @@ import {
   type TrustedClockResource,
 } from '@stendar/control/resources';
 import { canonicalJsonBytes } from '@stendar/control/contracts';
-import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
-import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
-import { matching } from '../../../../tests/matchers.js';
+import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
+import { matching } from '../../tests/matchers.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -85,7 +81,7 @@ const signBytes = (message: Uint8Array, privateKey: KeyObject): Uint8Array =>
   new Uint8Array(sign(null, Buffer.from(message), privateKey));
 
 interface Harness {
-  readonly resource: SqliteProductDatabaseResource;
+  readonly resource: SqliteTestDatabase;
   readonly access: ProposalPersistenceAccess;
   readonly sessions: HumanSessionService;
   readonly session: HumanSession;
@@ -122,14 +118,10 @@ const withHarness = async <A>(run: (harness: Harness) => Promise<A>): Promise<A>
         ),
       }),
   };
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 2_000 }),
-  );
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 2_000 });
-        if (resource.kind !== 'healthy') throw new Error('expected a healthy database');
+        const resource = yield* openSqliteTestDatabase(databasePath, 2_000);
         const access: ProposalPersistenceAccess = {
           queryRows: (context, sql, parameters) =>
             resource.readTransaction(context).queryRows(sql, parameters),
@@ -286,17 +278,15 @@ const settle = (
   );
 
 const attemptWrite = (
-  resource: SqliteProductDatabaseResource,
+  resource: SqliteTestDatabase,
   operation: (context: TransactionContext) => unknown,
 ) =>
   Effect.runPromise(
     Effect.result(resource.write((context) => Effect.sync(() => operation(context)))),
   );
 
-const read = <A>(
-  resource: SqliteProductDatabaseResource,
-  operation: (context: TransactionContext) => A,
-) => Effect.runPromise(resource.read((context) => Effect.sync(() => operation(context))));
+const read = <A>(resource: SqliteTestDatabase, operation: (context: TransactionContext) => A) =>
+  Effect.runPromise(resource.read((context) => Effect.sync(() => operation(context))));
 
 afterEach(() => {
   for (const directory of directories.splice(0)) {
