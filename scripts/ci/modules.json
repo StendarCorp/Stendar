@@ -681,7 +681,14 @@
       "roots": [
         "control/src/books",
         "control/tests/books-balance-operations.test.ts",
-        "control/tests/books-operations.test.ts"
+        "control/tests/books-balance-reads.test.ts",
+        "control/tests/books-balances.test.ts",
+        "control/tests/books-exchange-consequences.test.ts",
+        "control/tests/books-fee-assets.test.ts",
+        "control/tests/books-observations.test.ts",
+        "control/tests/books-operations.test.ts",
+        "control/tests/books-persistence.test.ts",
+        "control/tests/books-reads.test.ts"
       ],
       "moneyPath": true,
       "registrations": [

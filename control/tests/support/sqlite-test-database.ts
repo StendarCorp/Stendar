@@ -39,19 +39,18 @@ const issueContext = (): TransactionContext => {
 const isRow = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+const storageError = (cause: unknown) =>
+  new StorageTransactionError({ kind: 'operation-failed', cause });
+
 const storage = <A>(statement: () => A): A => {
   try {
     return statement();
   } catch (cause) {
-    throw new StorageTransactionError({
-      kind:
-        cause instanceof Error && /database is (?:busy|locked)/iu.test(cause.message)
-          ? 'busy'
-          : 'operation-failed',
-      cause,
-    });
+    throw storageError(cause);
   }
 };
+
+const storageStep = <A>(statement: () => A) => Effect.try({ try: statement, catch: storageError });
 
 const accessTo = (database: Database.Database): SqliteTestWriteAccess => ({
   execute: (sql, parameters = []) => {
@@ -95,22 +94,36 @@ const makeDatabase = (database: Database.Database): SqliteTestDatabase => {
     <A, E, R>(operation: (context: TransactionContext) => Effect.Effect<A, E, R>) =>
       permit.withPermit(
         Effect.acquireUseRelease(
-          Effect.sync(() => {
+          storageStep(() => {
             database.exec(mode === 'write' ? 'BEGIN IMMEDIATE' : 'BEGIN');
-            database.pragma(`query_only = ${mode === 'read' ? 'ON' : 'OFF'}`);
+            try {
+              database.pragma(`query_only = ${mode === 'read' ? 'ON' : 'OFF'}`);
+            } catch (cause) {
+              database.exec('ROLLBACK');
+              throw cause;
+            }
             const context = issueContext();
             const access = accessTo(database);
             readAccess.set(context, access);
             if (mode === 'write') writeAccess.set(context, access);
             return context;
           }),
-          (context) => storageFailures(operation(context)),
-          (context, exit) =>
+          (context) =>
+            Effect.flatMap(storageFailures(operation(context)), (value) =>
+              storageStep(() => {
+                database.exec('COMMIT');
+                return value;
+              }),
+            ),
+          (context) =>
             Effect.sync(() => {
               readAccess.delete(context);
               writeAccess.delete(context);
-              database.exec(Exit.isSuccess(exit) ? 'COMMIT' : 'ROLLBACK');
-              database.pragma('query_only = OFF');
+              try {
+                if (database.inTransaction) database.exec('ROLLBACK');
+              } finally {
+                database.pragma('query_only = OFF');
+              }
             }),
         ),
       );
@@ -119,7 +132,9 @@ const makeDatabase = (database: Database.Database): SqliteTestDatabase => {
     context: TransactionContext,
   ): Access => {
     const access = accesses.get(context);
-    if (access === undefined) throw new Error('the transaction context is not open');
+    if (access === undefined) {
+      throw storageError(new Error('the transaction context is not open'));
+    }
     return access;
   };
   return {
