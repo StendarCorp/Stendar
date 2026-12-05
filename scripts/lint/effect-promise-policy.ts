@@ -9,6 +9,7 @@ import {
 } from './plugin-api.ts';
 import {
   binding,
+  hasDescendant,
   memberName,
   nameOrValue,
   outermost,
@@ -117,19 +118,6 @@ const effectFunction = (
   });
 };
 
-const childNodes = (node: Node): Node[] =>
-  Object.entries(node).flatMap(([key, value]: [string, unknown]) => {
-    if (key === 'parent') return [];
-    const values: unknown[] = Array.isArray(value) ? value : [value];
-    return values.filter(
-      (entry): entry is Node =>
-        typeof entry === 'object' && entry !== null && 'type' in entry && 'range' in entry,
-    );
-  });
-
-const descendants = (node: Node, holds: (child: Node) => boolean): boolean =>
-  holds(node) || childNodes(node).some((child) => descendants(child, holds));
-
 const orDieNames: ReadonlySet<unknown> = new Set(['orDie']);
 const dieNames: ReadonlySet<unknown> = new Set(['die']);
 const tryPromiseNames: ReadonlySet<unknown> = new Set(['tryPromise']);
@@ -150,7 +138,7 @@ const causeDie = (node: Node, sourceCode: SourceCode): boolean => {
 };
 
 const dies = (node: Node, sourceCode: SourceCode): boolean =>
-  descendants(
+  hasDescendant(
     node,
     (child) => effectFunction(child, dieNames, sourceCode) || causeDie(child, sourceCode),
   );
@@ -217,7 +205,7 @@ const throwsFromCatch = (call: NodeOf<'CallExpression'>): boolean => {
       !property.computed &&
       property.key.type === 'Identifier' &&
       property.key.name === 'catch' &&
-      descendants(property.value, (child) => child.type === 'ThrowStatement'),
+      hasDescendant(property.value, (child) => child.type === 'ThrowStatement'),
   );
 };
 
