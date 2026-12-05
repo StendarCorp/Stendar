@@ -110,15 +110,29 @@ describe('built documentation for agents', () => {
 describe('documentation HTTP responses', () => {
   const request = (path: string) => new Request(new URL(path, 'https://docs.stendar.com'));
   const publicSite = { DOCS_PUBLIC_LAUNCH: 'true' };
-  it('opens the production Pages deployment and keeps preview deployments gated', () => {
+  const page = async () => new Response('docs', { headers: { 'cache-control': 'no-cache' } });
+
+  it('serves the page in production and gates previews with the committed Pages configuration', async () => {
     const config = getStaticTOMLValue(
       parseTOML(readFileSync(new URL('wrangler.toml', docs), 'utf8')),
     );
-    expect(config).toHaveProperty('env.production.vars.DOCS_PUBLIC_LAUNCH', 'true');
-    expect(config).not.toHaveProperty('vars.DOCS_PUBLIC_LAUNCH', 'true');
-    expect(config).not.toHaveProperty('env.preview.vars.DOCS_PUBLIC_LAUNCH', 'true');
+    const isTable = (value: unknown): value is Record<string, unknown> =>
+      typeof value === 'object' && value !== null && !Array.isArray(value);
+    const visit = (environment: 'production' | 'preview') => {
+      const target = isTable(config.env) ? config.env[environment] : undefined;
+      const vars = isTable(target) && 'vars' in target ? target.vars : config.vars;
+      const flag = isTable(vars) ? vars.DOCS_PUBLIC_LAUNCH : undefined;
+      const env = typeof flag === 'string' ? { DOCS_PUBLIC_LAUNCH: flag } : {};
+      return onRequest({ env, request: request('/'), next: page });
+    };
+
+    const production = await visit('production');
+    expect(production.status).toBe(200);
+    expect(await production.text()).toBe('docs');
+    const preview = await visit('preview');
+    expect(preview.status).toBe(403);
+    expect(preview.headers.get('x-robots-tag')).toBe('noindex, nofollow');
   });
-  const page = async () => new Response('docs', { headers: { 'cache-control': 'no-cache' } });
 
   it('keeps unpublished documentation private and outside browser caches', async () => {
     const response = await onRequest({ request: request('/'), next: page });
