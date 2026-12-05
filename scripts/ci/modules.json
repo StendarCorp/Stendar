@@ -681,7 +681,15 @@
       "roots": [
         "control/src/books",
         "control/tests/books-balance-operations.test.ts",
-        "control/tests/books-operations.test.ts"
+        "control/tests/books-balance-reads.test.ts",
+        "control/tests/books-balances.test.ts",
+        "control/tests/books-exchange-consequences.test.ts",
+        "control/tests/books-fee-assets.test.ts",
+        "control/tests/books-observations.test.ts",
+        "control/tests/books-operations.test.ts",
+        "control/tests/books-persistence.test.ts",
+        "control/tests/books-reads.test.ts",
+        "control/tests/support/sqlite-test-database.ts"
       ],
       "moneyPath": true,
       "registrations": [
@@ -802,7 +810,7 @@
         "control/src/contracts",
         "control/tests/decimal-contracts.test.ts",
         "control/tests/decimal-properties.test.ts",
-        "control/tests/support",
+        "control/tests/support/json-values.ts",
         "control/tests/canonical-json-properties.test.ts",
         "control/tests/valuation.test.ts",
         "control/tests/dispatcher-secret-input.test.ts",

@@ -10,11 +10,7 @@ import {
   type BooksPersistenceAccess,
 } from '@stendar/control/books/assembly';
 import { BooksPublicationInputError } from '@stendar/control/books';
-import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
+import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 
 const directories: string[] = [];
 const bindingId = 'verification-venue';
@@ -23,7 +19,7 @@ const observedAt = '2026-10-07T12:00:00.000Z';
 const recordedAt = '2026-10-07T12:00:01.000Z';
 const laterRecordedAt = '2026-10-07T12:00:02.000Z';
 
-const accessFor = (resource: SqliteProductDatabaseResource): BooksPersistenceAccess => ({
+const accessFor = (resource: SqliteTestDatabase): BooksPersistenceAccess => ({
   queryRows: (context, sql, parameters) =>
     resource.readTransaction(context).queryRows(sql, parameters),
   execute: (context, sql, parameters) =>
@@ -32,21 +28,17 @@ const accessFor = (resource: SqliteProductDatabaseResource): BooksPersistenceAcc
 
 const withBooks = async <A>(
   operation: (input: {
-    readonly resource: SqliteProductDatabaseResource;
+    readonly resource: SqliteTestDatabase;
     readonly access: BooksPersistenceAccess;
   }) => Promise<A>,
 ): Promise<A> => {
   const directory = mkdtempSync(join(tmpdir(), 'stendar-books-observations-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-  );
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-        if (resource.kind !== 'healthy') throw new Error('expected a healthy database');
+        const resource = yield* openSqliteTestDatabase(databasePath);
         yield* resource.write((context) =>
           Effect.sync(() => {
             for (const definition of BOOKS_PERSISTENCE_DEFINITIONS) {
@@ -61,7 +53,7 @@ const withBooks = async <A>(
 };
 
 const publish = (
-  resource: SqliteProductDatabaseResource,
+  resource: SqliteTestDatabase,
   access: BooksPersistenceAccess,
   batch: unknown,
   at = recordedAt,
@@ -72,11 +64,7 @@ const publish = (
     ),
   );
 
-const rows = (
-  resource: SqliteProductDatabaseResource,
-  access: BooksPersistenceAccess,
-  sql: string,
-) =>
+const rows = (resource: SqliteTestDatabase, access: BooksPersistenceAccess, sql: string) =>
   Effect.runPromise(resource.read((context) => Effect.sync(() => access.queryRows(context, sql))));
 
 const provenance = (sourceSequence: number | null, at = observedAt) => ({
@@ -132,11 +120,7 @@ const instrument = (executionPosture: string) => ({
   provenance: provenance(1),
 });
 
-const latest = (
-  resource: SqliteProductDatabaseResource,
-  access: BooksPersistenceAccess,
-  identity: unknown,
-) =>
+const latest = (resource: SqliteTestDatabase, access: BooksPersistenceAccess, identity: unknown) =>
   Effect.runPromise(
     resource.read((context) => Effect.sync(() => readLatestObservation(context, access, identity))),
   );
@@ -176,10 +160,7 @@ const bookTables = [
   'stendar_books_contradictions',
 ] as const;
 
-const tableCounts = async (
-  resource: SqliteProductDatabaseResource,
-  access: BooksPersistenceAccess,
-) => {
+const tableCounts = async (resource: SqliteTestDatabase, access: BooksPersistenceAccess) => {
   const counts: Record<string, unknown> = {};
   for (const table of bookTables) {
     const [row] = await rows(resource, access, `SELECT COUNT(*) AS count FROM ${table}`);
