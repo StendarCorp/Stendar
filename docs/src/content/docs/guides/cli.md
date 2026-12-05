@@ -24,7 +24,7 @@ runState:     running
 bootIdentity: known
 ```
 
-When stdout is a pipe or a file, or when you pass `--json`, each result is one JSON line, as an agent or a script reads it. The guides write results in that JSON form. At a terminal, `{"kind":"paired","channelId":"mch_..."}` shows as a `kind` line that says `paired` and a `channelId` line. `stendar evidence verify` prints its report as indented JSON in every case.
+When stdout is a pipe or a file, or when you pass `--json`, each result is one JSON line, as an agent or a script reads it. An agent or a script that parses a result passes `--json`, because some agent tools run commands in a terminal. The guides write results in that JSON form. At a terminal, `{"kind":"paired","channelId":"mch_..."}` shows as a `kind` line that says `paired` and a `channelId` line. `stendar evidence verify` prints its report as indented JSON in every case.
 
 ```bash
 stendar daemon status --json

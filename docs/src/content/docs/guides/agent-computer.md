@@ -88,7 +88,7 @@ stendar relay devices list --credential <name>
 stendar messaging status --credential <name>
 ```
 
-Each command reads as that agent credential and prints what the same command prints for you. It shows your relay, your paired phones and your messaging channels, and it changes nothing. None of them prints the bot token, the relay secret or a phone's keys. Every command that changes the relay, a phone or a channel refuses `--credential` as an unknown option, and the daemon refuses those changes to every agent. `--credential` with `--secret-fd` is refused too.
+Each command reads as that agent credential and prints what the same command prints for you. An agent that parses the result adds `--json`, so it gets one JSON line even when its tool runs the command in a terminal. It shows your relay, your paired phones and your messaging channels, and it changes nothing. None of them prints the bot token, the relay secret or a phone's keys. Every command that changes the relay, a phone or a channel refuses `--credential` as an unknown option, and the daemon refuses those changes to every agent. `--credential` with `--secret-fd` is refused too.
 
 A credential without `messaging:read` gets `The agent credential <name> lacks the scope messaging:read. Run stendar mcp setup to write it again.` and exit `2`. Run `stendar mcp setup <client> --name <name>` again while you control the computer, as in [Connect the agent](#connect-the-agent).
 
